@@ -9,15 +9,26 @@
 //           THE TRANSMIT's MRPDU, CTRL_LOOP_TX_MS), the gap on the wire stays
 //           between 29.4 s and two longest LeaveAll periods, 30 s, and over
 //           two LeaveAllTime periods (IEEE 802.1Q-2018 35.2.2.8);
-//   count   on lwSRP and the mailbox model: a destination change withdraws the
-//           source and loads the count with the hold-off; it falls one a
-//           centisecond, the source is not declared while it is above zero,
-//           and is declared, at the new destination, once it reaches zero.
+//   count   on lwSRP and the mailbox model, with every MAD_Join and MAD_Leave
+//           request srp_mbx.c makes seen on its way to lwSRP: a destination
+//           change has lwSRP take the source's Leave and loads the count with
+//           the hold-off in the same step; the count falls one a centisecond,
+//           no Join of the source succeeds while it is above zero, and the
+//           next one carries the StreamID and the new destination.
 //
 // Exit 0 = pass, 1 = fail.
 #include <stdio.h>
 
+// srp_mbx.c's requests to lwSRP pass through the two below, which forward each and note source 0's
+#include "shish_lan/mrp.h"
+static int holdoff_mad_join(struct mrp_app *app, uint8_t port_id, uint8_t attr_type, const void *attr_val,
+			    bool is_new);
+static int holdoff_mad_leave(struct mrp_app *app, uint8_t port_id, uint8_t attr_type, const void *attr_val);
+#define mrp_mad_join holdoff_mad_join
+#define mrp_mad_leave holdoff_mad_leave
 #include "srp_mbx.c"
+#undef mrp_mad_join
+#undef mrp_mad_leave
 #include "mbx_hal.h"
 #include "mbx_model.h"
 #include "wire.h"
@@ -62,6 +73,60 @@ static max_align_t arena[SRP_POOL_ARENA_BYTES / sizeof(max_align_t) + 1u];
 static struct srp_mbx adapter;
 static struct srp_source sources[MBX_N_IF][CTRL_SRP_SOURCES];
 static struct srp_mbx_config config;
+static unsigned now_ms;
+
+// source 0's Talker requests that lwSRP took (returned 0), in order
+struct request {
+	unsigned ms;
+	bool join;
+	uint8_t stream_id[8];
+	uint64_t dest;
+};
+static struct request taken[16];
+static unsigned n_taken;
+
+static void note(bool join, uint8_t attr_type, const void *attr_val, int rc)
+{
+	const struct msrp_talker_adv *t = attr_val;
+	if (rc != 0 || (attr_type != MSRP_ATTR_TYPE_TALKER_ADV && attr_type != MSRP_ATTR_TYPE_TALKER_FAILED) ||
+	    memcmp(t->stream_id.bytes, sources[0][0].value.stream_id.bytes, 8u) != 0 || n_taken == 16u) {
+		return;
+	}
+	struct request *r = &taken[n_taken++];
+	r->ms = now_ms;
+	r->join = join;
+	memcpy(r->stream_id, t->stream_id.bytes, 8u);
+	r->dest = 0;
+	for (unsigned b = 0; b < 6u; ++b) {
+		r->dest = r->dest << 8 | t->dest_mac[b];
+	}
+}
+
+static int holdoff_mad_join(struct mrp_app *app, uint8_t port_id, uint8_t attr_type, const void *attr_val,
+			    bool is_new)
+{
+	const int rc = mrp_mad_join(app, port_id, attr_type, attr_val, is_new);
+	note(true, attr_type, attr_val, rc);
+	return rc;
+}
+
+static int holdoff_mad_leave(struct mrp_app *app, uint8_t port_id, uint8_t attr_type, const void *attr_val)
+{
+	const int rc = mrp_mad_leave(app, port_id, attr_type, attr_val);
+	note(false, attr_type, attr_val, rc);
+	return rc;
+}
+
+// the first request lwSRP took at or after index *from: a Join or a Leave
+static const struct request *next_taken(unsigned *from, bool join)
+{
+	for (; *from < n_taken; ++*from) {
+		if (taken[*from].join == join) {
+			return &taken[(*from)++];
+		}
+	}
+	return NULL;
+}
 
 static bool settle(void)
 {
@@ -77,17 +142,8 @@ static bool settle(void)
 static bool step(void)
 {
 	mbx_model_advance_ms(&model, 1u);
+	++now_ms;
 	return settle();
-}
-
-static bool declared_at(uint64_t base)
-{
-	const struct srp_interface *i = &adapter.ifs[0];
-	uint64_t dest = 0;
-	for (unsigned b = 0; b < 6u; ++b) {
-		dest = dest << 8 | i->sources[0].value.dest_mac[b];
-	}
-	return (i->talkers & 1u) != 0u && dest == base;
 }
 
 static void bounds(void)
@@ -152,18 +208,26 @@ static void count(void)
 	for (unsigned ms = 0; ok && ms < 400u; ++ms) {
 		ok = step();
 	}
-	CHECK(ok && declared_at(BASE_A), "source 0 is declared at its first destination");
+	unsigned at = 0;
+	const struct request *first = next_taken(&at, true);
+	CHECK(ok && first && first->dest == BASE_A && next_taken(&at, true) == NULL,
+	      "lwSRP takes one Join of source 0, at its first destination");
 	// MAAP's new range: the same StreamID, a changed destination
 	ok = ok && srp_mbx_gate(&adapter, 0u, 1u, BASE_B);
-	unsigned waited = 0;
-	for (; ok && adapter.held_cs[0] == 0u && waited < 1000u; ++waited) {
+	const unsigned before = n_taken;
+	unsigned loaded_ms = 0;
+	for (unsigned waited = 0; ok && adapter.held_cs[0] == 0u && waited < 1000u; ++waited) {
 		ok = step();
+		loaded_ms = now_ms;
 	}
 	const unsigned loaded = adapter.held_cs[0];
-	CHECK(ok && loaded == SRP_REDECLARE_CS && (adapter.ifs[0].talkers & 1u) == 0u,
-	      "the change withdraws source 0 and loads its count with %u cs (after %u ms)", loaded, waited);
-	// one centisecond at a time to zero, and no declaration before it
-	unsigned last = loaded, falls = 0, ms = 0, early = 0, uneven = 0;
+	at = before;
+	const struct request *leave = next_taken(&at, false);
+	// (lwSRP finds the Talker it leaves by its type and StreamID)
+	CHECK(ok && leave && leave->ms == loaded_ms && loaded == SRP_REDECLARE_CS && next_taken(&at, false) == NULL,
+	      "lwSRP takes one Leave of source 0 and the count loads %u cs in the same step (%u ms)", loaded, loaded_ms);
+	// one centisecond at a time to zero
+	unsigned last = loaded, falls = 0, ms = 0, uneven = 0;
 	for (; ok && adapter.held_cs[0] != 0u && ms < 40000u; ++ms) {
 		ok = step();
 		const unsigned now = adapter.held_cs[0];
@@ -172,18 +236,26 @@ static void count(void)
 			++falls;
 			last = now;
 		}
-		early += now != 0u && (adapter.ifs[0].talkers & 1u) != 0u;
 	}
+	const unsigned zero_ms = now_ms;
 	CHECK(ok && falls == SRP_REDECLARE_CS && uneven == 0u && ms > 10u * (SRP_REDECLARE_CS - 1u) &&
 		      ms <= 10u * SRP_REDECLARE_CS,
 	      "the count falls %u times, one a centisecond, in %u ms", falls, ms);
-	CHECK(early == 0u, "source 0 is not declared while its count is above zero (%u ms declared early)", early);
-	unsigned after = 0;
-	for (; ok && !declared_at(BASE_B) && after < 1000u; ++after) {
+	at = before;
+	const struct request *join = next_taken(&at, true);
+	CHECK(join == NULL || join->ms >= zero_ms,
+	      "lwSRP takes no Join of source 0 while the count is above zero (%u ms early)",
+	      join && join->ms < zero_ms ? zero_ms - join->ms : 0u);
+	for (unsigned after = 0; ok && join == NULL && after < 1000u; ++after) {
 		ok = step();
+		at = before;
+		join = next_taken(&at, true);
 	}
-	CHECK(ok && declared_at(BASE_B) && after <= 10u * SRP_REDECLARE_SPREAD_CS,
-	      "source 0 is declared at its new destination %u ms after the count reaches zero", after);
+	CHECK(ok && join && join->ms >= zero_ms && join->ms - zero_ms <= 10u * SRP_REDECLARE_SPREAD_CS &&
+		      join->dest == BASE_B &&
+		      memcmp(join->stream_id, sources[0][0].value.stream_id.bytes, 8u) == 0,
+	      "lwSRP's next Join of source 0 carries its StreamID and the new destination, %d ms after the count "
+	      "reaches zero", join ? (int)join->ms - (int)zero_ms : 0);
 	srp_mbx_destroy(&adapter);
 	CHECK(ctrl_pool_in_use(&pool) == 0u, "the adapter gives back every block");
 	shlan_port_bind_pool(NULL);
