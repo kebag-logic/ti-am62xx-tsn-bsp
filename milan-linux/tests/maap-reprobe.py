@@ -37,7 +37,7 @@ import srp  # noqa: E402
 
 DOWN_S = 1.0
 REDECLARE_S = 5.0               # MAAP's four PROBEs take 1.5 to 1.8 s; the peer probes every output each second
-HOLD_OFF_S = (20.0, 31.0)       # the 29.5 s hold-off from the link loss, within 802.1Q's 20 s and #951's 30 s
+HOLD_OFF_S = (20.0, 31.0)       # the 29.7 s hold-off from the link loss, within 802.1Q's 20 s and #951's 30 s
 WAIT_S = 40.0
 # the range's owner while the link was down: in PROBE, a DEFEND restarts MAAP whatever its source (IEEE 1722-2016 Table B.7)
 DEFENDER = bytes.fromhex("020000000000")
