@@ -151,7 +151,8 @@ fi
 
 # 3. the restored map on the jack, from the codec's first frames
 if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
-	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB"; then
+	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
+	--appear-ms "$JAPPEAR"; then
 	fail=1
 fi
 if [ "$JAPPEAR" -gt 0 ]; then
