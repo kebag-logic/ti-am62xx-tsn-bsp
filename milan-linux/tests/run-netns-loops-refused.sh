@@ -47,7 +47,7 @@ wait_log() {
 ip link add veth0 type veth peer name veth1
 ip link set veth0 up
 ip link set veth1 up
-printf '#!/bin/sh\necho "$*" >> "%s/helper"\n' "$TMP" > "$TMP/board"
+printf '#!/bin/sh\necho "$*" >> "%s/helper"\ngrep SigBlk /proc/self/status > "%s/blocked"\n' "$TMP" "$TMP" > "$TMP/board"
 chmod +x "$TMP/board"
 
 for rt_cpu in 3 1; do
@@ -61,7 +61,8 @@ wait_log 1 "waiting for milan-ctrld's datapath block"
 [ "$(grep -c "starting again" "$TMP/log")" -eq 1 ] || fail "started again more than once"
 [ "$(cat "/proc/$P/comm")" = milan-mediad ] || fail "comm $(cat "/proc/$P/comm")"
 tr '\0' ' ' < "/proc/$P/cmdline" | grep -q -- ' -Z ' || fail "another command line"
-[ "$(cat "$TMP/helper")" = loops-refused ] || fail "the board's helper got: $(cat "$TMP/helper" 2>&1)"
+[ "$(cat "$TMP/helper")" = "loops-refused $P" ] || fail "the board's helper got: $(cat "$TMP/helper" 2>&1)"
+grep -q '[[:space:]]0*$' "$TMP/blocked" || fail "the board's helper runs with signals blocked: $(cat "$TMP/blocked" 2>&1)"
 kill "$P"
 i=0
 while kill -0 "$P" 2>/dev/null; do
@@ -69,6 +70,9 @@ while kill -0 "$P" 2>/dev/null; do
 	[ "$i" -lt 30 ] || fail "still there 3 s after SIGTERM"
 	sleep 0.1
 done
+rc=0
+wait "$P" || rc=$?
+[ "$rc" = 0 ] || fail "stopped while it waited for the datapath block: exit status $rc"
 P=
 done
-echo "PASS loops refused: started again without them in the same process, the board told once, SIGTERM ends it"
+echo "PASS loops refused: started again without them in the same process, the board told once, SIGTERM ends it cleanly"

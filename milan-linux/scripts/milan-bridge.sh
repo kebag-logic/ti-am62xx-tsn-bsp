@@ -25,7 +25,7 @@
 # run-to-completion loops on AVB_RT_CPU and AVB_RX_CPU (src/loop.h). They need
 # AF_XDP: an empty AVB_XSK turns them off. When a start-up check fails,
 # milan-mediad logs why, starts again without -Z, and runs "AVB_LOOPS_HELPER
-# loops-refused" (the board's script that places the NAPI threads), which leaves
+# loops-refused PID" (the board's script that places the NAPI threads), which leaves
 # /run/avb/loops-refused: until it is gone, a start leaves the loops out.
 # "undo" puts back what a milan-mediad killed with its loops on left changed
 # (src/rtc_poll.h RTC_POLL_UNDO_FILE); stop does it too.

@@ -45,7 +45,8 @@ stack() { # start|stop|status
 		if [ -x "$BRIDGE" ]; then
 			# an idle CPU that waits in WFI costs latency, not the stream
 			[ "$1" != start ] || /usr/sbin/avb-irq.sh idle on
-			"$BRIDGE" "$1"
+			# the daemons it leaves outlive the admission lock: what they ask of this script later takes it
+			(unset AVB_ADMIT_LOCKED; exec "$BRIDGE" "$1")
 			bridge=$?
 			[ "$1" != stop ] || /usr/sbin/avb-irq.sh idle off
 			return $bridge
@@ -72,9 +73,12 @@ undo_loops() {
 
 # milan-mediad could not start its loops and runs its threads (src/loop.h):
 # the NAPI threads to their places for those, now and at every later admission,
-# until S95avb stops. Under the admission lock, after the start that asked.
-loops_refused() {
+# until S95avb stops. Under the admission lock, after the start that asked,
+# and only while the milan-mediad that asked (its pid) runs: after a restart
+# the new one has the loops, or asks itself.
+loops_refused() { # PID
 	[ -n "${AVB_LOOPS:-}" ] && have_if || return 0
+	[ "$(cat "/proc/${1:-none}/comm" 2>/dev/null)" = milan-mediad ] || return 0
 	mkdir -p "${REFUSED%/*}" && : > "$REFUSED" || return 1
 	logger -t S95avb -p daemon.warning "the loops did not start: the NAPI threads placed for milan-mediad's threads" 2>/dev/null
 	/usr/sbin/avb-irq.sh idle on
@@ -415,7 +419,7 @@ link-refused)
 	fi
 	logger -t S95avb -p daemon.err "link policy violated (avb-link.sh): port taken down, stack kept" 2>/dev/null
 	port_failed ;;
-loops-refused) loops_refused ;;
+loops-refused) loops_refused "${2:-}" ;;
 admit-early)
 	[ "$(cat "$BOOT_STATE" 2>/dev/null)" = prepared ] &&
 		[ "$(cat "${AVB_RUN_DIR:-/run/avb}/relay" 2>/dev/null)" = placed ] &&
@@ -431,7 +435,7 @@ restart) rm -f "$BOOT_STATE"; stop; start normal ;;
 status)  status ;;
 nostack) nostack "${2:-}" ;;
 *)
-	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused}"
+	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID}"
 	exit 1
 	;;
 esac

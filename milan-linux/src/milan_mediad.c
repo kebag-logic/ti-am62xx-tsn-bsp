@@ -934,17 +934,21 @@ static bool loops_start(struct loop *lp, bool crf)
 }
 
 // the board's script that places the NAPI threads for the mode that runs (milan-bridge.sh, AVB_LOOPS_HELPER), in a
-// process of its own: it waits for the start this process was started by
+// process of its own: it waits for the start this process was started by, and the pid tells it whether this process
+// still runs then
 static void tell_board(void)
 {
 	const char *helper = getenv("AVB_LOOPS_HELPER");
 	if (helper == NULL || helper[0] == '\0') {
 		return;
 	}
+	char self[12];
+	snprintf(self, sizeof self, "%d", (int)getpid());
 	pid_t pid = fork();
 	if (pid == 0) {
 		if (setsid() >= 0 && fork() == 0) {
-			execl(helper, helper, "loops-refused", (char *)NULL);
+			(void)sigprocmask(SIG_UNBLOCK, &stop_signals, NULL);
+			execl(helper, helper, "loops-refused", self, (char *)NULL);
 			say(LOG_ERR, "%s: %s", helper, strerror(errno));
 		}
 		_exit(0);
@@ -965,8 +969,11 @@ static int start_again(char **argv)
 		return 1;
 	}
 	self[n] = '\0';
-	// a stop from here on waits for the new start's handler
+	// a stop from here on waits for the new start's handler. One of this start's threads that has the signals open
+	// may take it instead: it ends the process then, as a flag set here would be lost at the exec
 	(void)sigprocmask(SIG_BLOCK, &stop_signals, NULL);
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGINT, SIG_DFL);
 	if (stop_requested) {
 		return 0;
 	}
@@ -1201,6 +1208,9 @@ static int run(int argc, char **argv)
 			}
 			sleep(1);
 		}
+	}
+	if (dp == NULL) {
+		return 0;               // stopped meanwhile
 	}
 	struct milan_media *media = milan_media_create(opt.media_name);
 	if (media == NULL) {

@@ -3,7 +3,8 @@
 //
 // test_talker_step.c - the talker across a step of gPTP time that flexptpd counts (talker.h).
 //
-// The talker's own loop, the time model and its sleep (gptp_time.c) run on a
+// Built twice: as the thread, and as milan-mediad -Z's loop (TALKER_BUSY).
+// The talker's own loop, the time model and its wait (gptp_time.c) run on a
 // simulated monotonic clock: the build wraps clock_gettime and clock_nanosleep.
 // A simulated PHC steps against it, with flexptpd's count, and the model
 // measures the PHC as milan-mediad's main loop does: every second, and at the
@@ -26,8 +27,7 @@
 //   a PHC that slews, so that the model finds steps flexptpd did not make: no
 //     toggle
 //
-// Each case runs at 16 phases of the 100 ms tick against the slots. Built with
-// TALKER_BUSY, the talker is the loop of milan-mediad -Z: it spins instead.
+// Each case runs at 16 phases of the 100 ms tick against the slots.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"

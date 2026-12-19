@@ -559,7 +559,7 @@ The pin must move to the upstream merge commit after #986 lands.
 `make check` starts with unit tests:
 
 - `test_gptp` and `test_clock`.
-- `test_talker_step`: the talker on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
+- `test_talker_step`: the talker, as its thread and as its loop, on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 

@@ -1102,11 +1102,27 @@ mkdir -p "$S95RUN"
 s95() { env PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" AVB_ADMIT_LOCKED=1 sh "$T/S95avb" "$@" > "$T/out" 2>&1; }
 echo AVB_LOOPS=1 >> "$T/s95.env"
 : > "$T/s95.log"
-if s95 loops-refused && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^avb-irq.sh' "$T/s95.log" | tr '\n' ';')" = "avb-irq.sh idle on;avb-irq.sh napi;" ]; then
+# only for the milan-mediad that asked, which still runs: one gone since has a successor with a say of its own
+s95 loops-refused 4194304
+if [ ! -e "$S95RUN/loops-refused" ] && ! grep -q '^avb-irq.sh' "$T/s95.log"; then ok "S95avb loops-refused from a milan-mediad that is gone: nothing placed"; else bad "S95avb loops-refused from a milan-mediad that is gone: log $(tr '\n' ';' < "$T/s95.log")"; fi
+cp "$(command -v sleep)" "$T/milan-mediad"
+"$T/milan-mediad" 60 &
+asked=$!
+while [ "$(cat "/proc/$asked/comm")" != milan-mediad ]; do sleep 0.1; done
+if s95 loops-refused "$asked" && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^avb-irq.sh' "$T/s95.log" | tr '\n' ';')" = "avb-irq.sh idle on;avb-irq.sh napi;" ]; then
 	ok "S95avb loops-refused: recorded, idle and napi run again"
 else
 	bad "S95avb loops-refused: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
 fi
+kill "$asked"
+# a daemon the start leaves has no mark of the start's lock, so its request for loops-refused waits for it
+printf '#!/bin/sh\necho "bridge $* locked=${AVB_ADMIT_LOCKED:-}" >> "%s/s95.log"\n' "$T" > "$T/sbin/milan-bridge.sh"
+chmod +x "$T/sbin/milan-bridge.sh"
+echo AVB_STACK=native >> "$T/s95.env"
+: > "$T/s95.log"
+s95 start
+sed -i '$d' "$T/s95.env"
+if grep -q '^bridge start locked=$' "$T/s95.log"; then ok "S95avb start: the bridge's daemons run without the lock's mark"; else bad "S95avb start: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"; fi
 s95 stop
 if [ ! -e "$S95RUN/loops-refused" ]; then ok "S95avb stop: the next start tries the loops again"; else bad "S95avb stop: loops-refused stays"; fi
 # what a killed milan-mediad left is put back before any placement
