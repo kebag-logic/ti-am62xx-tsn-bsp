@@ -31,6 +31,7 @@ SCRIPT = r'''#!/bin/bash
 T=$(cd "$(dirname "$0")/.." && pwd)
 echo "$1" >> "$T/log"
 env | cut -d= -f1 | sort > "$T/env-$1"
+printf %s "${MAKEOVERRIDES-}" > "$T/overrides-$1"
 case $1 in
 config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 	[ ! -e "$T/kernel-rev" ] || git -C linux checkout -q "$(cat "$T/kernel-rev")" ;;
@@ -43,6 +44,7 @@ BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
 all:
 	@echo buildroot >> $(T)/log
 	@env | cut -d= -f1 | sort > $(T)/env-buildroot
+	@printf %s "$${MAKEOVERRIDES-}" > $(T)/overrides-buildroot
 	@mkdir -p $(O)/host/bin
 	@for t in rauc mksquashfs unsquashfs mkimage dtc genimage; do \
 		if grep -qx $$t $(T)/notools 2>/dev/null; then :; \
@@ -55,8 +57,12 @@ KERNEL_STEPS = ['config', 'dtb', 'build']
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
 # What the build steps may see besides the release's inputs: make's and the shell's own, the kernel
 # recipe's BOARD, and what release.sh and the rootfs recipe give make on its command line.
-STEP_EXTRA = {'MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKE_TERMOUT', 'MAKE_TERMERR', 'BOARD', 'BR_SRC', 'BR_OUT',
-              'BR_HOST', 'BR_JOBS', 'LOADERS', 'O', 'BR2_JLEVEL', 'ROOTTAR'}
+STEP_EXTRA = {'MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKE_TERMOUT', 'MAKE_TERMERR', 'MAKEOVERRIDES', 'BOARD', 'BR_SRC',
+              'BR_OUT', 'BR_HOST', 'BR_JOBS', 'LOADERS', 'O', 'BR2_JLEVEL', 'ROOTTAR'}
+# GNU make 4.3 (Ubuntu 24.04's) exports MAKEOVERRIDES to the recipes of a make given variables on its command
+# line, as this reference to them, never a value of its own; make 4.4 does not export it. The BSP's Makefile
+# clears it for its own recipes (MAKEOVERRIDES :=), so on 4.3 only the Buildroot make's recipe holds it.
+MAKE_OVERRIDES = '${-*-command-variables-*-}'
 
 
 # the status the guard reads (release_guard.status): it shows none of these hidden changes
@@ -75,7 +81,7 @@ def commit(folder, message='c'):
 
 def caller_env(**extra):
     """The test runner's environment, less a parent make's: make check runs these tests."""
-    env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
+    env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKEOVERRIDES')}
     env.update(extra)
     return env
 
@@ -164,13 +170,15 @@ class ReleaseTests(unittest.TestCase):
                 'FLEXPTP_GPTP_OVERRIDE_SRCDIR': '/old/flexptp', 'ROOT_OVERLAY': str(self.t / 'overlay'),
                 'BR_HOST': str(self.t / 'old/host'), 'BR_OUT': str(self.t / 'old'), 'KSRC': '/old/linux',
                 'KL_MODDIR': 'none', 'KL_MODDIR_OPTIONAL': '1', 'KL_KERNEL_TREE': '/old', 'KCFLAGS': '-O0',
-                'SOURCE_DATE_EPOCH': '1', 'KL_DEVELOPER': '1', 'BR_PER_PACKAGE': '0',
+                'SOURCE_DATE_EPOCH': '1', 'KL_DEVELOPER': '1', 'BR_PER_PACKAGE': '0', 'MAKEOVERRIDES': 'BR2_CCACHE=y',
                 'PATH': f'{evil}:{os.environ["PATH"]}'}
         run, steps = self.release(env=caller_env(**junk))
         self.assertEqual(steps, CLEAN, run.stderr)
         allowed = set(release_guard.FIXED) | set(release_guard.INPUTS) | set(release_guard.SHELL) | STEP_EXTRA
         for step in ('config', 'buildroot', 'bundle'):
             self.assertLessEqual(self.seen(step), allowed, step)
+            if 'MAKEOVERRIDES' in self.seen(step):
+                self.assertEqual((self.t / f'overrides-{step}').read_text(), MAKE_OVERRIDES, step)
         [out] = self.outputs()
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
         self.assertFalse((self.t / 'old').exists())
