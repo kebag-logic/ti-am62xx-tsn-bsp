@@ -286,7 +286,7 @@ def report(events, args, out):
     pids = '' if args.pid else f', pid {", ".join(map(str, sorted(talker_pids)))}'
     print(f'anchor: {who}{pids}, on CPU {cpu}', file=out)
     waits = sorted(talker_waits(events, cpu, talker_pids, lo, hi), key=lambda w: w[1] - w[0], reverse=True)
-    # the other way a talker is late: it serves softirq (or other) work itself, inline (B1R section 3)
+    # the other way a talker is late: it serves softirq (or other) work itself, inline
     span = (lo, hi)
     inline = sorted((it for it in sweep(cpu_events, hi, [span], {}) if it.pid in talker_pids
                      and it.kind != 'thread' and it.end >= lo), key=lambda it: it.self_ns.get(span, 0), reverse=True)

@@ -55,6 +55,12 @@ build() { # build OUTNAME SOURCE_C
 build trace-skip-fake-media "$HERE/trace-skip-fake-media.c"
 build trace-skip-trigger "$HERE/trace-skip-trigger.c"
 
+# the real gzip, and whether the trace was frozen when the buffer was saved
+mkdir "$W/bin"
+printf '#!/bin/sh\ncat "%s/tracing_on" >> "%s/on-at-save"\nexec "%s" "$@"\n' "$T" "$W" "$(command -v gzip)" > "$W/bin/gzip"
+chmod +x "$W/bin/gzip"
+PATH="$W/bin:$PATH"
+
 # ------------------------------------------------------- fake tracefs ---
 
 mkdir -p "$T/options" "$T/osnoise"
@@ -156,6 +162,7 @@ begin skip
 fwpid=$!
 sh "$HERE/trace-skip.sh" skips 1 20 "$W/out" || fail "skips action failed"
 wait "$fwpid" || fail "fake writer exited non-zero"
+check "tracing_on when the buffer is saved (the trigger's)" 0 "$(cat "$W/on-at-save")"
 if [ -f "$W/out/skip-0.trace.gz" ]; then
 	gunzip -c "$W/out/skip-0.trace.gz" 2>/dev/null | grep -q fake-1 ||
 		fail "skip-0.trace.gz does not contain fake-1"

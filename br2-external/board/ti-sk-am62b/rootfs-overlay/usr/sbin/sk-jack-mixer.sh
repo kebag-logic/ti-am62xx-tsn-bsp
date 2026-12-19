@@ -11,8 +11,9 @@
 # (aic3x_init: every volume at -23.5 dB). milan-bridge.sh runs it too, as
 # AVB_JACK_SETUP (the SK's /etc/avb/avb.env: made by its post-build, bound at
 # boot by board-detect.sh), so the mixer is set whichever comes first; without
-# a card that is no failure. The codec's DACs reach HPLOUT and HPROUT, the 3.5 mm jack (k3-am625-sk-usb.dts),
-# through its HP mixers, which the driver resets to off:
+# a card that is no failure. The codec's DACs reach HPLOUT and HPROUT, the
+# 3.5 mm jack (k3-am625-sk-usb.dts), through its HP mixers, which the driver
+# resets to off:
 # DACL1 into the left HP mixer, DACR1 into the right, at 0 dB from the PCM to
 # the output stage, the output stage at 0 dB and unmuted. The control names are
 # tlv320aic3x.c's (Linux 7.3).

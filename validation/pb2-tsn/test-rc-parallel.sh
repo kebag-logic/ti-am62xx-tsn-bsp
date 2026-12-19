@@ -15,6 +15,19 @@ relocate "$overlay/etc/init.d/rcS" "$t/rcS"
 # the real board step: no device tree here, so a PocketBeagle 2 (nothing mounted)
 relocate "$overlay/usr/sbin/board-detect.sh" "$t/usr/sbin/board-detect.sh"
 relocate "$overlay/etc/init.d/S10udevd" "$t/etc/init.d/S10udevd"
+# the real frequency step, on one policy that offers the shipped frequency
+policy="$t/sys/devices/system/cpu/cpufreq/policy0"
+mkdir -p "$policy"
+echo 1400000 > "$policy/cpuinfo_max_freq"
+echo '200000 1250000 1400000' > "$policy/scaling_available_frequencies"
+relocate "$overlay/etc/init.d/S03cpufreq" "$t/S03cpufreq.real"
+cat > "$t/etc/init.d/S03cpufreq" <<'STUB'
+#!/bin/sh
+echo "S03cpufreq $*" >> "$TRACE"
+[ "S03cpufreq $*" != "${FAIL_CALL:-}" ] || exit 1
+exec "$FIXTURE/S03cpufreq.real" "$@"
+STUB
+chmod +x "$t/etc/init.d/S03cpufreq"
 mkdir -p "$t/data"
 touch "$t/data/.growrootfs.done"
 relocate "$common/etc/init.d/S99usb_gadgets" "$t/etc/init.d/S99usb_gadgets"
@@ -74,7 +87,18 @@ boot() {
 	export FAIL_CALL="${1:-}"
 	"$t/rcS"
 }
-boot
+# every script the image installs is known to rcS: one it does not know makes
+# the whole boot serial
+for script in "$overlay"/etc/init.d/S[0-9]* "$common"/etc/init.d/S[0-9]*; do
+	[ -e "$t/etc/init.d/${script##*/}" ] || [ ! -x "$script" ] || cp "$t/etc/init.d/S00hostname" "$t/etc/init.d/${script##*/}"
+done
+boot > "$t/boot.out" 2>&1 || { cat "$t/boot.out" >&2; exit 1; }
+! grep 'preserving serial order' "$t/boot.out" >&2 || exit 1
+# the frequency first: what follows is timed and placed at it
+before 'S03cpufreq start' 'bridge-provision.sh identity'
+before 'S03cpufreq start' 'tdm8-uac2.sh gadget-up'
+[ "$(grep -cFx 'S03cpufreq start' "$TRACE")" = 1 ]
+[ "$(cat "$policy/scaling_governor" "$policy/scaling_min_freq" "$policy/scaling_max_freq" | tr '\n' ' ')" = 'performance 1250000 1250000 ' ]
 before 'bridge-provision.sh network' 'avb-shaper.sh queues'
 before 'S00hostname start' 'S01syslogd start'
 queue='udevadm trigger --type=devices --action=add'

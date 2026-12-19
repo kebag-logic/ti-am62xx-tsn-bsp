@@ -22,14 +22,18 @@
 # has, at SCHED_OTHER nice AVB_NAPI_BE_NICE when AVB_NAPI_BE_PRIO is 0, the
 # default; all at SCHED_FIFO AVB_NAPI_BE_PRIO otherwise, as avb-irq.sh puts
 # them), no RPS on the port, and the security accelerator's module not loaded
-# (no other PKTDMA channel).
+# (no other PKTDMA channel). With AVB_LOOPS (milan-mediad -Z) class A's threads,
+# and the talker loop's RX flow's beside them, are only the loops' fallback, all
+# on CPU 0, and combined-napi must be on, with class A's TX channel alone served
+# by that flow; without the loops it must not be on.
 # usage: check-prio.sh [--dev eth0] [--interval 10] [--expect-class-a]
 #                      [--expect-avdecc] [--files DIR] [--self-test]
 # --files uses layout/qdisc/filters/rules/napi/params/channels/privflags.txt,
 # registers.txt (od -An -v -tu4 of ethtool raw dump), cppi_hz.txt if there
 # (CPPI_ICLK in Hz, for FIFO 7's CIR; else AVB_CPSW_CPPI_HZ or 250 MHz), dscp.txt, bql.txt (the
 # shared queue's limit_max), rps.txt (each RX queue's rps_cpus), modules.txt
-# (/proc/modules), stats-before/after.txt and irq-before/after.txt. napi rows:
+# (/proc/modules), combined.txt (the combined_napi_flows map, read with the
+# loops), stats-before/after.txt and irq-before/after.txt. napi rows:
 #   rx|tx QUEUE pid PID policy POLICY prio PRIORITY cpu CPU [nice NICE], nice required at policy 0
 # Exit 0 pass, 1 wrong state, 2 missing inputs or usage.
 
@@ -62,6 +66,14 @@ NETCTL_RX=${AVB_NETCTL_RX_FLOW:-5}
 MRP_RX=${AVB_MRP_RX_FLOW:-6}
 AVDECC_RX=${AVB_AVDECC_RX_FLOW:-4}
 INTERACTIVE_RX=${AVB_INTERACTIVE_RX_FLOW:-7}
+# with the loops (as avb-irq.sh takes them) class A's threads are on CPU 0, else
+# each on its program's CPU
+A_RX_CPU=${AVB_RX_CPU:-2}
+A_TX_CPU=${AVB_RT_CPU:-3}
+LOOP_RX=
+if [ -n "${AVB_LOOPS:-}" ] && [ "$AVB_LOOPS" != 0 ] && [ -n "${AVB_XSK-3,2}" ]; then
+	LOOP_RX=${AVB_XSK-3,2} LOOP_RX=${LOOP_RX%%,*} A_RX_CPU=0 A_TX_CPU=0
+fi
 BE_RX=1  # bulk: untagged IP and every unmatched frame (avb-prio.sh)
 BE_BQL_BYTES=${AVB_BE_BQL_BYTES:-3028}
 BE_PRIOMAP="2 1 2 2 2 2 0 2 2 2 2 2 2 2 2 2"
@@ -345,17 +357,20 @@ judge() { # <dir>
 			exit bad
 		}' "$d/irq-before.txt" "$d/irq-after.txt" || bad=1
 	# every NAPI thread at its role's SCHED_FIFO priority, and no two roles on
-	# one CPU at the same priority: strict, never round robin or first come.
+	# one CPU at the same priority: strict, never round robin or first come
+	# (class A's own threads may share one, under the loops).
 	# The best effort (bulk on BE_RX, the rest unused) under every SCHED_FIFO
 	# thread: with AVB_NAPI_BE_PRIO 0 time-shared at nice BE_NICE, as
 	# avb-irq.sh puts it
 	awk -v a="$A_RX" -v hi="$NAPI_PRIO" -v netctl="$NETCTL_RX" -v gp="$NETCTL_NAPI_PRIO" -v mrpf="$MRP_RX" \
 	    -v mrp="$MRP_NAPI_PRIO" -v avdecc="$AVDECC_RX" -v mid="$AVDECC_NAPI_PRIO" -v inter="$INTERACTIVE_RX" \
 	    -v ip="$INTERACTIVE_PRIO" -v be="$BE_RX" -v lo="$BE_NAPI_PRIO" -v gptx="$NETCTL_TX_PRIO" \
-	    -v mrptx="$MRP_TX_PRIO" -v avtx="$AVDECC_TX_PRIO" -v benice="$BE_NICE" -v atx="$A_TX_PRIO" '
+	    -v mrptx="$MRP_TX_PRIO" -v avtx="$AVDECC_TX_PRIO" -v benice="$BE_NICE" -v atx="$A_TX_PRIO" \
+	    -v arxcpu="$A_RX_CPU" -v atxcpu="$A_TX_CPU" -v loop="$LOOP_RX" '
 		$1 == "rx" { flow = $2
 			want = lo; role = "best effort, unused"; cpu = 0
-			if (flow == a) { want = hi; role = "class A"; cpu = 2 }
+			if (flow == a) { want = hi; role = "class A"; cpu = arxcpu }
+			else if (loop != "" && flow == loop) { want = hi; role = "class A talker loop" }
 			else if (flow == netctl) { want = gp; role = "gPTP" }
 			else if (flow == mrpf) { want = mrp; role = "MRP" }
 			else if (flow == avdecc) { want = mid; role = "ATDECC" }
@@ -364,7 +379,7 @@ judge() { # <dir>
 		}
 		$1 == "tx" { flow = $2
 			want = -1; role = "unused"; cpu = 0
-			if (flow == 3) { want = atx; role = "class A"; cpu = 1 }
+			if (flow == 3) { want = atx; role = "class A"; cpu = atxcpu }
 			else if (flow == 2) { want = gptx; role = "gPTP" }
 			else if (flow == 1) { want = mrptx; role = "MRP" }
 			else if (flow == 0) { want = avtx; role = "ATDECC/MAAP and best effort" }
@@ -375,9 +390,9 @@ judge() { # <dir>
 			ok = ok && $10 == cpu && flow ~ ($1 == "rx" ? "^[0-7]$" : "^[0-3]$") && !(($1, flow) in present)
 			present[$1, flow] = 1; n[$1]++
 			if ($6 == 1 && !(lo > 0 && want == lo)) {  # best effort shares its one tier
-				if (($10, $8) in tier) {
+				if ((($10, $8) in tier) && !(role ~ /^class A/ && shared[$10, $8] ~ /^class A/)) {
 					printf "CPU: %s %s shares SCHED_FIFO %s on CPU %s with %s WRONG\n", $1, flow, $8, $10, tier[$10, $8]; bad = 1 }
-				tier[$10, $8] = $1 " " flow }
+				tier[$10, $8] = $1 " " flow; shared[$10, $8] = role }
 			printf "CPU: %s %s (%s) NAPI pid %s policy %s priority %s%s cpu %s (want %s cpu %d)%s\n", toupper($1), \
 				flow, role, $4, $6, $8, $11 == "nice" ? " nice " $12 : "", $10, w, cpu, ok ? "" : " WRONG"
 			if (!ok) bad = 1 }
@@ -413,6 +428,19 @@ judge() { # <dir>
 	fi
 	if ! grep -Eq '^dma-bus-levels[[:space:]]*:[[:space:]]*on$' "$d/privflags.txt"; then
 		echo "kernel: dma-bus-levels must be on (ethcap 0030, the device tree) WRONG"; bad=1
+	fi
+	combined=$(sed -n 's/^combined-napi[[:space:]]*:[[:space:]]*//p' "$d/privflags.txt")
+	if [ -n "$LOOP_RX" ]; then
+		map=$(cat "$d/combined.txt" 2>/dev/null)
+		if [ "$combined" = on ] && printf '%s\n' "$map" | awk -F, -v f="$LOOP_RX" '
+			{ for (c = 1; c <= NF; c++) if ($c != (c == 4 ? f : -1)) exit 1; n = NF } END { exit n < 4 }'; then
+			echo "kernel: combined-napi on, TX channel 3 alone served by RX flow $LOOP_RX's NAPI (the talker loop's)"
+		else
+			echo "kernel: combined-napi ${combined:-not offered}, map ${map:-none}: want on, with TX channel 3 alone" \
+				"served by RX flow $LOOP_RX, as milan-mediad's loops set it WRONG"; bad=1
+		fi
+	elif [ "$combined" = on ]; then
+		echo "kernel: combined-napi must be off without milan-mediad's loops WRONG"; bad=1
 	fi
 	# every bin at reset is BOARD-CHECK B5's bench arm, never the service
 	if ! grep -Eq '^tx-dma-bins-reset[[:space:]]*:[[:space:]]*off$' "$d/privflags.txt"; then
@@ -468,7 +496,37 @@ self_test() {
 		if [ "$r" -eq "$w" ]; then echo "check-prio self-test: prio-$s -> exit $r ok"
 		else echo "check-prio self-test: prio-$s -> exit $r, want $w WRONG"; rc=1; fi
 	done
+	loops_self_test
 	exit "$rc"
+}
+
+# The loops' layout and its faults, made from samples/prio-q8-pass.
+loops_self_test() {
+	T=$(mktemp -d "${TMPDIR:-/tmp}/check-prio.XXXXXX") || exit 2
+	trap 'rm -rf "$T"' EXIT
+	for c in loops:0 loops-xsk-empty:0 loops-zero:0 loops-flag-off:1 loops-map:1 loops-thread-be:1 loops-cpu:1 noloops-flag:1; do
+		s=${c%:*}; w=${c#*:}
+		d=$T/$s
+		cp -r "$HERE/samples/prio-q8-pass" "$d"
+		echo "combined-napi     : on" >> "$d/privflags.txt"
+		echo "-1,-1,-1,3,-1,-1,-1,-1" > "$d/combined.txt"
+		sed -i -E -e '/^(rx 2|tx 3) /s/ cpu [0-9]+/ cpu 0/' \
+			-e '/^rx 3 /s/ policy .*/ policy 1 prio 68 cpu 0 nice 0/' "$d/napi.txt"
+		echo "AVB_LOOPS=1 AVB_XSK=3,2" > "$d/avb.env"
+		case "$s" in
+		loops-xsk-empty) cp -r "$HERE/samples/prio-q8-pass/." "$d"; echo "AVB_LOOPS=1 AVB_XSK=" > "$d/avb.env" ;;
+		loops-zero) cp -r "$HERE/samples/prio-q8-pass/." "$d"; echo "AVB_LOOPS=0" > "$d/avb.env" ;;
+		loops-flag-off) sed -i 's/^\(combined-napi .*\)on$/\1off/' "$d/privflags.txt" ;;
+		loops-map) echo "4,6,5,2,-1,-1,-1,-1" > "$d/combined.txt" ;;
+		loops-thread-be) sed -i '/^rx 3 /s/ policy .*/ policy 0 prio 0 cpu 0 nice 19/' "$d/napi.txt" ;;
+		loops-cpu) sed -i '/^tx 3 /s/ cpu 0/ cpu 3/' "$d/napi.txt" ;;
+		noloops-flag) cp "$HERE/samples/prio-q8-pass/napi.txt" "$d"; : > "$d/avb.env" ;;
+		esac
+		AVB_ENV=$d/avb.env sh "$SELF" --files "$d" --expect-class-a --expect-avdecc >/dev/null 2>&1
+		r=$?
+		if [ "$r" -eq "$w" ]; then echo "check-prio self-test: $s -> exit $r ok"
+		else echo "check-prio self-test: $s -> exit $r, want $w WRONG"; rc=1; fi
+	done
 }
 
 while [ $# -gt 0 ]; do
@@ -494,6 +552,10 @@ if [ -n "$FILES" ]; then
 	exit $?
 fi
 
+# the loops did not start (S95avb loops-refused): the threads' layout
+if [ -e "${AVB_RUN_DIR:-/run/avb}/loops-refused" ]; then
+	LOOP_RX= A_RX_CPU=${AVB_RX_CPU:-2} A_TX_CPU=${AVB_RT_CPU:-3}
+fi
 for t in tc ethtool od milan-napi avb-shaper.sh; do
 	command -v "$t" >/dev/null 2>&1 || { echo "check-prio: $t missing" >&2; exit 2; }
 done
@@ -509,6 +571,7 @@ AVB_INTERFACE="$DEV" avb-irq.sh readback > "$T/napi.txt"
 params=/sys/module/ti_am65_cpsw_nuss/parameters
 echo "$(cat "$params/rx_flows") $(cat "$params/zc_rx_flows") $(cat "$params/dscp_map") $(cat "$params/q8_layout")" \
 	> "$T/params.txt"
+cat "$params/combined_napi_flows" > "$T/combined.txt" 2>/dev/null
 cat "/sys/class/net/$DEV/queues/tx-0/byte_queue_limits/limit_max" > "$T/bql.txt" 2>/dev/null
 cat "/sys/class/net/$DEV"/queues/rx-*/rps_cpus > "$T/rps.txt" 2>/dev/null
 cat /proc/modules > "$T/modules.txt"

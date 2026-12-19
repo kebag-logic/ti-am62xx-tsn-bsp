@@ -73,7 +73,7 @@
 #   and without AVB_LOOPS that flow at FIFO 68 FAIL (an earlier boot loop:
 #   milan-mediad raised it, the plan wants the best effort); combined-napi
 #   off, on with class A's channel by the talker's flow (ok), on with another
-#   map (FAIL); the layout refused with AVB_XSK empty, not a number, out of
+#   map or without the loops (FAIL); the layout refused with AVB_XSK not a number, out of
 #   range or another role's queue; AVB_XSK alone (no AVB_LOOPS) changes
 #   nothing.
 # - S95avb start stops (no gPTP, no stack) when napi fails.
@@ -984,6 +984,21 @@ if run readback && ! grep -q 'unresolved\|order:' "$T/out" &&
 else
 	bad "AVB_LOOPS readback: exit $?, output: $(out)"
 fi
+if run check 0 && grep -q "TX channel 3 (class A): pid $(txpid 3) on CPU 0, .* a loop's fallback, want CPU 0 SCHED_FIFO 68: PASS" "$T/out" &&
+	grep -q "RX flow 3 (the talker loop): pid 603 on CPU 0, .* SCHED_FIFO 68: PASS" "$T/out" &&
+	grep -q "RX flow 2 (AVTP, the listener loop): pid 602 on CPU 0, .* SCHED_FIFO 68: PASS" "$T/out" &&
+	! grep -q 'cross-checked\|no class A traffic' "$T/out"; then
+	ok "AVB_LOOPS check: the three fallback threads on CPU 0, no wakes ranked"
+else
+	bad "AVB_LOOPS check: exit $?, output: $(out)"
+fi
+"$T/taskset" -pc 1 "$(txpid 3)" > /dev/null
+if ! run check 0 && grep -q "TX channel 3 (class A): pid $(txpid 3) on CPU 1, .*: FAIL" "$T/out"; then
+	ok "AVB_LOOPS check: class A's TX thread on a loop's side of the CPUs fails"
+else
+	bad "AVB_LOOPS check, TX thread moved: exit $?, output: $(out)"
+fi
+"$T/taskset" -pc 0 "$(txpid 3)" > /dev/null
 echo "4,6,5,2,-1,-1,-1,-1" > "$MAPF"
 verify_fails "combined-napi on with a map other than the talker loop's (TX0 by RX flow 4, ...)" \
 	"combined-napi 4,6,5,2,-1,-1,-1,-1: tx 0 served by rx 4's NAPI, not class A's tx 3 by the talker loop's rx 3 (AVB_XSK)"
@@ -1000,6 +1015,11 @@ run napi
 "$T/chrt" -f -p 68 603
 verify_fails "no AVB_LOOPS, RX flow 3 raised to FIFO 68 by another owner (the late port check)" \
 	"FAIL  eth0 rx 3 NAPI 522 (best effort) pid 603: SCHED_FIFO prio 68 nice 19 CPU 0 cgroup /; want SCHED_OTHER nice 19 CPU 0"
+# combined-napi left on by a killed milan-mediad, and no loops
+loops_tree on -1,-1,-1,3,-1,-1,-1,-1
+run napi
+verify_fails "no AVB_LOOPS, combined-napi left on: TX3's thread does not serve it" \
+	"combined-napi -1,-1,-1,3,-1,-1,-1,-1: tx 3 served by rx 3's NAPI, and no loops run"
 # AVB_XSK alone (no AVB_LOOPS): the layout as without it
 loops_tree
 envwith AVB_NAPI_TX_CHANNEL=3
@@ -1012,6 +1032,24 @@ if run napi && [ "$(state)" = "$plain" ] && run napi-verify && ! grep -q 'combin
 else
 	bad "AVB_XSK without AVB_LOOPS: state $(state), want $plain, output: $(out)"
 fi
+# the loops set but not run: 0, no AF_XDP, or milan-mediad could not start them
+not_run() { # <label> <VAR=value> ...: the layout without the loops
+	label=$1
+	shift
+	loops_tree
+	envwith "$@"
+	if run napi && [ "$(state)" = "$plain" ] && run napi-verify && ! grep -q 'combined-napi\|talker loop' "$T/out"; then
+		ok "AVB_LOOPS $label: the same placement as without it"
+	else
+		bad "AVB_LOOPS $label: state $(state), want $plain, output: $(out)"
+	fi
+}
+not_run "0" AVB_LOOPS=0 AVB_XSK=3,2 AVB_NAPI_TX_CHANNEL=3
+not_run "with AVB_XSK empty (no AF_XDP)" AVB_LOOPS=1 AVB_XSK= AVB_NAPI_TX_CHANNEL=3
+mkdir -p "$T/run"
+: > "$T/run/loops-refused"
+not_run "after loops-refused" AVB_LOOPS=1 AVB_XSK=3,2 AVB_NAPI_TX_CHANNEL=3
+rm "$T/run/loops-refused"
 # AVB_XSK unset: milan-bridge.sh's 3,2
 loops_tree
 envwith AVB_LOOPS=1 AVB_NAPI_TX_CHANNEL=3
@@ -1021,8 +1059,6 @@ else
 	bad "AVB_LOOPS, AVB_XSK unset: exit $?, state $(state), output: $(out)"
 fi
 loops_tree
-layout_fails "AVB_LOOPS with AVB_XSK empty" "rx talker loop: no queue (AVB_XSK empty), a role AVB_LOOPS needs" \
-	AVB_LOOPS=1 AVB_XSK= AVB_NAPI_TX_CHANNEL=3
 layout_fails "AVB_LOOPS, AVB_XSK not a number" 'rx talker loop: AVB_XSK="x,..." is no queue number' \
 	AVB_LOOPS=1 AVB_XSK=x,2 AVB_NAPI_TX_CHANNEL=3
 layout_fails "AVB_LOOPS, AVB_XSK past the RX flows" "rx talker loop: AVB_XSK=9,..., but eth0 has 8 rx queues" \
@@ -1059,6 +1095,33 @@ if env PATH="$T/sbin:$PATH" sh "$T/S95avb" start > "$T/out" 2>&1 && grep -q '^av
 else
 	bad "S95avb start with napi holding: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
 fi
+# the loops refused while the stack runs: the NAPI threads placed again for
+# the threads, the idle CPUs too, until a stop
+S95RUN=$T/s95run
+mkdir -p "$S95RUN"
+s95() { env PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" AVB_ADMIT_LOCKED=1 sh "$T/S95avb" "$@" > "$T/out" 2>&1; }
+echo AVB_LOOPS=1 >> "$T/s95.env"
+: > "$T/s95.log"
+if s95 loops-refused && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^avb-irq.sh' "$T/s95.log" | tr '\n' ';')" = "avb-irq.sh idle on;avb-irq.sh napi;" ]; then
+	ok "S95avb loops-refused: recorded, idle and napi run again"
+else
+	bad "S95avb loops-refused: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
+fi
+s95 stop
+if [ ! -e "$S95RUN/loops-refused" ]; then ok "S95avb stop: the next start tries the loops again"; else bad "S95avb stop: loops-refused stays"; fi
+# what a killed milan-mediad left is put back before any placement
+printf '#!/bin/sh\necho "bridge $*" >> "%s/s95.log"\n' "$T" > "$T/sbin/milan-bridge.sh"
+chmod +x "$T/sbin/milan-bridge.sh"
+: > "$S95RUN/loops-undo"
+: > "$T/s95.log"
+rm -f "$T/avb.boot"
+s95 start
+undo=$(grep -n '^bridge undo$' "$T/s95.log" | cut -d: -f1)
+first=$(grep -n '^avb-irq.sh' "$T/s95.log" | head -1 | cut -d: -f1)
+if [ -n "$undo" ] && [ -n "$first" ] && [ "$undo" -lt "$first" ]; then ok "S95avb start with a killed run's record: undone before the placement"
+else bad "S95avb start with loops-undo: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"; fi
+rm "$S95RUN/loops-undo" "$T/sbin/milan-bridge.sh"
+sed -i '$d' "$T/s95.env"
 echo 1 > "$T/pin-rc"
 : > "$T/s95.log"
 if ! env PATH="$T/sbin:$PATH" sh "$T/S95avb" start > "$T/out" 2>&1 && grep -q '^avb-irq.sh pin$' "$T/s95.log" && ! grep -q '^avb-shaper.sh\|^avb-gptp.sh\|^avb-irq.sh napi' "$T/s95.log" &&
@@ -1079,7 +1142,9 @@ idles() { # <env file> <on|off> <wanted content> <what>
 printf '%s\n' AVB_LOOPS=1 AVB_RT_CPU=3 AVB_RX_CPU=2 AVB_PLAYOUT_CPU=1 > "$T/idle.env"
 printf '%s\n' AVB_LOOPS=0 > "$T/idle0.env"
 echo > "$IDLE"
+printf '%s\n' AVB_LOOPS=1 AVB_XSK= > "$T/idlex.env"
 idles "$T/idle.env" on 3,2,1 "the loops on"
+idles "$T/idlex.env" on "" "AVB_XSK empty"
 idles "$T/idle.env" off "" "the loops on"
 echo 1-3 > "$IDLE"
 idles "$T/idle0.env" on "" "AVB_LOOPS=0"
