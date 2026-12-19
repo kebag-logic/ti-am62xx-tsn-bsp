@@ -36,7 +36,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
 - A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
 - MAAP takes PDUs from the all-zero source address as a peer's (IEEE 1722-2016 Annex B). They were dropped, so a range such a peer held could be claimed over it.
-- After a MAAP conflict, a Talker waits 29.7 s, not 29.5 s. If still wanted at its new address, the wire gap is 29.4 to 30 s.
+- After a MAAP conflict, a Talker waits 29.7 s, not 29.5 s. If still wanted at its new address, the wire gap is 29.39 to 30 s.
 
 ### Boot
 

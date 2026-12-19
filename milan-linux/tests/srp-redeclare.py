@@ -5,8 +5,7 @@
 # Reads wire traffic and daemon state; writes receipts and reports checks.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""srp-redeclare.py - a declared Talker whose destination MAAP takes away is declared again 29.15 to 30 s after its
-Leave.
+"""srp-redeclare.py - a Talker whose destination MAAP takes away is declared again 29.15 to 30 s after its Leave.
 
 The peer plays the other end of the link: it probes STREAM_OUTPUT 0, so the entity declares its Talker Advertise
 on MAAP base + 0, then announces the entity's MAAP range from a MAC that wins IEEE 1722-2016 B.3.6.4 compare_MAC.

@@ -6,15 +6,20 @@
 // the firmware's own srp_mbx.c as the board builds it:
 //
 //   bounds  the hold-off is 29.7 s; with this build's spread (a JoinTime and
-//           THE TRANSMIT's MRPDU, CTRL_LOOP_TX_MS), the gap on the wire stays
-//           between 29.4 s and two longest LeaveAll periods, 30 s, and over
+//           THE TRANSMIT's MRPDU, CTRL_LOOP_TX_MS) and the count's first
+//           centisecond, which can be short, the gap on the wire stays over
+//           29.39 s, at or under two longest LeaveAll periods, 30 s, and over
 //           two LeaveAllTime periods (IEEE 802.1Q-2018 35.2.2.8);
-//   count   on lwSRP and the mailbox model, with every MAD_Join and MAD_Leave
-//           request srp_mbx.c makes seen on its way to lwSRP: a destination
-//           change has lwSRP take the source's Leave and loads the count with
-//           the hold-off in the same step; the count falls one a centisecond,
-//           no Join of the source succeeds while it is above zero, and the
-//           next one carries the StreamID and the new destination.
+//   count   on lwSRP and the mailbox model, at each of the ten phases of the
+//           destination change against the centisecond tick, with every
+//           MAD_Join and MAD_Leave request srp_mbx.c makes seen on its way to
+//           lwSRP: a destination change has lwSRP take the source's Leave and
+//           loads the count with the hold-off in the same step (one down if
+//           that step holds a tick); the count falls one a centisecond and
+//           reaches zero 29.69 to 29.7 s after the Leave (the step that takes
+//           it, then 2969 or 2970 ticks), no Join of the source succeeds
+//           while it is above zero, and the next one carries the StreamID and
+//           the new destination.
 //
 // Exit 0 = pass, 1 = fail.
 #include <stdio.h>
@@ -149,15 +154,17 @@ static bool step(void)
 static void bounds(void)
 {
 	const unsigned hold = SRP_REDECLARE_CS, spread = SRP_REDECLARE_SPREAD_CS;
-	CHECK(hold == 2970u, "the hold-off is %u cs, 29.7 s", hold);
+	CHECK(hold == 2970u, "the hold-off is %u cs, 2970 (29.7 s) wanted", hold);
 	CHECK(spread == SRP_JOIN_CS + (CTRL_LOOP_TX_MS + 9u) / 10u && spread == 27u,
-	      "this build's spread is %u cs: JoinTime %u cs and THE TRANSMIT %u ms", spread, (unsigned)SRP_JOIN_CS,
-	      (unsigned)CTRL_LOOP_TX_MS);
+	      "this build's spread is %u cs, 27 at (1, 5, 5): JoinTime %u cs and THE TRANSMIT %u ms", spread,
+	      (unsigned)SRP_JOIN_CS, (unsigned)CTRL_LOOP_TX_MS);
 	CHECK(hold + spread <= 2u * SRP_LEAVEALL_LONGEST_CS,
 	      "the longest gap on the wire, %u cs, is at most two longest LeaveAll periods, %u cs", hold + spread,
 	      2u * SRP_LEAVEALL_LONGEST_CS);
-	CHECK(hold - spread >= 2940u, "the shortest gap on the wire, %u cs, is at least 29.4 s", hold - spread);
-	CHECK(hold - spread >= 2u * SRP_LEAVEALL_CS,
+	CHECK(hold - 1u - spread >= SRP_REDECLARE_FLOOR_CS,
+	      "the shortest gap on the wire, over %u cs (the count's first centisecond can be short), is over %u cs",
+	      hold - 1u - spread, (unsigned)SRP_REDECLARE_FLOOR_CS);
+	CHECK(hold - 1u - spread >= 2u * SRP_LEAVEALL_CS,
 	      "the shortest gap is at least two LeaveAllTime periods, %u cs (802.1Q 35.2.2.8)", 2u * SRP_LEAVEALL_CS);
 }
 
@@ -198,14 +205,18 @@ static bool open_adapter(void)
 	return settle();
 }
 
-static void count(void)
+// phase: the milliseconds after the first 400 that the destination change comes, so each of the ten phases
+// against the centisecond tick is run
+static void count(unsigned phase)
 {
+	n_taken = 0;
+	printf("phase %u ms\n", phase);
 	if (!open_adapter()) {
 		CHECK(false, "the adapter opens on lwSRP and the mailbox model");
 		return;
 	}
 	bool ok = srp_mbx_gate(&adapter, 0u, 1u, BASE_A);
-	for (unsigned ms = 0; ok && ms < 400u; ++ms) {
+	for (unsigned ms = 0; ok && ms < 400u + phase; ++ms) {
 		ok = step();
 	}
 	unsigned at = 0;
@@ -223,8 +234,10 @@ static void count(void)
 	const unsigned loaded = adapter.held_cs[0];
 	at = before;
 	const struct request *leave = next_taken(&at, false);
-	// (lwSRP finds the Talker it leaves by its type and StreamID)
-	CHECK(ok && leave && leave->ms == loaded_ms && loaded == SRP_REDECLARE_CS && next_taken(&at, false) == NULL,
+	// (lwSRP finds the Talker it leaves by its type and StreamID; the step that takes the Leave may also hold a
+	// centisecond tick, and the count is then one down already)
+	CHECK(ok && leave && leave->ms == loaded_ms && loaded + 1u >= SRP_REDECLARE_CS && loaded <= SRP_REDECLARE_CS &&
+		      next_taken(&at, false) == NULL,
 	      "lwSRP takes one Leave of source 0 and the count loads %u cs in the same step (%u ms)", loaded, loaded_ms);
 	// one centisecond at a time to zero
 	unsigned last = loaded, falls = 0, ms = 0, uneven = 0;
@@ -237,10 +250,11 @@ static void count(void)
 			last = now;
 		}
 	}
-	const unsigned zero_ms = now_ms;
-	CHECK(ok && falls == SRP_REDECLARE_CS && uneven == 0u && ms > 10u * (SRP_REDECLARE_CS - 1u) &&
-		      ms <= 10u * SRP_REDECLARE_CS,
-	      "the count falls %u times, one a centisecond, in %u ms", falls, ms);
+	const unsigned zero_ms = now_ms, held_ms = leave ? zero_ms - leave->ms : 0u;
+	CHECK(ok && leave && falls + (SRP_REDECLARE_CS - loaded) == SRP_REDECLARE_CS && uneven == 0u &&
+		      held_ms >= 10u * (SRP_REDECLARE_CS - 1u) && held_ms < 10u * SRP_REDECLARE_CS,
+	      "the count falls %u times after its load, one a centisecond, and reaches zero %u ms after the Leave's step",
+	      falls, held_ms);
 	at = before;
 	const struct request *join = next_taken(&at, true);
 	CHECK(join == NULL || join->ms >= zero_ms,
@@ -264,7 +278,9 @@ static void count(void)
 int main(void)
 {
 	bounds();
-	count();
+	for (unsigned phase = 0; phase < 10u; ++phase) {
+		count(phase);
+	}
 	printf("test_srp_holdoff: %s\n", holdoff_failed ? "FAIL" : "PASS");
 	return holdoff_failed != 0;
 }

@@ -746,12 +746,14 @@ check: check-aecp-snapshot
 
 # a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
 # gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
-# srp_mbx.c as built here, which the test includes: srp_mbx.c and the headers that set the hold-off and the spread
-# are prerequisites of their own
+# srp_mbx.c as built here; the test includes srp_mbx.c, so it and the headers that set the hold-off and the spread
+# are prerequisites, and without a tree they print the hint to fetch one
 HOLDOFF_OBJS := $(addprefix $(O)/fw/,mbx.o ctrl_loop.o ctrl_pool.o ctrl_debug.o shlan_port.o mbx_model.o) $(LWSRP_OBJS)
 $(O)/test_srp_holdoff: tests/test_srp_holdoff.c $(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h \
 		$(CTRL)/host/ctrl_loop_host.h $(HOLDOFF_OBJS) $(GEN) | $(CTRL)/mbx/mbx.c
 	$(CC) $(FW_CFLAGS) $(LDFLAGS) -o $@ tests/test_srp_holdoff.c $(HOLDOFF_OBJS)
+
+$(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h $(CTRL)/host/ctrl_loop_host.h: | $(CTRL)/mbx/mbx.c
 
 check-srp-holdoff: $(O)/test_srp_holdoff
 	$(O)/test_srp_holdoff
