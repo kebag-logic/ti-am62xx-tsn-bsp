@@ -4,14 +4,15 @@
 // cluster_names.h - the AUDIO_CLUSTERs' object_names in a file, for the USB
 // gadget's channel names.
 //
-// listener.c and talker.c route cluster c (0..7) of stream port p to the USB
-// host's channel 8p + c + 1 of its direction. The model's other clusters carry
-// no USB channel: on every stream port the stream-port loopback's two after
-// those eight ("Loopback In 01", "Loopback In 02" on a STREAM_PORT_INPUT,
-// "Loopback Out 01", "Loopback Out 02" on a STREAM_PORT_OUTPUT,
+// listener.c and talker.c route cluster c (0..31) of the one stream port of
+// a direction to the USB host's channel c + 1 of that direction (the port's
+// run, datapath.h milan_dp_map usb_run). The model's other clusters carry no
+// USB channel: the stream-port loopback's two, each port's last
+// ("Loopback In 01", "Loopback In 02" on the STREAM_PORT_INPUT,
+// "Loopback Out 01", "Loopback Out 02" on the STREAM_PORT_OUTPUT,
 // TDM8_CHANNEL_NAMES_PORT_CHANNELS and TDM8_CHANNEL_NAMES_PORT_EXTRA), and on
-// the SK-AM62B-P1 the jack's two among the last input port's
-// (TDM8_CHANNEL_NAMES_EXTRA_INPUTS) and its microphone among the last output
+// the SK-AM62B-P1 the jack's two among the input port's
+// (TDM8_CHANNEL_NAMES_EXTRA_INPUTS) and its microphone among the output
 // port's (TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS). tdm8-uac2.sh names the USB
 // channels from this file when it builds the gadget at boot and passes over
 // those, so a host shows the names the entity serves, a controller's SET_NAME
@@ -33,9 +34,9 @@
 
 #include <stdint.h>
 
-// AUDIO_CLUSTERs at most: 8 STREAM_PORTs (4 each way) of up to 16 clusters.
-// The models have 80 (PocketBeagle 2: 64 and the loopback's two on each of the
-// 8 ports) and 83 (SK-AM62B-P1: the jack's three more). Not the shape's
+// AUDIO_CLUSTERs at most. The models have one STREAM_PORT each way: 68
+// (PocketBeagle 2: 32 and the loopback's two each way) and 71 (SK-AM62B-P1:
+// the jack's three more). Not the shape's
 // AECP_ENTITY_KEY_CLUSTERS: that counts a STREAM_PORT_INPUT's clusters only,
 // the map keys, and an output port's added clusters would be cut from the
 // file. milan-ctrld refuses to build for a model with more names than this.

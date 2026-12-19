@@ -86,6 +86,7 @@
 #include "cbs_qdisc.h"
 #include "ctrl_app_aecp.h"
 #include "datapath.h"
+#include "default_run.h"
 #include "entity_conf.h"
 #include "identify.h"
 #include "media.h"
@@ -219,10 +220,8 @@ static struct aecp_face face;
 static struct ctrl_app_aecp bridge;
 static struct aecp_nvm state;
 static struct acmp_nvm binding;
-// binding's port as the restore sees it: a saved entity_name that is a former
-// factory default is refused, so the model's default stands (model_update.h)
+// binding's port as the restore sees it, with the cluster names latched
 static struct nvm_state restore_port;
-static bool former_name;
 
 _Static_assert(CTRL_SRP_SOURCES <= ACMP_MAX_SOURCES && CTRL_SRP_SINKS <= ACMP_MAX_SINKS,
 	       "the generated stream counts fit ACMP");
@@ -758,69 +757,60 @@ static uint16_t port_clusters(uint16_t type, unsigned index)
 	return 0;
 }
 
-// Its base_cluster, the AUDIO_CLUSTER index of its first cluster
-static uint16_t port_base_cluster(uint16_t type, unsigned index)
+// A port's run of USB channels (datapath.h milan_dp_map usb_run): the clusters
+// its reset set, the model's default map, names, as default_run.h checks them.
+// A model whose reset set is anything else has no USB run milan-mediad could
+// follow: -1, and milan-ctrld does not start.
+_Static_assert(MILAN_DP_MAP_ROWS <= DEFAULT_RUN_MAX, "default_run takes a whole map");
+static int usb_run(const struct aecp_map *m)
 {
-	for (size_t k = 0; k < AECP_ENTITY_DESCRIPTORS; ++k) {
-		const struct aecp_descriptor *d = &descriptors[k];
-		if (d->configuration == aecp.core.configuration && d->type == type && d->index == index &&
-		    d->length >= 16u) {
-			return (uint16_t)(d->value[14] << 8 | d->value[15]);
-		}
-	}
-	return 0;
-}
-
-// Which of the loopback's channels cluster offset `cluster` of an input
-// port's map is, "Loopback In 01" 0 and "Loopback In 02" 1: the port's last
-// two clusters, past its stream's run (the map's reset set); -1 for another
-static int loop_in(const struct aecp_map *m, unsigned cluster)
-{
-	const unsigned n = port_clusters(STREAM_PORT_INPUT, m->index);
-	if (n < m->default_count + MILAN_DP_LOOPBACK_CLUSTERS || cluster >= n || cluster < n - MILAN_DP_LOOPBACK_CLUSTERS) {
+	uint16_t rows[MILAN_DP_MAP_ROWS][4];
+	const size_t run = m->default_count;
+	if (run > MILAN_DP_MAP_ROWS) {
 		return -1;
 	}
-	return (int)(cluster - (n - MILAN_DP_LOOPBACK_CLUSTERS));
+	for (size_t r = 0; r < run; ++r) {
+		const struct aecp_mapping *x = &m->defaults[r];
+		rows[r][0] = x->stream;
+		rows[r][1] = x->channel;
+		rows[r][2] = x->cluster;
+		rows[r][3] = x->cluster_channel;
+	}
+	// each stream's channels in its default format, the one the default rows go with (an AAF format's
+	// channels_per_frame, IEEE 1722-2016 7.2; none in any other, CRF's): the port's direction's STREAM_INPUTs
+	// or STREAM_OUTPUTs. Not the current format: a controller's narrower one changes no USB run.
+	const uint16_t stream_type = m->type == STREAM_PORT_INPUT ? 5u : 6u;
+	const size_t streams = m->type == STREAM_PORT_INPUT ? CTRL_AEM_STREAM_INPUTS : CTRL_AEM_STREAM_OUTPUTS;
+	uint16_t widths[AECP_FAR_STREAMS] = {0};
+	for (size_t s = 0; s < streams; ++s) {
+		for (size_t k = 0; k < AECP_ENTITY_DESCRIPTORS; ++k) {
+			const struct aecp_descriptor *d = &descriptors[k];
+			if (d->configuration == aecp.core.configuration && d->type == stream_type && d->index == s &&
+			    d->length >= 82u) {
+				const uint8_t *f = d->defaults + 74u;
+				widths[s] = f[0] == 0x02u ? (uint16_t)(f[4] << 2 | f[5] >> 6) : 0u;
+			}
+		}
+	}
+	return default_run(rows, run, port_clusters(m->type, m->index), widths, streams);
 }
 
-// The loopback's channel has one source (loopback.h): every STREAM_PORT_INPUT
-// has a "Loopback In 01" and a "Loopback In 02", and all of them feed the one
-// pair. A mapping onto one whose channel another input port's map already
-// feeds is refused, as the core refuses a second source for a cluster channel
-// of one port (aecp_maps.c: BAD_ARGUMENTS, no map changed; Milan v1.2
-// 5.4.2.27). The other port's row is removed first, or that port's cluster
-// used. Asked for each mapping of an ADD_AUDIO_MAPPINGS as it is validated
-// (aecp_far.h add_allowed), and only then: the saved maps are restored by the
-// core (aecp_map_restore) without it. This milan-ctrld never saves two ports
-// on one Loopback In; should a journal hold them anyway, the listener takes
-// the first in port order (listener.c routes) and the other plays nothing.
-static bool loop_in_free(uint16_t type, uint16_t index, const struct milan_dp_mapping *row)
+// Each dynamic map's USB run (usb_run), found once at boot before the saved
+// state is restored: a property of the model's default map and formats, never
+// of the current ones, so copy_maps only reads it. -1 for another configuration.
+static int map_runs[AECP_ENTITY_MAPS];
+
+// Whether every dynamic map of this configuration has a USB run, kept in map_runs
+static bool usb_runs(void)
 {
-	if (type != STREAM_PORT_INPUT) {
-		return true;
-	}
-	int k = -1;
-	for (unsigned n = 0; n < AECP_ENTITY_MAPS; ++n) {
-		const struct aecp_map *m = &maps[n];
-		if (m->type == type && m->index == index && m->configuration == aecp.core.configuration) {
-			k = loop_in(m, row->cluster);
-		}
-	}
-	if (k < 0) {
-		return true;
-	}
-	for (unsigned n = 0; n < AECP_ENTITY_MAPS; ++n) {
-		const struct aecp_map *m = &maps[n];
-		if (m->type != type || m->index == index || m->configuration != aecp.core.configuration) {
-			continue;
-		}
-		for (size_t r = 0; r < m->count; ++r) {
-			if (loop_in(m, m->rows[r].cluster) == k) {
-				say(LOG_INFO, "STREAM_PORT_INPUT %u: a mapping onto Loopback In %02d refused, STREAM_PORT_INPUT %u "
-				    "feeds it (stream %u channel %u)", index, k + 1, m->index, m->rows[r].stream,
-				    m->rows[r].channel);
-				return false;
-			}
+	for (unsigned k = 0; k < AECP_ENTITY_MAPS; ++k) {
+		const struct aecp_map *m = &maps[k];
+		map_runs[k] = m->configuration == aecp.core.configuration ? usb_run(m) : -1;
+		if (m->configuration == aecp.core.configuration && map_runs[k] < 0) {
+			say(LOG_ERR, "%s %u: its default map does not take the streams' channels in order onto its first clusters, "
+			    "so no USB channel can be its cluster's: regenerate the model (tools/gen-config.sh)",
+			    m->type == STREAM_PORT_INPUT ? "STREAM_PORT_INPUT" : "STREAM_PORT_OUTPUT", m->index);
+			return false;
 		}
 	}
 	return true;
@@ -829,58 +819,43 @@ static bool loop_in_free(uint16_t type, uint16_t index, const struct milan_dp_ma
 // AECP's dynamic maps (the core's own rows) into the datapath block, each
 // STREAM_PORT_INPUT's and STREAM_PORT_OUTPUT's at its index: at start, after
 // the saved state is applied, and after each finished edit
+// with each port's run of USB channels (map_runs, found at boot), the runs of a direction's
+// ports laid end to end in port order from USB channel 0: on the one port each
+// way, its clusters 0-31 are USB channels 1-32
 static void copy_maps(void)
 {
 	dp->n_ports = 0;
 	dp->n_output_ports = 0;
-	for (unsigned k = 0; k < AECP_ENTITY_MAPS; ++k) {
-		const struct aecp_map *m = &maps[k];
-		if (m->index >= MILAN_DP_MAX_PORTS) {
-			continue;
-		}
-		if (m->type == STREAM_PORT_INPUT) {
-			struct milan_dp_map *out = &dp->input_maps[m->index];
-			memset(out, 0, sizeof *out);
-			out->count = copy_rows(m, out->rows, MILAN_DP_MAP_ROWS);
-			out->clusters = port_clusters(STREAM_PORT_INPUT, m->index);
-			dp->n_ports = m->index + 1u > dp->n_ports ? m->index + 1u : dp->n_ports;
-		} else if (m->type == STREAM_PORT_OUTPUT) {
-			struct milan_dp_out_map *out = &dp->output_maps[m->index];
-			memset(out, 0, sizeof *out);
-			out->count = copy_rows(m, out->rows, MILAN_DP_OUT_MAP_ROWS);
-			out->clusters = port_clusters(STREAM_PORT_OUTPUT, m->index);
-			dp->n_output_ports = m->index + 1u > dp->n_output_ports ? m->index + 1u : dp->n_output_ports;
+	unsigned first[2] = {0u, 0u};   // the next port's first USB channel: input, output
+	for (unsigned index = 0; index < MILAN_DP_MAX_PORTS; ++index) {
+		for (unsigned k = 0; k < AECP_ENTITY_MAPS; ++k) {
+			const struct aecp_map *m = &maps[k];
+			if (m->index != index || m->configuration != aecp.core.configuration) {
+				continue;
+			}
+			const int run = map_runs[k];
+			if (m->type == STREAM_PORT_INPUT) {
+				struct milan_dp_map *out = &dp->input_maps[m->index];
+				memset(out, 0, sizeof *out);
+				out->count = copy_rows(m, out->rows, MILAN_DP_MAP_ROWS);
+				out->clusters = port_clusters(STREAM_PORT_INPUT, m->index);
+				out->usb_first = (uint16_t)first[0];
+				out->usb_run = (uint16_t)(run > 0 ? run : 0);
+				first[0] += out->usb_run;
+				dp->n_ports = m->index + 1u > dp->n_ports ? m->index + 1u : dp->n_ports;
+			} else if (m->type == STREAM_PORT_OUTPUT) {
+				struct milan_dp_out_map *out = &dp->output_maps[m->index];
+				memset(out, 0, sizeof *out);
+				out->count = copy_rows(m, out->rows, MILAN_DP_OUT_MAP_ROWS);
+				out->clusters = port_clusters(STREAM_PORT_OUTPUT, m->index);
+				out->usb_first = (uint16_t)first[1];
+				out->usb_run = (uint16_t)(run > 0 ? run : 0);
+				first[1] += out->usb_run;
+				dp->n_output_ports = m->index + 1u > dp->n_output_ports ? m->index + 1u : dp->n_output_ports;
+			}
 		}
 	}
 	dp->map_seq++;
-}
-
-// Two ports grew from four to eight clusters in the 32-channel model. When
-// the controller widens a four-channel stream, extend its old identity map
-// only if it still matches the complete four-channel factory routing.
-static bool widen_input_map(unsigned port, uint64_t before, uint64_t after)
-{
-	if ((port != 2u && port != 3u) || before != UINT64_C(0x0205022001006000) ||
-	    after != UINT64_C(0x0205022002006000)) return false;
-	for (unsigned k = 0; k < AECP_ENTITY_MAPS; ++k) {
-		struct aecp_map *m = &maps[k];
-		if (m->type != STREAM_PORT_INPUT || m->index != port ||
-		    m->configuration != aecp.core.configuration) continue;
-		if (m->default_count != 8u || m->capacity < 8u || m->count != 4u) return false;
-		unsigned present = 0;
-		for (size_t r = 0; r < m->count; ++r) {
-			const struct aecp_mapping *row = &m->rows[r];
-			if (row->stream != port || row->channel >= 4u || row->cluster != row->channel ||
-			    row->cluster_channel != 0u) return false;
-			present |= 1u << row->channel;
-		}
-		if (present != 15u) return false;
-		for (unsigned ch = 4; ch < 8; ++ch)
-			m->rows[m->count++] = (struct aecp_mapping){port, ch, ch, 0};
-		aecp_nvm_changed(&state, AECP_CHANGE_MAP, m->type, m->index);
-		return true;
-	}
-	return false;
 }
 
 // The face's committed settings (aecp_far.c commit) for the media plane: the
@@ -895,16 +870,13 @@ static void publish_settings(void)
 	milan_dp_begin(dp);
 	dp->clock_source = far.clock_source;
 	dp->clock_changes += clock ? 1u : 0u;
-	bool widened = false;
 	for (unsigned k = 0; k < dp->n_sinks && k < MILAN_DP_MAX_SINKS && k < AECP_FAR_STREAMS; ++k) {
-		widened |= widen_input_map(k, dp->sinks[k].format, far.input_format[k]);
 		dp->sinks[k].format = far.input_format[k];
 	}
 	for (unsigned k = 0; k < dp->n_sources && k < MILAN_DP_MAX_SOURCES && k < AECP_FAR_STREAMS; ++k) {
 		dp->sources[k].pto_set = far.pto_set[k] ? 1u : 0u;
 		dp->sources[k].pto_ns = far.pto_ns[k];
 	}
-	if (widened) copy_maps();
 	milan_dp_end(dp);
 	if (clock) {
 		say(LOG_INFO, "CLOCK_DOMAIN 0: clock source %u", far.clock_source);
@@ -1166,7 +1138,8 @@ static bool compose(void)
 		.maap_allocation = maap_allocated,
 	};
 	// milan-mediad's talker takes an output map edit while it streams (talker.c routes), so GET_MILAN_INFO sets
-	// TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING (Milan v1.2 5.3.9.1); an edit waits for its opt-in (aecp_far.c)
+	// TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING (Milan v1.2 5.3.9.1); a running talker that has not opted in refuses
+	// edits (aecp_far.c edit_beat)
 	aecp_cfg = (struct aecp_config){.entity_id = e->entity_id, .interfaces = MBX_N_IF, .model = &model,
 		.maps = maps, .map_count = AECP_ENTITY_MAPS, .events = events, .latency = latency, .reboot = false,
 		.maps_while_running = true};
@@ -1187,7 +1160,6 @@ static bool compose(void)
 	struct aecp_far_config fc = {.media_name = opt.media_name, .vlan = opt.vlan, .class_a_priority = CLASS_A_PCP};
 	far_formats(&fc);
 	aecp_far_init(&far, &fab, dp, &fc);
-	far.add_allowed = loop_in_free;
 	// the model's formats until the face's first commit (publish_settings)
 	milan_dp_begin(dp);
 	for (unsigned k = 0; k < dp->n_sinks && k < MILAN_DP_MAX_SINKS && k < AECP_FAR_STREAMS; ++k) {
@@ -1319,26 +1291,6 @@ static void migration_log(const char *message)
 	say(LOG_WARNING, "%s", message);
 }
 
-// The ENTITY's entity_name: its record's index in the store's name group.
-static unsigned entity_name_ordinal(void)
-{
-	for (size_t k = 0; k < AECP_ENTITY_NAME_RUNS; ++k) {
-		if (names[k].type == 0u && names[k].index == 0u && names[k].name == 0u) {
-			return names[k].ordinal;
-		}
-	}
-	return UINT32_MAX;
-}
-
-static enum nvm_apply restore_apply(void *ctx, unsigned group, unsigned index, const uint8_t *p, unsigned len)
-{
-	if (group == NVM_G_NAME && index == entity_name_ordinal() && model_update_former_name(p, len)) {
-		former_name = true;
-		return NVM_REFUSED;
-	}
-	return binding.port.apply(ctx, group, index, p, len);
-}
-
 // The AUDIO_CLUSTERs' object_names as AECP serves them, saved names restored,
 // to the file the USB gadget names its channels from (cluster_names.h).
 // Every writable name fitting, every AUDIO_CLUSTER's does: none is cut.
@@ -1385,32 +1337,21 @@ static bool boot(void)
 		say(LOG_ERR, "the store's shape (config/nvm_shape_gen.h) is another model's: regenerate it");
 		return false;
 	}
+	if (!usb_runs()) {
+		return false;
+	}
 	aecp_nvm_init(&state, &aecp.core, names, AECP_ENTITY_NAME_RUNS, map_scratch, AECP_ENTITY_MAP_MAX);
 	acmp_nvm_init(&binding, &app.acmp.acmp, NVM_G_BIND, &state.port);
-	// where a 24-channel model's cluster names go: its four ports each way, in this model
-	uint16_t port_base[2u * 4u];
-	for (unsigned p = 0; p < 4u; ++p) {
-		port_base[p] = port_base_cluster(STREAM_PORT_INPUT, p);
-		port_base[4u + p] = port_base_cluster(STREAM_PORT_OUTPUT, p);
-	}
-	const struct model_update_target target = {&binding.port, names, AECP_ENTITY_NAME_RUNS, migration_log,
-						   port_base, 4u};
+	// other models' journals named, none carried; the previous images' kept (model_update.h)
+	const struct model_update_target target = {migration_log};
 	int rc = model_update_import(opt.journal, e->entity_model_id, &target);
 	if (rc < 0) {
 		// Never a reason not to start: the entity comes up on this model's
 		// defaults, or on its own journal's settings, and saves as usual.
-		// The import changed no file of another model, and rolled back any
-		// state it restored; what it could not carry stays where it was.
-		say(LOG_ERR, "saved state: import into %s failed: %s; starting on this model's own journal", opt.journal,
+		// No file of another model was changed.
+		say(LOG_ERR, "saved state: the journals beside %s: %s; starting on this model's own journal", opt.journal,
 		    strerror(-rc));
 	}
-
-	rc = model_update_input_maps(opt.journal, e->entity_model_id);
-	if (rc < 0) {
-		say(LOG_ERR, "input map upgrade: %s", strerror(-rc));
-		return false;
-	}
-	if (rc > 0) say(LOG_INFO, "upgraded legacy identity routes on eight-channel inputs");
 
 	nvm_file_set_log(say);
 	rc = nvm_file_open(opt.journal, &journal_port);
@@ -1425,18 +1366,12 @@ static bool boot(void)
 		return false;
 	}
 	restore_port = binding.port;
-	restore_port.apply = restore_apply;
 	restore_port.latch = latch_names;
 	nvm_store_boot(&journal_port, &restore_port);
 	// a naming aid for the gadget's next build: without it the bridge still runs
 	rc = cluster_names_start(opt.cluster_names, say);
 	if (rc != 0) say(LOG_WARNING, "cluster names %s: %s; not written", opt.cluster_names, strerror(-rc));
 	post_cluster_names();
-	if (former_name) {
-		// saved again under this model, as a controller's SET_NAME is
-		say(LOG_INFO, "saved state: the entity_name saved was a former default; the model's own stands");
-		aecp_nvm_changed(&state, AECP_CHANGE_NAME, 0u, 0u);
-	}
 	static char log_path[4096];
 	bool logged = opt.journal != NULL &&
 		      (size_t)snprintf(log_path, sizeof log_path, "%s.bindings", opt.journal) < sizeof log_path;

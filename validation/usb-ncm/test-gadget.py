@@ -231,24 +231,26 @@ def check_owner_loopback_setting(bsp_root, out):
 
 
 def model_names(inputs_extra=(), outputs_extra=()):
-    """A model's cluster-names file: each stream port's 8 names then its two loopback clusters', the last
-    port's other clusters between them."""
+    """A model's cluster-names file: one stream port per direction, its 32 names, the board's own clusters'
+    and the loopback's two."""
     lines = []
     for prefix, loop, extra in (("In", "Loop In", inputs_extra), ("Out", "Loop Out", outputs_extra)):
-        for port in range(4):
-            lines += [f"{prefix} {8 * port + c}" for c in range(1, 9)]
-            lines += list(extra) if port == 3 else []
-            lines += [f"{loop} {port} A", f"{loop} {port} B"]
+        lines += [f"{prefix} {c}" for c in range(1, 33)] + list(extra) + [f"{loop} A", f"{loop} B"]
     return lines
 
 
+def four_port_names():
+    """4.0.4-rc1's file, four stream ports each way: per port 8 names and the loopback's two, 80 lines."""
+    return [f"{p} {k}" for p in ("In", "Out") for k in range(40)]
+
+
 def check_pb2_cluster_names(bsp_root, out):
-    """The PocketBeagle 2's cluster names: per stream port 8 names and the stream-port loopback's two, inputs
-    then outputs, 80 lines. The host's channels take the 32 + 32 that are theirs, a controller's renames
+    """The PocketBeagle 2's cluster names: per direction 32 names and the stream-port loopback's two, inputs
+    then outputs, 68 lines. The host's channels take the 32 + 32 that are theirs, a controller's renames
     included, and none of the loopback's; an empty line keeps the default. The ios profile reads it too."""
     cf = out / "pb2-cluster-names"
     lines = model_names()
-    assert len(lines) == 80
+    assert len(lines) == 68
     lines[lines.index("In 9")] = "Desk return"
     lines[lines.index("Out 32")] = ""
     cf.write_text("\n".join(lines) + "\n")
@@ -272,17 +274,22 @@ def check_pb2_cluster_names(bsp_root, out):
     _, files, _, _ = run_builder(bsp_root, out / "pb2-66", PROVISIONED, profile=profile)
     assert files[uac2 + "p_ch_names"] == names("AVB In", 1, 32), files[uac2 + "p_ch_names"]
     assert files[uac2 + "c_ch_names"] == names("AVB Out", 1, 32), files[uac2 + "c_ch_names"]
-    print("PASS: the PB2's 80 cluster names: the 32 inputs' in and the 32 outputs' out (renamed, default), none "
-          "of the loopback clusters'; the ios profile reads the same file; a 66-line file gives the defaults")
+    # 4.0.4-rc1's file (80 lines, four stream ports each way) is another model's too
+    cf.write_text("\n".join(four_port_names()) + "\n")
+    _, files, _, _ = run_builder(bsp_root, out / "pb2-80", PROVISIONED, profile=profile)
+    assert files[uac2 + "p_ch_names"] == names("AVB In", 1, 32), files[uac2 + "p_ch_names"]
+    assert files[uac2 + "c_ch_names"] == names("AVB Out", 1, 32), files[uac2 + "c_ch_names"]
+    print("PASS: the PB2's 68 cluster names: the 32 inputs' in and the 32 outputs' out (renamed, default), none "
+          "of the loopback clusters'; the ios profile reads the same file; a 66- or 80-line file gives the defaults")
 
 
 def check_sk_cluster_names(bsp_root, out):
-    """The SK-AM62B-P1's cluster names, 83 lines: the PocketBeagle 2's, with the jack's 2 outputs before the
-    last input port's loopback names and its microphone before the last output port's. The host's channels
+    """The SK-AM62B-P1's cluster names, 71 lines: the PocketBeagle 2's, with the jack's 2 outputs before the
+    input loopback names and its microphone before the output ones. The host's channels
     take the 32 inputs' and the 32 outputs'."""
     cf = out / "sk-cluster-names"
     lines = model_names(("Jack Out L", "Jack Out R"), ("Jack In",))
-    assert len(lines) == 83
+    assert len(lines) == 71
     cf.write_text("\n".join(lines) + "\n")
     profile = out / "sk.env"
     profile.write_text((bsp_root / PROFILE).read_text() +
@@ -291,12 +298,12 @@ def check_sk_cluster_names(bsp_root, out):
     uac2 = "functions/uac2.0/"
     assert files[uac2 + "p_ch_names"] == "\n".join(f"In {c}" for c in range(1, 33)), files[uac2 + "p_ch_names"]
     assert files[uac2 + "c_ch_names"] == "\n".join(f"Out {c}" for c in range(1, 33)), files[uac2 + "c_ch_names"]
-    # the PocketBeagle 2's 80 lines are another model's: default names
+    # the PocketBeagle 2's 68 lines are another model's: default names
     cf.write_text("\n".join(model_names()) + "\n")
-    _, files, _, _ = run_builder(bsp_root, out / "sk-80", PROVISIONED, profile=profile)
+    _, files, _, _ = run_builder(bsp_root, out / "sk-68", PROVISIONED, profile=profile)
     assert files[uac2 + "p_ch_names"] == names("AVB In", 1, 32), files[uac2 + "p_ch_names"]
-    print("PASS: the SK's 83 cluster names: the 32 inputs' in, the 32 outputs' out, none of the jack's or the "
-          "loopback's; an 80-line file gives the defaults")
+    print("PASS: the SK's 71 cluster names: the 32 inputs' in, the 32 outputs' out, none of the jack's or the "
+          "loopback's; a 68-line file gives the defaults")
 
 
 def main():

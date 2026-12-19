@@ -142,23 +142,22 @@ static void tap_follow(struct talker_tap *t, const struct milan_dp *dp)
 {
 	struct loopback *l = (struct loopback *)t;
 	unsigned sel[LOOPBACK_CLUSTERS];
-	loopback_select(dp, l->n_inputs, l->run, sel);
+	loopback_select(dp, l->n_inputs, sel);
 	for (unsigned k = 0; k < LOOPBACK_CLUSTERS; ++k) {
 		l->ch[k].wanted = sel[k];
 	}
 }
 
-void loopback_select(const struct milan_dp *dp, unsigned n, const unsigned *channels,
-		     unsigned sel[LOOPBACK_CLUSTERS])
+void loopback_select(const struct milan_dp *dp, unsigned n, unsigned sel[LOOPBACK_CLUSTERS])
 {
 	for (unsigned k = 0; k < LOOPBACK_CLUSTERS; ++k) {
 		sel[k] = LOOPBACK_NONE;
 	}
-	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS && p < n; ++p) {
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
 		const struct milan_dp_map *m = &dp->input_maps[p];
 		// the port's last two clusters, past its run; none on a model whose
 		// port has only its run
-		if (m->clusters < channels[p] + LOOPBACK_CLUSTERS) {
+		if (m->clusters < m->usb_run + LOOPBACK_CLUSTERS) {
 			continue;
 		}
 		const unsigned first = m->clusters - LOOPBACK_CLUSTERS;
@@ -181,12 +180,9 @@ void loopback_applied(struct loopback *l, const unsigned sel[LOOPBACK_CLUSTERS])
 	}
 }
 
-void loopback_inputs(struct loopback *l, unsigned n, const unsigned *channels)
+void loopback_inputs(struct loopback *l, unsigned n)
 {
-	l->n_inputs = n < MILAN_DP_MAX_PORTS ? n : MILAN_DP_MAX_PORTS;
-	for (unsigned p = 0; p < l->n_inputs; ++p) {
-		l->run[p] = channels[p];
-	}
+	l->n_inputs = n;
 }
 
 // The talker starts its slots again: until its first read, no write is late.

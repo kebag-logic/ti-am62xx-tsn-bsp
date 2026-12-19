@@ -21,7 +21,8 @@
 #                            cluster names have the jack's two outputs among
 #                            the inputs' and its microphone among the outputs',
 #                            which no USB channel takes (as the stream-port
-#                            loopback's two on every stream port, the PB2's
+#                            loopback's two after the 32 of each direction's
+#                            one stream port, the PB2's
 #                            TDM8_CHANNEL_NAMES_PORT_EXTRA=2)
 #   /etc/tdm8/tdm8.env       the SK's TDM8 trees (board-data/etc/tdm8/tdm8.env)
 #   /etc/inittab             the console's getty on ttyS2, the SK's main_uart0
@@ -91,7 +92,7 @@ fi
 echo "post-build: sk-am62b /etc/inittab getty on ttyS2"
 
 # the SK entity model, from the milan-bridge package
-grep -qx 'entity_model_id=0x024B4C534B000104' "$D/etc/milan/entity.conf" 2>/dev/null || {
+grep -qx 'entity_model_id=0x024B4C534B000105' "$D/etc/milan/entity.conf" 2>/dev/null || {
 	echo "post-build: no SK entity model in $BOARD/etc/milan (BR2_PACKAGE_MILAN_BRIDGE_BOARD_PROFILES)" >&2
 	exit 1
 }

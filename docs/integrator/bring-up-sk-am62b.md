@@ -57,7 +57,7 @@ Step 9 uses port 2 register addresses by default, the SK bridge's port as the ca
 
 ## The jack output
 
-The SK image plays two AUDIO_CLUSTERs of its STREAM_PORT_INPUT 3, "Jack Out L" and "Jack Out R".
+The SK image plays two AUDIO_CLUSTERs of its STREAM_PORT_INPUT 0, "Jack Out L" and "Jack Out R", cluster offsets 32 and 33.
 
 They go to the on-board TLV320AIC3106 and its 3.5 mm headphone jack.
 
@@ -67,28 +67,34 @@ The jack's microphone is an input of the bridge: [The jack input](#the-jack-inpu
 
 ### Connecting it from a controller
 
-The jack is unmapped at boot. The default map of STREAM_PORT_INPUT 3 maps only its run's eight clusters, so the jack is silent until a controller maps it.
+On factory defaults the jack is unmapped.
+
+The default map of STREAM_PORT_INPUT 0 maps only the 32 USB clusters, so the jack is silent until a controller maps it.
+
+A mapping a controller adds is saved, and comes back at the next boot.
 
 Dynamic mapping is the only way; there is no fixed default.
 
 | # | Step | AVDECC command | Clause |
 |---|---|---|---|
 | 1 | Bind one of the SK's STREAM_INPUTs 0 to 3 to a talker's STREAM_OUTPUT | ACMP `CONNECT_RX` (the controller's "connect") | IEEE 1722.1-2021 clause 8 (ACMP) |
-| 2 | Map a channel of that stream to the jack: on the SK's STREAM_PORT_INPUT 3, the mapping {stream_index = the STREAM_INPUT, stream_channel = the channel, cluster_offset = 8 for Jack Out L or 9 for Jack Out R, cluster_channel = 0} | AECP `ADD_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.45; Milan v1.2 5.4.2.27 |
-| 3 | Check it | AECP `GET_AUDIO_MAP` of STREAM_PORT_INPUT 3, **map index 1**: the port's map is paged eight cluster channels a page, and the jack's two are on the second | IEEE 1722.1-2021 7.4.44; Milan v1.2 5.4.2.26 |
+| 2 | Map a channel of that stream to the jack: on STREAM_PORT_INPUT 0, {stream_index, stream_channel, cluster_offset = 32 (Jack Out L) or 33 (Jack Out R), cluster_channel = 0} | AECP `ADD_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.45; Milan v1.2 5.4.2.27 |
+| 3 | Check it | AECP `GET_AUDIO_MAP` of STREAM_PORT_INPUT 0, **map index 4**: the port's map is paged eight cluster channels a page, and the jack's two are on the fifth | IEEE 1722.1-2021 7.4.44; Milan v1.2 5.4.2.26 |
 | 4 | Disconnect the jack | AECP `REMOVE_AUDIO_MAPPINGS` of the same mappings | IEEE 1722.1-2021 7.4.46; Milan v1.2 5.4.2.28 |
 
-Any STREAM_INPUT's stream may feed the jack, not only STREAM_INPUT 3's: a mapping names its stream (IEEE 1722.1-2021 7.2.19).
+Any AAF STREAM_INPUT, 0 to 3, may feed the jack: a mapping names its stream (IEEE 1722.1-2021 7.2.19).
+
+STREAM_INPUT 4, CRF, carries no audio and takes no mapping.
 
 Milan v1.2 maps a STREAM_PORT_INPUT dynamically, with no AUDIO_MAP descriptor (5.3.3.9).
 
 A stream channel may feed the jack and a USB channel at once (5.3.10.1).
 
-The SK answers `BAD_ARGUMENTS` to a cluster_offset past 11 on port 3, and past 9 on ports 0 to 2.
+The SK answers `BAD_ARGUMENTS` to a cluster_offset past 35 on STREAM_PORT_INPUT 0, and `NO_SUCH_DESCRIPTOR` for any other STREAM_PORT_INPUT.
 
-Each port's last two clusters are the [loopback](../avb-loopback.md)'s, "Loopback In 01" and "Loopback In 02": 10 and 11 on port 3, 8 and 9 on ports 0 to 2.
+The port's last two clusters are the [loopback](../avb-loopback.md)'s, "Loopback In 01" and "Loopback In 02": 34 and 35.
 
-The journal has room for port 3's twelve clusters' mappings (`MILAN_NVM3_MAPIN_ENTRIES_3` in [`nvm_shape_gen.h`](../../milan-linux/config/sk-am62b/nvm_shape_gen.h)); a jack mapping kept across a reboot is not tested here.
+The journal has room for the port's 36 clusters' mappings (`MILAN_NVM3_MAPIN_ENTRIES_0` in [`nvm_shape_gen.h`](../../milan-linux/config/sk-am62b/nvm_shape_gen.h)); a jack mapping kept across a reboot is not tested here.
 
 ### Clocking, latency and drift
 
@@ -145,11 +151,11 @@ The tree leaves them as mainline does, and their state at power-on is not known 
 
 The jack changes the entity model, so the model ID changes (`0x024B4C4250420202` to `0x024B4C534B000101` for the jack output, then to `0x024B4C534B000102` with "Jack In", then to `0x024B4C534B000103` with the USB loopback's clusters).
 
-4.0.4 changes it to `0x024B4C534B000104`, with the stream-port loopback's clusters.
+4.0.4 changes it to `0x024B4C534B000105`: one stream port each way, with the stream-port loopback's clusters. The first 4.0.4 release candidate had `0x024B4C534B000104`, with four.
 
 The journal in `/var/lib/milan` is named after the model ID, so the new model starts a new one.
 
-`milan-ctrld` does not carry the earlier SK journals' settings: `0x024B4C534B000104` starts on its defaults ([updating to 4.0.4](../avb-loopback.md#updating-to-404)).
+`milan-ctrld` does not carry the earlier SK journals' settings: `0x024B4C534B000105` starts on its defaults ([updating to 4.0.4](../avb-loopback.md#updating-to-404)).
 
 It logs a warning naming each earlier journal, and leaves them as they are for a rollback to the other slot.
 
@@ -165,36 +171,40 @@ Tested on a host, with no codec:
 | Target | Checks |
 |---|---|
 | `make check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
-| `make check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on port 3; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
+| `make check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
 
 ## The jack input
 
-The SK image captures the jack's microphone as one AUDIO_CLUSTER of its STREAM_PORT_OUTPUT 3, "Jack In".
+The SK image captures the jack's microphone as one AUDIO_CLUSTER of its STREAM_PORT_OUTPUT 0, "Jack In".
 
-It is descriptor 80, cluster 8 of the port, after "AVB Out 25" to "AVB Out 32".
+It is descriptor 68, cluster offset 32 of the port, after "AVB Out 01" to "AVB Out 32".
 
-A controller sends it in any channel of STREAM_OUTPUT 3's stream. The jack outputs, "Jack Out L" and "Jack Out R", stay as above.
+A controller sends it in any channel of any AAF STREAM_OUTPUT, 0 to 3; the CRF STREAM_OUTPUT 4 takes no mapping.
+
+The jack outputs, "Jack Out L" and "Jack Out R", stay as above.
 
 > **NOT validated on SK-AM62B-P1 hardware.** The data path is tested on a host; nothing has been captured from the codec yet.
 
 ### Connecting it from a controller
 
-"Jack In" is unmapped at boot: the default map of STREAM_PORT_OUTPUT 3 maps only its run's eight clusters. Unmapped, it is sent nowhere.
+On factory defaults "Jack In" is unmapped: the default map of STREAM_PORT_OUTPUT 0 maps only the 32 USB clusters. Unmapped, it is sent nowhere.
+
+A mapping a controller adds is saved, and comes back at the next boot.
 
 A stream channel has one source, so the channel it takes must first be freed.
 
 | # | Step | AVDECC command | Clause |
 |---|---|---|---|
-| 1 | Free a channel of STREAM_OUTPUT 3, e.g. channel 0: on STREAM_PORT_OUTPUT 3, remove {stream_index = 3, stream_channel = 0, cluster_offset = 0, cluster_channel = 0} | AECP `REMOVE_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.46; Milan v1.2 5.4.2.28 |
-| 2 | Map the microphone into it: add {3, 0, cluster_offset = 8, 0} | AECP `ADD_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.45; Milan v1.2 5.4.2.27 |
-| 3 | Check it | AECP `GET_AUDIO_MAP` of STREAM_PORT_OUTPUT 3 | IEEE 1722.1-2021 7.4.44; Milan v1.2 5.4.2.26 |
-| 4 | Undo | `REMOVE_AUDIO_MAPPINGS` of {3, 0, 8, 0}, then `ADD_AUDIO_MAPPINGS` of {3, 0, 0, 0} | as above |
+| 1 | Free a channel of STREAM_OUTPUT 3, e.g. channel 0: on STREAM_PORT_OUTPUT 0, remove {stream_index = 3, stream_channel = 0, cluster_offset = 24, cluster_channel = 0} | AECP `REMOVE_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.46; Milan v1.2 5.4.2.28 |
+| 2 | Map the microphone into it: add {3, 0, cluster_offset = 32, 0} | AECP `ADD_AUDIO_MAPPINGS` | IEEE 1722.1-2021 7.4.45; Milan v1.2 5.4.2.27 |
+| 3 | Check it | AECP `GET_AUDIO_MAP` of STREAM_PORT_OUTPUT 0, map index 0 | IEEE 1722.1-2021 7.4.44; Milan v1.2 5.4.2.26 |
+| 4 | Undo | `REMOVE_AUDIO_MAPPINGS` of {3, 0, 32, 0}, then `ADD_AUDIO_MAPPINGS` of {3, 0, 24, 0} | as above |
 
 Milan v1.2 maps a STREAM_PORT_OUTPUT dynamically (5.3.3.9, 5.3.9.1). A channel no mapping names carries silence (5.3.9.1).
 
-The SK answers `BAD_ARGUMENTS` to a cluster_offset past 10 on port 3, and past 9 on ports 0 to 2.
+The SK answers `BAD_ARGUMENTS` to a cluster_offset past 34 on STREAM_PORT_OUTPUT 0, and `NO_SUCH_DESCRIPTOR` for any other STREAM_PORT_OUTPUT.
 
-Each port's last two clusters are the [loopback](../avb-loopback.md)'s, "Loopback Out 01" and "Loopback Out 02": 9 and 10 on port 3, 8 and 9 on ports 0 to 2.
+The port's last two clusters are the [loopback](../avb-loopback.md)'s, "Loopback Out 01" and "Loopback Out 02": 33 and 34.
 
 ### Clocking, latency and drift
 

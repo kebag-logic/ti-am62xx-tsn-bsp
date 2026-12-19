@@ -99,8 +99,8 @@ if tr '\0' '\n' 2> /dev/null < "${AVB_DT_COMPAT:-/proc/device-tree/compatible}" 
 	INPUT=none
 	BUTTON=pb2-identify
 fi
-# Separate model journals preserve A/B rollback; milan-ctrld validates and
-# imports a known predecessor of the same entity before creating this one.
+# Separate model journals preserve A/B rollback; a model without its journal
+# starts on its defaults, and milan-ctrld leaves other models' journals as they are.
 # Derive from entity.conf, the identity source shared with AEM and USB.
 # Canonical uppercase spelling also locates the legacy journal on first boot.
 MODEL=$(sed -n 's/^entity_model_id=0[xX]//p' "$ENTITY" 2>/dev/null | tr 'a-f' 'A-F' | sed 's/^0*//')

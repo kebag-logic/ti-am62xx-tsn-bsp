@@ -24,7 +24,7 @@ config BR2_PACKAGE_MILAN_BRIDGE_PROFILE
 	  built for: its generated headers and the entity.conf installed
 	  as /etc/milan/entity.conf. "config" is the PocketBeagle 2's;
 	  "config/sk-am62b" the SK-AM62B-P1's, the same bridge with the
-	  headphone jack's two output clusters on STREAM_PORT_INPUT 3
+	  headphone jack's two output clusters on STREAM_PORT_INPUT 0
 	  (docs/integrator/bring-up-sk-am62b.md).
 
 config BR2_PACKAGE_MILAN_BRIDGE_BOARD_PROFILES

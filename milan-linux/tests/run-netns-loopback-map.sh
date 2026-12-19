@@ -6,32 +6,34 @@
 # The stream-port loopback (docs/avb-loopback.md), on one bridge that receives
 # its own streams (the self-loop of run-netns-loop.sh):
 #
-#   1. a controller reads every stream port's clusters: "Loopback In 01" and
-#      "Loopback In 02" the last two of every STREAM_PORT_INPUT, "Loopback Out
-#      01" and "Loopback Out 02" the last two of every STREAM_PORT_OUTPUT (on
-#      the SK-AM62B-P1 after the jack's, with its microphone (sk-mic, -j sim:0)
-#      or without (sk); pb2-mic: the PocketBeagle 2's model with a microphone
-#      given all the same, which has no cluster there and must take none of the
-#      loopback's); none of them mapped at the first start
+#   1. a controller reads the one stream port of each direction: "Loopback
+#      In 01" and "Loopback In 02" the last two clusters of STREAM_PORT_INPUT
+#      0, "Loopback Out 01" and "Loopback Out 02" the last two of
+#      STREAM_PORT_OUTPUT 0 (on the SK-AM62B-P1 after the jack's, with its
+#      microphone (sk-mic, -j sim:0) or without (sk); pb2-mic: the PocketBeagle
+#      2's model with a microphone given all the same, which has no cluster
+#      there and must take none of the loopback's); none of them mapped at the
+#      first start, both maps the default {s, j, 8s + j, 0}
 #   2. it maps Loopback Out 01 and 02 onto channels 6 and 7 of every
-#      STREAM_OUTPUT, from that stream's own port (ADD_AUDIO_MAPPINGS, Milan
-#      v1.2 5.4.2.27): with nothing mapped onto Loopback In they are silent
+#      STREAM_OUTPUT (ADD_AUDIO_MAPPINGS, Milan v1.2 5.4.2.27): with nothing
+#      mapped onto Loopback In they are silent
 #   3. it maps a channel of a STREAM_INPUT onto Loopback In 01 and one of
-#      another onto Loopback In 02, from every STREAM_PORT_INPUT in turn: the
+#      another onto Loopback In 02, from every STREAM_INPUT in turn: the
 #      simulated USB host plays the counting ramp, and the recording's channels
 #      7 and 8 of every stream must be the mapped channels bit for bit, each
 #      the loopback's 96 frames and one more presentation time offset (the
 #      test's 50 ms, 2400 frames) after a channel sent straight, the same for
-#      every port and every time; a mapping from another port onto a Loopback
-#      In that is fed is refused, BAD_ARGUMENTS, and changes nothing; last,
+#      every stream and every time; a second mapping onto a Loopback In that
+#      is fed is refused, BAD_ARGUMENTS, and changes nothing; last,
 #      Loopback In 02 moved to another channel of the same stream: silence
 #      between the two, never a frame of the first after it
 #   4. the stream that feeds Loopback In 01 is dropped on the wire: silence on
 #      Loopback Out 01, while 02 goes on; let through again, 01 is back at the
 #      same delay
 #   5. the mappings onto Loopback In removed: silence
-#   6. milan-ctrld stopped and started on its journal: every port's map as it
-#      was, the loopback's included, and still one source for a Loopback In
+#   6. milan-ctrld stopped and started on its journal: both ports' maps as
+#      they were, the loopback's included, and still one source for a Loopback
+#      In
 #
 # With race in place of 1 to 6:
 #
@@ -55,10 +57,10 @@ if [ "$1" != --inside ]; then
 fi
 B=$2; MODEL=$3; SECS=$4; MODE=$5
 case "$MODEL" in
-pb2) E="$HERE/../config/entity.conf"; IN=10,10,10,10; OUT=10,10,10,10; JACK= ;;
-pb2-mic) E="$HERE/../config/entity.conf"; IN=10,10,10,10; OUT=10,10,10,10; JACK="-j sim:0" ;;
-sk) E="$HERE/../config/sk-am62b/entity.conf"; IN=10,10,10,12; OUT=10,10,10,11; JACK= ;;
-sk-mic) E="$HERE/../config/sk-am62b/entity.conf"; IN=10,10,10,12; OUT=10,10,10,11; JACK="-j sim:0" ;;
+pb2) E="$HERE/../config/entity.conf"; IN=34; OUT=34; JACK= ;;
+pb2-mic) E="$HERE/../config/entity.conf"; IN=34; OUT=34; JACK="-j sim:0" ;;
+sk) E="$HERE/../config/sk-am62b/entity.conf"; IN=36; OUT=35; JACK= ;;
+sk-mic) E="$HERE/../config/sk-am62b/entity.conf"; IN=36; OUT=35; JACK="-j sim:0" ;;
 *) echo "loopback-map: model $MODEL: pb2, pb2-mic, sk or sk-mic"; exit 2 ;;
 esac
 TMP=$(mktemp -d)
@@ -105,11 +107,11 @@ done
 check "the four inputs and the playout locked" \
 	"$([ "$(fb listener_locked)$(fb listener1_locked)$(fb listener2_locked)$(fb listener3_locked)$(fb playout_locked)" = 11111 ]; echo $?)" \
 	"after ${i} s"
-grep -q "loopback: the last 2 clusters of every STREAM_PORT_INPUT (Loopback In) to the last 2 of every STREAM_PORT_OUTPUT (Loopback Out), as mapped, 96 frames after" \
+grep -q "loopback: the last 2 clusters of the STREAM_PORT_INPUT (Loopback In) to the last 2 of the STREAM_PORT_OUTPUT (Loopback Out), as mapped, 96 frames after" \
 	"$TMP/mediad.log"
 check "milan-mediad runs the loopback" "$?" "$(grep -c 'loopback:' "$TMP/mediad.log") lines"
 if [ -n "$JACK" ]; then
-	grep -q "jack in on sim:0: the cluster of STREAM_PORT_OUTPUT 3 past its 8 channels" "$TMP/mediad.log"
+	grep -q "jack in on sim:0: the cluster of the last STREAM_PORT_OUTPUT past its run of USB channels" "$TMP/mediad.log"
 	check "the microphone's tap beside the loopback's" "$?" "Jack In fed (-j sim:0)"
 fi
 

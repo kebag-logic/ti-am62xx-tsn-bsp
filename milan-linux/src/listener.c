@@ -494,28 +494,45 @@ static void add_route(struct input *in, unsigned channel, unsigned out)
 	}
 }
 
+// Whether port p of n is the one `want` names: that index, or the last port
+// for MILAN_DP_LAST_PORT
+static bool listener_port_is(unsigned want, unsigned p, unsigned n)
+{
+	return want == MILAN_DP_LAST_PORT ? p + 1u == n : p == want;
+}
+
 // Each input's current format and where its channels play, as milan-ctrld
 // publishes them: the format's channel count (the run's while none is
 // published), and for a row {s, j, c, 0} of STREAM_PORT_INPUT p, channel j of
-// input s into USB channel offset(p) + c, the clusters of port p being input
-// p's run of USB channels (Milan v1.2 5.3.10.1). Any port's row may name any
-// input, and a stream channel may play into several USB channels; a USB channel
-// no row names stays silent. Until milan-ctrld publishes a map, each input
-// plays into its own run, as the model's default map does. With the jack
-// (listener_cfg jack), a row of its port naming cluster c past the run plays
-// into the jack's channel c - channels[port] instead; the default map has no
-// such row. With the loopback (listener_cfg loopback), a row of any port naming
-// one of the port's last LOOPBACK_CLUSTERS clusters, past its run, plays into
-// the loopback's line instead: the port's count of clusters is the datapath
-// block's (milan_dp_map clusters), so the jack's clusters before them keep
-// their offsets. A line channel takes the first row that names it, in port
-// order: milan-ctrld refuses a second port's (milan_ctrld.c loop_in_free). A
-// row outside these layouts is dropped: AECP checked each one against the
-// model.
+// input s into USB channel usb_first + c, the port's clusters 0..usb_run-1
+// being the USB channels from usb_first (datapath.h milan_dp_map; Milan v1.2
+// 5.3.10.1): on both boards' one STREAM_PORT_INPUT, cluster c is USB channel
+// c + 1. A row may name any input, and a stream channel may play into several
+// USB channels; a USB channel no row names stays silent. Until milan-ctrld
+// publishes a map, each input plays into its own run, as the model's default
+// map does. The port's last end_reserved clusters are the loopback's: with
+// the loopback (listener_cfg loopback) a row naming one plays into its line
+// (loopback_select), and never into anything else. With the jack (listener_cfg
+// jack), a row of its port naming a cluster c between the run and them plays
+// into the jack's channel c - usb_run; the default map has no such row. A
+// cluster past the port, or a row outside these layouts, is dropped: AECP
+// checked each one against the model.
 static void routes(struct listener *ls, struct state *st, const struct milan_dp *dp)
 {
 	const struct listener_cfg *c = &ls->cfg;
 	const unsigned n = c->n_streams < MILAN_MEDIA_MAX_AAF ? c->n_streams : MILAN_MEDIA_MAX_AAF;
+	// the USB channels this listener plays: the gadget's, or its inputs' runs
+	// without a playout
+	unsigned usb = 0;
+	for (unsigned i = 0; i < n; ++i) {
+		usb += c->channels[i];
+	}
+	if (c->out != NULL && c->out->cfg.channels != 0u) {
+		usb = c->out->cfg.channels;
+	}
+	if (usb > PLAYOUT_MAX_CHANNELS) {
+		usb = PLAYOUT_MAX_CHANNELS;
+	}
 	for (unsigned i = 0; i < n; ++i) {
 		struct input *in = &st->in[i];
 		in->diag_path = i;
@@ -529,33 +546,35 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 			add_route(in, j, in->offset + j);
 		}
 	}
-	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS && p < n; ++p) {
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
 		const struct milan_dp_map *m = &dp->input_maps[p];
-		// the loopback's clusters of this port, its last ones; none (past every
-		// cluster) on a model whose port has only its run
-		const unsigned loop_first = c->loopback != NULL && m->clusters >= c->channels[p] + LOOPBACK_CLUSTERS
-						    ? m->clusters - LOOPBACK_CLUSTERS : UINT16_MAX + 1u;
+		// the jack's clusters: after the run, before the reserved end
+		const unsigned front_end = m->clusters >= (unsigned)m->usb_run + c->end_reserved
+						   ? m->clusters - c->end_reserved : m->usb_run;
+		const bool jack_here = c->jack != NULL && listener_port_is(c->jack_port, p, dp->n_ports);
 		for (unsigned r = 0; r < m->count && r < MILAN_DP_MAP_ROWS; ++r) {
 			const struct milan_dp_mapping *x = &m->rows[r];
-			if (x->stream >= n || x->channel >= MAX_STREAM_CHANNELS || x->cluster_channel != 0u) {
+			if (x->stream >= n || x->channel >= MAX_STREAM_CHANNELS || x->cluster_channel != 0u ||
+			    x->cluster >= m->clusters) {
 				continue;
 			}
-			if (x->cluster < c->channels[p]) {
-				add_route(&st->in[x->stream], x->channel, st->in[p].offset + x->cluster);
-			} else if (x->cluster >= loop_first && x->cluster < loop_first + LOOPBACK_CLUSTERS) {
-				// the loopback's: below, by the rule the talker gates by too
-			} else if (c->jack != NULL && p == c->jack_port && x->cluster - c->channels[p] < c->jack_channels) {
+			if (x->cluster < m->usb_run) {
+				if ((unsigned)m->usb_first + x->cluster < usb) {
+					add_route(&st->in[x->stream], x->channel, (unsigned)m->usb_first + x->cluster);
+				}
+			} else if (jack_here && x->cluster < front_end && (unsigned)(x->cluster - m->usb_run) < c->jack_channels) {
 				struct input *to = &st->in[x->stream];
 				if (to->n_jack < MILAN_DP_MAP_ROWS) {
 					to->jack_routes[to->n_jack++] = (struct playout_route){
-						(uint8_t)x->channel, (uint8_t)(x->cluster - c->channels[p])};
+						(uint8_t)x->channel, (uint8_t)(x->cluster - m->usb_run)};
 				}
 			}
+			// the reserved end: the loopback's, below (loopback_select)
 		}
 	}
 	unsigned sel[LOOPBACK_CLUSTERS] = {LOOPBACK_NONE, LOOPBACK_NONE};
 	if (c->loopback != NULL) {
-		loopback_select(dp, n, c->channels, sel);
+		loopback_select(dp, n, sel);
 		for (unsigned k = 0; k < LOOPBACK_CLUSTERS; ++k) {
 			if (sel[k] != LOOPBACK_NONE) {
 				struct input *to = &st->in[LOOPBACK_SEL_STREAM(sel[k])];

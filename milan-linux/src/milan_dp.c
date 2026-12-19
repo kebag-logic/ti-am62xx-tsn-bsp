@@ -125,12 +125,12 @@ int main(int argc, char **argv)
 	for (unsigned k = 0; k < s.n_ports && k < MILAN_DP_MAX_PORTS; ++k) {
 		const struct milan_dp_map *m = &s.input_maps[k];
 		print_map("input_map", k, m->count, m->rows, MILAN_DP_MAP_ROWS);
-		printf("input_clusters%u=%u\n", k, m->clusters);
+		printf("input_clusters%u=%u\ninput_usb%u=%u+%u\n", k, m->clusters, k, m->usb_first, m->usb_run);
 	}
 	for (unsigned k = 0; k < s.n_output_ports && k < MILAN_DP_MAX_PORTS; ++k) {
 		const struct milan_dp_out_map *m = &s.output_maps[k];
 		print_map("output_map", k, m->count, m->rows, MILAN_DP_OUT_MAP_ROWS);
-		printf("output_clusters%u=%u\n", k, m->clusters);
+		printf("output_clusters%u=%u\noutput_usb%u=%u+%u\n", k, m->clusters, k, m->usb_first, m->usb_run);
 	}
 
 	// milan-mediad's block, when it runs

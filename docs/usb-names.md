@@ -31,16 +31,20 @@ The [gadget builder](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-u
 
 ## The AVDECC side
 
-The table gives PB2 indices. On SK, Jack Out L and R occupy 38 and 39, so every output cluster's index is 2 higher. Jack In takes 80.
+The table gives PB2 indices.
 
-The [loopback's clusters](avb-loopback.md#clusters-per-board) are the last two of every port on both boards.
+On SK, Jack Out L and R are clusters 32 and 33. The later ones are 2 higher, up to `AVB Out 32` at 67.
+
+On SK, Jack In is 68, and the output loopback's clusters are 69 and 70.
+
+There is one stream port per direction. The [loopback's clusters](avb-loopback.md#clusters-per-board) are the last two of each port on both boards.
 
 | AVDECC object | Default names | USB counterpart |
 |---|---|---|
 | `STREAM_INPUT` 0 to 3 | `AVB In 01-08` to `AVB In 25-32` | input channels, 8 per stream |
-| `AUDIO_CLUSTER` 0 to 39, 10 per `STREAM_PORT_INPUT` | 8 of `AVB In 01` to `AVB In 32`, then `Loopback In 01`, `Loopback In 02` | input channels, 8 per port; none for the loopback's |
+| `AUDIO_CLUSTER` 0 to 33, `STREAM_PORT_INPUT` 0 | `AVB In 01` to `AVB In 32`, then `Loopback In 01`, `Loopback In 02` | input channel n is cluster n - 1; none for the loopback's |
 | `STREAM_OUTPUT` 0 to 3 | `AVB Out 01-08` to `AVB Out 25-32` | output channels, 8 per stream |
-| `AUDIO_CLUSTER` 40 to 79, 10 per `STREAM_PORT_OUTPUT` | 8 of `AVB Out 01` to `AVB Out 32`, then `Loopback Out 01`, `Loopback Out 02` | output channels, 8 per port; none for the loopback's |
+| `AUDIO_CLUSTER` 34 to 67, `STREAM_PORT_OUTPUT` 0 | `AVB Out 01` to `AVB Out 32`, then `Loopback Out 01`, `Loopback Out 02` | output channel n is cluster 33 + n; none for the loopback's |
 | `STREAM_INPUT` 4, `STREAM_OUTPUT` 4 | `CRF In`, `CRF Out` | none: clock reference only |
 
 The defaults come from `milan-linux/config/endstation_pb2_bridge.yaml` (`cluster_names`, the stream names, `crf_sink_name`, `crf_output`). The milan-fpga builder patch `0020-builder-cluster-names` reads them.
@@ -69,7 +73,10 @@ Wait a few seconds after a rename before rebooting. A name saved only by the sto
 | Path | `/var/lib/milan/cluster-names-<model>`, as `milan-bridge.sh cluster-names-path` prints it |
 | Written by | milan-ctrld `-C` (`milan-linux/src/cluster_names.c`), at start and after each saved name |
 | Read by | `tdm8-uac2.sh` with `TDM8_CHANNEL_NAMES=milan` (`uac2-milan.env`) |
-| Format | 80 lines in cluster order: per input port 8 input names and the loopback's two, then per output port 8 output names and the loopback's two. No USB channel takes the loopback's lines (`TDM8_CHANNEL_NAMES_PORT_CHANNELS=8`, `TDM8_CHANNEL_NAMES_PORT_EXTRA=2`, `uac2-milan.env`). The SK-AM62B-P1's model has 83: "Jack Out L" and "Jack Out R" before the last input port's loopback names, "Jack In" before the last output port's. No USB channel takes the jack's three either (`TDM8_CHANNEL_NAMES_EXTRA_INPUTS=2`, `TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS=1`, set by the SK post-build) |
+| Format | 68 lines in cluster order: the 32 input names and the loopback's two, then the 32 output names and the loopback's two |
+| Lines no USB channel takes | the loopback's (`TDM8_CHANNEL_NAMES_PORT_CHANNELS=32`, `TDM8_CHANNEL_NAMES_PORT_EXTRA=2`, `uac2-milan.env`) |
+| SK-AM62B-P1 format | 71 lines: "Jack Out L" and "Jack Out R" before the input loopback names, "Jack In" before the output ones |
+| SK lines no USB channel takes | the jack's three as well (`TDM8_CHANNEL_NAMES_EXTRA_INPUTS=2`, `TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS=1`, set by the SK post-build) |
 | Writes | a new file, synced, renamed over the old one |
 
 Rules on reading:

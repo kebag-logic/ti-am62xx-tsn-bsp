@@ -34,7 +34,7 @@ The mailbox suite grades that model against the RTL.
 | gPTP plane | `flexptpd`'s status block `/dev/shm/flexptpd.<interface>` (`-g`), read every 100 ms under its seqlock (`src/gptp_shm.c`): the grandmaster and asCapable |
 | interrupt and sleep | `epoll`, with a timeout at the model's next deadline |
 | datapath CSR window | `/dev/shm/milan-datapath` (`src/datapath.h`): the MAAP range, each STREAM_OUTPUT's stream and presentation time offset, each STREAM_INPUT's settled stream, and every stream port's dynamic map |
-| the face block (contract 2.3): AECP's observations and settings | the model's far side (`src/aecp_far.c`): GET_STREAM_INFO, GET_AVB_INFO, GET_AS_PATH and GET_COUNTERS from the datapath block, flexptpd's block and milan-mediad's media block; SET_STREAM_FORMAT's verdict; map edits taken once milan-mediad routes that direction by the maps; every commit acknowledged ([AECP-STATUS.md](AECP-STATUS.md)) |
+| the face block (contract 2.3): AECP's observations and settings | the model's far side (`src/aecp_far.c`): GET_STREAM_INFO, GET_AVB_INFO, GET_AS_PATH and GET_COUNTERS from the datapath block, flexptpd's block and milan-mediad's media block; SET_STREAM_FORMAT's verdict; map edits refused (NOT_SUPPORTED) only once milan-mediad has reported that direction's streams without routing them by the maps; every commit acknowledged ([AECP-STATUS.md](AECP-STATUS.md)) |
 
 Firmware sources come from the milan-fpga revision in `milan-fpga.pin`. Compilation uses its gate flags: C11 and `-Wall -Wextra -Werror -pedantic`.
 
@@ -56,7 +56,7 @@ AAF STREAM_INPUT/OUTPUT 0..3 carry 8, 8, 8 and 8 channels. CRF occupies index 4 
 
 ADP advertises five sources and five sinks under the model ID configured in `config/entity.conf`.
 
-The configured model ID reflects the descriptor shape and name strings. First boot migrates supported predecessor journals according to `src/model_update.h`.
+The configured model ID reflects the descriptor shape and name strings. A new model starts on its defaults; other models' journals are named and left (`src/model_update.h`).
 
 Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AUDIO_MAP descriptor.
 
@@ -83,6 +83,10 @@ Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AU
 | `0023-maap-accept-zero-source` | tsn-c-stack's MAAP: a PROBE, DEFEND or ANNOUNCE from the all-zero source address is a peer's like any other; it was dropped as malformed, so a range such a peer held was claimed over it. Its address is compared as any other is (IEEE 1722-2016 B.3.6.4). As the lowest one it wins when both probe the same range; a bridge that holds its range answers such a PROBE with a DEFEND and keeps it. A group source address is still refused. tsn-c-stack's `tests/test_maap.cpp` checks it |
 | `0024-aecp-tests-four-stream-ports` | tests only: ADD_AUDIO_MAPPINGS and GET_AUDIO_MAP on an entity with four stream ports each way. An output stream's channel that one port feeds is refused to every other port, and one refused mapping refuses the whole command; an input's channel may feed clusters of every port. The first SET_STREAM_FORMAT of a default format is saved and notified, a repeat is not. It also completes an initializer in `test_aecp.cpp` that patch `0003` left short |
 | `0025-srp-redeclare-hold-off-margin` | the hold-off of patch `0009` becomes 29.7 s, two longest LeaveAll periods less the widest spread of the firmware's shapes (0.3 s; `ctrl_loop.h`, THE SHAPES): a Talker whose destination changed is declared again 29.42 to 29.97 s after the Leave on the wire at (1, 5, 5), and over 29.39 s and at or under 30 s at every shape (the count's first centisecond can be short). 29 s is the shortest gap a Listener may check this against: one that notes the Leave and the new declaration each after its own delay, the two delays differing by up to 0.15 s, sees over 29.24 s, 0.24 s over 29 s, where 29.5 s left 0.04 s. Patch `0009`'s static assertion holds unchanged, and a second keeps the shortest gap on the wire over a named floor, 29.39 s, at every shape. The count starts when lwSRP takes the Leave; when it ends, the source is declared at its new destination if it is still valid. `tests/test_srp_holdoff.c` checks the value and the bounds of the built `srp_mbx.c`, then runs it on lwSRP and the mailbox model and watches its requests for the first and the last source at each of the ten phases of the change against the centisecond tick: the Leave of the joined Talker Advertise loads the count, which falls one a centisecond and reaches zero 29.69 to 29.7 s after it, and no Join of the source is taken before zero (another source's gate changes at the count's half and in its last three centiseconds, so declarations are made there), the next at the new destination; `tests/run-netns-srp-redeclare.sh` grades the requirement, 29.15 to 30 s on the wire, which the hold-off of `0009` meets too |
+| `0026-builder-single-stream-port` | the builder's `streams.stream_ports: single` for the host profile: one dynamic STREAM_PORT_INPUT and STREAM_PORT_OUTPUT, `port_clusters` setting their counts; default maps {*s*, *j*, 8*s* + *j*, 0} |
+| `0026`, tests and documentation | its own tests, and the builder's one-port-per-stream rule amended for the host profile |
+| `0027-aecp-tests-one-stream-port` | tests only: the AECP core at one dynamic stream port per direction (`endstation_host_one_port.yaml`): whole and idempotent edits both ways, 32 rows in one command and their pages |
+| `0027`, refusals and saved maps | one source per output channel and per input cluster channel, the refusals past the port, saved maps restored in order, a narrower format refused while mapped |
 
 `tools/gen-config.sh` generates every file milan-ctrld reads about the entity from it, through milan-fpga's own generators: `entity.conf` (the ADP fields, `adp_entity.py`), `aecp_entity_gen.h` (the AEM image, `aecp_entity.py`), `srp_entity_gen.h` (the shape header, `srp_entity.py`) and `nvm_shape_gen.h` (the store's shape).
 
@@ -112,7 +116,11 @@ The CRF output and input follow them (STREAM_OUTPUT and STREAM_INPUT *n*, after 
 
 Without `-t` and `-l`, one stream each way carries all `-c` channels.
 
-On the SK-AM62B-P1, `-j PCM` adds the headphone jack: the clusters of the last input's STREAM_PORT_INPUT (`-p`) past its run play into the codec's PCM, through a rate converter on the media clock ([bring-up checklist, the jack output](../docs/integrator/bring-up-sk-am62b.md#the-jack-output)).
+On the SK-AM62B-P1, `-j PCM` adds the headphone jack.
+
+Clusters 32 and 33 of STREAM_PORT_INPUT 0 (`-p`), Jack Out L and R, play into the codec's PCM; the loopback's last two never do.
+
+Output cluster 32, Jack In, takes the microphone. Rate converters on the media clock sit between the streams and the codec ([bring-up checklist, the jack output](../docs/integrator/bring-up-sk-am62b.md#the-jack-output)).
 
 `milan-bridge.sh` takes the layout from `avb.env`.
 
@@ -128,26 +136,30 @@ AECP's core checks each mapping against the model (`aecp_maps.c`):
 
 * the stream channel is in the stream's current format;
 * the cluster is in the port, and the cluster channel in the cluster;
-* an output stream channel has one source across all output ports, and an
-  input cluster channel one stream channel;
+* an output stream channel has one source, and an input cluster channel one
+  stream channel;
 * an edit is taken whole or not at all.
 
 milan-ctrld publishes each port's map in the datapath block (`input_maps`, `output_maps`) at boot, after the saved state is applied, and after each edit.
 
-Cluster offset *c* of the port of stream *p* is the USB channel at offset *c* in stream *p*'s run.
+Each direction has one stream port (`stream_ports: single`).
 
-* **The talker** (`talker.c routes_of`) sends USB playback channel offset(*p*) + *c* in channel *j* of output *s*, for each row {*s*, *j*, *c*, 0} of output port *p*.
+Its cluster offset *c* is USB channel *c* + 1 for the port's run of 32; the board's own clusters and the loopback's follow.
+
+* **The talker** (`talker.c routes_of`) sends USB playback channel *c* + 1 in channel *j* of output *s*, for each row {*s*, *j*, *c*, 0} of STREAM_PORT_OUTPUT 0.
 
   A channel no row names carries silence.
 
   It reads the maps every 10 ms and sends by a new map from the next slot.
 
   Its streams keep their sequence numbers, timestamps and mr: an edit is taken while they run, and GET_MILAN_INFO says so (TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING, Milan v1.2 5.3.9.1).
-* **The listener** (`listener.c routes`) plays channel *j* of input *s* into USB capture channel offset(*p*) + *c*, for each row {*s*, *j*, *c*, 0} of input port *p*.
+* **The listener** (`listener.c routes`) plays channel *j* of input *s* into USB capture channel *c* + 1, for each row {*s*, *j*, *c*, 0} of STREAM_PORT_INPUT 0.
 
   A stream channel can play into several capture channels, and a capture channel no row names stays silent (5.3.10.1).
 
-Map edits wait for media support. milan-ctrld returns NOT_SUPPORTED while `maps_supported` (inputs) or `talker_maps_supported` (outputs) is zero.
+milan-ctrld returns NOT_SUPPORTED for a map edit only once milan-mediad has reported a direction's streams with `maps_supported` (inputs) or `talker_maps_supported` (outputs) zero.
+
+Until milan-mediad reports its streams, edits are taken: it routes the published maps once it starts.
 
 An accepted AECP map must match the wire and host routing.
 
@@ -439,64 +451,33 @@ So a binding, a name, a format or a map is restored before any channel opens, an
 
 `-N none` keeps the journal in memory for the life of the process.
 
-`-C FILE` (milan-bridge.sh: `/var/lib/milan/cluster-names-<model>`) leaves every AUDIO_CLUSTER's name (80 on the PocketBeagle 2's model: 8 and the stream-port loopback's two for each stream port), saved names restored, one a line, after the boot and after each saved name. `tdm8-uac2.sh` names the USB channels from it at the next boot (docs/usb-names.md). `tests/test_cluster_names.c` and `tests/run-netns-cluster-names.sh` check it.
+`-C FILE` (milan-bridge.sh: `/var/lib/milan/cluster-names-<model>`) writes every AUDIO_CLUSTER's name, one a line, with saved names restored. It writes them after the boot and after each saved name.
 
-* **Model upgrades:** keep separate model journals for A/B rollback. Init
-  canonicalizes the model ID in `-N`; a retained `AVB_JOURNAL` that names an
-  older `journal-<hex>.bin` keeps its directory but selects the current model.
-  A custom non-model filename remains an explicit override.
+The PocketBeagle 2's model has 68: the 32 of each direction's stream port, then its loopback's two.
 
-  If the current journal is absent, `src/model_update.c` validates the newest
-  complete predecessor container for the same entity, using its frozen source
-  schema. Supported predecessor model IDs are registered in `src/model_update.c`
-  and share a record layout; a different source shape
-  needs its own schema. Another model's journal with no schema here (the
-  earlier 32-channel models, before the stream-port loopback's clusters) is not carried: the new
-  model starts on its defaults, names that file in one warning and never
-  changes it, so a fallback image finds it; a 24-channel journal beside it is
-  older and is not carried either. Such a file counts by its name, whatever
-  it holds, one that cannot be read included, unless it is a whole journal
-  with every byte erased: that holds no settings. It is never written. Where
-  one of the two models before this one has no journal (a board first started
-  on this model), an erased one is created for it: `journal-<that model>.bin`,
-  or on a provisioned board `journal-soc-<id>-<that model>.bin` for the
-  previous model and the fixed name for the one before. A fallback to either
-  image then starts there on its defaults, where the older one would otherwise
-  find this model's journal in its scan and refuse to start. An existing current journal is never replaced,
-  even if it is empty or invalid.
+`tdm8-uac2.sh` names the USB channels from it at the next boot (docs/usb-names.md). `tests/test_cluster_names.c` and `tests/run-netns-cluster-names.sh` check it.
 
-  Each surviving record is validated by the new model's AECP/ACMP restore
-  owner. Names are mapped by descriptor type/index/name field, not by their
-  ordinal in the old model. Map capacity changes preserve a set when every
-  used row fits. Removed descriptors and invalid values are left erased in
-  the new container, with one log line per rejected record. Every saved name
-  is carried verbatim. At boot an entity_name equal to a former factory default
-  yields to the model's own, which is saved again (`model_update_former_name`).
-  The newer valid binding-log slot overrides the container's older binding,
-  including an acknowledged UNBIND. CLKSRC uses the current clock-domain
-  validator; supported format/rate lists and mapping bounds are validated too.
+* **Model upgrades:** each model keeps its own journal, for A/B rollback. Init canonicalizes the model ID in `-N`.
 
-  The source container must pass identity, framing, length and both CRC checks
-  before any record is offered. An erased record counts as present only for
-  its entire exact predecessor span (KLJ2 section 6.1, also used by KLJ3);
-  new or dropped records remain wholly erased. No guessing of erased lengths.
+  A retained `AVB_JOURNAL` naming an older `journal-<hex>.bin` keeps its directory but selects the current model. A custom non-model filename stays an explicit override.
 
-  Before publishing the new journal, the original and binding log are renamed
-  to `.migrated` using `renameat2(RENAME_EXCHANGE)` with separately synced
-  copies at the original names. Both names exist throughout, so even an
-  unmodified fallback binary boots on its own journal after an interrupted
-  migration. Fallback writes cannot change the archives. The new journal is
-  published without replacement after data and directory syncs. A failed
-  migration never stops milan-ctrld: it logs the failure and starts on its own
-  journal, with the model's defaults; the predecessor stays as it was. A
-  leftover `.import` file is rebuilt by the next import.
+  If the current journal is absent, the new model starts on its defaults. No other model's journal is carried, a 24-channel one included.
+
+  Each other journal is named in one warning and never changed, so a fallback image finds it. It counts by its name, whatever it holds, unless every byte is erased.
+
+  Where one of the three models before this one has no journal, an erased one is created for it: `journal-<that model>.bin`.
+
+  On a provisioned board that is `journal-soc-<id>-<that model>.bin` for the two newer ones, and the fixed name for the oldest.
+
+  A fallback to any of their images then starts on its defaults. Otherwise it would find this model's journal in its scan and refuse to start.
+
+  An existing current journal is never replaced, even if empty or invalid. Other models' journals never stop milan-ctrld; a current journal it cannot open does.
+
   Keep the service stopped during offline journal recovery.
 
-  `make check-journal` tests migration, erased spans, removal, latest bindings,
-  rollback archives, interrupted publication and BSP path selection.
-  `tests/journal_boot.py` additionally runs real old/new daemons in a private
-  network namespace; `tests/journal_wire.py` captures AECP settings and ACMP
-  bindings for upgrade/restart/fallback comparisons, also usable on the bench.
+  `make check-journal` tests the warnings, the erased journals, the files left as they were and BSP path selection.
+
+  `tests/run-netns-model-change.sh` runs real old and new daemons in a network namespace. `tests/journal_wire.py` captures AECP settings and ACMP bindings for upgrade, restart and fallback comparisons.
 
 * **The media** (`src/nvm_file.c`) is a file of the KLJ3 journal's size, 640 KiB: two slots of five 64 KiB erase blocks (`nvm_shape.h` `NVM_JOURNAL_SIZE`), with flash semantics kept.
 
@@ -660,9 +641,9 @@ The soft fabric's clock (NOW_MS) moves only when it is pumped. milan-ctrld bring
 
 `tests/run-netns-maps.sh` (with `tests/maps.py`) runs two bridges as `run-netns-4x4.sh` does.
 
-With every stream running, it edits A's output maps: two channels swapped, one channel taken from another port, one unmapped.
+With every stream running, it edits A's output map: two channels swapped, one channel taken from another stream's cluster, one unmapped.
 
-It also edits B's input maps: one stream channel fanned out to another port's cluster.
+It also edits B's input map: one stream channel fanned out to a cluster of another stream's run.
 
 Then it grades B's recording:
 

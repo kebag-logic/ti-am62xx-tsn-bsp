@@ -71,7 +71,7 @@ The [UAC2 patches](../../res/tdm8-pb2/uac2-patches) expose one module parameter,
 | Command | Example output | Normal | Investigate |
 |---|---|---|---|
 | Board `milan-dp \| grep -E '^(source\|sink)[0-9]'` | `bound:1`, `started:1` | Expected sink bound and started. Check its `format:` and the source's `declared:` separately. | Wrong binding, stopped stream or mismatched format. |
-| Board `milan-dp \| grep -E 'map[0-9]=\|map_seq=\|output_clusters'` | `input_map0=count:8 0.0>0.0` | Rows cover intended channels. Media and Talker sequence numbers catch up to the control map. | Missing rows after a format change or persistently stale maps. |
+| Board `milan-dp \| grep -E 'map[0-9]=\|map_seq=\|output_clusters'` | `input_map0=count:32 0.0>0.0` | Rows cover intended channels. Media and Talker sequence numbers catch up to the control map. | Missing rows after a format change or persistently stale maps. |
 
 For the [stream-port loopback](../avb-loopback.md#clusters-per-board), follow a Listener channel to Loopback In, then the matching Loopback Out to the Talker. Cluster offsets differ between PB2 and SK.
 

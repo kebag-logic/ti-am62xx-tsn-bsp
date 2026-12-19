@@ -106,13 +106,6 @@ struct aecp_far {
 	// begins refused because milan-mediad does not route by the maps
 	uint32_t map_edits;
 	bool open;                                  // AECP is open: an edit is a controller's (aecp_far_open)
-	// Whether one mapping of an ADD_AUDIO_MAPPINGS is taken, asked for each as
-	// the edit validates it, before any is applied: false refuses the whole
-	// command, BAD_ARGUMENTS, with no map changed (the core's edit port,
-	// aecp_face.c edit). NULL takes every one. `refused_records` counts the
-	// refusals.
-	bool (*add_allowed)(uint16_t port_type, uint16_t port_index, const struct milan_dp_mapping *row);
-	uint32_t refused_records;
 };
 
 // Bind the far side to fab's mailbox model. dp and fab outlive it.
@@ -121,9 +114,10 @@ void aecp_far_init(struct aecp_far *f, struct softfab *fab, const struct milan_d
 // From the main loop: read the media block (every 100 ms) and raise the face
 // events of whatever moved since the last call.
 void aecp_far_poll(struct aecp_far *f);
-// Once AECP is open: a map edit is then a controller's, which waits for the
-// media plane to route by the maps. Before it, the saved state's maps are
-// taken as they are restored.
+// Once AECP is open: a map edit is then a controller's, refused only while a
+// milan-mediad has reported a direction's streams without routing them by the
+// maps (aecp_far.c edit_beat). Before it, the saved state's maps are taken as
+// they are restored.
 void aecp_far_open(struct aecp_far *f);
 
 #endif // MILAN_AECP_FAR_H

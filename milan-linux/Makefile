@@ -345,21 +345,23 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # runs them last, from the end of its recipe, with no other test beside them.
 # The stream-port loopback on this model too, with and without the microphone:
 # its clusters stay each port's last two (run-netns-loopback-map.sh).
-# The image these models replace (models 0x024B4C4250420203 and
-# 0x024B4C534B000103, before the stream-port loopback's clusters changed them), whose
+# The image these models replace (models 0x024B4C4250420204 and
+# 0x024B4C534B000104, four stream ports each way, before one stream port per
+# direction changed them), whose
 # milan-ctrld the model-change tests start after this one, as a fallback to
 # the other slot would: this directory at PREVIOUS_REV, from this clone's
 # history, built with the same milan-fpga tree, which its pin and patches
 # must match (checked). PREVIOUS_DROPPED names the patches dropped since,
 # each gone from this directory and used by none of PREVIOUS_REV's sources.
 # PREVIOUS_ADDED names the patches added since, each absent at PREVIOUS_REV:
-# they change no interface PREVIOUS_REV's sources use. 0023 changes which
-# source addresses MAAP accepts, 0024 only tests, 0025 only how long a
-# withdrawn Talker waits before a changed destination.
-PREVIOUS_REV ?= db533e1199fae33e2c5f1f793505c41a46bb0dbc
+# they change no interface PREVIOUS_REV's sources use. 0025 changes only how
+# long a withdrawn Talker waits before a changed destination; 0026 adds the
+# builder's one-port layout, which PREVIOUS_REV's configurations do not select;
+# 0027 only tests.
+PREVIOUS_REV ?= bd78b147d9394ca48b24c1a6343acc250d7cb473
 PREVIOUS_DROPPED :=
-PREVIOUS_ADDED := 0023-maap-accept-zero-source.patch 0024-aecp-tests-four-stream-ports.patch \
-	0025-srp-redeclare-hold-off-margin.patch
+PREVIOUS_ADDED := 0025-srp-redeclare-hold-off-margin.patch 0026-builder-single-stream-port.patch \
+	0027-aecp-tests-one-stream-port.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
@@ -579,19 +581,12 @@ $(O)/test_identify_config: tests/test_identify_config.c src/entity_conf.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^
 
-$(O)/journal_driver: tests/journal_driver.c src/model_update.c src/binding_log.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h src/binding_log.h $(GEN)
+$(O)/journal_driver: tests/journal_driver.c src/model_update.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h $(GEN)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) -lpthread
 
-$(O)/journal-removed/nvm_shape_gen.h: config/nvm_shape_gen.h
-	@mkdir -p $(dir $@)
-	sed 's/MILAN_NVM3_N_STREAM_IN 0x5u/MILAN_NVM3_N_STREAM_IN 0x4u/' $< > $@
-
-$(O)/journal_driver_removed: tests/journal_driver.c src/model_update.c src/binding_log.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h src/binding_log.h $(GEN) $(O)/journal-removed/nvm_shape_gen.h
-	$(CC) -I$(O)/journal-removed $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) -lpthread
-
-check-journal: $(O)/journal_driver $(O)/journal_driver_removed
-	python3 tests/journal_migration.py $(O)/journal_driver $(O)/journal_driver_removed
+check-journal: $(O)/journal_driver
+	python3 tests/journal_migration.py $(O)/journal_driver
 	python3 tests/journal_init.py
 
 .PHONY: check-journal
@@ -634,6 +629,17 @@ check-talker-taps: $(O)/test_talker_taps
 	$(O)/test_talker_taps
 
 check: check-talker-taps
+
+# a default map's USB run, and the default maps milan-ctrld refuses (default_run.h)
+$(O)/test_default_run: tests/test_default_run.c src/default_run.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -Isrc -o $@ $<
+
+.PHONY: check-default-run
+check-default-run: $(O)/test_default_run
+	$(O)/test_default_run
+
+check: check-default-run
 
 check: check-talker-recovery
 check: check-crf-handoff

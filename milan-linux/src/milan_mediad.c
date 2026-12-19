@@ -76,7 +76,7 @@ static struct {
 	const char *sim_wav;            // the simulated host's recording of the listener's stream
 	const char *playback;
 	const char *jack;               // -j: the headset jack's PCM (asrc.h, jack_in.h), NULL for none
-	int jack_port;                  // -p: its STREAM_PORT_INPUT, -1 for the last AAF input's
+	int jack_port;                  // -p: its STREAM_PORT_INPUT, -1 for the last one milan-ctrld publishes
 	int64_t jack_queue_ns;          // -q: frames its playout keeps queued in the codec
 	bool talker, listener, crf, crf_out;
 	const char *talker_runs;        // -t: channels per AAF output
@@ -290,8 +290,8 @@ static void usage(FILE *to)
 		"  -W FILE     with -S, the WAV the simulated host records the listener's stream into\n"
 		"  -j PCM      a headset jack's PCM (none), through software rate converters that follow\n"
 		"              the media clock: with -r listener, the clusters of the -p port past its\n"
-		"              input's run play into its 2 playback channels; with -r talker, its capture\n"
-		"              channel 0 is the cluster past the last output's run. The streams do not\n"
+		"              run of USB channels play into its 2 playback channels; with -r talker, its\n"
+		"              capture channel 0 is the cluster past the last port's run. The streams do not\n"
 		"              wait for the codec: each direction is attached once its PCM opens, tried\n"
 		"              each second for 30 s, then up to 10 s apart, never given up; a capture\n"
 		"              that loses its device is opened again the same way.\n"
@@ -301,7 +301,7 @@ static void usage(FILE *to)
 		"              counting ramp shifted left by 4. FAULTS, one letter per capture\n"
 		"              opened, in order: r its converter refuses it, g it loses its device\n"
 		"              as it is handed over, G about 1 s after, . none\n"
-		"  -p PORT     the jack's STREAM_PORT_INPUT (the last AAF input's)\n"
+		"  -p PORT     the jack's STREAM_PORT_INPUT (the last one)\n"
 		"  -q NS       frames the jack keeps queued each way, in the codec and for the talker\n"
 		"              (4000000)\n"
 		"  -K          with -S, the simulated host plays back what it records (a looping peer)\n"
@@ -1035,15 +1035,13 @@ static int run(int argc, char **argv)
 		return 2;
 	}
 	if (opt.jack != NULL) {
-		if (opt.jack_port < 0) {
-			opt.jack_port = nl - 1;
-		}
 		if (!opt.listener && !opt.talker) {
 			say(LOG_ERR, "-j: the jack plays an input's clusters and captures an output's (-r listener, talker)");
 			return 2;
 		}
-		if (opt.listener && (opt.jack_port < 0 || opt.jack_port >= nl)) {
-			say(LOG_ERR, "-p: the jack plays the clusters of one of the AAF inputs' ports (0..%d)", nl - 1);
+		if (opt.listener && opt.jack_port >= (int)MILAN_DP_MAX_PORTS) {
+			say(LOG_ERR, "-p: the jack plays the clusters of one of the STREAM_PORT_INPUTs (0..%u)",
+			    MILAN_DP_MAX_PORTS - 1u);
 			return 2;
 		}
 		if (opt.jack_queue_ns < 1000000 || opt.jack_queue_ns > 20000000) {
@@ -1270,18 +1268,18 @@ static int run(int argc, char **argv)
 		.src_ring_on = src_ring ? audio_ring_on : NULL,
 	};
 	memcpy(tcfg.channels, tch, sizeof tch);
-	// The clusters past the outputs' runs, as the model numbers them (talker.h
+	// The clusters past the ports' runs, as the model numbers them (talker.h
 	// talker_tap): the microphone's on the SK-AM62B-P1 (-j), right after the
-	// last output's run, and the loopback's two (added with the loopback
-	// below), every port's last two on every model
-	tcfg.tap_port = tcfg.n_streams > 0 ? tcfg.n_streams - 1u : 0u;
+	// last port's run, and the loopback's two (added with the loopback below),
+	// every port's last two on every model
+	tcfg.tap_port = MILAN_DP_LAST_PORT;
 	// the loopback's two are the model's, run or not: in a run without the
 	// loopback (one role alone) they stay its own, silent, never the microphone's
 	tcfg.tap_end_reserved = LOOPBACK_CLUSTERS;
 	if (mic != NULL && tcfg.n_streams > 0) {
 		tcfg.taps[tcfg.n_taps++] = &mic->tap;
-		say(LOG_INFO, "jack in on %s: the cluster of STREAM_PORT_OUTPUT %u past its %u channels, as mapped; "
-		    "%u frames queued for the talker", opt.jack, tcfg.tap_port, tch[tcfg.tap_port], mic->target);
+		say(LOG_INFO, "jack in on %s: the cluster of the last STREAM_PORT_OUTPUT past its run of USB channels, as "
+		    "mapped; %u frames queued for the talker", opt.jack, mic->target);
 	}
 	// The listeners' window is the remote talkers', not this talker's -o (PTO401).
 	// AAF inputs: Milan v1.2 4.4.2.1 has a Listener buffer received audio for up
@@ -1347,6 +1345,7 @@ static int run(int argc, char **argv)
 		.loop = loops ? &lp[1] : NULL,
 	};
 	memcpy(lcfg.channels, lch, sizeof lch);
+	lcfg.end_reserved = LOOPBACK_CLUSTERS;
 	// The stream-port loopback (loopback.h): what the inputs' maps put on a
 	// "Loopback In" goes, LOOPBACK_DELAY_FRAMES later, to the "Loopback Out" of
 	// every output port, as their maps send it. One line between the listener
@@ -1359,12 +1358,12 @@ static int run(int argc, char **argv)
 			say(LOG_ERR, "the loopback's line: %s", strerror(rc));
 			return 1;
 		}
-		loopback_inputs(&loop, lcfg.n_streams, lcfg.channels);
+		loopback_inputs(&loop, lcfg.n_streams);
 		looped = true;
 		lcfg.loopback = &loop;
 		tcfg.taps[tcfg.n_taps++] = &loop.tap;
-		say(LOG_INFO, "loopback: the last %u clusters of every STREAM_PORT_INPUT (Loopback In) to the last %u of "
-		    "every STREAM_PORT_OUTPUT (Loopback Out), as mapped, %d frames after their presentation time and the "
+		say(LOG_INFO, "loopback: the last %u clusters of the STREAM_PORT_INPUT (Loopback In) to the last %u of "
+		    "the STREAM_PORT_OUTPUT (Loopback Out), as mapped, %d frames after their presentation time and the "
 		    "stream's PTO; silent while unmapped or the input is not locked", LOOPBACK_CLUSTERS, LOOPBACK_CLUSTERS,
 		    LOOPBACK_DELAY_FRAMES);
 	}
@@ -1379,11 +1378,15 @@ static int run(int argc, char **argv)
 			jack_retry_done(&jc.snk);
 		} else {
 			lcfg.jack = &jack;
-			lcfg.jack_port = (unsigned)opt.jack_port;
+			lcfg.jack_port = opt.jack_port < 0 ? MILAN_DP_LAST_PORT : (unsigned)opt.jack_port;
 			lcfg.jack_channels = JACK_CHANNELS;
-			say(LOG_INFO, "jack on %s: the clusters of STREAM_PORT_INPUT %d past its %u channels, as mapped; "
-			    "audio leaves it a constant %lld ns after its presentation time, and the codec's filters",
-			    opt.jack, opt.jack_port, lch[opt.jack_port], (long long)jcfg.queue_ns);
+			char port[16] = "the last";
+			if (opt.jack_port >= 0) {
+				snprintf(port, sizeof port, "%d", opt.jack_port);
+			}
+			say(LOG_INFO, "jack on %s: the clusters of STREAM_PORT_INPUT %s past its run of USB channels, as "
+			    "mapped; audio leaves it a constant %lld ns after its presentation time, and the codec's filters",
+			    opt.jack, port, (long long)jcfg.queue_ns);
 		}
 	}
 

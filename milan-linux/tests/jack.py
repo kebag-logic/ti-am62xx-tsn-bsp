@@ -5,21 +5,22 @@
 
 """The SK-AM62B-P1's headphone jack, graded on a running bridge (run-netns-jack.sh).
 
-Bridge B runs the SK model, whose STREAM_PORT_INPUT 3 has the jack's two
-AUDIO_CLUSTERs, "Jack Out L" and "Jack Out R", after the eight of its run
-(clusters 8 and 9 of the port), and milan-mediad -j sim:PPM+US:WAV: a
+Bridge B runs the SK model, whose one STREAM_PORT_INPUT has the jack's two
+AUDIO_CLUSTERs, "Jack Out L" and "Jack Out R", after the 32 of its run
+(clusters 32 and 33 of the port), and milan-mediad -j sim:PPM+US:WAV: a
 simulated codec whose crystal runs PPM off gPTP and whose path holds US
 microseconds past its buffer, recording what the rate converter gives it.
 Bridge A sends the counting ramp of a simulated USB host, USB channel c of
 frame n carrying n * 32 + c, as four 8-channel streams bound to B's inputs.
 
-1. The model's default map leaves the jack unmapped: GET_AUDIO_MAP of port 3
-   names no cluster past 7, and the jack plays silence.
-2. ADD_AUDIO_MAPPINGS on port 3 (IEEE 1722.1-2021 7.4.45, Milan v1.2 5.4.2.26):
-   stream 0 channel 2 into cluster 8 (Jack Out L), stream 1 channel 5 into
-   cluster 9 (Jack Out R): any input's stream may feed the port's clusters
-   (7.2.19, 5.3.10.1). Cluster 12 is past the port's 12 clusters (10 and 11
-   are the loopback's), and port 0 has no cluster 10: both BAD_ARGUMENTS.
+1. The model's default map leaves the jack unmapped: GET_AUDIO_MAP of port 0
+   names no cluster past 31, and the jack plays silence.
+2. ADD_AUDIO_MAPPINGS on port 0 (IEEE 1722.1-2021 7.4.45, Milan v1.2 5.4.2.26):
+   stream 0 channel 2 into cluster 32 (Jack Out L), stream 1 channel 5 into
+   cluster 33 (Jack Out R): any input's stream may feed the port's clusters
+   (7.2.19, 5.3.10.1). Cluster 36 is past the port's 36 clusters (34 and 35
+   are the loopback's): BAD_ARGUMENTS; the model has no STREAM_PORT_INPUT 1:
+   NO_SUCH_DESCRIPTOR.
 3. The jack plays the two channels from the next PDU on: R - L stays 11
    (USB channel 13 - USB channel 2), and L climbs by 32 a frame, never a frame
    skipped or played twice; over the last seconds, the codec's frames carry
@@ -52,8 +53,8 @@ import aecp  # noqa: E402
 import peer  # noqa: E402
 
 RATE = 48000
-JACK_PORT = 3
-RUN = 8                                 # the port's clusters before the jack's
+JACK_PORT = 0                           # the one STREAM_PORT_INPUT
+RUN = 32                                # the port's clusters before the jack's: its USB channels
 ROWS = [(0, 2, RUN + 0, 0), (1, 5, RUN + 1, 0)]
 L_USB, R_USB = 0 * 8 + 2, 1 * 8 + 5     # the USB channels of the rows' stream channels
 SETTLE_S = 25                           # the servo's lock (about 10 s) and the measured stretch
@@ -154,7 +155,7 @@ def main() -> int:
     ctl = aecp.Controller(wire, mac, peer.mac_int(mac[:3] + b"\xff\xfe" + mac[3:]), (peer.CONTROLLER,))
     try:
         rows = port_map(ctl, JACK_PORT)
-        g.check("1 the default map of STREAM_PORT_INPUT 3: its run's 8 clusters, the jack's unmapped",
+        g.check("1 the default map of STREAM_PORT_INPUT 0: its run's 32 clusters, the jack's unmapped",
                 rows is not None and sorted(r[2] for r in rows) == list(range(RUN)), str(rows))
         time.sleep(2)
         mark_add = frames_of(a.wav)
@@ -162,11 +163,11 @@ def main() -> int:
                 f"{mark_add} frames")
 
         st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, aecp.D_STREAM_PORT_INPUT, JACK_PORT, [(0, 0, RUN + 4, 0)])
-        g.check("2 ADD_AUDIO_MAPPINGS onto cluster 12 of port 3, past its 12 clusters: BAD_ARGUMENTS",
+        g.check("2 ADD_AUDIO_MAPPINGS onto cluster 36 of port 0, past its 36 clusters: BAD_ARGUMENTS",
                 st == aecp.BAD_ARGUMENTS, str(st))
-        st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, aecp.D_STREAM_PORT_INPUT, 0, [(0, 0, RUN + 2, 0)])
-        g.check("2 ADD_AUDIO_MAPPINGS onto cluster 10 of port 0, which has 10: BAD_ARGUMENTS",
-                st == aecp.BAD_ARGUMENTS, str(st))
+        st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, aecp.D_STREAM_PORT_INPUT, 1, [(0, 0, 0, 0)])
+        g.check("2 ADD_AUDIO_MAPPINGS on STREAM_PORT_INPUT 1, which the model has not: NO_SUCH_DESCRIPTOR",
+                st == aecp.NO_SUCH_DESCRIPTOR, str(st))
         st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, aecp.D_STREAM_PORT_INPUT, JACK_PORT, ROWS)
         rows = port_map(ctl, JACK_PORT)
         g.check("2 ADD_AUDIO_MAPPINGS of stream 0 channel 2 into Jack Out L and stream 1 channel 5 into "

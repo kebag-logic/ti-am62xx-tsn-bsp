@@ -6,8 +6,9 @@
 Like a pipelined controller: up to WINDOW commands in flight per controller, one sent per SEND_MS,
 a response due within 250 ms (Table 9.1's AEM command timeout), one retry, then the command is missing.
 Each enumeration: READ_DESCRIPTOR of ENTITY and CONFIGURATION 0, then of every descriptor the
-configuration counts, then the dynamic GETs the controller asks after (GET_STREAM_INFO, GET_COUNTERS, GET_AVB_INFO,
-GET_AS_PATH, GET_CLOCK_SOURCE, GET_AUDIO_MAP), and REGISTER_UNSOLICITED_NOTIFICATION.
+configuration counts and of AUDIO_UNIT 0's stream ports, then the dynamic GETs the controller asks after (GET_STREAM_INFO, GET_COUNTERS, GET_AVB_INFO,
+GET_AS_PATH, GET_CLOCK_SOURCE, GET_AUDIO_MAP of every map of every stream port), and
+REGISTER_UNSOLICITED_NOTIFICATION. Exit 1 on a retry, a missing answer, or a map read short or not SUCCESS.
 
 usage: sudo python3 -I aecp-storm.py IFACE EID MAC [--window 10] [--send-ms 1] [--rounds 1]
        [--controllers 1] [--dynamic-info] [--json OUT]
@@ -25,7 +26,9 @@ TIMEOUT_NS = 250_000_000
 READ_DESCRIPTOR, GET_STREAM_INFO, GET_CLOCK_SOURCE, GET_AVB_INFO, GET_AS_PATH, GET_COUNTERS = 0x04, 0x0F, 0x17, 0x27, 0x28, 0x29
 GET_AUDIO_MAP, REGISTER_UNSOL, GET_DYNAMIC_INFO = 0x2B, 0x24, 0x4B
 D_ENTITY, D_CONFIGURATION, D_STREAM_INPUT, D_STREAM_OUTPUT, D_AVB_INTERFACE, D_CLOCK_DOMAIN = 0, 1, 5, 6, 9, 0x24
-D_STREAM_PORT_INPUT = 0x0E
+D_AUDIO_UNIT, D_STREAM_PORT_INPUT, D_STREAM_PORT_OUTPUT = 0x02, 0x0E, 0x0F
+PAGE_IN, PAGE_OUT = 8, 176      # the clusters of a GET_AUDIO_MAP page, input and output ports
+MAP_REQUESTS = {}               # a GET_AUDIO_MAP command's name: its port type, index and map_index
 
 
 class Storm:
@@ -111,7 +114,8 @@ def per_ctl_inflight(inflight, ctl):
 
 
 def read_counts(st):
-    """READ_DESCRIPTOR CONFIGURATION 0, W=1: the descriptor counts."""
+    """READ_DESCRIPTOR CONFIGURATION 0, W=1: the descriptor counts; with AUDIO_UNIT 0's stream ports, its children
+    (IEEE 1722.1-2021 7.2.3), and each port's GET_AUDIO_MAP number_of_maps (7.4.44): {(port type, index): maps}."""
     ctl = st.ctls[0]
     recs = st.run([(ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, D_CONFIGURATION, 0), "cfg")])
     r = recs[0]
@@ -123,15 +127,50 @@ def read_counts(st):
     for k in range(n):
         t, cnt = struct.unpack_from(">HH", c, off + 4 * k)
         counts[t] = cnt
-    return counts
+    pages = {}
+    if counts.get(D_AUDIO_UNIT, 0):
+        r = st.run([(ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, D_AUDIO_UNIT, 0), "unit")])[0]
+        u = r["payload"][4:] if r.get("status") == 0 else b""
+        if len(u) < 80:
+            sys.exit(f"no AUDIO_UNIT 0 from the entity: {r}")
+        # number_of_stream_input_ports and base_stream_input_port, then the output ones (IEEE 1722.1-2021 7.2.3)
+        n_in, base_in, n_out, base_out = struct.unpack_from(">HHHH", u, 72)
+        counts[D_STREAM_PORT_INPUT], counts[D_STREAM_PORT_OUTPUT] = n_in, n_out
+        bases = {D_STREAM_PORT_INPUT: base_in, D_STREAM_PORT_OUTPUT: base_out}
+        # each port's pages from its number_of_clusters (IEEE 1722.1-2021 7.2.13), not from the GET_AUDIO_MAP
+        # responses under test: the generated models page an input map PAGE_IN clusters a page, an output map
+        # PAGE_OUT (config/aecp_entity_gen.h), so 5 and 1 on the PocketBeagle 2 and the SK
+        for t in (D_STREAM_PORT_INPUT, D_STREAM_PORT_OUTPUT):
+            for i in range(bases[t], bases[t] + counts[t]):
+                r = st.run([(ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, t, i), "port")])[0]
+                port = r["payload"][4:] if r.get("status") == 0 else b""
+                if len(port) < 16:
+                    sys.exit(f"no stream port {t:#06x}/{i} from the entity: {r}")
+                per = PAGE_IN if t == D_STREAM_PORT_INPUT else PAGE_OUT
+                pages[(t, i)] = -(-struct.unpack_from(">H", port, 12)[0] // per)
+    return counts, pages
 
 
-def enumeration(ctl, counts, dynamic_info, register=True):
+def map_reply_ok(r, t, i, m, maps):
+    """A GET_AUDIO_MAP response for map_index m of port (t, i): SUCCESS, its own port and index, `maps` maps, and
+    exactly its number_of_mappings rows (IEEE 1722.1-2021 7.4.44.2)."""
+    p = r.get("payload", b"")
+    if r.get("status") != 0 or len(p) < 12:
+        return False
+    dtype, index, map_index, number, count = struct.unpack_from(">HHHHH", p, 0)
+    return (dtype, index, map_index, number) == (t, i, m, maps) and len(p) == 12 + 8 * count
+
+
+def enumeration(ctl, counts, pages, dynamic_info, register=True):
     cmds = [(ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, D_ENTITY, 0), "read ENTITY"),
             (ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, D_CONFIGURATION, 0), "read CONFIGURATION")]
     for t in sorted(counts):
+        if t in (D_STREAM_PORT_INPUT, D_STREAM_PORT_OUTPUT):
+            continue        # AUDIO_UNIT 0's, from its base_stream_*_port: below, with their maps
         for i in range(counts[t]):
             cmds.append((ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, t, i), f"read {t:#06x}/{i}"))
+    for t, i in sorted(pages):
+        cmds.append((ctl, READ_DESCRIPTOR, struct.pack(">HHHH", 0, 0, t, i), f"read {t:#06x}/{i}"))
     if dynamic_info:
         cmds.append((ctl, GET_DYNAMIC_INFO, struct.pack(">HH", 0, 0), "GET_DYNAMIC_INFO"))
     for t, kind in ((D_STREAM_INPUT, "in"), (D_STREAM_OUTPUT, "out")):
@@ -144,8 +183,14 @@ def enumeration(ctl, counts, dynamic_info, register=True):
              (ctl, GET_AVB_INFO, struct.pack(">HH", D_AVB_INTERFACE, 0), "GET_AVB_INFO"),
              (ctl, GET_AS_PATH, struct.pack(">HH", 0, 0), "GET_AS_PATH"),
              (ctl, GET_CLOCK_SOURCE, struct.pack(">HH", D_CLOCK_DOMAIN, 0), "GET_CLOCK_SOURCE")]
-    for i in range(counts.get(D_STREAM_PORT_INPUT, 0)):
-        cmds.append((ctl, GET_AUDIO_MAP, struct.pack(">HHHH", D_STREAM_PORT_INPUT, i, 0, 0), f"GET_AUDIO_MAP in {i}"))
+    # every map_index of every stream port: the one STREAM_PORT_INPUT's 34 or 36 clusters in 5 pages of 8, the
+    # STREAM_PORT_OUTPUT's in one
+    for (t, i), n in sorted(pages.items()):
+        kind = "in" if t == D_STREAM_PORT_INPUT else "out"
+        for m in range(n):
+            name = f"GET_AUDIO_MAP {kind} {i} map {m}"
+            MAP_REQUESTS[name] = (t, i, m)
+            cmds.append((ctl, GET_AUDIO_MAP, struct.pack(">HHHH", t, i, m, 0), name))
     if register:
         cmds.append((ctl, REGISTER_UNSOL, b"", "REGISTER_UNSOLICITED_NOTIFICATION"))
     return cmds
@@ -165,11 +210,11 @@ def main():
     ap.add_argument("--json")
     a = ap.parse_args()
     st = Storm(a.iface, int(a.eid, 16), bytes.fromhex(a.mac.replace(":", "")), a.window, a.send_ms, a.controllers)
-    counts = read_counts(st)
+    counts, pages = read_counts(st)
     cmds = []
     for _ in range(a.rounds):
         for ctl in st.ctls:
-            cmds += enumeration(ctl, counts, a.dynamic_info, not a.no_register)
+            cmds += enumeration(ctl, counts, pages, a.dynamic_info, not a.no_register)
     t0 = time.monotonic_ns()
     recs = st.run(cmds)
     dur = (time.monotonic_ns() - t0) / 1e9
@@ -186,12 +231,20 @@ def main():
                "controllers": a.controllers, "rounds": a.rounds, "answered": len(lat), "retried": len(retried),
                "missing": len(missing), "over_250ms_first_try": len(recs) - len(first_try) - len(missing),
                "status": status, "latency_ms": {"p50": q(lat, .5), "p99": q(lat, .99), "max": lat[-1] if lat else None},
-               "retried_names": [r["name"] for r in retried][:40], "missing_names": [r["name"] for r in missing][:40]}
+               "retried_names": [r["name"] for r in retried][:40], "missing_names": [r["name"] for r in missing][:40],
+               "map_pages": {f"{t:#06x}/{i}": n for (t, i), n in sorted(pages.items())}}
+    maps = [r for r in recs if r["cmd"] == GET_AUDIO_MAP]
+    want = a.rounds * len(st.ctls) * sum(pages.values())
+    good = sum(1 for r in maps if map_reply_ok(r, *MAP_REQUESTS[r["name"]], pages[MAP_REQUESTS[r["name"]][:2]]))
+    maps_ok = want > 0 and len(maps) == want and good == want
+    summary["map_reads"] = f"{good} of {want} SUCCESS, each of its own port and map_index, with the expected maps"
     print(json.dumps(summary))
     if a.json:
         with open(a.json, "w") as fh:
             json.dump([{k: v for k, v in r.items() if k not in ("frame", "payload")} for r in recs], fh)
-    return 1 if (retried or missing) else 0
+    if not maps_ok:
+        print(f"aecp-storm: GET_AUDIO_MAP of every stream port's every map: {summary['map_reads']}", file=sys.stderr)
+    return 1 if (retried or missing or not maps_ok) else 0
 
 
 if __name__ == "__main__":

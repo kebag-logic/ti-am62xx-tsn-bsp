@@ -54,9 +54,9 @@
 //      as a controller's REMOVE and ADD inside one read of the datapath block:
 //      what the line held of the first channel is void at once, so the talker
 //      reads nothing of it after the move (docs/avb-loopback.md, Silence).
-//  10. The loopback fed through a port from another port's stream, and cut at
-//      once: two inputs, port 0's Loopback In 01 fed from STREAM_INPUT 1 and
-//      port 1's Loopback In 02 from STREAM_INPUT 0. Nothing is written before
+//  10. The loopback fed through the one STREAM_PORT_INPUT from two streams,
+//      and cut at once: two inputs, its Loopback In 01 fed from STREAM_INPUT 1
+//      and its Loopback In 02 from STREAM_INPUT 0. Nothing is written before
 //      the input locks. Then, one at a time from the locked state, Loopback In
 //      01's source goes: its route removed, moved to the other input, an mr
 //      toggle, a jump of its stamps, an unbind, an interruption. The talker's
@@ -576,12 +576,18 @@ static void test_narrowed(void)
 	// a. input 0 (8 channels) adapted to 4, its dynamic map pruned to channels 0-3
 	setup(4, runs);
 	reset_talkers();
-	dpb.n_ports = 4;
-	for (unsigned p = 0; p < 4; ++p) {
-		unsigned rows = p == 0 ? 4u : runs[p];
-		dpb.input_maps[p].count = (uint16_t)rows;
+	// the one STREAM_PORT_INPUT: clusters 0 to 31 USB channels 0 to 31, its rows {s, j, 8s + j, 0}
+	dpb.n_ports = 1;
+	struct milan_dp_map *port = &dpb.input_maps[0];
+	port->clusters = 34;
+	port->usb_first = 0;
+	port->usb_run = 32;
+	port->count = 0;
+	for (unsigned s = 0; s < 4; ++s) {
+		unsigned rows = s == 0 ? 4u : runs[s];
 		for (unsigned r = 0; r < rows; ++r) {
-			dpb.input_maps[p].rows[r] = (struct milan_dp_mapping){(uint16_t)p, (uint16_t)r, (uint16_t)r, 0};
+			port->rows[port->count++] =
+				(struct milan_dp_mapping){(uint16_t)s, (uint16_t)r, (uint16_t)(8u * s + r), 0};
 		}
 	}
 	sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
@@ -969,17 +975,19 @@ static void test_loop_moved(void)
 		return;
 	}
 	ls.cfg.loopback = &line;
-	loopback_inputs(&line, 1, runs); // as milan-mediad sets it
+	loopback_inputs(&line, 1);      // as milan-mediad sets it
 	st.in[0].owner = &st;           // as listener_main sets it
-	// STREAM_PORT_INPUT 0 with 10 clusters: its stream's 8, then Loopback In 01 and 02
+	// STREAM_PORT_INPUT 0 with 34 clusters: 32 USB channels, then Loopback In 01 and 02
 	dpb.n_ports = 1;
 	struct milan_dp_map *m = &dpb.input_maps[0];
-	m->clusters = 10;
+	m->clusters = 34;
+	m->usb_first = 0;
+	m->usb_run = 32;
 	m->count = 9;
 	for (unsigned r = 0; r < 8; ++r) {
 		m->rows[r] = (struct milan_dp_mapping){0, (uint16_t)r, (uint16_t)r, 0};
 	}
-	m->rows[8] = (struct milan_dp_mapping){0, 2, 9, 0};
+	m->rows[8] = (struct milan_dp_mapping){0, 2, 33, 0};
 	sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_8CH);
 	talker_start(&tk[0], 1, REFERENCE_SID, REFERENCE_DMAC, 8, 0.0);
 	run_ms(2000);
@@ -994,7 +1002,7 @@ static void test_loop_moved(void)
 	      st.in[0].rep.locked && of2 > 96u && other == 0u && n0.frames[0] == 0u, d);
 
 	// the same row, channel 3 in place of channel 2: one change of the maps
-	m->rows[8] = (struct milan_dp_mapping){0, 3, 9, 0};
+	m->rows[8] = (struct milan_dp_mapping){0, 3, 33, 0};
 	unsigned stale = 0, ms = 0;
 	bool moved = false;
 	for (; ms < 40u; ++ms) {
@@ -1023,10 +1031,12 @@ static void test_loop_moved(void)
 
 static struct loopback rig_line;
 
-// Two inputs, each its own STREAM_PORT_INPUT of 10 clusters (its 8, Loopback
-// In 01 and 02): input 0 the REFERENCE's stream (tag 1), input 1 another
-// talker's (tag 2), 8 channels each. Port 0 maps STREAM_INPUT 1 channel 2 onto
-// its Loopback In 01, port 1 STREAM_INPUT 0 channel 5 onto its Loopback In 02.
+// Two inputs on the one STREAM_PORT_INPUT of 34 clusters (32 USB channels,
+// Loopback In 01 and 02): input 0 the REFERENCE's stream (tag 1), input 1
+// another talker's (tag 2), 8 channels each, rows {s, j, 8s + j, 0}. Row
+// LOOP_01 maps STREAM_INPUT 1 channel 2 onto Loopback In 01 (cluster 32), row
+// LOOP_02 STREAM_INPUT 0 channel 5 onto Loopback In 02 (cluster 33).
+enum { LOOP_01 = 16, LOOP_02 = 17 };
 // With `first`, the checks before the inputs lock. Returns whether both locked.
 static bool loop_rig(bool first)
 {
@@ -1039,19 +1049,21 @@ static bool loop_rig(bool first)
 		return false;
 	}
 	ls.cfg.loopback = &rig_line;
-	loopback_inputs(&rig_line, 2, runs);    // as milan-mediad sets it
+	loopback_inputs(&rig_line, 2);          // as milan-mediad sets it
 	st.in[0].owner = st.in[1].owner = &st;  // as listener_main sets them
-	dpb.n_ports = 2;
-	for (unsigned p = 0; p < 2; ++p) {
-		struct milan_dp_map *m = &dpb.input_maps[p];
-		m->clusters = 10;
-		m->count = 9;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	m->clusters = 34;
+	m->usb_first = 0;
+	m->usb_run = 32;
+	m->count = LOOP_02 + 1;
+	for (unsigned s = 0; s < 2; ++s) {
 		for (unsigned r = 0; r < 8; ++r) {
-			m->rows[r] = (struct milan_dp_mapping){(uint16_t)p, (uint16_t)r, (uint16_t)r, 0};
+			m->rows[8 * s + r] = (struct milan_dp_mapping){(uint16_t)s, (uint16_t)r, (uint16_t)(8u * s + r), 0};
 		}
 	}
-	dpb.input_maps[0].rows[8] = (struct milan_dp_mapping){1, 2, 8, 0};
-	dpb.input_maps[1].rows[8] = (struct milan_dp_mapping){0, 5, 9, 0};
+	m->rows[LOOP_01] = (struct milan_dp_mapping){1, 2, 32, 0};
+	m->rows[LOOP_02] = (struct milan_dp_mapping){0, 5, 33, 0};
 	dpb.map_seq = 1;
 	sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_8CH);
 	sink_set(1, OTHER_SID, OTHER_DMAC, FMT_8CH);
@@ -1129,8 +1141,8 @@ static void test_loop_cut(void)
 			probe(1, 1, 5, &slot2, &of2, &other2);
 			snprintf(d, sizeof d, "Loopback In 01: %u of STREAM_INPUT 1 channel 2, %u else; Loopback In 02: %u of "
 				 "STREAM_INPUT 0 channel 5, %u else", of, other, of2, other2);
-			check("STREAM_PORT_INPUT 0 feeds Loopback In 01 from STREAM_INPUT 1, port 1 feeds 02 from "
-			      "STREAM_INPUT 0: each the stream its row names",
+			check("STREAM_PORT_INPUT 0 feeds Loopback In 01 from STREAM_INPUT 1 and 02 from STREAM_INPUT 0: "
+			      "each the stream its row names",
 			      of > 96u && other == 0u && of2 > 96u && other2 == 0u, d);
 		}
 		struct loopback_counts n0, n1;
@@ -1139,13 +1151,14 @@ static void test_loop_cut(void)
 		bool applied = true;
 		switch (e) {
 		case EV_REMOVED:
-			dpb.input_maps[0].count = 8;
+			dpb.input_maps[0].rows[LOOP_01] = dpb.input_maps[0].rows[LOOP_02];
+			dpb.input_maps[0].count = LOOP_02;
 			dpb.map_seq++;
 			follow(&ls, &st);       // as listener_main every 10 ms
 			applied = atomic_load(&ls.map_seq) == dpb.map_seq && st.in[1].n_loop == 0u;
 			break;
 		case EV_MOVED:
-			dpb.input_maps[0].rows[8] = (struct milan_dp_mapping){0, 3, 8, 0};
+			dpb.input_maps[0].rows[LOOP_01] = (struct milan_dp_mapping){0, 3, 32, 0};
 			dpb.map_seq++;
 			follow(&ls, &st);
 			applied = atomic_load(&ls.map_seq) == dpb.map_seq && st.in[0].n_loop == 2u;
@@ -1262,14 +1275,15 @@ static void agree_edit(enum agree_case a)
 	struct milan_dp_map *m = &dpb.input_maps[0];
 	switch (a) {
 	case AG_REMOVED:
-		m->count = 8;
+		m->rows[LOOP_01] = m->rows[LOOP_02];
+		m->count = LOOP_02;
 		break;
 	case AG_MOVED:
-		m->rows[8] = (struct milan_dp_mapping){0, 3, 8, 0};
+		m->rows[LOOP_01] = (struct milan_dp_mapping){0, 3, 32, 0};
 		break;
 	case AG_UNRELATED:
-		m->rows[7] = m->rows[8];
-		m->count = 8;
+		memmove(&m->rows[7], &m->rows[8], sizeof m->rows[0] * (LOOP_02 - 7u));
+		m->count = LOOP_02;
 		break;
 	case AG_N:
 		break;
@@ -1336,8 +1350,63 @@ static void test_loop_agree(void)
 	loopback_close(&rig_line);
 }
 
+// routes() alone, on the published map of the one STREAM_PORT_INPUT: a listener of one 8-channel input still
+// plays into any of the gadget's 32 channels; the jack takes only the clusters between the run and the
+// loopback's reserved two, whether or not the loopback runs; nothing past the port
+static void test_routes(void)
+{
+	const unsigned one[1] = {8};
+	char d[256];
+	static struct playout jackp;
+	setup(1, one);
+	ls.cfg.end_reserved = LOOPBACK_CLUSTERS;
+	ls.cfg.jack = &jackp;
+	ls.cfg.jack_port = MILAN_DP_LAST_PORT;
+	ls.cfg.jack_channels = 2;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	*m = (struct milan_dp_map){.clusters = 34, .usb_first = 0, .usb_run = 32, .count = 3};
+	m->rows[0] = (struct milan_dp_mapping){0, 0, 31, 0};
+	m->rows[1] = (struct milan_dp_mapping){0, 1, 32, 0};
+	m->rows[2] = (struct milan_dp_mapping){0, 2, 33, 0};
+	routes(&ls, &st, &dpb);
+	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].n_routes,
+		 st.in[0].n_routes ? st.in[0].routes[0].channel : 99u, st.in[0].n_routes ? st.in[0].routes[0].out : 99u,
+		 st.in[0].n_jack);
+	check("routes: one 8-channel input, row {0,0,31,0}: into USB channel 32 of the gadget's 32; the PocketBeagle 2 "
+	      "model's clusters 32, 33 (the loopback's, no loopback running) into nothing, the jack not either",
+	      st.in[0].n_routes == 1u && st.in[0].routes[0].channel == 0u && st.in[0].routes[0].out == 31u &&
+		      st.in[0].n_jack == 0u,
+	      d);
+
+	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 5};
+	for (unsigned k = 0; k < 5; ++k) {
+		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)(32u + k), 0};
+	}
+	routes(&ls, &st, &dpb);
+	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].n_routes, st.in[0].n_jack,
+		 st.in[0].jack_routes[0].channel, st.in[0].jack_routes[0].out, st.in[0].jack_routes[1].channel,
+		 st.in[0].jack_routes[1].out);
+	check("routes: the SK model, rows onto clusters 32 to 36: 32, 33 into the jack's two channels; 34, 35 (the "
+	      "loopback's) and 36 (past the port) into nothing",
+	      st.in[0].n_routes == 0u && st.in[0].n_jack == 2u && st.in[0].jack_routes[0].channel == 0u &&
+		      st.in[0].jack_routes[0].out == 0u && st.in[0].jack_routes[1].channel == 1u &&
+		      st.in[0].jack_routes[1].out == 1u,
+	      d);
+
+	*m = (struct milan_dp_map){.clusters = 0, .usb_first = 0, .usb_run = 0, .count = 1};
+	m->rows[0] = (struct milan_dp_mapping){0, 0, 0, 0};
+	routes(&ls, &st, &dpb);
+	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].n_routes, st.in[0].n_jack);
+	check("routes: a port of no clusters (its map not published): a row plays nowhere, not into the jack",
+	      st.in[0].n_routes == 0u && st.in[0].n_jack == 0u, d);
+	ls.cfg.jack = NULL;
+	dpb.n_ports = 0;
+}
+
 int main(void)
 {
+	test_routes();
 	test_fanout();
 	reference_run(1, MEDIA_CLOCK_INTERNAL, 60,
 		  "the REFERENCE's stream on CLOCK_SOURCE INTERNAL: it slips, one STREAM_INTERRUPTED each, 13 to 22 a minute",

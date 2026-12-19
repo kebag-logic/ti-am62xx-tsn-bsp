@@ -25,18 +25,20 @@ The [PB2 profile](config/endstation_pb2_bridge.yaml) and [SK profile](config/sk-
 | STREAM_INPUT 4 | CRF, `0x041060010000BB80` (Milan v1.2 7.2.2, 7.3.2) |
 | STREAM_OUTPUT 0..3 | AAF, 48 kHz, 32-bit, eight channels each |
 | STREAM_OUTPUT 4 | CRF, the media clock output (Milan v1.2 7.2.3) |
-| STREAM_PORT_INPUT and STREAM_PORT_OUTPUT 0..3 | one per AAF stream. Dynamic maps use mono clusters, with no AUDIO_MAP descriptor (Milan v1.2 5.3.3.9) |
+| STREAM_PORT_INPUT 0 and STREAM_PORT_OUTPUT 0 | one per direction: every cluster of a direction in one dynamic map; a row may name any AAF stream of the direction. Mono clusters, no AUDIO_MAP descriptor (Milan v1.2 5.3.3.9) |
 | CLOCK_SOURCE 0..5 | INTERNAL, the CRF input's on STREAM_INPUT 4, and each AAF input's |
 | AVB_INTERFACE 0 | flexptpd's dataset at its pin: priorities 248/248, clockClass 248, accuracy 0xFE, variance 0xFFFF, log intervals -3/0/0, port 1 |
 
-Each port starts with eight USB clusters and ends with the loopback's two. Port 3 covers channels 25 to 32 at offsets 0 to 7. Additional clusters do not widen the stream.
+Each port starts with the 32 USB clusters, USB channel n at offset n - 1, and ends with the loopback's two. Additional clusters do not widen the streams.
 
-Ports 0 to 2 have 10 clusters on both boards, the loopback's at offsets 8 and 9.
-
-| Board | STREAM_PORT_INPUT 3 | STREAM_PORT_OUTPUT 3 |
+| Board | STREAM_PORT_INPUT 0 | STREAM_PORT_OUTPUT 0 |
 |---|---|---|
-| PB2 | 10 including Loopback In 01 and 02 at offsets 8 and 9 | 10 including Loopback Out 01 and 02 at offsets 8 and 9 |
-| SK | 12 including Jack Out L and R at offsets 8 and 9 and Loopback In 01 and 02 at 10 and 11 | 11 including Jack In at 8 and Loopback Out 01 and 02 at 9 and 10 |
+| PB2 | 34 including Loopback In 01 and 02 at offsets 32 and 33 | 34 including Loopback Out 01 and 02 at offsets 32 and 33 |
+| SK | 36 including Jack Out L and R at offsets 32 and 33 and Loopback In 01 and 02 at 34 and 35 | 35 including Jack In at 32 and Loopback Out 01 and 02 at 33 and 34 |
+
+The default maps have channel j of stream s at offset 8s + j, 32 rows each way.
+
+GET_AUDIO_MAP pages the input map eight clusters a page (5 pages), the output map in one.
 
 Read [the loopback map](../docs/avb-loopback.md#clusters-per-board) for cluster indices and model IDs. ADP advertises five sources and five sinks.
 
@@ -79,7 +81,7 @@ The face's windows are answered by `src/aecp_far.c` from what the board has:
 | GET_AVB_INFO | flexptpd: grandmaster, mean link delay, asCapable, gPTP enabled; SRP_ENABLED while SRP runs; SR class A on the Domain SRP declares. Notified when any of them changes (Milan v1.2 5.4.5.2, Table 5.22): the grandmaster, asCapable, the link delay (flexptpd moves it by a nanosecond now and then, at most once per Pdelay exchange, 1 s) and the SR class A priority and VLAN ID of an adopted Domain |
 | GET_AS_PATH | flexptpd's path trace (status block layout 3, or an earlier flexptpd's layout 2): the grandmaster first, then each time-aware system on the way, the board last, up to 63 entries; notified when it moves. From a flexptpd of layout 1, or a trace too long to carry, only the board as grandmaster or a grandmaster directly attached. While flexptpd's port has selected no grandmaster (down, not asCapable, or listening), the board alone, its own grandmaster (IEEE 802.1AS-2020 10.3.13.2.1, 10.3.13.2.4 h)) |
 | GET_COUNTERS | AVB_INTERFACE LINK_UP, LINK_DOWN, GPTP_GM_CHANGED (each change of grandmaster flexptpd counts, also two between two polls; the first grandmaster since boot, a far one or this board once its port is MASTER, is none; afterwards the grandmaster lost, this board standing in, and back count one each), each change notified; CLOCK_DOMAIN LOCKED, UNLOCKED (INTERNAL always locked, the device generating that media clock itself; on a media clock input milan-mediad's media clock locked to it, an AAF input still locked for the 5 s it is held over after it is lost; SET_CLOCK_SOURCE to a locked source counts neither); every STREAM_INPUT and STREAM_OUTPUT from the counters milan-mediad keeps for it (below) |
-| ADD/REMOVE_AUDIO_MAPPINGS | taken on either port type once milan-mediad routes that direction by the maps, also on a streaming output (GET_MILAN_INFO TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING); NOT_SUPPORTED before |
+| ADD/REMOVE_AUDIO_MAPPINGS | taken on either port type, also on a streaming output (GET_MILAN_INFO TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING); NOT_SUPPORTED only once milan-mediad has reported that direction's streams without routing them by the maps |
 | F_COMMIT (settings) | acknowledged at once, its clock source, input formats and output offsets published in the datapath block |
 
 ## The stream counters

@@ -54,7 +54,7 @@ ip link set veth1 up
 sleep 0.2
 
 E="$HERE/../config/sk-am62b/entity.conf"
-grep -q '^entity_model_id=0x024B4C534B000104$' "$E" || { echo "jack-in: $E is not the SK model"; exit 1; }
+grep -q '^entity_model_id=0x024B4C534B000105$' "$E" || { echo "jack-in: $E is not the SK model"; exit 1; }
 fail=0
 
 "$B/milan-ctrld" -i veth0 -e "$E" -g none -n -d "$DPA" -m "$MDA" -N "$TMP/a.bin" > "$TMP/ctrld-a.log" 2>&1 &
@@ -103,7 +103,7 @@ while [ "$i" -lt 30 ] && [ "$(b_locked)" != 1111 ]; do
 	sleep 1; i=$((i + 1))
 done
 echo "[INFO] B's inputs locked: $(b_locked) after ${i} s; microphone crystal ${JPPM} ppm"
-grep -q "jack in on $JSPEC: the cluster of STREAM_PORT_OUTPUT 3 past its 8 channels" "$TMP/mediad-a.log" ||
+grep -q "jack in on $JSPEC: the cluster of the last STREAM_PORT_OUTPUT past its run of USB channels" "$TMP/mediad-a.log" ||
 	{ echo "[FAIL] A's milan-mediad does not run the microphone"; fail=1; }
 
 if ! python3 -I "$HERE/jack_in.py" --a-mac 02:00:00:00:00:01 --wav "$TMP/b.wav" --log-a "$TMP/mediad-a.log" \

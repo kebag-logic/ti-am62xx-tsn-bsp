@@ -27,6 +27,12 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition runs the threads without trying the loops.
 - The loopback is between the AVB streams: a controller maps any received stream channel onto "Loopback In", and "Loopback Out" onto any sent one ([guide](docs/avb-loopback.md)).
 - USB is 32 × 32 again: input channels 33 and 34, "Loopback 01" and "Loopback 02", are gone ([USB audio names](docs/usb-names.md)).
+- One stream port per direction: every cluster of a direction in one dynamic map; the loopback's clusters once ([clusters per board](docs/avb-loopback.md#clusters-per-board)).
+- Cluster offset n of either port is USB channel n + 1, for n below 32.
+- A map row may name any AAF stream of its direction, 0 to 3; the CRF stream takes none (IEEE 1722.1-2021 7.2.19).
+- The default maps route channel j of stream s to USB channel 8s + j + 1 both ways, as before. The loopback starts unmapped.
+- The entity models are `0x024B4C4250420205` and `0x024B4C534B000105`. The first 4.0.4 release candidate's four-port models also reset to defaults on update.
+- A journal of a 24-channel model is no longer imported. milan-ctrld names it in a warning and leaves it as it is, as other models' journals.
 - The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.
 
 ### Clocks and address allocation
