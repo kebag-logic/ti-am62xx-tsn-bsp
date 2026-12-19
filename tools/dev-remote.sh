@@ -80,8 +80,8 @@ kernel|dtb|slot)
 		done
 		report=$(cd "$new" && sha256sum -c dev-kernel.sha256 2>&1) ||
 			fail "not the build's files: $(echo "$report" | grep -v ': OK$' | head -3)"
-		sent=$(cd "$new" && find . -type f ! -path ./dev-kernel.sha256 | sort)
-		[ "$sent" = "$(sed 's,^[0-9a-f]*  ,./,' "$sums" | sort)" ] || fail "files the build does not list"
+		sent=$(cd "$new" && find . -type f ! -path ./dev-kernel.sha256) || fail "the upload cannot be listed"
+		[ "$(echo "$sent" | sort)" = "$(sed 's,^[0-9a-f]*  ,./,' "$sums" | sort)" ] || fail "files the build does not list"
 	fi
 	mkdir -p "$old/boot" "$old/lib/modules" "$old/discard"
 	echo "$id" > "$old/board"

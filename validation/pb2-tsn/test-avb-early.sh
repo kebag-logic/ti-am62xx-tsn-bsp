@@ -20,6 +20,7 @@ avb-shaper.sh verify
 avb-link.sh check
 avb-shaper.sh admit
 avb-gptp.sh start
+avb-irq.sh idle on
 milan-bridge.sh start
 avb-shaper.sh admitted
 avb-shaper.sh verify

@@ -78,9 +78,9 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 	src/nvm_file.c src/aecp_far.c src/media.c src/cbs_qdisc.c src/binding_log.c src/crc32.c src/model_update.c src/maap_store.c \
 	src/cluster_names.c
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
-MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
+MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o)
 
@@ -169,7 +169,7 @@ check-milan-roundtrip: all
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 
-check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_binding_log \
+check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
 		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
@@ -183,6 +183,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_pace
 	$(O)/test_talker_fifo
 	$(O)/test_cushion
+	$(O)/test_rtc_poll_order
 	$(O)/test_binding_log
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
@@ -204,6 +205,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
+	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
@@ -256,6 +258,68 @@ check-xdp: $(O)/test_xdp_steer
 $(O)/test_binding_log: config/nvm_shape_gen.h tests/test_binding_log.c src/binding_log.c src/binding_log.h src/crc32.c src/crc32.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_binding_log.c src/binding_log.c src/crc32.c -lpthread
+
+$(O)/test_rtc_poll_order: tests/test_rtc_poll_order.c src/rtc_poll.c src/rtc_poll.h src/xsk.c src/xsk.h src/loop_prof.c src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_rtc_poll_order.c src/rtc_poll.c src/xsk.c src/loop_prof.c
+
+# milan-mediad -Z's host-testable parts (loop.h): the USB ring, the socket mode's map, the work statistics
+LOOPS_SRCS := src/audio_ring.c src/rtc_poll.c src/xsk.c src/gptp_time.c src/gptp_shm.c src/loop_prof.c
+$(O)/test_loops: tests/test_loops.c $(LOOPS_SRCS) src/audio_ring.h src/loop.h src/rtc_poll.h src/xsk.h src/gptp_time.h \
+	src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops.c $(LOOPS_SRCS) -lpthread -lrt
+check: check-loops
+.PHONY: check-loops
+check-loops: $(O)/test_loops
+	$(O)/test_loops
+
+# milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
+$(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c
+check: check-loops-undo
+.PHONY: check-loops-undo
+check-loops-undo: $(O)/test_loops_undo
+	$(O)/test_loops_undo
+
+# milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
+$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
+check: check-loop-prof
+.PHONY: check-loop-prof
+check-loop-prof: $(O)/test_loop_prof
+	$(O)/test_loop_prof
+
+# milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
+# 1 the talker, 2 the listener with the CRF input inline
+LOOP_SYSCALLS_SRCS := $(addprefix src/,aaf.c crf.c pace.c servo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c \
+	gptp_shm.c loop_prof.c)
+LOOP_SYSCALLS_SRCS_1 := $(addprefix src/,talker_fifo.c audio_ring.c audio_alsa.c alsa_port.c)
+LOOP_SYSCALLS_SRCS_2 := $(addprefix src/,playout.c crf_rx.c loopback.c)
+LOOP_SYSCALLS_LIBS_1 := -lasound
+$(O)/test_loop_syscalls_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/talker.c src/listener.c \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_1) $(LOOP_SYSCALLS_SRCS_2) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DLOOP=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) \
+		$(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
+check: check-loop-syscalls
+.PHONY: check-loop-syscalls
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2
+	$(O)/test_loop_syscalls_1
+	$(O)/test_loop_syscalls_2
+
+# milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
+$(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
+		src/audio_ring.h src/playout.c src/playout.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_loop_prefetch.c \
+		src/audio_ring.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+check: check-loop-prefetch
+.PHONY: check-loop-prefetch
+check-loop-prefetch: $(O)/test_loop_prefetch
+	$(O)/test_loop_prefetch
 
 $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c src/servo.h src/talker_fifo.c src/talker_fifo.h
 	@mkdir -p $(O)
@@ -372,7 +436,7 @@ $(O)/test_audio_sim: tests/test_audio_sim.c src/audio_sim.c src/audio_src.h src/
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_sim.c src/audio_sim.c -lm -lpthread
 
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
-$(O)/test_audio_alsa: tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
+$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c -Wl,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare -lasound -lpthread
 
@@ -382,7 +446,7 @@ $(O)/test_clock: tests/test_clock.c src/media_clock.c src/shmblk.c src/media_clo
 
 # the AAF inputs' MEDIA_LOCKED and MEDIA_UNLOCKED: listener.c itself, included by the test, with what it links
 LISTENER_LOCK_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
-	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c
+	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 $(O)/test_listener_lock: tests/test_listener_lock.c src/listener.c $(LISTENER_LOCK_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_lock.c $(LISTENER_LOCK_SRCS) -lm -lpthread -lrt
@@ -435,7 +499,7 @@ $(O)/test_media: tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c 
 # the AAF inputs' receive path, listener.c itself included by the test, fed
 # replays of the REFERENCE's stream (receiver regression), with what it links
 LISTENER_RX_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
-	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c
+	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 check: $(O)/test_listener_rx
 $(O)/test_listener_rx: tests/test_listener_rx.c src/listener.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
@@ -522,7 +586,7 @@ check-binding-burst: $(O)/test_binding_burst
 
 check: check-binding-burst
 
-$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
 
@@ -530,7 +594,7 @@ check-talker-recovery: $(O)/test_talker_recovery
 	$(O)/test_talker_recovery
 
 # which cluster each tap takes on both models, with and without the loopback (talker.c cluster_source)
-$(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
 
@@ -816,9 +880,9 @@ check-worker-scheduling: $(O)/test_worker_scheduling_1 $(O)/test_worker_scheduli
 	$(O)/test_worker_scheduling_4
 
 $(O)/test_worker_scheduling_%: tests/test_worker_scheduling.c src/media.c src/crf_rx.c src/milan_mediad.c src/listener.c \
-	src/datapath.c src/shmblk.c src/*.h
+	src/datapath.c src/shmblk.c src/xsk.c src/*.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -DWORKER=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/datapath.c src/shmblk.c -lpthread
+	$(CC) $(OWN_CFLAGS) -DWORKER=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/datapath.c src/shmblk.c src/xsk.c -lpthread
 
 .PHONY: check-adp-ready
 .PHONY: check-ethernet-adp

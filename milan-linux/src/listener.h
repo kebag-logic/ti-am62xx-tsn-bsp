@@ -61,6 +61,8 @@
 #include "shmblk.h"
 
 struct crf_rx_others;                   // crf_rx.h
+struct crf_rx;
+struct loop;                            // loop.h
 
 // Milan v1.2 4.4.2.1: a Listener buffers received audio for up to 2 ms (the
 // maximum presentation time offset) + 125 us + 1 us, its STREAM_INPUT
@@ -93,7 +95,7 @@ struct listener_cfg {
 	// port that names one writes its stream channel into that line channel,
 	// while its input is MEDIA_LOCKED; a line channel takes the first input
 	// the maps give it
-	struct loopback *loop;
+	struct loopback *loopback;
 	struct gptp_time *clk;
 	const struct milan_dp *dp;
 	// each input's media clock, published for the board's timeline
@@ -103,6 +105,11 @@ struct listener_cfg {
 	// where an AAF PDU of the CRF input's stream goes, which the AF_XDP steering
 	// brings here (crf_rx.h); NULL for none
 	struct crf_rx_others *crf_others;
+	// milan-mediad -Z (loop.h): the thread follows this loop's mode; once on, it spins to each tick instead of
+	// sleeping, and one recvfrom per tick polls the class A RX NAPI. NULL: never
+	struct loop *loop;
+	// -Z: the CRF input the thread steps inline (crf_rx.h cfg.loop); NULL for none
+	struct crf_rx *crf;
 };
 
 struct listener_live {
@@ -116,6 +123,7 @@ struct listener {
 	struct listener_cfg cfg;
 	pthread_t thread;
 	struct listener_filter *filter; // housekeeping worker owns socket reconfiguration
+	struct xsk *xs;                 // the receive thread's AF_XDP socket, NULL for none: closed by listener_stop
 	atomic_bool stop;
 	struct rxsock_state rx;         // the receive socket's setup
 	atomic_uint map_seq;            // the datapath block's map_seq the inputs route by

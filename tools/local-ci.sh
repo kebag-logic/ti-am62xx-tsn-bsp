@@ -62,6 +62,7 @@ python3 validation/pb2-tsn/test-ale-classifier.py "$PATCHED_KERNEL" "$CI_OUTPUT_
 python3 validation/pb2-tsn/test-cpsw-strict.py "$PATCHED_KERNEL"
 python3 validation/pb2-tsn/test-cpsw-lifecycle.py "$PATCHED_KERNEL"
 python3 validation/pb2-tsn/test-cpsw-rx-port.py "$PATCHED_KERNEL"
+python3 validation/pb2-tsn/test-cpsw-rx-cut.py "$PATCHED_KERNEL"
 python3 validation/pb2-tsn/test-pmic-irq-ack.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/pmic-irq-ack"
 python3 validation/pb2-tsn/test-sk-phy-int-output.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/sk-phy-int-output"
 sh validation/pb2-tsn/test-bridge-identify.sh

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Place interrupt and NAPI work to protect real-time media deadlines.
-# Usage: avb-irq.sh [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|status|readback].
+# Usage: avb-irq.sh [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|idle on|idle off|status|readback].
 # Inputs: AVB_ENV profile and kernel proc/sysfs; default action is pin.
 # Root is required for changes. Output: affinity, priority and status receipts.
 
@@ -12,7 +12,7 @@
 #
 # pin (the default)
 #   The CPSW's common interrupt onto AVB_IRQ_CPU (0) and the USB controller's
-#   onto AVB_USB_IRQ_CPU (3, beside the playout). The CPSW's TX/RX channel
+#   onto AVB_USB_IRQ_CPU (1, beside the playout). The CPSW's TX/RX channel
 #   interrupts come through the K3 interrupt aggregator (MSI-INTA), which
 #   refuses an affinity; the kernel's Ethernet Cap patches leave them
 #   unthreaded, so each hard IRQ only wakes its NAPI thread, wherever that is
@@ -81,6 +81,13 @@
 #   weighed against the logins' and the bulk cgroups' (avb-cgroup.sh), so a
 #   best-effort flood cannot starve CPU 0's time-shared work.
 #   RX7 is IP/PCP1 only; untagged interactive IP shares bulk RX1.
+#   AVB_LOOPS (milan-mediad -Z): class A's two threads on CPU 0, and the
+#   talker loop's RX flow (AVB_XSK's first queue, 3) a role of its own at
+#   class A's RX priority on CPU 0: its NAPI serves class A's TX channel too
+#   (combined-napi) and takes the queue when the loop is away. napi is its
+#   one owner; milan-mediad reads it back and never sets it. When milan-mediad
+#   cannot start its loops, S95avb loops-refused runs napi again for its
+#   threads: the places without AVB_LOOPS.
 #   DMA IRQs use IRQF_NO_THREAD: no IRQ thread priority exists. INTA may
 #   refuse affinity; NAPI affinity is independently set and read back.
 #   Run after avb-shaper.sh. Each thread is known by its queue from the
@@ -116,7 +123,11 @@
 #   gPTP > MRP > ATDECC > the relay > interactive > best effort, each tier
 #   below the one above). With usb0 present, its NAPI thread and the backlog
 #   thread must both exist; without usb0, the relay fails unless
-#   AVB_CONTROL_RELAY is not yes. Exit 0 = every line holds, 1 = not.
+#   AVB_CONTROL_RELAY is not yes. combined-napi as the driver holds it: off, or
+#   on with class A's TX channel alone served by the talker loop's RX flow
+#   (milan-napi still names each TX channel's own NAPI). Without the loops, any
+#   TX channel served by an RX flow's thread fails.
+#   Exit 0 = every line holds, 1 = not.
 #
 # readback
 #   A row per placed thread, for a board check's receipt: each eth0 queue's
@@ -142,15 +153,31 @@
 #   TX threads ranked by wakes must pair with the TX channels ranked by
 #   interrupts: the class A channel's thread the busiest, a cross-check of the
 #   netdev family's naming by what the threads do. Without class A traffic the
-#   cross-check is skipped and said so. Exit 0 = the layout holds, 1 = not.
+#   cross-check is skipped and said so. With AVB_LOOPS the loops poll class A's
+#   queues and these threads, with the talker loop's RX flow's, are only their
+#   fallback: each on CPU 0 at its priority, their wakes shown and nothing
+#   ranked. Exit 0 = the layout holds, 1 = not.
+#
+# idle on|off
+#   With AVB_LOOPS, the media plane's CPUs (AVB_RT_CPU, AVB_RX_CPU,
+#   AVB_PLAYOUT_CPU) poll while they are idle instead of waiting in WFI, so a
+#   wakeup there finds its CPU running (idle_poll_cpus, ethcap-patches/0047).
+#   CPU 0 keeps WFI. S95avb turns it on before the bridge starts and off when
+#   it stops; without AVB_LOOPS, on is off. A kernel without the parameter
+#   keeps WFI everywhere, and says so.
 #
 # status
-#   Where each interrupt and NAPI thread may run.
+#   Where each interrupt and NAPI thread may run, and which CPUs poll while idle.
 #
-# usage: avb-irq.sh [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|status|readback]
+# usage: avb-irq.sh [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|idle on|idle off|status|readback]
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
+# the loops: not with 0, nor without AF_XDP (AVB_XSK empty), nor once
+# milan-mediad could not start them (S95avb loops-refused)
+if [ "${AVB_LOOPS:-}" = 0 ] || [ -z "${AVB_XSK-3,2}" ] || [ -e "${AVB_RUN_DIR:-/run/avb}/loops-refused" ]; then
+	AVB_LOOPS=
+fi
 
 # sysfs and procfs, chrt, taskset, renice, logger, milan-napi and the check's
 # sleep (tests run napi, check, usbnet and usbprio on trees of their own)
@@ -162,10 +189,11 @@ RENICE=${AVB_RENICE:-renice}
 LOGGER=${AVB_LOGGER:-logger}
 NAPI_LIST=${AVB_NAPI_LIST:-milan-napi}
 SLEEP=${AVB_SLEEP:-sleep}
+ETHTOOL=${AVB_ETHTOOL:-ethtool}
 IF=${AVB_INTERFACE:-eth0}
 CPU=${AVB_IRQ_CPU:-0}
 MATCH=${AVB_IRQ_MATCH:-'8000000\.ethernet$'}
-USB_CPU=${AVB_USB_IRQ_CPU:-3}
+USB_CPU=${AVB_USB_IRQ_CPU:-1}
 USB_MATCH=${AVB_USB_IRQ_MATCH:-'dwc3|xhci-hcd'}
 NAPI_PRIO=${AVB_NAPI_PRIO:-68}
 # class A's TX channel alone, when it differs from the RX flow's (empty: the
@@ -206,8 +234,24 @@ GPTP_PRIO=${AVB_GPTP_PRIO:-60}
 # for S99bootgood, and the script that stops the AVB stack when it is refused
 RUN=${AVB_RUN_DIR:-/run/avb}
 S95=${AVB_S95:-/etc/init.d/S95avb}
-TX_CPU=${AVB_RT_CPU:-1}
+TX_CPU=${AVB_RT_CPU:-3}
 RX_CPU=${AVB_RX_CPU:-2}
+# AVB_LOOPS (milan-mediad -Z): the talker and listener loops poll the class A
+# queues themselves on those CPUs; the two NAPI threads, their fallback when a
+# loop is away 2 ms (rtc_poll.h RTC_POLL_SOCKET_HOLDOFF_NS), stay on CPU 0,
+# where they cannot wait behind the loop. The talker's socket polls RX flow
+# LOOP_RX (AVB_XSK's first queue, as milan-bridge.sh gives it to -x), whose
+# NAPI also serves class A's TX channel once milan-mediad sets combined-napi:
+# that flow's thread is class A's, at the listener's NAPI priority
+# (AVB_NAPI_PRIO) beside it. napi places it and napi-verify checks it; mediad
+# only reads it back, so no two owners undo each other.
+LOOP_RX=
+if [ -n "${AVB_LOOPS:-}" ]; then
+	TX_CPU=0
+	RX_CPU=0
+	LOOP_RX=${AVB_XSK-3,2}
+	LOOP_RX=${LOOP_RX%%,*}
+fi
 USB_NET=${AVB_USB_NET:-usb0}
 USB_NET_CPU=${AVB_USB_NET_CPU:-0}
 USB_PRIO=${AVB_USB_IRQ_PRIO:-62}
@@ -350,6 +394,7 @@ roles() { # [relay]
 	echo "tx ${AVDECC_TX:--} ${AVDECC_TX_PRIO:-?} 0 1 AVB_NAPI_AVDECC_TX_CHANNEL ATDECC"
 	echo "tx ${INTERACTIVE_TX:--} ${INTERACTIVE_PRIO:-?} 0 0 AVB_NAPI_INTERACTIVE_TX_CHANNEL interactive"
 	[ "${1:-}" != relay ] || echo "relay - ${RELAY_PRIO:-?} $USB_NET_CPU 0 AVB_RELAY_PRIO relay"
+	[ -z "${AVB_LOOPS:-}" ] || echo "loop ${LOOP_RX:--} ${NAPI_PRIO:-?} $RX_CPU 1 AVB_XSK"
 }
 
 # The place of every queue of IF: "P <rx|tx> <queue> <priority> <CPU> <role>"
@@ -398,6 +443,17 @@ plan() { # [relay]
 			if ($3 == "0") { bad("the relay time-shared (AVB_RELAY_PRIO=0), not between ATDECC and interactive (the owner'"'"'s order)"); next }
 			if (!prio($3) || $3 + 0 < 1) { bad("relay: priority \"" $3 "\" is not SCHED_FIFO 1-99"); next }
 			relay = $3 + 0
+			next
+		}
+		# AVB_LOOPS: "loop <queue> <priority> <CPU> 1 AVB_XSK", the talker
+		# loop'"'"'s RX flow at class A'"'"'s priority, a queue no role names
+		$1 == "loop" {
+			if (NF != 6 || $6 != "AVB_XSK" || !num($4)) {
+				bad("rx talker loop: AVB_XSK or a value placed with it holds a space or is empty (the record \"" $0 "\")"); next
+			}
+			if (!num($2)) { bad("rx talker loop: AVB_XSK=\"" $2 ",...\" is no queue number"); next }
+			if (!prio($3) || $3 + 0 < 1) { bad("rx talker loop: priority \"" $3 "\" is not SCHED_FIFO 1-99"); next }
+			loopq = $2 + 0; loopp = $3 + 0; loopc = $4
 			next
 		}
 		$1 == "rx" || $1 == "tx" {
@@ -469,6 +525,14 @@ plan() { # [relay]
 				t = owner[i]
 				if ((t in thi) && gptpd + 0 <= thi[t])
 					bad("flexptpd at " gptpd " (AVB_GPTP_PRIO), not above " t "'"'"'s " thi[t] " (its highest): both on CPU 0 (the owner'"'"'s order)")
+			}
+			# the talker loop'"'"'s RX flow: class A'"'"'s tier (its priority), no
+			# other role'"'"'s queue
+			if (loopq != "") {
+				k = "rx" SUBSEP loopq
+				if (loopq >= n["rx"]) bad("rx talker loop: AVB_XSK=" loopq ",..., but " ifc " has " n["rx"] " rx queues")
+				else if (k in at) bad("rx " loopq ": named by two roles, " at[k] " and the talker loop (AVB_XSK)")
+				else { at[k] = "class A talker loop"; pr[k] = loopp; cpu[k] = loopc }
 			}
 			if (ne) { for (i = 1; i <= ne; i++) print "E " err[i]; exit }
 			for (j = 1; j <= 2; j++) {
@@ -696,6 +760,41 @@ verify_line() {
 # a napi-verify failure without a thread
 verify_fail() { echo "  FAIL  $*"; vfails=$((vfails + 1)); }
 
+# am65-cpsw's combined-napi (the private flag, and the map
+# combined_napi_flows "-1,-1,-1,3,...": TX channel c served by RX flow f's
+# NAPI), which milan-mediad -Z turns on before its sockets bind and off when it
+# stops. On, it names class A's TX channel alone, served by the talker loop's
+# RX flow, whose thread napi placed at class A's priority; off, the queues are
+# served as milan-napi names them. The queues' NAPI IDs never show it: a TX
+# channel keeps naming its own NAPI, whose thread then has no work. Without the
+# loops, on is wrong: the thread placed for a TX channel does not serve it.
+verify_combined() {
+	flag=$($ETHTOOL --show-priv-flags "$IF" 2>/dev/null | sed -n 's/^combined-napi[[:space:]]*:[[:space:]]*//p')
+	if [ "$flag" != on ]; then
+		[ -n "${AVB_LOOPS:-}" ] || return 0
+		echo "  info  combined-napi ${flag:-not offered by $IF}: each TX channel by its own NAPI (milan-mediad -Z turns it on)"
+		return
+	fi
+	IFS= read -r m < "$SYS/module/ti_am65_cpsw_nuss/parameters/combined_napi_flows" 2>/dev/null ||
+		{ verify_fail "combined-napi on, but its map combined_napi_flows cannot be read"; return; }
+	c=0
+	none=1
+	for f in $(echo "$m" | tr ',' ' '); do
+		if [ "$f" -ge 0 ] 2>/dev/null; then
+			none=
+			if [ "$c" = "$TX_CHANNEL" ] && [ "$f" = "$LOOP_RX" ]; then
+				echo "  ok    combined-napi $m: tx $c served by rx $f's NAPI, the talker loop's (above)"
+			elif [ -z "$LOOP_RX" ]; then
+				verify_fail "combined-napi $m: tx $c served by rx $f's NAPI, and no loops run (S95avb restart puts it back)"
+			else
+				verify_fail "combined-napi $m: tx $c served by rx $f's NAPI, not class A's tx $TX_CHANNEL by the talker loop's rx $LOOP_RX (AVB_XSK)"
+			fi
+		fi
+		c=$((c + 1))
+	done
+	[ -z "$none" ] || echo "  info  combined-napi on, map $m: each TX channel by its own NAPI"
+}
+
 # one relay thread's line
 verify_relay() { # <name> <pid>
 	if [ "$RELAY_PRIO" -gt 0 ] 2>/dev/null; then
@@ -733,6 +832,7 @@ napi_verify() {
 			done <<-EOF
 			$(placed "$map" "$PLAN")
 			EOF
+			[ -n "${AVB_RTC_POLL_CPU:-}" ] || verify_combined
 		fi
 	fi
 	# usbnet's relay: usb0's poll threads and the backlog thread of its CPU,
@@ -805,12 +905,13 @@ check() { # [seconds]
 	rx=$(echo "$map" | awk -v f="$RX_FLOW" '$2 == "rx" && $3 == f { print $5 }')
 	tx=$(echo "$map" | awk -v c="$TX_CHANNEL" '$2 == "tx" && $3 == c { print $5 }')
 	txset=$(echo "$map" | awk '$2 == "tx" { printf "%s ", $5 }')
+	looppid=$(echo "$map" | awk -v f="${LOOP_RX:--}" '$2 == "rx" && $3 == f { print $5 }')
 	before_sample=$(check_sample)
 	$SLEEP "$s"
 	after_sample=$(check_sample)
 	printf '%s\n' "$before_sample" "--" "$after_sample" | awk -v ifc="$IF" -v txc="$TX_CHANNEL" -v rxf="$RX_FLOW" -v rxpid="$rx" \
 		-v txpid="$tx" -v txset="$txset" -v txcpu="$TX_CPU" -v rxcpu="$RX_CPU" -v prio="$NAPI_PRIO" \
-		-v txprio="$A_TX_PRIO" -v talkprio="$MEDIAD_PRIO" -v s="$s" '
+		-v txprio="$A_TX_PRIO" -v talkprio="$MEDIAD_PRIO" -v s="$s" -v loopf="$LOOP_RX" -v looppid="$looppid" '
 		$1 == "--" { second = 1; next }
 		$1 == "T" {
 			k = $2
@@ -831,13 +932,27 @@ check() { # [seconds]
 		function place(what, k, cpu, want, served, aname, side,    ok, is, rel) {
 			is = (pr[k] + 0 > served + 0 ? "above" : pr[k] + 0 == served + 0 ? "at" : "below")
 			ok = (cpus[k] == cpu && pol[k] == 1 && pr[k] == want && (served == "" || is == side))
-			rel = (served == "" ? "no " aname " seen" : is " " aname "'"'"'s " served (is == side ? "" : " (want it " side ")"))
+			rel = aname == "" ? "a loop'"'"'s fallback" : (served == "" ? "no " aname " seen" : is " " aname "'"'"'s " served (is == side ? "" : " (want it " side ")"))
 			printf "avb-irq: check: %s: pid %s on CPU %s, policy %s priority %s, %s%s: %s\n", what, k, cpus[k],
 				pol[k], pr[k], rel, ", want CPU " cpu " SCHED_FIFO " want, ok ? "PASS" : "FAIL"
 			return ok
 		}
+		function fallback(what, k, want) {
+			if (!(k in comm)) {
+				printf "avb-irq: check: %s: no threaded NAPI named: FAIL\n", what
+				return 0
+			}
+			printf "avb-irq: check: %s: pid %s: %d wakes in %s s\n", what, k, wake_delta[k], s
+			return place(what, k, 0, want, "", "")
+		}
 		END {
 			fail = 0
+			if (loopf != "") {
+				if (!fallback("TX channel " txc " (class A)", txpid, txprio)) fail = 1
+				if (!fallback("RX flow " loopf " (the talker loop)", looppid, prio)) fail = 1
+				if (!fallback("RX flow " rxf " (AVTP, the listener loop)", rxpid, prio)) fail = 1
+				exit fail
+			}
 			# the TX threads milan-napi names, by wakes, and the TX channels by
 			# interrupts, each most first: with class A traffic its channel
 			# leads and its thread must be the busiest
@@ -1102,7 +1217,30 @@ relayprio() {
 	return $rrc
 }
 
+# the media plane's CPUs poll while idle, or none does; read back
+idle() { # on|off
+	p=$SYS/module/kernel/parameters/idle_poll_cpus
+	list=
+	case "${1:-}" in
+	on) [ -z "${AVB_LOOPS:-}" ] || list=${AVB_RT_CPU:-3},${AVB_RX_CPU:-2},${AVB_PLAYOUT_CPU:-1} ;;
+	off) ;;
+	*) echo "usage: $0 idle on|off" >&2; return 1 ;;
+	esac
+	if [ ! -e "$p" ]; then
+		echo "avb-irq: this kernel has no idle_poll_cpus: idle CPUs wait in WFI"
+		return 0
+	fi
+	if ! { echo "$list" > "$p"; } 2>/dev/null; then
+		echo "avb-irq: idle_poll_cpus refuses \"$list\"" >&2
+		return 1
+	fi
+	list=$(cat "$p")
+	echo "avb-irq: CPUs that poll while idle: ${list:-none}"
+}
+
 status() {
+	polling=$(cat "$SYS/module/kernel/parameters/idle_poll_cpus" 2>/dev/null)
+	echo "CPUs that poll while idle: ${polling:-none}"
 	for m in "$MATCH" "$USB_MATCH" "$MMC_MATCH"; do
 		irqs "$m" | while read -r n name; do
 			irq_cpus=$(cat "/proc/irq/$n/effective_affinity_list" 2>/dev/null)
@@ -1250,7 +1388,7 @@ measured_order() {
 		($1 == "rx" || $1 == "tx") && $3 == "pid" {
 			k = $1 " " $2
 			if (!(k in role)) { print "order: " k " is in no role of the layout"; next }
-			t = role[k]; t = (t == "class A" ? "class_A" : (t == "best effort" ? "best_effort" : t))
+			t = role[k]; t = (t ~ /^class A/ ? "class_A" : (t == "best effort" ? "best_effort" : t))
 			m(k " (" role[k] ")", t, $6, $8); next
 		}
 		$1 == "relay" && $3 == "pid" { m($2, "relay", $6, $8); next }
@@ -1300,11 +1438,14 @@ check)
 usbnet)
 	usbnet
 	;;
+idle)
+	idle "${2:-}"
+	;;
 status)
 	status
 	;;
 *)
-	echo "usage: $0 [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|status|readback]" >&2
+	echo "usage: $0 [pin|napi|napi-verify|check [seconds]|usbprio|mmcprio|usbnet|idle on|idle off|status|readback]" >&2
 	exit 1
 	;;
 esac

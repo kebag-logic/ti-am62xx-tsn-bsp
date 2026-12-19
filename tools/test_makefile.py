@@ -73,7 +73,8 @@ class DryRunTests(unittest.TestCase):
             defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig',
             f'{base} BR2_JLEVEL=6'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'KL_DEVELOPER=1'), [
-            defconfig, f'{config} --enable CCACHE', f'{base} olddefconfig', f'{base} -j6 BR2_JLEVEL=1'])
+            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig',
+            f'{base} -j6 BR2_JLEVEL=1'])
         # an empty BR_JOBS takes the default: a bare -j would start every job at once
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=')[-1], f'{base} -j6 BR2_JLEVEL=1')
         # at most 32 packages at once

@@ -6,6 +6,7 @@
 |---|---|
 | [Debug audio](audio-debug.md) | trace a sample from the host to a stream and back |
 | [The DIAG switch](diag-switch.md) | turn qualification diagnostics on and off safely |
+| [Developer kernel](trace-kernel.md) | build a kernel with tracers, perf and a panic log, never a release |
 | [Tools and logs](tools.md) | read every trace, status block and log in the image |
 | [Classic issues](classic-issues.md) | reproduce link flaps, grandmaster changes, rapid reopens |
 | [Offline tests](offline-tests.md) | run the host suites and add a regression test |

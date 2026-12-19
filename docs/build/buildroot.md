@@ -37,7 +37,7 @@ Give each change of `BR_PER_PACKAGE` or `KL_DEVELOPER` its own output folder (`B
 | `BR_JOBS` | `CPUS`, at most 32 | packages built at once (top-level `make -j`). The package builds' `make` and `ninja` take their jobs from these same slots (make's jobserver) |
 | `BR2_JLEVEL` | 1 | the `-j` of the tools that take their own: cmake builds (flexptp-gptp, libubootenv, host-ninja), host-cmake's bootstrap, fix-rpath |
 | `BR_PER_PACKAGE` | 1 | 0 builds as before: one package at a time, `BR2_JLEVEL` (default `CPUS`) jobs each |
-| `KL_DEVELOPER` | 0 | 1 adds ccache (developer builds only) |
+| `KL_DEVELOPER` | 0 | 1 adds ccache, rtla and perf (developer builds only) |
 
 The defaults size the build: `BR_JOBS` x `BR2_JLEVEL` is at most `CPUS`. Values you set yourself can go past it.
 

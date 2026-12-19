@@ -9,7 +9,7 @@ rx 7 pid 607 policy 1 prio 2 cpu 0 nice 0
 tx 0 pid 610 policy 1 prio 38 cpu 0 nice 0
 tx 1 pid 611 policy 1 prio 57 cpu 0 nice 0
 tx 2 pid 612 policy 1 prio 64 cpu 0 nice 0
-tx 3 pid 613 policy 1 prio 68 cpu 1 nice 0
+tx 3 pid 613 policy 1 prio 68 cpu 3 nice 0
 irq 300 name 8000000.ethernet-rx0 requested 0-3 effective 0 threads none
 irq 301 name 8000000.ethernet-rx1 requested 0-3 effective 0 threads none
 irq 302 name 8000000.ethernet-rx2 requested 0-3 effective 0 threads none

@@ -32,10 +32,10 @@ The kernel holds the port closed after every open.
 
 | Step | Script action | Source |
 |---|---|---|
-| Place NAPI threads on their CPUs | `avb-irq.sh napi` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L144) |
-| Verify queues, shaper and PHY policy | `avb-shaper.sh verify`, `avb-link.sh check` | [`check_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L97) |
-| Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L144) |
-| On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L75) |
+| Place NAPI threads on their CPUs | `avb-irq.sh napi` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
+| Verify queues, shaper and PHY policy | `avb-shaper.sh verify`, `avb-link.sh check` | [`check_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L102) |
+| Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
+| On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L80) |
 
 A refused admission never leaves the port open.
 
@@ -43,12 +43,12 @@ A refused admission never leaves the port open.
 
 | CPU | Work | Source |
 |---|---|---|
-| 0 | housekeeping, `flexptpd`, `milan-ctrld`, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L160) |
-| 1 | talker thread, class A transmit NAPI | [`AVB_RT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L170) |
-| 2 | listener and CRF input threads, class A receive NAPI | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L171) |
-| 3 | playout to the gadget, USB controller interrupt | [`AVB_PLAYOUT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L172) |
+| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L168) |
+| 1 | playout to the gadget, USB capture, USB controller interrupt | [`AVB_PLAYOUT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L178) |
+| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L177) |
+| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L176) |
 
-The kernel command line isolates CPUs 1 to 3.
+The kernel command line isolates CPUs 1 to 3. They poll while they are idle; CPU 0 waits in WFI ([the two loops](../traffic-priority.md#the-two-loops)).
 
 See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
 

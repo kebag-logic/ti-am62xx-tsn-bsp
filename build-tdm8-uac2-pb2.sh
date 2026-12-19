@@ -67,7 +67,7 @@
 #        bootbundle = build a signed RAUC bundle of the boot partition (no root needed)
 #        bootdir    = the factory card's boot files: boot.scr made here, hash-checked loaders
 # Env:   KVER BOARD JOBS CROSS_COMPILE PB2_DEFAULT_LABEL PB2_ETHCAP_APPEND UBOUT_PB2 UB_VARIANT
-#        PB2_CMDLINE_SLOT PB2_CMDLINE_BOOTVER ROOTTAR ROOT_OVERLAY BR_HOST VERSION
+#        PB2_CMDLINE_SLOT PB2_CMDLINE_BOOTVER KL_DEVELOPER ROOTTAR ROOT_OVERLAY BR_HOST VERSION
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 KVER="${KVER:-v7.3}"
@@ -150,6 +150,14 @@ PB2_ETHCAP_APPEND="${PB2_ETHCAP_APPEND-isolcpus=domain,managed_irq,1-3 nohz_full
 # the pb2.boot= it reports, the board's own (cat /proc/cmdline).
 PB2_CMDLINE_SLOT="${PB2_CMDLINE_SLOT:-}"
 PB2_CMDLINE_BOOTVER="${PB2_CMDLINE_BOOTVER:-unknown}"
+# Developer builds only, never a release: KL_DEVELOPER=1 adds the tracers, perf,
+# debugfs and a panic log in RAM (res/kernel/developer.config, and the log's
+# region in the PB2 device trees; docs/developer/trace-kernel.md).
+KL_DEVELOPER="${KL_DEVELOPER:-0}"
+case "$KL_DEVELOPER" in
+0|1) ;;
+*) echo "KL_DEVELOPER=$KL_DEVELOPER: not 0 or 1" >&2; exit 1 ;;
+esac
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 # The release is exactly 7.3.0-tdm8-pb2-rt on every rebuild, with the commit's
 # stamps. SOURCE_DATE_EPOCH also dates the bundle (its tar and squashfs) and
@@ -194,11 +202,7 @@ cmdline_slot() {
 
 config() {
 	local parts=("$HERE/res/kernel/bosphorus_am62x_defconfig" "$HERE/res/kernel/board-pb2-sk.config")
-	case "${KL_DEVELOPER:-0}" in
-	0) ;;
-	1) parts+=("$HERE/res/kernel/developer.config") ;;
-	*) echo "KL_DEVELOPER=$KL_DEVELOPER: not 0 or 1" >&2; exit 1 ;;
-	esac
+	[ "$KL_DEVELOPER" = 0 ] || parts+=("$HERE/res/kernel/developer.config")
 	: > "$KSRC/.config"
 	config_merge "${parts[@]}"
 	M olddefconfig
@@ -229,7 +233,8 @@ config() {
 	config_refuse CONFIG_PREEMPT_LAZY CONFIG_CPU_IDLE CONFIG_SUSPEND CONFIG_CPU_FREQ_GOV_ONDEMAND \
 		CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_GOV_CONSERVATIVE CONFIG_CPU_FREQ_GOV_POWERSAVE \
 		CONFIG_CPU_FREQ_GOV_USERSPACE CONFIG_BRIDGE_NETFILTER CONFIG_NF_CONNTRACK CONFIG_LOCALVERSION_AUTO
-	[ "${KL_DEVELOPER:-0}" = 1 ] || config_refuse CONFIG_DEBUG_FS CONFIG_FTRACE CONFIG_MAGIC_SYSRQ CONFIG_PERF_EVENTS
+	[ "$KL_DEVELOPER" = 1 ] ||
+		config_refuse CONFIG_DEBUG_FS CONFIG_FTRACE CONFIG_MAGIC_SYSRQ CONFIG_PERF_EVENTS CONFIG_PSTORE_RAM
 }
 
 # Build both TDM8 trees, the Ethernet Cap tree, and the stock tree used by the
@@ -243,6 +248,8 @@ dtb() {
 	mkdir -p "$OUTDIR"
 	for d in $KERNEL_DTBS; do
 		cp "$KSRC/arch/arm64/boot/dts/ti/$d.dtb" "$OUTDIR/$d.dtb"
+		# in the copy only: the kernel tree's own stays the release's
+		[ "$KL_DEVELOPER" = 0 ] || sh "$HERE/res/tdm8-pb2/apply-panic-log.sh" "$OUTDIR/$d.dtb"
 	done
 	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb"
 	ls -l "$OUTDIR"/*.dtb
