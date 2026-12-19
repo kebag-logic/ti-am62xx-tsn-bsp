@@ -193,6 +193,14 @@ static void netif_napi_add_(struct net_device *dev, struct napi_struct *napi) {
     napi->dev = dev; napi->state |= NAPI_LISTED; live_napis++;
 }
 #define netif_napi_add(dev, napi, poll) netif_napi_add_((dev), (napi))
+/* the device has a config (the NAPI's ID and settings, kept while it is off) for each of its 8 queues: one NAPI each */
+static struct napi_struct *napi_config[8];
+static void netif_napi_add_config_(struct net_device *dev, struct napi_struct *napi, int index) {
+    CHECK(index >= 0 && index < 8, "a NAPI config the device does not have");
+    CHECK(!napi_config[index] || !(napi_config[index]->state & NAPI_LISTED), "two NAPIs on one config");
+    netif_napi_add_(dev, napi); napi_config[index] = napi;
+}
+#define netif_napi_add_config(dev, napi, poll, index) netif_napi_add_config_((dev), (napi), (index))
 static void netif_napi_del(struct napi_struct *napi) {
     /* __netif_napi_del: netdev_lock(napi->dev), then the LISTED test */
     CHECK(napi->dev, "netif_napi_del on a NAPI with no device: netdev_lock(NULL), a kernel oops");

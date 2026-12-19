@@ -17,6 +17,11 @@ and on, the channels stay); it is applied when the port opens and taken
 off before it stops, so the teardown and the channel changes run as
 without it. The TX queues keep naming their own NAPI in the netdev
 netlink family, so the thread placement by queue is unchanged.
+
+An RX flow's NAPI also keeps its ID, and the settings made for it, while
+the port is down (netif_napi_add_config): an AF_XDP socket busy polls the
+NAPI whose ID its queue had when the socket was bound, and with a new ID
+at each open that poll would find nothing once the port was reopened.
 ---
 --- a/drivers/net/ethernet/ti/am65-cpsw-ethtool.c
 +++ b/drivers/net/ethernet/ti/am65-cpsw-ethtool.c
@@ -412,6 +417,21 @@ netlink family, so the thread placement by queue is unchanged.
  		}
  	}
  
+@@ -4162,8 +4332,12 @@ static int am65_cpsw_nuss_init_rx_chns(struct am65_cpsw_common *common)
+ 		hrtimer_setup(&flow->rx_hrtimer, &am65_cpsw_nuss_rx_timer_callback, CLOCK_MONOTONIC,
+ 			      HRTIMER_MODE_REL_PINNED);
+ 
+-		netif_napi_add(common->dma_ndev, &flow->napi_rx,
+-			       am65_cpsw_nuss_rx_poll);
++		/* The NAPI keeps its ID and settings while it is off: an
++		 * AF_XDP socket busy polls by the ID its queue had at bind.
++		 * Not the TX channels' NAPIs: a config is for one NAPI.
++		 */
++		netif_napi_add_config(common->dma_ndev, &flow->napi_rx,
++				      am65_cpsw_nuss_rx_poll, i);
+ 
+ 		ret = devm_request_irq(dev, flow->irq,
+ 				       am65_cpsw_nuss_rx_irq,
 --- a/drivers/net/ethernet/ti/am65-cpsw-nuss.h
 +++ b/drivers/net/ethernet/ti/am65-cpsw-nuss.h
 @@ -114,6 +114,11 @@ struct am65_cpsw_tx_chn {

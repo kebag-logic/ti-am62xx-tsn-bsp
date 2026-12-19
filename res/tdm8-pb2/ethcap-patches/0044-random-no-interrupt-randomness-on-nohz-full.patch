@@ -6,8 +6,7 @@ that comes more than a second after the last mix. On a nohz_full CPU running
 one busy task, interrupts are rare, so nearly every one of them does. Arming
 a timer there kicks the CPU and restarts its tick, and the timer then runs in
 softirq context. On PREEMPT_RT that is ktimers/N, which preempted a SCHED_FIFO
-task below it for 65 to 80 us after a single reschedule IPI (Cortex-A53,
-1.4 GHz).
+task below it for 65 to 80 us after a single reschedule IPI (Cortex-A53).
 
 Return early on these CPUs, so no mix timer is ever armed there. At least
 one CPU always keeps its tick, and its interrupts go on feeding the input
