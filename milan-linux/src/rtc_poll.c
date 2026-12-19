@@ -384,28 +384,34 @@ static int ethtool(void *cmd)
 	return rc;
 }
 
+// The flag's bit, -ENOENT when the driver has none, or the negative errno of a call that failed.
 static int flag_bit(void)
 {
 	struct {
 		struct ethtool_sset_info h;
 		uint32_t len;
 	} si = {.h = {.cmd = ETHTOOL_GSSET_INFO, .sset_mask = 1ull << ETH_SS_PRIV_FLAGS}};
-	if (ethtool(&si) != 0 || !(si.h.sset_mask & (1ull << ETH_SS_PRIV_FLAGS)) || si.len == 0u || si.len > 32u) {
-		return -1;
+	int rc = ethtool(&si);
+	if (rc != 0) {
+		return rc;
+	}
+	if (!(si.h.sset_mask & (1ull << ETH_SS_PRIV_FLAGS)) || si.len == 0u || si.len > 32u) {
+		return -ENOENT;
 	}
 	struct {
 		struct ethtool_gstrings h;
 		char s[32][ETH_GSTRING_LEN];
 	} gs = {.h = {.cmd = ETHTOOL_GSTRINGS, .string_set = ETH_SS_PRIV_FLAGS, .len = si.len}};
-	if (ethtool(&gs) != 0) {
-		return -1;
+	rc = ethtool(&gs);
+	if (rc != 0) {
+		return rc;
 	}
 	for (unsigned i = 0; i < si.len; ++i) {
 		if (strncmp(gs.s[i], FLAG_NAME, ETH_GSTRING_LEN) == 0) {
 			return (int)i;
 		}
 	}
-	return -1;
+	return -ENOENT;
 }
 
 static int flags_get(uint32_t *v)
@@ -418,6 +424,9 @@ static int flags_get(uint32_t *v)
 
 static int flag_put(bool on)
 {
+	if (S.flag_bit < 0) {
+		return S.flag_bit;
+	}
 	uint32_t v;
 	int rc = flags_get(&v);
 	if (rc != 0) {
@@ -523,14 +532,16 @@ static void moved_back(void)
 
 static int undo_save(void);
 
-static void hk_raise(void)
+// 0, or a negative errno when one could not be recorded: it is not raised then, nor any after it.
+static int hk_raise(void)
 {
 	static const char *const names[] = {"rcuc", "ktimers", "irq_work"};
 	DIR *d = opendir("/proc");
 	if (d == NULL) {
-		return;
+		return 0;
 	}
-	for (struct dirent *e; (e = readdir(d)) != NULL && S.n_hk < MAX_HK;) {
+	int saved = 0;
+	for (struct dirent *e; saved == 0 && (e = readdir(d)) != NULL && S.n_hk < MAX_HK;) {
 		pid_t pid = (pid_t)atoi(e->d_name);
 		char comm[20];
 		if (pid <= 0 || comm_of(pid, comm, sizeof comm) != 0) {
@@ -558,31 +569,38 @@ static void hk_raise(void)
 			S.hk[S.n_hk++] = (struct hk){.pid = pid, .policy = pol, .prio = sp.sched_priority};
 			snprintf(S.hk[S.n_hk - 1].comm, sizeof S.hk[0].comm, "%s", comm);
 			struct sched_param to = {.sched_priority = S.hk_prio};
-			int rc = S.undo ? undo_save() : 0;
-			if (rc == 0 && sched_setscheduler(pid, SCHED_FIFO, &to) != 0) {
-				rc = -errno;
+			saved = S.undo ? undo_save() : 0;
+			if (saved != 0) {
+				S.n_hk--;
+				break;
 			}
-			if (rc != 0) {
-				say(LOG_WARNING, "%s stays below the loop: %s", comm, strerror(-rc));
+			if (sched_setscheduler(pid, SCHED_FIFO, &to) != 0) {
+				say(LOG_WARNING, "%s stays below the loop: %s", comm, strerror(errno));
 				S.n_hk--;
 				break;
 			}
 		}
 	}
 	closedir(d);
+	return saved;
 }
 
-static void hk_back(void)
+// True when a thread that still runs did not take its settings back: it stays listed.
+static bool hk_back(void)
 {
+	unsigned left = 0;
 	for (unsigned i = 0; i < S.n_hk; ++i) {
 		char comm[20];
 		struct hk *h = &S.hk[i];
 		if (comm_of(h->pid, comm, sizeof comm) == 0 && strcmp(comm, h->comm) == 0) {
 			struct sched_param sp = {.sched_priority = h->prio};
-			(void)sched_setscheduler(h->pid, h->policy, &sp);
+			if (sched_setscheduler(h->pid, h->policy, &sp) != 0 && errno != ESRCH) {
+				S.hk[left++] = *h;
+			}
 		}
 	}
-	S.n_hk = 0;
+	S.n_hk = left;
+	return left != 0u;
 }
 
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio)
@@ -737,12 +755,13 @@ static int napi_register(uint8_t op, uint32_t param)
 // ---- the NAPI list ----
 
 // The NAPIs' settings as found. An RX flow's NAPI keeps its settings while the port is down, and none can be changed
-// then, nor by a stop that has no netlink socket: those stay listed (true), for the next start.
+// then, nor by a stop that has no netlink socket, nor when the kernel refuses: those stay listed (true), for the next
+// start.
 static bool napi_restore(void)
 {
 	unsigned left = 0;
 	for (unsigned i = 0; i < S.n_napi; ++i) {
-		if (S.nl < 0 || napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro) == -ENOENT) {
+		if (S.nl < 0 || napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro) != 0) {
 			S.napi[left++] = S.napi[i];
 		}
 	}
@@ -916,10 +935,8 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 	}
 	S.cfg.ifname = ifname;
 	S.flag_bit = flag_bit();
-	S.flag_set = S.flag_set && S.flag_bit >= 0;
-	if (netdev_open() != 0) {
-		S.n_napi = 0;
-	}
+	S.flag_set = S.flag_set && S.flag_bit != -ENOENT;
+	(void)netdev_open();            // without it the NAPIs stay on the record
 	say(LOG_WARNING, "the last milan-mediad left its loops' changes: putting back %s, %u NAPIs, %u threads",
 	    S.flag_set ? FLAG_NAME : "no flag", S.n_napi, S.n_hk);
 	S.undo = true;
@@ -940,25 +957,31 @@ void rtc_poll_stop(void)
 	xsk_set_polled(false);
 	ring_close();
 	S.n_ids = 0;
-	bool left = napi_restore() && S.undo;
+	bool left = napi_restore();
 	if (S.flag_set) {
 		int rc = flag_put(false);
 		if (rc != 0) {
 			say(LOG_ERR, "%s stays on: %s", FLAG_NAME, strerror(-rc));
-			left = S.undo;
+			left = true;
 		} else {
 			S.flag_set = false;
 		}
 	}
 	if (S.map_was[0] != '\0') {
-		(void)file_write(MAP_PARAM, S.map_was);
-		S.map_was[0] = '\0';
+		int rc = file_write(MAP_PARAM, S.map_was);
+		if (rc != 0) {
+			say(LOG_ERR, "%s: %s", MAP_PARAM, strerror(-rc));
+			left = true;
+		} else {
+			S.map_was[0] = '\0';
+		}
 	}
 	moved_back();
-	hk_back();
-	if (left) {
-		say(LOG_WARNING, "left for the next start to put back: %s, %u NAPIs' settings (none can be set while the port "
-		    "is down)", S.flag_set ? FLAG_NAME : "no flag", S.n_napi);
+	left = hk_back() || left;
+	if (left && S.undo) {
+		say(LOG_WARNING, "left for the next start to put back: %s, %s, %u NAPIs' settings (none can be set while the "
+		    "port is down), %u threads", S.flag_set ? FLAG_NAME : "no flag", S.map_was[0] != '\0' ? "the map" : "no map",
+		    S.n_napi, S.n_hk);
 		(void)undo_save();      // or the last record stays, which has them too
 	} else if (S.undo) {
 		(void)unlink(S.undo_file);
@@ -1194,7 +1217,10 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 		move_off((pid_t)inf.pid);
 	}
 	fallback_check(L[0]->name);
-	hk_raise();
+	rc = hk_raise();
+	if (rc != 0) {
+		return fail("the record of what to put back", rc);
+	}
 	for (unsigned i = 0; i < 2u; ++i) {
 		S.sl[i].passes = atomic_load(&L[i]->passes);
 		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
@@ -1334,7 +1360,14 @@ static int netdev_open(void)
 	put_attr(&r, CTRL_ATTR_FAMILY_NAME, "netdev", sizeof "netdev");
 	S.family = 0;
 	int rc = talk(&r, family_id, &S.family);
-	return rc == 0 && S.family == 0u ? -ENOENT : rc;
+	if (rc == 0 && S.family == 0u) {
+		rc = -ENOENT;
+	}
+	if (rc != 0) {
+		close(S.nl);
+		S.nl = -1;
+	}
+	return rc;
 }
 
 int rtc_poll_start(const struct rtc_poll_cfg *cfg)
@@ -1368,7 +1401,9 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 		return fail("the netdev netlink family", rc);
 	}
 	// one poll per queue: the driver's flag, the class A pair only when asked
-	S.flag_bit = flag_bit();
+	if (!S.flag_set) {
+		S.flag_bit = flag_bit();        // else rtc_poll_socket_prepare's, which set the flag by it
+	}
 	if (cfg->sockets) {
 		return start_sockets(cfg);
 	}
@@ -1402,7 +1437,7 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	} else {
 		say(LOG_WARNING, "the driver has no %s flag: its TX channels' NAPIs are polled on their own", FLAG_NAME);
 	}
-	hk_raise();
+	(void)hk_raise();               // no record in this mode
 	rc = ring_open();
 	if (rc != 0) {
 		return fail("io_uring SQPOLL", rc);

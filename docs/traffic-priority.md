@@ -77,6 +77,7 @@ When a start-up check fails, `milan-mediad` logs why to `/var/log/messages` and 
 - `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
 - The loops stay off until the next `S95avb restart` or boot, which tries them again.
 - `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
+- What cannot be put back then, because the port is down or a call fails, stays recorded for the start after it.
 
 How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 

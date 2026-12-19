@@ -17,12 +17,15 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 static char map_file[64], undo_file[64];
 static unsigned driver_flags;
 static bool flag_stuck;                 // the driver refuses to change its flags
+static unsigned names_fail;             // the next calls for the flags' names that fail for want of memory
 static unsigned raised, raised_unsaved; // threads raised to SCHED_FIFO, and those the record did not have by then
+static bool sched_stuck;                // no thread takes another policy
 
 static int fake_ioctl(int fd, unsigned long req, struct ifreq *ifr);
 static ssize_t fake_send(int fd, const void *msg, size_t len, int flags);
@@ -33,11 +36,13 @@ static int fake_setscheduler(pid_t pid, int policy, const struct sched_param *sp
 #define recv fake_recv
 #define MAP_PARAM map_file
 #define sched_setscheduler fake_setscheduler
+#define if_nametoindex(name) 9u
 #include "../src/rtc_poll.c"
 #undef ioctl
 #undef send
 #undef recv
 #undef sched_setscheduler
+#undef if_nametoindex
 
 #define FLAG 4u         // combined-napi's bit, as am65-cpsw's
 
@@ -52,6 +57,11 @@ static int fake_ioctl(int fd, unsigned long req, struct ifreq *ifr)
 		((struct ethtool_sset_info *)(void *)ifr->ifr_data)->data[0] = FLAG + 1u;
 		return 0;
 	case ETHTOOL_GSTRINGS:
+		if (names_fail != 0u) {
+			names_fail--;
+			errno = ENOMEM;
+			return -1;
+		}
 		strcpy((char *)((struct ethtool_gstrings *)(void *)ifr->ifr_data)->data + FLAG * ETH_GSTRING_LEN, FLAG_NAME);
 		return 0;
 	case ETHTOOL_GPFLAGS:
@@ -73,6 +83,8 @@ static int fake_ioctl(int fd, unsigned long req, struct ifreq *ifr)
 #define FAMILY 99u
 static struct req asked;
 static bool port_down;
+static unsigned send_fail;              // the next netlink requests that fail for want of buffers
+static unsigned send_fail_at;           // or the one so many from now
 static struct napi_was kernel_napi;
 
 static ssize_t fake_send(int fd, const void *msg, size_t len, int flags)
@@ -80,6 +92,11 @@ static ssize_t fake_send(int fd, const void *msg, size_t len, int flags)
 	(void)flags;
 	if (fd < 0) {
 		errno = EBADF;
+		return -1;
+	}
+	if (send_fail != 0u || (send_fail_at != 0u && --send_fail_at == 0u)) {
+		send_fail -= send_fail != 0u;
+		errno = ENOBUFS;
 		return -1;
 	}
 	memcpy(&asked, msg, len);
@@ -116,6 +133,10 @@ static ssize_t fake_recv(int fd, void *buf, size_t size, int flags)
 // the loops' raise needs no privilege here: it is counted, and the record read
 static int fake_setscheduler(pid_t pid, int policy, const struct sched_param *sp)
 {
+	if (sched_stuck) {
+		errno = EPERM;
+		return -1;
+	}
 	if (policy != SCHED_FIFO) {
 		return sched_setscheduler(pid, policy, sp);
 	}
@@ -292,9 +313,14 @@ int main(void)
 	S.cfg.tx_cpu = 3;
 	S.cfg.rx_cpu = 2;
 	S.hk_prio = 71;
-	hk_raise();
+	CHECK(hk_raise() == 0);
 	CHECK(raised != 0u && raised_unsaved == 0u && S.n_hk == raised);
-	hk_back();
+	CHECK(!hk_back() && S.n_hk == 0u);
+	// one that cannot be recorded is not raised, and the start hears of it
+	raised = 0;
+	S.undo_file = "/nonexistent/undo";
+	CHECK(hk_raise() != 0 && raised == 0u && S.n_hk == 0u);
+	S.undo_file = undo_file;
 	S.sockets = false;
 	(void)unlink(undo_file);
 
@@ -315,6 +341,52 @@ int main(void)
 	flag_stuck = false;
 	rtc_poll_undo(quiet);
 	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+
+	// the flag's name cannot be read when the loops start: the stop still clears the flag that was set
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	CHECK(driver_flags == (1u | 1u << FLAG));
+	struct rtc_poll_cfg cfg = {.ifname = "eth9", .cpu = -1, .xsk_tx = 3, .xsk_rx = 2, .log = quiet, .sockets = true,
+				   .tx_cpu = 3, .rx_cpu = 2, .loop_prio = 70};
+	names_fail = 1;
+	CHECK(rtc_poll_start(&cfg) != 0);       // no loop threads here
+	names_fail = 0;
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+
+	// one call that fails while a killed run's changes go back leaves its part on the record, for the next start
+	driver_flags = 1u;
+	(void)unlink(undo_file);
+	CHECK(truncate(map_file, 0) == 0);      // a map written here before was longer
+	for (unsigned what = 0; what < 5u; ++what) {
+		S.n_napi = S.n_hk = 0;
+		S.map_was[0] = '\0';
+		CHECK(sched_setscheduler(thread, SCHED_OTHER, &zero) == 0);
+		killed_run(thread);
+		owned_by(owner);
+		memset(&kernel_napi, 0, sizeof kernel_napi);
+		names_fail = what == 0u;
+		send_fail = what == 1u;                 // the family's number
+		sched_stuck = what == 3u;
+		if (what == 4u) {
+			CHECK(chmod(map_file, 0400) == 0);
+		}
+		if (what == 2u) {
+			send_fail_at = 2;               // the NAPI's settings
+		}
+		rtc_poll_undo(quiet);
+		CHECK(access(undo_file, F_OK) == 0);
+		CHECK((driver_flags == 1u) == (what != 0u));
+		names_fail = send_fail = send_fail_at = 0;
+		sched_stuck = false;
+		(void)chmod(map_file, 0600);
+		// the next start is another process
+		S.n_napi = S.n_hk = 0;
+		S.map_was[0] = '\0';
+		rtc_poll_undo(quiet);
+		CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+		CHECK(kernel_napi.id == 8202u && kernel_napi.defer == 1u && kernel_napi.gro == 12345678901ull);
+		CHECK(sched_getscheduler(thread) == SCHED_BATCH);
+		CHECK(file_read(map_file, map, sizeof map) == 0 && strcmp(map, "-1,-1,-1,2,-1,-1,-1,-1") == 0);
+	}
 
 	// NAPIs with new IDs at each open: the list stays within its size, the latest on it
 	for (uint32_t id = 1; id <= 3u * MAX_IDS; ++id) {
