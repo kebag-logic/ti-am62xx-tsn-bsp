@@ -22,8 +22,13 @@
 #
 # AVB_LOOPS (1: on, as avb.env ships it on the PocketBeagle 2 and the SK; empty
 # or 0: off) runs milan-mediad with -Z: the talker and the listener as
-# run-to-completion loops on AVB_RT_CPU and AVB_RX_CPU (src/loop.h). When a
-# start-up check fails, milan-mediad runs its threads instead and logs why.
+# run-to-completion loops on AVB_RT_CPU and AVB_RX_CPU (src/loop.h). They need
+# AF_XDP: an empty AVB_XSK turns them off. When a start-up check fails,
+# milan-mediad logs why, starts again without -Z, and runs "AVB_LOOPS_HELPER
+# loops-refused" (the board's script that places the NAPI threads), which leaves
+# /run/avb/loops-refused: until it is gone, a start leaves the loops out.
+# "undo" puts back what a milan-mediad killed with its loops on left changed
+# (src/rtc_poll.h RTC_POLL_UNDO_FILE); stop does it too.
 # Each loop writes every pass longer than AVB_LOOP_SLOW_US (empty: 60) with its
 # phases and PMU counts to /run/avb/loop-slow.log (src/loop_prof.h). The counts
 # need a developer kernel with sysctl kernel.perf_user_access=1; without it, or
@@ -32,7 +37,8 @@
 # (src/loop_prefetch.h), when AVB_LOOP_PREFETCH_MIN_US (empty: 20) or more of
 # the spin is left; AVB_LOOP_PREFETCH=0 turns that off (empty: on).
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
-# that CPU polls the whole interface (a prototype, src/rtc_poll.h).
+# that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
+# kernel with CONFIG_IO_URING, which the boards' kernels leave out.
 #
 # AVB_SRP_DOMAIN=none runs milan-ctrld with -n, for a direct link to a peer
 # without SRP: a settled listener does not wait for a talker registration that
@@ -50,7 +56,7 @@
 # "status" logs both daemons' state to syslog (SIGUSR1) and prints the
 # datapath and media blocks (milan-dp).
 #
-# usage: milan-bridge.sh {start|stop|restart|status|journal-path|cluster-names-path}
+# usage: milan-bridge.sh {start|stop|restart|status|undo|journal-path|cluster-names-path}
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -72,7 +78,7 @@ GUARD=${AVB_PLAYOUT_GUARD_NS:-20833}
 XSK=${AVB_XSK-3,2}
 RTCPOLL=${AVB_RTC_POLL_CPU:-}
 LOOPS=${AVB_LOOPS:-}
-[ "$LOOPS" != 0 ] || LOOPS=
+[ "$LOOPS" != 0 ] && [ -n "$XSK" ] || LOOPS=
 ENTITY=${AVB_ENTITY_CONF:-/etc/milan/entity.conf}
 PTO=${AVB_PTO_NS:-2000000}
 LEVEL=${AVB_TALKER_LEVEL:-48}
@@ -128,6 +134,7 @@ esac
 # as the journal is. "none" writes no file.
 CLUSTER_NAMES=${AVB_CLUSTER_NAMES:-/var/lib/milan/cluster-names-${MODEL:-unknown}}
 RUN=${AVB_RUN_DIR:-/run/avb}
+REFUSED=$RUN/loops-refused
 # the board's cgroup helper (avb-cgroup.sh on the PocketBeagle 2): the daemons
 # start outside a login's cgroup, wherever start was typed
 CGROUP_HELPER=${AVB_CGROUP_HELPER:-}
@@ -268,6 +275,10 @@ start() {
 		xsk="-x $XSK"
 	fi
 	rtc=
+	if [ -n "$LOOPS" ] && [ -e "$REFUSED" ]; then
+		echo "milan-bridge: the loops did not start before ($REFUSED): left out" >&2
+		LOOPS=
+	fi
 	if [ -n "$RTCPOLL" ]; then
 		rtc="-Y $RTCPOLL"
 	fi
@@ -276,6 +287,7 @@ start() {
 			echo "milan-bridge: AVB_LOOPS and AVB_RTC_POLL_CPU exclude each other: the loops are off" >&2
 		else
 			rtc="-Z"
+			export AVB_LOOPS_HELPER="${AVB_LOOPS_HELPER:-}"
 			# avb.env's settings of the loops, which milan-mediad reads from its environment
 			if [ -n "${AVB_LOOP_SLOW_US:-}" ]; then
 				export AVB_LOOP_SLOW_US
@@ -336,8 +348,13 @@ start() {
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+undo() {
+	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+}
+
 stop() {
 	halt milan-mediad
+	undo
 	# SIGTERM: ADP sends ENTITY_DEPARTING before milan-ctrld exits
 	halt milan-ctrld
 }
@@ -359,7 +376,8 @@ start)   start ;;
 stop)    stop ;;
 restart) stop; start ;;
 status)  status ;;
+undo)    undo ;;
 journal-path) printf '%s\n' "$JOURNAL" ;;
 cluster-names-path) printf '%s\n' "$CLUSTER_NAMES" ;;
-*) echo "usage: $0 {start|stop|restart|status|journal-path|cluster-names-path}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
 esac

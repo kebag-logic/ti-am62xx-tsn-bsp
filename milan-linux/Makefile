@@ -205,6 +205,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
+	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
@@ -272,6 +273,15 @@ check: check-loops
 .PHONY: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
+
+# milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
+$(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c
+check: check-loops-undo
+.PHONY: check-loops-undo
+check-loops-undo: $(O)/test_loops_undo
+	$(O)/test_loops_undo
 
 # milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
 $(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h

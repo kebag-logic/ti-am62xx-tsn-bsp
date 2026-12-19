@@ -105,7 +105,7 @@ struct crf_run;
 struct crf_rx {
 	struct crf_rx_cfg cfg;
 	pthread_t thread;
-	bool threaded;                  // its receive thread runs (not cfg.loop, or crf_rx_spawn)
+	bool threaded;                  // its receive thread runs (not with cfg.loop)
 	struct crf_run *run;            // the receive path's state (crf_rx.c)
 	pthread_t membership_thread;
 	atomic_int membership_fd;
@@ -123,9 +123,6 @@ void crf_rx_step(struct crf_rx *x);
 struct pf_set;
 // The loop's prefetch (loop_prefetch.h): the receive path's state crf_rx_step() works on, not its frame buffer.
 void crf_rx_lines(const struct crf_rx *x, struct pf_set *s);
-// cfg.loop whose loop did not start (milan-mediad -Z, a start-up check failed): the input's own thread, as without
-// -Z. The listener must have stopped stepping it first. 0, or an errno.
-int crf_rx_spawn(struct crf_rx *x);
 void crf_rx_stop(struct crf_rx *x);
 void crf_rx_report(const struct crf_rx *x, struct milan_media_crf *out);
 

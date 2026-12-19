@@ -129,6 +129,16 @@ static void account(void)
 	CHECK(strcmp(b, want) == 0, "\n got  %s\n want %s", b, want);
 	CHECK(!prof_take(&p, &r), "taken once");
 
+	// the thresholds themselves are not over: 60 us to the tick counts in none, one tick more does
+	const uint32_t at[PROF_PHASES] = {200, 800, 2000, 0, 8000, 1000};
+	const uint32_t past[PROF_PHASES] = {200, 800, 2000, 0, 8001, 1000};
+	static struct loop_prof q;
+	setup(&q);
+	pass(&q, 0, 1, 0, at, 5, NULL, e1);
+	CHECK(atomic_load(&q.passes) == 1 && atomic_load(&q.over[0]) == 0 && !prof_take(&q, &r), "60 us: not slow");
+	pass(&q, 30000, 1, 0, past, 5, NULL, e1);
+	CHECK(atomic_load(&q.over[0]) == 1 && prof_take(&q, &r), "60 us and a tick: slow");
+
 	// slow from the spin alone: a pass of 20 us whose spin ended 45 us late; two marks only, no counts at its end
 	const uint32_t two[PROF_PHASES] = {200, 1800, 2000};
 	pass(&p, 100000, 5, 45000, two, 2, c1, NULL);

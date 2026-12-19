@@ -65,7 +65,9 @@ struct iou_napi {
 #define HOLDOFF_NS 200000u      // gro_flush_timeout (-Y): the loop's absence before the NAPI thread takes over
 #define SQ_IDLE_MS (1u << 30)   // the SQPOLL thread's idle before it sleeps (12 days; the tick wakes it)
 #define FLAG_NAME "combined-napi"
+#ifndef MAP_PARAM
 #define MAP_PARAM "/sys/module/ti_am65_cpsw_nuss/parameters/combined_napi_flows"
+#endif
 #define MAX_IDS (2 * RTC_POLL_MAX_Q)
 #define MAX_HK 6                // rcuc, ktimers, irq_work of up to two CPUs
 
@@ -171,7 +173,7 @@ static struct {
 	cpu_set_t away;         // the CPUs the NAPI threads leave: the polling core, or the loops'
 	int hk_prio;            // rcuc, ktimers, irq_work there go to this SCHED_FIFO priority
 	bool sockets;           // socket mode (rtc_poll.h)
-	bool napi_warned;
+	bool renumbered;        // a socket's queue has another NAPI than the one it polls
 	struct {
 		uint32_t napi;          // the NAPI id the loop's socket polls
 		pid_t napi_pid;         // its thread, the fallback (0: not threaded)
@@ -187,9 +189,11 @@ static struct {
 	int flag_bit;           // the combined-napi bit, -1 when the driver has none
 	bool flag_set;          // set by this, to clear at stop
 	char map_was[64];       // combined_napi_flows as found, "" when not changed
+	const char *undo_file;
+	bool undo;              // undo_file is this process's
 	unsigned tick;
 	unsigned rebuilds, wakeups;
-} S = {.nl = -1, .ring = -1, .flag_bit = -1, .slow = {.path = PROF_FILE, .max = PROF_FILE_MAX, .fd = -1}};
+} S = {.nl = -1, .ring = -1, .flag_bit = -1, .undo_file = RTC_POLL_UNDO_FILE, .slow = {.path = PROF_FILE, .max = PROF_FILE_MAX, .fd = -1}};
 
 static void say(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void say(int level, const char *fmt, ...)
@@ -725,12 +729,29 @@ static int napi_register(uint8_t op, uint32_t param)
 
 // ---- the NAPI list ----
 
-static void napi_restore(void)
+// The NAPIs' settings as found. An RX flow's NAPI keeps its settings while the port is down, and none can be changed
+// then: those stay listed (true), for the next start.
+static bool napi_restore(void)
+{
+	unsigned left = 0;
+	for (unsigned i = 0; i < S.n_napi; ++i) {
+		if (napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro) == -ENOENT) {
+			S.napi[left++] = S.napi[i];
+		}
+	}
+	S.n_napi = left;
+	return left != 0u;
+}
+
+// A NAPI's settings before the first change here: one still listed from an earlier run has them already.
+static void napi_found(uint32_t id, const struct napi_info *inf)
 {
 	for (unsigned i = 0; i < S.n_napi; ++i) {
-		(void)napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro);
+		if (S.napi[i].id == id) {
+			return;
+		}
 	}
-	S.n_napi = 0;
+	S.napi[S.n_napi++] = (struct napi_was){.id = id, .defer = inf->defer, .gro = inf->gro};
 }
 
 static int wanted(uint32_t *ids, unsigned *n)
@@ -760,7 +781,8 @@ static int build(const uint32_t *ids, unsigned n)
 	memset(&u, 0, sizeof u);
 	(void)syscall(__NR_io_uring_register, S.ring, IOU_UNREGISTER_NAPI, &u, 1);
 	S.n_ids = 0;
-	napi_restore();
+	(void)napi_restore();
+	S.n_napi = 0;
 	moved_back();
 	int rc = napi_register(IOU_NAPI_REGISTER_OP, IOU_NAPI_TRACKING_STATIC);
 	if (rc != 0) {
@@ -797,6 +819,102 @@ static int build(const uint32_t *ids, unsigned n)
 	return 0;
 }
 
+// ---- the record of what socket mode changed (rtc_poll.h, RTC_POLL_UNDO_FILE) ----
+
+// Written whole after each change, so that the next milan-mediad puts it back when this one is killed. One item a
+// line: the owner's pid, the interface, the map as found, the flag set here, each NAPI's and each thread's settings.
+static void undo_save(void)
+{
+	char tmp[128];
+	snprintf(tmp, sizeof tmp, "%s.new", S.undo_file);
+	FILE *f = fopen(tmp, "we");
+	if (f == NULL) {
+		say(LOG_WARNING, "%s: %s; a killed milan-mediad leaves its changes", tmp, strerror(errno));
+		return;
+	}
+	fprintf(f, "owner %d\ninterface %s\n", (int)getpid(), S.cfg.ifname);
+	if (S.map_was[0] != '\0') {
+		fprintf(f, "map %s\n", S.map_was);
+	}
+	if (S.flag_set) {
+		fprintf(f, "flag\n");
+	}
+	for (unsigned i = 0; i < S.n_napi; ++i) {
+		fprintf(f, "napi %u %u %llu\n", S.napi[i].id, S.napi[i].defer, (unsigned long long)S.napi[i].gro);
+	}
+	for (unsigned i = 0; i < S.n_hk; ++i) {
+		fprintf(f, "thread %d %d %d %s\n", (int)S.hk[i].pid, S.hk[i].policy, S.hk[i].prio, S.hk[i].comm);
+	}
+	bool bad = ferror(f) != 0;
+	bad = fclose(f) != 0 || bad;
+	if (bad || rename(tmp, S.undo_file) != 0) {
+		say(LOG_WARNING, "%s not written: a killed milan-mediad leaves its changes", S.undo_file);
+		(void)unlink(tmp);
+	}
+}
+
+// The record of a milan-mediad that is gone, into S. False: none, or its owner still runs. A line that does not read
+// is left out.
+static bool undo_load(char ifname[IFNAMSIZ])
+{
+	FILE *f = fopen(S.undo_file, "re");
+	if (f == NULL) {
+		return false;
+	}
+	char line[128], comm[20];
+	int owner = 0;
+	ifname[0] = '\0';
+	while (fgets(line, sizeof line, f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		unsigned id, defer;
+		unsigned long long gro;
+		int pid, policy, prio;
+		if (sscanf(line, "owner %d", &owner) == 1 || sscanf(line, "interface %15s", ifname) == 1 ||
+		    sscanf(line, "map %63s", S.map_was) == 1) {
+			continue;
+		}
+		if (strcmp(line, "flag") == 0) {
+			S.flag_set = true;
+		} else if (sscanf(line, "napi %u %u %llu", &id, &defer, &gro) == 3 && S.n_napi < MAX_IDS) {
+			S.napi[S.n_napi++] = (struct napi_was){.id = id, .defer = defer, .gro = gro};
+		} else if (sscanf(line, "thread %d %d %d %19s", &pid, &policy, &prio, comm) == 4 && S.n_hk < MAX_HK) {
+			S.hk[S.n_hk] = (struct hk){.pid = pid, .policy = policy, .prio = prio};
+			memcpy(S.hk[S.n_hk++].comm, comm, sizeof comm);
+		}
+	}
+	fclose(f);
+	if (owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
+	    strcmp(comm, "milan-mediad") == 0) {
+		S.map_was[0] = '\0';
+		S.flag_set = false;
+		S.n_napi = S.n_hk = 0;
+		return false;
+	}
+	return true;
+}
+
+static int netdev_open(void);
+
+void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
+{
+	char ifname[IFNAMSIZ];
+	S.cfg.log = log;
+	if (!undo_load(ifname)) {
+		return;
+	}
+	S.cfg.ifname = ifname;
+	S.flag_bit = flag_bit();
+	S.flag_set = S.flag_set && S.flag_bit >= 0;
+	if (netdev_open() != 0) {
+		S.n_napi = 0;
+	}
+	say(LOG_WARNING, "the last milan-mediad left its loops' changes: putting back %s, %u NAPIs, %u threads",
+	    S.flag_set ? FLAG_NAME : "no flag", S.n_napi, S.n_hk);
+	S.undo = true;
+	rtc_poll_stop();
+	S.cfg.ifname = NULL;
+}
+
 static void prof_log(unsigned i);
 
 void rtc_poll_stop(void)
@@ -810,7 +928,7 @@ void rtc_poll_stop(void)
 	xsk_set_polled(false);
 	ring_close();
 	S.n_ids = 0;
-	napi_restore();
+	bool left = napi_restore() && S.undo;
 	if (S.flag_set) {
 		int rc = flag_put(false);
 		if (rc != 0) {
@@ -824,6 +942,13 @@ void rtc_poll_stop(void)
 	}
 	moved_back();
 	hk_back();
+	if (left) {
+		say(LOG_WARNING, "the port is down: %u NAPIs get their settings back at the next start", S.n_napi);
+		undo_save();
+	} else if (S.undo) {
+		(void)unlink(S.undo_file);
+		S.undo = false;
+	}
 	if (S.nl >= 0) {
 		close(S.nl);
 		S.nl = -1;
@@ -898,12 +1023,18 @@ int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int leve
 		say(LOG_ERR, "%s is on already, with the map %s", FLAG_NAME, map);
 		return fail("the map", -EBUSY);
 	}
+	// recorded before it changes; a flag found on with this map was left by a killed run, and goes off at the stop
+	if (step == RTC_POLL_PREP_MAP_FLAG) {
+		snprintf(S.map_was, sizeof S.map_was, "%s", map);
+	}
+	S.flag_set = true;
+	S.undo = true;
+	undo_save();
 	if (step == RTC_POLL_PREP_MAP_FLAG) {
 		rc = file_write(MAP_PARAM, want);
 		if (rc != 0) {
 			return fail(MAP_PARAM, rc);
 		}
-		snprintf(S.map_was, sizeof S.map_was, "%s", map);
 	}
 	if (step != RTC_POLL_PREP_NONE) {
 		// setting the flag reads the map
@@ -911,7 +1042,6 @@ int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int leve
 		if (rc != 0) {
 			return fail(FLAG_NAME, rc);
 		}
-		S.flag_set = true;
 	}
 	say(LOG_INFO, "socket mode: map %s and %s on before the sockets bind (found %s, %s)", want, FLAG_NAME, map,
 	    on ? "on" : "off");
@@ -1030,7 +1160,8 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 		if (rc != 0) {
 			return fail("NAPI get", rc);
 		}
-		S.napi[S.n_napi++] = (struct napi_was){.id = S.sl[i].napi, .defer = inf.defer, .gro = inf.gro};
+		napi_found(S.sl[i].napi, &inf);
+		undo_save();
 		rc = napi_set(S.sl[i].napi, DEFER_IRQS, RTC_POLL_SOCKET_HOLDOFF_NS);
 		if (rc != 0) {
 			return fail("NAPI set", rc);
@@ -1040,6 +1171,7 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 	}
 	fallback_check(L[0]->name);
 	hk_raise();
+	undo_save();
 	for (unsigned i = 0; i < 2u; ++i) {
 		S.sl[i].passes = atomic_load(&L[i]->passes);
 		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
@@ -1137,13 +1269,14 @@ static void tick_sockets(void)
 	}
 	struct rtc_poll_queues q;
 	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
-	if (!S.napi_warned && list_queues(&q) == 0) {
+	if (!S.renumbered && list_queues(&q) == 0) {
 		for (unsigned i = 0; i < 2u; ++i) {
+			// none while the port is closed
 			uint32_t has = (unsigned)queue[i] < q.n_rx ? q.rx[queue[i]] : 0u;
-			if (has != S.sl[i].napi) {
-				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the loop no longer does its I/O",
+			if (has != 0u && has != S.sl[i].napi) {
+				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the sockets bind again",
 				    S.cfg.loops[i]->name, S.sl[i].napi, queue[i], has);
-				S.napi_warned = true;
+				S.renumbered = true;
 			}
 		}
 	}
@@ -1166,12 +1299,27 @@ static void tick_sockets(void)
 	}
 }
 
+// the generic netlink socket, and the netdev family's number
+static int netdev_open(void)
+{
+	S.nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+	if (S.nl < 0) {
+		return -errno;
+	}
+	struct req r;
+	req_init(&r, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, 0);
+	put_attr(&r, CTRL_ATTR_FAMILY_NAME, "netdev", sizeof "netdev");
+	S.family = 0;
+	int rc = talk(&r, family_id, &S.family);
+	return rc == 0 && S.family == 0u ? -ENOENT : rc;
+}
+
 int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 {
 	S.cfg = *cfg;
 	S.tick = S.rebuilds = S.wakeups = 0;
 	S.sockets = cfg->sockets;
-	S.napi_warned = false;
+	S.renumbered = false;
 	S.hk_prio = cfg->sockets ? cfg->loop_prio + 1 : HK_PRIO;
 	CPU_ZERO(&S.away);
 	if (cfg->sockets) {
@@ -1192,17 +1340,9 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	if (!cfg->sockets && (cfg->cpu < 0 || cfg->cpu >= CPU_SETSIZE)) {
 		return fail("the polling CPU", -EINVAL);
 	}
-	S.nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
-	if (S.nl < 0) {
-		return fail("netlink", -errno);
-	}
-	struct req r;
-	req_init(&r, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, 0);
-	put_attr(&r, CTRL_ATTR_FAMILY_NAME, "netdev", sizeof "netdev");
-	S.family = 0;
-	int rc = talk(&r, family_id, &S.family);
-	if (rc != 0 || S.family == 0u) {
-		return fail("the netdev netlink family", rc ? rc : -ENOENT);
+	int rc = netdev_open();
+	if (rc != 0) {
+		return fail("the netdev netlink family", rc);
 	}
 	// one poll per queue: the driver's flag, the class A pair only when asked
 	S.flag_bit = flag_bit();
@@ -1266,29 +1406,29 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	return 0;
 }
 
-void rtc_poll_tick(void)
+bool rtc_poll_tick(void)
 {
 	if (!S.on) {
-		return;
+		return true;
 	}
 	if (S.sockets) {
 		tick_sockets();
-		return;
+		return !S.renumbered;
 	}
 	if (S.sq_flags != NULL && (__atomic_load_n(S.sq_flags, __ATOMIC_ACQUIRE) & IORING_SQ_NEED_WAKEUP)) {
 		(void)syscall(__NR_io_uring_enter, S.ring, 0, 0, IORING_ENTER_SQ_WAKEUP, NULL, 0);
 		S.wakeups++;
 	}
 	if (++S.tick % 10u != 0u) {
-		return;
+		return true;
 	}
 	uint32_t ids[MAX_IDS];
 	unsigned n = 0;
 	if (wanted(ids, &n) != 0) {
-		return;
+		return true;
 	}
 	if (n == S.n_ids && memcmp(ids, S.ids, n * sizeof ids[0]) == 0) {
-		return;
+		return true;
 	}
 	S.rebuilds++;
 	int rc = build(ids, n);
@@ -1298,4 +1438,5 @@ void rtc_poll_tick(void)
 		xsk_set_polled(false);
 		S.n_ids = 0;
 	}
+	return true;
 }

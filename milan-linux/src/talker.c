@@ -445,8 +445,8 @@ static void out_stop(struct out *o, struct milan_counters *c, uint64_t *stops)
 	(*stops)++;
 }
 
-// -Z, the loop in busy mode: the USB capture from the playout thread's ring from now on, no ALSA call here after the
-// ring's first fill (audio_ring.h)
+// -Z, the loop in busy mode: the USB capture from the playout thread's ring from now on, no ALSA call for it here after
+// the ring's first fill (audio_ring.h). The SK-AM62B-P1's jack microphone stays this thread's to read.
 static void ring_on(struct talker *tk)
 {
 	if (tk->ring_on || tk->cfg.src_ring_on == NULL) {
@@ -847,8 +847,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// stream leaves as its own credit-based shaper would send it, no
 		// sooner than SLOT_NS less the pace after its last PDU (talker.h).
 		// The class's shaper paces the class, not a stream. The wait is
-		// under a slot and only after a late wake (pace.h: slept, its last
-		// stretch spun). It is on the local clock, which no gPTP step moves:
+		// under a slot and only after a late wake (pace.h: spun in busy
+		// mode, else slept with its last stretch spun). It is on the local clock, which no gPTP step moves:
 		// the spacing is the wire's.
 		int64_t pace = atomic_load_explicit(&tk->pace_ns, memory_order_relaxed);
 		(void)pace_slot(&pk, pace > 0 ? SLOT_NS - pace : 0, on);

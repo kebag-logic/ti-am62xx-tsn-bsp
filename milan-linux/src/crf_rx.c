@@ -581,6 +581,35 @@ void crf_rx_step(struct crf_rx *x)
 	}
 }
 
+// the input's receive thread
+static int crf_rx_spawn(struct crf_rx *x)
+{
+	const struct crf_rx_cfg *cfg = &x->cfg;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, 256u * 1024u);
+	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+	if (cfg->rt_priority > 0) {
+		struct sched_param sp = {.sched_priority = cfg->rt_priority};
+		pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
+		pthread_attr_setschedparam(&attr, &sp);
+	} else {
+		struct sched_param housekeeping = {.sched_priority = 0};
+		pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
+		pthread_attr_setschedparam(&attr, &housekeeping);
+	}
+	if (cfg->cpu >= 0) {
+		cpu_set_t set;
+		CPU_ZERO(&set);
+		CPU_SET(cfg->cpu, &set);
+		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
+	}
+	int rc = pthread_create(&x->thread, &attr, crf_rx_main, x);
+	pthread_attr_destroy(&attr);
+	x->threaded = rc == 0;
+	return rc;
+}
+
 int crf_rx_start(struct crf_rx *x, const struct crf_rx_cfg *cfg)
 {
 	memset(x, 0, sizeof *x);
@@ -614,8 +643,7 @@ int crf_rx_start(struct crf_rx *x, const struct crf_rx_cfg *cfg)
 	pthread_attr_destroy(&attr);
 	int rc = 0;
 	if (cfg->loop) {
-		// milan-mediad -Z: the listener's loop steps the input (crf_rx_step), from its socket opened here;
-		// crf_rx_spawn() gives it its thread back if the loop does not start
+		// milan-mediad -Z: the listener's loop steps the input (crf_rx_step), from its socket opened here
 		if (cfg->others) atomic_store(&cfg->others->inline_rx, true);
 		(void)run_open(x);
 	} else {
@@ -629,35 +657,6 @@ int crf_rx_start(struct crf_rx *x, const struct crf_rx_cfg *cfg)
 		close(cfg->others->wake - 1);
 		cfg->others->wake = 0;
 	}
-	return rc;
-}
-
-int crf_rx_spawn(struct crf_rx *x)
-{
-	const struct crf_rx_cfg *cfg = &x->cfg;
-	pthread_attr_t attr;
-	pthread_attr_init(&attr);
-	pthread_attr_setstacksize(&attr, 256u * 1024u);
-	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-	if (cfg->rt_priority > 0) {
-		struct sched_param sp = {.sched_priority = cfg->rt_priority};
-		pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
-		pthread_attr_setschedparam(&attr, &sp);
-	} else {
-		struct sched_param housekeeping = {.sched_priority = 0};
-		pthread_attr_setschedpolicy(&attr, SCHED_OTHER);
-		pthread_attr_setschedparam(&attr, &housekeeping);
-	}
-	if (cfg->cpu >= 0) {
-		cpu_set_t set;
-		CPU_ZERO(&set);
-		CPU_SET(cfg->cpu, &set);
-		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
-	}
-	if (cfg->others) atomic_store(&cfg->others->inline_rx, false);
-	int rc = pthread_create(&x->thread, &attr, crf_rx_main, x);
-	pthread_attr_destroy(&attr);
-	x->threaded = rc == 0;
 	return rc;
 }
 

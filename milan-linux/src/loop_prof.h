@@ -26,8 +26,10 @@
 // nobody: the main thread looks at the counts and the ring on its own timer.
 //
 // That line also counts the system calls the loop made other than its socket's sendto and recvfrom ("other syscalls",
-// prof_syscalls): 0 while it streams. It is the code that counts them, at every place a loop can make one; that the
-// count is complete, the kernel's side says in tests/test_loop_syscalls.c (a seccomp filter on the loops' threads).
+// prof_syscalls): 0 while it streams. It is the code that counts them, at every place a loop can make one but the PCM
+// calls of the SK-AM62B-P1's jack microphone, which the talker loop reads itself (alsa-lib's, a few a slot; not
+// counted). That the count is complete without it, the kernel's side says in tests/test_loop_syscalls.c (a seccomp
+// filter on the loops' threads).
 //
 // No counter interrupts a loop's core, and none is ever re-armed. One that did interrupt cost a loop up to 190 us: the
 // interrupt feeds the kernel's entropy pool, whose per-CPU timer wakes ktimers, FIFO above the loops.

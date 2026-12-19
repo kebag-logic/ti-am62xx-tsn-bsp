@@ -1002,17 +1002,12 @@ static void interruptions(struct listener *ls, struct state *st, int64_t now)
 	}
 }
 
-// -Z: the CRF input's step, inline, while the main thread leaves it here (loop.h crf_inline, crf_busy)
+// -Z: the CRF input's step, inline
 static void crf_inline_step(const struct listener_cfg *c)
 {
-	if (c->loop == NULL || c->crf == NULL) {
-		return;
-	}
-	atomic_store(&c->loop->crf_busy, true);
-	if (atomic_load(&c->loop->crf_inline)) {
+	if (c->crf != NULL) {
 		crf_rx_step(c->crf);
 	}
-	atomic_store(&c->loop->crf_busy, false);
 }
 
 // -Z, the prefetch: the lines the tick's pass will touch. The RX ring's next descriptors and, of the frames already
@@ -1036,7 +1031,7 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 			}
 		}
 	}
-	if (c->loop != NULL && atomic_load_explicit(&c->loop->crf_inline, memory_order_relaxed)) {
+	if (c->crf != NULL) {
 		crf_rx_lines(c->crf, ps);
 	}
 }

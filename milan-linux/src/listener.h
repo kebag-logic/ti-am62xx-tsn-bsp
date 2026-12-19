@@ -108,7 +108,7 @@ struct listener_cfg {
 	// milan-mediad -Z (loop.h): the thread follows this loop's mode; once on, it spins to each tick instead of
 	// sleeping, and one recvfrom per tick polls the class A RX NAPI. NULL: never
 	struct loop *loop;
-	// -Z: the CRF input the thread steps inline (crf_rx.h cfg.loop) while loop->crf_inline holds; NULL for none
+	// -Z: the CRF input the thread steps inline (crf_rx.h cfg.loop); NULL for none
 	struct crf_rx *crf;
 };
 

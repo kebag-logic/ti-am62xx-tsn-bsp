@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// rtc_poll.h - run-to-completion polling of the AVB interface (mediad -Y,
-// avb.env AVB_RTC_POLL_CPU; off by default). A prototype.
+// rtc_poll.h - run-to-completion polling of the AVB interface (mediad -Y; no
+// setting of avb.env starts it). A prototype.
 //
 // One core polls every NAPI of the interface, RX flows and TX channels, in one
 // loop, with the interface's interrupts held off while it does. What runs the
@@ -70,8 +70,8 @@ struct rtc_poll_cfg {
 	// (rtc_poll_fallback_prio; avb-irq.sh napi places it), and rcuc, ktimers and irq_work of both loop CPUs one above the
 	// loops. The map and the flag go in before the sockets bind (rtc_poll_socket_prepare); start reads them back,
 	// checks the sockets' NAPI ids against their RX queues', and that no other thread of the process may run on a
-	// loop CPU; any check failing undoes everything, the map and the flag too (the caller then runs without the
-	// loops). `cpu` is unused.
+	// loop CPU; any check failing undoes everything, the map and the flag too (the caller then starts again
+	// without the loops). `cpu` is unused.
 	bool sockets;
 	int tx_cpu, rx_cpu;     // the talker's and the listener's loop CPUs
 	int loop_prio;          // the loops' highest SCHED_FIFO priority
@@ -98,12 +98,13 @@ unsigned rtc_poll_order(const struct rtc_poll_queues *q, const int *flow_of_tx, 
 // their own, n entries ("-1,-1,-1,3,-1,-1,-1,-1" for queue 3 of 8), into buf; false if it does not fit.
 bool rtc_poll_socket_map(int xsk_tx, unsigned n, char *buf, size_t len);
 
-// Socket mode, before the sockets bind. The driver gives a NAPI a new id each time it switches it off and on
-// (netif_napi_add keeps no id across napi_disable/napi_enable, net/core/dev.c), and an AF_XDP socket keeps the id
-// its queue's RX NAPI had when it bound (net/xdp/xsk.c, xsk_bind). Setting the combined-napi flag switches the
-// paired NAPIs off and on, so the map and the flag go in first; the binds follow (the listener's zero-copy bind
-// restarts the RX channel and renumbers every RX flow, so the talker binds after it, milan_mediad.c). What is
-// changed is put back by rtc_poll_stop. 0, or a negative errno (logged, everything put back).
+// Socket mode, before the sockets bind. An AF_XDP socket keeps the NAPI id its queue's RX side had when it bound
+// (net/xdp/xsk.c, xsk_bind). am65-cpsw keeps an RX flow's id while it switches the NAPI off and on, over a close of
+// the port too (netif_napi_add_config, ethcap 0043). A driver that does not (netif_napi_add) renumbers it each
+// time, so the order is the one that works with both: the map and the flag first, whose setting switches the paired
+// NAPIs off and on, then the listener's zero-copy bind, which restarts the RX channel, then the talker's
+// (milan_mediad.c). What is changed is put back by rtc_poll_stop. 0, or a negative errno (logged, everything put
+// back).
 int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int level, const char *fmt, ...));
 // The step for the map now and the flag's state: the driver reads the map only when the flag is set or the port
 // opens, so a flag already on with another map would leave that map in force (refused).
@@ -128,14 +129,21 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 // every NAPI thread's place.
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio);
 
+// What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
+// priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and
+// rtc_poll_undo, at the next one's start in any mode, puts them back from it (nothing while its owner runs).
+#define RTC_POLL_UNDO_FILE "/run/avb/loops-undo"
+void rtc_poll_undo(void (*log)(int level, const char *fmt, ...));
+
 int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // Every 100 ms. Socket mode: every 10 s, each loop's work per slot (p50, p99.9, max) and passes, its involuntary
 // switches (preemptions) and its NAPI thread's voluntary ones (the fallback's runs), its passes over
 // AVB_LOOP_SLOW_US, 100 and 150 us with its core's cycles per us, its spin's prefetches made and skipped
 // (loop_prefetch.h) and the system calls it made but its socket's, and each slow pass recorded since as a line of
-// PROF_FILE (loop_prof.h); once when a loop stops making passes, and once when its socket's NAPI id no longer is its
-// queue's; once how each loop's PMU counters were opened, and whether it prefetches.
-void rtc_poll_tick(void);
+// PROF_FILE (loop_prof.h); once when a loop stops making passes; once how each loop's PMU counters were opened, and
+// whether it prefetches. False once a socket's NAPI id no longer is its queue's (a driver that renumbers them at a
+// port reopen): the sockets must bind again, or their calls poll nothing and wake nobody.
+bool rtc_poll_tick(void);
 void rtc_poll_stop(void);
 
 #endif // MILAN_RTC_POLL_H

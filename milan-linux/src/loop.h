@@ -5,9 +5,10 @@
 // never sleeps while it streams, each polling its own AF_XDP socket's NAPI from its own calls (busy mode, xsk.h).
 //
 // One `struct loop` per thread, shared with milan-mediad's main thread, which decides the mode (rtc_poll.h
-// "socket"): the thread runs as without -Z (LOOP_PENDING) until told LOOP_ON, then sets busy mode on its socket
-// itself and spins instead of sleeping; LOOP_OFF takes it back. Its work per slot goes into a histogram the main
-// thread reads (loop_stats): the real headroom of a core that reads 100 % busy by design.
+// "socket"): the thread waits as without -Z (LOOP_PENDING) until told LOOP_ON, then sets busy mode on its socket
+// itself and spins instead of sleeping. No thread goes back: when the loops do not start, milan-mediad starts again
+// without -Z. Its work per slot goes into a histogram the main thread reads (loop_stats): the real headroom of a
+// core that reads 100 % busy by design.
 
 #ifndef MILAN_LOOP_H
 #define MILAN_LOOP_H
@@ -25,11 +26,10 @@
 enum loop_mode {
 	LOOP_PENDING = 0,  // as without -Z, the thread publishes its tid and NAPI id
 	LOOP_ON,           // the main thread's checks passed: busy mode and spin
-	LOOP_OFF,          // a check failed, or stop: as without -Z for good
 };
 
 enum loop_busy {
-	LOOP_BUSY_NO = 0,  // the socket is not in busy mode (also: back out of it)
+	LOOP_BUSY_NO = 0,  // the socket is not in busy mode yet
 	LOOP_BUSY_YES,     // set, at the NAPI id published
 	LOOP_BUSY_FAILED,  // the thread could not set it (xsk_set_busy: errno in `err`)
 };
@@ -55,10 +55,6 @@ struct loop {
 	_Atomic uint64_t passes;   // slots done in busy mode
 	_Atomic uint64_t work_max_ns;
 	_Atomic uint32_t bins[LOOP_BINS];
-	// the listener's CRF input stepped inline (crf_rx.h cfg.loop): the main thread clears `crf_inline` and waits
-	// for `crf_busy` 0 before it gives the input its thread back (crf_rx_spawn). Sequentially consistent, both.
-	atomic_bool crf_inline;
-	atomic_bool crf_busy;
 	// each pass's phases and PMU counters, slow passes to a file (loop_prof.h): opened with busy mode
 	struct loop_prof prof;
 };
@@ -72,8 +68,8 @@ static inline void loop_publish(struct loop *l, const struct xsk *xs)
 }
 
 // the loop thread, at the top of each slot and of each idle wait: takes up the mode the main thread set, and is
-// true while the thread runs as a loop (busy mode on its socket). It alone writes `busy`. Going into busy mode it
-// opens its PMU counters (prof_open), going out it closes them.
+// true once the thread runs as a loop (busy mode on its socket). It alone writes `busy`. Going into busy mode it
+// opens its PMU counters (prof_open), once, at the start-up the streams wait for anyway.
 static inline bool loop_follow(struct loop *l, struct xsk *xs)
 {
 	if (l == NULL) {
@@ -92,12 +88,7 @@ static inline bool loop_follow(struct loop *l, struct xsk *xs)
 		atomic_store(&l->busy, LOOP_BUSY_FAILED);
 		return false;
 	}
-	if (m != LOOP_ON && b == LOOP_BUSY_YES) {
-		(void)xsk_set_busy(xs, false);
-		prof_close(&l->prof);
-		atomic_store(&l->busy, LOOP_BUSY_NO);
-	}
-	return m == LOOP_ON && b == LOOP_BUSY_YES;
+	return b == LOOP_BUSY_YES;
 }
 
 // the loop thread: its record while it is in busy mode, for prof_syscalls(); NULL otherwise

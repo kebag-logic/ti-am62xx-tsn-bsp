@@ -7,7 +7,7 @@
 // is not linked): its send and poll each make the one real call, on a datagram socket.
 //
 // LOOP 1, the talker: an AAF and the CRF output from a capture PCM (alsa-lib's null one) through the audio ring, the
-// pace on:
+// pace on (the SK-AM62B-P1's jack microphone, whose PCM this loop reads itself, is not part of it):
 // - the outputs stopped and started while it runs, each of which posts the pitch: no trapped call while it streams,
 //   and the pitch reaches the control, written by its own thread;
 // - the outputs stopped for a while: the idle wait's calls, and the count in the loop's record (prof_syscalls) is the
@@ -123,7 +123,6 @@ static void reset(const char *name)
 {
 	memset(&lp, 0, sizeof lp);
 	lp.name = name;
-	atomic_store(&lp.crf_inline, true);
 	atomic_store(&trapped, false);
 	atomic_store(&polls, 0);
 	atomic_store(&kernel_calls, 0);
