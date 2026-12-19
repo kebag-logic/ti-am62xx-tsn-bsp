@@ -82,6 +82,7 @@ Each variable is optional; the script's default applies when it is unset. The sc
 | `PB2_DEFAULT_LABEL`, `SK_DEFAULT_LABEL` | the PB2 and SK scripts | the boot menu entry chosen when nobody touches the console; `TDM8_DEFAULT_LABEL`, the old name, still works |
 | `PB2_ETHCAP_APPEND`, `SK_USB_APPEND` | the PB2 and SK scripts | the extra kernel arguments of the Ethernet Cap and USB labels; empty boots without CPU isolation |
 | `PB2_CMDLINE_SLOT`, `PB2_CMDLINE_BOOTVER` | `build-tdm8-uac2-pb2.sh` | builds a kernel that boots one slot with its own command line |
+| `PB2_CPU_KHZ` | `S03cpufreq` (on the board: `/data/etc/avb/local.env` or the environment) | the one frequency every core runs at, `1250000` by default; a value the kernel does not offer takes the highest it does |
 | `UBOUT_PB2`, `UBOUT_SK` | the PB2 and SK scripts | where the `bootloader` check and the loaders look |
 | `UB_VARIANT` | `build-tdm8-uac2-pb2.sh` | the variant the `bootloader` check expects; the SK script always takes its conf's |
 | `ROOTTAR`, `ROOT_OVERLAY`, `BR_HOST`, `RAUC_KEY`, `RAUC_CERT` | the PB2 and SK scripts | the bundle and card inputs: root archive, overlay, Buildroot host tools, signing key and certificate |
@@ -112,7 +113,7 @@ One kernel runs on the PocketBeagle 2 and the SK. `build-tdm8-uac2-pb2.sh config
 |---|---|
 | [`bosphorus_am62x_defconfig`](../../res/kernel/bosphorus_am62x_defconfig) | what every AM62x board needs, with the user of each group |
 | [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config) | what these two boards add: PHY, expander, codec, power button, USB-C controller |
-| [`developer.config`](../../res/kernel/developer.config) | tracers, perf, debugfs and the crash log, only with `KL_DEVELOPER=1`; never in a release |
+| [`developer.config`](../../res/kernel/developer.config) | tracers, perf, debugfs and the panic log, only with `KL_DEVELOPER=1`; never in a release |
 
 A board's drivers are built in. Only the M4F's and the PRUs' drivers, the SK's USB-C controller and USB host network adapters are modules.
 
@@ -137,7 +138,7 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 | `BR_JOBS` | the CPUs the build may use (`nproc`), at most 32 | the packages `rootfs` builds at once; their make and ninja jobs share these slots ([parallel build](buildroot.md#per-package-directories-and-parallel-build)) |
 | `BR2_JLEVEL` | 1; the CPUs with `BR_PER_PACKAGE=0` | the jobs of each tool that takes its own, such as a cmake build, for `rootfs` |
 | `BR_PER_PACKAGE` | 1 | 0 builds `rootfs` one package at a time, without per-package directories |
-| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`; `release` refuses it ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
+| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`, with rtla and perf in `rootfs` ([developer kernel](../developer/trace-kernel.md)); `release` refuses it ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
 | `KL_RELEASE_ROOT` | `../release` | where `release` makes its own new output folder, outside the checkouts |
 | `IMAGES` | `images` | where the bundle and the cards go |
 | `LOADERS` | none | the folder of pinned loaders `sd` and `sd-sk` require |

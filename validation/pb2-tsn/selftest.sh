@@ -93,6 +93,12 @@ if unshare -rnm true 2>/dev/null && command -v cc > /dev/null; then
 else
 	echo "  skip  milan-napi on a veth: no unprivileged user namespaces (unshare -rnm) or no cc"
 fi
+expect 0 "trace-skip-analyze.py: the longest work before a talker skip, on synthetic traces" $PY "$HERE/test-trace-skip-analyze.py"
+if command -v cc > /dev/null; then
+	expect 0 "trace-skip.sh and its trigger: the trace frozen at a skip, on a fake tracefs and media block" sh "$HERE/test-trace-skip.sh"
+else
+	echo "  skip  trace-skip on a fake tracefs: no cc"
+fi
 expect 0 "avb-cgroup.sh: logins confined to CPU 0, on procfs and cgroup2 trees of their own" sh "$HERE/test-cgroups.sh"
 expect 0 "S99bootgood: the AVB port expected from the booted device tree, on fake roots" sh "$HERE/test-bootgood-port.sh"
 expect 0 "S99bootgood: the board data's former U-Boot factory values moved on once the slot is good (the SK's bootdelay 2 -> 0), nothing on a PocketBeagle 2" sh "$HERE/test-bootgood-env.sh"
