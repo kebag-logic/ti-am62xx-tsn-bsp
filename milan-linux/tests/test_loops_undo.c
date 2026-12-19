@@ -10,7 +10,9 @@
 #include <linux/ethtool.h>
 #include <linux/sockios.h>
 #include <net/if.h>
+#include <sched.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -19,18 +21,23 @@
 
 static char map_file[64], undo_file[64];
 static unsigned driver_flags;
+static bool flag_stuck;                 // the driver refuses to change its flags
+static unsigned raised, raised_unsaved; // threads raised to SCHED_FIFO, and those the record did not have by then
 
 static int fake_ioctl(int fd, unsigned long req, struct ifreq *ifr);
 static ssize_t fake_send(int fd, const void *msg, size_t len, int flags);
 static ssize_t fake_recv(int fd, void *buf, size_t size, int flags);
+static int fake_setscheduler(pid_t pid, int policy, const struct sched_param *sp);
 #define ioctl fake_ioctl
 #define send fake_send
 #define recv fake_recv
 #define MAP_PARAM map_file
+#define sched_setscheduler fake_setscheduler
 #include "../src/rtc_poll.c"
 #undef ioctl
 #undef send
 #undef recv
+#undef sched_setscheduler
 
 #define FLAG 4u         // combined-napi's bit, as am65-cpsw's
 
@@ -51,6 +58,10 @@ static int fake_ioctl(int fd, unsigned long req, struct ifreq *ifr)
 		((struct ethtool_value *)(void *)ifr->ifr_data)->data = driver_flags;
 		return 0;
 	case ETHTOOL_SPFLAGS:
+		if (flag_stuck) {
+			errno = EBUSY;
+			return -1;
+		}
 		driver_flags = ((struct ethtool_value *)(void *)ifr->ifr_data)->data;
 		return 0;
 	default:
@@ -100,6 +111,27 @@ static ssize_t fake_recv(int fd, void *buf, size_t size, int flags)
 	}
 	a->n.nlmsg_seq = asked.n.nlmsg_seq;
 	return (ssize_t)a->n.nlmsg_len;
+}
+
+// the loops' raise needs no privilege here: it is counted, and the record read
+static int fake_setscheduler(pid_t pid, int policy, const struct sched_param *sp)
+{
+	if (policy != SCHED_FIFO) {
+		return sched_setscheduler(pid, policy, sp);
+	}
+	char line[128], want[32];
+	bool saved = false;
+	FILE *f = fopen(undo_file, "r");
+	snprintf(want, sizeof want, "thread %d ", (int)pid);
+	while (f != NULL && fgets(line, sizeof line, f) != NULL) {
+		saved = saved || strncmp(line, want, strlen(want)) == 0;
+	}
+	if (f != NULL) {
+		fclose(f);
+	}
+	raised++;
+	raised_unsaved += !saved;
+	return 0;
 }
 
 static int failures;
@@ -254,6 +286,41 @@ int main(void)
 	driver_flags = 1u | 1u << FLAG;
 	rtc_poll_undo(quiet);
 	CHECK(driver_flags == (1u | 1u << FLAG));
+
+	// a housekeeping thread is recorded before it is raised; hk_back puts its policy back
+	S.sockets = S.undo = true;
+	S.cfg.tx_cpu = 3;
+	S.cfg.rx_cpu = 2;
+	S.hk_prio = 71;
+	hk_raise();
+	CHECK(raised != 0u && raised_unsaved == 0u && S.n_hk == raised);
+	hk_back();
+	S.sockets = false;
+	(void)unlink(undo_file);
+
+	// no record, no change: the loops are refused
+	S.undo = false;
+	S.undo_file = "/nonexistent/undo";
+	driver_flags = 1u;
+	CHECK(file_write(map_file, "-1,-1,-1,-1,-1,-1,-1,-1") == 0);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) != 0);
+	CHECK(driver_flags == 1u && file_read(map_file, map, sizeof map) == 0 && strcmp(map, "-1,-1,-1,-1,-1,-1,-1,-1") == 0);
+	S.undo_file = undo_file;
+
+	// a flag the driver does not clear stays on the record, and the next start clears it
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	flag_stuck = true;
+	rtc_poll_stop();
+	CHECK(driver_flags == (1u | 1u << FLAG) && access(undo_file, F_OK) == 0);
+	flag_stuck = false;
+	rtc_poll_undo(quiet);
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+
+	// NAPIs with new IDs at each open: the list stays within its size, the latest on it
+	for (uint32_t id = 1; id <= 3u * MAX_IDS; ++id) {
+		napi_found(id, &(struct napi_info){.defer = 0, .gro = 0});
+	}
+	CHECK(S.n_napi == MAX_IDS && S.napi[0].id == 2u * MAX_IDS + 1u && S.napi[MAX_IDS - 1].id == 3u * MAX_IDS);
 
 	end(thread);
 	(void)unlink(map_file);

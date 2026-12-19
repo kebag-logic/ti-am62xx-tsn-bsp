@@ -521,6 +521,8 @@ static void moved_back(void)
 	S.n_moved = 0;
 }
 
+static int undo_save(void);
+
 static void hk_raise(void)
 {
 	static const char *const names[] = {"rcuc", "ktimers", "irq_work"};
@@ -553,13 +555,18 @@ static void hk_raise(void)
 			if ((pol == SCHED_FIFO || pol == SCHED_RR) && sp.sched_priority >= S.hk_prio) {
 				break;
 			}
-			struct sched_param to = {.sched_priority = S.hk_prio};
-			if (sched_setscheduler(pid, SCHED_FIFO, &to) != 0) {
-				say(LOG_WARNING, "%s stays below the loop: %s", comm, strerror(errno));
-				break;
-			}
 			S.hk[S.n_hk++] = (struct hk){.pid = pid, .policy = pol, .prio = sp.sched_priority};
 			snprintf(S.hk[S.n_hk - 1].comm, sizeof S.hk[0].comm, "%s", comm);
+			struct sched_param to = {.sched_priority = S.hk_prio};
+			int rc = S.undo ? undo_save() : 0;
+			if (rc == 0 && sched_setscheduler(pid, SCHED_FIFO, &to) != 0) {
+				rc = -errno;
+			}
+			if (rc != 0) {
+				say(LOG_WARNING, "%s stays below the loop: %s", comm, strerror(-rc));
+				S.n_hk--;
+				break;
+			}
 		}
 	}
 	closedir(d);
@@ -743,13 +750,17 @@ static bool napi_restore(void)
 	return left != 0u;
 }
 
-// A NAPI's settings before the first change here: one still listed from an earlier run has them already.
+// A NAPI's settings before the first change here: one still listed from an earlier run has them already. A full list
+// loses its oldest: a driver that gives its NAPIs new IDs at each open leaves IDs that never come back.
 static void napi_found(uint32_t id, const struct napi_info *inf)
 {
 	for (unsigned i = 0; i < S.n_napi; ++i) {
 		if (S.napi[i].id == id) {
 			return;
 		}
+	}
+	if (S.n_napi == MAX_IDS) {
+		memmove(&S.napi[0], &S.napi[1], --S.n_napi * sizeof S.napi[0]);
 	}
 	S.napi[S.n_napi++] = (struct napi_was){.id = id, .defer = inf->defer, .gro = inf->gro};
 }
@@ -821,16 +832,16 @@ static int build(const uint32_t *ids, unsigned n)
 
 // ---- the record of what socket mode changed (rtc_poll.h, RTC_POLL_UNDO_FILE) ----
 
-// Written whole after each change, so that the next milan-mediad puts it back when this one is killed. One item a
-// line: the owner's pid, the interface, the map as found, the flag set here, each NAPI's and each thread's settings.
-static void undo_save(void)
+// Written whole before each change, which is not made without it, so that the next milan-mediad puts it back when this
+// one is killed. One item a line: the owner's pid, the interface, the map as found, the flag set here, each NAPI's and
+// each thread's settings. 0, or a negative errno, the last record kept.
+static int undo_save(void)
 {
 	char tmp[128];
 	snprintf(tmp, sizeof tmp, "%s.new", S.undo_file);
 	FILE *f = fopen(tmp, "we");
 	if (f == NULL) {
-		say(LOG_WARNING, "%s: %s; a killed milan-mediad leaves its changes", tmp, strerror(errno));
-		return;
+		return -errno;
 	}
 	fprintf(f, "owner %d\ninterface %s\n", (int)getpid(), S.cfg.ifname);
 	if (S.map_was[0] != '\0') {
@@ -848,9 +859,10 @@ static void undo_save(void)
 	bool bad = ferror(f) != 0;
 	bad = fclose(f) != 0 || bad;
 	if (bad || rename(tmp, S.undo_file) != 0) {
-		say(LOG_WARNING, "%s not written: a killed milan-mediad leaves its changes", S.undo_file);
 		(void)unlink(tmp);
+		return -EIO;
 	}
+	return 0;
 }
 
 // The record of a milan-mediad that is gone, into S. False: none, or its owner still runs. A line that does not read
@@ -933,8 +945,10 @@ void rtc_poll_stop(void)
 		int rc = flag_put(false);
 		if (rc != 0) {
 			say(LOG_ERR, "%s stays on: %s", FLAG_NAME, strerror(-rc));
+			left = S.undo;
+		} else {
+			S.flag_set = false;
 		}
-		S.flag_set = false;
 	}
 	if (S.map_was[0] != '\0') {
 		(void)file_write(MAP_PARAM, S.map_was);
@@ -943,11 +957,13 @@ void rtc_poll_stop(void)
 	moved_back();
 	hk_back();
 	if (left) {
-		say(LOG_WARNING, "the port is down: %u NAPIs get their settings back at the next start", S.n_napi);
-		undo_save();
+		say(LOG_WARNING, "left for the next start to put back: %s, %u NAPIs' settings (none can be set while the port "
+		    "is down)", S.flag_set ? FLAG_NAME : "no flag", S.n_napi);
+		(void)undo_save();      // or the last record stays, which has them too
 	} else if (S.undo) {
 		(void)unlink(S.undo_file);
 	}
+	S.flag_set = false;
 	S.undo = false;                 // a second stop, at the exit, leaves the record as it is
 	if (S.nl >= 0) {
 		close(S.nl);
@@ -1028,8 +1044,13 @@ int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int leve
 		snprintf(S.map_was, sizeof S.map_was, "%s", map);
 	}
 	S.flag_set = true;
+	rc = undo_save();
+	if (rc != 0) {
+		S.flag_set = on;        // nothing changed here, but one found on goes off for the threads
+		S.map_was[0] = '\0';
+		return fail("the record of what to put back", rc);
+	}
 	S.undo = true;
-	undo_save();
 	if (step == RTC_POLL_PREP_MAP_FLAG) {
 		rc = file_write(MAP_PARAM, want);
 		if (rc != 0) {
@@ -1161,7 +1182,10 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 			return fail("NAPI get", rc);
 		}
 		napi_found(S.sl[i].napi, &inf);
-		undo_save();
+		rc = undo_save();
+		if (rc != 0) {
+			return fail("the record of what to put back", rc);
+		}
 		rc = napi_set(S.sl[i].napi, DEFER_IRQS, RTC_POLL_SOCKET_HOLDOFF_NS);
 		if (rc != 0) {
 			return fail("NAPI set", rc);
@@ -1171,7 +1195,6 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 	}
 	fallback_check(L[0]->name);
 	hk_raise();
-	undo_save();
 	for (unsigned i = 0; i < 2u; ++i) {
 		S.sl[i].passes = atomic_load(&L[i]->passes);
 		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
