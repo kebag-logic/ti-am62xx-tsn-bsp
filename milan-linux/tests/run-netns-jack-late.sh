@@ -77,9 +77,13 @@ start_ctrld_b() {
 		sleep 0.05; i=$((i + 1))
 	done
 }
+# AVB_DIAGNOSTICS=1 (as make check runs it): each input's PDU count with the
+# time it was counted at, which places its stream on the codec's timeline
+# (tests/jack_late.py grade); -q: 20 ms of the jack's queue, so a host's
+# stalls do not underrun the simulated codec (the board keeps 4 ms)
 start_mediad_b() { # <-j PCM> <log>
-	"$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 -e 200000000 -Q 20000000 \
-		-T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
+	AVB_DIAGNOSTICS=1 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
+		-e 200000000 -Q 20000000 -q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
 }
@@ -150,7 +154,7 @@ else
 fi
 
 # 3. the restored map on the jack, from each row's stream's first PDU at B (the
-# codec's first frame when the stream came first)
+# codec's first frame when the codec came after the streams)
 if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
 	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
 	--appear-ms "$JAPPEAR"; then
