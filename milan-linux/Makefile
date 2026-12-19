@@ -355,11 +355,12 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # PREVIOUS_ADDED names the patches added since, each absent at PREVIOUS_REV:
 # they change no interface PREVIOUS_REV's sources use. 0023 changes which
 # source addresses MAAP accepts, 0024 only tests, 0025 only how long a
-# withdrawn Talker waits before a changed destination.
+# withdrawn Talker waits before a changed destination, 0028 only when the
+# AECP core's IDENTIFY deadline reads the clock.
 PREVIOUS_REV ?= db533e1199fae33e2c5f1f793505c41a46bb0dbc
 PREVIOUS_DROPPED :=
 PREVIOUS_ADDED := 0023-maap-accept-zero-source.patch 0024-aecp-tests-four-stream-ports.patch \
-	0025-srp-redeclare-hold-off-margin.patch
+	0025-srp-redeclare-hold-off-margin.patch 0028-aecp-identify-clock.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
