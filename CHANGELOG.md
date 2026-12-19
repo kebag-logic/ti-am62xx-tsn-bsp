@@ -13,9 +13,16 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - The release kernel has no debugfs, tracers or perf: build with `KL_DEVELOPER=1` for them.
 - The Ethernet driver drops a frame whose DMA descriptor names no valid port, counted in `rx_dropped`. Before, such a frame could crash the kernel.
 - The kernel scripts refuse a kernel tree of another release before they patch it.
+- Both boards run at a fixed 1.25 GHz. The SK-AM62B-P1 ran at up to 1.4 GHz before.
+- Binding or unbinding a stream under traffic can no longer crash the Ethernet driver on a frame the DMA had to cut short.
+- The kernel can poll on chosen idle CPUs only (`idle_poll_cpus`). A CPU that runs one busy real-time task is no longer interrupted for interrupt randomness, nor kept ticking by the scheduler.
 
 ### Audio and streams
 
+- The talker runs in a loop of its own on CPU 3, the listener on CPU 2. Both poll their Ethernet queue and never sleep while streaming ([the two loops](docs/traffic-priority.md#the-two-loops)).
+- USB audio and its interrupt are on CPU 1, everything else on CPU 0.
+- CPUs 1 to 3 do not rest while the AVB stack runs, so the board runs warmer.
+- If a loop cannot start, the daemon runs the threads of 4.0.3 with their priorities and logs why. `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition selects them.
 - The loopback is between the AVB streams: a controller maps any received stream channel onto "Loopback In", and "Loopback Out" onto any sent one ([guide](docs/avb-loopback.md)).
 - USB is 32 × 32 again: input channels 33 and 34, "Loopback 01" and "Loopback 02", are gone ([USB audio names](docs/usb-names.md)).
 - The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.
@@ -38,6 +45,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - `make release` builds only from clean checkouts at their pins, in a new output folder, with its documented inputs ([what it guarantees](docs/build/reproducible-build.md#what-make-release-guarantees)).
 - Every download of the release image's root file system is checked against its hash.
 - `make dev-*` builds one piece and `deploy-*` tries it on a board ([one piece](docs/developer/build-one-piece.md)).
+- `KL_DEVELOPER=1` also builds the kernel's tracers, perf and crash log, and the tools to read them ([developer kernel](docs/developer/trace-kernel.md)). `make release` refuses it.
 - A reboot drops a file or module on trial. `rollback-slot` takes back a kernel or device tree, on the PocketBeagle 2 and the SK-AM62B-P1.
 - `make sim` runs the 32 × 32 bridge on a PC, without a board.
 - The classic BPF filters the board attaches with `tc` have readable source: `prio_bpf.py` prints and names each one ([reading the filters](docs/traffic-priority.md#reading-and-debugging-the-filters)).

@@ -27,7 +27,7 @@
 #
 # Healthy means:
 #
-#   - every CPU core came up: the bridge's talker runs on the isolated CPU 1,
+#   - every CPU core came up: the bridge's talker runs on the isolated CPU 3,
 #     and a bootloader that held cores 1-3 once left Linux on CPU 0 alone;
 #   - S04watchdog's daemon pets the hardware watchdog: a slot that cannot
 #     would be reset by RTI after being marked good, and loop forever on

@@ -24,31 +24,55 @@ The ethcap device tree sets the strict DMA layout at probe (ethcap 0024 to 0034)
 
 | Traffic | skb priority | TX DMA channel | PKTDMA bin | Bus level | TX FIFO | RX flow | Host queue | NAPI priority: RX / TX |
 |---|---:|---:|---:|---:|---:|---|---:|---|
-| class A, AAF **and** CRF | 3, PCP 3 | 3 | 0 | 0 | 7, one CBS | 2, zero-copy | 7 | 68 CPU 2 / 71 CPU 1 |
+| class A, AAF **and** CRF | 3, PCP 3 | 3 | 0 | 0 | 7, one CBS | 2, zero-copy | 7 | 68 / 71 |
 | gPTP | 7 | 2 | 1 | 2 | 6 | 5 | 6 | 66 / 64 |
 | MRP: MSRP, MVRP, MMRP | 4 | 1 | 2 | 3 | 5 | 6 | 6 | 58 / 57 |
 | ATDECC + MAAP, relayed and unicast AECP | 6 | 0, band 0 | 3 | 4 | 4 | 4 | 6 | 39 / 38 |
 | interactive: local SSH, ICMP, NTP | 1 | 0, band 1 | 3 | 4 | 4 | 7, IP at PCP 1 only | 0 | 2 / 38 |
 | bulk: iperf, NCM-forwarded non-ATDECC | 0 | 0, band 2 | 3 | 4 | 4 | 1, and unmatched traffic | 0 | SCHED_OTHER nice 19 / 38 |
 | the RX DMA channel | — | — | — | 1 | — | all flows | — | — |
-| reserved | — | — | — | — | — | 3, nothing steered | — | SCHED_OTHER nice 19 / — |
+| the talker loop's socket | — | — | — | — | — | 3, nothing steered | — | 68 / — |
 | RX spare | — | — | — | — | — | 0 | — | SCHED_OTHER nice 19 / — |
 
 The host queue is the one received frames take toward the CPU, for untagged control frames and untagged IP. Tagged frames take their PCP's.
 
 CPU service priorities:
 
-- The table gives every SCHED_FIFO NAPI priority. Class A runs RX on CPU 2 and TX on CPU 1; everything else is on CPU 0.
-- Class A's TX thread (`AVB_NAPI_A_TX_PRIO`, 71) is above milan-talker (70) on CPU 1.
-  - A talker catching up after a late wake cannot hold off the thread that takes its PDUs.
-  - Class A's RX thread stays below milan-listener (69).
+- The table gives every SCHED_FIFO NAPI priority. Every NAPI thread runs on CPU 0.
+- Class A does not wait for them while it streams: the [two loops](#the-two-loops) on CPUs 3 and 2 poll its queues themselves.
+- The talker loop's own RX flow, 3, is at class A's 68 too. Its NAPI also serves class A's TX channel while the loops run.
+- When the loops do not run, class A goes through its NAPI threads, at the priorities release 4.0.3 ships:
+  - The TX thread (`AVB_NAPI_A_TX_PRIO`, 71) is above milan-talker (70).
+  - The RX thread (68) is below milan-listener (69).
   - Every priority is 0 to 99 in plain digits. `+70` or `070` in `AVB_MEDIAD_PRIO` starts no AVB stack, and `milan-mediad` refuses it too.
   - `avb-irq.sh check` fails when the running talker is not on the side of the TX thread that `avb.env` puts it.
-- Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1, 3 and 0, bulk, reserved and spare.
+- Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1 and 0, bulk and spare.
 - TX channel 0 also carries ATDECC and MAAP, so its thread stays SCHED_FIFO 38.
 - So best effort shares CPU 0 with logins and the bulk cgroup instead of holding it.
 - The usb0 relay threads stay at SCHED_FIFO 20 (`AVB_RELAY_PRIO`).
 - Every SCHED_FIFO NAPI thread on CPU 0 has a priority of its own. The media application uses 70/69; USB controller interrupts use 62.
+
+### The two loops
+
+`milan-mediad` runs class A in two loops that never sleep while they stream (`AVB_LOOPS=1` in `avb.env`, the default).
+
+| CPU | Work | Idle |
+|---|---|---|
+| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, usb0's receive | waits (WFI) |
+| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt | polls |
+| 2 | the listener loop, with the CRF input | polls |
+| 3 | the talker loop, with the CRF output | polls |
+
+- Each loop polls its own AF_XDP queue, so no interrupt or thread switch stands between a stream's PDU and its slot.
+- CPUs 1 to 3 poll while they are idle, so a wakeup finds the CPU running. `avb-irq.sh idle on` sets it through `/sys/module/kernel/parameters/idle_poll_cpus`.
+- All cores run at a fixed 1.25 GHz (`S03cpufreq`, `PB2_CPU_KHZ`).
+- The board draws more power and runs warmer than 4.0.3: three cores never rest.
+
+When a loop stops polling for 2 ms, the NAPI threads on CPU 0 take its queues until it is back.
+
+When a start-up check fails, `milan-mediad` runs its threads instead, on the same CPUs, and logs why to `/var/log/messages`.
+
+This fallback sends and receives class A as 4.0.3 does, with its priorities.
 
 How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 

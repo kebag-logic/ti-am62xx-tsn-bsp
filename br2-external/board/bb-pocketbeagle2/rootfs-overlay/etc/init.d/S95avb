@@ -41,7 +41,12 @@ stack() { # start|stop|status
 	case "$AVB_STACK" in
 	native)
 		if [ -x "$BRIDGE" ]; then
+			# an idle CPU that waits in WFI costs latency, not the stream
+			[ "$1" != start ] || /usr/sbin/avb-irq.sh idle on
 			"$BRIDGE" "$1"
+			bridge=$?
+			[ "$1" != stop ] || /usr/sbin/avb-irq.sh idle off
+			return $bridge
 		elif [ "$1" = start ]; then
 			echo "S95avb: AVB_STACK=native but $BRIDGE is not installed: TSN plumbing only"
 		fi
