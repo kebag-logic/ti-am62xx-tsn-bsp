@@ -1,33 +1,44 @@
 From: Kebag-Logic <noreply@kebag-logic.com>
-Subject: [PATCH] srp: a changed destination's Talker waits 29.7 s, so the gap on the wire is at least 29.4 s
+Subject: [PATCH] srp: the hold-off after a destination change is 29.7 s, so the gap on the wire is 29.4 to 30 s
 
 Patch 0009 holds a withdrawn Talker's StreamID 29.5 s before it is declared
 with a changed destination, so the gap on the wire runs from 29.2 to 29.8 s.
-A Listener that notes the Leave and the new declaration later than the wire,
-each by its own delay, can see that gap shrink by up to 0.15 s, and then less
-than 29 s from 29.2.
+A Listener that notes the Leave and the new declaration each after its own
+delay sees that gap less the difference of the two delays: with them up to
+0.15 s apart, 29.2 s leaves 0.05 s over 29 s.
 
 The hold-off becomes two longest LeaveAll periods less the widest spread of
 the shapes, 0.3 s: 29.7 s. The gap on the wire is then 29.4 to 30 s at every
-shape (29.43 to 29.97 s at the host platform's (1, 5, 5)). Patch 0009's static
-assertion is unchanged and still holds: the hold-off plus the widest spread
-is 30 s, and it stays over 802.1Q's 20 s.
+shape (29.43 to 29.97 s at the host platform's (1, 5, 5)), and the same
+Listener sees at least 29.25 s, 0.25 s over 29 s. Patch 0009's static
+assertion still holds: the hold-off plus the widest spread is 30 s, and it
+stays over 802.1Q's 20 s. A second one keeps the shortest gap on the wire at
+or over 29.4 s at every shape.
+
+The count starts when lwSRP takes the Leave, and the new declaration follows
+its end when the source is still valid at its changed destination then; a
+later one is declared when it comes.
 ---
-diff -ru a/sw/firmware/ctrl/srp/srp_mbx.c b/sw/firmware/ctrl/srp/srp_mbx.c
---- a/sw/firmware/ctrl/srp/srp_mbx.c	2026-12-19 19:45:10.659670261 +0100
-+++ b/sw/firmware/ctrl/srp/srp_mbx.c	2026-12-19 19:45:10.671297198 +0100
-@@ -42,9 +42,12 @@
+--- a/sw/firmware/ctrl/srp/srp_mbx.c
++++ b/sw/firmware/ctrl/srp/srp_mbx.c
+@@ -42,12 +42,18 @@
  // LeaveAll periods, 30 s, which two such periods counted before a JoinTime and THE TRANSMIT's MRPDU overrun. The count
  // starts at the Leave's request and ends at the new declaration's, and each leaves at most a JoinTime and THE
  // TRANSMIT's MRPDU by every source later (hold, CTRL_LOOP_TX_MS), so the gap on the wire is the hold-off within that
 -// spread either way: the hold-off is two longest periods less half a second, 29.5 s.
 +// spread either way. The hold-off is two longest periods less the widest spread of THE SHAPES, 0.3 s (both
 +// two-interface rows; 0.27 s at the host platform's (1, 5, 5)): 29.7 s, so the gap on the wire stays at or under 30 s
-+// at every shape and is at least 29.4 s, which leaves a Listener that notes the Leave and the new declaration up to
-+// 0.15 s apart from the wire more than 29 s between them.
++// at every shape and is at least 29.4 s. A Listener that notes the Leave and the new declaration each after its own
++// delay sees the gap less the difference of the two: with them up to 0.15 s apart, at least 29.25 s, 0.25 s over 29 s
++// where 29.5 s left 0.05 s.
  #define SRP_REDECLARE_SPREAD_CS (SRP_JOIN_CS + (CTRL_LOOP_TX_MS + 9u) / 10u)
 -#define SRP_REDECLARE_CS (2u * SRP_LEAVEALL_LONGEST_CS - 50u)
 +#define SRP_REDECLARE_CS (2u * SRP_LEAVEALL_LONGEST_CS - 30u)
  _Static_assert(SRP_REDECLARE_CS >= 2u * SRP_LEAVEALL_CS + SRP_REDECLARE_SPREAD_CS &&
                     SRP_REDECLARE_CS + SRP_REDECLARE_SPREAD_CS <= 2u * SRP_LEAVEALL_LONGEST_CS,
                 "the Leave-to-declaration gap on the wire stays within 20 s (802.1Q 35.2.2.8) and 30 s (#951)");
++_Static_assert(SRP_REDECLARE_CS >= 2940u + SRP_REDECLARE_SPREAD_CS,
++               "the Leave-to-declaration gap on the wire is at least 29.4 s");
+ // Each source's count (srp_mbx.h, held_cs) holds the whole hold-off.
+ _Static_assert(SRP_REDECLARE_CS < 1ul << 8u * sizeof ((struct srp_mbx *)0)->held_cs[0], "held_cs holds the hold-off");
+ // A participant's slot: MSRP then MVRP of each interface.

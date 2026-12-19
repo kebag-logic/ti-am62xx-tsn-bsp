@@ -14,8 +14,8 @@ range. The same StreamID is declared again with the new destination only after a
 periods after the Leave (IEEE 802.1Q-2018 35.2.2.8), two LeaveAll periods (Milan v1.2 Table 5.3), and within two
 longest LeaveAll periods, 30 s, on the wire (the owner's ruling on #951). The board's hold-off is 29.7 s, so this test
 grades 29.15 to 30 s on the wire, from the Leave the peer receives to the new declaration it receives, with a
-PROBE_TX_COMMAND every 9 s meanwhile: a Listener that notes the two up to 0.15 s apart from the wire still sees more
-than 29 s.
+PROBE_TX_COMMAND every 9 s meanwhile. 29.15 s is the observation threshold: a Listener that notes the two each after
+its own delay, up to 0.15 s apart, still sees at least 29 s.
 
 Exit 0 and "srp-redeclare: PASS" when every check passes.
 """
@@ -35,7 +35,7 @@ import srp  # noqa: E402
 
 # a MAC that wins compare_MAC against the entity's 02:00:00:00:00:01: lower in octet-wise reverse order
 WINNER = bytes.fromhex("020000000000")
-WINDOW = (29.15, 30.0)          # the hold-off, 29.7 s, within its spread; 0.15 s over 29 s; at most 30 s (#951)
+WINDOW = (29.15, 30.0)          # the hold-off, 29.7 s, within its spread: at least 29 s seen 0.15 s off; at most 30 s
 WAIT_S = 40.0                   # past the window, so that a late declaration is timed, not only missed
 
 
