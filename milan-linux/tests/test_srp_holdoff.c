@@ -13,13 +13,14 @@
 //   count   on lwSRP and the mailbox model, at each of the ten phases of the
 //           destination change against the centisecond tick, with every
 //           MAD_Join and MAD_Leave request srp_mbx.c makes seen on its way to
-//           lwSRP: a destination change has lwSRP take the source's Leave and
-//           loads the count with the hold-off in the same step (one down if
-//           that step holds a tick); the count falls one a centisecond and
-//           reaches zero 29.69 to 29.7 s after the Leave (the step that takes
-//           it, then 2969 or 2970 ticks), no Join of the source succeeds
-//           while it is above zero, and the next one carries the StreamID and
-//           the new destination.
+//           lwSRP: the source is joined as a Talker Advertise; a destination
+//           change has lwSRP take the Leave of that Advertise and loads the
+//           count with the hold-off in the same step (one down if that step
+//           holds a tick); the count falls one a centisecond and reaches zero
+//           29.69 to 29.7 s after the Leave (the step that takes it, then 2969
+//           or 2970 ticks), no Join of the source (either type) succeeds while
+//           it is above zero, and the next one carries the StreamID and the
+//           new destination.
 //
 // Exit 0 = pass, 1 = fail.
 #include <stdio.h>
@@ -80,10 +81,12 @@ static struct srp_source sources[MBX_N_IF][CTRL_SRP_SOURCES];
 static struct srp_mbx_config config;
 static unsigned now_ms;
 
-// source 0's Talker requests that lwSRP took (returned 0), in order
+// source 0's Talker requests that lwSRP took (returned 0), in order, with the count when each was made
 struct request {
 	unsigned ms;
 	bool join;
+	uint8_t type;
+	unsigned held;
 	uint8_t stream_id[8];
 	uint64_t dest;
 };
@@ -100,6 +103,8 @@ static void note(bool join, uint8_t attr_type, const void *attr_val, int rc)
 	struct request *r = &taken[n_taken++];
 	r->ms = now_ms;
 	r->join = join;
+	r->type = attr_type;
+	r->held = adapter.held_cs[0];
 	memcpy(r->stream_id, t->stream_id.bytes, 8u);
 	r->dest = 0;
 	for (unsigned b = 0; b < 6u; ++b) {
@@ -221,8 +226,9 @@ static void count(unsigned phase)
 	}
 	unsigned at = 0;
 	const struct request *first = next_taken(&at, true);
-	CHECK(ok && first && first->dest == BASE_A && next_taken(&at, true) == NULL,
-	      "lwSRP takes one Join of source 0, at its first destination");
+	CHECK(ok && first && first->type == MSRP_ATTR_TYPE_TALKER_ADV && first->dest == BASE_A &&
+		      next_taken(&at, true) == NULL,
+	      "lwSRP takes one Join of source 0, a Talker Advertise at its first destination");
 	// MAAP's new range: the same StreamID, a changed destination
 	ok = ok && srp_mbx_gate(&adapter, 0u, 1u, BASE_B);
 	const unsigned before = n_taken;
@@ -234,11 +240,13 @@ static void count(unsigned phase)
 	const unsigned loaded = adapter.held_cs[0];
 	at = before;
 	const struct request *leave = next_taken(&at, false);
-	// (lwSRP finds the Talker it leaves by its type and StreamID; the step that takes the Leave may also hold a
-	// centisecond tick, and the count is then one down already)
-	CHECK(ok && leave && leave->ms == loaded_ms && loaded + 1u >= SRP_REDECLARE_CS && loaded <= SRP_REDECLARE_CS &&
-		      next_taken(&at, false) == NULL,
-	      "lwSRP takes one Leave of source 0 and the count loads %u cs in the same step (%u ms)", loaded, loaded_ms);
+	// lwSRP finds the Talker it leaves by its type and StreamID, and takes a Leave of a type not declared too: the
+	// Leave's type must be the Join's. The step that takes the Leave may also hold a centisecond tick, and the
+	// count is then one down already.
+	CHECK(ok && first && leave && leave->type == first->type && leave->ms == loaded_ms &&
+		      loaded + 1u >= SRP_REDECLARE_CS && loaded <= SRP_REDECLARE_CS && next_taken(&at, false) == NULL,
+	      "lwSRP takes one Leave of source 0's Talker Advertise and the count loads %u cs in the same step (%u ms)",
+	      loaded, loaded_ms);
 	// one centisecond at a time to zero
 	unsigned last = loaded, falls = 0, ms = 0, uneven = 0;
 	for (; ok && adapter.held_cs[0] != 0u && ms < 40000u; ++ms) {
@@ -257,16 +265,16 @@ static void count(unsigned phase)
 	      falls, held_ms);
 	at = before;
 	const struct request *join = next_taken(&at, true);
-	CHECK(join == NULL || join->ms >= zero_ms,
-	      "lwSRP takes no Join of source 0 while the count is above zero (%u ms early)",
-	      join && join->ms < zero_ms ? zero_ms - join->ms : 0u);
+	CHECK(join == NULL || (join->ms >= zero_ms && join->held == 0u),
+	      "lwSRP takes no Join of source 0 while the count is above zero (%u ms early, the count at %u)",
+	      join && join->ms < zero_ms ? zero_ms - join->ms : 0u, join ? join->held : 0u);
 	for (unsigned after = 0; ok && join == NULL && after < 1000u; ++after) {
 		ok = step();
 		at = before;
 		join = next_taken(&at, true);
 	}
-	CHECK(ok && join && join->ms >= zero_ms && join->ms - zero_ms <= 10u * SRP_REDECLARE_SPREAD_CS &&
-		      join->dest == BASE_B &&
+	CHECK(ok && join && join->ms >= zero_ms && join->held == 0u &&
+		      join->ms - zero_ms <= 10u * SRP_REDECLARE_SPREAD_CS && join->dest == BASE_B &&
 		      memcmp(join->stream_id, sources[0][0].value.stream_id.bytes, 8u) == 0,
 	      "lwSRP's next Join of source 0 carries its StreamID and the new destination, %d ms after the count "
 	      "reaches zero", join ? (int)join->ms - (int)zero_ms : 0);
