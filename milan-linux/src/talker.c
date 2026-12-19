@@ -33,7 +33,6 @@
 #define IDLE_SLOTS 80u                  // 10 ms without a frame: the host stopped
 #define PRIME_WAIT_NS 20000000          // a start waits this long for the first frames
 #define RESTART_LATE_NS 50000000        // no stream active: this far behind its slots, skip to the current one
-#define RESTART_EARLY_NS 50000000       // this far ahead too: the time base jumped back
 #define SKIP_MARGIN_NS 125000          // a late slot is sent if it can arrive this long before its presentation time
 #define STEP_NS RESTART_LATE_NS         // gPTP time ran this far ahead of the monotonic clock between wakes: it stepped forward
 #define MR_HOLD_PDUS 8u                 // a toggled mr stays for this many PDUs at least (IEEE 1722-2016 4.4.4.3)
@@ -516,8 +515,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	// phase of six: on INTERNAL, the absolute 125 us grid
 	const struct media_clock *mc = &tk->clock;
 	timeline(tk);
-	uint32_t jumps;                 // the steps of the PHC in the gPTP time the slots run on (gptp_time.h)
-	int64_t f = media_clock_frame_at(mc, gptp_now_jumps(c->clk, &jumps) + c->lead_ns + 2 * SLOT_NS);
+	struct gptp_reading wake = gptp_read(c->clk); // the last wake: the slots run on the time base of its jumps
+	int64_t f = media_clock_frame_at(mc, wake.gptp + c->lead_ns + 2 * SLOT_NS);
 	f += (MEDIA_CLOCK_SLOT_FRAMES - (f - mc->origin) % MEDIA_CLOCK_SLOT_FRAMES) % MEDIA_CLOCK_SLOT_FRAMES;
 	int64_t t0 = media_clock_time_of(mc, f);
 	uint32_t epoch = mc->epoch;
@@ -584,7 +583,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	struct pace pk = {0};           // the pace's schedule and window (pace.h). A skip or a rebase keeps it: a slot after
 	                                // either still leaves the pace after the PDUs before
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
-	int64_t prev_gptp = 0, prev_mono = 0; // the last wake, on gPTP time and on the monotonic clock
 
 	for (uint64_t k = 0; !atomic_load(&tk->stop); ++k, f += MEDIA_CLOCK_SLOT_FRAMES) {
 		// the slot's time on the media clock; a new epoch of it is a media clock
@@ -599,30 +597,23 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// the slot's PDUs go lead_ns before its time, so a wake up to that late
 		// still sends them by it. A gPTP step rebases the next slot, retaining
 		// the licensed streams and counters.
-		int64_t ahead = gptp_sleep_until(c->clk, t - c->lead_ns, jumps);
-		// the sleep never ends before its time, but when the time base jumped
-		uint32_t jumps_now;
-		int64_t now_gptp = gptp_now_jumps(c->clk, &jumps_now), now_mono = milan_mono_ns();
-		int64_t woke = now_gptp - (t - c->lead_ns);
-		// The time base jumped when the time just read holds a step of the PHC
-		// that the slots do not: any step flexptpd counted, forward or back,
-		// also one shorter than this slot's wait or than a late wake
-		bool jumped = jumps_now != jumps;
-		jumps = jumps_now;
+		struct gptp_reading last = wake;
+		wake = gptp_sleep_until(c->clk, t - c->lead_ns, last.jumps);
+		int64_t woke = wake.gptp - (t - c->lead_ns);
+		// The time base jumped when the time of the wake holds a step of the
+		// PHC that the slots do not: any step flexptpd counted, forward or
+		// back, also one shorter than this slot's wait or than a late wake
+		bool jumped = wake.jumps != last.jumps;
 		// A step no count tells of (no flexptpd, no PHC) shows in the wake
 		// alone, and only a large one: a slew, or the model's own correction,
-		// moves gPTP time by less. Gone back, it ended the sleep. Gone forward
-		// by more than STEP_NS, it ran ahead of the monotonic clock. A smaller
-		// one is a late wake like any other, where both clocks moved (stopped
-		// or not scheduled: the skip below). The two clocks are read one after
-		// the other, so a thread preempted between the reads sees them apart by
-		// as long as it was off its core (2.5 ms on the host model): no step
-		// either
-		int64_t mono_adv = now_mono - prev_mono;
-		bool stepped = prev_mono != 0 && (now_gptp - prev_gptp) - mono_adv > STEP_NS + mono_adv / 1000;
-		prev_gptp = now_gptp;
-		prev_mono = now_mono;
-		if (jumped || ahead > RESTART_EARLY_NS || woke < 0 || stepped) {
+		// moves gPTP time by less. Gone back by more than a wait, it ended the
+		// sleep before its time (GPTP_WAIT_NS). Gone forward by more than
+		// STEP_NS, it ran ahead of the monotonic clock. A smaller one is a late
+		// wake like any other, where both clocks moved (stopped or not
+		// scheduled: the skip below)
+		int64_t mono_adv = wake.mono - last.mono;
+		bool stepped = (wake.gptp - last.gptp) - mono_adv > STEP_NS + mono_adv / 1000;
+		if (jumped || woke < 0 || stepped) {
 			// The slots start over on the new time, the sequence numbers
 			// running on. The media clock restarts with them, and the
 			// timestamps are uncertain (IEEE 1722-2016 4.4.4.7) until the

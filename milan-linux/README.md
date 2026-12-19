@@ -254,13 +254,16 @@ The miss of each measurement is reported as `gptp_residual_ns`.
 
   When flexptpd steps the PHC (its first lock, a grandmaster change), the slots start over on the new time as soon as the time model has measured it, whatever the step's size or direction.
   Each output, the CRF output too, toggles mr once and counts one MEDIA_RESET; its sequence numbers run on, and its PDUs carry tu for 2 s.
+  An AAF output pauses for at most 0.5 ms, the CRF output for 4.5 ms.
   The trigger is flexptpd's own step count, so a clock that slews, however fast, restarts nothing, and the smallest step still does.
 
   Steps less than 100 ms apart may be measured together. They are then one restart, as no PDU had a time between them.
 
-  milan-mediad logs each step to syslog, `gPTP time stepped by` and the ns.
+  On a clock source other than INTERNAL, the input's talker may step too. Its new run is a restart of its own, with a second toggle.
 
-  Without that count, only a time base that went back by more than 1 ms or ahead by more than 50 ms restarts the streams.
+  milan-mediad logs each step to syslog, `gPTP time stepped`, with the ns that the time model was off. The step's exact size is in flexptpd's log.
+
+  A step that the count does not tell restarts the streams if it goes back by more than 2 ms or ahead by more than 50 ms.
 * **Frames go out tagged** by the talker itself (VID from the datapath block,
   PCP = `SO_PRIORITY` = 3), on `eth0`, so `mqprio` puts them in class A
   (`avb-shaper.sh`).
@@ -556,7 +559,7 @@ The pin must move to the upstream merge commit after #986 lands.
 `make check` starts with unit tests:
 
 - `test_gptp` and `test_clock`.
-- `test_talker_step`: the talker on a simulated PHC, stepped by 0.01 to 60 ms each way. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
+- `test_talker_step`: the talker on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 

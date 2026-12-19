@@ -8,10 +8,10 @@
 #define _GNU_SOURCE
 #include "../src/talker.h"
 static int64_t test_now(const struct gptp_time *clk);
-static int64_t test_now_jumps(const struct gptp_time *clk, uint32_t *jumps);
-static int64_t test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps);
+static struct gptp_reading test_read(const struct gptp_time *clk);
+static struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps);
 #define gptp_now test_now
-#define gptp_now_jumps test_now_jumps
+#define gptp_read test_read
 #define gptp_sleep_until test_sleep
 #define sendmmsg test_send
 #include "../src/talker.c"
@@ -21,7 +21,7 @@ static struct talker *subject;
 static struct report *observed;
 static int mode;
 static unsigned sleeps, packets, transitions;
-static int64_t now_ns;
+static int64_t now_ns, mono_ns;
 static bool last_mr;
 static unsigned last_seq;
 static bool dropped;
@@ -40,27 +40,28 @@ int64_t test_now(const struct gptp_time *clk)
 	return now_ns;
 }
 
-int64_t test_now_jumps(const struct gptp_time *clk, uint32_t *jumps)
-{
-	*jumps = 0;
-	return test_now(clk);
-}
-
-int64_t test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps)
+struct gptp_reading test_read(const struct gptp_time *clk)
 {
 	(void)clk;
+	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns};
+}
+
+struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps)
+{
 	(void)jumps;
+	mono_ns += 125000;
 	assert(++sleeps < 1000);
 	if (mode >= 6 && mode < 9 && sleeps == 39) {
 		media_clock_follow(&clock_source, MEDIA_CLOCK_INTERNAL, NULL, target);
 	}
 	if (mode < 9 && sleeps == 40) {
-		// Forward step, backwards during sleep, or backwards before sleep.
-		now_ns = target + (mode % 3 == 0 ? 100000000 : -100000000);
-		return mode % 3 == 2 ? 100000000 : 0;
+		// Forward step, or backwards, by much or by just over the longest wait.
+		static const int64_t steps[] = {100000000, -100000000, -2100000};
+		now_ns = target + steps[mode % 3];
+		return test_read(clk);
 	}
 	now_ns = target;
-	return 0;
+	return test_read(clk);
 }
 
 int test_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)

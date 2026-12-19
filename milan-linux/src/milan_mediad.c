@@ -892,7 +892,13 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	gptp_time_calibrate(&clk);      // with flexptpd's count in view, so its steps until now are none to the model
+	// with flexptpd's count in view, so its steps until now are none to the model, and before any thread reads
+	// gPTP time
+	rc = gptp_time_calibrate(&clk);
+	if (rc != 0) {
+		say(LOG_ERR, "reading the PTP clock of %s: %s", opt.ifname, strerror(-rc));
+		return 1;
+	}
 
 	struct sigaction sa = {.sa_handler = on_signal};
 	sigemptyset(&sa.sa_mask);
@@ -1246,7 +1252,8 @@ int main(int argc, char **argv)
 			uint32_t jumps = gptp_time_jumps(&clk);
 			gptp_time_calibrate(&clk);
 			if (gptp_time_jumps(&clk) != jumps) {
-				say(LOG_NOTICE, "gPTP time stepped by %+lld ns", (long long)clk.residual_ns);
+				// how far the model was off: the step, less or more what the clock had drifted from it
+				say(LOG_NOTICE, "gPTP time stepped: %+lld ns from the time model", (long long)clk.residual_ns);
 			}
 		}
 		// the link renegotiated at another rate: the pace follows

@@ -11,18 +11,22 @@
 // Each case checks every PDU they send:
 //
 //   a step, 0.01 to 60 ms either way: one mr toggle per output, counted by one
-//     MEDIA_RESET; no gap in the sequence numbers and no pause; tu from the
-//     step until 2 s after; the presentation times on the new time's 125 us
-//     grid. The same when the model takes the step while a slot is being sent
+//     MEDIA_RESET; no gap in the sequence numbers; at most 0.5 ms between two
+//     AAF PDUs and 4.5 ms between two CRF PDUs; tu from the step until 2 s after;
+//     the presentation times on the new time's 125 us grid. The same when the
+//     model takes the step while a slot is being sent, and for a step back that
+//     flexptpd does not count, from when the model takes it
 //   two steps before the model takes the first: one toggle, as no PDU had a
 //     time between them. Two that it takes one by one: two toggles
 //   another restart within eight PDUs of that toggle: its toggle comes with the
 //     output's ninth PDU (IEEE 1722-2016 4.4.4.3), and once for two of them. One
 //     that comes before the CRF output, a PDU every 2 ms, has marked the first
-//     is marked with it
+//     is marked with it, so that output may toggle once fewer
 //   a clean grandmaster handover: no toggle, tu for 0.25 s (Milan v1.2 B.1.1)
 //   a PHC that slews, so that the model finds steps flexptpd did not make: no
 //     toggle
+//
+// Each case runs at 16 phases of the 100 ms tick against the slots.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -49,6 +53,8 @@ static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags);
 #define PTO_NS 2000000
 #define EVENT_NS (1500 * MS + 40000)    // the event, inside a slot's wait
 #define TICK_NS (100 * MS)
+#define PHASES 16u
+#define PHASE_NS (125000 - 10)          // over two CRF PDUs, and 10 ns nearer to the slots each time
 #define READ_NS 50                      // a read of a clock takes this long
 #define GM_A 0x0a00000000000001ull
 #define GM_B 0x0a00000000000002ull
@@ -58,6 +64,7 @@ struct scenario {
 	int64_t step_ns;                // flexptpd steps the PHC by this, counted
 	int64_t again_ns;               // and again by this,
 	int64_t again_after;            // so long after
+	bool uncounted;                 // flexptpd does not count it: the model takes it at the next second
 	bool slow_send;                 // the slot before a tick is still being sent at the tick
 	bool handover;                  // a clean grandmaster handover
 	double slew;                    // the PHC runs this much fast from the event on
@@ -80,6 +87,12 @@ static const struct scenario scenarios[] = {
 	 .tu_ns = 2000 * MS},
 	{.name = "step +12 ms, taken during a send", .step_ns = 12 * MS, .slow_send = true, .toggles = {1, 1, 1},
 	 .tu_ns = 2000 * MS},
+	{.name = "step -12 ms, not counted", .step_ns = -12 * MS, .uncounted = true, .toggles = {1, 1, 1},
+	 .tu_ns = 2500 * MS},
+	{.name = "step -12 ms, not counted, taken during a send", .step_ns = -12 * MS, .uncounted = true, .slow_send = true,
+	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
+	{.name = "step -60 ms, not counted, taken during a send", .step_ns = -60 * MS, .uncounted = true, .slow_send = true,
+	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
 	{.name = "steps +12 and +12 ms within a tick", .step_ns = 12 * MS, .again_ns = 12 * MS, .again_after = 30 * MS,
 	 .toggles = {1, 1, 1}, .tu_ns = 2000 * MS},
 	{.name = "steps +12 and -12 ms within a tick", .step_ns = 12 * MS, .again_ns = -12 * MS, .again_after = 30 * MS,
@@ -87,9 +100,9 @@ static const struct scenario scenarios[] = {
 	{.name = "steps +12 and -12 ms, 125 ms apart", .step_ns = 12 * MS, .again_ns = -12 * MS, .again_after = 125 * MS,
 	 .toggles = {2, 2, 2}, .tu_ns = 2000 * MS},
 	{.name = "step +12 ms, a restart 3 AAF PDUs later", .step_ns = 12 * MS, .restarts = 1, .after = 0,
-	 .toggles = {2, 2, 1}, .tu_ns = 2000 * MS},
+	 .toggles = {2, 2, 2}, .tu_ns = 2000 * MS},
 	{.name = "step -12 ms, two restarts 3 AAF PDUs later", .step_ns = -12 * MS, .restarts = 2, .after = 0,
-	 .toggles = {2, 2, 1}, .tu_ns = 2000 * MS},
+	 .toggles = {2, 2, 2}, .tu_ns = 2000 * MS},
 	{.name = "step +12 ms, a restart 3 CRF PDUs later", .step_ns = 12 * MS, .restarts = 1, .after = CRF,
 	 .toggles = {2, 2, 2}, .tu_ns = 2000 * MS},
 	{.name = "clean handover", .handover = true, .tu_ns = 250 * MS},
@@ -106,9 +119,12 @@ static struct {
 	struct gptp_time clk;
 	int64_t mono;
 	int64_t next_tick;
+	unsigned ticks;
+	int64_t measured;               // the model's last measurement
 	bool happened;                  // the event
 	bool again;                     // the second step
 	unsigned restarts_left;
+	bool crf_first;                 // the CRF output had not marked the step's restart when another came
 	uint64_t failures;
 } sim;
 
@@ -147,8 +163,9 @@ static int64_t phc(void)
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
-	if (sim.mono / TICK_NS % 10 == 0 || gptp_time_step_due(&sim.clk)) {
+	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
 		gptp_time_feed(&sim.clk, sim.mono, phc(), gptp_phc_steps(&sim.clk));
+		sim.measured = sim.mono;
 	}
 }
 
@@ -169,7 +186,7 @@ static void event(void)
 		return;
 	}
 	sim.happened = true;
-	if (sim.s->step_ns != 0) {
+	if (sim.s->step_ns != 0 && !sim.s->uncounted) {
 		sim.flexptpd.steps += 2u;
 	}
 	if (sim.s->handover) {
@@ -254,7 +271,7 @@ static void check_pdu(const uint8_t *frame)
 
 	int64_t since = sim.mono - EVENT_NS;
 	// the block is read within 10 ms of a change; a step is measured within a tick, and the hold starts over there
-	int64_t late = sim.s->handover ? 11 * MS : 0;
+	int64_t late = sim.s->handover ? 11 * MS : sim.s->uncounted ? 500 * MS : 0;
 	if (sim.s->tu_ns != 0) {
 		if (!tu && sim.happened && since >= late && since < sim.s->tu_ns) {
 			fail("tu clear", i, since);
@@ -265,8 +282,9 @@ static void check_pdu(const uint8_t *frame)
 	}
 
 	// the presentation time: the fixed delay and the PTO after the PDU's send, on the PHC's 125 us grid, but for
-	// the PDUs between the step and its measurement, which tu marks
-	if (sim.s->slew == 0 && !gptp_time_step_due(&sim.clk)) {
+	// the PDUs between the step and its measurement, or in a slot that woke before it, which tu marks
+	bool woke_before = sim.mono - sim.measured < 40 * READ_NS;
+	if (sim.s->slew == 0 && !gptp_time_step_due(&sim.clk) && !woke_before && (!sim.happened || since >= late)) {
 		int64_t due = phc() + 125000 + PTO_NS;
 		int64_t stamp = crf ? (int64_t)be(p + 20, 8) : due + (int32_t)((uint32_t)be(p + 12, 4) - (uint32_t)due);
 		if (stamp % 125000 != 0) {
@@ -296,6 +314,7 @@ static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 	if (sim.restarts_left != 0 && after->toggles != 0 && (after->toggles > 1u || after->since_toggle >= 3u)) {
 		sim.restarts_left--;
 		sim.mc.epoch++;
+		sim.crf_first = seen[CRF].toggles == 0;
 	}
 	if (sim.s->slow_send && sim.next_tick - sim.mono <= 125000) {
 		advance(sim.next_tick);
@@ -327,13 +346,28 @@ static int no_pitch(struct audio_src *s, long pitch)
 	return 0;
 }
 
-static bool run_scenario(const struct scenario *s)
+// A new run of an output holds no toggle of the run before, and owes none.
+static bool test_start(void)
+{
+	struct out o = {.mr = true, .mr_hold = 5, .mr_due = true};
+	struct stream s = {.valid = true};
+	struct milan_counters c = {0};
+	uint64_t starts = 0;
+	out_start(&o, &s, &c, &starts);
+	bool ok = o.mr_hold == 0 && !o.mr_due;
+	printf("%s an output's start: PDUs still to send with a toggled mr %u, a toggle owed %d\n", ok ? "[PASS]" : "[FAIL]",
+	       o.mr_hold, o.mr_due);
+	return ok;
+}
+
+// The longest pause of the first AAF output and of the CRF output goes to gaps[].
+static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 {
 	memset(&sim, 0, sizeof sim);
 	memset(seen, 0, sizeof seen);
 	sim.s = s;
 	sim.mono = 1000;
-	sim.next_tick = TICK_NS;
+	sim.next_tick = TICK_NS - (int64_t)phase * PHASE_NS;
 	sim.restarts_left = s->restarts;
 
 	memcpy(sim.flexptpd.magic, GPTP_SHM_MAGIC, sizeof GPTP_SHM_MAGIC);
@@ -341,7 +375,6 @@ static bool run_scenario(const struct scenario *s)
 	gptp_time_init(&sim.clk);
 	sim.clk.phc_fd = 0;             // never used: the test reads the PHC
 	sim.clk.step_page = &sim.flexptpd;
-	sim.clk.step_ino = 1;
 	gptp_time_feed(&sim.clk, sim.mono, phc(), 0);
 
 	sim.dp.gm_id = GM_A;
@@ -369,10 +402,11 @@ static bool run_scenario(const struct scenario *s)
 	for (unsigned i = 0; i < OUTPUTS; ++i) {
 		const struct milan_counters *c = i != CRF ? &rep.t[i].milan : &rep.x.milan;
 		const struct seen *o = &seen[i];
-		if (o->toggles != s->toggles[i]) {
+		unsigned toggles = s->toggles[i] - (i == CRF && sim.crf_first ? 1u : 0u);
+		if (o->toggles != toggles) {
 			fail("mr toggles", i, o->toggles);
 		}
-		if (c->value[MILAN_SO_MEDIA_RESET] != s->toggles[i]) {
+		if (c->value[MILAN_SO_MEDIA_RESET] != toggles) {
 			fail("MEDIA_RESET", i, c->value[MILAN_SO_MEDIA_RESET]);
 		}
 		if (c->value[MILAN_SO_STREAM_START] != 1u || c->value[MILAN_SO_STREAM_STOP] != 1u) {
@@ -384,22 +418,40 @@ static bool run_scenario(const struct scenario *s)
 		if (s->restarts != 0 && (i == CRF) == (s->after == CRF) && o->held != 8u) {
 			fail("PDUs between the two toggles", i, o->held);
 		}
-		// the slots start over two ahead, so three pass with no PDU at most: four slots between two AAF PDUs,
-		// and the CRF output's 2 ms longer by as much. A second's slew is taken at once
+		// the slots start over two ahead, so three pass with no PDU at most: four slots between two AAF PDUs.
+		// The CRF output sends in one slot of 16: its last was up to 2 ms before them, and its next, on the
+		// new time's grid, is up to 2 ms after. A second's slew is taken at once
 		int64_t slewed = (int64_t)(fabs(s->slew) * 1000 * MS);
-		if (o->gap_ns > (i != CRF ? 4 : 20) * 125000ll + slewed) {
+		if (o->gap_ns > (i != CRF ? 4 : 36) * 125000ll + slewed) {
 			fail("a pause", i, o->gap_ns);
 		}
 	}
-	printf("%s %s: mr toggles %u, %u, %u; longest pause %.3f ms, CRF %.3f ms\n",
-	       sim.failures == 0 ? "[PASS]" : "[FAIL]", s->name, seen[0].toggles, seen[1].toggles, seen[2].toggles,
-	       (double)seen[0].gap_ns / 1e6, (double)seen[2].gap_ns / 1e6);
+	gaps[0] = seen[0].gap_ns > gaps[0] ? seen[0].gap_ns : gaps[0];
+	gaps[1] = seen[CRF].gap_ns > gaps[1] ? seen[CRF].gap_ns : gaps[1];
 	return sim.failures == 0;
+}
+
+static bool run_scenario(const struct scenario *s)
+{
+	int64_t gaps[2] = {0, 0};
+	unsigned failed = 0, crf_first = 0;
+	for (unsigned phase = 0; phase < PHASES; ++phase) {
+		failed += !run_phase(s, phase, gaps);
+		crf_first += sim.crf_first;
+	}
+	// the phases cover both orders
+	if (s->restarts != 0 && s->after != CRF && (crf_first == 0 || crf_first == PHASES)) {
+		failed++;
+	}
+	printf("%s %s: mr toggles %u, %u, %u; longest pause %.3f ms, CRF %.3f ms; %u of %u phases failed\n",
+	       failed == 0 ? "[PASS]" : "[FAIL]", s->name, seen[0].toggles, seen[1].toggles, seen[2].toggles,
+	       (double)gaps[0] / 1e6, (double)gaps[1] / 1e6, failed, PHASES);
+	return failed == 0;
 }
 
 int main(void)
 {
-	bool ok = true;
+	bool ok = test_start();
 	for (unsigned i = 0; i < sizeof scenarios / sizeof scenarios[0]; ++i) {
 		ok = run_scenario(&scenarios[i]) && ok;
 	}

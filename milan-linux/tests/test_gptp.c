@@ -10,8 +10,10 @@
 //   - a 1 ms step of the PHC is detected, and the model is back within 500 ns
 //     two measurements later;
 //   - the steps flexptpd counts are the model's jumps: each once, whatever its
-//     size, with the time that has it, also when it comes during a measurement
-//     or the model's own error hides it; a miss with no count is none;
+//     size, with the time that has it, also when it comes during a measurement,
+//     before a new block is mapped, or within the model's own error; a miss
+//     with no count is none, and neither is a step before the first measurement;
+//   - the first measurement is made at once, also with a step under way;
 //   - a writer stopped in the middle of publishing a model (the calibrating
 //     thread preempted) does not hold up a reader: it reads the model of before
 //     at once, as the real-time threads must;
@@ -25,6 +27,7 @@
 //     restarts, and zeros, once it is gone, are mapped in the same place.
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/ptp_clock.h>
 #include <pthread.h>
@@ -172,7 +175,6 @@ static int64_t steady(struct gptp_time *g, struct gptp_shm_block *b)
 	memset(b, 0, sizeof *b);
 	b->steps = 2;
 	g->step_page = b;
-	g->step_ino = 1;                // a block, not the page of zeros
 	srand(3);
 
 	int64_t mono = 5000000000ll;
@@ -229,24 +231,20 @@ static void test_jumps(void)
 	gptp_time_feed(&g, mono, phc_at(mono, 0), 6);
 	check("jumps: two steps between two measurements are one", gptp_time_jumps(&g) == 1, "");
 
+	// flexptpd crashed and its block stayed: a new one counts from 0 in it
+	mono = steady(&g, &b);
+	gptp_time_feed(&g, mono, phc_at(mono, 0) + noise(), 0);
+	jumps = gptp_time_jumps(&g);
+	mono += 100000000ll;
+	gptp_time_feed(&g, mono, phc_at(mono, 10000) + noise(), 2);
+	snprintf(detail, sizeof detail, "jumps %u at 0, then %u", jumps, gptp_time_jumps(&g));
+	check("jumps: a count back at 0 is none, the step after it is one", jumps == 0 && gptp_time_jumps(&g) == 1, detail);
+
 	// milan-mediad started after flexptpd's steps: no rate yet, and 37 us of drift to the second measurement
-	memset(&b, 0, sizeof b);
 	gptp_time_init(&g);
-	gptp_time_feed(&g, 5000000000ll, phc_at(5000000000ll, 0), 0);
-	g.step_page = &b;
-	g.step_ino = 1;
+	gptp_time_feed(&g, 5000000000ll, phc_at(5000000000ll, 0), 2);
 	gptp_time_feed(&g, 6000000000ll, phc_at(6000000000ll, 0), 2);
 	check("jumps: steps before the start are none, the rate yet unknown", gptp_time_jumps(&g) == 0 && g.steps == 0, "");
-
-	// a block mapped with steps in it: only a miss tells that one is new
-	mono = steady(&g, &b);
-	g.phc_steps_known = false;
-	gptp_time_feed(&g, mono, phc_at(mono, 0) + noise(), 8);
-	check("jumps: another block's count, the time as it was, is none", gptp_time_jumps(&g) == 0, "");
-	g.phc_steps_known = false;
-	mono += 100000000ll;
-	gptp_time_feed(&g, mono, phc_at(mono, 12000000) + noise(), 2);
-	check("jumps: another block's count, the time moved, is one", gptp_time_jumps(&g) == 1, "");
 }
 
 // gptp_time_calibrate() itself, its system call answered here (the build wraps ioctl): the PHC read while flexptpd
@@ -299,7 +297,6 @@ static void test_calibrate(void)
 		memset(&phc, 0, sizeof phc);
 		g.phc_fd = 0;           // never used: the call is wrapped
 		g.step_page = &phc.b;
-		g.step_ino = 1;
 		phc.mono = 5000000000ll;
 		for (int k = 0; k < 10; ++k, phc.mono += 100000000ll) {
 			gptp_time_calibrate(&g);
@@ -321,20 +318,72 @@ static void test_calibrate(void)
 		check(cases[i].what, gptp_time_jumps(&g) == cases[i].jumps && !mixed, detail);
 	}
 
-	// flexptpd stopped for good in a step: the second call measures all the same
-	struct gptp_time g;
-	gptp_time_init(&g);
-	memset(&phc, 0, sizeof phc);
-	g.phc_fd = 0;
-	g.step_page = &phc.b;
-	g.step_ino = 1;
-	phc.mono = 5000000000ll;
-	gptp_time_calibrate(&g);
-	phc.b.steps = 3;
-	gptp_time_calibrate(&g);
-	phc.mono += 1000000000ll;
-	gptp_time_calibrate(&g);
-	check("calibrate: a flexptpd stopped in a step puts off one call only", g.phc_steps == 3u, "");
+	// flexptpd stopped in a step, before it moves the PHC or after, and then going on
+	for (int moved_first = 0; moved_first < 2; ++moved_first) {
+		struct gptp_time g;
+		gptp_time_init(&g);
+		memset(&phc, 0, sizeof phc);
+		g.phc_fd = 0;
+		g.step_page = &phc.b;
+		phc.mono = 5000000000ll;
+		phc.b.steps = 2;
+		gptp_time_calibrate(&g);
+		phc.b.steps = 3;
+		phc.step = moved_first ? 12000000 : 0;
+		phc.mono += 1000000000ll;
+		int first = gptp_time_calibrate(&g);
+		phc.mono += 1000000000ll;
+		int second = gptp_time_calibrate(&g);
+		bool measured = g.model[0].mono_ref >= phc.mono, due = gptp_time_step_due(&g);
+		uint32_t jumps = gptp_time_jumps(&g);
+		char detail[128];
+		snprintf(detail, sizeof detail, "returned %d, %d; jumps %u", first, second, jumps);
+		check("calibrate: a flexptpd stopped in a step puts off one call, and the step is none yet",
+		      first == -EAGAIN && second == 0 && measured && !due && jumps == 0, detail);
+		phc.step = 12000000;
+		phc.b.steps = 4;
+		phc.mono += 100000000ll;
+		due = gptp_time_step_due(&g);
+		gptp_time_calibrate(&g);
+		int64_t err = gptp_at_jumps(&g, phc.mono, &jumps) - phc_at(phc.mono, 12000000);
+		snprintf(detail, sizeof detail, "due %d, jumps %u, %+lld ns from the PHC", due, jumps, (long long)err);
+		check("calibrate: once that step is done it is one jump, measured at the next tick",
+		      due && jumps == 1 && llabs(err) < 1000 && !gptp_time_step_due(&g), detail);
+	}
+
+	// milan-mediad started during a step: the first call measures, so that no reader is ever on CLOCK_TAI
+	static const struct {
+		const char *what;
+		uint32_t steps;
+		int begin, done;
+	} starts[] = {
+		{"calibrate: the first call in a step that is done later", 1, 0, 5},
+		{"calibrate: the first call as a step ends during its last read", 1, 0, 3},
+		{"calibrate: the first call as a step begins during its last read", 2, 3, 5},
+	};
+	for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; ++i) {
+		struct gptp_time g;
+		gptp_time_init(&g);
+		memset(&phc, 0, sizeof phc);
+		g.phc_fd = 0;
+		g.step_page = &phc.b;
+		phc.b.steps = starts[i].steps;
+		phc.begin = starts[i].begin;
+		phc.done = starts[i].done;
+		phc.mono = 5000000000ll;
+		int rc = gptp_time_calibrate(&g);
+		bool calibrated = g.calibrated;
+		for (int k = 0; k < 3; ++k) {
+			phc.mono += 100000000ll;
+			gptp_time_calibrate(&g);
+		}
+		uint32_t jumps;
+		int64_t err = gptp_at_jumps(&g, phc.mono, &jumps) - phc_at(phc.mono, 12000000);
+		char detail[128];
+		snprintf(detail, sizeof detail, "returned %d, %s; then jumps %u, %+lld ns from the PHC", rc,
+			 calibrated ? "measured" : "NOT measured", jumps, (long long)err);
+		check(starts[i].what, rc == 0 && calibrated && jumps <= 1 && llabs(err) < 1000, detail);
+	}
 }
 
 // Readers at full speed while the writer publishes: each time must be the one of its jumps. Model k is k ms ahead.
@@ -363,7 +412,6 @@ static void test_reader_race(void)
 	struct gptp_time g;
 	gptp_time_init(&g);
 	g.step_page = &b;
-	g.step_ino = 1;
 	gptp_time_feed(&g, 0, PHC_BASE, 0);
 
 	struct racer r = {.g = &g};
@@ -524,6 +572,76 @@ static void test_step_watch(void)
 	gptp_time_close(&g);
 }
 
+// flexptpd's new block, taken by gptp_time_watch_follow(), under a model measured ten times before.
+static void test_new_block(void)
+{
+	static const struct {
+		const char *what;
+		uint32_t old;           // the count in the block before: the model has 2 of it
+		bool none;              // and no new block after it
+		uint32_t mapped;        // the count in the new block as it is mapped
+		uint32_t then;          // and at the measurement after
+		int64_t step;           // the PHC moved by then
+		uint32_t jumps;
+	} cases[] = {
+		{"new block: no step in it", 2, false, 0, 0, 0, 0},
+		{"new block: a step of 12 ms before it was mapped", 2, false, 2, 2, 12000000, 1},
+		{"new block: a step of 10 us before it was mapped", 2, false, 2, 2, 10000, 1},
+		{"new block: a step of 12 ms after", 2, false, 0, 2, 12000000, 1},
+		{"new block: a step of 10 us after", 2, false, 0, 2, 10000, 1},
+		{"new block: steps before and after are one", 2, false, 2, 4, 10000, 1},
+		{"new block: a step of the old one not yet measured", 4, false, 0, 0, 10000, 1},
+		{"new block: the old flexptpd was stopped in a step", 3, false, 0, 0, 12000000, 1},
+		{"block gone: no step left in it", 2, true, 0, 0, 0, 0},
+		{"block gone: a step not yet measured", 4, true, 0, 0, 10000, 1},
+	};
+	char name[64], path[80];
+	snprintf(name, sizeof name, "flexptpd-test-new-%d", (int)getpid());
+	snprintf(path, sizeof path, "/%s", name);
+	srand(4);
+	for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+		shm_unlink(path);
+		struct gptp_shm_block *b = make_block(name);
+		memcpy(b->magic, GPTP_SHM_MAGIC, sizeof GPTP_SHM_MAGIC);
+		b->steps = 2;
+		struct gptp_time g;
+		gptp_time_init(&g);
+		gptp_time_watch(&g, name);
+		int64_t mono = 5000000000ll;
+		for (int k = 0; k < 10; ++k, mono += 100000000ll) {
+			gptp_time_feed(&g, mono, phc_at(mono, 0) + noise(), gptp_phc_steps(&g));
+		}
+		uint32_t before = gptp_time_jumps(&g);
+
+		b->steps = cases[i].old;
+		munmap(b, sizeof *b);
+		shm_unlink(path);
+		if (!cases[i].none) {
+			b = make_block(name);
+			memcpy(b->magic, GPTP_SHM_MAGIC, sizeof GPTP_SHM_MAGIC);
+			b->steps = cases[i].mapped;
+		}
+		gptp_time_watch_follow(&g);
+		if (!cases[i].none) {
+			b->steps = cases[i].then;
+		}
+		bool due = gptp_time_step_due(&g);
+		for (int k = 0; k < 2; ++k, mono += 100000000ll) {
+			gptp_time_feed(&g, mono, phc_at(mono, cases[i].step) + noise(), gptp_phc_steps(&g));
+		}
+		char detail[96];
+		snprintf(detail, sizeof detail, "jumps %u then %u, %s", before, gptp_time_jumps(&g),
+			 due ? "measured at once" : "nothing due");
+		check(cases[i].what, before == 0 && gptp_time_jumps(&g) == cases[i].jumps && due == (cases[i].jumps != 0) &&
+		      !gptp_time_step_due(&g), detail);
+		if (!cases[i].none) {
+			munmap(b, sizeof *b);
+		}
+		gptp_time_close(&g);
+	}
+	shm_unlink(path);
+}
+
 // ---- what flexptpd shows of gPTP time ----
 
 static void test_own(void)
@@ -634,8 +752,8 @@ static void test_shm(void)
 // gptp_sleep_until() measures the wait in gPTP time and sleeps it on CLOCK_MONOTONIC. A gPTP time that advances less
 // than the monotonic clock over the wait (the model's rate, a re-anchoring that moved it back, the reads between) ends
 // that sleep before `t`; a talker woken so sends a slot's PDUs before the time they are stamped for. Here the model
-// runs gPTP time 2 % slower than CLOCK_MONOTONIC_RAW, so a 50 ms wait slept as measured ends 1 ms early, well past
-// the host's sleep overshoot. The sleep must still return at `t` or after it.
+// runs gPTP time at half the speed of CLOCK_MONOTONIC_RAW, so a 1.9 ms wait slept as measured ends 0.95 ms early, well
+// past the host's sleep overshoot. The sleep must still return at `t` or after it.
 static void test_sleep_not_early(void)
 {
 	struct gptp_time g;
@@ -648,20 +766,19 @@ static void test_sleep_not_early(void)
 	for (unsigned i = 0; i < 2; ++i) {
 		g.model[i].mono_ref = ts_ns(&ts);
 		g.model[i].phc_ref = PHC_BASE;
-		g.model[i].rate = 0.98;
+		g.model[i].rate = 0.5;
 	}
 
 	int64_t earliest = INT64_MAX;
-	for (int i = 0; i < 10; ++i) {
-		int64_t t = gptp_now(&g) + 50000000ll;
+	for (int i = 0; i < 100; ++i) {
+		int64_t t = gptp_now(&g) + 1900000ll;
 
-		gptp_sleep_until(&g, t, 0);
-		int64_t d = gptp_now(&g) - t;
+		int64_t d = gptp_sleep_until(&g, t, 0).gptp - t;
 		earliest = d < earliest ? d : earliest;
 	}
 
 	char detail[128];
-	snprintf(detail, sizeof detail, "10 waits of 50 ms on a gPTP time 2 %% slow: the earliest return %+lld ns from t",
+	snprintf(detail, sizeof detail, "100 waits of 1.9 ms on a gPTP time half as fast: the earliest return %+lld ns from t",
 		 (long long)earliest);
 	check("sleep: never returns before t", earliest >= 0, detail);
 }
@@ -680,12 +797,18 @@ static void test_sleep_jump(void)
 		g.model[i].phc_ref = PHC_BASE;
 		g.model[i].jumps = 1;
 	}
-	int64_t before = gptp_now(&g);
-	gptp_sleep_until(&g, before + 200000000ll, 0);
-	int64_t took = gptp_now(&g) - before;
-	char detail[64];
-	snprintf(detail, sizeof detail, "a wait of 200 ms returned after %lld us", (long long)took / 1000);
-	check("sleep: none on a time base that jumped since t was set", took < 100000000ll, detail);
+	int64_t t = gptp_now(&g) + 1900000ll;
+	struct gptp_reading r = gptp_sleep_until(&g, t, 0);
+	char detail[96];
+	snprintf(detail, sizeof detail, "a wait of 1.9 ms ended %lld us before its time, jumps %u", (long long)(t - r.gptp) / 1000,
+		 r.jumps);
+	check("sleep: none on a time base that jumped since t was set", r.gptp < t && r.jumps == 1u, detail);
+
+	// gPTP time went back, and no count told: t is further off than any wait
+	t = gptp_now(&g) + 12000000ll;
+	r = gptp_sleep_until(&g, t, 1);
+	snprintf(detail, sizeof detail, "a wait of 12 ms ended %lld us before its time", (long long)(t - r.gptp) / 1000);
+	check("sleep: none until a time further off than any wait", t - r.gptp > 10000000ll, detail);
 }
 
 int main(void)
@@ -699,6 +822,7 @@ int main(void)
 	test_writer_stopped();
 	test_shm();
 	test_step_watch();
+	test_new_block();
 	test_own();
 	test_sleep_not_early();
 

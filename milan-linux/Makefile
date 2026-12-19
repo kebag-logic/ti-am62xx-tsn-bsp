@@ -530,17 +530,17 @@ check-binding-burst: $(O)/test_binding_burst
 
 check: check-binding-burst
 
-$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 
 check-talker-recovery: $(O)/test_talker_recovery
 	$(O)/test_talker_recovery
 
 # the talker across steps of gPTP time, on the time model and a simulated PHC
-$(O)/test_talker_step: tests/test_talker_step.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_step: tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 
 .PHONY: check-talker-step
 check-talker-step: $(O)/test_talker_step

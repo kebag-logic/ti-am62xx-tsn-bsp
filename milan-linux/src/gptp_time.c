@@ -98,9 +98,18 @@ int gptp_time_watch(struct gptp_time *g, const char *name)
 	g->step_page = p;
 	g->step_dev = 0;
 	g->step_ino = 0;
-	g->phc_steps_known = false;
 	gptp_time_watch_follow(g);
 	return 0;
+}
+
+// Another block, or none, came onto the page in place of one last seen at the count `last`. A step that the model has
+// not from that one, or one it was stopped in, is still to be measured. A new flexptpd counts from 0, so all the
+// steps in its block came since the follow before.
+static void block_changed(struct gptp_time *g, uint32_t last)
+{
+	g->step_owed = g->step_owed || last != g->phc_steps;
+	g->phc_steps = 0;
+	g->stuck_steps = 0;
 }
 
 // Each mapping replaces the page in place (MAP_FIXED), in one call under the
@@ -113,6 +122,7 @@ bool gptp_time_watch_follow(struct gptp_time *g)
 	}
 	void *at = (void *)g->step_page;
 	size_t len = (size_t)sysconf(_SC_PAGESIZE);
+	uint32_t last = gptp_phc_steps(g);
 	char path[80];
 	snprintf(path, sizeof path, "/%s", g->step_name);
 
@@ -139,9 +149,7 @@ bool gptp_time_watch_follow(struct gptp_time *g)
 	if (mapped) {
 		g->step_dev = (uint64_t)st.st_dev;
 		g->step_ino = (uint64_t)st.st_ino;
-		// with no step in it yet, all that come are new to the model
-		g->phc_steps = 0;
-		g->phc_steps_known = gptp_phc_steps(g) == 0u;
+		block_changed(g, last);
 		return true;
 	}
 	if (g->step_dev == 0u && g->step_ino == 0u) {
@@ -153,7 +161,7 @@ bool gptp_time_watch_follow(struct gptp_time *g)
 	}
 	g->step_dev = 0;
 	g->step_ino = 0;
-	g->phc_steps_known = false;
+	block_changed(g, last);
 	return true;
 }
 
@@ -199,16 +207,15 @@ static void publish(struct gptp_time *g, int64_t mono, int64_t phc, double rate,
 	}
 }
 
-// The steps finished or begun at a count: flexptpd counts one as it begins a step, one as it is done.
-static uint32_t steps_of(uint32_t phc_steps)
-{
-	return phc_steps / 2u + phc_steps % 2u;
-}
-
 void gptp_time_feed(struct gptp_time *g, int64_t mono, int64_t phc, uint32_t phc_steps)
 {
-	// The PHC stepped since the last measurement, by flexptpd's count
-	bool counted = g->phc_steps_known && steps_of(phc_steps) != steps_of(g->phc_steps);
+	// The PHC stepped since the last measurement, by flexptpd's count. A step under way is the next one's: its
+	// count is odd, and the one before it is kept. At the first measurement none is new. A count back at 0 is a
+	// new flexptpd's, with no step yet, in the block of one that crashed
+	phc_steps &= ~1u;
+	bool counted = g->calibrated && (g->step_owed || (phc_steps != g->phc_steps && phc_steps != 0u));
+	g->phc_steps = phc_steps;
+	g->step_owed = false;
 
 	// how far the model was off at this point
 	if (g->calibrated) {
@@ -233,15 +240,6 @@ void gptp_time_feed(struct gptp_time *g, int64_t mono, int64_t phc, uint32_t phc
 		limit += (dt > 0 ? dt : -dt) / 1000000 * GPTP_UNRATED_PPM;
 	}
 	bool missed = g->n_points >= 1 && (g->residual_ns > limit || g->residual_ns < -limit);
-
-	// The first count read from a block says nothing of when its steps came.
-	// With any in it, a miss is taken for one of them: flexptpd started anew,
-	// and stepped before its block was mapped.
-	if (!g->phc_steps_known && steps_of(phc_steps) != 0u && missed) {
-		counted = true;
-	}
-	g->phc_steps = phc_steps;
-	g->phc_steps_known = g->step_page != NULL && g->step_ino != 0u;
 
 	uint32_t jumps = gptp_time_jumps(g) + (counted ? 1u : 0u);
 	if (missed || counted) {
@@ -295,7 +293,9 @@ void gptp_time_feed(struct gptp_time *g, int64_t mono, int64_t phc, uint32_t phc
 	}
 
 	publish(g, mono, anchor, rate, jumps);
-	g->calibrated = true;
+	if (!g->calibrated) {
+		g->calibrated = true;   // once, before the real-time threads start: they read it plain
+	}
 }
 
 int gptp_time_calibrate(struct gptp_time *g)
@@ -326,10 +326,12 @@ int gptp_time_calibrate(struct gptp_time *g)
 	} while ((phc_steps != phc_steps_after || (phc_steps & 1u) != 0u) && ++tries < CAL_TRIES);
 
 	// A step under way puts the measurement off to the next call. The same one
-	// still under way then is a flexptpd stopped in it, and puts off nothing
-	if (tries == CAL_TRIES && (phc_steps != phc_steps_after || phc_steps != g->stuck_steps)) {
+	// still under way then is a flexptpd stopped in it, and puts off nothing.
+	// Nor does one at the first measurement, which has no model before it to
+	// go on with. Either way the step counts once it is done (gptp_time_feed)
+	if (tries == CAL_TRIES && g->calibrated && (phc_steps != phc_steps_after || phc_steps != g->stuck_steps)) {
 		g->stuck_steps = phc_steps_after;
-		return 0;
+		return -EAGAIN;
 	}
 
 	int64_t best_spread = INT64_MAX;
@@ -356,38 +358,27 @@ int gptp_time_calibrate(struct gptp_time *g)
 // The last stretch of a wait that gptp_sleep_until() spins rather than sleeps: about a sleep's own overshoot
 #define GPTP_SPIN_NS 20000
 
-int64_t gptp_sleep_until(const struct gptp_time *g, int64_t t, uint32_t jumps)
+struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, uint32_t jumps)
 {
 	struct timespec mono;
 	clock_gettime(CLOCK_MONOTONIC, &mono);
+	struct gptp_reading now = gptp_read(g);
+	int64_t spin = 0;               // the first sleep is to t itself
 
-	uint32_t now_jumps;
-	int64_t ahead = t - gptp_now_jumps(g, &now_jumps);
-	if (ahead <= 0 || now_jumps != jumps) {
-		return ahead;
-	}
-
-	struct timespec ts = ns_ts(ts_ns(&mono) + ahead);
-	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
-		// a signal woke it early: sleep on to the same instant
-	}
-
-	// Over the sleep gPTP time may have advanced less than the monotonic clock: the model's rate, a re-anchoring
-	// that moved it back, the reads between the two clocks. What is left of the wait is slept again and its last
-	// GPTP_SPIN_NS spun, so the sleep never ends before t, unless the time base jumped: the caller finds t still
-	// ahead
-	for (;;) {
-		int64_t left = t - gptp_now_jumps(g, &now_jumps);
-		if (left <= 0 || now_jumps != jumps || left > ahead + GPTP_SLEW_NS) {
-			break;
-		}
-		if (left > GPTP_SPIN_NS) {
-			clock_gettime(CLOCK_MONOTONIC, &mono);
-			ts = ns_ts(ts_ns(&mono) + left - GPTP_SPIN_NS);
+	// Over a sleep gPTP time may advance less than the monotonic clock: the model's rate, a re-anchoring that
+	// moved it back, the reads between the two clocks. What is left of the wait is slept again and its last
+	// GPTP_SPIN_NS spun
+	while (gptp_waits(&now, t, jumps)) {
+		int64_t left = t - now.gptp;
+		if (left > spin) {
+			struct timespec ts = ns_ts(ts_ns(&mono) + left - spin);
 			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {
+				// a signal woke it early: sleep on to the same instant
 			}
 		}
+		spin = GPTP_SPIN_NS;
+		clock_gettime(CLOCK_MONOTONIC, &mono);
+		now = gptp_read(g);
 	}
-
-	return ahead;
+	return now;
 }
