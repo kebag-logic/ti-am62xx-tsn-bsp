@@ -79,11 +79,10 @@ start_ctrld_b() {
 }
 # AVB_DIAGNOSTICS=1 (as make check runs it): each input's PDU count with the
 # time it was counted at, which places its stream on the codec's timeline
-# (tests/jack_late.py grade); -q: 20 ms of the jack's queue, so a host's
-# stalls do not underrun the simulated codec (the board keeps 4 ms)
+# (tests/jack_late.py grade)
 start_mediad_b() { # <-j PCM> <log>
 	AVB_DIAGNOSTICS=1 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
-		-e 200000000 -Q 20000000 -q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
+		-e 200000000 -Q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
 }

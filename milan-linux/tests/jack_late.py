@@ -52,39 +52,42 @@ def stream_starts(milan_dp: str, dp: str, md: str, wav: str) -> tuple[list[int] 
     whatever kept it (the map or the codec's start). B's milan-mediad runs with AVB_DIAGNOSTICS=1, so its block
     holds each input's FRAMES_RX with the CLOCK_MONOTONIC time it was counted at (COUNTER_SAMPLE): the stream's
     first PDU came that many PDUs before. The codec's frames, counted on the same clock around the read, place that
-    time on its timeline. None unless milan-dp reads the block and each row's input has its sample, some PDUs and
-    no sequence gap, interruption or restart so far."""
+    time on its timeline. None unless milan-dp reads the block and each row's input has its sample, some PDUs, one
+    binding, one lock and no unlock, and no sequence gap, interruption or restart so far (a relock or a rebind
+    counts its stream again from there)."""
     try:
         t = time.monotonic_ns()
         w = jack.frames_of(wav)
         run = subprocess.run([milan_dp, dp, md], capture_output=True, text=True, timeout=10)
         t, w = (t + time.monotonic_ns()) // 2, (w + jack.frames_of(wav)) // 2
         v = dict(x.split("=", 1) for x in run.stdout.splitlines() if "=" in x and " " not in x)
-        samples = {int(f[2]): (int(f[9]), int(f[10]), int(f[7]), int(f[8])) for f in
+        samples = {int(f[2]): (int(f[9]), int(f[10]), int(f[7]), int(f[8]), int(f[6])) for f in
                    (x.split() for x in run.stdout.splitlines() if x.startswith("COUNTER_SAMPLE in "))}
         rows = [s for s, *_ in jack.ROWS]
         got = [samples[s] for s in rows]
         breaks = [sum(int(v[f"listener{s or ''}_{k}"]) for k in ("seq_mismatch", "stream_interrupted",
-                                                                  "media_restarts")) for s in rows]
-    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError, IndexError) as e:
+                                                                  "media_restarts", "media_unlocked")) for s in rows]
+        locks = [int(v[f"listener{s or ''}_media_locked"]) for s in rows]
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError, IndexError, TypeError) as e:
         return None, f"milan-mediad's block unread: {e!r}"
     seen = (f"rows' inputs' PDUs {[g[1] for g in got]} counted at {[g[0] for g in got]} ns, codec frame {w} at {t} "
-            f"ns, sequence gaps + interruptions + restarts {breaks}")
-    if run.returncode != 0 or any(breaks) or any(n == 0 or k != FRAMES_RX or not valid >> FRAMES_RX & 1
-                                                 for _, n, valid, k in got):
+            f"ns, bindings {[g[4] for g in got]}, locks {locks}, sequence gaps + interruptions + restarts + unlocks "
+            f"{breaks}")
+    if run.returncode != 0 or any(breaks) or locks != [1] * len(rows) or any(
+            n == 0 or k != FRAMES_RX or not valid >> FRAMES_RX & 1 or binds != 1 for _, n, valid, k, binds in got):
         return None, f"exit {run.returncode}, {seen}"
-    return [w - (t - (at - (n - 1) * PDU_NS)) * jack.RATE // 1_000_000_000 for at, n, _, _ in got], seen
+    return [w - (t - (at - (n - 1) * PDU_NS)) * jack.RATE // 1_000_000_000 for at, n, _, _, _ in got], seen
 
 
-def sounding(ch) -> int:
-    """The first frame from which a channel's ramp runs: RAMP_RUN frames, none silent, each 31 to 33 above the last
-    (as jack.graded's steps). Not a stray sample before it."""
+def sounding(*chs) -> int:
+    """The first frame from which the channels' ramps all run: RAMP_RUN frames, none silent, each 31 to 33 above
+    the last (as jack.graded's steps). Not a stray sample before it."""
     run = 0
-    for i in range(1, len(ch)):
-        run = run + 1 if ch[i - 1] and 31 <= (ch[i] - ch[i - 1]) & 0xFFFFFFFF <= 33 else 0
+    for i in range(1, len(chs[0])):
+        run = run + 1 if all(ch[i - 1] and 31 <= (ch[i] - ch[i - 1]) & 0xFFFFFFFF <= 33 for ch in chs) else 0
         if run == RAMP_RUN:
             return i - RAMP_RUN
-    return len(ch)
+    return len(chs[0])
 
 
 def controller(b_mac: str):
@@ -141,14 +144,15 @@ def main() -> int:
     left, right = jack.load(a.wav)
     n = len(left)
     sounds = [sounding(ch) for ch in (left, right)]
+    together = sounding(left, right)
     both = next((i for i in range(n) if left[i] and right[i]), n)
     g.check("2 the restored map plays at once: each row sounds within 0.5 s of its stream's first PDU at B (of "
-            "the codec's first frame when it came after them), and both rows within 0.5 s of the later stream's",
-            starts is not None and all(s < n for s in sounds)
+            "the codec's first frame when it came after them), and both rows together within 0.5 s of the later "
+            "stream's", starts is not None and together < n
             and all(s - start < jack.RATE // 2 for s, start in zip(sounds, starts))
-            and max(sounds) - max(starts) < jack.RATE // 2,
-            f"L (stream 0) sounds from frame {sounds[0]}, R (stream 1) from {sounds[1]}; their streams from {starts} "
-            f"of {n} ({seen})")
+            and together - max(starts) < jack.RATE // 2,
+            f"L (stream 0) sounds from frame {sounds[0]}, R (stream 1) from {sounds[1]}, both together from "
+            f"{together}; their streams from {starts} of {n} ({seen})")
     jack.graded(g, left, right, both + jack.TRANSIENT, n, float(a.ppm), lines, a.log, a.latency_us)
     print(f"jack-late: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")
     return 1 if g.failed else 0
