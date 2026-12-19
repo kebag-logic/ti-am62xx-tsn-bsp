@@ -38,19 +38,21 @@ The host queue is the one received frames take toward the CPU, for untagged cont
 
 CPU service priorities:
 
-- The table gives every SCHED_FIFO NAPI priority. Every NAPI thread runs on CPU 0.
+- The table gives every SCHED_FIFO NAPI priority. With the loops every NAPI thread runs on CPU 0.
 - Class A does not wait for them while it streams: the [two loops](#the-two-loops) on CPUs 3 and 2 poll its queues themselves.
 - The talker loop's own RX flow, 3, is at class A's 68 too. Its NAPI also serves class A's TX channel while the loops run.
-- When the loops do not run, class A goes through its NAPI threads, at the priorities release 4.0.3 ships:
-  - The TX thread (`AVB_NAPI_A_TX_PRIO`, 71) is above milan-talker (70).
-  - The RX thread (68) is below milan-listener (69).
+- When the loops do not run, class A goes through its NAPI threads, at the priorities release 4.0.3 ships, each on the CPU of the program it serves:
+  - The TX thread (`AVB_NAPI_A_TX_PRIO`, 71) is above milan-talker (70), on CPU 3.
+  - The RX thread (68) is below milan-listener (69), on CPU 2.
   - Every priority is 0 to 99 in plain digits. `+70` or `070` in `AVB_MEDIAD_PRIO` starts no AVB stack, and `milan-mediad` refuses it too.
   - `avb-irq.sh check` fails when the running talker is not on the side of the TX thread that `avb.env` puts it.
 - Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1 and 0, bulk and spare.
 - TX channel 0 also carries ATDECC and MAAP, so its thread stays SCHED_FIFO 38.
 - So best effort shares CPU 0 with logins and the bulk cgroup instead of holding it.
 - The usb0 relay threads stay at SCHED_FIFO 20 (`AVB_RELAY_PRIO`).
-- Every SCHED_FIFO NAPI thread on CPU 0 has a priority of its own. The media application uses 70/69; USB controller interrupts use 62.
+- Every class's NAPI threads on CPU 0 have priorities no other class has.
+- With the loops, class A's two RX threads share 68.
+- The media application uses 70/69; USB controller interrupts use 62.
 
 ### The two loops
 
@@ -70,9 +72,11 @@ CPU service priorities:
 
 When a loop stops polling for 2 ms, the NAPI threads on CPU 0 take its queues until it is back.
 
-When a start-up check fails, `milan-mediad` runs its threads instead, on the same CPUs, and logs why to `/var/log/messages`.
+When a start-up check fails, `milan-mediad` logs why to `/var/log/messages` and starts again with its threads, on the same CPUs.
 
-This fallback sends and receives class A as 4.0.3 does, with its priorities.
+- `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
+- The loops stay off until the next `S95avb restart` or boot, which tries them again.
+- `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
 
 How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 

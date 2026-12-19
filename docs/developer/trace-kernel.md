@@ -36,13 +36,13 @@ The bundle carries the same `VERSION` and USB `bcdDevice` as its base ([Versioni
 | Histogram triggers, synthetic events | latency histograms and triggers on them |
 | `osnoise`, `timerlat` | what else a CPU runs, and a timer thread's wakeup latency per CPU |
 | Stack traces | an event's kernel stack (`stacktrace` trigger) |
+| Uprobes, BPF on events | on by the kernel's defaults once tracing is; nothing here uses them |
 
 ## What it leaves out, and why
 
 | Item | Why |
 |---|---|
 | `irqsoff`, `preemptoff` tracers | they hook every interrupt and preemption toggle, a cost on `PREEMPT_RT` even with no tracer running |
-| Uprobes, BPF on events | uprobes hook every mmap and fork; nothing here needs them |
 | Wakeup, hardware-latency and stack tracers, syscall events | not needed for the hold search |
 
 ## Cost with no tracer running
@@ -61,7 +61,12 @@ Measure it before reading a trace: a run with tracing off must give the release'
 
 ## Read a panic after the reset
 
-The kernel keeps its last text in 1 MiB of DDR at `0x8e100000` (ramoops), which a warm reset does not clear. A power cut loses it.
+The kernel keeps its last text in 1 MiB of DDR (ramoops), which a warm reset does not clear. A power cut loses it.
+
+| Board | Address | Panic records | Console | User notes | Function trace |
+|---|---|---|---|---|---|
+| PocketBeagle 2 | `0x8e100000` | 8 of 64 KiB | 256 KiB | 128 KiB | 128 KiB |
+| SK-AM62B-P1 | `0x9ca00000` (its own device tree's) | 30 of 32 KiB | 32 KiB | 32 KiB | none |
 
 ```sh
 mountpoint -q /sys/fs/pstore || mount -t pstore pstore /sys/fs/pstore
@@ -71,13 +76,13 @@ cp /sys/fs/pstore/* /data/
 
 | File | Content |
 |---|---|
-| `dmesg-ramoops-N` | the kernel log up to a panic or oops, newest 64 KiB |
+| `dmesg-ramoops-N` | the kernel log up to a panic or oops, the newest record's worth |
 | `console-ramoops-0` | the console of the boot before, also after a watchdog reset |
 | `pmsg-ramoops-0` | what user space wrote to `/dev/pmsg0` |
-| `ftrace-ramoops-0` | the last functions, if `/sys/kernel/debug/pstore/record_ftrace` was `1` |
+| `ftrace-ramoops-0` | PocketBeagle 2 only: the last functions, if `/sys/kernel/debug/pstore/record_ftrace` was `1` |
 
 - Read it in the first boot after the reset, in a slot that has this kernel: another image uses that RAM as ordinary memory.
-- Copy the files first. Deleting a `dmesg` file frees its record; with all 8 in use, the next panic overwrites one.
+- Copy the files first. Deleting a `dmesg` file frees its record; with all records in use, the next panic overwrites one.
 
 ## References
 

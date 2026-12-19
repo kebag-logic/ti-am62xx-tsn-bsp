@@ -19,10 +19,13 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 
 ### Audio and streams
 
-- The talker runs in a loop of its own on CPU 3, the listener on CPU 2. Both poll their Ethernet queue and never sleep while streaming ([the two loops](docs/traffic-priority.md#the-two-loops)).
-- USB audio and its interrupt are on CPU 1, everything else on CPU 0.
+- The talker runs in a loop of its own on CPU 3, the listener on CPU 2.
+- Both poll their Ethernet queue and never sleep while streaming ([the two loops](docs/traffic-priority.md#the-two-loops)).
+- USB audio and its interrupt are on CPU 1, and so is the SK-AM62B-P1's headphone playout. The talker reads its microphone. The rest is on CPU 0.
 - CPUs 1 to 3 do not rest while the AVB stack runs, so the board runs warmer.
-- If a loop cannot start, the daemon runs the threads of 4.0.3 with their priorities and logs why. `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition selects them.
+- If a loop cannot start, the daemon logs why and runs threads instead, with the priorities of 4.0.3.
+- `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition runs the threads without trying the loops.
+- An Ethernet port taken down and up again no longer needs a restart of the audio daemon for the loops: they keep their queues.
 - The loopback is between the AVB streams: a controller maps any received stream channel onto "Loopback In", and "Loopback Out" onto any sent one ([guide](docs/avb-loopback.md)).
 - USB is 32 × 32 again: input channels 33 and 34, "Loopback 01" and "Loopback 02", are gone ([USB audio names](docs/usb-names.md)).
 - The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.

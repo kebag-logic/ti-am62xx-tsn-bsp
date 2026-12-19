@@ -5,7 +5,7 @@
 
 # Usage: S97milan-obs {start|stop|restart|status}.
 # The outside observer: PRU0 and PRU1 sample the cores' interrupt state and
-# and USB/audio. The persistent diagnostics setting selects all probes.
+# USB/audio. The persistent diagnostics setting selects all probes.
 # The task publisher needs perf events, which only a KL_DEVELOPER=1 kernel has.
 DEFAULTS=${MILAN_OBS_DEFAULTS:-/etc/milan-obs/milan-obs.env}
 BIN=${MILAN_OBS_BIN:-/usr/sbin/milan-obs}

@@ -311,7 +311,7 @@ CONFIG_K3_THERMAL=y
 
 # --- Remote cores -------------------------------------------------------------
 # Modules: the M4F and both PRUs run the DIAG observer (milan-obs).
-# The PRUs' drivers (PRU_REMOTEPROC, selected by TI_PRUSS) wait for milan-obs.
+# The PRUs' drivers (PRU_REMOTEPROC, which defaults to TI_PRUSS) wait for milan-obs.
 # The M4F's would load a firmware at boot that no release has, so
 # /etc/modprobe.d/milan-m4f.conf blacklists it and rcS loads it when DIAG is on.
 CONFIG_OMAP2PLUS_MBOX=y
