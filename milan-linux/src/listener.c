@@ -12,6 +12,7 @@
 #include <linux/if_packet.h>
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/eventfd.h>
@@ -22,11 +23,18 @@
 
 #include "aaf.h"
 #include "crf_rx.h"
+#include "loop.h"
+#include "loop_prefetch.h"
 #include "thread_best_effort.h"
 #include "xsk.h"
 
+// a pass's phases in milan-mediad -Z (loop_prof.h): the counter read, the RX flow's NAPI poll, the packet socket,
+// the AF_XDP ring's PDUs, the CRF input, the drain and interruption checks
+static const char *const LISTENER_PHASES[PROF_PHASES] = {"pmu", "poll", "recv", "ring", "crf", "drain"};
+
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
 #define REPORT_NS 50000000              // the report, every 50 ms
+#define DROPS_POLLS 5u                  // -Z: the filter worker reads the socket's drops every so many polls, 50 ms
 #define MAX_CHANNELS 64u
 #define MAX_FRAMES 64u
 #define MAX_STREAM_CHANNELS 8u          // an AAF input's channels at most (its family, Milan v1.2 6.4)
@@ -52,7 +60,7 @@ struct input {
 	unsigned n_routes;
 	struct playout_route jack_routes[MILAN_DP_MAP_ROWS]; // and into the jack (listener_cfg jack)
 	unsigned n_jack;
-	// and into the loopback's line (listener_cfg loop): `out` the line's channel
+	// and into the loopback's line (listener_cfg loopback): `out` the line's channel
 	struct playout_route loop_routes[LOOPBACK_CLUSTERS];
 	unsigned n_loop;
 	struct state *owner;            // the thread's state, which knows who feeds the line
@@ -173,7 +181,7 @@ static bool loop_routed(const struct input *in, unsigned k, unsigned channel)
 // every batch of PDUs.
 static void loop_sources(const struct listener *ls, struct state *st)
 {
-	if (ls->cfg.loop == NULL) {
+	if (ls->cfg.loopback == NULL) {
 		return;
 	}
 	for (unsigned k = 0; k < LOOPBACK_CLUSTERS; ++k) {
@@ -183,7 +191,7 @@ static void loop_sources(const struct listener *ls, struct state *st)
 		}
 		const struct input *in = &st->in[s->input];
 		if (!in->rep.locked || in->rep.media_locked != s->lock || !loop_routed(in, k, s->channel)) {
-			loopback_cut(ls->cfg.loop, k);
+			loopback_cut(ls->cfg.loopback, k);
 			s->fed = false;
 		}
 	}
@@ -218,10 +226,10 @@ static void loop_write(const struct listener *ls, struct state *st, struct input
 		}
 		const unsigned channel = in->loop_routes[r].channel;
 		if (!s->fed || s->lock != in->rep.media_locked || s->channel != channel) {
-			loopback_cut(ls->cfg.loop, k);
+			loopback_cut(ls->cfg.loopback, k);
 			*s = (struct loop_source){true, self, channel, in->rep.media_locked};
 		}
-		loopback_write(ls->cfg.loop, k, f, &samples[channel], ch, frames);
+		loopback_write(ls->cfg.loopback, k, f, &samples[channel], ch, frames);
 	}
 }
 
@@ -328,9 +336,15 @@ static void membership(int fd, int ifindex, uint64_t mac, bool add)
 // only a binding's membership and filter (docs/traffic-priority.md).
 // A snapshot always contains every still-listening destination, so applying
 // an older snapshot can delay only an input whose binding is changing.
+// With milan-mediad -Z (poll_ms) the receive thread wakes nobody (loop.h): the
+// worker looks at `seq` on its own timer, and reads the AF_XDP socket's drops,
+// a system call, in the receive thread's place.
 struct listener_filter {
 	pthread_t thread;
-	int wake;
+	int wake;                       // a post (poll_ms 0), or the stop
+	unsigned poll_ms;
+	struct xsk *_Atomic xs;         // with poll_ms: the socket whose drops it reads, closed after the worker's end
+	atomic_ullong drops;            // the latest
 	atomic_int fd;
 	int ifindex;
 	atomic_bool stop;
@@ -350,15 +364,24 @@ static void *filter_main(void *arg)
 {
 	struct listener_filter *f = arg;
 	uint64_t old[MILAN_MEDIA_MAX_AAF];
-	unsigned nold = 0;
+	unsigned nold = 0, applied = 0, polls = 0;
 	thread_make_best_effort("milan-rx-filter");
 	for (;;) {
+		struct pollfd w = {.fd = f->wake, .events = POLLIN};
+		int woken = poll(&w, 1, f->poll_ms != 0u ? (int)f->poll_ms : -1);
 		eventfd_t value;
-		if (eventfd_read(f->wake, &value) != 0) {
+		if (woken < 0 || (woken > 0 && eventfd_read(f->wake, &value) != 0)) {
 			if (errno == EINTR) continue;
 			return NULL;
 		}
 		if (atomic_load(&f->stop)) return NULL;
+		if (f->poll_ms != 0u) {
+			const struct xsk *xs = atomic_load_explicit(&f->xs, memory_order_acquire);
+			if (xs != NULL && polls++ % DROPS_POLLS == 0u) {
+				atomic_store_explicit(&f->drops, xsk_rx_drops(xs), memory_order_relaxed);
+			}
+			if (atomic_load_explicit(&f->seq, memory_order_acquire) == applied) continue;
+		}
 		uint64_t macs[MILAN_MEDIA_MAX_AAF];
 		unsigned n, seq;
 		for (;;) {
@@ -373,6 +396,7 @@ static void *filter_main(void *arg)
 		}
 		int fd = atomic_load(&f->fd);
 		if (fd < 0) continue;
+		applied = seq;
 		for (unsigned i = 0; i < n; i++) {
 			if (!has_mac(old, nold, macs[i])) membership(fd, f->ifindex, macs[i], true);
 		}
@@ -390,6 +414,7 @@ static int filter_start(struct listener *ls)
 	struct listener_filter *f = calloc(1, sizeof *f);
 	if (f == NULL) return ENOMEM;
 	atomic_init(&f->fd, -1);
+	f->poll_ms = ls->cfg.loop != NULL ? LOOP_FILTER_POLL_MS : 0u;
 	f->wake = eventfd(0, EFD_CLOEXEC);
 	if (f->wake < 0) {
 		int rc = errno;
@@ -436,7 +461,9 @@ static void filter_post(struct listener *ls, const struct state *st)
 		             ? st->in[i].dest_mac : 0);
 	}
 	atomic_fetch_add(&f->seq, 1);
-	(void)eventfd_write(f->wake, 1);
+	if (f->poll_ms == 0u) {
+		(void)eventfd_write(f->wake, 1);
+	}
 }
 
 // An input listens (+1) or no longer does (-1): the playout runs while any
@@ -477,7 +504,7 @@ static void add_route(struct input *in, unsigned channel, unsigned out)
 // plays into its own run, as the model's default map does. With the jack
 // (listener_cfg jack), a row of its port naming cluster c past the run plays
 // into the jack's channel c - channels[port] instead; the default map has no
-// such row. With the loopback (listener_cfg loop), a row of any port naming
+// such row. With the loopback (listener_cfg loopback), a row of any port naming
 // one of the port's last LOOPBACK_CLUSTERS clusters, past its run, plays into
 // the loopback's line instead: the port's count of clusters is the datapath
 // block's (milan_dp_map clusters), so the jack's clusters before them keep
@@ -506,7 +533,7 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 		const struct milan_dp_map *m = &dp->input_maps[p];
 		// the loopback's clusters of this port, its last ones; none (past every
 		// cluster) on a model whose port has only its run
-		const unsigned loop_first = c->loop != NULL && m->clusters >= c->channels[p] + LOOPBACK_CLUSTERS
+		const unsigned loop_first = c->loopback != NULL && m->clusters >= c->channels[p] + LOOPBACK_CLUSTERS
 						    ? m->clusters - LOOPBACK_CLUSTERS : UINT16_MAX + 1u;
 		for (unsigned r = 0; r < m->count && r < MILAN_DP_MAP_ROWS; ++r) {
 			const struct milan_dp_mapping *x = &m->rows[r];
@@ -527,7 +554,7 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 		}
 	}
 	unsigned sel[LOOPBACK_CLUSTERS] = {LOOPBACK_NONE, LOOPBACK_NONE};
-	if (c->loop != NULL) {
+	if (c->loopback != NULL) {
 		loopback_select(dp, n, c->channels, sel);
 		for (unsigned k = 0; k < LOOPBACK_CLUSTERS; ++k) {
 			if (sel[k] != LOOPBACK_NONE) {
@@ -541,8 +568,8 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 	// before the talker may read it under the new selection (loopback.h) and
 	// before milan-ctrld sees the change applied (map_seq)
 	loop_sources(ls, st);
-	if (c->loop != NULL) {
-		loopback_applied(c->loop, sel);
+	if (c->loopback != NULL) {
+		loopback_applied(c->loopback, sel);
 	}
 	atomic_store(&ls->map_seq, dp->map_seq);
 }
@@ -802,7 +829,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's
 		(void)playout_write_routed(c->jack, f, in->jack_routes, in->n_jack, ch, samples, (unsigned)frames);
 	}
-	if (c->loop != NULL && in->n_loop > 0 && rep->locked) {
+	if (c->loopback != NULL && in->n_loop > 0 && rep->locked) {
 		loop_write(ls, in->owner, in, f, samples, ch, (unsigned)frames);
 	}
 	if (w < 0) {
@@ -975,6 +1002,45 @@ static void interruptions(struct listener *ls, struct state *st, int64_t now)
 	}
 }
 
+// -Z: the CRF input's step, inline, while the main thread leaves it here (loop.h crf_inline, crf_busy)
+static void crf_inline_step(const struct listener_cfg *c)
+{
+	if (c->loop == NULL || c->crf == NULL) {
+		return;
+	}
+	atomic_store(&c->loop->crf_busy, true);
+	if (atomic_load(&c->loop->crf_inline)) {
+		crf_rx_step(c->crf);
+	}
+	atomic_store(&c->loop->crf_busy, false);
+}
+
+// -Z, the prefetch: the lines the tick's pass will touch. The RX ring's next descriptors and, of the frames already
+// handed over, their headers (xsk_rx_lines: no buffer the device may still write); each input's state and the
+// playout rings' rows its next PDU writes; the CRF input's state (loop_prefetch.h)
+#define PF_RX_HEAD 128u                 // an AAF PDU's headers and its first samples
+static void prefetch_tick(const struct listener *ls, const struct state *st, const struct xsk *xs, struct pf_set *ps)
+{
+	const struct listener_cfg *c = &ls->cfg;
+	xsk_rx_lines(xs, c->n_streams + 1u, PF_RX_HEAD, ps);
+	for (unsigned i = 0; i < c->n_streams; ++i) {
+		const struct input *in = &st->in[i];
+		if (in->state == L_NONE) {
+			continue;
+		}
+		pf_add(ps, in, sizeof *in, true);
+		if (in->state == L_RUNNING) {
+			playout_lines(c->out, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			if (c->jack != NULL && in->n_jack > 0u) {
+				playout_lines(c->jack, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			}
+		}
+	}
+	if (c->loop != NULL && atomic_load_explicit(&c->loop->crf_inline, memory_order_relaxed)) {
+		crf_rx_lines(c->crf, ps);
+	}
+}
+
 static void *listener_main(void *arg)
 {
 	struct listener *ls = arg;
@@ -1028,6 +1094,12 @@ static void *listener_main(void *arg)
 		}
 		live_update(ls, &st);
 	}
+	ls->xs = xs;
+	if (c->loop != NULL) {
+		atomic_store_explicit(&ls->filter->xs, xs, memory_order_release);
+		c->loop->prof.names = LISTENER_PHASES;
+		loop_publish(c->loop, xs);
+	}
 	struct timespec tick;
 	media_tick_align(&tick, 0);
 
@@ -1055,7 +1127,8 @@ static void *listener_main(void *arg)
 		if (now >= next_report || next_report - now > REPORT_NS) {
 			next_report = now + REPORT_NS;
 			if (xs != NULL) {
-				uint64_t drops = xsk_rx_drops(xs);
+				uint64_t drops = c->loop == NULL ? xsk_rx_drops(xs)
+								 : atomic_load_explicit(&ls->filter->drops, memory_order_relaxed);
 				for (unsigned i = 0; i < c->n_streams; ++i) {
 					st.in[i].rep.xsk_drops = drops;
 				}
@@ -1078,15 +1151,45 @@ static void *listener_main(void *arg)
 				tick.tv_nsec -= 1000000000;
 				tick.tv_sec++;
 			}
-			clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &tick, NULL);
+			// milan-mediad -Z: the thread owns its core and spins to the tick instead (loop.h)
+			bool on = loop_follow(c->loop, xs);
+			if (on) {
+				int64_t due = ts_ns(&tick);
+				struct loop_prof *pq = &c->loop->prof;
+				if (prof_pf_due(pq, due - milan_mono_ns())) {
+					// in the spin, once: what the tick's pass will touch (loop_prefetch.h)
+					struct prof_pf pm;
+					prof_pf_begin(pq, &pm);
+					struct pf_set ps;
+					pf_reset(&ps);
+					prefetch_tick(ls, &st, xs, &ps);
+					pf_touch(&ps);
+					prof_pf_end(pq, &pm, ps.lines);
+				}
+				while (milan_mono_ns() < due) {
+				}
+			} else {
+				clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &tick, NULL);
+			}
 			struct timespec m;
 			clock_gettime(CLOCK_MONOTONIC, &m);
-			if (ts_ns(&m) - ts_ns(&tick) > 10 * (int64_t)TICK_NS) {
+			int64_t work0 = ts_ns(&m);
+			// the pass's phases and counters in busy mode (loop_prof.h), LISTENER_PHASES: NULL otherwise, a no-op
+			struct loop_prof *pf = on ? &c->loop->prof : NULL;
+			prof_begin(pf);
+			int64_t late = work0 - ts_ns(&tick);    // after the tick
+			if (late > 10 * (int64_t)TICK_NS) {
 				media_tick_align(&tick, 0);
 			}
 			// every PDU in the ring now is written below: the playout waits
 			// for them (playout_drained)
 			int64_t drain = gptp_now(c->clk);
+			prof_when(pf, drain, late);
+			if (on) {
+				// the poll: RX flow's NAPI, in this call, into the ring, and the fill ring refilled
+				xsk_rx_poll(xs);
+			}
+			prof_mark(pf);  // "poll": the RX flow's NAPI
 			// what the steering program passed (a PDU of an input's stream in
 			// another subtype), before the ring: it came before the ring's next
 			// PDUs of that stream, and the sequence is judged in that order
@@ -1094,6 +1197,7 @@ static void *listener_main(void *arg)
 			while ((got = recv(fd, frame[0], FRAME_BYTES, MSG_DONTWAIT)) > 0) {
 				dispatch(ls, &st, frame[0], (size_t)got, gptp_now(c->clk), false);
 			}
+			prof_mark(pf);  // "recv": the packet socket
 			const uint8_t *f[64];
 			size_t l[64];
 			unsigned n;
@@ -1105,8 +1209,15 @@ static void *listener_main(void *arg)
 				}
 				xsk_rx_release(xs, n);
 			} while (n == 64);
+			prof_mark(pf);  // "ring": the AF_XDP ring's PDUs
+			crf_inline_step(c);
+			prof_mark(pf);  // "crf"
 			drained(c, drain);
 			interruptions(ls, &st, now);
+			if (on) {
+				loop_work(c->loop, milan_mono_ns() - work0);
+			}
+			prof_end(pf);   // "drain"
 			continue;
 		}
 
@@ -1134,6 +1245,7 @@ static void *listener_main(void *arg)
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
 		}
+		crf_inline_step(c);
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
 	}
@@ -1143,7 +1255,6 @@ static void *listener_main(void *arg)
 		}
 	}
 	drained(c, 0);
-	xsk_close(xs);
 	return NULL;
 }
 
@@ -1193,4 +1304,6 @@ void listener_stop(struct listener *ls)
 	atomic_store(&ls->stop, true);
 	pthread_join(ls->thread, NULL);
 	filter_stop(ls);
+	xsk_close(ls->xs);              // after the worker, which reads its drops
+	ls->xs = NULL;
 }

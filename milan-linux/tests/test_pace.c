@@ -12,7 +12,8 @@
 //   - a clock read's overshoot does not add up across thirty slots;
 //   - a catch-up's lag closes although its waits end late: a first wake 2 ms late, at 1 Gb/s with every sleep
 //     30 us late, and at 10 Gb/s with every tenth 40 us late. Marking every late wait's end kept every overshoot,
-//     and that lag did not close (the microphone input then took it for frames in excess).
+//     and that lag did not close (the microphone input then took it for frames in excess);
+//   - pace_spin, and a slot told to spin, never sleep, end no sooner than their time, and keep the same schedule.
 
 #include <errno.h>
 #include <stdint.h>
@@ -145,11 +146,11 @@ static void already_past(void)
 	for (int64_t past = 500; past <= 5000; past += 4500) {
 		reset(7000000000, 50);
 		struct pace p = {0};
-		(void)pace_slot(&p, spacing);
+		(void)pace_slot(&p, spacing, false);
 		int64_t m0 = p.mark;
 		now_ns = m0 + spacing + past;
 		int64_t found = now_ns;
-		int64_t at = pace_slot(&p, spacing);
+		int64_t at = pace_slot(&p, spacing, false);
 		CHECK(at == found && p.mark == found, "past %lld: went %lld, mark %lld, expected both %lld", (long long)past,
 		      (long long)at, (long long)p.mark, (long long)found);
 		CHECK(sleeps == 0, "past %lld: sleeps %d, expected 0", (long long)past, sleeps);
@@ -184,7 +185,7 @@ static void late_sleep(int64_t latency)
 			late_at = i;
 		}
 		int s0 = sleeps;
-		sends[i] = pace_slot(&p, GAP);
+		sends[i] = pace_slot(&p, GAP, false);
 		if (late_at == i && sleeps == s0) {
 			sleep_late_ns = 0;   // no sleep took it
 			late_at = -1;
@@ -209,10 +210,10 @@ static void read_overshoot(void)
 {
 	reset(3000000000, 800);
 	struct pace p = {0};
-	(void)pace_slot(&p, 112824);
+	(void)pace_slot(&p, 112824, false);
 	int64_t m0 = p.mark;
 	for (int i = 1; i <= 30; i++) {
-		(void)pace_slot(&p, 112824);
+		(void)pace_slot(&p, 112824, false);
 		CHECK(p.mark == m0 + (int64_t)i * 112824, "i %d: mark %lld, expected %lld", i, (long long)p.mark,
 		      (long long)(m0 + (int64_t)i * 112824));
 	}
@@ -236,7 +237,7 @@ static void catch_up(int64_t pace, int every, int64_t latency, int slots, int64_
 		if (i % every == 0) {
 			sleep_late_ns = latency;
 		}
-		int64_t at = pace_slot(&p, SLOT - pace);
+		int64_t at = pace_slot(&p, SLOT - pace, false);
 		sleep_late_ns = 0;
 		lag = at - wake;
 		if (i >= slots - 100 && lag > worst_end) {
@@ -246,6 +247,32 @@ static void catch_up(int64_t pace, int every, int64_t latency, int slots, int64_
 	CHECK(worst_end <= want_lag, "pace %lld, every %d waits %lld ns late: lag over the last 100 of %d slots up to "
 	      "%lld ns, expected at most %lld", (long long)pace, every, (long long)latency, slots, (long long)worst_end,
 	      (long long)want_lag);
+}
+
+// Case 8: pace_spin, and the slots of a thread that owns its core (milan-mediad -Z): never a sleep, however far the
+// wait; the slots' times and marks are those of case 6, a read's overshoot not added up.
+static void spin_only(void)
+{
+	reset(1000000000, 700);
+	int64_t e = now_ns + 500000;
+	int64_t at = pace_spin(e);
+	CHECK(at >= e && at < e + 700, "ended %lld, expected %lld to %lld", (long long)at, (long long)e,
+	      (long long)(e + 699));
+	e = now_ns - 3000;
+	int64_t found = now_ns;
+	at = pace_spin(e);
+	CHECK(at == found, "entered past its time: ended %lld, expected %lld", (long long)at, (long long)found);
+	struct pace p = {0};
+	(void)pace_slot(&p, 112824, true);
+	int64_t m0 = p.mark;
+	for (int i = 1; i <= 30; i++) {
+		at = pace_slot(&p, 112824, true);
+		CHECK(at >= m0 + (int64_t)i * 112824, "i %d: went %lld, before its time %lld", i, (long long)at,
+		      (long long)(m0 + (int64_t)i * 112824));
+		CHECK(p.mark == m0 + (int64_t)i * 112824, "i %d: mark %lld, expected %lld", i, (long long)p.mark,
+		      (long long)(m0 + (int64_t)i * 112824));
+	}
+	CHECK(sleeps == 0, "sleeps %d, expected 0", sleeps);
 }
 
 int main(void)
@@ -260,6 +287,7 @@ int main(void)
 	read_overshoot();
 	catch_up(12176, 1, 30000, 1000, 2 * WORK2);
 	catch_up(1217, 10, 40000, 4000, 2 * WORK2);
+	spin_only();
 	if (failures != 0) {
 		printf("test_pace: %d FAILED\n", failures);
 		return 1;

@@ -26,6 +26,15 @@ int64_t pace_wait(int64_t until)
 	return now;
 }
 
+int64_t pace_spin(int64_t until)
+{
+	int64_t now = milan_mono_ns();
+	while (now < until) {
+		now = milan_mono_ns();
+	}
+	return now;
+}
+
 static void sent(struct pace *p, int64_t at)
 {
 	p->sent[p->next] = at;
@@ -35,7 +44,7 @@ static void sent(struct pace *p, int64_t at)
 	}
 }
 
-int64_t pace_slot(struct pace *p, int64_t spacing)
+int64_t pace_slot(struct pace *p, int64_t spacing, bool spin)
 {
 	int64_t now = milan_mono_ns();
 	if (spacing <= 0 || p->mark == 0) {
@@ -53,7 +62,7 @@ int64_t pace_slot(struct pace *p, int64_t spacing)
 	if (now < earliest) {
 		// the schedule moves on by the spacing, whatever held this slot up to
 		// PACE_SHORT_NS later; past that, the schedule keeps the rest
-		now = pace_wait(earliest);
+		now = spin ? pace_spin(earliest) : pace_wait(earliest);
 		p->mark = now - PACE_SHORT_NS > scheduled ? now - PACE_SHORT_NS : scheduled;
 	} else {
 		p->mark = now;

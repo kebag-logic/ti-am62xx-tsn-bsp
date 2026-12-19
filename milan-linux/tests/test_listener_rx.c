@@ -968,7 +968,7 @@ static void test_loop_moved(void)
 		check("the loopback's line", 0, "ENOMEM");
 		return;
 	}
-	ls.cfg.loop = &line;
+	ls.cfg.loopback = &line;
 	loopback_inputs(&line, 1, runs); // as milan-mediad sets it
 	st.in[0].owner = &st;           // as listener_main sets it
 	// STREAM_PORT_INPUT 0 with 10 clusters: its stream's 8, then Loopback In 01 and 02
@@ -1014,7 +1014,7 @@ static void test_loop_moved(void)
 		 (unsigned long long)n1.cuts[1]);
 	check("moved to channel 3 of the same stream: nothing of channel 2 is read after the move, channel 3 follows",
 	      moved && stale == 0u && of3 > 96u && other == 0u && n1.cuts[1] > n0.cuts[1], d);
-	ls.cfg.loop = NULL;
+	ls.cfg.loopback = NULL;
 	loopback_close(&line);
 }
 
@@ -1038,7 +1038,7 @@ static bool loop_rig(bool first)
 		check("the loopback's line", 0, "ENOMEM");
 		return false;
 	}
-	ls.cfg.loop = &rig_line;
+	ls.cfg.loopback = &rig_line;
 	loopback_inputs(&rig_line, 2, runs);    // as milan-mediad sets it
 	st.in[0].owner = st.in[1].owner = &st;  // as listener_main sets them
 	dpb.n_ports = 2;
@@ -1239,7 +1239,7 @@ static void test_loop_cut(void)
 			      pdus > 0u && n1.frames[0] == n0.frames[0] + 6u * pdus && of > 96u && other == 0u, d);
 		}
 	}
-	ls.cfg.loop = NULL;
+	ls.cfg.loopback = NULL;
 	loopback_close(&rig_line);
 }
 
@@ -1332,7 +1332,7 @@ static void test_loop_agree(void)
 			check(what, one && cut && other == 0u && of2 > 96u && other2 == 0u, d);
 		}
 	}
-	ls.cfg.loop = NULL;
+	ls.cfg.loopback = NULL;
 	loopback_close(&rig_line);
 }
 

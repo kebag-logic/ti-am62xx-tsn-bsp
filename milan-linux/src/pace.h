@@ -32,6 +32,7 @@
 #ifndef MILAN_PACE_H
 #define MILAN_PACE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define PACE_SPIN_NS 20000              // the last stretch of a wait, spun: about a sleep's own overshoot
@@ -50,11 +51,17 @@ struct pace {
 // before `until`.
 int64_t pace_wait(int64_t until);
 
+// pace_wait() spun all the way, never slept: for a thread that owns its core
+// and polls its queue's NAPI itself (talker.h cfg.loop), so nothing waits for
+// the CPU it holds.
+int64_t pace_spin(int64_t until);
+
 // A slot's wait: its PDUs go no sooner than `spacing` after the last slot's
 // mark, nor sooner than PACE_WINDOW spacings less PACE_LATE_NS after when the
 // PDUs PACE_WINDOW slots before could go. Returns when they can go. A spacing
 // of 0 or less, or no slot before: no wait, the slot's mark is now. A skip or
 // a rebase of the talker keeps it: the monotonic clock moves with neither.
-int64_t pace_slot(struct pace *p, int64_t spacing);
+// `spin`: the wait is pace_spin()'s, else pace_wait()'s.
+int64_t pace_slot(struct pace *p, int64_t spacing, bool spin);
 
 #endif // MILAN_PACE_H

@@ -20,6 +20,20 @@
 #                 stream-port loopback, Loopback In to Loopback Out as a
 #                 controller maps them (docs/avb-loopback.md)
 #
+# AVB_LOOPS (1: on, as avb.env ships it on the PocketBeagle 2 and the SK; empty
+# or 0: off) runs milan-mediad with -Z: the talker and the listener as
+# run-to-completion loops on AVB_RT_CPU and AVB_RX_CPU (src/loop.h). When a
+# start-up check fails, milan-mediad runs its threads instead and logs why.
+# Each loop writes every pass longer than AVB_LOOP_SLOW_US (empty: 60) with its
+# phases and PMU counts to /run/avb/loop-slow.log (src/loop_prof.h). The counts
+# need a developer kernel with sysctl kernel.perf_user_access=1; without it, or
+# with AVB_LOOP_PROF=0 (empty: on), the passes are timed only.
+# While a loop spins for its slot it prefetches what the slot's pass will touch
+# (src/loop_prefetch.h), when AVB_LOOP_PREFETCH_MIN_US (empty: 20) or more of
+# the spin is left; AVB_LOOP_PREFETCH=0 turns that off (empty: on).
+# AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
+# that CPU polls the whole interface (a prototype, src/rtc_poll.h).
+#
 # AVB_SRP_DOMAIN=none runs milan-ctrld with -n, for a direct link to a peer
 # without SRP: a settled listener does not wait for a talker registration that
 # cannot come, and a talker sends without a registered Listener.
@@ -56,6 +70,9 @@ QUEUE=${AVB_PLAYOUT_QUEUE_NS:-500000}
 # no input writes a frame the playout takes within this; 20833 is one frame
 GUARD=${AVB_PLAYOUT_GUARD_NS:-20833}
 XSK=${AVB_XSK-3,2}
+RTCPOLL=${AVB_RTC_POLL_CPU:-}
+LOOPS=${AVB_LOOPS:-}
+[ "$LOOPS" != 0 ] || LOOPS=
 ENTITY=${AVB_ENTITY_CONF:-/etc/milan/entity.conf}
 PTO=${AVB_PTO_NS:-2000000}
 LEVEL=${AVB_TALKER_LEVEL:-48}
@@ -250,6 +267,30 @@ start() {
 	if [ -n "$XSK" ]; then
 		xsk="-x $XSK"
 	fi
+	rtc=
+	if [ -n "$RTCPOLL" ]; then
+		rtc="-Y $RTCPOLL"
+	fi
+	if [ -n "$LOOPS" ]; then
+		if [ -n "$RTCPOLL" ]; then
+			echo "milan-bridge: AVB_LOOPS and AVB_RTC_POLL_CPU exclude each other: the loops are off" >&2
+		else
+			rtc="-Z"
+			# avb.env's settings of the loops, which milan-mediad reads from its environment
+			if [ -n "${AVB_LOOP_SLOW_US:-}" ]; then
+				export AVB_LOOP_SLOW_US
+			fi
+			if [ -n "${AVB_LOOP_PROF:-}" ]; then
+				export AVB_LOOP_PROF
+			fi
+			if [ -n "${AVB_LOOP_PREFETCH:-}" ]; then
+				export AVB_LOOP_PREFETCH
+			fi
+			if [ -n "${AVB_LOOP_PREFETCH_MIN_US:-}" ]; then
+				export AVB_LOOP_PREFETCH_MIN_US
+			fi
+		fi
+	fi
 	jack=
 	if [ -n "$JACK_PCM" ]; then
 		if [ -n "$JACK_SETUP" ] && ! "$JACK_SETUP"; then
@@ -260,6 +301,7 @@ start() {
 	daemon milan-mediad \
 		-i "$IF" \
 		$xsk \
+		$rtc \
 		-D "hw:CARD=$CARD,DEV=0" \
 		-E "hw:CARD=$CARD,DEV=0" \
 		-C "hw:CARD=$CARD" \

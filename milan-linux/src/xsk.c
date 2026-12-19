@@ -5,6 +5,7 @@
 
 #define _GNU_SOURCE
 #include "xsk.h"
+#include "loop_prefetch.h"
 
 #include <errno.h>
 #include <linux/bpf.h>
@@ -23,6 +24,17 @@
 #ifndef SOL_XDP
 #define SOL_XDP 283
 #endif
+// asm-generic/socket.h; older C libraries lack the last three
+#ifndef SO_INCOMING_NAPI_ID
+#define SO_INCOMING_NAPI_ID 56
+#endif
+#ifndef SO_PREFER_BUSY_POLL
+#define SO_PREFER_BUSY_POLL 69
+#endif
+#ifndef SO_BUSY_POLL_BUDGET
+#define SO_BUSY_POLL_BUDGET 70
+#endif
+#define BUSY_BUDGET 64                  // one pass of the NAPI, its own NAPI_POLL_WEIGHT
 
 #define HUGE_BYTES (2u << 20)
 #define TX_CHUNKS 1024u                 // 2 MiB: 25 ms of 5 streams' PDUs at 8000/s
@@ -51,6 +63,7 @@ struct xsk {
 	bool rx;
 	bool zero_copy;
 	bool huge;
+	bool busy;                      // xsk_set_busy(): each call below is the queue's NAPI poll
 	uint8_t *umem;
 	size_t umem_len;
 	unsigned chunks;
@@ -61,6 +74,14 @@ struct xsk {
 	unsigned peeked;                // RX: frames handed out by the last peek
 	int map_fd, prog_fd, link_fd;
 };
+
+// rtc_poll.c's loop serves the zero-copy sockets' queues: no kicks (xsk.h)
+static bool polled;
+
+void xsk_set_polled(bool on)
+{
+	__atomic_store_n(&polled, on, __ATOMIC_RELEASE);
+}
 
 static int sys_bpf(int cmd, union bpf_attr *a)
 {
@@ -249,10 +270,76 @@ unsigned xsk_tx_send(struct xsk *x, const uint8_t *const *frames, const size_t *
 	// (XDP_USE_NEED_WAKEUP). A ring the driver left full, its wakeups refused while the port was down, would
 	// otherwise never be woken again: this call adds nothing to a full ring, and with nothing in flight the
 	// driver has no completion to poll for. The streams then stay silent (the board after eth0 down and up).
-	if (prod != cons && (!x->zero_copy || (__atomic_load_n(x->ring.flags, __ATOMIC_ACQUIRE) & XDP_RING_NEED_WAKEUP))) {
+	// In busy mode (xsk_set_busy) exactly one sendto per call, descriptors or not: it is the poll that
+	// reaps the last slot's completions and pushes this slot's descriptors, in this thread.
+	if (x->busy || (prod != cons && (!x->zero_copy || (!__atomic_load_n(&polled, __ATOMIC_RELAXED) &&
+					       (__atomic_load_n(x->ring.flags, __ATOMIC_ACQUIRE) & XDP_RING_NEED_WAKEUP))))) {
 		(void)sendto(x->fd, NULL, 0, MSG_DONTWAIT, NULL, 0);
 	}
 	return j;
+}
+
+void xsk_tx_lines(const struct xsk *x, const size_t *lens, unsigned n, struct pf_set *s)
+{
+	if (x == NULL || x->rx || n == 0u) {
+		return;
+	}
+	uint32_t prod = *x->ring.producer;
+	pf_add(s, x->ring.producer, sizeof(uint32_t), true);
+	pf_add(s, x->ring.consumer, sizeof(uint32_t), false);
+	pf_ring(s, x->ring.descs, sizeof(struct xdp_desc), x->ring.mask, prod, n, true);
+	// reap() pushes the completions onto the free stack, oldest first; the send pops the top: the last one first
+	uint32_t ccons = *x->comp.consumer;
+	uint32_t cprod = __atomic_load_n(x->comp.producer, __ATOMIC_ACQUIRE);
+	uint32_t done = cprod - ccons;
+	if (done > x->chunks - x->n_free) {
+		done = x->chunks - x->n_free;
+	}
+	pf_add(s, x->comp.producer, sizeof(uint32_t), false);
+	pf_add(s, x->comp.consumer, sizeof(uint32_t), true);
+	pf_ring(s, x->comp.descs, sizeof(uint64_t), x->comp.mask, ccons, done, false);
+	const uint64_t *c = x->comp.descs;
+	unsigned all = x->n_free + done;
+	unsigned m = n < all ? n : all;
+	if (m > done) {
+		pf_add(s, &x->free_chunks[x->n_free - (m - done)], sizeof(uint64_t) * (m - done), false);
+	}
+	for (unsigned j = 0; j < m; ++j) {
+		unsigned idx = all - 1u - j;
+		uint64_t a = idx >= x->n_free ? c[(ccons + (idx - x->n_free)) & x->comp.mask] & ~(uint64_t)(XSK_CHUNK - 1u)
+					       : x->free_chunks[idx];
+		if (a + XSK_CHUNK <= x->umem_len) {
+			pf_add(s, x->umem + a, lens[j] < XSK_CHUNK ? lens[j] : XSK_CHUNK, true);
+		}
+	}
+}
+
+void xsk_rx_lines(const struct xsk *x, unsigned n, size_t head, struct pf_set *s)
+{
+	if (x == NULL || !x->rx || n == 0u) {
+		return;
+	}
+	uint32_t cons = *x->ring.consumer;
+	pf_add(s, x->ring.consumer, sizeof(uint32_t), true);
+	pf_add(s, x->ring.producer, sizeof(uint32_t), false);
+	pf_ring(s, x->ring.descs, sizeof(struct xdp_desc), x->ring.mask, cons, n, false);
+	pf_add(s, x->fill.producer, sizeof(uint32_t), true);
+	pf_ring(s, x->fill.descs, sizeof(uint64_t), x->fill.mask, *x->fill.producer, n, true);
+	// the frames the kernel handed over: past its producer's store (release), synced for the CPU before it
+	uint32_t prod = __atomic_load_n(x->ring.producer, __ATOMIC_ACQUIRE);
+	const struct xdp_desc *d = x->ring.descs;
+	for (uint32_t k = cons; k != prod && k - cons < n; ++k) {
+		const struct xdp_desc *e = &d[k & x->ring.mask];
+		if (e->addr + e->len <= x->umem_len) {
+			pf_add(s, x->umem + e->addr, head < e->len ? head : e->len, false);
+		}
+	}
+}
+
+void xsk_tx_poll(struct xsk *x)
+{
+	reap(x);
+	(void)sendto(x->fd, NULL, 0, MSG_DONTWAIT, NULL, 0);
 }
 
 #define INSN(c, d, s_, o, i) ((struct bpf_insn){.code = (c), .dst_reg = (d), .src_reg = (s_), .off = (o), .imm = (i)})
@@ -382,9 +469,66 @@ void xsk_rx_release(struct xsk *x, unsigned n)
 	// (XDP_USE_NEED_WAKEUP: the driver sets the flag, a receive call wakes its NAPI) before it takes the buffers
 	// returned since. A flow that ran dry receives nothing, so it raises no interrupt that would refill it either:
 	// without the wakeup it stays dry, and the AAF inputs receive nothing again.
-	if (x->zero_copy && (__atomic_load_n(x->fill.flags, __ATOMIC_ACQUIRE) & XDP_RING_NEED_WAKEUP)) {
+	// In busy mode no kick: the next xsk_rx_poll() is the NAPI's poll, which takes the buffers.
+	if (x->zero_copy && !x->busy && !__atomic_load_n(&polled, __ATOMIC_RELAXED) &&
+	    (__atomic_load_n(x->fill.flags, __ATOMIC_ACQUIRE) & XDP_RING_NEED_WAKEUP)) {
 		(void)recvfrom(x->fd, NULL, 0, MSG_DONTWAIT, NULL, NULL);
 	}
+}
+
+void xsk_rx_poll(struct xsk *x)
+{
+	(void)recvfrom(x->fd, NULL, 0, MSG_DONTWAIT, NULL, NULL);
+}
+
+unsigned xsk_set_busy(struct xsk *x, bool on)
+{
+	int one = on ? 1 : 0, budget = BUSY_BUDGET;
+	unsigned id = 0;
+	socklen_t l = sizeof id;
+	if (x == NULL) {
+		errno = EINVAL;
+		return 0;
+	}
+	if (on && !x->zero_copy) {
+		// a copy-mode socket transmits in its kick, not in the NAPI's poll
+		errno = EOPNOTSUPP;
+		return 0;
+	}
+	x->busy = false;
+	if (!on) {
+		// sk_ll_usec 0 first: no call busy-polls from here on, whatever the preference
+		(void)setsockopt(x->fd, SOL_SOCKET, SO_BUSY_POLL, &one, sizeof one);
+		(void)setsockopt(x->fd, SOL_SOCKET, SO_PREFER_BUSY_POLL, &one, sizeof one);
+		return 0;
+	}
+	if (setsockopt(x->fd, SOL_SOCKET, SO_PREFER_BUSY_POLL, &one, sizeof one) != 0 ||
+	    setsockopt(x->fd, SOL_SOCKET, SO_BUSY_POLL_BUDGET, &budget, sizeof budget) != 0 ||
+	    setsockopt(x->fd, SOL_SOCKET, SO_BUSY_POLL, &one, sizeof one) != 0 ||
+	    getsockopt(x->fd, SOL_SOCKET, SO_INCOMING_NAPI_ID, &id, &l) != 0) {
+		int err = errno;
+		(void)xsk_set_busy(x, false);
+		errno = err;
+		return 0;
+	}
+	if (id == 0u) {
+		// no NAPI behind the queue: the calls would not poll anything
+		(void)xsk_set_busy(x, false);
+		errno = ENODEV;
+		return 0;
+	}
+	x->busy = true;
+	return id;
+}
+
+unsigned xsk_napi_id(const struct xsk *x)
+{
+	unsigned id = 0;
+	socklen_t l = sizeof id;
+	if (x == NULL || getsockopt(x->fd, SOL_SOCKET, SO_INCOMING_NAPI_ID, &id, &l) != 0) {
+		return 0;
+	}
+	return id;
 }
 
 uint64_t xsk_rx_drops(const struct xsk *x)
