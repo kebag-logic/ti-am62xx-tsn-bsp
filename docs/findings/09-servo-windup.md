@@ -150,8 +150,9 @@ Nothing marks it either. A step is marked: tu, then one media clock restart.
 | Eight Syncs within 100 us end the wait for a step | a bridge may relay a Sync or two of the previous grandmaster after the new one's Announce |
 | Up to 100 us nothing changes: the restart past 1 us, the clean handover | a clean handover gets no step |
 | The same grandmaster moving its own time is slewed, up to the coarse threshold | no grandmaster change |
+| A step that the kernel refuses is not counted, and the next Sync tries again | the media plane restarts on the count |
 
-`ptp gmstep NS` in flexptpd's configuration file sets the threshold. Anything but a decimal number is refused.
+`ptp gmstep NS` in flexptpd's configuration file sets the threshold. Anything but one decimal number is refused.
 
 0 turns the step off, and the figures of the section above apply up to 20 ms.
 
@@ -165,7 +166,7 @@ Host figures, a grandmaster change while SLAVE:
 | +-12 ms, 8 Syncs of the old time first | slewed | 38.8 to 41.5 s | 4 ns |
 | +-12 ms, the same grandmaster | slewed | 37.9 to 40.5 s | 4 ns |
 
-The talker's part is in the [bridge's README](../../milan-linux/README.md): one mr toggle per stream for each step.
+The talker's part is in the [bridge's README](../../milan-linux/README.md): one media clock restart for each step.
 
 ## Not covered: other grandmaster-change orderings
 
