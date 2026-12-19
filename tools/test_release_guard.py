@@ -31,7 +31,7 @@ SCRIPT = r'''#!/bin/bash
 T=$(cd "$(dirname "$0")/.." && pwd)
 echo "$1" >> "$T/log"
 env | cut -d= -f1 | sort > "$T/env-$1"
-printf %s "${MAKEOVERRIDES-unset}" > "$T/overrides-$1"
+printf %s "${MAKEOVERRIDES-}" > "$T/overrides-$1"
 case $1 in
 config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 	[ ! -e "$T/kernel-rev" ] || git -C linux checkout -q "$(cat "$T/kernel-rev")" ;;
@@ -44,7 +44,7 @@ BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
 all:
 	@echo buildroot >> $(T)/log
 	@env | cut -d= -f1 | sort > $(T)/env-buildroot
-	@printf %s "$${MAKEOVERRIDES-unset}" > $(T)/overrides-buildroot
+	@printf %s "$${MAKEOVERRIDES-}" > $(T)/overrides-buildroot
 	@mkdir -p $(O)/host/bin
 	@for t in rauc mksquashfs unsquashfs mkimage dtc genimage; do \
 		if grep -qx $$t $(T)/notools 2>/dev/null; then :; \
@@ -60,8 +60,9 @@ CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
 STEP_EXTRA = {'MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKE_TERMOUT', 'MAKE_TERMERR', 'MAKEOVERRIDES', 'BOARD', 'BR_SRC',
               'BR_OUT', 'BR_HOST', 'BR_JOBS', 'LOADERS', 'O', 'BR2_JLEVEL', 'ROOTTAR'}
 # GNU make 4.3 (Ubuntu 24.04's) exports MAKEOVERRIDES to the recipes of a make given variables on its command
-# line, as this reference to them, never a value of its own; make 4.4 does not export it.
-MAKE_OVERRIDES = {'unset', '${-*-command-variables-*-}'}
+# line, as this reference to them, never a value of its own; make 4.4 does not export it. The BSP's Makefile
+# clears it for its own recipes (MAKEOVERRIDES :=), so on 4.3 only the Buildroot make's recipe holds it.
+MAKE_OVERRIDES = '${-*-command-variables-*-}'
 
 
 # the status the guard reads (release_guard.status): it shows none of these hidden changes
@@ -176,7 +177,8 @@ class ReleaseTests(unittest.TestCase):
         allowed = set(release_guard.FIXED) | set(release_guard.INPUTS) | set(release_guard.SHELL) | STEP_EXTRA
         for step in ('config', 'buildroot', 'bundle'):
             self.assertLessEqual(self.seen(step), allowed, step)
-            self.assertIn((self.t / f'overrides-{step}').read_text(), MAKE_OVERRIDES, step)
+            if 'MAKEOVERRIDES' in self.seen(step):
+                self.assertEqual((self.t / f'overrides-{step}').read_text(), MAKE_OVERRIDES, step)
         [out] = self.outputs()
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
         self.assertFalse((self.t / 'old').exists())
