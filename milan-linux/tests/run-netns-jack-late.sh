@@ -18,7 +18,9 @@
 #      codec is still absent. JAPPEAR=0, the codec before: it is the jack's
 #      from the start, and milan-mediad never waits for it
 #   3. tests/jack_late.py grade: the map survived the restart, and the jack
-#      plays it from the codec's first frames on, with its drift absorbed
+#      plays each row from its stream's first PDU at B on (from the codec's
+#      first frames when the stream came first; each input probes after a
+#      random delay of its own, 0 to 1 s), with its drift absorbed
 #
 # Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
 #
@@ -149,7 +151,7 @@ fi
 
 # 3. the restored map on the jack, from the codec's first frames
 if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
-	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT"; then
+	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB"; then
 	fail=1
 fi
 if [ "$JAPPEAR" -gt 0 ]; then

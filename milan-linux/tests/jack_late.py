@@ -11,8 +11,13 @@ set:   ADD_AUDIO_MAPPINGS on bridge B's STREAM_PORT_INPUT 3, stream 0 channel 2 
 grade: after B's milan-ctrld and milan-mediad were killed and started again, the codec there from the start or
        registering after the streams:
        1. GET_AUDIO_MAP of port 3 still holds the two rows: the map survived the restart;
-       2. the codec records, and sounds within 0.5 s of its first frame, both rows: the restored map plays at
-          once, with no controller;
+       2. the codec records, and each row sounds within 0.5 s of its stream's first PDU at B, or of the codec's
+          first frame when the stream came first: the restored map plays at once, with no controller. After the
+          restart each of B's inputs probes after a random delay of its own, 0 to 1 s (Milan v1.2
+          5.5.3.5.10), and the codec's recording starts with the first input locked, one of the four, so a
+          row's stream may start up to a second after the codec's first frame. Where a stream started on the
+          codec's timeline: the codec's frames, less the stream's PDUs times their frames, read together from
+          milan-mediad before it stops;
        3. as jack.py 3 from there: R - L = 11 and L climbing 32 a frame on every frame, the crystal's drift
           absorbed, the servo locked, no jump, the latency measured after the placement.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -35,6 +41,18 @@ import peer  # noqa: E402
 
 APPEAR_S = 40                           # the longest the codec may take to record, after the start
 SETTLE_S = 25                           # as jack.py: the servo's lock and the measured stretch
+PDU_FRAMES = 6                          # milan-mediad's frames a PDU: class A at 48 kHz, 8000 PDUs a second
+
+
+def stream_starts(milan_dp: str, dp: str, md: str, wav: str) -> tuple[list[int], int]:
+    """The codec's frame at which each of jack.ROWS' streams brought B its first PDU (0 if before the codec's
+    first frame), from one read of milan-mediad's block between two of the codec's frame counts."""
+    before = jack.frames_of(wav)
+    out = subprocess.run([milan_dp, dp, md], capture_output=True, text=True, check=True).stdout
+    now = (before + jack.frames_of(wav)) // 2
+    v = dict(x.split("=", 1) for x in out.splitlines() if "=" in x)
+    pdus = [int(v[f"listener{s or ''}_frames_rx"]) for s, *_ in jack.ROWS]
+    return [max(0, now - n * PDU_FRAMES) for n in pdus], now
 
 
 def controller(b_mac: str):
@@ -48,7 +66,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=("set", "grade"))
     ap.add_argument("--b-mac", required=True)
-    for k in ("--wav", "--log", "--mediad-b", "--ppm", "--latency-us"):
+    for k in ("--wav", "--log", "--mediad-b", "--ppm", "--latency-us", "--milan-dp", "--dp", "--md"):
         ap.add_argument(k)
     a = ap.parse_args()
     g = peer.Grader()
@@ -76,6 +94,7 @@ def main() -> int:
     time.sleep(SETTLE_S)
 
     lines = jack.jack_lines(a.log)
+    starts, snapshot = stream_starts(a.milan_dp, a.dp, a.md, a.wav)
     os.kill(int(a.mediad_b), signal.SIGTERM)
     for _ in range(100):
         try:
@@ -85,14 +104,13 @@ def main() -> int:
         time.sleep(0.1)
     left, right = jack.load(a.wav)
     n = len(left)
-    first = next((i for i in range(n) if left[i] or right[i]), n)
-    g.check("2 the restored map plays at once: the jack sounds within 0.5 s of the codec's first frame",
-            first < jack.RATE // 2, f"first sound at frame {first} of {n}")
-    # after a restart B's inputs come back one by one (fast connect): with the codec there from the start, a
-    # row's stream may start a little after the other's
+    sounds = [next((i for i in range(n) if ch[i]), n) for ch in (left, right)]
+    late = [s - start for s, start in zip(sounds, starts)]
+    g.check("2 the restored map plays at once: each row sounds within 0.5 s of its stream's first PDU at B (or "
+            "of the codec's first frame)", all(x < jack.RATE // 2 for x in late),
+            f"L (stream 0) from frame {sounds[0]}, its stream from {starts[0]}; R (stream 1) from frame "
+            f"{sounds[1]}, its stream from {starts[1]}; of {n}, read at {snapshot}")
     both = next((i for i in range(n) if left[i] and right[i]), n)
-    g.check("2 both rows sound within 0.5 s of the codec's first frame", both < jack.RATE // 2,
-            f"both channels from frame {both}, the first sound at {first}")
     jack.graded(g, left, right, both + jack.TRANSIENT, n, float(a.ppm), lines, a.log, a.latency_us)
     print(f"jack-late: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")
     return 1 if g.failed else 0
