@@ -18,7 +18,9 @@
 #      codec is still absent. JAPPEAR=0, the codec before: it is the jack's
 #      from the start, and milan-mediad never waits for it
 #   3. tests/jack_late.py grade: the map survived the restart, and the jack
-#      plays it from the codec's first frames on, with its drift absorbed
+#      plays each row from its stream's first PDU at B on (from the codec's
+#      first frames when the stream came first; each input probes after a
+#      random delay of its own, 0 to 1 s), with its drift absorbed
 #
 # Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
 #
@@ -75,9 +77,12 @@ start_ctrld_b() {
 		sleep 0.05; i=$((i + 1))
 	done
 }
+# AVB_DIAGNOSTICS=1 (as make check runs it): each input's PDU count with the
+# time it was counted at, which places its stream on the codec's timeline
+# (tests/jack_late.py grade)
 start_mediad_b() { # <-j PCM> <log>
-	"$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 -e 200000000 -Q 20000000 \
-		-T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
+	AVB_DIAGNOSTICS=1 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
+		-e 200000000 -Q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
 }
@@ -147,9 +152,11 @@ else
 		"$waited, late-attach lines $attached"
 fi
 
-# 3. the restored map on the jack, from the codec's first frames
+# 3. the restored map on the jack, from each row's stream's first PDU at B (the
+# codec's first frame when the codec came after the streams)
 if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
-	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT"; then
+	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
+	--appear-ms "$JAPPEAR"; then
 	fail=1
 fi
 if [ "$JAPPEAR" -gt 0 ]; then
