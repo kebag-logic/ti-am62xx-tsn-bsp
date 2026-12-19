@@ -66,8 +66,11 @@ static struct napi_was kernel_napi;
 
 static ssize_t fake_send(int fd, const void *msg, size_t len, int flags)
 {
-	(void)fd;
 	(void)flags;
+	if (fd < 0) {
+		errno = EBADF;
+		return -1;
+	}
 	memcpy(&asked, msg, len);
 	return (ssize_t)len;
 }
@@ -219,6 +222,13 @@ int main(void)
 	port_down = true;
 	rtc_poll_undo(quiet);
 	CHECK(driver_flags == 1u && kernel_napi.id == 0u && access(undo_file, F_OK) == 0);
+	// the stop at the exit comes after the one above and has no netlink socket
+	rtc_poll_stop();
+	CHECK(access(undo_file, F_OK) == 0 && S.n_napi == 1u);
+	// so does the stop of a start that fails before it opens one
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	rtc_poll_stop();
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) == 0 && S.n_napi == 1u);
 	// loops started in this process find the loops' own settings on it, and list what it had before them
 	napi_found(8202, &(struct napi_info){.defer = DEFER_IRQS, .gro = RTC_POLL_SOCKET_HOLDOFF_NS});
 	CHECK(S.n_napi == 1u && S.napi[0].defer == 1u && S.napi[0].gro == 12345678901ull);

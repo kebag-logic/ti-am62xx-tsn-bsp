@@ -730,12 +730,12 @@ static int napi_register(uint8_t op, uint32_t param)
 // ---- the NAPI list ----
 
 // The NAPIs' settings as found. An RX flow's NAPI keeps its settings while the port is down, and none can be changed
-// then: those stay listed (true), for the next start.
+// then, nor by a stop that has no netlink socket: those stay listed (true), for the next start.
 static bool napi_restore(void)
 {
 	unsigned left = 0;
 	for (unsigned i = 0; i < S.n_napi; ++i) {
-		if (napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro) == -ENOENT) {
+		if (S.nl < 0 || napi_set(S.napi[i].id, S.napi[i].defer, S.napi[i].gro) == -ENOENT) {
 			S.napi[left++] = S.napi[i];
 		}
 	}
@@ -947,8 +947,8 @@ void rtc_poll_stop(void)
 		undo_save();
 	} else if (S.undo) {
 		(void)unlink(S.undo_file);
-		S.undo = false;
 	}
+	S.undo = false;                 // a second stop, at the exit, leaves the record as it is
 	if (S.nl >= 0) {
 		close(S.nl);
 		S.nl = -1;
