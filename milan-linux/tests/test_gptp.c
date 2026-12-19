@@ -752,8 +752,8 @@ static void test_shm(void)
 // gptp_sleep_until() measures the wait in gPTP time and sleeps it on CLOCK_MONOTONIC. A gPTP time that advances less
 // than the monotonic clock over the wait (the model's rate, a re-anchoring that moved it back, the reads between) ends
 // that sleep before `t`; a talker woken so sends a slot's PDUs before the time they are stamped for. Here the model
-// runs gPTP time at half the speed of CLOCK_MONOTONIC_RAW, so a 1.9 ms wait slept as measured ends 0.95 ms early, well
-// past the host's sleep overshoot. The sleep must still return at `t` or after it.
+// runs gPTP time at 0.8 of the speed of CLOCK_MONOTONIC_RAW, so a 1.9 ms wait slept as measured ends 0.38 ms early, past
+// the host's sleep overshoot. The sleep must still return at `t` or after it.
 static void test_sleep_not_early(void)
 {
 	struct gptp_time g;
@@ -766,19 +766,20 @@ static void test_sleep_not_early(void)
 	for (unsigned i = 0; i < 2; ++i) {
 		g.model[i].mono_ref = ts_ns(&ts);
 		g.model[i].phc_ref = PHC_BASE;
-		g.model[i].rate = 0.5;
+		g.model[i].rate = 0.8;
 	}
 
 	int64_t earliest = INT64_MAX;
 	for (int i = 0; i < 100; ++i) {
-		int64_t t = gptp_now(&g) + 1900000ll;
+		struct gptp_reading from = gptp_read(&g);
+		int64_t t = from.gptp + 1900000ll;
 
-		int64_t d = gptp_sleep_until(&g, t, 0).gptp - t;
+		int64_t d = gptp_sleep_until(&g, t, &from).gptp - t;
 		earliest = d < earliest ? d : earliest;
 	}
 
 	char detail[128];
-	snprintf(detail, sizeof detail, "100 waits of 1.9 ms on a gPTP time half as fast: the earliest return %+lld ns from t",
+	snprintf(detail, sizeof detail, "100 waits of 1.9 ms on a gPTP time at 0.8 of the speed: the earliest return %+lld ns from t",
 		 (long long)earliest);
 	check("sleep: never returns before t", earliest >= 0, detail);
 }
@@ -797,18 +798,29 @@ static void test_sleep_jump(void)
 		g.model[i].phc_ref = PHC_BASE;
 		g.model[i].jumps = 1;
 	}
-	int64_t t = gptp_now(&g) + 1900000ll;
-	struct gptp_reading r = gptp_sleep_until(&g, t, 0);
+	struct gptp_reading from = gptp_read(&g);
+	from.jumps = 0;
+	int64_t t = from.gptp + 1900000ll;
+	struct gptp_reading r = gptp_sleep_until(&g, t, &from);
 	char detail[96];
 	snprintf(detail, sizeof detail, "a wait of 1.9 ms ended %lld us before its time, jumps %u", (long long)(t - r.gptp) / 1000,
 		 r.jumps);
 	check("sleep: none on a time base that jumped since t was set", r.gptp < t && r.jumps == 1u, detail);
 
 	// gPTP time went back, and no count told: t is further off than any wait
-	t = gptp_now(&g) + 12000000ll;
-	r = gptp_sleep_until(&g, t, 1);
+	from = gptp_read(&g);
+	t = from.gptp + 12000000ll;
+	r = gptp_sleep_until(&g, t, &from);
 	snprintf(detail, sizeof detail, "a wait of 12 ms ended %lld us before its time", (long long)(t - r.gptp) / 1000);
 	check("sleep: none until a time further off than any wait", t - r.gptp > 10000000ll, detail);
+
+	// gone back by just more than a wait, with t no further off than one
+	from = gptp_read(&g);
+	from.gptp += GPTP_WAIT_NS + 100000;
+	t = gptp_now(&g) + 1900000ll;
+	r = gptp_sleep_until(&g, t, &from);
+	snprintf(detail, sizeof detail, "a wait of 1.9 ms ended %lld us before its time", (long long)(t - r.gptp) / 1000);
+	check("sleep: none once gPTP time went back by more than a wait", t - r.gptp > 1000000ll, detail);
 }
 
 int main(void)

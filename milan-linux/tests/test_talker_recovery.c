@@ -9,7 +9,7 @@
 #include "../src/talker.h"
 static int64_t test_now(const struct gptp_time *clk);
 static struct gptp_reading test_read(const struct gptp_time *clk);
-static struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps);
+static struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, const struct gptp_reading *from);
 #define gptp_now test_now
 #define gptp_read test_read
 #define gptp_sleep_until test_sleep
@@ -46,9 +46,9 @@ struct gptp_reading test_read(const struct gptp_time *clk)
 	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns};
 }
 
-struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, uint32_t jumps)
+struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, const struct gptp_reading *from)
 {
-	(void)jumps;
+	(void)from;
 	mono_ns += 125000;
 	assert(++sleeps < 1000);
 	if (mode >= 6 && mode < 9 && sleeps == 39) {

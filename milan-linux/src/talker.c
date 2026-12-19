@@ -650,8 +650,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			prof_pf_end(pf, &pm, ps.lines);
 		}
 		struct gptp_reading last = wake;
-		wake = on ? gptp_spin_until(c->clk, t - c->lead_ns, last.jumps)
-			  : gptp_sleep_until(c->clk, t - c->lead_ns, last.jumps);
+		wake = on ? gptp_spin_until(c->clk, t - c->lead_ns, &last)
+			  : gptp_sleep_until(c->clk, t - c->lead_ns, &last);
 		int64_t work0 = on ? milan_mono_ns() : 0;
 		prof_begin(pf);
 		if (on) {
@@ -668,14 +668,15 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		bool jumped = wake.jumps != last.jumps;
 		// A step no count tells of (no flexptpd, no PHC) shows in the wake
 		// alone, and only a large one: a slew, or the model's own correction,
-		// moves gPTP time by less. Gone back by more than a wait, it ended the
-		// wait before its time (GPTP_WAIT_NS). Gone forward by more than
+		// moves gPTP time by less. Gone back (GPTP_BACK_NS), the monotonic
+		// clock ran ahead of it (gptp_went_back), which also ended the wait,
+		// before its time or not. Gone forward by more than
 		// STEP_NS, it ran ahead of the monotonic clock. A smaller one is a late
 		// wake like any other, where both clocks moved (stopped or not
 		// scheduled: the skip below)
 		int64_t mono_adv = wake.mono - last.mono;
 		bool stepped = (wake.gptp - last.gptp) - mono_adv > STEP_NS + mono_adv / 1000;
-		if (jumped || woke < 0 || stepped) {
+		if (jumped || woke < 0 || stepped || gptp_went_back(c->clk, &last, &wake)) {
 			// The slots start over on the new time, the sequence numbers
 			// running on. The media clock restarts with them, and the
 			// timestamps are uncertain (IEEE 1722-2016 4.4.4.7) until the

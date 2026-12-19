@@ -358,7 +358,7 @@ int gptp_time_calibrate(struct gptp_time *g)
 // The last stretch of a wait that gptp_sleep_until() spins rather than sleeps: about a sleep's own overshoot
 #define GPTP_SPIN_NS 20000
 
-struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, uint32_t jumps)
+struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, const struct gptp_reading *from)
 {
 	struct timespec mono;
 	clock_gettime(CLOCK_MONOTONIC, &mono);
@@ -368,7 +368,7 @@ struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, uint3
 	// Over a sleep gPTP time may advance less than the monotonic clock: the model's rate, a re-anchoring that
 	// moved it back, the reads between the two clocks. What is left of the wait is slept again and its last
 	// GPTP_SPIN_NS spun
-	while (gptp_waits(&now, t, jumps)) {
+	while (gptp_waits(g, &now, t, from)) {
 		int64_t left = t - now.gptp;
 		if (left > spin) {
 			struct timespec ts = ns_ts(ts_ns(&mono) + left - spin);
@@ -383,10 +383,10 @@ struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, uint3
 	return now;
 }
 
-struct gptp_reading gptp_spin_until(const struct gptp_time *g, int64_t t, uint32_t jumps)
+struct gptp_reading gptp_spin_until(const struct gptp_time *g, int64_t t, const struct gptp_reading *from)
 {
 	struct gptp_reading now = gptp_read(g);
-	while (gptp_waits(&now, t, jumps)) {
+	while (gptp_waits(g, &now, t, from)) {
 		now = gptp_read(g);
 	}
 	return now;

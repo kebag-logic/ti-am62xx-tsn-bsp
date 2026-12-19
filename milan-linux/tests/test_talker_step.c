@@ -77,6 +77,7 @@ struct scenario {
 	int64_t again_ns;               // and again by this,
 	int64_t again_after;            // so long after
 	bool uncounted;                 // flexptpd does not count it: the model takes it at the next second
+	int64_t late_ns;                // the run starts this much later, against the slots
 	bool slow_send;                 // the slot before a tick is still being sent at the tick
 	bool handover;                  // a clean grandmaster handover
 	double slew;                    // the PHC runs this much fast from the event on
@@ -104,6 +105,12 @@ static const struct scenario scenarios[] = {
 	{.name = "step -12 ms, not counted, taken during a send", .step_ns = -12 * MS, .uncounted = true, .slow_send = true,
 	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
 	{.name = "step -60 ms, not counted, taken during a send", .step_ns = -60 * MS, .uncounted = true, .slow_send = true,
+	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
+	{.name = "step -2.0001 ms, not counted", .step_ns = -2000100, .uncounted = true, .toggles = {1, 1, 1},
+	 .tu_ns = 2500 * MS},
+	{.name = "step -2.0001 ms, not counted, taken 150 ns later", .step_ns = -2000100, .uncounted = true, .late_ns = 150,
+	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
+	{.name = "step -2.01 ms, not counted, taken during a send", .step_ns = -2010000, .uncounted = true, .slow_send = true,
 	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
 	{.name = "steps +12 and +12 ms within a tick", .step_ns = 12 * MS, .again_ns = 12 * MS, .again_after = 30 * MS,
 	 .toggles = {1, 1, 1}, .tu_ns = 2000 * MS},
@@ -394,7 +401,7 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 	memset(&sim, 0, sizeof sim);
 	memset(seen, 0, sizeof seen);
 	sim.s = s;
-	sim.mono = 1000;
+	sim.mono = 1000 + s->late_ns;
 	sim.next_tick = TICK_NS - (int64_t)phase * PHASE_NS;
 	sim.restarts_left = s->restarts;
 

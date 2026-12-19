@@ -320,13 +320,14 @@ static void spin(void)
 {
 	struct gptp_time g;
 	gptp_time_init(&g);
-	int64_t t = gptp_now(&g) + 300000;
-	int64_t end = gptp_spin_until(&g, t, 0).gptp;
+	struct gptp_reading from = gptp_read(&g);
+	int64_t t = from.gptp + 300000;
+	int64_t end = gptp_spin_until(&g, t, &from).gptp;
 	CHECK(end >= t, "ended %lld ns before its time", (long long)(t - end));
 	t = gptp_now(&g) - 1000;
-	CHECK(gptp_spin_until(&g, t, 0).gptp >= t + 1000, "a time past: at once");
+	CHECK(gptp_spin_until(&g, t, &from).gptp >= t + 1000, "a time past: at once");
 	t = gptp_now(&g) + 12000000;
-	CHECK(gptp_spin_until(&g, t, 0).gptp < t, "a time further off than any wait: at once");
+	CHECK(gptp_spin_until(&g, t, &from).gptp < t, "a time further off than any wait: at once");
 }
 
 int main(void)

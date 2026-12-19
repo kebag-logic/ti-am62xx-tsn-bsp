@@ -58,6 +58,8 @@
 #define GPTP_STEP_NS 20000              // a miss this large is a step, not drift
 #define GPTP_WAIT_NS 2000000            // a wait is shorter: the talker's slots are three ahead at most, and a slew
                                         // moves the model by less than 1 ms in one measurement
+#define GPTP_BACK_NS 1500000            // gPTP time this far behind went back: more than a slew moves the model, and less
+                                        // than a wait, so that a step back by more than a wait always shows
 #define GPTP_UNRATED_PPM 1000           // before a rate: the oscillators may differ this much (flexptpd: 488 ppm at most)
 
 // The model the real-time path reads.
@@ -250,24 +252,36 @@ static inline int64_t gptp_now(const struct gptp_time *g)
 	return gptp_read(g).gptp;
 }
 
-// Whether a wait for gPTP time `t`, set on the time base with this many
-// `jumps`, goes on at this reading. It ends at `t`, or with `t` still ahead
-// once the time base jumped: the jumps are others, or, where no count tells,
-// `t` is further ahead than any wait (GPTP_WAIT_NS), so gPTP time went back.
-static inline bool gptp_waits(const struct gptp_reading *now, int64_t t, uint32_t jumps)
+// Whether gPTP time went back between two readings: the monotonic clock ran
+// ahead of it by more than GPTP_BACK_NS, beyond what their rates differ.
+// Without a PHC a reading's two times are not read at once, and this is false.
+static inline bool gptp_went_back(const struct gptp_time *g, const struct gptp_reading *from, const struct gptp_reading *to)
 {
-	return now->gptp < t && now->jumps == jumps && t - now->gptp <= GPTP_WAIT_NS;
+	int64_t mono = to->mono - from->mono;
+	return g->phc_fd >= 0 && mono - (to->gptp - from->gptp) > GPTP_BACK_NS + mono / 1000;
+}
+
+// Whether a wait for gPTP time `t`, set on the time base of the reading
+// `from`, goes on at the reading `now`. It ends at `t`, or with `t` still
+// ahead once the time base jumped: the jumps are others, or, where no count
+// tells, gPTP time went back since `from`, or `t` is further ahead than any
+// wait (GPTP_WAIT_NS).
+static inline bool gptp_waits(const struct gptp_time *g, const struct gptp_reading *now, int64_t t,
+			      const struct gptp_reading *from)
+{
+	return now->gptp < t && now->jumps == from->jumps && t - now->gptp <= GPTP_WAIT_NS && !gptp_went_back(g, from, now);
 }
 
 // Sleep until gPTP time `t` (ns), at most GPTP_WAIT_NS ahead, `t` being on the
-// time base with this many `jumps`. The wait is measured in gPTP time now and
-// slept on CLOCK_MONOTONIC, which no clock step moves: an absolute sleep on a
-// clock that gets stepped could last days. What the monotonic sleep left of
-// the wait is slept again, its last 20 us spun. Returns the reading that ended
-// it (gptp_waits): never before `t`, unless the time base jumped.
-struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, uint32_t jumps);
+// time base of the reading `from`, the last one before this wait. The wait is
+// measured in gPTP time now and slept on CLOCK_MONOTONIC, which no clock step
+// moves: an absolute sleep on a clock that gets stepped could last days. What
+// the monotonic sleep left of the wait is slept again, its last 20 us spun.
+// Returns the reading that ended it (gptp_waits): never before `t`, unless the
+// time base jumped.
+struct gptp_reading gptp_sleep_until(const struct gptp_time *g, int64_t t, const struct gptp_reading *from);
 // gptp_sleep_until() without the sleep: spun all the way to `t`, on the calling CPU, ended by the same jumps. For a
 // thread that owns its core and must not sleep (milan-mediad -Z, talker.h cfg.loop).
-struct gptp_reading gptp_spin_until(const struct gptp_time *g, int64_t t, uint32_t jumps);
+struct gptp_reading gptp_spin_until(const struct gptp_time *g, int64_t t, const struct gptp_reading *from);
 
 #endif // MILAN_GPTP_TIME_H
