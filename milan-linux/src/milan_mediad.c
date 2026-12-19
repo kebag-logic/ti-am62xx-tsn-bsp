@@ -1050,7 +1050,6 @@ static int run(int argc, char **argv)
 		say(LOG_ERR, "PTP clock of %s: %s", opt.ifname, strerror(-rc));
 		return 1;
 	}
-	gptp_time_calibrate(&clk);
 	if (clk.phc_fd < 0) {
 		say(LOG_WARNING, "%s has no PTP clock: gPTP time is CLOCK_TAI", opt.ifname);
 	}
@@ -1067,7 +1066,13 @@ static int run(int argc, char **argv)
 			return 1;
 		}
 	}
-	uint32_t measured_steps = gptp_phc_steps(&clk);  // flexptpd's step count at the last measurement
+	// with flexptpd's count in view, so its steps until now are none to the model, and before any thread reads
+	// gPTP time
+	rc = gptp_time_calibrate(&clk);
+	if (rc != 0) {
+		say(LOG_ERR, "reading the PTP clock of %s: %s", opt.ifname, strerror(-rc));
+		return 1;
+	}
 
 	struct sigaction sa = {.sa_handler = on_signal};
 	sigemptyset(&sa.sa_mask);
@@ -1474,11 +1479,14 @@ static int run(int argc, char **argv)
 		if ((opt.rtc_cpu >= 0 || loops) && !rtc_poll_tick()) {
 			then = START_AGAIN;
 		}
-		uint32_t steps = gptp_phc_steps(&clk);
 		bool second = tick % 10u == 9u;
-		if (second || (steps != measured_steps && (steps & 1u) == 0u)) {
+		if (second || gptp_time_step_due(&clk)) {
+			uint32_t jumps = gptp_time_jumps(&clk);
 			gptp_time_calibrate(&clk);
-			measured_steps = (steps & 1u) == 0u ? steps : measured_steps;
+			if (gptp_time_jumps(&clk) != jumps) {
+				// how far the model was off: the step, less or more what the clock had drifted from it
+				say(LOG_NOTICE, "gPTP time stepped: %+lld ns from the time model", (long long)clk.residual_ns);
+			}
 		}
 		// the link renegotiated at another rate: the pace follows
 		if (second && need_src && opt.pace_ns < 0 && pace_from_link(&pace)) {

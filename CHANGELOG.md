@@ -25,10 +25,17 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - CPUs 1 to 3 do not rest while the AVB stack runs, so the board runs warmer.
 - If a loop cannot start, the daemon logs why and runs threads instead, with the priorities of 4.0.3.
 - `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition runs the threads without trying the loops.
-- An Ethernet port taken down and up again no longer needs a restart of the audio daemon for the loops: they keep their queues.
 - The loopback is between the AVB streams: a controller maps any received stream channel onto "Loopback In", and "Loopback Out" onto any sent one ([guide](docs/avb-loopback.md)).
 - USB is 32 × 32 again: input channels 33 and 34, "Loopback 01" and "Loopback 02", are gone ([USB audio names](docs/usb-names.md)).
 - The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.
+
+### Clocks and address allocation
+
+- After a grandmaster change, gPTP steps the clock once when it is more than 100 us off. Below 20 ms it was slewed, for up to a minute ([finding 9](docs/findings/09-servo-windup.md#a-step-onto-a-new-grandmaster)).
+- `ptp gmstep NS` in flexptpd's configuration file sets that threshold; 0 turns the step off, and anything but one number is refused.
+- Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
+- A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
+- MAAP takes PDUs from the all-zero source address as a peer's (IEEE 1722-2016 Annex B). They were dropped, so a range such a peer held could be claimed over it.
 
 ### Boot
 
