@@ -4,8 +4,8 @@ Subject: [PATCH] srp: the hold-off after a destination change is 29.7 s, so the 
 Patch 0009 holds a withdrawn Talker's StreamID 29.5 s before it is declared
 with a changed destination, so the gap on the wire runs from 29.2 to 29.8 s.
 A Listener that notes the Leave and the new declaration each after its own
-delay sees that gap less the difference of the two delays: with them up to
-0.15 s apart, 29.2 s leaves 0.05 s over 29 s.
+delay sees that gap less the difference of its two delays: with that
+difference up to 0.15 s, 29.2 s leaves 0.05 s over 29 s.
 
 The hold-off becomes two longest LeaveAll periods less the widest spread of
 the shapes, 0.3 s: 29.7 s. The gap on the wire is then 29.4 to 30 s at every
@@ -29,7 +29,7 @@ later one is declared when it comes.
 +// spread either way. The hold-off is two longest periods less the widest spread of THE SHAPES, 0.3 s (both
 +// two-interface rows; 0.27 s at the host platform's (1, 5, 5)): 29.7 s, so the gap on the wire stays at or under 30 s
 +// at every shape and is at least 29.4 s. A Listener that notes the Leave and the new declaration each after its own
-+// delay sees the gap less the difference of the two: with them up to 0.15 s apart, at least 29.25 s, 0.25 s over 29 s
++// delay sees the gap less the difference of its two delays; with that up to 0.15 s, at least 29.25 s, 0.25 s over 29 s
 +// where 29.5 s left 0.05 s.
  #define SRP_REDECLARE_SPREAD_CS (SRP_JOIN_CS + (CTRL_LOOP_TX_MS + 9u) / 10u)
 -#define SRP_REDECLARE_CS (2u * SRP_LEAVEALL_LONGEST_CS - 50u)

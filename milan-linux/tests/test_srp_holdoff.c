@@ -23,13 +23,13 @@
 #include "wire.h"
 
 static int holdoff_failed;
-#define CHECK(c, ...)                                         \
-	do {                                                  \
-		if (!(c))                                     \
-			holdoff_failed++;                     \
-		printf("%s ", (c) ? "ok  " : "FAIL");         \
-		printf(__VA_ARGS__);                          \
-		printf("\n");                                 \
+#define CHECK(c, ...)                                       \
+	do {                                                \
+		int check_ok_ = (c);                        \
+		holdoff_failed += !check_ok_;               \
+		printf("%s ", check_ok_ ? "ok  " : "FAIL"); \
+		printf(__VA_ARGS__);                        \
+		printf("\n");                               \
 	} while (0)
 
 static struct mbx_model model;

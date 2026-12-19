@@ -5,7 +5,8 @@
 # Reads wire traffic and daemon state; writes receipts and reports checks.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""srp-redeclare.py - a declared Talker whose destination MAAP takes away is declared again 29 to 30 s after its Leave.
+"""srp-redeclare.py - a declared Talker whose destination MAAP takes away is declared again 29.15 to 30 s after its
+Leave.
 
 The peer plays the other end of the link: it probes STREAM_OUTPUT 0, so the entity declares its Talker Advertise
 on MAAP base + 0, then announces the entity's MAAP range from a MAC that wins IEEE 1722-2016 B.3.6.4 compare_MAC.
@@ -15,7 +16,7 @@ periods after the Leave (IEEE 802.1Q-2018 35.2.2.8), two LeaveAll periods (Milan
 longest LeaveAll periods, 30 s, on the wire (the owner's ruling on #951). The board's hold-off is 29.7 s, so this test
 grades 29.15 to 30 s on the wire, from the Leave the peer receives to the new declaration it receives, with a
 PROBE_TX_COMMAND every 9 s meanwhile. 29.15 s is the observation threshold: a Listener that notes the two each after
-its own delay, up to 0.15 s apart, still sees at least 29 s.
+its own delay, the delays differing by up to 0.15 s, still sees at least 29 s.
 
 Exit 0 and "srp-redeclare: PASS" when every check passes.
 """
