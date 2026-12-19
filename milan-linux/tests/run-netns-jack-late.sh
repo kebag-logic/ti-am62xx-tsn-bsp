@@ -149,7 +149,8 @@ else
 		"$waited, late-attach lines $attached"
 fi
 
-# 3. the restored map on the jack, from the codec's first frames
+# 3. the restored map on the jack, from each row's stream's first PDU at B (the
+# codec's first frame when the stream came first)
 if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
 	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
 	--appear-ms "$JAPPEAR"; then

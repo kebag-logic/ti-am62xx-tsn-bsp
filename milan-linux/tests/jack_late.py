@@ -48,16 +48,20 @@ def stream_starts(milan_dp: str, dp: str, md: str) -> tuple[list[int] | None, st
     first PDU. The codec records from the first of B's inputs listening, so a stream started as many frames after
     the codec's first as it has taken PDUs fewer than the earliest input, times their frames: one report of
     milan-mediad's, all its inputs' counters at once (however old the report, the differences hold). None unless
-    each input's PDUs came on unbroken (no sequence gap, interruption or restart): then the counts place them."""
-    out = subprocess.run([milan_dp, dp, md], capture_output=True, text=True, check=True).stdout
-    v = dict(x.split("=", 1) for x in out.splitlines() if "=" in x)
-    inputs = [f"listener{k or ''}" for k in range(int(v["n_listeners"]))]
-    pdus = [int(v[f"{p}_frames_rx"]) for p in inputs]
-    breaks = [int(v[f"{p}_seq_mismatch"]) + int(v[f"{p}_stream_interrupted"]) + int(v[f"{p}_media_restarts"])
-              for p in inputs]
+    the block reads and each input's PDUs came on unbroken (no sequence gap, interruption or restart), the rows'
+    streams with some: then the counts place them."""
+    try:
+        run = subprocess.run([milan_dp, dp, md], capture_output=True, text=True, timeout=10)
+        v = dict(x.split("=", 1) for x in run.stdout.splitlines() if "=" in x)
+        inputs = [f"listener{k or ''}" for k in range(int(v["n_listeners"]))]
+        pdus = [int(v[f"{p}_frames_rx"]) for p in inputs]
+        breaks = [int(v[f"{p}_seq_mismatch"]) + int(v[f"{p}_stream_interrupted"]) + int(v[f"{p}_media_restarts"])
+                  for p in inputs]
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError) as e:
+        return None, f"milan-mediad's block unread: {e!r}"
     seen = f"PDUs taken {pdus}, sequence gaps + interruptions + restarts {breaks}"
-    if any(breaks):
-        return None, seen
+    if run.returncode != 0 or any(breaks) or any(pdus[s] == 0 for s, *_ in jack.ROWS):
+        return None, f"exit {run.returncode}, {seen}"
     return [(max(pdus) - pdus[s]) * PDU_FRAMES for s, *_ in jack.ROWS], seen
 
 
@@ -118,7 +122,8 @@ def main() -> int:
     both = next((i for i in range(n) if left[i] and right[i]), n)
     g.check("2 the restored map plays at once: each row sounds within 0.5 s of its stream's first PDU at B (of "
             "the codec's first frame when the stream came first), and both rows within 0.5 s of the later stream's",
-            starts is not None and all(s - start < jack.RATE // 2 for s, start in zip(sounds, starts))
+            starts is not None and all(s < n for s in sounds)
+            and all(s - start < jack.RATE // 2 for s, start in zip(sounds, starts))
             and both - max(starts) < jack.RATE // 2,
             f"L (stream 0) from frame {sounds[0]}, R (stream 1) from {sounds[1]}, both from {both}; their streams "
             f"from {starts} of {n} ({seen})")
