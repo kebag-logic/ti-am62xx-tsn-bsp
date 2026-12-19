@@ -160,9 +160,9 @@ for ale in ('switch', 'emac'):
 flags = [l for l in ethtool.splitlines() if re.match(r'#define\s+AM65_CPSW_PRIV_', l)]
 names = ethtool[ethtool.index('am65_cpsw_ethtool_priv_flags[]'):]
 names = re.findall(r'"([a-z0-9-]+)"', names[:names.index('};')])
-if names != ['p0-rx-ptype-rrobin', 'tx-dma-strict-bins', 'dma-bus-levels', 'tx-dma-bins-reset']:
-    fail(f'private flags {names}: want p0-rx-ptype-rrobin, tx-dma-strict-bins, dma-bus-levels, tx-dma-bins-reset '
-         '(ethcap 0034)')
+want = ['p0-rx-ptype-rrobin', 'tx-dma-strict-bins', 'dma-bus-levels', 'tx-dma-bins-reset', 'combined-napi']
+if names != want:
+    fail(f'private flags {names}: want {want} (ethcap 0034, 0043)')
 # every XDP transmit takes its channel from am65_cpsw_xdp_tx_chn() (ethcap 0033): XDP_TX from the page-pool
 # path, XDP_TX from the zero-copy path and ndo_xdp_xmit; no other channel choice by CPU
 run_xdp = body(nuss, 'static int am65_cpsw_run_xdp')
@@ -338,7 +338,7 @@ struct net_device { int num_tc; struct netdev_tc_txq tc_to_txq[16]; };
 struct am65_cpsw_port { struct net_device *ndev; };
 struct am65_cpsw_common { struct device *dev; int tx_ch_num, rx_ch_num_flows, usage_count, est_enabled, port_num;
     bool pf_p0_rx_ptype_rrobin, pf_tx_dma_strict_bins, tx_sched_bins_set, pf_dma_bus_levels, dma_bus_levels_set,
-         pf_tx_dma_bins_reset;
+         pf_tx_dma_bins_reset, pf_combined_napi;
     u8 rx_dma_bus_level; int rx_flow_id_base;
     struct am65_cpsw_tx_chn tx_chns[AM65_CPSW_MAX_QUEUES]; struct am65_cpsw_rx_chn rx_chns;
     struct am65_cpsw_port *ports; };
@@ -347,6 +347,8 @@ static struct net_device the_ndev;
 static struct am65_cpsw_port the_port = { &the_ndev };
 static struct am65_cpsw_common the_common;
 static bool am65_cpsw_q8_layout(void) { return q8_layout; }
+/* ethcap 0043: the combined NAPI's own cases are test-cpsw-lifecycle.py's */
+static void am65_cpsw_napi_combine(struct am65_cpsw_common *c, bool on, bool running) { (void)c; (void)on; (void)running; }
 bool am65_cpsw_strict_prio(struct am65_cpsw_common *common) { @@STRICT_GETTER@@ }
 u8 am65_cpsw_tx_bus_level(struct am65_cpsw_common *common, int i) { @@TX_BUS_LEVEL@@ }
 bool am65_cpsw_dma_bus_levels_ok(struct am65_cpsw_common *common, int num_tx) { @@LEVELS_OK@@ }

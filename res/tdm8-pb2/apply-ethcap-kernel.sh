@@ -62,6 +62,15 @@
 #   0042  DP83867 INT/PWDN an interrupt output right after every reset with ti,int-pwdn-output (a
 #         power-down input only from the reset to that write), written from known bits and read back (the
 #         SK's PHY pin shares EXTINTn with the PMIC; validation/pb2-tsn/test-sk-phy-int-output.py)
+#   0043  combined-napi private flag (off by default): an RX flow's NAPI also serves a TX channel
+#         (combined_napi_flows=, default 4,6,5,2), so a busy poller polls one NAPI per queue
+#   0044  no interrupt randomness from nohz_full CPUs: its timer restarted the tick of a loop's CPU and ran above
+#         the loop (ktimers/N)
+#   0045  the tick dependency re-checked when the fair server leaves the run queue: it could stay set, and the
+#         tick of a loop's CPU on
+#   0046  a receive the RX channel's teardown cut short given back to its buffer's owner: an AF_XDP bind or unbind
+#         under traffic could panic in the flow's NAPI
+#   0047  idle_poll_cpus, a CPU list written at run time: those CPUs poll while idle instead of waiting in WFI
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

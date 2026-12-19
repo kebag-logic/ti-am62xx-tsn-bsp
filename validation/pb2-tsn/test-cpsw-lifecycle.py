@@ -45,6 +45,10 @@ once (one-shot: the change fails, the restore succeeds) or every time
               failure again, the same private flags asked again (the ioctl
               path calls the driver) rebuild it too
 
+The combined-napi flag (ethcap 0043) alone rebuilds no channel: with the port
+up it goes to am65_cpsw_napi_combine(), with the port down it is kept for the
+next open, and a change refused with the port up leaves it as it was.
+
 Every case runs in a child process, so a fault in one names that case.
 usage: test-cpsw-lifecycle.py KERNEL-TREE [--expect-fail]
 --expect-fail: the tree is one without ethcap 0032 or 0035; pass when the
@@ -304,7 +308,7 @@ struct am65_cpsw_pdata { int fdqring_mode; };
 struct am65_cpsw_common { struct device *dev; struct net_device *dma_ndev; void *ale; struct am65_cpsw_pdata pdata;
     int tx_ch_num; u32 tx_ch_rate_msk; int rx_ch_num_flows; u32 rx_flow_id_base; int usage_count; bool est_enabled;
     struct am65_cpsw_tx_chn tx_chns[AM65_CPSW_MAX_QUEUES]; struct am65_cpsw_rx_chn rx_chns;
-    bool pf_p0_rx_ptype_rrobin, pf_tx_dma_strict_bins, pf_dma_bus_levels, pf_tx_dma_bins_reset;
+    bool pf_p0_rx_ptype_rrobin, pf_tx_dma_strict_bins, pf_dma_bus_levels, pf_tx_dma_bins_reset, pf_combined_napi;
     bool tx_sched_bins_set, dma_bus_levels_set; u8 rx_dma_bus_level; };
 struct ethtool_channels { u32 max_rx, max_tx, max_other, max_combined, rx_count, tx_count, other_count, combined_count; };
 static struct am65_cpsw_common the_common; static struct device the_dev; static struct net_device the_ndev;
@@ -314,6 +318,10 @@ static bool am65_cpsw_any_mqprio(struct am65_cpsw_common *c) { (void)c; return f
 /* ethcap 0036: no port has an mqprio here, so every TX count fits; the
  * refusal below an mqprio's classes is test-cpsw-strict.py's */
 static bool am65_cpsw_mqprio_fits(struct am65_cpsw_common *c, int n) { (void)c; (void)n; return true; }
+/* ethcap 0043: the calls are counted, the NAPIs are the driver's */
+static int combine_calls; static bool combine_on;
+static void am65_cpsw_napi_combine(struct am65_cpsw_common *c, bool on, bool running) {
+    CHECK(c->usage_count && running, "the NAPIs combined with the port down"); combine_calls++; combine_on = on; }
 #define am65_cpsw_nuss_tx_timer_callback 0
 #define am65_cpsw_nuss_rx_timer_callback 0
 @@FUNCS@@
@@ -322,6 +330,7 @@ static void sent_stats(struct am65_cpsw_common *common, u64 *data) { u32 i; u64 
 }
 #define S AM65_CPSW_PRIV_TX_DMA_STRICT_BINS
 #define L AM65_CPSW_PRIV_DMA_BUS_LEVELS
+#define C AM65_CPSW_PRIV_COMBINED_NAPI
 /* the state a case compares: what is live and what the firmware and ethtool -S hold */
 struct snap { int tx_ch_num, rx_flows, live_tx, live_rx, live_pools, live_irqs, live_napis; bool strict, levels;
     u8 tst[4], tpri[4], rpri; u64 stats[16]; };
@@ -438,6 +447,33 @@ static int run_case(int which, int stage, int index, int persistent) {
     waitpid(pid, &st, 0);
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
+/* combined-napi: 0 pass, else the child's fault */
+static int combined_case(void) {
+    struct am65_cpsw_common *c = &the_common; pid_t pid; int st;
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        boot();
+        struct snap before = take();
+        int requests = ntx + nrx;
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S | L | C) == 0 && c->pf_combined_napi && !combine_calls,
+              "port down: the flag not kept for the open");
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S | L) == 0 && !c->pf_combined_napi, "port down: not taken off");
+        c->usage_count = 1;
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S | L | C) == 0 && combine_calls == 1 && combine_on,
+              "port up: the NAPIs not combined");
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S | L | C) == 0 && combine_calls == 1, "the same flags did something");
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S) == -EBUSY && c->pf_combined_napi && combine_calls == 1,
+              "port up: a refused change of another flag took combined-napi off");
+        CHECK(am65_cpsw_set_ethtool_priv_flags(&the_ndev, S | L) == 0 && combine_calls == 2 && !combine_on,
+              "port up: the NAPIs not separated");
+        CHECK(ntx + nrx == requests, "a channel requested again for combined-napi");
+        same(before, take(), "combined-napi changed the layout");
+        _exit(0);
+    }
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+}
 int main(void) {
     static const int stages[] = { TX_REQ, TX_POOL, TX_IRQ, TX_REQIRQ, RX_REQ, RX_POOL, RX_FLOW, RX_IRQ, RX_REQIRQ };
     int cases = 0, failed = 0;
@@ -455,6 +491,8 @@ int main(void) {
                     }
                 }
         }
+    cases++;
+    if (combined_case()) { failed++; printf("  FAIL  combined-napi\n"); }
     printf("%d cases, %d failed\n", cases, failed);
     return failed ? 1 : 0;
 }
