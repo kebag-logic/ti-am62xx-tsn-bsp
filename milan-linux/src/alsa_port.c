@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/eventfd.h>
@@ -291,7 +292,8 @@ static int pitch_find(struct alsa_pitch *p, const char *name)
 	return 0;
 }
 
-// An ordinary thread: the creator's policy and CPUs, milan-mediad's main thread's.
+// An ordinary thread: the creator's policy and CPUs, milan-mediad's main thread's. It takes no signal: a handler still
+// running in it would not be seen by the main thread's last look before an exec (milan_mediad.c, start_again).
 static int pitch_spawn(struct alsa_pitch *p)
 {
 	p->efd = eventfd(0, EFD_CLOEXEC);
@@ -301,7 +303,11 @@ static int pitch_spawn(struct alsa_pitch *p)
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, PITCH_STACK);
+	sigset_t all, was;
+	sigfillset(&all);
+	pthread_sigmask(SIG_SETMASK, &all, &was);
 	int rc = pthread_create(&p->writer, &attr, pitch_writer, p);
+	pthread_sigmask(SIG_SETMASK, &was, NULL);
 	pthread_attr_destroy(&attr);
 	if (rc != 0) {
 		return -rc;

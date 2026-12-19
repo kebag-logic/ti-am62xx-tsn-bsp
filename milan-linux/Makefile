@@ -283,6 +283,15 @@ check: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
+# the pitch writer's thread takes no signal (alsa_port.c)
+$(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_alsa_pitch.c -lasound -lpthread
+check: check-alsa-pitch
+.PHONY: check-alsa-pitch
+check-alsa-pitch: $(O)/test_alsa_pitch
+	$(O)/test_alsa_pitch
+
 # milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
 $(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
 	@mkdir -p $(O)
