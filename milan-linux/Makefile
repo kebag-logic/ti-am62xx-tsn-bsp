@@ -354,10 +354,12 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # each gone from this directory and used by none of PREVIOUS_REV's sources.
 # PREVIOUS_ADDED names the patches added since, each absent at PREVIOUS_REV:
 # they change no interface PREVIOUS_REV's sources use. 0023 changes which
-# source addresses MAAP accepts, 0024 only tests.
+# source addresses MAAP accepts, 0024 only tests, 0025 only how long a
+# withdrawn Talker waits before a changed destination.
 PREVIOUS_REV ?= db533e1199fae33e2c5f1f793505c41a46bb0dbc
 PREVIOUS_DROPPED :=
-PREVIOUS_ADDED := 0023-maap-accept-zero-source.patch 0024-aecp-tests-four-stream-ports.patch
+PREVIOUS_ADDED := 0023-maap-accept-zero-source.patch 0024-aecp-tests-four-stream-ports.patch \
+	0025-srp-redeclare-hold-off-margin.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
@@ -741,6 +743,23 @@ check-aecp-snapshot: $(O)/test_aecp_snapshot
 
 check: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
+
+# a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
+# gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
+# srp_mbx.c as built here; the test includes srp_mbx.c, so it and the headers that set the hold-off and the spread
+# are prerequisites, and without a tree they print the hint to fetch one
+HOLDOFF_OBJS := $(addprefix $(O)/fw/,mbx.o ctrl_loop.o ctrl_pool.o ctrl_debug.o shlan_port.o mbx_model.o) $(LWSRP_OBJS)
+$(O)/test_srp_holdoff: tests/test_srp_holdoff.c $(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h \
+		$(CTRL)/host/ctrl_loop_host.h $(HOLDOFF_OBJS) $(GEN) | $(CTRL)/mbx/mbx.c
+	$(CC) $(FW_CFLAGS) $(LDFLAGS) -o $@ tests/test_srp_holdoff.c $(HOLDOFF_OBJS)
+
+$(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h $(CTRL)/host/ctrl_loop_host.h: | $(CTRL)/mbx/mbx.c
+
+check-srp-holdoff: $(O)/test_srp_holdoff
+	$(O)/test_srp_holdoff
+
+check: check-srp-holdoff
+.PHONY: check-srp-holdoff
 
 # GPTP_GM_CHANGED through the real gPTP status reader (softfab.c poll_gptp)
 $(O)/test_gm_changed: tests/test_gm_changed.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)

@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Run tests/srp-redeclare.py (a declared Talker whose destination
-# MAAP takes away, declared again 29 to 30 s after its Leave) against milan-ctrld across a veth pair, in a private user
-# and network namespace (unshare -rn), so it needs no root and touches no real
+# MAAP takes away, declared again 29.15 to 30 s after its Leave) against milan-ctrld across a veth pair, in a private
+# user and network namespace (unshare -rn), so it needs no root and touches no real
 # interface. veth0 is the DUT (02:00:00:00:00:01), veth1 the peer.
 #
 # usage: run-netns-srp-redeclare.sh <milan-ctrld> [milan-dp] [entity.conf]
