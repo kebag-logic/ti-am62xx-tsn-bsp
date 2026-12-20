@@ -12,9 +12,9 @@ The source is `linux/arch/arm64/boot/dts/ti/k3-am62-wakeup.dtsi:11-17,30-32`: re
 
 A SHA-256 hash supplies a device serial suffix and two distinct, locally administered unicast USB MACs.
 
-The default serial is prefixed by the model ID from entity.conf. The journal path contains the derived identifier.
+The default serial is prefixed by the model ID that entity.conf holds at first boot. The journal path contains the derived identifier.
 
-First boot writes a missing local.env once. Existing owner files remain unchanged. Unwritable persistent storage uses derived runtime values and temporary SSH keys.
+First boot writes a missing local.env once. Existing owner files remain unchanged. A board therefore keeps its first serial across A/B updates, also when a later image has a new model ID. Unwritable persistent storage uses derived runtime values and temporary SSH keys.
 
 Supported identity overrides are `TDM8_SERIAL`, `TDM8_ECM_DEV_ADDR`, `TDM8_ECM_HOST_ADDR`, and `AVB_JOURNAL`.
 
@@ -47,8 +47,12 @@ Provision each board separately. Never distribute a populated persistent partiti
 The model ID is defined once in [entity.conf](../milan-linux/config/entity.conf).
 The AEM ENTITY descriptor, ADP, NVM shape and model journal derive from it.
 
-The default USB serial combines that model with a SoC-derived device suffix
-(or a persistent random suffix when first-boot provisioning is unavailable).
+The default USB serial combines the model at first boot with a SoC-derived device suffix.
+Without first-boot provisioning, it combines the current model with a persistent random suffix.
+The serial stays the same across updates, so hosts and controllers keep recognising the board.
+bcdDevice still changes with every build, so hosts read the descriptors again.
+To take the current model's prefix, remove the `TDM8_SERIAL` line from local.env.
+The prefix then follows entity.conf at every boot, and the USB host sees a new device once.
 
 An explicit owner serial remains an override.
 

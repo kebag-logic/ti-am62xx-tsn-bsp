@@ -6,6 +6,8 @@ Hosts see USB device revision 40.04 (`0x4004`).
 
 Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps) once, because the entity model changes ([updating](docs/avb-loopback.md#updating-to-404)).
 
+The USB serial keeps the model ID of the board's first boot, so hosts still see the same device ([identity](docs/owner-provisioning.md#identity)).
+
 ### Kernel
 
 - The kernel is Linux 7.3, up from 7.1: `uname -r` reads `7.3.0-tdm8-pb2-rt`.
