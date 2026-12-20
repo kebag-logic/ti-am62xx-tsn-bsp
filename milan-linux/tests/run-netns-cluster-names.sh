@@ -6,15 +6,14 @@
 # The cluster names milan-ctrld leaves for the USB gadget (-C FILE,
 # docs/usb-names.md), across a veth pair in a private user and network
 # namespace:
-#   1. at boot, the model's 80 AUDIO_CLUSTER names, one line each in cluster
-#      order, 10 to a stream port: 8 of "AVB In 01".."AVB In 32" then "Loopback
-#      In 01" and "Loopback In 02" for each input port, 8 of "AVB Out
-#      01".."AVB Out 32" then "Loopback Out 01" and "Loopback Out 02" for each
-#      output port
-#   2. a controller names cluster 1 (USB capture channel 2), cluster 41 (USB
-#      playback channel 2), cluster 9 (STREAM_PORT_INPUT 0's "Loopback In 02")
-#      and cluster 79 (STREAM_PORT_OUTPUT 3's "Loopback Out 02"): once the store
-#      has saved them, the file has the four and the 76 others as they were
+#   1. at boot, the model's 68 AUDIO_CLUSTER names, one line each in cluster
+#      order, 34 to a stream port, one port each way: "AVB In 01".."AVB In 32"
+#      then "Loopback In 01" and "Loopback In 02", "AVB Out 01".."AVB Out 32"
+#      then "Loopback Out 01" and "Loopback Out 02"
+#   2. a controller names cluster 1 (USB capture channel 2), cluster 35 (USB
+#      playback channel 2), cluster 33 (STREAM_PORT_INPUT 0's "Loopback In 02")
+#      and cluster 67 (STREAM_PORT_OUTPUT 0's "Loopback Out 02"): once the store
+#      has saved them, the file has the four and the 64 others as they were
 #   3. killed with SIGKILL (a power cut) after an entity rename; restarted from
 #      its journal: the file is written again with the four names kept
 #
@@ -56,9 +55,9 @@ defaults() {
 	for d in In Out; do
 		n=1; while [ $n -le 32 ]; do
 			printf 'AVB %s %02u\n' "$d" $n
-			[ $((n % 8)) != 0 ] || printf 'Loopback %s 01\nLoopback %s 02\n' "$d" "$d"
 			n=$((n + 1))
 		done
+		printf 'Loopback %s 01\nLoopback %s 02\n' "$d" "$d"
 	done
 }
 wait_for() { # <seconds> <command...>
@@ -66,13 +65,13 @@ wait_for() { # <seconds> <command...>
 	i=0; while [ $i -lt $t ] && ! "$@"; do sleep 0.1; i=$((i + 1)); done; "$@"
 }
 defaults > "$TMP/want"
-sed -e '2s/.*/Lead Vox/' -e '42s/.*/Click Track/' -e '10s/.*/Desk Return/' -e '80s/.*/Loop Send/' "$TMP/want" \
+sed -e '2s/.*/Lead Vox/' -e '36s/.*/Click Track/' -e '34s/.*/Desk Return/' -e '68s/.*/Loop Send/' "$TMP/want" \
 	> "$TMP/want-renamed"
 same() { cmp -s "$TMP/cluster-names" "$1"; }
 
 start
 check "1 the model's names at boot, in cluster order" "$(wait_for 5 same "$TMP/want"; echo $?)" \
-	"$(wc -l < "$TMP/cluster-names" 2>/dev/null) lines; $(sed -n '1p;9p;10p;11p;40p;41p;49p;50p;80p' "$TMP/cluster-names" 2>/dev/null | tr '\n' '|')"
+	"$(wc -l < "$TMP/cluster-names" 2>/dev/null) lines; $(sed -n '1p;32p;33p;34p;35p;66p;67p;68p' "$TMP/cluster-names" 2>/dev/null | tr '\n' '|')"
 sleep 2        # MAAP, before the controller
 
 aecp() { # set NAME | entity NAME
@@ -85,8 +84,8 @@ mac = bytes.fromhex("020000000002")
 wire = peer.Wire("veth0", mac)
 wire.control_only()
 ctl = aecp.Controller(wire, mac, peer.mac_int(mac[:3] + b"\xff\xfe" + mac[3:]), (peer.CONTROLLER,))
-names = [(aecp.D_AUDIO_CLUSTER, 1, "Lead Vox"), (aecp.D_AUDIO_CLUSTER, 41, "Click Track"),
-         (aecp.D_AUDIO_CLUSTER, 9, "Desk Return"), (aecp.D_AUDIO_CLUSTER, 79, "Loop Send")] \
+names = [(aecp.D_AUDIO_CLUSTER, 1, "Lead Vox"), (aecp.D_AUDIO_CLUSTER, 35, "Click Track"),
+         (aecp.D_AUDIO_CLUSTER, 33, "Desk Return"), (aecp.D_AUDIO_CLUSTER, 67, "Loop Send")] \
     if sys.argv[2] == "clusters" else [(aecp.D_ENTITY, 0, "renamed by a controller")]
 ok = True
 for d, k, s in names:
@@ -97,9 +96,9 @@ for d, k, s in names:
 sys.exit(0 if ok else 1)
 PY
 }
-check "2 SET_NAME on clusters 1, 41, 9 and 79 answered and read back" "$(aecp clusters; echo $?)" "AECP"
-check "2 the saved names reach the file, the 76 others unchanged" \
-	"$(wait_for 10 same "$TMP/want-renamed"; echo $?)" "$(sed -n '1,2p;10p;41,42p;80p' "$TMP/cluster-names" | tr '\n' '|')"
+check "2 SET_NAME on clusters 1, 35, 33 and 67 answered and read back" "$(aecp clusters; echo $?)" "AECP"
+check "2 the saved names reach the file, the 64 others unchanged" \
+	"$(wait_for 10 same "$TMP/want-renamed"; echo $?)" "$(sed -n '1,2p;34p;35,36p;68p' "$TMP/cluster-names" | tr '\n' '|')"
 
 check "3 an entity rename answered" "$(aecp entity; echo $?)" "AECP"
 sleep 3        # the store's debounced save
@@ -107,6 +106,6 @@ kill -9 "$C"; wait "$C" 2>/dev/null || true
 cp "$TMP/want" "$TMP/cluster-names"      # a stale file: the boot must write it again
 start
 check "3 after a power cut, the journal's names written again at boot" \
-	"$(wait_for 5 same "$TMP/want-renamed"; echo $?)" "a stale default file replaced: $(sed -n '2p;10p;42p;80p' "$TMP/cluster-names" | tr '\n' '|')"
+	"$(wait_for 5 same "$TMP/want-renamed"; echo $?)" "a stale default file replaced: $(sed -n '2p;34p;36p;68p' "$TMP/cluster-names" | tr '\n' '|')"
 grep -q 'cluster names' "$TMP/c.log" && { echo "[FAIL] writer warned: $(grep 'cluster names' "$TMP/c.log")"; fail=1; }
 exit $fail

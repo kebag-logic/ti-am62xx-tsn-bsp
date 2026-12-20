@@ -9,12 +9,11 @@
 // stream channel, sends that channel back to the network, so any channel of
 // any received stream can be checked from elsewhere.
 //
-// The model gives every stream port the two clusters, its last two (the
-// configs' yaml): four pairs of Loopback In that all feed this one pair of
-// line channels, and four pairs of Loopback Out that all read it. One line
-// channel has one source: milan-ctrld refuses a mapping onto a Loopback In
-// whose channel another input port's map already feeds (milan_ctrld.c
-// loop_in_free), and the listener takes the first it finds otherwise.
+// The model has one stream port per direction and gives each the two
+// clusters, its last two (the configs' yaml): Loopback In 01 and 02 feed this
+// pair of line channels, Loopback Out 01 and 02 read it. One line channel has
+// one source: the AECP core maps one stream channel onto an input cluster
+// channel and refuses a second (BAD_ARGUMENTS).
 //
 // The line holds one cell per channel and media clock frame: a tag, the
 // frame's number under the channel's generation, and the sample. The listener
@@ -72,7 +71,7 @@
 #include "talker_tap.h"
 
 // "Loopback In 01", "Loopback In 02" and "Loopback Out 01", "Loopback Out 02":
-// the last two clusters of every STREAM_PORT_INPUT and STREAM_PORT_OUTPUT
+// the last two clusters of the STREAM_PORT_INPUT and of the STREAM_PORT_OUTPUT
 #define LOOPBACK_CLUSTERS MILAN_DP_LOOPBACK_CLUSTERS
 // From a sample's presentation time at Loopback In to the talker's slot that
 // carries it: 2 ms. The talker builds a slot one class interval before its
@@ -115,8 +114,7 @@ struct loopback {
 	struct talker_tap tap;          // first: Loopback Out 01 and 02, on every output port
 	unsigned line_frames;           // a power of two
 	atomic_llong read_next;         // the frame after the last the talker read, INT64_MIN for none
-	unsigned n_inputs;              // the listener's AAF inputs and their runs, for the talker's selection
-	unsigned run[MILAN_DP_MAX_PORTS];
+	unsigned n_inputs;              // the listener's AAF inputs, for the talker's selection
 	struct loopback_channel ch[LOOPBACK_CLUSTERS];
 };
 
@@ -124,16 +122,18 @@ struct loopback {
 // presentation time. 0 or ENOMEM. Allocates: before the threads start.
 int loopback_init(struct loopback *l, unsigned ahead_frames);
 void loopback_close(struct loopback *l);
-// The listener's inputs: n of them, input p's run of channels[p] clusters on
-// STREAM_PORT_INPUT p. Before the threads start, as the listener is configured.
-void loopback_inputs(struct loopback *l, unsigned n, const unsigned *channels);
+// The listener's inputs: n of them. Before the threads start, as the listener
+// is configured.
+void loopback_inputs(struct loopback *l, unsigned n);
 
 // Each line channel's input selection in the maps of `dp`: the first row, in
 // port order, that names a Loopback In cluster (a port's last two, past its
-// run of channels[p]) with a stream below n and a channel of an AAF stream;
-// LOOPBACK_NONE for none. The listener routes by it, the talker gates by it.
-void loopback_select(const struct milan_dp *dp, unsigned n, const unsigned *channels,
-		     unsigned sel[LOOPBACK_CLUSTERS]);
+// run of USB channels, datapath.h milan_dp_map usb_run) with a stream below n
+// and a channel of an AAF stream; LOOPBACK_NONE for none. On one port each
+// way, as both boards' models have, the core keeps one source per cluster
+// (aecp_maps.c), so there is one such row at most. The listener routes by it,
+// the talker gates by it.
+void loopback_select(const struct milan_dp *dp, unsigned n, unsigned sel[LOOPBACK_CLUSTERS]);
 // The listener's thread: the selections it has applied, after it cut what changed
 void loopback_applied(struct loopback *l, const unsigned sel[LOOPBACK_CLUSTERS]);
 

@@ -19,15 +19,15 @@
 
 #define MILAN_DP_NAME "/milan-datapath"         // shm_open() name
 #define MILAN_DP_MAGIC 0x3150444Du              // "MDP1"
-#define MILAN_DP_VERSION 8u
+#define MILAN_DP_VERSION 9u
 #define MILAN_DP_MAX_SOURCES 8u
 #define MILAN_DP_MAX_SINKS 8u
 #define MILAN_DP_MAX_PORTS 4u           // STREAM_PORT_INPUTs, and STREAM_PORT_OUTPUTs, with a dynamic map
 // Mappings an input port holds at most: one per cluster channel of the widest
 // STREAM_PORT_INPUT, the shape header's key domain (srp_entity_gen.h, which
-// every unit is compiled with): 10 on the PocketBeagle 2, 8 USB clusters and
-// the loopback's two, 12 on the SK-AM62B-P1, whose port 3 has the jack's two
-// clusters too
+// every unit is compiled with): 34 on the PocketBeagle 2, whose one input port
+// has the 32 USB clusters and the loopback's two, 36 on the SK-AM62B-P1, whose
+// port has the jack's two clusters too
 #define MILAN_DP_MAP_ROWS (AECP_ENTITY_KEY_CLUSTERS * AECP_ENTITY_KEY_CLUSTER_CHANNELS)
 // Mappings an output port holds at most: one per AAF stream channel of the
 // model (8 + 8 + 8 + 8), since a stream channel has one source across every
@@ -38,6 +38,9 @@
 // STREAM_PORT_INPUT, "Loopback In 01" and "Loopback In 02", and of every
 // STREAM_PORT_OUTPUT, "Loopback Out 01" and "Loopback Out 02", on every model
 #define MILAN_DP_LOOPBACK_CLUSTERS 2u
+// A port setting (milan-mediad -p, the talker's taps) that names no port: the
+// last STREAM_PORT_INPUT, or STREAM_PORT_OUTPUT, milan-ctrld publishes
+#define MILAN_DP_LAST_PORT 0xFFFFu
 
 // One mapping of a STREAM_PORT_INPUT's dynamic map (IEEE 1722.1-2021 7.4.44.2):
 // channel `channel` of STREAM_INPUT `stream` to channel `cluster_channel` of
@@ -49,11 +52,17 @@ struct milan_dp_mapping {
 	uint16_t cluster_channel;
 };
 
+// The port's run of USB channels: its clusters 0..usb_run-1 are USB channels
+// usb_first..usb_first+usb_run-1, the clusters of the model's default map (the
+// reset set, milan_ctrld.c copy_maps); clusters past the run are played or fed
+// elsewhere. One port each way, as both boards' models have, runs over every
+// USB channel: usb_first 0, usb_run 32.
 struct milan_dp_map {
 	uint16_t count;
-	uint16_t clusters;      // the port's number_of_clusters (IEEE 1722.1-2021 7.2.13): its stream's run of USB
+	uint16_t clusters;      // the port's number_of_clusters (IEEE 1722.1-2021 7.2.13): its run of USB
 				// channels, then the clusters played elsewhere (listener.h: the jack, the loopback)
-	uint16_t pad[2];
+	uint16_t usb_first;     // the USB channel (from 0) of the port's cluster 0
+	uint16_t usb_run;       // its clusters that are USB channels, from cluster 0
 	struct milan_dp_mapping rows[MILAN_DP_MAP_ROWS];
 };
 
@@ -62,9 +71,10 @@ struct milan_dp_map {
 // cluster at offset `cluster`
 struct milan_dp_out_map {
 	uint16_t count;
-	uint16_t clusters;      // the port's number_of_clusters (IEEE 1722.1-2021 7.2.13): its stream's run,
-				// then the clusters the talker's taps feed (talker.h talker_tap)
-	uint16_t pad[2];
+	uint16_t clusters;      // the port's number_of_clusters (IEEE 1722.1-2021 7.2.13): its run of USB
+				// channels, then the clusters the talker's taps feed (talker.h talker_tap)
+	uint16_t usb_first;     // as milan_dp_map's
+	uint16_t usb_run;
 	struct milan_dp_mapping rows[MILAN_DP_OUT_MAP_ROWS];
 };
 

@@ -1,0 +1,372 @@
+aecp: engine tests at one dynamic stream port per direction (OnePort, the one-port host example)
+
+diff --git a/configs/host/endstation_host_one_port.yaml b/configs/host/endstation_host_one_port.yaml
+new file mode 100644
+index 0000000..f4f1abc
+--- /dev/null
++++ b/configs/host/endstation_host_one_port.yaml
+@@ -0,0 +1,81 @@
++# SPDX-FileCopyrightText: 2026 Kebag Logic
++# SPDX-License-Identifier: CERN-OHL-W-2.0
++#
++# The descriptor-only host profile (board.target host) with ONE dynamic
++# STREAM_PORT per direction (streams.stream_ports single): four 8-channel AAF
++# streams and a CRF stream each way, every AAF stream of a direction mapped
++# through its port. STREAM_PORT_INPUT 0 has AUDIO_CLUSTER 0-33,
++# STREAM_PORT_OUTPUT 0 34-67; the default maps are {s, j, 8s + j, 0} both
++# ways. The AECP core's one-port arm (sw/firmware/ctrl/test/aecp_arms.py,
++# ONE_PORT) runs test_aecp.cpp's OnePort tests on this image.
++
++schema: kebag-logic/milan-endstation-config
++schema_version: "1.3.0"
++
++entity:
++  name: "Host profile, one stream port each way"
++  entity_model_id: hash-derived
++  entity_id: mac-derived
++  vendor_name: "Kebag Logic"
++  serial_number: "HOST-0002"
++  group_name: ""
++
++board:
++  target: host                       # the descriptor-only host profile
++  gptp_owner: host-phc               # the board's own PHC, the only value
++  constraints:
++    link_mbps: 1000                  # the port's rate: SRP's class A ceiling
++
++platform:
++  # The station MAC the image is generated with. A board whose MAC is read
++  # at run time substitutes its own for the three mac-derived fields
++  # (ENTITY entity_id, AVB_INTERFACE mac_address and clock_identity).
++  mac_address: "02:00:00:00:00:01"
++
++control:
++  placement: split                   # required: the host program is this firmware
++
++# The Announce dataset the board's own gPTP program sends, every field
++# stated: no fabric engine supplies a pin (ENDSTATION_BUILDER.md section 6).
++gptp:
++  priority1: 248
++  priority2: 248
++  clock_class: 248
++  clock_accuracy: 0xFE               # unknown (802.1AS-2011 8.6.2.3 b)
++  offset_scaled_log_variance: 0xFFFF
++  domain: 0
++  log_sync_interval: -3
++  log_announce_interval: 0
++  log_pdelay_interval: 0
++  port_number: 1
++
++clocking:
++  sampling_rate_hz: 48000
++  audio_unit_rates_hz: [48000]
++  media_clock_sources: [internal, crf]   # INTERNAL 0, CRF 1
++  default_source: internal
++  crf_sink: true                     # STREAM_INPUT 4 (Milan v1.2 7.2.2)
++  crf_output:                        # STREAM_OUTPUT 4 (Milan v1.2 7.2.3: two or more AAF inputs)
++    enabled: true
++
++audio_interface:
++  kind: usb_audio                    # a USB Audio Class 2 function
++  channels: 32
++  word_length_bits: 32
++
++streams:
++  # one dynamic STREAM_PORT per direction (ENDSTATION_BUILDER.md D1, its
++  # host-profile amendment): 32 clusters for the streams' channels and two
++  # more each way, which the default maps leave unmapped
++  stream_ports: single
++  port_clusters: { input: 34, output: 34 }
++  listeners:
++    - { name: "Stream In 0", channels: 8, map_mode: dynamic }
++    - { name: "Stream In 1", channels: 8, map_mode: dynamic }
++    - { name: "Stream In 2", channels: 8, map_mode: dynamic }
++    - { name: "Stream In 3", channels: 8, map_mode: dynamic }
++  talkers:
++    - { name: "Stream Out 0", channels: 8, map_mode: dynamic }
++    - { name: "Stream Out 1", channels: 8, map_mode: dynamic }
++    - { name: "Stream Out 2", channels: 8, map_mode: dynamic }
++    - { name: "Stream Out 3", channels: 8, map_mode: dynamic }
+diff --git a/sw/firmware/ctrl/test/aecp_arms.py b/sw/firmware/ctrl/test/aecp_arms.py
+index da8b512..4a9933f 100644
+--- a/sw/firmware/ctrl/test/aecp_arms.py
++++ b/sw/firmware/ctrl/test/aecp_arms.py
+@@ -167,6 +167,20 @@ EIGHT_ONE = ("Mailbox.EveryNotice*:Mailbox.ARefusedAttemptIsChargedToItsRound:"
+ #: The application test of every STREAM_OUTPUT's GET_STREAM_INFO, its Talker's address and its Listener's
+ #: registration, run at the 8x8 shape at one interface too, beside the shipping shape's full application (#943).
+ OUTPUTS = "AppOutputs.*"
++#: The one-port tests (test_aecp.cpp, OnePort), run at the host profile's one-port example, whose image they need: one
++#: dynamic STREAM_PORT each way over four AAF streams (ENDSTATION_BUILDER.md D1, its host-profile amendment).
++ONE_PORT = "OnePort.*"
++ONE_PORT_CONFIG = ROOT / "configs/host/endstation_host_one_port.yaml"
++
++
++def one_port_arm(tree: Tree) -> Outcome:
++    """ONE_PORT at ONE_PORT_CONFIG, failed if none of its tests runs: test_aecp.cpp compiles them at that image's
++    shape alone."""
++    outcome = core_arm(Tree(tree.src, tree.out / "one-port", tree.reuse, tree.build, tree.stack), ONE_PORT_CONFIG,
++                       selected=ONE_PORT)
++    if "[  SKIPPED ]" in outcome.log or "[  PASSED  ] 0 tests" in outcome.log or "OnePort." not in outcome.log:
++        return Outcome(outcome.arm, 1, outcome.log + "\nONE_PORT: a test skipped or none ran at the one-port image\n")
++    return outcome
+ 
+ 
+ def all_arms(tree: Tree) -> list[Outcome]:
+@@ -179,6 +193,7 @@ def all_arms(tree: Tree) -> list[Outcome]:
+     results.append(core_arm(tree, eight, 1, mode="mailbox", selected=EIGHT_ONE))
+     results.append(core_arm(Tree(tree.src, tree.out / "outputs", tree.reuse, tree.build, tree.stack), eight, 1,
+                             mode="app", selected=OUTPUTS))
++    results.append(one_port_arm(tree))
+     results += [image_arm(tree, p) for p in sorted((ROOT / "configs").glob("endstation_*.yaml"))]
+     if not tree.build.coverage:
+         results.append(core_arm(Tree(tree.src, tree.out / "debug", tree.reuse, tree.build, tree.stack), shipping,
+@@ -204,6 +219,7 @@ if __name__ == "__main__":
+     parser.add_argument("--app", action="store_true")
+     parser.add_argument("--work", action="store_true")
+     parser.add_argument("--keys", action="store_true", help="KEYS at every checked-in configuration and KEY_GEOMETRIES")
++    parser.add_argument("--one-port", action="store_true", help="ONE_PORT at ONE_PORT_CONFIG")
+     parser.add_argument("--interfaces", type=int, choices=(1, 2), default=1)
+     parser.add_argument("--stack", type=Path, default=STACK, help="the tsn-c-stack checkout (default: the submodule)")
+     args = parser.parse_args()
+@@ -219,6 +235,10 @@ if __name__ == "__main__":
+         for outcome in results:
+             print(f"{outcome.arm}: rc {outcome.rc}\n{outcome.log}")
+         raise SystemExit(max(outcome.rc for outcome in results))
++    if args.one_port:
++        result = one_port_arm(tree)
++        print(result.log)
++        raise SystemExit(result.rc)
+     mode = next((n for n in ("app", "debug", "mailbox", "nvm", "core", "work") if getattr(args, n)), "image")
+     result = (image_arm(tree, args.config) if mode == "image" else
+               core_arm(tree, args.config, args.interfaces, mode, args.filter))
+diff --git a/sw/firmware/ctrl/test/test_aecp.cpp b/sw/firmware/ctrl/test/test_aecp.cpp
+index fe22d02..b07f415 100644
+--- a/sw/firmware/ctrl/test/test_aecp.cpp
++++ b/sw/firmware/ctrl/test/test_aecp.cpp
+@@ -2787,6 +2787,226 @@ TEST_F(FourPorts, TheSameFormatChangesNoMap)
+     EXPECT_TRUE(edits.empty());
+ }
+ 
++// One dynamic stream port each way (streams.stream_ports single; ENDSTATION_BUILDER.md D1, its host-profile
++// amendment): STREAM_PORT_INPUT 0 and STREAM_PORT_OUTPUT 0 of 34 mono clusters each, four 8-channel AAF streams and a
++// CRF stream each way, each port's map the generated one and its default rows {s, j, 8s + j, 0}. Every AAF stream of a
++// direction is mapped through its one port (IEEE 1722.1-2021 7.2.19; Milan v1.2 5.4.2.26-28). Run by aecp_arms.py's
++// one-port arm at configs/host/endstation_host_one_port.yaml, and compiled only at an image of its key domain (34
++// clusters, 5 streams each way, one map each way), where the fixture checks the rest of the shape.
++#if AECP_ENTITY_MAPS == 2u && AECP_ENTITY_KEY_CLUSTERS == 34u && AECP_ENTITY_KEY_STREAMS == 5u
++struct OnePort : Core {
++    static constexpr unsigned STREAMS=4,WIDTH=8,CLUSTERS=34;
++    std::array<aecp_mapping,AECP_ENTITY_MAP_ROWS> rows{};
++    std::vector<aecp_map> pools;
++    std::vector<std::pair<unsigned,unsigned>> edits;   // each edit that reached the store: its port's type and index
++
++    const aecp_descriptor *find(unsigned type,unsigned index) const {
++        for(size_t n=0;n<model.count;++n)if(descriptors[n].type==type&&descriptors[n].index==index)return &descriptors[n];
++        return nullptr;
++    }
++    //! The image is the one-port shape: one port each way of CLUSTERS clusters, STREAMS AAF streams of WIDTH
++    //! channels and a CRF stream each way, and the generated maps one for each port
++    bool one_port_image() const {
++        for(unsigned type:{14u,15u}){
++            auto *port=find(type,0);
++            if(port==nullptr||find(type,1)!=nullptr||get(port->value+12,2)!=CLUSTERS||get(port->value+16,2)!=0)return false;
++        }
++        for(unsigned type:{5u,6u}){
++            for(unsigned s=0;s<STREAMS;++s){
++                auto *d=find(type,s);uint64_t f=d?get(d->value+74,8):0;
++                if(d==nullptr||(f>>56)!=2||((f>>22)&1023)!=WIDTH)return false;
++            }
++            auto *crf=find(type,STREAMS);
++            if(crf==nullptr||(get(crf->value+74,8)>>56)!=4||find(type,STREAMS+1)!=nullptr)return false;
++        }
++        return AECP_ENTITY_MAPS==2u;
++    }
++    void SetUp() override {
++        Core::SetUp();
++        ASSERT_TRUE(one_port_image())<<"the one-port image (configs/host/endstation_host_one_port.yaml)";
++        pools=AECP_ENTITY_MAPS_INIT(rows.data());
++        cfg.maps=pools.data();cfg.map_count=pools.size();
++        store();
++        ON_CALL(mock,Edit).WillByDefault([this](bool,uint16_t type,uint16_t index,std::vector<aecp_mapping>){
++            edits.emplace_back(type,index);return 0u;});
++        a.open=false;ASSERT_TRUE(aecp_init(&a,&cfg,&ports));aecp_open(&a);
++        register_controller(CTLR);register_controller(CTLR+1);
++    }
++    aecp_map &pool(unsigned type) {
++        for(auto &m:pools)if(m.type==type&&m.index==0)return m;
++        throw std::runtime_error("fixture map absent");
++    }
++    //! The default rows of the port: {s, j, 8s + j, 0} for every channel of every AAF stream
++    static std::vector<aecp_mapping> defaults() {
++        std::vector<aecp_mapping> v;
++        for(unsigned s=0;s<STREAMS;++s)for(unsigned j=0;j<WIDTH;++j)v.push_back({uint16_t(s),uint16_t(j),uint16_t(WIDTH*s+j),0});
++        return v;
++    }
++    //! Stream 3's channels each to the cluster of its number, {3, x, x, 0}
++    static std::vector<aecp_mapping> linear() {
++        std::vector<aecp_mapping> v;
++        for(unsigned x=0;x<WIDTH;++x)v.push_back({3,uint16_t(x),uint16_t(x),0});
++        return v;
++    }
++    void clear(unsigned type) { edit_map(45,type,defaults(),0);ASSERT_EQ(pool(type).count,0u);edits.clear(); }
++    Bytes read_map(unsigned type,unsigned page=0) { auto b=target(type,0,8);put(b,4,page,2);return ask(43,b); }
++    static std::vector<aecp_mapping> page_rows(const Bytes &out) {
++        std::vector<aecp_mapping> v;
++        for(unsigned k=0;k<get(out,46,2);++k){
++            size_t at=50+8*k;
++            v.push_back({uint16_t(get(out,at,2)),uint16_t(get(out,at+2,2)),uint16_t(get(out,at+4,2)),uint16_t(get(out,at+6,2))});
++        }
++        return v;
++    }
++};
++
++TEST_F(OnePort, StartsOnTheDefaultMapsBothWays)
++{
++    EXPECT_TRUE(same_rows(pool(14),defaults()));
++    EXPECT_TRUE(same_rows(pool(15),defaults()));
++}
++
++TEST_F(OnePort, OneOutputMappingIsAddedStoredAndNotified)
++{
++    clear(15);
++    edit_map(44,15,{{0,0,0,0}},0);
++    ASSERT_EQ(sent.size(),2u)<<"the response and one notice";
++    EXPECT_EQ(get(sent[1].second,26,8),CTLR+1)<<"to the other controller alone";
++    EXPECT_TRUE(same_rows(pool(15),{{0,0,0,0}}));
++    EXPECT_EQ(edits,(std::vector<std::pair<unsigned,unsigned>>{{15,0}}))<<"one store edit";
++}
++
++// an ADD with a conflict inside it is refused whole; the same ADD again is no change; a REMOVE with a mapping the
++// port refuses removes nothing; one of mappings not held is refused; one naming each mapping twice removes it
++TEST_F(OnePort, EditsOfStreamThreeAreWholeAndIdempotentBothWays)
++{
++    for(unsigned type:{14u,15u}){
++        SCOPED_TRACE(type==14u?"STREAM_PORT_INPUT":"STREAM_PORT_OUTPUT");
++        clear(type);
++        auto rows=linear();rows.push_back({3,1,0,0});
++        edit_map(44,type,rows,7);
++        EXPECT_EQ(pool(type).count,0u)<<"a conflict inside the ADD refuses all of it";
++        edit_map(44,type,linear(),0);edit_map(44,type,linear(),0);
++        EXPECT_TRUE(same_rows(pool(type),linear()))<<"the same ADD again adds nothing";
++        rows=linear();rows.push_back({9,9,9,9});
++        edit_map(45,type,rows,7);
++        EXPECT_TRUE(same_rows(pool(type),linear()))<<"a REMOVE with a mapping the port refuses removes nothing";
++        edit_map(45,type,linear(),0);
++        EXPECT_EQ(pool(type).count,0u);
++        edit_map(45,type,linear(),7);
++        edit_map(44,type,linear(),0);
++        const auto once=linear();
++        rows=once;rows.insert(rows.end(),once.begin(),once.end());
++        ASSERT_EQ(rows.size(),16u);
++        edit_map(45,type,rows,0);
++        EXPECT_EQ(pool(type).count,0u)<<"a REMOVE naming each mapping twice removes it";
++    }
++}
++
++// one ADD and one REMOVE of 32 rows over the four streams; output one page of 176 channels, input a page for
++// each 8 clusters
++TEST_F(OnePort, ThirtyTwoRowsInOneCommandAndTheirPages)
++{
++    for(unsigned type:{14u,15u}){
++        clear(type);
++        edit_map(44,type,defaults(),0);
++        EXPECT_TRUE(same_rows(pool(type),defaults()));
++    }
++    auto out=read_map(15);
++    EXPECT_EQ(get(out,44,2),1u)<<"output number_of_maps";
++    EXPECT_EQ(page_rows(out),defaults());
++    std::vector<aecp_mapping> seen;
++    for(unsigned page=0;page<5;++page){
++        auto in=read_map(14,page);
++        EXPECT_EQ(get(in,44,2),5u)<<"input number_of_maps: 34 clusters, 8 to a page";
++        for(auto &r:page_rows(in)){
++            EXPECT_EQ(r.cluster/8u,page)<<"each row on its cluster's page";
++            seen.push_back(r);
++        }
++    }
++    EXPECT_EQ(seen,defaults());
++    ask(43,[]{auto b=target(14,0,8);put(b,4,5,2);return b;}(),7);
++    for(unsigned type:{14u,15u}){
++        edit_map(45,type,defaults(),0);
++        EXPECT_EQ(pool(type).count,0u);
++    }
++}
++
++// an output stream channel has one source
++TEST_F(OnePort, AnOutputChannelHeldRefusesASecondCluster)
++{
++    clear(15);
++    edit_map(44,15,{{0,0,0,0}},0);
++    edit_map(44,15,{{0,0,5,0}},7);
++    EXPECT_TRUE(same_rows(pool(15),{{0,0,0,0}}));
++    edit_map(45,15,{{0,0,0,0}},0);
++    edit_map(44,15,{{0,0,5,0}},0);
++    EXPECT_TRUE(same_rows(pool(15),{{0,0,5,0}}));
++}
++
++// the loopback's clusters past the streams' 32: an output cluster feeds any stream channels, an input cluster
++// has one source
++TEST_F(OnePort, TheLoopbackClustersFeedManyAndHaveOneSource)
++{
++    for(unsigned s=0;s<STREAMS;++s)edit_map(44,15,{{uint16_t(s),7,32,0}},7);
++    clear(15);
++    for(unsigned s=0;s<STREAMS;++s)edit_map(44,15,{{uint16_t(s),7,32,0}},0);
++    EXPECT_EQ(pool(15).count,STREAMS)<<"cluster 32 into 4 stream channels";
++    edit_map(44,14,{{0,0,32,0}},0);
++    edit_map(44,14,{{1,0,32,0}},7);
++    edit_map(44,14,{{1,0,33,0}},0);
++    EXPECT_EQ(pool(14).count,defaults().size()+2u);
++}
++
++TEST_F(OnePort, PastThePortAndTheCrfStreamAreRefused)
++{
++    for(unsigned type:{14u,15u}){
++        clear(type);
++        edit_map(44,type,{{0,0,CLUSTERS,0}},7);
++        edit_map(44,type,{{STREAMS,0,0,0}},7);
++        edit_map(44,type,{{0,0,CLUSTERS-1,1}},7);
++        EXPECT_EQ(pool(type).count,0u);
++        EXPECT_TRUE(edits.empty());
++    }
++}
++
++TEST_F(OnePort, SavedFullMapsComeBackRowForRowAndInOrder)
++{
++    edit_map(45,15,{{1,3,11,0},{2,0,16,0}},0);edit_map(44,15,{{1,3,33,0},{2,0,32,0}},0);
++    edit_map(44,14,{{0,0,32,0},{3,7,33,0}},0);
++    EXPECT_EQ(pool(14).count,CLUSTERS)<<"every input cluster mapped";
++    EXPECT_EQ(pool(15).count,32u)<<"every output stream channel mapped";
++    std::vector<std::vector<aecp_mapping>> saved;
++    std::vector<std::vector<Bytes>> before;
++    for(auto &m:pools){
++        saved.emplace_back(m.rows,m.rows+m.count);
++        before.emplace_back();
++        for(unsigned page=0;page<(m.type==14u?5u:1u);++page)before.back().push_back(read_map(m.type,page));
++    }
++    a.open=false;ASSERT_TRUE(aecp_init(&a,&cfg,&ports));
++    for(size_t k=0;k<pools.size();++k)EXPECT_EQ(aecp_map_restore(&a,&pools[k],saved[k].data(),saved[k].size()),0u);
++    EXPECT_EQ(aecp_restore_settle(&a),0u);aecp_restore_commit(&a);aecp_open(&a);
++    for(size_t k=0;k<pools.size();++k){
++        EXPECT_TRUE(same_rows(pools[k],saved[k]))<<"map "<<k;
++        for(unsigned page=0;page<before[k].size();++page)
++            EXPECT_EQ(read_map(pools[k].type,page),before[k][page])<<"GET_AUDIO_MAP of map "<<k<<" page "<<page;
++    }
++}
++
++// Milan v1.2 5.4.2.7 (a format narrower than a mapped channel)
++TEST_F(OnePort, ANarrowerFormatWaitsForItsHigherChannelsUnmapped)
++{
++    uint64_t declared=get(desc(5).value+74,8);
++    uint64_t four=(declared&~(uint64_t(1023)<<22))|(uint64_t(4)<<22);
++    auto body=target(5,0,12);put(body,4,four,8);
++    ask(8,body,7);
++    EXPECT_EQ(get(desc(5).value+74,8),declared);
++    edit_map(45,14,{{0,4,4,0},{0,5,5,0},{0,6,6,0},{0,7,7,0}},0);
++    ask(8,body,0);
++    EXPECT_EQ(get(desc(5).value+74,8),four);
++}
++#endif
++
+ TEST_F(Core, SavedValuesRejectWrongFieldsAndDamagedDescriptors)
+ {
+     a.open=false;Bytes bytes(64);

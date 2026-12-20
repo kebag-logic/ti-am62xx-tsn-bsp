@@ -98,8 +98,9 @@ TDM8_OUT_TERMINAL_TYPE=${TDM8_OUT_TERMINAL_TYPE:-}
 # clusters' names then its output clusters', TDM8_CHANNELS of each a USB
 # channel's. An empty line keeps the default.
 # The model has clusters no USB channel carries, and they name nothing here:
-# after every TDM8_CHANNEL_NAMES_PORT_CHANNELS of a direction (a stream port's:
-# 8), TDM8_CHANNEL_NAMES_PORT_EXTRA of them (the stream-port loopback's
+# after every TDM8_CHANNEL_NAMES_PORT_CHANNELS of a direction (a stream
+# port's USB channels: 32, the one port of each direction),
+# TDM8_CHANNEL_NAMES_PORT_EXTRA of them (the stream-port loopback's
 # "Loopback In 01", "Loopback In 02" and "Loopback Out 01", "Loopback Out 02":
 # 2; 0 for a model without them); after the inputs,
 # TDM8_CHANNEL_NAMES_EXTRA_INPUTS (the SK-AM62B-P1's headphone jack: 2); after

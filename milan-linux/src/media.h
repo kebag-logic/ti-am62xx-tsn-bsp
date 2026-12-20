@@ -295,9 +295,10 @@ struct milan_media {
 	struct milan_media_clock clock;
 	struct milan_media_playout playout;
 	// The input maps (datapath.h input_maps): 1 once milan-mediad routes every
-	// AAF input's channels by them. Until then milan-ctrld refuses every
-	// ADD_AUDIO_MAPPINGS and REMOVE_AUDIO_MAPPINGS (Milan v1.2 5.4.2.27, 5.4.2.28),
-	// as a map it accepts must be the one the host hears. `map_seq` is the
+	// AAF input's channels by them, published with n_listeners. While
+	// n_listeners is set and this is 0, milan-ctrld refuses every
+	// ADD_AUDIO_MAPPINGS and REMOVE_AUDIO_MAPPINGS of the inputs (Milan v1.2
+	// 5.4.2.27, 5.4.2.28), as a map it accepts must be the one the host hears. `map_seq` is the
 	// datapath block's map_seq of the maps it routes by.
 	uint8_t maps_supported;
 	uint8_t pad_maps[3];

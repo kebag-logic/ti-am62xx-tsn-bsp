@@ -6,11 +6,11 @@
 """The SK-AM62B-P1's headphone jack across a restart, its codec there before milan-mediad or after it
 (run-netns-jack-late.sh).
 
-set:   ADD_AUDIO_MAPPINGS on bridge B's STREAM_PORT_INPUT 3, stream 0 channel 2 into Jack Out L (cluster 8) and
-       stream 1 channel 5 into Jack Out R (cluster 9), read back (as jack.py 2).
+set:   ADD_AUDIO_MAPPINGS on bridge B's STREAM_PORT_INPUT 0, stream 0 channel 2 into Jack Out L (cluster 32) and
+       stream 1 channel 5 into Jack Out R (cluster 33), read back (as jack.py 2).
 grade: after B's milan-ctrld and milan-mediad were killed and started again, the codec there from the start or
        registering after the streams:
-       1. GET_AUDIO_MAP of port 3 still holds the two rows: the map survived the restart;
+       1. GET_AUDIO_MAP of port 0 still holds the two rows: the map survived the restart;
        2. the codec records, and each row sounds (its channel's ramp running) within 0.5 s of its stream's first
           PDU at B, or of the codec's first frame when the codec came after the streams, and both within 0.5 s of the
           later one's: the restored map plays at once, with no controller. After the restart each of B's inputs
@@ -117,7 +117,7 @@ def main() -> int:
             print(f"jack-late set: {'FAIL' if g.failed else 'PASS'}")
             return 1 if g.failed else 0
         rows = jack.port_map(ctl, jack.JACK_PORT)
-        g.check("1 the jack's two rows of STREAM_PORT_INPUT 3 after the restart: the map survived it",
+        g.check("1 the jack's two rows of STREAM_PORT_INPUT 0 after the restart: the map survived it",
                 rows is not None and all(r in rows for r in jack.ROWS), str(rows))
     finally:
         ctl.stop = wire.stop = True

@@ -337,41 +337,33 @@ static bool path_moved(struct aecp_far *f)
 // before the begin (aecp_maps.c); milan-ctrld publishes its maps once a
 // transaction finishes (datapath.h input_maps, output_maps). Once AECP is
 // open, a begin is a controller's edit, refused (bit 0 clear, NOT_SUPPORTED)
-// while milan-mediad does not route the port's direction by the maps: a map
-// AECP accepts must be the one on the wire and at the host. Before it opens,
-// the edits are the saved state's maps, committed at boot (ctrl_app_open_aecp),
-// and taken whatever the media plane: they are what a controller set and the
-// media plane routes once it starts (Milan v1.2 5.3.9.1, 5.3.10.1).
+// only while a milan-mediad has reported that direction's streams and that it
+// does not route them by the maps: a map AECP accepts must be the one on the
+// wire and at the host. Until it reports them (milan-bridge.sh starts
+// milan-ctrld first; a block milan-mediad has created but not yet published
+// is all zeros, no stream counted), an edit is taken, as the saved state's
+// maps are at boot (ctrl_app_open_aecp): the media plane routes the published
+// maps once it starts. A controller may change the maps at any time (Milan
+// v1.2 5.3.9.1, 5.3.10.1).
 enum { EDIT_BEGIN = 0u, EDIT_COMMIT = 1u, EDIT_FINISH = 2u, EDIT_ABORT = 3u, EDIT_VALIDATE = 4u, EDIT_APPLY = 5u };
 
 static bool routes_by_maps(const struct aecp_far *f, uint16_t port_type)
 {
 	const struct milan_media *m = &f->media_copy;
 	if (!f->media_valid) {
-		return false;
+		return true;
 	}
-	return port_type == STREAM_PORT_OUTPUT ? m->talker_maps_supported != 0u : m->maps_supported != 0u;
+	// n_talkers and n_listeners come in the same publication as the two flags (milan_mediad.c)
+	return port_type == STREAM_PORT_OUTPUT ? m->n_talkers == 0u || m->talker_maps_supported != 0u
+					      : m->n_listeners == 0u || m->maps_supported != 0u;
 }
 
-static uint64_t edit_beat(struct aecp_far *f, uint16_t port_type, unsigned phase, const uint32_t *r)
+static uint64_t edit_beat(struct aecp_far *f, uint16_t port_type, unsigned phase)
 {
 	if (phase == EDIT_BEGIN) {
 		bool taken = !f->open || routes_by_maps(f, port_type);
 		f->refused_edits += taken ? 0u : 1u;
 		return taken ? 1u : 0u;
-	}
-	// A record of an ADD, as the face sends it (aecp_face.c record): the
-	// stream and its channel in request word 3, the cluster and its channel
-	// in word 2
-	if (phase == EDIT_VALIDATE && f->add_allowed != NULL &&
-	    field(r[1], MBX_EDIT_BEAT_REMOVE_LSB, MBX_EDIT_BEAT_REMOVE_WIDTH) == 0u) {
-		const struct milan_dp_mapping row = {(uint16_t)(r[3] >> 16), (uint16_t)r[3], (uint16_t)(r[2] >> 16),
-						     (uint16_t)r[2]};
-		uint16_t index = (uint16_t)field(r[0], MBX_EDIT_REQ_INDEX_LSB, MBX_EDIT_REQ_INDEX_WIDTH);
-		if (!f->add_allowed(port_type, index, &row)) {
-			f->refused_records++;
-			return 0u;
-		}
 	}
 	if (phase == EDIT_FINISH) {
 		f->map_edits++;
@@ -408,7 +400,7 @@ static enum mbx_model_reply answer(void *ctx, unsigned interface, unsigned windo
 	} else if (interface == 0u && window == MBX_MODEL_WIN_EDIT) {
 		uint16_t port_type = (uint16_t)field(r[0], MBX_EDIT_REQ_TYPE_LSB, MBX_EDIT_REQ_TYPE_WIDTH);
 		ok = true;
-		*data = edit_beat(f, port_type, field(r[1], MBX_EDIT_BEAT_PHASE_LSB, MBX_EDIT_BEAT_PHASE_WIDTH), r);
+		*data = edit_beat(f, port_type, field(r[1], MBX_EDIT_BEAT_PHASE_LSB, MBX_EDIT_BEAT_PHASE_WIDTH));
 	}
 	f->answers += ok ? 1u : 0u;
 	f->silent += ok ? 0u : 1u;

@@ -13,10 +13,14 @@ controller then changes the maps of both while every stream runs (Milan v1.2
 5.3.9.1, 5.3.10.1; IEEE 1722.1-2021 7.4.45, 7.4.46):
 
   A, STREAM_PORT_OUTPUT  output 0's channels 0 and 1 swapped; output 3's
-                         channel 0 from port 0's cluster 7, a mapping across
-                         ports; output 2's channel 3 unmapped
-  B, STREAM_PORT_INPUT   port 2's cluster 0 from input 0's channel 0, which
-                         input 0 also plays to its own cluster 0
+                         channel 0 from cluster 7, output 0's by default;
+                         output 2's channel 3 unmapped
+  B, STREAM_PORT_INPUT   cluster 16, input 2's channel 0 by default, from
+                         input 0's channel 0, which input 0 also plays to
+                         its own cluster 0
+
+each on the one stream port of its direction, whose cluster c is USB
+channel c + 1 and whose default map is {s, j, 8s + j, 0}.
 
 and grades what B records (ramplib.py: every sample carries the index of the
 USB channel it came from, and its frame's counter):
@@ -60,7 +64,7 @@ import peer  # noqa: E402
 
 USB_CHANNELS = 32
 RUNS = (8, 8, 8, 8)                     # the AAF streams' channels, each way
-OFFSETS = (0, 8, 16, 24)                # each stream's first USB channel
+OFFSETS = (0, 8, 16, 24)                # each stream's first USB channel, its first cluster by default
 DEFAULT_PTO_NS = 50000000               # run-netns-maps.sh's -o for A
 SET_PTO_NS = 40000000
 AAF_SUBTYPE = 0x02
@@ -75,16 +79,16 @@ def output_edits(ctl) -> list:
     out = aecp.D_STREAM_PORT_OUTPUT
     return [aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, 0, [(0, 0, 0, 0), (0, 1, 1, 0)]),
             aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, 0, [(0, 0, 1, 0), (0, 1, 0, 0)]),
-            aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, 3, [(3, 0, 0, 0)]),
+            aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, 0, [(3, 0, OFFSETS[3], 0)]),
             aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, 0, [(3, 0, 7, 0)]),
-            aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, 2, [(2, 3, 3, 0)])]
+            aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, 0, [(2, 3, OFFSETS[2] + 3, 0)])]
 
 
 def input_edits(ctl) -> list:
     """B's STREAM_PORT_INPUT edits, in order."""
     port = aecp.D_STREAM_PORT_INPUT
-    return [aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, port, 2, [(2, 0, 0, 0)]),
-            aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, port, 2, [(0, 0, 0, 0)])]
+    return [aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, port, 0, [(2, 0, OFFSETS[2], 0)]),
+            aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, port, 0, [(0, 0, OFFSETS[2], 0)])]
 
 
 def talker_sources() -> dict:

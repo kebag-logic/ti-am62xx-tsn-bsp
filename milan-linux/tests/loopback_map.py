@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The stream-port loopback on one bridge that receives its own streams (run-netns-loopback-map.sh).
 
-"Loopback In 01" and "Loopback In 02" are the last two clusters of every STREAM_PORT_INPUT, "Loopback Out 01"
-and "Loopback Out 02" the last two of every STREAM_PORT_OUTPUT (docs/avb-loopback.md). A stream input channel
+"Loopback In 01" and "Loopback In 02" are the last two clusters of the one STREAM_PORT_INPUT, "Loopback Out 01"
+and "Loopback Out 02" the last two of the one STREAM_PORT_OUTPUT (docs/avb-loopback.md). A stream input channel
 mapped onto Loopback In k comes out of Loopback Out k, on every talker stream channel it is mapped onto, bit for
 bit and a fixed number of frames later. Nothing mapped, or the stream that feeds it not locked: silence.
 
@@ -15,17 +15,16 @@ after it was played; the same channel through the loopback, DELAY frames more: t
 talker's presentation time offset once more.
 
 drive    the controller. It reads the ports' clusters and maps, maps Loopback Out 01 and 02 onto channels 6
-         and 7 of every STREAM_OUTPUT, each from that stream's own port, and then feeds the loopback from every
-         STREAM_PORT_INPUT in turn, 01 and 02 from two different ports, from the port's own stream in even rounds
-         and from the next port's stream in odd ones. With 01 and 02 fed, a mapping from
-         another port onto either is refused (BAD_ARGUMENTS) and changes nothing. Then 02 is moved to another
-         channel of the same stream: silence between the two. Last, the stream that feeds 01 is cut off the
-         wire and let back. It writes what each recorded channel must hold, in order, to PLAN.
+         and 7 of every STREAM_OUTPUT, and then feeds the loopback from every STREAM_INPUT in turn, 01 and 02
+         from two different streams. With 01 and 02 fed, another mapping onto either is refused
+         (BAD_ARGUMENTS) and changes nothing. Then 02 is moved to another channel of the same stream: silence
+         between the two. Last, the stream that feeds 01 is cut off the wire and let back. It writes what each
+         recorded channel must hold, in order, to PLAN.
 grade    the recording against PLAN: every recorded channel is the listed sources in the listed order, each
          one run of the host's frames at the one offset, with silence between them and nothing else; a
          straight channel at one offset from start to end.
-persist  maps the loopback on every port and saves every port's map to FILE; restored: after milan-ctrld
-         started again on the same journal, the maps are FILE's, and the loopback still takes one source.
+persist  maps the loopback and saves both ports' maps to FILE; restored: after milan-ctrld started again on the
+         same journal, the maps are FILE's, and the loopback still takes one source.
 race     TRIALS times: Loopback In 01 fed, then its mapping removed and Loopback Out 01 mapped onto STREAM_OUTPUT 0
          channel 6 at once, as a fast controller sends them. After the SUCCESS of the last, the stream's channel 6
          is silence: no frame of the removed source, whichever of the talker and the listener takes the maps first.
@@ -48,7 +47,8 @@ import time
 from array import array
 
 NET = 32                # the host's channels, 8 to a stream
-PORTS = 4
+STREAMS = 4             # the AAF streams each way, all through the one stream port of their direction
+WIDTH = 8               # each stream's channels: stream s channel c is cluster and host channel WIDTH * s + c
 LOOP_CH = (6, 7)        # the stream channels Loopback Out 01 and 02 are mapped onto, on every stream
 SWAP_CH = 3             # the channel of the same stream that takes Loopback In 02 over in the last round
 NAMES_IN = ["Loopback In 01", "Loopback In 02"]
@@ -89,6 +89,16 @@ def port_clusters(aecp, ctl, dtype, p):
     return n, names
 
 
+# what a failed map read reads as: one row no map holds, of four fields, so no check that compares rows takes it
+# for a map and a diagnostic that reads a row's fields still prints
+READ_FAILED = [(-1, -1, -1, -1)]
+
+
+def read_or_failed(rows: list | None) -> list:
+    """ROWS, or READ_FAILED when the read failed (None); an empty map stays empty."""
+    return READ_FAILED if rows is None else rows
+
+
 def audio_map(aecp, ctl, dtype, p):
     """Every mapping of a port, over all the pages GET_AUDIO_MAP serves (IEEE 1722.1-2021 7.4.44); None when
     one fails."""
@@ -105,21 +115,19 @@ def audio_map(aecp, ctl, dtype, p):
 
 
 def all_maps(aecp, ctl):
-    return {f"{name}{p}": sorted(audio_map(aecp, ctl, dtype, p) or [])
-            for name, dtype in (("in", aecp.D_STREAM_PORT_INPUT), ("out", aecp.D_STREAM_PORT_OUTPUT))
-            for p in range(PORTS)}
+    return {name: sorted(read_or_failed(audio_map(aecp, ctl, dtype, 0)))
+            for name, dtype in (("in", aecp.D_STREAM_PORT_INPUT), ("out", aecp.D_STREAM_PORT_OUTPUT))}
+
+
+def default_map():
+    """Both ports' map at the first start: {s, c, WIDTH * s + c, 0}, every channel of every stream."""
+    return sorted((s, c, WIDTH * s + c, 0) for s in range(STREAMS) for c in range(WIDTH))
 
 
 def source(r, k):
-    """Round r: the STREAM_PORT_INPUT and the stream channel that feed Loopback In k. Every port feeds 01 once
-    and 02 once, the two never from one port, never from a channel the loopback comes back on."""
-    return (r, r) if k == 0 else ((r + 1) % PORTS, 5 - r)
-
-
-def stream(r, p):
-    """Round r: the STREAM_INPUT whose channel STREAM_PORT_INPUT p maps onto Loopback In. Even rounds the port's
-    own, odd rounds the next port's: a port's map names any STREAM_INPUT (docs/avb-loopback.md)."""
-    return p if r % 2 == 0 else (p + 1) % PORTS
+    """Round r: the STREAM_INPUT and its channel that feed Loopback In k. Every stream feeds 01 once and 02 once,
+    the two never from one stream, never from a channel the loopback comes back on."""
+    return (r, r) if k == 0 else ((r + 1) % STREAMS, 5 - r)
 
 
 def drive(dp_tool, dp, media, plan_path, hold, want_in, want_out):
@@ -131,104 +139,107 @@ def drive(dp_tool, dp, media, plan_path, hold, want_in, want_out):
         text = subprocess.run([dp_tool, dp, media], capture_output=True, text=True).stdout
         return next((line.split("=", 1)[1] for line in text.splitlines() if line.startswith(key + "=")), None)
 
-    # 1 the model: the loopback's clusters on every port, named, not mapped
-    lin, lout = [], []
-    for p in range(PORTS):
-        n, names = port_clusters(aecp, ctl, pin, p)
-        check(n == want_in[p] and names[-2:] == NAMES_IN,
-              f"1 STREAM_PORT_INPUT {p}: {want_in[p]} clusters, the last two 'Loopback In 01' and 'Loopback In 02'",
-              f"{n}: {names[8:]}")
-        lin.append(n - 2)
-        n, names = port_clusters(aecp, ctl, pout, p)
-        check(n == want_out[p] and names[-2:] == NAMES_OUT,
-              f"1 STREAM_PORT_OUTPUT {p}: {want_out[p]} clusters, the last two 'Loopback Out 01' and "
-              f"'Loopback Out 02'", f"{n}: {names[8:]}")
-        lout.append(n - 2)
+    # 1 the model: one port each way, the loopback's clusters its last two, named, not mapped
+    n, names = port_clusters(aecp, ctl, pin, 0)
+    check(n == want_in and names[-2:] == NAMES_IN,
+          f"1 STREAM_PORT_INPUT 0: {want_in} clusters, the last two 'Loopback In 01' and 'Loopback In 02'",
+          f"{n}: {names[NET:]}")
+    lin = n - 2
+    n, names = port_clusters(aecp, ctl, pout, 0)
+    check(n == want_out and names[-2:] == NAMES_OUT,
+          f"1 STREAM_PORT_OUTPUT 0: {want_out} clusters, the last two 'Loopback Out 01' and 'Loopback Out 02'",
+          f"{n}: {names[NET:]}")
+    lout = n - 2
+    ports = [(lambda r: r and r["status"])(ctl.read(d, 1)) for d in (pin, pout)]
+    check(ports == [aecp.NO_SUCH_DESCRIPTOR] * 2, "1 one stream port each way: READ_DESCRIPTOR of STREAM_PORT_INPUT 1 "
+          "and STREAM_PORT_OUTPUT 1 NO_SUCH_DESCRIPTOR", str(ports))
     maps = all_maps(aecp, ctl)
-    identity = all(maps[f"{d}{p}"] == [(p, c, c, 0) for c in range(8)] for d in ("in", "out") for p in range(PORTS))
-    check(identity, "1 at the first start every port's map is its stream's 8 channels: no loopback cluster mapped",
+    identity = maps == {"in": default_map(), "out": default_map()}
+    check(identity, "1 at the first start both ports' maps are the streams' 32 channels: no loopback cluster mapped",
           "" if identity else str(maps))
-    counts = [block(f"input_clusters{p}") for p in range(PORTS)] + [block(f"output_clusters{p}") for p in range(PORTS)]
-    check(counts == [str(n) for n in want_in + want_out], "1 the datapath block has each port's cluster count",
+    counts = [block("input_clusters0"), block("output_clusters0"), block("input_clusters1"), block("output_clusters1")]
+    check(counts == [str(want_in), str(want_out), None, None], "1 the datapath block has each port's cluster count",
           " ".join(str(c) for c in counts))
+    runs = [block("input_usb0"), block("output_usb0")]
+    check(runs == [f"0+{NET}"] * 2, f"1 and each port's run: its clusters 0 to {NET - 1} USB channels 1 to {NET}",
+          str(runs))
     time.sleep(max(hold / 2, 1.0))
 
-    # 2 Loopback Out 01 and 02 onto channels 6 and 7 of every stream, from the stream's own port
-    for q in range(PORTS):
-        s1 = aecp.map_edit(ctl, remove, pout, q, [(q, c, c, 0) for c in LOOP_CH])
-        rows = [(q, c, lout[q] + k, 0) for k, c in enumerate(LOOP_CH)]
-        s2 = aecp.map_edit(ctl, add, pout, q, rows)
-        got = audio_map(aecp, ctl, pout, q) or []
-        check(s1 == ok and s2 == ok and set(rows) <= set(got) and len(got) == 8,
-              f"2 STREAM_PORT_OUTPUT {q}: Loopback Out 01 and 02 mapped onto STREAM_OUTPUT {q} channels 6 and 7, "
-              f"read back", f"{s1} {s2} {got}")
+    # 2 Loopback Out 01 and 02 onto channels 6 and 7 of every stream
+    for q in range(STREAMS):
+        s1 = aecp.map_edit(ctl, remove, pout, 0, [(q, c, WIDTH * q + c, 0) for c in LOOP_CH])
+        rows = [(q, c, lout + k, 0) for k, c in enumerate(LOOP_CH)]
+        s2 = aecp.map_edit(ctl, add, pout, 0, rows)
+        got = read_or_failed(audio_map(aecp, ctl, pout, 0))
+        check(s1 == ok and s2 == ok and set(rows) <= set(got) and len(got) == NET,
+              f"2 STREAM_PORT_OUTPUT 0: Loopback Out 01 and 02 mapped onto STREAM_OUTPUT {q} channels 6 and 7, "
+              f"read back", f"{s1} {s2} {[r for r in got if r[2] >= NET]}")
     time.sleep(1.5)
 
-    # 3 Loopback In 01 and 02 from every STREAM_PORT_INPUT in turn
-    states = {(q, k): [("own", 8 * q + LOOP_CH[k], 0.3), ("zero", None, 1.0)] for q in range(PORTS) for k in (0, 1)}
-    for r in range(PORTS):
+    # 3 Loopback In 01 and 02 from every STREAM_INPUT in turn
+    states = {(q, k): [("own", WIDTH * q + LOOP_CH[k], 0.3), ("zero", None, 1.0)] for q in range(STREAMS) for k in (0, 1)}
+    for r in range(STREAMS):
         rows = []
         for k in (0, 1):
-            p, c = source(r, k)
-            row = (stream(r, p), c, lin[p] + k, 0)
-            s = aecp.map_edit(ctl, add, pin, p, [row])
-            got = audio_map(aecp, ctl, pin, p) or []
+            x, c = source(r, k)
+            row = (x, c, lin + k, 0)
+            s = aecp.map_edit(ctl, add, pin, 0, [row])
+            got = read_or_failed(audio_map(aecp, ctl, pin, 0))
             check(s == ok and row in got,
-                  f"3.{r} STREAM_PORT_INPUT {p}: STREAM_INPUT {stream(r, p)} channel {c} mapped onto Loopback In "
-                  f"0{k + 1}",
-                  f"{s} {got[8:]}")
-            rows.append((p, row))
-            for q in range(PORTS):
-                states[(q, k)].append(("src", 8 * stream(r, p) + c, hold - 0.5))
-        # one source at a time: another port's mapping onto a fed Loopback In is refused, and changes nothing
+                  f"3.{r} STREAM_PORT_INPUT 0: STREAM_INPUT {x} channel {c} mapped onto Loopback In 0{k + 1}",
+                  f"{s} {[g for g in got if g[2] >= NET]}")
+            rows.append(row)
+            for q in range(STREAMS):
+                states[(q, k)].append(("src", WIDTH * x + c, hold - 0.5))
+        # one source at a time: another mapping onto a fed Loopback In is refused, and changes nothing
         for k in (0, 1):
-            p, _ = source(r, k)
-            other = (p + 2) % PORTS
-            before = audio_map(aecp, ctl, pin, other)
-            s = aecp.map_edit(ctl, add, pin, other, [(other, 4, lin[other] + k, 0)])
-            check(s == bad and audio_map(aecp, ctl, pin, other) == before,
-                  f"3.{r} STREAM_PORT_INPUT {other}: a mapping onto Loopback In 0{k + 1}, which STREAM_PORT_INPUT {p} "
-                  f"feeds: BAD_ARGUMENTS, its map as it was", str(s))
+            other = (source(r, k)[0] + 2) % STREAMS
+            before = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            s = aecp.map_edit(ctl, add, pin, 0, [(other, 4, lin + k, 0)])
+            check(s == bad and before != READ_FAILED and read_or_failed(audio_map(aecp, ctl, pin, 0)) == before,
+                  f"3.{r} STREAM_PORT_INPUT 0: STREAM_INPUT {other} channel 4 onto Loopback In 0{k + 1}, which "
+                  f"STREAM_INPUT {source(r, k)[0]} feeds: BAD_ARGUMENTS, the map as it was", str(s))
         if r == 0:
             # with a row that would be taken, a command's other rows are not added either
-            before = audio_map(aecp, ctl, pin, 3)
-            free = (3, 5, 5, 0)     # a channel this test does not grade
-            s = aecp.map_edit(ctl, remove, pin, 3, [free])
-            s2 = aecp.map_edit(ctl, add, pin, 3, [free, (3, 4, lin[3], 0)])
-            got = audio_map(aecp, ctl, pin, 3)
-            s3 = aecp.map_edit(ctl, add, pin, 3, [free])
-            check(s == ok and s2 == bad and got == [row for row in before if row != free] and s3 == ok and
-                  audio_map(aecp, ctl, pin, 3) is not None and sorted(audio_map(aecp, ctl, pin, 3)) == sorted(before),
-                  "3.0 STREAM_PORT_INPUT 3: a command with a free row and a row onto the fed Loopback In 01: "
-                  "BAD_ARGUMENTS, neither added", f"{s} {s2} {s3} {got}")
+            before = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            free = (3, 5, WIDTH * 3 + 5, 0)     # a channel this test does not grade
+            s = aecp.map_edit(ctl, remove, pin, 0, [free])
+            s2 = aecp.map_edit(ctl, add, pin, 0, [free, (3, 4, lin, 0)])
+            got = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            s3 = aecp.map_edit(ctl, add, pin, 0, [free])
+            again = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            check(s == ok and s2 == bad and before != READ_FAILED and got == [row for row in before if row != free]
+                  and s3 == ok and sorted(again) == sorted(before),
+                  "3.0 STREAM_PORT_INPUT 0: a command with a free row and a row onto the fed Loopback In 01: "
+                  "BAD_ARGUMENTS, neither added", f"{s} {s2} {s3}")
         time.sleep(hold)
-        if r == PORTS - 1:
+        if r == STREAMS - 1:
             # another channel of the same stream onto Loopback In 02 in place of the one mapped, one command after
             # the other: what the line held of the first is void at once, so silence comes between the two and no
             # frame of the first after the second began, as for a source on another stream
-            p, c = source(r, 1)
-            x = stream(r, p)
-            s1 = aecp.map_edit(ctl, remove, pin, p, [(x, c, lin[p] + 1, 0)])
-            s2 = aecp.map_edit(ctl, add, pin, p, [(x, SWAP_CH, lin[p] + 1, 0)])
-            got = audio_map(aecp, ctl, pin, p) or []
-            check(s1 == ok and s2 == ok and (x, SWAP_CH, lin[p] + 1, 0) in got and (x, c, lin[p] + 1, 0) not in got,
-                  f"3.{r} STREAM_PORT_INPUT {p}: Loopback In 02 moved from STREAM_INPUT {x} channel {c} to its "
-                  f"channel {SWAP_CH}", f"{s1} {s2} {got[8:]}")
-            for q in range(PORTS):
-                states[(q, 1)] += [("zero", None, 0.0), ("src", 8 * x + SWAP_CH, hold - 0.5)]
+            x, c = source(r, 1)
+            s1 = aecp.map_edit(ctl, remove, pin, 0, [(x, c, lin + 1, 0)])
+            s2 = aecp.map_edit(ctl, add, pin, 0, [(x, SWAP_CH, lin + 1, 0)])
+            got = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            check(s1 == ok and s2 == ok and (x, SWAP_CH, lin + 1, 0) in got and (x, c, lin + 1, 0) not in got,
+                  f"3.{r} STREAM_PORT_INPUT 0: Loopback In 02 moved from STREAM_INPUT {x} channel {c} to its "
+                  f"channel {SWAP_CH}", f"{s1} {s2} {[g for g in got if g[2] >= NET]}")
+            for q in range(STREAMS):
+                states[(q, 1)] += [("zero", None, 0.0), ("src", WIDTH * x + SWAP_CH, hold - 0.5)]
             time.sleep(hold)
             break
-        for p, row in rows:
-            s = aecp.map_edit(ctl, remove, pin, p, [row])
-            check(s == ok and row not in (audio_map(aecp, ctl, pin, p) or [row]),
-                  f"3.{r} STREAM_PORT_INPUT {p}: the mapping removed", str(s))
+        for row in rows:
+            s = aecp.map_edit(ctl, remove, pin, 0, [row])
+            got = read_or_failed(audio_map(aecp, ctl, pin, 0))
+            check(s == ok and got != READ_FAILED and row not in got,
+                  f"3.{r} STREAM_PORT_INPUT 0: the mapping {row} removed", str(s))
         for key in states:
             states[key].append(("zero", None, 0.2))
         time.sleep(0.5)
 
     # 4 the stream that feeds Loopback In 01 goes: silence on Loopback Out 01, and the same delay when it is back
-    cut = stream(PORTS - 1, source(PORTS - 1, 0)[0])
-    kept = stream(PORTS - 1, source(PORTS - 1, 1)[0])
+    cut = source(STREAMS - 1, 0)[0]
+    kept = source(STREAMS - 1, 1)[0]
     mac = (block(f"source{cut}") or "").split("dest_mac:")[-1].split()[0]
     mac = ":".join(mac[i:i + 2] for i in range(0, 12, 2))
     locked = "listener_locked" if cut == 0 else f"listener{cut}_locked"
@@ -255,18 +266,19 @@ def drive(dp_tool, dp, media, plan_path, hold, want_in, want_out):
 
     # 5 nothing mapped onto Loopback In: silence
     for k in (0, 1):
-        p, c = source(PORTS - 1, k)
+        x, c = source(STREAMS - 1, k)
         c = SWAP_CH if k == 1 else c
-        s = aecp.map_edit(ctl, remove, pin, p, [(stream(PORTS - 1, p), c, lin[p] + k, 0)])
-        check(s == ok, f"5 STREAM_PORT_INPUT {p}: the mapping onto Loopback In 0{k + 1} removed", str(s))
+        s = aecp.map_edit(ctl, remove, pin, 0, [(x, c, lin + k, 0)])
+        check(s == ok, f"5 STREAM_PORT_INPUT 0: the mapping onto Loopback In 0{k + 1} removed", str(s))
     for key in states:
         states[key].append(("zero", None, 1.0))
     time.sleep(1.5)
 
-    plan = {"loop": [{"rec": 8 * q + LOOP_CH[k], "what": f"STREAM_OUTPUT {q} channel {LOOP_CH[k]} (Loopback Out 0{k + 1})",
+    plan = {"loop": [{"rec": WIDTH * q + LOOP_CH[k],
+                      "what": f"STREAM_OUTPUT {q} channel {LOOP_CH[k]} (Loopback Out 0{k + 1})",
                       "states": run} for (q, k), run in sorted(states.items())],
-            "straight": [8 * q + 1 for q in range(PORTS) if q != cut],
-            "cut": 8 * cut + 1, "kept": kept}
+            "straight": [WIDTH * q + 1 for q in range(STREAMS) if q != cut],
+            "cut": WIDTH * cut + 1, "kept": kept}
     with open(plan_path, "w") as f:
         json.dump(plan, f)
     return fail
@@ -275,16 +287,31 @@ def drive(dp_tool, dp, media, plan_path, hold, want_in, want_out):
 def persist(path):
     aecp, ctl = controller()
     pin, pout = aecp.D_STREAM_PORT_INPUT, aecp.D_STREAM_PORT_OUTPUT
-    lin = [port_clusters(aecp, ctl, pin, p)[0] - 2 for p in range(PORTS)]
-    lout = [port_clusters(aecp, ctl, pout, p)[0] - 2 for p in range(PORTS)]
-    done = [aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 2, [(2, 1, lin[2], 0)]),
-            aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 1, [(1, 0, lin[1] + 1, 0)])]
+    lin = port_clusters(aecp, ctl, pin, 0)[0] - 2
+    lout = port_clusters(aecp, ctl, pout, 0)[0] - 2
+    # the whole input port in one ADD_AUDIO_MAPPINGS after one REMOVE_AUDIO_MAPPINGS of what it held: every cluster
+    # mapped, the SK's Jack Out L and R (its offsets between the streams' and the loopback's) included, 36 rows
+    # there and 34 on the PocketBeagle 2, each command answered within the 250 ms a controller waits
+    # (IEEE 1722.1-2021 9.3.2.6)
+    before = read_or_failed(audio_map(aecp, ctl, pin, 0))
+    whole = default_map() + [(0, k, c, 0) for k, c in enumerate(range(NET, lin))] + [(2, 1, lin, 0), (1, 0, lin + 1, 0)]
+    t0 = time.monotonic()
+    removed = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, pin, 0, before) if before != READ_FAILED else None
+    t1 = time.monotonic()
+    added = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 0, whole)
+    t2 = time.monotonic()
     maps = all_maps(aecp, ctl)
-    looped = (all((q, c, lout[q] + k, 0) in maps[f"out{q}"] for q in range(PORTS) for k, c in enumerate(LOOP_CH))
-              and (2, 1, lin[2], 0) in maps["in2"] and (1, 0, lin[1] + 1, 0) in maps["in1"])
-    check(done == [aecp.SUCCESS] * 2 and looped,
-          "6 Loopback In 01 fed from STREAM_PORT_INPUT 2 and 02 from STREAM_PORT_INPUT 1, Loopback Out on every "
-          "STREAM_PORT_OUTPUT", str(done))
+    check(removed == aecp.SUCCESS and added == aecp.SUCCESS and (t1 - t0) < 0.25 and (t2 - t1) < 0.25
+          and maps["in"] == sorted(whole) and len(whole) == lin + 2,
+          f"6 STREAM_PORT_INPUT 0 whole in one command: its {len(before)} rows removed, then {len(whole)} added, one "
+          "on each of its clusters, each command within 250 ms",
+          f"{removed} in {(t1 - t0) * 1000:.1f} ms, {added} in {(t2 - t1) * 1000:.1f} ms, {len(maps['in'])} rows")
+    looped = (all((q, c, lout + k, 0) in maps["out"] for q in range(STREAMS) for k, c in enumerate(LOOP_CH))
+              and (2, 1, lin, 0) in maps["in"] and (1, 0, lin + 1, 0) in maps["in"])
+    check(looped, "6 Loopback In 01 fed from STREAM_INPUT 2 and 02 from STREAM_INPUT 1, Loopback Out on every "
+          "STREAM_OUTPUT")
+    check(all(rows != READ_FAILED for rows in maps.values()), "6 both ports' maps read before the restart",
+          str({k: len(v) for k, v in maps.items()}))
     with open(path, "w") as f:
         json.dump(maps, f)
     time.sleep(1.5)         # the journal's write
@@ -297,16 +324,17 @@ def restored(path):
     with open(path) as f:
         saved = {key: [tuple(row) for row in rows] for key, rows in json.load(f).items()}
     maps = all_maps(aecp, ctl)
-    check(maps == saved, "6 after milan-ctrld starts again on its journal: every port's map as it was, the "
+    read = all(rows != READ_FAILED for rows in list(maps.values()) + list(saved.values()))
+    check(read and maps == saved, "6 after milan-ctrld starts again on its journal: both ports' maps as they were, the "
                          "loopback's mappings included", "" if maps == saved else f"{maps} for {saved}")
-    lin = [port_clusters(aecp, ctl, pin, p)[0] - 2 for p in range(PORTS)]
-    s = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 0, [(0, 3, lin[0], 0)])
-    check(s == aecp.BAD_ARGUMENTS, "6 and Loopback In 01 still takes one source: STREAM_PORT_INPUT 0's mapping "
+    lin = port_clusters(aecp, ctl, pin, 0)[0] - 2
+    s = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 0, [(0, 3, lin, 0)])
+    check(s == aecp.BAD_ARGUMENTS, "6 and Loopback In 01 still takes one source: STREAM_INPUT 0's mapping "
                                    "BAD_ARGUMENTS", str(s))
-    s = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, pin, 2, [(2, 1, lin[2], 0)])
-    s2 = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 0, [(0, 3, lin[0], 0)])
+    s = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, pin, 0, [(2, 1, lin, 0)])
+    s2 = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, pin, 0, [(0, 3, lin, 0)])
     check(s == aecp.SUCCESS and s2 == aecp.SUCCESS,
-          "6 STREAM_PORT_INPUT 2's removed, STREAM_PORT_INPUT 0's is taken", f"{s} {s2}")
+          "6 STREAM_INPUT 2's removed, STREAM_INPUT 0's is taken", f"{s} {s2}")
     return fail
 
 
@@ -542,8 +570,7 @@ def main():
     if a == ["--selftest"]:
         return selftest()
     if len(a) == 8 and a[0] == "drive":
-        return drive(a[1], a[2], a[3], a[4], float(a[5]), [int(n) for n in a[6].split(",")],
-                     [int(n) for n in a[7].split(",")])
+        return drive(a[1], a[2], a[3], a[4], float(a[5]), int(a[6]), int(a[7]))
     if len(a) == 4 and a[0] == "grade":
         ch, rate, s = read_wav(a[1])
         with open(a[2]) as f:

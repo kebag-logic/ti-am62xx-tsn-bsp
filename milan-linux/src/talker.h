@@ -22,9 +22,11 @@
 //
 // What each output carries is its STREAM_PORT_OUTPUT dynamic maps' (datapath.h
 // output_maps; Milan v1.2 5.3.9.1): channel j of output s carries USB channel
-// offset(p) + c for a row {s, j, c, 0} of port p, the clusters of port p being
-// output p's run of USB channels (output 0 the first channels[0], output 1 the
-// next channels[1], ...). A channel no row names carries silence. The talker
+// usb_first + c for a row {s, j, c, 0} of port p, the port's clusters
+// 0..usb_run-1 being the USB channels from usb_first, as milan-ctrld publishes
+// them (both boards' one STREAM_PORT_OUTPUT: every USB channel, cluster c USB
+// channel c + 1, so stream s channel j defaults to USB channel 8s + j + 1).
+// A channel no row names carries silence. The talker
 // reads the maps every 10 ms and sends by a new map from the next slot on, the
 // streams running on: their sequence numbers, timestamps and mr carry on, and
 // only the channels whose source changed change. Until milan-ctrld publishes a
@@ -34,11 +36,11 @@
 // stream-port loopback's "Loopback Out 01" and "Loopback Out 02", the last two
 // clusters of every port (loopback.h), and on the SK-AM62B-P1's last port the
 // microphone before them. Their descriptor offsets are fixed by the model,
-// whatever runs: on the SK's port 3, Jack In is cluster 8 and the loopback 9
-// and 10, microphone or none. The tap channels in the talker's buffer are
+// whatever runs: on the SK's port, Jack In is cluster 32 and the loopback 33
+// and 34, microphone or none. The tap channels in the talker's buffer are
 // packed by the taps present, in the model's order, so a cluster is not found
-// by subtracting the run: with no microphone the loopback's cluster 9 reads
-// the buffer's channel 0, and cluster 8, which no tap feeds, is silent. Each
+// by subtracting the run: with no microphone the loopback's cluster 33 reads
+// the buffer's channel 0, and cluster 32, which no tap feeds, is silent. Each
 // tap's place among the clusters is its from_end (talker_tap.h). The
 // default map names none of them.
 //
@@ -172,7 +174,8 @@ struct talker_cfg {
 	const struct media_clock *mc;   // the board's media clock (media_clock.h); NULL for INTERNAL's
 	// the clusters past the ports' runs, at most TALKER_MAX_TAP_CHANNELS
 	// channels in all; none when n_taps is 0. A tap is on STREAM_PORT_OUTPUT
-	// tap_port, or on every port (talker_tap all_ports)
+	// tap_port (MILAN_DP_LAST_PORT: the last one milan-ctrld publishes), or on
+	// every port (talker_tap all_ports)
 	struct talker_tap *taps[TALKER_MAX_TAPS];
 	unsigned n_taps;
 	unsigned tap_port;

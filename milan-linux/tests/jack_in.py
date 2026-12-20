@@ -5,24 +5,24 @@
 
 """The SK-AM62B-P1's microphone, "Jack In", graded on a running bridge (run-netns-jack-in.sh).
 
-Bridge A runs the SK model, whose STREAM_PORT_OUTPUT 3 has the microphone's
-AUDIO_CLUSTER after the eight of its run (cluster 8 of the port; the
-stream-port loopback's two follow it, clusters 9 and 10), and
+Bridge A runs the SK model, whose one STREAM_PORT_OUTPUT has the microphone's
+AUDIO_CLUSTER after the 32 of its run (cluster 32 of the port; the
+stream-port loopback's two follow it, clusters 33 and 34), and
 milan-mediad -j sim:PPM: a simulated codec whose crystal runs PPM off gPTP,
 capturing a ramp of 32 a frame on its left channel. A's simulated USB host
 plays the counting ramp, USB channel c of frame n carrying n * 32 + c, as four
 8-channel streams, bound to bridge B, which records its 32 USB channels.
 Stream 3 channel 0 reaches B's USB channel 25 (index 24).
 
-1. The default map of STREAM_PORT_OUTPUT 3 (IEEE 1722.1-2021 7.4.44): its
-   run's 8 clusters, the microphone unmapped. With stream 3 channel 1 freed,
-   ADD_AUDIO_MAPPINGS of cluster 11 into it, past the port's 11 clusters:
-   BAD_ARGUMENTS and the map unchanged; of cluster 10, the port's last:
-   SUCCESS; then the default row back. Cluster 10 on port 0, which has 10:
-   BAD_ARGUMENTS (Milan v1.2 5.4.2.27).
+1. The default map of STREAM_PORT_OUTPUT 0 (IEEE 1722.1-2021 7.4.44): its
+   run's 32 clusters, the microphone unmapped. With stream 3 channel 1 freed,
+   ADD_AUDIO_MAPPINGS of cluster 35 into it, past the port's 35 clusters:
+   BAD_ARGUMENTS and the map unchanged; of cluster 34, the port's last:
+   SUCCESS; then the default row back. STREAM_PORT_OUTPUT 1, which the model
+   has not: NO_SUCH_DESCRIPTOR.
 2. REMOVE_AUDIO_MAPPINGS of stream 3 channel 0's row (7.4.46, 5.4.2.28): that
    channel is silent (5.3.9.1: a channel no row names carries silence).
-3. ADD_AUDIO_MAPPINGS of cluster 8 (Jack In) into stream 3 channel 0 (7.4.45):
+3. ADD_AUDIO_MAPPINGS of cluster 32 (Jack In) into stream 3 channel 0 (7.4.45):
    it carries the microphone from within 0.5 s, every step 32 x (1 + PPM) of
    the media clock's frames within the converter's error, none skipped or
    repeated, its slope the crystal's over the last seconds; the stream's other
@@ -50,11 +50,11 @@ import peer  # noqa: E402
 
 RATE = 48000
 CH = 32
-PORT = 3
-RUN = 8
-STREAM_ROW = (3, 0, 0, 0)               # the default: stream 3 channel 0 from the port's cluster 0
+PORT = 0                                # the one STREAM_PORT_OUTPUT
+RUN = 32                                # its clusters before Jack In: its USB channels
+STREAM_ROW = (3, 0, 24, 0)              # the default: stream 3 channel 0 from the port's cluster 24
 MIC_ROW = (3, 0, RUN, 0)                # Jack In into stream 3 channel 0
-FREE_ROW = (3, 1, 1, 0)                 # the default: stream 3 channel 1 from the port's cluster 1
+FREE_ROW = (3, 1, 25, 0)                # the default: stream 3 channel 1 from the port's cluster 25
 MIC_USB = 3 * 8 + 0                     # B's USB channel of stream 3 channel 0
 OTHERS = range(MIC_USB + 1, MIC_USB + 8)
 SETTLE_S = 25                           # the servo's lock (about 10 s) and the measured stretch
@@ -91,10 +91,10 @@ def main() -> int:
     out = aecp.D_STREAM_PORT_OUTPUT
     try:
         rows = aecp.audio_map(ctl, out, PORT)
-        g.check("1 the default map of STREAM_PORT_OUTPUT 3: its run's 8 clusters, Jack In unmapped",
+        g.check("1 the default map of STREAM_PORT_OUTPUT 0: its run's 32 clusters, Jack In unmapped",
                 rows is not None and sorted(r[2] for r in rows) == list(range(RUN)), str(rows))
         # Stream 3 channel 1 is freed first, so that only the cluster's range can refuse the row, not the
-        # channel's owner (IEEE 1722.1-2021 7.4.45); offset 10, the port's last, then shows the same row taken.
+        # channel's owner (IEEE 1722.1-2021 7.4.45); offset 34, the port's last, then shows the same row taken.
         st = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, PORT, [FREE_ROW])
         before = aecp.audio_map(ctl, out, PORT)
         g.check("1 REMOVE_AUDIO_MAPPINGS of stream 3 channel 1's row: SUCCESS, the channel free",
@@ -102,19 +102,19 @@ def main() -> int:
                 f"{st} {before}")
         st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, PORT, [(3, 1, RUN + 3, 0)])
         rows = aecp.audio_map(ctl, out, PORT)
-        g.check("1 ADD_AUDIO_MAPPINGS of cluster 11 of port 3 into the free channel, past its 11 clusters: "
+        g.check("1 ADD_AUDIO_MAPPINGS of cluster 35 of port 0 into the free channel, past its 35 clusters: "
                 "BAD_ARGUMENTS, the map unchanged", st == aecp.BAD_ARGUMENTS and rows == before, f"{st} {rows}")
         st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, PORT, [(3, 1, RUN + 2, 0)])
         rows = aecp.audio_map(ctl, out, PORT)
-        g.check("1 ADD_AUDIO_MAPPINGS of cluster 10 of port 3, its last, into the same channel: SUCCESS, read back",
+        g.check("1 ADD_AUDIO_MAPPINGS of cluster 34 of port 0, its last, into the same channel: SUCCESS, read back",
                 st == aecp.SUCCESS and rows is not None and (3, 1, RUN + 2, 0) in rows, f"{st} {rows}")
         st = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, PORT, [(3, 1, RUN + 2, 0)])
         st2 = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, PORT, [FREE_ROW])
         g.check("1 stream 3 channel 1 back on its default row", st == aecp.SUCCESS and st2 == aecp.SUCCESS,
                 f"{st} {st2}")
-        st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, 0, [(0, 0, RUN + 2, 0)])
-        g.check("1 ADD_AUDIO_MAPPINGS of cluster 10 of port 0, which has 10: BAD_ARGUMENTS",
-                st == aecp.BAD_ARGUMENTS, str(st))
+        st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, 1, [(0, 0, 0, 0)])
+        g.check("1 ADD_AUDIO_MAPPINGS on STREAM_PORT_OUTPUT 1, which the model has not: NO_SUCH_DESCRIPTOR",
+                st == aecp.NO_SUCH_DESCRIPTOR, str(st))
 
         st = aecp.map_edit(ctl, aecp.REMOVE_AUDIO_MAPPINGS, out, PORT, [STREAM_ROW])
         g.check("2 REMOVE_AUDIO_MAPPINGS of stream 3 channel 0's row: SUCCESS", st == aecp.SUCCESS, str(st))
@@ -124,7 +124,7 @@ def main() -> int:
         mark_add = frames_of(a.wav)
         st = aecp.map_edit(ctl, aecp.ADD_AUDIO_MAPPINGS, out, PORT, [MIC_ROW])
         rows = aecp.audio_map(ctl, out, PORT)
-        g.check("3 ADD_AUDIO_MAPPINGS of Jack In (cluster 8) into stream 3 channel 0: SUCCESS, and read back",
+        g.check("3 ADD_AUDIO_MAPPINGS of Jack In (cluster 32) into stream 3 channel 0: SUCCESS, and read back",
                 st == aecp.SUCCESS and rows is not None and MIC_ROW in rows and STREAM_ROW not in rows,
                 f"{st} {rows}")
         time.sleep(SETTLE_S)

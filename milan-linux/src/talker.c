@@ -155,9 +155,10 @@ static void streams_of(const struct talker *tk, const struct milan_dp *dp, struc
 }
 
 // Each output channel's USB channel, from the STREAM_PORT_OUTPUTs' dynamic maps (datapath.h output_maps):
-// a row {s, j, c, 0} of port p sends USB channel offset[p] + c in channel j of output s, the clusters of port p
-// being the USB channels of output p's run (offset[p] its first). A channel no row names carries silence. Before
-// milan-ctrld publishes any output map, each output carries its own run, as the model's default map does.
+// a row {s, j, c, 0} of port p sends USB channel usb_first + c in channel j of output s, the port's clusters
+// 0..usb_run-1 being USB channels usb_first.. as milan-ctrld publishes them (one port each way: every USB channel,
+// cluster c USB channel c + 1). A channel no row names carries silence. Before milan-ctrld publishes any output
+// map, each output carries its own run (offset[i]), as the model's default map does.
 static unsigned tap_channels(const struct talker_cfg *c)
 {
 	unsigned n = 0;
@@ -167,18 +168,30 @@ static unsigned tap_channels(const struct talker_cfg *c)
 	return n;
 }
 
+// Whether port p of n is the one `want` names: that index, or the last port
+// for MILAN_DP_LAST_PORT
+static bool talker_port_is(unsigned want, unsigned p, unsigned n)
+{
+	return want == MILAN_DP_LAST_PORT ? p + 1u == n : p == want;
+}
+
 // The source of cluster `cluster` of port p: a USB channel of the port's run,
 // or past the run, a channel of a tap the port has (the taps' port's, or every
 // port's: talker_tap all_ports), where the tap's clusters are (from_end);
-// UNMAPPED for neither. The taps' channels follow the USB channels in the
-// slot's samples, in list order (read_taps).
-static int cluster_source(const struct talker_cfg *c, const struct milan_dp *dp, unsigned p, const unsigned *offset,
-			  unsigned cluster)
+// UNMAPPED for neither, and for a USB channel past this talker's. The taps'
+// channels follow the USB channels in the slot's samples, in list order
+// (read_taps).
+static int cluster_source(const struct talker_cfg *c, const struct milan_dp *dp, unsigned p, unsigned cluster)
 {
-	if (cluster < c->channels[p]) {
-		return (int)(offset[p] + cluster);
+	const struct milan_dp_out_map *m = &dp->output_maps[p];
+	if (cluster >= m->clusters) {
+		return UNMAPPED;        // past the port, or a port whose map milan-ctrld has not published
 	}
-	const unsigned clusters = dp->output_maps[p].clusters;
+	if (cluster < m->usb_run) {
+		const unsigned usb = (unsigned)m->usb_first + cluster;
+		return usb < c->usb_channels ? (int)usb : UNMAPPED;
+	}
+	const unsigned clusters = m->clusters;
 	// The clusters the end-anchored taps own are theirs on every model and
 	// port, active or not (tap_end_reserved, also in a run without the
 	// loopback): a tap placed after the run (the microphone) gets a cluster
@@ -192,10 +205,10 @@ static int cluster_source(const struct talker_cfg *c, const struct milan_dp *dp,
 		}
 	}
 	const unsigned front_end = clusters >= reserved ? clusters - reserved : 0u;
-	unsigned first = c->channels[p];
+	unsigned first = m->usb_run;
 	for (unsigned i = 0, at = 0; i < c->n_taps; at += c->taps[i]->channels, ++i) {
 		const struct talker_tap *t = c->taps[i];
-		if (p != c->tap_port && !t->all_ports) {
+		if (!talker_port_is(c->tap_port, p, dp->n_output_ports) && !t->all_ports) {
 			continue;               // not this port's
 		}
 		if (t->from_end != 0u) {
@@ -203,7 +216,7 @@ static int cluster_source(const struct talker_cfg *c, const struct milan_dp *dp,
 				continue;       // the model has no room for it past the clusters before
 			}
 			first = clusters - t->from_end;
-		} else if (clusters != 0u && first + t->channels > front_end) {
+		} else if (first + t->channels > front_end) {
 			continue;               // the model has no cluster of its own for it: it takes none
 		}
 		if (cluster >= first && cluster < first + t->channels) {
@@ -225,12 +238,12 @@ static void routes_of(const struct talker_cfg *c, const struct milan_dp *dp, con
 		}
 		return;
 	}
-	for (unsigned p = 0; p < dp->n_output_ports && p < MILAN_DP_MAX_PORTS && p < c->n_streams; ++p) {
+	for (unsigned p = 0; p < dp->n_output_ports && p < MILAN_DP_MAX_PORTS; ++p) {
 		const struct milan_dp_out_map *m = &dp->output_maps[p];
 		for (unsigned r = 0; r < m->count && r < MILAN_DP_OUT_MAP_ROWS; ++r) {
 			const struct milan_dp_mapping *x = &m->rows[r];
 			// AECP checked each row against the model (aecp_maps.c); one outside this run's layout is dropped
-			int from = cluster_source(c, dp, p, offset, x->cluster);
+			int from = cluster_source(c, dp, p, x->cluster);
 			if (x->stream < c->n_streams && x->channel < c->channels[x->stream] && from != UNMAPPED &&
 			    x->cluster_channel == 0u) {
 				route[x->stream][x->channel] = (int8_t)from;
@@ -1179,7 +1192,7 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 	}
 	if (cfg->n_streams > MILAN_MEDIA_MAX_AAF || sum > cfg->usb_channels || cfg->usb_channels > MAX_CHANNELS ||
 	    cfg->frames_per_pdu > MAX_FRAMES || cfg->level_target > cfg->level_max || cfg->n_taps > TALKER_MAX_TAPS ||
-	    tap_channels(cfg) > TALKER_MAX_TAP_CHANNELS || (cfg->n_taps > 0 && cfg->tap_port >= cfg->n_streams)) {
+	    tap_channels(cfg) > TALKER_MAX_TAP_CHANNELS || (cfg->n_taps > 0 && cfg->tap_port != MILAN_DP_LAST_PORT && cfg->tap_port >= MILAN_DP_MAX_PORTS)) {
 		return EINVAL;
 	}
 	pthread_attr_t attr;

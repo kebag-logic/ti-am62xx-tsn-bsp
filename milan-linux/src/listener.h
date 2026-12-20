@@ -90,12 +90,15 @@ struct listener_cfg {
 	unsigned jack_port;
 	unsigned jack_channels;
 	// the stream-port loopback's line (loopback.h), NULL for none: the last
-	// LOOPBACK_CLUSTERS clusters of every STREAM_PORT_INPUT, "Loopback In 01"
-	// and "Loopback In 02", by the ports' dynamic maps only. A row of any
-	// port that names one writes its stream channel into that line channel,
-	// while its input is MEDIA_LOCKED; a line channel takes the first input
-	// the maps give it
+	// LOOPBACK_CLUSTERS clusters of the STREAM_PORT_INPUT, "Loopback In 01"
+	// and "Loopback In 02", by its dynamic map only. A row that names one
+	// writes its stream channel into that line channel, while its input is
+	// MEDIA_LOCKED; the core gives a line channel one source
 	struct loopback *loopback;
+	// the clusters at the end of the STREAM_PORT_INPUT that are the
+	// loopback's (LOOPBACK_CLUSTERS), reserved whether or not it runs: the jack
+	// never takes one (talker_cfg tap_end_reserved, the same rule)
+	unsigned end_reserved;
 	struct gptp_time *clk;
 	const struct milan_dp *dp;
 	// each input's media clock, published for the board's timeline
