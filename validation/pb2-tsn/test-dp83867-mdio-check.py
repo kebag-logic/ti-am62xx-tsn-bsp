@@ -282,7 +282,7 @@ for row in rows:
     print(row)
 if bad:
     sys.exit('\n'.join(bad) + '\nFAIL dp83867: the patched driver, as above')
-n = sum(len(p) for (m, _), (_, p) in fixed.items() if m == 'faults')
+n = sum(len(p) for (m, _), (t, p) in fixed.items() if m == 'faults' and t != 'reset')
 print(f'PASS dp83867: {len(rows)} scenarios, {n} polls: as without the patches at every poll, except the '
       + ', '.join(f'{sum(r.startswith(t) for r in rows)} {t}' for t in FIXED)
       + ' ones, which are as without the missed BMCR read or the link-down BMSR reading')
