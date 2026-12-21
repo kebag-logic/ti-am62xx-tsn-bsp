@@ -112,7 +112,7 @@ BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read 
 
 - A cable pull goes down at the first poll after it, and comes back at the poll after the cable is back.
 - A new speed or duplex is never hidden.
-- Two bad BMSR reads in a row still drop the link for one poll.
+- Two bad BMSR reads in a row still drop the link for one poll, unless the MAC is receiving frames (next section).
 - A real drop that is over by the poll, at the same speed and duplex, is not reported. Its frames are lost either way; the counter and log record it.
 - After a second BMCR read (0048), BMSR is not read again: the first read has taken the latch.
 
@@ -125,3 +125,52 @@ Each second read is logged, rate limited, with both BMSR values: `link kept up`,
 A rising `link_down_debounced` with PHYSTS up and no receive errors points at BMSR reads on the MDIO bus, not at the Ethernet link.
 
 `validation/pb2-tsn/test-dp83867-mdio-check.py` runs the driver against a model of the PHY. It checks a single bad reading, a real loss, a short drop, a speed change and a cable pull.
+
+## Frames received: the link is up
+
+A link that is down receives no frames. Before BMSR is read again, the driver asks the MAC whether frames still arrive (ethcap patch 0050).
+
+- It reads the MAC's count of good frames received, waits 250 ms, then reads PHYSTS and the count again.
+- If the count rose, and PHYSTS shows the link up and resolved at the MAC's speed and duplex, the reading is not used.
+- Otherwise BMSR is read again, as in the previous section, and checked against the PHYSTS just read.
+- When the poll's PHYSTS already shows a new speed or duplex, there is no wait: the link goes down at once.
+
+### The 250 ms window
+
+A Milan link receives class A stream frames 8000 times a second: 250 ms holds some 2000 of them.
+
+Without streams, a port whose link partner is the gPTP master receives Sync 8 times a second. 250 ms is two Sync intervals, so one lost Sync does not matter.
+
+A port that is itself the master may receive only Pdelay messages, once a second. Then the count may not rise, and the second BMSR read decides.
+
+### Where the count comes from
+
+The driver reads the MAC through its ethtool `get_eth_mac_stats`, the IEEE 802.3 `aFramesReceivedOK` counter, as `ethtool -S eth0 --groups eth-mac` reads it.
+
+On the AM62x that is the CPSW port's hardware `rx_good_frames`. It counts every good frame the port receives, whichever queue or socket takes it.
+
+- Counting needs no MDIO read, and no change to phylib or to the Ethernet driver.
+- Phylib has not taken the link down yet, so the MAC port is still enabled while the driver counts.
+- The counter is 32 bits wide; the difference is taken modulo 2^32, so a wrap in the window is harmless.
+- A MAC that reports no such count, or a PHY with no network device, gets the second BMSR read only.
+
+### The cost
+
+- A real loss receives nothing in the window, so it still goes down at the poll that first reads it.
+- It goes down 250 ms later than before, plus two MDIO reads (PHYSTS, BMSR).
+- The wait happens only on a link-down reading. A clean poll does not wait.
+- During the wait phylib holds the PHY's lock: `ethtool` queries on the PHY and stopping the port wait too. The MDIO bus stays free.
+
+### What it does not hide
+
+- A new speed or duplex: PHYSTS is read after the wait, so a link back at a new mode during it goes down.
+- A PHYSTS read that fails after the wait takes the link down, as before.
+- A real drop that is over by the poll, at the same speed and duplex, is not reported, as with the second read.
+
+### Reading `link_down_vetoed_rx`
+
+`ethtool --phy-statistics eth0` shows `link_down_vetoed_rx`: the link-down readings not used because frames arrived.
+
+Each is logged, rate limited, with the BMSR value, the number of frames and PHYSTS, ending `link kept up`.
+
+A rising `link_down_vetoed_rx` while streams run cleanly confirms that the link-down readings came from MDIO, not from the wire.
