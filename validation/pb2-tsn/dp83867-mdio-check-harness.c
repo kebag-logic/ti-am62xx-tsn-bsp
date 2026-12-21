@@ -18,7 +18,8 @@
 // Each poll prints one line: "T|variant|mode|scenario|tag|step|field=value|...". Scenarios tagged "repaired" are
 // also run in mode "clean", without the faults marked repairable (the BMCR read 0048 reads again). The test compares
 // the lines: every scenario is the same with and without 0048, except a repaired one, which with 0048 is the
-// scenario without the repaired read.
+// scenario without the repaired read. Scenarios tagged "new mode" are the same, and end with the MAC at the speed
+// the link came back at.
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -131,6 +132,11 @@ static void inject_r(int reg, int nth, int value)
 	}
 }
 static void inject_consumed(int reg, int nth) { add((struct fault){.reg = reg, .nth = nth, .value = 0xffff, .consumed = true}); }
+// a read the PHY did, its value taken with one bit wrong
+static void inject_consumed_as(int reg, int nth, int value)
+{
+	add((struct fault){.reg = reg, .nth = nth, .value = value, .consumed = true});
+}
 
 static void wire(bool up, int speed)
 {
@@ -159,6 +165,9 @@ static int bmsr_now(void)
 	latched_down = !wire_up;
 	return v;
 }
+
+// a BMSR read between two polls by another reader (an MII ioctl, a register dump): it takes the latch
+static void bmsr_reader(void) { (void)bmsr_now(); }
 
 static int phy_read(struct phy_device *p, u32 r)
 {
@@ -299,6 +308,7 @@ static void step(const char *label)
 
 #define SAME(name) scenario = name, tag = "same"
 #define REPAIRED(name) scenario = name, tag = "repaired"
+#define NEW_MODE(name) scenario = name, tag = "new mode"
 static void up(void) { start(PHY_POLL, false, SPEED_1000); }
 static void down_poll(void) { up(); wire(false, SPEED_1000); step("link fails"); }
 
@@ -319,6 +329,28 @@ static void scenarios(void)
 	step("next poll");
 	REPAIRED("BMCR 0xffff on a link at 100 Mb/s");
 	start(PHY_POLL, false, SPEED_100); inject_r(MII_BMCR, 1, 0xffff); step("poll");
+	REPAIRED("drop over, same speed, BMSR read between polls, BMCR 0xffff");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_1000); bmsr_reader(); inject_r(MII_BMCR, 1, 0xffff); step("poll");
+	step("next poll");
+
+	// ---- the link back at another speed between two polls: phylib gives the MAC the new speed only at a link up,
+	// so a BMCR read again valid with BMSR up is not used when PHYSTS shows the new speed
+	NEW_MODE("back at 100, BMSR read between polls, BMCR 0xffff");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); bmsr_reader(); inject(MII_BMCR, 1, 0xffff); step("poll");
+	step("next poll"); step("second poll");
+	NEW_MODE("back at 100, BMSR latch consumed read up, BMCR 0xffff");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); inject(MII_BMCR, 1, 0xffff);
+	inject_consumed_as(MII_BMSR, 1, 0x796d); step("poll"); step("next poll"); step("second poll");
+	NEW_MODE("back at 100, BMCR 0xffff, latch low");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); inject(MII_BMCR, 1, 0xffff); step("poll"); step("next poll");
+	step("second poll");
+	NEW_MODE("BMSR missed at a drop and at 100, then BMCR 0xffff");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 1, 0xffff); step("link fails, BMSR 0xffff");
+	wire(true, SPEED_100); inject_consumed(MII_BMSR, 1); step("back at 100, BMSR 0xffff, latch consumed");
+	inject(MII_BMCR, 1, 0xffff); step("poll"); step("next poll"); step("second poll");
+	// phylib misses this one with or without 0048: no read shows the link down
+	SAME("back at 100, BMSR read between polls");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); bmsr_reader(); step("poll"); step("next poll");
 
 	// ---- the BMCR read again, but the first value used: the same as before
 	SAME("BMCR 0xffff, read again 0xffff");

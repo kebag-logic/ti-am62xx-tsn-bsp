@@ -10,18 +10,22 @@ autonegotiation restart bit set, and phylib takes the link down until the next p
 
 0048 reads BMCR once more in one case only: polled, autonegotiation on, the link up before the poll, and a first
 value with a reserved bit (5:0) and the restart bit set. The second value is used only if it is valid with no
-restart and the one BMSR read that follows shows the link up with no fixed-zero bit. In every other case the first
-value is used, as phylib uses it. Checks:
+restart, the one BMSR read that follows shows the link up with no fixed-zero bit, and the poll's PHYSTS does not
+show the link at a speed or duplex other than the one the MAC was last given. In every other case the first value is
+used, as phylib uses it. Checks:
 
 - Neither board's device tree gives its DP83867 an interrupt: both run the polled path.
 - dp83867_update_link and dp83867_genphy_read_status are the tree's genphy_update_link and genphy_read_status but
-  for the BMCR lines, and read_status is the one without 0048 but for the call it makes.
+  for the BMCR lines and the PHYSTS value they pass on, and read_status is the one without 0048 but for the call it
+  makes and the speed and duplex it keeps at a link up.
 - The driver's read_status, with phylib's genphy functions and state machine taken from the tree, runs against a
   model of the PHY with missed reads, errors and link changes (dp83867-mdio-check-harness.c), with and without 0048.
   At every poll of every scenario the link, the MAC's notifications and speed, the PHY state, polling and the error
   are the same with and without 0048, except in the scenarios tagged "repaired": there, with 0048, they are those
   of the scenario without the missed BMCR read. 0048 adds no read but the second BMCR read and, after it, the BMSR
   read the poll makes when the link is up; that read takes the latch, so the next poll may read BMSR once less.
+  In the scenarios tagged "new mode", where the link comes back at another speed between two polls, both drivers end
+  with the MAC at the new speed.
 
 Fixtures are retained in WORKDIR.
 """
@@ -92,25 +96,31 @@ def changes(old, new):
 
 
 removed, added, diff = changes(body(phy_device, 'int genphy_update_link(struct phy_device *phydev)\n{'),
-                               body(drv, 'static int dp83867_update_link(struct phy_device *phydev)\n{'))
+                               body(drv, 'static int dp83867_update_link(struct phy_device *phydev, int physts)\n{'))
 assert removed == ['int genphy_update_link(struct phy_device *phydev)', '\tint status = 0, bmcr;'], removed
-assert added == ['static int dp83867_update_link(struct phy_device *phydev)', '\tint status = 0, bmcr, bad;',
-                 '\tbad = bmcr;', '\tbmcr = dp83867_bmcr_reread(phydev, bmcr);',
-                 '\tif (bmcr != bad)', '\t\tstatus = dp83867_bmcr_repaired(phydev, bad, bmcr, status);'], added
+assert added == ['static int dp83867_update_link(struct phy_device *phydev, int physts)',
+                 '\tint status = 0, bmcr, bad;', '\tbad = bmcr;', '\tbmcr = dp83867_bmcr_reread(phydev, bmcr);',
+                 '\tif (bmcr != bad)',
+                 '\t\tstatus = dp83867_bmcr_repaired(phydev, bad, bmcr, physts, status);'], added
 (work / 'update_link.diff').write_text('\n'.join(diff) + '\n')
-removed, added, diff = changes(body(phy_device, 'int genphy_read_status(struct phy_device *phydev)\n{'),
-                               body(drv, 'static int dp83867_genphy_read_status(struct phy_device *phydev)\n{'))
+removed, added, diff = changes(
+    body(phy_device, 'int genphy_read_status(struct phy_device *phydev)\n{'),
+    body(drv, 'static int dp83867_genphy_read_status(struct phy_device *phydev, int physts)\n{'))
 assert removed == ['int genphy_read_status(struct phy_device *phydev)', '\terr = genphy_update_link(phydev);'], removed
-assert added == ['static int dp83867_genphy_read_status(struct phy_device *phydev)',
-                 '\terr = dp83867_update_link(phydev);'], added
+assert added == ['static int dp83867_genphy_read_status(struct phy_device *phydev, int physts)',
+                 '\terr = dp83867_update_link(phydev, physts);'], added
 (work / 'read_status.diff').write_text('\n'.join(diff) + '\n')
 head = 'static int dp83867_read_status(struct phy_device *phydev)\n{'
 removed, added, diff = changes(body(drv_before, head), body(drv, head))
 assert removed == ['\tret = genphy_read_status(phydev);'], removed
-assert added == ['\tret = phy_polling_mode(phydev) ? dp83867_genphy_read_status(phydev) :',
-                 '\t\t\t\t\t genphy_read_status(phydev);'], added
-print('PASS dp83867: dp83867_update_link and dp83867_genphy_read_status are phylib\'s but for the BMCR lines; '
-      'read_status is the one without 0048 but for the call')
+assert added == ['\tstruct dp83867_private *dp83867 = phydev->priv;', '\tret = phy_polling_mode(phydev) ?',
+                 '\t      dp83867_genphy_read_status(phydev, status) :', '\t      genphy_read_status(phydev);', '',
+                 '\t/* phy_check_link_status gives the MAC this mode with the link up */',
+                 '\tif (phydev->link && phydev->state != PHY_RUNNING) {',
+                 '\t\tdp83867->link_up_speed = phydev->speed;', '\t\tdp83867->link_up_duplex = phydev->duplex;',
+                 '\t}'], added
+print('PASS dp83867: dp83867_update_link and dp83867_genphy_read_status are phylib\'s but for the BMCR lines and '
+      'PHYSTS; read_status is the one without 0048 but for the call and the speed kept at a link up')
 
 i = drv.index('static struct phy_driver dp83867_driver[] = {')
 table = drv[i:drv.index('\n};\n', i)]
@@ -129,7 +139,8 @@ for head in ('int genphy_read_master_slave(struct phy_device *phydev)\n{',
              'int genphy_update_link(struct phy_device *phydev)\n{',
              'int genphy_read_status(struct phy_device *phydev)\n{'):
     common.append(body(phy_device, head))
-own_heads = ('static int dp83867_bmcr_reread(', 'static int dp83867_bmcr_repaired(', 'static int dp83867_update_link(',
+own_heads = ('static int dp83867_bmcr_reread(', 'static bool dp83867_mode_changed(',
+             'static int dp83867_bmcr_repaired(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static void dp83867_get_stats(')
 machine = [body(phy_c, 'static int phy_check_link_status(struct phy_device *phydev)\n{'),
@@ -198,7 +209,7 @@ def compare(before, fixed):
                    for k, v in extra.items()):
                 bad.append(f'{scenario} / {step}: reads {extra} beyond the second BMCR read and its BMSR read')
             latch_read = extra.get('r_bmsr') == 1
-            if tag == 'same' and got['repaired'] != '0':
+            if tag != 'repaired' and got['repaired'] != '0':
                 bad.append(f'{scenario} / {step}: counted as repaired')
         if tag == 'repaired':
             if polls[-1][1]['repaired'] == '0':
@@ -206,6 +217,10 @@ def compare(before, fixed):
             if all(outcome(a) == outcome(b) for (_, a), (_, b) in zip(rc2, ref)):
                 bad.append(f'{scenario}: no different without 0048: not a repaired case')
         last = polls[-1][1]
+        for name, run_polls in (('0048', polls), ('without 0048', rc2)):
+            end = run_polls[-1][1]
+            if tag == 'new mode' and (end['carrier'] != '1' or end['mac'] != end['speed']):
+                bad.append(f'{scenario}: {name} ends with the MAC at {end["mac"]}, the link at {end["speed"]}')
         rows.append(f'{tag:8} | {scenario:55} | without 0048: downs {rc2[-1][1]["downs"]} ups {rc2[-1][1]["ups"]} '
                     f'| 0048: downs {last["downs"]} ups {last["ups"]} carrier {last["carrier"]} mac {last["mac"]:>4} '
                     f'polling {last["polling"]} err {last["err"]:>3} | seen {last["seen"]} repaired {last["repaired"]}')
@@ -228,7 +243,8 @@ for want in ('BMCR read 0xffff, read again 0x1140, BMSR 0x796d: link kept up',
              'BMCR read 0xffff, read again 0x1140, BMSR 0xffff: link down',
              'BMCR read 0xffff, read again 0x1140, BMSR: error -5; link down',
              'BMCR read 0xffff, read again: error -5; link down',
-             'BMCR read 0xffff, read again 0xffff: link down'):
+             'BMCR read 0xffff, read again 0xffff: link down',
+             'BMCR read 0xffff, read again 0x1140, BMSR 0x796d, PHYSTS 0x6f02: new speed or duplex; link down'):
     assert want in fixed_log, f'no log line {want!r} in {fixed_log}'
 print('PASS dp83867: logged as, for one: ' + fixed_log[0])
 
@@ -237,3 +253,12 @@ neg, _ = run('negative', drv_before, False)
 bad, _ = compare(before, neg)
 assert any(b.startswith('BMCR 0xffff once / poll:') for b in bad), bad
 print('PASS dp83867: the driver without 0048 fails these checks at "BMCR 0xffff once"')
+
+# 0048 without the PHYSTS check fails at the link back at another speed
+check = '} else if (dp83867_mode_changed(phydev, physts)) {'
+assert drv.count(check) == 1, check
+neg, _ = run('without-mode-check', drv.replace(check, '} else if (false) {'), False)
+bad, _ = compare(before, neg)
+assert any(b.startswith('back at 100, BMSR read between polls, BMCR 0xffff:') for b in bad), bad
+print('PASS dp83867: 0048 without the PHYSTS check fails these checks at "back at 100, BMSR read between polls, '
+      'BMCR 0xffff"')
