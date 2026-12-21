@@ -596,6 +596,11 @@ static void scenarios(void)
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, -EIO); step("poll"); step("next poll");
 	SAME("link fails, BMSR read again 0xffff");
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
+	// a real loss, the second BMSR read one bit early from bit 5 or 6 (0x7949 -> 0x7964, 0x7924): link up, AN complete
+	SAME("link fails, BMSR read again one bit early 0x7964");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0x7964); step("poll"); step("next poll");
+	SAME("link fails, BMSR read again one bit early 0x7924");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0x7924); step("poll"); step("next poll");
 
 	// ---- the MAC receiving frames (streams, gPTP): a link-down BMSR reading is not used while the count rises (0050)
 	traffic = true;
@@ -627,8 +632,12 @@ static void scenarios(void)
 	up(); inject(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, -EIO); step("poll"); step("next poll");
 	DEBOUNCED("streams, BMSR 0x7969, PHYSTS read again 0xffff");
 	up(); inject_r(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, 0xffff); step("poll"); step("next poll");
-	DEBOUNCED("streams, BMSR 0x7969, PHYSTS read again 0xa802 (resolved, link down)");
-	up(); inject_r(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, 0xa802); step("poll"); step("next poll");
+	SAME("streams, BMSR 0x7969, PHYSTS read again 0xa802 (resolved, link down)");
+	up(); inject(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, 0xa802); step("poll"); step("next poll");
+	SAME("streams, link fails, BMSR read again one bit early 0x7964");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0x7964); step("poll"); step("next poll");
+	SAME("streams, link fails, BMSR read again one bit early 0x7924");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0x7924); step("poll"); step("next poll");
 	static const struct { int kind; const char *name; } macs[] = {
 		{MAC_NO_COUNT, "streams, a MAC with no frame count, BMSR 0x7969"},
 		{MAC_BEGIN_FAILS, "streams, the MAC's ethtool begin fails, BMSR 0x7969"},

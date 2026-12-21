@@ -417,6 +417,34 @@ for name, line, instead, fails in (
     assert any(b.startswith(fails) for b in bad), (name, bad)
     print(f'PASS dp83867: 0050 {name.replace("-", " ")} fails these checks at "{fails}"')
 
+# a real loss whose second BMSR read is one bit early (link and AN complete bits set): PHYSTS takes it down
+early = (
+    'link fails, BMSR read again one bit early 0x7964',
+    'link fails, BMSR read again one bit early 0x7924',
+    'streams, link fails, BMSR read again one bit early 0x7964',
+    'streams, link fails, BMSR read again one bit early 0x7924',
+)
+for name in early:
+    polls = polls_of(fixed, name)
+    assert (
+        [(p['link'], p['downs'], p['carrier'], p['debounced'], p['vetoed']) for _, p in polls]
+        == [(0, 1, 0, 0, 0), (0, 1, 0, 0, 0)]
+    ), (name, polls)
+    assert (polls[0][1]['wait'], polls[0][1]['r_bmsr']) == (250, 2), (name, polls)
+print(
+    'PASS dp83867: a real loss whose second BMSR read is one bit early '
+    '(0x7964, 0x7924: link up, AN complete) goes down at the poll that first reads it: '
+    'the PHYSTS read after the wait shows no link'
+)
+guard = '\t} else if (!(physts & DP83867_PHYSTS_LINK)) {\n'
+neg, _ = run('without-confirm-link-check', without(drv, guard, '\t} else if (false) {\n'), False)
+bad, _ = compare(before, neg)
+assert all(any(b.startswith(name) for b in bad) for name in early), bad
+print(
+    'PASS dp83867: 0050 without the PHYSTS link check fails these checks '
+    'at the four one-bit-early scenarios'
+)
+
 # the MDIO check (0052): one PHYIDR2 read per polled poll, each wrong read counted once by its kind
 for (mode, scenario), (tag, polls) in fixed.items():
     for step, p in polls:

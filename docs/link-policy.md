@@ -94,9 +94,15 @@ The DP83867 driver now reads BMSR once more in one case only (ethcap patch 0049)
 
 The link stays up only if the second value shows the link up, autonegotiation complete and no fixed-zero bit (15, 10, 9, 7).
 
-It also needs PHYSTS to show the speed and duplex the MAC has. A link back at a new speed or duplex goes down, then up at the next poll.
+It also needs PHYSTS to show the link up, at the speed and duplex the MAC has.
+
+A link back at a new speed or duplex goes down, then up at the next poll.
+
+PHYSTS's link bit does not latch. So a real loss whose second BMSR read is itself misread as up still goes down at this poll (ethcap patch 0050).
 
 In every other case the first value is used, and the link goes down at this poll, as before.
+
+The SK-AM62B-P1 boots the same kernel. Its DP83867 PHYs are polled and its MDIO runs in manual mode too, so ethcap patches 0048 to 0052 act there as well.
 
 ### Why at once, and not at the next poll
 
@@ -104,8 +110,8 @@ BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read 
 
 - A real loss reads down twice and goes down at the same poll. Waiting for the next poll would delay every real loss by one second.
 - A 1000BASE-T link that fails stays down for `break_link_timer`, 1.2 to 1.5 s (802.3 clause 28), before it can come back.
-- A real loss is therefore still down some 34 µs later, when the second read runs at the default MDIO timing.
-- The extra read happens only on a link-down reading. A clean poll still makes its three reads.
+- A real loss is therefore still down when the second read runs, after the 250 ms wait of the next section.
+- The extra read happens only on a link-down reading. A clean poll still makes its four reads: PHYSTS, BMCR, BMSR and PHYIDR2 (the MDIO check).
 - Nothing is kept from one poll to the next.
 
 ### What it does not hide, and what it cannot catch
@@ -157,14 +163,17 @@ On the AM62x that is the CPSW port's hardware `rx_good_frames`. It counts every 
 ### The cost
 
 - A real loss receives nothing in the window, so it still goes down at the poll that first reads it.
-- It goes down 250 ms later than before, plus two MDIO reads (PHYSTS, BMSR).
+- It goes down about 0.25 s later than before: `msleep(250)`, then two MDIO reads (PHYSTS, BMSR).
+- With the read times measured under load (up to 12 ms each), that is at most some 0.3 s, on top of the poll's one second.
 - The wait happens only on a link-down reading. A clean poll does not wait.
 - During the wait phylib holds the PHY's lock: `ethtool` queries on the PHY and stopping the port wait too. The MDIO bus stays free.
+- An `ethtool` query holds rtnl, so every other user of rtnl waits with it.
 
 ### What it does not hide
 
 - A new speed or duplex: PHYSTS is read after the wait, so a link back at a new mode during it goes down.
 - A PHYSTS read that fails after the wait takes the link down, as before.
+- A PHYSTS read after the wait that shows the link down takes it down, even if the second BMSR read is misread as up.
 - A real drop that is over by the poll, at the same speed and duplex, is not reported, as with the second read.
 
 ### Reading `link_down_vetoed_rx`
@@ -193,7 +202,13 @@ Under the loops, some reads come back shifted: BMCR 0x1140 as 0x2281 or 0x1281, 
 
 From some bit down, each bit holds the next one, and bit 0 holds the released bus (1). The PHY was one MDC rising edge ahead of the host.
 
-Later the PHY stopped answering MDIO altogether for 40 minutes, while its link stayed up. A reboot, which pulses the PHY's reset line, cleared it.
+Later the PHY stopped answering MDIO altogether for 40 minutes. The link partner saw no drop, but the kernel reported the link down all that time.
+
+0048 reads BMCR as 0xffff twice and takes the link down before 0049 or 0050 act. Those patches do not change it.
+
+A reboot, which pulses the PHY's reset line, cleared it.
+
+Taking the port down and up (`ip link set eth0 down`, then `up`) also pulses it: try that first. It is not yet tried on the bench.
 
 ### Posted writes: what they can and cannot do
 
@@ -206,7 +221,7 @@ Each MDC or MDIO change was a read of `MANUAL_IF`, then a posted write. The CPU 
 
 Ethcap patch 0051 removes the doubt anyway. The driver keeps the register's value, writes it, then reads it back, so each delay starts once the write has reached the module.
 
-- The register is read once per change, as before: MDC runs at the same speed. MDC is not slowed.
+- The register is read once per change, as before: the same number of register accesses per pin change, and no added delay.
 - Enabling the MDIO output first sets the idle level, as the old read of the pin did.
 - A read-back that does not show the MDC or output-enable bit just written is logged.
 
