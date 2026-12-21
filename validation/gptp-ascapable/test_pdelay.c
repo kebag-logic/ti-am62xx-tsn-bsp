@@ -12,6 +12,9 @@ int flexptpd_printf(const char *fmt, ...) { (void)fmt; return 0; }
 void ptp_gptp_bmca_reselect(void) {}
 bool ptp_event_enqueue(const PtpCoreEvent *event) { (void)event; return true; }
 void ptp_gptp_publish_status(void) {}
+void ptp_gptp_rate_history_cut(void) {}
+void ptp_gptp_takeover_response_ingress(const TimestampI *t4) { (void)t4; }
+void ptp_gptp_takeover_rate_point(const TimestampI *t3, double cf3, const TimestampI *t4) { (void)t3; (void)cf3; (void)t4; }
 void ptp_invoke_user_event_cb(PtpUserEventCode event) { (void)event; }
 uint32_t ptp_gptp_log_to_ticks(int8_t interval) { (void)interval; return 32; }
 void ptp_gptp_fill_header(PtpHeader *h, PtpMessageType type, uint16_t length,
