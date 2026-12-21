@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""A polled DP83867 behaves as without 0048 and 0049, except that one missed BMCR read or one BMSR reading that the
-link is down no longer drops a link that is up.
+"""A polled DP83867 behaves as without 0048 to 0050, except that one missed BMCR read, or a BMSR reading of the link
+down that a second read or the MAC's received frames contradict, no longer drops a link that is up.
 
 Usage: test-dp83867-mdio-check.py <patched linux tree> WORKDIR
 
@@ -19,7 +19,12 @@ used, as phylib uses it.
 (0048 did not read it again), and a BMSR reading that would take the link down (link or autonegotiation complete
 clear). The first read took BMSR's latch, so the second shows the link as it is now. The link stays up only if the
 second value is up, autonegotiation complete, no fixed-zero bit, and the poll's PHYSTS does not show a new speed or
-duplex. Checks:
+duplex.
+
+0050 comes before that second read: unless this poll's PHYSTS already shows a new speed or duplex, the MAC's count of
+good frames received (ethtool get_eth_mac_stats) is read, and again 250 ms later, then PHYSTS. If the count rose and
+that PHYSTS shows the link up and resolved at the MAC's speed and duplex, the reading is not used. Otherwise BMSR is
+read again, checked against that PHYSTS. Checks:
 
 - Neither board's device tree gives its DP83867 an interrupt: both run the polled path.
 - dp83867_update_link and dp83867_genphy_read_status are the tree's genphy_update_link and genphy_read_status but
@@ -28,14 +33,15 @@ duplex. Checks:
 - The driver's read_status, with phylib's genphy functions and state machine taken from the tree, runs against a
   model of the PHY with missed reads, errors and link changes (dp83867-mdio-check-harness.c), with and without the
   patches. At every poll of every scenario the link, the MAC's notifications and speed, the PHY state, polling and
-  the error are the same with and without the patches, except in the scenarios tagged "repaired" (0048) and
-  "debounced" (0049): there, with the patches, they are those of the scenario without the missed BMCR read or the
-  link-down BMSR reading. The patches add no read but the second BMCR read and, after it, the BMSR read the poll
-  makes when the link is up (that read takes the latch, so the next poll may read BMSR once less), or the second BMSR
-  read. In the scenarios tagged "new mode", where the link comes back at another speed between two polls, both
-  drivers end with the MAC at the new speed.
+  the error are the same with and without the patches, except in the scenarios tagged "repaired" (0048),
+  "debounced" (0049) and "vetoed" (0050): there, with the patches, they are those of the scenario without the missed
+  BMCR read or the link-down BMSR reading. The patches add no read but the second BMCR read and, after it, the BMSR
+  read the poll makes when the link is up (that read takes the latch, so the next poll may read BMSR once less), the
+  second BMSR read, and the PHYSTS read after the wait. In the scenarios tagged "new mode", where the link comes back
+  at another speed between two polls, both drivers end with the MAC at the new speed.
 - A real loss (a cable pull, a link that fails and stays down) goes down at the poll that first reads it, as without
-  the patches; a link back at another speed by the poll goes down there and up at the new speed at the next.
+  the patches, at most 250 ms later; a link back at another speed by the poll goes down there, with no wait, and up
+  at the new speed at the next. A poll waits only on a link-down reading.
 
 Fixtures are retained in WORKDIR.
 """
@@ -54,8 +60,8 @@ work = Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
-patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049')]
-assert all(len(p) == 1 for p in patches), f'one 0048 and one 0049 patch expected, found {patches}'
+patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049', '0050')]
+assert all(len(p) == 1 for p in patches), f'one 0048, 0049 and 0050 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -85,21 +91,22 @@ for dtb, node in ((sk, f'{mdio}/ethernet-phy@1'), (cap, f'{mdio}/ethernet-phy@0'
     assert not {'interrupts', 'interrupts-extended'} & set(props), f'{dtb.name} {node} has an interrupt: {props}'
 print('PASS dp83867: neither the SK\'s nor the cap\'s device tree gives the PHY an interrupt: both are polled')
 
-# ---- the driver without 0049, and without 0048 and 0049
+# ---- the driver without 0050, without 0049 and 0050, and without 0048 to 0050
 phy_device = (kernel / 'drivers/net/phy/phy_device.c').read_text()
 phy_c = (kernel / 'drivers/net/phy/phy.c').read_text()
 phy_h = (kernel / 'include/linux/phy.h').read_text()
 drv = (kernel / 'drivers/net/phy/dp83867.c').read_text()
-before_dir = work / 'without-0048-0049'
+before_dir = work / 'without-0048-0050'
 shutil.rmtree(before_dir, ignore_errors=True)
 (before_dir / 'drivers/net/phy').mkdir(parents=True)
 shutil.copy(kernel / 'drivers/net/phy/dp83867.c', before_dir / 'drivers/net/phy/dp83867.c')
-drv_0048 = None
+partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
-    drv_0048 = drv_0048 or (before_dir / 'drivers/net/phy/dp83867.c').read_text()
-drv_before = (before_dir / 'drivers/net/phy/dp83867.c').read_text()
-assert 'dp83867_bmsr_confirm' in drv and 'dp83867_bmsr_confirm' not in drv_0048, 'the tree has no 0049'
+    partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
+drv_0049, drv_0048, drv_before = partial
+assert 'dp83867_rx_veto' in drv and 'dp83867_rx_veto' not in drv_0049, 'the tree has no 0050'
+assert 'dp83867_bmsr_confirm' in drv_0049 and 'dp83867_bmsr_confirm' not in drv_0048, 'the tree has no 0049'
 assert 'dp83867_bmcr_reread' in drv_0048 and 'dp83867_bmcr_reread' not in drv_before
 
 
@@ -143,7 +150,7 @@ table = drv[i:drv.index('\n};\n', i)]
 for op in ('read_status', 'get_sset_count', 'get_strings', 'get_stats'):
     assert re.search(rf'\.{op}\s*=\s*dp83867_{op},', table), f'dp83867_driver has no .{op} = dp83867_{op}'
 names = block(drv, 'static const char * const dp83867_stat_names[] = {')
-stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debounced']
+stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debounced', 'link_down_vetoed_rx']
 assert re.findall(r'"(\w+)"', names) == stats, names
 print(f'PASS dp83867: {", ".join(stats)} in the PHY statistics')
 
@@ -157,7 +164,8 @@ for head in ('int genphy_read_master_slave(struct phy_device *phydev)\n{',
              'int genphy_read_status(struct phy_device *phydev)\n{'):
     common.append(body(phy_device, head))
 own_heads = ('static int dp83867_bmcr_reread(', 'static bool dp83867_mode_changed(',
-             'static int dp83867_bmcr_repaired(', 'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
+             'static int dp83867_bmcr_repaired(', 'static bool dp83867_mac_rx_frames(', 'static bool dp83867_rx_veto(',
+             'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static void dp83867_get_stats(')
 machine = [body(phy_c, 'static int phy_check_link_status(struct phy_device *phydev)\n{'),
@@ -175,6 +183,7 @@ def run(name, text, before):
     shutil.copy(work / 'dp83867-mdio-states.inc', vdir)
     # each #define with its continuation lines (DP83867_PHYSTS_MDIX_MASK spans two)
     parts = re.findall(r'^#define (?:.*\\\n)*.*$', text[:text.index('\nstruct dp83867_private {')], re.M)
+    parts += re.findall(r'^#define DP83867_RX_VETO_MS\b.*$', text, re.M)
     parts.append(block(text, 'struct dp83867_private {'))
     parts += common
     parts += [body(text, head) for head in own_heads if head in text]
@@ -204,7 +213,7 @@ def outcome(poll):
     return {k: poll[k] for k in OUTCOME}
 
 
-FIXED = {'repaired': 'repaired', 'debounced': 'debounced'}    # tag: its counter
+FIXED = {'repaired': 'repaired', 'debounced': 'debounced', 'vetoed': 'vetoed'}    # tag: its counter
 
 
 def compare(before, fixed):
@@ -225,9 +234,9 @@ def compare(before, fixed):
             # a BMSR read after a second BMCR read reads the latch, so the next poll may read it once, not twice
             extra = {k: int(got[k]) - int(want[k]) for k in READS if got[k] != want[k]}
             low = -1 if latch_read else 0
-            if any(k not in ('r_bmcr', 'r_bmsr') or not (0 if k == 'r_bmcr' else low) <= v <= 1
+            if any(k not in ('r_bmcr', 'r_bmsr', 'r_physts') or not (low if k == 'r_bmsr' else 0) <= v <= 1
                    for k, v in extra.items()):
-                bad.append(f'{scenario} / {step}: reads {extra} beyond a second BMCR or BMSR read')
+                bad.append(f'{scenario} / {step}: reads {extra} beyond a second BMCR, BMSR or PHYSTS read')
             latch_read = extra.get('r_bmsr') == 1
             for t, counter in FIXED.items():
                 if tag != t and got[counter] != '0':
@@ -244,8 +253,9 @@ def compare(before, fixed):
                 bad.append(f'{scenario}: {name} ends with the MAC at {end["mac"]}, the link at {end["speed"]}')
         rows.append(f'{tag:9} | {scenario:55} | before: downs {rc2[-1][1]["downs"]} ups {rc2[-1][1]["ups"]} '
                     f'| patched: downs {last["downs"]} ups {last["ups"]} carrier {last["carrier"]} '
-                    f'mac {last["mac"]:>4} polling {last["polling"]} err {last["err"]:>3} | seen {last["seen"]} repaired '
-                    f'{last["repaired"]} debounced {last["debounced"]}')
+                    f'mac {last["mac"]:>4} polling {last["polling"]} err {last["err"]:>3} | seen {last["seen"]} '
+                    f'repaired {last["repaired"]} debounced {last["debounced"]} vetoed {last["vetoed"]} '
+                    f'| wait {max(int(p["wait"]) for _, p in polls)} ms')
     return bad, rows
 
 
@@ -262,14 +272,41 @@ if bad:
     sys.exit('\n'.join(bad) + '\nFAIL dp83867: the patched driver, as above')
 n = sum(len(p) for (m, _), (_, p) in fixed.items() if m == 'faults')
 print(f'PASS dp83867: {len(rows)} scenarios, {n} polls: as without the patches at every poll, except the '
-      f'{sum(r.startswith("repaired") for r in rows)} repaired and {sum(r.startswith("debounced") for r in rows)} '
-      'debounced ones, which are as without the missed BMCR read or the link-down BMSR reading')
+      + ', '.join(f'{sum(r.startswith(t) for r in rows)} {t}' for t in FIXED)
+      + ' ones, which are as without the missed BMCR read or the link-down BMSR reading')
+
+def waits(runs, keep=lambda mode, scenario: True):
+    return {int(p['wait']) for (m, sc), (_, ps) in runs.items() if keep(m, sc) for _, p in ps}
+
+
+assert waits(before) == {0} and waits(fixed) == {0, 250}, (waits(before), waits(fixed))
+assert waits(fixed, lambda m, sc: sc in ('steady link', 'streams, interrupt-driven, drop over by the poll')) == {0}
+print('PASS dp83867: a poll waits 250 ms or not at all, and never on a steady link, an interrupt-driven PHY or '
+      'without the patches')
 
 # the five cases of the link-down policy, spelt out
 single = polls_of(fixed, 'BMSR 0x7969 (link low, AN complete)')
 assert all(p['link'] == 1 and p['downs'] == 0 and p['carrier'] == 1 for _, p in single), single
 assert single[0][1]['debounced'] == 1 and single[0][1]['r_bmsr'] == 2, single
-print('PASS dp83867: one BMSR reading of the link down is ignored and counted (link_down_debounced 1, BMSR read twice)')
+assert single[0][1]['vetoed'] == 0 and single[0][1]['wait'] == 250, single
+print('PASS dp83867: one BMSR reading of the link down is ignored and counted (link_down_debounced 1, BMSR read twice; '
+      'no frames on the link, so 250 ms waited, no veto)')
+for name in ('streams, BMSR 0x7969 once', 'streams, BMSR 0x7969, read again 0x7969'):
+    vetoed = polls_of(fixed, name)
+    assert all(p['link'] == 1 and p['downs'] == 0 and p['carrier'] == 1 for _, p in vetoed), vetoed
+    first = vetoed[0][1]
+    assert (first['vetoed'], first['debounced'], first['r_bmsr'], first['r_physts'], first['wait']) == \
+        (1, 0, 1, 2, 250), vetoed
+print('PASS dp83867: with frames received, one or two BMSR readings of the link down are ignored, counted '
+      '(link_down_vetoed_rx 1), BMSR not read again, PHYSTS read again after 250 ms')
+pull = polls_of(fixed, 'streams, cable pulled for 3 polls, then back')
+assert [(p['link'], p['downs'], p['ups'], p['wait']) for _, p in pull] == \
+    [(0, 1, 0, 250), (0, 1, 0, 0), (0, 1, 0, 0), (1, 1, 1, 0), (1, 1, 1, 0)], pull
+assert all(p['vetoed'] == 0 and p['debounced'] == 0 for _, p in pull), pull
+print('PASS dp83867: with streams, a cable pull is reported at the first poll after it, 250 ms later than without 0050')
+speed = polls_of(fixed, 'streams, drop over by the poll, back at 100 Mb/s')
+assert [(p['downs'], p['ups'], p['mac'], p['wait']) for _, p in speed] == [(1, 0, 1000, 0), (1, 1, 100, 0)], speed
+print('PASS dp83867: with streams, a link back at 100 Mb/s by the poll goes down at once (no wait), up at 100 next')
 pull = polls_of(fixed, 'cable pulled for 3 polls, then back')
 assert [(p['link'], p['downs'], p['ups'], p['carrier']) for _, p in pull] == \
     [(0, 1, 0, 0), (0, 1, 0, 0), (0, 1, 0, 0), (1, 1, 1, 1), (1, 1, 1, 1)], pull
@@ -296,8 +333,14 @@ for want in ('BMCR read 0xffff, read again 0x1140, BMSR 0x796d: link kept up',
              'BMSR read 0x7969, read again 0x7969: link down',
              'BMSR read 0x7969, read again 0xffff: link down',
              'BMSR read 0x7969, read again: error -5; link down',
-             'BMSR read 0x7969, read again 0x796d, PHYSTS 0x6f02: new speed or duplex; link down'):
+             'BMSR read 0x7969, read again 0x796d, PHYSTS 0x6f02: new speed or duplex; link down',
+             'BMSR read 0x7969, 2000 frames received in 250 ms, PHYSTS 0xaf02: link kept up',
+             'BMSR read 0x794d, 2000 frames received in 250 ms, PHYSTS 0xaf02: link kept up',
+             'BMSR read 0x7969, 2000 frames received in 250 ms, PHYSTS 0x6f02: link kept up',
+             'BMSR read 0x7969, read again 0x796d, PHYSTS: error -5; link down'):
     assert want in fixed_log, f'no log line {want!r} in {fixed_log}'
+counted = [line for line in fixed_log if 'frames received' in line]
+assert len(counted) == 8 and all(', 2000 frames received in 250 ms, ' in line for line in counted), counted
 print('PASS dp83867: logged as, for one: ' + fixed_log[0])
 
 # the driver without the patches, in the patched driver's place, fails at the repaired and debounced scenarios
@@ -307,6 +350,13 @@ assert any(b.startswith('BMCR 0xffff once / poll:') for b in bad), bad
 assert any(b.startswith('BMSR 0x7969 (link low, AN complete) / poll:') for b in bad), bad
 print('PASS dp83867: the driver without the patches fails these checks at "BMCR 0xffff once" and "BMSR 0x7969 '
       '(link low, AN complete)"')
+
+# 0048 and 0049 without 0050 fail at two link-down BMSR readings with frames received
+neg, _ = run('without-0050', drv_0049, False)
+bad, _ = compare(before, neg)
+assert any(b.startswith('streams, BMSR 0x7969, read again 0x7969 / poll:') for b in bad), bad
+assert not any(b.startswith('BMSR 0x7969 (link low, AN complete)') for b in bad), bad
+print('PASS dp83867: the driver without 0050 fails these checks at "streams, BMSR 0x7969, read again 0x7969"')
 
 # 0048 alone fails at a single link-down BMSR reading
 neg, _ = run('without-0049', drv_0048, False)
@@ -337,3 +387,25 @@ neg, _ = run('without-confirm-mode-check', without_mode_check(drv, 'BMSR read'),
 bad, _ = compare(before, neg)
 assert any(b.startswith('drop over by the poll, back at 100 Mb/s') for b in bad), bad
 print('PASS dp83867: 0049 without the PHYSTS check fails these checks at "drop over by the poll, back at 100 Mb/s"')
+
+
+def without(text, line, instead):
+    """The driver with one line of 0050 replaced."""
+    assert text.count(line) == 1, line
+    return text.replace(line, instead)
+
+
+# 0050 without each of its checks
+back = 'streams, BMSR 0x7969, back at 100 in the wait, BMSR read meanwhile'
+for name, line, instead, fails in (
+        ('without-fresh-physts', '\t*physts = now;\n', '', back),
+        ('without-veto-mode-check', '\t    dp83867_mode_changed(phydev, now))\n', '\t    false)\n', back),
+        ('without-frame-count-check', '\tif (!frames || !(now & DP83867_PHYSTS_LINK) ||\n',
+         '\tif (!(now & DP83867_PHYSTS_LINK) ||\n',
+         'streams, link fails, PHYSTS read again 0xaf02 (as before the loss)'),
+        ('without-physts-link-check', '\tif (!frames || !(now & DP83867_PHYSTS_LINK) ||\n', '\tif (!frames ||\n',
+         'streams, BMSR 0x7969, PHYSTS read again 0xa802 (resolved, link down)')):
+    neg, _ = run(name, without(drv, line, instead), False)
+    bad, _ = compare(before, neg)
+    assert any(b.startswith(fails) for b in bad), (name, bad)
+    print(f'PASS dp83867: 0050 {name.replace("-", " ")} fails these checks at "{fails}"')

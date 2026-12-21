@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// A DP83867's status reads with missed and failed MDIO reads (ethcap-patches/0048 and 0049), compiled on the host
+// A DP83867's status reads with missed and failed MDIO reads (ethcap-patches/0048 to 0050), compiled on the host
 // by test-dp83867-mdio-check.py, once with the patched driver and once with the driver without them ("before").
 // dp83867-mdio-extracted.inc holds, unchanged from a kernel tree: the driver's defines, private struct and
 // read_status path; phylib's genphy_update_link, genphy_read_status, genphy_read_status_fixed,
@@ -13,13 +13,17 @@
 // PHY does not answer returns 0xffff (mdio-bitbang) and reaches nothing in the PHY, unless it is "consumed": the PHY
 // did the read (its latch updates) and the host missed the answer. The link can change between polls, or at a read
 // within a poll. A poll is one run of _phy_state_machine, and of the error work it triggers; the MAC is told the
-// link through phy_link_up and phy_link_down (phylink).
+// link through phy_link_up and phy_link_down (phylink). The MAC counts good frames received (ethtool
+// get_eth_mac_stats, 32 bits): with traffic on, 2000 while the driver sleeps (0050's 250 ms) with the wire up, at any
+// speed (a MAC that would count frames of a new duplex). Link changes and BMSR readers can be put in that sleep; a
+// driver that does not sleep meets them at the end of the poll.
 //
 // Each poll prints one line: "T|variant|mode|scenario|tag|step|field=value|...". Every scenario is also run in mode
 // "clean", without the faults and link changes marked repairable: the BMCR read 0048 reads again, the BMSR reading
-// 0049 reads again. The test compares the lines: every scenario is the same with and without the patches, except
-// those tagged "repaired" (0048) and "debounced" (0049), which with the patches are the clean scenario. Scenarios
-// tagged "new mode" are the same, and end with the MAC at the speed the link came back at.
+// 0049 reads again or 0050 does not use. The test compares the lines: every scenario is the same with and without the
+// patches, except those tagged "repaired" (0048), "debounced" (0049) and "vetoed" (0050), which with the patches are
+// the clean scenario. Scenarios tagged "new mode" are the same, and end with the MAC at the speed the link came back
+// at.
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -79,7 +83,29 @@ enum {
 
 struct device { int unused; };
 struct mdio_device { struct device dev; };
-struct net_device { int unused; };
+struct net_device;
+enum ethtool_mac_stats_src { ETHTOOL_MAC_STATS_SRC_AGGREGATE, ETHTOOL_MAC_STATS_SRC_EMAC, ETHTOOL_MAC_STATS_SRC_PMAC };
+#define ETHTOOL_STAT_NOT_SET (~0ULL)
+struct ethtool_eth_mac_stats {
+	enum ethtool_mac_stats_src src;
+	union {
+		struct { u64 FramesTransmittedOK, FramesReceivedOK, OctetsReceivedOK; };
+		struct { u64 FramesTransmittedOK, FramesReceivedOK, OctetsReceivedOK; } stats;
+	};
+};
+struct ethtool_ops {
+	int (*begin)(struct net_device *d);
+	void (*complete)(struct net_device *d);
+	void (*get_eth_mac_stats)(struct net_device *d, struct ethtool_eth_mac_stats *s);
+};
+struct net_device { const struct ethtool_ops *ethtool_ops; };
+static inline void ethtool_stats_init(u64 *stats, unsigned int n)
+{
+	while (n--) {
+		stats[n] = ETHTOOL_STAT_NOT_SET;
+	}
+}
+#define netif_device_present(d) ((void)(d), 1)
 struct ethtool_stats { u32 n_stats; };
 struct phy_device;
 struct phy_driver { int (*cable_test_get_status)(struct phy_device *p, bool *finished); };
@@ -108,6 +134,18 @@ static bool forced;                     // BMCR: autonegotiation off, wire_speed
 static int reads[32];                   // reads of each register in this poll
 static int cur_poll;
 static bool clean;                      // mode "clean": repairable faults are not injected
+static bool traffic;                    // frames on the wire while it is up
+static u32 mac_frames;                  // the MAC's good frames received
+static int waited;                      // ms the driver slept in this poll
+static enum { MAC_COUNTS, MAC_NO_COUNT, MAC_BEGIN_FAILS, MAC_DETACHED } mac_kind;
+static struct window_event {
+	int poll;
+	bool reader;                        // a BMSR read by another reader; or the link changes
+	bool up;
+	int speed;
+} window[4];
+static unsigned n_window;
+static bool window_done;
 static struct fault {
 	int poll, reg, nth, value;
 	bool consumed;                      // the PHY did the read: its latch updates
@@ -175,6 +213,60 @@ static int bmsr_now(void)
 
 // a BMSR read between two polls by another reader (an MII ioctl, a register dump): it takes the latch
 static void bmsr_reader(void) { (void)bmsr_now(); }
+
+// at the next poll, while the driver sleeps (or after the poll), the link changes, or another reader reads BMSR
+static void in_window_wire(bool up, int speed)
+{
+	assert(n_window < ARRAY_SIZE(window));
+	window[n_window++] = (struct window_event){.poll = cur_poll + 1, .up = up, .speed = speed};
+}
+static void in_window_reader(void)
+{
+	assert(n_window < ARRAY_SIZE(window));
+	window[n_window++] = (struct window_event){.poll = cur_poll + 1, .reader = true};
+}
+static void window_events(void)
+{
+	if (window_done) {
+		return;
+	}
+	window_done = true;
+	for (unsigned k = 0; k < n_window; ++k) {
+		if (window[k].poll != cur_poll) {
+			continue;
+		}
+		if (window[k].reader) {
+			bmsr_reader();
+		} else {
+			wire(window[k].up, window[k].speed);
+		}
+	}
+}
+
+static void msleep(unsigned ms)
+{
+	waited += ms;
+	window_events();
+	if (traffic && wire_up) {
+		mac_frames += 2000;
+	}
+}
+
+// the MAC's ethtool operations (am65-cpsw: the port's rx_good_frames, read as is)
+static int mac_begin(struct net_device *d) { (void)d; return mac_kind == MAC_BEGIN_FAILS ? -EIO : 0; }
+static void mac_complete(struct net_device *d) { (void)d; }
+static void mac_get_eth_mac_stats(struct net_device *d, struct ethtool_eth_mac_stats *s)
+{
+	(void)d;
+	if (s->src == ETHTOOL_MAC_STATS_SRC_AGGREGATE) {
+		s->FramesReceivedOK = mac_frames;
+	}
+}
+static const struct ethtool_ops mac_ops = {
+	.begin = mac_begin, .complete = mac_complete, .get_eth_mac_stats = mac_get_eth_mac_stats,
+};
+static const struct ethtool_ops mac_ops_no_count = { .begin = mac_begin, .complete = mac_complete };
+static struct net_device mac;
 
 static int phy_read(struct phy_device *p, u32 r)
 {
@@ -254,7 +346,7 @@ static void dp83867_get_stats(struct phy_device *p, struct ethtool_stats *s, u64
 {
 	(void)p;
 	(void)s;
-	data[0] = data[1] = data[2] = 0;
+	data[0] = data[1] = data[2] = data[3] = 0;
 }
 #endif
 
@@ -276,6 +368,9 @@ static void start(int irq, bool force, int speed)
 	memset(&phy, 0, sizeof phy);
 	phy.priv = &priv;
 	phy.irq = irq;
+	mac.ethtool_ops = mac_kind == MAC_NO_COUNT ? &mac_ops_no_count : &mac_ops;
+	phy.attached_dev = mac_kind == MAC_DETACHED ? NULL : &mac;
+	n_window = 0;
 	phy.autoneg = force ? AUTONEG_DISABLE : AUTONEG_ENABLE;
 	phy.is_gigabit_capable = 1;
 	forced = force;
@@ -298,27 +393,31 @@ static void step(const char *label)
 	memset(reads, 0, sizeof reads);
 	cur_poll++;
 	queued = retrigger = 0;
+	waited = 0;
+	window_done = false;
 	enum phy_state_work w = _phy_state_machine(&phy);
 	if (retrigger) {
 		queued = 0;
 		w = _phy_state_machine(&phy);   // PHY_ERROR: the link down to the MAC, then suspend
 		assert(w == PHY_STATE_WORK_SUSPEND);
 	}
-	u64 st[3] = {0};
+	window_events();
+	u64 st[4] = {0};
 	dp83867_get_stats(&phy, NULL, st);
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
-	       "|logs=%d|debounced=%llu\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label, phy.link, downs, ups,
-	       carrier,
+	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
+	       phy.link, downs, ups, carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
 	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
-	       st[2]);
+	       st[2], st[3], waited);
 }
 
 #define SAME(name) scenario = name, tag = "same"
 #define REPAIRED(name) scenario = name, tag = "repaired"
 #define NEW_MODE(name) scenario = name, tag = "new mode"
 #define DEBOUNCED(name) scenario = name, tag = "debounced"
+#define VETOED(name) scenario = name, tag = "vetoed"
 static void up(void) { start(PHY_POLL, false, SPEED_1000); }
 static void down_poll(void) { up(); wire(false, SPEED_1000); step("link fails"); }
 
@@ -489,7 +588,54 @@ static void scenarios(void)
 	SAME("link fails, BMSR read again 0xffff");
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
 
-	// ---- a forced link: 0048 and 0049 change nothing
+	// ---- the MAC receiving frames (streams, gPTP): a link-down BMSR reading is not used while the count rises (0050)
+	traffic = true;
+	VETOED("streams, BMSR 0x7969 once");
+	up(); inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+	VETOED("streams, BMSR 0x7969, read again 0x7969");
+	up(); inject_r(MII_BMSR, 1, 0x7969); inject_r(MII_BMSR, 2, 0x7969); step("poll"); step("next poll");
+	VETOED("streams, BMSR 0x794d (AN not complete) at 3 polls running");
+	up(); for (int n = 0; n < 3; ++n) { inject_r(MII_BMSR, 1, 0x794d); step("poll"); } step("next poll");
+	VETOED("streams, drop over by the poll, same speed");
+	up(); wire_r(false, SPEED_1000); wire_r(true, SPEED_1000); step("poll"); step("next poll");
+	VETOED("streams, BMSR 0x7969 on a link at 100 Mb/s");
+	start(PHY_POLL, false, SPEED_100); inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+	VETOED("streams, the MAC's count wraps");
+	up(); mac_frames = 0xffffff00; inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+	SAME("streams, cable pulled for 3 polls, then back");
+	up(); wire(false, SPEED_1000); step("pulled"); step("still out"); step("still out");
+	wire(true, SPEED_1000); step("back"); step("next poll");
+	SAME("streams, link fails at the poll's BMSR read");
+	up(); wire_at(MII_BMSR, 1, false, SPEED_1000); step("poll"); step("next poll");
+	NEW_MODE("streams, drop over by the poll, back at 100 Mb/s");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); step("poll"); step("next poll");
+	NEW_MODE("streams, BMSR 0x7969, back at 100 in the wait, BMSR read meanwhile");
+	up(); inject(MII_BMSR, 1, 0x7969); in_window_wire(false, SPEED_1000); in_window_wire(true, SPEED_100);
+	in_window_reader(); step("poll"); step("next poll"); step("second poll");
+	SAME("streams, link fails, PHYSTS read again 0xaf02 (as before the loss)");
+	up(); wire(false, SPEED_1000); inject(PHYSTS, 2, 0xaf02); step("poll"); step("next poll");
+	SAME("streams, BMSR 0x7969, PHYSTS read again -EIO");
+	up(); inject(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, -EIO); step("poll"); step("next poll");
+	DEBOUNCED("streams, BMSR 0x7969, PHYSTS read again 0xffff");
+	up(); inject_r(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, 0xffff); step("poll"); step("next poll");
+	DEBOUNCED("streams, BMSR 0x7969, PHYSTS read again 0xa802 (resolved, link down)");
+	up(); inject_r(MII_BMSR, 1, 0x7969); inject(PHYSTS, 2, 0xa802); step("poll"); step("next poll");
+	static const struct { int kind; const char *name; } macs[] = {
+		{MAC_NO_COUNT, "streams, a MAC with no frame count, BMSR 0x7969"},
+		{MAC_BEGIN_FAILS, "streams, the MAC's ethtool begin fails, BMSR 0x7969"},
+		{MAC_DETACHED, "streams, no net device attached, BMSR 0x7969"},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(macs); ++k) {
+		DEBOUNCED(macs[k].name);
+		mac_kind = macs[k].kind; up(); inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+		mac_kind = MAC_COUNTS;
+	}
+	SAME("streams, interrupt-driven, drop over by the poll");
+	start(42, false, SPEED_1000); wire(false, SPEED_1000); wire(true, SPEED_1000); step("poll");
+	traffic = false;
+	mac_frames = 0;
+
+	// ---- a forced link: 0048 to 0050 change nothing
 	static const struct { int reg, nth, value; const char *name; } frc[] = {
 		{-1, 0, 0, "forced 100, steady"}, {MII_BMCR, 1, 0xffff, "forced 100, BMCR 0xffff"},
 		{MII_BMCR, 2, 0xffff, "forced 100, the fixed-speed BMCR read 0xffff"},
