@@ -1,0 +1,199 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: reset a polled PHY that stops answering MDIO
+
+On the PocketBeagle 2's Ethernet Cap, the DP83867 once stopped answering
+MDIO under load: every read returned the released bus, 0xffff, for 40
+minutes, while its data path stayed up. The BMCR read again (the BMCR
+patch) took the link down at the first such poll, and it stayed down
+until a reboot, which pulses the PHY's reset line.
+
+When a polled PHY answers neither the poll's PHYSTS read nor its PHYIDR2
+read (the MDIO check), both 0xffff, for three polls running, about 3 s,
+and the device tree gives it a reset line, pulse that line with the
+device tree's assert and deassert delays (mdio_device_reset), as phylib
+does when it attaches the PHY. Three polls are six reads in a row with
+no answer: under load the bench sees a few wrong reads an hour, none two
+polls running. The link is already down, so the wait costs no frames,
+only time.
+
+Once PHYIDR2 answers, set the PHY up again as an attach does:
+phy_init_hw (soft reset, fixups, config_init: strap quirks, RGMII
+delays, FIFO depth, lane swap, clock output), then phy_config_aneg
+(advertisement, MDI-X) and an autonegotiation restart. Nothing is
+written to the PHY before it answers. phylib then reads the link up as
+after any loss: some 3 to 6 s from the first silent poll,
+autonegotiation included. A downshift count set through ethtool goes
+back to its default.
+
+Resets are at least 30 s apart. While the PHY stays silent the gap
+doubles, up to 8 minutes: a dead PHY costs one pulse every 8 minutes. A
+PHY that answers again returns the gap to 30 s.
+
+Each reset is counted (ethtool --phy-statistics: mdio_wedge_resets) and
+logged once, with how long the PHY was silent. A PHY with no reset line,
+as on the SK-AM62B-P1, is never reset. Polled PHYs only.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -225,6 +225,17 @@
+ 	/* the speed and duplex the MAC was last given with the link up */
+ 	int link_up_speed;
+ 	int link_up_duplex;
++	/* dp83867_mdio_wedge: PHY resets made through the reset line; polls
++	 * running with no answer, and since when; the next reset no sooner than
++	 * wedge_next, wedge_holdoff_s after the last; the PHY not set up again
++	 * yet since its reset
++	 */
++	u64 mdio_wedge_resets;
++	unsigned int wedge_polls;
++	unsigned long wedge_since;
++	unsigned long wedge_next;
++	unsigned int wedge_holdoff_s;
++	bool wedge_init;
+ };
+ 
+ /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
+@@ -848,7 +859,7 @@
+  * read. MDC runs at 64 periods per read: the shortest read bounds its rate.
+  * The read changes nothing in the PHY.
+  */
+-static void dp83867_mdio_check(struct phy_device *phydev)
++static int dp83867_mdio_check(struct phy_device *phydev)
+ {
+ 	struct dp83867_private *dp83867 = phydev->priv;
+ 	u16 want = phydev->phy_id & 0xffff;
+@@ -860,7 +871,7 @@
+ 	got = phy_read(phydev, MII_PHYSID2);
+ 	ns = ktime_get_ns() - start;
+ 	if (got < 0)
+-		return;
++		return got;
+ 
+ 	dp83867->mdio_check_reads++;
+ 	if (!dp83867->mdio_read_ns_min || ns < dp83867->mdio_read_ns_min)
+@@ -868,7 +879,7 @@
+ 	if (ns > dp83867->mdio_read_ns_max)
+ 		dp83867->mdio_read_ns_max = ns;
+ 	if (got == want)
+-		return;
++		return got;
+ 
+ 	if (got == 0xffff) {
+ 		dp83867->mdio_check_no_answer++;
+@@ -886,6 +897,91 @@
+ 	dev_warn_ratelimited(&phydev->mdio.dev,
+ 			     "MDIO check: PHYIDR2 read 0x%04x in %llu ns, expected 0x%04x: %s\n",
+ 			     got, ns, want, kind);
++	return got;
++}
++
++/* A PHY that answers no MDIO read for this many polls running is reset */
++#define DP83867_WEDGE_POLLS		3
++/* no sooner than this after its last reset; doubled while it stays silent */
++#define DP83867_WEDGE_HOLDOFF_MIN_S	30
++#define DP83867_WEDGE_HOLDOFF_MAX_S	480
++
++/* Set the PHY up again after a reset through its reset line, as phylib does
++ * when it attaches it (phy_init_hw: soft reset, fixups, config_init with the
++ * strap quirks, RGMII delays, FIFO depth, lane swap, clock output and
++ * interrupt output), then its advertisement, and restart autonegotiation.
++ */
++static void dp83867_wedge_init(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	int ret;
++
++	ret = phy_init_hw(phydev);
++	if (!ret)
++		ret = phy_config_aneg(phydev);
++	if (!ret && phydev->autoneg == AUTONEG_ENABLE)
++		ret = genphy_restart_aneg(phydev);
++	if (ret) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "MDIO: PHY set up after its reset: error %d, again at the next poll\n",
++				     ret);
++		return;
++	}
++	dp83867->wedge_init = false;
++}
++
++/* Once a poll, with its PHYSTS and PHYIDR2 values. A PHY that answers
++ * neither (both read as the released bus, 0xffff) for DP83867_WEDGE_POLLS
++ * polls running has stopped answering MDIO; its link is already down
++ * (dp83867_bmcr_reread). If the device tree gives it a reset line, it is
++ * reset through that line, with the delays the device tree gives, at most
++ * once per DP83867_WEDGE_HOLDOFF_MIN_S, and less often while it stays
++ * silent. Once it answers, it is set up again, and phylib brings the link up
++ * as after any loss.
++ */
++static void dp83867_mdio_wedge(struct phy_device *phydev, int physts, int id)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	u16 want = phydev->phy_id & 0xffff;
++	unsigned int holdoff;
++
++	if (physts != 0xffff || id != 0xffff) {
++		dp83867->wedge_polls = 0;
++		if (id == want) {
++			dp83867->wedge_holdoff_s = 0;
++			if (dp83867->wedge_init) {
++				dp83867_wedge_init(phydev);
++				phydev->link = 0;
++			}
++		}
++		return;
++	}
++
++	if (!dp83867->wedge_polls++)
++		dp83867->wedge_since = jiffies;
++	if (dp83867->wedge_polls < DP83867_WEDGE_POLLS ||
++	    !phy_device_has_reset(phydev) ||
++	    (dp83867->mdio_wedge_resets &&
++	     time_before(jiffies, dp83867->wedge_next)))
++		return;
++
++	holdoff = dp83867->wedge_holdoff_s ?
++		  min(2 * dp83867->wedge_holdoff_s, DP83867_WEDGE_HOLDOFF_MAX_S) :
++		  DP83867_WEDGE_HOLDOFF_MIN_S;
++	dp83867->wedge_holdoff_s = holdoff;
++	dp83867->wedge_next = jiffies + holdoff * HZ;
++	dp83867->mdio_wedge_resets++;
++	phydev_warn(phydev,
++		    "MDIO: no answer for %u ms (%u polls): PHY reset through its reset line (%llu in all), the next no sooner than %u s later\n",
++		    jiffies_to_msecs(jiffies - dp83867->wedge_since),
++		    dp83867->wedge_polls, dp83867->mdio_wedge_resets, holdoff);
++
++	phy_device_reset(phydev, 1);
++	phy_device_reset(phydev, 0);
++	phydev->link = 0;
++	dp83867->wedge_init = true;
++	if (phy_read(phydev, MII_PHYSID2) == want)
++		dp83867_wedge_init(phydev);
+ }
+ 
+ static int dp83867_read_status(struct phy_device *phydev)
+@@ -938,7 +1034,7 @@
+ 	}
+ 
+ 	if (phy_polling_mode(phydev))
+-		dp83867_mdio_check(phydev);
++		dp83867_mdio_wedge(phydev, status, dp83867_mdio_check(phydev));
+ 
+ 	return 0;
+ }
+@@ -956,6 +1052,7 @@
+ 	"mdio_check_other",
+ 	"mdio_read_ns_min",
+ 	"mdio_read_ns_max",
++	"mdio_wedge_resets",
+ };
+ 
+ static int dp83867_get_sset_count(struct phy_device *phydev)
+@@ -987,6 +1084,7 @@
+ 	data[8] = dp83867->mdio_check_other;
+ 	data[9] = dp83867->mdio_read_ns_min;
+ 	data[10] = dp83867->mdio_read_ns_max;
++	data[11] = dp83867->mdio_wedge_resets;
+ }
+ 
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
