@@ -62,8 +62,8 @@ work = Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
-patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049', '0050', '0052')]
-assert all(len(p) == 1 for p in patches), f'one 0048, 0049, 0050 and 0052 patch expected, found {patches}'
+patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049', '0050', '0052', '0053')]
+assert all(len(p) == 1 for p in patches), f'one 0048, 0049, 0050, 0052 and 0053 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -106,8 +106,9 @@ partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
-drv_0050, drv_0049, drv_0048, drv_before = partial
-assert 'dp83867_mdio_check' in drv and 'dp83867_mdio_check' not in drv_0050, 'the tree has no 0052'
+drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+assert 'dp83867_mdio_wedge' in drv and 'dp83867_mdio_wedge' not in drv_0052, 'the tree has no 0053'
+assert 'dp83867_mdio_check' in drv_0052 and 'dp83867_mdio_check' not in drv_0050, 'the tree has no 0052'
 assert 'dp83867_rx_veto' in drv_0050 and 'dp83867_rx_veto' not in drv_0049, 'the tree has no 0050'
 assert 'dp83867_bmsr_confirm' in drv_0049 and 'dp83867_bmsr_confirm' not in drv_0048, 'the tree has no 0049'
 assert 'dp83867_bmcr_reread' in drv_0048 and 'dp83867_bmcr_reread' not in drv_before
@@ -144,10 +145,11 @@ assert added == ['\tstruct dp83867_private *dp83867 = phydev->priv;', '\tret = p
                  '\t/* phy_check_link_status gives the MAC this mode with the link up */',
                  '\tif (phydev->link && phydev->state != PHY_RUNNING) {',
                  '\t\tdp83867->link_up_speed = phydev->speed;', '\t\tdp83867->link_up_duplex = phydev->duplex;',
-                 '\t}', '', '\tif (phy_polling_mode(phydev))', '\t\tdp83867_mdio_check(phydev);', ''], added
+                 '\t}', '', '\tif (phy_polling_mode(phydev))',
+                 '\t\tdp83867_mdio_wedge(phydev, status, dp83867_mdio_check(phydev));', ''], added
 print('PASS dp83867: dp83867_update_link and dp83867_genphy_read_status are phylib\'s but for the BMCR and BMSR '
       'lines and PHYSTS; read_status is the one without the patches but for the call, the speed kept at a link up '
-      'and the MDIO check')
+      'and the MDIO check with the wedge reset')
 
 i = drv.index('static struct phy_driver dp83867_driver[] = {')
 table = drv[i:drv.index('\n};\n', i)]
@@ -156,7 +158,7 @@ for op in ('read_status', 'get_sset_count', 'get_strings', 'get_stats'):
 names = block(drv, 'static const char * const dp83867_stat_names[] = {')
 stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debounced', 'link_down_vetoed_rx',
          'mdio_check_reads', 'mdio_check_bit_late', 'mdio_check_bit_early', 'mdio_check_no_answer', 'mdio_check_other',
-         'mdio_read_ns_min', 'mdio_read_ns_max']
+         'mdio_read_ns_min', 'mdio_read_ns_max', 'mdio_wedge_resets']
 assert re.findall(r'"(\w+)"', names) == stats, names
 print(f'PASS dp83867: {", ".join(stats)} in the PHY statistics')
 
@@ -173,7 +175,8 @@ own_heads = ('static int dp83867_bmcr_reread(', 'static bool dp83867_mode_change
              'static int dp83867_bmcr_repaired(', 'static bool dp83867_mac_rx_frames(', 'static bool dp83867_rx_veto(',
              'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static bool dp83867_bit_slip(',
-             'static void dp83867_mdio_check(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
+             'static void dp83867_mdio_check(', 'static int dp83867_mdio_check(',
+             'static void dp83867_wedge_init(', 'static void dp83867_mdio_wedge(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static void dp83867_get_stats(')
 machine = [body(phy_c, 'static int phy_check_link_status(struct phy_device *phydev)\n{'),
            body(phy_c, 'static void phy_process_error(struct phy_device *phydev)\n{'),
@@ -190,7 +193,7 @@ def run(name, text, before):
     shutil.copy(work / 'dp83867-mdio-states.inc', vdir)
     # each #define with its continuation lines (DP83867_PHYSTS_MDIX_MASK spans two)
     parts = re.findall(r'^#define (?:.*\\\n)*.*$', text[:text.index('\nstruct dp83867_private {')], re.M)
-    parts += re.findall(r'^#define DP83867_RX_VETO_MS\b.*$', text, re.M)
+    parts += re.findall(r'^#define DP83867_(?:RX_VETO_MS|WEDGE_\w+)\b.*$', text, re.M)
     parts.append(block(text, 'struct dp83867_private {'))
     parts += common
     parts += [body(text, head) for head in own_heads if head in text]
@@ -227,7 +230,7 @@ def compare(before, fixed):
     """The scenarios where the patched driver is not as required; and one summary line per scenario."""
     bad, rows = [], []
     for (mode, scenario), (tag, polls) in fixed.items():
-        if mode != 'faults':
+        if mode != 'faults' or tag == 'reset':
             continue
         ref = before[('clean' if tag in FIXED else 'faults', scenario)][1]
         rc2 = before[('faults', scenario)][1]
@@ -462,7 +465,7 @@ print(
 # the MDIO check (0052): one PHYIDR2 read per polled poll, each wrong read counted once by its kind
 for (mode, scenario), (tag, polls) in fixed.items():
     for step, p in polls:
-        if p['polling'] == '1' and p['err'] == '0':
+        if p['polling'] == '1' and p['err'] == '0' and tag != 'reset':
             assert p['r_physid2'] == '1', (scenario, step, p)
 kinds = {'MDIO check: PHYIDR2 one bit late from bit 15': 'late', 'MDIO check: PHYIDR2 one bit late from bit 7': 'late',
          'MDIO check: PHYIDR2 one bit early': 'early', 'MDIO check: PHYIDR2 no answer': 'no_answer',
@@ -474,7 +477,7 @@ for scenario, kind in kinds.items():
     # the poll that brings the link up, then two: one read each, but the one that fails
     assert last['checks'] == (2 if kind is None else 3) and last['read_ns_min'] == 25000, (scenario, last)
 for (mode, scenario), (tag, polls) in fixed.items():
-    if scenario not in kinds:
+    if scenario not in kinds and tag != 'reset':
         last = polls[-1][1]
         assert all(last[k] == '0' for k in ('late', 'early', 'no_answer', 'other')), (scenario, last)
 for want in ('MDIO check: PHYIDR2 read 0x4463 in 25000 ns, expected 0xa231: one bit late: one MDC edge more at the PHY',
@@ -485,3 +488,66 @@ for want in ('MDIO check: PHYIDR2 read 0x4463 in 25000 ns, expected 0xa231: one 
     assert want in fixed_log, want
 print('PASS dp83867: the MDIO check reads PHYIDR2 once per polled poll, counts a wrong read once by its kind (one bit '
       'late or early, no answer, other), not an error, logs it, and changes no link outcome')
+
+# the wedge reset (0053): 3 polls with no answer to PHYSTS and PHYIDR2, then the reset line; never on a single
+# 0xffff read, never without a reset line; at least 30 s apart, doubling to 480 s while the PHY stays silent
+def track(name, runs=fixed):
+    return [(p['pulses'], p['inits'], p['resets'], p['link'], p['downs'], p['ups']) for _, p in polls_of(runs, name)]
+
+
+def at(name, key, runs=fixed):
+    """The polls (1, 2, ...) at which the given count rises."""
+    polls = polls_of(runs, name)
+    return [n + 1 for n, (_, p) in enumerate(polls) if p[key] > (polls[n - 1][1][key] if n else 0)]
+
+
+t = track('wedge, over at the reset')
+assert t == [(0, 0, 0, 0, 1, 0), (0, 0, 0, 0, 1, 0), (1, 1, 1, 0, 1, 0), (1, 1, 1, 0, 1, 0), (1, 1, 1, 0, 1, 0),
+             (1, 1, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1)], t
+last = polls_of(fixed, 'wedge, over at the reset')[-1][1]
+assert last['restarts'] == 1 and last['carrier'] == 1 and last['no_answer'] == 3, last
+print('PASS dp83867: a PHY silent on MDIO goes down at the first poll, is reset at the third and set up again '
+      '(phy_init_hw, the advertisement, autonegotiation restarted), and the link is up 3 polls later')
+assert at('wedge, over 2 polls after the reset', 'pulses') == [3], at('wedge, over 2 polls after the reset', 'pulses')
+assert at('wedge, over 2 polls after the reset', 'inits') == [5]
+assert at('wedge, over 2 polls after the reset', 'ups') == [8]
+print('PASS dp83867: a PHY still silent right after the pulse is set up at the first poll it answers (poll 5), '
+      'not before')
+assert at('wedge, the set-up after the reset fails once', 'pulses') == [3]
+assert at('wedge, the set-up after the reset fails once', 'inits') == [4]
+print('PASS dp83867: a set-up that fails after the reset is made again at the next poll')
+assert at('wedge that a reset does not end', 'pulses') == [3, 33, 93, 213, 453, 933], \
+    at('wedge that a reset does not end', 'pulses')
+assert polls_of(fixed, 'wedge that a reset does not end')[-1][1]['inits'] == 0
+assert all(p['link'] == 0 for _, p in polls_of(fixed, 'wedge that a reset does not end'))
+print('PASS dp83867: a PHY a reset does not bring back is reset 30, 60, 120, 240, 480 s apart (6 times in 1000 '
+      'polls), never set up while silent, and its link stays down')
+assert at('wedge, over at the reset, again 10 polls later', 'pulses') == [3, 33], \
+    at('wedge, over at the reset, again 10 polls later', 'pulses')
+assert at('wedge, over at the reset, again 100 polls later', 'pulses') == [3, 103], \
+    at('wedge, over at the reset, again 100 polls later', 'pulses')
+print('PASS dp83867: a second wedge is reset no sooner than 30 s after the first reset, and at its third poll '
+      'when that is later')
+for name in ('wedge, no reset line (SK)', 'wedge over by itself after 2 polls',
+             'PHYIDR2 0xffff at 5 polls running, PHYSTS answering', 'PHYSTS and PHYIDR2 0xffff at 2 polls running'):
+    assert all(p['pulses'] == 0 and p['resets'] == 0 and p['inits'] == 0 for _, p in polls_of(fixed, name)), name
+assert all(p['link'] == 0 for _, p in polls_of(fixed, 'wedge, no reset line (SK)'))
+assert polls_of(fixed, 'wedge over by itself after 2 polls')[-1][1]['link'] == 1
+print('PASS dp83867: no reset without a reset line (the SK), for a wedge over by itself within 2 polls, for PHYIDR2 '
+      'alone, or for 2 silent polls')
+for (mode, scenario), (tag, polls) in before.items():
+    assert all(p['pulses'] == '0' for _, p in polls), scenario
+for want in ('MDIO: no answer for 2000 ms (3 polls): PHY reset through its reset line (1 in all), the next no '
+             'sooner than 30 s later',
+             'MDIO: no answer for 32000 ms (33 polls): PHY reset through its reset line (2 in all), the next no '
+             'sooner than 60 s later',
+             'MDIO: PHY set up after its reset: error -5, again at the next poll'):
+    assert want in fixed_log, want
+print('PASS dp83867: each reset logged once, with how long the PHY was silent')
+
+# a reset after one silent poll would hit 2 silent polls in a row
+neg, _ = run('wedge-after-1-poll', drv.replace('#define DP83867_WEDGE_POLLS\t\t3', '#define DP83867_WEDGE_POLLS\t\t1'),
+             False)
+assert any(p['pulses'] != '0' for _, p in neg[('faults', 'PHYSTS and PHYIDR2 0xffff at 2 polls running')][1])
+print('PASS dp83867: with a reset after one silent poll, "PHYSTS and PHYIDR2 0xffff at 2 polls running" resets: '
+      'the check above would catch it')
