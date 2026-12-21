@@ -81,6 +81,8 @@
 #         then PHYSTS; a rise, with PHYSTS up at the MAC's speed and duplex, keeps the link up (link_down_vetoed_rx)
 #   0051  davinci_mdio manual mode: each MANUAL_IF write is read back before mdio-bitbang's next delay, so the delays
 #         space the edges at the pins (value kept in the driver: one register read per change, as before)
+#   0052  DP83867 polled: PHYIDR2 read once a poll against the known ID, wrong reads counted by kind (one bit late or
+#         early, 0xffff, other) and the read timed (mdio_check_*, mdio_read_ns_min/_max)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
