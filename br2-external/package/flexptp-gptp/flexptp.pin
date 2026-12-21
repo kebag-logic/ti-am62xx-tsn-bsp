@@ -3,4 +3,4 @@
 # readable by sh and make. Moving the pin is a reviewed change: rerun the
 # fork's conformance suite (tests/conformance/run.sh) at the new revision.
 FLEXPTP_REPO=https://github.com/kebag-logic/flexPTP
-FLEXPTP_REV=ca15e27457a554130095a4da4c80065b5ac60318
+FLEXPTP_REV=0b51c796b07f15a912d5e1e237ce166507888f65

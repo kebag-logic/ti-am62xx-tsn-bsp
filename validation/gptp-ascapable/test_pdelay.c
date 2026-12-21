@@ -164,6 +164,11 @@ int main(int argc, char **argv) {
         next();
     }
     check("duplicates after completion preserve loss history", !PD.asCapable);
+    start(3, 0);
+    uint16_t seq = PD.seq;
+    ptp_gptp_pdelay_reset();
+    next();
+    check("reset does not restart the sequenceId", PD.seq == (uint16_t)(seq + 1));
     ready(3, 0);
     for (unsigned i = 0; i < 3; i++) {
         packet(PTP_MT_PDelay_Resp, 2, 1000000);
