@@ -46,6 +46,7 @@ typedef unsigned long long u64;
 #define MII_LPA 0x05
 #define MII_CTRL1000 0x09
 #define MII_STAT1000 0x0a
+#define MII_PHYSID2 0x03
 #define PHYSTS 0x11
 #define BMCR_SPEED1000 0x0040
 #define BMCR_FULLDPLX 0x0100
@@ -122,6 +123,7 @@ struct phy_device {
 	int speed, duplex, pause, asym_pause, mdix;
 	int master_slave_get, master_slave_state;
 	int lp_advertising;
+	u32 phy_id;
 	bool eee_active, enable_tx_lpi;
 	struct { bool tx_lpi_enabled; } eee_cfg;
 };
@@ -298,6 +300,8 @@ static int phy_read(struct phy_device *p, u32 r)
 		return 0x0300;
 	case MII_STAT1000:
 		return wire_up && !forced ? 0x3c00 : 0;
+	case MII_PHYSID2:
+		return 0xa231;
 	case MII_LPA:
 		return wire_up && !forced ? 0xc1e1 : 0;
 	case PHYSTS:
@@ -317,6 +321,9 @@ static void phy_resolve_aneg_linkmode(struct phy_device *p) { p->speed = wire_sp
 #define linkmode_zero(adv) ((void)(adv))
 static int warnings;
 #define phydev_err(p, ...) ((void)(p))
+// a stand-in clock: each read of it 25 us later
+static u64 fake_ns;
+static u64 ktime_get_ns(void) { return fake_ns += 25000; }
 #define dev_warn_ratelimited(d, ...) ((void)(d), ++warnings, fprintf(stderr, __VA_ARGS__))
 
 // the MAC side and the state machine's work
@@ -346,7 +353,7 @@ static void dp83867_get_stats(struct phy_device *p, struct ethtool_stats *s, u64
 {
 	(void)p;
 	(void)s;
-	data[0] = data[1] = data[2] = data[3] = 0;
+	memset(data, 0, 11 * sizeof(*data));
 }
 #endif
 
@@ -367,6 +374,7 @@ static void start(int irq, bool force, int speed)
 	memset(&priv, 0, sizeof priv);
 	memset(&phy, 0, sizeof phy);
 	phy.priv = &priv;
+	phy.phy_id = 0x2000a231;
 	phy.irq = irq;
 	mac.ethtool_ops = mac_kind == MAC_NO_COUNT ? &mac_ops_no_count : &mac_ops;
 	phy.attached_dev = mac_kind == MAC_DETACHED ? NULL : &mac;
@@ -402,15 +410,16 @@ static void step(const char *label)
 		assert(w == PHY_STATE_WORK_SUSPEND);
 	}
 	window_events();
-	u64 st[4] = {0};
+	u64 st[11] = {0};
 	dp83867_get_stats(&phy, NULL, st);
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
-	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
+	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d|r_physid2=%d|checks=%llu|late=%llu|early=%llu|no_answer=%llu"
+	       "|other=%llu|read_ns_min=%llu\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
 	       phy.link, downs, ups, carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
 	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
-	       st[2], st[3], waited);
+	       st[2], st[3], waited, reads[MII_PHYSID2], st[4], st[5], st[6], st[7], st[8], st[9]);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -634,6 +643,17 @@ static void scenarios(void)
 	start(42, false, SPEED_1000); wire(false, SPEED_1000); wire(true, SPEED_1000); step("poll");
 	traffic = false;
 	mac_frames = 0;
+
+	// ---- the MDIO check (0052): PHYIDR2 once a poll, wrong reads counted by kind; nothing else changes
+	static const struct { int value; const char *name; } checks[] = {
+		{0x4463, "MDIO check: PHYIDR2 one bit late from bit 15"}, {0xa263, "MDIO check: PHYIDR2 one bit late from bit 7"},
+		{0x5118, "MDIO check: PHYIDR2 one bit early"}, {0xffff, "MDIO check: PHYIDR2 no answer"},
+		{0x1234, "MDIO check: PHYIDR2 other"}, {-EIO, "MDIO check: PHYIDR2 -EIO"},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(checks); ++k) {
+		SAME(checks[k].name);
+		up(); inject(MII_PHYSID2, 1, checks[k].value); step("poll"); step("next poll");
+	}
 
 	// ---- a forced link: 0048 to 0050 change nothing
 	static const struct { int reg, nth, value; const char *name; } frc[] = {

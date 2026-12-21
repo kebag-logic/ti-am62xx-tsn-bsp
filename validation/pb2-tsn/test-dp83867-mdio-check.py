@@ -42,6 +42,8 @@ read again, checked against that PHYSTS. Checks:
 - A real loss (a cable pull, a link that fails and stays down) goes down at the poll that first reads it, as without
   the patches, at most 250 ms later; a link back at another speed by the poll goes down there, with no wait, and up
   at the new speed at the next. A poll waits only on a link-down reading.
+- 0052 reads PHYIDR2 once per polled poll and counts a wrong value once, by its kind (one bit late or early, no
+  answer, other); it changes no link outcome, and is the only read the patches add at a clean poll.
 
 Fixtures are retained in WORKDIR.
 """
@@ -60,8 +62,8 @@ work = Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
-patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049', '0050')]
-assert all(len(p) == 1 for p in patches), f'one 0048, 0049 and 0050 patch expected, found {patches}'
+patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch')) for n in ('0048', '0049', '0050', '0052')]
+assert all(len(p) == 1 for p in patches), f'one 0048, 0049, 0050 and 0052 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -104,8 +106,9 @@ partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
-drv_0049, drv_0048, drv_before = partial
-assert 'dp83867_rx_veto' in drv and 'dp83867_rx_veto' not in drv_0049, 'the tree has no 0050'
+drv_0050, drv_0049, drv_0048, drv_before = partial
+assert 'dp83867_mdio_check' in drv and 'dp83867_mdio_check' not in drv_0050, 'the tree has no 0052'
+assert 'dp83867_rx_veto' in drv_0050 and 'dp83867_rx_veto' not in drv_0049, 'the tree has no 0050'
 assert 'dp83867_bmsr_confirm' in drv_0049 and 'dp83867_bmsr_confirm' not in drv_0048, 'the tree has no 0049'
 assert 'dp83867_bmcr_reread' in drv_0048 and 'dp83867_bmcr_reread' not in drv_before
 
@@ -137,20 +140,23 @@ head = 'static int dp83867_read_status(struct phy_device *phydev)\n{'
 removed, added, diff = changes(body(drv_before, head), body(drv, head))
 assert removed == ['\tret = genphy_read_status(phydev);'], removed
 assert added == ['\tstruct dp83867_private *dp83867 = phydev->priv;', '\tret = phy_polling_mode(phydev) ?',
-                 '\t      dp83867_genphy_read_status(phydev, status) :', '\t      genphy_read_status(phydev);', '',
+                 '\t      dp83867_genphy_read_status(phydev, status) :', '\t      genphy_read_status(phydev);',
                  '\t/* phy_check_link_status gives the MAC this mode with the link up */',
                  '\tif (phydev->link && phydev->state != PHY_RUNNING) {',
                  '\t\tdp83867->link_up_speed = phydev->speed;', '\t\tdp83867->link_up_duplex = phydev->duplex;',
-                 '\t}'], added
+                 '\t}', '', '\tif (phy_polling_mode(phydev))', '\t\tdp83867_mdio_check(phydev);', ''], added
 print('PASS dp83867: dp83867_update_link and dp83867_genphy_read_status are phylib\'s but for the BMCR and BMSR '
-      'lines and PHYSTS; read_status is the one without the patches but for the call and the speed kept at a link up')
+      'lines and PHYSTS; read_status is the one without the patches but for the call, the speed kept at a link up '
+      'and the MDIO check')
 
 i = drv.index('static struct phy_driver dp83867_driver[] = {')
 table = drv[i:drv.index('\n};\n', i)]
 for op in ('read_status', 'get_sset_count', 'get_strings', 'get_stats'):
     assert re.search(rf'\.{op}\s*=\s*dp83867_{op},', table), f'dp83867_driver has no .{op} = dp83867_{op}'
 names = block(drv, 'static const char * const dp83867_stat_names[] = {')
-stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debounced', 'link_down_vetoed_rx']
+stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debounced', 'link_down_vetoed_rx',
+         'mdio_check_reads', 'mdio_check_bit_late', 'mdio_check_bit_early', 'mdio_check_no_answer', 'mdio_check_other',
+         'mdio_read_ns_min', 'mdio_read_ns_max']
 assert re.findall(r'"(\w+)"', names) == stats, names
 print(f'PASS dp83867: {", ".join(stats)} in the PHY statistics')
 
@@ -166,7 +172,8 @@ for head in ('int genphy_read_master_slave(struct phy_device *phydev)\n{',
 own_heads = ('static int dp83867_bmcr_reread(', 'static bool dp83867_mode_changed(',
              'static int dp83867_bmcr_repaired(', 'static bool dp83867_mac_rx_frames(', 'static bool dp83867_rx_veto(',
              'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
-             'static int dp83867_genphy_read_status(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
+             'static int dp83867_genphy_read_status(', 'static bool dp83867_bit_slip(',
+             'static void dp83867_mdio_check(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static void dp83867_get_stats(')
 machine = [body(phy_c, 'static int phy_check_link_status(struct phy_device *phydev)\n{'),
            body(phy_c, 'static void phy_process_error(struct phy_device *phydev)\n{'),
@@ -206,7 +213,7 @@ def run(name, text, before):
 
 
 OUTCOME = ('link', 'downs', 'ups', 'carrier', 'mac', 'speed', 'duplex', 'state', 'polling', 'err')
-READS = ('r_physts', 'r_bmcr', 'r_bmsr', 'r_ctrl1000', 'r_stat1000', 'r_lpa')
+READS = ('r_physts', 'r_bmcr', 'r_bmsr', 'r_ctrl1000', 'r_stat1000', 'r_lpa', 'r_physid2')
 
 
 def outcome(poll):
@@ -234,7 +241,7 @@ def compare(before, fixed):
             # a BMSR read after a second BMCR read reads the latch, so the next poll may read it once, not twice
             extra = {k: int(got[k]) - int(want[k]) for k in READS if got[k] != want[k]}
             low = -1 if latch_read else 0
-            if any(k not in ('r_bmcr', 'r_bmsr', 'r_physts') or not (low if k == 'r_bmsr' else 0) <= v <= 1
+            if any(k not in ('r_bmcr', 'r_bmsr', 'r_physts', 'r_physid2') or not (low if k == 'r_bmsr' else 0) <= v <= 1
                    for k, v in extra.items()):
                 bad.append(f'{scenario} / {step}: reads {extra} beyond a second BMCR, BMSR or PHYSTS read')
             latch_read = extra.get('r_bmsr') == 1
@@ -352,7 +359,7 @@ print('PASS dp83867: the driver without the patches fails these checks at "BMCR 
       '(link low, AN complete)"')
 
 # 0048 and 0049 without 0050 fail at two link-down BMSR readings with frames received
-neg, _ = run('without-0050', drv_0049, False)
+neg, _ = run('without-0050', drv_0049, False)  # and without 0052
 bad, _ = compare(before, neg)
 assert any(b.startswith('streams, BMSR 0x7969, read again 0x7969 / poll:') for b in bad), bad
 assert not any(b.startswith('BMSR 0x7969 (link low, AN complete)') for b in bad), bad
@@ -409,3 +416,30 @@ for name, line, instead, fails in (
     bad, _ = compare(before, neg)
     assert any(b.startswith(fails) for b in bad), (name, bad)
     print(f'PASS dp83867: 0050 {name.replace("-", " ")} fails these checks at "{fails}"')
+
+# the MDIO check (0052): one PHYIDR2 read per polled poll, each wrong read counted once by its kind
+for (mode, scenario), (tag, polls) in fixed.items():
+    for step, p in polls:
+        if p['polling'] == '1' and p['err'] == '0':
+            assert p['r_physid2'] == '1', (scenario, step, p)
+kinds = {'MDIO check: PHYIDR2 one bit late from bit 15': 'late', 'MDIO check: PHYIDR2 one bit late from bit 7': 'late',
+         'MDIO check: PHYIDR2 one bit early': 'early', 'MDIO check: PHYIDR2 no answer': 'no_answer',
+         'MDIO check: PHYIDR2 other': 'other', 'MDIO check: PHYIDR2 -EIO': None}
+for scenario, kind in kinds.items():
+    last = polls_of(fixed, scenario)[-1][1]
+    counts = {k: last[k] for k in ('late', 'early', 'no_answer', 'other')}
+    assert counts == {k: int(k == kind) for k in counts}, (scenario, counts)
+    # the poll that brings the link up, then two: one read each, but the one that fails
+    assert last['checks'] == (2 if kind is None else 3) and last['read_ns_min'] == 25000, (scenario, last)
+for (mode, scenario), (tag, polls) in fixed.items():
+    if scenario not in kinds:
+        last = polls[-1][1]
+        assert all(last[k] == '0' for k in ('late', 'early', 'no_answer', 'other')), (scenario, last)
+for want in ('MDIO check: PHYIDR2 read 0x4463, expected 0xa231: one bit late: one MDC edge more at the PHY',
+             'MDIO check: PHYIDR2 read 0xa263, expected 0xa231: one bit late: one MDC edge more at the PHY',
+             'MDIO check: PHYIDR2 read 0x5118, expected 0xa231: one bit early',
+             'MDIO check: PHYIDR2 read 0xffff, expected 0xa231: no answer',
+             'MDIO check: PHYIDR2 read 0x1234, expected 0xa231: other'):
+    assert want in fixed_log, want
+print('PASS dp83867: the MDIO check reads PHYIDR2 once per polled poll, counts a wrong read once by its kind (one bit '
+      'late or early, no answer, other), not an error, logs it, and changes no link outcome')
