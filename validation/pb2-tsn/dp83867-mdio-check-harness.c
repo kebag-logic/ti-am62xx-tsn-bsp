@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// A DP83867's status reads with missed and failed MDIO reads (ethcap-patches/0048), compiled on the host by
-// test-dp83867-mdio-check.py, once with the patched driver and once with the driver without 0048 ("before").
+// A DP83867's status reads with missed and failed MDIO reads (ethcap-patches/0048 and 0049), compiled on the host
+// by test-dp83867-mdio-check.py, once with the patched driver and once with the driver without them ("before").
 // dp83867-mdio-extracted.inc holds, unchanged from a kernel tree: the driver's defines, private struct and
 // read_status path; phylib's genphy_update_link, genphy_read_status, genphy_read_status_fixed,
 // genphy_read_master_slave and genphy_read_lpa; and the state machine that reports the link to the MAC:
@@ -15,11 +15,11 @@
 // within a poll. A poll is one run of _phy_state_machine, and of the error work it triggers; the MAC is told the
 // link through phy_link_up and phy_link_down (phylink).
 //
-// Each poll prints one line: "T|variant|mode|scenario|tag|step|field=value|...". Scenarios tagged "repaired" are
-// also run in mode "clean", without the faults marked repairable (the BMCR read 0048 reads again). The test compares
-// the lines: every scenario is the same with and without 0048, except a repaired one, which with 0048 is the
-// scenario without the repaired read. Scenarios tagged "new mode" are the same, and end with the MAC at the speed
-// the link came back at.
+// Each poll prints one line: "T|variant|mode|scenario|tag|step|field=value|...". Every scenario is also run in mode
+// "clean", without the faults and link changes marked repairable: the BMCR read 0048 reads again, the BMSR reading
+// 0049 reads again. The test compares the lines: every scenario is the same with and without the patches, except
+// those tagged "repaired" (0048) and "debounced" (0049), which with the patches are the clean scenario. Scenarios
+// tagged "new mode" are the same, and end with the MAC at the speed the link came back at.
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -124,7 +124,7 @@ static void add(struct fault f)
 
 // at the next poll, the nth read of reg returns value (0xffff: a missed read, -EIO: an error)
 static void inject(int reg, int nth, int value) { add((struct fault){.reg = reg, .nth = nth, .value = value}); }
-// the same, a read 0048 reads again: left out in mode "clean"
+// the same, a read 0048 or 0049 reads again: left out in mode "clean"
 static void inject_r(int reg, int nth, int value)
 {
 	if (!clean) {
@@ -145,6 +145,13 @@ static void wire(bool up, int speed)
 	}
 	wire_up = up;
 	wire_speed = speed;
+}
+// the same, left out in mode "clean"
+static void wire_r(bool up, int speed)
+{
+	if (!clean) {
+		wire(up, speed);
+	}
 }
 
 // at the next poll, the link changes just before the nth read of reg
@@ -247,14 +254,14 @@ static void dp83867_get_stats(struct phy_device *p, struct ethtool_stats *s, u64
 {
 	(void)p;
 	(void)s;
-	data[0] = data[1] = 0;
+	data[0] = data[1] = data[2] = 0;
 }
 #endif
 
 #ifdef VARIANT_BEFORE
 #define VARIANT "before"
 #else
-#define VARIANT "0048"
+#define VARIANT "patched"
 #endif
 
 // ---- the scenarios ---------------------------------------------------------------------------------------------
@@ -297,18 +304,21 @@ static void step(const char *label)
 		w = _phy_state_machine(&phy);   // PHY_ERROR: the link down to the MAC, then suspend
 		assert(w == PHY_STATE_WORK_SUSPEND);
 	}
-	u64 st[2];
+	u64 st[3] = {0};
 	dp83867_get_stats(&phy, NULL, st);
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
-	       "|logs=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label, phy.link, downs, ups, carrier,
+	       "|logs=%d|debounced=%llu\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label, phy.link, downs, ups,
+	       carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
-	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings);
+	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
+	       st[2]);
 }
 
 #define SAME(name) scenario = name, tag = "same"
 #define REPAIRED(name) scenario = name, tag = "repaired"
 #define NEW_MODE(name) scenario = name, tag = "new mode"
+#define DEBOUNCED(name) scenario = name, tag = "debounced"
 static void up(void) { start(PHY_POLL, false, SPEED_1000); }
 static void down_poll(void) { up(); wire(false, SPEED_1000); step("link fails"); }
 
@@ -408,15 +418,15 @@ static void scenarios(void)
 	SAME("BMCR 0x9140 (reset in progress)");
 	up(); inject(MII_BMCR, 1, 0x9140); step("poll");
 
-	// ---- what 0048 does not touch
+	// ---- what 0048 does not touch; 0049 reads a link-down BMSR reading again
 	SAME("steady link");
 	up(); step("poll"); step("poll"); step("poll");
 	SAME("link fails, back");
 	down_poll(); wire(true, SPEED_1000); step("back");
 	SAME("BMSR 0xffff on a steady link");
 	up(); inject(MII_BMSR, 1, 0xffff); step("poll");
-	SAME("BMSR 0x7969 (link low, AN complete)");
-	up(); inject(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+	DEBOUNCED("BMSR 0x7969 (link low, AN complete)");
+	up(); inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
 	SAME("link fails, the polled BMSR read missed");
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 1, 0xffff); step("poll"); step("next poll");
 	SAME("link fails, the polled BMSR read missed, latch consumed");
@@ -425,9 +435,9 @@ static void scenarios(void)
 	down_poll(); inject(MII_BMSR, 1, 0xffff); step("poll"); step("next poll");
 	SAME("link down, second of the two BMSR reads missed");
 	down_poll(); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
-	SAME("drop over by the poll, same speed");
-	up(); wire(false, SPEED_1000); wire(true, SPEED_1000); step("poll"); step("next poll");
-	SAME("drop over by the poll, back at 100 Mb/s");
+	DEBOUNCED("drop over by the poll, same speed");
+	up(); wire_r(false, SPEED_1000); wire_r(true, SPEED_1000); step("poll"); step("next poll");
+	NEW_MODE("drop over by the poll, back at 100 Mb/s");
 	up(); wire(false, SPEED_1000); wire(true, SPEED_100); step("poll"); step("next poll");
 	SAME("PHYSTS 0xffff on a steady link");
 	up(); inject(PHYSTS, 1, 0xffff); step("poll");
@@ -458,7 +468,28 @@ static void scenarios(void)
 		inject(relink[k].reg, relink[k].nth, relink[k].value); step("poll");
 	}
 
-	// ---- a forced link: 0048 changes nothing
+	// ---- a polled BMSR reading that would take the link down: read again (0049)
+	DEBOUNCED("BMSR 0x794d (AN not complete) once");
+	up(); inject_r(MII_BMSR, 1, 0x794d); step("poll"); step("next poll");
+	DEBOUNCED("BMSR 0x7969 at 3 polls running");
+	up(); for (int n = 0; n < 3; ++n) { inject_r(MII_BMSR, 1, 0x7969); step("poll"); } step("next poll");
+	DEBOUNCED("BMSR 0x7969 on a link at 100 Mb/s");
+	start(PHY_POLL, false, SPEED_100); inject_r(MII_BMSR, 1, 0x7969); step("poll"); step("next poll");
+	SAME("BMSR 0x7969, read again 0x7969");
+	up(); inject(MII_BMSR, 1, 0x7969); inject(MII_BMSR, 2, 0x7969); step("poll"); step("next poll");
+	SAME("BMSR 0x7969, read again 0xffff");
+	up(); inject(MII_BMSR, 1, 0x7969); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
+	SAME("BMSR 0x7969, read again -EIO");
+	up(); inject(MII_BMSR, 1, 0x7969); inject(MII_BMSR, 2, -EIO); step("poll"); step("next poll");
+	SAME("cable pulled for 3 polls, then back");
+	up(); wire(false, SPEED_1000); step("pulled"); step("still out"); step("still out");
+	wire(true, SPEED_1000); step("back"); step("next poll");
+	SAME("link fails, BMSR read again -EIO");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, -EIO); step("poll"); step("next poll");
+	SAME("link fails, BMSR read again 0xffff");
+	up(); wire(false, SPEED_1000); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
+
+	// ---- a forced link: 0048 and 0049 change nothing
 	static const struct { int reg, nth, value; const char *name; } frc[] = {
 		{-1, 0, 0, "forced 100, steady"}, {MII_BMCR, 1, 0xffff, "forced 100, BMCR 0xffff"},
 		{MII_BMCR, 2, 0xffff, "forced 100, the fixed-speed BMCR read 0xffff"},
