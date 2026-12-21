@@ -74,6 +74,9 @@
 #   0048  DP83867 polled, autonegotiated, link up: a BMCR read with reserved bits and the restart bit set (a missed
 #         MDIO read, 0xffff, on davinci_mdio's manual mode) is read once more, used only if valid and BMSR then reads
 #         up; otherwise as before (mdio_invalid_bmcr_seen/_repaired; validation/pb2-tsn/test-dp83867-mdio-check.py)
+#   0049  DP83867 polled, autonegotiated, link up: a BMSR reading that would take the link down is read once more;
+#         the link stays up only if that fresh read is up with autonegotiation complete and PHYSTS shows the same
+#         speed and duplex (link_down_debounced; docs/link-policy.md)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
