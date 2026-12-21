@@ -71,6 +71,21 @@
 #   0046  a receive the RX channel's teardown cut short given back to its buffer's owner: an AF_XDP bind or unbind
 #         under traffic could panic in the flow's NAPI
 #   0047  idle_poll_cpus, a CPU list written at run time: those CPUs poll while idle instead of waiting in WFI
+#   0048  DP83867 polled, autonegotiated, link up: a BMCR read with reserved bits and the restart bit set (a missed
+#         MDIO read, 0xffff, on davinci_mdio's manual mode) is read once more, used only if valid and BMSR then reads
+#         up; otherwise as before (mdio_invalid_bmcr_seen/_repaired; validation/pb2-tsn/test-dp83867-mdio-check.py)
+#   0049  DP83867 polled, autonegotiated, link up: a BMSR reading that would take the link down is read once more;
+#         the link stays up only if that fresh read is up with autonegotiation complete and PHYSTS shows the same
+#         speed and duplex (link_down_debounced; docs/link-policy.md)
+#   0050  the same reading not used while the MAC keeps receiving: its good-frame count read, and again 250 ms later,
+#         then PHYSTS; a rise, with PHYSTS up at the MAC's speed and duplex, keeps the link up (link_down_vetoed_rx)
+#   0051  davinci_mdio manual mode: each MANUAL_IF write is read back before mdio-bitbang's next delay, so the delays
+#         space the edges at the pins (value kept in the driver: one register read per change, as before)
+#   0052  DP83867 polled: PHYIDR2 read once a poll against the known ID, wrong reads counted by kind (one bit late or
+#         early, 0xffff, other) and the read timed (mdio_check_*, mdio_read_ns_min/_max)
+#   0053  DP83867 polled, with a reset line: no answer to PHYSTS and PHYIDR2 for 3 polls running -> the reset line
+#         pulsed, the PHY set up again as at attach, autonegotiation restarted; 30 s apart, doubling to 8 min
+#         while it stays silent (mdio_wedge_resets)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

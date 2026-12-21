@@ -1,0 +1,143 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: read a polled BMSR again before a link goes down
+
+Polled, with the link up, phylib reads BMSR once per poll: its link bit
+latches low, so one read sees any drop since the last poll
+(genphy_update_link). One reading of the link bit clear, or of
+autonegotiation not complete, takes the link down until the next poll.
+
+On the PocketBeagle 2's DP83867 (AM62x SR1.0, MDIO in manual mode as
+the AM62x erratum i2329 requires), soaks show such a drop every 10 to
+20 minutes, with the link back at the next poll, 1.02 s later. No BMCR
+read was invalid (mdio_invalid_bmcr_seen 0), and PHYSTS showed the link
+up in every sample. A real loss of a 1000BASE-T link lasts longer:
+autonegotiation holds the link down for break_link_timer (1.2 to 1.5 s,
+IEEE 802.3 clause 28) and then trains again.
+
+When a polled, autonegotiated link was up before the poll and its BMSR
+read would take it down, BMSR is read once more, right away. The first
+read took the latched-low bit (IEEE 802.3 22.2.4.2.13), so the second
+shows the link as it is now. If the second read shows the link up and
+autonegotiation complete, with none of the bits the PHY always reads as
+0 (15, 10, 9, 7; SNLS484J table 8-2), and the PHYSTS value of the same
+poll does not show a new speed or duplex, the first reading is not
+used: the link stays up. Otherwise the first reading is used, as
+before: a link that is down reads down twice and goes down at this
+poll, and an error on the second read is not returned. A link that
+came back at another speed or duplex still goes down once, so that the
+MAC gets the new mode.
+
+Each reading not used is counted (ethtool --phy-statistics:
+link_down_debounced, read without an MDIO access). Each BMSR re-read is
+logged, rate limited, with both values and the PHYSTS value when it
+takes the link down. A down that is over by the poll, at the same speed
+and duplex, is not reported: a link that renegotiates stays down for
+break_link_timer at least, longer than one poll.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -208,6 +208,8 @@
+ 	/* BMCR reads with a reserved bit set (dp83867_bmcr_reread) */
+ 	u64 mdio_invalid_bmcr_seen;
+ 	u64 mdio_invalid_bmcr_repaired;
++	/* link-down BMSR readings not used (dp83867_bmsr_confirm) */
++	u64 link_down_debounced;
+ 	/* the speed and duplex the MAC was last given with the link up */
+ 	int link_up_speed;
+ 	int link_up_duplex;
+@@ -482,8 +484,8 @@
+  * with no fixed-zero bit set, and only if this poll's PHYSTS does not show the
+  * link at a speed or duplex other than the one the MAC has. Otherwise the
+  * first value is used, as genphy_update_link uses it: the link goes down, and
+- * an error on either added read is not returned. BMSR is never read again: its
+- * link bit latches low.
++ * an error on either added read is not returned. After a second BMCR read,
++ * BMSR is never read again: its link bit latches low.
+  */
+ static int dp83867_bmcr_reread(struct phy_device *phydev, int bmcr)
+ {
+@@ -575,8 +577,57 @@
+ 	return 0;
+ }
+ 
+-/* genphy_update_link, with BMCR read by dp83867_bmcr_reread; physts is this
+- * poll's PHYSTS value
++/* A polled BMSR reading that would take an autonegotiated link that was up
++ * down: the link bit clear, or autonegotiation not complete.
++ *
++ * That read took BMSR's latched-low link bit, so a second read shows the link
++ * as it is now (IEEE 802.3 22.2.4.2.13). BMSR is read once more. If that read
++ * shows the link up and autonegotiation complete, with no fixed-zero bit, and
++ * this poll's PHYSTS does not show a new speed or duplex, the first reading is
++ * not used: it is counted (link_down_debounced) and the link stays up.
++ * Otherwise the first reading is used, as genphy_update_link uses it, and an
++ * error on the second read is not returned: a link that is down reads down
++ * twice, and goes down at this poll.
++ */
++static int dp83867_bmsr_confirm(struct phy_device *phydev, int physts,
++				int status)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	int again;
++
++	if (status < 0 || !phy_polling_mode(phydev) ||
++	    phydev->autoneg != AUTONEG_ENABLE || !phydev->link ||
++	    ((status & BMSR_LSTATUS) && (status & BMSR_ANEGCOMPLETE)))
++		return status;
++
++	again = phy_read(phydev, MII_BMSR);
++	if (again < 0) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again: error %d; link down\n",
++				     status, again);
++	} else if ((again & DP83867_BMSR_FIXED_ZERO) ||
++		   !(again & BMSR_LSTATUS) ||
++		   !(again & BMSR_ANEGCOMPLETE)) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again 0x%04x: link down\n",
++				     status, again);
++	} else if (dp83867_mode_changed(phydev, physts)) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again 0x%04x, PHYSTS 0x%04x: new speed or duplex; link down\n",
++				     status, again, physts);
++	} else {
++		dp83867->link_down_debounced++;
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again 0x%04x: link kept up\n",
++				     status, again);
++		return again;
++	}
++	return status;
++}
++
++/* genphy_update_link, with BMCR read by dp83867_bmcr_reread and a link-down
++ * BMSR reading confirmed by dp83867_bmsr_confirm; physts is this poll's PHYSTS
++ * value
+  */
+ static int dp83867_update_link(struct phy_device *phydev, int physts)
+ {
+@@ -611,6 +662,8 @@
+ 	status = phy_read(phydev, MII_BMSR);
+ 	if (bmcr != bad)
+ 		status = dp83867_bmcr_repaired(phydev, bad, bmcr, physts, status);
++	else
++		status = dp83867_bmsr_confirm(phydev, physts, status);
+ 	if (status < 0)
+ 		return status;
+ done:
+@@ -724,6 +777,7 @@
+ static const char * const dp83867_stat_names[] = {
+ 	"mdio_invalid_bmcr_seen",
+ 	"mdio_invalid_bmcr_repaired",
++	"link_down_debounced",
+ };
+ 
+ static int dp83867_get_sset_count(struct phy_device *phydev)
+@@ -746,6 +800,7 @@
+ 
+ 	data[0] = dp83867->mdio_invalid_bmcr_seen;
+ 	data[1] = dp83867->mdio_invalid_bmcr_repaired;
++	data[2] = dp83867->link_down_debounced;
+ }
+ 
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)

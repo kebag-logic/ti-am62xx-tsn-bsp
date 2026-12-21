@@ -136,7 +136,7 @@ the command and test_step_hook the driver.
      sCmds[CMD_COARSE_THRESHOLD] = CLI_REG_CMD("ptp coarse [threshold]\t\t\tPrint or set coarse correction threshold", 2, 0, CB_coarseThreshold);
 +    sCmds[CMD_GM_STEP_THRESHOLD] = CLI_REG_CMD("ptp gmstep [threshold]\t\t\tPrint or set grandmaster change step threshold (0: never)", 2, 0, CB_gmStepThreshold);
      sCmds[CMD_PRIORITY] = CLI_REG_CMD("ptp priority [<p1> <p2>]\t\t\tPrint or set clock priority fields", 2, 0, CB_priority);
-     sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}|cease <s>|pdelay2011 {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
+     sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|nbfloor <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}|cease <s>|pdelay2011 {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
      sCmds[CMD_RSYNC] = CLI_REG_CMD("ptp rsync [on|off|domain <n>|rate <pct>|interval <ms>]\t\t\tReverse sync: the recovered clock sent back to a tester", 2, 0, CB_rsync);
 --- a/src/flexptp/cli_cmds.h
 +++ b/src/flexptp/cli_cmds.h

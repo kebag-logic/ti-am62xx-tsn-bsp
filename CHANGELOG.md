@@ -16,6 +16,11 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - Both boards run at a fixed 1.25 GHz. The SK-AM62B-P1 ran at up to 1.4 GHz before.
 - Binding or unbinding a stream under traffic can no longer crash the Ethernet driver on a frame the DMA had to cut short.
 - The kernel can poll on chosen idle CPUs only (`idle_poll_cpus`). A CPU that runs one busy real-time task is no longer interrupted for interrupt randomness, nor kept ticking by the scheduler.
+- A missed Ethernet PHY read could take the link down for a second. The kernel now reads that register once more, only while the link is up ([link policy](docs/link-policy.md#bad-reads-on-a-polled-phy)).
+- One PHY status read showing the link down no longer drops the link. The kernel reads it again at once; a real loss still goes down then ([link policy](docs/link-policy.md#a-link-down-bmsr-reading-read-again)).
+- While the Ethernet port keeps receiving frames, a PHY status read showing the link down is not used ([link policy](docs/link-policy.md#frames-received-the-link-is-up)).
+- The software-driven MDIO bus keeps its timing at the pins under load, with no added delay. A known PHY register is checked each second ([link policy](docs/link-policy.md#mdio-timing-at-the-pins)).
+- An Ethernet Cap PHY silent for 3 s is reset by the kernel, without a reboot: the link is back within some 6 s ([link policy](docs/link-policy.md#a-phy-that-stops-answering)).
 
 ### Audio and streams
 
@@ -42,6 +47,12 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - Taking over as gPTP grandmaster again, the board announces in scaledLastGmFreqChange how fast its clock ran when it was last grandmaster (IEEE 802.1AS-2020 10.2.2.1.11).
 - A returning grandmaster announced its clock's rate after the takeover before, a few ppb off. The clock still keeps its tuning on taking over; flexptpd logs the rate it used.
 - gPTP accepts a Pdelay_Resp up to half the Pdelay_Req interval after its request, 15 ms at least. Before, answers later than 15 ms counted as lost.
+- gPTP clears asCapable while the filtered link delay, the median of the last 7 Pdelay exchanges, is below -150 ns. Before, a negative delay of any size kept it.
+- The 4th exchange below that floor clears asCapable, the 4th back at or above restores it. Down to -80 ns it stays (Milan v1.2 4.2.6.2.7).
+- `ptp gptp nbfloor NS` in flexptpd's configuration file sets that floor, -150 in the packaged one. It and `ptp gptp nbthresh` refuse anything but one whole number.
+- A link below the floor reads asCapable 0, isMeasuringDelay 1 and a meanLinkDelay below -150 ns in flexptpd's status.
+- With `ptp gptp minorversion 0`, the IEEE 802.1AS-2011 edition the packaged configuration selects, Sync, Follow_Up, Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up set ptpTimescale (0x0008) in their flags.
+- That edition reserves the flag as TRUE (10.5.2.2.6, Table 10-6). Before, only Announce set it. With minorVersionPTP 1 (IEEE 802.1AS-2020) every byte is as before.
 - Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
 - A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
 - MAAP takes PDUs from the all-zero source address as a peer's (IEEE 1722-2016 Annex B). They were dropped, so a range such a peer held could be claimed over it.

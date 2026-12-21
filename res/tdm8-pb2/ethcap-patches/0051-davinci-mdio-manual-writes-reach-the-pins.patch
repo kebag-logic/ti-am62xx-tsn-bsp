@@ -1,0 +1,135 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: ethernet: ti: davinci_mdio: read MANUAL_IF back after each write
+
+The AM62x runs this MDIO module in manual mode (erratum i2329):
+mdio-bitbang drives MDC, MDIO and its output enable through MANUAL_IF,
+and spaces the changes with ndelay(): 250 ns before and after each MDC
+rising edge when sending, 350 ns from the rising edge to the falling
+edge and the sample when receiving (IEEE 802.3 22.2.2.11 MDC high and
+low times, 22.3.4 MDIO timing relative to MDC).
+
+Each change was a read of MANUAL_IF, then a posted writel(). The CPU
+runs the next delay while that write may still be on its way to the
+module, so the delay separates the two writes at the CPU, not the two
+edges at the pins: under interconnect load an edge lands late, and the
+interval that follows it is shorter than the delay. A read of the same
+register that follows a write reaches the module after it, so the read
+of the next change still bounds that interval below by one register
+read.
+
+Keep the value written in the driver, write it, then read the register
+back: the read reaches the module after the write, and readl() completes
+before the delay starts, so each delay starts at the pin. The register
+is read once per change, as before, only after the write instead of
+before it: MDC runs as fast as before. When the output is enabled, the
+data bit is first set to the idle level the pull-up holds, as the read
+of the pin used to give. A read-back that does not show the MDC or
+output-enable bit just written is logged.
+
+This keeps every interval at least as long as mdio-bitbang asks. It
+cannot add an MDC edge: writes reach the module in order, so before as
+after this change the pins see one rising edge per bit.
+---
+--- a/drivers/net/ethernet/ti/davinci_mdio.c
++++ b/drivers/net/ethernet/ti/davinci_mdio.c
+@@ -105,6 +105,8 @@
+ 	bool		skip_scan;
+ 	u32		clk_div;
+ 	bool		manual_mode;
++	/* manual mode: MANUAL_IF as last written (MDCLK_O, OE, PIN) */
++	u32		manualif;
+ };
+ 
+ static void davinci_mdio_init_clk(struct davinci_mdio_data *data)
+@@ -164,54 +166,65 @@
+ 	reg = readl(&data->regs->poll);
+ 	reg |= MDIO_MANUALMODE;
+ 	writel(reg, &data->regs->poll);
++	data->manualif = readl(&data->regs->manualif);
++}
++
++/* Change one MANUAL_IF bit, and read the register back.
++ *
++ * mdio-bitbang times MDC and MDIO with ndelay() between these calls
++ * (IEEE 802.3 22.2.2.11, 22.3.4). writel() is posted: it can still be on
++ * its way to the MDIO module while the CPU runs the delay, so the delay
++ * would not separate two edges at the pins. The read that follows a write
++ * to the same device reaches the module after it, and readl() completes
++ * before the delay starts: each delay then begins at the pin. The value
++ * written is kept in data->manualif, so the register is read once per
++ * change, as before, but after the write instead of before it.
++ */
++static void davinci_set_manualif(struct davinci_mdio_data *data, u32 bit,
++				 int set)
++{
++	u32 back;
++
++	if (set)
++		data->manualif |= bit;
++	else
++		data->manualif &= ~bit;
++
++	writel(data->manualif, &data->regs->manualif);
++	back = readl(&data->regs->manualif);
++
++	/* MDIO_MAN_PIN reads the pin, not the bit written */
++	if ((back ^ data->manualif) & (MDIO_MAN_MDCLK_O | MDIO_MAN_OE))
++		dev_warn_ratelimited(data->dev,
++				     "MANUAL_IF written 0x%08x, read back 0x%08x\n",
++				     data->manualif, back);
+ }
+ 
+ static void davinci_set_mdc(struct mdiobb_ctrl *ctrl, int level)
+ {
+ 	struct davinci_mdio_data *data;
+-	u32 reg;
+ 
+ 	data = container_of(ctrl, struct davinci_mdio_data, bb_ctrl);
+-	reg = readl(&data->regs->manualif);
+-
+-	if (level)
+-		reg |= MDIO_MAN_MDCLK_O;
+-	else
+-		reg &= ~MDIO_MAN_MDCLK_O;
+-
+-	writel(reg, &data->regs->manualif);
++	davinci_set_manualif(data, MDIO_MAN_MDCLK_O, level);
+ }
+ 
+ static void davinci_set_mdio_dir(struct mdiobb_ctrl *ctrl, int output)
+ {
+ 	struct davinci_mdio_data *data;
+-	u32 reg;
+ 
+ 	data = container_of(ctrl, struct davinci_mdio_data, bb_ctrl);
+-	reg = readl(&data->regs->manualif);
+-
++	/* drive the idle level first, as the pull-up holds it */
+ 	if (output)
+-		reg |= MDIO_MAN_OE;
+-	else
+-		reg &= ~MDIO_MAN_OE;
+-
+-	writel(reg, &data->regs->manualif);
++		data->manualif |= MDIO_MAN_PIN;
++	davinci_set_manualif(data, MDIO_MAN_OE, output);
+ }
+ 
+ static void  davinci_set_mdio_data(struct mdiobb_ctrl *ctrl, int value)
+ {
+ 	struct davinci_mdio_data *data;
+-	u32 reg;
+ 
+ 	data = container_of(ctrl, struct davinci_mdio_data, bb_ctrl);
+-	reg = readl(&data->regs->manualif);
+-
+-	if (value)
+-		reg |= MDIO_MAN_PIN;
+-	else
+-		reg &= ~MDIO_MAN_PIN;
+-
+-	writel(reg, &data->regs->manualif);
++	davinci_set_manualif(data, MDIO_MAN_PIN, value);
+ }
+ 
+ static int davinci_get_mdio_data(struct mdiobb_ctrl *ctrl)
