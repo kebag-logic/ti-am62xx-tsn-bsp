@@ -38,7 +38,7 @@ read again, checked against that PHYSTS. Checks:
   BMCR read or the link-down BMSR reading. The patches add no read but the second BMCR read and, after it, the BMSR
   read the poll makes when the link is up (that read takes the latch, so the next poll may read BMSR once less), the
   second BMSR read, and the PHYSTS read after the wait. In the scenarios tagged "new mode", where the link comes back
-  at another speed between two polls, both drivers end with the MAC at the new speed.
+  at another speed or duplex between two polls, both drivers end with the MAC at the new speed and duplex.
 - A real loss (a cable pull, a link that fails and stays down) goes down at the poll that first reads it, as without
   the patches, at most 250 ms later; a link back at another speed by the poll goes down there, with no wait, and up
   at the new speed at the next. A poll waits only on a link-down reading.
@@ -212,7 +212,7 @@ def run(name, text, before):
     return runs, r.stderr.splitlines()
 
 
-OUTCOME = ('link', 'downs', 'ups', 'carrier', 'mac', 'speed', 'duplex', 'state', 'polling', 'err')
+OUTCOME = ('link', 'downs', 'ups', 'carrier', 'mac', 'mac_duplex', 'speed', 'duplex', 'state', 'polling', 'err')
 READS = ('r_physts', 'r_bmcr', 'r_bmsr', 'r_ctrl1000', 'r_stat1000', 'r_lpa', 'r_physid2')
 
 
@@ -256,8 +256,10 @@ def compare(before, fixed):
         last = polls[-1][1]
         for name, run_polls in (('the patches', polls), ('without the patches', rc2)):
             end = run_polls[-1][1]
-            if tag == 'new mode' and (end['carrier'] != '1' or end['mac'] != end['speed']):
-                bad.append(f'{scenario}: {name} ends with the MAC at {end["mac"]}, the link at {end["speed"]}')
+            if tag == 'new mode' and (end['carrier'] != '1' or end['mac'] != end['speed'] or
+                                      end['mac_duplex'] != end['duplex']):
+                bad.append(f'{scenario}: {name} ends with the MAC at {end["mac"]} duplex {end["mac_duplex"]}, '
+                           f'the link at {end["speed"]} duplex {end["duplex"]}')
         rows.append(f'{tag:9} | {scenario:55} | before: downs {rc2[-1][1]["downs"]} ups {rc2[-1][1]["ups"]} '
                     f'| patched: downs {last["downs"]} ups {last["ups"]} carrier {last["carrier"]} '
                     f'mac {last["mac"]:>4} polling {last["polling"]} err {last["err"]:>3} | seen {last["seen"]} '
@@ -388,6 +390,18 @@ bad, _ = compare(before, neg)
 assert any(b.startswith('back at 100, BMSR read between polls, BMCR 0xffff:') for b in bad), bad
 print('PASS dp83867: 0048 without the PHYSTS check fails these checks at "back at 100, BMSR read between polls, '
       'BMCR 0xffff"')
+
+# each part of 0048's PHYSTS check is needed: the duplex, and the resolved bit
+for name, old, new, scenario in (
+        ('without-duplex-check', 'duplex != dp83867->link_up_duplex', '((void)duplex, 0)',
+         'back at 100 half duplex, BMSR read between polls, BMCR 0xffff'),
+        ('without-resolved-check', '\t    !(physts & DP83867_PHYSTS_RESOLVED) ||\n', '',
+         'BMCR 0xffff, PHYSTS unresolved with 100 Mb/s speed bits')):
+    assert drv.count(old) == 1, old
+    neg, _ = run(name, drv.replace(old, new), False)
+    bad, _ = compare(before, neg)
+    assert any(b.startswith(scenario) for b in bad), (name, bad)
+    print(f'PASS dp83867: 0048 {name.replace("-", " ")} fails these checks at "{scenario}"')
 
 # 0049 without its PHYSTS check fails at the link back at another speed by the poll
 neg, _ = run('without-confirm-mode-check', without_mode_check(drv, 'BMSR read'), False)

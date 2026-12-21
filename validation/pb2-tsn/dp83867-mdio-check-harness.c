@@ -22,8 +22,8 @@
 // "clean", without the faults and link changes marked repairable: the BMCR read 0048 reads again, the BMSR reading
 // 0049 reads again or 0050 does not use. The test compares the lines: every scenario is the same with and without the
 // patches, except those tagged "repaired" (0048), "debounced" (0049) and "vetoed" (0050), which with the patches are
-// the clean scenario. Scenarios tagged "new mode" are the same, and end with the MAC at the speed the link came back
-// at.
+// the clean scenario. Scenarios tagged "new mode" are the same, and end with the MAC at the speed and duplex the link
+// came back at.
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -132,6 +132,7 @@ struct phy_device {
 static bool wire_up = true;             // the link as the PHY has it now
 static bool latched_down;               // BMSR's link bit latched low since its last read
 static int wire_speed = SPEED_1000;
+static int wire_duplex = DUPLEX_FULL;   // autonegotiated duplex (PHYSTS bit 13)
 static bool forced;                     // BMCR: autonegotiation off, wire_speed full duplex
 static int reads[32];                   // reads of each register in this poll
 static int cur_poll;
@@ -308,14 +309,15 @@ static int phy_read(struct phy_device *p, u32 r)
 		if (!wire_up) {
 			return 0x0002;
 		}
-		return (wire_speed == SPEED_1000 ? 0x8000 : wire_speed == SPEED_100 ? 0x4000 : 0) | 0x2f02;
+		return (wire_speed == SPEED_1000 ? 0x8000 : wire_speed == SPEED_100 ? 0x4000 : 0) |
+		       (wire_duplex == DUPLEX_FULL ? 0x2000 : 0) | 0x0f02;
 	default:
 		return 0;
 	}
 }
 
 static bool phy_polling_mode(struct phy_device *p) { return p->irq == PHY_POLL; }
-static void phy_resolve_aneg_linkmode(struct phy_device *p) { p->speed = wire_speed; p->duplex = DUPLEX_FULL; }
+static void phy_resolve_aneg_linkmode(struct phy_device *p) { p->speed = wire_speed; p->duplex = wire_duplex; }
 #define mii_stat1000_mod_linkmode_lpa_t(adv, v) ((void)(adv), (void)(v))
 #define mii_lpa_mod_linkmode_lpa_t(adv, v) ((void)(adv), (void)(v))
 #define linkmode_zero(adv) ((void)(adv))
@@ -327,13 +329,13 @@ static u64 ktime_get_ns(void) { return fake_ns += 25000; }
 #define dev_warn_ratelimited(d, ...) ((void)(d), ++warnings, fprintf(stderr, __VA_ARGS__))
 
 // the MAC side and the state machine's work
-static int carrier, mac_speed, ups, downs, error_rc, queued, retrigger;
+static int carrier, mac_speed, mac_duplex, ups, downs, error_rc, queued, retrigger;
 #define lockdep_assert_held(l) ((void)(l))
 #define mutex_is_locked(l) 1
 #define phy_read_status(p) dp83867_read_status(p)
 #define phy_check_downshift(p) ((void)(p))
 #define genphy_c45_eee_is_active(p, x) 0
-#define phy_link_up(p) (ups++, carrier = 1, mac_speed = (p)->speed)
+#define phy_link_up(p) (ups++, carrier = 1, mac_speed = (p)->speed, mac_duplex = (p)->duplex)
 #define phy_link_down(p) (downs++, carrier = 0)
 #define phy_trigger_machine(p) (retrigger = 1)
 #define WARN(c, fmt, fn, rc) (error_rc = (rc))
@@ -387,6 +389,7 @@ static void start(int irq, bool force, int speed)
 	wire_up = true;
 	latched_down = false;
 	wire_speed = speed;
+	wire_duplex = DUPLEX_FULL;
 	phy.state = PHY_NOLINK;
 	error_rc = 0;
 	ups = downs = 0;
@@ -415,11 +418,11 @@ static void step(const char *label)
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
 	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d|r_physid2=%d|checks=%llu|late=%llu|early=%llu|no_answer=%llu"
-	       "|other=%llu|read_ns_min=%llu\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
+	       "|other=%llu|read_ns_min=%llu|mac_duplex=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
 	       phy.link, downs, ups, carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
 	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
-	       st[2], st[3], waited, reads[MII_PHYSID2], st[4], st[5], st[6], st[7], st[8], st[9]);
+	       st[2], st[3], waited, reads[MII_PHYSID2], st[4], st[5], st[6], st[7], st[8], st[9], mac_duplex);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -466,6 +469,12 @@ static void scenarios(void)
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 1, 0xffff); step("link fails, BMSR 0xffff");
 	wire(true, SPEED_100); inject_consumed(MII_BMSR, 1); step("back at 100, BMSR 0xffff, latch consumed");
 	inject(MII_BMCR, 1, 0xffff); step("poll"); step("next poll"); step("second poll");
+	NEW_MODE("back at 100 half duplex, BMSR read between polls, BMCR 0xffff");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); wire(true, SPEED_100); wire_duplex = DUPLEX_HALF;
+	bmsr_reader(); inject(MII_BMCR, 1, 0xffff); step("poll"); step("next poll"); step("second poll");
+	// a PHYSTS value without the resolved bit (11) names no mode: its speed bits do not stop the repair
+	REPAIRED("BMCR 0xffff, PHYSTS unresolved with 100 Mb/s speed bits");
+	up(); inject_r(MII_BMCR, 1, 0xffff); inject(PHYSTS, 1, 0x6702); step("poll"); step("next poll");
 	// phylib misses this one with or without 0048: no read shows the link down
 	SAME("back at 100, BMSR read between polls");
 	up(); wire(false, SPEED_1000); wire(true, SPEED_100); bmsr_reader(); step("poll"); step("next poll");
