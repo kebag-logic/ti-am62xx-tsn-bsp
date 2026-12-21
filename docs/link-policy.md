@@ -104,6 +104,8 @@ In every other case the first value is used, and the link goes down at this poll
 
 The SK-AM62B-P1 boots the same kernel. Its DP83867 PHYs are polled and its MDIO runs in manual mode too, so ethcap patches 0048 to 0052 act there as well.
 
+0053 needs a PHY reset line, which the SK's device tree does not give.
+
 ### Why at once, and not at the next poll
 
 BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read clears the latch; the second shows the link as it is now.
@@ -206,9 +208,7 @@ Later the PHY stopped answering MDIO altogether for 40 minutes. The link partner
 
 0048 reads BMCR as 0xffff twice and takes the link down before 0049 or 0050 act. Those patches do not change it.
 
-A reboot, which pulses the PHY's reset line, cleared it.
-
-Taking the port down and up (`ip link set eth0 down`, then `up`) also pulses it: try that first. It is not yet tried on the bench.
+A reboot, which pulses the PHY's reset line, cleared it. The driver now pulses that line itself ([a PHY that stops answering](#a-phy-that-stops-answering)).
 
 ### Posted writes: what they can and cannot do
 
@@ -259,3 +259,61 @@ Each wrong read is logged with both values and the read's time. MDC runs 64 peri
 If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing. A probe on MDC at the PHY, under load, comes next.
 
 `validation/pb2-tsn/test-mdio-manual-timing.py` runs the kernel's MDIO code against a model of posted writes and of a PHY, with and without 0051.
+
+## A PHY that stops answering
+
+Once, under load, the cap's DP83867 stopped answering MDIO: every read returned 0xffff, the released bus, for 40 minutes. The link stayed down until a reboot.
+
+The driver now resets such a PHY itself (ethcap patch 0053).
+
+- A poll counts as silent when its first read (PHYSTS) and its last (PHYIDR2, the MDIO check) both return 0xffff.
+- After three silent polls running, about 3 s, the driver pulses the PHY's reset line.
+- The pulse takes the device tree's delays: 100 µs asserted, then 1 ms before the first read.
+- Once PHYIDR2 answers, the driver sets the PHY up again as phylib does at attach: soft reset, RGMII delays, FIFO depth, lane swap, then the advertisement, and autonegotiation restarts.
+- Nothing is written to the PHY before it answers. phylib then brings the link up as after any loss.
+
+### Why three polls
+
+Under load the bench sees a few wrong reads an hour, never two polls running. Three silent polls are six reads in a row with no answer.
+
+The link is already down at the first silent poll (0048 reads BMCR as 0xffff twice). Waiting costs time, not frames.
+
+### The cost
+
+- The link is down from the first silent poll. The reset comes at the third, about 2 s later.
+- A 1000BASE-T link then needs some 2 to 3 s of autonegotiation: some 3 to 6 s down in all.
+- A downshift count set through `ethtool` goes back to its default.
+
+### A PHY that stays silent
+
+Resets are at least 30 s apart. While the PHY stays silent the gap doubles: 30, 60, 120, 240, then 480 s.
+
+A dead PHY therefore costs one reset pulse every 8 minutes, and its link stays down. A PHY that answers again returns the gap to 30 s.
+
+The SK-AM62B-P1's device tree gives its PHYs no reset line: the driver never resets them.
+
+### Reading `mdio_wedge_resets`
+
+`ethtool --phy-statistics eth0` shows `mdio_wedge_resets`, the resets made. Each is logged once, with how long the PHY was silent:
+
+`MDIO: no answer for 2000 ms (3 polls): PHY reset through its reset line (1 in all), the next no sooner than 30 s later`
+
+`mdio_check_no_answer` rises by one each silent poll.
+
+### Testing it on the bench
+
+A wedge can be made without a PHY register write: hold MDC low at the SoC pad for 10 s, with the port up.
+
+- Read the MDC pad register (MDIO0_MDC, `0x000f4160`) and keep its value.
+- Write `0x00000007`: GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
+- After 10 s, write the kept value back.
+
+Expect `Link is Down` at the first silent poll, the reset log line at the third, and the link back a few seconds after MDC returns.
+
+The PHY was reset while MDC was held, so it is set up at the first poll it answers.
+
+A held MDC makes no edge: no frame, and so no write, can reach the PHY.
+
+`validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases: a PHY back at the reset, one back 2 polls later, one a reset does not bring back.
+
+It also covers a second wedge, no reset line, and single 0xffff reads.
