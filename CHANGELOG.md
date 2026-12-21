@@ -17,6 +17,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - Binding or unbinding a stream under traffic can no longer crash the Ethernet driver on a frame the DMA had to cut short.
 - The kernel can poll on chosen idle CPUs only (`idle_poll_cpus`). A CPU that runs one busy real-time task is no longer interrupted for interrupt randomness, nor kept ticking by the scheduler.
 - A missed Ethernet PHY read could take the link down for a second. The kernel now reads that register once more, only while the link is up ([link policy](docs/link-policy.md#bad-reads-on-a-polled-phy)).
+- One PHY status read showing the link down no longer drops the link. The kernel reads it again at once; a real loss still goes down then ([link policy](docs/link-policy.md#a-link-down-bmsr-reading-read-again)).
 
 ### Audio and streams
 

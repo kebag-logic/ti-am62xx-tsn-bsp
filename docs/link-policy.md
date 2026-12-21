@@ -73,3 +73,55 @@ The DP83867 driver now reads BMCR once more in one case only (ethcap patch 0048)
 - Each BMCR re-read is logged, rate limited, with both BMCR values and the BMSR value or error.
 - A count is a number of invalid register values, not of link drops. Attributing a drop needs its log line, the carrier change and the link partner's view.
 - A count that keeps rising points at the MDIO bus (its wiring or its manual-mode timing), not at the Ethernet link.
+
+## A link-down BMSR reading, read again
+
+4.0.4 soaks on the PocketBeagle 2 Ethernet Cap show one `Link is Down` every 10 to 20 minutes, and `Link is Up` at the next poll.
+
+At those drops `mdio_invalid_bmcr_seen` stays 0: BMCR read correctly. The PHY's own status register, PHYSTS, showed the link up in every sample, with no receive errors.
+
+So BMSR, read once per poll, read the link down while the link was up.
+
+The AM62x drives MDIO in manual mode on purpose: erratum i2329 (SPRZ487) reports false link-down status from the hardware MDIO engine.
+
+That engine stays off, and MDC stays at full speed.
+
+The DP83867 driver now reads BMSR once more in one case only (ethcap patch 0049).
+
+- The PHY is polled with autonegotiation on, and the link was up before the poll.
+- BMCR read valid at once, so 0048 did not read it again.
+- The BMSR value shows the link down or autonegotiation not complete.
+
+The link stays up only if the second value shows the link up, autonegotiation complete and no fixed-zero bit (15, 10, 9, 7).
+
+It also needs PHYSTS to show the speed and duplex the MAC has. A link back at a new speed or duplex goes down, then up at the next poll.
+
+In every other case the first value is used, and the link goes down at this poll, as before.
+
+### Why at once, and not at the next poll
+
+BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read clears the latch; the second shows the link as it is now.
+
+- A real loss reads down twice and goes down at the same poll. Waiting for the next poll would delay every real loss by one second.
+- A 1000BASE-T link that fails stays down for `break_link_timer`, 1.2 to 1.5 s (802.3 clause 28), before it can come back.
+- A real loss is therefore still down some 34 µs later, when the second read runs at the default MDIO timing.
+- The extra read happens only on a link-down reading. A clean poll still makes its three reads.
+- Nothing is kept from one poll to the next.
+
+### What it does not hide, and what it cannot catch
+
+- A cable pull goes down at the first poll after it, and comes back at the poll after the cable is back.
+- A new speed or duplex is never hidden.
+- Two bad BMSR reads in a row still drop the link for one poll.
+- A real drop that is over by the poll, at the same speed and duplex, is not reported. Its frames are lost either way; the counter and log record it.
+- After a second BMCR read (0048), BMSR is not read again: the first read has taken the latch.
+
+### Reading the counter
+
+`ethtool --phy-statistics eth0` shows `link_down_debounced`: the BMSR readings not used. It reads no PHY register.
+
+Each second read is logged, rate limited, with both BMSR values: `link kept up`, or `link down` with the reason.
+
+A rising `link_down_debounced` with PHYSTS up and no receive errors points at BMSR reads on the MDIO bus, not at the Ethernet link.
+
+`validation/pb2-tsn/test-dp83867-mdio-check.py` runs the driver against a model of the PHY. It checks a single bad reading, a real loss, a short drop, a speed change and a cable pull.
