@@ -41,8 +41,9 @@ PHY that answers again returns the gap to 30 s.
 Each reset is counted (ethtool --phy-statistics: mdio_wedge_resets) and
 logged once, with how long the PHY was silent. The MDIO check logs the
 first unanswered read of a silent run only, and the end of the run is
-logged once. A PHY with no reset line, as on the SK-AM62B-P1, is never
-reset. Polled PHYs only.
+logged once. The check takes PHYIDR2 under the same match mask: a PHY
+revision other than the device tree's reads right. A PHY with no reset
+line, as on the SK-AM62B-P1, is never reset. Polled PHYs only.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
@@ -62,12 +63,22 @@ reset. Polled PHYs only.
  };
  
  /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
-@@ -846,9 +855,11 @@
+@@ -843,12 +852,21 @@
+ 	return false;
+ }
+ 
++/* PHYIDR2 as the driver matches it (the low 4 bits are the revision) */
++static bool dp83867_id_answers(struct phy_device *phydev, int id)
++{
++	return id >= 0 && !((id ^ phydev->phy_id) & 0xfff0);
++}
++
  /* Once a poll: read a register whose value is known, PHYIDR2 (the low half
   * of the PHY ID), count the reads that come back wrong by kind, and time the
   * read. MDC runs at 64 periods per read: the shortest read bounds its rate.
 - * The read changes nothing in the PHY.
-+ * The read changes nothing in the PHY. Returns the value read, or an error.
++ * The read changes nothing in the PHY. A PHY revision other than the one
++ * named in the device tree reads right. Returns the value read, or an error.
 + * While the PHY stays silent (dp83867_mdio_wedge), only the first 0xffff is
 + * logged.
   */
@@ -76,7 +87,7 @@ reset. Polled PHYs only.
  {
  	struct dp83867_private *dp83867 = phydev->priv;
  	u16 want = phydev->phy_id & 0xffff;
-@@ -860,7 +871,7 @@
+@@ -860,18 +878,20 @@
  	got = phy_read(phydev, MII_PHYSID2);
  	ns = ktime_get_ns() - start;
  	if (got < 0)
@@ -85,11 +96,12 @@ reset. Polled PHYs only.
  
  	dp83867->mdio_check_reads++;
  	if (!dp83867->mdio_read_ns_min || ns < dp83867->mdio_read_ns_min)
-@@ -868,10 +879,12 @@
+ 		dp83867->mdio_read_ns_min = ns;
  	if (ns > dp83867->mdio_read_ns_max)
  		dp83867->mdio_read_ns_max = ns;
- 	if (got == want)
+-	if (got == want)
 -		return;
++	if (dp83867_id_answers(phydev, got))
 +		return got;
  
  	if (got == 0xffff) {
@@ -99,7 +111,7 @@ reset. Polled PHYs only.
  		kind = "no answer";
  	} else if (dp83867_bit_slip(got, want, true)) {
  		dp83867->mdio_check_bit_late++;
-@@ -886,13 +899,134 @@
+@@ -886,13 +906,128 @@
  	dev_warn_ratelimited(&phydev->mdio.dev,
  			     "MDIO check: PHYIDR2 read 0x%04x in %llu ns, expected 0x%04x: %s\n",
  			     got, ns, want, kind);
@@ -113,12 +125,6 @@ reset. Polled PHYs only.
 +/* no sooner than this after its last reset; doubled while it stays silent */
 +#define DP83867_WEDGE_HOLDOFF_MIN_S	30
 +#define DP83867_WEDGE_HOLDOFF_MAX_S	480
-+
-+/* PHYIDR2 as the driver matches it (the low 4 bits are the revision) */
-+static bool dp83867_id_answers(struct phy_device *phydev, int id)
-+{
-+	return id >= 0 && !((id ^ phydev->phy_id) & 0xfff0);
-+}
 +
 +/* Set the PHY up again after a reset through its reset line, as phylib does
 + * when it attaches it (phy_init_hw: soft reset, fixups, config_init with the
@@ -235,7 +241,7 @@ reset. Polled PHYs only.
  
  	ret = phy_polling_mode(phydev) ?
  	      dp83867_genphy_read_status(phydev, status) :
-@@ -937,8 +1071,10 @@
+@@ -937,8 +1072,10 @@
  		}
  	}
  
@@ -248,7 +254,7 @@ reset. Polled PHYs only.
  
  	return 0;
  }
-@@ -956,6 +1092,7 @@
+@@ -956,6 +1093,7 @@
  	"mdio_check_other",
  	"mdio_read_ns_min",
  	"mdio_read_ns_max",
@@ -256,7 +262,7 @@ reset. Polled PHYs only.
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -987,6 +1124,7 @@
+@@ -987,6 +1125,7 @@
  	data[8] = dp83867->mdio_check_other;
  	data[9] = dp83867->mdio_read_ns_min;
  	data[10] = dp83867->mdio_read_ns_max;
@@ -264,7 +270,7 @@ reset. Polled PHYs only.
  }
  
  static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
-@@ -1527,6 +1665,9 @@
+@@ -1527,6 +1666,9 @@
  			       mask, val);
  	}
  
