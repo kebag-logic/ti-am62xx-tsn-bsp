@@ -23,10 +23,14 @@ writes) and of a clause 22 PHY:
 - With and without 0051, the pins get exactly the MDC rising edges mdio-bitbang asks for (64 per read that answers):
   posting delays edges but never adds one, so it cannot make a read come back one bit late (the PHY one edge ahead).
 - Without congestion a read takes as long with 0051 as without it (within 2 %): MDC runs as fast.
+- For the cap's PHY address, no read frame of any register becomes a write (802.3 22.2.4.5: ST 01, OP 01) at the
+  PHY when it counts one or two MDC rising edges more or fewer than mdio-bitbang sends, anywhere after the
+  preamble.
 
 Fixtures are retained in WORKDIR.
 """
 from pathlib import Path
+import itertools
 import os
 import re
 import shutil
@@ -141,3 +145,41 @@ assert abs(quiet['0051'] - quiet['before']) <= 0.02 * quiet['before'], quiet
 print(f'PASS mdio: one read takes {quiet["before"] / 1000:.1f} us without 0051, {quiet["0051"] / 1000:.1f} us with '
       f'it (MDC {64e6 / quiet["before"]:.0f} / {64e6 / quiet["0051"]:.0f} kHz on average, '
       'with a 150 ns register read)')
+
+# a read frame as mdio-bitbang sends it, with one or two edges slipped at the PHY: never a write
+assert 'for (i = 0; i < 32; i++)\n\t\tmdiobb_send_bit(ctrl, 1);' in bitbang, 'mdio-bitbang no longer sends 32 preamble ones'
+dts = (bsp / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts').read_text()
+phy_addr = int(re.search(r'ethernet-phy@([0-9a-f]+)', dts).group(1), 16)
+
+
+def frame(reg):
+    return [1] * 32 + [0, 1, 1, 0] + [(phy_addr >> i) & 1 for i in range(4, -1, -1)] + \
+        [(reg >> i) & 1 for i in range(4, -1, -1)]
+
+
+def at_phy(cells, slips):
+    cells = list(cells)
+    for at, kind in sorted(slips, reverse=True):
+        if kind == 'extra':
+            cells.insert(at, cells[at])
+        else:
+            del cells[at]
+    return cells + [1] * 40   # the released bus
+
+
+def is_write(cells):
+    i = cells.index(0)
+    return cells[i:i + 4] == [0, 1, 0, 1]
+
+
+writes, frames = [], 0
+for reg in range(32):
+    cells = frame(reg)
+    spots = [(at, kind) for at in range(32, len(cells)) for kind in ('extra', 'missed')]
+    for slips in [[a] for a in spots] + [[a, b] for a, b in itertools.combinations(spots, 2) if a[0] != b[0]]:
+        frames += 1
+        if is_write(at_phy(cells, slips)):
+            writes.append((reg, slips))
+assert frames > 10000 and not writes, writes[:5]
+print(f'PASS mdio: PHY address {phy_addr}: none of {frames} read frames with one or two slipped MDC edges after the '
+      'preamble decodes as a write')

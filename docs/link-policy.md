@@ -174,3 +174,73 @@ On the AM62x that is the CPSW port's hardware `rx_good_frames`. It counts every 
 Each is logged, rate limited, with the BMSR value, the number of frames and PHYSTS, ending `link kept up`.
 
 A rising `link_down_vetoed_rx` while streams run cleanly confirms that the link-down readings came from MDIO, not from the wire.
+
+## MDIO timing at the pins
+
+On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.
+
+mdio-bitbang spaces the changes with fixed delays: 250 ns around each MDC rising edge when sending, 350 ns from the rising edge to the sample when receiving.
+
+IEEE 802.3 sets MDC high and low to at least 160 ns (22.2.2.11), and MDIO's timing against MDC's rising edge (22.3.4).
+
+22.2.4.5 sets the frame: preamble, start, opcode, PHY and register address, turnaround, data.
+
+The DP83867 is far more tolerant (SNLS484J 6.8): MDC up to 25 MHz, and its MDIO output valid 0 to 10 ns after the rising edge.
+
+### What the soaks showed
+
+Under the loops, some reads come back shifted: BMCR 0x1140 as 0x2281 or 0x1281, PHYSTS 0xaf02 as 0x5e05, 0xae05 or 0xbe05.
+
+From some bit down, each bit holds the next one, and bit 0 holds the released bus (1). The PHY was one MDC rising edge ahead of the host.
+
+Later the PHY stopped answering MDIO altogether for 40 minutes, while its link stayed up. A reboot, which pulses the PHY's reset line, cleared it.
+
+### Posted writes: what they can and cannot do
+
+Each MDC or MDIO change was a read of `MANUAL_IF`, then a posted write. The CPU runs the next delay while the write may still be on its way.
+
+- Under load, an edge can land late, and the interval after it shrinks. The read of the next change still bounds it: at least one register read.
+- A late edge can only shorten a pulse or make a sample early. Writes reach the module in order: the pins get no edge the host did not send.
+- So posting cannot make the PHY one edge ahead: it cannot explain the shifted reads above.
+- With the DP83867's 10 ns output delay, one register read between edges is enough. Posting alone does not corrupt its reads.
+
+Ethcap patch 0051 removes the doubt anyway. The driver keeps the register's value, writes it, then reads it back, so each delay starts once the write has reached the module.
+
+- The register is read once per change, as before: MDC runs at the same speed. MDC is not slowed.
+- Enabling the MDIO output first sets the idle level, as the old read of the pin did.
+- A read-back that does not show the MDC or output-enable bit just written is logged.
+
+The places where a posted write came before a timing delay (Linux 7.3):
+
+- `mdiobb_send_bit`: the data write before the 250 ns setup delay; the MDC rising write before the 250 ns high time.
+- `mdiobb_get_bit`: the MDC rising write before the 350 ns from the edge to the sample.
+- The turnaround: `set_mdio_dir(0)` before the first receive bit, in both read and write frames.
+- The start of a frame: `set_mdio_dir(1)` before the first preamble bit.
+- davinci_mdio's own register writes have no timing delay after them.
+
+### Can a shifted frame become a write?
+
+A slipped edge in the command shifts the bits the PHY decodes.
+
+For the cap's PHY at address 0, no one or two slips in a read frame make a write.
+
+The slipped frame reads another register, carries an invalid opcode or start, or is not taken. Three slips in one frame would be needed for a write.
+
+### The MDIO check
+
+Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times the read (ethcap patch 0052). It adds one register read a second.
+
+`ethtool --phy-statistics eth0` shows these counters:
+
+- `mdio_check_reads`;
+- `mdio_check_bit_late`: one MDC edge more at the PHY;
+- `mdio_check_bit_early`: an edge missed, or a sample taken before the PHY's output;
+- `mdio_check_no_answer`: 0xffff;
+- `mdio_check_other`;
+- `mdio_read_ns_min` and `mdio_read_ns_max`.
+
+Each wrong read is logged with both values. MDC runs 64 periods per read, so 64 divided by `mdio_read_ns_min` bounds its average rate.
+
+If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing. A probe on MDC at the PHY, under load, comes next.
+
+`validation/pb2-tsn/test-mdio-manual-timing.py` runs the kernel's MDIO code against a model of posted writes and of a PHY, with and without 0051.
