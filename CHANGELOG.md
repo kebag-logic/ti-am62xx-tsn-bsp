@@ -20,6 +20,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - One PHY status read showing the link down no longer drops the link. The kernel reads it again at once; a real loss still goes down then ([link policy](docs/link-policy.md#a-link-down-bmsr-reading-read-again)).
 - While the Ethernet port keeps receiving frames, a PHY status read showing the link down is not used ([link policy](docs/link-policy.md#frames-received-the-link-is-up)).
 - The software-driven MDIO bus keeps its timing at the pins under load, with no added delay. A known PHY register is checked each second ([link policy](docs/link-policy.md#mdio-timing-at-the-pins)).
+- Known issue: if the Ethernet Cap's PHY stops answering on its management bus, the link stays down until the PHY is reset. A reboot resets it ([link policy](docs/link-policy.md#what-the-soaks-showed)).
 
 ### Audio and streams
 

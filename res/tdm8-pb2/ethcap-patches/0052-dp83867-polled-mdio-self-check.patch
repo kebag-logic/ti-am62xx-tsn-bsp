@@ -13,8 +13,9 @@ Once a poll, read PHYIDR2, whose value is known (the low half of the PHY
 ID), and count each read that comes back wrong by kind: one bit late (an
 extra MDC edge at the PHY), one bit early (an edge missed, or a sample
 taken before the PHY's output), no answer (0xffff), or other. Log each,
-rate limited, with both values. The read is timed: MDC runs 64 periods
-per read, so the shortest read bounds MDC's rate. All are PHY statistics
+rate limited, with both values and the read's time: a read stretched by
+preemption shows there. The read is timed: MDC runs 64 periods per read,
+so the shortest read bounds MDC's rate. All are PHY statistics
 (mdio_check_reads, mdio_check_bit_late, mdio_check_bit_early,
 mdio_check_no_answer, mdio_check_other, mdio_read_ns_min,
 mdio_read_ns_max).
@@ -105,8 +106,8 @@ PHY. Polled PHYs only.
 +		kind = "other";
 +	}
 +	dev_warn_ratelimited(&phydev->mdio.dev,
-+			     "MDIO check: PHYIDR2 read 0x%04x, expected 0x%04x: %s\n",
-+			     got, want, kind);
++			     "MDIO check: PHYIDR2 read 0x%04x in %llu ns, expected 0x%04x: %s\n",
++			     got, ns, want, kind);
 +}
 +
  static int dp83867_read_status(struct phy_device *phydev)

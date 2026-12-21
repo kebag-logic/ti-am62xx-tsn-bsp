@@ -463,11 +463,11 @@ for (mode, scenario), (tag, polls) in fixed.items():
     if scenario not in kinds:
         last = polls[-1][1]
         assert all(last[k] == '0' for k in ('late', 'early', 'no_answer', 'other')), (scenario, last)
-for want in ('MDIO check: PHYIDR2 read 0x4463, expected 0xa231: one bit late: one MDC edge more at the PHY',
-             'MDIO check: PHYIDR2 read 0xa263, expected 0xa231: one bit late: one MDC edge more at the PHY',
-             'MDIO check: PHYIDR2 read 0x5118, expected 0xa231: one bit early',
-             'MDIO check: PHYIDR2 read 0xffff, expected 0xa231: no answer',
-             'MDIO check: PHYIDR2 read 0x1234, expected 0xa231: other'):
+for want in ('MDIO check: PHYIDR2 read 0x4463 in 25000 ns, expected 0xa231: one bit late: one MDC edge more at the PHY',
+             'MDIO check: PHYIDR2 read 0xa263 in 25000 ns, expected 0xa231: one bit late: one MDC edge more at the PHY',
+             'MDIO check: PHYIDR2 read 0x5118 in 25000 ns, expected 0xa231: one bit early',
+             'MDIO check: PHYIDR2 read 0xffff in 25000 ns, expected 0xa231: no answer',
+             'MDIO check: PHYIDR2 read 0x1234 in 25000 ns, expected 0xa231: other'):
     assert want in fixed_log, want
 print('PASS dp83867: the MDIO check reads PHYIDR2 once per polled poll, counts a wrong read once by its kind (one bit '
       'late or early, no answer, other), not an error, logs it, and changes no link outcome')

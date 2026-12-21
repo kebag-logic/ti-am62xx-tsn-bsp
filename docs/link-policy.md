@@ -254,7 +254,7 @@ Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times t
 - `mdio_check_other`;
 - `mdio_read_ns_min` and `mdio_read_ns_max`.
 
-Each wrong read is logged with both values. MDC runs 64 periods per read, so 64 divided by `mdio_read_ns_min` bounds its average rate.
+Each wrong read is logged with both values and the read's time. MDC runs 64 periods per read, so 64 divided by `mdio_read_ns_min` bounds its average rate.
 
 If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing. A probe on MDC at the PHY, under load, comes next.
 
