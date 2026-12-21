@@ -208,7 +208,9 @@ Later the PHY stopped answering MDIO altogether for 40 minutes. The link partner
 
 0048 reads BMCR as 0xffff twice and takes the link down before 0049 or 0050 act. Those patches do not change it.
 
-A reboot, which pulses the PHY's reset line, cleared it. The driver now pulses that line itself ([a PHY that stops answering](#a-phy-that-stops-answering)).
+A reboot cleared it. A reboot pulses the PHY's reset line, and also starts the SoC's MDIO module afresh.
+
+The driver now pulses that line itself ([a PHY that stops answering](#a-phy-that-stops-answering)).
 
 ### Posted writes: what they can and cannot do
 
@@ -264,25 +266,44 @@ If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the M
 
 Once, under load, the cap's DP83867 stopped answering MDIO: every read returned 0xffff, the released bus, for 40 minutes. The link stayed down until a reboot.
 
-The driver now resets such a PHY itself (ethcap patch 0053).
+The driver now resets such a PHY through its reset line and sets it up again (ethcap patch 0053).
 
-- A poll counts as silent when its first read (PHYSTS) and its last (PHYIDR2, the MDIO check) both return 0xffff.
-- After three silent polls running, about 3 s, the driver pulses the PHY's reset line.
+Expected, not yet shown: that the pulse ends a wedge inside the PHY.
+
+A reboot ended the one wedge seen. A reboot also restarts the SoC's MDIO module, so that evidence does not tell the two apart.
+
+So far the reset path has run on hardware only in the bench test below. If a wedge outlasts the resets, a reboot remains the fallback.
+
+### What the driver does
+
+- A poll is silent when its first read (PHYSTS) and its last (PHYIDR2, the MDIO check) both return 0xffff, with the link down.
+- After three silent polls running, at least 2 s after the first, the driver pulses the PHY's reset line.
 - The pulse takes the device tree's delays: 100 µs asserted, then 1 ms before the first read.
 - Once PHYIDR2 answers, the driver sets the PHY up again as phylib does at attach: soft reset, RGMII delays, FIFO depth, lane swap, then the advertisement, and autonegotiation restarts.
-- Nothing is written to the PHY before it answers. phylib then brings the link up as after any loss.
+- Nothing is written to the PHY before it answers.
+
+A write on this bus reports no error, so the driver reads the set-up back: the RGMII delays, then PHYIDR2.
+
+Until the set-up reads back, the link is held down, even if the PHY links on its reset values.
+
+A set-up that does not take is made again at the next two polls, then every 30 s.
+
+phylib then brings the link up as after any loss.
 
 ### Why three polls
 
 Under load the bench sees a few wrong reads an hour, never two polls running. Three silent polls are six reads in a row with no answer.
 
-The link is already down at the first silent poll (0048 reads BMCR as 0xffff twice). Waiting costs time, not frames.
+The link is already down at the first silent poll: BMCR read as 0xffff has the restart bit set. Waiting costs time, not frames.
+
+A poll that `ethtool -r` makes counts too. The 2 s floor keeps three such polls in one second from resetting the PHY.
 
 ### The cost
 
 - The link is down from the first silent poll. The reset comes at the third, about 2 s later.
-- A 1000BASE-T link then needs some 2 to 3 s of autonegotiation: some 3 to 6 s down in all.
-- A downshift count set through `ethtool` goes back to its default.
+- A 1000BASE-T link then needs some seconds of autonegotiation. The bench test gives the time on the board.
+- A downshift count, a forced MDI or MDI-X, Wake-on-LAN or loopback set through `ethtool` go back to their defaults, as at attach.
+- On other boards, LED modes set at probe and an SGMII in-band setting are not set again.
 
 ### A PHY that stays silent
 
@@ -292,13 +313,23 @@ A dead PHY therefore costs one reset pulse every 8 minutes, and its link stays d
 
 The SK-AM62B-P1's device tree gives its PHYs no reset line: the driver never resets them.
 
-### Reading `mdio_wedge_resets`
+Only the 0xffff signature is handled. A bus held low, with every read 0x0000, takes the link down and is never reset.
 
-`ethtool --phy-statistics eth0` shows `mdio_wedge_resets`, the resets made. Each is logged once, with how long the PHY was silent:
+By hand, `ip link set eth0 down`, then `up`, also pulses the reset line: closing the port detaches the PHY, which asserts it.
+
+On the SK there is no line, so there it is only a soft reset.
+
+### What the log shows
+
+`ethtool --phy-statistics eth0` shows `mdio_wedge_resets`, the resets made. `mdio_check_no_answer` rises by one each silent poll.
+
+A silent run logs the link going down, its first unanswered PHYIDR2 read, one line per reset, and one line when the PHY answers again:
 
 `MDIO: no answer for 2000 ms (3 polls): PHY reset through its reset line (1 in all), the next no sooner than 30 s later`
 
-`mdio_check_no_answer` rises by one each silent poll.
+`MDIO: answers again after 4000 ms of silence`
+
+A dead PHY logs some 190 lines a day.
 
 ### Testing it on the bench
 
@@ -308,12 +339,14 @@ A wedge can be made without a PHY register write: hold MDC low at the SoC pad fo
 - Write `0x00000007`: GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
 - After 10 s, write the kept value back.
 
-Expect `Link is Down` at the first silent poll, the reset log line at the third, and the link back a few seconds after MDC returns.
+Expect `Link is Down` at the first silent poll, the reset line logged at the third, and the link back a few seconds after MDC returns.
 
 The PHY was reset while MDC was held, so it is set up at the first poll it answers.
 
 A held MDC makes no edge: no frame, and so no write, can reach the PHY.
 
-`validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases: a PHY back at the reset, one back 2 polls later, one a reset does not bring back.
+This test shows the reset path and the set-up on the board. It does not show that a pulse ends a wedge inside the PHY: only a real wedge can.
 
-It also covers a second wedge, no reset line, and single 0xffff reads.
+Result on the board: not run yet.
+
+`validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases. Its set-up is a stub: it shows when the set-up runs and what it reads back, not what it writes.
