@@ -20,4 +20,6 @@ A port reset does not restart the Pdelay_Req sequenceId, and no answer is taken 
 
 A duplicate invalidates its exchange. It counts as one loss, including duplicates arriving after completion. Three successive requests answered by different clocks start the configured cease.
 
+The link delay floor clears asCapable when the median of the last seven exchanges falls below -150 ns. Milan v1.2 4.2.6.2.7 asks that a delay down to -80 ns not clear it; -150 ns keeps that with a margin. From a full history the fourth exchange below the floor clears asCapable, and the fourth back at or above it recovers. Exchanges below the floor are still answered. The checks read the floor from the installed configuration, -150 ns otherwise.
+
 The default requester retains its existing 802.1AS-2020 behavior. The profile option is independent of minorVersionPTP and the cease interval.

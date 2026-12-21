@@ -680,9 +680,9 @@ def main() -> int:
         n = ctl.wire.wait(lambda f: (avb_notice(f) or (0,))[0] == 350, 3.0, t5)
         g.check("a new propagation delay notified: an unsolicited GET_AVB_INFO with 350 ns (Milan v1.2 Table 5.22)",
                 n is not None, "none in 3 s" if n is None else "sent")
-        # flexptpd publishes a negative measured link delay signed (Milan v1.2 4.2.6.2.7; owner ruling 2026-11-24,
-        # FPGA-gPTP #109): the propagation_delay a controller reads is 0, and AS_CAPABLE stays. Each case follows
-        # a positive delay, so the 0 read and notified is the case's own.
+        # flexptpd publishes a negative measured link delay signed, and keeps asCapable down to its floor of -150 ns
+        # (Milan v1.2 4.2.6.2.7 asks for -80 ns): the propagation_delay a controller reads is 0, and AS_CAPABLE stays.
+        # Each case follows a positive delay, so the 0 read and notified is the case's own.
         for delay in (-80, -1, 0):
             ptp.link_delay_ns = 120
             before = wait_avb_delay(ctl, 120)
