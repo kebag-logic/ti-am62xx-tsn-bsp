@@ -167,8 +167,12 @@ int main(int argc, char **argv) {
     start(3, 0);
     uint16_t seq = PD.seq;
     ptp_gptp_pdelay_reset();
+    packet(PTP_MT_PDelay_Resp, 2, 1000000);
+    packet(PTP_MT_PDelay_Resp, 3, 1000000);
+    check("answers between reset and next request are not counted", PD.responses == 0 && !PD.multipleResponders && PD.multipleTotal == 0);
     next();
     check("reset does not restart the sequenceId", PD.seq == (uint16_t)(seq + 1));
+    check("first request after reset starts without loss", PD.lostTotal == 0 && PD.otherRun == 0);
     ready(3, 0);
     for (unsigned i = 0; i < 3; i++) {
         packet(PTP_MT_PDelay_Resp, 2, 1000000);

@@ -41,7 +41,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - `ptp gmstep NS` in flexptpd's configuration file sets that threshold; 0 turns the step off, and anything but one number is refused.
 - Taking over as gPTP grandmaster again, the board announces in scaledLastGmFreqChange how fast its clock ran when it was last grandmaster (IEEE 802.1AS-2020 10.2.2.1.11).
 - A returning grandmaster announced its clock's rate after the takeover before, a few ppb off. The clock still keeps its tuning on taking over; flexptpd logs the rate it used.
-- gPTP accepts a Pdelay_Resp up to half the Pdelay_Req interval after its request. Answers later than 15 ms counted as lost before, and the port never became asCapable.
+- gPTP accepts a Pdelay_Resp up to half the Pdelay_Req interval after its request, 15 ms at least. Before, answers later than 15 ms counted as lost.
 - Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
 - A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
 - MAAP takes PDUs from the all-zero source address as a peer's (IEEE 1722-2016 Annex B). They were dropped, so a range such a peer held could be claimed over it.
