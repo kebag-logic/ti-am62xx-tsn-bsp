@@ -65,8 +65,11 @@ A 4.0.4-rc2 soak on the PocketBeagle 2 had five such drops. A bad BMCR read is t
 The DP83867 driver now reads BMCR once more in one case only (ethcap patch 0048): the link was up, and the value shows a restart and reserved bits.
 
 - The second value is used only if it is valid and the BMSR read that follows shows the link up. Otherwise the link goes down, as before.
-- Everything else is as before: BMSR, PHYSTS, MDIO errors, a link that was down, a forced link.
+- It is not used either when PHYSTS shows the link at a speed or duplex the MAC does not have.
+- The link then goes down once, and comes back up with the MAC at the new speed.
+- BMSR is read once, as at a clean poll, only after a valid second BMCR value.
+- Everything else is as before: PHYSTS, MDIO errors, a link that was down, a forced link.
 - `ethtool --phy-statistics eth0` reads no PHY register. `mdio_invalid_bmcr_seen` counts BMCR values with a reserved bit; `mdio_invalid_bmcr_repaired` counts those replaced.
-- Each second read is logged, rate limited, with both BMCR values and the BMSR value or error.
+- Each BMCR re-read is logged, rate limited, with both BMCR values and the BMSR value or error.
 - A count is a number of invalid register values, not of link drops. Attributing a drop needs its log line, the carrier change and the link partner's view.
 - A count that keeps rising points at the MDIO bus (its wiring or its manual-mode timing), not at the Ethernet link.
