@@ -12,6 +12,9 @@ int flexptpd_printf(const char *fmt, ...) { (void)fmt; return 0; }
 void ptp_gptp_bmca_reselect(void) {}
 bool ptp_event_enqueue(const PtpCoreEvent *event) { (void)event; return true; }
 void ptp_gptp_publish_status(void) {}
+void ptp_gptp_rate_history_cut(void) {}
+void ptp_gptp_takeover_response_ingress(const TimestampI *t4) { (void)t4; }
+void ptp_gptp_takeover_rate_point(const TimestampI *t3, double cf3, const TimestampI *t4) { (void)t3; (void)cf3; (void)t4; }
 void ptp_invoke_user_event_cb(PtpUserEventCode event) { (void)event; }
 uint32_t ptp_gptp_log_to_ticks(int8_t interval) { (void)interval; return 32; }
 void ptp_gptp_fill_header(PtpHeader *h, PtpMessageType type, uint16_t length,
@@ -148,9 +151,11 @@ int main(int argc, char **argv) {
     next();
     check("fifth missing Follow Up clears asCapable", !PD.asCapable);
     ready(3, 0);
-    for (unsigned i = 0; i < 5; i++) { answer(15006181); next(); }
+    for (unsigned i = 0; i < 6; i++) { answer(300000000); next(); }
+    check("responses after 300 milliseconds remain valid", PD.asCapable);
+    for (unsigned i = 0; i < 5; i++) { answer(500000000); next(); }
     check("response at bound stays valid", PD.asCapable);
-    for (unsigned i = 0; i < 5; i++) { answer(15006182); next(); }
+    for (unsigned i = 0; i < 5; i++) { answer(500000001); next(); }
     check("response beyond bound counts as loss", !PD.asCapable);
     ready(3, 0);
     for (unsigned i = 0; i < 5; i++) {
@@ -159,6 +164,15 @@ int main(int argc, char **argv) {
         next();
     }
     check("duplicates after completion preserve loss history", !PD.asCapable);
+    start(3, 0);
+    uint16_t seq = PD.seq;
+    ptp_gptp_pdelay_reset();
+    packet(PTP_MT_PDelay_Resp, 2, 1000000);
+    packet(PTP_MT_PDelay_Resp, 3, 1000000);
+    check("answers between reset and next request are not counted", PD.responses == 0 && !PD.multipleResponders && PD.multipleTotal == 0);
+    next();
+    check("reset does not restart the sequenceId", PD.seq == (uint16_t)(seq + 1));
+    check("first request after reset starts without loss", PD.lostTotal == 0 && PD.otherRun == 0);
     ready(3, 0);
     for (unsigned i = 0; i < 3; i++) {
         packet(PTP_MT_PDelay_Resp, 2, 1000000);
