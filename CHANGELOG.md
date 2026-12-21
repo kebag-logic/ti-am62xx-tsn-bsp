@@ -39,7 +39,8 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 
 - After a grandmaster change, gPTP steps the clock once when it is more than 100 us off. Below 20 ms it was slewed, for up to a minute ([finding 9](docs/findings/09-servo-windup.md#a-step-onto-a-new-grandmaster)).
 - `ptp gmstep NS` in flexptpd's configuration file sets that threshold; 0 turns the step off, and anything but one number is refused.
-- When the board takes over as gPTP grandmaster again, the frequency change it announces (scaledLastGmFreqChange) is how fast its clock ran while it was last grandmaster, against the grandmaster it then followed, measured from its own Pdelay exchanges as grandmaster (IEEE 802.1AS-2020 10.2.2.1.11). Before, it announced the clock's rate as it went on after the takeover, a few ppb from that grandmaster's. The clock itself keeps its tuning on taking over, as before, and flexptpd logs which rate it used.
+- Taking over as gPTP grandmaster again, the board announces in scaledLastGmFreqChange how fast its clock ran when it was last grandmaster (IEEE 802.1AS-2020 10.2.2.1.11).
+- A returning grandmaster announced its clock's rate after the takeover before, a few ppb off. The clock still keeps its tuning on taking over; flexptpd logs the rate it used.
 - gPTP accepts a Pdelay_Resp up to half the Pdelay_Req interval after its request. Answers later than 15 ms counted as lost before, and the port never became asCapable.
 - Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
 - A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
