@@ -14,7 +14,7 @@ The Milan profile selects `ptp gptp pdelay2011 on` and `ptp gptp lostresp 3`. Ch
 
 IEEE 802.1AS-2011 Figure 11-8, including both corrigenda, compares lostResponses before incrementing. Thus four losses retain asCapable, and the fifth clears it.
 
-Milan v1.2 4.2.6.2.6 permits an implementation choice for late responses. This profile rejects responses beyond 15.006181 milliseconds, including the round trip and clock tolerance.
+Milan v1.2 4.2.6.2.6 permits an implementation choice for late responses. This profile takes a response up to half the current Pdelay_Req interval after its request (500 milliseconds at the 1 second interval), and counts a later one as lost.
 
 A duplicate invalidates its exchange. It counts as one loss, including duplicates arriving after completion. Three successive requests answered by different clocks start the configured cease.
 

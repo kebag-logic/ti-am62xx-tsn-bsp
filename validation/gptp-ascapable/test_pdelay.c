@@ -151,9 +151,11 @@ int main(int argc, char **argv) {
     next();
     check("fifth missing Follow Up clears asCapable", !PD.asCapable);
     ready(3, 0);
-    for (unsigned i = 0; i < 5; i++) { answer(15006181); next(); }
+    for (unsigned i = 0; i < 6; i++) { answer(300000000); next(); }
+    check("responses after 300 milliseconds remain valid", PD.asCapable);
+    for (unsigned i = 0; i < 5; i++) { answer(500000000); next(); }
     check("response at bound stays valid", PD.asCapable);
-    for (unsigned i = 0; i < 5; i++) { answer(15006182); next(); }
+    for (unsigned i = 0; i < 5; i++) { answer(500000001); next(); }
     check("response beyond bound counts as loss", !PD.asCapable);
     ready(3, 0);
     for (unsigned i = 0; i < 5; i++) {
