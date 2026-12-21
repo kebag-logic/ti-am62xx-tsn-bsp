@@ -79,6 +79,8 @@
 #         speed and duplex (link_down_debounced; docs/link-policy.md)
 #   0050  the same reading not used while the MAC keeps receiving: its good-frame count read, and again 250 ms later,
 #         then PHYSTS; a rise, with PHYSTS up at the MAC's speed and duplex, keeps the link up (link_down_vetoed_rx)
+#   0051  davinci_mdio manual mode: each MANUAL_IF write is read back before mdio-bitbang's next delay, so the delays
+#         space the edges at the pins (value kept in the driver: one register read per change, as before)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
