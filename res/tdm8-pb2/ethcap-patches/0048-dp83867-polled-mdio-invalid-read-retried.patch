@@ -1,0 +1,294 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: read a polled BMCR or PHYSTS again when not valid
+
+Polled, phylib takes a BMCR with the autonegotiation restart bit set for
+a link going down (genphy_update_link). On the AM62x the MDIO bus is
+driven by software (davinci_mdio's manual mode), and a read the PHY does
+not answer returns 0xffff (mdio-bitbang), which has that bit set. One
+such read takes the link down until the next poll: phylink stops the
+MAC, and every stream on the port stops and restarts.
+
+A 30-min soak of 4.0.4-rc2 on the PocketBeagle 2 had five link drops of
+1.02-1.03 s each, with the link back at the next poll. A missed BMCR
+read is the suspected cause: it is consistent with those durations, but
+no MDIO trace of the soak was taken.
+
+The DP83867 never returns BMCR bits 5:0 set, nor a PHYSTS speed field of
+11 (SNLS484J tables 8-1 and 8-16). A polled PHY's read showing them is
+read once more before its value is used. A valid second read is used; a
+BMCR that is not valid twice reads as a link going down, as phylib takes
+0xffff, and a PHYSTS not valid twice leaves phylib's resolution of speed
+and duplex. An error is returned as before. BMCR has no latched or
+clear-on-read bit, and neither the driver nor phylib uses PHYSTS's, so
+the second read clears nothing they read.
+
+BMSR is not read again: its link bit latches low, and phylib reads it
+once per poll while the link is up. Whether a missed BMSR read cleared
+the latch in the PHY cannot be told from the value, so a second read
+could hide a real drop. A BMSR read of 0xffff reads as link up, as
+before.
+
+dp83867_update_link and dp83867_genphy_read_status are
+genphy_update_link and genphy_read_status but for the BMCR read; an
+interrupt-driven PHY keeps phylib's. Each value not valid is counted per
+register in the PHY statistics (ethtool --phy-statistics:
+mdio_invalid_bmcr, mdio_invalid_physts, read without an MDIO access) and
+logged, rate limited, with both values.
+
+validation/pb2-tsn/test-dp83867-mdio-check.py checks the copies against
+the tree's phylib, and runs the driver's read_status with phylib's
+genphy functions and state machine against a model of the PHY with
+missed reads and errors injected, with and without this patch.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -131,6 +131,10 @@
+ #define DP83867_PHYSTS_MDIX_AB			BIT(8)
+ #define DP83867_PHYSTS_MDIX_MASK		(DP83867_PHYSTS_MDIX_AB | \
+ 						DP83867_PHYSTS_MDIX_CD)
++/* values the PHY never returns (SNLS484J tables 8-1 and 8-16) */
++#define DP83867_BMCR_RESERVED			GENMASK(5, 0)
++#define DP83867_PHYSTS_SPEED_RESERVED		(DP83867_PHYSTS_1000 | \
++						DP83867_PHYSTS_100)
+ 
+ /* CFG2 bits */
+ #define DP83867_DOWNSHIFT_EN		(BIT(8) | BIT(9))
+@@ -200,6 +204,9 @@
+ 	u32 clk_output_sel;
+ 	bool sgmii_ref_clk_en;
+ 	bool int_output;
++	/* reads with a value the PHY never returns (dp83867_read_checked) */
++	u64 mdio_invalid_bmcr;
++	u64 mdio_invalid_physts;
+ };
+ 
+ /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
+@@ -458,18 +465,181 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++/* A polled PHY's status reads, on a bit-banged MDIO bus.
++ *
++ * On the AM62x, davinci_mdio drives MDIO by software (manual mode), and a read
++ * the PHY does not answer returns 0xffff (mdio-bitbang). In BMCR that value
++ * has the autonegotiation restart bit set, which genphy_update_link takes for a
++ * link going down: one such read takes the link down until the next poll.
++ *
++ * BMCR bits 5:0 and the PHYSTS speed value 11 are reserved: the PHY never
++ * returns them. A read that shows them is read once more before its value is
++ * used. BMCR has no latched or clear-on-read bit, and neither the driver nor
++ * phylib uses PHYSTS's, so the second read clears nothing they read. BMSR is
++ * never read again: its link bit latches low, and a second read could clear a
++ * drop the first one already returned.
++ */
++static bool dp83867_bmcr_valid(int val)
++{
++	return !(val & DP83867_BMCR_RESERVED);
++}
++
++static bool dp83867_physts_valid(int val)
++{
++	return (val & DP83867_PHYSTS_SPEED_RESERVED) !=
++	       DP83867_PHYSTS_SPEED_RESERVED;
++}
++
++/* The register's value, read a second time when the first is not valid. An
++ * error is returned as phy_read returns it. *invalid: the value returned is
++ * not valid either. Each value that is not valid is counted.
++ */
++static int dp83867_read_checked(struct phy_device *phydev, u32 regnum,
++				bool (*valid)(int val), u64 *count,
++				bool *invalid)
++{
++	int val, again;
++
++	*invalid = false;
++	val = phy_read(phydev, regnum);
++	if (val < 0 || valid(val))
++		return val;
++
++	(*count)++;
++	again = phy_read(phydev, regnum);
++	if (again < 0)
++		return again;
++
++	*invalid = !valid(again);
++	if (*invalid)
++		(*count)++;
++	dev_warn_ratelimited(&phydev->mdio.dev,
++			     "register 0x%02x read 0x%04x, not valid; read again: 0x%04x%s\n",
++			     regnum, val, again, *invalid ? ", not valid" : "");
++	return again;
++}
++
++/* genphy_update_link, with BMCR read by dp83867_read_checked. A BMCR that is
++ * not valid twice is taken for a link going down, as phylib takes 0xffff.
++ */
++static int dp83867_update_link(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	int status = 0, bmcr;
++	bool invalid;
++
++	bmcr = dp83867_read_checked(phydev, MII_BMCR, dp83867_bmcr_valid,
++				    &dp83867->mdio_invalid_bmcr, &invalid);
++	if (bmcr < 0)
++		return bmcr;
++
++	/* Autoneg is being started, therefore disregard BMSR value and
++	 * report link as down.
++	 */
++	if (invalid || (bmcr & BMCR_ANRESTART))
++		goto done;
++
++	/* The link state is latched low so that momentary link
++	 * drops can be detected. Do not double-read the status
++	 * in polling mode to detect such short link drops except
++	 * if the link was already down.
++	 */
++	if (!phy_polling_mode(phydev) || !phydev->link) {
++		status = phy_read(phydev, MII_BMSR);
++		if (status < 0)
++			return status;
++		else if (status & BMSR_LSTATUS)
++			goto done;
++	}
++
++	/* Read link and autonegotiation status */
++	status = phy_read(phydev, MII_BMSR);
++	if (status < 0)
++		return status;
++done:
++	phydev->link = status & BMSR_LSTATUS ? 1 : 0;
++	phydev->autoneg_complete = status & BMSR_ANEGCOMPLETE ? 1 : 0;
++
++	/* Consider the case that autoneg was started and "aneg complete"
++	 * bit has been reset, but "link up" bit not yet.
++	 */
++	if (phydev->autoneg == AUTONEG_ENABLE && !phydev->autoneg_complete)
++		phydev->link = 0;
++
++	return 0;
++}
++
++/* genphy_read_status, with the link from dp83867_update_link */
++static int dp83867_genphy_read_status(struct phy_device *phydev)
++{
++	int err, old_link = phydev->link;
++
++	/* Update the link, but return if there was an error */
++	err = dp83867_update_link(phydev);
++	if (err)
++		return err;
++
++	/* why bother the PHY if nothing can have changed */
++	if (phydev->autoneg == AUTONEG_ENABLE && old_link && phydev->link)
++		return 0;
++
++	phydev->master_slave_get = MASTER_SLAVE_CFG_UNSUPPORTED;
++	phydev->master_slave_state = MASTER_SLAVE_STATE_UNSUPPORTED;
++	phydev->speed = SPEED_UNKNOWN;
++	phydev->duplex = DUPLEX_UNKNOWN;
++	phydev->pause = false;
++	phydev->asym_pause = false;
++
++	if (phydev->is_gigabit_capable) {
++		err = genphy_read_master_slave(phydev);
++		if (err < 0)
++			return err;
++	}
++
++	err = genphy_read_lpa(phydev);
++	if (err < 0)
++		return err;
++
++	if (phydev->autoneg == AUTONEG_ENABLE && phydev->autoneg_complete) {
++		phy_resolve_aneg_linkmode(phydev);
++	} else if (phydev->autoneg == AUTONEG_DISABLE) {
++		err = genphy_read_status_fixed(phydev);
++		if (err < 0)
++			return err;
++	}
++
++	return 0;
++}
++
+ static int dp83867_read_status(struct phy_device *phydev)
+ {
+-	int status = phy_read(phydev, MII_DP83867_PHYSTS);
++	struct dp83867_private *dp83867 = phydev->priv;
++	bool polled = phy_polling_mode(phydev);
++	bool physts_invalid = false;
++	int status;
+ 	int ret;
+ 
+-	ret = genphy_read_status(phydev);
++	/* an interrupt-driven PHY keeps phylib's reads as they are */
++	if (polled)
++		status = dp83867_read_checked(phydev, MII_DP83867_PHYSTS,
++					      dp83867_physts_valid,
++					      &dp83867->mdio_invalid_physts,
++					      &physts_invalid);
++	else
++		status = phy_read(phydev, MII_DP83867_PHYSTS);
++
++	ret = polled ? dp83867_genphy_read_status(phydev) :
++		       genphy_read_status(phydev);
+ 	if (ret)
+ 		return ret;
+ 
+ 	if (status < 0)
+ 		return status;
+ 
++	/* PHYSTS not valid twice: phylib's own resolution stands */
++	if (physts_invalid)
++		return 0;
++
+ 	if (status & DP83867_PHYSTS_DUPLEX)
+ 		phydev->duplex = DUPLEX_FULL;
+ 	else
+@@ -501,6 +671,34 @@
+ 	return 0;
+ }
+ 
++/* ethtool --phy-statistics: kept by the driver, read without an MDIO access */
++static const char * const dp83867_stat_names[] = {
++	"mdio_invalid_bmcr",
++	"mdio_invalid_physts",
++};
++
++static int dp83867_get_sset_count(struct phy_device *phydev)
++{
++	return ARRAY_SIZE(dp83867_stat_names);
++}
++
++static void dp83867_get_strings(struct phy_device *phydev, u8 *data)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(dp83867_stat_names); i++)
++		ethtool_puts(&data, dp83867_stat_names[i]);
++}
++
++static void dp83867_get_stats(struct phy_device *phydev,
++			      struct ethtool_stats *stats, u64 *data)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++
++	data[0] = dp83867->mdio_invalid_bmcr;
++	data[1] = dp83867->mdio_invalid_physts;
++}
++
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
+ {
+ 	int val, cnt, enable, count;
+@@ -1364,6 +1562,9 @@
+ 		.soft_reset	= dp83867_phy_reset,
+ 
+ 		.read_status	= dp83867_read_status,
++		.get_sset_count	= dp83867_get_sset_count,
++		.get_strings	= dp83867_get_strings,
++		.get_stats	= dp83867_get_stats,
+ 		.get_tunable	= dp83867_get_tunable,
+ 		.set_tunable	= dp83867_set_tunable,
+ 

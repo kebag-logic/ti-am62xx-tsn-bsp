@@ -50,14 +50,23 @@ Do not change link settings while collecting register evidence. Capture PAUSE co
 
 PAUSE uses EtherType `0x8808`, opcode `0x0001`. Priority flow control uses opcode `0x0101`; neither is enabled by this release.
 
-## Link drops on a polled PHY
+## Bad reads on a polled PHY
 
-The DP83867 has no interrupt on either board, so the kernel polls it once a second. On the AM62x the kernel drives the MDIO bus itself, bit by bit, and a read the PHY does not answer returns `0xffff`.
+The DP83867 has no interrupt on either board, so the kernel polls it once a second.
 
-The kernel's generic code takes such a BMCR read for an autonegotiation restart, and so for a link going down. One bad read took the port down until the next poll: every stream stopped for a second and started again, and the controller counted a `LINK_DOWN`.
+On the AM62x the kernel drives the MDIO bus bit by bit. A read the PHY does not answer returns `0xffff`.
 
-The DP83867 driver now reports a link that was up as down only when a second read, made at once, agrees (ethcap patch 0048).
+In BMCR, `0xffff` has the autonegotiation restart bit set. The kernel's generic code takes that for a link going down, until the next poll.
 
-- A real loss is still reported at the same poll: after a failure, autonegotiation keeps the link down for `break_link_timer`, at least 1.2 s (IEEE 802.3 clause 28), so the second read sees it down too.
-- A drop that the second read does not confirm keeps the link up. It is counted in `ethtool --phy-statistics eth0` (`link_down_unconfirmed`), which reads no PHY register, and logged as `a link drop read once was not read again`.
+Such a drop stops every stream on the port for a second, and the controller counts a `LINK_DOWN`.
+
+A 4.0.4-rc2 soak on the PocketBeagle 2 had five such drops. A bad BMCR read is the suspected cause; no MDIO trace was taken.
+
+The DP83867 driver now reads BMCR or PHYSTS once more when a read shows a value the PHY never returns (ethcap patch 0048).
+
+- A valid second read is used. A BMCR that is not valid twice reads as a link going down, as before.
+- BMSR is never read again. Its link bit latches low, and a second read could hide a real drop.
+- An MDIO error on any read is handled as before.
+- Each value that is not valid is counted in `ethtool --phy-statistics eth0` (`mdio_invalid_bmcr`, `mdio_invalid_physts`), which reads no PHY register.
+- Each is logged, rate limited, with the register and both values read.
 - A count that keeps rising points at the MDIO wiring (MDC/MDIO on the cap's header pins), not at the Ethernet link.

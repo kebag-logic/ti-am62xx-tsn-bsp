@@ -16,7 +16,7 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - Both boards run at a fixed 1.25 GHz. The SK-AM62B-P1 ran at up to 1.4 GHz before.
 - Binding or unbinding a stream under traffic can no longer crash the Ethernet driver on a frame the DMA had to cut short.
 - The kernel can poll on chosen idle CPUs only (`idle_poll_cpus`). A CPU that runs one busy real-time task is no longer interrupted for interrupt randomness, nor kept ticking by the scheduler.
-- One bad read of the Ethernet PHY no longer takes the link down for a second. Before, every stream on the port stopped and the USB capture went silent for that second. A real link loss is reported as fast as before. `ethtool --phy-statistics eth0` counts the reads it did not take for a drop (`link_down_unconfirmed`) ([link policy](docs/link-policy.md#link-drops-on-a-polled-phy)).
+- An Ethernet PHY read showing a value the PHY never returns is read once more. Such a read could take the link down for a second ([link policy](docs/link-policy.md#bad-reads-on-a-polled-phy)).
 
 ### Audio and streams
 
