@@ -145,7 +145,14 @@ static bool wedged;                     // the PHY answers no MDIO read: each re
 static int wedge_clears;                // a reset pulse ends the wedge after this many polls (0: at once; -1: never)
 static int wedge_left;                  // polls left until the wedge ends, after a pulse
 static int relink_at;                   // the poll the link is back at, after a reset or an autonegotiation restart
-static int pulses, inits, anegs, restarts, init_fails;
+static int pulses, inits, anegs, restarts, init_fails, setup_calls;
+static bool configured;                 // set up as at attach; a reset pulse puts the PHY back on its reset values
+static int phy_id2;                     // the silicon's PHYIDR2
+static int relapse_polls;               // after a pulse, the PHY answers one read, then is silent this many polls
+static int relapse_reads;
+static int rewedge_after;               // after each set-up, the PHY is silent again this many polls later (0: no)
+static int rewedge_at;
+static int step_ms;                     // time from one poll to the next (phylib: 1000; ethtool -r: 0)
 #define HZ 250
 static unsigned long jiffies = (unsigned long)(-300 * HZ);    // as the kernel starts it: wraps 5 minutes in
 static enum { MAC_COUNTS, MAC_NO_COUNT, MAC_BEGIN_FAILS, MAC_DETACHED } mac_kind;
@@ -279,7 +286,7 @@ static const struct ethtool_ops mac_ops = {
 static const struct ethtool_ops mac_ops_no_count = { .begin = mac_begin, .complete = mac_complete };
 static struct net_device mac;
 
-static int phy_read(struct phy_device *p, u32 r)
+static int phy_read_model(struct phy_device *p, u32 r)
 {
 	(void)p;
 	reads[r]++;
@@ -313,7 +320,7 @@ static int phy_read(struct phy_device *p, u32 r)
 	case MII_STAT1000:
 		return wire_up && !forced ? 0x3c00 : 0;
 	case MII_PHYSID2:
-		return 0xa231;
+		return phy_id2;
 	case MII_LPA:
 		return wire_up && !forced ? 0xc1e1 : 0;
 	case PHYSTS:
@@ -325,6 +332,17 @@ static int phy_read(struct phy_device *p, u32 r)
 	default:
 		return 0;
 	}
+}
+
+static int phy_read(struct phy_device *p, u32 r)
+{
+	int v = phy_read_model(p, r);
+
+	if (relapse_reads && !--relapse_reads) {
+		wedged = true;
+		wedge_left = relapse_polls;
+	}
+	return v;
 }
 
 static bool phy_polling_mode(struct phy_device *p) { return p->irq == PHY_POLL; }
@@ -380,28 +398,55 @@ static void phy_device_reset(struct phy_device *p, int value)
 		return;
 	}
 	pulses++;
+	configured = false;
 	relink();
 	if (wedged && wedge_clears >= 0) {
 		wedge_left = wedge_clears;
 		wedged = wedge_left > 0;
+		if (!wedged && relapse_polls) {
+			relapse_reads = 1;
+		}
 	}
 }
-// nothing is written to a PHY that does not answer
+static int phy_init_hw(struct phy_device *p);   // after the driver: it clears the driver's wedge state
+static int phy_config_aneg(struct phy_device *p) { (void)p; assert(inits); anegs++; return 0; }
+static int genphy_restart_aneg(struct phy_device *p) { (void)p; assert(anegs); restarts++; relink(); return 0; }
+static bool phy_interface_is_rgmii(struct phy_device *p) { (void)p; return true; }
+// RGMIIDCTL: the cap's delays (RX 1.75 ns, TX 2.00 ns) once set up, the reset value (2.00 ns both) before
+static int phy_read_mmd(struct phy_device *p, int devad, u32 r)
+{
+	(void)p;
+	assert(devad == 0x1f && r == 0x0086);
+	return wedged ? 0xffff : configured ? 0x0076 : 0x0077;
+}
+
+#include "dp83867-mdio-extracted.inc"
+
+static struct dp83867_private priv;
+
+// phylib's attach path: soft reset, then config_init, which clears the wedge state; its writes reach an answering PHY
+// only. setup_calls counts the calls, inits those that returned 0.
 static int phy_init_hw(struct phy_device *p)
 {
 	(void)p;
-	assert(!wedged);
+	setup_calls++;
 	if (init_fails > 0) {
 		init_fails--;
 		return -EIO;
 	}
+#ifdef HAVE_WEDGE
+	priv.wedge_polls = 0;
+	priv.wedge_setup_pending = false;
+#endif
+	if (!wedged) {
+		configured = true;
+		if (rewedge_after) {
+			rewedge_at = cur_poll + rewedge_after;
+		}
+	}
 	inits++;
 	return 0;
 }
-static int phy_config_aneg(struct phy_device *p) { (void)p; assert(!wedged && inits); anegs++; return 0; }
-static int genphy_restart_aneg(struct phy_device *p) { (void)p; assert(!wedged && anegs); restarts++; relink(); return 0; }
-
-#include "dp83867-mdio-extracted.inc"
 
 #ifndef HAVE_STATS
 static void dp83867_get_stats(struct phy_device *p, struct ethtool_stats *s, u64 *data)
@@ -419,7 +464,6 @@ static void dp83867_get_stats(struct phy_device *p, struct ethtool_stats *s, u64
 #endif
 
 // ---- the scenarios ---------------------------------------------------------------------------------------------
-static struct dp83867_private priv;
 static struct phy_device phy;
 static const char *scenario, *tag;
 
@@ -427,6 +471,8 @@ static const char *scenario, *tag;
 static void start(int irq, bool force, int speed)
 {
 	memset(&priv, 0, sizeof priv);
+	priv.rx_id_delay = 6;
+	priv.tx_id_delay = 7;
 	memset(&phy, 0, sizeof phy);
 	phy.priv = &priv;
 	phy.phy_id = 0x2000a231;
@@ -448,7 +494,11 @@ static void start(int irq, bool force, int speed)
 	wedge_clears = 0;
 	wedge_left = 0;
 	relink_at = 0;
-	pulses = inits = anegs = restarts = init_fails = 0;
+	pulses = inits = anegs = restarts = init_fails = setup_calls = 0;
+	configured = true;
+	phy_id2 = 0xa231;
+	relapse_polls = relapse_reads = rewedge_after = rewedge_at = 0;
+	step_ms = 1000;
 	phy.state = PHY_NOLINK;
 	error_rc = 0;
 	ups = downs = 0;
@@ -457,12 +507,16 @@ static void start(int irq, bool force, int speed)
 	ups = downs = warnings = 0;
 }
 
-// one poll, and the error work it triggers; then its line
-static void step(const char *label)
+// one poll, and the error work it triggers
+static void poll_once(void)
 {
 	memset(reads, 0, sizeof reads);
 	cur_poll++;
-	jiffies += HZ;
+	jiffies += step_ms * HZ / 1000;
+	if (rewedge_at && cur_poll == rewedge_at) {
+		wedged = true;
+		rewedge_at = 0;
+	}
 	if (wedge_left > 0 && --wedge_left == 0) {
 		wedged = false;
 	}
@@ -480,17 +534,23 @@ static void step(const char *label)
 		assert(w == PHY_STATE_WORK_SUSPEND);
 	}
 	window_events();
+}
+
+// one poll, then its line
+static void step(const char *label)
+{
+	poll_once();
 	u64 st[12] = {0};
 	dp83867_get_stats(&phy, NULL, st);
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
 	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d|r_physid2=%d|checks=%llu|late=%llu|early=%llu|no_answer=%llu"
-	       "|other=%llu|read_ns_min=%llu|mac_duplex=%d|resets=%llu|pulses=%d|inits=%d|restarts=%d|wedged=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
+	       "|other=%llu|read_ns_min=%llu|mac_duplex=%d|resets=%llu|pulses=%d|inits=%d|restarts=%d|wedged=%d|configured=%d|setups=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
 	       phy.link, downs, ups, carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
 	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
 	       st[2], st[3], waited, reads[MII_PHYSID2], st[4], st[5], st[6], st[7], st[8], st[9], mac_duplex,
-	       st[11], pulses, inits, restarts, wedged);
+	       st[11], pulses, inits, restarts, wedged, configured, setup_calls);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -750,6 +810,27 @@ static void scenarios(void)
 	up(); has_reset = false; wedged = true; for (int n = 0; n < 40; ++n) { step("poll"); }
 	RESET("wedge over by itself after 2 polls");
 	up(); wedged = true; step("poll"); step("poll"); wedged = false; for (int n = 0; n < 4; ++n) { step("poll"); }
+	RESET("wedge, the PHY back 5 polls after the pulse, linked on its reset values, PHYIDR2 misread once");
+	up(); wedged = true; wedge_clears = 5; for (int n = 0; n < 7; ++n) { step("poll"); }
+	inject(MII_PHYSID2, 1, 0x4463); for (int n = 0; n < 6; ++n) { step("poll"); }
+	RESET("wedge, a PHY revision with PHYIDR2 0xa232");
+	up(); phy_id2 = 0xa232; wedged = true; for (int n = 0; n < 8; ++n) { step("poll"); }
+	RESET("wedge, the PHY answers one read after the pulse, then is silent 2 polls");
+	up(); wedged = true; relapse_polls = 2; for (int n = 0; n < 10; ++n) { step("poll"); }
+	RESET("wedge, the set-up after the reset never takes");
+	up(); wedged = true; init_fails = 1000; for (int n = 0; n < 200; ++n) { step("poll"); }
+	RESET("wedge, three polls inside one second (ethtool -r)");
+	up(); wedged = true; step("poll"); step_ms = 0; step("ethtool -r"); step("ethtool -r"); step_ms = 1000;
+	for (int n = 0; n < 6; ++n) { step("poll"); }
+	RESET("PHYSTS and PHYIDR2 0xffff at 3 polls running, BMCR and BMSR answering, link up");
+	up(); for (int n = 0; n < 3; ++n) { inject(PHYSTS, 1, 0xffff); inject(MII_PHYSID2, 1, 0xffff); step("poll"); }
+	step("poll");
+	RESET("dead PHY, one day");
+	up(); wedged = true; wedge_clears = -1; for (int n = 1; n < 86400; ++n) { poll_once(); } step("one day");
+	RESET("dead PHY, no reset line (SK), one hour");
+	up(); has_reset = false; wedged = true; for (int n = 1; n < 3600; ++n) { poll_once(); } step("one hour");
+	RESET("PHY silent again 5 polls after each set-up, one hour");
+	up(); rewedge_after = 5; wedged = true; for (int n = 1; n < 3600; ++n) { poll_once(); } step("one hour");
 	RESET("PHYIDR2 0xffff at 5 polls running, PHYSTS answering");
 	up(); for (int n = 0; n < 5; ++n) { inject(MII_PHYSID2, 1, 0xffff); step("poll"); }
 	RESET("PHYSTS and PHYIDR2 0xffff at 2 polls running");
