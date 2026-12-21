@@ -18,6 +18,7 @@
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef unsigned long long u64;
 #define BIT(n) (1UL << (n))
 #define GENMASK(h, l) (((~0UL) << (l)) & (~0UL >> (8 * sizeof(long) - 1 - (h))))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))

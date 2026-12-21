@@ -71,6 +71,9 @@
 #   0046  a receive the RX channel's teardown cut short given back to its buffer's owner: an AF_XDP bind or unbind
 #         under traffic could panic in the flow's NAPI
 #   0047  idle_poll_cpus, a CPU list written at run time: those CPUs poll while idle instead of waiting in WFI
+#   0048  DP83867 polled: a link drop is reported only when a second read agrees, so one missed MDIO read (0xffff,
+#         davinci_mdio's manual mode) no longer takes the port down for a second; counted in the PHY statistics
+#         (link_down_unconfirmed; validation/pb2-tsn/test-dp83867-link-confirm.py)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

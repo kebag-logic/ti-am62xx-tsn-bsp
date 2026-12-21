@@ -65,6 +65,7 @@ python3 validation/pb2-tsn/test-cpsw-rx-port.py "$PATCHED_KERNEL"
 python3 validation/pb2-tsn/test-cpsw-rx-cut.py "$PATCHED_KERNEL"
 python3 validation/pb2-tsn/test-pmic-irq-ack.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/pmic-irq-ack"
 python3 validation/pb2-tsn/test-sk-phy-int-output.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/sk-phy-int-output"
+python3 validation/pb2-tsn/test-dp83867-link-confirm.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-link-confirm"
 sh validation/pb2-tsn/test-bridge-identify.sh
 python3 validation/pb2-tsn/test-management.py
 python3 validation/pb2-tsn/test-prio-bpf.py

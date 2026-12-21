@@ -49,3 +49,15 @@ Run `avb-link.sh check` with carrier to collect the partner registers as well.
 Do not change link settings while collecting register evidence. Capture PAUSE counters before and after traffic when validating a peer.
 
 PAUSE uses EtherType `0x8808`, opcode `0x0001`. Priority flow control uses opcode `0x0101`; neither is enabled by this release.
+
+## Link drops on a polled PHY
+
+The DP83867 has no interrupt on either board, so the kernel polls it once a second. On the AM62x the kernel drives the MDIO bus itself, bit by bit, and a read the PHY does not answer returns `0xffff`.
+
+The kernel's generic code takes such a BMCR read for an autonegotiation restart, and so for a link going down. One bad read took the port down until the next poll: every stream stopped for a second and started again, and the controller counted a `LINK_DOWN`.
+
+The DP83867 driver now reports a link that was up as down only when a second read, made at once, agrees (ethcap patch 0048).
+
+- A real loss is still reported at the same poll: after a failure, autonegotiation keeps the link down for `break_link_timer`, at least 1.2 s (IEEE 802.3 clause 28), so the second read sees it down too.
+- A drop that the second read does not confirm keeps the link up. It is counted in `ethtool --phy-statistics eth0` (`link_down_unconfirmed`), which reads no PHY register, and logged as `a link drop read once was not read again`.
+- A count that keeps rising points at the MDIO wiring (MDC/MDIO on the cap's header pins), not at the Ethernet link.
