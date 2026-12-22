@@ -118,7 +118,7 @@ static struct {
 	.listener = true,
 	.crf = true,
 	.crf_out = true,
-	.in_flight_ns = 500000,
+	.in_flight_ns = 1000000,
 	.queue_ns = 500000,
 	.jack_port = -1,
 	.jack_queue_ns = 4000000,
@@ -281,7 +281,7 @@ static void usage(FILE *to)
 		"              (talker,listener,crf,crfout)\n"
 		"  -t LIST     channels of each AAF output, in order (-c: one output)\n"
 		"  -l LIST     channels of each AAF input, in order (-c: one input)\n"
-		"  -R NS       the USB IN requests already filled, for the playout (500000: 4 x 125 us)\n"
+		"  -R NS       the USB IN requests already filled, for the playout (1000000: 8 x 125 us)\n"
 		"  -Q NS       frames the playout keeps queued beyond them (500000)\n"
 		"  -J NS       no input writes a frame the playout takes within this (default one frame,\n"
 		"              20833: a frame that lands before its presentation time is played)\n"

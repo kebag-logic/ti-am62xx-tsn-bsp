@@ -154,6 +154,10 @@ tree() {
 	thread 15 backlog_napi/0 0 1 20 9
 	thread 11020 milan-talker 1 1 70 4349248 11016
 	thread 11023 milan-listener 2 1 69 4986590 11016
+	# the USB device controller's interrupt as pin and usbprio leave it
+	thread 1395 irq/291-dwc3 1 1 68 9
+	thread 1396 irq/291-s-dwc3 1 1 67 9
+	mkdir -p "$T/proc/irq/291" && echo 1 > "$T/proc/irq/291/effective_affinity_list"
 	irqs 18 3 2 5 7 9 4 7229058 6800229 10722752
 	# milan-napi as the kernel with the TX NAPI ID patch answers
 	{
@@ -928,6 +932,38 @@ if run readback && ! grep -q unresolved "$T/out"; then
 	ok "readback, flexptpd at 60: exit 0"
 else
 	bad "readback, flexptpd at 60: output: $(out)"
+fi
+# the USB device controller's threads: a "usb" row each, the threaded half off
+# its priority and the interrupt off its CPU unresolved
+if grep -q '^usb irq/291-s-dwc3 pid 1396 policy 1 prio 67 cpu 1' "$T/out"; then
+	ok "readback: a usb row for irq/291-s-dwc3 at SCHED_FIFO 67 on CPU 1"
+else
+	bad "readback, the usb rows: output: $(out)"
+fi
+"$T/chrt" -f -p 50 1396
+echo 0 > "$T/proc/irq/291/effective_affinity_list"
+if ! run readback && grep -q "^unresolved: usbprio: irq/291-s-dwc3 (pid 1396) reads back policy/priority '1 50', not SCHED_FIFO 67" "$T/out" &&
+	grep -q "^unresolved: usbprio: interrupt 291 (dwc3) effective on CPU '0', not 1" "$T/out" &&
+	grep -q "^unresolved: usbprio: refused" "$T/out"; then
+	ok "readback, the controller's threaded half at 50 and its interrupt on CPU 0: unresolved, exit 1"
+else
+	bad "readback, the controller's threads off: output: $(out)"
+fi
+"$T/chrt" -f -p 67 1396
+echo 1 > "$T/proc/irq/291/effective_affinity_list"
+sed -i 's/^Cpus_allowed_list:.*/Cpus_allowed_list:\t0-3/' "$T/proc/1396/status"
+if ! run readback && grep -q "^unresolved: usbprio: irq/291-s-dwc3 (pid 1396) allowed on CPUs '0-3', not 1 alone" "$T/out"; then
+	ok "readback, the threaded half still allowed on CPUs 0-3: unresolved, exit 1"
+else
+	bad "readback, an allowed list off: output: $(out)"
+fi
+sed -i 's/^Cpus_allowed_list:.*/Cpus_allowed_list:\t1/' "$T/proc/1396/status"
+sed -i '/dwc3$/d' "$T/proc/interrupts"
+if ! run readback && grep -q "^unresolved: usbprio: usb0 is up but no interrupt matches 'dwc3'" "$T/out" &&
+	grep -q "^unresolved: usbprio: missing" "$T/out"; then
+	ok "readback, usb0 up and no controller interrupt: missing, unresolved, exit 1"
+else
+	bad "readback, no controller interrupt: output: $(out)"
 fi
 # gPTP at 55 by avb.env and by the thread, MRP at 58: the layout does not hold
 tree 1

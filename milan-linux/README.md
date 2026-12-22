@@ -9,7 +9,7 @@ end station**.
 | `milan-ctrld` | the Milan control plane: milan-fpga's Mark II control-plane firmware ([milan-fpga#665](https://github.com/kebag-logic/milan-fpga/issues/665)), unchanged, on a soft fabric: ADP, ACMP, MAAP and AECP with its saved state | #8, #13, #29 |
 | `milan-mediad` | the media plane: the AAF talkers and the CRF talker fed by the UAC2 gadget, on the media clock; the AAF listeners that feed the gadget back through one playout; the CRF input; and the servos that steer the USB host | #10, #11, #12 |
 | `milan-napi` | which kernel thread serves each queue of an interface (the netdev netlink family), for `avb-irq.sh` | |
-| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes | #8 |
+| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes, and the kernel's count of USB audio requests that missed their interval (`usb_in_missed`, `usb_out_missed`) | #8 |
 | `milan-bridge.sh` | starts and stops them; `S95avb` runs it for `AVB_STACK=native` | #8 |
 | `milan-gptp-watch` | judges gPTP from the wire, whichever daemon runs it: the PHC's offset from the grandmaster, from the board's hardware receive time of each Sync and the time its Follow_Up carries | #4 |
 
@@ -357,26 +357,30 @@ gadget's hands.
 
 The gadget holds it for a fixed time before the host sees it: the IN
 requests already filled (`-R`, `TDM8_REQ_NUMBER` × 125 us, normally
-500 us) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
+1 ms with 8 requests, 750 us with 6) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
 normally 500 us). So a frame with presentation time *T* reaches the
-host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1 ms.
+host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
 
 ### The fixed USB latency (for integrators)
 
 * The presentation time is met at the playout, not at the USB host.
   IEEE 1722-2016 4.3.3 puts the media interface's conversion outside the
   listener's buffer; the USB leg is that conversion.
-* Every frame reaches the host the same time after its presentation
-  time: `-R` + `-Q`, 1000 us with the defaults. `milan-dp` shows it as
-  `playout_usb_latency_ns`.
-* It is the same at every start, relock and media clock restart. The
-  host model measured it constant within half a USB microframe
-  (±62.5 us), the phase of the 125 us IN packets.
+* While the playout runs, a frame is due in the host's USB IN packet a
+  configured time after its presentation time: `-R` + `-Q`, 1500 us
+  with the defaults. `milan-dp` shows it as `playout_usb_latency_ns`.
+* It is a steady-state target at the USB, without the host's own
+  buffering. 8 IN requests add 500 us over the earlier four, 6 add 250 us.
+* Each start, relock and media clock restart places the playout at the
+  same target. The host model measured it constant within half a USB
+  microframe (±62.5 us), the phase of the 125 us IN packets.
+* Frames lost in a stall or before a placement are silence, not played
+  later. The playout is placed again 100 ms after a failure.
 * The USB port is therefore not sample-aligned with other listeners of
-  the same stream: it is 1 ms later. A host that needs alignment
+  the same stream: it is 1.5 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
 * This is why the presentation time offset can go down to the protocol's
-  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1 ms of the gadget is
+  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1.5 ms of the gadget is
   no longer taken from it.
 * The talker side and the CRF input are unchanged.
 

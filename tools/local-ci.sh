@@ -77,6 +77,9 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -I"$PATCHED_KERNEL/drivers/usb/gadget/func
 "$CI_OUTPUT_DIR/test-uac-diag"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_pace.c -o "$CI_OUTPUT_DIR/test_pace"
 "$CI_OUTPUT_DIR/test_pace"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
+    milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
+"$CI_OUTPUT_DIR/test_usb_missed"
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"

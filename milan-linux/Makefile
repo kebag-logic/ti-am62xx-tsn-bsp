@@ -82,7 +82,7 @@ MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
 	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o)
+DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o usb_missed.o)
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -169,7 +169,7 @@ check-milan-roundtrip: all
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 
-check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
+check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
 		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
@@ -181,6 +181,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_listener_lock
 	$(O)/test_xsk
 	$(O)/test_pace
+	$(O)/test_usb_missed
 	$(O)/test_talker_fifo
 	$(O)/test_cushion
 	$(O)/test_rtc_poll_order
@@ -242,6 +243,10 @@ $(O)/test_xsk: tests/test_xsk.c src/xsk.c src/xsk.h
 $(O)/test_pace: tests/test_pace.c src/pace.c src/pace.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_pace.c
+
+$(O)/test_usb_missed: tests/test_usb_missed.c src/usb_missed.c src/usb_missed.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_usb_missed.c src/usb_missed.c
 
 $(O)/test_talker_fifo: tests/test_talker_fifo.c src/talker_fifo.c src/talker_fifo.h
 	@mkdir -p $(O)

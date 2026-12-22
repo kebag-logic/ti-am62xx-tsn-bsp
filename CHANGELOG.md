@@ -6,6 +6,12 @@ Hosts see USB device revision 40.04 (`0x4004`).
 
 Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps) once, because the entity model changes ([updating](docs/avb-loopback.md#updating-to-404)).
 
+A `local.env` that sets the USB controller's interrupt priorities needs one of these: 68 and 67 (the default), 62 and 61, or both at 67 or at 68.
+
+An empty `AVB_USB_IRQ_PRIO_S` is one below `AVB_USB_IRQ_PRIO`, and `AVB_USB_IRQ_PRIO=0` keeps the kernel's priorities.
+
+Another pair, such as an earlier 50, is refused: said on the console and in the system log, the threads left as they are. The AVB stack still runs.
+
 ### Kernel
 
 - The kernel is Linux 7.3, up from 7.1: `uname -r` reads `7.3.0-tdm8-pb2-rt`.
@@ -40,6 +46,23 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - The entity models are `0x024B4C4250420205` and `0x024B4C534B000105`. The first 4.0.4 release candidate's four-port models also reset to defaults on update.
 - A journal of a 24-channel model is no longer imported. milan-ctrld names it in a warning and leaves it as it is, as other models' journals.
 - The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.
+- The board queues 8 USB IN requests, up from 4. A late refill then has about 875 us before the host polls an empty interval, up from 375 us.
+- So audio is due at the USB host 500 us later: 1.5 ms after its presentation time, up from 1.0 ms (`playout_usb_latency_ns` in `milan-dp`).
+- 6 IN requests are supported too, 250 us over four: `TDM8_REQ_NUMBER=6` in `etc/avb/local.env` on the persistent partition, then a reboot.
+- These are configured steady-state times at the USB, without the host's own buffering.
+- `AVB_USB_IN_FLIGHT_NS` is empty: `milan-bridge.sh` takes the gadget's own IN time. A value that differs is passed on and logged at start.
+- The SK-AM62B-P1's jack is about 2.5 ms behind the USB capture, 2.75 ms with 6 IN requests. OUT stays at 16 requests.
+- `usb_in_missed` and `usb_out_missed` in `milan-dp` count the USB audio requests that missed their interval, in every image ([media diagnostics](docs/media-diagnostics.md#missed-usb-packets-in-every-image)).
+- They are in the gadget card's sysfs directory too, and the kernel logs them at most every 10 s. They do not count empty packets one for one.
+- The USB controller's interrupt threads are now at 68 and 67, up from 62 and 61, set by `AVB_USB_IRQ_PRIO` and `AVB_USB_IRQ_PRIO_S` ([traffic priority](docs/traffic-priority.md#queue-layout)).
+- They stay below the playout (69) on CPU 1. The USB network's transmit on CPU 0 can now borrow 67 while it holds the controller's lock.
+- It then runs ahead of gPTP's NAPI threads (64, 66) for the length of that hold.
+- On the board, a real-time task at 65 on CPU 1, in bursts once a second, held the threads at 62 and 61 off.
+- From 0.3 ms bursts on, IN packets then went out empty. At 68 and 67 such a task no longer delays the threads.
+- With 6 IN requests at 68 and 67, bursts up to 0.6 ms lost nothing.
+- At 1 ms bursts, one 250 us hole in 4 minutes fit a stall also seen without the task.
+- A refused pair, or one the threads do not take, is said on the console and in the system log. `avb-irq.sh readback` then fails.
+- The AVB stack still runs and the slot is still marked good. `/run/avb/usbprio` reads `refused`, or `set` when the threads took the pair.
 
 ### Clocks and address allocation
 
@@ -84,6 +107,13 @@ Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps
 - The guides are shorter and checked against the code, with a new [audio debugging guide](docs/developer/audio-debug.md).
 - Each pull request needs a signed local CI run at its head ([continuous integration](docs/developer/ci.md#local-ci-mandatory)).
 - The CI checks also run under `act` on a host without the AppArmor setting, or with a read-only folder around the checkout.
+
+### Known issues
+
+- Before 4.0.4, on a loaded board, the USB capture lost 12 to 36 frames at a time: the host polled, and no IN request was queued in time.
+- The rarer stalls of the USB controller's threads that no load on CPU 1 explains have no known cause. 8 IN requests cover 875 us of one.
+- Once, in an interrupted loaded run of 23 minutes, a received stream skipped a sequence number and 6 frames played silent.
+- `listener1_seq_mismatch` in `milan-dp` counted it. Where that PDU was lost is open.
 
 ## 4.0.3
 

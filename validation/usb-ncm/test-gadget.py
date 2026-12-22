@@ -389,9 +389,9 @@ def main():
     # 32 x 32: the stream-port loopback is no USB channel
     for attr, value in dict(p_chmask="0", c_chmask="0", p_channels="32", c_channels="32", p_srate="48000",
                             c_srate="48000", p_ssize="4", c_ssize="4",
-                            p_hs_bint="1", c_hs_bint="1", req_number="4").items():
+                            p_hs_bint="1", c_hs_bint="1", req_number="8").items():
         assert files["functions/uac2.0/" + attr] == value, attr
-    # the host -> board endpoint queues 2 ms of requests, the board -> host one stays at 500 us
+    # the host -> board endpoint queues 2 ms of requests, the board -> host one 1 ms
     assert files.get("functions/uac2.0/c_req_number") == "16", files.get("functions/uac2.0/c_req_number")
     # the board -> host terminal a line input (0x0603), so Windows does not make it a
     # microphone; host -> board keeps f_uac2's default Speaker
