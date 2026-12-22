@@ -13,9 +13,11 @@ at boot), config_init arms the pin: MICR 0; CFG3 INT_OE, read back; ISR
 read and the line deasserted; CFG3 FORCE_INTERRUPT, the line asserted;
 cleared, deasserted; MICR enables the link events, read back. Only these
 constants are written, and a value read back is only compared with the
-one written. A failed arm leaves MICR 0 and the pin a released output,
-and the PHY polled every second until the next config_init. The soft
-reset makes the pin an output again first, whatever its line reads.
+one written. A failed arm writes MICR 0 and CFG3 INT_OE back, each read
+back, 3 tries: the pin a masked, released output, or an error naming the
+register that did not read back. Either way the PHY is polled every
+second until the next config_init. The soft reset makes the pin an
+output again first, whatever its line reads.
 
 With the pin armed, autonegotiation on and the link up, phylib polls
 every 250 ms and each poll reads the line first. Deasserted, and less
@@ -52,7 +54,9 @@ ti,int-pwdn-output. Only a GPIO controller not probed yet defers the
 probe. With the pin, Wake-on-LAN is refused: MICR is the pin's.
 
 ethtool --phy-statistics counts: int_poll_state (0 not in use, 1 armed,
-2 not armed), int_polls_skipped, int_polls_event, int_polls_safety,
+2 not armed, 3 not armed and the pin's state not known: a register not
+read back, or the reset line pulsed and the PHY not set up since),
+int_polls_skipped, int_polls_event, int_polls_safety,
 int_polls_unconfirmed (full polls that kept the link up without
 confirming it), int_missed_changes, int_full_runs (runs of 8 full polls),
 int_arm_failures, int_isr_invalid (an ISR value with a reserved bit) and
@@ -77,7 +81,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  
  /* RGMIICTL bits */
  #define DP83867_RGMII_EN			BIT(7)
-@@ -234,6 +237,21 @@
+@@ -234,6 +237,22 @@
  	bool wedge_setup_pending;	/* reset, not set up again yet */
  	unsigned int wedge_setup_tries;	/* set-ups since the reset that did not take */
  	unsigned long wedge_setup_next;	/* no set-up before this, after a few */
@@ -85,6 +89,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
 +	/* kebag-logic,int-poll-gpios (dp83867_int_poll_read_status) */
 +	struct gpio_desc *int_gpio;	/* the pin's line; NULL: not in use */
 +	bool int_armed;			/* the last arm passed, no reset since */
++	bool int_released;		/* a failed arm left MICR 0, CFG3 as in A2 */
 +	unsigned long int_next_full;	/* no poll skipped from this jiffy on */
 +	unsigned int int_full_run;	/* event and safety polls running */
 +	u64 int_polls_skipped;		/* polls with no MDIO */
@@ -99,7 +104,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  };
  
  /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
-@@ -319,6 +337,7 @@
+@@ -319,6 +338,7 @@
  static int dp83867_set_wol(struct phy_device *phydev,
  			   struct ethtool_wolinfo *wol)
  {
@@ -107,7 +112,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  	struct net_device *ndev = phydev->attached_dev;
  	u16 val_rxcfg, val_micr;
  	const u8 *mac;
-@@ -327,6 +346,9 @@
+@@ -327,6 +347,9 @@
  	if (dp83867_int_output_polled(phydev))
  		return wol->wolopts ? -EOPNOTSUPP :
  		       phy_write(phydev, MII_DP83867_MICR, 0);
@@ -117,7 +122,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  
  	val_rxcfg = phy_read_mmd(phydev, DP83867_DEVADDR, DP83867_RXFCFG);
  	val_micr = phy_read(phydev, MII_DP83867_MICR);
-@@ -390,11 +412,12 @@
+@@ -390,11 +413,12 @@
  static void dp83867_get_wol(struct phy_device *phydev,
  			    struct ethtool_wolinfo *wol)
  {
@@ -131,7 +136,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  		return;
  
  	wol->supported = (WAKE_UCAST | WAKE_BCAST | WAKE_MAGIC |
-@@ -436,8 +459,15 @@
+@@ -436,8 +460,15 @@
  
  static int dp83867_config_intr(struct phy_device *phydev)
  {
@@ -147,7 +152,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  	if (phydev->interrupts == PHY_INTERRUPT_ENABLED) {
  		err = dp83867_ack_interrupt(phydev);
  		if (err)
-@@ -1029,6 +1059,7 @@
+@@ -1029,6 +1060,7 @@
  	int status = phy_read(phydev, MII_DP83867_PHYSTS);
  	int ret, id;
  
@@ -155,7 +160,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  	ret = phy_polling_mode(phydev) ?
  	      dp83867_genphy_read_status(phydev, status) :
  	      genphy_read_status(phydev);
-@@ -1080,6 +1111,332 @@
+@@ -1080,6 +1112,370 @@
  	return 0;
  }
  
@@ -204,14 +209,41 @@ int_mode_mismatch (links taken down for the PHY's mode).
 +	       phydev->state == PHY_RUNNING && phydev->link;
 +}
 +
-+/* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not */
++/* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
++ * armed, the pin a masked, released output (read back), 3 not armed, the
++ * pin's state not known: a failed arm whose MICR or CFG3 did not read back,
++ * or the reset line pulsed (dp83867_mdio_wedge) and the PHY not set up since
++ */
 +static u64 dp83867_int_poll_state(struct phy_device *phydev)
 +{
 +	struct dp83867_private *dp83867 = phydev->priv;
 +
 +	if (!dp83867->int_gpio)
 +		return 0;
-+	return dp83867->int_armed ? 1 : 2;
++	if (dp83867->wedge_setup_pending)
++		return 3;
++	if (dp83867->int_armed)
++		return 1;
++	return dp83867->int_released ? 2 : 3;
++}
++
++/* After a failed arm step: MICR 0, then CFG3 as in A2 through the writer,
++ * each read back, 3 tries. NULL when both read back: the pin is a masked,
++ * released output. Else the registers that did not.
++ */
++static const char *dp83867_int_poll_release(struct phy_device *phydev)
++{
++	int tries, micr = -EIO;
++	bool cfg3;
++
++	for (tries = 0; tries < 3 && micr != 0; tries++) {
++		if (!phy_write(phydev, MII_DP83867_MICR, 0))
++			micr = phy_read(phydev, MII_DP83867_MICR);
++	}
++	cfg3 = !dp83867_int_output_set(phydev, DP83867_INT_POLL_CFG3);
++	if (!micr)
++		return cfg3 ? NULL : "CFG3";
++	return cfg3 ? "MICR" : "MICR and CFG3";
 +}
 +
 +/* Arm the pin, in config_init, in place of its plain CFG3 write:
@@ -226,22 +258,29 @@ int_mode_mismatch (links taken down for the PHY's mode).
 + * 3 to 5 prove at every arm that the line is this PHY's pin, at the polarity
 + * the device tree gives. An event after 3 stays latched in ISR and pulls the
 + * pin once 6 enables it. Only constants are written, and a value read back is
-+ * only compared with the one written. On a failure, MICR 0 and CFG3 as in 2:
-+ * the pin a masked, released output, not armed until the next config_init.
++ * only compared with the one written. On a failure, MICR 0 and CFG3 as in 2,
++ * each read back (dp83867_int_poll_release): the pin a masked, released
++ * output, or a log line naming the register that did not read back. Either
++ * way not armed until the next config_init, every poll full, a second apart.
 + */
 +static void dp83867_int_poll_arm(struct phy_device *phydev)
 +{
 +	struct dp83867_private *dp83867 = phydev->priv;
 +	struct gpio_desc *pin = dp83867->int_gpio;
 +	int tries, micr = -EIO;
-+	const char *why;
++	const char *why, *held;
 +
 +	dp83867->int_armed = false;
++	dp83867->int_released = false;
 +
-+	why = "MICR or CFG3 not written";
-+	if (phy_write(phydev, MII_DP83867_MICR, 0) ||
-+	    dp83867_int_output_set(phydev, DP83867_INT_POLL_CFG3) ||
-+	    phy_read(phydev, MII_DP83867_ISR) < 0)
++	why = "MICR not written";
++	if (phy_write(phydev, MII_DP83867_MICR, 0))
++		goto fail;
++	why = "CFG3 not confirmed";
++	if (dp83867_int_output_set(phydev, DP83867_INT_POLL_CFG3))
++		goto fail;
++	why = "ISR not read";
++	if (phy_read(phydev, MII_DP83867_ISR) < 0)
 +		goto fail;
 +	why = "asserted with no source enabled";
 +	if (gpiod_get_value_cansleep(pin))
@@ -275,11 +314,15 @@ int_mode_mismatch (links taken down for the PHY's mode).
 +	return;
 +
 +fail:
-+	phy_write(phydev, MII_DP83867_MICR, 0);
-+	dp83867_int_output_set(phydev, DP83867_INT_POLL_CFG3);
++	held = dp83867_int_poll_release(phydev);
++	dp83867->int_released = !held;
 +	dp83867->int_arm_failures++;
-+	phydev_warn(phydev, "INT/PWDN pin not armed: %s: polled every second\n",
-+		    why);
++	if (held)
++		phydev_err(phydev, "INT/PWDN pin not armed: %s; %s not read back, the pin may not be a masked, released output: polled every second\n",
++			   why, held);
++	else
++		phydev_warn(phydev, "INT/PWDN pin not armed: %s; masked and released: polled every second\n",
++			    why);
 +}
 +
 +/* The kind of this poll of a PHY in use. A gated poll reads the line:
@@ -488,7 +531,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  /* ethtool --phy-statistics: kept by the driver, read without an MDIO access */
  static const char * const dp83867_stat_names[] = {
  	"mdio_invalid_bmcr_seen",
-@@ -1094,6 +1451,16 @@
+@@ -1094,6 +1490,16 @@
  	"mdio_read_ns_min",
  	"mdio_read_ns_max",
  	"mdio_wedge_resets",
@@ -505,7 +548,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1126,6 +1493,16 @@
+@@ -1126,6 +1532,16 @@
  	data[9] = dp83867->mdio_read_ns_min;
  	data[10] = dp83867->mdio_read_ns_max;
  	data[11] = dp83867->mdio_wedge_resets;
@@ -522,7 +565,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  }
  
  static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
-@@ -1482,6 +1859,8 @@
+@@ -1482,6 +1898,8 @@
  	phydev->priv = dp83867;
  
  	ret = dp83867_of_init(phydev);
@@ -531,7 +574,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  	if (!ret && of_property_read_bool(phydev->mdio.dev.of_node, "kebag-logic,boot-training"))
  		ret = dp83867_boot_train(phydev);
  	/* ti,int-pwdn-output: a failed early training must not unbind this
-@@ -1637,6 +2016,8 @@
+@@ -1637,6 +2055,8 @@
  					     DP83867_CFG3_ROBUST_AUTO_MDIX);
  		if (ret)
  			return ret;
@@ -540,7 +583,7 @@ int_mode_mismatch (links taken down for the PHY's mode).
  	} else {
  		val = phy_read(phydev, DP83867_CFG3);
  		/* Enable Interrupt output INT_OE in CFG3 register */
-@@ -1731,6 +2112,14 @@
+@@ -1731,6 +2151,15 @@
  
  	usleep_range(10, 20);
  
@@ -549,13 +592,14 @@ int_mode_mismatch (links taken down for the PHY's mode).
 +	 * an output first, whatever its line reads; config_init arms it.
 +	 */
 +	dp->int_armed = false;
++	dp->int_released = false;
 +	if (dp->int_gpio)
 +		dp83867_int_output_set(phydev, DP83867_CFG3_INT_OE);
 +
  	/* The reset makes INT/PWDN a power-down input again (CFG3 INT_OE 0).
  	 * Where the pin shares a line that another device can hold low, make
  	 * it an output first, then clear the power-down the line latched.
-@@ -1993,7 +2382,8 @@
+@@ -1993,7 +2422,8 @@
  		.config_aneg	= dp83867_config_aneg,
  		.soft_reset	= dp83867_phy_reset,
  
