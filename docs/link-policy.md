@@ -276,15 +276,15 @@ The SK-AM62B-P1 keeps nominal drive. Its MDIO bus is the board's own, with anoth
 
 The bench used a PocketBeagle 2 with the cap, under the soak load, at 1.25 GHz and a maximum zone near 84 C.
 
-A reader asked for PHYIDR2 200 times a second, for 900 s per arm.
+A reader asked for PHYIDR2 200 times a second, for 900 s per arm. Nominal and slow arms alternated, on the same image.
 
-Each arm changed one pad register, written by hand and set back after the arm:
+A slow or fast arm wrote the MDC pad register by hand after boot and set it back after the arm. A nominal arm changed nothing.
 
-| Arm | MDC pad | Wrong reads | Per million |
+| Arms | MDC pad | Wrong reads | Per million |
 |---|---|---|---|
-| Nominal (two arms) | 0x00010000 | 329 in 360000 | 914 |
-| Slow | 0x00090000 | 0 in 180000 | 0 |
-| Fast (another image, own baseline 1028) | 0x00110000 | 257 in 180000 | 1428 |
+| Nominal, three | 0x00010000 | 485 in 540000 | 898 |
+| Slow, three | 0x00090000 | 0 in 540000 | 0 |
+| Fast, one (another image, own baseline 1028) | 0x00110000 | 257 in 180000 | 1428 |
 
 At nominal drive, the wrong reads were of three kinds:
 
@@ -292,11 +292,24 @@ At nominal drive, the wrong reads were of three kinds:
 - 0xffff: the frame not taken;
 - another register's value: mostly BMSR one bit late, read for PHYIDR2. Registers 1 and 3 are one address bit apart.
 
-Slow drive removed all three kinds. The chance of that by luck at the nominal rate is about 2e-58.
+Slow drive removed all three kinds.
+
+If slow drive changed nothing, each wrong read would be as likely to fall in a slow arm as in a nominal one.
+
+Taking the reads as independent, the chance that all 485 fell in nominal arms is 2^-485, about 1e-146.
 
 Fast drive was worse overall, by 1.39 times. It gave fewer late bits, but more 0xffff and more wrong registers.
 
-An MDIO pull-up and the partner balls' output disable changed the rate no more than two nominal arms differ.
+An MDIO pull-up gave 656 per million, and the partner balls' output disable 617. No nominal arm followed them, so drift cannot be told from an effect: no clear effect.
+
+Then the soak ran one hour with slow drive set the whole time, against a soak at nominal drive on the same set-up:
+
+| Over the soak | Slow, 60 min | Nominal, 22.5 min |
+|---|---|---|
+| `mdio_check` wrong reads | 0 in 3722 | 1 in 1320 |
+| `mdio_invalid_bmcr_seen` | 0 | 2 |
+| PHYSTS and RECR sampled 10 times a second, wrong | 0 in 36401 | 10 in 13916 (719 per million) |
+| `mdio_wedge_resets`, link drops | 0, 0 | 0, 0 |
 
 #### The reading
 
@@ -318,7 +331,7 @@ Whether an extra edge caused the PHY that stopped answering is not known. The re
 - On the board: `validation/pb2-tsn/board-linkpol-check.sh`, check 4, reads the pad register with `devmem 0x000f4160 32`. It must read 0x00090000.
 - The mdio_check counters above should stay at or near 0 under load.
 
-A longer bench run, with slow drive set for a whole soak, is under way. Result: not in yet.
+Every bench arm and the soak wrote the pad by hand after boot. On a board booted with this device tree, check 4 shows that the tree set it.
 
 ## A PHY that stops answering
 

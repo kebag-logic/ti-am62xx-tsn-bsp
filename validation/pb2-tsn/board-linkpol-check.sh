@@ -76,7 +76,7 @@ else
 	bad "3. S95avb does not run avb-link.sh check"
 fi
 
-# 4. the MDC pad (docs/link-policy.md, "MDIO timing at the pins")
+# 4. the MDC pad (docs/link-policy.md, "The MDC pad's drive strength")
 MDC_PAD=0x000f4160
 MDC_WORD=0x00090000
 # the word given for pad 0x160 in a pinctrl-single,pins file: big-endian (offset, value) pairs

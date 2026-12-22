@@ -96,10 +96,11 @@
  * = 1).  The MDC net has no termination and runs through two SoC balls, the
  * header and the cap.  At nominal drive, under load and at ~84 C, about 900
  * in a million PHYIDR2 reads came back wrong on the bench: one bit late, all
- * ones, or another register's value.  Slow drive gave none in 180000 reads,
- * and fast drive gave more than nominal.  That fits ring-back on the MDC edge,
- * seen by the PHY as one MDC edge too many.  No scope trace shows it
- * (docs/link-policy.md, "MDIO timing at the pins").
+ * ones, or another register's value.  Slow drive gave none in 540000 reads
+ * over three arms, and none in an hour of soak; fast drive gave more than
+ * nominal.  That fits ring-back on the MDC edge, seen by the PHY as one MDC
+ * edge too many.  No scope trace shows it (docs/link-policy.md, "The MDC
+ * pad's drive strength").
  */
 
 #include <dt-bindings/net/ti-dp83867.h>
