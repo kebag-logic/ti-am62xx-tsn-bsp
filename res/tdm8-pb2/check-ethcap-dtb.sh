@@ -32,6 +32,23 @@ if [ "${2:-0}" = 1 ]; then
 		fail "the PMIC lacks ti,power-button: SW5's interrupts would have no consumer"
 elif fdtget "$dtb" "$phy" ti,int-pwdn-output >/dev/null 2>&1; then
 	fail "$phy has ti,int-pwdn-output, which is for the SK only"
+else
+	# The cap's MDC pad (0x160) at slow drive, the group used by the MDIO
+	# node (docs/link-policy.md, "MDIO timing at the pins").
+	pins=/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins
+	mdio=/bus@f0000/ethernet@8000000/mdio@f00
+	[ "$(fdtget -t u "$dtb" "$mdio" pinctrl-0 2>/dev/null)" = "$(fdtget -t u "$dtb" "$pins" phandle 2>/dev/null)" ] ||
+		fail "$mdio does not use $pins"
+	pad_word() { # pad_word PAD OFFSET VALUE...: the value given for PAD
+		pad=$1
+		shift
+		while [ $# -ge 2 ]; do
+			[ "$1" = "$pad" ] && { echo "$2"; return; }
+			shift 2
+		done
+	}
+	mdc=$(pad_word 160 $(fdtget -t x "$dtb" "$pins" pinctrl-single,pins 2>/dev/null))
+	[ "$mdc" = 90000 ] || fail "MDC pad 0x160 is ${mdc:+0x}${mdc:-missing}, expected 0x90000 (slow drive)"
 fi
 # Strict TX DMA priority from probe (docs/traffic-priority.md): four channels.
 cpsw=/bus@f0000/ethernet@8000000

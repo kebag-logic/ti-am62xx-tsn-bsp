@@ -28,7 +28,10 @@ cpsw = '/bus@f0000/ethernet@8000000'
 strict = ['ti,tx-dma-strict-priority', 'ti,host-port-fixed-priority', 'ti,tx-dma-channels', 'tx-dma-channels=8',
           'ti,dma-bus-priority-levels', 'ti,rx-dma-bus-priority', 'rx-dma-bus-priority=0']
 # the security accelerator enabled again: a packet DMA TX channel in class A's bin
-variants = [None, 'eee-broken-100tx', 'eee-broken-1000t', 'compatible', 'wrong-node'] + strict + ['crypto-okay']
+# the MDC pad back at nominal drive (docs/link-policy.md, "MDIO timing at the pins")
+mdio_pins = '/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins'
+variants = [None, 'eee-broken-100tx', 'eee-broken-1000t', 'compatible', 'wrong-node'] + strict + ['crypto-okay',
+                                                                                               'mdc-nominal']
 for missing in variants:
     case = work / (missing or 'good').replace(',', '-')
     case.mkdir()
@@ -37,6 +40,9 @@ for missing in variants:
     if missing == 'wrong-node':
         subprocess.run(['fdtput', '-d', str(dtb), node, 'eee-broken-100tx'], check=True)
         subprocess.run(['fdtput', str(dtb), '/', 'eee-broken-100tx'], check=True)
+    elif missing == 'mdc-nominal':
+        subprocess.run(['fdtput', '-t', 'x', str(dtb), mdio_pins, 'pinctrl-single,pins',
+                        '160', '10000', '15c', '54000', '1b0', '10007'], check=True)
     elif missing == 'crypto-okay':
         subprocess.run(['fdtput', '-t', 's', str(dtb), '/bus@f0000/crypto@40900000', 'status', 'okay'], check=True)
     elif missing == 'rx-dma-bus-priority=0':
@@ -100,4 +106,4 @@ mke2fs() {{ touch {q(str(packaged))}; }}
         if packaged.exists() != (missing is None) or (missing is None and result.returncode):
             failures.append(f'{action} overlay: {missing or "good"}')
 assert not failures, failures
-print('PASS compiled DTB properties, PHY identity, strict TX DMA properties, DMA bus levels, security accelerator disabled, input and final overlay gates')
+print('PASS compiled DTB properties, PHY identity, strict TX DMA properties, DMA bus levels, security accelerator disabled, MDC pad at slow drive, input and final overlay gates')
