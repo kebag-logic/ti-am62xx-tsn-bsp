@@ -9,7 +9,7 @@ end station**.
 | `milan-ctrld` | the Milan control plane: milan-fpga's Mark II control-plane firmware ([milan-fpga#665](https://github.com/kebag-logic/milan-fpga/issues/665)), unchanged, on a soft fabric: ADP, ACMP, MAAP and AECP with its saved state | #8, #13, #29 |
 | `milan-mediad` | the media plane: the AAF talkers and the CRF talker fed by the UAC2 gadget, on the media clock; the AAF listeners that feed the gadget back through one playout; the CRF input; and the servos that steer the USB host | #10, #11, #12 |
 | `milan-napi` | which kernel thread serves each queue of an interface (the netdev netlink family), for `avb-irq.sh` | |
-| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes | #8 |
+| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes, and the kernel's count of USB audio requests that missed their interval (`usb_in_missed`, `usb_out_missed`) | #8 |
 | `milan-bridge.sh` | starts and stops them; `S95avb` runs it for `AVB_STACK=native` | #8 |
 | `milan-gptp-watch` | judges gPTP from the wire, whichever daemon runs it: the PHC's offset from the grandmaster, from the board's hardware receive time of each Sync and the time its Follow_Up carries | #4 |
 

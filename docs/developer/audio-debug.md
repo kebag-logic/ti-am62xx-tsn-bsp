@@ -66,6 +66,8 @@ USB OUT feeds board capture and the Talker. Board playback feeds USB IN. The hos
 
 The [UAC2 patches](../../res/tdm8-pb2/uac2-patches) expose one module parameter, `diagnostics`. Completion counters live in debugfs. See [glitch checks](#where-is-a-glitch).
 
+Missed USB packets are counted in every image: `usb_in_missed` and `usb_out_missed` in `milan-dp` and in the gadget card's sysfs directory. See [media diagnostics](../media-diagnostics.md#missed-usb-packets-in-every-image).
+
 ## What does the stream map look like?
 
 | Command | Example output | Normal | Investigate |
@@ -79,8 +81,10 @@ See [controller readback](#controller-readback-on-an-isolated-network) for both 
 
 ## Where is a glitch?
 
-First compare `listener_seq_mismatch`, `listener_late_timestamp`, `talker_late`, `talker_send_errors` and `playout_underruns` in `milan-dp`.
+First compare `listener_seq_mismatch`, `listener_late_timestamp`, `talker_late`, `talker_send_errors`, `playout_underruns` and `usb_in_missed` in `milan-dp`.
 A sequence mismatch can mean reordering. A late timestamp alone does not prove a dropped sample.
+
+A growing `usb_in_missed` is a USB IN request that missed its interval: queued late, or the host skipped that interval. Check the host's own record to tell which.
 
 | Board command | Example output | Normal | Investigate |
 |---|---|---|---|
