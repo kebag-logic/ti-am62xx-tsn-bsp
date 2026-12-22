@@ -22,21 +22,23 @@
 #
 # usbprio
 #   The USB device controller's interrupt threads (AVB_USB_IRQ_PRIO_MATCH,
-#   dwc3) at SCHED_FIFO AVB_USB_IRQ_PRIO (62), its threaded half
-#   (irq/<n>-s-<name>) at AVB_USB_IRQ_PRIO_S (empty: one below). Each takes
-#   the controller's lock for every event, and the gadget's network transmit
-#   (usb0: ssh from the host) takes it too, from CPU 0. Priority inheritance
-#   lends a holder only the waiter's priority: at the kernel's 50 a holder on
-#   CPU 0 stayed behind eth0's NAPI threads (59) and flexptpd (60) while the
-#   isochronous audio requests ran out. 62 lifts it above them and stays
-#   below the playout (one below AVB_MEDIAD_PRIO: 69) beside the controller
-#   on AVB_USB_IRQ_CPU.
+#   dwc3) at SCHED_FIFO AVB_USB_IRQ_PRIO (68), its threaded half
+#   (irq/<n>-s-<name>) at AVB_USB_IRQ_PRIO_S (empty: one below, 67). The
+#   threaded half takes the controller's lock for every event, and the
+#   gadget's network transmit (usb0: ssh from the host) takes it too, from
+#   CPU 0. Priority inheritance lends a holder only the waiter's priority: at
+#   the kernel's 50 a holder on CPU 0 stayed behind eth0's NAPI threads (59)
+#   and flexptpd (60) while the isochronous audio requests ran out. 62 lifted
+#   it above them and still left the requests short on the board under load;
+#   68 and 67 lift it over gPTP's NAPI threads (64, 66) too, and stay below
+#   the playout (one below AVB_MEDIAD_PRIO: 69) beside the controller on
+#   AVB_USB_IRQ_CPU.
 #   Accepted: the threaded half at most the primary, the primary below the
 #   playout, and either 62 and 61 or a threaded half above 66 (CPU 0's gPTP
 #   threads are at 64 and 66, so a lock holder lent it runs ahead of them
-#   rather than beside them): 62/61 and 68/67 with the shipped 70. With
-#   AVB_MEDIAD_PRIO=0 (the media threads time-shared) no pair keeps the
-#   playout first, and every pair is refused. AVB_USB_IRQ_PRIO=0 is the
+#   rather than beside them): 68/67, 67/67, 68/68 and 62/61 with the shipped
+#   70. With AVB_MEDIAD_PRIO=0 (the media threads time-shared) no pair keeps
+#   the playout first, and every pair is refused. AVB_USB_IRQ_PRIO=0 is the
 #   opt-out: the kernel's priorities, recorded "kernel".
 #   Fail-soft: the result never stops the AVB stack. It is judged after the
 #   change, in procfs: each matching interrupt effective on AVB_USB_IRQ_CPU,
@@ -274,7 +276,7 @@ if [ -n "${AVB_LOOPS:-}" ]; then
 fi
 USB_NET=${AVB_USB_NET:-usb0}
 USB_NET_CPU=${AVB_USB_NET_CPU:-0}
-USB_PRIO=${AVB_USB_IRQ_PRIO:-62}
+USB_PRIO=${AVB_USB_IRQ_PRIO:-68}
 # the threaded half: empty for one below the primary (a primary that is no
 # plain number, a leading zero included, is refused by usbprio, so nothing is
 # computed from it: ash would read 068 as octal and stop the whole script)

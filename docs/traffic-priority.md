@@ -53,12 +53,14 @@ CPU service priorities:
 - Every class's NAPI threads on CPU 0 have priorities no other class has.
 - With the loops, class A's two RX threads share 68.
 - The media application uses 70/69.
-- The USB device controller's interrupt threads use 62 and 61 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
+- The USB device controller's interrupt threads use 68 and 67 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
   - They are outside the traffic classes above. The threaded half completes every USB request at one priority: the audio IN refill, the audio OUT, and NCM's best-effort transfers.
   - The gadget's network transmit takes the controller's lock from CPU 0. Priority inheritance lends that holder the waiting thread's priority until it releases the lock.
-  - At 62 and 61, as 4.0.3 ships them, that is above `flexptpd` (60, gPTP's daemon) and MRP's threads.
-  - It is under gPTP's NAPI threads (64, 66) and class A (68).
-  - So best-effort work on CPU 0 can run ahead of `flexptpd` while it holds the lock: an exception to the order above, for the length of that hold.
+  - The threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
+  - That is above `flexptpd` (60, gPTP's daemon), MRP's threads and gPTP's NAPI threads (64, 66), and under class A (68).
+  - So best-effort work on CPU 0 can run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
+  - At 62 and 61, as 4.0.3 ships them, a real-time task at 65 on CPU 1 held the threads off on the board.
+  - In bursts of 0.3 ms and longer, IN packets then went out empty.
   - The lock is released around each completion callback and taken again to queue the next request.
   - How long a CPU 0 holder keeps it is not measured, and no bound is claimed.
   - NCM sends at most one transfer each way at a time, within 50 Mbit/s each way.
@@ -66,8 +68,8 @@ CPU service priorities:
 - `avb-irq.sh usbprio` accepts a threaded half at most the primary, and a primary below the playout.
   - The pair must also be 62 and 61, or have a threaded half above 66, over gPTP's NAPI threads.
   - `AVB_USB_IRQ_PRIO_S` empty, as shipped, is one below the primary: `AVB_USB_IRQ_PRIO=68` alone gives 68 and 67.
-  - 68 and 67 are the other pair. A holder that borrows them also runs ahead of gPTP's NAPI threads.
-  - A lower `AVB_MEDIAD_PRIO` refuses 62 and 61 too, once the playout would not be above them. With 0, every pair is refused.
+  - 62 and 61 are the other pair. A holder that borrows them stays under gPTP's NAPI threads.
+  - A lower `AVB_MEDIAD_PRIO` refuses a pair once the playout would not be above it: below 70, 68 and 67. With 0, every pair is refused.
   - `AVB_USB_IRQ_PRIO=0` keeps the kernel's priorities. This opt-out is recorded as `kernel`.
   - At 71 and 70, above the playout, the empty USB packets stopped on the board.
   - But the playout then ran short about every 3 s, about 100 ms of silence each time.

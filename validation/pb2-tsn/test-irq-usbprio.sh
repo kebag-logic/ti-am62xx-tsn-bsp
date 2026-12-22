@@ -7,7 +7,8 @@
 # chrt that records each call and writes the policy and priority it set into
 # the thread's stat, as the kernel shows them; logger and sleep record too:
 #   - the USB device controller's interrupt threads (irq/291-dwc3,
-#     irq/291-s-dwc3, as on the board) at SCHED_FIFO 62 and 61, the host
+#     irq/291-s-dwc3, as on the board) at SCHED_FIFO 68 and 67 (the script's
+#     own default, without AVB_USB_IRQ_PRIO), the host
 #     controller's (irq/292-xhci-hcd:usb1) and every other thread left alone,
 #     judged, "set" recorded; "pin" does it too, with the interrupt on
 #     AVB_USB_IRQ_CPU;
@@ -20,7 +21,7 @@
 #     (the rc5 form) gives the threaded half one below: 68 is 68/67, 50 is
 #     refused, said with the rule and the playout's priority; a leading zero
 #     (068, 08: octal to ash) is refused, and pin still places the relay; a
-#     lower media priority refuses 62/61 too, and
+#     lower media priority refuses 68/67 and 62/61 too, and
 #     AVB_MEDIAD_PRIO=0 every pair;
 #   - a refused chrt, a missing threaded half, a priority that does not read
 #     back, the interrupt effective on another CPU, a thread still allowed
@@ -28,7 +29,8 @@
 #     the system log, usbprio exits 1, and pin (fail-soft) exits 0; a
 #     priority-only usbprio after a refused placement stays refused; once the
 #     cause is gone, "set";
-#   - the shipped avb.env's pair is an accepted one.
+#   - the shipped avb.env's pair is an accepted one, and the script's own
+#     default.
 #
 # usage: test-irq-usbprio.sh [path to avb-irq.sh]
 # Exit 0 = pass, 1 = fail.
@@ -105,17 +107,17 @@ env_with avb0 AVB_USB_IRQ_PRIO=0
 LOG=$T/chrt.log
 
 tree
-if run "$T/avb.env" usbprio && [ "$(cat "$LOG")" = "$(printf '%s\n' '-f -p 62 1395' '-f -p 61 1396')" ] &&
+if run "$T/avb.env" usbprio && [ "$(cat "$LOG")" = "$(printf '%s\n' '-f -p 68 1395' '-f -p 67 1396')" ] &&
 	[ "$(state)" = set ] && [ ! -s "$T/syslog" ]; then
-	ok "usbprio: irq/291-dwc3 at SCHED_FIFO 62, irq/291-s-dwc3 at 61, judged, nothing else; set, nothing said"
+	ok "usbprio: irq/291-dwc3 at SCHED_FIFO 68, irq/291-s-dwc3 at 67, judged, nothing else; set, nothing said"
 else
 	bad "usbprio: exit $?, state $(state), chrt calls: $(tr '\n' ';' < "$LOG") output: $(tr '\n' ' ' < "$T/out")"
 fi
 
 tree
-if run "$T/avb.env" pin && grep -qx -- '-f -p 62 1395' "$LOG" && grep -qx -- '-f -p 61 1396' "$LOG" &&
+if run "$T/avb.env" pin && grep -qx -- '-f -p 68 1395' "$LOG" && grep -qx -- '-f -p 67 1396' "$LOG" &&
 	[ "$(wc -l < "$LOG")" = 2 ] && [ "$(cat "$T/proc/irq/291/smp_affinity_list")" = 3 ] && [ "$(state)" = set ]; then
-	ok "pin: the controller's interrupt on CPU 3 and its threads at 62 and 61; set"
+	ok "pin: the controller's interrupt on CPU 3 and its threads at 68 and 67; set"
 else
 	bad "pin: state $(state), chrt calls: $(tr '\n' ';' < "$LOG") affinity $(cat "$T/proc/irq/291/smp_affinity_list") output: $(tr '\n' ' ' < "$T/out")"
 fi
@@ -170,6 +172,7 @@ if run "$T/pair.env" pin && [ "$(state)" = refused ] && [ ! -s "$LOG" ] && loud 
 else
 	bad "AVB_USB_IRQ_PRIO=50 through pin: state $(state), output: $(tr '\n' ' ' < "$T/out")"
 fi
+
 env_with pair AVB_USB_IRQ_PRIO=068
 tree
 if run "$T/pair.env" pin && [ "$(state)" = refused ] && grep -q 'not plain numbers' "$T/syslog"; then
@@ -178,16 +181,17 @@ else
 	bad "AVB_USB_IRQ_PRIO=068 through pin: exit $?, state $(state), output: $(tr '\n' ' ' < "$T/out")"
 fi
 
-# a lower media priority: the playout's ceiling holds for the default pair too
-for m in "61 refused" "63 refused" "64 set" "0 refused"; do
+# a lower media priority: the playout's ceiling holds for every pair, the
+# default 68/67 and 62/61 alike; "-" for the default pair
+for m in "69 - refused" "70 - set" "61 62 refused" "63 62 refused" "64 62 set" "0 - refused"; do
 	set -- $m
-	env_with media "AVB_MEDIAD_PRIO=$1"
+	if [ "$2" = - ]; then env_with media "AVB_MEDIAD_PRIO=$1"; else env_with media "AVB_MEDIAD_PRIO=$1" "AVB_USB_IRQ_PRIO=$2"; fi
 	tree
 	run "$T/media.env" usbprio
-	if [ "$(state)" = "$2" ] && { [ "$2" = set ] || { [ ! -s "$LOG" ] && loud; }; }; then
-		ok "AVB_MEDIAD_PRIO=$1 (the playout at $(($1 - 1))): 62/61 $2"
+	if [ "$(state)" = "$3" ] && { [ "$3" = set ] || { [ ! -s "$LOG" ] && loud; }; }; then
+		ok "AVB_MEDIAD_PRIO=$1 (the playout at $(($1 - 1))): $([ "$2" = - ] && echo 68/67 || echo 62/61) $3"
 	else
-		bad "AVB_MEDIAD_PRIO=$1: want $2, state $(state), output: $(tr '\n' ' ' < "$T/out")"
+		bad "AVB_MEDIAD_PRIO=$1, AVB_USB_IRQ_PRIO $2: want $3, state $(state), output: $(tr '\n' ' ' < "$T/out")"
 	fi
 done
 grep -q 'time-shared' "$T/out" && ok "AVB_MEDIAD_PRIO=0: the reason said (the media threads time-shared)" ||
@@ -196,7 +200,7 @@ grep -q 'time-shared' "$T/out" && ok "AVB_MEDIAD_PRIO=0: the reason said (the me
 tree
 if ! CHRT_REFUSE=1396 run "$T/avb.env" usbprio && [ "$(state)" = refused ] && loud &&
 	tree && CHRT_REFUSE=1396 run "$T/avb.env" pin && [ "$(state)" = refused ] && loud; then
-	ok "the threaded half refuses SCHED_FIFO 61: usbprio exits 1, pin 0 (fail-soft); refused and said"
+	ok "the threaded half refuses SCHED_FIFO 67: usbprio exits 1, pin 0 (fail-soft); refused and said"
 else
 	bad "the threaded half refuses: state $(state), output: $(tr '\n' ' ' < "$T/out")"
 fi
@@ -256,6 +260,12 @@ if [ -n "$p" ] && [ -n "$m" ] && run "$T/shipped.env" usbprio && [ "$(state)" = 
 	ok "shipped avb.env: $p and '${s}' ($(sed -n 's/^-f -p \([0-9]*\) 1396$/\1/p' "$LOG")) accepted under milan-playout at $((m - 1))"
 else
 	bad "shipped avb.env: AVB_USB_IRQ_PRIO '$p', AVB_USB_IRQ_PRIO_S '$s', AVB_MEDIAD_PRIO '$m': $(tr '\n' ' ' < "$T/out")"
+fi
+own=$(sed -n 's/^USB_PRIO=\${AVB_USB_IRQ_PRIO:-\([0-9]*\)}$/\1/p' "$IRQ")
+if [ -n "$own" ] && [ "$own" = "$p" ] && [ -z "$s" ]; then
+	ok "the script's own default ($own, the threaded half one below) is the shipped avb.env's"
+else
+	bad "the script's default '$own' against the shipped '$p' and '$s'"
 fi
 
 [ "$FAILS" -eq 0 ] && exit 0 || exit 1

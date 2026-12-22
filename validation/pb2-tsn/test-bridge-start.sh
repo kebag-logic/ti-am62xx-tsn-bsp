@@ -16,9 +16,10 @@
 #   - a milan-ctrld that makes no block still has milan-mediad started, 3 s on;
 #   - milan-mediad's -R: with AVB_USB_IN_FLIGHT_NS empty, the gadget profile's
 #     IN requests (8 x 125 us: 1000000; bInterval 2, 6 x 250 us: 1500000),
-#     750000 without a profile; a value that differs from the profile's is
-#     passed on and said; a bound gadget's own (configfs req_number and
-#     p_hs_bint) before its profile's, an unbound one's not.
+#     1000000 (8 x 125 us, as shipped) without a profile or with numbers out of
+#     range; a value that differs from the profile's is passed on and said; a
+#     bound gadget's own (configfs req_number and p_hs_bint) before its
+#     profile's, an unbound one's not.
 #
 # usage: test-bridge-start.sh [path to milan-bridge.sh]
 # Exit 0 = pass, 1 = fail.
@@ -174,8 +175,8 @@ printf '%s\n' TDM8_REQ_NUMBER=6 TDM8_HS_BINT=2 > "$T/g6b2.env"
 printf '%s\n' TDM8_REQ_NUMBER=6 TDM8_HS_BINT=65 > "$T/gbad.env"
 inflight 1000000 no "AVB_GADGET_ENV=$T/g8.env" AVB_USB_IN_FLIGHT_NS=
 inflight 1500000 no "AVB_GADGET_ENV=$T/g6b2.env"
-inflight 750000 no AVB_USB_IN_FLIGHT_NS=
-inflight 750000 no "AVB_GADGET_ENV=$T/gbad.env"
+inflight 1000000 no AVB_USB_IN_FLIGHT_NS=
+inflight 1000000 no "AVB_GADGET_ENV=$T/gbad.env"
 inflight 750000 yes "AVB_GADGET_ENV=$T/g8.env" AVB_USB_IN_FLIGHT_NS=750000
 # configfs: <gadget> <UDC> <req_number> [p_hs_bint]
 gadget() {

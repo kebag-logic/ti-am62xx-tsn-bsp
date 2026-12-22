@@ -5,7 +5,7 @@
 
 # The shipped USB IN pipeline, said in several places, must be one time:
 #   - the gadget's IN requests (uac2-milan.env TDM8_REQ_NUMBER, one per
-#     TDM8_HS_BINT interval): 6 or 8, the two supported depths (4 let a late
+#     TDM8_HS_BINT interval): 8 or 6, the two supported depths (4 let a late
 #     refill leave the host empty packets on the board), bInterval 1 to 4 in
 #     the arithmetic, 1 in the shipped profile: 32 channels of 4 bytes need
 #     1536 bytes a packet at interval 2, over the 1024 a high-speed
@@ -13,7 +13,7 @@
 #   - what the playout accounts for: avb.env AVB_USB_IN_FLIGHT_NS empty (the
 #     gadget's own, as milan-bridge.sh reads it) or equal to it;
 #   - milan-bridge.sh's and milan-mediad's fallbacks without a profile, and
-#     the drain test's board model: 6 x 125 us;
+#     the drain test's board model: 8 x 125 us, as the profile ships;
 #   - the SK-AM62B-P1's image copies both files without changing these keys.
 # Otherwise every frame reaches the host at another time than milan-dp's
 # playout_usb_latency_ns says.
@@ -43,7 +43,7 @@ gadget=$(in_ns "$req" "$bint")
 if [ -n "$gadget" ] && [ "$bint" = 1 ]; then
 	ok "uac2-milan.env: $req IN requests, bInterval $bint: $gadget ns"
 else
-	bad "uac2-milan.env: TDM8_REQ_NUMBER '$req' (6 or 8), TDM8_HS_BINT '$bint' (1 on the board)"
+	bad "uac2-milan.env: TDM8_REQ_NUMBER '$req' (8 or 6), TDM8_HS_BINT '$bint' (1 on the board)"
 fi
 if [ -z "$flight" ] || [ "$flight" = "$gadget" ]; then
 	ok "avb.env AVB_USB_IN_FLIGHT_NS '${flight}': the gadget's"
@@ -58,15 +58,16 @@ else
 	bad "the range check: 4/1 '$(in_ns 4 1)' 6/65 '$(in_ns 6 65)' 8/1 '$(in_ns 8 1)'"
 fi
 
-# the fallbacks: 6 x 125 us
+# the fallbacks: 8 x 125 us, the profile's own
 bridge=$(sed -n 's/^INFLIGHT=.*:-\([0-9]*\)}}$/\1/p' "$BSP/milan-linux/scripts/milan-bridge.sh")
 mediad=$(sed -n 's/^\t\.in_flight_ns = \([0-9]*\),$/\1/p' "$BSP/milan-linux/src/milan_mediad.c")
-help=$(grep -c '"  -R NS .*(750000: 6 x 125 us)' "$BSP/milan-linux/src/milan_mediad.c")
+help=$(grep -c '"  -R NS .*(1000000: 8 x 125 us)' "$BSP/milan-linux/src/milan_mediad.c")
 drain=$(sed -n 's/^[[:space:]]*\.in_flight_ns = \([0-9]*\),$/\1/p' "$BSP/milan-linux/tests/test_playout_drain.c")
-if [ "$bridge" = 750000 ] && [ "$mediad" = 750000 ] && [ "$help" = 1 ] && [ "$drain" = 750000 ]; then
-	ok "fallbacks: milan-bridge.sh, milan-mediad (and its -R help) and the drain test's model at 750000"
+if [ "$bridge" = 1000000 ] && [ "$mediad" = 1000000 ] && [ "$help" = 1 ] && [ "$drain" = 1000000 ] &&
+	[ "$gadget" = 1000000 ]; then
+	ok "fallbacks: milan-bridge.sh, milan-mediad (and its -R help) and the drain test's model at 1000000, the profile's"
 else
-	bad "fallbacks: milan-bridge.sh '$bridge', milan-mediad '$mediad' (help $help), test_playout_drain '$drain', want 750000"
+	bad "fallbacks: milan-bridge.sh '$bridge', milan-mediad '$mediad' (help $help), test_playout_drain '$drain', the profile '$gadget', want 1000000"
 fi
 
 # the SK-AM62B-P1: its post-build.sh copies both files and changes none of these keys
