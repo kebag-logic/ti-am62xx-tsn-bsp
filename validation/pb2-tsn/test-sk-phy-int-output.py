@@ -12,7 +12,9 @@ Ethernet Cap wires the pin to a GPIO of its own and must not set it.
 
 The SK tree is compiled here with the patched tree's includes and given to the
 build's own gate, check-ethcap-dtb.sh, as is and with the property removed. The
-cap's shipped blob goes through it as is and with the property added. The driver is
+cap's shipped blob goes through it as is and with the property added. The cap's
+blob must name its INT pin's line, GPIO1_13 (kebag-logic,int-poll-gpios, 0054 and
+0055); the SK's must not, its line being shared. The driver is
 read from the tree: the reset makes the pin an output and clears the latched power
 down before anything else, and Wake-on-LAN cannot drive the line. Fixtures are
 retained in WORKDIR.
@@ -90,6 +92,54 @@ rc, err = gate(wrong, '0')
 assert rc != 0 and 'for the SK only' in err, (rc, err)
 print('PASS cap tree: no', prop, '- with it, the build gate fails:', err)
 
+# The cap's INT pin on its own line, read by the driver: GPIO1_13, active low. Not on the SK's shared line.
+poll = 'kebag-logic,int-poll-gpios'
+cells = subprocess.run(['fdtget', '-t', 'u', str(cap), f'{mdio}/ethernet-phy@0', poll],
+                       text=True, capture_output=True, check=True).stdout.split()
+assert len(cells) == 3 and cells[1:] == ['13', '1'], cells
+for name, edit in (('without', ['-d', '{dtb}', f'{mdio}/ethernet-phy@0', poll]),
+                   ('with GPIO 14', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', poll, cells[0], '14', '1']),
+                   ('active high', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', poll, cells[0], '13', '0'])):
+    dtb = work / f'cap-{name.replace(" ", "-")}.dtb'
+    shutil.copyfile(cap, dtb)
+    subprocess.run(['fdtput', *[a.format(dtb=dtb) for a in edit]], check=True)
+    rc, err = gate(dtb, '0')
+    assert rc != 0 and poll in err, (name, rc, err)
+    print(f'PASS cap tree {name} {poll} fails the build gate:', err)
+# The cap's PHY polled, E19 GPIO1_13 an input in the group the CPSW selects, main_uart1 (E19's other mux) off
+park = '/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins'
+words = subprocess.run(['fdtget', '-t', 'x', str(cap), park, 'pinctrl-single,pins'], text=True, capture_output=True,
+                       check=True).stdout.split()
+assert words[words[::2].index('1ac') * 2 + 1] == '54007', words
+e19_mux2 = [w if k % 2 == 0 or words[k - 1] != '1ac' else '54002' for k, w in enumerate(words)]
+cpsw_pins = subprocess.run(['fdtget', '-t', 'u', str(cap), '/bus@f0000/ethernet@8000000', 'pinctrl-0'], text=True,
+                           capture_output=True, check=True).stdout.split()
+for name, edit, why in (
+        ('with interrupts-extended <&main_gpio1 13 IRQ_TYPE_EDGE_FALLING>',
+         ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', 'interrupts-extended', cells[0], '13', '2'],
+         'has interrupts-extended: it must stay polled'),
+        ('with interrupts', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', 'interrupts', '13'],
+         'has interrupts: it must stay polled'),
+        ('with phandle 0', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', poll, '0', '13', '1'], poll),
+        ('with E19 at mux 2', ['-t', 'x', '{dtb}', park, 'pinctrl-single,pins', *e19_mux2],
+         'E19 pad 0x1ac given as: 54002;'),
+        ('without the park group selected', ['-t', 'u', '{dtb}', '/bus@f0000/ethernet@8000000', 'pinctrl-0',
+                                             cpsw_pins[0]], 'does not use ' + park),
+        ('with main_uart1 enabled', ['-t', 's', '{dtb}', '/bus@f0000/serial@2810000', 'status', 'okay'],
+         "E19's other mux) is not disabled")):
+    dtb = work / f'cap-{name.split(" <")[0].replace(" ", "-")}.dtb'
+    shutil.copyfile(cap, dtb)
+    subprocess.run(['fdtput', *[a.format(dtb=dtb) for a in edit]], check=True)
+    rc, err = gate(dtb, '0')
+    assert rc != 0 and why in err, (name, rc, err)
+    print(f'PASS cap tree {name} fails the build gate:', err)
+skpoll = work / 'sk-with-int-poll.dtb'
+shutil.copyfile(sk, skpoll)
+subprocess.run(['fdtput', '-t', 'u', str(skpoll), f'{mdio}/ethernet-phy@1', poll, '1', '13', '1'], check=True)
+rc, err = gate(skpoll, '1')
+assert rc != 0 and 'for the cap only' in err, (rc, err)
+print(f'PASS SK tree with {poll} fails the build gate:', err)
+
 
 def body(text, head):
     i = text.index(head)
@@ -102,17 +152,23 @@ assert re.search(r'->int_output = of_property_read_bool\(of_node, "ti,int-pwdn-o
 reset = body(drv, 'static int dp83867_phy_reset(struct phy_device *phydev)\n{')
 sw = reset.index('DP83867_SW_RESET')
 cond = reset.index('if (dp->int_output)')
-oe = reset.index('dp83867_int_output_set(phydev, DP83867_CFG3_INT_OE)')
+oe = reset.index('dp83867_int_output_set(phydev, DP83867_CFG3_INT_OE)', cond)
 pdown = reset.index('dp83867_int_output_powerup(phydev)')
 assert sw < cond < oe < pdown < reset.index('DP83867_PHYCTRL') < reset.index('DP83867_SW_RESTART'), \
     'INT_OE and the power-down clear must follow the reset, before the rest of it'
+# with 0055, the cap's pin (kebag-logic,int-poll-gpios) is made an output first: INT_OE only, no BMCR access
+if '\tstruct gpio_desc *int_gpio;' in drv:
+    pin = reset.index('\tif (dp->int_gpio)\n\t\tdp83867_int_output_set(phydev, DP83867_CFG3_INT_OE);\n')
+    assert sw < pin < cond, 'the INT pin of 0055 must be made an output right after the reset'
 print('PASS dp83867: after SW_RESET, INT_OE is set and BMCR power-down cleared, first')
 
 # dp83867_boot_train (ethcap 0038) starts training at probe through this reset;
 # config_init writes CFG3 from known bits, never from a read; MICR stays 0 when polled.
 assert 'ret = dp83867_phy_reset(phydev);' in body(drv, 'static int dp83867_boot_train(')
 init = body(drv, 'static int dp83867_config_init(')
-branch = re.search(r'\tif \(dp83867->int_output\) \{\n(.*?)\n\t\} else \{\n\t\tval = phy_read\(phydev, DP83867_CFG3\);',
+# (0055 puts the INT pin's arm between the two, when the cap's line is named)
+branch = re.search(r'\tif \(dp83867->int_output\) \{\n(.*?)\n\t\} else (?:if \(dp83867->int_gpio\) \{\n'
+                   r'\t\tdp83867_int_poll_arm\(phydev\);\n\t\} else )?\{\n\t\tval = phy_read\(phydev, DP83867_CFG3\);',
                    init, re.S)
 assert branch and 'dp83867_int_output_set(phydev, DP83867_CFG3_INT_OE |' in branch[1] \
     and 'DP83867_CFG3_ROBUST_AUTO_MDIX' in branch[1] and 'phy_read' not in branch[1], \
@@ -135,6 +191,8 @@ for name in helpers:
         parts.append(body(drv, head[0]))
         if name == 'dp83867_int_output_set':
             parts.insert(0, '#define HAVE_INT_OUTPUT_SET 1')
+if '\tstruct gpio_desc *int_gpio;' in drv:
+    parts.insert(0, '#define HAVE_INT_POLL 1')
 for head in ('static int dp83867_set_wol(', 'static void dp83867_get_wol(',
              'static int dp83867_phy_reset(struct phy_device *phydev)\n{',
              'static int dp83867_boot_train(', 'static int dp83867_probe('):
@@ -146,8 +204,12 @@ subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Werror', '-
                 str(Path(__file__).with_name('dp83867-int-output-harness.c'))], check=True)
 subprocess.run([str(exe)], check=True)
 print('PASS dp83867: INT/PWDN an output and the PHY powered up despite missed reads; '
-      'the line never driven; Wake-on-LAN neither offered nor accepted')
+      'the line never driven; Wake-on-LAN neither offered nor accepted, nor with kebag-logic,int-poll-gpios')
 
 binding = (kernel / 'Documentation/devicetree/bindings/net/ti,dp83867.yaml').read_text()
 assert re.search(r'^  ti,int-pwdn-output:\n    type: boolean$', binding, re.M), 'no binding for ti,int-pwdn-output'
 print('PASS binding: ti,dp83867.yaml describes', prop)
+assert re.search(r'^  kebag-logic,int-poll-gpios:\n    maxItems: 1$', binding, re.M), f'no binding for {poll}'
+assert ('  - if:\n      required:\n        - kebag-logic,int-poll-gpios\n    then:\n      properties:\n'
+        '        interrupts: false\n        ti,int-pwdn-output: false\n') in binding, f'{poll} not exclusive'
+print('PASS binding: ti,dp83867.yaml describes', poll, 'and refuses it with interrupts or', prop)

@@ -163,12 +163,20 @@ static bool of_property_read_bool(const void *node, const char *name)
 }
 static bool of_int_output;            // the tree's ti,int-pwdn-output, for dp83867_of_init
 static int dp83867_of_init(struct phy_device *p);
+static int dp83867_int_poll_probe(struct phy_device *p);
 
 #include "dp83867-extracted.inc"
 
 static int dp83867_of_init(struct phy_device *p)
 {
 	((struct dp83867_private *)p->priv)->int_output = of_int_output;
+	return 0;
+}
+
+// the INT pin's own GPIO line (kebag-logic,int-poll-gpios, ethcap 0055): a cap's, never the SK's
+static int dp83867_int_poll_probe(struct phy_device *p)
+{
+	(void)p;
 	return 0;
 }
 
@@ -316,5 +324,25 @@ int main(void)
 	wol.wolopts = WAKE_UCAST;
 	assert(dp83867_set_wol(&phy, &wol) == 0 && (reg[MICR] & BIT(3)));
 	puts("PASS without the property: INT/PWDN stays a power-down input, Wake-on-LAN as before");
+
+#ifdef HAVE_INT_POLL
+	// with kebag-logic,int-poll-gpios: MICR is the pin's, Wake-on-LAN neither offered nor accepted, MICR untouched
+	start(false, false);
+	assert(dp83867_phy_reset(&phy) == 0);
+	priv.int_gpio = (struct gpio_desc *)&wol;   // any line: set_wol and get_wol only test that there is one
+	reg[MICR] = 0x6c00;
+	wol = (struct ethtool_wolinfo){0};
+	dp83867_get_wol(&phy, &wol);
+	assert(wol.supported == 0 && wol.wolopts == 0);
+	for (size_t k = 0; k < ARRAY_SIZE(modes); ++k) {
+		writes = 0;
+		wol.wolopts = modes[k];
+		assert(dp83867_set_wol(&phy, &wol) == -EOPNOTSUPP && writes == 0);
+	}
+	writes = 0;
+	wol.wolopts = 0;
+	assert(dp83867_set_wol(&phy, &wol) == 0 && writes == 0 && reg[MICR] == 0x6c00);
+	puts("PASS with kebag-logic,int-poll-gpios: Wake-on-LAN none offered, each mode refused, MICR left to the pin");
+#endif
 	return 0;
 }

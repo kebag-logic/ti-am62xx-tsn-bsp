@@ -24,8 +24,25 @@
 // patches, except those tagged "repaired" (0048), "debounced" (0049) and "vetoed" (0050), which with the patches are
 // the clean scenario. Scenarios tagged "new mode" are the same, and end with the MAC at the speed and duplex the link
 // came back at.
+//
+// The INT/PWDN pin (0055, kebag-logic,int-poll-gpios; SNLS484J tables 8-17, 8-18, 8-26): MICR, ISR (each bit latched
+// on its event whether enabled or not, cleared by a read the PHY does) and CFG3; the open-drain pin is low while
+// CFG3 INT_OE is set and FORCE_INTERRUPT is, or a latched ISR bit is enabled in MICR. A link change latches the link
+// status bit, a link up also autonegotiation complete, a new speed or duplex its own bit. The GPIO line reads the
+// pin, active low, or is stuck asserted, stuck deasserted or inverted, or the line is held low. With INT_OE clear the
+// pin is a power-down input: held low, it latches BMCR's power-down (0042's model). A soft or hard reset puts CFG3,
+// MICR and ISR back to 0. Writes reach an answering PHY only, and can be dropped. phylib queues the next poll after
+// the time the driver's get_next_update_time gives (1 s without it); the clock advances by that time, and a poll's
+// sleep is not added to it. At every poll that reads nothing over MDIO, with the pin working and no read of the
+// scenario replaced, the link, speed and duplex the PHY reported must be the wire's (polls where they are not are
+// counted, i1_bad). With the pin, every write is logged against 0055's five constants, and the first access after
+// each soft reset is checked. The scenarios above also run in mode "pin off" (the pin in the device tree, int_poll 0
+// at boot), which must give the lines of mode "faults", and in mode "pin" (the pin armed), where they must keep that
+// rule and end a "new mode" scenario at the new mode. The scenarios named "M..." (pin_scenarios) run in mode "pin"
+// and, for comparison, in mode "no pin".
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,10 +65,22 @@ typedef unsigned long long u64;
 #define MII_STAT1000 0x0a
 #define MII_PHYSID2 0x03
 #define PHYSTS 0x11
+#define MICR 0x12
+#define ISR 0x13
+#define CFG3 0x1e
+#define MICR_SPEED_CHANGED BIT(14)
+#define MICR_DUPLEX_CHANGED BIT(13)
+#define MICR_AUTONEG_COMPLETE BIT(11)
+#define MICR_LINK_CHANGED BIT(10)
+#define CFG3_INT_OE BIT(7)
+#define CFG3_FORCE_INTERRUPT BIT(6)
+#define CFG3_TDR_DONE BIT(1)
+#define CFG3_WRITABLE 0xfbc1                // bits 15:11, 9:6, 0 (table 8-26)
 #define BMCR_SPEED1000 0x0040
 #define BMCR_FULLDPLX 0x0100
 #define BMCR_ANRESTART 0x0200
 #define BMCR_ANENABLE 0x1000
+#define BMCR_PDOWN 0x0800
 #define BMCR_SPEED100 0x2000
 #define BMSR_LSTATUS 0x0004
 #define BMSR_ANEGCOMPLETE 0x0020
@@ -111,9 +140,13 @@ struct ethtool_stats { u32 n_stats; };
 struct phy_device;
 struct phy_driver { int (*cable_test_get_status)(struct phy_device *p, bool *finished); };
 #include "dp83867-mdio-states.inc"     // enum phy_state, from include/linux/phy.h
+struct gpio_desc { int unused; };
+#define PHY_INTERRUPT_DISABLED 0
+#define PHY_INTERRUPT_ENABLED 1
 struct phy_device {
 	void *priv;
 	int irq;
+	int interrupts;
 	struct mdio_device mdio;
 	struct net_device *attached_dev;
 	const struct phy_driver *drv;
@@ -130,13 +163,13 @@ struct phy_device {
 
 // ---- the model -------------------------------------------------------------------------------------------------
 static bool wire_up = true;             // the link as the PHY has it now
-static bool latched_down;               // BMSR's link bit latched low since its last read
 static int wire_speed = SPEED_1000;
 static int wire_duplex = DUPLEX_FULL;   // autonegotiated duplex (PHYSTS bit 13)
 static bool forced;                     // BMCR: autonegotiation off, wire_speed full duplex
 static int reads[32];                   // reads of each register in this poll
 static int cur_poll;
 static bool clean;                      // mode "clean": repairable faults are not injected
+static const char *mode = "faults";     // "clean", or with 0055 "pin off", "pin", "no pin"
 static bool traffic;                    // frames on the wire while it is up
 static u32 mac_frames;                  // the MAC's good frames received
 static int waited;                      // ms the driver slept in this poll
@@ -152,8 +185,77 @@ static int relapse_polls;               // after a pulse, the PHY answers one re
 static int relapse_reads;
 static int rewedge_after;               // after each set-up, the PHY is silent again this many polls later (0: no)
 static int rewedge_at;
-static int step_ms;                     // time from one poll to the next (phylib: 1000; ethtool -r: 0)
-#define HZ 250
+static int step_ms;                     // time from one poll to the next (ethtool -r: 0); -1: as phylib queues it
+static u16 reg_micr, reg_isr, reg_cfg3; // MICR, ISR (latched, cleared on read) and CFG3 as the PHY has them
+// the GPIO reads the pin asserted or deasserted whatever it is, or reads it inverted; or the line is held low (a
+// short, another driver): the GPIO reads it asserted, and the PHY sees it low too
+static enum { PIN_OK, PIN_STUCK_ASSERTED, PIN_STUCK_DEASSERTED, PIN_INVERTED, PIN_HELD_LOW } pin_mode;
+// BMCR power-down, latched by INT/PWDN held low while it is an input (CFG3 INT_OE clear): the PHY drops its link,
+// until a BMCR write clears it (ethcap 0042's model of the held line)
+static bool pdown;
+static bool latched_down;               // BMSR's link bit latched low since its last read
+static int dead_physts = 0x0002;        // PHYSTS with no link
+
+static void pdown_update(void)
+{
+	if (pin_mode == PIN_HELD_LOW && !(reg_cfg3 & CFG3_INT_OE)) {
+		pdown = true;
+		latched_down = true;
+	}
+}
+static bool pin_present;                // the device tree gives the PHY the pin (kebag-logic,int-poll-gpios)
+static bool drop_writes;                // CFG3 and MICR writes do not reach the PHY
+static bool i1_holds;                   // the pin follows the PHY's events: assert the link at polls with no MDIO
+static bool faulted;                    // a read in the scenario was replaced: the PHY's answer is not the wire's
+static int start_pin_mode;              // the pin's mode and dropped writes from the next start() on (its attach)
+static bool start_drop_writes;
+static int writes[32];                  // writes of each register in this poll
+static u64 odd_writes, bmcr_writes;     // with the pin: MICR and CFG3 writes other than 0055's five constants
+                                        // (MICR 0x0000, 0x6c00; CFG3 0x0080, 0x0280, 0x02c0), and BMCR writes
+static bool in_use;                     // the probe took the pin: the writes are logged
+static bool phylib_writes;              // phylib's own writes (genphy_resume), left out of the log
+static u64 init_bmcr;                   // BMCR reads made by phy_init_hw's set-up, with the pin
+static u64 i1_bad;                      // polls with no MDIO access whose link, speed or duplex is not the wire's
+static bool after_reset;                // a soft reset with the pin: its first MDIO access not made yet
+static u64 reset_ok, reset_bad;         // soft resets with the pin whose first access set CFG3 INT_OE, or not
+static int start_duplex = DUPLEX_FULL;  // the link's duplex from the next start() on
+static u64 all_reads, gpio_reads, micr_set, i1_checked;      // in the scenario: MDIO reads, GPIO reads, MICR
+                                                              // writes other than 0, polls the link was checked at
+static unsigned long next_interval;     // the time phylib queued the next poll after
+static unsigned long t0;                // jiffies at the scenario's start
+static struct timed_event {
+	unsigned long ms;                   // from the scenario's start
+	bool up;
+	int speed, duplex;
+} timed[256];
+static unsigned n_timed;
+static struct gpio_desc pin_line;
+
+// the INT/PWDN pin, open drain: low while INT_OE is set and FORCE_INTERRUPT or an enabled latched event holds it
+static bool pin_low(void)
+{
+	return (reg_cfg3 & CFG3_INT_OE) && ((reg_cfg3 & CFG3_FORCE_INTERRUPT) || (reg_isr & reg_micr));
+}
+
+// the GPIO line the pin is wired to, active low: 1 when asserted (the pin low), as gpiolib reports it
+static int gpiod_get_value_cansleep(struct gpio_desc *d)
+{
+	assert(d == &pin_line);
+	gpio_reads++;
+	switch (pin_mode) {
+	case PIN_STUCK_ASSERTED:
+		return 1;
+	case PIN_STUCK_DEASSERTED:
+		return 0;
+	case PIN_INVERTED:
+		return !pin_low();
+	case PIN_HELD_LOW:
+		return 1;
+	default:
+		return pin_low();
+	}
+}
+#define HZ 1000
 static unsigned long jiffies = (unsigned long)(-300 * HZ);    // as the kernel starts it: wraps 5 minutes in
 static enum { MAC_COUNTS, MAC_NO_COUNT, MAC_BEGIN_FAILS, MAC_DETACHED } mac_kind;
 static struct window_event {
@@ -167,13 +269,21 @@ static bool window_done;
 static struct fault {
 	int poll, reg, nth, value;
 	bool consumed;                      // the PHY did the read: its latch updates
+	bool fired;                         // the poll made that read
+	bool first_full;                    // at the first poll from the next on that makes that read, not the next only
+	int read_poll;                      // or at this poll that reads over MDIO (read_polls), if not 0
 	int wire_up, wire_speed;            // or, with value -1000: the link changes at this read
 } faults[16];
+static int read_polls;                  // polls that read over MDIO, from the scenario's start
+static bool poll_read;                  // this poll read over MDIO
 static unsigned n_faults;
+static unsigned long long unfired;      // planned link changes whose read the poll did not make
+static unsigned long long unread;       // planned replaced reads the poll did not make (a skipped poll reads nothing)
 
 static void add(struct fault f)
 {
 	assert(n_faults < ARRAY_SIZE(faults));
+	faulted |= f.value != -1000;
 	f.poll = cur_poll + 1;
 	faults[n_faults++] = f;
 }
@@ -188,6 +298,23 @@ static void inject_r(int reg, int nth, int value)
 	}
 }
 static void inject_consumed(int reg, int nth) { add((struct fault){.reg = reg, .nth = nth, .value = 0xffff, .consumed = true}); }
+// at the first poll from the next on that reads reg, its nth read of it returns value
+static void inject_full(int reg, int nth, int value)
+{
+	add((struct fault){.reg = reg, .nth = nth, .value = value, .first_full = true});
+}
+// the same, the PHY did the read
+static void inject_consumed_full(int reg, int nth)
+{
+	add((struct fault){.reg = reg, .nth = nth, .value = 0xffff, .consumed = true, .first_full = true});
+}
+// at the kth poll from the next on that reads over MDIO, the nth read of reg returns value: a poll that does not
+// make that read leaves it unmade
+static void inject_kth(int k, int reg, int nth, int value)
+{
+	add((struct fault){.reg = reg, .nth = nth, .value = value, .read_poll = read_polls + k});
+	faults[n_faults - 1].poll = INT_MAX;
+}
 // a read the PHY did, its value taken with one bit wrong
 static void inject_consumed_as(int reg, int nth, int value)
 {
@@ -196,12 +323,40 @@ static void inject_consumed_as(int reg, int nth, int value)
 
 static void wire(bool up, int speed)
 {
+	if (up != wire_up) {
+		reg_isr |= MICR_LINK_CHANGED;
+	}
+	if (up && !wire_up) {
+		reg_isr |= MICR_AUTONEG_COMPLETE;
+	}
+	if (speed != wire_speed) {
+		reg_isr |= MICR_SPEED_CHANGED;
+	}
 	if (!up) {
 		latched_down = true;
 	}
 	wire_up = up;
 	wire_speed = speed;
 }
+
+// the same, and the duplex
+static void wire_mode(bool up, int speed, int duplex)
+{
+	if (duplex != wire_duplex) {
+		reg_isr |= MICR_DUPLEX_CHANGED;
+	}
+	wire_duplex = duplex;
+	wire(up, speed);
+}
+
+// the link changes this many ms after the scenario's start, before the first poll from then on
+static void wire_at_ms(unsigned long ms, bool up, int speed, int duplex)
+{
+	assert(n_timed < ARRAY_SIZE(timed));
+	timed[n_timed++] = (struct timed_event){.ms = ms, .up = up, .speed = speed, .duplex = duplex};
+}
+
+static unsigned long now_ms(void) { return (jiffies - t0) * 1000 / HZ; }
 // the same, left out in mode "clean"
 static void wire_r(bool up, int speed)
 {
@@ -216,16 +371,25 @@ static void wire_at(int reg, int nth, bool up, int speed)
 	add((struct fault){.reg = reg, .nth = nth, .value = -1000, .wire_up = up, .wire_speed = speed});
 }
 
+// the same at the first poll from the next on that reads reg (with the pin, polls are skipped)
+static void wire_at_full(int reg, int nth, bool up, int speed)
+{
+	add((struct fault){.reg = reg, .nth = nth, .value = -1000, .wire_up = up, .wire_speed = speed, .first_full = true});
+}
+
+// the PHY's link: the wire's, unless the PHY is powered down
+static bool link_now(void) { return wire_up && !pdown; }
+
 static int bmsr_now(void)
 {
 	int v = 0x7949;
-	if (wire_up && !latched_down) {
+	if (link_now() && !latched_down) {
 		v |= BMSR_LSTATUS;
 	}
-	if (wire_up && !forced) {
+	if (link_now() && !forced) {
 		v |= BMSR_ANEGCOMPLETE;
 	}
-	latched_down = !wire_up;
+	latched_down = !link_now();
 	return v;
 }
 
@@ -290,14 +454,27 @@ static int phy_read_model(struct phy_device *p, u32 r)
 {
 	(void)p;
 	reads[r]++;
+	if (!poll_read) {
+		poll_read = true;
+		read_polls++;
+	}
+	if (after_reset) {
+		after_reset = false;
+		reset_bad++;
+	}
+	pdown_update();
 	if (wedged) {
 		return 0xffff;
 	}
 	for (unsigned k = 0; k < n_faults; ++k) {
 		struct fault *f = &faults[k];
-		if (f->poll != cur_poll || f->reg != (int)r || f->nth != reads[r]) {
+		bool now = f->read_poll ? !f->fired && f->read_poll == read_polls :
+			   f->first_full ? !f->fired && f->poll <= cur_poll : f->poll == cur_poll;
+
+		if (!now || f->reg != (int)r || f->nth != reads[r]) {
 			continue;
 		}
+		f->fired = true;
 		if (f->value == -1000) {
 			wire(f->wire_up, f->wire_speed);
 			continue;
@@ -305,27 +482,40 @@ static int phy_read_model(struct phy_device *p, u32 r)
 		if (f->consumed && r == MII_BMSR) {
 			bmsr_now();
 		}
+		if (f->consumed && r == ISR) {
+			reg_isr = 0;
+		}
 		return f->value;
 	}
 	switch (r) {
+	case MICR:
+		return reg_micr;
+	case ISR: {
+		int v = reg_isr;
+
+		reg_isr = 0;
+		return v;
+	}
+	case CFG3:
+		return reg_cfg3 | CFG3_TDR_DONE;
 	case MII_BMCR:
 		if (forced) {
 			return BMCR_FULLDPLX | (wire_speed == SPEED_1000 ? BMCR_SPEED1000 : wire_speed == SPEED_100 ? BMCR_SPEED100 : 0);
 		}
-		return 0x1140;
+		return 0x1140 | (pdown ? BMCR_PDOWN : 0);
 	case MII_BMSR:
 		return bmsr_now();
 	case MII_CTRL1000:
 		return 0x0300;
 	case MII_STAT1000:
-		return wire_up && !forced ? 0x3c00 : 0;
+		return link_now() && !forced ? 0x3c00 : 0;
 	case MII_PHYSID2:
 		return phy_id2;
 	case MII_LPA:
-		return wire_up && !forced ? 0xc1e1 : 0;
+		return link_now() && !forced ? 0xc1e1 : 0;
 	case PHYSTS:
-		if (!wire_up) {
-			return 0x0002;
+		if (!link_now()) {
+			return dead_physts;
 		}
 		return (wire_speed == SPEED_1000 ? 0x8000 : wire_speed == SPEED_100 ? 0x4000 : 0) |
 		       (wire_duplex == DUPLEX_FULL ? 0x2000 : 0) | 0x0f02;
@@ -338,11 +528,45 @@ static int phy_read(struct phy_device *p, u32 r)
 {
 	int v = phy_read_model(p, r);
 
+	all_reads++;
 	if (relapse_reads && !--relapse_reads) {
 		wedged = true;
 		wedge_left = relapse_polls;
 	}
 	return v;
+}
+
+// a bit-banged write reports no error; it reaches an answering PHY only
+static int phy_write(struct phy_device *p, u32 r, u16 v)
+{
+	(void)p;
+	writes[r]++;
+	if (r == MICR && v) {
+		micr_set++;
+	}
+	if (after_reset) {
+		after_reset = false;
+		++*(r == CFG3 && (v & CFG3_INT_OE) ? &reset_ok : &reset_bad);
+	}
+	if (in_use && ((r == MICR && v != 0x0000 && v != 0x6c00) ||
+		       (r == CFG3 && v != 0x0080 && v != 0x0280 && v != 0x02c0))) {
+		odd_writes++;
+	}
+	if (in_use && !phylib_writes && r == MII_BMCR) {
+		bmcr_writes++;
+	}
+	if (wedged || (drop_writes && (r == MICR || r == CFG3))) {
+		return 0;
+	}
+	if (r == MICR) {
+		reg_micr = v & ~(BIT(9) | BIT(7));
+	} else if (r == CFG3) {
+		reg_cfg3 = v & CFG3_WRITABLE;
+	} else if (r == MII_BMCR && !(v & BMCR_PDOWN)) {
+		pdown = false;
+	}
+	pdown_update();
+	return 0;
 }
 
 static bool phy_polling_mode(struct phy_device *p) { return p->irq == PHY_POLL; }
@@ -361,10 +585,13 @@ static u64 ktime_get_ns(void) { return fake_ns += 25000; }
 static int carrier, mac_speed, mac_duplex, ups, downs, error_rc, queued, retrigger;
 #define lockdep_assert_held(l) ((void)(l))
 #define mutex_is_locked(l) 1
-#define phy_read_status(p) dp83867_read_status(p)
+// phy_read_status: the driver's .read_status, defined with the extracted code
 #define phy_check_downshift(p) ((void)(p))
 #define genphy_c45_eee_is_active(p, x) 0
-#define phy_link_up(p) (ups++, carrier = 1, mac_speed = (p)->speed, mac_duplex = (p)->duplex)
+// phylink gives the MAC a mode only when the carrier comes up (phylink.c:1977): an up with the carrier up already
+// leaves the MAC's mode as it was
+#define phy_link_up(p) (ups++, mac_speed = carrier ? mac_speed : (p)->speed, \
+			mac_duplex = carrier ? mac_duplex : (p)->duplex, carrier = 1)
 #define phy_link_down(p) (downs++, carrier = 0)
 #define phy_trigger_machine(p) (retrigger = 1)
 #define WARN(c, fmt, fn, rc) (error_rc = (rc))
@@ -373,9 +600,30 @@ static int carrier, mac_speed, mac_duplex, ups, downs, error_rc, queued, retrigg
 #define ethnl_cable_test_finished(p) ((void)(p))
 #define netif_testing_off(d) ((void)(d))
 #define phy_process_state_change(p, s) ((void)(p), (void)(s))
-#define phy_get_next_update_time(p) 0
-#define phy_queue_state_machine(p, t) (queued = 1)
-static int _phy_start_aneg(struct phy_device *p) { (void)p; return 0; }
+static unsigned int phy_get_next_update_time(struct phy_device *p);  // after the driver
+#define phy_queue_state_machine(p, t) (queued = 1, next_interval = (t))
+// v7.3's _phy_start_aneg (phy.c:1099), from PHY_UP (ethtool settings applied with the link up): genphy's
+// config_aneg with the advertisement unchanged reads BMSR (genphy_config_advert), taking its latch, and restarts
+// nothing; then a started PHY's link status is read (phy_check_link_status)
+static int phy_check_link_status(struct phy_device *p);
+static int phy_read(struct phy_device *p, u32 r);
+static int _phy_start_aneg(struct phy_device *p)
+{
+	(void)phy_read(p, MII_BMSR);
+	return phy_check_link_status(p);
+}
+
+// the INT/PWDN pin (0055)
+#define READ_ONCE(x) (x)
+#define __stringify_1(x) #x
+#define __stringify(x) __stringify_1(x)
+#define msecs_to_jiffies(m) (((m) * HZ + 999) / 1000)
+#define phydev_info(p, ...) ((void)(p), ++warnings, fprintf(stderr, __VA_ARGS__))
+#define phy_interrupt_is_valid(p) ((p)->irq > 0)
+static const char *phy_speed_to_str(int speed) { return speed == SPEED_1000 ? "1Gbps" : speed == SPEED_100 ? "100Mbps" : "10Mbps"; }
+static const char *phy_duplex_to_str(unsigned int duplex) { return duplex == DUPLEX_FULL ? "Full" : "Half"; }
+static bool int_poll __attribute__((unused)) = true;     // the module parameter, read at boot; not the driver's
+static int dp83867_ack_interrupt(struct phy_device *p);
 
 // the reset line and the set-up after it (0053)
 #define time_before(a, b) ((long)((a) - (b)) < 0)
@@ -386,8 +634,7 @@ static bool phy_device_has_reset(struct phy_device *p) { (void)p; return has_res
 // the link restarts: down, back 3 polls later (autonegotiation of a 1000BASE-T link)
 static void relink(void)
 {
-	wire_up = false;
-	latched_down = true;
+	wire(false, wire_speed);
 	relink_at = cur_poll + 3;
 }
 static void phy_device_reset(struct phy_device *p, int value)
@@ -399,6 +646,8 @@ static void phy_device_reset(struct phy_device *p, int value)
 	}
 	pulses++;
 	configured = false;
+	reg_cfg3 = reg_micr = reg_isr = 0;
+	pdown_update();
 	relink();
 	if (wedged && wedge_clears >= 0) {
 		wedge_left = wedge_clears;
@@ -412,6 +661,17 @@ static int phy_init_hw(struct phy_device *p);   // after the driver: it clears t
 static int phy_config_aneg(struct phy_device *p) { (void)p; assert(inits); anegs++; return 0; }
 static int genphy_restart_aneg(struct phy_device *p) { (void)p; assert(anegs); restarts++; relink(); return 0; }
 static bool phy_interface_is_rgmii(struct phy_device *p) { (void)p; return true; }
+// genphy_resume: phy_clear_bits(BMCR, PDOWN), phylib's write
+static int genphy_resume(struct phy_device *p)
+{
+	int v = phy_read(p, MII_BMCR);
+
+	phylib_writes = true;
+	phy_write(p, MII_BMCR, v & ~BMCR_PDOWN);
+	phylib_writes = false;
+	return 0;
+}
+static int genphy_suspend(struct phy_device *p) { (void)p; return 0; }
 // RGMIIDCTL: the cap's delays (RX 1.75 ns, TX 2.00 ns) once set up, the reset value (2.00 ns both) before
 static int phy_read_mmd(struct phy_device *p, int devad, u32 r)
 {
@@ -424,20 +684,46 @@ static int phy_read_mmd(struct phy_device *p, int devad, u32 r)
 
 static struct dp83867_private priv;
 
-// phylib's attach path: soft reset, then config_init, which clears the wedge state; its writes reach an answering PHY
-// only. setup_calls counts the calls, inits those that returned 0.
+// phylib's attach path: soft reset (CFG3, MICR and ISR back to 0), then config_init, which clears the wedge state
+// and writes CFG3 (with 0055, arms the pin of a PHY in use), then config_intr; its writes reach an answering PHY
+// only. setup_calls counts the calls, inits those that returned 0. The test checks config_init's CFG3 lines against
+// the driver, and takes the soft reset's lines of 0055 from it.
 static int phy_init_hw(struct phy_device *p)
 {
-	(void)p;
+	int bmcr_before = reads[MII_BMCR];
+
 	setup_calls++;
 	if (init_fails > 0) {
 		init_fails--;
 		return -EIO;
 	}
+	if (!wedged) {
+		reg_cfg3 = reg_micr = reg_isr = 0;
+		pdown_update();
+	}
+#ifdef HAVE_INT_POLL
+	// the soft reset's lines of 0055 (dp83867_phy_reset), taken from the driver: the first access after the reset
+	after_reset = priv.int_gpio != NULL;
+	dp83867_soft_reset_int_poll(p);
+#endif
 #ifdef HAVE_WEDGE
 	priv.wedge_polls = 0;
 	priv.wedge_setup_pending = false;
 #endif
+#ifdef HAVE_INT_POLL
+	if (priv.int_gpio) {
+		dp83867_int_poll_arm(p);
+	} else
+#endif
+	{
+		int val = phy_read(p, CFG3);
+
+		phy_write(p, CFG3, val | BIT(9));
+	}
+	(void)dp83867_config_intr(p);
+	if (in_use) {
+		init_bmcr += reads[MII_BMCR] - bmcr_before;
+	}
 	if (!wedged) {
 		configured = true;
 		if (rewedge_after) {
@@ -446,6 +732,17 @@ static int phy_init_hw(struct phy_device *p)
 	}
 	inits++;
 	return 0;
+}
+
+// phylib's next poll: the driver's get_next_update_time with 0055, PHY_STATE_TIME (1 s) without it
+static unsigned int phy_get_next_update_time(struct phy_device *p)
+{
+#ifdef HAVE_INT_POLL
+	return dp83867_get_next_update_time(p);
+#else
+	(void)p;
+	return HZ;
+#endif
 }
 
 #ifndef HAVE_STATS
@@ -470,6 +767,15 @@ static const char *scenario, *tag;
 // a PHY with the link up and reported, polled (irq PHY_POLL) or interrupt-driven (irq > 0)
 static void start(int irq, bool force, int speed)
 {
+	for (unsigned k = 0; k < n_faults; ++k) {
+		// planned at the first poll that reads it: made. In modes "pin" and "no pin" the test checks the count
+		// of those not made (pending) at each scenario's end instead: without the pin, a second PHYSTS read is
+		// 0055's
+		assert(!strcmp(mode, "pin") || !strcmp(mode, "no pin") || !faults[k].first_full || faults[k].fired);
+	}
+	odd_writes = bmcr_writes = reset_ok = reset_bad = init_bmcr = i1_bad = 0;
+	after_reset = in_use = false;
+	read_polls = 0;
 	memset(&priv, 0, sizeof priv);
 	priv.rx_id_delay = 6;
 	priv.tx_id_delay = 7;
@@ -488,7 +794,8 @@ static void start(int irq, bool force, int speed)
 	wire_up = true;
 	latched_down = false;
 	wire_speed = speed;
-	wire_duplex = DUPLEX_FULL;
+	wire_duplex = start_duplex;
+	start_duplex = DUPLEX_FULL;
 	has_reset = true;
 	wedged = false;
 	wedge_clears = 0;
@@ -498,21 +805,79 @@ static void start(int irq, bool force, int speed)
 	configured = true;
 	phy_id2 = 0xa231;
 	relapse_polls = relapse_reads = rewedge_after = rewedge_at = 0;
-	step_ms = 1000;
+	step_ms = -1;
+	reg_micr = reg_isr = 0;
+	reg_cfg3 = BIT(9);      // config_init's ROBUST_AUTO_MDIX, as after the attach
+	pdown = false;
+	dead_physts = 0x0002;
+	pin_mode = start_pin_mode;
+	drop_writes = start_drop_writes;
+	start_pin_mode = PIN_OK;
+	start_drop_writes = false;
+	i1_holds = true;
+	faulted = false;
+	n_timed = 0;
+	t0 = jiffies;
+	next_interval = HZ;
+#ifdef HAVE_INT_POLL
+	// the probe takes the pin only for a polled PHY, with int_poll 1 at boot; phylib's attach then sets it up
+	if (pin_present && int_poll && irq == PHY_POLL) {
+		priv.int_gpio = &pin_line;
+		in_use = true;
+		phy.state = PHY_READY;
+		phy_init_hw(&phy);
+	}
+#endif
+	pulses = inits = anegs = restarts = init_fails = setup_calls = 0;
 	phy.state = PHY_NOLINK;
 	error_rc = 0;
 	ups = downs = 0;
+	carrier = 0;            // the MAC down before the attach
 	enum phy_state_work w = _phy_state_machine(&phy);
-	assert(w == PHY_STATE_WORK_NONE && phy.state == PHY_RUNNING && carrier && ups == 1 && mac_speed == speed);
+	// the link up and given to the MAC; a line held low at the attach may power the PHY down (M32: tested there)
+	assert(w == PHY_STATE_WORK_NONE);
+	assert(pin_mode == PIN_HELD_LOW || (phy.state == PHY_RUNNING && carrier && ups == 1 && mac_speed == speed));
 	ups = downs = warnings = 0;
+	all_reads = gpio_reads = micr_set = i1_checked = unfired = unread = 0;
+}
+
+// ip link set down, then up: the MAC driver disconnects the PHY (the link down to the MAC) and connects it again:
+// phy_attach_direct sets it up (phy_init_hw), then phy_start resumes it through the driver (phy.c:1726,
+// dp83867_resume, genphy_resume: BMCR's power-down cleared, phylib's write) and sets PHY_UP
+static void port_cycle(void)
+{
+	if (carrier) {
+		phy_link_down(&phy);
+	}
+	phy.link = 0;
+	phy_init_hw(&phy);
+	dp83867_resume(&phy);
+	phy.state = PHY_UP;
+}
+
+// phylib sets the PHY up between two polls (phy_init_hw, as at an attach), the first BMCR read in it replaced
+static void init_with_bmcr(int value)
+{
+	memset(reads, 0, sizeof reads);
+	add((struct fault){.reg = MII_BMCR, .nth = 1, .value = value});
+	faults[n_faults - 1].poll = cur_poll;
+	phy_init_hw(&phy);
 }
 
 // one poll, and the error work it triggers
 static void poll_once(void)
 {
 	memset(reads, 0, sizeof reads);
+	memset(writes, 0, sizeof writes);
+	poll_read = false;
 	cur_poll++;
-	jiffies += step_ms * HZ / 1000;
+	jiffies += step_ms >= 0 ? (unsigned long)step_ms * HZ / 1000 : next_interval;
+	for (unsigned k = 0; k < n_timed; ++k) {
+		if (timed[k].ms != ~0UL && timed[k].ms <= now_ms()) {
+			wire_mode(timed[k].up, timed[k].speed, timed[k].duplex);
+			timed[k].ms = ~0UL;
+		}
+	}
 	if (rewedge_at && cur_poll == rewedge_at) {
 		wedged = true;
 		rewedge_at = 0;
@@ -521,7 +886,7 @@ static void poll_once(void)
 		wedged = false;
 	}
 	if (relink_at && cur_poll == relink_at) {
-		wire_up = true;
+		wire(true, wire_speed);
 		relink_at = 0;
 	}
 	queued = retrigger = 0;
@@ -533,24 +898,77 @@ static void poll_once(void)
 		w = _phy_state_machine(&phy);   // PHY_ERROR: the link down to the MAC, then suspend
 		assert(w == PHY_STATE_WORK_SUSPEND);
 	}
+	int mdio = 0;
+	for (unsigned r = 0; r < ARRAY_SIZE(reads); ++r) {
+		mdio += reads[r] + writes[r];
+	}
+	// I1: a poll that reads nothing over MDIO leaves the link, speed and duplex the wire's, at the PHY and the MAC
+	if (!mdio && pin_present && i1_holds && !faulted && phy.state != PHY_ERROR) {
+		i1_checked++;
+		i1_bad += phy.link != wire_up || (phy.link && (phy.speed != wire_speed || phy.duplex != wire_duplex)) ||
+			  carrier != wire_up || (carrier && (mac_speed != wire_speed || mac_duplex != wire_duplex));
+	}
 	window_events();
+	// a link change or replaced read planned for this poll's nth read of a register the poll did not make
+	for (unsigned k = 0; k < n_faults; ++k) {
+		if (faults[k].poll == cur_poll && !faults[k].fired && !faults[k].first_full) {
+			++*(faults[k].value == -1000 ? &unfired : &unread);
+		}
+	}
 }
+
+// 0055's event and safety polls running
+#ifdef HAVE_INT_POLL
+static unsigned full_run(void) { return priv.int_full_run; }
+#else
+static unsigned full_run(void) { return 0; }
+#endif
+
+// 0053's state: polls silent running, a set-up after a reset still to do
+#ifdef HAVE_WEDGE
+static int wedge_polls(void) { return (int)priv.wedge_polls; }
+static int setup_pending(void) { return priv.wedge_setup_pending; }
+#else
+static int wedge_polls(void) { return 0; }
+static int setup_pending(void) { return 0; }
+#endif
 
 // one poll, then its line
 static void step(const char *label)
 {
 	poll_once();
-	u64 st[12] = {0};
+	u64 st[22] = {0};
+	int n_reads = 0;
+	unsigned pending = 0;
+
+	for (unsigned r = 0; r < ARRAY_SIZE(reads); ++r) {
+		n_reads += reads[r];
+	}
+	for (unsigned k = 0; k < n_faults; ++k) {
+		pending += !faults[k].fired && !faults[k].read_poll && (faults[k].first_full || faults[k].poll >= cur_poll);
+	}
 	dp83867_get_stats(&phy, NULL, st);
 	printf("T|%s|%s|%s|%s|%s|link=%d|downs=%d|ups=%d|carrier=%d|mac=%d|speed=%d|duplex=%d|state=%d|polling=%d"
 	       "|err=%d|r_physts=%d|r_bmcr=%d|r_bmsr=%d|r_ctrl1000=%d|r_stat1000=%d|r_lpa=%d|seen=%llu|repaired=%llu"
 	       "|logs=%d|debounced=%llu|vetoed=%llu|wait=%d|r_physid2=%d|checks=%llu|late=%llu|early=%llu|no_answer=%llu"
-	       "|other=%llu|read_ns_min=%llu|mac_duplex=%d|resets=%llu|pulses=%d|inits=%d|restarts=%d|wedged=%d|configured=%d|setups=%d\n", VARIANT, clean ? "clean" : "faults", scenario, tag, label,
+	       "|other=%llu|read_ns_min=%llu|mac_duplex=%d|resets=%llu|pulses=%d|inits=%d|restarts=%d|wedged=%d|configured=%d|setups=%d"
+	       "|t_ms=%lu|r_isr=%d|r_micr=%d|w_micr=%d|w_cfg3=%d|all_reads=%llu|gpio_reads=%llu|micr_set=%llu|wire=%d"
+	       "|i1_checked=%llu|int_state=%llu|skipped=%llu|event=%llu|safety=%llu|unconfirmed=%llu|missed=%llu"
+	       "|full_runs=%llu|arm_failures=%llu|isr_invalid=%llu|mismatch=%llu|next_ms=%lu|unfired=%llu|unread=%llu"
+	       "|micr=%d|cfg3=%d|pin_low=%d|wedge_polls=%d|setup_pending=%d|pdown=%d|run=%u|n_reads=%d|pending=%u"
+	       "|odd_writes=%llu|bmcr_writes=%llu|reset_ok=%llu|reset_bad=%llu|init_bmcr=%llu|i1_bad=%llu|aneg=%d\n",
+	       VARIANT, mode, scenario, tag,
+	       label,
 	       phy.link, downs, ups, carrier,
 	       mac_speed, phy.speed, phy.duplex, phy.state, queued, error_rc, reads[PHYSTS], reads[MII_BMCR],
 	       reads[MII_BMSR], reads[MII_CTRL1000], reads[MII_STAT1000], reads[MII_LPA], st[0], st[1], warnings,
 	       st[2], st[3], waited, reads[MII_PHYSID2], st[4], st[5], st[6], st[7], st[8], st[9], mac_duplex,
-	       st[11], pulses, inits, restarts, wedged, configured, setup_calls);
+	       st[11], pulses, inits, restarts, wedged, configured, setup_calls,
+	       now_ms(), reads[ISR], reads[MICR], writes[MICR], writes[CFG3], all_reads, gpio_reads, micr_set, wire_up,
+	       i1_checked, st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19], st[20], st[21],
+	       next_interval * 1000 / HZ, unfired, unread,
+	       reg_micr, reg_cfg3 & CFG3_WRITABLE, pin_low(), wedge_polls(), setup_pending(), pdown, full_run(), n_reads,
+	       pending, odd_writes, bmcr_writes, reset_ok, reset_bad, init_bmcr, i1_bad, phy.autoneg);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -559,8 +977,21 @@ static void step(const char *label)
 #define DEBOUNCED(name) scenario = name, tag = "debounced"
 #define VETOED(name) scenario = name, tag = "vetoed"
 #define RESET(name) scenario = name, tag = "reset"
+#define PIN(name) scenario = name, tag = "pin"
 static void up(void) { start(PHY_POLL, false, SPEED_1000); }
 static void down_poll(void) { up(); wire(false, SPEED_1000); step("link fails"); }
+
+// polls, unprinted, until the next one is at ms from the scenario's start or later; that one printed (none when
+// the clock is there already)
+static void until_ms(unsigned long ms, const char *label)
+{
+	while (now_ms() + next_interval * 1000 / HZ < ms) {
+		poll_once();
+	}
+	if (now_ms() < ms) {
+		step(label);
+	}
+}
 
 static void scenarios(void)
 {
@@ -872,10 +1303,464 @@ static void scenarios(void)
 	start(42, false, SPEED_1000); wire(false, SPEED_1000); wire(true, SPEED_1000); step("poll");
 }
 
+// ---- with the INT/PWDN pin (0055); in mode "no pin" the same without it --------------------------------------
+// The first full poll after the attach confirms the link: safety polls follow at 0.25 s, 10.25 s, 20.25 s and so on
+// while every one confirms.
+static void pin_scenarios(void)
+{
+	static const int regs[] = {ISR, PHYSTS, MII_BMCR, MII_BMSR, MII_PHYSID2};
+	static const char *const reg_names[] = {"ISR", "PHYSTS", "BMCR", "BMSR", "PHYIDR2"};
+	char name[128];
+
+	// M4: a real loss at each 10 ms of a tick, the link up for 5 s before it; with and without frames received
+	for (int with_traffic = 0; with_traffic < 2; ++with_traffic) {
+		for (int ms = 0; ms < 250; ms += 10) {
+			snprintf(name, sizeof name, "M4 real loss %d ms into a tick%s", ms, with_traffic ? ", streams" : "");
+			PIN(name);
+			traffic = with_traffic;
+			up(); until_ms(5000, "up"); wire_at_ms(5000 + ms, false, SPEED_1000, DUPLEX_FULL);
+			for (int n = 0; n < 4; ++n) { step("poll"); }
+			traffic = false;
+		}
+	}
+
+	// M6: the "new mode" scenarios run in mode "pin" (scenarios()), with the link back at another speed or duplex
+	PIN("M6 back at 100 half duplex between two polls");
+	up(); until_ms(3000, "up"); wire(false, SPEED_1000); wire_mode(true, SPEED_100, DUPLEX_HALF);
+	for (int n = 0; n < 4; ++n) { step("poll"); }
+
+	// M7: the link changes at each read of a full poll (a safety poll, then an event poll), and in 0050's wait
+	for (unsigned k = 0; k < ARRAY_SIZE(regs); ++k) {
+		snprintf(name, sizeof name, "M7 link down at the %s read of a safety poll", reg_names[k]);
+		PIN(name);
+		up(); until_ms(10000, "before"); wire_at(regs[k], 1, false, SPEED_1000);
+		for (int n = 0; n < 10; ++n) { step("poll"); }
+		snprintf(name, sizeof name, "M7 link back at 100 at the %s read of an event poll", reg_names[k]);
+		PIN(name);
+		up(); until_ms(3000, "up"); wire(false, SPEED_1000); wire_at(regs[k], 1, true, SPEED_100);
+		for (int n = 0; n < 10; ++n) { step("poll"); }
+	}
+	PIN("M7 link back during the wait of an event poll");
+	up(); until_ms(3000, "up"); wire(false, SPEED_1000); in_window_wire(true, SPEED_1000);
+	for (int n = 0; n < 10; ++n) { step("poll"); }
+	PIN("M7 link back at 100 during the wait of an event poll");
+	up(); until_ms(3000, "up"); wire(false, SPEED_1000); in_window_wire(true, SPEED_100);
+	for (int n = 0; n < 10; ++n) { step("poll"); }
+	PIN("M7 link down, BMSR misread as up at the event poll (the PHY did the read)");
+	up(); until_ms(3000, "up"); wire(false, SPEED_1000); inject_consumed_as(MII_BMSR, 1, 0x796d);
+	for (int n = 0; n < 10; ++n) { step("poll"); }
+	PIN("M7 link down during the wait of a safety poll's link-down reading");
+	up(); until_ms(10000, "before"); inject(MII_BMSR, 1, 0x7969); in_window_wire(false, SPEED_1000);
+	for (int n = 0; n < 10; ++n) { step("poll"); }
+
+	// M14: a PHY that stops answering MDIO at 2 s with the link up and the pin deasserted (0053 with the pin): each
+	// poll to 20 s, then a cable pull at 40 s
+	static const struct { const char *name; int clears, fails; } wedges[] = {
+		{"M14 wedge with the link up, over at the reset", 0, 0},
+		{"M14 wedge with the link up, over 2 polls after the reset", 2, 0},
+		{"M14 wedge with the link up, the set-up after the reset fails once", 0, 1},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(wedges); ++k) {
+		PIN(wedges[k].name);
+		up(); until_ms(2000, "up"); wedged = true; wedge_clears = wedges[k].clears; init_fails = wedges[k].fails;
+		while (now_ms() < 20000) { step("poll"); }
+		until_ms(40000, "40 s"); wire(false, SPEED_1000); step("cable pulled"); step("poll"); step("poll");
+	}
+	PIN("M14 wedge with the link up that a reset does not end");
+	up(); until_ms(2000, "up"); wedged = true; wedge_clears = -1;
+	while (now_ms() < 600000) { step("poll"); }
+
+	// M15: the same with an event pending: the pin held low while ISR cannot be read
+	PIN("M15 wedge with an event pending");
+	up(); until_ms(2000, "up"); wire(false, SPEED_1000); wire(true, SPEED_1000); wedged = true;
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(40000, "40 s"); wire(false, SPEED_1000); step("cable pulled"); step("poll"); step("poll");
+
+	// M22: the pin stuck deasserted at 1 s as the link drops; back at 4 s at 100, a mode change no poll saw; the
+	// latch of the drop taken by another reader of BMSR, or by a misread BMSR at the safety poll (0xffff, the PHY
+	// did the read)
+	for (int misread = 0; misread < 2; ++misread) {
+		PIN(misread ? "M22 pin stuck deasserted, link back at 100, BMSR misread at the safety poll"
+			    : "M22 pin stuck deasserted, link back at 100, BMSR read by another reader");
+		up(); until_ms(1000, "1 s"); pin_mode = PIN_STUCK_DEASSERTED; i1_holds = false; wire(false, SPEED_1000);
+		until_ms(4000, "4 s"); wire(true, SPEED_100);
+		if (misread) {
+			inject_consumed_full(MII_BMSR, 1);
+		} else {
+			bmsr_reader();
+		}
+		while (now_ms() < 24000) { step("poll"); }
+	}
+
+	// M3: an idle link for an hour
+	PIN("M3 idle link, one hour");
+	up(); until_ms(3600000, "one hour");
+
+	// M5: from no link, the link up at offsets into a tick
+	for (int p = 0; p <= 240; p += 10) {
+		snprintf(name, sizeof name, "M5 link up %d ms into a tick", p);
+		PIN(name);
+		up(); wire(false, SPEED_1000); step("down"); step("down");
+		until_ms(5000, "before");
+		wire_at_ms(5000 + p, true, SPEED_1000, DUPLEX_FULL);
+		for (int n = 0; n < 6; ++n) { step("poll"); }
+	}
+
+	// M8: an ISR read the PHY does not answer (0xffff, the events left latched), once, 6 and 7 times running
+	static const int unanswered[] = {1, 6, 7};
+	for (unsigned k = 0; k < ARRAY_SIZE(unanswered); ++k) {
+		snprintf(name, sizeof name, "M8 ISR unanswered %d time%s", unanswered[k], unanswered[k] > 1 ? "s" : "");
+		PIN(name);
+		up(); wire(false, SPEED_1000); wire(true, SPEED_1000);
+		for (int n = 0; n < unanswered[k]; ++n) { inject(ISR, 1, 0xffff); step("ISR 0xffff"); }
+		while (now_ms() < 8000) { step("poll"); }
+	}
+
+	// M9: an ISR read the PHY took, its value misread; and the same without the misread
+	static const int misread[] = {0x0000, 0x0400, 0x2c80, 0xffff};
+	for (unsigned k = 0; k < ARRAY_SIZE(misread); ++k) {
+		snprintf(name, sizeof name, "M9 ISR consumed, read as 0x%04x", misread[k]);
+		PIN(name);
+		up(); wire(false, SPEED_1000); inject_consumed_as(ISR, 1, misread[k]); step("ISR misread");
+		for (int n = 0; n < 3; ++n) { step("poll"); }
+	}
+	PIN("M9 ISR clean");
+	up(); wire(false, SPEED_1000); step("ISR misread");
+	for (int n = 0; n < 3; ++n) { step("poll"); }
+
+	// M10: the pin stuck asserted from the first poll, for 2 minutes; and at the attach
+	PIN("M10 pin stuck asserted");
+	up(); pin_mode = PIN_STUCK_ASSERTED; i1_holds = false;
+	while (now_ms() < 20000) { step("tick"); }
+	until_ms(120000, "120 s");
+	PIN("M10 pin stuck asserted at the attach");
+	start_pin_mode = PIN_STUCK_ASSERTED; up(); i1_holds = false;
+	while (now_ms() < 10000) { step("poll"); }
+
+	// M11: the pin stuck deasserted, then a real loss; the link back; a second loss
+	PIN("M11 pin stuck deasserted, then a real loss");
+	up(); pin_mode = PIN_STUCK_DEASSERTED; i1_holds = false;
+	until_ms(3000, "3 s"); wire(false, SPEED_1000);
+	while (now_ms() < 16000) { step("poll"); }
+	wire(true, SPEED_1000);
+	while (now_ms() < 20000) { step("back"); }
+	wire(false, SPEED_1000);
+	while (now_ms() < 34000) { step("second loss"); }
+
+	// M12: the pin inverted; M13: CFG3 and MICR writes that do not reach the PHY: the arm fails
+	PIN("M12 pin inverted");
+	start_pin_mode = PIN_INVERTED; up(); step("poll");
+	wire(false, SPEED_1000); step("down"); step("down");
+	wire(true, SPEED_100); step("back"); step("back"); step("poll");
+	PIN("M13 CFG3 and MICR writes dropped");
+	start_drop_writes = true; up(); step("poll");
+	wire(false, SPEED_1000); step("down"); step("down");
+	wire(true, SPEED_100); step("back"); step("back"); step("poll");
+	// M13: the writes dropped until 30 s; the port down and up at 40 s sets the PHY up again (config_init)
+	PIN("M13 writes dropped until 30 s, the port down and up at 40 s");
+	start_drop_writes = true; up(); until_ms(30000, "30 s");
+	drop_writes = false;
+	until_ms(40000, "40 s"); port_cycle();
+	while (now_ms() < 50000) { step("after"); }
+
+	// M16: MICR cleared behind the driver at 5 s, a real loss at 15 s
+	PIN("M16 MICR cleared behind the driver, then a real loss");
+	up(); until_ms(5000, "5 s"); reg_micr = 0; i1_holds = false;
+	until_ms(15000, "15 s"); wire(false, SPEED_1000);
+	while (now_ms() < 30000) { step("poll"); }
+
+	// M17: ethtool -r
+	PIN("M17 ethtool -r");
+	up(); relink(); step_ms = 0;
+	step("ethtool -r"); step("ethtool -r"); step_ms = -1;
+	for (int n = 0; n < 5; ++n) { step("poll"); }
+	PIN("M17 ethtool -r, polls at the timer's phase");
+	up(); until_ms(3100, "3.1 s"); relink();
+	for (int n = 0; n < 12; ++n) { step("poll"); }
+
+	// M18: a partner flapping, the link toggled every 250 ms for 30 s (half way between two ticks)
+	PIN("M18 partner flapping for 30 s");
+	up();
+	for (int k = 0; k < 120; ++k) { wire_at_ms(125 + 250 * k, k % 2, SPEED_1000, DUPLEX_FULL); }
+	while (now_ms() < 35000) { step("flap"); }
+
+	// M19: a link-down BMSR reading at a safety poll, the wire up; with and without frames received
+	for (int streams = 0; streams < 2; ++streams) {
+		PIN(streams ? "M19 BMSR link low at a safety poll, streams" : "M19 BMSR link low at a safety poll");
+		traffic = streams;
+		up(); until_ms(5000, "5 s"); inject_full(MII_BMSR, 1, 0x7969);
+		while (now_ms() < 15000) { step("poll"); }
+		traffic = false;
+	}
+
+	// M20: poll interval
+	PIN("M20 poll interval");
+	up(); step("armed"); step("armed");
+	wire(false, SPEED_1000); step("down"); step("down");
+	until_ms(5000, "5 s");
+
+	// M25: ethtool settings applied with the link up (phylib's PHY_UP, ethtool -s with the same settings) at 6 s,
+	// after the same unseen drop: the pin stuck deasserted, MICR lost, or ISR taken by another reader. The
+	// advertisement set-up's BMSR read takes the drop's latch. And the first with the second PHYSTS read of the
+	// PHY_UP poll 0xffff: that poll cannot decide, the next must, on the record of the MAC's mode
+	static const char *const settings[] = {
+		"M25 ethtool settings with the link up, pin stuck deasserted, the drop unseen",
+		"M25 ethtool settings with the link up, MICR lost, the drop unseen",
+		"M25 ethtool settings with the link up, ISR read by another reader, the drop unseen",
+		"M25 ethtool settings with the link up, pin stuck deasserted, the drop unseen, PHYSTS 0xffff at PHY_UP",
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(settings); ++k) {
+		PIN(settings[k]);
+		up(); until_ms(1000, "1 s"); i1_holds = false;
+		if (k == 0 || k == 3) {
+			pin_mode = PIN_STUCK_DEASSERTED;
+		} else if (k == 1) {
+			reg_micr = 0;
+		}
+		until_ms(2000, "2 s"); wire(false, SPEED_1000);
+		if (k == 2) {
+			reg_isr = 0;
+		}
+		until_ms(5000, "5 s"); wire(true, SPEED_100);
+		if (k == 2) {
+			reg_isr = 0;
+		}
+		until_ms(6000, "6 s"); phy.state = PHY_UP;
+		if (k == 3) {
+			inject_full(PHYSTS, 2, 0xffff);
+		}
+		while (now_ms() < 9000) { step("settings applied"); }
+		until_ms(180000, "180 s");
+	}
+
+	// M26: a loss just after a safety poll, its ISR events taken by another reader; at the next safety poll BMSR
+	// is misread 0xffff (the PHY did the read, its latch taken) and PHYSTS reads no link
+	PIN("M26 a loss, ISR read by another reader, BMSR misread at the safety poll");
+	up(); until_ms(11000, "11 s"); wire(false, SPEED_1000); reg_isr = 0; i1_holds = false;
+	inject_consumed_full(MII_BMSR, 1);
+	while (now_ms() < 33000) { step("poll"); }
+
+	// M27: one misread PHYSTS at a safety poll, the link unchanged: 1000 half for 1000 full, 1000 full for 100 full
+	PIN("M27 PHYSTS misread 0x8f02 at a safety poll, the link at 1000 full");
+	up(); until_ms(5000, "5 s"); inject_full(PHYSTS, 1, 0x8f02);
+	while (now_ms() < 24000) { step("poll"); }
+	PIN("M27 PHYSTS misread 0xffff at a safety poll, the link at 100 full");
+	start(PHY_POLL, false, SPEED_100); until_ms(5000, "5 s"); inject_full(PHYSTS, 1, 0xffff);
+	while (now_ms() < 24000) { step("poll"); }
+
+	// M29: a working pin; BMCR misread 0xffff twice at three safety polls: 0048 takes the link down (its own change,
+	// no event), the next poll brings it up
+	PIN("M29 BMCR misread twice at three safety polls, the pin working");
+	up();
+	for (int k = 0; k < 3; ++k) {
+		until_ms(5000 + 20000 * k, "before");
+		inject_full(MII_BMCR, 1, 0xffff); inject_full(MII_BMCR, 2, 0xffff);
+		while (now_ms() < 20000 * (k + 1)) { step("poll"); }
+	}
+	until_ms(80000, "80 s");
+
+	// M30: 1000 full, a loss at 2 s and the link back at 100 full at 5 s, ISR and BMSR's latch taken by another
+	// reader: the MAC was not given 100. The pin working, stuck deasserted, or not armed (CFG3 and MICR writes
+	// dropped at the attach; polls a second apart, so the loss and the return both at 2 s). At the first 1, 2 or 3
+	// full polls after the return, the poll's PHYSTS read 0xffff, or 0xec02 (the reserved speed code, the link
+	// bits set), or the second PHYSTS read 0xffff, or both reads 0xffff (no second read follows a first that is not
+	// valid).
+	static const char *const pins[] = {"the pin working", "the pin stuck deasserted", "the pin not armed"};
+	static const struct { const char *name; int first, second; } subs[] = {
+		{"PHYSTS 0xffff", 0xffff, 0},
+		{"PHYSTS 0xec02", 0xec02, 0},
+		{"the second PHYSTS 0xffff", 0, 0xffff},
+		{"both PHYSTS 0xffff", 0xffff, 0xffff},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(pins); ++k) {
+		for (unsigned s = 0; s < ARRAY_SIZE(subs); ++s) {
+			for (int polls = 1; polls <= 3; ++polls) {
+				snprintf(name, sizeof name, "M30 back at 100 unseen, %s, %s at %d full poll%s", pins[k],
+					 subs[s].name, polls, polls > 1 ? "s" : "");
+				PIN(name);
+				start_drop_writes = k == 2;
+				up(); i1_holds = false;
+				if (k == 1) {
+					pin_mode = PIN_STUCK_DEASSERTED;
+				}
+				until_ms(2000, "2 s"); wire(false, SPEED_1000); reg_isr = 0;
+				if (k < 2) {
+					until_ms(5000, "5 s");
+				}
+				wire_mode(true, SPEED_100, DUPLEX_FULL); reg_isr = 0; bmsr_reader();
+				for (int n = 1; n <= polls; ++n) {
+					if (subs[s].first) {
+						inject_kth(n, PHYSTS, 1, subs[s].first);
+					}
+					if (subs[s].second) {
+						inject_kth(n, PHYSTS, 2, subs[s].second);
+					}
+				}
+				while (now_ms() < 30000) { step("poll"); }
+				until_ms(180000, "180 s");
+			}
+		}
+	}
+
+	// M31: a loss at 15.3 s (between the polls at 15.25 s and 15.5 s), ISR taken by another reader at once, BMSR
+	// misread 0xffff at the next full poll (the PHY did the read, its latch taken): a 10 half link whose PHYSTS
+	// reads 0x0002 on the dead wire, and a 1000 full link whose PHYSTS reads 0xa802 (resolved at 1000 full, no
+	// link)
+	static const struct { const char *name; int speed, duplex, dead; } losses[] = {
+		{"M31 10 half link lost, PHYSTS 0x0002, ISR taken, BMSR misread", SPEED_10, DUPLEX_HALF, 0x0002},
+		{"M31 1000 full link lost, PHYSTS 0xa802, ISR taken, BMSR misread", SPEED_1000, DUPLEX_FULL, 0xa802},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(losses); ++k) {
+		PIN(losses[k].name);
+		start_duplex = losses[k].duplex;
+		start(PHY_POLL, false, losses[k].speed); dead_physts = losses[k].dead;
+		until_ms(15250, "15.25 s"); wire(false, losses[k].speed); reg_isr = 0; i1_holds = false;
+		inject_consumed_full(MII_BMSR, 1);
+		while (now_ms() < 40000) { step("poll"); }
+	}
+
+	// M32: the INT line held low (a short, another driver), not the GPIO's reading alone: an input held low powers
+	// the PHY down (0042's held-line model). a: low from 1 s, the PHY silent from 9 s (0053's reset), released at
+	// 20 s; b: low from 1 s, phylib sets the PHY up at 10 s, released at 30 s; c: low at the attach, released at
+	// 30 s. Then the port down and up. Without the pin the pad is an input all the time, as in 4.0.4.
+	PIN("M32 line held low from 1 s, the PHY silent from 9 s, released at 20 s");
+	up(); until_ms(1000, "1 s"); pin_mode = PIN_HELD_LOW; i1_holds = false;
+	until_ms(9000, "9 s"); wedged = true;
+	while (now_ms() < 20000) { step("held low"); }
+	pin_mode = PIN_OK;
+	while (now_ms() < 35000) { step("released"); }
+	port_cycle();
+	while (now_ms() < 45000) { step("port down and up"); }
+	PIN("M32 line held low from 1 s, set up at 10 s, released at 30 s");
+	up(); until_ms(1000, "1 s"); pin_mode = PIN_HELD_LOW; i1_holds = false;
+	until_ms(10000, "10 s"); phy_init_hw(&phy);
+	while (now_ms() < 30000) { step("held low"); }
+	pin_mode = PIN_OK;
+	while (now_ms() < 35000) { step("released"); }
+	port_cycle();
+	while (now_ms() < 45000) { step("port down and up"); }
+	PIN("M32 line held low at the attach, released at 30 s");
+	start_pin_mode = PIN_HELD_LOW; up(); i1_holds = false;
+	while (now_ms() < 30000) { step("held low"); }
+	pin_mode = PIN_OK;
+	while (now_ms() < 35000) { step("released"); }
+	port_cycle();
+	while (now_ms() < 45000) { step("port down and up"); }
+
+	// M33: phylib sets the PHY up at 3 s with the link up, the first BMCR read of the set-up replaced: misread
+	// 0x08a0, 0x796d or 0xffff, or a real power-down (0x1940); after it, the port down and up at 15 s
+	static const int bmcr[] = {0x08a0, 0x796d, 0xffff, 0x1940};
+	for (unsigned k = 0; k < ARRAY_SIZE(bmcr); ++k) {
+		snprintf(name, sizeof name, "M33 set up at 3 s, BMCR read as 0x%04x%s", bmcr[k],
+			 bmcr[k] == 0x1940 ? ", the PHY powered down" : "");
+		PIN(name);
+		up(); until_ms(3000, "3 s"); i1_holds = false;
+		if (bmcr[k] == 0x1940) {
+			pdown = true;
+		}
+		init_with_bmcr(bmcr[k]);
+		while (now_ms() < 15000) { step("poll"); }
+		port_cycle();
+		while (now_ms() < 20000) { step("port down and up"); }
+	}
+
+	// M34: an idle 1000 full link; one read replaced at the first full poll after 5 s (a safety poll)
+	static const struct { const char *name; int reg, value; bool consumed, streams; } one[] = {
+		{"ISR 0xffff, not taken", ISR, 0xffff, false, false},
+		{"ISR taken, read as 0x0280 (reserved bits)", ISR, 0x0280, true, false},
+		{"PHYSTS 0xffff", PHYSTS, 0xffff, false, false},
+		{"PHYSTS shifted left, 0x5e04", PHYSTS, 0x5e04, false, false},
+		{"PHYSTS shifted right, 0x5781", PHYSTS, 0x5781, false, false},
+		{"BMCR 0xffff", MII_BMCR, 0xffff, false, false},
+		{"BMSR link low 0x7969", MII_BMSR, 0x7969, false, false},
+		{"BMSR link low 0x7969, streams", MII_BMSR, 0x7969, false, true},
+		{"PHYIDR2 shifted left, 0x4462", MII_PHYSID2, 0x4462, false, false},
+		{"PHYIDR2 shifted right, 0x5118", MII_PHYSID2, 0x5118, false, false},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(one); ++k) {
+		if (one[k].reg == ISR && !pin_present) {
+			continue;   // read by 0055 only
+		}
+		snprintf(name, sizeof name, "M34 idle link, %s at a safety poll", one[k].name);
+		PIN(name);
+		traffic = one[k].streams;
+		up(); until_ms(5000, "5 s");
+		add((struct fault){.reg = one[k].reg, .nth = 1, .value = one[k].value, .consumed = one[k].consumed,
+				   .first_full = true});
+		while (now_ms() < 25000) { step("poll"); }
+		traffic = false;
+	}
+
+	// M35: the line stuck asserted for 60 s, then released; the link down and back between every two ticks for
+	// 30 s (a partner flapping, the link up at each poll); the link down for 60 s
+	PIN("M35 line stuck asserted for 60 s");
+	up(); pin_mode = PIN_STUCK_ASSERTED; i1_holds = false;
+	while (now_ms() < 60000) { step("stuck"); }
+	pin_mode = PIN_OK;
+	while (now_ms() < 75000) { step("released"); }
+	PIN("M35 link down and back between every two ticks for 30 s");
+	up(); i1_holds = false;
+	for (int k = 0; k < 120; ++k) {
+		wire_at_ms(100 + 250 * k, false, SPEED_1000, DUPLEX_FULL);
+		wire_at_ms(200 + 250 * k, true, SPEED_1000, DUPLEX_FULL);
+	}
+	while (now_ms() < 45000) { step("flap"); }
+	PIN("M35 link down for 60 s");
+	up(); wire(false, SPEED_1000);
+	while (now_ms() < 60000) { step("down"); }
+	wire(true, SPEED_1000);
+	while (now_ms() < 75000) { step("back"); }
+
+	// M36: an idle 1000 full link; at a safety poll its PHYSTS read 0x6c02 (100 full, valid), then both reads
+	PIN("M36 PHYSTS read 0x6c02 once at a safety poll");
+	up(); until_ms(5000, "5 s"); inject_full(PHYSTS, 1, 0x6c02);
+	while (now_ms() < 25000) { step("poll"); }
+	PIN("M36 PHYSTS read 0x6c02 twice at a safety poll");
+	up(); until_ms(5000, "5 s"); inject_full(PHYSTS, 1, 0x6c02); inject_full(PHYSTS, 2, 0x6c02);
+	while (now_ms() < 25000) { step("poll"); }
+
+	// M37: from no link, the link up between a poll's PHYSTS read and its BMCR read (PHYSTS read with no link: the
+	// MAC given 10 half); a 100 full link up at a poll whose PHYSTS reads 0xffff (the MAC given 1000 full)
+	static const int race_speeds[] = {SPEED_100, SPEED_1000};
+	for (unsigned k = 0; k < ARRAY_SIZE(race_speeds); ++k) {
+		snprintf(name, sizeof name, "M37 link up at %d after the PHYSTS read of a poll, from no link",
+			 race_speeds[k]);
+		PIN(name);
+		up(); wire(false, SPEED_1000); until_ms(3000, "down");
+		wire_at_full(MII_BMCR, 1, true, race_speeds[k]);
+		while (now_ms() < 20000) { step("poll"); }
+		until_ms(180000, "180 s");
+	}
+	PIN("M37 link up at 100, PHYSTS 0xffff at the link-up poll, from no link");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	wire(true, SPEED_100); inject_full(PHYSTS, 1, 0xffff);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+}
+
 int main(void)
 {
 	scenarios();
 	clean = true;
+	mode = "clean";
 	scenarios();
+	clean = false;
+#ifdef HAVE_INT_POLL
+	// the driver's log of each further mode follows a line "MODE|<mode>"
+	pin_present = true;
+	int_poll = false;
+	mode = "pin off";
+	fprintf(stderr, "MODE|%s\n", mode);
+	scenarios();
+	int_poll = true;
+	mode = "pin";
+	fprintf(stderr, "MODE|%s\n", mode);
+	scenarios();
+	pin_scenarios();
+	pin_present = false;
+	mode = "no pin";
+	fprintf(stderr, "MODE|%s\n", mode);
+	pin_scenarios();
+#endif
 	return 0;
 }
