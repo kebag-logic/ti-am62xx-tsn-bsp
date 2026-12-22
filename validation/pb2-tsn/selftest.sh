@@ -87,8 +87,9 @@ for f in "bad-empty:no bus, no counter" "bad-time:the time not rising" "bad-rese
 		"$S/intpoll-${f%%:*}.csv"
 done
 # the sampler on a fake sysfs and ethtool: the header, then one line with as many fields; INTPOLL_ETHTOOL_FAIL
-# makes the fake ethtool fail at that call, INTPOLL_ETHTOOL_RENAME rename a counter from that call on
-intpoll_sample() { # <buses: 0 or 1> <ethtool call that fails, or 0> <ethtool call that renames, or 0>
+# makes the fake ethtool fail at that call, INTPOLL_ETHTOOL_RENAME rename a counter from that call on, and
+# INTPOLL_ETHTOOL_BUMP add a read to the bus at each call up to that one (a poll during ethtool)
+intpoll_sample() { # <buses: 0 or 1> <ethtool call that fails, or 0> <ethtool call that renames, or 0> <bumps>
 	d=$T/intpoll
 	mkdir -p "$d/bin" "$d/sys/class/mdio_bus/8000f00.mdio/statistics"
 	echo 0 > "$d/calls"
@@ -101,6 +102,8 @@ intpoll_sample() { # <buses: 0 or 1> <ethtool call that fails, or 0> <ethtool ca
 		#!/bin/sh
 		n=$(($(cat "$INTPOLL_CALLS") + 1))
 		echo "$n" > "$INTPOLL_CALLS"
+		reads=$INTPOLL_SYS/class/mdio_bus/8000f00.mdio/statistics/reads_0
+		[ "$n" -gt "$INTPOLL_ETHTOOL_BUMP" ] || echo $(($(cat "$reads") + 1)) > "$reads"
 		[ "$n" != "$INTPOLL_ETHTOOL_FAIL" ] || exit 1
 		name=int_polls_skipped
 		[ "$INTPOLL_ETHTOOL_RENAME" = 0 ] || [ "$n" -lt "$INTPOLL_ETHTOOL_RENAME" ] || name=int_polls_other
@@ -108,15 +111,19 @@ intpoll_sample() { # <buses: 0 or 1> <ethtool call that fails, or 0> <ethtool ca
 	EOF
 	chmod +x "$d/bin/ethtool"
 	env INTPOLL_SYS="$d/sys" INTPOLL_CALLS="$d/calls" INTPOLL_ETHTOOL_FAIL="$2" INTPOLL_ETHTOOL_RENAME="$3" \
-		PATH="$d/bin:${BUSYBOX:+$T/bb:}$PATH" ${BUSYBOX:+$T/bb/}sh "$HERE/bench-intpoll-sample.sh" eth0 0 \
+		INTPOLL_ETHTOOL_BUMP="$4" PATH="$d/bin:${BUSYBOX:+$T/bb:}$PATH" ${BUSYBOX:+$T/bb/}sh "$HERE/bench-intpoll-sample.sh" eth0 0 \
 		> "$d/out.csv" || return
 	[ "$(sed -n 1p "$d/out.csv")" = epoch,8000f00.mdio/reads_0,int_poll_state,int_polls_skipped ] &&
-		sed -n 2p "$d/out.csv" | grep -qx '[0-9]*,2160,1,14040' && [ "$(wc -l < "$d/out.csv")" -eq 2 ]
+		sed -n 2p "$d/out.csv" | grep -qx "[0-9]*,$((2160 + $4)),1,14040" && [ "$(wc -l < "$d/out.csv")" -eq 2 ]
 }
-expect 0 "bench-intpoll-sample.sh: a header and one sample, on a fake sysfs and ethtool" intpoll_sample 1 0 0
-expect 1 "bench-intpoll-sample.sh: no MDIO bus statistics" intpoll_sample 0 0 0
-expect 1 "bench-intpoll-sample.sh: ethtool --phy-statistics failing at the first sample" intpoll_sample 1 2 0
-expect 1 "bench-intpoll-sample.sh: a counter renamed after the header" intpoll_sample 1 0 2
+expect 0 "bench-intpoll-sample.sh: a header and one sample, on a fake sysfs and ethtool" intpoll_sample 1 0 0 0
+expect 1 "bench-intpoll-sample.sh: no MDIO bus statistics" intpoll_sample 0 0 0 0
+expect 1 "bench-intpoll-sample.sh: ethtool --phy-statistics failing at the first sample" intpoll_sample 1 2 0 0
+expect 1 "bench-intpoll-sample.sh: a counter renamed after the header" intpoll_sample 1 0 2 0
+# a poll during ethtool at the header's call and the sample's first two: the sample taken a third time, its reads
+# those after the last poll; one at every call: exit 1 after 5 tries
+expect 0 "bench-intpoll-sample.sh: a poll during ethtool twice: the sample taken again" intpoll_sample 1 0 0 3
+expect 1 "bench-intpoll-sample.sh: a poll during ethtool 5 times running" intpoll_sample 1 0 0 99
 # a 60-minute run whose ethtool fails at the third sample: the sampler exits 1, and the summary rejects the two
 # samples it wrote (exit 2), not a PASS; date and sleep faked, a minute a sample
 intpoll_cut() {
