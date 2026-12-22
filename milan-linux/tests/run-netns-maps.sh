@@ -50,6 +50,17 @@ grep -q '^talker_stream_sources=0x5$' "$E" || { echo "maps: the config is not th
 PIDS="$!"
 "$B/milan-ctrld" -i veth1 -e "$E" -g none -n -d "$DPB" -m "$MDB" -N "$TMP/b.bin" > "$TMP/ctrld-b.log" 2>&1 &
 PIDS="$PIDS $!"
+# map edits through milan-mediad's start, as milan-bridge.sh starts milan-ctrld first: a controller edits B's
+# input port and A's output port without a pause from before each milan-mediad starts until 3 s after
+# (tests/edit_startup.py); every edit must be SUCCESS (Milan v1.2 5.3.9.1, 5.3.10.1)
+python3 -I "$HERE/edit_startup.py" veth0 02:00:00:00:00:02 input "$TMP/ready-b" 3 > "$TMP/edits-b.log" 2>&1 &
+EDITS_B=$!
+python3 -I "$HERE/edit_startup.py" veth1 02:00:00:00:00:01 output "$TMP/ready-a" 3 > "$TMP/edits-a.log" 2>&1 &
+EDITS_A=$!
+i=0
+while [ "$i" -lt 100 ] && ! { [ -e "$TMP/ready-a" ] && [ -e "$TMP/ready-b" ]; }; do
+	sleep 0.1; i=$((i + 1))
+done
 # as run-netns-4x4.sh: a 50 ms PTO and loose bounds absorb the host's stalls
 "$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
@@ -62,6 +73,18 @@ PIDS="$PIDS $MEDIAD_B"
 
 # a key of a bridge's milan-dp view, empty while its blocks are not there yet
 field() { "$B/milan-dp" "$1" "$2" 2>/dev/null | sed -n "s/^$3=//p"; }
+edits=0
+wait "$EDITS_B" || edits=1
+wait "$EDITS_A" || edits=1
+cat "$TMP/edits-b.log" "$TMP/edits-a.log"
+# and the media planes did start inside the edits: both report routing by the maps
+if [ "$edits" -ne 0 ] || [ "$(field "$DPB" "$MDB" maps_supported)" != 1 ] ||
+	[ "$(field "$DPA" "$MDA" talker_maps_supported)" != 1 ]; then
+	echo "[FAIL] map edits through milan-mediad's start: B maps_supported=$(field "$DPB" "$MDB" maps_supported)," \
+		"A talker_maps_supported=$(field "$DPA" "$MDA" talker_maps_supported)"
+	for f in "$TMP"/*.log; do echo "--- $f"; tail -20 "$f"; done
+	exit 1
+fi
 b_locked() { for k in "" 1 2 3; do printf %s "$(field "$DPB" "$MDB" "listener${k}_locked")"; done; }
 i=0
 while [ "$i" -lt 15 ] && [ "$(field "$DPA" "$MDA" talker3_active)" != 1 ]; do

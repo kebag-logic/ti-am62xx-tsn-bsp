@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Tue, 22 Dec 2026 08:31:11 +0100
+Subject: [PATCH] usb: gadget: u_audio: count isochronous requests that missed
+ their interval
+
+An audio data request that completes with -EXDEV missed its
+(micro)frame: the interval passed before the packet was sent or
+received, because the request was queued late or the host did not
+service that interval. While the playback (IN) PCM runs, hw_ptr moved
+on when the request was filled, so its frames do not reach the host; a
+capture (OUT) completion copies what the request reports received, as
+any other. u_audio re-queues such a request with no trace beyond
+pr_debug, so a release kernel can lose audio without any record of it.
+
+Count these completions per direction since the function was bound, as
+64-bit totals in two read-only attributes of the gadget's ALSA card,
+usb_in_missed and usb_out_missed, and log them at most once every 10
+seconds per direction; the rate limiter adds its own suppression
+messages. Feedback requests, other errors, -ESHUTDOWN and completions
+after u_audio has marked the endpoint disabled are not counted.
+
+This is not a count of empty packets: an interval with no request
+queued completes nothing, so a zero does not show that the audio was
+continuous, and a nonzero count does not tell a late request from a
+host that skipped the interval. Requests differ in size, so no number
+of lost frames follows from it either.
+
+A successful completion costs one more status comparison: no counter
+update, clock read or logging. A missed one costs an atomic increment
+and a rate-limit check.
+
+Signed-off-by: hackerman-kl <hackerman-kl@kebag-logic.com>
+---
+ .../sysfs-class-sound-usb-gadget-audio        | 28 +++++++++
+ drivers/usb/gadget/function/u_audio.c         | 63 +++++++++++++++++++
+ 2 files changed, 91 insertions(+)
+ create mode 100644 Documentation/ABI/testing/sysfs-class-sound-usb-gadget-audio
+
+diff --git a/Documentation/ABI/testing/sysfs-class-sound-usb-gadget-audio b/Documentation/ABI/testing/sysfs-class-sound-usb-gadget-audio
+new file mode 100644
+index 0000000000..99c6f53646
+--- /dev/null
++++ b/Documentation/ABI/testing/sysfs-class-sound-usb-gadget-audio
+@@ -0,0 +1,28 @@
++What:		/sys/class/sound/cardX/usb_in_missed
++What:		/sys/class/sound/cardX/usb_out_missed
++Date:		December 2026
++Contact:	linux-usb@vger.kernel.org
++Description:
++		(RO) Present on the ALSA card of a USB Audio Class gadget
++		function (f_uac1, f_uac2). The number of audio data
++		requests, IN (device playback, to the host) or OUT (device
++		capture, from the host), that completed with -EXDEV since
++		the function was bound: the request's (micro)frame passed
++		before its packet was sent or received, because it was
++		queued late or the host did not service that interval.
++
++		Not a count of empty packets: an interval with no request
++		queued completes nothing and is not counted, and a zero
++		does not show that the audio was continuous. Requests
++		differ in size, so no number of lost frames follows from
++		the count. Feedback requests, other errors, -ESHUTDOWN
++		and completions after u_audio has marked the endpoint
++		disabled are not counted.
++		While the playback PCM runs, a missed IN request's frames
++		do not reach the host. A missed OUT request is copied to
++		the capture PCM as any other, by the bytes it reports.
++
++		Counted always, as a 64-bit total; the kernel log also
++		reports them, at most once every 10 seconds per direction,
++		with the rate limiter's own suppression messages.
++Users:		milan-dp, the datapath report of the Milan USB bridge
+diff --git a/drivers/usb/gadget/function/u_audio.c b/drivers/usb/gadget/function/u_audio.c
+index 6e7929153e..728e601271 100644
+--- a/drivers/usb/gadget/function/u_audio.c
++++ b/drivers/usb/gadget/function/u_audio.c
+@@ -17,6 +17,7 @@
+ #include <linux/kernel.h>
+ #include <linux/ktime.h>
+ #include <linux/module.h>
++#include <linux/ratelimit.h>
+ #include <linux/seq_file.h>
+ #include <linux/usb/audio.h>
+ #include <linux/vmalloc.h>
+@@ -53,6 +54,10 @@ struct uac_rtd_params {
+ 	void *rbuf;
+ 
+ 	unsigned int pitch;	/* Stream pitch ratio to 1000000 */
++
++	/* Requests completed with -EXDEV since bind: always counted (sysfs) */
++	atomic64_t missed;
++	struct ratelimit_state missed_rs; /* the log line about them */
+ 	unsigned int max_psize;	/* MaxPacketSize of endpoint */
+ 
+ 	struct usb_request **reqs;
+@@ -212,6 +217,56 @@ static int uac_completions_show(struct seq_file *seq, void *unused)
+ }
+ DEFINE_SHOW_ATTRIBUTE(uac_completions);
+ 
++/*
++ * A data request that completed with -EXDEV: its (micro)frame passed before
++ * the packet was sent or received, because the request was queued late or
++ * the host did not service that interval. On IN, while the PCM runs, hw_ptr
++ * moved on when the request was filled, so its frames do not reach the
++ * host; on OUT the completion copies what req->actual reports, as any other.
++ * Not a count of empty packets: an interval with no request queued
++ * completes nothing. Counted always, logged at most every 10 s per direction.
++ */
++static void u_audio_count_missed(struct uac_rtd_params *prm, int status)
++{
++	struct snd_uac_chip *uac = prm->uac;
++	s64 missed;
++
++	if (status != -EXDEV)
++		return;
++	missed = atomic64_inc_return(&prm->missed);
++	if (__ratelimit(&prm->missed_rs))
++		dev_warn(uac->card->dev, "USB %s: isochronous request missed its interval, %lld since bind\n",
++			 prm == &uac->p_prm ? "IN" : "OUT", missed);
++}
++
++static ssize_t usb_in_missed_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct snd_uac_chip *uac = dev_to_snd_card(dev)->private_data;
++
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&uac->p_prm.missed));
++}
++static DEVICE_ATTR_RO(usb_in_missed);
++
++static ssize_t usb_out_missed_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct snd_uac_chip *uac = dev_to_snd_card(dev)->private_data;
++
++	return sysfs_emit(buf, "%lld\n", atomic64_read(&uac->c_prm.missed));
++}
++static DEVICE_ATTR_RO(usb_out_missed);
++
++static struct attribute *u_audio_missed_attrs[] = {
++	&dev_attr_usb_in_missed.attr,
++	&dev_attr_usb_out_missed.attr,
++	NULL
++};
++
++static const struct attribute_group u_audio_missed_group = {
++	.attrs = u_audio_missed_attrs,
++};
++
+ static void u_audio_iso_complete(struct usb_ep *ep, struct usb_request *req)
+ {
+ 	unsigned int pending;
+@@ -236,6 +291,8 @@ static void u_audio_iso_complete(struct usb_ep *ep, struct usb_request *req)
+ 	if (req->status == -ESHUTDOWN)
+ 		return;
+ 
++	u_audio_count_missed(prm, status);
++
+ 	/*
+ 	 * We can't really do much about bad xfers.
+ 	 * Afterall, the ISOCH xfers could fail legitimately.
+@@ -1272,6 +1329,8 @@ int g_audio_setup(struct g_audio *g_audio, const char *pcm_name,
+ 		return -ENOMEM;
+ 	g_audio->uac = uac;
+ 	uac->audio_dev = g_audio;
++	ratelimit_state_init(&uac->p_prm.missed_rs, 10 * HZ, 1);
++	ratelimit_state_init(&uac->c_prm.missed_rs, 10 * HZ, 1);
+ 	if (diagnostics) {
+ 		uac->diag = kvzalloc(sizeof(*uac->diag), GFP_KERNEL);
+ 		if (!uac->diag) {
+@@ -1349,6 +1408,10 @@ int g_audio_setup(struct g_audio *g_audio, const char *pcm_name,
+ 	card->private_data = uac;
+ 	card->private_free = u_audio_card_free;
+ 
++	err = snd_card_add_dev_attr(card, &u_audio_missed_group);
++	if (err < 0)
++		goto snd_fail;
++
+ 	/*
+ 	 * Create first PCM device
+ 	 * Create a substream only for non-zero channel streams
+-- 
+2.56.1
+

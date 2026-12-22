@@ -1,0 +1,193 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: keep a polled link up while the MAC receives
+
+A link that is down receives no frames. Before a polled BMSR reading of
+the link down is read again (the previous patch), the MAC's count of
+good frames received is read, through its ethtool get_eth_mac_stats
+(IEEE 802.3 aFramesReceivedOK; on am65-cpsw the port's hardware
+rx_good_frames), and read again 250 ms later. Two gPTP Sync intervals
+of a master link partner (8 a second), or some 2000 frames of a class A
+stream, fall in that time. PHYSTS is then read again.
+
+If the count rose and that PHYSTS shows the link up and resolved, at the
+speed and duplex the MAC has, the reading is not used: the link stays
+up, and link_down_vetoed_rx counts it. Otherwise BMSR is read again as
+before, checked against the new PHYSTS: a link back at a new speed or
+duplex during those 250 ms is not hidden. The link also stays up only if
+that PHYSTS shows it up: PHYSTS's link bit is not latched, so a second
+BMSR read that is itself misread as up does not hide a real loss. When
+this poll's PHYSTS already shows a new speed or duplex there is no wait.
+
+The MAC is read while phylib has not yet taken the link down, so its
+port is still enabled; its counter may be 32 bits wide, and the
+difference is taken modulo 2^32. A MAC with no frame count, or no
+attached net device, gives no veto.
+
+A real loss receives nothing and still goes down at the poll that first
+reads it, about 0.25 s later than without this patch: msleep(250) and
+two MDIO reads (PHYSTS, BMSR), at most some 0.3 s measured under load.
+phylib's lock is held while it waits: other users of this PHY's lock
+(ethtool, a stop) wait as long, and with ethtool every user of rtnl; the
+MDIO bus does not.
+
+The MAC's ethtool operations are called from the PHY driver without
+rtnl. That suits am65-cpsw, whose begin and get_eth_mac_stats only take
+a runtime PM reference and read registers; it is not a general phylib
+interface.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -210,6 +210,8 @@
+ 	u64 mdio_invalid_bmcr_repaired;
+ 	/* link-down BMSR readings not used (dp83867_bmsr_confirm) */
+ 	u64 link_down_debounced;
++	/* the same, not used because the MAC kept receiving (dp83867_rx_veto) */
++	u64 link_down_vetoed_rx;
+ 	/* the speed and duplex the MAC was last given with the link up */
+ 	int link_up_speed;
+ 	int link_up_duplex;
+@@ -577,17 +579,96 @@
+ 	return 0;
+ }
+ 
++/* How long dp83867_rx_veto watches the MAC's received frames: two gPTP Sync
++ * intervals (125 ms) of a link partner that is master, and some 2000 frames
++ * of a class A stream (8000 a second)
++ */
++#define DP83867_RX_VETO_MS	250
++
++/* The MAC's count of good frames received (IEEE 802.3 aFramesReceivedOK),
++ * read through its ethtool operations as the ethtool core reads it. False if
++ * the MAC does not count them.
++ */
++static bool dp83867_mac_rx_frames(struct phy_device *phydev, u64 *frames)
++{
++	struct net_device *ndev = phydev->attached_dev;
++	struct ethtool_eth_mac_stats stats = {};
++	const struct ethtool_ops *ops;
++
++	if (!ndev || !netif_device_present(ndev))
++		return false;
++	ops = ndev->ethtool_ops;
++	if (!ops || !ops->get_eth_mac_stats)
++		return false;
++	if (ops->begin && ops->begin(ndev))
++		return false;
++	ethtool_stats_init((u64 *)&stats.stats,
++			   sizeof(stats.stats) / sizeof(u64));
++	stats.src = ETHTOOL_MAC_STATS_SRC_AGGREGATE;
++	ops->get_eth_mac_stats(ndev, &stats);
++	if (ops->complete)
++		ops->complete(ndev);
++	*frames = stats.FramesReceivedOK;
++	return *frames != ETHTOOL_STAT_NOT_SET;
++}
++
++/* Before a link-down BMSR reading is read again: a MAC that still receives
++ * frames has a link, whatever MDIO read. The MAC's count is read, and again
++ * DP83867_RX_VETO_MS later. Until this poll ends phylib has not taken the link
++ * down, so the MAC's port is still enabled. PHYSTS is then read again, so
++ * that a link back at a new speed or duplex meanwhile is not hidden; *physts
++ * becomes that value (or its error), for dp83867_bmsr_confirm.
++ *
++ * True, and counted (link_down_vetoed_rx), if the count rose and that PHYSTS
++ * shows the link up and resolved at the MAC's speed and duplex.
++ */
++static bool dp83867_rx_veto(struct phy_device *phydev, int *physts,
++			    int status)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	u64 before, after;
++	u32 frames;
++	int now;
++
++	if (!dp83867_mac_rx_frames(phydev, &before))
++		return false;
++	msleep(DP83867_RX_VETO_MS);
++	now = phy_read(phydev, MII_DP83867_PHYSTS);
++	*physts = now;
++	if (now < 0 || !dp83867_mac_rx_frames(phydev, &after))
++		return false;
++
++	/* the MAC's counter may be 32 bits wide, and wrap */
++	frames = (u32)(after - before);
++	if (!frames || !(now & DP83867_PHYSTS_LINK) ||
++	    !(now & DP83867_PHYSTS_RESOLVED) ||
++	    ((now & DP83867_PHYSTS_1000) && (now & DP83867_PHYSTS_100)) ||
++	    dp83867_mode_changed(phydev, now))
++		return false;
++
++	dp83867->link_down_vetoed_rx++;
++	dev_warn_ratelimited(&phydev->mdio.dev,
++			     "BMSR read 0x%04x, %u frames received in %u ms, PHYSTS 0x%04x: link kept up\n",
++			     status, frames, DP83867_RX_VETO_MS, now);
++	return true;
++}
++
+ /* A polled BMSR reading that would take an autonegotiated link that was up
+  * down: the link bit clear, or autonegotiation not complete.
+  *
+- * That read took BMSR's latched-low link bit, so a second read shows the link
++ * Unless this poll's PHYSTS already shows a new speed or duplex, the reading
++ * is not used if the MAC kept receiving frames (dp83867_rx_veto).
++ *
++ * The read took BMSR's latched-low link bit, so a second read shows the link
+  * as it is now (IEEE 802.3 22.2.4.2.13). BMSR is read once more. If that read
+  * shows the link up and autonegotiation complete, with no fixed-zero bit, and
+- * this poll's PHYSTS does not show a new speed or duplex, the first reading is
+- * not used: it is counted (link_down_debounced) and the link stays up.
+- * Otherwise the first reading is used, as genphy_update_link uses it, and an
+- * error on the second read is not returned: a link that is down reads down
+- * twice, and goes down at this poll.
++ * PHYSTS (this poll's, or the one dp83867_rx_veto read) shows the link up, not
++ * at a new speed or duplex, the first reading is not used: it is counted
++ * (link_down_debounced) and the link stays up. Otherwise the first reading is
++ * used, as genphy_update_link uses it, and an error on the second read is not
++ * returned: a link that is down reads down twice, and goes down at this poll.
++ * PHYSTS's link bit is not latched, so a second BMSR read that is itself
++ * misread as up does not keep a lost link up.
+  */
+ static int dp83867_bmsr_confirm(struct phy_device *phydev, int physts,
+ 				int status)
+@@ -600,6 +681,10 @@
+ 	    ((status & BMSR_LSTATUS) && (status & BMSR_ANEGCOMPLETE)))
+ 		return status;
+ 
++	if (!dp83867_mode_changed(phydev, physts) &&
++	    dp83867_rx_veto(phydev, &physts, status))
++		return status | BMSR_LSTATUS | BMSR_ANEGCOMPLETE;
++
+ 	again = phy_read(phydev, MII_BMSR);
+ 	if (again < 0) {
+ 		dev_warn_ratelimited(&phydev->mdio.dev,
+@@ -611,6 +696,14 @@
+ 		dev_warn_ratelimited(&phydev->mdio.dev,
+ 				     "BMSR read 0x%04x, read again 0x%04x: link down\n",
+ 				     status, again);
++	} else if (physts < 0) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again 0x%04x, PHYSTS: error %d; link down\n",
++				     status, again, physts);
++	} else if (!(physts & DP83867_PHYSTS_LINK)) {
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "BMSR read 0x%04x, read again 0x%04x, PHYSTS 0x%04x: link down\n",
++				     status, again, physts);
+ 	} else if (dp83867_mode_changed(phydev, physts)) {
+ 		dev_warn_ratelimited(&phydev->mdio.dev,
+ 				     "BMSR read 0x%04x, read again 0x%04x, PHYSTS 0x%04x: new speed or duplex; link down\n",
+@@ -778,6 +871,7 @@
+ 	"mdio_invalid_bmcr_seen",
+ 	"mdio_invalid_bmcr_repaired",
+ 	"link_down_debounced",
++	"link_down_vetoed_rx",
+ };
+ 
+ static int dp83867_get_sset_count(struct phy_device *phydev)
+@@ -801,6 +895,7 @@
+ 	data[0] = dp83867->mdio_invalid_bmcr_seen;
+ 	data[1] = dp83867->mdio_invalid_bmcr_repaired;
+ 	data[2] = dp83867->link_down_debounced;
++	data[3] = dp83867->link_down_vetoed_rx;
+ }
+ 
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)

@@ -1,4 +1,5 @@
 /* Exercise the real requester with deterministic timestamps and packet bodies. */
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include "gptp_pdelay.c"
@@ -8,10 +9,15 @@ const TimestampI zeroTs = {0, 0};
 extern void ptp_gptp_set_pdelay_2011(bool enabled) __attribute__((weak));
 static unsigned failures;
 static unsigned requests;
+static int64_t floor_ns = -150; /* the packaged link delay floor */
+static int64_t link_ns = 100;   /* the link delay each exchange measures */
 int flexptpd_printf(const char *fmt, ...) { (void)fmt; return 0; }
 void ptp_gptp_bmca_reselect(void) {}
 bool ptp_event_enqueue(const PtpCoreEvent *event) { (void)event; return true; }
 void ptp_gptp_publish_status(void) {}
+void ptp_gptp_rate_history_cut(void) {}
+void ptp_gptp_takeover_response_ingress(const TimestampI *t4) { (void)t4; }
+void ptp_gptp_takeover_rate_point(const TimestampI *t3, double cf3, const TimestampI *t4) { (void)t3; (void)cf3; (void)t4; }
 void ptp_invoke_user_event_cb(PtpUserEventCode event) { (void)event; }
 uint32_t ptp_gptp_log_to_ticks(int8_t interval) { (void)interval; return 32; }
 void ptp_gptp_fill_header(PtpHeader *h, PtpMessageType type, uint16_t length,
@@ -46,6 +52,7 @@ static void start(unsigned allowed, unsigned minor) {
     S.gptp.computeDelay = true;
     S.gptp.computeNrr = true;
     S.gptp.neighborPropDelayThresh_ns = 800;
+    S.gptp.neighborPropDelayFloor_ns = floor_ns;
     S.gptp.allowedLostResponses = allowed;
     S.gptp.minorVersion = minor;
     if (ptp_gptp_set_pdelay_2011) {
@@ -67,7 +74,7 @@ static void packet(PtpMessageType type, uint64_t clock, int64_t delay) {
     h.flags.PTP_TWO_STEP = true;
     id.requestingSourceClockIdentity = S.hwoptions.clockIdentity;
     id.requestingSourcePortIdentity = PTP_PORT_ID;
-    nsToTsI(&stamp, nsI(&PD.t1) + (type == PTP_MT_PDelay_Resp ? 100 : delay - 100));
+    nsToTsI(&stamp, nsI(&PD.t1) + (type == PTP_MT_PDelay_Resp ? 100 : 100 + delay - 2 * link_ns));
     nsToTsI(&raw.ts, nsI(&PD.t1) + delay);
     ptp_write_binary_timestamps(raw.data, &stamp, 1);
     ptp_write_delay_resp_id_data(raw.data, &id);
@@ -93,10 +100,12 @@ int main(int argc, char **argv) {
         if (!config) return 2;
         while (fgets(line, sizeof(line), config)) {
             sscanf(line, "ptp gptp lostresp %u", &allowed);
+            sscanf(line, "ptp gptp nbfloor %" SCNd64, &floor_ns);
             if (!strcmp(line, "ptp gptp pdelay2011 on\n")) selected = true;
         }
         fclose(config);
         check("packaged profile selects 2011 with allowedLostResponses three", selected && allowed == 3);
+        check("packaged link delay floor is -150 ns", floor_ns == -150);
         ready(allowed, 0);
         for (unsigned i = 0; i < 5; i++) next();
         check("packaged loss limit clears fifth loss", !PD.asCapable);
@@ -148,9 +157,11 @@ int main(int argc, char **argv) {
     next();
     check("fifth missing Follow Up clears asCapable", !PD.asCapable);
     ready(3, 0);
-    for (unsigned i = 0; i < 5; i++) { answer(15006181); next(); }
+    for (unsigned i = 0; i < 6; i++) { answer(300000000); next(); }
+    check("responses after 300 milliseconds remain valid", PD.asCapable);
+    for (unsigned i = 0; i < 5; i++) { answer(500000000); next(); }
     check("response at bound stays valid", PD.asCapable);
-    for (unsigned i = 0; i < 5; i++) { answer(15006182); next(); }
+    for (unsigned i = 0; i < 5; i++) { answer(500000001); next(); }
     check("response beyond bound counts as loss", !PD.asCapable);
     ready(3, 0);
     for (unsigned i = 0; i < 5; i++) {
@@ -159,6 +170,15 @@ int main(int argc, char **argv) {
         next();
     }
     check("duplicates after completion preserve loss history", !PD.asCapable);
+    start(3, 0);
+    uint16_t seq = PD.seq;
+    ptp_gptp_pdelay_reset();
+    packet(PTP_MT_PDelay_Resp, 2, 1000000);
+    packet(PTP_MT_PDelay_Resp, 3, 1000000);
+    check("answers between reset and next request are not counted", PD.responses == 0 && !PD.multipleResponders && PD.multipleTotal == 0);
+    next();
+    check("reset does not restart the sequenceId", PD.seq == (uint16_t)(seq + 1));
+    check("first request after reset starts without loss", PD.lostTotal == 0 && PD.otherRun == 0);
     ready(3, 0);
     for (unsigned i = 0; i < 3; i++) {
         packet(PTP_MT_PDelay_Resp, 2, 1000000);
@@ -180,5 +200,21 @@ int main(int argc, char **argv) {
     check("modern profile retains ninth loss", PD.asCapable);
     next();
     check("modern profile clears tenth loss", !PD.asCapable);
+    ready(3, 0);
+    link_ns = -150;
+    for (unsigned i = 0; i < 7; i++) { answer(1000000); next(); }
+    check("link delay at the floor retains asCapable", PD.asCapable && PD.meanLinkDelay == -150);
+    link_ns = -151;
+    for (unsigned i = 0; i < 3; i++) { answer(1000000); next(); }
+    check("three exchanges below the floor retain asCapable", PD.asCapable);
+    answer(1000000);
+    check("fourth exchange below the floor clears asCapable", !PD.asCapable && PD.meanLinkDelay == -151);
+    check("exchanges below the floor are still answered", PD.lostResponses == 0 && PD.isMeasuringDelay);
+    link_ns = 100;
+    for (unsigned i = 0; i < 3; i++) { next(); answer(1000000); }
+    check("three exchanges back above the floor do not recover", !PD.asCapable);
+    next();
+    answer(1000000);
+    check("fourth exchange back above the floor recovers", PD.asCapable);
     return failures != 0;
 }

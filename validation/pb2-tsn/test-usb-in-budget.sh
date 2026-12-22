@@ -1,0 +1,81 @@
+#!/bin/sh
+
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+
+# The shipped USB IN pipeline, said in several places, must be one time:
+#   - the gadget's IN requests (uac2-milan.env TDM8_REQ_NUMBER, one per
+#     TDM8_HS_BINT interval): 8 or 6, the two supported depths (4 let a late
+#     refill leave the host empty packets on the board), bInterval 1 to 4 in
+#     the arithmetic, 1 in the shipped profile: 32 channels of 4 bytes need
+#     1536 bytes a packet at interval 2, over the 1024 a high-speed
+#     isochronous packet carries;
+#   - what the playout accounts for: avb.env AVB_USB_IN_FLIGHT_NS empty (the
+#     gadget's own, as milan-bridge.sh reads it) or equal to it;
+#   - milan-bridge.sh's and milan-mediad's fallbacks without a profile, and
+#     the drain test's board model: 8 x 125 us, as the profile ships;
+#   - the SK-AM62B-P1's image copies both files without changing these keys.
+# Otherwise every frame reaches the host at another time than milan-dp's
+# playout_usb_latency_ns says.
+#
+# usage: test-usb-in-budget.sh [BSP root]   Exit 0 = pass, 1 = fail.
+
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+BSP=${1:-$HERE/../..}
+OV=$BSP/br2-external/board/bb-pocketbeagle2/rootfs-overlay
+value() { sed -n "s/^$1=//p" "$2"; }
+fails=0
+ok()  { echo "  ok    $*"; }
+bad() { echo "  FAIL  $*"; fails=1; }
+
+# <requests> <bInterval>: the IN time in ns, or nothing for numbers out of range
+in_ns() {
+	case "$1:$2" in
+	[68]:[1-4]) echo "$(($1 * (125000 << ($2 - 1))))" ;;
+	esac
+}
+
+req=$(value TDM8_REQ_NUMBER "$OV/etc/avb/uac2-milan.env")
+bint=$(value TDM8_HS_BINT "$OV/etc/avb/uac2-milan.env")
+flight=$(value AVB_USB_IN_FLIGHT_NS "$OV/etc/avb/avb.env")
+gadget=$(in_ns "$req" "$bint")
+if [ -n "$gadget" ] && [ "$bint" = 1 ]; then
+	ok "uac2-milan.env: $req IN requests, bInterval $bint: $gadget ns"
+else
+	bad "uac2-milan.env: TDM8_REQ_NUMBER '$req' (8 or 6), TDM8_HS_BINT '$bint' (1 on the board)"
+fi
+if [ -z "$flight" ] || [ "$flight" = "$gadget" ]; then
+	ok "avb.env AVB_USB_IN_FLIGHT_NS '${flight}': the gadget's"
+else
+	bad "avb.env AVB_USB_IN_FLIGHT_NS $flight, the gadget's $gadget"
+fi
+# the checks of in_ns itself: what it must refuse and the depth it must take
+if [ -z "$(in_ns 4 1)" ] && [ -z "$(in_ns 6 65)" ] && [ -z "$(in_ns 6 0)" ] && [ -z "$(in_ns 16 1)" ] &&
+	[ "$(in_ns 8 1)" = 1000000 ] && [ "$(in_ns 6 2)" = 1500000 ]; then
+	ok "4 requests, bInterval 0 and 65, 16 requests refused; 8 x 125 us = 1000000, 6 x 250 us = 1500000"
+else
+	bad "the range check: 4/1 '$(in_ns 4 1)' 6/65 '$(in_ns 6 65)' 8/1 '$(in_ns 8 1)'"
+fi
+
+# the fallbacks: 8 x 125 us, the profile's own
+bridge=$(sed -n 's/^INFLIGHT=.*:-\([0-9]*\)}}$/\1/p' "$BSP/milan-linux/scripts/milan-bridge.sh")
+mediad=$(sed -n 's/^\t\.in_flight_ns = \([0-9]*\),$/\1/p' "$BSP/milan-linux/src/milan_mediad.c")
+help=$(grep -c '"  -R NS .*(1000000: 8 x 125 us)' "$BSP/milan-linux/src/milan_mediad.c")
+drain=$(sed -n 's/^[[:space:]]*\.in_flight_ns = \([0-9]*\),$/\1/p' "$BSP/milan-linux/tests/test_playout_drain.c")
+if [ "$bridge" = 1000000 ] && [ "$mediad" = 1000000 ] && [ "$help" = 1 ] && [ "$drain" = 1000000 ] &&
+	[ "$gadget" = 1000000 ]; then
+	ok "fallbacks: milan-bridge.sh, milan-mediad (and its -R help) and the drain test's model at 1000000, the profile's"
+else
+	bad "fallbacks: milan-bridge.sh '$bridge', milan-mediad '$mediad' (help $help), test_playout_drain '$drain', the profile '$gadget', want 1000000"
+fi
+
+# the SK-AM62B-P1: its post-build.sh copies both files and changes none of these keys
+SK=$BSP/br2-external/board/ti-sk-am62b/post-build.sh
+if grep -qx 'board_copy etc/avb/avb.env' "$SK" && grep -qx 'board_copy etc/avb/uac2-milan.env' "$SK" &&
+	! grep -Eq '(set|add|del)_key etc/avb/[a-z0-9-]+\.env (TDM8_REQ_NUMBER|TDM8_HS_BINT|AVB_USB_IN_FLIGHT_NS|AVB_PLAYOUT_QUEUE_NS)' "$SK"; then
+	ok "SK-AM62B-P1: avb.env and uac2-milan.env copied, the IN pipeline's keys unchanged"
+else
+	bad "SK-AM62B-P1: post-build.sh does not copy both files, or changes an IN pipeline key"
+fi
+exit $fails

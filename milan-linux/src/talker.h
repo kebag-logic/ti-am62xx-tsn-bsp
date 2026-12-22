@@ -22,27 +22,27 @@
 //
 // What each output carries is its STREAM_PORT_OUTPUT dynamic maps' (datapath.h
 // output_maps; Milan v1.2 5.3.9.1): channel j of output s carries USB channel
-// offset(p) + c for a row {s, j, c, 0} of port p, the clusters of port p being
-// output p's run of USB channels (output 0 the first channels[0], output 1 the
-// next channels[1], ...). A channel no row names carries silence. The talker
+// usb_first + c for a row {s, j, c, 0} of port p, the port's clusters
+// 0..usb_run-1 being the USB channels from usb_first, as milan-ctrld publishes
+// them (both boards' one STREAM_PORT_OUTPUT: every USB channel, cluster c USB
+// channel c + 1, so stream s channel j defaults to USB channel 8s + j + 1).
+// A channel no row names carries silence. The talker
 // reads the maps every 10 ms and sends by a new map from the next slot on, the
 // streams running on: their sequence numbers, timestamps and mr carry on, and
 // only the channels whose source changed change. Until milan-ctrld publishes a
 // map, each output carries its own run.
 //
-// A port's map may also name clusters past its run (talker_tap below): the
-// SK-AM62B-P1's microphone, then the USB loopback's two (loopback.h). Their
-// descriptor offsets are fixed by the model, whatever runs: on the SK, Jack In
-// is cluster 8 and the loopback 9 and 10, microphone or none. The tap channels
-// in the talker's buffer are packed by the taps present, in the model's order,
-// so a cluster is not found by subtracting the run: with no microphone the
-// loopback's cluster 9 reads the buffer's channel 0, and cluster 8, which no tap
-// feeds, is silent. Each tap's place among the clusters is its from_end
-// (talker_tap below). The default map names none of them.
-//
-// With a loopback (talker_loopback below), the host's frames also go back to
-// the host: the slots run while the host sends, whether or not an output
-// streams, and each slot's frames are handed to the loopback as they are taken.
+// A port's map may also name clusters past its run (talker_tap.h): the
+// stream-port loopback's "Loopback Out 01" and "Loopback Out 02", the last two
+// clusters of every port (loopback.h), and on the SK-AM62B-P1's last port the
+// microphone before them. Their descriptor offsets are fixed by the model,
+// whatever runs: on the SK's port, Jack In is cluster 32 and the loopback 33
+// and 34, microphone or none. The tap channels in the talker's buffer are
+// packed by the taps present, in the model's order, so a cluster is not found
+// by subtracting the run: with no microphone the loopback's cluster 33 reads
+// the buffer's channel 0, and cluster 32, which no tap feeds, is silent. Each
+// tap's place among the clusters is its from_end (talker_tap.h). The
+// default map names none of them.
 //
 // Each output's PTO is the one a controller set (SET_STREAM_INFO, the datapath
 // block's pto_ns), else pto_ns here (Milan v1.2 5.3.7.6: 2 ms on the board). A
@@ -57,17 +57,25 @@
 // cannot be read), a step the time model detects or a step of the PHC
 // flexptpd counts. With no grandmaster tu clears after the 2 s, as before.
 // Each change the talker's thread reads counts, also while no output streams
-// if the USB loopback keeps the thread running (-u): a link loss that makes
-// this system its own grandmaster, then finds the other again, holds tu 2 s
-// from the return. A thread stopped with its outputs sees no change
-// meanwhile: under the grandmaster they stopped with they start again with no
-// tu; first started under a steady one, none either, as before.
+// if the thread runs on (run_always, milan-mediad -U, as on the board): a link
+// loss that makes this system its own grandmaster, then finds the other again,
+// holds tu 2 s from the return. A thread stopped with its outputs sees no
+// change meanwhile: under the grandmaster they stopped with they start again
+// with no tu; first started under a steady one, none either, as before.
 // TIMESTAMP_UNCERTAIN
 // counts those intervals. flexptpd's count is read at every slot
 // (gptp_time.h), so the PDUs of the slot a step comes in carry tu, before the
-// time model has measured the step. A step or wake delay past 50 ms rebases
-// the slots in place, preserving stream counters and sequence numbers. It
-// toggles mr and counts MEDIA_RESET on the next successfully sent PDU.
+// time model has measured the step.
+//
+// Once the time model has taken a step that flexptpd counted, forward or back
+// and whatever its size, the slots start over in place on the new time. The
+// stream counters and the sequence numbers run on. INTERNAL is gPTP time's own
+// 125 us grid, so the media clock restarts: every output, the CRF output too,
+// toggles mr once and counts MEDIA_RESET with the first PDU sent so (IEEE
+// 1722-2016 4.4.4.3). A step that no count tells of (no flexptpd, no PHC) does
+// the same if it is large: back by more than 2 ms, ahead by more than 50 ms.
+// A slew moves gPTP time by less, and restarts nothing.
+// A restart less than eight PDUs after a toggle waits for the output's ninth.
 //
 // Each slot's PDUs are sent lead_ns before its slot time (125 us on the board,
 // one class A interval): the thread wakes then, never sooner, and a wake up to
@@ -86,14 +94,18 @@
 // that leaves more than late_ns after its slot time is late.
 //
 // A wake later than a slot owes the slots it missed, and they go out paced:
-// no slot's PDUs sooner than 125 us less the pace after the last slot's, so
-// each stream leaves as a credit-based shaper of its own would send it (IEEE
+// on a schedule of one slot per 125 us less the pace, so each stream leaves
+// about as a credit-based shaper of its own would send it (IEEE
 // 802.1Q-2018 34.6.1, one frame per class A interval, 35.2.2.8.4). That shaper
 // lets a frame go early by the credit it holds at most, hiCredit / idleSlope =
 // maxInterferenceSize / portTransmitRate (Annex L): the pace is that, a
-// 1522-octet frame's time on the link (talker_pace_ns), 12.176 us at 1 Gb/s,
-// so at most 9 PDUs of a stream in any 1 ms. The pace spaces the sends; what
-// the kernel and the driver add after a send begins is theirs. The class's own
+// 1522-octet frame's time on the link (talker_pace_ns), 12.176 us at 1 Gb/s.
+// The pace spaces the talker's sends at its pacing check, before the kernel's
+// path; what the kernel and the driver add after that is theirs. At the check,
+// each gap is at least the spacing less 20 us, and ten slots span at least
+// nine spacings less 1 us: at 1 Gb/s at most 9 PDUs of a stream in any 1 ms.
+// The schedule forgives a wait up to 20 us late; the window can delay later
+// slots and slow recovery (pace.h). The class's own
 // shaper (cbs_qdisc.h) does not do this: it shapes the class's aggregate, at
 // the sum of its reservations, and a burst of one stream fits under it.
 //
@@ -128,36 +140,12 @@
 #include "media.h"
 #include "media_clock.h"
 #include "shmblk.h"
+#include "talker_tap.h"
 
-// Clusters past a STREAM_PORT_OUTPUT's run: sources of the talker's slots
-// besides the USB channels. Read once a slot while the talker runs, on the
-// talker's thread, so read() never waits; a tap is read after the slot's
-// frames went to the loopback.
-struct talker_tap {
-	unsigned channels;
-	// Where its clusters are. 0: right after the taps before it (the first
-	// tap's right after the run). n: its first cluster is the port's n-th from
-	// the last, the port's count as milan-ctrld publishes it (datapath.h
-	// milan_dp_out_map clusters), so the model numbers it whatever taps come
-	// before: a cluster between them that no tap feeds (Jack In with no
-	// capture) is silent, and a model without room for it gives it none.
-	unsigned from_end;
-	// Frames of media clock frames f .. f + frames - 1, `channels` wide,
-	// interleaved; silence where it has none.
-	void (*read)(struct talker_tap *t, int64_t f, int32_t *buf, unsigned frames);
-	// The talker starts its slots again (after none of its outputs streamed).
-	void (*restart)(struct talker_tap *t);
-};
 #define TALKER_MAX_TAPS 2u
 #define TALKER_MAX_TAP_CHANNELS 4u
 
-// Where the host's frames go besides the outputs, on the talker's thread, so
-// write() never waits. usb holds frames f .. f + frames - 1 of the media
-// clock, usb_channels wide, interleaved; NULL for a slot that took none (the
-// host sends nothing, or the talker primes).
-struct talker_loopback {
-	void (*write)(struct talker_loopback *l, int64_t f, const int32_t *usb, unsigned frames, unsigned usb_channels);
-};
+struct loop;
 
 struct talker_cfg {
 	const char *ifname;             // where the PDUs go: the AVB interface, eth0
@@ -184,16 +172,27 @@ struct talker_cfg {
 	struct gptp_time *clk;
 	const struct milan_dp *dp;
 	const struct media_clock *mc;   // the board's media clock (media_clock.h); NULL for INTERNAL's
-	// the clusters past STREAM_PORT_OUTPUT tap_port's run, at most
-	// TALKER_MAX_TAP_CHANNELS channels in all; none when n_taps is 0
+	// the clusters past the ports' runs, at most TALKER_MAX_TAP_CHANNELS
+	// channels in all; none when n_taps is 0. A tap is on STREAM_PORT_OUTPUT
+	// tap_port (MILAN_DP_LAST_PORT: the last one milan-ctrld publishes), or on
+	// every port (talker_tap all_ports)
 	struct talker_tap *taps[TALKER_MAX_TAPS];
 	unsigned n_taps;
 	unsigned tap_port;
-	// the last clusters of port tap_port the model gives an end-anchored tap
+	// the last clusters of every port the model gives an end-anchored tap
 	// (the loopback's two), reserved whether or not that tap runs: no tap
 	// placed after the run ever takes them
 	unsigned tap_end_reserved;
-	struct talker_loopback *loopback; // NULL for none
+	// The slots run on while no output streams, the host's frames taken and
+	// dropped: the thread reads every change of the grandmaster (talker.h
+	// above), and the host's rate stays steered to the media clock.
+	bool run_always;
+	// milan-mediad -Z (loop.h): the thread follows this loop's mode; once on, it spins to each slot and the pace
+	// instead of sleeping, and its socket polls the class A NAPI in its own sendto, one per slot. NULL: never
+	struct loop *loop;
+	// -Z: src is an audio_ring, which this (audio_ring_on, audio_ring.h) turns on when the loop is; NULL for none.
+	// src's set_pitch must wake no thread then (audio_src.h pitch_poll_ms)
+	void (*src_ring_on)(struct audio_src *s);
 };
 
 // What the talker thread reports, under a sequence counter of its own.
@@ -223,6 +222,7 @@ struct talker {
 	struct talker_uncertainty uncertainty;  // the talker thread's own
 	struct media_clock clock;       // the talker thread's view of the board's media clock
 	atomic_int_least64_t pace_ns;   // the pace in force: cfg's, then talker_set_pace()'s
+	bool ring_on;                   // the talker thread's own: cfg.src_ring_on called
 };
 
 // Start the talker thread. 0, or an errno.

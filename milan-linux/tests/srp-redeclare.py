@@ -5,16 +5,17 @@
 # Reads wire traffic and daemon state; writes receipts and reports checks.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""srp-redeclare.py - a declared Talker whose destination MAAP takes away is declared again 29 to 30 s after its Leave.
+"""srp-redeclare.py - a Talker whose destination MAAP takes away is declared again 29.15 to 30 s after its Leave.
 
 The peer plays the other end of the link: it probes STREAM_OUTPUT 0, so the entity declares its Talker Advertise
 on MAAP base + 0, then announces the entity's MAAP range from a MAC that wins IEEE 1722-2016 B.3.6.4 compare_MAC.
 The entity gives the range up (B.3.6, Table B.6: rAnnounce! in DEFEND), withdraws the Talker and takes another
 range. The same StreamID is declared again with the new destination only after a wait: at least two LeaveAllTime
 periods after the Leave (IEEE 802.1Q-2018 35.2.2.8), two LeaveAll periods (Milan v1.2 Table 5.3), and within two
-longest LeaveAll periods, 30 s, on the wire (the owner's ruling on #951). The board's hold-off is 29.5 s, so this test
-grades 29 to 30 s on the wire, from the Leave the peer receives to the new declaration it receives, with a
-PROBE_TX_COMMAND every 9 s meanwhile.
+longest LeaveAll periods, 30 s, on the wire (the owner's ruling on #951). The board's hold-off is 29.7 s, so this test
+grades 29.15 to 30 s on the wire, from the Leave the peer receives to the new declaration it receives, with a
+PROBE_TX_COMMAND every 9 s meanwhile. 29.15 s is the observation threshold: a Listener that notes the two each after
+its own delay, the delays differing by up to 0.15 s, still sees at least 29 s.
 
 Exit 0 and "srp-redeclare: PASS" when every check passes.
 """
@@ -34,7 +35,7 @@ import srp  # noqa: E402
 
 # a MAC that wins compare_MAC against the entity's 02:00:00:00:00:01: lower in octet-wise reverse order
 WINNER = bytes.fromhex("020000000000")
-WINDOW = (29.0, 30.0)           # the hold-off, 29.5 s, within its spread and the capture's timing; at most 30 s (#951)
+WINDOW = (29.15, 30.0)          # the hold-off, 29.7 s, within its spread: at least 29 s seen 0.15 s off; at most 30 s
 WAIT_S = 40.0                   # past the window, so that a late declaration is timed, not only missed
 
 
@@ -127,7 +128,7 @@ def main() -> int:
         g.check("MSRP: at least two LeaveAllTime periods (2 x 10 s) between the Leave and the new declaration "
                 "(IEEE 802.1Q-2018 35.2.2.8, Table 10-7)", gap is not None and gap >= 20.0,
                 f"{gap:.2f} s" if gap is not None else "none")
-        g.check(f"MSRP: the new declaration {WINDOW[0]:.0f} to {WINDOW[1]:.0f} s after the Leave on the "
+        g.check(f"MSRP: the new declaration {WINDOW[0]:.2f} to {WINDOW[1]:.0f} s after the Leave on the "
                 "wire (the owner's ruling on #951: two longest LeaveAll periods; Milan v1.2 Table 5.3)",
                 gap is not None and WINDOW[0] <= gap <= WINDOW[1],
                 f"{gap:.2f} s" if gap is not None else f"none in {WAIT_S:.0f} s")

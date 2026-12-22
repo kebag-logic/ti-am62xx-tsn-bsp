@@ -5,6 +5,7 @@
 
 #define _GNU_SOURCE
 #include "playout.h"
+#include "loop_prefetch.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -44,6 +45,21 @@ void playout_want(struct playout *p, int delta)
 	atomic_fetch_add(&p->want, delta);
 }
 
+int playout_attach(struct playout *p, struct audio_sink *snk)
+{
+	struct audio_sink *none = NULL;
+	if (p->cfg.snk != NULL || snk == NULL ||
+	    !atomic_compare_exchange_strong_explicit(&p->attach, &none, snk, memory_order_release, memory_order_relaxed)) {
+		return EBUSY;
+	}
+	return 0;
+}
+
+bool playout_has_sink(struct playout *p)
+{
+	return p->cfg.snk != NULL || atomic_load_explicit(&p->attach, memory_order_acquire) != NULL;
+}
+
 void playout_drained(struct playout *p, int64_t t)
 {
 	atomic_store_explicit(&p->drained, t, memory_order_release);
@@ -61,6 +77,15 @@ static int64_t take_until(struct playout *p, int64_t now)
 	}
 	int64_t hold = p->cfg.queue_ns / 2 < PLAYOUT_HOLD_MAX_NS ? p->cfg.queue_ns / 2 : PLAYOUT_HOLD_MAX_NS;
 	return d > now - hold ? d : now - hold;
+}
+
+void playout_lines(const struct playout *p, int64_t f, unsigned frames, struct pf_set *s)
+{
+	if (p == NULL || !atomic_load_explicit(&p->running, memory_order_relaxed) || p->ring == NULL) {
+		return;
+	}
+	pf_add(s, &p->next, sizeof p->next, false);
+	pf_ring(s, p->ring, sizeof(int32_t) * p->cfg.channels, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);
 }
 
 long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
@@ -205,10 +230,9 @@ void playout_diag_bind(struct playout *p, unsigned path)
 
 // Take frames [from, to) out of the ring into the PCM, leaving their cells
 // silent for the frames that come round next. False on an underrun.
-static bool take(struct playout *p, int64_t from, int64_t to, struct milan_media_playout *rep)
+static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_t to, struct milan_media_playout *rep)
 {
 	const unsigned ch = p->cfg.channels;
-	struct audio_sink *snk = p->cfg.snk;
 	// one per writer thread: milan-mediad runs a second playout for the jack
 	static _Thread_local int32_t buf[CHUNK * PLAYOUT_MAX_CHANNELS];
 	bool ok = true;
@@ -316,6 +340,24 @@ static void *playout_main(void *arg)
 			// held off its core: do not catch up tick by tick
 			media_tick_align(&tick, PLAYOUT_TICK_PHASE_NS);
 		}
+		if (c->capture_fill != NULL) {
+			c->capture_fill(c->capture);
+		}
+
+		if (snk == NULL) {
+			// No sink yet: never placed, so running stays false and every
+			// input's write is refused; nothing but this thread touches the
+			// ring. A sink handed over (playout_attach) is taken up here:
+			// its pitch range, then the first placement below, which clears
+			// the ring before running is published (no input writes it
+			// before), starts the sink and measures its latency.
+			snk = atomic_load_explicit(&p->attach, memory_order_acquire);
+			if (snk == NULL) {
+				continue;
+			}
+			lo = (double)snk->pitch_min - 1e6;
+			hi = (double)snk->pitch_max - 1e6;
+		}
 
 		int64_t now = gptp_now(c->clk);
 		if (atomic_load(&p->want) <= 0) {
@@ -353,7 +395,7 @@ static void *playout_main(void *arg)
 			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 1;
 			atomic_store_explicit(&p->next, w, memory_order_release);
 			int64_t end = media_clock_frame_at(&clock, now + c->in_flight_ns + c->queue_ns - c->post_ns);
-			(void)take(p, w, end, &rep);
+			(void)take(p, snk, w, end, &rep);
 			w = end > w ? end : w;
 			if (snk != NULL) {
 				snk->start(snk);
@@ -426,7 +468,7 @@ static void *playout_main(void *arg)
 
 		int64_t end = media_clock_frame_at(&clock, take_until(p, now) + c->in_flight_ns + c->queue_ns - c->post_ns);
 		if (end > w) {
-			if (!take(p, w, end, &rep)) {
+			if (!take(p, snk, w, end, &rep)) {
 				rep.underruns++;
 				if (snk != NULL) {
 					snk->stop(snk);

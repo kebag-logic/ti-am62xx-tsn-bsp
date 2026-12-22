@@ -9,7 +9,7 @@ end station**.
 | `milan-ctrld` | the Milan control plane: milan-fpga's Mark II control-plane firmware ([milan-fpga#665](https://github.com/kebag-logic/milan-fpga/issues/665)), unchanged, on a soft fabric: ADP, ACMP, MAAP and AECP with its saved state | #8, #13, #29 |
 | `milan-mediad` | the media plane: the AAF talkers and the CRF talker fed by the UAC2 gadget, on the media clock; the AAF listeners that feed the gadget back through one playout; the CRF input; and the servos that steer the USB host | #10, #11, #12 |
 | `milan-napi` | which kernel thread serves each queue of an interface (the netdev netlink family), for `avb-irq.sh` | |
-| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes | #8 |
+| `milan-dp` | prints the datapath block `milan-ctrld` publishes and the media block `milan-mediad` publishes, and the kernel's count of USB audio requests that missed their interval (`usb_in_missed`, `usb_out_missed`) | #8 |
 | `milan-bridge.sh` | starts and stops them; `S95avb` runs it for `AVB_STACK=native` | #8 |
 | `milan-gptp-watch` | judges gPTP from the wire, whichever daemon runs it: the PHC's offset from the grandmaster, from the board's hardware receive time of each Sync and the time its Follow_Up carries | #4 |
 
@@ -34,7 +34,7 @@ The mailbox suite grades that model against the RTL.
 | gPTP plane | `flexptpd`'s status block `/dev/shm/flexptpd.<interface>` (`-g`), read every 100 ms under its seqlock (`src/gptp_shm.c`): the grandmaster and asCapable |
 | interrupt and sleep | `epoll`, with a timeout at the model's next deadline |
 | datapath CSR window | `/dev/shm/milan-datapath` (`src/datapath.h`): the MAAP range, each STREAM_OUTPUT's stream and presentation time offset, each STREAM_INPUT's settled stream, and every stream port's dynamic map |
-| the face block (contract 2.3): AECP's observations and settings | the model's far side (`src/aecp_far.c`): GET_STREAM_INFO, GET_AVB_INFO, GET_AS_PATH and GET_COUNTERS from the datapath block, flexptpd's block and milan-mediad's media block; SET_STREAM_FORMAT's verdict; map edits taken once milan-mediad routes that direction by the maps; every commit acknowledged ([AECP-STATUS.md](AECP-STATUS.md)) |
+| the face block (contract 2.3): AECP's observations and settings | the model's far side (`src/aecp_far.c`): GET_STREAM_INFO, GET_AVB_INFO, GET_AS_PATH and GET_COUNTERS from the datapath block, flexptpd's block and milan-mediad's media block; SET_STREAM_FORMAT's verdict; map edits refused (NOT_SUPPORTED) only once milan-mediad has reported that direction's streams without routing them by the maps; every commit acknowledged ([AECP-STATUS.md](AECP-STATUS.md)) |
 
 Firmware sources come from the milan-fpga revision in `milan-fpga.pin`. Compilation uses its gate flags: C11 and `-Wall -Wextra -Werror -pedantic`.
 
@@ -56,7 +56,7 @@ AAF STREAM_INPUT/OUTPUT 0..3 carry 8, 8, 8 and 8 channels. CRF occupies index 4 
 
 ADP advertises five sources and five sinks under the model ID configured in `config/entity.conf`.
 
-The configured model ID reflects the descriptor shape and name strings. First boot migrates supported predecessor journals according to `src/model_update.h`.
+The configured model ID reflects the descriptor shape and name strings. A new model starts on its defaults; other models' journals are named and left (`src/model_update.h`).
 
 Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AUDIO_MAP descriptor.
 
@@ -72,14 +72,21 @@ Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AU
 | `0006-srp-unbound-talkers-registered` | the receive filter registers the Talker declarations of StreamIDs no sink binds too, from blocks of their own (64 on a host platform, none on the FPGA), as a full participant does (802.1Q-2018 10.7.8). A later binding then finds its StreamID's registration and declares Listener Ready at once (Milan v1.2 5.3.8.5), not at the bridge's next LeaveAll, 10 s and more later. No LeaveAll is asked: it comes only from the leavealltimer (10.7.9, Table 4.3) |
 | `0007-srp-output-listener-notices` | a STREAM_OUTPUT's GET_STREAM_INFO is notified when the Listener SRP registers for its stream changes: Ready, Asking Failed or gone (REGISTERING, REGISTERING_FAILED; Milan v1.2 5.4.5.2, Table 5.22) |
 | `0008-srp-tx-state-asking-failed` | a talker's GET_TX_STATE_RESPONSE sets REGISTERING_FAILED while SRP registers a Listener Asking Failed for its stream, as its GET_STREAM_INFO does (Milan v1.2 5.5.4.3, Table 5.47) |
-| `0009-srp-redeclare-within-two-leaveall-periods` | a Talker whose destination changed (MAAP lost its range) is declared again 29.5 s after its Leave's request, so 29.23 to 29.77 s after the Leave on the wire, within the two longest LeaveAll periods (30 s) the owner's ruling on #951 bounds that gap by, where #951's count put it at 30.27 s at (1, 5, 5); IEEE 802.1Q-2018 35.2.2.8 asks at least 20 s |
+| `0009-srp-redeclare-within-two-leaveall-periods` | a Talker whose destination changed (MAAP lost its range) is declared again 29.5 s after its Leave's request, so 29.22 to 29.77 s after the Leave on the wire, within the two longest LeaveAll periods (30 s) the owner's ruling on #951 bounds that gap by, where #951's count put it at 30.27 s at (1, 5, 5); IEEE 802.1Q-2018 35.2.2.8 asks at least 20 s. Patch `0025` raises the hold-off to 29.7 s |
 | `0013-acmp-expiry-after-the-commands` | the ACMP adapter serves a timer expiry at the pass's poll, after the commands the pass took: a BIND_RX that arrives with the old binding's probe timer replaces the binding first, so no probe of that binding follows the BIND_RX on the wire (Milan v1.2 Table 5.33). `tests/acmp-bind-probe.py` checks it |
 | `0014-aecp-identify-notification` | a press that starts identification sends IDENTIFY_NOTIFICATION (IEEE 1722.1-2021 7.4.39, Milan v1.2 5.4.5.4) after its SET_CONTROL fan-out and each second while it lasts, as la_avdecc takes one: to 91:e0:f0:01:00:01, controller_entity_id 90:e0:f0:ff:fe:01:00:01 (IDENTIFY.md). `tests/test_identify.c`, `test_identify_timeout.c` and `identify_integration.py` check it |
 | `0015-builder-vendor-prefix` | the builder's hash-derived `entity_model_id` takes its vendor prefix as a parameter, a 24-bit OUI or a 36-bit OUI-36 (`entity.vendor_oui`, up to 6 or 9 digits); undeclared it is the OUI it was, and the board's pinned model ID does not move. milan-fpga's `test_builder.py` gate 8b checks it |
 | `0016-loop-mrp-first` | a host build that defines `CTRL_LOOP_MRP_FIRST`, as milan-ctrld's does, takes the board's traffic order in the control loop (`ctrl_loop.h`, MRP FIRST): each pass serves SRP's MSRP and MVRP records first, in the drain slice the tiers give it, then AECP's and the other ATDECC channels'; an owed MRPDU build is given whole after any pass; MRP's polls run first. An FPGA image cannot define it. `tests/test_loop_order.c` and `tests/run-netns-aecp-mrp-storm.sh` check it (docs/traffic-priority.md) |
-| `0019-adp-announce-at-link-up` | tsn-c-stack's ADP: a LINK_UP sends ENTITY_AVAILABLE at the transition (IEEE 1722.1-2021 Figure 6-3, LINK_STATE_CHANGE) rather than after a 0 to 4 s draw. Both that frame and the startup frame (still after its 0 to 2 s draw, Milan v1.2 5.6.3.5.2) start 13 frames 500 ms apart. When S95avb's start opened the port, milan-bridge.sh passes milan-ctrld `-A`: a link already up when ADP is enabled is then that link-up, announced at once, not a startup. The periodic 5 s + 0 to 4 s schedule then resumes unchanged, and available_index counts every frame (6.2.2.15). The local carrier can rise seconds before the far side passes frames (an inline tap, a media converter), so the far side sees an advertisement within 500 ms of its return for returns up to 6 s late. `tests/test_adp_link_return.c` checks it |
+| `0018-adp-reenable-after-link-up` | adds `adp_enable_after_link_up` to tsn-c-stack's ADP. milan-ctrld no longer calls it: a start is a startup. The previous image's milan-ctrld, which `make check` builds on the same tree, does |
 | `0020-builder-cluster-names` | the builder takes whole AUDIO_CLUSTER object_names from `audio_interface.cluster_names` (`input`, `output`: one name per interface channel, 1 to 64 octets) instead of the role-derived "USB Out 0", and the CRF streams' names from `clocking.crf_sink_name` and `clocking.crf_output.name`. Without the keys the names are as before. The PocketBeagle 2 bridge config names clusters and streams "AVB In 01".."AVB Out 32", as its USB channels are named (docs/usb-names.md) |
-| `0022-maap-reprobe-held-range-after-link-return` | tsn-c-stack's MAAP: the range held when the link goes down is probed again when it returns, with the whole walk (four PROBEs 500 to 600 ms apart, then ANNOUNCE), instead of a new draw: a range supplied with PortOperational! replaces generate_address (IEEE 1722-2016 Table B.7 note a). Every Talker then keeps its destination, its MSRP FirstValue, and is declared again as soon as the range is valid, not after patch `0009`'s 29.5 s hold-off. A loss during those PROBEs keeps the range. A conflict draws a new one, whose Talkers wait out the hold-off as before; Begin! forgets the held range. `tests/run-netns-maap-reprobe.sh` and tsn-c-stack's `tests/test_maap.cpp` check it |
+| `0022-maap-reprobe-held-range-after-link-return` | tsn-c-stack's MAAP: the range held when the link goes down is probed again when it returns, with the whole walk (four PROBEs 500 to 600 ms apart, then ANNOUNCE), instead of a new draw: a range supplied with PortOperational! replaces generate_address (IEEE 1722-2016 Table B.7 note a). Every Talker then keeps its destination, its MSRP FirstValue, and is declared again as soon as the range is valid, not after the hold-off of patches `0009` and `0025`. A loss during those PROBEs keeps the range. A conflict draws a new one, whose Talkers wait out the hold-off as before; Begin! forgets the held range. `tests/run-netns-maap-reprobe.sh` and tsn-c-stack's `tests/test_maap.cpp` check it |
+| `0023-maap-accept-zero-source` | tsn-c-stack's MAAP: a PROBE, DEFEND or ANNOUNCE from the all-zero source address is a peer's like any other; it was dropped as malformed, so a range such a peer held was claimed over it. Its address is compared as any other is (IEEE 1722-2016 B.3.6.4). As the lowest one it wins when both probe the same range; a bridge that holds its range answers such a PROBE with a DEFEND and keeps it. A group source address is still refused. tsn-c-stack's `tests/test_maap.cpp` checks it |
+| `0024-aecp-tests-four-stream-ports` | tests only: ADD_AUDIO_MAPPINGS and GET_AUDIO_MAP on an entity with four stream ports each way. An output stream's channel that one port feeds is refused to every other port, and one refused mapping refuses the whole command; an input's channel may feed clusters of every port. The first SET_STREAM_FORMAT of a default format is saved and notified, a repeat is not. It also completes an initializer in `test_aecp.cpp` that patch `0003` left short |
+| `0025-srp-redeclare-hold-off-margin` | the hold-off of patch `0009` becomes 29.7 s, two longest LeaveAll periods less the widest spread of the firmware's shapes (0.3 s; `ctrl_loop.h`, THE SHAPES): a Talker whose destination changed is declared again 29.42 to 29.97 s after the Leave on the wire at (1, 5, 5), and over 29.39 s and at or under 30 s at every shape (the count's first centisecond can be short). 29 s is the shortest gap a Listener may check this against: one that notes the Leave and the new declaration each after its own delay, the two delays differing by up to 0.15 s, sees over 29.24 s, 0.24 s over 29 s, where 29.5 s left 0.04 s. Patch `0009`'s static assertion holds unchanged, and a second keeps the shortest gap on the wire over a named floor, 29.39 s, at every shape. The count starts when lwSRP takes the Leave; when it ends, the source is declared at its new destination if it is still valid. `tests/test_srp_holdoff.c` checks the value and the bounds of the built `srp_mbx.c`, then runs it on lwSRP and the mailbox model and watches its requests for the first and the last source at each of the ten phases of the change against the centisecond tick: the Leave of the joined Talker Advertise loads the count, which falls one a centisecond and reaches zero 29.69 to 29.7 s after it, and no Join of the source is taken before zero (another source's gate changes at the count's half and in its last three centiseconds, so declarations are made there), the next at the new destination; `tests/run-netns-srp-redeclare.sh` grades the requirement, 29.15 to 30 s on the wire, which the hold-off of `0009` meets too |
+| `0026-builder-single-stream-port` | the builder's `streams.stream_ports: single` for the host profile: one dynamic STREAM_PORT_INPUT and STREAM_PORT_OUTPUT, `port_clusters` setting their counts; default maps {*s*, *j*, 8*s* + *j*, 0} |
+| `0026`, tests and documentation | its own tests, and the builder's one-port-per-stream rule amended for the host profile |
+| `0027-aecp-tests-one-stream-port` | tests only: the AECP core at one dynamic stream port per direction (`endstation_host_one_port.yaml`): whole and idempotent edits both ways, 32 rows in one command and their pages |
+| `0027`, refusals and saved maps | one source per output channel and per input cluster channel, the refusals past the port, saved maps restored in order, a narrower format refused while mapped |
 
 `tools/gen-config.sh` generates every file milan-ctrld reads about the entity from it, through milan-fpga's own generators: `entity.conf` (the ADP fields, `adp_entity.py`), `aecp_entity_gen.h` (the AEM image, `aecp_entity.py`), `srp_entity_gen.h` (the shape header, `srp_entity.py`) and `nvm_shape_gen.h` (the store's shape).
 
@@ -109,7 +116,11 @@ The CRF output and input follow them (STREAM_OUTPUT and STREAM_INPUT *n*, after 
 
 Without `-t` and `-l`, one stream each way carries all `-c` channels.
 
-On the SK-AM62B-P1, `-j PCM` adds the headphone jack: the clusters of the last input's STREAM_PORT_INPUT (`-p`) past its run play into the codec's PCM, through a rate converter on the media clock ([bring-up checklist, the jack output](../docs/integrator/bring-up-sk-am62b.md#the-jack-output)).
+On the SK-AM62B-P1, `-j PCM` adds the headphone jack.
+
+Clusters 32 and 33 of STREAM_PORT_INPUT 0 (`-p`), Jack Out L and R, play into the codec's PCM; the loopback's last two never do.
+
+Output cluster 32, Jack In, takes the microphone. Rate converters on the media clock sit between the streams and the codec ([bring-up checklist, the jack output](../docs/integrator/bring-up-sk-am62b.md#the-jack-output)).
 
 `milan-bridge.sh` takes the layout from `avb.env`.
 
@@ -125,26 +136,30 @@ AECP's core checks each mapping against the model (`aecp_maps.c`):
 
 * the stream channel is in the stream's current format;
 * the cluster is in the port, and the cluster channel in the cluster;
-* an output stream channel has one source across all output ports, and an
-  input cluster channel one stream channel;
+* an output stream channel has one source, and an input cluster channel one
+  stream channel;
 * an edit is taken whole or not at all.
 
 milan-ctrld publishes each port's map in the datapath block (`input_maps`, `output_maps`) at boot, after the saved state is applied, and after each edit.
 
-Cluster offset *c* of the port of stream *p* is the USB channel at offset *c* in stream *p*'s run.
+Each direction has one stream port (`stream_ports: single`).
 
-* **The talker** (`talker.c routes_of`) sends USB playback channel offset(*p*) + *c* in channel *j* of output *s*, for each row {*s*, *j*, *c*, 0} of output port *p*.
+Its cluster offset *c* is USB channel *c* + 1 for the port's run of 32; the board's own clusters and the loopback's follow.
+
+* **The talker** (`talker.c routes_of`) sends USB playback channel *c* + 1 in channel *j* of output *s*, for each row {*s*, *j*, *c*, 0} of STREAM_PORT_OUTPUT 0.
 
   A channel no row names carries silence.
 
   It reads the maps every 10 ms and sends by a new map from the next slot.
 
   Its streams keep their sequence numbers, timestamps and mr: an edit is taken while they run, and GET_MILAN_INFO says so (TALKER_DYNAMIC_MAPPINGS_WHILE_RUNNING, Milan v1.2 5.3.9.1).
-* **The listener** (`listener.c routes`) plays channel *j* of input *s* into USB capture channel offset(*p*) + *c*, for each row {*s*, *j*, *c*, 0} of input port *p*.
+* **The listener** (`listener.c routes`) plays channel *j* of input *s* into USB capture channel *c* + 1, for each row {*s*, *j*, *c*, 0} of STREAM_PORT_INPUT 0.
 
   A stream channel can play into several capture channels, and a capture channel no row names stays silent (5.3.10.1).
 
-Map edits wait for media support. milan-ctrld returns NOT_SUPPORTED while `maps_supported` (inputs) or `talker_maps_supported` (outputs) is zero.
+milan-ctrld returns NOT_SUPPORTED for a map edit only once milan-mediad has reported a direction's streams with `maps_supported` (inputs) or `talker_maps_supported` (outputs) zero.
+
+Until milan-mediad reports its streams, edits are taken: it routes the published maps once it starts.
 
 An accepted AECP map must match the wire and host routing.
 
@@ -180,7 +195,7 @@ Playout uses the same frames, preventing jumps for streams on that clock.
   unlocked.
 * **Restarts:** another CLOCK_SOURCE, or a new run of the input, is a media clock restart.
 
-Each stream toggles mr from that slot onward, incrementing MEDIA_RESET.
+Each stream toggles mr from that slot onward, incrementing MEDIA_RESET. A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3): a restart that comes sooner toggles it at the output's ninth PDU.
 
 The new anchor preserves timing within half a frame, or three frames when returning to INTERNAL. Streams and playout continue running.
 * **Reported:** in the media block's `clock` (`clock_source`, `clock_locked`, `clock_rate_ppb`, `clock_restarts`).
@@ -203,7 +218,7 @@ The new anchor preserves timing within half a frame, or three frames when return
 
   No frame is resampled, dropped or repeated: the stream is bit-exact.
 
-  The talker only posts the value; a thread of its own (`milan-pitch`, an ordinary one on the housekeeping CPUs) writes the control, and the playout's pitch likewise (`src/audio_alsa.c`).
+  The talker only posts the value; a thread of its own (`milan-pitch`, an ordinary one on the housekeeping CPUs) writes the control, and the playout's pitch likewise (`src/audio_alsa.c`). With `-Z` the talker wakes nobody: `milan-pitch` looks for a new value every 50 ms itself (`src/loop.h`).
 
   On `PREEMPT_RT` a control write waits, unboosted, for every process reading the card's controls (an `amixer` run), and a real-time thread must not (`tests/test_audio_alsa.c`).
 
@@ -212,10 +227,10 @@ The new anchor preserves timing within half a frame, or three frames when return
 | `-L` (`AVB_TALKER_LEVEL`) | 48 frames | the level the servo holds, and the bridge's own latency from a USB packet to its PDU. The board's profile holds 144 (3 ms): with the 2 ms PTO, about 5 ms from the USB host to presentation, the owner's bound. It rides a host that stops sending for 2 ms, not 3 (`tests/test_cushion.c`). 24 (500 us) ran dry behind the bench host's USB delivery gaps |
 | `-M` (`AVB_TALKER_LEVEL_MAX`) | 192 frames | the level past which frames are dropped (an overrun); `milan-bridge.sh` passes `-L` + 144 unless the profile sets it. A level that leaves under 2 ms of the gadget's capture buffer free is lowered at start (`src/cushion.h`) |
 | `-o` (`AVB_PTO_NS`) | 2 000 000 | the outputs' default presentation time offset (Milan v1.2 5.3.7.6). A controller's SET_STREAM_INFO sets one output's; milan-ctrld saves it and publishes it in the datapath block, and the output's next stream uses it |
-| `-P` (`AVB_MEDIAD_PRIO`), `-a` (`AVB_RT_CPU`) | 70, CPU 3 | the talker thread: SCHED_FIFO, on the core the `ethcap` label isolates |
+| `-P` (`AVB_MEDIAD_PRIO`), `-a` (`AVB_RT_CPU`) | 70, CPU 3 | the talker thread: SCHED_FIFO, on the core the `ethcap` label isolates. The priority is 1 to 99 in plain digits, 0 for none; `+70`, `070` or `70x` is refused, as `avb-irq.sh` refuses it (`tests/fifo-prio.txt`) |
 | `-w NS` | 125 000 | each slot's PDUs are sent this long before the slot's time: one class A interval. The talker wakes then, never sooner, so a wake up to 125 us late still sends them on time (the board's real-time wakes run up to about 60 us late). Their presentation time counts from the time they are sent for, the slot's time less the lead, plus the fixed delay (`-F`) and the PTO. A PDU that leaves more than 50 us after its slot's time counts in `talker_late` |
 | `-F NS` | 125 000 | the fixed delay every PDU's presentation time adds to its PTO (Milan v1.2 5.3.7.6, 0 to 125 us): the time a PDU is sent for is when it is due at the talker's ingress, and it leaves later, by the wake's latency, the slot's build, and the shaper, which spreads a slot's PDUs over most of the class interval at the reserved rate. A Listener takes a PDU up to the PTO plus 126 us before its presentation (IEEE 1722-2016 4.4.4.5, Milan v1.2 4.3.5.2), so one sent no sooner than its time keeps inside that at any fixed delay up to 125 us, and the most a PDU may leave after its time is the PTO plus the fixed delay: 250 us at a PTO of 125 us |
-| `-G NS` | 0 (off) | for a talker with no hardware shaper (a software peer on a PC): a slot's PDUs leave no sooner than 125 us - NS after the last slot's. An AVB bridge polices each class A stream at one PDU per 125 us interval, so a late wake that sends two slots back to back loses the second. The wait spins, since a sleep that short overshoots. The board does not need it: its CPSW shaper spaces the class A frames |
+| `-G NS` | the link's pace | slots are scheduled 125 us - NS apart. At the pacing check, before the kernel's path, each gap is at least that less 20 us, and ten slots span at least nine such spacings less 1 us; the window can delay later slots and slow recovery. So a late wake sends no burst: each stream leaves as its own credit-based shaper would send it (`src/talker.h`). The default NS is a 1522-octet frame's time at the link's rate (`-B`, or the interface's), 12.176 us at 1 Gb/s; 0 turns it off. An AVB bridge polices each class A stream at one PDU per 125 us interval, and the class's own shaper shapes the class, not a stream. The wait sleeps, and spins only its last 20 us, so a NAPI thread sharing the talker's CPU below its priority still runs between a catch-up's slots when the slots leave it time (`src/pace.h`) |
 
 * **gPTP time** is the PHC, which flexptpd steers onto the grandmaster.
   Nothing steers the system clocks (there is no `phc2sys`), so
@@ -226,7 +241,8 @@ The new anchor preserves timing within half a frame, or three frames when return
   - it is a least-squares line over the last 16 measurements, anchored at the
     newest;
   - a measurement that misses it by more than 20 us is a clock step, and the
-    window starts over;
+    window starts over. A step that flexptpd counted is a jump, however small,
+    which the talker reads together with the time;
   - The model has two copies under a seqcount latch. An ordinary-priority measuring thread updates them in turn. Real-time readers use the copy not being written.
 
     So a reader never waits for the writer.
@@ -249,7 +265,18 @@ The miss of each measurement is reported as `gptp_residual_ns`.
   It drops them, sends silence, and puts the pitch back at nominal.
 * **Sleeping, and gPTP jumps.** Each slot's wait, to `-w` before its time, is measured in gPTP time and slept on `CLOCK_MONOTONIC`, which no clock step moves.
 
-  A slot more than 50 ms ahead or behind means the time base jumped (flexptpd's first lock, a grandmaster change), and the stream starts over on the new time base.
+  When flexptpd steps the PHC (its first lock, a grandmaster change), the slots start over on the new time as soon as the time model has measured it, whatever the step's size or direction.
+  Each output, the CRF output too, toggles mr once and counts one MEDIA_RESET; its sequence numbers run on, and its PDUs carry tu for 2 s.
+  An AAF output pauses for at most 0.5 ms, the CRF output for 4.5 ms.
+  The trigger is flexptpd's own step count, so a clock that slews, however fast, restarts nothing, and the smallest step still does.
+
+  Steps less than 100 ms apart may be measured together. They are then one restart, as no PDU had a time between them.
+
+  On a clock source other than INTERNAL, the input's talker may step too. Its new run is a restart of its own, with a second toggle.
+
+  milan-mediad logs each step to syslog, `gPTP time stepped`, with the ns that the time model was off. The step's exact size is in flexptpd's log.
+
+  A step that the count does not tell restarts the streams if it goes back by more than 2 ms or ahead by more than 50 ms.
 * **Frames go out tagged** by the talker itself (VID from the datapath block,
   PCP = `SO_PRIORITY` = 3), on `eth0`, so `mqprio` puts them in class A
   (`avb-shaper.sh`).
@@ -275,12 +302,11 @@ Increases apply before the corresponding licence opens. Decreases wait one secon
   the `CLOCK_MONOTONIC` time the last late slot was sent (0: none);
   `_skipped` counts slots never sent because the talker woke too late for
   them to be played (their sequence numbers are skipped too, with no mr
-  and no tu: time did not move, the talker did; a forward step of gPTP
-  time by more than 50 ms, which moves gPTP time and not
-  `CLOCK_MONOTONIC`, rebases with mr and tu as a step back does; a smaller
-  one is a late wake); a slot owed after a late wake is still sent if it
-  can arrive 125 us before its presentation time, so a wake later than
-  that by less than the PTO costs no audio; and
+  and no tu: time did not move, the talker did; a step of gPTP time
+  rebases with mr and tu instead, see *Sleeping, and gPTP jumps*); a slot
+  owed after a late wake is still sent if it can arrive 125 us before its
+  presentation time, so a wake later than that by less than the PTO costs
+  no audio; and
   `milan_stream_output0`, STREAM_OUTPUT 0's Milan counters (Milan v1.2 Table
   5.4), which GET_COUNTERS serves ([AECP-STATUS.md](AECP-STATUS.md)).
 
@@ -331,26 +357,30 @@ gadget's hands.
 
 The gadget holds it for a fixed time before the host sees it: the IN
 requests already filled (`-R`, `TDM8_REQ_NUMBER` × 125 us, normally
-500 us) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
+1 ms with 8 requests, 750 us with 6) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
 normally 500 us). So a frame with presentation time *T* reaches the
-host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1 ms.
+host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
 
 ### The fixed USB latency (for integrators)
 
 * The presentation time is met at the playout, not at the USB host.
   IEEE 1722-2016 4.3.3 puts the media interface's conversion outside the
   listener's buffer; the USB leg is that conversion.
-* Every frame reaches the host the same time after its presentation
-  time: `-R` + `-Q`, 1000 us with the defaults. `milan-dp` shows it as
-  `playout_usb_latency_ns`.
-* It is the same at every start, relock and media clock restart. The
-  host model measured it constant within half a USB microframe
-  (±62.5 us), the phase of the 125 us IN packets.
+* While the playout runs, a frame is due in the host's USB IN packet a
+  configured time after its presentation time: `-R` + `-Q`, 1500 us
+  with the defaults. `milan-dp` shows it as `playout_usb_latency_ns`.
+* It is a steady-state target at the USB, without the host's own
+  buffering. 8 IN requests add 500 us over the earlier four, 6 add 250 us.
+* Each start, relock and media clock restart places the playout at the
+  same target. The host model measured it constant within half a USB
+  microframe (±62.5 us), the phase of the 125 us IN packets.
+* Frames lost in a stall or before a placement are silence, not played
+  later. The playout is placed again 100 ms after a failure.
 * The USB port is therefore not sample-aligned with other listeners of
-  the same stream: it is 1 ms later. A host that needs alignment
+  the same stream: it is 1.5 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
 * This is why the presentation time offset can go down to the protocol's
-  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1 ms of the gadget is
+  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1.5 ms of the gadget is
   no longer taken from it.
 * The talker side and the CRF input are unchanged.
 
@@ -425,63 +455,33 @@ So a binding, a name, a format or a map is restored before any channel opens, an
 
 `-N none` keeps the journal in memory for the life of the process.
 
-`-C FILE` (milan-bridge.sh: `/var/lib/milan/cluster-names-<model>`) leaves the 64 AUDIO_CLUSTER names, saved names restored, one a line, after the boot and after each saved name. `tdm8-uac2.sh` names the USB channels from it at the next boot (docs/usb-names.md). `tests/test_cluster_names.c` and `tests/run-netns-cluster-names.sh` check it.
+`-C FILE` (milan-bridge.sh: `/var/lib/milan/cluster-names-<model>`) writes every AUDIO_CLUSTER's name, one a line, with saved names restored. It writes them after the boot and after each saved name.
 
-* **Model upgrades:** keep separate model journals for A/B rollback. Init
-  canonicalizes the model ID in `-N`; a retained `AVB_JOURNAL` that names an
-  older `journal-<hex>.bin` keeps its directory but selects the current model.
-  A custom non-model filename remains an explicit override.
+The PocketBeagle 2's model has 68: the 32 of each direction's stream port, then its loopback's two.
 
-  If the current journal is absent, `src/model_update.c` validates the newest
-  complete predecessor container for the same entity, using its frozen source
-  schema. Supported predecessor model IDs are registered in `src/model_update.c`
-  and share a record layout; a different source shape
-  needs its own schema. Another model's journal with no schema here (the
-  32-channel models before the loopback's clusters) is not carried: the new
-  model starts on its defaults, names that file in one warning and never
-  changes it, so a fallback image finds it; a 24-channel journal beside it is
-  older and is not carried either. Such a file counts by its name, whatever
-  it holds, one that cannot be read included, unless it is a whole journal
-  with every byte erased: that holds no settings. It is never written. Where the
-  model this one replaces has no journal (a board first started on this
-  model), an erased one is created for it, `journal-<previous model>.bin` or
-  a provisioned board's fixed name: a fallback to its image then starts there
-  on its defaults, where it would otherwise find this model's journal in its
-  scan and refuse to start. An existing current journal is never replaced,
-  even if it is empty or invalid.
+`tdm8-uac2.sh` names the USB channels from it at the next boot (docs/usb-names.md). `tests/test_cluster_names.c` and `tests/run-netns-cluster-names.sh` check it.
 
-  Each surviving record is validated by the new model's AECP/ACMP restore
-  owner. Names are mapped by descriptor type/index/name field, not by their
-  ordinal in the old model. Map capacity changes preserve a set when every
-  used row fits. Removed descriptors and invalid values are left erased in
-  the new container, with one log line per rejected record. Every saved name
-  is carried verbatim. At boot an entity_name equal to a former factory default
-  yields to the model's own, which is saved again (`model_update_former_name`).
-  The newer valid binding-log slot overrides the container's older binding,
-  including an acknowledged UNBIND. CLKSRC uses the current clock-domain
-  validator; supported format/rate lists and mapping bounds are validated too.
+* **Model upgrades:** each model keeps its own journal, for A/B rollback. Init canonicalizes the model ID in `-N`.
 
-  The source container must pass identity, framing, length and both CRC checks
-  before any record is offered. An erased record counts as present only for
-  its entire exact predecessor span (KLJ2 section 6.1, also used by KLJ3);
-  new or dropped records remain wholly erased. No guessing of erased lengths.
+  A retained `AVB_JOURNAL` naming an older `journal-<hex>.bin` keeps its directory but selects the current model. A custom non-model filename stays an explicit override.
 
-  Before publishing the new journal, the original and binding log are renamed
-  to `.migrated` using `renameat2(RENAME_EXCHANGE)` with separately synced
-  copies at the original names. Both names exist throughout, so even an
-  unmodified fallback binary boots on its own journal after an interrupted
-  migration. Fallback writes cannot change the archives. The new journal is
-  published without replacement after data and directory syncs. A failed
-  migration never stops milan-ctrld: it logs the failure and starts on its own
-  journal, with the model's defaults; the predecessor stays as it was. A
-  leftover `.import` file is rebuilt by the next import.
+  If the current journal is absent, the new model starts on its defaults. No other model's journal is carried, a 24-channel one included.
+
+  Each other journal is named in one warning and never changed, so a fallback image finds it. It counts by its name, whatever it holds, unless every byte is erased.
+
+  Where one of the three models before this one has no journal, an erased one is created for it: `journal-<that model>.bin`.
+
+  On a provisioned board that is `journal-soc-<id>-<that model>.bin` for the two newer ones, and the fixed name for the oldest.
+
+  A fallback to any of their images then starts on its defaults. Otherwise it would find this model's journal in its scan and refuse to start.
+
+  An existing current journal is never replaced, even if empty or invalid. Other models' journals never stop milan-ctrld; a current journal it cannot open does.
+
   Keep the service stopped during offline journal recovery.
 
-  `make check-journal` tests migration, erased spans, removal, latest bindings,
-  rollback archives, interrupted publication and BSP path selection.
-  `tests/journal_boot.py` additionally runs real old/new daemons in a private
-  network namespace; `tests/journal_wire.py` captures AECP settings and ACMP
-  bindings for upgrade/restart/fallback comparisons, also usable on the bench.
+  `make check-journal` tests the warnings, the erased journals, the files left as they were and BSP path selection.
+
+  `tests/run-netns-model-change.sh` runs real old and new daemons in a network namespace. `tests/journal_wire.py` captures AECP settings and ACMP bindings for upgrade, restart and fallback comparisons.
 
 * **The media** (`src/nvm_file.c`) is a file of the KLJ3 journal's size, 640 KiB: two slots of five 64 KiB erase blocks (`nvm_shape.h` `NVM_JOURNAL_SIZE`), with flash semantics kept.
 
@@ -489,7 +489,7 @@ So a binding, a name, a format or a map is restored before any channel opens, an
 
   Every operation ends in a RAM image of the journal: `busy()` is 0 once `program()` or `erase()` returns, and the store's blank check and verify read that image. The operation and the bytes it left are queued for a writer thread, which puts them in the file in issue order, all of them up to the next erase in one `pwrite`, syncs (`fdatasync`) everything before each erase, and syncs whenever it has caught up. The store erases only the slot that is not authoritative, so the slot sealed last is on the card before any byte of the other slot changes, and a power cut at any point leaves one accepted slot.
 
-  The store's write order is the flash's, and neither the control loop nor the store's flash timeouts (`MILAN_NVM_PROGRAM_TIMEOUT_MS`, 50 ms; `MILAN_NVM_ERASE_TIMEOUT_MS`) ever wait on the card, the file system or the scheduler. They did in 3.96.10: a page program ended once its `pwrite` returned, and on the board under load a `pwrite` into `/data` can take longer than 50 ms (ext4's journal, other writers' syncs, and the writer thread waiting for CPU 0). Every attempt of a save could then time out, and the store abandoned the save after three; the change stayed unsaved however long the power stayed on (es-5.1 on 3.96.10, AUDIO_CLUSTER 0's name). Before that, in 3.96.9, the sync was inside the page program (`tests/test_nvm_file.c`, `tests/test_nvm_file_order.c`, `tests/run-netns-nvm-slow.sh`, `tests/run-netns-nvm-board.sh`).
+  The store's write order is the flash's, and neither the control loop nor the store's flash timeouts (`MILAN_NVM_PROGRAM_TIMEOUT_MS`, 50 ms; `MILAN_NVM_ERASE_TIMEOUT_MS`) ever wait on the card, the file system or the scheduler. They did in 3.96.10: a page program ended once its `pwrite` returned, and on the board under load a `pwrite` on the persistent partition can take longer than 50 ms (ext4's journal, other writers' syncs, and the writer thread waiting for CPU 0). Every attempt of a save could then time out, and the store abandoned the save after three; the change stayed unsaved however long the power stayed on (saving the name of AUDIO_CLUSTER 0 on 3.96.10). Before that, in 3.96.9, the sync was inside the page program (`tests/test_nvm_file.c`, `tests/test_nvm_file_order.c`, `tests/run-netns-nvm-slow.sh`, `tests/run-netns-nvm-board.sh`).
 
   The queue holds `NVM_FILE_QUEUE` operations, about seventeen saves; a medium that writes nothing for that long makes the next operation fail, as a flash fault fails an attempt.
 
@@ -545,6 +545,7 @@ The pin must move to the upstream merge commit after #986 lands.
 `make check` starts with unit tests:
 
 - `test_gptp` and `test_clock`.
+- `test_talker_step`: the talker, as its thread and as its loop, on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 
@@ -581,15 +582,14 @@ So the test runs a 50 ms PTO and drop level, and a 100 ms interruption threshold
 
 The board runs 2 ms, 2 ms and 10 ms, on its own isolated core.
 
-`tests/run-netns-nvm.sh` runs the saved state against real power cuts (SIGKILL,
-nothing flushed):
+`tests/run-netns-nvm.sh` simulates abrupt shutdown with SIGKILL and checks saved state:
 
-* A6.1: a bind is written, B is killed and restarted, and B settles on the
+* **Restore a binding.** A bind is written, B is killed and restarted, and B settles on the
   talker again with no controller, once it sees the talker's next
   ENTITY_AVAILABLE and probes it: within two re-advertise periods (10 s; TMR_ADVERTISE 5 s
   and TMR_DELAY 0 to 4 s, Milan v1.2 Table 5.50).
-* A6.2: an unbind survives a power cut.
-* A6.3 makes 20 cuts at random bind/unbind points. Every boot must accept a slot, restore bindings without read faults, and still accept another binding.
+* **Keep a stream unbound.** An unbind survives a restart.
+* **Interrupt updates.** The script makes 20 cuts at random bind/unbind points. Every boot must accept a slot, restore bindings without read faults, and still accept another binding.
 * Settings tests change STREAM_OUTPUT 1's PTO and remove one output mapping and one input mapping (`tests/nvm_settings.py`).
 
   After a power cut, B must retain all three changes (Milan v1.2 5.3.7.6, 5.3.9.1, 5.3.10.1).
@@ -623,13 +623,13 @@ departed
 **The window.** A binding answered SUCCESS is on storage once the writer's burst sync returns:
 * the writer takes a posted record at once; `BINDING_LOG_BEHIND_MS` (100 ms) is the bound on that, and `tests/run-netns-acmp-stall.sh` holds it to it;
 * the record then waits only for a write the medium still holds (another sink's record, or an older record of its own sink, which the newer replaces: a sink has one record waiting at most), then joins the next burst;
-* one synced write: host ext4 (`rw,relatime`; the card's `/data` is `rw,noatime`) median 3.1 ms, worst 12 ms over 1000 writes (`test_binding_log <dir>`); the farm's 408 saves median 2 ms, 99th percentile 15 ms. A stalled medium adds its stall.
+* one synced write: host ext4 (`rw,relatime`; the persistent partition is `rw,noatime`) median 3.1 ms, worst 12 ms over 1000 writes (`test_binding_log <dir>`); 408 host saves had a median of 2 ms, 99th percentile 15 ms. A stalled medium adds its stall.
 
 A power cut inside the window may lose that sink's last change: B boots with the binding it had before. It never corrupts the binding log or the journal: a torn record fails its CRC and the sink's other slot stands, and the store judges its slots as it always has.
 
 A failed write is made again 1 s later (`BINDING_LOG_RETRY_MS`), unless a newer record of its sink replaced it, and the wait holds no other sink's record. On SIGTERM the writer writes every posted record before milan-ctrld exits.
 
-Why behind the response: a medium can hold a synced write for long. On the desk farm a shared disk held one for 669 ms, where IEEE 1722.1-2021 Table 8.1 gives a controller 500 ms for DISCONNECT_RX (UNBIND_RX). The owner's rule (12-02) is that the entity answers under any user-space load, the disk's included. This departs from the order Milan v1.2 5.5.3.5.3 and 5.5.3.5.5 give, as patch 0005 reads them (saved, then responded): the window is what it costs.
+Why behind the response: a medium can hold a synced write for long. In a host run a shared disk held one for 669 ms, where IEEE 1722.1-2021 Table 8.1 gives a controller 500 ms for DISCONNECT_RX (UNBIND_RX). The entity must keep answering while the disk is busy. This departs from the order Milan v1.2 5.5.3.5.3 and 5.5.3.5.5 give, as patch 0005 reads them (saved, then responded): the window is what it costs.
 
 SIGKILL preserves data already handed to the kernel. The burst's fdatasync puts its binding records on storage when it returns; `nvm_file.c` uses `fdatasync` for journal writes.
 
@@ -645,9 +645,9 @@ The soft fabric's clock (NOW_MS) moves only when it is pumped. milan-ctrld bring
 
 `tests/run-netns-maps.sh` (with `tests/maps.py`) runs two bridges as `run-netns-4x4.sh` does.
 
-With every stream running, it edits A's output maps: two channels swapped, one channel taken from another port, one unmapped.
+With every stream running, it edits A's output map: two channels swapped, one channel taken from another stream's cluster, one unmapped.
 
-It also edits B's input maps: one stream channel fanned out to another port's cluster.
+It also edits B's input map: one stream channel fanned out to a cluster of another stream's run.
 
 Then it grades B's recording:
 
@@ -686,7 +686,7 @@ Every AAF and CRF PDU carries tu for 0.25 s after a clean handover from one gran
 
 Any other change of the grandmaster holds tu 2 s, as a step does: to or from none, and any with no flexptpd block to tell.
 
-The talker's thread holds tu for each change it reads, also with no output streaming while the USB loopback (`-u`) keeps it running, as on the board. A link loss that makes this system its own grandmaster, then finds the other again, then holds tu 2 s from the return.
+The talker's thread holds tu for each change it reads, also with no output streaming while `-U` keeps it running, as on the board. A link loss that makes this system its own grandmaster, then finds the other again, then holds tu 2 s from the return.
 
 A thread that stops with its outputs sees no change meanwhile: under the grandmaster they stopped with, they start again with no tu; under another, that change's hold. Outputs first started under a steady grandmaster carry none, as before.
 
@@ -716,9 +716,9 @@ It must send no LeaveAll in those 2 s: a LeaveAll comes only from the leaveallti
 
 The entity gives the range up, withdraws the Talker and takes another range.
 
-The same StreamID must reappear with its new destination 29-30 s after the wire Leave, despite the hold-off spread. PROBE_TX_COMMAND runs every nine seconds meanwhile.
+The same StreamID must reappear with its new destination 29.15 to 30 s after the wire Leave, despite the hold-off spread. PROBE_TX_COMMAND runs every nine seconds meanwhile.
 
-This stays within two maximum LeaveAll periods, 30 s, under the owner's #951 ruling (patch `0009`). IEEE 802.1Q-2018 35.2.2.8 requires at least 20 s.
+This stays within two maximum LeaveAll periods, 30 s, under the owner's #951 ruling (patches `0009` and `0025`). IEEE 802.1Q-2018 35.2.2.8 requires at least 20 s.
 
 `tests/run-netns-maap-reprobe.sh` (with `tests/maap-reprobe.py`) probes every STREAM_OUTPUT, then takes the peer's end of the link down for a second.
 

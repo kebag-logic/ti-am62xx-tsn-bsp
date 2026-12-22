@@ -61,9 +61,10 @@ def run(ntx,env_file,rx,tx,be):
  (d/'napi').write_text('#!/bin/sh\n'+''.join(f'echo rx {q} napi {500+q} pid {100+q}\n' for q in range(8))
   +''.join(f'echo tx {q} napi {600+q} pid {last-q}\n' for q in range(ntx)))
  (d/'napi').chmod(0o755)
- # the profile, then no control relay: eth0 alone, no gadget in this fixture,
- # so no relay to read back (a profile setting would override the environment)
- (d/'avb.env').write_text(Path(env_file).read_text()+'\nAVB_CONTROL_RELAY=no\n')
+ # the profile, then no control relay and the USB priority opted out: eth0
+ # alone, no gadget in this fixture, so neither a relay nor USB controller
+ # threads to read back (a profile setting would override the environment)
+ (d/'avb.env').write_text(Path(env_file).read_text()+'\nAVB_CONTROL_RELAY=no\nAVB_USB_IRQ_PRIO=0\n')
  env=dict(os.environ,AVB_ENV=str(d/'avb.env'),AVB_PROC=str(d/'proc'),AVB_SYSFS=str(d/'sys'),
   AVB_CHRT=str(d/'chrt'),AVB_TASKSET=str(d/'taskset'),AVB_RENICE=str(d/'renice'),AVB_LOGGER='/bin/true',
   AVB_NAPI_LIST=str(d/'napi'),AVB_SLEEP='/bin/true')
@@ -80,20 +81,20 @@ def run(ntx,env_file,rx,tx,be):
   for q,want in enumerate(expected):assert rows[kind,str(q)]==want,(kind,q,rows)
  nice={tuple(a[:2]):a[11] for a in map(str.split,r.splitlines()) if a[0] in ("rx","tx")}
  assert all(nice[k]=='19' for k in be),nice
- assert rows['tx',str(ntx-1)]==(1,68,1) and (d/'proc/200/status').read_text().strip()=='Cpus_allowed_list:\t1'
+ assert (d/'proc/200/status').read_text().strip()==f'Cpus_allowed_list:\t{tx[ntx-1][2]}'
  return d
 
 
 # (policy, priority, cpu): the best effort SCHED_OTHER (its nice 19 on the row's end)
 d=run(8,'/dev/null',
  [(0,0,0),(0,0,0),(1,68,2),(0,0,0),(1,39,0),(1,66,0),(1,58,0),(1,2,0)],
- [(0,0,0),(1,2,0),(0,0,0),(0,0,0),(1,39,0),(1,58,0),(1,66,0),(1,68,1)],
+ [(0,0,0),(1,2,0),(0,0,0),(0,0,0),(1,39,0),(1,58,0),(1,66,0),(1,68,3)],
  [('rx','0'),('rx','1'),('rx','3'),('tx','0'),('tx','2'),('tx','3')])
 print('PASS Q8: actual napi assignment/readback by milan-napi queue rows, all 16 NAPI threads and 16 effective/requested IRQ affinities; retained fixture',d)
 d=run(4,shipped,
- [(0,0,0),(0,0,0),(1,68,2),(0,0,0),(1,39,0),(1,66,0),(1,58,0),(1,2,0)],
- [(1,38,0),(1,57,0),(1,64,0),(1,68,1)],
- [('rx','0'),('rx','1'),('rx','3')])
-print('PASS strict layout (shipped avb.env): class A TX3/RX2 68 on CPUs 1/2, gPTP RX5 66 TX2 64, MRP RX6 58 TX1 57,'
-      ' ATDECC RX4 39, shared TX0 38, interactive RX7 2, best effort RX 0 1 3 SCHED_OTHER nice 19,'
+ [(0,0,0),(0,0,0),(1,68,0),(1,68,0),(1,39,0),(1,66,0),(1,58,0),(1,2,0)],
+ [(1,38,0),(1,57,0),(1,64,0),(1,71,0)],
+ [('rx','0'),('rx','1')])
+print('PASS strict layout (shipped avb.env): class A TX3 71 (AVB_NAPI_A_TX_PRIO) and RX2 68, the talker loop RX3 68, gPTP RX5 66 TX2 64, MRP RX6 58 TX1 57,'
+      ' ATDECC RX4 39, shared TX0 38, interactive RX7 2, best effort RX 0 1 SCHED_OTHER nice 19, every one on CPU 0,'
       ' all 12 threads and IRQ affinities read back; retained fixture',d)

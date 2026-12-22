@@ -12,6 +12,7 @@ reset_boot; echo armed > "$TRACE.gate"
 restart
 cat > "$t/expected" <<'TRACE'
 milan-bridge.sh stop
+avb-irq.sh idle off
 avb-gptp.sh stop
 ip link set eth0 down
 ip link set eth0 allmulticast off
@@ -29,6 +30,7 @@ avb-shaper.sh verify
 avb-link.sh check
 avb-shaper.sh admit
 avb-gptp.sh start
+avb-irq.sh idle on
 milan-bridge.sh start
 TRACE
 sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -

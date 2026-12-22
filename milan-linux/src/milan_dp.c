@@ -10,11 +10,13 @@
 
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
+#include "usb_missed.h"
 
 static const char *const PORT_STATES[] = {
 	"INITIALIZING", "LISTENING", "PRE_MASTER", "MASTER", "SLAVE",
@@ -125,11 +127,21 @@ int main(int argc, char **argv)
 	for (unsigned k = 0; k < s.n_ports && k < MILAN_DP_MAX_PORTS; ++k) {
 		const struct milan_dp_map *m = &s.input_maps[k];
 		print_map("input_map", k, m->count, m->rows, MILAN_DP_MAP_ROWS);
+		printf("input_clusters%u=%u\ninput_usb%u=%u+%u\n", k, m->clusters, k, m->usb_first, m->usb_run);
 	}
 	for (unsigned k = 0; k < s.n_output_ports && k < MILAN_DP_MAX_PORTS; ++k) {
 		const struct milan_dp_out_map *m = &s.output_maps[k];
 		print_map("output_map", k, m->count, m->rows, MILAN_DP_OUT_MAP_ROWS);
-		printf("output_clusters%u=%u\n", k, m->clusters);
+		printf("output_clusters%u=%u\noutput_usb%u=%u+%u\n", k, m->clusters, k, m->usb_first, m->usb_run);
+	}
+
+	// the USB audio gadget's isochronous requests that missed their interval
+	// since it was bound (usb_missed.h), when the kernel counts them;
+	// MILAN_SYSFS for the tests
+	long long usb_in, usb_out;
+	const char *sysfs = getenv("MILAN_SYSFS");
+	if (usb_missed_read(sysfs != NULL ? sysfs : "/sys", &usb_in, &usb_out) == 0) {
+		printf("usb_in_missed=%lld\nusb_out_missed=%lld\n", usb_in, usb_out);
 	}
 
 	// milan-mediad's block, when it runs

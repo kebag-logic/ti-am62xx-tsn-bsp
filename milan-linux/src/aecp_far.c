@@ -337,20 +337,25 @@ static bool path_moved(struct aecp_far *f)
 // before the begin (aecp_maps.c); milan-ctrld publishes its maps once a
 // transaction finishes (datapath.h input_maps, output_maps). Once AECP is
 // open, a begin is a controller's edit, refused (bit 0 clear, NOT_SUPPORTED)
-// while milan-mediad does not route the port's direction by the maps: a map
-// AECP accepts must be the one on the wire and at the host. Before it opens,
-// the edits are the saved state's maps, committed at boot (ctrl_app_open_aecp),
-// and taken whatever the media plane: they are what a controller set and the
-// media plane routes once it starts (Milan v1.2 5.3.9.1, 5.3.10.1).
+// only while a milan-mediad has reported that direction's streams and that it
+// does not route them by the maps: a map AECP accepts must be the one on the
+// wire and at the host. Until it reports them (milan-bridge.sh starts
+// milan-ctrld first; a block milan-mediad has created but not yet published
+// is all zeros, no stream counted), an edit is taken, as the saved state's
+// maps are at boot (ctrl_app_open_aecp): the media plane routes the published
+// maps once it starts. A controller may change the maps at any time (Milan
+// v1.2 5.3.9.1, 5.3.10.1).
 enum { EDIT_BEGIN = 0u, EDIT_COMMIT = 1u, EDIT_FINISH = 2u, EDIT_ABORT = 3u, EDIT_VALIDATE = 4u, EDIT_APPLY = 5u };
 
 static bool routes_by_maps(const struct aecp_far *f, uint16_t port_type)
 {
 	const struct milan_media *m = &f->media_copy;
 	if (!f->media_valid) {
-		return false;
+		return true;
 	}
-	return port_type == STREAM_PORT_OUTPUT ? m->talker_maps_supported != 0u : m->maps_supported != 0u;
+	// n_talkers and n_listeners come in the same publication as the two flags (milan_mediad.c)
+	return port_type == STREAM_PORT_OUTPUT ? m->n_talkers == 0u || m->talker_maps_supported != 0u
+					      : m->n_listeners == 0u || m->maps_supported != 0u;
 }
 
 static uint64_t edit_beat(struct aecp_far *f, uint16_t port_type, unsigned phase)
@@ -468,26 +473,11 @@ void aecp_far_poll(struct aecp_far *f)
 		raise_counters(f, AVB_INTERFACE, 0);
 		mbx_model_face_event(&sf->model, 0, MBX_MODEL_EV_AVB, 0, 0);
 	}
-	// GPTP_GM_CHANGED counts a change from one grandmaster to another (Milan
-	// v1.2 Table 5.1, "Number of gPTP GM changes, since boot"); the first one
-	// known since boot replaces none, and is not counted. This clock standing
-	// as its own grandmaster before the port has received any Announce since
-	// it last came up is no grandmaster yet either: no BMCA has compared it
-	// with any other time-aware system (IEEE 802.1AS-2011 10.3.9.2 infoIs
-	// Disabled/Aged, 10.3.12.1.4 updtRolesTree), it is what a port that is
-	// down, not asCapable, or still listening reports. So the first foreign
-	// grandmaster after boot or a link flap is not counted, and a return to the
-	// same one is no change; a grandmaster lost while Announces were being
-	// received (this clock then takes over), or a different one, still counts.
-	uint64_t gm = sf->gm_known ? sf->gm_id : 0u;
-	uint64_t chosen = (sf->gm_own && !sf->gm_heard) ? 0u : gm;
-	if (chosen != 0u && chosen != f->gm_counted) {
-		if (f->gm_counted != 0u) {
-			f->gm_changes++;
-			raise_counters(f, AVB_INTERFACE, 0);
-		}
-		f->gm_counted = chosen;
+	if (sf->gm_changes != f->gm_changes) {
+		f->gm_changes = sf->gm_changes;
+		raise_counters(f, AVB_INTERFACE, 0);
 	}
+	uint64_t gm = sf->gm_known ? sf->gm_id : 0u;
 	if (gm != f->gm_id || sf->as_capable != f->as_capable) {
 		f->gm_id = gm;
 		f->as_capable = sf->as_capable;

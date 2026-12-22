@@ -1,0 +1,84 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] sched/idle: idle_poll_cpus, a list of CPUs that poll while idle
+
+An idle arm64 CPU waits in WFI, and a wakeup first has to bring it out. nohlt
+has the idle loop poll instead, but on every CPU: the CPUs that only do
+housekeeping then run at full power too.
+
+idle_poll_cpus= takes a CPU list, and only those CPUs poll. It is empty by
+default and can be written at run time, so the polling can last as long as the
+work that needs it:
+
+  echo 1-3 > /sys/module/kernel/parameters/idle_poll_cpus
+  echo > /sys/module/kernel/parameters/idle_poll_cpus
+
+A write wakes the idle CPUs once, so that a CPU already in WFI takes up the new
+list. As with nohlt, the tick of a polling CPU runs.
+---
+--- a/kernel/sched/idle.c
++++ b/kernel/sched/idle.c
+@@ -54,6 +54,46 @@ static int __init cpu_idle_nopoll_setup(char *__unused)
+ __setup("hlt", cpu_idle_nopoll_setup);
+ #endif /* CONFIG_GENERIC_IDLE_POLL_SETUP */
+ 
++/*
++ * idle_poll_cpus=: a CPU list, empty by default. The idle loop of these CPUs
++ * polls, as nohlt has every CPU do, so a wakeup finds the CPU running. It can
++ * be written at run time (/sys/module/kernel/parameters/idle_poll_cpus).
++ */
++static struct cpumask idle_poll_cpus __read_mostly;
++
++static int idle_poll_cpus_set(const char *val, const struct kernel_param *kp)
++{
++	static struct cpumask new;	/* under the parameters' lock */
++	int ret;
++
++	ret = cpulist_parse(val, &new);
++	if (ret)
++		return ret;
++	cpumask_copy(&idle_poll_cpus, &new);
++
++	/* a CPU already waiting goes round its idle loop; at boot none does */
++	if (system_state == SYSTEM_RUNNING)
++		wake_up_all_idle_cpus();
++	return 0;
++}
++
++static int idle_poll_cpus_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%*pbl\n", cpumask_pr_args(&idle_poll_cpus));
++}
++
++static const struct kernel_param_ops idle_poll_cpus_ops = {
++	.set = idle_poll_cpus_set,
++	.get = idle_poll_cpus_get,
++};
++__module_param_call("", idle_poll_cpus, &idle_poll_cpus_ops, NULL, 0644, -1, 0);
++
++static __always_inline bool cpu_idle_polls(void)
++{
++	return cpu_idle_force_poll ||
++	       cpumask_test_cpu(raw_smp_processor_id(), &idle_poll_cpus);
++}
++
+ static noinline int __cpuidle cpu_idle_poll(void)
+ {
+ 	instrumentation_begin();
+@@ -63,7 +103,7 @@ static noinline int __cpuidle cpu_idle_poll(void)
+ 
+ 	raw_local_irq_enable();
+ 	while (!tif_need_resched() &&
+-	       (cpu_idle_force_poll || tick_check_broadcast_expired()))
++	       (cpu_idle_polls() || tick_check_broadcast_expired()))
+ 		cpu_relax();
+ 	raw_local_irq_disable();
+ 
+@@ -348,7 +388,7 @@ static void do_idle(void)
+ 		 * broadcast device expired for us, we don't want to go deep
+ 		 * idle as we know that the IPI is going to arrive right away.
+ 		 */
+-		if (cpu_idle_force_poll || tick_check_broadcast_expired()) {
++		if (cpu_idle_polls() || tick_check_broadcast_expired()) {
+ 			tick_nohz_idle_restart_tick();
+ 			cpu_idle_poll();
+ 		} else {

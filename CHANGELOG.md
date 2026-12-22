@@ -1,9 +1,209 @@
 # Changelog
 
-## Unreleased
+## 4.0.4
 
-VERSION reads 4.0.2-rc20 for board tests: not a release, no tag. Hosts see USB device revision 40.02 (`0x4002`), as for 4.0.2-rc0 to rc19.
+Hosts see USB device revision 40.04 (`0x4004`).
 
+Updating to 4.0.4 resets the controller settings (names, bindings, formats, maps) once, because the entity model changes ([updating](docs/avb-loopback.md#updating-to-404)).
+
+A `local.env` that sets the USB controller's interrupt priorities needs one of these: 68 and 67 (the default), 62 and 61, or both at 67 or at 68.
+
+An empty `AVB_USB_IRQ_PRIO_S` is one below `AVB_USB_IRQ_PRIO`, and `AVB_USB_IRQ_PRIO=0` keeps the kernel's priorities.
+
+Another pair, such as an earlier 50, is refused: said on the console and in the system log, the threads left as they are. The AVB stack still runs.
+
+### Kernel
+
+- The kernel is Linux 7.3, up from 7.1: `uname -r` reads `7.3.0-tdm8-pb2-rt`.
+- The PocketBeagle 2 and the SK-AM62B-P1 take one kernel configuration of their own, with the boards' drivers built in ([kernel configuration](docs/build/config-map.md#kernel-configuration)). The kernel image is half the size.
+- The release kernel has no debugfs, tracers or perf: build with `KL_DEVELOPER=1` for them.
+- The Ethernet driver drops a frame whose DMA descriptor names no valid port, counted in `rx_dropped`. Before, such a frame could crash the kernel.
+- The kernel scripts refuse a kernel tree of another release before they patch it.
+- Both boards run at a fixed 1.25 GHz. The SK-AM62B-P1 ran at up to 1.4 GHz before.
+- Binding or unbinding a stream under traffic can no longer crash the Ethernet driver on a frame the DMA had to cut short.
+- The kernel can poll on chosen idle CPUs only (`idle_poll_cpus`). A CPU that runs one busy real-time task is no longer interrupted for interrupt randomness, nor kept ticking by the scheduler.
+- A missed Ethernet PHY read could take the link down for a second. The kernel now reads that register once more, only while the link is up ([link policy](docs/link-policy.md#bad-reads-on-a-polled-phy)).
+- One PHY status read showing the link down no longer drops the link. The kernel reads it again at once; a real loss still goes down then ([link policy](docs/link-policy.md#a-link-down-bmsr-reading-read-again)).
+- While the Ethernet port keeps receiving frames, a PHY status read showing the link down is not used ([link policy](docs/link-policy.md#frames-received-the-link-is-up)).
+- The software-driven MDIO bus keeps its timing at the pins under load, with no added delay. A known PHY register is checked each second ([link policy](docs/link-policy.md#mdio-timing-at-the-pins)).
+- The Ethernet Cap's MDC pin runs at slow drive. On the bench, wrong MDIO reads under load fell from about 900 per million to none ([link policy](docs/link-policy.md#the-mdc-pads-drive-strength)).
+- The kernel resets an Ethernet Cap PHY that stops answering, and sets it up again. Expected, not yet shown: that this ends such a wedge ([link policy](docs/link-policy.md#a-phy-that-stops-answering)).
+
+### Audio and streams
+
+- The talker runs in a loop of its own on CPU 3, the listener on CPU 2.
+- Both poll their Ethernet queue and never sleep while streaming ([the two loops](docs/traffic-priority.md#the-two-loops)).
+- USB audio and its interrupt are on CPU 1, and so is the SK-AM62B-P1's headphone playout. The talker reads its microphone. The rest is on CPU 0.
+- CPUs 1 to 3 do not rest while the AVB stack runs, so the board runs warmer.
+- If a loop cannot start, the daemon logs why and runs threads instead, with the priorities of 4.0.3.
+- `AVB_LOOPS=0` in `etc/avb/local.env` on the persistent partition runs the threads without trying the loops.
+- The loopback is between the AVB streams: a controller maps any received stream channel onto "Loopback In", and "Loopback Out" onto any sent one ([guide](docs/avb-loopback.md)).
+- USB is 32 × 32 again: input channels 33 and 34, "Loopback 01" and "Loopback 02", are gone ([USB audio names](docs/usb-names.md)).
+- One stream port per direction: every cluster of a direction in one dynamic map; the loopback's clusters once ([clusters per board](docs/avb-loopback.md#clusters-per-board)).
+- Cluster offset n of either port is USB channel n + 1, for n below 32.
+- A map row may name any AAF stream of its direction, 0 to 3; the CRF stream takes none (IEEE 1722.1-2021 7.2.19).
+- The default maps route channel j of stream s to USB channel 8s + j + 1 both ways, as before. The loopback starts unmapped.
+- The entity models are `0x024B4C4250420205` and `0x024B4C534B000105`. The first 4.0.4 release candidate's four-port models also reset to defaults on update.
+- A journal of a 24-channel model is no longer imported. milan-ctrld names it in a warning and leaves it as it is, as other models' journals.
+- The SK-AM62B-P1's streams start without waiting for its headset codec, about 4 s sooner. The jack and its microphone join when the codec appears.
+- The board queues 8 USB IN requests, up from 4. A late refill then has about 875 us before the host polls an empty interval, up from 375 us.
+- So audio is due at the USB host 500 us later: 1.5 ms after its presentation time, up from 1.0 ms (`playout_usb_latency_ns` in `milan-dp`).
+- 6 IN requests are supported too, 250 us over four: `TDM8_REQ_NUMBER=6` in `etc/avb/local.env` on the persistent partition, then a reboot.
+- These are configured steady-state times at the USB, without the host's own buffering.
+- `AVB_USB_IN_FLIGHT_NS` is empty: `milan-bridge.sh` takes the gadget's own IN time. A value that differs is passed on and logged at start.
+- The SK-AM62B-P1's jack is about 2.5 ms behind the USB capture, 2.75 ms with 6 IN requests. OUT stays at 16 requests.
+- `usb_in_missed` and `usb_out_missed` in `milan-dp` count the USB audio requests that missed their interval, in every image ([media diagnostics](docs/media-diagnostics.md#missed-usb-packets-in-every-image)).
+- They are in the gadget card's sysfs directory too, and the kernel logs them at most every 10 s. They do not count empty packets one for one.
+- The USB controller's interrupt threads are now at 68 and 67, up from 62 and 61, set by `AVB_USB_IRQ_PRIO` and `AVB_USB_IRQ_PRIO_S` ([traffic priority](docs/traffic-priority.md#queue-layout)).
+- They stay below the playout (69) on CPU 1. The USB network's transmit on CPU 0 can now borrow 67 while it holds the controller's lock.
+- It then runs ahead of gPTP's NAPI threads (64, 66) for the length of that hold.
+- On the board, a real-time task at 65 on CPU 1, in bursts once a second, held the threads at 62 and 61 off.
+- From 0.3 ms bursts on, IN packets then went out empty. At 68 and 67 such a task no longer delays the threads.
+- With 6 IN requests at 68 and 67, bursts up to 0.6 ms lost nothing.
+- At 1 ms bursts, one 250 us hole in 4 minutes fit a stall also seen without the task.
+- A refused pair, or one the threads do not take, is said on the console and in the system log. `avb-irq.sh readback` then fails.
+- The AVB stack still runs and the slot is still marked good. `/run/avb/usbprio` reads `refused`, or `set` when the threads took the pair.
+
+### Clocks and address allocation
+
+- After a grandmaster change, gPTP steps the clock once when it is more than 100 us off. Below 20 ms it was slewed, for up to a minute ([finding 9](docs/findings/09-servo-windup.md#a-step-onto-a-new-grandmaster)).
+- `ptp gmstep NS` in flexptpd's configuration file sets that threshold; 0 turns the step off, and anything but one number is refused.
+- Taking over as gPTP grandmaster again, the board announces in scaledLastGmFreqChange how fast its clock ran when it was last grandmaster (IEEE 802.1AS-2020 10.2.2.1.11).
+- A returning grandmaster announced its clock's rate after the takeover before, a few ppb off. The clock still keeps its tuning on taking over; flexptpd logs the rate it used.
+- gPTP accepts a Pdelay_Resp up to half the Pdelay_Req interval after its request, 15 ms at least. Before, answers later than 15 ms counted as lost.
+- gPTP clears asCapable while the filtered link delay, the median of the last 7 Pdelay exchanges, is below -150 ns. Before, a negative delay of any size kept it.
+- The 4th exchange below that floor clears asCapable, the 4th back at or above restores it. Down to -80 ns it stays (Milan v1.2 4.2.6.2.7).
+- `ptp gptp nbfloor NS` in flexptpd's configuration file sets that floor, -150 in the packaged one. It and `ptp gptp nbthresh` refuse anything but one whole number.
+- A link below the floor reads asCapable 0, isMeasuringDelay 1 and a meanLinkDelay below -150 ns in flexptpd's status.
+- With `ptp gptp minorversion 0`, the IEEE 802.1AS-2011 edition the packaged configuration selects, Sync, Follow_Up, Pdelay_Req, Pdelay_Resp and Pdelay_Resp_Follow_Up set ptpTimescale (0x0008) in their flags.
+- That edition reserves the flag as TRUE (10.5.2.2.6, Table 10-6). Before, only Announce set it. With minorVersionPTP 1 (IEEE 802.1AS-2020) every byte is as before.
+- Each step of the gPTP clock restarts the media clock once: every sent stream toggles mr, counts one MEDIA_RESET and carries tu for 2 s, without a sequence gap.
+- A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3). milan-mediad logs each step to syslog.
+- MAAP takes PDUs from the all-zero source address as a peer's (IEEE 1722-2016 Annex B). They were dropped, so a range such a peer held could be claimed over it.
+- After a MAAP conflict, a Talker waits 29.7 s, not 29.5 s. Still wanted at its new address, its wire gap exceeds 29.39 s, to 30 s.
+
+### Boot
+
+- The SK-AM62B-P1 boots with no U-Boot countdown, 2 s sooner. A card that still has the old 2 s changes over once a slot is marked good.
+
+### USB network
+
+- A Windows 10 or 11 host without a working NCM adapter can use RNDIS: `TDM8_NET_FUNCTION=rndis` in `/data/etc/avb/usb-net.env` ([RNDIS](docs/integrator/usb-rndis.md)). NCM stays the default.
+- An empty `TDM8_NET_FUNCTION` stops the gadget, as an unknown value does. It no longer builds an ECM network without the rate cap.
+- A Linux host kit gives the board a stable interface name and a ping that keeps working ([Linux hosts](docs/linux-hosts.md)).
+- On a USB replug the control relay attaches only its USB side again when its Ethernet side is intact ([control relay](docs/control-relay.md)).
+- The relay's six devices have descriptions and a link group of their own, so `ip link show group default` lists only the board's interfaces.
+
+### Building and developing
+
+- The root file system builds its packages in parallel, each seeing only the packages it declares ([parallel build](docs/build/buildroot.md#per-package-directories-and-parallel-build)).
+- `make release` builds only from clean checkouts at their pins, in a new output folder, with its documented inputs ([what it guarantees](docs/build/reproducible-build.md#what-make-release-guarantees)).
+- Every download of the release image's root file system is checked against its hash.
+- `make dev-*` builds one piece and `deploy-*` tries it on a board ([one piece](docs/developer/build-one-piece.md)).
+- `KL_DEVELOPER=1` also builds the kernel's tracers, perf and crash log, and the tools to read them ([developer kernel](docs/developer/trace-kernel.md)). `make release` refuses it.
+- A reboot drops a file or module on trial. `rollback-slot` takes back a kernel or device tree, on the PocketBeagle 2 and the SK-AM62B-P1.
+- `make sim` runs the 32 × 32 bridge on a PC, without a board.
+- The classic BPF filters the board attaches with `tc` have readable source: `prio_bpf.py` prints and names each one ([reading the filters](docs/traffic-priority.md#reading-and-debugging-the-filters)).
+- The guides are shorter and checked against the code, with a new [audio debugging guide](docs/developer/audio-debug.md).
+- Each pull request needs a signed local CI run at its head ([continuous integration](docs/developer/ci.md#local-ci-mandatory)).
+- The CI checks also run under `act` on a host without the AppArmor setting, or with a read-only folder around the checkout.
+
+### Known issues
+
+- Before 4.0.4, on a loaded board, the USB capture lost 12 to 36 frames at a time: the host polled, and no IN request was queued in time.
+- The rarer stalls of the USB controller's threads that no load on CPU 1 explains have no known cause. 8 IN requests cover 875 us of one.
+- Once, in an interrupted loaded run of 23 minutes, a received stream skipped a sequence number and 6 frames played silent.
+- `listener1_seq_mismatch` in `milan-dp` counted it. Where that PDU was lost is open.
+
+## 4.0.3
+
+The first release since 4.0.1. 4.0.2 was not released: its release candidates, 4.0.2-rc0 to rc20, were for testing.
+
+Hosts see USB device revision 40.03 (`0x4003`).
+
+The main changes, each detailed in the list below:
+
+- After a 1 s Ethernet link loss, Talker streams return in about 11 to 12 s instead of about 30 s: MAAP probes its held range again.
+- The Ethernet driver drops what the talker queued while the port was down; after a clean grandmaster handover, PDUs carry tu for 0.25 s.
+- flexptpd stays locked through a CPU load step: its servo follows the clock's frequency as board power moves it.
+- A new grandmaster a few ms off is followed at the clock's full rate: flexptpd's servo no longer winds up. Some grandmaster-change orderings still overshoot ([#83](https://github.com/kebag-logic/ti-sitara-am65x-bsp/issues/83)).
+- The USB loopback is a Talker source a controller can map. Updating to 4.0.3 resets the controller settings once: the entity model changes.
+- A talker catching up after a late wake no longer holds back its PDUs: its pace waits sleep, and class A's TX NAPI thread runs above it.
+- ADP announces once after a link-up draw, not 13 times. LATE_TIMESTAMP again counts a single PDU stamped in the past.
+- GPTP_GM_CHANGED counts a grandmaster lost and back. A late talker no longer moves the SK-AM62B-P1 microphone's pitch or drops its frames.
+- The SK-AM62B-P1 runs the same image; its 3.5 mm jack plays at 0 dB, and its AVB stack starts when its PHY attaches late.
+- The SK-AM62B-P1 starts AVB after a power-on that held the PMIC's interrupt line. It has no identify key: IDENTIFY blinks LD11, and SW5 is the power button only.
+- Maintainability, no change to what the boards run: one make target per build step, each board's facts in one file, the documentation in one place.
+- A release build in a pinned container with a build receipt, and continuous integration on every pull request.
+
+In detail:
+
+- After a late wake, the talker sleeps out its pace waits and spins only their last 20 us.
+
+  It spun them whole. During a catch-up, the Ethernet driver's TX NAPI thread, on the talker's CPU below its priority, then got no CPU.
+
+  The PDUs posted meanwhile were held for up to about 1 ms, then sent at once.
+
+  The class A shaper then delivered the PDUs after them late, outside a 125 us presentation time offset's window.
+
+  A catch-up whose slots leave the talker no time to sleep no longer holds them either: the next item puts the NAPI thread above the talker.
+
+  At the pacing check, before the kernel's path, each gap is at least the spacing less 20 us. Ten slots span at least nine spacings less 1 us.
+
+  The schedule forgives a wait up to 20 us late. The window can delay later slots and slow recovery.
+
+  A skip keeps the schedule too: the first slot after the slots a late wake skips still leaves the pace after the PDUs before it.
+
+  The SK-AM62B-P1's microphone (Jack In) took the frames its codec captured while the talker was late for an excess.
+
+  Its rate servo then moved the pitch by up to 1000 ppm, and past twice its queue it dropped frames.
+
+  Jack In now judges its queue at the level its slot was due to see, as the talker does for the USB channels.
+
+  After skipped slots, their frames go at once. A talker later than Jack In's queue leaves the level unjudged.
+- Class A's TX NAPI thread runs at SCHED_FIFO 71, above the talker's 70 on the talker's CPU (`AVB_NAPI_A_TX_PRIO` in `avb.env`).
+
+  A talker catching up after a late wake can no longer hold off the thread that hands its PDUs to the Ethernet controller.
+
+  The class A shaper still decides when each PDU goes on the wire.
+
+  The talker gives up about 9 us of each 125 us slot to it. Class A's RX NAPI thread stays at 68, below the listener.
+
+  The boot reads the priority back and starts no AVB stack when it is wrong. 70, the talker's own, is refused.
+
+  The talker's own priority (`AVB_MEDIAD_PRIO`) must be 0 to 99 in plain digits: the boot and `milan-mediad` refuse `+70` or `070`.
+
+  `avb-irq.sh check` fails when the running talker is on the other side of the thread than the settings put it.
+
+  An empty `AVB_NAPI_A_TX_PRIO` puts the thread back at `AVB_NAPI_PRIO`, 68, as before.
+- GPTP_GM_CHANGED counts a grandmaster lost and back (+2), as GET_AVB_INFO shows it.
+
+  Boot beside a grandmaster that already announces counts 0, and so does a link flap while the board is grandmaster.
+
+  The first grandmaster after boot can be the board itself: another one taking over then counts 1.
+
+  Changes that come and go between two 100 ms polls are counted too, from flexptpd's own count.
+
+  An ordinary restart of milan-ctrld counts nothing. A restart of flexptpd under another grandmaster counts 2: it names the board's own clock first, then that grandmaster again.
+
+  Rare cases around a restart or a first read can still count wrong, until milan-ctrld restarts or the board reboots. `softfab.c` lists them.
+- LATE_TIMESTAMP again counts a single PDU stamped in the past on a locked input, once per PDU.
+
+  Since 4.0.2-rc3 such a PDU was played where the stream left off, and not counted.
+
+  A stamp a few frames off the stream but not yet past is not counted, also just after a step of gPTP time back.
+
+  While the USB host takes no audio, a PDU stamped more than 250 us in the past is counted too.
+- After a link-up the entity announces itself after a random 0 to 4 s delay, then every 5 to 9 s (Milan v1.2 5.6.3.5.3).
+
+  It no longer repeats that 13 times, 500 ms apart.
+
+  One ENTITY_DISCOVER soon after a link-up got 11 to 13 ENTITY_AVAILABLEs in 6 s; now it gets 1 or 2.
+
+  At a start with the link already up, a service restart too, the delay is 0 to 2 s (5.6.3.5.2).
+- `milan-linux/tools/fetch-milan-fpga.sh` fetches its tree again when a patch was added, edited or dropped, and `make` rebuilds from it.
+
+  A reused tree kept a dropped patch, so a host build could still hold the repeats.
 - A PHY not attached at boot no longer stops the AVB stack: the boot gate no longer reboots the board for it.
 
   The SK-AM62B-P1 booted without its stack, then rebooted in a loop: its boot link check could not read the PHY.
@@ -33,7 +233,7 @@ VERSION reads 4.0.2-rc20 for board tests: not a release, no tag. Hosts see USB d
   A udev rule now sets the mixer when the codec's card registers, after the driver's defaults ([SK bring-up](docs/integrator/bring-up-sk-am62b.md)).
 
   The stack's start no longer waits for the card. The script logs to syslog. The headset microphone (Jack In) is set as before.
-- The USB loopback is a Talker source: a controller can map "Loopback 01" and "Loopback 02" onto any Talker stream's channels ([the USB loopback as a Talker source](docs/usb-loopback-map.md)).
+- The USB loopback is a Talker source: a controller can map "Loopback 01" and "Loopback 02" onto any Talker stream's channels (4.0.4 replaces it: [the AVB stream-port loopback](docs/avb-loopback.md)).
 
   They are mono AUDIO_CLUSTERs of STREAM_PORT_OUTPUT 3. The PocketBeagle 2 has them at offsets 8 and 9 (64, 65), the SK-AM62B-P1 at 9 and 10 (67, 68).
 
@@ -66,6 +266,49 @@ VERSION reads 4.0.2-rc20 for board tests: not a release, no tag. Hosts see USB d
   The jack's playout now measures that latency after each placement and skips as many frames. Any later error past 1 ms still places it again.
 
   milan-mediad logs the latency it measured, once per placement, at most once every 10 s. The USB gadget's playout does not measure and is unchanged.
+- The SK-AM62B-P1 starts its AVB stack after a power-on that left the PMIC's interrupt line held low.
+
+  The board's supply was removed while its USB cable stayed connected. Every later boot, on either slot, stalled 28.7 s (`irq 25: nobody cared`).
+
+  The AVB PHY then read as powered down (BMCR `0x1940`), so `avb-link` refused it and the stack never started. Only removing the supply and the USB cable cleared it.
+
+  On the SK the PMIC's nINT, the SoC's EXTINTn and both DP83867 INT/PWDN_N pins are one net. After a reset that pin is the PHY's power-down input.
+
+  The PMIC driver now clears, once at probe, the interrupt flags already pending (kernel patch `0040`). It masks them in software only, so a pending flag held the line.
+
+  It logs what it found, once: `pending at probe: INT_SOURCE ...` with the raw flags, `MASK_CONFIG` and `POWER_UP_STATUS`. A boot with nothing latched prints nothing.
+
+  `POWER_UP_STATUS` is cumulative: nothing clears it, so it does not show how this power-up happened.
+
+  Failed I2C transfers are retried. If the line is not read back released, the PMIC's interrupt stays disabled until the next boot, and the line says so.
+
+  Which flag held the line on the board is still open. That log line names it on the next such power-on.
+
+  The driver does not use regmap's `init_ack_masked`. That acks every masked flag at each interrupt request, and could lose a power-button release.
+
+  The PocketBeagle 2 runs the same kernel and PMIC, so it gains the clear and the log line too.
+
+  The SK's AVB PHY makes INT/PWDN_N an interrupt output at every reset, `ti,int-pwdn-output` (kernel patches `0041`, `0042`). A held line can no longer power it down.
+
+  The driver writes that setting from known bits and reads it back. A missed MDIO read can no longer make the PHY drive the line.
+
+  If that setting fails at probe, the driver stays bound and the port's open retries it. A second failure refuses the open, never the generic PHY driver.
+
+  Every PHY interrupt source stays masked, so the PHY never drives the line. Wake-on-LAN is neither offered nor accepted for that PHY.
+
+  The PocketBeagle 2 Ethernet Cap wires the pin to a GPIO of its own and is unchanged. Its build fails if its tree sets `ti,int-pwdn-output`.
+
+  The `avb-link` check that refuses a powered-down PHY is unchanged.
+
+- The SK-AM62B-P1 has no identify key. A controller's IDENTIFY blinks LD11; SW5 is the power button only.
+
+  `milan-bridge.sh` starts `milan-ctrld -B none` on the SK's device tree, whatever `avb.env` or `/data`'s `local.env` set. The SK's `avb.env` no longer sets `AVB_IDENTIFY_BUTTON`.
+
+  A short SW5 press while running does nothing. Holding SW5 for 7.2 to 8.8 s is an unclean hard power-off, as before.
+
+  The PocketBeagle 2's USER button still toggles Identify, unchanged.
+
+  The SK card build checks `-B none` in the image's `milan-bridge.sh`, and now extracts that file first. A local CI test checks that the card checks read only extracted files.
 - Continuous integration, no change to what the boards run. Each pull request runs `make check` and a privacy scan on GitHub Actions, with no secret and no board ([continuous integration](docs/developer/ci.md)).
 - flexptpd stays locked through a load step on all four cores: its servo follows the PHC's frequency as board power moves it (flexPTP patch `0033`).
 
@@ -82,6 +325,35 @@ VERSION reads 4.0.2-rc20 for board tests: not a release, no tag. Hosts see USB d
   `ptp servo st`, `sg` or `stm` in flexptpd's configuration file no longer aborts flexptpd, and `stm default` restores the start value (flexPTP patch `0034`).
 
   Local CI applies the flexPTP patches to the pinned fork, runs the fork's unit tests, and replays the servo through recorded load onsets. It needs a fork clone: `FLEXPTP_TREE`.
+- flexptpd's servo no longer winds up past the clock's frequency limit (flexPTP patch `0035`, [finding 9](docs/findings/09-servo-windup.md)).
+
+  A new grandmaster a few ms off, under the 20 ms step threshold, is slewed.
+
+  On the SK-AM62B-P1 the commanded tuning reached 15.9 M ppb at 5 ms and 59 M ppb at 8.8 ms, against the clock's limit of 488281 ppb.
+
+  The clock stayed at its limit past zero: the time overshot by 3.7 ms, and the lock came after 57.5 s (8.8 ms: none in 60 s).
+
+  The tuning now stays within the limit the PHC reports, and the servo predicts with the tuning the clock took. Within the limit nothing changes.
+
+  On the host, 1, 5 and 8.8 ms lock in 16, 26 and 34 s, with an overshoot of 4 ns at most; 50 ms is stepped as before.
+
+  The step threshold stays at 20 ms: no new steps.
+
+  A grandmaster change while tracking carried the servo's state over: a step of 0.5 to 2.5 ms overshot by up to 174 us on the host.
+
+  The servo now starts afresh from the clock's frequency on the first Sync after the grandmaster change, if that Sync's time error moved more than 1 us.
+
+  Host cases, 8 Sync/s, new time with that Sync: +-2, 5 and 10 us, and +-0.5, 1, 2.5, 5, 8.8 and 19.9 ms.
+
+  Each overshoots 4 ns at most.
+
+  At the 1 us threshold, -1 us is carried over (324 ns overshoot) and +1 us restarts (4 ns). Both are within the 1 us bound the test holds.
+
+  If the new time arrives a Sync later, the same grandmaster steps, or a short gap rejects that Sync, 0.5 to 2.5 ms still overshoot as before ([#83](https://github.com/kebag-logic/ti-sitara-am65x-bsp/issues/83)).
+
+  That is up to 174 us, with 2 zero crossings. Lock times after a change are informational.
+
+  flexptpd's binary changes.
 - The release build in a pinned container, no change to what the boards run. A container build and a host build of one commit give the same images.
 
   `make release` runs the whole recipe and writes `images/receipt-VERSION.json`: the build's inputs, tools and image hashes ([building in a container](docs/build/container.md)).
@@ -138,7 +410,7 @@ VERSION reads 4.0.2-rc20 for board tests: not a release, no tag. Hosts see USB d
 
   Channels 33 and 34, "Loopback 01" and "Loopback 02", carry back what the computer plays on output channels 1 and 2, bit for bit.
 
-  The latency is constant (about 6 ms by design), with or without Milan streams ([docs/usb-names.md](docs/usb-names.md#the-usb-loopback)).
+  The latency is constant (about 6 ms by design), with or without Milan streams ([docs/usb-names.md](docs/usb-names.md#the-loopback)).
 - The USB descriptors change only by that: 34 input channels and their 2 names. The output side, the AVDECC model, the streams and the `ios` profile (still 32 × 32) are unchanged.
 
   `TDM8_LOOPBACK_CHANNELS=0` in `/data/etc/avb/local.env` turns the loopback off.

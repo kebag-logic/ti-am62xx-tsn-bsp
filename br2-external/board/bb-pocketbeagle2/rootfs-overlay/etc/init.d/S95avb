@@ -14,6 +14,8 @@ STOPPED=${BOOT_STATE%/*}/avb.stopped
 ADMIT_LOCK=${BOOT_STATE%/*}/avb.admit
 # the background link policy check of the current open: "<PID> <open ID>"
 VERIFIER=${AVB_RUN_DIR:-/run/avb}/link-verify
+# the loops did not start since the last stop (avb-irq.sh, milan-bridge.sh)
+REFUSED=${AVB_RUN_DIR:-/run/avb}/loops-refused
 
 ENV_FILE=/etc/avb/avb.env
 AVB_INTERFACE=eth0
@@ -41,7 +43,13 @@ stack() { # start|stop|status
 	case "$AVB_STACK" in
 	native)
 		if [ -x "$BRIDGE" ]; then
-			"$BRIDGE" "$1"
+			# an idle CPU that waits in WFI costs latency, not the stream
+			[ "$1" != start ] || /usr/sbin/avb-irq.sh idle on
+			# the daemons it leaves outlive the admission lock: what they ask of this script later takes it
+			(unset AVB_ADMIT_LOCKED; exec "$BRIDGE" "$1")
+			bridge=$?
+			[ "$1" != stop ] || /usr/sbin/avb-irq.sh idle off
+			return $bridge
 		elif [ "$1" = start ]; then
 			echo "S95avb: AVB_STACK=native but $BRIDGE is not installed: TSN plumbing only"
 		fi
@@ -54,6 +62,27 @@ stack() { # start|stop|status
 		echo "S95avb: unknown AVB_STACK=$AVB_STACK" >&2
 		;;
 	esac
+}
+
+# What a milan-mediad killed with its loops on left changed goes back before
+# the NAPI threads are placed: its shared poll would serve class A's TX channel
+# from a thread placed for another mode.
+undo_loops() {
+	[ ! -e "${REFUSED%/*}/loops-undo" ] || "$BRIDGE" undo
+}
+
+# milan-mediad could not start its loops and runs its threads (src/loop.h):
+# the NAPI threads to their places for those, now and at every later admission,
+# until S95avb stops. Under the admission lock, after the start that asked,
+# and only while the milan-mediad that asked (its pid) runs: after a restart
+# the new one has the loops, or asks itself.
+loops_refused() { # PID
+	[ -n "${AVB_LOOPS:-}" ] && have_if || return 0
+	[ "$(cat "/proc/${1:-none}/comm" 2>/dev/null)" = milan-mediad ] || return 0
+	mkdir -p "${REFUSED%/*}" && : > "$REFUSED" || return 1
+	logger -t S95avb -p daemon.warning "the loops did not start: the NAPI threads placed for milan-mediad's threads" 2>/dev/null
+	/usr/sbin/avb-irq.sh idle on
+	! /usr/sbin/avb-shaper.sh admitted || /usr/sbin/avb-irq.sh napi
 }
 
 prepare_queues() {
@@ -173,6 +202,7 @@ start() {
 	# out of a login's cgroup first, if start was typed in one: what follows
 	# would run on CPU 0 alone (avb-cgroup.sh)
 	/usr/sbin/avb-cgroup.sh daemons $$ || return 1
+	undo_loops
 	# the interrupts, and usb0's control relay once the gadget is up (before
 	# it is, pin defers it and S99usb_gadgets runs pin again): a relay that
 	# cannot be placed is put back as it was (avb-irq.sh usbnet), and no stack
@@ -202,10 +232,7 @@ start() {
 			# when the port is admitted, so the carrier comes with
 			# admission instead of on the next 1 s PHY poll after it.
 			# admit_port verifies the queues and the steering first.
-			# This start opened the port: the stack starts on its fresh
-			# link (milan-bridge.sh, milan-ctrld -A).
-			prepare_queues && attach_port && prio_start && admit_port &&
-				export AVB_PORT_OPENED=1
+			prepare_queues && attach_port && prio_start && admit_port
 		fi ;;
 	esac || { port_failed; return 1; }
 	if ! /usr/sbin/avb-gptp.sh start || ! stack start; then
@@ -217,6 +244,7 @@ start() {
 stop() {
 	have_if || return 0
 	stack stop
+	rm -f "$REFUSED"
 	/usr/sbin/avb-gptp.sh stop
 	unverify
 	# Closing the gated MAC revokes admission before removing live policy.
@@ -359,7 +387,7 @@ open_current() {
 # re-admission request waits for an ifup or start in flight. The lock is
 # held by flock itself (-o), never by the daemons start leaves running.
 case "$1" in
-prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|start|stop|restart)
+prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|loops-refused|start|stop|restart)
 	if [ -z "${AVB_ADMIT_LOCKED:-}" ]; then
 		export AVB_ADMIT_LOCKED=1
 		exec /usr/bin/flock -o "$ADMIT_LOCK" sh "$0" "$@"
@@ -391,6 +419,7 @@ link-refused)
 	fi
 	logger -t S95avb -p daemon.err "link policy violated (avb-link.sh): port taken down, stack kept" 2>/dev/null
 	port_failed ;;
+loops-refused) loops_refused "${2:-}" ;;
 admit-early)
 	[ "$(cat "$BOOT_STATE" 2>/dev/null)" = prepared ] &&
 		[ "$(cat "${AVB_RUN_DIR:-/run/avb}/relay" 2>/dev/null)" = placed ] &&
@@ -406,7 +435,7 @@ restart) rm -f "$BOOT_STATE"; stop; start normal ;;
 status)  status ;;
 nostack) nostack "${2:-}" ;;
 *)
-	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]}"
+	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID}"
 	exit 1
 	;;
 esac

@@ -16,8 +16,8 @@ The table names the enforcing file and the check.
 | CBS on class A only | [`AVB_SHAPER=cbs`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L40), [`AVB_CLASS_B_MBIT=0`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L60), [CBS offload patch](../../res/tdm8-pb2/ethcap-patches/0011-am65-cpsw-cbs-offload.patch) | [`avb-shaper.sh verify`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L553), [`check-shaper.sh`](../../validation/pb2-tsn/check-shaper.sh) |
 | PAUSE and EEE off | [`eee-broken-*`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L282) in the device tree, [`avb-link.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-link.sh), [`avb-pause`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/if-pre-up.d/avb-pause) | [`check-ethcap-dtb.sh`](../../res/tdm8-pb2/check-ethcap-dtb.sh), `avb-link.sh check`, [Link policy](../link-policy.md) |
 | USB entity visible without an Ethernet link | [`usb_control.c`](../../milan-linux/src/usb_control.c) gives the entity a usb0 socket | [USB entity visibility](../usb-entity-visibility.md) tests |
-| usb0 at most 50 Mbit/s each way | [NCM patch `0004`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) caps `bulk_mbps` at 50; [`TDM8_NCM_BULK_MBPS=50`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L17) | read back by [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L339) |
-| Entity visible in under 20 s | early start by [`S07avb-early`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S07avb-early); [ADP link-up burst](../../milan-linux/patches/milan-fpga/0019-adp-announce-at-link-up.patch); after a service restart, [milan-ctrld `-A`](../../milan-linux/src/milan_ctrld.c#L414) | measured only, see the [release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| usb0 at most 50 Mbit/s each way | [NCM patch `0004`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) caps `bulk_mbps` at 50, [`0005`](../../res/tdm8-pb2/ncm-patches/0005-usb-gadget-f_rndis-pace-bulk-requests.patch) for RNDIS; [`TDM8_NCM_BULK_MBPS=50`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L17) | read back by [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L339) |
+| Entity visible in under 20 s | early start by [`S07avb-early`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S07avb-early); ADP at link-up after the 0 to 4 s LINK_UP draw, then every 5 to 9 s (Milan v1.2 5.6.3.5.3, Table 5.50); at a start with the link up, a service restart too, after the 0 to 2 s startup draw (5.6.3.5.2) | measured, see the [release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest); the ADP timing by `make check-adp-link-return` |
 | Diagnostics off by default | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag): a missing file means off | [Runtime diagnostics](../runtime-diagnostics.md) |
 
 The 20 s rule is measured, not gated.
@@ -32,10 +32,10 @@ The kernel holds the port closed after every open.
 
 | Step | Script action | Source |
 |---|---|---|
-| Place NAPI threads on their CPUs | `avb-irq.sh napi` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L144) |
-| Verify queues, shaper and PHY policy | `avb-shaper.sh verify`, `avb-link.sh check` | [`check_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L97) |
-| Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L144) |
-| On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L75) |
+| Place NAPI threads on their CPUs | `avb-irq.sh napi` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
+| Verify queues, shaper and PHY policy | `avb-shaper.sh verify`, `avb-link.sh check` | [`check_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L102) |
+| Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
+| On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L80) |
 
 A refused admission never leaves the port open.
 
@@ -43,12 +43,12 @@ A refused admission never leaves the port open.
 
 | CPU | Work | Source |
 |---|---|---|
-| 0 | housekeeping, `flexptpd`, `milan-ctrld`, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L160) |
-| 1 | talker thread, class A transmit NAPI | [`AVB_RT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L170) |
-| 2 | listener and CRF input threads, class A receive NAPI | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L171) |
-| 3 | playout to the gadget, USB controller interrupt | [`AVB_PLAYOUT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L172) |
+| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L168) |
+| 1 | playout to the gadget, USB capture, USB controller interrupt | [`AVB_PLAYOUT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L178) |
+| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L177) |
+| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L176) |
 
-The kernel command line isolates CPUs 1 to 3.
+The kernel command line isolates CPUs 1 to 3. They poll while they are idle; CPU 0 waits in WFI ([the two loops](../traffic-priority.md#the-two-loops)).
 
 See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
 

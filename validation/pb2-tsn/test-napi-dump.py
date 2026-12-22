@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """The kernel's NETDEV_CMD_NAPI_GET dump, with ethcap 0023: every NAPI ID once.
 
-0023 gives each CPSW TX channel's NAPI an ID. The CPSW's NAPIs have no config, so each is added at the head of the
+0023 gives each CPSW TX channel's NAPI an ID. The TX NAPIs have no config, so each is added at the head of the
 device's NAPI list and takes its ID when it is enabled (TX channels added first, RX flows enabled first), and a
-restarted queue takes a new ID where it stands. The dump must still put every valid ID in once, in descending order,
-with no warning, also when it is split across messages (the fill fails with -EMSGSIZE and the dump resumes from the
-cursor).
+restarted channel takes a new ID where it stands. The RX flows' NAPIs have one (0043) and keep the ID of their first
+enable. The dump must still put every valid ID in once, in descending order, with no warning, also when it is split
+across messages (the fill fails with -EMSGSIZE and the dump resumes from the cursor).
 
 This compiles netdev_nl_napi_dump_one() unchanged from <kernel>/net/core/netdev-genl.c against a stub device whose
 list is given in order, and checks the IDs it emits for the driver's order, queue restarts, a down/up, random list
@@ -29,6 +29,7 @@ drv = (kernel/'drivers/net/ethernet/ti/am65-cpsw-nuss.c').read_text()
 assert drv.index('ret = am65_cpsw_nuss_init_tx_chns(common);') < drv.index('ret = am65_cpsw_nuss_init_rx_chns(common);')
 assert drv.index('ret = am65_cpsw_create_rxqs(common);') < drv.index('ret = am65_cpsw_create_txqs(common);')
 assert 'netif_napi_add(common->dma_ndev, &tx_chn->napi_tx,' in drv, 'not the TX NAPI ID patch (0023)'
+assert 'netif_napi_add_config(common->dma_ndev, &flow->napi_rx,' in drv, "the RX flows' NAPIs do not keep their ID (0043)"
 
 src = r'''
 #include <errno.h>
@@ -123,14 +124,16 @@ def check(name, order, up=1, quiet=False):
 
 
 class Napi:
-    def __init__(self, name):
+    def __init__(self, name, config=False):
         self.name = name
+        self.config = config
         self.id = 0
+        self.kept = 0
 
 
 class Dev:
-    """A device's NAPI list as the kernel keeps it for NAPIs without a config (netif_napi_dev_list_add: at the
-    head), and the IDs napi_enable gives (the next one each time)."""
+    """A device's NAPI list as the kernel keeps it (netif_napi_dev_list_add: a NAPI that never had an ID at the
+    head), and the IDs napi_enable gives (the next one each time, or the one a NAPI's config kept)."""
     def __init__(self, next_id=512):
         self.list = []
         self.next_id = next_id
@@ -139,8 +142,13 @@ class Dev:
         self.list.insert(0, n)
 
     def enable(self, n):
+        if n.kept:
+            n.id = n.kept
+            return
         n.id = self.next_id
         self.next_id += 1
+        if n.config:
+            n.kept = n.id
 
     def disable(self, n):
         n.id = 0
@@ -151,7 +159,7 @@ class Dev:
 
 d = Dev()
 tx = [Napi(f'tx{i}') for i in range(8)]
-rx = [Napi(f'rx{i}') for i in range(8)]
+rx = [Napi(f'rx{i}', config=True) for i in range(8)]
 for n in tx + rx:
     d.add(n)
 for n in rx + tx:
@@ -161,17 +169,19 @@ check("the driver's order: TX added first, RX enabled first", d.order())
 for n in (tx[3], rx[5], tx[0]):
     d.disable(n)
     d.enable(n)
-check('TX 3, RX 5 and TX 0 restarted (each a new ID where it stands)', d.order())
+check('TX 3, RX 5 and TX 0 restarted (a TX channel a new ID where it stands)', d.order())
 
 d.disable(tx[6])
 check('TX 6 disabled (no ID: not dumped)', d.order())
 d.enable(tx[6])
 
+kept = [n.id for n in rx]
 for n in rx + tx:
     d.disable(n)
 for n in rx + tx:
     d.enable(n)
-check('down and up again (all new IDs)', d.order())
+assert [n.id for n in rx] == kept
+check('down and up again (new IDs for the TX channels)', d.order())
 check('the device down (nothing dumped)', d.order(), up=0)
 check('one NAPI', [600])
 check('no valid ID', [0, 7, 511])

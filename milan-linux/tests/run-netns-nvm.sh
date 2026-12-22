@@ -26,13 +26,11 @@
 #      debounced save, a second after the change, not yet made), and each
 #      response came within the 200 ms command timeout (Table 5.26). A kill
 #      inside the window: tests/run-netns-acmp-stall.sh
-#   6. an update to this model from the one it replaces, with its earlier shape
-#      and entity_model_id: B's controller edits are encoded in the frozen
-#      predecessor layout (tests/klj3.py) and B
-#      boots with none of its own. It carries the earlier journal over, which
-#      stays as it was: the offset, both maps and the entity_name are kept.
-#      Once more with the earlier default name: the model's own name stands,
-#      saved again under the new ID
+#   6. an update to this model from a 24-channel one: B's journal, holding a
+#      controller's edits, is left under that model's name and B boots with
+#      none of its own. It starts on its defaults, names the earlier journal
+#      in one warning and leaves it byte for byte; what a controller sets then
+#      is saved under the new ID and kept across a power cut
 # A binding restored at boot is a not-bound to bound change (Milan v1.2
 # 5.3.8.10): the sink's bind count moves past the one the killed process left,
 # so the media plane zeroes its counters for it.
@@ -174,7 +172,7 @@ check "after them, a bind still survives a power cut" "$(wait_listening 10; echo
 # 4. a controller's settings: set, written (1 s debounce), power cut, served as set
 settings() { python3 -I "$HERE/nvm_settings.py" "$@" --iface veth0 --mac 02:00:00:00:00:02 --media "$MDB" \
 	--dp-bin "$B/milan-dp" --dp "$DPB"; }
-check "a controller sets STREAM_OUTPUT 1's offset, edits STREAM_PORT_OUTPUT 0's and STREAM_PORT_INPUT 1's maps, names the ENTITY" \
+check "a controller sets STREAM_OUTPUT 1's offset, edits STREAM_PORT_OUTPUT 0's and STREAM_PORT_INPUT 0's maps, names the ENTITY" \
 	"$(settings set > "$TMP/set.log" 2>&1; echo $?)" "$(cat "$TMP/set.log")"
 sleep 3
 kill -9 "$CB"; wait "$CB" 2>/dev/null || true
@@ -224,45 +222,48 @@ check "each response, its binding saved behind it, within the 200 ms command tim
 check "the first restart, its store still holding the binding of before, took the UNBIND_RX's from the binding log" \
 	"$([ "$first" -eq 1 ]; echo $?)" "$first boot of 1 (binding_log.h)"
 
-# 6. an update from the model this one replaces: its journal carried over, a former default name replaced
+# 6. an update from a 24-channel model: its journal named once and left as it was, nothing carried
 OLD=1BC5BBEE031383
 NEW=$(sed -n 's/^entity_model_id=0x//p' "$E")
 DEFAULT=$(sed -n 's/^  name: "\([^"]*\)".*/\1/p' "$HERE/../config/endstation_pb2_bridge.yaml")
-check "this model's entity_model_id is not the one it replaces, 0x$OLD (IEEE 1722.1-2021 6.2.2.8)" \
+check "this model's entity_model_id is not the 24-channel model's, 0x$OLD (IEEE 1722.1-2021 6.2.2.8)" \
 	"$([ "$NEW" != "$OLD" ]; echo $?)" "0x$NEW"
 SLOW=
-update() { # <entity_name a controller sets before the update>
-	kill "$CB"; wait "$CB" 2>/dev/null || true
-	case_dir=$(mktemp -d "$TMP/upgrade.XXXXXX")
-	JB="$case_dir/journal-$NEW.bin"
-	start_b
-	settings set --name "$1" > "$TMP/set6.log" 2>&1 || echo "  set: $(cat "$TMP/set6.log")"
-	sleep 3
-	kill "$CB"; wait "$CB" 2>/dev/null || true
-	python3 -I "$HERE/klj3.py" predecessor "$JB" "$case_dir/journal-$OLD.bin" || exit 1
-	rm -f "$JB" "$JB.bindings"
-	sum=$(cksum < "$case_dir/journal-$OLD.bin")
-	start_b
-	sleep 1
-}
-update "renamed by a controller"
-check "an update keeps a controller's offset, both maps and its entity_name" \
-	"$(settings check > "$TMP/check6.log" 2>&1; echo $?)" "$(cat "$TMP/check6.log")"
-check "the update carried the earlier model's journal over, and left it as it was" \
-	"$(grep -q "journal-$NEW.bin carried from model" "$TMP/b.log" &&
-	   [ "$(cksum < "$case_dir/journal-$OLD.bin")" = "$sum" ]; echo $?)" "$(last_boot)"
-update "PocketBeagle 2 bridge"
-check "an update replaces the earlier default entity_name with the model's own, the rest kept" \
-	"$(settings check --name "$DEFAULT" > "$TMP/check6.log" 2>&1; echo $?)" "$(cat "$TMP/check6.log")"
+kill "$CB"; wait "$CB" 2>/dev/null || true
+case_dir=$(mktemp -d "$TMP/upgrade.XXXXXX")
+JB="$case_dir/journal-$NEW.bin"
+# a genuine 24-channel journal in its frozen layout (journal_migration.py container), model 0x$OLD in its
+# header, with settings of its own saved (an offset of 1234567 ns on STREAM_OUTPUT 1, a map row, the entity_name
+# "Saved controller name"), and its binding log; none of this model's
+if ! python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import journal_migration as j
+old = int(sys.argv[3], 16)
+open(sys.argv[2] + "/journal-%X.bin" % old, "wb").write(j.container(model=old) + b"\xff" * j.SLOT)
+open(sys.argv[2] + "/journal-%X.bin.bindings" % old, "wb").write(j.binding(b"\0" * 20, model=old))' \
+	"$HERE" "$case_dir" "$OLD" > "$TMP/fixture6.log" 2>&1 || [ ! -s "$case_dir/journal-$OLD.bin" ] || [ -e "$JB" ]; then
+	echo "nvm: the 24-channel journal could not be made: $(cat "$TMP/fixture6.log")"
+	echo "nvm: FAIL"
+	exit 1
+fi
+sum=$(cat "$case_dir/journal-$OLD.bin" "$case_dir/journal-$OLD.bin.bindings" | cksum)
+mark=$(wc -c < "$TMP/b.log")
+start_b
+sleep 1
+check "an update from a 24-channel model starts on this model's defaults: no offset, map edit or entity_name carried" \
+	"$(settings defaults --name "$DEFAULT" > "$TMP/check6.log" 2>&1; echo $?)" "$(cat "$TMP/check6.log")"
+warned=$(tail -c +"$((mark + 1))" "$TMP/b.log" | grep -c "journal-$OLD.bin.*does not carry")
+check "the update named the 24-channel journal in one warning, and left it as it was" \
+	"$([ "$warned" = 1 ] && [ "$(cat "$case_dir/journal-$OLD.bin" "$case_dir/journal-$OLD.bin.bindings" | cksum)" = "$sum" ]; echo $?)" \
+	"$warned warnings; $(last_boot)"
+settings set --name "renamed after the update" > "$TMP/set6.log" 2>&1 || echo "  set: $(cat "$TMP/set6.log")"
 sleep 3
-check "the model's own name saved again, under the new ID" \
-	"$(python3 -I "$HERE/klj3.py" newest "$JB" "$DEFAULT" > "$TMP/newest6.log" 2>&1 &&
+check "a name set after the update saved under the new ID" \
+	"$(python3 -I "$HERE/klj3.py" newest "$JB" "renamed after the update" > "$TMP/newest6.log" 2>&1 &&
 	   grep -q "model $(echo "$NEW" | tr A-F a-f)," "$TMP/newest6.log"; echo $?)" "$(cat "$TMP/newest6.log")"
 kill -9 "$CB"; wait "$CB" 2>/dev/null || true
 start_b
 sleep 1
-check "after a power cut, still the model's own name" \
-	"$(settings check --name "$DEFAULT" > "$TMP/check6.log" 2>&1; echo $?)" "$(cat "$TMP/check6.log")"
+check "after a power cut, the settings set after the update kept" \
+	"$(settings check --name "renamed after the update" > "$TMP/check6.log" 2>&1; echo $?)" "$(cat "$TMP/check6.log")"
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- B ---"; tail -40 "$TMP/b.log"

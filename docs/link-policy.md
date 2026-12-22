@@ -49,3 +49,375 @@ Run `avb-link.sh check` with carrier to collect the partner registers as well.
 Do not change link settings while collecting register evidence. Capture PAUSE counters before and after traffic when validating a peer.
 
 PAUSE uses EtherType `0x8808`, opcode `0x0001`. Priority flow control uses opcode `0x0101`; neither is enabled by this release.
+
+## Bad reads on a polled PHY
+
+The DP83867 has no interrupt on either board, so the kernel polls it once a second.
+
+On the AM62x the kernel drives the MDIO bus bit by bit. A read the PHY does not answer returns `0xffff`.
+
+In BMCR, `0xffff` has the autonegotiation restart bit set. The kernel's generic code takes that for a link going down, until the next poll.
+
+Such a drop stops every stream on the port for a second, and the controller counts a `LINK_DOWN`.
+
+A 4.0.4-rc2 soak on the PocketBeagle 2 had five such drops. A bad BMCR read is the suspected cause; no MDIO trace was taken.
+
+The DP83867 driver now reads BMCR once more in one case only (ethcap patch 0048): the link was up, and the value shows a restart and reserved bits.
+
+- The second value is used only if it is valid and the BMSR read that follows shows the link up. Otherwise the link goes down, as before.
+- It is not used either when PHYSTS shows the link at a speed or duplex the MAC does not have.
+- The link then goes down once, and comes back up with the MAC at the new speed.
+- BMSR is read once, as at a clean poll, only after a valid second BMCR value.
+- Everything else is as before: PHYSTS, MDIO errors, a link that was down, a forced link.
+- `ethtool --phy-statistics eth0` reads no PHY register. `mdio_invalid_bmcr_seen` counts BMCR values with a reserved bit; `mdio_invalid_bmcr_repaired` counts those replaced.
+- Each BMCR re-read is logged, rate limited, with both BMCR values and the BMSR value or error.
+- A count is a number of invalid register values, not of link drops. Attributing a drop needs its log line, the carrier change and the link partner's view.
+- A count that keeps rising points at the MDIO bus (its wiring or its manual-mode timing), not at the Ethernet link.
+
+## A link-down BMSR reading, read again
+
+4.0.4 soaks on the PocketBeagle 2 Ethernet Cap show one `Link is Down` every 10 to 20 minutes, and `Link is Up` at the next poll.
+
+At those drops `mdio_invalid_bmcr_seen` stays 0: BMCR read correctly. The PHY's own status register, PHYSTS, showed the link up in every sample, with no receive errors.
+
+So BMSR, read once per poll, read the link down while the link was up.
+
+The AM62x drives MDIO in manual mode on purpose: erratum i2329 (SPRZ487) reports false link-down status from the hardware MDIO engine.
+
+That engine stays off, and MDC stays at full speed.
+
+The DP83867 driver now reads BMSR once more in one case only (ethcap patch 0049).
+
+- The PHY is polled with autonegotiation on, and the link was up before the poll.
+- BMCR read valid at once, so 0048 did not read it again.
+- The BMSR value shows the link down or autonegotiation not complete.
+
+The link stays up only if the second value shows the link up, autonegotiation complete and no fixed-zero bit (15, 10, 9, 7).
+
+It also needs PHYSTS to show the link up, at the speed and duplex the MAC has.
+
+A link back at a new speed or duplex goes down, then up at the next poll.
+
+PHYSTS's link bit does not latch. So a real loss whose second BMSR read is itself misread as up still goes down at this poll (ethcap patch 0050).
+
+In every other case the first value is used, and the link goes down at this poll, as before.
+
+The SK-AM62B-P1 boots the same kernel. Its DP83867 PHYs are polled and its MDIO runs in manual mode too, so ethcap patches 0048 to 0052 act there as well.
+
+0053 needs a PHY reset line, which the SK's device tree does not give.
+
+### Why at once, and not at the next poll
+
+BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read clears the latch; the second shows the link as it is now.
+
+- A real loss reads down twice and goes down at the same poll. Waiting for the next poll would delay every real loss by one second.
+- A 1000BASE-T link that fails stays down for `break_link_timer`, 1.2 to 1.5 s (802.3 clause 28), before it can come back.
+- A real loss is therefore still down when the second read runs, after the 250 ms wait of the next section.
+- The extra read happens only on a link-down reading. A clean poll still makes its four reads: PHYSTS, BMCR, BMSR and PHYIDR2 (the MDIO check).
+- Nothing is kept from one poll to the next.
+
+### What it does not hide, and what it cannot catch
+
+- A cable pull goes down at the first poll after it, and comes back at the poll after the cable is back.
+- A new speed or duplex is never hidden.
+- Two bad BMSR reads in a row still drop the link for one poll, unless the MAC is receiving frames (next section).
+- A real drop that is over by the poll, at the same speed and duplex, is not reported. Its frames are lost either way; the counter and log record it.
+- After a second BMCR read (0048), BMSR is not read again: the first read has taken the latch.
+
+### Reading the counter
+
+`ethtool --phy-statistics eth0` shows `link_down_debounced`: the BMSR readings not used. It reads no PHY register.
+
+Each second read is logged, rate limited, with both BMSR values: `link kept up`, or `link down` with the reason.
+
+A rising `link_down_debounced` with PHYSTS up and no receive errors points at BMSR reads on the MDIO bus, not at the Ethernet link.
+
+`validation/pb2-tsn/test-dp83867-mdio-check.py` runs the driver against a model of the PHY. It checks a single bad reading, a real loss, a short drop, a speed change and a cable pull.
+
+## Frames received: the link is up
+
+A link that is down receives no frames. Before BMSR is read again, the driver asks the MAC whether frames still arrive (ethcap patch 0050).
+
+- It reads the MAC's count of good frames received, waits 250 ms, then reads PHYSTS and the count again.
+- If the count rose, and PHYSTS shows the link up and resolved at the MAC's speed and duplex, the reading is not used.
+- Otherwise BMSR is read again, as in the previous section, and checked against the PHYSTS just read.
+- When the poll's PHYSTS already shows a new speed or duplex, there is no wait: the link goes down at once.
+
+### The 250 ms window
+
+A Milan link receives class A stream frames 8000 times a second: 250 ms holds some 2000 of them.
+
+Without streams, a port whose link partner is the gPTP master receives Sync 8 times a second. 250 ms is two Sync intervals, so one lost Sync does not matter.
+
+A port that is itself the master may receive only Pdelay messages, once a second. Then the count may not rise, and the second BMSR read decides.
+
+### Where the count comes from
+
+The driver reads the MAC through its ethtool `get_eth_mac_stats`, the IEEE 802.3 `aFramesReceivedOK` counter, as `ethtool -S eth0 --groups eth-mac` reads it.
+
+On the AM62x that is the CPSW port's hardware `rx_good_frames`. It counts every good frame the port receives, whichever queue or socket takes it.
+
+- Counting needs no MDIO read, and no change to phylib or to the Ethernet driver.
+- Phylib has not taken the link down yet, so the MAC port is still enabled while the driver counts.
+- The counter is 32 bits wide; the difference is taken modulo 2^32, so a wrap in the window is harmless.
+- A MAC that reports no such count, or a PHY with no network device, gets the second BMSR read only.
+
+### The cost
+
+- A real loss receives nothing in the window, so it still goes down at the poll that first reads it.
+- It goes down about 0.25 s later than before: `msleep(250)`, then two MDIO reads (PHYSTS, BMSR).
+- With the read times measured under load (up to 12 ms each), that is at most some 0.3 s, on top of the poll's one second.
+- The wait happens only on a link-down reading. A clean poll does not wait.
+- During the wait phylib holds the PHY's lock: `ethtool` queries on the PHY and stopping the port wait too. The MDIO bus stays free.
+- An `ethtool` query holds rtnl, so every other user of rtnl waits with it.
+
+### What it does not hide
+
+- A new speed or duplex: PHYSTS is read after the wait, so a link back at a new mode during it goes down.
+- A PHYSTS read that fails after the wait takes the link down, as before.
+- A PHYSTS read after the wait that shows the link down takes it down, even if the second BMSR read is misread as up.
+- A real drop that is over by the poll, at the same speed and duplex, is not reported, as with the second read.
+
+### Reading `link_down_vetoed_rx`
+
+`ethtool --phy-statistics eth0` shows `link_down_vetoed_rx`: the link-down readings not used because frames arrived.
+
+Each is logged, rate limited, with the BMSR value, the number of frames and PHYSTS, ending `link kept up`.
+
+A rising `link_down_vetoed_rx` while streams run cleanly confirms that the link-down readings came from MDIO, not from the wire.
+
+## MDIO timing at the pins
+
+On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.
+
+mdio-bitbang spaces the changes with fixed delays: 250 ns around each MDC rising edge when sending, 350 ns from the rising edge to the sample when receiving.
+
+IEEE 802.3 sets MDC high and low to at least 160 ns (22.2.2.11), and MDIO's timing against MDC's rising edge (22.3.4).
+
+22.2.4.5 sets the frame: preamble, start, opcode, PHY and register address, turnaround, data.
+
+The DP83867 is far more tolerant (SNLS484J 6.8): MDC up to 25 MHz, and its MDIO output valid 0 to 10 ns after the rising edge.
+
+### What the soaks showed
+
+Under the loops, some reads come back shifted: BMCR 0x1140 as 0x2281 or 0x1281, PHYSTS 0xaf02 as 0x5e05, 0xae05 or 0xbe05.
+
+From some bit down, each bit holds the next one, and bit 0 holds the released bus (1). The PHY was one MDC rising edge ahead of the host.
+
+Later the PHY stopped answering MDIO altogether for 40 minutes. The link partner saw no drop, but the kernel reported the link down all that time.
+
+0048 reads BMCR as 0xffff twice and takes the link down before 0049 or 0050 act. Those patches do not change it.
+
+A reboot cleared it. A reboot pulses the PHY's reset line, and also starts the SoC's MDIO module afresh.
+
+The driver now pulses that line itself ([a PHY that stops answering](#a-phy-that-stops-answering)).
+
+### Posted writes: what they can and cannot do
+
+Each MDC or MDIO change was a read of `MANUAL_IF`, then a posted write. The CPU runs the next delay while the write may still be on its way.
+
+- Under load, an edge can land late, and the interval after it shrinks. The read of the next change still bounds it: at least one register read.
+- A late edge can only shorten a pulse or make a sample early. Writes reach the module in order: the pins get no edge the host did not send.
+- So posting cannot make the PHY one edge ahead: it cannot explain the shifted reads above.
+- With the DP83867's 10 ns output delay, one register read between edges is enough. Posting alone does not corrupt its reads.
+
+Ethcap patch 0051 removes the doubt anyway. The driver keeps the register's value, writes it, then reads it back, so each delay starts once the write has reached the module.
+
+- The register is read once per change, as before: the same number of register accesses per pin change, and no added delay.
+- Enabling the MDIO output first sets the idle level, as the old read of the pin did.
+- A read-back that does not show the MDC or output-enable bit just written is logged.
+
+The places where a posted write came before a timing delay (Linux 7.3):
+
+- `mdiobb_send_bit`: the data write before the 250 ns setup delay; the MDC rising write before the 250 ns high time.
+- `mdiobb_get_bit`: the MDC rising write before the 350 ns from the edge to the sample.
+- The turnaround: `set_mdio_dir(0)` before the first receive bit, in both read and write frames.
+- The start of a frame: `set_mdio_dir(1)` before the first preamble bit.
+- davinci_mdio's own register writes have no timing delay after them.
+
+### Can a shifted frame become a write?
+
+A slipped edge in the command shifts the bits the PHY decodes.
+
+For the cap's PHY at address 0, no one or two slips in a read frame make a write.
+
+The slipped frame reads another register, carries an invalid opcode or start, or is not taken. Three slips in one frame would be needed for a write.
+
+### The MDIO check
+
+Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times the read (ethcap patch 0052). It adds one register read a second.
+
+`ethtool --phy-statistics eth0` shows these counters:
+
+- `mdio_check_reads`;
+- `mdio_check_bit_late`: one MDC edge more at the PHY;
+- `mdio_check_bit_early`: an edge missed, or a sample taken before the PHY's output;
+- `mdio_check_no_answer`: 0xffff;
+- `mdio_check_other`;
+- `mdio_read_ns_min` and `mdio_read_ns_max`.
+
+Each wrong read is logged with both values and the read's time. MDC runs 64 periods per read, so 64 divided by `mdio_read_ns_min` bounds its average rate.
+
+If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing.
+
+It did. The next section shows the pad change that removed them on the bench.
+
+`validation/pb2-tsn/test-mdio-manual-timing.py` runs the kernel's MDIO code against a model of posted writes and of a PHY, with and without 0051.
+
+### The MDC pad's drive strength
+
+The Ethernet Cap's device tree sets the MDC pad (ball AD24, pad 0x160) to slow drive. The pad word is 0x00090000: the kernel's `PIN_OUTPUT | PIN_DRIVE_STRENGTH_SLOW`.
+
+The drive strength field is bits 20:19: 0 nominal, 1 slow, 2 fast. The impedance of each code on this pad is not in any document here.
+
+The SK-AM62B-P1 keeps nominal drive. Its MDIO bus is the board's own, with another layout, and was not measured.
+
+#### The measurement
+
+The bench used a PocketBeagle 2 with the cap, under the soak load, at 1.25 GHz and a maximum zone near 84 C.
+
+A reader asked for PHYIDR2 200 times a second, for 900 s per arm. Nominal and slow arms alternated, on the same image.
+
+A slow or fast arm wrote the MDC pad register by hand after boot and set it back after the arm. A nominal arm changed nothing.
+
+| Arms | MDC pad | Wrong reads | Per million |
+|---|---|---|---|
+| Nominal, three | 0x00010000 | 485 in 540000 | 898 |
+| Slow, three | 0x00090000 | 0 in 540000 | 0 |
+| Fast, one (another image, own baseline 1028) | 0x00110000 | 257 in 180000 | 1428 |
+
+At nominal drive, the wrong reads were of three kinds:
+
+- one bit late: the PHY one MDC edge ahead;
+- 0xffff: the frame not taken;
+- another register's value: mostly BMSR one bit late, read for PHYIDR2. Registers 1 and 3 are one address bit apart.
+
+Slow drive removed all three kinds.
+
+If slow drive changed nothing, each wrong read would be as likely to fall in a slow arm as in a nominal one.
+
+Taking the reads as independent, the chance that all 485 fell in nominal arms is 2^-485, about 1e-146.
+
+Fast drive was worse overall, by 1.39 times. It gave fewer late bits, but more 0xffff and more wrong registers.
+
+An MDIO pull-up gave 656 per million, and the partner balls' output disable 617. No nominal arm followed them, so drift cannot be told from an effect: no clear effect.
+
+Then the soak ran one hour with slow drive set the whole time, against a soak at nominal drive on the same set-up:
+
+| Over the soak | Slow, 60 min | Nominal, 22.5 min |
+|---|---|---|
+| `mdio_check` wrong reads | 0 in 3722 | 1 in 1320 |
+| `mdio_invalid_bmcr_seen` | 0 | 2 |
+| PHYSTS and RECR sampled 10 times a second, wrong | 0 in 36401 | 10 in 13916 (719 per million) |
+| `mdio_wedge_resets`, link drops | 0, 0 | 0, 0 |
+
+#### The reading
+
+The MDC net has no termination. It runs through two SoC balls, the header and the cap.
+
+A fast edge can ring back through the PHY's input threshold. The PHY then counts a second rising edge, and every later bit of the frame moves by one.
+
+One extra edge explains all three kinds. In the data phase it gives a late bit. In the address phase it gives another register. Elsewhere it breaks the frame.
+
+A slower edge rings less. Fast drive rings more, which fits its higher count.
+
+No scope trace shows the ring-back. The reading fits every count, but a probe on MDC at the PHY would prove it.
+
+Whether an extra edge caused the PHY that stopped answering is not known. The reset in [a PHY that stops answering](#a-phy-that-stops-answering) stays.
+
+#### Checking it
+
+- At build: `res/tdm8-pb2/check-ethcap-dtb.sh` refuses a cap DTB whose MDC pad is not 0x00090000.
+- On the board: `validation/pb2-tsn/board-linkpol-check.sh`, check 4, reads the pad register with `devmem 0x000f4160 32`. It must read 0x00090000.
+- The mdio_check counters above should stay at or near 0 under load.
+
+Every bench arm and the soak wrote the pad by hand after boot. On a board booted with this device tree, check 4 shows that the tree set it.
+
+## A PHY that stops answering
+
+Once, under load, the cap's DP83867 stopped answering MDIO: every read returned 0xffff, the released bus, for 40 minutes. The link stayed down until a reboot.
+
+The driver now resets such a PHY through its reset line and sets it up again (ethcap patch 0053).
+
+Expected, not yet shown: that the pulse ends a wedge inside the PHY.
+
+A reboot ended the one wedge seen. A reboot also restarts the SoC's MDIO module, so that evidence does not tell the two apart.
+
+So far the reset path has run on hardware only in the bench test below. If a wedge outlasts the resets, a reboot remains the fallback.
+
+### What the driver does
+
+- A poll is silent when its first read (PHYSTS) and its last (PHYIDR2, the MDIO check) both return 0xffff, with the link down.
+- After three silent polls running, at least 2 s after the first, the driver pulses the PHY's reset line.
+- The pulse takes the device tree's delays: 100 µs asserted, then 1 ms before the first read.
+- Once PHYIDR2 answers, the driver sets the PHY up again as phylib does at attach: soft reset, RGMII delays, FIFO depth, lane swap, then the advertisement, and autonegotiation restarts.
+- Nothing is written to the PHY before it answers.
+
+A write on this bus reports no error, so the driver reads the set-up back: the RGMII delays, then PHYIDR2.
+
+Until the set-up reads back, the link is held down, even if the PHY links on its reset values.
+
+A set-up that does not take is made again at the next two polls, then every 30 s.
+
+phylib then brings the link up as after any loss.
+
+### Why three polls
+
+Under load the bench sees a few wrong reads an hour, never two polls running. Three silent polls are six reads in a row with no answer.
+
+The link is already down at the first silent poll: BMCR read as 0xffff has the restart bit set. Waiting costs time, not frames.
+
+A poll that `ethtool -r` makes counts too. The 2 s floor keeps three such polls in one second from resetting the PHY.
+
+### The cost
+
+- The link is down from the first silent poll. The reset comes at the third, about 2 s later.
+- A 1000BASE-T link then needs some seconds of autonegotiation. The bench test gives the time on the board.
+- A downshift count, a forced MDI or MDI-X, Wake-on-LAN or loopback set through `ethtool` go back to their defaults, as at attach.
+- On other boards, LED modes set at probe and an SGMII in-band setting are not set again.
+
+### A PHY that stays silent
+
+Resets are at least 30 s apart. While the PHY stays silent the gap doubles: 30, 60, 120, 240, then 480 s.
+
+A dead PHY therefore costs one reset pulse every 8 minutes, and its link stays down. A PHY that answers again returns the gap to 30 s.
+
+The SK-AM62B-P1's device tree gives its PHYs no reset line: the driver never resets them.
+
+Only the 0xffff signature is handled. A bus held low, with every read 0x0000, takes the link down and is never reset.
+
+By hand, `ip link set eth0 down`, then `up`, also pulses the reset line: closing the port detaches the PHY, which asserts it.
+
+On the SK there is no line, so there it is only a soft reset.
+
+### What the log shows
+
+`ethtool --phy-statistics eth0` shows `mdio_wedge_resets`, the resets made. `mdio_check_no_answer` rises by one each silent poll.
+
+A silent run logs the link going down, its first unanswered PHYIDR2 read, one line per reset, and one line when the PHY answers again:
+
+`MDIO: no answer for 2000 ms (3 polls): PHY reset through its reset line (1 in all), the next no sooner than 30 s later`
+
+`MDIO: answers again after 4000 ms of silence`
+
+A dead PHY logs some 190 lines a day.
+
+### Testing it on the bench
+
+A wedge can be made without a PHY register write: hold MDC low at the SoC pad for 10 s, with the port up.
+
+- Read the MDC pad register (MDIO0_MDC, `0x000f4160`) and keep its value.
+- Write `0x00000007`: GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
+- After 10 s, write the kept value back.
+
+Expect `Link is Down` at the first silent poll, the reset line logged at the third, and the link back a few seconds after MDC returns.
+
+The PHY was reset while MDC was held, so it is set up at the first poll it answers.
+
+A held MDC makes no edge: no frame, and so no write, can reach the PHY.
+
+This test shows the reset path and the set-up on the board. It does not show that a pulse ends a wedge inside the PHY: only a real wedge can.
+
+Result on the board: not run yet.
+
+`validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases. Its set-up is a stub: it shows when the set-up runs and what it reads back, not what it writes.

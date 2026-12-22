@@ -20,8 +20,9 @@
 //
 // The header's `steps` counts the PHC's steps outside the seqlock, at the
 // moment each happens: one more as flexptpd begins to set the clock, one more
-// once it has (flexPTP patch 0025; always 0 from an earlier flexptpd). The
-// media plane's talker loads it at every slot (gptp_time.h).
+// once it has (flexPTP patch 0025; always 0 from an earlier flexptpd), or one
+// less if the kernel refused (patch 0036). The media plane's talker loads it at
+// every slot (gptp_time.h).
 
 #ifndef MILAN_GPTP_SHM_H
 #define MILAN_GPTP_SHM_H

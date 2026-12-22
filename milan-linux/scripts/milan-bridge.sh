@@ -16,8 +16,29 @@
 #                 AVB_PLAYOUT_CPU, SCHED_FIFO near AVB_MEDIAD_PRIO; with
 #                 AVB_JACK_PCM, a headphone jack's playout too (the
 #                 SK-AM62B-P1's codec, docs/integrator/bring-up-sk-am62b.md),
-#                 after AVB_JACK_SETUP has set a mixer it finds; the USB
-#                 loopback's channels after them (TDM8_LOOPBACK_CHANNELS)
+#                 after AVB_JACK_SETUP has set a mixer it finds; and the
+#                 stream-port loopback, Loopback In to Loopback Out as a
+#                 controller maps them (docs/avb-loopback.md)
+#
+# AVB_LOOPS (1: on, as avb.env ships it on the PocketBeagle 2 and the SK; empty
+# or 0: off) runs milan-mediad with -Z: the talker and the listener as
+# run-to-completion loops on AVB_RT_CPU and AVB_RX_CPU (src/loop.h). They need
+# AF_XDP: an empty AVB_XSK turns them off. When a start-up check fails,
+# milan-mediad logs why, starts again without -Z, and runs "AVB_LOOPS_HELPER
+# loops-refused PID" (the board's script that places the NAPI threads), which leaves
+# /run/avb/loops-refused: until it is gone, a start leaves the loops out.
+# "undo" puts back what a milan-mediad killed with its loops on left changed
+# (src/rtc_poll.h RTC_POLL_UNDO_FILE); stop does it too.
+# Each loop writes every pass longer than AVB_LOOP_SLOW_US (empty: 60) with its
+# phases and PMU counts to /run/avb/loop-slow.log (src/loop_prof.h). The counts
+# need a developer kernel with sysctl kernel.perf_user_access=1; without it, or
+# with AVB_LOOP_PROF=0 (empty: on), the passes are timed only.
+# While a loop spins for its slot it prefetches what the slot's pass will touch
+# (src/loop_prefetch.h), when AVB_LOOP_PREFETCH_MIN_US (empty: 20) or more of
+# the spin is left; AVB_LOOP_PREFETCH=0 turns that off (empty: on).
+# AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
+# that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
+# kernel with CONFIG_IO_URING, which the boards' kernels leave out.
 #
 # AVB_SRP_DOMAIN=none runs milan-ctrld with -n, for a direct link to a peer
 # without SRP: a settled listener does not wait for a talker registration that
@@ -35,7 +56,7 @@
 # "status" logs both daemons' state to syslog (SIGUSR1) and prints the
 # datapath and media blocks (milan-dp).
 #
-# usage: milan-bridge.sh {start|stop|restart|status|journal-path|cluster-names-path}
+# usage: milan-bridge.sh {start|stop|restart|status|undo|journal-path|cluster-names-path}
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -55,20 +76,50 @@ QUEUE=${AVB_PLAYOUT_QUEUE_NS:-500000}
 # no input writes a frame the playout takes within this; 20833 is one frame
 GUARD=${AVB_PLAYOUT_GUARD_NS:-20833}
 XSK=${AVB_XSK-3,2}
+RTCPOLL=${AVB_RTC_POLL_CPU:-}
+LOOPS=${AVB_LOOPS:-}
+[ "$LOOPS" != 0 ] && [ -n "$XSK" ] || LOOPS=
 ENTITY=${AVB_ENTITY_CONF:-/etc/milan/entity.conf}
 PTO=${AVB_PTO_NS:-2000000}
 LEVEL=${AVB_TALKER_LEVEL:-48}
 # 3 ms above the level: four times it would pass the gadget's capture buffer
 LEVEL_MAX=${AVB_TALKER_LEVEL_MAX:-$((LEVEL + 144))}
-INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-500000}
+# <requests> <bInterval>: their IN time in ns, 2^(bInterval - 1) x 125 us
+# each, or nothing for numbers out of range (bInterval 1 to 4)
+in_ns() {
+	case "$1:$2" in [1-9]:[1-4] | [1-9][0-9]:[1-4]) echo "$(($1 * (125000 << ($2 - 1))))" ;; esac
+}
+# the gadget's IN time: the bound gadget's own (configfs, AVB_GADGET_CONFIGFS:
+# the uac2 function of a gadget with a UDC, req_number and p_hs_bint), else
+# as its profile sets it up at boot (AVB_GADGET_ENV: TDM8_REQ_NUMBER and
+# TDM8_HS_BINT); empty with neither
+GADGET_IN_NS=
+for f in "${AVB_GADGET_CONFIGFS:-/sys/kernel/config/usb_gadget}"/*/functions/uac2.*; do
+	[ -r "$f/req_number" ] && [ -n "$(cat "${f%/functions/*}/UDC" 2> /dev/null)" ] || continue
+	GADGET_IN_NS=$(in_ns "$(cat "$f/req_number" 2> /dev/null)" "$(cat "$f/p_hs_bint" 2> /dev/null || echo 1)")
+	break
+done
+[ -n "$GADGET_IN_NS" ] || GADGET_IN_NS=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] &&
+	. "$AVB_GADGET_ENV" && in_ns "${TDM8_REQ_NUMBER:-}" "${TDM8_HS_BINT:-}"; } 2> /dev/null | tail -n 1)
+# milan-mediad -R: AVB_USB_IN_FLIGHT_NS, or the gadget's own when it is empty
+# (8 x 125 us without a profile, as uac2-milan.env ships)
+INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-1000000}}
 SRP=${AVB_SRP_DOMAIN:-msrp}
 VERSION_FILE=${AVB_VERSION_FILE:-/etc/bsp-version}
 SERIAL=${TDM8_SERIAL:-}
 # the identify key's evdev device (milan-ctrld -b): the board's device tree
 # decides which exists, pb2-identify or tps65219-pwrbutton (IDENTIFY.md)
 BUTTON=${AVB_IDENTIFY_BUTTON:-pb2-identify}
-# Separate model journals preserve A/B rollback; milan-ctrld validates and
-# imports a known predecessor of the same entity before creating this one.
+INPUT=auto
+# The SK-AM62B-P1 has no identify key: SW5 is its PMIC's power button. Its
+# device tree (the test board-detect.sh makes) gives the LED alone, whatever
+# avb.env or /data's local.env say.
+if tr '\0' '\n' 2> /dev/null < "${AVB_DT_COMPAT:-/proc/device-tree/compatible}" | grep -qx 'ti,am625-sk'; then
+	INPUT=none
+	BUTTON=pb2-identify
+fi
+# Separate model journals preserve A/B rollback; a model without its journal
+# starts on its defaults, and milan-ctrld leaves other models' journals as they are.
 # Derive from entity.conf, the identity source shared with AEM and USB.
 # Canonical uppercase spelling also locates the legacy journal on first boot.
 MODEL=$(sed -n 's/^entity_model_id=0[xX]//p' "$ENTITY" 2>/dev/null | tr 'a-f' 'A-F' | sed 's/^0*//')
@@ -102,6 +153,7 @@ esac
 # as the journal is. "none" writes no file.
 CLUSTER_NAMES=${AVB_CLUSTER_NAMES:-/var/lib/milan/cluster-names-${MODEL:-unknown}}
 RUN=${AVB_RUN_DIR:-/run/avb}
+REFUSED=$RUN/loops-refused
 # the board's cgroup helper (avb-cgroup.sh on the PocketBeagle 2): the daemons
 # start outside a login's cgroup, wherever start was typed
 CGROUP_HELPER=${AVB_CGROUP_HELPER:-}
@@ -114,11 +166,13 @@ JACK_PCM=${AVB_JACK_PCM:-}
 JACK_QUEUE=${AVB_JACK_QUEUE_NS:-4000000}
 JACK_SETUP=${AVB_JACK_SETUP:-}
 
-# The USB loopback (milan-mediad -u): the board -> host channels after the
-# USBCH that carry the host's first channels back, as many as the gadget's
-# profile (AVB_GADGET_ENV, TDM8_LOOPBACK_CHANNELS) built it with; 0 for none
-LOOP=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] && . "$AVB_GADGET_ENV"; } >/dev/null 2>&1
-	echo "${TDM8_LOOPBACK_CHANNELS:-0}")
+# milan-mediad -U: the talker's slots run on while no output streams, as 4.0.3's
+# USB loopback kept them on the default profile. The gadget's ios profile
+# (AVB_GADGET_ENV, TDM8_USB_PROFILE) had no USB loopback, so its talker idled
+# without a stream, as it still does. The stream-port loopback needs neither:
+# it goes out in a stream, which runs the slots.
+RUN_ON=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] && . "$AVB_GADGET_ENV"; } >/dev/null 2>&1
+	[ "${TDM8_USB_PROFILE:-}" = ios ] || echo -U)
 
 # milan-ctrld's datapath block (datapath.h MILAN_DP_NAME), which milan-mediad
 # waits for
@@ -207,10 +261,6 @@ start() {
 	firmware=
 	[ ! -r "$VERSION_FILE" ] || read -r firmware < "$VERSION_FILE"
 	nosrp=
-	# S95avb sets AVB_PORT_OPENED=1 when its start opened the port: milan-ctrld
-	# -A then announces a link that is already up as that open's link-up
-	adplink=
-	[ "${AVB_PORT_OPENED:-}" != 1 ] || adplink=-A
 	shaper=
 	if [ "$SRP" = none ]; then
 		nosrp=-n
@@ -220,7 +270,7 @@ start() {
 
 	daemon milan-ctrld \
 		-i "$IF" \
-		-B auto \
+		-B "$INPUT" \
 		-b "$BUTTON" \
 		-e "$ENTITY" \
 		-V "$VID" \
@@ -229,7 +279,6 @@ start() {
 		-F "$firmware" \
 		-S "$SERIAL" \
 		$nosrp \
-		$adplink \
 		$shaper \
 		-s || return 1
 
@@ -244,6 +293,41 @@ start() {
 	if [ -n "$XSK" ]; then
 		xsk="-x $XSK"
 	fi
+	rtc=
+	if [ -n "$LOOPS" ] && [ -e "$REFUSED" ]; then
+		echo "milan-bridge: the loops did not start before ($REFUSED): left out" >&2
+		LOOPS=
+	fi
+	if [ -n "$RTCPOLL" ]; then
+		rtc="-Y $RTCPOLL"
+	fi
+	if [ -n "$LOOPS" ]; then
+		if [ -n "$RTCPOLL" ]; then
+			echo "milan-bridge: AVB_LOOPS and AVB_RTC_POLL_CPU exclude each other: the loops are off" >&2
+		else
+			rtc="-Z"
+			export AVB_LOOPS_HELPER="${AVB_LOOPS_HELPER:-}"
+			# avb.env's settings of the loops, which milan-mediad reads from its environment
+			if [ -n "${AVB_LOOP_SLOW_US:-}" ]; then
+				export AVB_LOOP_SLOW_US
+			fi
+			if [ -n "${AVB_LOOP_PROF:-}" ]; then
+				export AVB_LOOP_PROF
+			fi
+			if [ -n "${AVB_LOOP_PREFETCH:-}" ]; then
+				export AVB_LOOP_PREFETCH
+			fi
+			if [ -n "${AVB_LOOP_PREFETCH_MIN_US:-}" ]; then
+				export AVB_LOOP_PREFETCH_MIN_US
+			fi
+		fi
+	fi
+	# a -R that is not the gadget's IN time puts every frame at another time
+	# at the USB host than playout_usb_latency_ns says: said, and kept
+	if [ -n "$GADGET_IN_NS" ] && [ "$INFLIGHT" != "$GADGET_IN_NS" ]; then
+		echo "milan-bridge: AVB_USB_IN_FLIGHT_NS $INFLIGHT is not the gadget's IN time $GADGET_IN_NS" \
+			"(its IN requests x their interval): playout_usb_latency_ns is off by the difference" >&2
+	fi
 	jack=
 	if [ -n "$JACK_PCM" ]; then
 		if [ -n "$JACK_SETUP" ] && ! "$JACK_SETUP"; then
@@ -254,11 +338,12 @@ start() {
 	daemon milan-mediad \
 		-i "$IF" \
 		$xsk \
+		$rtc \
 		-D "hw:CARD=$CARD,DEV=0" \
 		-E "hw:CARD=$CARD,DEV=0" \
 		-C "hw:CARD=$CARD" \
 		-c "$USBCH" \
-		-u "$LOOP" \
+		$RUN_ON \
 		-t "$TCH" \
 		-l "$LCH" \
 		-o "$PTO" \
@@ -288,8 +373,13 @@ start() {
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+undo() {
+	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+}
+
 stop() {
 	halt milan-mediad
+	undo
 	# SIGTERM: ADP sends ENTITY_DEPARTING before milan-ctrld exits
 	halt milan-ctrld
 }
@@ -311,7 +401,8 @@ start)   start ;;
 stop)    stop ;;
 restart) stop; start ;;
 status)  status ;;
+undo)    undo ;;
 journal-path) printf '%s\n' "$JOURNAL" ;;
 cluster-names-path) printf '%s\n' "$CLUSTER_NAMES" ;;
-*) echo "usage: $0 {start|stop|restart|status|journal-path|cluster-names-path}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
 esac

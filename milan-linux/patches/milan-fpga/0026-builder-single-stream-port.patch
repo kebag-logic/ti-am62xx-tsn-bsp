@@ -1,0 +1,483 @@
+builder: one dynamic stream port per direction on the host profile (streams.stream_ports single)
+
+diff --git a/docs/ENDSTATION_BUILDER.md b/docs/ENDSTATION_BUILDER.md
+index 77fca36..88e0a5f 100644
+--- a/docs/ENDSTATION_BUILDER.md
++++ b/docs/ENDSTATION_BUILDER.md
+@@ -270,7 +270,7 @@ index first; it states which behavior can be relied on today.
+ 
+ | # | Decision, in one line | Rests on | Status |
+ |---|---|---|---|
+-| **D1** | one STREAM_PORT per AAF stream, each owning a contiguous cluster block and one AUDIO_MAP; CRF gets no port | 1722.1 7.2.13, 7.2.19; Milan 5.4.2.27/28 | **implemented** — emitted and layout-gated (gate 6) |
++| **D1** | one STREAM_PORT per AAF stream, each owning a contiguous cluster block and one AUDIO_MAP; CRF gets no port. Host profile: one dynamic port per direction (the amendment below) | 1722.1 7.2.13, 7.2.19; Milan 5.4.2.27/28 | **implemented** — emitted and layout-gated (gate 6; the amendment gate 43) |
+ | **D2** | cluster policy is config-selectable; a stream channel maps to a mono MBLA AUDIO_CLUSTER | 1722.1 7.2.16/7.2.16.1; Milan 6.4, 5.3.10.1, 5.4.2.27 | **implemented** — both policies gated (gate 7) |
+ | **D3** | talker `clusters` is its own config field, never derived from `channels` | 1722.1 7.2.6, 7.4.10.2; Milan 5.3.7.1, 5.3.9.1, 6.3 | **implemented** — the shapes table above shows 8 vs 2 |
+ | **D4** | `entity_model_id` = deterministic hash of the model-shaping fields only, or a pin for flashed silicon | 1722.1 6.2.2.8 (incl. its exclusion list) | **implemented** — determinism, shape-sensitivity and the pin are gated (gate 8) |
+@@ -327,6 +327,47 @@ And because Milan's static/dynamic split is per-port, one-port-per-stream
+ is what later lets roadmap item 8 (dynamic maps, Milan Section 5.4.2.27) flip individual
+ streams to `number_of_maps = 0` without touching the rest of the model.
+ 
++**Amendment: one port per direction on the host profile.** On
++`board.target: host` a config may state `streams.stream_ports: single` and
++`streams.port_clusters: {input: N, output: M}` instead.
++
++The model then has ONE dynamic STREAM_PORT_INPUT of N clusters
++(AUDIO_CLUSTER 0..N-1) and ONE dynamic STREAM_PORT_OUTPUT of M clusters
++(N..N+M-1).
++
++Every AAF stream of a direction is mapped through its port.
++
++Clause basis: 1722.1 7.2.19 has a port's map name "which channels of which
++STREAM_INPUTs" (STREAM_OUTPUTs) feed its clusters; nothing ties a port to one
++stream.
++
++The uniqueness rules are the same. An input map has at most one entry per
++cluster channel.
++
++An output stream channel has at most one entry across the Configuration:
++Milan v1.2 5.4.2.27 refuses a second one (BAD_ARGUMENTS).
++
++The defaults: each port lists its streams with the port-relative offset of
++each stream's channel 0, the streams' channel runs end to end (overlay 2.3
++`streams`).
++
++Stream s channel j's default row is {s, j, offset_s + j, 0}: at 8 channels a
++stream, the per-stream layout's routing. The clusters past the runs are
++unmapped.
++
++Why: a controller sees one map per direction. A cluster that is one physical
++channel exists once, with no aliases across ports; cluster c is channel c on
++the board.
++
++Refused: any target but `host` (an FPGA build's map engines and capture
++crossbar are per port), a static talker (a static AUDIO_MAP is one stream's)
++and the `role-pools` policy.
++
++Also refused: a per-stream `clusters` or `map_page` key, and N or M below the
++direction's stream channels or above 176 (Milan v1.2 5.4.2.26's subset bound).
++
++FPGA targets keep one port per AAF stream.
++
+ ### D2 — cluster policy: mono cluster per stream channel (cap-at-interface rejected)
+ 
+ **Decision.** Schema 1.0 defines a single `cluster_mapping.rule`:
+@@ -1055,6 +1096,7 @@ Line numbers are those of the cited file at the time of writing.
+ | 19a | `streams.talkers[].buffer_length_ns` | nothing: `_streams` reads it for both directions (line 1224), but only STREAM_INPUT carries the field, so a talker's value is dropped by `_overlay_streams` (line 4205) and by the model hash (line 3062) | 1722.1 7.2.6 (an input-only field) | scratch |
+ | 20 | `streams.listeners[].clusters` | input AUDIO_CLUSTERs (mono MBLA) + STREAM_PORT_INPUT `number_of_clusters`/`base_cluster` + identity AUDIO_MAP (D1/D2) | 1722.1 7.2.13, 7.2.16, 7.2.19 | AEM |
+ | 20a | `streams.listeners[].map_mode` / `streams.talkers[].map_mode` and `streams.listeners[].map_page` / `streams.talkers[].map_page` | a dynamic port drops its AUDIO_MAP (7.2.13 `number_of_maps` = 0) and the overlay port carries `map_mode`/`map_page` (line 4324); the shape header's dynamic-map geometry (`ADP_DMAP_IN_*` / `ADP_DMAP_OUT_*`, lines 2581 to 2627) sizes the map engine in `milan_datapath.sv` (lines 1553, 3309 and 3566). Every listener is dynamic (Milan 5.3.3.9: `static` is refused, line 1204); talkers are all-static or all-dynamic (line 3639); `map_page` needs `dynamic` (line 1216) | 1722.1 7.2.13, 7.2.19; Milan 5.3.3.9, 5.4.2.26-28 | AEM (`aem_specs.py` line 254); shape |
++| 20b | `streams.stream_ports` and `streams.port_clusters` | `per-stream` (the default): row 20's port per stream. `single` (host profile only): one dynamic port per direction, `port_clusters` its cluster counts; D1's amendment gives the overlay and default maps | 1722.1 7.2.13, 7.2.19; Milan 5.4.2.26-28 | AEM; `aecp_shape.py` defaults |
+ | 21 | `streams.talkers[].channels` | STREAM_OUTPUT `current_format` = framer wire truth (D3); `--talker-wire-chans` above the 2-channel default (`framer_wire_channels`, line 4054) and the shape header's `TALKER_WIRE_CHANS_C` (line 2651) | 1722.1 7.2.6, 7.4.10.2; Milan 5.3.7.1; 1722 7.3.3 | AEM (`aem_specs.py` line 241); SoC (`milan_soc.py` line 909); [`scripts/check_wire_accountability.py`](../scripts/check_wire_accountability.py) |
+ | 22 | `streams.talkers[].formats` | STREAM_OUTPUT `formats` list. Optional, defaults to the Base format for row 21's `channels` at `clocking.sampling_rate_hz`. **No family completion**: Milan 6.3 is the whole of a Base Talker's obligation and ends "may advertise any Base Format that is reasonable for its functionality"; 6.4's SHALL is Stream Inputs only. A talker cannot honour a wider claim because it emits one width, and `SET_STREAM_FORMAT` (served since 0x0053) admits only the talker's own declared shape for outputs | 1722.1 7.2.6; Milan 6.3 | AEM (`aem_specs.py` line 241) |
+ | 22a | `streams.talkers[].presentation_time_offset_ns` / `clocking.crf_output.presentation_time_offset_ns` | Omitted or explicit `2000000` only. Every declared output, including CRF, gets its indexed `ADP_STROUT_PRES_NS_C` factory row. Legal runtime SET_STREAM_INFO overrides its own valid row; GET_STREAM_INFO and transmitted timestamps consume that fold. No listener timing-acceptance window is introduced. | Milan v1.2 5.3.7.6, 5.4.2.9/.10 | generated shape; datapath timestamp and GET consumers |
+@@ -1241,6 +1283,7 @@ host loaders as gate 32 holds section 3 to the FPGA ones.
+ | H7 | `gptp.port_number` | required, 1 to 65534 | the port the board's gPTP program announces from; an FPGA target's is generator-owned (row 33b) |
+ | H8 | `gptp.{priority1,priority2,clock_class,clock_accuracy,offset_scaled_log_variance,log_sync_interval,log_announce_interval,log_pdelay_interval}` | each required | the dataset that program announces, which AVB_INTERFACE repeats (IEEE 1722.1-2021 7.2.8); no engine supplies a pin (rows 31 and 32) |
+ | H9 | `control.placement` | must be `split` | the host program is that firmware; `all-fabric` names the protocol processor |
++| H10 | `streams.stream_ports` / `streams.port_clusters` | `single` and its two cluster counts are accepted here only (D1's amendment, row 20b) | the host program's maps are AECP's own rows; the FPGA map engines and capture crossbar are per port |
+ 
+ The host profile refuses `board.features` (it has no fabric blocks), the FPGA
+ `board.constraints` keys, a `soc:` section, `gptp.ingress_latency_ns` and
+diff --git a/sw/builder/README-parameters.md b/sw/builder/README-parameters.md
+index 2e7a830..e16db77 100644
+--- a/sw/builder/README-parameters.md
++++ b/sw/builder/README-parameters.md
+@@ -110,6 +110,17 @@ port-relative cluster offsets. Dynamic ports advertise zero maps and are
+ served by the live map engine. Every listener is dynamic under the Milan
+ profile; talkers may be consistently static or dynamic across the image.
+ 
++On the host profile only, `streams.stream_ports: single` with
++`streams.port_clusters: {input: N, output: M}` gives one dynamic stream port
++per direction instead (ENDSTATION_BUILDER.md D1).
++
++Every AAF stream of a direction maps through it. Stream s channel j defaults
++to cluster `offset_s + j`, the streams' channel runs end to end.
++
++Each count is at least the direction's stream channels and at most 176.
++Per-stream `clusters` and `map_page` keys, static talkers and FPGA targets are
++refused with it.
++
+ `physical_channels.capture` and `physical_channels.render` state the channels
+ actually routed by the board. Role-pool widths and the `loopback_lane` fabric
+ fact are validated separately so the model cannot advertise a power-on source
+diff --git a/sw/builder/endstation_builder.py b/sw/builder/endstation_builder.py
+index 4d8c88d..3f90f83 100644
+--- a/sw/builder/endstation_builder.py
++++ b/sw/builder/endstation_builder.py
+@@ -112,6 +112,8 @@ def _repo_relative(path: Path) -> str:
+ 
+ OVERLAY_SCHEMA_ID = "kebag-logic/aem-overlay"
+ OVERLAY_SCHEMA_VERSION = "2.2.0"     # 2.x: per-stream STREAM_PORT layout
++OVERLAY_SCHEMA_VERSION_SINGLE = "2.3.0"   # 2.3: streams.stream_ports single, a port's
++                                          #      streams[] (the per-stream layout stays 2.2)
+                                      # 2.1: role-tagged cluster pools +
+                                      #      per-cluster object_name (D8/D10)
+                                      # 2.2: the "adp" identity block - the
+@@ -1786,10 +1788,30 @@ def _output_ports(talkers, rules, base, next_map):
+     return ports_out
+ 
+ 
++def _single_port(streams, n, base, width, direction, rules):
++    """D1 amendment (host profile): the ONE dynamic STREAM_PORT of a
++    direction. It owns `n` clusters from `base`, the legacy pool over them
++    (the first `width` physical, the rest virtual), and `streams`: each AAF
++    stream of the direction with the port-relative cluster offset its
++    channel 0 defaults to, the streams' channel runs laid end to end
++    (stream s channel j at offset 8s + j for 8-channel streams)."""
++    rows, off = [], 0
++    for s_index, s in enumerate(streams):
++        rows.append(dict(index=s_index, offset=off))
++        off += s["channels"]
++    port = dict(index=0, stream_index=0, clusters=n, base_cluster=base,
++                maps=0, base_map=0, map_mode="dynamic", map_page=None,
++                pool=_legacy_pool(0, n, width), streams=rows)
++    if direction == "output":
++        port["lb_backed"] = rules.lb_backed
++    return port
++
++
+ def cluster_layout(
+         listeners: list[dict[str, Any]],
+         talkers: list[dict[str, Any]],
+         rules: ClusterRules,
++        single: dict[str, int] | None = None,
+ ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+     """USER decision: ONE STREAM_PORT per stream. Each listener stream gets a
+     STREAM_PORT_INPUT, each talker stream a STREAM_PORT_OUTPUT; every port
+@@ -1812,10 +1834,27 @@ def cluster_layout(
+     Every port comes back with a `pool` list of {role, offset, width}
+     segments covering 0..clusters-1 exactly, which is what names the
+     AUDIO_CLUSTERs (D10) and what the AUDIO_MAP is written against.
++
++    `single` (D1's host-profile amendment, streams.stream_ports single):
++    {"input": N, "output": M} gives ONE dynamic port per direction instead,
++    N and M clusters, every AAF stream of the direction mapped through it
++    (`_single_port`). The AUDIO_CLUSTER numbering is the same rule: the
++    input port's block first, then the output port's.
+     Returns (ports_in, ports_out)."""
+     if rules.policy not in CLUSTER_POLICIES:
+         raise ConfigError(
+             f"cluster policy '{rules.policy}' not in {CLUSTER_POLICIES}")
++    if single is not None:
++        if rules.policy == "role-pools":
++            raise ConfigError("streams.stream_ports single takes a legacy "
++                              "cluster policy, not role-pools")
++        render, capture = _cluster_widths(rules)
++        ports_in = [_single_port(listeners, single["input"], 0, render,
++                                 "input", rules)]
++        _settle_map_page(ports_in)
++        ports_out = [_single_port(talkers, single["output"], single["input"],
++                                  capture, "output", rules)]
++        return ports_in, ports_out
+     # map_mode dynamic (gaps item 8): the port carries NO AUDIO_MAP
+     # (7.2.13 number_of_maps=0, base_map ignored) - static maps are
+     # renumbered contiguously so the descriptor set stays gapless.
+@@ -4762,6 +4801,85 @@ def _load_streams(cfg, path, clocking):
+     return listeners, talkers
+ 
+ 
++#: streams.stream_ports: "per-stream" (D1, the default) or "single" (D1's
++#: host-profile amendment: one dynamic STREAM_PORT per direction).
++STREAM_PORT_LAYOUTS = ("per-stream", "single")
++
++
++def _load_stream_ports(cfg, path, host, listeners, talkers):
++    """The STREAM_PORT layout: None for D1's one port per AAF stream, or
++    {"input": N, "output": M} for the host profile's one dynamic port per
++    direction (D1 amendment), N and M its cluster counts
++    (streams.port_clusters).
++
++    A single port maps every AAF stream of its direction: IEEE 1722.1-2021
++    7.2.19 has a port's map name "which channels of which STREAM_INPUTs"
++    (STREAM_OUTPUTs) feed its clusters, and nothing ties a port to one
++    stream. Refused, by name: any board.target but the host profile (the RTL
++    map engines and the capture crossbar are per port), a static talker (a
++    static port's AUDIO_MAP names one stream), and a per-stream `clusters` or
++    `map_page` key (the port, not a stream, owns the clusters)."""
++    st = _req(cfg, "streams", path)
++    layout = st.get("stream_ports", "per-stream")
++    if layout not in STREAM_PORT_LAYOUTS:
++        raise ConfigError(f"streams.stream_ports '{layout}' not in "
++                          f"{STREAM_PORT_LAYOUTS}")
++    if layout == "per-stream":
++        if "port_clusters" in st:
++            raise ConfigError("streams.port_clusters needs "
++                              "streams.stream_ports: single")
++        return None
++    if not host:
++        raise ConfigError(
++            f"streams.stream_ports single is board.target '{HOST_TARGET}' "
++            "only: an FPGA build's map engines and capture crossbar are per "
++            "STREAM_PORT, one per AAF stream (D1)")
++    for direction, raw in (("listeners", st.get("listeners") or []),
++                           ("talkers", st.get("talkers") or [])):
++        for k, s in enumerate(raw):
++            for key in ("clusters", "map_page"):
++                if isinstance(s, dict) and key in s:
++                    raise ConfigError(
++                        f"streams.{direction}[{k}].{key}: with "
++                        "streams.stream_ports single the port owns the "
++                        "clusters; state streams.port_clusters instead")
++    if any(s["map_mode"] != "dynamic" for s in talkers):
++        raise ConfigError(
++            "streams.stream_ports single needs every talker map_mode "
++            "dynamic: a static AUDIO_MAP is one stream's")
++    pc = st.get("port_clusters")
++    if not isinstance(pc, dict) or set(pc) != {"input", "output"}:
++        raise ConfigError("streams.port_clusters: needs exactly "
++                          "{input: N, output: M} with streams.stream_ports "
++                          "single")
++    for direction, streams in (("listeners", listeners), ("talkers", talkers)):
++        for k, s in enumerate(streams):
++            # the port's runs are laid end to end by `channels`, the default
++            # rows by the current format (aecp_shape.py): they must agree, or
++            # two streams' default rows would share a cluster (7.2.19)
++            width = (int(str(s["formats"][0]), 16) >> 22) & 0x3FF
++            if width != s["channels"]:
++                raise ConfigError(
++                    f"streams.{direction}[{k}]: formats[0] has {width} "
++                    f"channels, not its channels {s['channels']}: with "
++                    "streams.stream_ports single each stream's run of "
++                    "clusters is as wide as its current format")
++    out = {}
++    for direction, streams in (("input", listeners), ("output", talkers)):
++        n = pc[direction]
++        need = sum(s["channels"] for s in streams)
++        # every stream channel has its default cluster (8s+j at 8 channels a
++        # stream); 176 is Milan v1.2 5.4.2.26's bound on one GET_AUDIO_MAP
++        # subset, and the engine's per-command bound (aecp.h)
++        if type(n) is not int or not need <= n <= 176:
++            raise ConfigError(
++                f"streams.port_clusters.{direction} {n!r} outside "
++                f"{need}..176: the {need} {direction} stream channels each "
++                "need a cluster of their own")
++        out[direction] = n
++    return out
++
++
+ def _load_soc(cfg, cons):
+     """The SoC policy overrides, checked against the board's own
+     constraints (a bare-metal profile forbids an L2)."""
+@@ -4896,6 +5014,7 @@ def load_config(path: str) -> dict[str, Any]:
+     policy = interface["cluster_policy"]
+     phys, pools = interface["physical_channels"], interface["cluster_pools"]
+     listeners, talkers = _load_streams(cfg, path, clocking)
++    single = _load_stream_ports(cfg, path, host, listeners, talkers)
+     soc = None if host else _load_soc(cfg, cons)
+ 
+     # the framer's emitted width, for the TSpec derivation (802.1Q
+@@ -4937,7 +5056,8 @@ def load_config(path: str) -> dict[str, Any]:
+         listeners, talkers,
+         ClusterRules(
+             policy, interface["channels"], phys=phys, pools=pools,
+-            lb_backed=interface["cluster_fabric"]["loopback_lane"]))
++            lb_backed=interface["cluster_fabric"]["loopback_lane"]),
++        single=single)
+     _check_cluster_names(interface["cluster_names"], out["ports_in"],
+                          out["ports_out"], phys)
+ 
+@@ -5823,6 +5943,13 @@ def _overlay_ports(cfg):
+         q["pool"] = [{"role": g["role"], "offset": g["offset"],
+                       "width": g["width"]} for g in p["pool"]]
+         q["primary_role"] = (primary_segment(p, direction) or {}).get("role")
++        # D1's host-profile amendment (overlay 2.3): a single port lists
++        # every stream it maps, each with the port-relative cluster offset
++        # its channel 0 defaults to. Absent on a per-stream port, whose
++        # one stream is stream_index at offset 0, so a per-stream overlay
++        # carries the same keys as before.
++        if "streams" in p:
++            q["streams"] = [dict(r) for r in p["streams"]]
+         return q
+     return ([port_public(p, "input") for p in P_in],
+             [port_public(p, "output") for p in P_out])
+@@ -5841,7 +5968,9 @@ def _overlay_document(cfg, parts):
+     objects = (cfg.get("names") or {}).get("objects")
+     return {
+         "_schema": OVERLAY_SCHEMA_ID,
+-        "_schema_version": OVERLAY_SCHEMA_VERSION,
++        "_schema_version": (OVERLAY_SCHEMA_VERSION_SINGLE
++                            if any("streams" in p for p in P_in + P_out)
++                            else OVERLAY_SCHEMA_VERSION),
+         "_generated_by": "sw/builder/endstation_builder.py",
+         "_source_config": cfg["source"],
+         "entity": cfg["entity"],
+diff --git a/sw/builder/test_builder.py b/sw/builder/test_builder.py
+index c89c1a8..ca4a295 100644
+--- a/sw/builder/test_builder.py
++++ b/sw/builder/test_builder.py
+@@ -31259,6 +31259,139 @@ def test_host_profile_refusals() -> None:
+           f"in their own words ({fpga} on the FPGA 1x1, {len(caught) - fpga} on the host example)")
+ 
+ 
++
++# ------------------- gate 43: one STREAM_PORT per direction (D1, host only) --
++def _single_ports(doc: dict, clusters: tuple[int, int] = (34, 34)) -> None:
++    """The host example at 32 USB channels each way, four 8-channel AAF
++    streams each way, every talker dynamic, a CRF output (Milan v1.2 7.2.3,
++    two or more AAF inputs), and one dynamic STREAM_PORT per direction of
++    `clusters` (input, output): the layout of D1's host-profile amendment."""
++    doc["audio_interface"]["channels"] = 32
++    doc["clocking"]["crf_output"] = {"enabled": True}
++    doc["streams"] = {
++        "stream_ports": "single",
++        "port_clusters": {"input": clusters[0], "output": clusters[1]},
++        "listeners": [{"name": f"In {k}", "channels": 8, "map_mode": "dynamic"} for k in range(4)],
++        "talkers": [{"name": f"Out {k}", "channels": 8, "map_mode": "dynamic"} for k in range(4)],
++    }
++
++
++def _single_storage(path: Path) -> tuple[dict, dict, list[str]]:
++    """The loaded config, its overlay and aecp_shape.storage()'s lines, as
++    sw/firmware/ctrl/aecp/aecp_entity.py derives them."""
++    sys.path.insert(0, str(ROOT / "sw/firmware/ctrl/aecp"))
++    import aecp_shape
++    cfg = eb.load_config(str(path))
++    overlay = eb.emit_aem_overlay(cfg)
++    blob = eb._entity_model_image(cfg, overlay)["aem_desc.bin"]
++    return cfg, overlay, aecp_shape.storage(overlay, blob)
++
++
++def test_single_stream_port_layout() -> None:
++    """Gate 43: streams.stream_ports single gives ONE dynamic STREAM_PORT each
++    way. The input port owns AUDIO_CLUSTER 0..N-1, the output port N..N+M-1;
++    each lists every AAF stream of its direction with the port-relative offset
++    of its channel 0 (8s for 8-channel streams). The default maps are
++    {s, j, 8s + j, 0} for every channel of every stream, both ways, so the
++    default routing is the per-stream layout's; the clusters past the runs
++    are unmapped. GET_AUDIO_MAP pages: 8 clusters on the input (5 maps at
++    34), 176 on the output; capacities 34 and max(34, 5 outputs x 8) = 40.
++    The per-stream layout's overlay carries no `streams` key."""
++    path = _variant(HOST_EXAMPLE, _single_ports)
++    try:
++        cfg, overlay, lines = _single_storage(path)
++    finally:
++        path.unlink()
++    ports = overlay["stream_ports"]
++    assert overlay["_schema_version"] == "2.3.0", overlay["_schema_version"]
++    assert [len(ports["input"]), len(ports["output"])] == [1, 1], ports
++    pin, pout = ports["input"][0], ports["output"][0]
++    assert (pin["index"], pin["clusters"], pin["base_cluster"], pin["maps"], pin["map_page"]) == (0, 34, 0, 0, 8), pin
++    assert (pout["index"], pout["clusters"], pout["base_cluster"], pout["maps"]) == (0, 34, 34, 0), pout
++    runs = [{"index": s, "offset": 8 * s} for s in range(4)]
++    assert pin["streams"] == runs and pout["streams"] == runs, (pin["streams"], pout["streams"])
++    counts = overlay["descriptor_counts"]
++    assert (counts["STREAM_PORT_INPUT"], counts["STREAM_PORT_OUTPUT"], counts["AUDIO_CLUSTER"],
++            counts["AUDIO_MAP"]) == (1, 1, 68, 0), counts
++    rows = [f"{{{s},{j},{8 * s + j},0}}" for s in range(4) for j in range(8)]
++    text = "\n".join(lines)
++    table = text[text.index("aecp_map_defaults[] = {"):]
++    assert [r.strip().rstrip(",") for r in table.splitlines()[1:65]] == rows + rows, table[:400]
++    assert "{14,0,0,8,(rows)+0,0,34,aecp_map_defaults+0,32}" in text, text
++    assert "{15,0,0,176,(rows)+34,0,40,aecp_map_defaults+32,32}" in text, text
++    assert "#define AECP_ENTITY_KEY_CLUSTERS 34u" in text and "#define AECP_ENTITY_MAPS 2u" in text
++    # the per-stream layout, the same streams: four ports each way, no `streams` key, one stream's rows each
++    def per_stream(doc: dict) -> None:
++        _single_ports(doc)
++        doc["streams"].pop("stream_ports")
++        doc["streams"].pop("port_clusters")
++    path = _variant(HOST_EXAMPLE, per_stream)
++    try:
++        _, overlay4, lines4 = _single_storage(path)
++    finally:
++        path.unlink()
++    assert [len(overlay4["stream_ports"][d]) for d in ("input", "output")] == [4, 4]
++    assert not any("streams" in p for d in ("input", "output") for p in overlay4["stream_ports"][d])
++    assert overlay4["_schema_version"] == "2.2.0", overlay4["_schema_version"]
++    for s in range(4):
++        assert f"{{14,{s},0,8,(rows)+{8 * s},0,8,aecp_map_defaults+{8 * s},8}}" in "\n".join(lines4), lines4
++    print(f"  [gate 43] one port each way: 34 + 34 clusters, {len(rows)} default rows a direction "
++          "({s, j, 8s+j, 0}); the per-stream layout keeps four ports and one stream a port")
++
++
++#: Gate 43's planted defects: (label, config edit on the single-port host
++#: config, the words the refusal must carry).
++SINGLE_PORT_REFUSALS = (
++    ("an unknown layout", lambda d: d["streams"].update(stream_ports="pooled"),
++     "streams.stream_ports 'pooled' not in"),
++    ("port_clusters without the single layout", lambda d: d["streams"].pop("stream_ports"),
++     "streams.port_clusters needs streams.stream_ports: single"),
++    ("no port_clusters", lambda d: d["streams"].pop("port_clusters"),
++     "streams.port_clusters: needs exactly"),
++    ("port_clusters naming one direction", lambda d: d["streams"]["port_clusters"].pop("output"),
++     "streams.port_clusters: needs exactly"),
++    ("fewer input clusters than stream channels", lambda d: d["streams"]["port_clusters"].update(input=31),
++     "streams.port_clusters.input 31 outside 32..176"),
++    ("more output clusters than a map subset", lambda d: d["streams"]["port_clusters"].update(output=177),
++     "streams.port_clusters.output 177 outside 32..176"),
++    ("a cluster count that is not an integer", lambda d: d["streams"]["port_clusters"].update(input="34"),
++     "streams.port_clusters.input '34' outside"),
++    ("a per-stream clusters key", lambda d: d["streams"]["listeners"][1].update(clusters=10),
++     "streams.listeners[1].clusters: with streams.stream_ports single"),
++    ("a per-stream map_page key", lambda d: d["streams"]["listeners"][0].update(map_page=8),
++     "streams.listeners[0].map_page: with streams.stream_ports single"),
++    ("a static talker", lambda d: [t.update(map_mode="static") for t in d["streams"]["talkers"]],
++     "needs every talker map_mode dynamic"),
++    ("a listener whose current format is wider than its channels",
++     lambda d: d["streams"]["listeners"][0].update(channels=4, formats=["0x0205022002006000"]),
++     "streams.listeners[0]: formats[0] has 8 channels, not its channels 4"),
++    ("a talker whose current format is narrower than its channels",
++     lambda d: d["streams"]["talkers"][2].update(formats=["0x0205022001006000"]),
++     "streams.talkers[2]: formats[0] has 4 channels, not its channels 8"),
++)
++
++
++def test_single_stream_port_refusals() -> None:
++    """Gate 43: the single layout is the host profile's alone (an FPGA
++    build's map engines and capture crossbar are per port) and refuses every
++    key that would give a stream, not the port, the clusters. Each planted
++    defect is refused in its own words; the unedited copy is the control and
++    loads."""
++    control = _variant(HOST_EXAMPLE, _single_ports)
++    try:
++        eb.load_config(str(control))
++    finally:
++        control.unlink()
++    for label, edit, words in SINGLE_PORT_REFUSALS:
++        _host_refused(label, HOST_EXAMPLE, lambda d, edit=edit: (_single_ports(d), edit(d)), words)
++
++    def on_fpga(doc: dict) -> None:
++        doc["streams"]["stream_ports"] = "single"
++        doc["streams"]["port_clusters"] = {"input": 8, "output": 8}
++    _host_refused("an FPGA target", CONFIGS["ax7101_1x1_tdm8"], on_fpga, "is board.target 'host' only")
++    print(f"  [gate 43] the single layout loads on the host example; {len(SINGLE_PORT_REFUSALS) + 1} planted "
++          "defects refused in their own words (one on the FPGA 1x1)")
++
+ if __name__ == "__main__":
+     from test_declarations import test_declaration_contracts
+     from test_clock_contract import (
+@@ -31394,7 +31527,9 @@ if __name__ == "__main__":
+                test_name_count_fits_the_nvm_name_block,
+                test_split_record_space_bounds_the_split_output,
+                test_host_profile_feeds_the_generators,
+-               test_host_profile_refusals)):
++               test_host_profile_refusals,
++               test_single_stream_port_layout,
++               test_single_stream_port_refusals)):
+         print(f"{fn.__name__}:")
+         before = len(SKIPPED)
+         fn()
+diff --git a/sw/firmware/ctrl/aecp/aecp_shape.py b/sw/firmware/ctrl/aecp/aecp_shape.py
+index d921369..63cbede 100644
+--- a/sw/firmware/ctrl/aecp/aecp_shape.py
++++ b/sw/firmware/ctrl/aecp/aecp_shape.py
+@@ -93,7 +93,20 @@ def storage(overlay: dict, blob: bytes) -> list[str]:
+                 continue
+             capacity = port["clusters"] if typ == 14 else output_map_entries(shape, port)
+             start = len(defaults)
+-            if index < len(streams) and streams[index].get("kind", "aaf") == "aaf":
++            if "streams" in port:
++                # one port maps every stream of its direction (overlay 2.3, the builder's single layout): stream
++                # s channel j at the port-relative cluster its run starts at, plus j, each run as wide as the
++                # stream's current format, so the default routing is the per-stream ports' one
++                for row in port["streams"]:
++                    s, offset = row["index"], row["offset"]
++                    if streams[s].get("kind", "aaf") != "aaf":
++                        raise ValueError(f"STREAM_PORT {direction} {index}: stream {s} is not AAF")
++                    channels = (int(streams[s]["formats"][0], 16) >> 22) & 1023
++                    if offset + channels > port["clusters"]:
++                        raise ValueError(f"STREAM_PORT {direction} {index}: stream {s}'s default clusters "
++                                         f"{offset}..{offset + channels - 1} pass its {port['clusters']} clusters")
++                    defaults += [f"{{{s},{channel},{offset + channel},0}}" for channel in range(channels)]
++            elif index < len(streams) and streams[index].get("kind", "aaf") == "aaf":
+                 channels = (int(streams[index]["formats"][0], 16) >> 22) & 1023
+                 defaults += [f"{{{index},{channel},{channel},0}}"
+                              for channel in range(min(8, channels, port["clusters"]))]

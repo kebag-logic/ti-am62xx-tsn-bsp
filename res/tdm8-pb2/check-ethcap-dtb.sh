@@ -17,6 +17,43 @@ for prop in eee-broken-100tx eee-broken-1000t; do
 	# Boolean properties have zero length; successful lookup is the test.
 	fdtget "$dtb" "$phy" "$prop" >/dev/null || fail "$phy lacks $prop"
 done
+# INT/PWDN_N: on the SK it shares EXTINTn with the PMIC and must be an
+# interrupt output after every reset (ti,int-pwdn-output), not left a
+# power-down input. The cap
+# wires it to a GPIO with a pull-up of its own: no change there.
+# The PHY stays polled there: it keeps every PHY interrupt source masked.
+if [ "${2:-0}" = 1 ]; then
+	fdtget "$dtb" "$phy" ti,int-pwdn-output >/dev/null 2>&1 || fail "$phy lacks ti,int-pwdn-output"
+	for prop in interrupts interrupts-extended; do
+		! fdtget "$dtb" "$phy" "$prop" >/dev/null 2>&1 || fail "$phy has $prop: it must stay polled"
+	done
+	# SW5's PB edges need their consumer (tps65219-pwrbutton), which acks them
+	fdtget "$dtb" /bus@f0000/i2c@20000000/pmic@30 ti,power-button >/dev/null 2>&1 ||
+		fail "the PMIC lacks ti,power-button: SW5's interrupts would have no consumer"
+elif fdtget "$dtb" "$phy" ti,int-pwdn-output >/dev/null 2>&1; then
+	fail "$phy has ti,int-pwdn-output, which is for the SK only"
+else
+	# The cap's MDC pad (0x160) at slow drive, the group used by the MDIO
+	# node (docs/link-policy.md, "The MDC pad's drive strength").
+	pins=/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins
+	mdio=/bus@f0000/ethernet@8000000/mdio@f00
+	used=$(fdtget -t u "$dtb" "$mdio" pinctrl-0 2>/dev/null) || used=
+	group=$(fdtget -t u "$dtb" "$pins" phandle 2>/dev/null) || group=
+	[ -n "$used" ] && [ "$used" = "$group" ] || fail "$mdio does not use $pins"
+	pad_words() { # pad_words PAD OFFSET VALUE...: each value given for PAD
+		pad=$1
+		shift
+		while [ $# -ge 2 ]; do
+			[ "$1" = "$pad" ] && echo "$2"
+			shift 2
+		done
+	}
+	# pinctrl-single writes the entries in order, so a second entry for the
+	# pad would undo the first: exactly one.
+	mdc=$(pad_words 160 $(fdtget -t x "$dtb" "$pins" pinctrl-single,pins 2>/dev/null))
+	[ "$mdc" = 90000 ] ||
+		fail "MDC pad 0x160 given as: $(echo ${mdc:-nothing}); expected 0x90000, once (slow drive)"
+fi
 # Strict TX DMA priority from probe (docs/traffic-priority.md): four channels.
 cpsw=/bus@f0000/ethernet@8000000
 for prop in ti,tx-dma-strict-priority ti,host-port-fixed-priority; do

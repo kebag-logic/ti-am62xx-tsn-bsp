@@ -17,12 +17,20 @@
 #   - the relay placed there: recorded "placed", gPTP and the bridge left
 #     running, the slot marked good, and only once the gadget was up;
 #   - the gadget never up (AVB_CONTROL_RELAY=yes): recorded "deferred", not
-#     marked good; with AVB_CONTROL_RELAY=no: marked good.
+#     marked good; with AVB_CONTROL_RELAY=no: marked good;
+#   - fail-soft: the USB controller's interrupt, which the gadget brings,
+#     without its threaded half: pin's usbprio there records "refused" and
+#     says so in the system log, and gPTP, the bridge and the good mark stay
+#     as they are; with AVB_CONTROL_RELAY=no too, the final record is written
+#     at that late bind, after the slot was marked good.
 #
 # The stand-ins: avb-irq.sh napi (out of this test: exit 0; pin, usbnet are
 # the tree's), the other avb-*.sh and milan-bridge.sh record their calls and
 # what runs, pidof reads it; tdm8-uac2.sh gadget-up makes usb0 (two RX
-# queues, threaded NAPI, napi/usb0-0); S99bootgood's sleep waits for the
+# queues, threaded NAPI, napi/usb0-0) and the USB controller's interrupt (291
+# dwc3, effective on CPU 1, irq/291-dwc3 and, unless $T/no-s-dwc3 exists,
+# irq/291-s-dwc3, both at SCHED_FIFO 50 and allowed on CPU 1, as the kernel
+# leaves them once they ran after the move); S99bootgood's sleep waits for the
 # gadget (S99usb_gadgets done) and then returns at once; rauc records whether
 # the gadget was up when it marked the slot good.
 #
@@ -92,6 +100,11 @@ echo "tdm8-uac2.sh \$*" >> "$T/log"
 for q in rx-0 rx-1; do mkdir -p "$T/sys/class/net/usb0/queues/\$q" && echo 0 > "$T/sys/class/net/usb0/queues/\$q/rps_cpus"; done
 echo 1 > "$T/sys/class/net/usb0/threaded"
 sh "$T/thread" 700 napi/usb0-0
+echo " 291:          0          0          0     812345     GICv3 258 Level     dwc3" >> "$T/proc/interrupts"
+mkdir -p "$T/proc/irq/291" && echo 1 > "$T/proc/irq/291/effective_affinity_list"
+sh "$T/thread" 800 irq/291-dwc3 1 50
+[ -e "$T/no-s-dwc3" ] || sh "$T/thread" 801 irq/291-s-dwc3 1 50
+for p in 800 801; do [ ! -e "$T/proc/\$p/status" ] || sed -i 's/^Cpus_allowed_list:.*/Cpus_allowed_list:\t1/' "$T/proc/\$p/status"; done
 EOF
 # <pid> <comm> [policy] [priority]: a kernel thread on CPUs 0-3
 cat > "$T/thread" << EOF
@@ -154,7 +167,7 @@ boot() {
 	{
 		printf '%s\n' AVB_INTERFACE=eth0 AVB_STACK=native AVB_ALLMULTI=no AVB_PRIO=yes "AVB_CONTROL_RELAY=$1" \
 			"AVB_IRQ_MATCH='^no interrupt of this test\$'" "AVB_USB_IRQ_MATCH='^no interrupt of this test\$'" \
-			"AVB_USB_IRQ_PRIO_MATCH='^no interrupt of this test\$'" "AVB_MMC_IRQ_MATCH='^no interrupt of this test\$'" \
+			AVB_USB_IRQ_PRIO_MATCH=dwc3 "AVB_MMC_IRQ_MATCH='^no interrupt of this test\$'" \
 			AVB_USB_NET=usb0 AVB_USB_NET_CPU=0 BOOTGOOD_WAIT_S=20
 		[ "$3" = no ] || echo "AVB_GADGET_ENV=$T/gadget.env"
 	} > "$T/env"
@@ -190,8 +203,9 @@ fi
 
 boot yes yes yes
 if [ "$s95" = 0 ] && [ "$relay" = placed ] && [ "$running" = "flexptpd milan-ctrld milan-mediad" ] && [ "$verdict" = good ] &&
-	[ "$marks" = "(gadget up)" ] && ! grep -q '^avb-gptp.sh stop\|^milan-bridge.sh stop' "$T/log"; then
-	ok "the relay placed at S99usb_gadgets: recorded placed, gPTP and the bridge left running, marked good once the gadget was up"
+	[ "$marks" = "(gadget up)" ] && ! grep -q '^avb-gptp.sh stop\|^milan-bridge.sh stop' "$T/log" &&
+	[ "$(cat "$T/run/avb/usbprio" 2>/dev/null)" = set ]; then
+	ok "the relay placed at S99usb_gadgets: recorded placed, gPTP and the bridge left running, marked good once the gadget was up; the USB threads set"
 else
 	bad "late placement: want S95avb 0, relay placed, the three daemons running, good, mark-good once with the gadget up; said: $said"
 	sed 's/^/        /' "$T/log"
@@ -211,6 +225,24 @@ if [ "$s95" = 0 ] && [ "$relay" = deferred ] && [ "$verdict" = good ] && [ -n "$
 else
 	bad "no gadget, AVB_CONTROL_RELAY=no: want relay deferred, good, marked; said: $said"
 fi
+
+: > "$T/no-s-dwc3"
+boot yes yes yes
+usbprio=$(cat "$T/run/avb/usbprio" 2>/dev/null)
+if [ "$relay" = placed ] && [ "$usbprio" = refused ] && [ "$verdict" = good ] && [ "$marks" = "(gadget up)" ] &&
+	[ "$running" = "flexptpd milan-ctrld milan-mediad" ] && grep -q 'daemon.err WARNING: USB controller threads refused' "$T/syslog"; then
+	ok "fail-soft: the gadget up at S99usb_gadgets without irq/291-s-dwc3: recorded refused, logged, the stack and the good mark kept"
+else
+	bad "fail-soft, no threaded half: want usbprio refused and logged, the three daemons, good; usbprio '$usbprio' verdict '$verdict'; said: $said"
+fi
+boot no yes yes
+usbprio=$(cat "$T/run/avb/usbprio" 2>/dev/null)
+if [ "$verdict" = good ] && [ "$usbprio" = refused ]; then
+	ok "AVB_CONTROL_RELAY=no, the gadget up late without irq/291-s-dwc3: marked good, the final record refused all the same"
+else
+	bad "relay off, late bind: want good and usbprio refused; verdict '$verdict' usbprio '$usbprio'; said: $said"
+fi
+rm -f "$T/no-s-dwc3"
 
 if [ "$FAILS" -eq 0 ]; then echo "test-relay-late: PASS"; exit 0; fi
 echo "test-relay-late: FAIL ($FAILS)"

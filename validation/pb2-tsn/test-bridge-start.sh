@@ -13,7 +13,13 @@
 #     started; one that exits after its block fails it too, and the
 #     milan-mediad started takes nothing with it, as none was there before;
 #   - a milan-mediad that exits at once fails the start;
-#   - a milan-ctrld that makes no block still has milan-mediad started, 3 s on.
+#   - a milan-ctrld that makes no block still has milan-mediad started, 3 s on;
+#   - milan-mediad's -R: with AVB_USB_IN_FLIGHT_NS empty, the gadget profile's
+#     IN requests (8 x 125 us: 1000000; bInterval 2, 6 x 250 us: 1500000),
+#     1000000 (8 x 125 us, as shipped) without a profile or with numbers out of
+#     range; a value that differs from the profile's is passed on and said; a
+#     bound gadget's own (configfs req_number and p_hs_bint) before its
+#     profile's, an unbound one's not.
 #
 # usage: test-bridge-start.sh [path to milan-bridge.sh]
 # Exit 0 = pass, 1 = fail.
@@ -77,6 +83,7 @@ FAKE
 cat > "$T/bin/milan-mediad" << 'FAKE'
 #!/bin/sh
 echo "mediad $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
+echo "args $*" >> "$FAKE_LOG"
 [ "$FAKE_MEDIAD" = die ] && exit 1
 exec sleep 30
 FAKE
@@ -94,7 +101,7 @@ bad() { echo "FAIL $*"; sed 's/^/    /' "$T/out"; sed 's/^/    log: /' "$T/log";
 run() {
 	rm -f "$T/dp" "$T/run/"*.pid; : > "$T/log"
 	env PATH="$T/bin:$PATH" FAKE_BIN="$T/bin" FAKE_LOG="$T/log" FAKE_CTRLD="$1" FAKE_MEDIAD="$2" \
-		FAKE_DP_DELAY="${3:-0.3}" AVB_DP_SHM="$T/dp" AVB_ENV=/dev/null AVB_RUN_DIR="$T/run" \
+		FAKE_DP_DELAY="${3:-0.3}" AVB_DP_SHM="$T/dp" AVB_ENV="${RUN_ENV:-/dev/null}" AVB_RUN_DIR="$T/run" \
 		AVB_JOURNAL="$T/journal/j.bin" sh "$BRIDGE" start > "$T/out" 2>&1
 }
 stop() {
@@ -145,4 +152,46 @@ if [ "$r" -eq 0 ] && [ -n "$m" ] && [ $((m - c)) -ge 2900 ] && alive milan-media
 	ok "ctrld without a block: mediad started anyway, at +$((m - c)) ms"
 else bad "ctrld without a block: exit $r, mediad at ${m:-never}"; fi
 stop
+
+# milan-mediad's -R, once it has been started: <env lines> <want -R> <said: yes|no>
+inflight() {
+	want=$1 said=$2
+	shift 2
+	printf '%s\n' "AVB_GADGET_CONFIGFS=$T/none" "$@" > "$T/avb.env"
+	RUN_ENV=$T/avb.env run ok ok
+	i=0
+	while ! grep -q '^args ' "$T/log" && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+	got=$(sed -n 's/^args .*-R \([0-9]*\) .*/\1/p' "$T/log")
+	stop
+	if grep -q "is not the gadget's IN time" "$T/out"; then told=yes; else told=no; fi
+	if [ "$got" = "$want" ] && [ "$told" = "$said" ]; then
+		ok "-R $got ($*)"
+	else
+		bad "-R: want $want (said: $said), got '$got' ($*)"
+	fi
+}
+printf '%s\n' TDM8_REQ_NUMBER=8 TDM8_HS_BINT=1 > "$T/g8.env"
+printf '%s\n' TDM8_REQ_NUMBER=6 TDM8_HS_BINT=2 > "$T/g6b2.env"
+printf '%s\n' TDM8_REQ_NUMBER=6 TDM8_HS_BINT=65 > "$T/gbad.env"
+inflight 1000000 no "AVB_GADGET_ENV=$T/g8.env" AVB_USB_IN_FLIGHT_NS=
+inflight 1500000 no "AVB_GADGET_ENV=$T/g6b2.env"
+inflight 1000000 no AVB_USB_IN_FLIGHT_NS=
+inflight 1000000 no "AVB_GADGET_ENV=$T/gbad.env"
+inflight 750000 yes "AVB_GADGET_ENV=$T/g8.env" AVB_USB_IN_FLIGHT_NS=750000
+# configfs: <gadget> <UDC> <req_number> [p_hs_bint]
+gadget() {
+	mkdir -p "$T/cfs/$1/functions/uac2.usb0"
+	echo "$2" > "$T/cfs/$1/UDC"
+	echo "$3" > "$T/cfs/$1/functions/uac2.usb0/req_number"
+	rm -f "$T/cfs/$1/functions/uac2.usb0/p_hs_bint"
+	if [ $# -gt 3 ]; then echo "$4" > "$T/cfs/$1/functions/uac2.usb0/p_hs_bint"; fi
+}
+printf '%s\n' TDM8_REQ_NUMBER=6 TDM8_HS_BINT=1 > "$T/g6.env"
+gadget g1 '' 4 1
+inflight 750000 no "AVB_GADGET_CONFIGFS=$T/cfs" "AVB_GADGET_ENV=$T/g6.env"
+gadget g2 31000000.usb 8 1
+inflight 1000000 no "AVB_GADGET_CONFIGFS=$T/cfs" "AVB_GADGET_ENV=$T/g6.env"
+inflight 750000 yes "AVB_GADGET_CONFIGFS=$T/cfs" "AVB_GADGET_ENV=$T/g6.env" AVB_USB_IN_FLIGHT_NS=750000
+gadget g2 31000000.usb 6
+inflight 750000 no "AVB_GADGET_CONFIGFS=$T/cfs" "AVB_GADGET_ENV=$T/g8.env"
 exit "$rc"

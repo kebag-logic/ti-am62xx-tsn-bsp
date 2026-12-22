@@ -78,11 +78,11 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 	src/nvm_file.c src/aecp_far.c src/media.c src/cbs_qdisc.c src/binding_log.c src/crc32.c src/model_update.c src/maap_store.c \
 	src/cluster_names.c
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
-MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/servo.c src/talker_fifo.c src/cushion.c \
+MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o)
+DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o usb_missed.o)
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -169,7 +169,7 @@ check-milan-roundtrip: all
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 
-check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_binding_log \
+check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
 		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
@@ -180,8 +180,11 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_clock
 	$(O)/test_listener_lock
 	$(O)/test_xsk
+	$(O)/test_pace
+	$(O)/test_usb_missed
 	$(O)/test_talker_fifo
 	$(O)/test_cushion
+	$(O)/test_rtc_poll_order
 	$(O)/test_binding_log
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
@@ -203,6 +206,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
+	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
@@ -219,9 +223,9 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
 	tests/run-netns-loop.sh $(O)
-	tests/run-netns-usb-loopback.sh $(O)
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
+	tests/run-netns-loopback-map.sh $(O) pb2 2 race
 	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
@@ -230,11 +234,19 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_gptp.c src/gptp_time.c src/gptp_shm.c -lpthread -lrt
+	$(CC) $(OWN_CFLAGS) -Wl,--wrap=ioctl -o $@ tests/test_gptp.c src/gptp_time.c src/gptp_shm.c -lpthread -lrt
 
 $(O)/test_xsk: tests/test_xsk.c src/xsk.c src/xsk.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_xsk.c
+
+$(O)/test_pace: tests/test_pace.c src/pace.c src/pace.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_pace.c
+
+$(O)/test_usb_missed: tests/test_usb_missed.c src/usb_missed.c src/usb_missed.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_usb_missed.c src/usb_missed.c
 
 $(O)/test_talker_fifo: tests/test_talker_fifo.c src/talker_fifo.c src/talker_fifo.h
 	@mkdir -p $(O)
@@ -252,6 +264,77 @@ $(O)/test_binding_log: config/nvm_shape_gen.h tests/test_binding_log.c src/bindi
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_binding_log.c src/binding_log.c src/crc32.c -lpthread
 
+$(O)/test_rtc_poll_order: tests/test_rtc_poll_order.c src/rtc_poll.c src/rtc_poll.h src/xsk.c src/xsk.h src/loop_prof.c src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_rtc_poll_order.c src/rtc_poll.c src/xsk.c src/loop_prof.c
+
+# milan-mediad -Z's host-testable parts (loop.h): the USB ring, the socket mode's map, the work statistics
+LOOPS_SRCS := src/audio_ring.c src/rtc_poll.c src/xsk.c src/gptp_time.c src/gptp_shm.c src/loop_prof.c
+$(O)/test_loops: tests/test_loops.c $(LOOPS_SRCS) src/audio_ring.h src/loop.h src/rtc_poll.h src/xsk.h src/gptp_time.h \
+	src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops.c $(LOOPS_SRCS) -lpthread -lrt
+check: check-loops
+.PHONY: check-loops
+check-loops: $(O)/test_loops
+	$(O)/test_loops
+
+# milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
+$(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c
+check: check-loops-undo
+.PHONY: check-loops-undo
+check-loops-undo: $(O)/test_loops_undo
+	$(O)/test_loops_undo
+
+# the pitch writer's thread takes no signal (alsa_port.c)
+$(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_alsa_pitch.c -lasound -lpthread
+check: check-alsa-pitch
+.PHONY: check-alsa-pitch
+check-alsa-pitch: $(O)/test_alsa_pitch
+	$(O)/test_alsa_pitch
+
+# milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
+$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
+check: check-loop-prof
+.PHONY: check-loop-prof
+check-loop-prof: $(O)/test_loop_prof
+	$(O)/test_loop_prof
+
+# milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
+# 1 the talker, 2 the listener with the CRF input inline
+LOOP_SYSCALLS_SRCS := $(addprefix src/,aaf.c crf.c pace.c servo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c \
+	gptp_shm.c loop_prof.c)
+LOOP_SYSCALLS_SRCS_1 := $(addprefix src/,talker_fifo.c audio_ring.c audio_alsa.c alsa_port.c)
+LOOP_SYSCALLS_SRCS_2 := $(addprefix src/,playout.c crf_rx.c loopback.c)
+LOOP_SYSCALLS_LIBS_1 := -lasound
+$(O)/test_loop_syscalls_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/talker.c src/listener.c \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_1) $(LOOP_SYSCALLS_SRCS_2) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DLOOP=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) \
+		$(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
+check: check-loop-syscalls
+.PHONY: check-loop-syscalls
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2
+	$(O)/test_loop_syscalls_1
+	$(O)/test_loop_syscalls_2
+
+# milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
+$(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
+		src/audio_ring.h src/playout.c src/playout.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_loop_prefetch.c \
+		src/audio_ring.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+check: check-loop-prefetch
+.PHONY: check-loop-prefetch
+check-loop-prefetch: $(O)/test_loop_prefetch
+	$(O)/test_loop_prefetch
+
 $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c src/servo.h src/talker_fifo.c src/talker_fifo.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_cushion.c src/cushion.c src/servo.c src/talker_fifo.c -lm
@@ -259,28 +342,52 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # the SK-AM62B-P1's headphone jack (config/sk-am62b): its model built into
 # $(O)/sk, its cluster names, maps and drift on two bridges (run-netns-jack.sh),
 # and its microphone mapped into a stream, a crystal fast and slow
-# (run-netns-jack-in.sh). Their drift is timed against the host clock, so check
+# (run-netns-jack-in.sh). The codec registering after milan-mediad, as on the
+# board: the streams run without it and the jack is attached when it appears,
+# with a map that survived a reboot (run-netns-jack-late.sh, both orders), and
+# the microphone's capture the same way (run-netns-jack-in.sh JAPPEAR). Their
+# drift is timed against the host clock, so check
 # runs them last, from the end of its recipe, with no other test beside them.
-# The USB loopback's clusters mapped onto a stream on this model too, with and
-# without the microphone: they stay the port's last two (run-netns-loopback-map.sh).
-# The image these models replace (models 0x024B4C4250420202 and
-# 0x024B4C534B000102, before the USB loopback's clusters changed them), whose
+# The stream-port loopback on this model too, with and without the microphone:
+# its clusters stay each port's last two (run-netns-loopback-map.sh).
+# The image these models replace (models 0x024B4C4250420204 and
+# 0x024B4C534B000104, four stream ports each way, before one stream port per
+# direction changed them), whose
 # milan-ctrld the model-change tests start after this one, as a fallback to
 # the other slot would: this directory at PREVIOUS_REV, from this clone's
 # history, built with the same milan-fpga tree, which its pin and patches
-# must match (checked).
-PREVIOUS_REV ?= fc9bb492e5b2a56194aa34537bb360451f008d5f
+# must match (checked). PREVIOUS_DROPPED names the patches dropped since,
+# each gone from this directory and used by none of PREVIOUS_REV's sources.
+# PREVIOUS_ADDED names the patches added since, each absent at PREVIOUS_REV:
+# they change no interface PREVIOUS_REV's sources use. 0025 changes only how
+# long a withdrawn Talker waits before a changed destination; 0026 adds the
+# builder's one-port layout, which PREVIOUS_REV's configurations do not select;
+# 0027 only tests; 0028 only when the AECP core's IDENTIFY deadline reads the
+# clock.
+PREVIOUS_REV ?= bd78b147d9394ca48b24c1a6343acc250d7cb473
+PREVIOUS_DROPPED :=
+PREVIOUS_ADDED := 0025-srp-redeclare-hold-off-margin.patch 0026-builder-single-stream-port.patch \
+	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
 		{ echo "PREVIOUS_REV $(PREVIOUS_REV) is not in this clone's history: fetch it" >&2; exit 1; }
-	@git diff --quiet $(PREVIOUS_REV) -- milan-fpga.pin patches/milan-fpga || \
+	@git diff --quiet $(PREVIOUS_REV) -- milan-fpga.pin patches/milan-fpga \
+		$(patsubst %,':!patches/milan-fpga/%',$(PREVIOUS_DROPPED) $(PREVIOUS_ADDED)) || \
 		{ echo "the milan-fpga pin or patches differ from PREVIOUS_REV's" >&2; exit 1; }
+	@for p in $(PREVIOUS_DROPPED); do \
+		test ! -e patches/milan-fpga/$$p && git cat-file -e $(PREVIOUS_REV):milan-linux/patches/milan-fpga/$$p || \
+		{ echo "PREVIOUS_DROPPED: $$p is not a patch dropped since PREVIOUS_REV" >&2; exit 1; }; \
+	done
+	@for p in $(PREVIOUS_ADDED); do \
+		test -e patches/milan-fpga/$$p && ! git cat-file -e $(PREVIOUS_REV):milan-linux/patches/milan-fpga/$$p 2>/dev/null || \
+		{ echo "PREVIOUS_ADDED: $$p is not a patch added since PREVIOUS_REV" >&2; exit 1; }; \
+	done
 	mkdir -p $(PREVIOUS)
 	git -C "$$(git rev-parse --show-toplevel)" archive $(PREVIOUS_REV):milan-linux | tar -x -C $(PREVIOUS)
 	test -f $@
 $(PREVIOUS)/build/milan-ctrld: $(PREVIOUS)/config/entity.conf
-	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) build/milan-ctrld
+	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) O=build build/milan-ctrld
 $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) CFG=config/sk-am62b O=build/sk build/sk/milan-ctrld
 check: $(PREVIOUS)/build/milan-ctrld
@@ -289,8 +396,12 @@ check: $(PREVIOUS)/build/milan-ctrld
 check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
 	tests/run-netns-jack.sh $(O)/sk
+	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
+	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
 	JPPM=-150 tests/run-netns-jack-in.sh $(O)/sk
+	JPPM=150 JAPPEAR=5000 tests/run-netns-jack-in.sh $(O)/sk
+	tests/run-netns-jack-retry.sh $(O)/sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
@@ -312,21 +423,31 @@ $(O)/test_alsa_port: tests/test_alsa_port.c src/alsa_port.c src/alsa_port.h
 # the microphone tap (jack_in.h) on a fake codec, slot by slot: priming, drift, xruns
 .PHONY: check-jack-in
 check: check-jack-in
+# milan-mediad's retry of each direction of the jack's codec (jack_retry.h).
+$(O)/test_jack_retry: tests/test_jack_retry.c src/jack_retry.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_jack_retry.c
+
+check-jack-retry: $(O)/test_jack_retry
+	$(O)/test_jack_retry
+
+check: check-jack-retry
+
 check-jack-in: $(O)/test_jack_in
 	$(O)/test_jack_in
 $(O)/test_jack_in: tests/test_jack_in.c src/jack_in.c src/jack_in.h src/asrc.c src/asrc.h src/servo.c src/shmblk.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_jack_in.c src/jack_in.c src/asrc.c src/servo.c src/shmblk.c -lm
 
-# the USB loopback (loopback.h) into a playout ring placed by hand
+# the stream-port loopback's line (loopback.h), written and read by hand and by two threads
 .PHONY: check-loopback
 check: check-loopback
 check-loopback: $(O)/test_loopback
 	$(O)/test_loopback
 	python3 tests/loopback_map.py --selftest
-$(O)/test_loopback: tests/test_loopback.c src/loopback.c src/loopback.h src/playout.c src/playout.h src/talker.h
+$(O)/test_loopback: tests/test_loopback.c src/loopback.c src/loopback.h src/talker_tap.h src/datapath.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loopback.c src/loopback.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loopback.c -lpthread
 
 # the headphone jack's rate converter (asrc.h) on a fake codec: its rate, response, delay and errors
 .PHONY: check-asrc
@@ -342,7 +463,7 @@ $(O)/test_audio_sim: tests/test_audio_sim.c src/audio_sim.c src/audio_src.h src/
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_sim.c src/audio_sim.c -lm -lpthread
 
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
-$(O)/test_audio_alsa: tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
+$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c -Wl,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare -lasound -lpthread
 
@@ -352,7 +473,7 @@ $(O)/test_clock: tests/test_clock.c src/media_clock.c src/shmblk.c src/media_clo
 
 # the AAF inputs' MEDIA_LOCKED and MEDIA_UNLOCKED: listener.c itself, included by the test, with what it links
 LISTENER_LOCK_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
-	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c
+	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 $(O)/test_listener_lock: tests/test_listener_lock.c src/listener.c $(LISTENER_LOCK_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_lock.c $(LISTENER_LOCK_SRCS) -lm -lpthread -lrt
@@ -405,7 +526,7 @@ $(O)/test_media: tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c 
 # the AAF inputs' receive path, listener.c itself included by the test, fed
 # replays of the REFERENCE's stream (receiver regression), with what it links
 LISTENER_RX_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
-	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c
+	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 check: $(O)/test_listener_rx
 $(O)/test_listener_rx: tests/test_listener_rx.c src/listener.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
@@ -435,7 +556,10 @@ $(O)/identify_evdev.so: tests/identify_evdev.c
 	@mkdir -p $(O)
 	$(CC) -std=gnu11 -Wall -Wextra -Werror -shared -fPIC -o $@ $< -ldl
 
-# A refreshed firmware patch must not leave objects with the old core layout.
+# A refreshed firmware tree must not leave objects of the old one: the fetch
+# script writes the tree's .pin last (Buildroot's tree has none, its builds are
+# clean).
+$(FW_OBJS) $(LWSRP_OBJS) $(CTRLD_OBJS) $(MEDIAD_OBJS) $(DP_OBJS): $(wildcard $(MILAN_FPGA)/.pin)
 $(FW_OBJS) $(CTRLD_OBJS): $(CTRL)/aecp/aecp.h $(STACK)/include/adp.h $(STACK)/include/maap.h
 $(O)/fw/adp.o: $(STACK)/src/adp.c
 $(O)/fw/maap.o: $(STACK)/src/maap.c
@@ -463,19 +587,12 @@ $(O)/test_identify_config: tests/test_identify_config.c src/entity_conf.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^
 
-$(O)/journal_driver: tests/journal_driver.c src/model_update.c src/binding_log.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h src/binding_log.h $(GEN)
+$(O)/journal_driver: tests/journal_driver.c src/model_update.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h $(GEN)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) -lpthread
 
-$(O)/journal-removed/nvm_shape_gen.h: config/nvm_shape_gen.h
-	@mkdir -p $(dir $@)
-	sed 's/MILAN_NVM3_N_STREAM_IN 0x5u/MILAN_NVM3_N_STREAM_IN 0x4u/' $< > $@
-
-$(O)/journal_driver_removed: tests/journal_driver.c src/model_update.c src/binding_log.c src/crc32.c $(NVM)/nvm_klj2.c src/model_update.h src/binding_log.h $(GEN) $(O)/journal-removed/nvm_shape_gen.h
-	$(CC) -I$(O)/journal-removed $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^) -lpthread
-
-check-journal: $(O)/journal_driver $(O)/journal_driver_removed
-	python3 tests/journal_migration.py $(O)/journal_driver $(O)/journal_driver_removed
+check-journal: $(O)/journal_driver
+	python3 tests/journal_migration.py $(O)/journal_driver
 	python3 tests/journal_init.py
 
 .PHONY: check-journal
@@ -489,15 +606,27 @@ check-binding-burst: $(O)/test_binding_burst
 
 check: check-binding-burst
 
-$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 
 check-talker-recovery: $(O)/test_talker_recovery
 	$(O)/test_talker_recovery
 
+# the talker across steps of gPTP time, on the time model and a simulated PHC: its thread, and its loop (_busy)
+$(O)/test_talker_step $(O)/test_talker_step_busy: tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _busy,$(notdir $@)),-DTALKER_BUSY) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
+
+.PHONY: check-talker-step
+check-talker-step: $(O)/test_talker_step $(O)/test_talker_step_busy
+	$(O)/test_talker_step
+	$(O)/test_talker_step_busy
+
+check: check-talker-step
+
 # which cluster each tap takes on both models, with and without the loopback (talker.c cluster_source)
-$(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c)
+$(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
 
@@ -506,6 +635,17 @@ check-talker-taps: $(O)/test_talker_taps
 	$(O)/test_talker_taps
 
 check: check-talker-taps
+
+# a default map's USB run, and the default maps milan-ctrld refuses (default_run.h)
+$(O)/test_default_run: tests/test_default_run.c src/default_run.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -Isrc -o $@ $<
+
+.PHONY: check-default-run
+check-default-run: $(O)/test_default_run
+	$(O)/test_default_run
+
+check: check-default-run
 
 check: check-talker-recovery
 check: check-crf-handoff
@@ -616,6 +756,23 @@ check-aecp-snapshot: $(O)/test_aecp_snapshot
 check: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
 
+# a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
+# gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
+# srp_mbx.c as built here; the test includes srp_mbx.c, so it and the headers that set the hold-off and the spread
+# are prerequisites, and without a tree they print the hint to fetch one
+HOLDOFF_OBJS := $(addprefix $(O)/fw/,mbx.o ctrl_loop.o ctrl_pool.o ctrl_debug.o shlan_port.o mbx_model.o) $(LWSRP_OBJS)
+$(O)/test_srp_holdoff: tests/test_srp_holdoff.c $(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h \
+		$(CTRL)/host/ctrl_loop_host.h $(HOLDOFF_OBJS) $(GEN) | $(CTRL)/mbx/mbx.c
+	$(CC) $(FW_CFLAGS) $(LDFLAGS) -o $@ tests/test_srp_holdoff.c $(HOLDOFF_OBJS)
+
+$(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h $(CTRL)/host/ctrl_loop_host.h: | $(CTRL)/mbx/mbx.c
+
+check-srp-holdoff: $(O)/test_srp_holdoff
+	$(O)/test_srp_holdoff
+
+check: check-srp-holdoff
+.PHONY: check-srp-holdoff
+
 # GPTP_GM_CHANGED through the real gPTP status reader (softfab.c poll_gptp)
 $(O)/test_gm_changed: tests/test_gm_changed.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^ -lpthread -lrt
@@ -667,6 +824,49 @@ check-playout-backoff: $(O)/test_playout_backoff
 
 check: check-playout-backoff
 
+# A sinkless playout is not placed and refuses writes until its sink is attached.
+$(O)/test_playout_attach: tests/test_playout_attach.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_attach.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+check-playout-attach: $(O)/test_playout_attach
+	$(O)/test_playout_attach
+
+check: check-playout-attach
+
+# The same handover on real threads under ThreadSanitizer: no input write may
+# overlap the writer's clear of the ring at the first placement. Skipped where
+# the compiler has no ThreadSanitizer runtime.
+TSAN_OK = $(shell printf 'int main(void){return 0;}' | $(CC) -fsanitize=thread -x c -o /dev/null - 2>/dev/null && echo 1)
+# GCC warns that ThreadSanitizer does not model atomic_thread_fence (-Wtsan);
+# a compiler without that warning (Clang) is not given its option
+TSAN_FLAGS = -O1 -g -fsanitize=thread $(shell printf 'int x;' | $(CC) -Werror -Wno-tsan -x c -c -o /dev/null - 2>/dev/null && echo -Wno-tsan)
+$(O)/test_playout_attach_race: tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# A capture that loses its device, handed back from the talker's thread to the
+# housekeeping thread (jack_in.h), on real threads: no race, nothing freed
+# while the talker may read it
+$(O)/test_jack_in_loss_race: tests/test_jack_in_loss_race.c src/jack_in.c src/jack_in.h src/asrc.c src/servo.c src/shmblk.c
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_jack_in_loss_race.c src/jack_in.c src/asrc.c src/servo.c src/shmblk.c -lpthread -lm
+
+.PHONY: check-playout-attach-race check-jack-in-loss-race
+ifeq ($(TSAN_OK),1)
+check-playout-attach-race: $(O)/test_playout_attach_race
+	TSAN_OPTIONS=halt_on_error=1 $(O)/test_playout_attach_race
+check-jack-in-loss-race: $(O)/test_jack_in_loss_race
+	TSAN_OPTIONS=halt_on_error=1 $(O)/test_jack_in_loss_race
+else
+check-playout-attach-race:
+	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
+check-jack-in-loss-race:
+	@echo "check-jack-in-loss-race: SKIP, $(CC) has no ThreadSanitizer"
+endif
+
+check: check-playout-attach-race check-jack-in-loss-race
+
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
 	@mkdir -p $(O)
@@ -681,6 +881,17 @@ check: check-playout-latency
 check: check-playout-pitch
 check-playout-pitch:
 	python3 tests/test_playout_pitch.py
+
+# milan-mediad -P against the spellings avb-irq.sh takes for AVB_MEDIAD_PRIO
+# (validation/pb2-tsn/test-irq-napi.sh reads the same table).
+.PHONY: check-fifo-prio
+check: check-fifo-prio
+check-fifo-prio: $(O)/test_fifo_prio
+	$(O)/test_fifo_prio tests/fifo-prio.txt
+
+$(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -lpthread
 
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
@@ -729,9 +940,9 @@ check-worker-scheduling: $(O)/test_worker_scheduling_1 $(O)/test_worker_scheduli
 	$(O)/test_worker_scheduling_4
 
 $(O)/test_worker_scheduling_%: tests/test_worker_scheduling.c src/media.c src/crf_rx.c src/milan_mediad.c src/listener.c \
-	src/datapath.c src/shmblk.c src/*.h
+	src/datapath.c src/shmblk.c src/xsk.c src/*.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -DWORKER=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/datapath.c src/shmblk.c -lpthread
+	$(CC) $(OWN_CFLAGS) -DWORKER=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/datapath.c src/shmblk.c src/xsk.c -lpthread
 
 .PHONY: check-adp-ready
 .PHONY: check-ethernet-adp
@@ -743,7 +954,7 @@ $(O)/test_ethernet_adp: tests/test_ethernet_adp.c src/milan_ctrld.c $(O)/fw/adp.
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(O)/fw/adp.o
 
 # the ENTITY_AVAILABLEs a far side sees when it passes frames seconds after
-# the local carrier returns (patches/milan-fpga/0019)
+# the local carrier returns, and after one ENTITY_DISCOVER (Milan v1.2 5.6.3.5.3, 5.6.3.5.4)
 .PHONY: check-adp-link-return
 check: check-adp-link-return
 check-adp-link-return: $(O)/test_adp_link_return

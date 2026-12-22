@@ -13,6 +13,7 @@
 #   0005  the DMA IRQs not force-threaded
 #   0006  the DMA IRQ disabled before its flag is set
 #   0007  AF_XDP zero-copy receive per RX flow (zc_rx_flows, default 2 and 3)
+#         and, in both receive paths, a frame without a valid ingress port dropped
 #   0008  RX steering by destination MAC (ethtool -N ... action FLOW)
 #   0009  the host port blocked across an AF_XDP RX restart
 #   0010  each queue names its NAPI (netdev netlink, for milan-napi)
@@ -54,6 +55,37 @@
 #         CBS applied and read back before the MAC is enabled at link-up
 #   0038  DP83867 copper training started at probe (kebag-logic,boot-training)
 #   0039  AF_XDP frames queued while a port was down dropped as it opens, counted in tx_dropped
+#   0040  the TPS65219's interrupt flags latched before Linux cleared once at probe and logged, before its
+#         IRQ chip registers, its parent IRQ left disabled unless nINT then reads released (no IRQ storm at
+#         power-on; validation/pb2-tsn/test-pmic-irq-ack.py)
+#   0041  device tree binding: ti,int-pwdn-output (DP83867)
+#   0042  DP83867 INT/PWDN an interrupt output right after every reset with ti,int-pwdn-output (a
+#         power-down input only from the reset to that write), written from known bits and read back (the
+#         SK's PHY pin shares EXTINTn with the PMIC; validation/pb2-tsn/test-sk-phy-int-output.py)
+#   0043  combined-napi private flag (off by default): an RX flow's NAPI also serves a TX channel
+#         (combined_napi_flows=, default 4,6,5,2), so a busy poller polls one NAPI per queue
+#   0044  no interrupt randomness from nohz_full CPUs: its timer restarted the tick of a loop's CPU and ran above
+#         the loop (ktimers/N)
+#   0045  the tick dependency re-checked when the fair server leaves the run queue: it could stay set, and the
+#         tick of a loop's CPU on
+#   0046  a receive the RX channel's teardown cut short given back to its buffer's owner: an AF_XDP bind or unbind
+#         under traffic could panic in the flow's NAPI
+#   0047  idle_poll_cpus, a CPU list written at run time: those CPUs poll while idle instead of waiting in WFI
+#   0048  DP83867 polled, autonegotiated, link up: a BMCR read with reserved bits and the restart bit set (a missed
+#         MDIO read, 0xffff, on davinci_mdio's manual mode) is read once more, used only if valid and BMSR then reads
+#         up; otherwise as before (mdio_invalid_bmcr_seen/_repaired; validation/pb2-tsn/test-dp83867-mdio-check.py)
+#   0049  DP83867 polled, autonegotiated, link up: a BMSR reading that would take the link down is read once more;
+#         the link stays up only if that fresh read is up with autonegotiation complete and PHYSTS shows the same
+#         speed and duplex (link_down_debounced; docs/link-policy.md)
+#   0050  the same reading not used while the MAC keeps receiving: its good-frame count read, and again 250 ms later,
+#         then PHYSTS; a rise, with PHYSTS up at the MAC's speed and duplex, keeps the link up (link_down_vetoed_rx)
+#   0051  davinci_mdio manual mode: each MANUAL_IF write is read back before mdio-bitbang's next delay, so the delays
+#         space the edges at the pins (value kept in the driver: one register read per change, as before)
+#   0052  DP83867 polled: PHYIDR2 read once a poll against the known ID, wrong reads counted by kind (one bit late or
+#         early, 0xffff, other) and the read timed (mdio_check_*, mdio_read_ns_min/_max)
+#   0053  DP83867 polled, with a reset line: no answer to PHYSTS and PHYIDR2 for 3 polls running -> the reset line
+#         pulsed, the PHY set up again as at attach, autonegotiation restarted; 30 s apart, doubling to 8 min
+#         while it stays silent (mdio_wedge_resets)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

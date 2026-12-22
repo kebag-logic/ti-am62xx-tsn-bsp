@@ -44,6 +44,34 @@ void xsk_rx_release(struct xsk *x, unsigned n);
 // Frames the kernel dropped: its ring or fill ring was full (XDP_STATISTICS).
 uint64_t xsk_rx_drops(const struct xsk *x);
 
+// rtc_poll.h: while a polling loop serves the sockets' queues, no kick (sendto, recvfrom) is made on a
+// zero-copy socket; the loop takes the descriptors on its next pass. A kick would wake a NAPI thread.
+void xsk_set_polled(bool polled);
+
+// Busy mode, milan-mediad -Z (rtc_poll.h "socket" mode): the socket's own calls poll the NAPI of its RX queue,
+// in the calling thread (SO_PREFER_BUSY_POLL 1, SO_BUSY_POLL 1, SO_BUSY_POLL_BUDGET 64; net/xdp/xsk.c, sendmsg and
+// recvmsg). It replaces xsk_set_polled() for this socket: xsk_tx_send() then makes exactly one sendto per call,
+// xsk_rx_release() none. Returns the NAPI id the socket polls (SO_INCOMING_NAPI_ID, set by the bind), or 0 with
+// errno, the socket then left as it was. `on` false clears the mode; 0.
+unsigned xsk_set_busy(struct xsk *x, bool on);
+// The NAPI id the socket's queue has (SO_INCOMING_NAPI_ID), 0 for none or on error.
+unsigned xsk_napi_id(const struct xsk *x);
+// Busy mode, a slot with no PDU: the completions taken back, and one sendto, the poll.
+void xsk_tx_poll(struct xsk *x);
+// Busy mode: one recvfrom(MSG_DONTWAIT), the poll that receives into the ring and refills from the fill ring.
+void xsk_rx_poll(struct xsk *x);
+
+struct pf_set;
+// milan-mediad -Z, the prefetch (loop_prefetch.h): what the next xsk_tx_send() of n frames of lens[] will touch. The
+// TX ring's producer and consumer and its next n descriptors, the completion ring's and its next entries, and the
+// umem chunks the send will copy into, as it will pick them (the completions it reaps, the last first, then the free
+// stack's top): chunks the device has given back, which it no longer reads.
+void xsk_tx_lines(const struct xsk *x, const size_t *lens, unsigned n, struct pf_set *s);
+// The same for the next receive of up to n frames: the RX ring's consumer and producer and its next n descriptors,
+// the fill ring's producer and the n entries the release will write, and of the frames the RX ring's producer has
+// already handed over (acquire), the first `head` bytes. No frame the device may still write is touched.
+void xsk_rx_lines(const struct xsk *x, unsigned n, size_t head, struct pf_set *s);
+
 bool xsk_zero_copy(const struct xsk *x);
 bool xsk_huge_pages(const struct xsk *x);
 void xsk_close(struct xsk *x);

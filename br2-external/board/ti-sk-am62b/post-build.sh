@@ -9,18 +9,21 @@
 # the SK's over the image's files when the device tree says ti,am625-sk. This
 # makes it from the PocketBeagle 2's own files, each change checked:
 #
-#   /etc/avb/avb.env         AVB_IDENTIFY_BUTTON: SW5, the PMIC's push button
-#                            (tps65219-pwrbutton), for the PB2's USER gpio-key;
-#                            AVB_JACK_PCM, the codec's playback PCM, and
+#   /etc/avb/avb.env         no AVB_IDENTIFY_BUTTON: the SK has no identify
+#                            key (SW5 is the power button; milan-bridge.sh
+#                            gives the LED alone there); AVB_JACK_PCM, the codec's playback PCM, and
 #                            AVB_JACK_SETUP, its mixer set once (sk-jack-mixer.sh),
-#                            for the headphone jack the PB2 does not have
+#                            for the headphone jack the PB2 does not have;
+#                            UBOOT_ENV_MIGRATE=bootdelay:2:0, for S99bootgood:
+#                            a card made before 4.0.4 boots with no autoboot wait
 #   /etc/avb/uac2-milan.env  TDM8_CHANNEL_NAMES_EXTRA_INPUTS=2 and
 #                            TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS=1: the SK model's
-#                            cluster names have the jack's two outputs after the
-#                            32 inputs' and its microphone after the 32 outputs',
-#                            which no USB channel takes (the loopback's two
-#                            clusters follow it, TDM8_CHANNEL_NAMES_LOOPBACK=2
-#                            as on the PB2)
+#                            cluster names have the jack's two outputs among
+#                            the inputs' and its microphone among the outputs',
+#                            which no USB channel takes (as the stream-port
+#                            loopback's two after the 32 of each direction's
+#                            one stream port, the PB2's
+#                            TDM8_CHANNEL_NAMES_PORT_EXTRA=2)
 #   /etc/tdm8/tdm8.env       the SK's TDM8 trees (board-data/etc/tdm8/tdm8.env)
 #   /etc/inittab             the console's getty on ttyS2, the SK's main_uart0
 #                            (the PB2's is ttyS3)
@@ -51,6 +54,13 @@ set_key() {
 	echo "post-build: sk-am62b /$1 $2=$3"
 }
 
+# <file> <key>: drop the key from the board's file, and fail if it stays
+del_key() {
+	sed -i "/^$2=/d" "$D/$1"
+	! grep -q "^$2=" "$D/$1" || { echo "post-build: could not drop $2 from $BOARD/$1" >&2; exit 1; }
+	echo "post-build: sk-am62b /$1 no $2"
+}
+
 # <file> <key> <value>: a key the PocketBeagle 2's file does not have
 add_key() {
 	grep -q "^$2=" "$D/$1" || printf '%s=%s\n' "$2" "$3" >> "$D/$1"
@@ -58,9 +68,10 @@ add_key() {
 }
 
 board_copy etc/avb/avb.env
-set_key etc/avb/avb.env AVB_IDENTIFY_BUTTON tps65219-pwrbutton
+del_key etc/avb/avb.env AVB_IDENTIFY_BUTTON
 add_key etc/avb/avb.env AVB_JACK_PCM hw:CARD=AM62xSKEVM,DEV=0
 add_key etc/avb/avb.env AVB_JACK_SETUP /usr/sbin/sk-jack-mixer.sh
+add_key etc/avb/avb.env UBOOT_ENV_MIGRATE bootdelay:2:0
 [ -x "$TARGET_DIR/usr/sbin/sk-jack-mixer.sh" ] || { echo "post-build: no /usr/sbin/sk-jack-mixer.sh" >&2; exit 1; }
 
 board_copy etc/avb/uac2-milan.env
@@ -81,7 +92,7 @@ fi
 echo "post-build: sk-am62b /etc/inittab getty on ttyS2"
 
 # the SK entity model, from the milan-bridge package
-grep -qx 'entity_model_id=0x024B4C534B000103' "$D/etc/milan/entity.conf" 2>/dev/null || {
+grep -qx 'entity_model_id=0x024B4C534B000105' "$D/etc/milan/entity.conf" 2>/dev/null || {
 	echo "post-build: no SK entity model in $BOARD/etc/milan (BR2_PACKAGE_MILAN_BRIDGE_BOARD_PROFILES)" >&2
 	exit 1
 }

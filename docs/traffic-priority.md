@@ -24,26 +24,86 @@ The ethcap device tree sets the strict DMA layout at probe (ethcap 0024 to 0034)
 
 | Traffic | skb priority | TX DMA channel | PKTDMA bin | Bus level | TX FIFO | RX flow | Host queue | NAPI priority: RX / TX |
 |---|---:|---:|---:|---:|---:|---|---:|---|
-| class A, AAF **and** CRF | 3, PCP 3 | 3 | 0 | 0 | 7, one CBS | 2, zero-copy | 7 | 68 CPU 2 / 68 CPU 1 |
+| class A, AAF **and** CRF | 3, PCP 3 | 3 | 0 | 0 | 7, one CBS | 2, zero-copy | 7 | 68 / 71 |
 | gPTP | 7 | 2 | 1 | 2 | 6 | 5 | 6 | 66 / 64 |
 | MRP: MSRP, MVRP, MMRP | 4 | 1 | 2 | 3 | 5 | 6 | 6 | 58 / 57 |
 | ATDECC + MAAP, relayed and unicast AECP | 6 | 0, band 0 | 3 | 4 | 4 | 4 | 6 | 39 / 38 |
 | interactive: local SSH, ICMP, NTP | 1 | 0, band 1 | 3 | 4 | 4 | 7, IP at PCP 1 only | 0 | 2 / 38 |
 | bulk: iperf, NCM-forwarded non-ATDECC | 0 | 0, band 2 | 3 | 4 | 4 | 1, and unmatched traffic | 0 | SCHED_OTHER nice 19 / 38 |
 | the RX DMA channel | — | — | — | 1 | — | all flows | — | — |
-| reserved | — | — | — | — | — | 3, nothing steered | — | SCHED_OTHER nice 19 / — |
+| the talker loop's socket | — | — | — | — | — | 3, nothing steered | — | 68 / — |
 | RX spare | — | — | — | — | — | 0 | — | SCHED_OTHER nice 19 / — |
 
 The host queue is the one received frames take toward the CPU, for untagged control frames and untagged IP. Tagged frames take their PCP's.
 
 CPU service priorities:
 
-- The table gives every SCHED_FIFO NAPI priority. Class A runs RX on CPU 2 and TX on CPU 1; everything else is on CPU 0.
-- Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1, 3 and 0, bulk, reserved and spare.
+- The table gives every SCHED_FIFO NAPI priority. With the loops every NAPI thread runs on CPU 0.
+- Class A does not wait for them while it streams: the [two loops](#the-two-loops) on CPUs 3 and 2 poll its queues themselves.
+- The talker loop's own RX flow, 3, is at class A's 68 too. Its NAPI also serves class A's TX channel while the loops run.
+- When the loops do not run, class A goes through its NAPI threads, at the priorities release 4.0.3 ships, each on the CPU of the program it serves:
+  - The TX thread (`AVB_NAPI_A_TX_PRIO`, 71) is above milan-talker (70), on CPU 3.
+  - The RX thread (68) is below milan-listener (69), on CPU 2.
+  - Every priority is 0 to 99 in plain digits. `+70` or `070` in `AVB_MEDIAD_PRIO` starts no AVB stack, and `milan-mediad` refuses it too.
+  - `avb-irq.sh check` fails when the running talker is not on the side of the TX thread that `avb.env` puts it.
+- Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1 and 0, bulk and spare.
 - TX channel 0 also carries ATDECC and MAAP, so its thread stays SCHED_FIFO 38.
 - So best effort shares CPU 0 with logins and the bulk cgroup instead of holding it.
 - The usb0 relay threads stay at SCHED_FIFO 20 (`AVB_RELAY_PRIO`).
-- Every SCHED_FIFO NAPI thread on CPU 0 has a priority of its own. The media application uses 70/69; USB controller interrupts use 62.
+- Every class's NAPI threads on CPU 0 have priorities no other class has.
+- With the loops, class A's two RX threads share 68.
+- The media application uses 70/69.
+- The USB device controller's interrupt threads use 68 and 67 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
+  - They are outside the traffic classes above. The threaded half completes every USB request at one priority: the audio IN refill, the audio OUT, and NCM's best-effort transfers.
+  - The gadget's network transmit takes the controller's lock from CPU 0. Priority inheritance lends that holder the waiting thread's priority until it releases the lock.
+  - The threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
+  - That is above `flexptpd` (60, gPTP's daemon), MRP's threads and gPTP's NAPI threads (64, 66), and under class A (68).
+  - So best-effort work on CPU 0 can run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
+  - At 62 and 61, as 4.0.3 ships them, a real-time task at 65 on CPU 1 held the threads off on the board.
+  - In bursts of 0.3 ms and longer, IN packets then went out empty.
+  - The lock is released around each completion callback and taken again to queue the next request.
+  - How long a CPU 0 holder keeps it is not measured, and no bound is claimed.
+  - NCM sends at most one transfer each way at a time, within 50 Mbit/s each way.
+  - That limits the transfers per second, not the CPU time or the lock wait.
+- `avb-irq.sh usbprio` accepts a threaded half at most the primary, and a primary below the playout.
+  - The pair must also be 62 and 61, or have a threaded half above 66, over gPTP's NAPI threads.
+  - `AVB_USB_IRQ_PRIO_S` empty, as shipped, is one below the primary: `AVB_USB_IRQ_PRIO=68` alone gives 68 and 67.
+  - 62 and 61 are the other pair. A holder that borrows them stays under gPTP's NAPI threads.
+  - A lower `AVB_MEDIAD_PRIO` refuses a pair once the playout would not be above it: below 70, 68 and 67. With 0, every pair is refused.
+  - `AVB_USB_IRQ_PRIO=0` keeps the kernel's priorities. This opt-out is recorded as `kernel`.
+  - At 71 and 70, above the playout, the empty USB packets stopped on the board.
+  - But the playout then ran short about every 3 s, about 100 ms of silence each time.
+- The USB result never stops the AVB stack, holds the port down or withholds the boot's good mark: a timing property is not worth the port.
+  - It is recorded in `/run/avb/usbprio`: `set`, `kernel`, `deferred` (no gadget yet), `missing` (usb0 up, no controller interrupt) or `refused`.
+  - `missing` and `refused` are said on the console and in the system log (`daemon.err`), and `usbprio` exits 1. `pin` exits as the control relay decides.
+  - `refused` covers a refused pair, a missing thread, another policy or priority, the interrupt off CPU 1, or a thread still allowed elsewhere after 1 s.
+  - `avb-irq.sh readback` prints a `usb` row per thread, judges them the same way, and exits 1 on anything but `set` (or the opt-out).
+  - Qualification gates read both on every board with the gadget.
+
+### The two loops
+
+`milan-mediad` runs class A in two loops that never sleep while they stream (`AVB_LOOPS=1` in `avb.env`, the default).
+
+| CPU | Work | Idle |
+|---|---|---|
+| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, usb0's receive | waits (WFI) |
+| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt | polls |
+| 2 | the listener loop, with the CRF input | polls |
+| 3 | the talker loop, with the CRF output | polls |
+
+- Each loop polls its own AF_XDP queue, so no interrupt or thread switch stands between a stream's PDU and its slot.
+- CPUs 1 to 3 poll while they are idle, so a wakeup finds the CPU running. `avb-irq.sh idle on` sets it through `/sys/module/kernel/parameters/idle_poll_cpus`.
+- All cores run at a fixed 1.25 GHz (`S03cpufreq`, `PB2_CPU_KHZ`).
+- The board draws more power and runs warmer than 4.0.3: three cores never rest.
+
+When a loop stops polling for 2 ms, the NAPI threads on CPU 0 take its queues until it is back.
+
+When a start-up check fails, `milan-mediad` logs why to `/var/log/messages` and starts again with its threads, on the same CPUs.
+
+- `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
+- The loops stay off until the next `S95avb restart` or boot, which tries them again.
+- `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
+- What cannot be put back then, because the port is down or a call fails, stays recorded for the start after it.
 
 How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 
@@ -97,7 +157,7 @@ Ordinary XDP (`XDP_TX`, `ndo_xdp_xmit`) transmits on the shared channel, TX0, fr
 
 The image transmits no ordinary XDP. Its one XDP program, `milan-mediad`'s (`milan-linux/src/xsk.c`), passes a frame to the stack or redirects it to the AF_XDP receive socket.
 
-The private flag `tx-dma-bins-reset` puts every TX channel in bin 0 for the BOARD-CHECK B5 A/B only (ethcap 0034). `AVB_DMA_SCHED_BINS=no` sets it; `check-prio.sh` fails while it is on.
+The private flag `tx-dma-bins-reset` puts every TX channel in bin 0 for comparison only (ethcap 0034). `AVB_DMA_SCHED_BINS=no` sets it; `check-prio.sh` fails while it is on.
 
 ### Receive, stage by stage
 
@@ -144,7 +204,7 @@ Ordinary XDP on TX0 is outside these bounds. The driver counts its bytes for BQL
 
 Such a sender is bounded only by TX0's 2048 descriptors: about 25 ms of full frames at 1 Gbit/s, 12.3 us each with preamble and gap.
 
-A system that adds an `XDP_TX` program on `eth0`, or a redirect into it, therefore has no bound below 25 ms for ATDECC or SSH. BOARD-CHECK B8 checks that none is attached.
+A system that adds an `XDP_TX` program on `eth0`, or a redirect into it, therefore has no bound below 25 ms for ATDECC or SSH.
 
 ## Residuals
 
@@ -158,7 +218,7 @@ These points cannot be made strict with class A first, or are not shown. The own
 | Tagged PCP 2 frames | host queue 6 with the untagged control frames; PCP 2 AVTP on ATDECC's flow | P0 `TX_PRI_MAP` `0x00007600`; no rule by PCP 2 | class B is disabled; port priority 7 with map `0x60007000` would avoid it |
 | Other DMA initiators on the bus | other peripherals' DMA channels (BCDMA) leave reset at level 0, class A's | 3.6: round robin within one level | not configured here |
 | USB NCM | the host selects the ordering within OUT NTBs | `f_ncm`, `u_ether` | one 16 KiB OUT reservation, one Ethernet frame per IN NTB |
-| `TCHAN_TST_SCHED`, `TCHAN_TPRI_CTRL` readback | not read by the host | owned by the system firmware behind a firewall (Table 3-8, 11.1.4.1); Linux has no TX channel query | `ethtool -S` shows what was sent, not a readback; one supervised read in BOARD-CHECK |
+| `TCHAN_TST_SCHED`, `TCHAN_TPRI_CTRL` readback | not read by the host | owned by the system firmware behind a firewall (Table 3-8, 11.1.4.1); Linux has no TX channel query | `ethtool -S` shows what was sent, not a readback |
 
 The firmware's acknowledgement is not a readback either: it also accepts configuration fields a PKTDMA channel does not have.
 
@@ -262,11 +322,71 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
 
+## Reading and debugging the filters
+
+Every classic BPF program the board attaches with `tc` comes from `validation/pb2-tsn/prio_bpf.py`. Each is labelled assembly there, in `SOURCES`, with a comment saying what it matches.
+
+The socket filters `milan-linux` attaches in C, such as `usb_control.c`'s, are not `tc` programs and are not in `prio_bpf.py`.
+
+`avb-prio.sh`, `control-relay.sh` and `usb-net-priority.sh` carry bytecode strings. The four `/etc/avb/*.bpf` files hold the others. A `# prio_bpf.py [--list] NAME` comment names each one's program.
+
+`validation/pb2-tsn/test-prio-bpf.py`, run by `tools/local-ci.sh`, fails when a string or file differs from its program. It prints the program's name and a diff of the two listings.
+
+Print a program's bytecode, or regenerate a file:
+
+```sh
+python3 validation/pb2-tsn/prio_bpf.py NAME
+python3 validation/pb2-tsn/prio_bpf.py 'MIRROR_SHARED' \
+    > br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/control-relay.bpf
+```
+
+A script's string is replaced by the printed line.
+
+Read a program: one line per instruction, `L<n>`, with the source's labels, and EtherType, AVTP subtype and PCP names. `-> T / F` are the targets when the test is true and false:
+
+```sh
+python3 validation/pb2-tsn/prio_bpf.py --list 'MIRROR_AVDECC'
+```
+
+See what the board runs, on the board, one hook per command. Each `bpf` filter shows its `pref` and its `bytecode '...'` string. With `-s`, a filter with actions shows their counters:
+
+```sh
+tc -s filter show dev eth0 ingress
+tc -s filter show dev eth0 egress
+tc -s filter show dev usb0 ingress
+tc -s filter show dev usb0 egress
+tc -s filter show dev usb0 parent 51:
+tc -s filter show dev cr-u ingress
+tc -s filter show dev cr-u.0 ingress
+```
+
+`dev usb0 parent 51:` is the USB root `prio` qdisc: `USB_CONTROL`, `USB_DATA` and the drop. Its two band filters only pick a `flowid`, so they show no action counters.
+
+The mark `0x40000000` means "do not mirror again". The relay's copies carry it, and so does the board's own ATDECC while `milan-ctrld`'s USB transport is up. A `MARKED_AVDECC` hit is either.
+
+Match a string to the source: give `--list` the `bytecode` field as printed. It names the program when the string equals one; otherwise it prints `no program of prio_bpf.py` and still lists the instructions.
+
+```sh
+python3 validation/pb2-tsn/prio_bpf.py --list '4,32 0 0 4294963220,69 1 0 1073741824,6 0 0 1,6 0 0 0'
+```
+
+| Program | Device and hook | pref | Carried in |
+|---|---|---|---|
+| `UNTAGGED`, `TAGGED_NOT_SR`, `NETCTL`, `AVDECC`, `MRP` | `eth0` egress | 48001 to 48005 | `avb-prio.sh` |
+| `MARKED_AVDECC` | `eth0` egress | 49150 | `control-relay.sh` |
+| `UNMARKED` | `usb0` egress | 49151 | `control-relay.sh` |
+| `MIRROR_AVDECC` | `eth0` ingress and egress, `usb0` ingress | 49152 | `control-relay-avdecc.bpf` |
+| `MIRROR_SHARED` | `eth0` ingress and egress, `usb0` ingress | 49153 | `control-relay.bpf` |
+| `USB_AVDECC`, then `NOT_PRIORITY_TAGGED` | `cr-u` ingress | 49151, 49152 | `control-relay.sh` |
+| `RELAY_CONTROL` | `cr-u.0` ingress | 49151 | `control-relay.sh` |
+| `USB_CONTROL`, `USB_DATA` | `usb0` root `prio` qdisc | 1, 2 | `usb-net-control.bpf`, `usb-net-data.bpf` |
+| `MATCH_ALL` | `usb0` egress; root `prio` qdisc | 10; 3 | `usb-net-priority.sh` |
+
 ## Fresh-card clock and recovery checks
 
 The optional BusyBox NTP client disciplines CLOCK_REALTIME only; flexptpd continues to discipline the PHC only.
 
-Put `NTP_SERVERS="192.0.2.1"` (replace with an owner server) in `/data/etc/avb/local.env`, then run `/etc/init.d/S49ntp restart`.
+Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S49ntp restart`.
 
 No peers means a clean disabled service.
 

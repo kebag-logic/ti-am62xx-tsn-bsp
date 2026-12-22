@@ -6,7 +6,7 @@ Read `milan-dp` for `MEDIA_DIAG v=1` rows and `DIAG_CLOCK`.
 
 SIGUSR1 also asks mediad to log its counters from the housekeeping thread.
 
-The media block is version 9. Install milan-ctrld, milan-mediad and milan-dp together.
+Check [MILAN_MEDIA_VERSION](../milan-linux/src/media.h) for the block version. Install milan-ctrld, milan-mediad and milan-dp together.
 
 Older readers reject the new layout.
 
@@ -49,7 +49,25 @@ faults.
 
 Frame tags are diagnostic only; audio never depends on them.
 
-Read `/sys/kernel/debug/uac2-card*/completions` with debugfs mounted.
+## Missed USB packets, in every image
+
+The kernel counts the USB audio requests that missed their interval, since the gadget was bound.
+
+- A request missed its interval when it completed with `-EXDEV`: the interval passed before its packet was sent or received.
+- Either the board queued the request late, or the host did not service that interval. The count does not say which.
+- `usb_in_missed`: requests to the host (the board's playback). While the playback runs, their frames do not reach the host.
+- `usb_out_missed`: requests from the host (the board's capture). What such a request reports received is taken as usual, normally nothing.
+- It is not a count of empty packets. An interval with no request queued completes nothing and is not counted.
+- So a zero does not show that the audio was continuous. Compare with what the host recorded.
+- Requests differ in size, and a missed one may carry no audio at all. No number of lost frames follows from the count.
+- Read them in `milan-dp`, or in `/sys/class/sound/card*/usb_in_missed` and `usb_out_missed`.
+- The kernel log says `isochronous request missed its interval` with the total, at most once every 10 s per direction.
+- The kernel's rate limiter adds lines of its own, `callbacks suppressed`, so count the counters, not the log lines.
+- They come from [UAC2 patch 0010](../res/tdm8-pb2/uac2-patches). A kernel without it prints no such line.
+
+## Completion errors, developer kernel
+
+Read `/sys/kernel/debug/uac2-card*/completions` on a [developer kernel](build/config-map.md#kernel-configuration) with debugfs mounted. A release kernel has no debugfs.
 
 It has an epoch start_ns, monotonic sample time and sparse error bins for USB IN, OUT
 and feedback.

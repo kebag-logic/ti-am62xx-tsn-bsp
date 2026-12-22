@@ -22,8 +22,9 @@
 // * FRAMES_RX every PDU of its stream, SEQ_NUM_MISMATCH a sequence gap,
 //   MEDIA_RESET a toggle of mr (IEEE 1722-2016 4.4.4.3), TIMESTAMP_UNCERTAIN tu
 //   set (4.4.4.7), UNSUPPORTED_FORMAT a PDU in another format than the input's
-//   (INT32, 48 kHz, channels[k]; another subtype too), LATE_TIMESTAMP a PDU after its presentation
-//   time, EARLY_TIMESTAMP one more than 4 x PTO ahead, which is not played.
+//   (INT32, 48 kHz, channels[k]; another subtype too), LATE_TIMESTAMP a PDU
+//   stamped in the past, or too late for its frames to be played,
+//   EARLY_TIMESTAMP one more than 4 x PTO ahead, which is not played.
 // * The stream is placed by its first timed PDU; after that each PDU lands 6
 //   frames after the last. A PDU that would land more than a frame away is
 //   placed afresh (`jumps`), and the playback is interrupted
@@ -52,6 +53,7 @@
 
 #include "datapath.h"
 #include "gptp_time.h"
+#include "loopback.h"
 #include "media.h"
 #include "media_clock.h"
 #include "playout.h"
@@ -59,6 +61,8 @@
 #include "shmblk.h"
 
 struct crf_rx_others;                   // crf_rx.h
+struct crf_rx;
+struct loop;                            // loop.h
 
 // Milan v1.2 4.4.2.1: a Listener buffers received audio for up to 2 ms (the
 // maximum presentation time offset) + 125 us + 1 us, its STREAM_INPUT
@@ -85,6 +89,16 @@ struct listener_cfg {
 	struct playout *jack;
 	unsigned jack_port;
 	unsigned jack_channels;
+	// the stream-port loopback's line (loopback.h), NULL for none: the last
+	// LOOPBACK_CLUSTERS clusters of the STREAM_PORT_INPUT, "Loopback In 01"
+	// and "Loopback In 02", by its dynamic map only. A row that names one
+	// writes its stream channel into that line channel, while its input is
+	// MEDIA_LOCKED; the core gives a line channel one source
+	struct loopback *loopback;
+	// the clusters at the end of the STREAM_PORT_INPUT that are the
+	// loopback's (LOOPBACK_CLUSTERS), reserved whether or not it runs: the jack
+	// never takes one (talker_cfg tap_end_reserved, the same rule)
+	unsigned end_reserved;
 	struct gptp_time *clk;
 	const struct milan_dp *dp;
 	// each input's media clock, published for the board's timeline
@@ -94,6 +108,11 @@ struct listener_cfg {
 	// where an AAF PDU of the CRF input's stream goes, which the AF_XDP steering
 	// brings here (crf_rx.h); NULL for none
 	struct crf_rx_others *crf_others;
+	// milan-mediad -Z (loop.h): the thread follows this loop's mode; once on, it spins to each tick instead of
+	// sleeping, and one recvfrom per tick polls the class A RX NAPI. NULL: never
+	struct loop *loop;
+	// -Z: the CRF input the thread steps inline (crf_rx.h cfg.loop); NULL for none
+	struct crf_rx *crf;
 };
 
 struct listener_live {
@@ -107,6 +126,7 @@ struct listener {
 	struct listener_cfg cfg;
 	pthread_t thread;
 	struct listener_filter *filter; // housekeeping worker owns socket reconfiguration
+	struct xsk *xs;                 // the receive thread's AF_XDP socket, NULL for none: closed by listener_stop
 	atomic_bool stop;
 	struct rxsock_state rx;         // the receive socket's setup
 	atomic_uint map_seq;            // the datapath block's map_seq the inputs route by

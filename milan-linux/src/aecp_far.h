@@ -87,7 +87,6 @@ struct aecp_far {
 	bool media_valid;
 	bool link_up, domain_locked, as_capable;
 	uint64_t gm_id;
-	uint64_t gm_counted;            // the last grandmaster GPTP_GM_CHANGED counted from, 0 for none
 	uint64_t path[GPTP_PATH_MAX];               // the AS path last notified (aecp_far.c as_path)
 	uint64_t avb_delay_flags, avb_class_a;      // GET_AVB_INFO's words 1 and 8 as last notified (avb_word)
 	unsigned path_n;
@@ -115,9 +114,10 @@ void aecp_far_init(struct aecp_far *f, struct softfab *fab, const struct milan_d
 // From the main loop: read the media block (every 100 ms) and raise the face
 // events of whatever moved since the last call.
 void aecp_far_poll(struct aecp_far *f);
-// Once AECP is open: a map edit is then a controller's, which waits for the
-// media plane to route by the maps. Before it, the saved state's maps are
-// taken as they are restored.
+// Once AECP is open: a map edit is then a controller's, refused only while a
+// milan-mediad has reported a direction's streams without routing them by the
+// maps (aecp_far.c edit_beat). Before it, the saved state's maps are taken as
+// they are restored.
 void aecp_far_open(struct aecp_far *f);
 
 #endif // MILAN_AECP_FAR_H

@@ -94,19 +94,17 @@ TDM8_OUT_TERMINAL_TYPE=${TDM8_OUT_TERMINAL_TYPE:-}
 # is "<prefix> nn" (01, 02, ...), unless TDM8_CHANNEL_NAMES=milan names it
 # after its AVDECC AUDIO_CLUSTER: the line of the file milan-ctrld leaves
 # (milan-bridge.sh -C), TDM8_CHANNEL_NAMES_FILE or, empty,
-# TDM8_STATE_DIR/cluster-names-<entity model>, holding TDM8_CHANNELS input
-# names then TDM8_CHANNELS output names. An empty line keeps the default.
-# TDM8_CHANNEL_NAMES_EXTRA_INPUTS input clusters no USB channel carries come
-# between them (the SK-AM62B-P1's headphone jack: 2) and name nothing here, as
-# TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS output clusters after them (its microphone: 1).
-# TDM8_LOOPBACK_CHANNELS board -> host channels follow the TDM8_CHANNELS: the
-# USB loopback (milan-mediad -u), which carries back what the host plays on its
-# first channels, a constant latency later. It needs
-# TDM8_NON_PREDEFINED_CHANNELS=yes and TDM8_DIRECTION=duplex; 0 has none.
-# The model names them with TDM8_CHANNEL_NAMES_LOOPBACK output clusters, the
-# file's last lines ("Loopback 01", "Loopback 02", which a controller may
-# rename and map onto a talker stream); a loopback channel the file does not
-# name is "<TDM8_LOOPBACK_CHANNEL_PREFIX> nn".
+# TDM8_STATE_DIR/cluster-names-<entity model>, holding the model's input
+# clusters' names then its output clusters', TDM8_CHANNELS of each a USB
+# channel's. An empty line keeps the default.
+# The model has clusters no USB channel carries, and they name nothing here:
+# after every TDM8_CHANNEL_NAMES_PORT_CHANNELS of a direction (a stream
+# port's USB channels: 32, the one port of each direction),
+# TDM8_CHANNEL_NAMES_PORT_EXTRA of them (the stream-port loopback's
+# "Loopback In 01", "Loopback In 02" and "Loopback Out 01", "Loopback Out 02":
+# 2; 0 for a model without them); after the inputs,
+# TDM8_CHANNEL_NAMES_EXTRA_INPUTS (the SK-AM62B-P1's headphone jack: 2); after
+# the outputs, TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS (its microphone: 1).
 TDM8_IN_NAME=${TDM8_IN_NAME:-}
 TDM8_OUT_NAME=${TDM8_OUT_NAME:-}
 TDM8_IN_SOURCE_NAME=${TDM8_IN_SOURCE_NAME:-"$TDM8_IN_NAME Source"}
@@ -117,21 +115,24 @@ TDM8_CHANNEL_NAMES=${TDM8_CHANNEL_NAMES:-}
 TDM8_CHANNEL_NAMES_FILE=${TDM8_CHANNEL_NAMES_FILE:-}
 TDM8_CHANNEL_NAMES_EXTRA_INPUTS=${TDM8_CHANNEL_NAMES_EXTRA_INPUTS:-0}
 TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS=${TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS:-0}
-TDM8_LOOPBACK_CHANNELS=${TDM8_LOOPBACK_CHANNELS:-0}
-TDM8_LOOPBACK_CHANNEL_PREFIX=${TDM8_LOOPBACK_CHANNEL_PREFIX:-Loopback}
-TDM8_CHANNEL_NAMES_LOOPBACK=${TDM8_CHANNEL_NAMES_LOOPBACK:-0}
+TDM8_CHANNEL_NAMES_PORT_CHANNELS=${TDM8_CHANNEL_NAMES_PORT_CHANNELS:-0}
+TDM8_CHANNEL_NAMES_PORT_EXTRA=${TDM8_CHANNEL_NAMES_PORT_EXTRA:-0}
 # TDM8_ECM and its address variables remain the provisioned network policy.
 # Only the USB-to-Milan profile selects NCM; other board profiles keep ECM.
-TDM8_NET_FUNCTION=${TDM8_NET_FUNCTION:-ecm}
+# rndis replaces NCM for a Windows host whose NCM adapter does not work
+# (docs/integrator/usb-rndis.md). ECM only when unset: an empty value is
+# refused like any other unknown one, never built unpaced.
+TDM8_NET_FUNCTION=${TDM8_NET_FUNCTION-ecm}
 # NCM only: the network interface's own USB string (iInterface), which a host
 # may show as the interface's description. Empty keeps the kernel's default.
 TDM8_NCM_NAME=${TDM8_NCM_NAME:-}
+# NCM and RNDIS: usb0's limit each way, 1..50 Mbit/s.
 TDM8_NCM_BULK_MBPS=${TDM8_NCM_BULK_MBPS:-50}
 TDM8_ECM=${TDM8_ECM:-yes}
 TDM8_USB0_IP=${TDM8_USB0_IP:-}
 TDM8_ECM_DEV_ADDR=${TDM8_ECM_DEV_ADDR:-}
 TDM8_ECM_HOST_ADDR=${TDM8_ECM_HOST_ADDR:-}
-# USB profile (docs/audio/tdm8-uac2.md, "iPhone and iPad"). Empty keeps the
+# USB profile (docs/usb-names.md#iphone-and-ipad). Empty keeps the
 # descriptors every other host was validated with. "ios" gives the host ->
 # board channels a front left/right location (TDM8_OUT_CHMASK=0x3) and accepts
 # a host's SET_CUR of the fixed sampling frequency (TDM8_CLK_SET_CUR=yes); an
@@ -275,23 +276,41 @@ card_rename() {
 	die "the gadget's ALSA card never appeared"
 }
 
-# channel_names PREFIX COUNT [FILE FIRST [NUMBER]]: COUNT names, one a line:
-# FILE's lines FIRST.. where they hold a name, "PREFIX nn" where they do not,
-# nn counting from NUMBER (default 1). A name longer than an AVDECC
-# object_name (64 octets) is not one milan-ctrld wrote.
+# channel_names PREFIX COUNT [FILE BASE [NUMBER]]: COUNT names, one a line, for
+# a direction's channels NUMBER.. (default 1): FILE's line for the channel
+# where it holds a name, "PREFIX nn" where it does not, nn the channel's
+# number. BASE lines come before the direction's first (default 0), and after
+# every TDM8_CHANNEL_NAMES_PORT_CHANNELS of its channels the file has
+# TDM8_CHANNEL_NAMES_PORT_EXTRA lines that are no channel's. A name longer
+# than an AVDECC object_name (64 octets) is not one milan-ctrld wrote.
 channel_names() {
-	awk -v prefix="$1" -v n="$2" -v file="${3:-}" -v first="${4:-1}" -v number="${5:-1}" 'BEGIN {
+	awk -v prefix="$1" -v n="$2" -v file="${3:-}" -v base="${4:-0}" -v number="${5:-1}" \
+		-v port="$(port_channels)" -v extra="$TDM8_CHANNEL_NAMES_PORT_EXTRA" 'BEGIN {
 		if (file != "") while ((getline s < file) > 0) line[++k] = s
 		for (c = 1; c <= n; c++) {
-			s = line[first + c - 1]
-			if (s ~ /^[ \t]*$/ || length(s) > 64) s = sprintf("%s %02d", prefix, number + c - 1)
+			a = number + c - 1
+			s = line[base + a + (port > 0 ? int((a - 1) / port) * extra : 0)]
+			if (s ~ /^[ \t]*$/ || length(s) > 64) s = sprintf("%s %02d", prefix, a)
 			print s
 		}
 	}'
 }
 
+# port_channels: TDM8_CHANNEL_NAMES_PORT_CHANNELS when the model's stream ports
+# have clusters no USB channel carries, else 0.
+port_channels() {
+	if [ "$TDM8_CHANNEL_NAMES_PORT_EXTRA" != 0 ]; then echo "$TDM8_CHANNEL_NAMES_PORT_CHANNELS"; else echo 0; fi
+}
+
+# port_extras: the clusters of one direction no USB channel carries, on all its
+# stream ports together.
+port_extras() {
+	pc=$(port_channels)
+	if [ "$pc" != 0 ]; then echo $(((TDM8_CHANNELS + pc - 1) / pc * TDM8_CHANNEL_NAMES_PORT_EXTRA)); else echo 0; fi
+}
+
 # cluster_names_file: the AUDIO_CLUSTERs' names milan-ctrld left at its last
-# run, when TDM8_CHANNEL_NAMES=milan and the file has one per channel. Per
+# run, when TDM8_CHANNEL_NAMES=milan and the file has one per cluster. Per
 # entity model, as milan-bridge.sh names it: another model's are not these.
 cluster_names_file() {
 	[ "$TDM8_CHANNEL_NAMES" = milan ] || return 0
@@ -303,19 +322,12 @@ cluster_names_file() {
 	fi
 	[ -r "$cf" ] || return 0
 	lines=$(($(wc -l < "$cf")))
-	want=$((2 * TDM8_CHANNELS + TDM8_CHANNEL_NAMES_EXTRA_INPUTS + TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS + TDM8_CHANNEL_NAMES_LOOPBACK))
+	want=$((2 * TDM8_CHANNELS + 2 * $(port_extras) + TDM8_CHANNEL_NAMES_EXTRA_INPUTS + TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS))
 	if [ "$lines" != "$want" ]; then
 		echo "tdm8-uac2: $cf names $lines clusters, not $want: default channel names" >&2
 		return 0
 	fi
 	echo "$cf"
-}
-
-# loopback_names_file: the names file when it names the loopback's clusters.
-# Past the file's last line a loopback channel has its default name.
-loopback_names_file() {
-	[ "$TDM8_CHANNEL_NAMES_LOOPBACK" != 0 ] && echo "$names_file"
-	return 0
 }
 
 # popcount MASK: the bits set in MASK (0x3 -> 2), the channels it locates
@@ -374,27 +386,16 @@ uac2_names() {
 		located=$(popcount "$mask")
 		n=$((n - located))
 		[ "$n" -gt 0 ] || continue
-		# the file's input names first, then any extra input clusters', then its output names,
-		# any extra output clusters' and last the loopback clusters', whose names the loopback's
-		# channels take after the inputs
-		if [ "$dir" = p ]; then prefix=$TDM8_IN_CHANNEL_PREFIX; first=1; extra=$loop
-		else prefix=$TDM8_OUT_CHANNEL_PREFIX; first=$((TDM8_CHANNELS + TDM8_CHANNEL_NAMES_EXTRA_INPUTS + 1)); extra=0; fi
-		first=$((first + located))
-		n=$((n - extra))
-		names=$(channel_names "$prefix" "$n" "$names_file" "$first" $((located + 1)))
-		tail=""
-		if [ "$extra" != 0 ]; then
-			tail=$(channel_names "$TDM8_LOOPBACK_CHANNEL_PREFIX" "$extra" "$(loopback_names_file)" \
-				$((2 * TDM8_CHANNELS + TDM8_CHANNEL_NAMES_EXTRA_INPUTS + TDM8_CHANNEL_NAMES_EXTRA_OUTPUTS + 1)))
-		fi
-		if set_channel_names "$1/${dir}_ch_names" "$names${tail:+
-$tail}"; then continue; fi
+		# the file's input clusters first, its ports' and then the model's extra ones among
+		# them, then its output clusters
+		if [ "$dir" = p ]; then prefix=$TDM8_IN_CHANNEL_PREFIX; base=0
+		else prefix=$TDM8_OUT_CHANNEL_PREFIX; base=$((TDM8_CHANNELS + $(port_extras) + TDM8_CHANNEL_NAMES_EXTRA_INPUTS)); fi
+		names=$(channel_names "$prefix" "$n" "$names_file" "$base" $((located + 1)))
+		if set_channel_names "$1/${dir}_ch_names" "$names"; then continue; fi
 		# a name f_uac2 refuses must not cost the host its audio
 		[ -n "$names_file" ] || die "${dir}_ch_names: f_uac2 refused the names"
 		echo "tdm8-uac2: ${dir}_ch_names: f_uac2 refused names from $names_file: default channel names" >&2
-		if [ "$extra" != 0 ]; then tail=$(channel_names "$TDM8_LOOPBACK_CHANNEL_PREFIX" "$extra"); fi
-		set_channel_names "$1/${dir}_ch_names" "$(channel_names "$prefix" "$n" "" 1 $((located + 1)))${tail:+
-$tail}" ||
+		set_channel_names "$1/${dir}_ch_names" "$(channel_names "$prefix" "$n" "" 0 $((located + 1)))" ||
 			die "${dir}_ch_names: f_uac2 refused the names"
 	done
 	if [ -n "$names_file" ]; then echo "tdm8-uac2: channel names from $names_file"; fi
@@ -405,7 +406,7 @@ gadget_up() {
 	# validate the format first: a typo here is cheaper to report before we
 	# have taken the UDC away from whatever gadget currently owns it
 	case "$TDM8_NET_FUNCTION" in
-	ecm|ncm) ;;
+	ecm|ncm|rndis) ;;
 	*) die "unsupported TDM8_NET_FUNCTION=$TDM8_NET_FUNCTION" ;;
 	esac
 	case "$TDM8_USB_PROFILE" in
@@ -433,18 +434,8 @@ gadget_up() {
 		chmask=$(printf '0x%x' $(((1 << TDM8_CHANNELS) - 1)))
 		count=0
 	fi
-	# the loopback's channels: board -> host only, after the TDM8_CHANNELS
-	loop=$TDM8_LOOPBACK_CHANNELS
-	case "$loop" in
-	''|*[!0-9]*) die "TDM8_LOOPBACK_CHANNELS=$loop is not a number of channels" ;;
-	esac
-	if [ "$loop" != 0 ]; then
-		[ "$count" != 0 ] && [ "$TDM8_DIRECTION" = duplex ] ||
-			die "TDM8_LOOPBACK_CHANNELS needs TDM8_NON_PREDEFINED_CHANNELS=yes and TDM8_DIRECTION=duplex"
-		[ "$loop" -le "$TDM8_CHANNELS" ] || die "TDM8_LOOPBACK_CHANNELS=$loop: more than the $TDM8_CHANNELS host -> board channels"
-	fi
 	case "$TDM8_DIRECTION" in
-	duplex)   p_chmask=$chmask; c_chmask=$chmask; p_count=$((count + loop)); c_count=$count ;;
+	duplex)   p_chmask=$chmask; c_chmask=$chmask; p_count=$count; c_count=$count ;;
 	capture)  p_chmask=$chmask; c_chmask=0;       p_count=$count; c_count=0 ;;
 	playback) p_chmask=0;       c_chmask=$chmask; p_count=0;      c_count=$count ;;
 	*) die "unsupported TDM8_DIRECTION=$TDM8_DIRECTION (use duplex, capture or playback)" ;;
@@ -565,6 +556,15 @@ gadget_up() {
 	fi
 
 	if [ "$TDM8_ECM" = yes ]; then
+		# NCM and RNDIS get the same usb0: the kernel's bulk_mbps cap, the
+		# priority bands at bind and the Microsoft OS descriptors that give
+		# Windows its in-box driver. paced names the function in messages;
+		# it is empty for ECM, which has none of these.
+		case $TDM8_NET_FUNCTION in
+		ecm) paced= ;;
+		ncm) paced=NCM compat=WINNCM subcompat= ;;
+		rndis) paced=RNDIS compat=RNDIS subcompat=5162001 ;;
+		esac
 		net=$G/functions/$TDM8_NET_FUNCTION.usb0
 		mkdir -p "$net"
 		if [ -n "$TDM8_ECM_DEV_ADDR" ]; then
@@ -573,25 +573,32 @@ gadget_up() {
 		if [ -n "$TDM8_ECM_HOST_ADDR" ]; then
 			echo "$TDM8_ECM_HOST_ADDR" > "$net/host_addr"
 		fi
-		if [ "$TDM8_NET_FUNCTION" = ncm ]; then
+		if [ -n "$paced" ]; then
 			# Fail closed on a kernel lacking the BOS/MS OS 2.0 extension.
 			[ -e "$G/os_desc/use_ms_os_20" ] || die "kernel lacks MS OS 2.0 configfs support"
 			# u_ether requires a %d template, then assigns the free index.
 			echo 'usb%d' > "$net/ifname"
-			[ -e "$net/bulk_mbps" ] || die "NCM kernel lacks bulk_mbps"
+			[ -e "$net/bulk_mbps" ] || die "$paced kernel lacks bulk_mbps"
 			echo "$TDM8_NCM_BULK_MBPS" > "$net/bulk_mbps"
 			[ "$(cat "$net/bulk_mbps")" = "$TDM8_NCM_BULK_MBPS" ] ||
-				die "NCM bulk_mbps readback failed"
-			# qmult also bounds received NTBs waiting for the NAPI thread.
+				die "$paced bulk_mbps readback failed"
+			# qmult also bounds received transfers waiting for the NAPI thread.
 			echo 1 > "$net/qmult"
 			echo 0x0210 > "$G/bcdUSB"
 			echo 1 > "$G/os_desc/use"
 			echo 0xbc > "$G/os_desc/b_vendor_code"
 			echo MSFT100 > "$G/os_desc/qw_sign"
-			echo WINNCM > "$net/os_desc/interface.ncm/compatible_id"
-			printf '\n' > "$net/os_desc/interface.ncm/sub_compatible_id"
+			echo "$compat" > "$net/os_desc/interface.$TDM8_NET_FUNCTION/compatible_id"
+			printf '%s\n' "$subcompat" > "$net/os_desc/interface.$TDM8_NET_FUNCTION/sub_compatible_id"
 			echo 1 > "$G/os_desc/use_ms_os_20"
-			if [ -n "$TDM8_NCM_NAME" ]; then
+			if [ "$TDM8_NET_FUNCTION" = rndis ]; then
+				# The IAD as Miscellaneous / RNDIS over Ethernet, a class
+				# Windows also binds its RNDIS driver by. Bare hex: f_rndis
+				# reads these with %02hhx.
+				echo ef > "$net/class"
+				echo 04 > "$net/subclass"
+				echo 01 > "$net/protocol"
+			elif [ -n "$TDM8_NCM_NAME" ]; then
 				# Fail closed on a kernel lacking the NCM interface string patch.
 				[ -e "$net/if_ctrl_name" ] || die "kernel lacks the NCM if_ctrl_name attribute"
 				echo "$TDM8_NCM_NAME" > "$net/if_ctrl_name"
@@ -605,21 +612,28 @@ gadget_up() {
 		echo 0xc0 > "$G/configs/c.1/bmAttributes"	# one, self-powered
 	fi
 	echo "$TDM8_MAX_POWER_MA" > "$G/configs/c.1/MaxPower"
-	ln -sf "$f" "$G/configs/c.1/"
-	# Link order allocates interface numbers: audio remains first (0..2 in
-	# duplex), NCM control/data follow (3/4). Do not sort these symlinks.
-	if [ "$TDM8_ECM" = yes ]; then
+	# Link order allocates interface numbers. Do not sort these symlinks.
+	# RNDIS goes first (control/data 0/1), the order Windows expects of a
+	# composite device with RNDIS. Otherwise audio remains first (0..2 in
+	# duplex) and NCM or ECM control/data follow (3/4).
+	if [ "$TDM8_ECM" = yes ] && [ "$TDM8_NET_FUNCTION" = rndis ]; then
 		ln -sf "$net" "$G/configs/c.1/"
-		if [ "$TDM8_NET_FUNCTION" = ncm ]; then
+	fi
+	ln -sf "$f" "$G/configs/c.1/"
+	if [ "$TDM8_ECM" = yes ]; then
+		if [ "$TDM8_NET_FUNCTION" != rndis ]; then
+			ln -sf "$net" "$G/configs/c.1/"
+		fi
+		if [ -n "$paced" ]; then
 			ln -s "$G/configs/c.1" "$G/os_desc/c.1"
 		fi
 	fi
 
 	if command -v udevadm >/dev/null 2>&1; then udevadm settle -t 5 || true; fi
 	echo "$udc" > "$G/UDC"
-	if [ "$TDM8_ECM" = yes ] && [ "$TDM8_NET_FUNCTION" = ncm ]; then
-		[ "$(cat "$net/ifname")" = usb0 ] || die "NCM did not get reserved interface usb0"
-		/usr/sbin/usb-net-priority.sh usb0 || die "cannot install NCM priority bands"
+	if [ "$TDM8_ECM" = yes ] && [ -n "$paced" ]; then
+		[ "$(cat "$net/ifname")" = usb0 ] || die "$paced did not get reserved interface usb0"
+		/usr/sbin/usb-net-priority.sh usb0 || die "cannot install $paced priority bands"
 	fi
 
 	# usb0 comes up with its IPv6 link-local address; IPv4 only if provisioned
@@ -633,7 +647,7 @@ gadget_up() {
 	card_rename
 
 	echo "tdm8-uac2: gadget bound to $udc" \
-	     "(p_chmask=$p_chmask c_chmask=$c_chmask, dir=$TDM8_DIRECTION, loopback $loop," \
+	     "(p_chmask=$p_chmask c_chmask=$c_chmask, dir=$TDM8_DIRECTION," \
 	     "${TDM8_RATE} Hz, ${ssize}-byte samples, OUT sync=$TDM8_OUT_SYNC)"
 	# what the queued IN requests hold, the USB share of the board -> host
 	# latency; queued OUT requests only bound how late their completions may run

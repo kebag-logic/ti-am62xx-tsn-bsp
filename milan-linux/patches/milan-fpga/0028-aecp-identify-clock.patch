@@ -1,0 +1,62 @@
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Subject: [PATCH] AECP: count the IDENTIFY deadline from the clock read at entry
+
+Patch 0011 read the live clock inside SET_CONTROL(IDENTIFY), after the
+response was started and before it was owed. The core reads its clock once
+per entry point and keeps it in a->now, so a port's clock read can't touch a
+response being built (the Core tests check this by filling the buffer on each
+clock read while no response is owed). SET_CONTROL now counts the deadline
+from a->now. The local toggle, an entry point of its own, reads the clock
+before it starts its response, as before.
+
+--- a/sw/firmware/ctrl/aecp/aecp_internal.h
++++ b/sw/firmware/ctrl/aecp/aecp_internal.h
+@@ -44,7 +44,7 @@
+ bool aecp_maps_allow_format(struct aecp *, uint16_t, uint16_t, uint64_t);
+ unsigned aecp_registry_command(struct aecp *, unsigned, uint16_t, uint64_t,
+ 			      const uint8_t *, size_t, uint8_t *, size_t *);
+-// Reset the IDENTIFY deadline from CONTROL.reset_time (microseconds).
+-void aecp_identify_arm(struct aecp *, const struct aecp_descriptor *, uint16_t index, uint8_t value);
++// Reset the IDENTIFY deadline from CONTROL.reset_time (microseconds), counted from at (ms).
++void aecp_identify_arm(struct aecp *, const struct aecp_descriptor *, uint16_t index, uint8_t value, uint32_t at);
+ 
+ #endif
+--- a/sw/firmware/ctrl/aecp/aecp.c
++++ b/sw/firmware/ctrl/aecp/aecp.c
+@@ -300,13 +300,13 @@
+ }
+ 
+ // IEEE 1722.1-2021 7.2.22: reset_time is uint32 microseconds. Round up to
+-// the owner's millisecond clock; zero retains the untimed firmware behavior.
+-void aecp_identify_arm(struct aecp *a, const struct aecp_descriptor *d, uint16_t index, uint8_t value)
++// the owner's millisecond clock as its caller read it at entry; zero retains the untimed firmware behavior.
++void aecp_identify_arm(struct aecp *a, const struct aecp_descriptor *d, uint16_t index, uint8_t value, uint32_t at)
+ {
+ 	uint32_t us = wire_be32(d->value + 90u);
+ 	a->identify_timer.armed = value != 0u && us != 0u;
+ 	a->identify_timer.index = index;
+-	a->identify_timer.deadline = now(a) + us / 1000u + (us % 1000u != 0u);
++	a->identify_timer.deadline = at + us / 1000u + (us % 1000u != 0u);
+ 	arm(a);
+ }
+ 
+@@ -323,7 +323,7 @@
+ 	}
+ 	a->identify = a->identify == 0u ? 255u : 0u;
+ 	d->value[108] = a->identify;
+-	aecp_identify_arm(a, d, index, a->identify);
++	aecp_identify_arm(a, d, index, a->identify, now(a));
+ 	// a press that starts identification announces it, once its SET_CONTROL notice is sent; one that ends it, by a
+ 	// press or the expiry, does not: la_avdecc reads any IDENTIFY_NOTIFICATION as identifying
+ 	a->identify_notice.armed = a->identify != 0u;
+--- a/sw/firmware/ctrl/aecp/aecp_commands.c
++++ b/sw/firmware/ctrl/aecp/aecp_commands.c
+@@ -581,7 +581,7 @@
+ 		}
+ 		_Static_assert(sizeof a->identify_timer <= sizeof a->keep[0].was, "IDENTIFY timer rollback slot");
+ 		aecp_keep(a, &a->identify_timer, sizeof a->identify_timer);
+-		aecp_identify_arm(a, d, index, in[4]);
++		aecp_identify_arm(a, d, index, in[4], a->now);
+ 		if (a->identify != in[4]) {
+ 			aecp_keep(a, &a->identify, 1u);
+ 			aecp_keep(a, d->value + 108, 1u);
