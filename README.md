@@ -17,6 +17,11 @@ Run `make help` at the repository root for build targets. See the [guide index](
 
 [VERSION](VERSION) identifies this checkout. [CHANGELOG](CHANGELOG.md) records changes.
 
+## Development
+
+AI tools were used to help review and improve this project.
+Architecture decisions, verification and testing are done by the maintainers.
+
 ## License
 
 See [NOTICE](NOTICE) for copyright and attribution. The [Apache License 2.0](LICENSE) applies unless a file's own `SPDX-License-Identifier` specifies other terms.
