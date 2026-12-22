@@ -61,6 +61,11 @@ Every guide lives under `docs/`. The [documentation index](docs/README.md) sends
 
 Read [VERSION](VERSION) for the current version and [CHANGELOG](CHANGELOG.md) for release changes.
 
+# Development
+
+AI tools were used to help review and improve this project.
+Architecture decisions, verification and testing are done by the maintainers.
+
 # License
 
 Copyright 2025-2026 Alexandre Malki <alexandremalki89@gmail.com>
