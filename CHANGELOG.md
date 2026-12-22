@@ -11,13 +11,15 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - With the link up, the kernel reads the Ethernet Cap PHY's INT pin every 250 ms ([the INT pin](docs/link-policy.md#the-int-pin)).
 - It reads the PHY over MDIO only when the pin asks, or every 10 s.
 - A poll that does not confirm the link at the MAC's mode is followed by another. With the link down the PHY is read every second, as before.
-- An idle link takes an eighth of the MDIO reads, and a loss is reported up to 750 ms sooner. Both figures are from the host model, not the board.
+- An idle link takes an eighth of the MDIO reads, and a loss the pin signals is reported up to 750 ms sooner.
+- Both figures are from the host model, not the board.
 - A PHY that stops answering with the link up is found at the next 10 s poll, not within a second.
 - With the pin in use, a link at a mode the MAC was not given goes down, then up at the PHY's, when PHYSTS shows that mode twice.
 - This also holds after `ethtool` settings applied with the link up, and with the pin not armed.
 - After 8 full polls running, a pin stuck asserted or a partner flapping, the PHY is polled every second until a poll is skipped.
-- A pin that fails its test at set-up is masked, and the PHY polled every second until it is set up again.
-- The driver never makes the pin an input again: held low, an input would power the PHY down.
+- A pin that fails its test at set-up is masked and released, each register read back. A register that does not read back is named in the log.
+- Either way the PHY is polled every second until it is set up again.
+- The driver never clears the pin's output enable: held low, an input would power the PHY down.
 - `dp83867.int_poll=0` at boot leaves the pin unused ([switching it off](docs/link-policy.md#switching-it-off)).
 - The cap's PHY refuses Wake-on-LAN: its interrupt register is the pin's.
 - `gpioget` can no longer read the cap's INT pin (P1.06): the PHY driver holds the line.

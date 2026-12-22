@@ -52,10 +52,11 @@
  * (kebag-logic,int-poll-gpios, ethcap patch 0055): it arms the pin for the
  * link events and tests it each time it sets the PHY up.  With the link up
  * it reads E19 every 250 ms, and the PHY over MDIO when the pin is asserted,
- * and every 10 s.  With the link down, a pin that failed its test, or
- * dp83867.int_poll=0 at boot, the PHY is polled every second.  E19 is parked
- * as a plain input (the cap's 2k2 pull-up).  The driver holds the line, so
- * gpioget can no longer read it (docs/link-policy.md, "The INT pin").
+ * after a poll that did not confirm the link, and every 10 s.  With the
+ * link down, a pin that failed its test, or dp83867.int_poll=0 at boot, the
+ * PHY is polled every second.  E19 is parked as a plain input (the cap's 2k2
+ * pull-up).  The driver holds the line, so gpioget can no longer read it
+ * (docs/link-policy.md, "The INT pin").
  *
  * P1.06/P1.08 are MAIN_UART1 RXD/TXD in the stock tree (status "reserved",
  * bootph-pre-ram).  U-Boot still muxes them as UART1 before Linux; Linux then
