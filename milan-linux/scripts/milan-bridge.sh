@@ -84,7 +84,26 @@ PTO=${AVB_PTO_NS:-2000000}
 LEVEL=${AVB_TALKER_LEVEL:-48}
 # 3 ms above the level: four times it would pass the gadget's capture buffer
 LEVEL_MAX=${AVB_TALKER_LEVEL_MAX:-$((LEVEL + 144))}
-INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-500000}
+# <requests> <bInterval>: their IN time in ns, 2^(bInterval - 1) x 125 us
+# each, or nothing for numbers out of range (bInterval 1 to 4)
+in_ns() {
+	case "$1:$2" in [1-9]:[1-4] | [1-9][0-9]:[1-4]) echo "$(($1 * (125000 << ($2 - 1))))" ;; esac
+}
+# the gadget's IN time: the bound gadget's own (configfs, AVB_GADGET_CONFIGFS:
+# the uac2 function of a gadget with a UDC, req_number and p_hs_bint), else
+# as its profile sets it up at boot (AVB_GADGET_ENV: TDM8_REQ_NUMBER and
+# TDM8_HS_BINT); empty with neither
+GADGET_IN_NS=
+for f in "${AVB_GADGET_CONFIGFS:-/sys/kernel/config/usb_gadget}"/*/functions/uac2.*; do
+	[ -r "$f/req_number" ] && [ -n "$(cat "${f%/functions/*}/UDC" 2> /dev/null)" ] || continue
+	GADGET_IN_NS=$(in_ns "$(cat "$f/req_number" 2> /dev/null)" "$(cat "$f/p_hs_bint" 2> /dev/null || echo 1)")
+	break
+done
+[ -n "$GADGET_IN_NS" ] || GADGET_IN_NS=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] &&
+	. "$AVB_GADGET_ENV" && in_ns "${TDM8_REQ_NUMBER:-}" "${TDM8_HS_BINT:-}"; } 2> /dev/null | tail -n 1)
+# milan-mediad -R: AVB_USB_IN_FLIGHT_NS, or the gadget's own when it is empty
+# (6 x 125 us without a profile, as uac2-milan.env ships)
+INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-750000}}
 SRP=${AVB_SRP_DOMAIN:-msrp}
 VERSION_FILE=${AVB_VERSION_FILE:-/etc/bsp-version}
 SERIAL=${TDM8_SERIAL:-}
@@ -302,6 +321,12 @@ start() {
 				export AVB_LOOP_PREFETCH_MIN_US
 			fi
 		fi
+	fi
+	# a -R that is not the gadget's IN time puts every frame at another time
+	# at the USB host than playout_usb_latency_ns says: said, and kept
+	if [ -n "$GADGET_IN_NS" ] && [ "$INFLIGHT" != "$GADGET_IN_NS" ]; then
+		echo "milan-bridge: AVB_USB_IN_FLIGHT_NS $INFLIGHT is not the gadget's IN time $GADGET_IN_NS" \
+			"(its IN requests x their interval): playout_usb_latency_ns is off by the difference" >&2
 	fi
 	jack=
 	if [ -n "$JACK_PCM" ]; then

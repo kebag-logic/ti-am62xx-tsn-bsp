@@ -72,7 +72,7 @@
 #   came in, frees what went out and wakes the transmit queue, work the
 #   controller's interrupt thread did itself before, so that its softirqs (the
 #   qdisc, NCM's wrap, TCP's transmit) ran on the controller's CPU while the
-#   audio's 500 us of IN requests waited behind them. Exit 1 on a kernel
+#   audio's IN requests (then 4, 500 us) waited behind them. Exit 1 on a kernel
 #   without the poll. S99usb_gadgets (early, from S06usb_gadgets) runs pin
 #   again once the gadget is up.
 #   The poll's thread and that CPU's backlog thread (backlog_napi/<cpu>, where
