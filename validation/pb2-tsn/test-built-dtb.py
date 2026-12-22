@@ -27,11 +27,13 @@ cpsw = '/bus@f0000/ethernet@8000000'
 # strict TX DMA priority at probe: dropping a property or widening the channels fails
 strict = ['ti,tx-dma-strict-priority', 'ti,host-port-fixed-priority', 'ti,tx-dma-channels', 'tx-dma-channels=8',
           'ti,dma-bus-priority-levels', 'ti,rx-dma-bus-priority', 'rx-dma-bus-priority=0']
-# the security accelerator enabled again: a packet DMA TX channel in class A's bin
-# the MDC pad back at nominal drive (docs/link-policy.md, "MDIO timing at the pins")
+# the MDC pad (docs/link-policy.md, "The MDC pad's drive strength"): back at nominal drive; given twice, slow then
+# nominal (the last entry wins); the MDIO node and its pin group without the phandle that links them
 mdio_pins = '/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins'
-variants = [None, 'eee-broken-100tx', 'eee-broken-1000t', 'compatible', 'wrong-node'] + strict + ['crypto-okay',
-                                                                                               'mdc-nominal']
+mdc = ['mdc-nominal', 'mdc-twice', 'mdc-no-phandle']
+variants = [None, 'eee-broken-100tx', 'eee-broken-1000t', 'compatible', 'wrong-node'] + strict
+# the security accelerator enabled again: a packet DMA TX channel in class A's bin
+variants += ['crypto-okay'] + mdc
 for missing in variants:
     case = work / (missing or 'good').replace(',', '-')
     case.mkdir()
@@ -43,6 +45,12 @@ for missing in variants:
     elif missing == 'mdc-nominal':
         subprocess.run(['fdtput', '-t', 'x', str(dtb), mdio_pins, 'pinctrl-single,pins',
                         '160', '10000', '15c', '54000', '1b0', '10007'], check=True)
+    elif missing == 'mdc-twice':
+        subprocess.run(['fdtput', '-t', 'x', str(dtb), mdio_pins, 'pinctrl-single,pins',
+                        '160', '90000', '15c', '54000', '160', '10000', '1b0', '10007'], check=True)
+    elif missing == 'mdc-no-phandle':
+        subprocess.run(['fdtput', '-d', str(dtb), cpsw + '/mdio@f00', 'pinctrl-0'], check=True)
+        subprocess.run(['fdtput', '-d', str(dtb), mdio_pins, 'phandle'], check=True)
     elif missing == 'crypto-okay':
         subprocess.run(['fdtput', '-t', 's', str(dtb), '/bus@f0000/crypto@40900000', 'status', 'okay'], check=True)
     elif missing == 'rx-dma-bus-priority=0':
