@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the cap's MDC pad check.
+"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the cap's MDC pad and INT pin checks.
 
 Usage: python3 validation/pb2-tsn/test-linkpol-dt.py WORKDIR
 Fixtures are retained in WORKDIR for inspection.
@@ -19,6 +19,9 @@ phy.mkdir(parents=True)
 for prop in ('eee-broken-100tx', 'eee-broken-1000t'):
     (phy / prop).touch()
 (phy / 'compatible').write_bytes(b'ethernet-phy-id2000.a231\0')
+(phy / 'kebag-logic,int-poll-gpios').write_bytes(struct.pack('>3I', 0x23, 13, 1))
+(work / 'sys/firmware/devicetree/base/bus/gpio@601000').mkdir(parents=True)
+(work / 'sys/firmware/devicetree/base/bus/gpio@601000/phandle').write_bytes(struct.pack('>I', 0x23))
 (work / 'proc').mkdir()
 (work / 'proc/device-tree').symlink_to('../sys/firmware/devicetree/base')
 (work / 'bin').mkdir()
@@ -60,7 +63,7 @@ def run(mdc, value):
     result = subprocess.run(['sh', check], env=dict(env, LINKPOL_DT=str(work / 'proc/device-tree'),
                                                      DEVMEM_VALUE=value, DEVMEM_CALLS=str(calls)),
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    lines = [line for line in result.stdout.splitlines() if ' 4. ' in line]
+    lines = [line for line in result.stdout.splitlines() if ' 4. ' in line or ' 5. ' in line]
     print('\n'.join(lines))
     reads = calls.read_text().split('\n')[:-1]
     assert all(r == '0x000f4160 32' for r in reads), f'devmem called other than as a read of the pad: {reads}'
@@ -68,8 +71,8 @@ def run(mdc, value):
 
 
 rc, lines, reads = run(0x90000, '0x00090000')
-assert rc == 0 and len(lines) == 2 and all(line.startswith('PASS 4.') for line in lines) and reads, lines
-print('PASS cap: MDC slow in the device tree and in the pad register')
+assert rc == 0 and [line[:7] for line in lines] == ['PASS 4.', 'PASS 4.', 'PASS 5.'] and reads, lines
+print('PASS cap: MDC slow in the device tree and in the pad register; the INT pin\'s line named')
 for mdc, value, what in [(0x10000, '0x00090000', 'nominal drive in the device tree'),
                          (None, '0x00090000', 'no MDC entry in the device tree'),
                          (0x90000, '0x00010000', 'the pad register at nominal drive'),
@@ -78,6 +81,32 @@ for mdc, value, what in [(0x10000, '0x00090000', 'nominal drive in the device tr
     rc, lines, reads = run(mdc, value)
     assert rc == 1 and sum(line.startswith('FAIL 4.') for line in lines) == 1, (what, lines)
     print('PASS cap rejected:', what)
+for value, what in ((None, 'missing'), (struct.pack('>3I', 0x23, 14, 1), 'GPIO 14'),
+                    (struct.pack('>3I', 0x23, 13, 0), 'active high'), (struct.pack('>2I', 0x23, 13), 'two cells'),
+                    (struct.pack('>3I', 0, 13, 1), 'phandle 0'), (struct.pack('>3I', 0x24, 13, 1), 'another phandle')):
+    (phy / 'kebag-logic,int-poll-gpios').unlink(missing_ok=True)
+    if value is not None:
+        (phy / 'kebag-logic,int-poll-gpios').write_bytes(value)
+    rc, lines, reads = run(0x90000, '0x00090000')
+    assert rc == 1 and sum(line.startswith('FAIL 5.') for line in lines) == 1, (what, lines)
+    print('PASS cap rejected: kebag-logic,int-poll-gpios', what)
+(phy / 'kebag-logic,int-poll-gpios').write_bytes(struct.pack('>3I', 0x23, 13, 1))
+for prop, value, why in (('interrupts-extended', struct.pack('>3I', 0x23, 13, 2),
+                          'the PHY would not be polled, the pin not read'),
+                         ('interrupts', struct.pack('>I', 13), 'the PHY would not be polled, the pin not read'),
+                         ('ti,int-pwdn-output', b'', 'a shared line, the pin not read')):
+    (phy / prop).write_bytes(value)
+    rc, lines, reads = run(0x90000, '0x00090000')
+    (phy / prop).unlink()
+    assert rc == 1 and [line for line in lines if line.startswith('FAIL')] == \
+        [f'FAIL 5. /bus/ethernet/mdio/ethernet-phy@0 has {prop}: {why}'], (prop, lines)
+    print('PASS cap rejected: the PHY with', prop)
+gp = work / 'sys/firmware/devicetree/base/bus/gpio@601000/phandle'
+gp.unlink()
+rc, lines, reads = run(0x90000, '0x00090000')
+gp.write_bytes(struct.pack('>I', 0x23))
+assert rc == 1 and any(line.startswith('FAIL 5. no phandle for gpio@601000') for line in lines), lines
+print('PASS cap rejected: no phandle for gpio@601000')
 # the SK: no cap pin group, nothing read
 (group / 'pinctrl-single,pins').unlink()
 group.rmdir()
@@ -85,5 +114,6 @@ calls.write_text('')
 result = subprocess.run(['sh', check], env=dict(env, LINKPOL_DT=str(work / 'proc/device-tree'),
                                                  DEVMEM_VALUE='0x00010000', DEVMEM_CALLS=str(calls)),
                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-assert result.returncode == 0 and 'SKIP 4.' in result.stdout and not calls.read_text(), result.stdout
-print('PASS no cap: check 4 skipped, the pad not read')
+assert result.returncode == 0 and 'SKIP 4.' in result.stdout and 'SKIP 5.' in result.stdout and \
+       not calls.read_text(), result.stdout
+print('PASS no cap: checks 4 and 5 skipped, the pad not read')
