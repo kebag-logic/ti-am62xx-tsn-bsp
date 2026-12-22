@@ -258,9 +258,80 @@ Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times t
 
 Each wrong read is logged with both values and the read's time. MDC runs 64 periods per read, so 64 divided by `mdio_read_ns_min` bounds its average rate.
 
-If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing. A probe on MDC at the PHY, under load, comes next.
+If `mdio_check_bit_late` keeps rising with 0051, the extra edges come from the MDC line itself, not from software timing.
+
+It did. The next section shows the pad change that removed them on the bench.
 
 `validation/pb2-tsn/test-mdio-manual-timing.py` runs the kernel's MDIO code against a model of posted writes and of a PHY, with and without 0051.
+
+### The MDC pad's drive strength
+
+The Ethernet Cap's device tree sets the MDC pad (ball AD24, pad 0x160) to slow drive. The pad word is 0x00090000: the kernel's `PIN_OUTPUT | PIN_DRIVE_STRENGTH_SLOW`.
+
+The drive strength field is bits 20:19: 0 nominal, 1 slow, 2 fast. The impedance of each code on this pad is not in any document here.
+
+The SK-AM62B-P1 keeps nominal drive. Its MDIO bus is the board's own, with another layout, and was not measured.
+
+#### The measurement
+
+The bench used a PocketBeagle 2 with the cap, under the soak load, at 1.25 GHz and a maximum zone near 84 C.
+
+A reader asked for PHYIDR2 200 times a second, for 900 s per arm. Nominal and slow arms alternated, on the same image.
+
+A slow or fast arm wrote the MDC pad register by hand after boot and set it back after the arm. A nominal arm changed nothing.
+
+| Arms | MDC pad | Wrong reads | Per million |
+|---|---|---|---|
+| Nominal, three | 0x00010000 | 485 in 540000 | 898 |
+| Slow, three | 0x00090000 | 0 in 540000 | 0 |
+| Fast, one (another image, own baseline 1028) | 0x00110000 | 257 in 180000 | 1428 |
+
+At nominal drive, the wrong reads were of three kinds:
+
+- one bit late: the PHY one MDC edge ahead;
+- 0xffff: the frame not taken;
+- another register's value: mostly BMSR one bit late, read for PHYIDR2. Registers 1 and 3 are one address bit apart.
+
+Slow drive removed all three kinds.
+
+If slow drive changed nothing, each wrong read would be as likely to fall in a slow arm as in a nominal one.
+
+Taking the reads as independent, the chance that all 485 fell in nominal arms is 2^-485, about 1e-146.
+
+Fast drive was worse overall, by 1.39 times. It gave fewer late bits, but more 0xffff and more wrong registers.
+
+An MDIO pull-up gave 656 per million, and the partner balls' output disable 617. No nominal arm followed them, so drift cannot be told from an effect: no clear effect.
+
+Then the soak ran one hour with slow drive set the whole time, against a soak at nominal drive on the same set-up:
+
+| Over the soak | Slow, 60 min | Nominal, 22.5 min |
+|---|---|---|
+| `mdio_check` wrong reads | 0 in 3722 | 1 in 1320 |
+| `mdio_invalid_bmcr_seen` | 0 | 2 |
+| PHYSTS and RECR sampled 10 times a second, wrong | 0 in 36401 | 10 in 13916 (719 per million) |
+| `mdio_wedge_resets`, link drops | 0, 0 | 0, 0 |
+
+#### The reading
+
+The MDC net has no termination. It runs through two SoC balls, the header and the cap.
+
+A fast edge can ring back through the PHY's input threshold. The PHY then counts a second rising edge, and every later bit of the frame moves by one.
+
+One extra edge explains all three kinds. In the data phase it gives a late bit. In the address phase it gives another register. Elsewhere it breaks the frame.
+
+A slower edge rings less. Fast drive rings more, which fits its higher count.
+
+No scope trace shows the ring-back. The reading fits every count, but a probe on MDC at the PHY would prove it.
+
+Whether an extra edge caused the PHY that stopped answering is not known. The reset in [a PHY that stops answering](#a-phy-that-stops-answering) stays.
+
+#### Checking it
+
+- At build: `res/tdm8-pb2/check-ethcap-dtb.sh` refuses a cap DTB whose MDC pad is not 0x00090000.
+- On the board: `validation/pb2-tsn/board-linkpol-check.sh`, check 4, reads the pad register with `devmem 0x000f4160 32`. It must read 0x00090000.
+- The mdio_check counters above should stay at or near 0 under load.
+
+Every bench arm and the soak wrote the pad by hand after boot. On a board booted with this device tree, check 4 shows that the tree set it.
 
 ## A PHY that stops answering
 
