@@ -61,9 +61,10 @@ def run(ntx,env_file,rx,tx,be):
  (d/'napi').write_text('#!/bin/sh\n'+''.join(f'echo rx {q} napi {500+q} pid {100+q}\n' for q in range(8))
   +''.join(f'echo tx {q} napi {600+q} pid {last-q}\n' for q in range(ntx)))
  (d/'napi').chmod(0o755)
- # the profile, then no control relay: eth0 alone, no gadget in this fixture,
- # so no relay to read back (a profile setting would override the environment)
- (d/'avb.env').write_text(Path(env_file).read_text()+'\nAVB_CONTROL_RELAY=no\n')
+ # the profile, then no control relay and the USB priority opted out: eth0
+ # alone, no gadget in this fixture, so neither a relay nor USB controller
+ # threads to read back (a profile setting would override the environment)
+ (d/'avb.env').write_text(Path(env_file).read_text()+'\nAVB_CONTROL_RELAY=no\nAVB_USB_IRQ_PRIO=0\n')
  env=dict(os.environ,AVB_ENV=str(d/'avb.env'),AVB_PROC=str(d/'proc'),AVB_SYSFS=str(d/'sys'),
   AVB_CHRT=str(d/'chrt'),AVB_TASKSET=str(d/'taskset'),AVB_RENICE=str(d/'renice'),AVB_LOGGER='/bin/true',
   AVB_NAPI_LIST=str(d/'napi'),AVB_SLEEP='/bin/true')

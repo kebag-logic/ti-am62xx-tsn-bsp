@@ -52,7 +52,31 @@ CPU service priorities:
 - The usb0 relay threads stay at SCHED_FIFO 20 (`AVB_RELAY_PRIO`).
 - Every class's NAPI threads on CPU 0 have priorities no other class has.
 - With the loops, class A's two RX threads share 68.
-- The media application uses 70/69; USB controller interrupts use 62.
+- The media application uses 70/69.
+- The USB device controller's interrupt threads use 62 and 61 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
+  - They are outside the traffic classes above. The threaded half completes every USB request at one priority: the audio IN refill, the audio OUT, and NCM's best-effort transfers.
+  - The gadget's network transmit takes the controller's lock from CPU 0. Priority inheritance lends that holder the waiting thread's priority until it releases the lock.
+  - At 62 and 61, as 4.0.3 ships them, that is above `flexptpd` (60, gPTP's daemon) and MRP's threads.
+  - It is under gPTP's NAPI threads (64, 66) and class A (68).
+  - So best-effort work on CPU 0 can run ahead of `flexptpd` while it holds the lock: an exception to the order above, for the length of that hold.
+  - The lock is released around each completion callback and taken again to queue the next request.
+  - How long a CPU 0 holder keeps it is not measured, and no bound is claimed.
+  - NCM sends at most one transfer each way at a time, within 50 Mbit/s each way.
+  - That limits the transfers per second, not the CPU time or the lock wait.
+- `avb-irq.sh usbprio` accepts a threaded half at most the primary, and a primary below the playout.
+  - The pair must also be 62 and 61, or have a threaded half above 66, over gPTP's NAPI threads.
+  - `AVB_USB_IRQ_PRIO_S` empty, as shipped, is one below the primary: `AVB_USB_IRQ_PRIO=68` alone gives 68 and 67.
+  - 68 and 67 are the other pair. A holder that borrows them also runs ahead of gPTP's NAPI threads.
+  - A lower `AVB_MEDIAD_PRIO` refuses 62 and 61 too, once the playout would not be above them. With 0, every pair is refused.
+  - `AVB_USB_IRQ_PRIO=0` keeps the kernel's priorities. This opt-out is recorded as `kernel`.
+  - At 71 and 70, above the playout, the empty USB packets stopped on the board.
+  - But the playout then ran short about every 3 s, about 100 ms of silence each time.
+- The USB result never stops the AVB stack, holds the port down or withholds the boot's good mark: a timing property is not worth the port.
+  - It is recorded in `/run/avb/usbprio`: `set`, `kernel`, `deferred` (no gadget yet), `missing` (usb0 up, no controller interrupt) or `refused`.
+  - `missing` and `refused` are said on the console and in the system log (`daemon.err`), and `usbprio` exits 1. `pin` exits as the control relay decides.
+  - `refused` covers a refused pair, a missing thread, another policy or priority, the interrupt off CPU 1, or a thread still allowed elsewhere after 1 s.
+  - `avb-irq.sh readback` prints a `usb` row per thread, judges them the same way, and exits 1 on anything but `set` (or the opt-out).
+  - Qualification gates read both on every board with the gadget.
 
 ### The two loops
 

@@ -23,13 +23,33 @@
 # usbprio
 #   The USB device controller's interrupt threads (AVB_USB_IRQ_PRIO_MATCH,
 #   dwc3) at SCHED_FIFO AVB_USB_IRQ_PRIO (62), its threaded half
-#   (irq/<n>-s-<name>) one below. Each takes the controller's lock for every
-#   event, and the gadget's network transmit (usb0: ssh from the host) takes
-#   it too, from CPU 0. Priority inheritance lends a holder only the waiter's
-#   priority: at the kernel's 50 a holder on CPU 0 stayed behind eth0's NAPI
-#   threads (59) and flexptpd (60) while the isochronous audio requests ran
-#   out. 62 lifts it above them and stays below the playout (69) beside the
-#   controller on AVB_USB_IRQ_CPU. 0 leaves the kernel's priorities.
+#   (irq/<n>-s-<name>) at AVB_USB_IRQ_PRIO_S (empty: one below). Each takes
+#   the controller's lock for every event, and the gadget's network transmit
+#   (usb0: ssh from the host) takes it too, from CPU 0. Priority inheritance
+#   lends a holder only the waiter's priority: at the kernel's 50 a holder on
+#   CPU 0 stayed behind eth0's NAPI threads (59) and flexptpd (60) while the
+#   isochronous audio requests ran out. 62 lifts it above them and stays
+#   below the playout (one below AVB_MEDIAD_PRIO: 69) beside the controller
+#   on AVB_USB_IRQ_CPU.
+#   Accepted: the threaded half at most the primary, the primary below the
+#   playout, and either 62 and 61 or a threaded half above 66 (CPU 0's gPTP
+#   threads are at 64 and 66, so a lock holder lent it runs ahead of them
+#   rather than beside them): 62/61 and 68/67 with the shipped 70. With
+#   AVB_MEDIAD_PRIO=0 (the media threads time-shared) no pair keeps the
+#   playout first, and every pair is refused. AVB_USB_IRQ_PRIO=0 is the
+#   opt-out: the kernel's priorities, recorded "kernel".
+#   Fail-soft: the result never stops the AVB stack. It is judged after the
+#   change, in procfs: each matching interrupt effective on AVB_USB_IRQ_CPU,
+#   exactly one handler and one threaded half, both SCHED_FIFO at their
+#   priorities, and both allowed on AVB_USB_IRQ_CPU alone (a thread takes a
+#   moved interrupt's CPU when it next runs: waited for up to 1 s). The one
+#   final result goes to $RUN/usbprio: "set", "kernel", "deferred" (no
+#   gadget yet: usb0 absent, no interrupt), "missing" (usb0 up, no matching
+#   interrupt) or "refused" (anything else); "missing" and "refused" are said
+#   on the console and in the system log (daemon.err). usbprio exits 1 on
+#   them; pin's exit stays the control relay's. readback judges the same
+#   rows it prints and exits 1 on anything but "set" ("kernel" with the
+#   opt-out).
 #
 # mmcprio
 #   The SD card's interrupt threads (AVB_MMC_IRQ_MATCH, mmc1: the root file
@@ -255,6 +275,16 @@ fi
 USB_NET=${AVB_USB_NET:-usb0}
 USB_NET_CPU=${AVB_USB_NET_CPU:-0}
 USB_PRIO=${AVB_USB_IRQ_PRIO:-62}
+# the threaded half: empty for one below the primary (a primary that is no
+# plain number, a leading zero included, is refused by usbprio, so nothing is
+# computed from it: ash would read 068 as octal and stop the whole script)
+USB_PRIO_S=${AVB_USB_IRQ_PRIO_S:-}
+if [ -z "$USB_PRIO_S" ]; then
+	case "$USB_PRIO" in '' | *[!0-9]* | 0[0-9]*) ;; *) USB_PRIO_S=$((USB_PRIO - 1)) ;; esac
+fi
+# how long usbprio waits, in tenths of a second, for the threads to take the
+# interrupt's CPU
+USB_SETTLE=${AVB_USB_SETTLE_TENTHS:-10}
 USB_PRIO_MATCH=${AVB_USB_IRQ_PRIO_MATCH:-dwc3}
 MMC_CPU=${AVB_MMC_IRQ_CPU:-0}
 MMC_MATCH=${AVB_MMC_IRQ_MATCH:-'^mmc[0-9]+$'}
@@ -997,14 +1027,15 @@ check() { # [seconds]
 }
 
 # the threads of the interrupts matching $1 at SCHED_FIFO $2, a threaded half
-# (irq/<n>-s-<name>) one below; nothing to set before the interrupt exists
-irqprio() { # <pattern> <priority>
+# (irq/<n>-s-<name>) at $3 (default: one below); nothing to set before the
+# interrupt exists
+irqprio() { # <pattern> <priority> [threaded half's priority]
 	rc=0
 	for n in $(irqs "$1" | cut -d' ' -f1); do
 		for p in $(pidof_irq "$n"); do
 			name=$(cat "$PROC/$p/comm")
 			case "$name" in
-			irq/"$n"-s-*) prio=$(($2 - 1)) ;;
+			irq/"$n"-s-*) prio=${3:-$(($2 - 1))} ;;
 			*) prio=$2 ;;
 			esac
 			if $CHRT -f -p "$prio" "$p" > /dev/null; then
@@ -1018,12 +1049,149 @@ irqprio() { # <pattern> <priority>
 	return $rc
 }
 
-# the USB device controller's interrupt threads at USB_PRIO; 0: as they are
-usbprio() {
-	[ "$USB_PRIO" -gt 0 ] || { echo "avb-irq: USB interrupt threads at the kernel's priorities"; return 0; }
-	irqprio "$USB_PRIO_MATCH" "$USB_PRIO"
+# USB_PRIO and USB_PRIO_S accepted (usbprio in the header); otherwise the
+# reason, on stdout, and exit 1
+usb_prio_check() {
+	case ":$USB_PRIO:$USB_PRIO_S:$MEDIAD_PRIO:" in
+	*[!0-9:]* | *::* | *:0[0-9]*) echo "not plain numbers"; return 1 ;;
+	esac
+	[ "$USB_PRIO" -le 99 ] && [ "$USB_PRIO_S" -le 99 ] || { echo "above 99"; return 1; }
+	[ "$MEDIAD_PRIO" -gt 0 ] ||
+		{ echo "the media threads are time-shared (AVB_MEDIAD_PRIO=0): no pair keeps the playout first"; return 1; }
+	[ "$USB_PRIO_S" -le "$USB_PRIO" ] || { echo "the threaded half above the primary"; return 1; }
+	[ "$USB_PRIO" -lt $((MEDIAD_PRIO - 1)) ] ||
+		{ echo "not below the playout's $((MEDIAD_PRIO - 1)) (AVB_MEDIAD_PRIO - 1)"; return 1; }
+	[ "$USB_PRIO" -eq 62 ] && [ "$USB_PRIO_S" -eq 61 ] && return 0
+	[ "$USB_PRIO_S" -gt 66 ] || { echo "neither 62 and 61 nor a threaded half above 66"; return 1; }
 }
 
+# the playout's priority for a message: AVB_MEDIAD_PRIO - 1, or what is wrong
+# with it (never arithmetic on a value that is no plain number)
+playout_prio() {
+	case "$MEDIAD_PRIO" in
+	'' | *[!0-9]* | 0[0-9]*) echo "AVB_MEDIAD_PRIO '$MEDIAD_PRIO' is no plain number" ;;
+	0) echo "none: AVB_MEDIAD_PRIO=0" ;;
+	*) echo "FIFO $((MEDIAD_PRIO - 1))" ;;
+	esac
+}
+
+# <set|kernel|deferred|missing|refused> into $RUN/usbprio, as relay_state does
+usbprio_state() {
+	{ mkdir -p "$RUN" && echo "$1" > "$RUN/usbprio"; } 2>/dev/null ||
+		echo "avb-irq: usbprio: its state ($1) not recorded in $RUN/usbprio" >&2
+}
+
+# a USB priority problem, on the console and in the system log: the AVB stack
+# runs on, so it must not pass unseen
+usb_loud() {
+	echo "avb-irq: WARNING: $*" >&2
+	$LOGGER -t avb-irq -p daemon.err "WARNING: $*" 2>/dev/null
+}
+
+# "<policy> <priority>" of thread $1 as procfs shows it (stat fields 41, 40)
+sched_of() { # <pid>
+	[ -r "$PROC/$1/stat" ] || return 1
+	# shellcheck disable=SC2046 # the stat's fields, numbers after the comm
+	set -- $(sed 's/^.*) //' "$PROC/$1/stat")
+	[ "$#" -ge 39 ] || return 1
+	shift 37
+	echo "$2 $1"
+}
+
+# thread $1's allowed CPUs (status Cpus_allowed_list)
+allowed_of() { # <pid>
+	sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "$PROC/$1/status" 2>/dev/null
+}
+
+# the judgment of the USB controller's threads, as they are now: the state
+# word on stdout, one "usbprio: ..." line per problem on stderr. With
+# [settle], waits up to USB_SETTLE tenths for the allowed lists.
+usb_judge() { # [settle]
+	n_irq=$(irqs "$USB_PRIO_MATCH" | cut -d' ' -f1)
+	if [ -z "$n_irq" ]; then
+		if [ -d "$SYS/class/net/$USB_NET" ]; then
+			echo "usbprio: $USB_NET is up but no interrupt matches '$USB_PRIO_MATCH'" >&2
+			echo missing
+		else
+			echo deferred
+		fi
+		return
+	fi
+	tries=0
+	while :; do
+		jrc=0 late=0
+		problems=
+		for n in $n_irq; do
+			eff=$(cat "$PROC/irq/$n/effective_affinity_list" 2>/dev/null) ||
+				eff=$(cat "$PROC/irq/$n/smp_affinity_list" 2>/dev/null) || eff=missing
+			[ "$eff" = "$USB_CPU" ] || { problems="$problems
+usbprio: interrupt $n ($USB_PRIO_MATCH) effective on CPU '$eff', not $USB_CPU (AVB_USB_IRQ_CPU)"; jrc=1; }
+			primary=0 threaded=0
+			for p in $(pidof_irq "$n"); do
+				comm_of "$PROC/$p/comm"
+				case "$name" in
+				irq/"$n"-s-*) want=$USB_PRIO_S threaded=$((threaded + 1)) ;;
+				*) want=$USB_PRIO primary=$((primary + 1)) ;;
+				esac
+				got=$(sched_of "$p") || got=unreadable
+				[ "$got" = "1 $want" ] || { problems="$problems
+usbprio: $name (pid $p) reads back policy/priority '$got', not SCHED_FIFO $want"; jrc=1; }
+				cpus=$(allowed_of "$p")
+				[ "$cpus" = "$USB_CPU" ] || { problems="$problems
+usbprio: $name (pid $p) allowed on CPUs '${cpus:-unreadable}', not $USB_CPU alone"; jrc=1; late=1; }
+			done
+			[ "$primary" -eq 1 ] || { problems="$problems
+usbprio: interrupt $n has $primary handler threads (irq/$n-*), not 1"; jrc=1; }
+			[ "$threaded" -eq 1 ] || { problems="$problems
+usbprio: interrupt $n has $threaded threaded halves (irq/$n-s-*), not 1"; jrc=1; }
+		done
+		# only an allowed list can still change on its own
+		[ "$jrc" -ne 0 ] && [ "$late" -eq 1 ] && [ -n "${1:-}" ] && [ "$tries" -lt "$USB_SETTLE" ] || break
+		tries=$((tries + 1))
+		$SLEEP 0.1
+	done
+	if [ "$jrc" -eq 0 ]; then
+		echo set
+	else
+		printf '%s\n' "$problems" | sed '/^$/d' >&2
+		echo refused
+	fi
+}
+
+# the USB device controller's interrupt threads at USB_PRIO and USB_PRIO_S,
+# then judged (usb_judge); 0: as they are. One final record in $RUN/usbprio;
+# "missing" and "refused" said loudly. Exit 1 on them.
+usbprio() {
+	if [ "$USB_PRIO" = 0 ]; then
+		echo "avb-irq: USB interrupt threads at the kernel's priorities (AVB_USB_IRQ_PRIO=0)"
+		usbprio_state kernel
+		return 0
+	fi
+	if ! why=$(usb_prio_check); then
+		usb_loud "USB controller threads: AVB_USB_IRQ_PRIO '$USB_PRIO' and AVB_USB_IRQ_PRIO_S '$USB_PRIO_S'" \
+			"refused ($why), the threads left as they are; accepted: a threaded half at most the primary," \
+			"a primary below the playout ($(playout_prio)), and 62 and 61 or a threaded half above 66;" \
+			"the AVB stack runs on"
+		usbprio_state refused
+		return 1
+	fi
+	if [ -n "$(irqs "$USB_PRIO_MATCH")" ]; then
+		irqprio "$USB_PRIO_MATCH" "$USB_PRIO" "$USB_PRIO_S" > /dev/null 2>&1
+	fi
+	out=$(usb_judge settle 2>&1)
+	verdict=$(printf '%s\n' "$out" | tail -n 1)
+	why=$(printf '%s\n' "$out" | sed '$d')
+	usbprio_state "$verdict"
+	case "$verdict" in
+	set) echo "avb-irq: USB controller threads at SCHED_FIFO $USB_PRIO and $USB_PRIO_S on CPU $USB_CPU: set" ;;
+	deferred) echo "avb-irq: usbprio: no gadget yet ($USB_NET absent, no interrupt matches '$USB_PRIO_MATCH'): deferred" ;;
+	*)
+		usb_loud "USB controller threads $verdict: $(printf '%s' "$why" | tr '\n' ';')" \
+			"(avb-irq.sh readback); the AVB stack runs on"
+		return 1
+		;;
+	esac
+}
 # the SD card's interrupt threads at MMC_PRIO; 0: as they are
 mmcprio() {
 	[ "$MMC_PRIO" -gt 0 ] || { echo "avb-irq: SD card interrupt threads at the kernel's priorities"; return 0; }
@@ -1290,8 +1458,14 @@ status() {
 # missing unless AVB_CONTROL_RELAY is not yes); then the layout (plan) and
 # the priorities the rows show, with flexptpd's when it runs, in the owner's
 # order (measured_order). milan-napi is asked once, and the rows judged are
-# the rows printed. Each problem is an "unresolved: ..." line after the rows.
-# Exit 1 on any.
+# the rows printed. Then a "usb" row for each of the USB device controller's
+# interrupt threads, and a second read of them judged as usbprio judges them
+# (without its wait; a chrt between the two reads can make them differ): the
+# pair accepted, the interrupt present and effective on AVB_USB_IRQ_CPU, one
+# handler and one threaded half at their priorities, both allowed there
+# alone. Anything but "set" is unresolved, "deferred" (no gadget) too; with
+# AVB_USB_IRQ_PRIO=0 a "usb opt-out" line instead. Each problem is an
+# "unresolved: ..." line after the rows. Exit 1 on any.
 readback() {
 	irqs 'ethernet-(rx|tx)[0-7]$' | while read -r n name; do
 		requested=$(cat "$PROC/irq/$n/smp_affinity_list" 2>/dev/null || echo missing)
@@ -1365,6 +1539,27 @@ no backlog_napi/$USB_NET_CPU thread: where $USB_NET's frames are steered"
 		problems="$problems
 no $USB_NET: the control relay's gadget is not up (AVB_CONTROL_RELAY=yes)"
 	fi
+	# the USB device controller's threads, as usbprio judges them: a "usb"
+	# row each, then the judgment of those rows; anything but "set" is
+	# unresolved ("kernel" with the AVB_USB_IRQ_PRIO=0 opt-out)
+	for n in $(irqs "$USB_PRIO_MATCH" | cut -d' ' -f1); do
+		for p in $(pidof_irq "$n"); do
+			comm_of "$PROC/$p/comm"
+			thread_row usb "$name" "$p" || echo "usb $name pid $p unreadable"
+		done
+	done
+	if [ "$USB_PRIO" = 0 ]; then
+		echo "usb opt-out: AVB_USB_IRQ_PRIO=0, the kernel's priorities"
+	elif ! why=$(usb_prio_check); then
+		problems="$problems
+usbprio: AVB_USB_IRQ_PRIO '$USB_PRIO' and AVB_USB_IRQ_PRIO_S '$USB_PRIO_S' refused ($why)"
+	else
+		out=$(usb_judge 2>&1)
+		verdict=$(printf '%s\n' "$out" | tail -n 1)
+		[ "$verdict" = set ] || problems="$problems
+$(printf '%s\n' "$out" | sed '$d')
+usbprio: $verdict"
+	fi
 	problems=$(printf '%s\n' "$problems" | sed '/^$/d')
 	if [ -n "$problems" ]; then
 		printf '%s\n' "$problems" | sed 's/^/unresolved: /'
@@ -1418,7 +1613,8 @@ pin)
 	pin "$MATCH" "$CPU"
 	pin "$USB_MATCH" "$USB_CPU"
 	pin "$MMC_MATCH" "$MMC_CPU"
-	usbprio
+	# fail-soft: a USB priority problem is said and recorded, never pin's exit
+	usbprio || :
 	mmcprio
 	# the control relay's placement decides pin's exit (S95avb stops on it)
 	usbnet
