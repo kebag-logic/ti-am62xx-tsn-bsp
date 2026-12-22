@@ -89,6 +89,17 @@
  * starting value is 1.75 ns, which with the routing comes to ~1.85 ns of RX
  * skew.  Tune in 0.25 ns steps (DP83867_RGMIIDCTL_*) if the 1000 Mb/s link
  * shows errors.
+ *
+ * MDC drive strength
+ * ------------------
+ * MDC (AD24) is set to slow drive, pad word 0x00090000 (DRV_STR, bits 20:19,
+ * = 1).  The MDC net has no termination and runs through two SoC balls, the
+ * header and the cap.  At nominal drive, under load and at ~84 C, about 900
+ * in a million PHYIDR2 reads came back wrong on the bench: one bit late, all
+ * ones, or another register's value.  Slow drive gave none in 180000 reads,
+ * and fast drive gave more than nominal.  That fits ring-back on the MDC edge,
+ * seen by the PHY as one MDC edge too many.  No scope trace shows it
+ * (docs/link-policy.md, "MDIO timing at the pins").
  */
 
 #include <dt-bindings/net/ti-dp83867.h>
@@ -176,7 +187,8 @@
 
 	main_mdio0_ethcap_pins_default: main-mdio0-ethcap-default-pins {
 		pinctrl-single,pins = <
-			AM62X_IOPAD(0x0160, PIN_OUTPUT, 0) /* (AD24) MDIO0_MDC   P2.01 */
+			/* (AD24) MDIO0_MDC P2.01, slow drive (see the header) */
+			AM62X_IOPAD(0x0160, PIN_OUTPUT | PIN_DRIVE_STRENGTH_SLOW, 0)
 			AM62X_IOPAD(0x015c, PIN_INPUT, 0)  /* (AB22) MDIO0_MDIO  P2.03 */
 			AM62X_IOPAD(0x01b0, PIN_OUTPUT, 7) /* (A20)  GPIO1_14    P1.08, PHY RESET_N */
 		>;
