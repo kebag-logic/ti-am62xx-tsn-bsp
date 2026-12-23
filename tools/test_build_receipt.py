@@ -47,6 +47,17 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(receipt.images(self.dir, "1.0.2"),
                          {"bosphorus-1.0.2.raucb": EMPTY_SHA256, "sd/sdcard-1.0.2.img": EMPTY_SHA256})
 
+    def test_named_artifacts_are_recorded_whatever_their_names(self):
+        files(self.dir, "bosphorus-1.0.2.raucb", "BOOT.BIN", "sd/rootfs.tar.gz")
+        self.assertEqual(receipt.images(self.dir, "1.0.2", ["BOOT.BIN", "sd/rootfs.tar.gz"]),
+                         {"BOOT.BIN": EMPTY_SHA256, "sd/rootfs.tar.gz": EMPTY_SHA256})
+
+    def test_a_missing_unversioned_artifact_stops_the_receipt(self):
+        # the version filter alone would not see it is gone
+        files(self.dir, "bosphorus-1.0.2.raucb")
+        with mock.patch("sys.stderr"), self.assertRaisesRegex(SystemExit, "no BOOT.BIN in"):
+            receipt.images(self.dir, "1.0.2", ["bosphorus-1.0.2.raucb", "BOOT.BIN"])
+
     def test_release_records_its_output_folder_and_checkouts(self):
         out = self.dir / "release" / "buildroot-x"
         out.mkdir(parents=True)
@@ -83,18 +94,15 @@ class ReceiptTests(unittest.TestCase):
 
     def test_a_tree_without_git_stops_the_receipt(self):
         files(self.dir, "images/x-1.img")
-        with mock.patch.object(receipt, "ROOT", self.dir), \
-                mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}), \
-                self.assertRaises(SystemExit):
-            receipt.receipt("1", self.dir / "images", self.dir, self.dir, [])
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}), self.assertRaises(SystemExit):
+            receipt.receipt("1", self.dir / "images", self.dir, self.dir, [], root=self.dir)
 
     def test_untracked_files_are_changes(self):
         repository(self.dir)
         files(self.dir, "overlay/etc/new", "images/x-1.img")
         (self.dir / ".gitignore").write_text("images/\n")
-        with mock.patch.object(receipt, "ROOT", self.dir), \
-                mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}):
-            content = receipt.receipt("1", self.dir / "images", self.dir / "br", self.dir, [])
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}):
+            content = receipt.receipt("1", self.dir / "images", self.dir / "br", self.dir, [], root=self.dir)
         self.assertEqual(content["bsp"]["changes"], ["?? .gitignore", "?? overlay/"])
         self.assertEqual(content["images"], {"x-1.img": EMPTY_SHA256})
         self.assertNotIn("release", content)
@@ -102,9 +110,8 @@ class ReceiptTests(unittest.TestCase):
         out = self.dir / "release-out"
         files(out, "kl-release-checkouts.json")
         (out / "kl-release-checkouts.json").write_text('{"bsp": {"head": "h"}}')
-        with mock.patch.object(receipt, "ROOT", self.dir), \
-                mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}):
-            content = receipt.receipt("1", self.dir / "images", self.dir / "br", self.dir, [], out)
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}):
+            content = receipt.receipt("1", self.dir / "images", self.dir / "br", self.dir, [], out, root=self.dir)
         self.assertEqual(content["release"], {"output_dir": str(out.resolve()), "checkouts": {"bsp": {"head": "h"}}})
 
     def test_tool_version_tells_missing_from_failing(self):
