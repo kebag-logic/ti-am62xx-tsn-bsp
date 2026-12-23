@@ -53,7 +53,7 @@ The device revision (`bcdDevice`) follows the release. A new release is a new re
 
 A computer may keep the names it read for that device and revision.
 
-> **To be verified on hardware:** whether macOS and Windows read the names again after a bridge reboot alone, or after a new release.
+> **To be verified on hardware:** whether macOS and Windows read the names again after a bridge reboot alone, or after a new release ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
 
 - On Windows, the [cached-descriptor steps](windows-hosts.md#cached-descriptors) remove the cached device, so it is set up again.
 - On Linux, ALSA does not show these names; `lsusb -v -d 1d6b:0104` reads them from the device.
@@ -157,4 +157,4 @@ Retest playback and recording on the iPhone or iPad, then on your other computer
 
 Undo: `env_undo && reboot`, then the first line prints `0`.
 
-> **To be verified on hardware:** the profile on a current iPhone and iPad, and that a computer already paired sees no change.
+> **To be verified on hardware:** the profile on a current iPhone and iPad, and that a computer already paired sees no change ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).

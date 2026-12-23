@@ -111,4 +111,4 @@ Tested on a host:
 | `make -C milan-linux check-sk-jack` | the same on the SK model, without and with the "Jack In" tap |
 | `make -C milan-linux check` | [the AECP test](../../milan-linux/tests/aecp.py): one stream port each way with a dynamic map, the cluster counts and names, `SET_NAME` and `GET_NAME`, the maps, an offset past the last cluster refused |
 
-Not measured on a board: the loopback's CPU on the Cortex-A53, and the delay on real streams.
+> **To be verified on hardware:** the loopback's CPU on the Cortex-A53, and the delay on real streams ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
