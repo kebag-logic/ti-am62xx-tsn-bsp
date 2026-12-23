@@ -15,9 +15,10 @@
 _Static_assert(offsetof(struct milan_media, seq) == offsetof(struct shmblk_hdr, seq) &&
 		       offsetof(struct milan_media, writer_pid) == offsetof(struct shmblk_hdr, writer_pid),
 	       "the media block starts with the shmblk header");
-_Static_assert(offsetof(struct milan_media, mode) == offsetof(struct milan_media, crf_tx_pto_ns) + 4u &&
-		       offsetof(struct milan_media, pad_end) + 1u == sizeof(struct milan_media),
-	       "the mode takes the end's padding: version 11's size and offsets");
+// Version 11's size and last offset, as 4.0.4 has them: the mode takes the end's padding, and changes neither
+_Static_assert(sizeof(struct milan_media) == 2760u && offsetof(struct milan_media, crf_tx_pto_ns) == 2752u &&
+		       offsetof(struct milan_media, mode) == 2756u && offsetof(struct milan_media, pad_end) == 2759u,
+	       "the media block's version 11 layout: another needs a new MILAN_MEDIA_VERSION");
 
 struct milan_media *milan_media_create(const char *name)
 {
