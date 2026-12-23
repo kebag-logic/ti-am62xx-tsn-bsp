@@ -123,7 +123,7 @@ static void put_fixed(struct tm_body *b, int64_t value, unsigned decimals)
 	uint64_t frac = mag % pow10[decimals];
 	put(b, " %s%" PRIu64, value < 0 ? "-" : "", whole);
 	if (frac != 0u) {
-		char digits[16];
+		char digits[21];        // any uint64_t: 20 digits and the end
 		snprintf(digits, sizeof digits, "%0*" PRIu64, (int)decimals, frac);
 		size_t n = strlen(digits);
 		while (n > 0 && digits[n - 1] == '0') {
