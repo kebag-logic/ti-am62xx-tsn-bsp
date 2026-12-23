@@ -121,6 +121,8 @@ def main():
                   "*/random-seed"]
     run("tar", "--numeric-owner", *[f"--exclude={p}" for p in exclusions],
         "-xzf", args.rootfs_tar.resolve(), "-C", slot)
+    # the card's slot as extracted from the bundle: no dashboard stack
+    run(sys.executable, HERE.parents[1] / "tools/check_image_files.py", "tree", slot)
     for required in ["boot/Image.gz", f"boot/{args.dtb}",
                      "etc/rauc/system.conf", "usr/sbin/milan-ctrld"]:
         assert (slot / required).is_file(), required

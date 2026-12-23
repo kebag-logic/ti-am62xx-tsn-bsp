@@ -718,12 +718,8 @@ abcard() {
 	fakeroot -- bash -c '
 		set -e
 		ab_slot_tree "$1/slot" "$2" "$3"
-		if [ -n "$5" ]; then
-			cp -a "$5"/. "$1/slot"/
-			(cd "$5" && find . -mindepth 1) | while read -r f; do
-				chown -h 0:0 "$1/slot/$f"
-			done
-		fi
+		# the overlay, then the dashboard check of the slot as the card holds it
+		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$5"
 		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
 		mke2fs -q -t ext4 -L rootfs.A -d "$1/slot" "$1/rootfs.A.ext4" "${4}M"
 		mke2fs -q -t ext4 -L rootfs.B -d "$1/slot" "$1/rootfs.B.ext4" "${4}M"
@@ -845,13 +841,8 @@ bundle() {
 	fakeroot -- bash -c '
 		set -e -o pipefail
 		ab_slot_tree "$1/slot" "$2" "$3"
-		if [ -n "$4" ]; then
-			cp -a "$4"/. "$1/slot"/
-			# the overlay'"'"'s files belong to root, whoever built them
-			(cd "$4" && find . -mindepth 1) | while read -r f; do
-				chown -h 0:0 "$1/slot/$f"
-			done
-		fi
+		# the overlay, then the dashboard check of the slot as the bundle carries it
+		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$4"
 		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
 		python3 "$HERE/tools/version.py" stamp --target "$1/slot"
 		# reproducible archive: name order, one date (SOURCE_DATE_EPOCH), and

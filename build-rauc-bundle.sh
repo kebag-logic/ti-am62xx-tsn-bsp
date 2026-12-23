@@ -35,6 +35,8 @@ sudo tar -C "$SLOT" -xzf "$ROOTTAR"
 sudo mkdir -p "$SLOT/boot"
 sudo cp "$KIMG" "$SLOT/boot/Image"; sudo cp "$DTB" "$SLOT/boot/$DTB_NAME"
 [ -d "$MODDIR" ] && [ -n "$KREL" ] && sudo mkdir -p "$SLOT/lib/modules/$KREL" && sudo cp -a "$MODDIR"/*/. "$SLOT/lib/modules/$KREL/"
+# the slot as the bundle carries it: no dashboard stack (tools/check_image_files.py)
+sudo python3 "$HERE/tools/check_image_files.py" tree "$SLOT"
 sudo tar -C "$SLOT" -czf "$WORK/content/rootfs.tar.gz" .
 sudo chown "$(id -u):$(id -g)" "$WORK/content/rootfs.tar.gz"
 

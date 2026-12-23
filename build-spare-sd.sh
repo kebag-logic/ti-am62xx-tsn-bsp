@@ -83,6 +83,8 @@ sudo sync; sudo umount "$MB"; rmdir "$MB"
 
 MR=$(mktemp -d); sudo mount "${LOOP}p2" "$MR"
 sudo tar -C "$MR" -xzf "$ROOTTAR"
+# the card's root as written: no dashboard stack (tools/check_image_files.py)
+sudo python3 "$HERE/tools/check_image_files.py" tree "$MR"
 sudo sync; sudo umount "$MR"; rmdir "$MR"
 sudo losetup -d "$LOOP"; trap - EXIT
 

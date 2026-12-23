@@ -22,6 +22,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import check_image_files  # noqa: E402  (the dashboard guard, beside this file)
 # The tools the release recipe takes from PATH: the kernel's, the slot archive's, the cards'.
 HOST_TOOLS = {
     "aarch64-linux-gnu-gcc": ["--version"],
@@ -185,9 +187,24 @@ def release(output):
     return {"output_dir": str(Path(output).resolve()), "checkouts": state}
 
 
+def dashboard_check(images_dir, names, br_host):
+    """check_image_files.py over the assets about to be recorded, bundles opened: the receipt of a release that
+    carries Grafana, Prometheus or nginx is never written."""
+    unsquashfs = Path(br_host) / "bin/unsquashfs"
+    scan = check_image_files.Scan(unsquashfs=str(unsquashfs) if unsquashfs.is_file() else shutil.which("unsquashfs"))
+    for name in names:
+        path = Path(images_dir) / name
+        scan.path_name(name)
+        scan.file(str(path), name, path.stat().st_size)
+    if scan.findings:
+        print("\n".join(scan.findings), file=sys.stderr)
+        sys.exit(f"build-receipt: {len(scan.findings)} release assets fail the dashboard check: no receipt written")
+
+
 def receipt(version, images_dir, br_src, br_host, loader_folders, release_output=None):
     stamp = epoch()
     hashes = images(images_dir, version)
+    dashboard_check(images_dir, hashes, br_host)
     extra = {"release": release(release_output)} if release_output else {}
     return {
         **extra,

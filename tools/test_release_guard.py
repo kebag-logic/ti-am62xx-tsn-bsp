@@ -23,7 +23,8 @@ import release_guard  # noqa: E402
 
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
-COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py')
+COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
+          'tools/check_image_files.py')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -52,6 +53,8 @@ all:
 		else printf '#!/bin/sh\n' > $(O)/host/bin/$$t; chmod +x $(O)/host/bin/$$t; fi; done
 %_defconfig:
 	@echo defconfig >> $(T)/log
+	@mkdir -p $(O)
+	@{ echo BR2_PACKAGE_BUSYBOX=y; cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
 '''
 KERNEL_STEPS = ['config', 'dtb', 'build']
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
@@ -214,7 +217,7 @@ class ReleaseTests(unittest.TestCase):
         outputs = [p for p in self.outputs() if p.name != 'buildroot-used']
         self.assertEqual(len(outputs), 2)
         for out in outputs:
-            self.assertEqual(sorted(p.name for p in out.iterdir()), ['host', 'kl-release-checkouts.json'])
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ['.config', 'host', 'kl-release-checkouts.json'])
 
     def test_a_release_root_inside_a_checkout(self):
         self.refused('is inside the BSP checkout', 0, f'KL_RELEASE_ROOT={self.bsp}/out')
@@ -266,6 +269,14 @@ class ReleaseTests(unittest.TestCase):
         (linux / '.config').unlink()
         run, steps = self.release()
         self.assertEqual(steps, CLEAN, run.stderr)
+
+    def test_a_dashboard_package_in_the_configuration_stops_before_the_build(self):
+        # the configuration Buildroot resolved (a select, a --enable), not only the defconfig's lines
+        (self.t / 'dot-config').write_text('BR2_PACKAGE_NGINX=y\n')
+        run, steps = self.release()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('BR2_PACKAGE_NGINX: names nginx', run.stdout)
+        self.assertEqual(steps, CLEAN[:len(KERNEL_STEPS) + 1], run.stderr)     # the defconfig, never the build
 
     def test_a_kernel_cloned_at_another_commit_stops_before_the_root_file_system(self):
         (self.t / 'kernel-rev').write_text(self.kernel_old)

@@ -27,7 +27,3 @@ chmod 0600 "$TARGET_DIR/root/.ssh/authorized_keys" 2>/dev/null || true
 # The TDM8 kernel's modules; KL_MODDIR=$BSP/.kstage/lib/modules for the plain kernel's.
 STAGE_DIR=$(sh "$BSP/tools/board-conf.sh" myir STAGE_DIR)
 sh "$HERE/../common/install-kernel-modules.sh" "$TARGET_DIR" "$BSP/$STAGE_DIR/lib/modules"
-
-# No dashboard stack in an image: Grafana (AGPL-3.0), Prometheus and nginx
-# run on the USB host only (tools/check_image_files.py).
-python3 "$BSP/tools/check_image_files.py" tree "$TARGET_DIR"
