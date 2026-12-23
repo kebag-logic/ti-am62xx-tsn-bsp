@@ -1,5 +1,7 @@
 # Owner provisioning
 
+**Level: Medium**
+
 Paths below are relative to the persistent partition. It survives A/B updates. Public images contain no deployed configuration or keys.
 
 ## Identity
@@ -30,13 +32,17 @@ AVDECC uses Ethernet frames directly and does not require IP. Ethernet DHCP is t
 
 ## SSH and network
 
-SSH host keys are generated under `etc/ssh` and linked into the active root filesystem. Password login remains available.
+SSH host keys are generated under `etc/ssh` and linked into the active root filesystem. Password login remains available, with keys too: change the password in each slot.
 
 Using the console or mounted SD data partition, create `etc/ssh/authorized_keys` with your public key. Set directory permissions to 0700 and file permissions to 0600.
 
 The image contains no authorized_keys file. Existing private host keys can be provisioned into the same directory before an update.
 
 Put a complete interfaces configuration in `etc/network/interfaces.d/local` to override networking. Put a hostname such as `bosphorus-studio` in `etc/hostname`.
+
+Each boot copies that file over the running slot's `/etc/network/interfaces`. Before the first such boot, save a copy of `/etc/network/interfaces` in each slot.
+
+To undo, removing `etc/network/interfaces.d/local` is not enough: the slot keeps the copy. Restore the saved `/etc/network/interfaces` too, in every slot that booted with it.
 
 `S00hostname` applies that hostname before syslogd starts, so every syslog line carries it from the first boot of a slot.
 

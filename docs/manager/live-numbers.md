@@ -1,5 +1,7 @@
 # The board's live numbers
 
+**Level: Medium**
+
 Six numbers tell you if a board is healthy.
 
 Commands run on the board, logged in as root.
@@ -70,7 +72,7 @@ usb_out_missed=0
 
 | Field | Meaning | Normal |
 |---|---|---|
-| `listener_locked`, `talker_locked`, `crf_locked` | the stream follows its media clock | `1` while streaming |
+| `listener_locked`, `talker_locked`, `crf_locked` | the stream follows its media clock | `1` on a stream that runs; an idle one is not a fault |
 | `listener_seq_mismatch` | packets missing or out of order | does not grow |
 | `listener_stream_interrupted` | the incoming stream paused | does not grow |
 | `listener_underruns`, `talker_underruns` | audio arrived too late to play | does not grow |
@@ -79,6 +81,10 @@ usb_out_missed=0
 | `talker_late`, `talker_late_worst_ns` | with diagnostics on: slots sent over 50 us late, and the worst delay since start, in ns | does not grow; worst under 50 000 |
 
 Streams 1 to 3 use `listener1_`, `listener2_`, `listener3_` prefixes.
+
+Check only the directions that stream. A playback-only setup has idle listeners, and an all-ones reading is not expected then.
+
+A lost AAF clock source keeps the clock reported locked for 5 s. A lost CRF source does not: the host test reads it unlocked after 0.7 s.
 
 Read the numbers twice, a minute apart.
 

@@ -1,5 +1,7 @@
 # SK-AM62B-P1 bring-up checklist
 
+**Level: Developer**
+
 > **NOT validated on SK-AM62B-P1 hardware.** Each command below is from this tree. Expected results come from the shared image and the SK board configuration.
 
 Do the steps in order.
@@ -24,16 +26,16 @@ Log in on `ttyS2`, the XDS110 USB port.
 | # | Invariant or item | Verify with | Expect | Source |
 |---|---|---|---|---|
 | 4 | Image version | `grep VERSION_ID /etc/os-release` | the content of `VERSION` | [`version.py`](../../tools/version.py#L31) |
-| 5 | Four cores up | `nproc` | `4` | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
+| 5 | Four cores up | `cat /sys/devices/system/cpu/online /sys/devices/system/cpu/possible` | `0-3` twice. `nproc` in a login shows 1: logins run on CPU 0 alone | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood), [`avb-cgroup.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-cgroup.sh) |
 | 6 | Strict CPSW tree | `ls /proc/device-tree/bus@f0000/ethernet@8000000/ti,tx-dma-strict-priority` | the file exists | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L33) |
-| 7 | One AVB port | `ls /sys/class/net` | `eth0`, `usb0`, `lo`, no `eth1` | [`0037` port check](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L426) |
+| 7 | One AVB port | `ls /sys/class/net` | `eth0`, `usb0`, `lo`, no `eth1`. The control relay's `cr-*` devices and the AVB VLAN on `eth0` are expected too | [`0037` port check](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L426), [`control-relay.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/control-relay.sh) |
 | 8 | Port admitted | `/usr/sbin/avb-shaper.sh admitted && echo admitted` | `admitted` | [`avb-shaper.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L553) |
 | 9 | Strict order | Copy `check-prio.sh` and `check-q8-regs.awk` together from `validation/pb2-tsn/`, then run `sh check-prio.sh` | every check passes | [`check-prio.sh`](../../validation/pb2-tsn/check-prio.sh), [Traffic priority](../traffic-priority.md#verification) |
 | 10 | CBS on class A only | `tc qdisc show dev eth0` and `/usr/sbin/avb-shaper.sh verify` | one `cbs` qdisc, verify exits 0 | [`avb-shaper.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L553) |
 | 11 | PAUSE and EEE off | `/usr/sbin/avb-link.sh check` | exit 0; exit 3, `PENDING`, means no PHY attached yet | [Link policy](../link-policy.md) |
 | 12 | usb0 cap | `cat /sys/kernel/config/usb_gadget/g/functions/*.usb0/bulk_mbps` | `50` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L339) |
 | 13 | Diagnostics off | `avb-diag enabled; echo $?` | `1` | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag) |
-| 14 | gPTP running | `milan-dp -g` | `port_state=SLAVE`, then `locked=1` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L52) |
+| 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L52) |
 | 15 | Bridge daemons | `/etc/init.d/S95avb status` | interrupts, shaper, gPTP and stack sections, no errors | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L245) |
 | 15a | Identify on LD11 | a Milan controller sets the entity's IDENTIFY control | LD11 blinks until it is cleared or times out, then gets its trigger back. The SK has no identify key: SW5 is the power button, never pressed in this check | [Identify](../../milan-linux/IDENTIFY.md#the-identify-key-per-board-and-the-sk-am62b-p1s-ld11) |
 
@@ -107,7 +109,7 @@ The codec's sample clock is its own 12.288 MHz crystal, not the AVB media clock:
 | Path | a second playout on the board's media clock, two channels; the listener writes the jack's mapped stream channels into it from the same PDUs it plays to USB | [`listener.c`](../../milan-linux/src/listener.c) `routes`, [`playout.h`](../../milan-linux/src/playout.h) |
 | Rate adaptation | the playout's servo, the one that steers the UAC2 gadget's pitch, steers a software rate converter in front of the codec's PCM (32-tap Kaiser-windowed sinc, 256 phases; flat to 0.01 dB up to 18 kHz, -0.24 dB at 20 kHz, residue below -100 dB) | [`asrc.h`](../../milan-linux/src/asrc.h), [`test_asrc.c`](../../milan-linux/tests/test_asrc.c) |
 | Drift | the converter's pitch settles on the crystal's offset from the media clock, up to ±1000 ppm; the servo locks in about 10 s; no sample is dropped or repeated; a presentation error past 1 ms places the playout again (an audible glitch, counted). The codec's path holds frames past its PCM buffer that its delay counts, 1.1 ms on this board: the first measurement after each placement takes them, and as many frames are skipped (`measure_latency`). `milan-mediad` logs it as `jack latency N us measured after placement P`, at most every 10 s | [`playout.c`](../../milan-linux/src/playout.c), [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c) |
-| Latency | a constant 4 ms (`AVB_JACK_QUEUE_NS`, `-q`) after the presentation time, the converter's 16-frame hold included, plus the McASP FIFO and the codec's DAC filters (not measured). The jack is therefore about 2.75 ms behind the USB host's capture (2.5 ms with 8 USB IN requests) and is not sample-aligned with other listeners | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c) |
+| Latency | a constant 4 ms (`AVB_JACK_QUEUE_NS`, `-q`) after the presentation time, the converter's 16-frame hold included, plus the McASP FIFO and the codec's DAC filters (not measured). With the default 8 USB IN requests the jack is therefore about 2.5 ms behind the USB host's capture (4 ms minus 1.5 ms), 2.75 ms with 6, and is not sample-aligned with other listeners | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c) |
 | Mixer | set by `sk-jack-mixer.sh` when the codec's card registers (`82-sk-jack-mixer.rules`), after the driver's -23.5 dB defaults; again at a stack start that finds the card (`AVB_JACK_SETUP`). 0 dB from the PCM to the jack; logged (`sk-jack-mixer`); nothing else reads or writes an ALSA control; no controller volume | [`sk-jack-mixer.sh`](../../br2-external/board/ti-sk-am62b/rootfs-overlay/usr/sbin/sk-jack-mixer.sh), [`82-sk-jack-mixer.rules`](../../br2-external/board/ti-sk-am62b/rootfs-overlay/etc/udev/rules.d/82-sk-jack-mixer.rules) |
 | Optional | only with `AVB_JACK_PCM` set (the SK post-build sets it); without it, `milan-mediad` runs as on the PocketBeagle 2 | [SK post-build](../../br2-external/board/ti-sk-am62b/post-build.sh) |
 | Start order | the codec's card registers from udev a few seconds after the AVB stack starts; `milan-mediad` does not wait for it ([Start, retries and recovery](#start-retries-and-recovery)) | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c) `jack_codec`, [`playout.h`](../../milan-linux/src/playout.h) `playout_attach`, [`jack_in.h`](../../milan-linux/src/jack_in.h) `jack_in_attach` |
@@ -141,7 +143,11 @@ Recovery:
 | 24 | The jack's playout | `grep 'jack ' /var/log/messages` | `jack on hw:CARD=AM62xSKEVM,DEV=0: ...`, then, once an input listens, `jack active, locked` with a pitch near 1000000 |
 | 25 | Sound | steps 1 and 2 above with a talker playing a tone | the tone in headphones on the jack |
 
-With the Talker running, check `grep -E 'jack in on|without the jack' /var/log/messages`. Expect `jack in on hw:CARD=AM62xSKEVM,DEV=0`. If the log says `running without the jack's microphone`, the capture PCM failed to open.
+With the Talker running, read the microphone's latest state: `grep -E "capture attached|capture lost its device|jack's capture" /var/log/messages | tail -n 3`.
+
+The last line counts. `the codec's capture attached` means the microphone runs. `lost its device` or `PCM still does not open` means it is silent and being retried.
+
+A `jack in on` line alone is not enough: it also names the tap's setup and a lost device.
 
 If step 24 shows the jack locked but step 25 is silent, check the McASP1 FET switch lines (`MCASP1_FET_EN`, `MCASP1_BUF_BT_EN`, `MCASP1_FET_SEL` on the TCA6424).
 

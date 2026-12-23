@@ -1,5 +1,7 @@
 # How the image is built
 
+**Level: Developer**
+
 One external tree, a few pinned sources, one version file.
 
 ## Build tree
@@ -67,7 +69,7 @@ See `PB2_ETHCAP_APPEND` in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.
 
 ![Boot path: ROM, SPL stages, U-Boot, bootchooser, slots](../diagrams/boot-rauc.svg)
 
-*Figure 1. Boot chain and the slot choice.*
+*Figure 1. Boot chain and the slot choice. Its last step simplifies; the table below and [Recover](../entry/recover.md#how-the-board-picks-a-slot) give the exact rules.*
 
 | Stage | What happens | Source |
 |---|---|---|
@@ -78,8 +80,10 @@ See `PB2_ETHCAP_APPEND` in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.
 | No stored environment | U-Boot started on its built-in one: read both stored copies once more; only if neither holds `BOOT_ORDER`, write defaults and boot A | [`pb2-boot.cmd.in`](../../res/ab/pb2-boot.cmd.in#L47) |
 | Slots | A is `mmcblk1p2`, B is `mmcblk1p3` | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 | Bootloader slot | `boot-mbr-switch`, one sector write | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
-| Health | `S99bootgood` runs `rauc status mark-good` | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
-| Unhealthy boot | `S04watchdog` reboots; three attempts, then the other slot | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
+| Health | in both slots, `S99bootgood` waits up to 90 s for health, then runs `rauc status mark-good`; healthy but not markable is `uncommitted` | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
+| Unhealthy boot | 150 s after it starts, `S04watchdog` reboots a boot without `good` or `uncommitted`, only while the other slot has attempts left; otherwise the board stays up | [`S04watchdog`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S04watchdog) |
+| Uncommitted boot | left running: no forced retry | [`S04watchdog`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S04watchdog) |
+| Both slots spent | U-Boot gives each 3 attempts again and resets | [`pb2-boot.cmd.in`](../../res/ab/pb2-boot.cmd.in) |
 
 ## Factory card
 
@@ -109,7 +113,7 @@ The three loaders come from outside this tree and are pinned by hash: `bootdir` 
 | Stored as | a SHA-256 crypt hash with a fixed salt, so the build repeats | [defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig#L19) |
 | A changed password | lives in the booted slot's `/etc/shadow`; an update installs a new slot with `root` again | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf), [Owner provisioning](../owner-provisioning.md) |
 
-Prefer keys in `etc/ssh/authorized_keys` on the persistent partition: they survive updates.
+Prefer keys in `etc/ssh/authorized_keys` on the persistent partition: they survive updates. Keys do not turn password login off; change the password in each slot.
 
 ## Signing
 
@@ -143,7 +147,7 @@ A changed `bcdDevice` makes hosts reload the audio configuration. The build refu
 |---|
 | [Versioning](../versioning.md) |
 | [Boot flow](../build/boot-flow.md) |
-| [A/B updates and recovery design](../build/safe-update.md) |
+| [Update safely](../build/safe-update.md), [Recover](../entry/recover.md) |
 | [Owner provisioning](../owner-provisioning.md) |
 | [Rebuilding a release from its tag](../build/reproducible-build.md) |
 | [Latest release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |

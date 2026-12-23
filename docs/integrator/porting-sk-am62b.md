@@ -1,5 +1,7 @@
 # Porting the bridge to TI SK-AM62B-P1
 
+**Level: Developer**
+
 > **Partly validated on SK-AM62B-P1 hardware.** On 12-12 the owner booted the bridge tree on the board: the RGMII2 PHY, SW5, the `kl:identify` LED and the USB gadget work.
 >
 > SW5 was then read as an identify key. It is now the power button only.
@@ -12,7 +14,9 @@ Most of the port is device tree and configuration.
 
 ![Porting map, PocketBeagle 2 to SK-AM62B-P1](../diagrams/porting-map.svg)
 
-*Figure 1. Red must change, orange is a choice, green stays.*
+*Figure 1. Red must change, green stays.*
+
+The SK card uses CPSW port 2 with the PHY at address 1 and boots from microSD. The other port and the eMMC stay unused.
 
 ## The two boards
 
@@ -98,7 +102,7 @@ The SK needs no kernel option the PocketBeagle 2's configuration lacks. Its code
 
 [`board-detect.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/board-detect.sh) runs first in `rcS`. It reads `/proc/device-tree/compatible`.
 
-On `ti,am625-sk` it bind-mounts each file under `/usr/share/board/sk-am62b/` over the same path. The root file system stays read-only.
+On `ti,am625-sk` it bind-mounts each file under `/usr/share/board/sk-am62b/` over the same path. This happens early, while the root is still read-only; boot health later requires a writable root.
 
 Anything else is a PocketBeagle 2: nothing is mounted, so its `/etc` is exactly the image's. The board name goes to `/run/board`.
 
