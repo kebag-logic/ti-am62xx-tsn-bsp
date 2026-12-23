@@ -1,0 +1,1027 @@
+{
+  "uid": "milan-streams",
+  "title": "4. Streams",
+  "description": "Each STREAM_INPUT and STREAM_OUTPUT: the Milan counters, binding and declaration state, formats, timing and the talkers' FIFOs.",
+  "tags": [
+    "milan-board"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Dashboards",
+      "tags": [
+        "milan-board"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "milan-prometheus"
+        },
+        "query": {
+          "query": "label_values(milan_exporter_build_info, board)",
+          "refId": "board"
+        },
+        "definition": "label_values(milan_exporter_build_info, board)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Input counters per second",
+      "description": "The Milan counters of each STREAM_INPUT (GET_COUNTERS), FRAMES_RX aside. Only counters whose valid bit is set exist. They restart at each bind, which reads as a reset.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_stream_input_counter_total{counter!=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} in {{index}} {{counter}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Output counters per second",
+      "description": "The Milan counters of each STREAM_OUTPUT, FRAMES_TX aside. MEDIA_RESET, TIMESTAMP_UNCERTAIN and FRAMES_TX restart when the talker starts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_stream_output_counter_total{counter!=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} {{counter}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Frames per second",
+      "description": "Frames each stream receives or sends. A class A stream carries 8000 a second.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_stream_input_counter_total{counter=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} in {{index}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_stream_output_counter_total{counter=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Binds",
+      "description": "How often each STREAM_INPUT was bound, or patched to another talker while bound. A step explains a reset of its counters.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_input_binds_total{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Input counter totals",
+      "description": "Each STREAM_INPUT counter's value now, since its last bind. The counters are 32 bits and wrap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_input_counter_total{board=~\"$board\"}",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true
+            },
+            "renameByName": {
+              "Value": "total"
+            },
+            "indexByName": {
+              "board": 0,
+              "index": 1,
+              "counter": 2,
+              "Value": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Output counter totals",
+      "description": "Each STREAM_OUTPUT counter's value now. The counters are 32 bits and wrap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_counter_total{board=~\"$board\"}",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true
+            },
+            "renameByName": {
+              "Value": "total"
+            },
+            "indexByName": {
+              "board": 0,
+              "index": 1,
+              "counter": 2,
+              "Value": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "state-timeline",
+      "title": "Inputs: bound, listening, started",
+      "description": "bound: ACMP's bound state. listening: ACMP settled, the input receives the stream. started: 0 after STOP_STREAMING, while the input discards what it receives.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "color": "grey"
+                },
+                "1": {
+                  "text": "yes",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_input_bound{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} bound"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_input_listening{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} listening"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_input_started{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} started"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "state-timeline",
+      "title": "Outputs: declared, listener, address",
+      "description": "declared: the Talker is declared. listener: a Listener registered for it. address: the MAAP destination address is held.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "color": "grey"
+                },
+                "1": {
+                  "text": "yes",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_declared{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}} declared"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_licensed{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}} listener"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_dest_valid{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}} address"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Formats and talkers",
+      "description": "Each bound STREAM_INPUT's format and its talker, as a 4-hex token, not the talker's identity.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, index, format) (milan_stream_input_format_info{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, index, talker) (milan_stream_input_talker_info{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #A": true,
+              "Value #B": true
+            },
+            "renameByName": {},
+            "indexByName": {
+              "board": 0,
+              "index": 1,
+              "format": 2,
+              "talker": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "state-timeline",
+      "title": "Media locked",
+      "description": "Each stream's media clock lock, inputs and outputs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 34,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "unlocked",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "locked",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_locked{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{descriptor}} {{index}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Counter valid masks",
+      "description": "The valid bits of each descriptor's counters: a counter whose bit is clear is left out, never shown as zero.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "mask"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "hex0x"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_counters_valid{board=~\"$board\"}",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true
+            },
+            "renameByName": {
+              "Value": "mask"
+            },
+            "indexByName": {
+              "board": 0,
+              "descriptor": 1,
+              "index": 2,
+              "Value": 3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Listener alignment and margin",
+      "description": "align: when a frame reaches USB minus its presentation time; above 0 it is late. margin min: presentation time minus arrival, the least of the report interval; under 0 the frame came late.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 42,
+        "w": 16,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_listener_align_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} align {{stat}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_listener_margin_min_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} margin min"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Talker FIFO level",
+      "description": "Frames waiting in each talker's FIFO: its target, and the least, most and mean over the last report interval.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_fifo_frames{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Talker lateness",
+      "description": "The largest send delay after a slot. interval max: over the last report interval. worst: since the talker started.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 50,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_late_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Late, skipped and lost per second",
+      "description": "Talkers: late and skipped slots, underruns, overruns, send errors. Listeners: the gadget running dry, jumps to put a stream back on time, and frames the kernel could not put on the socket's ring.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 16,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_talker_late_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} late"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_talker_skipped_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} skipped"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_talker_underruns_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} underruns"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_talker_overruns_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} overruns"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_talker_send_errors_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} out {{index}} send errors"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_listener_underruns_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} in {{index}} underruns"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_listener_jumps_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} in {{index}} jumps"
+        },
+        {
+          "refId": "H",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_listener_xsk_drops_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} in {{index}} socket drops"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Presentation time offset",
+      "description": "Each STREAM_OUTPUT's presentation time offset. The orange line is 2 ms: under it, threads mode warns.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 58,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0.002
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_pto_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} out {{index}}"
+        }
+      ]
+    }
+  ]
+}
