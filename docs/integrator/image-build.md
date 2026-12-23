@@ -11,10 +11,18 @@ One external tree, a few pinned sources, one version file.
 | External tree | [`br2-external/`](../../br2-external) (name `KL_AM62X`) | Buildroot packages, configs, overlays |
 | Defconfig | [`bb_pocketbeagle2_avb_defconfig`](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig) | every package of the bridge image |
 | Overlays | [`board/common`](../../br2-external/board/common/rootfs-overlay) then [`board/bb-pocketbeagle2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay) | init scripts, `avb.env`, tools |
-| Post-build | [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh) | modules, executable bits, version stamp |
+| Post-build | [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh) | modules, executable bits, version stamp, the image file check |
 | Build script | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L2) | kernel, bootloader, `abcard`, `bundle`, `bootdir` actions |
 
 Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Rebuilding a release from its tag](../build/reproducible-build.md) gives the commands, and a release rebuilds byte for byte from its tag.
+
+## No dashboard stack in an image
+
+Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
+
+At the end of every image build, [`check_image_files.py`](../../tools/check_image_files.py) looks at each name in the target tree. A name holding one of the three, in any case, stops the build.
+
+CI runs its tests and checks every defconfig for a package option naming one of them. The board's telemetry exporter needs none: the USB host runs the dashboards.
 
 See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildroot.md).
 

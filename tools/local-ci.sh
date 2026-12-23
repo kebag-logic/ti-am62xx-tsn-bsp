@@ -43,6 +43,7 @@ python3 tools/test_release_guard.py
 python3 tools/test_dev_piece.py
 python3 tools/test_build_receipt.py
 python3 tools/test_package_hashes.py
+python3 tools/test_check_image_files.py
 python3 tools/test_check_privacy.py
 as_root python3 tools/test_growrootfs.py
 python3 tools/test_doc_checks.py

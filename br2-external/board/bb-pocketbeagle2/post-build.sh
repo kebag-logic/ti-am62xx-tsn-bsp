@@ -112,3 +112,7 @@ find "$TARGET_DIR/usr" -type f \( -name '*-gdb.py' -o -name '*.a' -o -name '*.la
 rm -rf "$TARGET_DIR/usr/include" "$TARGET_DIR/usr/share/doc" \
     "$TARGET_DIR/usr/share/man" "$TARGET_DIR/usr/share/info" \
     "$TARGET_DIR/usr/lib/pkgconfig" "$TARGET_DIR/usr/share/pkgconfig"
+
+# No dashboard stack in an image: Grafana (AGPL-3.0), Prometheus and nginx
+# run on the USB host only (tools/check_image_files.py).
+python3 "$BSP/tools/check_image_files.py" tree "$TARGET_DIR"
