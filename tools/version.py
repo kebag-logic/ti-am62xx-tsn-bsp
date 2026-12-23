@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Read the release version, stamp an assembled target, check an artifact's name, or check a branch."""
+"""Read the release version, stamp an assembled target, check an artifact's name, or check a branch.
+
+Every action reads one BSP: --root DIR, by default the BSP this file is in. The USB revision limits, the
+artifact names and the consumer table below are this BSP's.
+"""
 import argparse
 from pathlib import Path
 import re
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]  # the default --root
 # MAJOR.MINOR.PATCH, optionally a release candidate -rcN (4.0.2-rc0 comes before 4.0.2, after 4.0.1)
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc(0|[1-9][0-9]*))?\n?\Z")
 
@@ -125,33 +129,36 @@ def check(base, root=ROOT, target=None, manifest=None, artifact=None):
     return current
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['version', 'build-id', 'epoch', 'stamp', 'artifact', 'check'])
+    parser.add_argument('--root', type=Path, default=ROOT, help='the BSP checkout (default: this one)')
     parser.add_argument('--base', default='origin/main')
     parser.add_argument('--target', type=Path)
     parser.add_argument('--manifest', type=Path)
     parser.add_argument('--artifact', type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
     if args.action == 'version':
-        print(version())
+        print(version(root))
     elif args.action == 'build-id':
-        print(build_id())
+        print(build_id(root))
     elif args.action == 'epoch':
-        value = epoch()
+        value = epoch(root)
         if value is None:
             raise SystemExit(1)
         print(value)
     elif args.action == 'stamp':
         if not args.target:
             parser.error('stamp requires --target')
-        stamp(args.target)
+        stamp(args.target, root)
     elif args.action == 'artifact':
         if not args.artifact:
             parser.error('artifact requires --artifact')
-        print('Artifact:', artifact(args.artifact))
+        print('Artifact:', artifact(args.artifact, root))
     else:
-        print('Version check:', check(args.base, target=args.target, manifest=args.manifest, artifact=args.artifact))
+        print('Version check:', check(args.base, root, target=args.target, manifest=args.manifest,
+                                      artifact=args.artifact))
 
 
 if __name__ == '__main__':

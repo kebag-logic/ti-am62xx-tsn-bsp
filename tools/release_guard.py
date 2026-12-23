@@ -12,6 +12,8 @@
   tools BR_OUT            before the bundle: each Buildroot tool packaging runs is the one found first, in
                           BR_OUT/host/bin, and is a file of BR_OUT's once its links are followed.
 
+Each command reads one BSP: --root DIR before the command, by default the BSP this file is in.
+
 Any failure stops the release.
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
@@ -23,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]  # the default --root
 # tools/release.sh sets these; a test holds the two files to the same values.
 PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin'
 FIXED = {'PATH': PATH, 'LANG': 'C', 'CCACHE_DISABLE': '1'}
@@ -42,8 +44,8 @@ class Refused(Exception):
     pass
 
 
-def pin(name, key):
-    for line in (ROOT / name).read_text().splitlines():
+def pin(name, key, root=ROOT):
+    for line in (root / name).read_text().splitlines():
         if line.startswith(f'{key}='):
             return line.split('=', 1)[1]
     raise Refused(f'{name} has no {key}')
@@ -107,8 +109,8 @@ def index(folder):
     return {'entries': len(entries), 'skip_worktree_or_assume_unchanged': [], 'sparse_checkout': False}
 
 
-def pristine(br_src, release_root):
-    bsp, br_src = ROOT, Path(br_src).resolve()
+def pristine(br_src, release_root, root=ROOT):
+    bsp, br_src = root, Path(br_src).resolve()
     release_root = Path(os.path.abspath(release_root)).resolve()
     for name, folder in (('the BSP checkout', bsp), ('BR_SRC', br_src)):
         if release_root == folder or folder in release_root.parents:
@@ -117,7 +119,7 @@ def pristine(br_src, release_root):
                      'status': status('bsp', bsp), 'index': index(bsp)}}
     if not is_top(br_src):
         raise Refused(f'BR_SRC {br_src} is not the top of a git checkout')
-    head, want = git(br_src, 'rev-parse', 'HEAD').strip(), pin('buildroot.pin', 'BUILDROOT_REV')
+    head, want = git(br_src, 'rev-parse', 'HEAD').strip(), pin('buildroot.pin', 'BUILDROOT_REV', root)
     if head != want:
         raise Refused(f'BR_SRC {br_src} is at {head}, not at buildroot.pin {want}')
     state['buildroot'] = {'path': str(br_src), 'head': head, 'status': status('buildroot', br_src),
@@ -127,7 +129,7 @@ def pristine(br_src, release_root):
         state['kernel'] = {'path': str(linux), 'head': None, 'status': [],
                            'note': 'empty: the kernel step clones linux.pin'}
     elif is_top(linux):
-        kernel(linux)
+        kernel(root, linux)
         state['kernel'] = {'path': str(linux), 'head': git(linux, 'rev-parse', 'HEAD').strip(),
                            'status': status('kernel', linux), 'index': index(linux)}
     else:
@@ -135,9 +137,9 @@ def pristine(br_src, release_root):
     return state
 
 
-def kernel(linux=None):
-    linux = linux or ROOT / 'linux'
-    head, want = git(linux, 'rev-parse', 'HEAD').strip(), pin('linux.pin', 'KERNEL_REV')
+def kernel(root=ROOT, linux=None):
+    linux = linux or root / 'linux'
+    head, want = git(linux, 'rev-parse', 'HEAD').strip(), pin('linux.pin', 'KERNEL_REV', root)
     if head != want:
         raise Refused(f'{linux} is at {head}, not at linux.pin {want}')
 
@@ -157,12 +159,18 @@ def tools(br_out):
 
 
 def main(argv):
-    commands = {'env': (env, 0), 'pristine': (pristine, 2), 'kernel': (kernel, 0), 'tools': (tools, 1)}
+    # (function, its arguments, whether it reads the BSP)
+    commands = {'env': (env, 0, False), 'pristine': (pristine, 2, True), 'kernel': (kernel, 0, True),
+                'tools': (tools, 1, False)}
+    root = ROOT
+    if argv[1:2] == ['--root'] and len(argv) > 2:
+        root, argv = Path(argv[2]).resolve(), argv[:1] + argv[3:]
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2
+    function, _, reads_bsp = commands[argv[1]]
     try:
-        result = commands[argv[1]][0](*argv[2:])
+        result = function(*argv[2:], root) if reads_bsp else function(*argv[2:])
     except Refused as e:
         print(f'make release: {e}', file=sys.stderr)
         return 1
