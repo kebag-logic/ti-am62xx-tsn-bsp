@@ -151,7 +151,7 @@ The first line prints `1`. If the file is missing, the kernel lacks the patch an
 
 What can break: write `ios` in lower case. Any other value stops the USB gadget at boot, and with it Ethernet and the AVB stack.
 
-Only the serial console or [the card](medium/settings.md#fix-a-file-from-another-pc) then reach the file.
+Then only an SK's serial console or [the card](medium/settings.md#fix-a-file-from-another-pc) reach the file. A PB2 has only the card ([No network left](medium/settings.md#no-network-left)).
 
 Retest playback and recording on the iPhone or iPad, then on your other computers.
 

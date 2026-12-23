@@ -58,7 +58,9 @@ cat /data/log/failed-boot/*/verdict
 
 The save is skipped when `/data` is not writable or has less than 32 MiB free. Then no folder appears, and that boot's log is gone: `/var/log` does not survive a reboot.
 
-To see the reason live, log in on the serial console during the failing boot, before the watchdog's verdict check, 150 s after it starts, and run `cat /run/bootgood.why`.
+To see the reason live on an SK, log in on its serial console during the failing boot, before the watchdog's verdict check, 150 s after it starts. Then run `cat /run/bootgood.why`.
+
+On a PB2, do not: the watchdog restarts the board with the leads on, which can damage it ([First boot](first-boot.md#the-serial-adapter-optional)). Read the saved evidence after the restart instead.
 
 A boot with no verdict at all may have no reason file.
 
@@ -66,7 +68,9 @@ Keep those files for a [problem report](help.md#report-a-problem). Do not instal
 
 If the other slot has no attempts left, the board stays up on the failing slot instead of restarting, even if that slot still has attempts.
 
-Log in over the serial console and read `/run/bootgood.why`.
+Log in and read `/run/bootgood.why`: over SSH, or on an SK's console.
+
+On a PB2, connect RX and TX only once the board shows that it runs, as [First boot](first-boot.md#the-serial-adapter-optional) says. Take them off before any restart.
 
 ## Uncommitted boot
 
@@ -137,6 +141,8 @@ Without a copy, flash the older release's image: that starts a fresh `/data` and
 ## No slot starts
 
 Watch the serial console ([First boot](first-boot.md#3-log-in)). The boot loader prints a `BOOTCHOOSER:` line naming the slot it boots and the attempts left.
+
+On a PB2, watch only through a confirmed passive RX, never with TX on: the board restarts during this ([First boot](first-boot.md#the-serial-adapter-optional)).
 
 When both slots have spent their attempts, the boot loader gives each 3 again and restarts. A board that never reaches that line has a boot loader problem.
 

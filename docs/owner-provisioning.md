@@ -41,7 +41,9 @@ To override a value, set it with `env_set` from [Settings files](medium/settings
 
 A value with any other character makes provisioning stop at boot, in both slots. `env_set` runs that check first and refuses such a value.
 
-If it gets through, the console shows `Invalid identity value`, and Ethernet and the AVB stack stay off. USB and the serial console still let you in.
+If it gets through, the console shows `Invalid identity value`, and Ethernet and the AVB stack stay off. The USB link may still come up later in the boot, but nothing promises it.
+
+So plan the way back first: an SK's serial console, or the [card repair](medium/settings.md#fix-a-file-from-another-pc). A PB2 has only the card ([No network left](medium/settings.md#no-network-left)).
 
 The Milan entity's serial field holds 64 bytes. A longer `TDM8_SERIAL` stays whole on USB; the controller keeps its first 64 bytes and logs a warning.
 
@@ -119,7 +121,7 @@ The hostname is also copied into the slot, and set before the system log starts,
 
 ### What can break
 
-A wrong `interfaces` file can take the board off Ethernet. Keep the USB link or the [serial console](entry/first-boot.md#1-connect-the-board) as a second way in before the reboot.
+A wrong `interfaces` file can take the board off Ethernet. Keep the USB link, an SK's serial console, or the [card repair](medium/settings.md#fix-a-file-from-another-pc) as a second way in before the reboot.
 
 Retest after the reboot, on the **board**: `hostname` and `ip -br addr show eth0`. Then log in over Ethernet with the new address in a new terminal, and run the [First sound](entry/first-sound.md) checks.
 

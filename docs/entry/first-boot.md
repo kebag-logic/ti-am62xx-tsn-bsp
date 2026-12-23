@@ -35,24 +35,30 @@ Seat the cap, insert the card and plug in the Ethernet cable. Using a serial ada
 
 BeagleBoard's [PB2 expansion header page](https://docs.beagleboard.org/boards/pocketbeagle-2/04-expansion.html) gives this warning and the pin tables.
 
-So connect only ground while the board is off. Connect RX and TX only once the board runs, and take them off again before any restart or power-off.
+So connect only ground while the board is off. Connect RX and TX only once the board shows that it runs. Take them off before any restart or power-off.
 
 | Adapter wire | PB2 pin | When |
 |---|---|---|
 | Ground | P1.15 or P1.16, ground | while the board is off, before USB-C |
-| RX, its input | P1.30, the board's console output (UART0 TX) | once the board runs: wait 30 s after USB-C is in |
-| TX, its output | P1.32, the board's console input (UART0 RX) | once the board runs, and only to type at the console |
+| RX, its input | P1.30, the board's console output (UART0 TX) | once the board runs: the PC shows its USB sound card or network link |
+| TX, its output | P1.32, the board's console input (UART0 RX) | once the board runs, and only while you type at the console |
 | Power (VCC) | none | never connect it |
 
 Treat every adapter's RX as pulled up to 3.3 V, a voltage on P1.30, unless its maker says it is passive.
 
 Use a 3.3 V adapter, never a 5 V one.
 
-You then see the console from the moment you connect RX, not the early boot log. Only a confirmed passive RX may stay on P1.30 from power-on.
+You then see the console from the moment you connect RX, not the early boot log.
+
+Only a confirmed passive RX may stay on P1.30 from power-on. Its boot output also shows that the board runs.
 
 Before `reboot` or `poweroff`, take TX and a pulled-up RX off, then give the command over SSH, not on the console. Keep ground on until the board is off.
 
-> **To be verified on hardware:** P1.15 and P1.16 with the cap seated, adapters with a passive RX, and the 30 s wait ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
+The board can also restart on its own: the watchdog restarts a boot that fails its checks ([Recover](recover.md#unhealthy-boot)).
+
+So never leave TX or a pulled-up RX on a board that is not answering.
+
+> **To be verified on hardware:** P1.15 and P1.16 with the cap seated, and adapters with a passive RX ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
 
 ### SK
 

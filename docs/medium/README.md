@@ -76,8 +76,8 @@ Keep a second way in before a change. Which one counts depends on what you chang
 
 | You change | Can stop | Dependable second way in |
 |---|---|---|
-| `local.env` or `usb-net.env` | Ethernet, the AVB stack and the USB link together | the [serial console](../entry/first-boot.md#1-connect-the-board), or the card on a Linux PC |
-| the network setup on `/data` | Ethernet | the USB link or the serial console |
+| `local.env` or `usb-net.env` | Ethernet, the AVB stack and the USB link together | an SK's serial console, or the card on a Linux PC; on a PB2 only the card ([why](settings.md#no-network-left)) |
+| the network setup on `/data` | Ethernet | the USB link, an SK's serial console, or the card |
 | a controller setting | sound, never a login | Ethernet or USB |
 
 If no way in works, take the card out and fix the file on a Linux PC: [Settings files](settings.md#fix-a-file-from-another-pc).

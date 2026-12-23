@@ -64,7 +64,9 @@ RNDIS is the fallback for a Windows PC whose NCM adapter does not work. It goes 
 
 The USB network shares its cable with the sound card. A change that stops the USB gadget, such as a wrong `TDM8_NET_FUNCTION`, stops USB audio too.
 
-A gadget that fails at boot also keeps the Ethernet port down. So a wrong `local.env` or `usb-net.env` can take every network away: plan the [serial console](../entry/first-boot.md#1-connect-the-board) or the [card repair](settings.md#fix-a-file-from-another-pc) first.
+A gadget that fails at boot also keeps the Ethernet port down. So a wrong `local.env` or `usb-net.env` can take every network away.
+
+Plan an SK's serial console or the [card repair](settings.md#fix-a-file-from-another-pc) first. A PB2 has only the card ([No network left](settings.md#no-network-left)).
 
 An IPv4 subnet that overlaps the PC's other networks sends the PC's traffic the wrong way. Keep the USB subnet unique.
 
