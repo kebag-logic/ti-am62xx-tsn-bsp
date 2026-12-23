@@ -11,7 +11,7 @@ Commands run on the board, logged in as root.
 | Number | One-line meaning | Where to read | Normal | Bad means | Call |
 |---|---|---|---|---|---|
 | Entity visible time | seconds from power-on until a controller app lists the board | controller app and a stopwatch | under 20 s; 10.6 s median in release tests | over 20 s or never: boot or cabling problem | integrator, then network administrator |
-| gPTP lock | `1` when the board's clock follows the network clock | `milan-dp -g`, field `locked` | `1` about 14 s after the link comes up | `0` for minutes: no usable grandmaster | network administrator |
+| gPTP lock | `1` when the board's clock follows the network clock | `milan-dp -g`, field `locked` | with `port_state=SLAVE`: `1` about 14 s after the link comes up. With `MASTER` the board is the grandmaster and `locked` stays `0` | `0` for minutes as `SLAVE`: no usable grandmaster | network administrator |
 | Time error | distance to the grandmaster's clock, in ns | `milan-dp -g`, field `time_error_ns` | between -100 and 100 | hundreds, steadily | developer |
 | Audio health | stream counters that should stay still | `milan-dp`, fields below | counts do not grow | a count grows during playback | developer |
 | CPU load | how busy the four processor cores are | `htop` | 65 to 67 % mean in the release load test | near 100 % for minutes | developer |
@@ -48,9 +48,7 @@ announce_timeouts=0
 | `time_error_ns` | the current distance, signed | 23 ns: good |
 | `sync_timeouts`, `announce_timeouts` | missed time messages | `0`: good |
 
-After every grandmaster change, `locked` drops to `0` first.
-
-It returns to `1` once the clock settles.
+After every grandmaster change, `locked` drops to `0` first. It returns to `1` once the clock settles, when the board follows another grandmaster.
 
 See [finding 5](../findings/05-lock-across-gm-change.md).
 

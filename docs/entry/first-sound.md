@@ -30,23 +30,33 @@ flowchart LR
 
 Discovery and sound are separate steps. The controller can list both devices while no audio flows yet.
 
-## 1. Connect the network
+## 1. Optional: the bridge alone
 
-Connect the bridge's Ethernet to the peer, directly or through an AVB switch set up for Milan. A plain office switch can show both devices yet pass no audio.
+Skip this step if the bridge's Ethernet is already connected. Otherwise, start the controller on the bridge's USB network adapter now, before any Ethernet cable.
 
-If you log in to the board over Ethernet, that session ends when the cable moves to the peer. Use the USB link or the serial console from here on.
+It lists one entity, `Kebag-logic - Bosphorus bridge`: the bridge, seen over USB. If it lists nothing, fix that first with [Help](help.md).
+
+## 2. Connect the network
+
+Plan how you will reach the board's console before you move a cable. An Ethernet login ends when the cable moves to the peer.
+
+| Your setup | Manage the board through |
+|---|---|
+| Linux PC | the USB link ([Linux PC](../linux-hosts.md#log-in-over-usb)) |
+| Windows PC; bridge and peer on an AVB switch set up for Milan, with a DHCP server on that network | Ethernet, as before |
+| Windows PC; peer cabled directly to the bridge | the serial console: wire it before you move the cable |
+
+Connect the bridge's Ethernet to the peer, directly or through an AVB switch set up for Milan. If the bridge is already on such a network, leave it connected.
+
+A plain office switch can show both devices yet pass no audio.
 
 The bridge and the peer declare their streams (**SRP**, see the [glossary](../glossary.md)). AVB switches on the path reserve the bandwidth for them; the controller only connects.
 
-## 2. Find both devices
-
-Start the controller on the bridge's USB network adapter, with the bridge's Ethernet still unplugged. It lists one entity, `Kebag-logic - Bosphorus bridge`: the bridge, seen over USB.
-
-If it lists nothing, fix that first with [Help](help.md). Then plug in Ethernet and refresh. The peer appears next to the bridge.
+Refresh the controller on the bridge's USB network adapter. The peer appears next to the bridge.
 
 ## 3. Check the clock
 
-Every device must follow the same network time. The network elects one **grandmaster** on its own; it can be the bridge.
+Every device must follow the same network time. The network elects one **grandmaster** on its own; it can be the bridge or the peer.
 
 On the **board**:
 
@@ -54,13 +64,18 @@ On the **board**:
 milan-dp -g
 ```
 
-`as_capable=1` means the Ethernet link carries network time. `port_state` reads `SLAVE` when the bridge follows another device, or `MASTER` when it is the grandmaster.
+First check `link_up=1`, `as_capable=1` and `gm_present=1`: the link carries network time and a grandmaster leads it. Then read `port_state`:
 
-Go on when `gm_present=1` and `locked=1`: the bridge follows the grandmaster. Check the same on the peer, as its controller page shows it.
+| `port_state` | The bridge | Go on when |
+|---|---|---|
+| `SLAVE` | follows another grandmaster | `locked=1` |
+| `MASTER` | is the grandmaster itself; its own `locked` stays `0` | the peer follows it: the peer's controller page names the bridge as its grandmaster |
 
-The bridge's **media clock**, its 48 kHz sample timeline, is by default its internal one, taken from network time. Start with the peer on its internal media clock too.
+Both devices must name the same grandmaster. The bring-up checklist uses the same test ([SK bring-up](../integrator/bring-up-sk-am62b.md#on-the-board), item 14).
 
-> **To be verified on hardware:** that both devices on their internal media clock play without clicks.
+The bridge's **media clock**, its 48 kHz sample timeline, is by default its internal one, taken from network time. The peer's media clock is a separate choice.
+
+> **To be verified on hardware:** the peer's media clock setting. Putting both devices on their internal media clock is untested and only a first thing to try.
 
 ## 4. Connect the stream
 
