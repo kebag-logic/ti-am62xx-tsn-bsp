@@ -1,5 +1,7 @@
 # PocketBeagle 2 + Kebag-Logic Ethernet Cap (rev B)
 
+**Level: Medium**
+
 Use the [PB2 release card](../FLASH.md). Its [boot script](../../res/ab/pb2-boot.cmd.in) selects the Ethernet Cap tree.
 
 The cap shares P1.02, P1.04, P2.01 and P2.03 with [McASP0](../audio/tdm8-pb2.md). Remove the cap before wiring TDM8.

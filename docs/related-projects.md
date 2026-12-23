@@ -1,5 +1,7 @@
 # Related projects
 
+**Level: Developer**
+
 This BSP builds on four public projects. This page links them; it copies nothing.
 
 ## The projects

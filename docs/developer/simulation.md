@@ -1,5 +1,7 @@
 # Run the bridge without a board
 
+**Level: Developer**
+
 Run `make sim` from the BSP root on a Linux host. The default exercise sends a 32-channel ramp through one bridge and checks the recording bit for bit.
 
 These are native Linux processes in network namespaces. No QEMU or emulated AM62x is involved. On x86 the compiler builds x86 programs.

@@ -1,5 +1,7 @@
 # Developer guide
 
+**Level: Developer**
+
 [Build and deploy one piece](build-one-piece.md) or [simulate audio on a host](simulation.md).
 
 | Page | Read it to |

@@ -2,7 +2,7 @@
 
 **Level: Entry**
 
-The guides come in three reading levels. Pick the level of the job you have today; each page names its level under the title.
+The guides come in three reading levels. Pick the level of the job you have today. The pages listed here name their level under the title.
 
 ```mermaid
 flowchart TD
@@ -18,13 +18,13 @@ flowchart TD
 
 *The reading map. Most people stop after the Entry level.*
 
-Each command block says where it runs: on the **PC**, on the **board** or on the **build host**. Build host commands run from the repository root.
+In the Entry guides, each command block says where it runs: on the **PC**, on the **board** or on the **build host**. Build host commands run from the repository root.
 
 Words are explained in the [glossary](glossary.md).
 
 ## Entry: use it
 
-You have a board and want sound. No build, no source code.
+You have a board and want sound. No build is needed. On Linux, the PC's USB tools come from the release's "Source code" archive, as [Linux PC](linux-hosts.md#log-in-over-usb) shows.
 
 | Order | Page | You end with |
 |---|---|---|
