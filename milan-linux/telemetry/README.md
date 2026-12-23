@@ -4,7 +4,7 @@
 
 `milan-telemetryd` serves the board's state as one Prometheus page, `GET /metrics`, on usb0 only. The USB host's Prometheus scrapes it; Grafana shows it there, never on the board.
 
-It runs only with DIAG on. A release image carries the binary but never starts it unless `/data/etc/avb/diag.env` turns DIAG on.
+It is meant to run only with DIAG on. The board integration (design W3, `S98telemetry`) starts it then, and never otherwise. This directory holds the daemon alone.
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
@@ -22,7 +22,9 @@ It is read-only. It never signals, waits for or reconfigures a Milan daemon, and
 
 Each block is opened, copied under its sequence counter and closed again. No mapping is kept, so a restarted daemon is seen at the next build.
 
-A writer never waits for the exporter. A copy that meets an update is retried after 1 ms, four tries at most, and counted in `milan_exporter_read_retries_total`.
+A writer never waits for the exporter. A copy that meets an update is tried again after 1 ms, four outer tries at most.
+
+`milan_exporter_read_retries_total` counts those outer tries. The shared readers (`shmblk_read`, `gptp_shm_read`) also retry inside each one, uncounted.
 
 ## Sources and freshness
 
@@ -36,6 +38,10 @@ A writer never waits for the exporter. A copy that meets an update is retried af
 
 A stale source's families are absent, never zero. Prometheus then marks them stale at once, so a dashboard shows a gap instead of a flat line.
 
+A media report with no time (DIAG off in milan-mediad), or one dated after the build, is stale too.
+
+`milan_gptp_phc_steps_total` is half the block's step counter. flexptpd can take a refused step back, so it may fall by one: Prometheus reads that as a counter reset.
+
 ## The answers
 
 | Request | Answer |
@@ -43,22 +49,43 @@ A stale source's families are absent, never zero. Prometheus then marks them sta
 | `GET /metrics`, page under 1 s old | that page, with its age as the last line |
 | `GET /metrics`, page older | a new build, then the page |
 | `GET /metrics` inside the limiter's wait | 429, no body |
-| a ninth connection | 503 at once, no body |
+| `GET /metrics` when the page hits its cap | 503, no body: never a cut page |
+| a ninth connection | 503 at once from a spare slot, no body |
 | no whole request in 2 s | closed |
 | a request over 1 kB | 400, then closed |
 | an answer not taken in its paced time plus 1 s | reset |
+| a client that leaves before its answer is all taken | closed, counted as `gone` |
 | another path, method or no token | 404, 405 or 401, no body |
 
 Every page ends with `milan_exporter_snapshot_age_seconds`. A body shorter than its `Content-Length`, or one that does not end with that line, is not whole.
 
-After a build that cost c seconds of CPU, the next build waits 50 x c. The exporter's own work stays under 2 % of CPU 0, whatever clients ask.
+A client that shuts its sending side before its answer counts as gone. HTTP/1.x scrapers keep it open; a test with `nc -N` would not get its page.
+
+Each refusal is held in its connection's slot until the kernel has all of it. Four spare slots hold the refusals of a full table.
+
+## Pacing and CPU
+
+```text
+ answers  --> pacer 225000 B/s --+
+                                  +--> at most 2 Mbit/s on usb0, all clients together
+ refusals --> pacer  25000 B/s --+
+```
+
+Every byte that leaves goes through a pacer, the HTTP head included. A new connection earns no burst of its own: the burst, 40 ms of the rate, is shared.
+
+After a build that cost c seconds of CPU, the next build waits 50 x c. Builds alone thus stay under 2 % of CPU 0.
+
+The whole process has its own budget: 4 % of CPU 0, accepts, refusals and cached pages included. Over it, the loop sleeps until it has earned its way back.
+
+At most four connections are taken per turn. Out of memory or files, `accept` rests 100 ms, counted in `milan_exporter_accept_pauses_total`, instead of spinning.
 
 ## Files
 
 | File | What it holds |
 |---|---|
 | `milan_telemetryd.c` | options, the token file, the privilege check |
-| `tm_server.c` | the poll loop, the table of 8, pacing and deadlines |
+| `tm_server.c` | the poll loop, the table of 8 and its 4 spare slots, deadlines |
+| `tm_pace.c` | the pacers of the bytes and of the CPU, pure |
 | `tm_listen.c` | usb0's addresses and the bound sockets |
 | `tm_request.c`, `tm_limit.c` | the request parser and the limiter, both pure |
 | `tm_snap.c` | the shared-memory snapshot and the freshness rules |
@@ -75,6 +102,10 @@ make -C milan-linux/telemetry check
 
 The check builds the daemon under the address and undefined-behaviour sanitizers. It writes fixture blocks and a fixture `/proc` tree, then runs the daemon on `lo`.
 
+A second build, `milan-telemetryd-short`, sends less than it is asked to (`tests/short_send.c`). It proves every answer arrives whole over a slow link.
+
+`tests/test_listen_netns.py` runs the board's listening path between two network namespaces. Where none can be made, the check says it skipped it.
+
 To see one page from the fixtures without the server:
 
 ```sh
@@ -83,7 +114,7 @@ milan-linux/telemetry/build/fixture-blocks /tm- fresh
 milan-linux/telemetry/build/milan-telemetryd-test -P -r /tmp/tm-root -s /tm-
 ```
 
-`-r`, `-s` and `-F` exist for host tests only. On the board the root is `/`, the names are the daemons' own and the factor is 50.
+`-i`, `-r`, `-s`, `-F`, `-G`, `-M` and `-D` exist only in the host test build. The board's binary lacks them: it reads `/`, listens on usb0 and refuses root.
 
 ## How to add a family
 
@@ -93,7 +124,8 @@ Then extend `tests/make-fixture-root.sh` or `tests/fixture_blocks.c` with a know
 
 Impact to check before merging:
 
-- The page cap is 256 kB and 2000 lines. Today's page is about 30 kB and 540 lines; a capped page is a 503, never a cut page.
+- The page cap is 256 kB and 2000 lines, the tail's share kept free. Today's page is about 30 kB and 540 lines.
+- A page over its cap is a 503, never a cut page.
 - Each file read costs CPU 0 time at every build. The limiter absorbs it, but the scrape rate it allows falls.
 - A new label must hold no identity. Use `tm_identity_text()`: a token by default, the full value only with `-I`.
 - A dashboard query names the family. Renaming one breaks the USB host's dashboards.
@@ -104,9 +136,10 @@ Never read a Milan daemon's `maps`, `smaps`, `cmdline` or `environ`: they take i
 
 | Limit | Value | Where |
 |---|---|---|
-| connections waiting | 8 | `TM_CONN_SLOTS` |
+| connections waiting | 8, and 4 spare slots for refusals | `TM_CONN_SLOTS`, `TM_SPARE_SLOTS` |
 | request | 2 s, 1 kB | `TM_REQUEST_NS`, `TM_REQUEST_MAX` |
-| pacing | 2 Mbit/s, 4 % of usb0's cap | `TM_PACE_BYTES_PER_S` |
-| builds | one a second, then 50 x their CPU cost | `tm_limit.h` |
-| page | 256 kB, 2000 lines | `tm_page.h` |
-| log | one line a minute | `tm_log.c` |
+| pacing | 2 Mbit/s in all, 4 % of usb0's cap | `TM_PACE_*` |
+| builds | one a second, then 50 x their CPU cost: 2 % | `tm_limit.h` |
+| process CPU | 4 % of CPU 0, 50 ms at once | `TM_CPU_*` |
+| page | 256 kB, 2000 lines, body and tail | `tm_page.h` |
+| log | one line a minute, the last dropped one kept | `tm_log.c` |
