@@ -37,13 +37,30 @@ The identity comes from a number burned into the processor, its eFuse MAC identi
 | `AVB_JOURNAL` | a file on `/data` named `journal-soc-`, the device ID and `.bin` | the controller journal: names, maps, bindings |
 | `TDM8_USB0_IP` | empty | an IPv4 address on `usb0` ([USB network](medium/usb-network.md)) |
 
-To override a value, set it in `local.env` and reboot. Values may hold letters, digits and `_ . / : + -` only.
+To override a value, set it with `env_set` from [Settings files](medium/settings.md#change-one-value), and reboot only after `SET OK`. Values may hold letters, digits and `_ . / : + -` only.
 
-Any other character stops provisioning for that boot: the console shows `Invalid identity value`, and that boot's SSH key and network steps are skipped too.
+A value with any other character makes provisioning stop at boot, in both slots. `env_set` runs that check first and refuses such a value.
+
+If it gets through, the console shows `Invalid identity value`, and Ethernet and the AVB stack stay off. USB and the serial console still let you in.
 
 The Milan entity's serial field holds 64 bytes. A longer `TDM8_SERIAL` stays whole on USB; the controller keeps its first 64 bytes and logs a warning.
 
-Changing `AVB_JOURNAL` starts the controller from an empty journal: names, maps and bindings are back to defaults. Set the old path again to get them back.
+### What each change touches
+
+| Change | Also changes | Check after the reboot, on the **board** |
+|---|---|---|
+| `TDM8_SERIAL` | the USB serial; a PC may show the board as a new device | `cat /sys/kernel/config/usb_gadget/g/strings/0x409/serialnumber` |
+| `TDM8_ECM_DEV_ADDR` | the board's IPv6 link-local address on `usb0`, so an ssh alias with the old address stops working | `ip -br addr show usb0` |
+| `TDM8_ECM_HOST_ADDR` | the PC's USB network MAC: the Linux host kit's profile is bound to it | on the PC, `host/linux/check.sh` |
+| `AVB_JOURNAL` | the controller's saved names, maps and bindings | `milan-bridge.sh journal-path` |
+
+After a host address change, enrol the board again on a Linux PC: `sudo host/linux/install.sh --enroll`. Update the ssh alias with the address `check.sh` prints.
+
+The journal file the controller uses adds the model ID to that name, as `journal-path` prints.
+
+A new path starts from defaults; a path to an existing journal loads that journal's settings.
+
+Undo: `env_undo && reboot` puts every value back. Then run the same checks, and enrol the board again if the host address changed.
 
 If `/data` cannot be written, the board still runs with the derived identity, and its SSH host keys last until the next boot only.
 
@@ -51,57 +68,82 @@ If `/data` cannot be written, the board still runs with the derived identity, an
 
 The board's SSH host keys are made on first boot in `/data/etc/ssh` and linked into `/etc/ssh`. So a PC that knows the board sees the same key after an update.
 
-The keys that may log in as root are read from `/data/etc/ssh/authorized_keys`. The image ships none. On the **PC**, to add your public key:
+The keys that may log in as root are read from `/data/etc/ssh/authorized_keys`. The image ships none. On the **PC**, in a Linux or macOS terminal, to add your public key:
 
 ```sh
 ssh bosphorus 'umask 077; cat >> /data/etc/ssh/authorized_keys' < ~/.ssh/id_ed25519.pub
 ssh bosphorus 'chmod 0700 /data/etc/ssh; chmod 0600 /data/etc/ssh/authorized_keys'
 ```
 
+In PowerShell, the first line is:
+
+```powershell
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh bosphorus 'umask 077; cat >> /data/etc/ssh/authorized_keys'
+```
+
 Use the name of your own public key file. The modes matter: the SSH server ignores the file if others can write to it or its folder.
 
-Retest: open a new terminal and run `ssh bosphorus true`. It should not ask for a password.
+Retest a key-only login in a new terminal. It must print `ok` without asking for a password:
+
+```sh
+ssh -o BatchMode=yes bosphorus echo ok
+```
 
 Password login stays on. Change the root password in each slot, as [First boot](entry/first-boot.md#4-change-the-password) says.
 
-Undo: remove your line from `authorized_keys`, then check that the password still logs in.
+Undo: remove your line from `authorized_keys`. Then check that the password alone still logs in: `ssh -o PubkeyAuthentication=no bosphorus echo ok`.
 
 ## Network and hostname
 
 The board takes an Ethernet address by DHCP by default. To change that, put a complete `interfaces` file in `/data/etc/network/interfaces.d/local`.
 
-Each boot copies that file over the running slot's `/etc/network/interfaces`. The copy stays in the slot: removing your file later does not bring the slot's own file back.
+Each boot copies that file over the running slot's `/etc/network/interfaces`, also the first boot of a newly installed slot.
 
-So save the slot's own file first, named after the running build. On the **board**, in each slot, before its first boot with your file:
+The copy stays in the slot: removing your file later does not bring the slot's own file back.
 
-```sh
-mkdir -p /data/etc/network/interfaces.d
-. /etc/os-release
-cp /etc/network/interfaces "/data/etc/network/interfaces.$BUILD_ID"
+Start from the image's own file, here without its comments ([source](../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/interfaces)):
+
+```text
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
 ```
+
+Keep the two `lo` lines: the board needs its loopback interface. Change only the `eth0` part. Save that copy on the PC too: it is your way back.
 
 A hostname, such as `bosphorus-studio`, goes in `/data/etc/hostname`. Letters, digits, dots and dashes only; any other name is refused at boot. The default is `bosphorus`.
 
-The hostname is set before the system log starts, so every log line of that boot carries it.
+The hostname is also copied into the slot, and set before the system log starts, so every log line of that boot carries it.
 
 ### What can break
 
 A wrong `interfaces` file can take the board off Ethernet. Keep the USB link or the [serial console](entry/first-boot.md#1-connect-the-board) as a second way in before the reboot.
 
-Retest after the reboot: log in over Ethernet with the new address, then run the [First sound](entry/first-sound.md) checks. AVDECC needs no IP address, but logging in does.
+Retest after the reboot, on the **board**: `hostname` and `ip -br addr show eth0`. Then log in over Ethernet with the new address in a new terminal, and run the [First sound](entry/first-sound.md) checks.
 
 ### Undo
 
-On the **board**, remove your file, put the saved copy back, and reboot:
+Removing your files is not enough: each slot keeps the last copy. Instead, write the image's own file and name back to `/data`; every slot copies them at its next boot.
+
+On the **board**:
 
 ```sh
-rm /data/etc/network/interfaces.d/local
-. /etc/os-release
-cp "/data/etc/network/interfaces.$BUILD_ID" /etc/network/interfaces
+cat > /data/etc/network/interfaces.d/local <<'EOF'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+echo bosphorus > /data/etc/hostname
 reboot
 ```
 
-Do the `cp` in every slot that booted with your file. If no slot can be reached, [fix the files from another PC](medium/settings.md#fix-a-file-from-another-pc).
+After the reboot, check `hostname` and the Ethernet address as above. The other slot takes them back at its own next boot.
+
+If no login works, write the same file and name on the card from a Linux PC, after `data_mount` of the [card repair](medium/settings.md#fix-a-file-from-another-pc).
 
 ## The model ID
 
