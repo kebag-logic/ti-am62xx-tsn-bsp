@@ -18,14 +18,14 @@ flowchart LR
     Cap[Ethernet Cap rev B] --- PB2
     Cap -->|Ethernet cable| Net[Switch or peer]
     PC -->|USB-C data cable: power, audio, network| PB2
-    Serial[3.3 V USB-serial adapter, optional] ---|ground and P1.30 first; P1.32 only after boot| PB2
+    Serial[3.3 V USB-serial adapter, optional] ---|ground while off; RX and TX only once it runs| PB2
 ```
 
 *PB2 connections. The cap sits on the PB2 headers.*
 
 Check the cap's orientation before you seat it. Unsure, or the cap does not slide on without force? Stop: a cap on the wrong pins can damage both boards.
 
-Seat the cap, insert the card and plug in the Ethernet cable. Wire the serial adapter now if you use one, as below. Plug USB-C in last.
+Seat the cap, insert the card and plug in the Ethernet cable. Using a serial adapter? Read its part below before you wire anything. Plug USB-C in last.
 
 > **To be verified on hardware:** a drawing of the cap on the PB2 rev A1 with pin 1 marked, the power a PC port must supply, and the LEDs.
 
@@ -35,18 +35,24 @@ Seat the cap, insert the card and plug in the Ethernet cable. Wire the serial ad
 
 BeagleBoard's [PB2 expansion header page](https://docs.beagleboard.org/boards/pocketbeagle-2/04-expansion.html) gives this warning and the pin tables.
 
+So connect only ground while the board is off. Connect RX and TX only once the board runs, and take them off again before any restart or power-off.
+
 | Adapter wire | PB2 pin | When |
 |---|---|---|
-| Ground | P1.15 or P1.16, ground | before power |
-| RX, its input | P1.30, the board's console output (UART0 TX) | after power, unless the adapter's RX has no pull-up |
-| TX, its output | P1.32, the board's console input (UART0 RX) | only after the boot log has started; remove it before `poweroff` or unplugging |
+| Ground | P1.15 or P1.16, ground | while the board is off, before USB-C |
+| RX, its input | P1.30, the board's console output (UART0 TX) | once the board runs: wait 30 s after USB-C is in |
+| TX, its output | P1.32, the board's console input (UART0 RX) | once the board runs, and only to type at the console |
 | Power (VCC) | none | never connect it |
 
-Many adapters pull their RX input up to 3.3 V, a voltage on P1.30. With one of those, connect RX after power, and remove it before power-down.
+Treat every adapter's RX as pulled up to 3.3 V, a voltage on P1.30, unless its maker says it is passive.
 
-An adapter without that pull-up can show the whole boot log. Connect TX only to type at the console. Use a 3.3 V adapter, never a 5 V one.
+Use a 3.3 V adapter, never a 5 V one.
 
-> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated, and which adapters have no RX pull-up.
+You then see the console from the moment you connect RX, not the early boot log. Only a confirmed passive RX may stay on P1.30 from power-on.
+
+Before `reboot` or `poweroff`, take TX and a pulled-up RX off, then give the command over SSH, not on the console. Keep ground on until the board is off.
+
+> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated, and which adapters have a passive RX.
 
 ### SK
 
