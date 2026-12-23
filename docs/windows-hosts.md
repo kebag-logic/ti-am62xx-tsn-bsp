@@ -34,7 +34,11 @@ Each device has 32 channels at 48 kHz, 32-bit. Applications reach it through **W
 
 Windows mixes sound for ordinary programs in "shared mode", which supports no more than 8 channels. For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
 
-> **To be verified on hardware:** the exact names Windows 10 and 11 display, the 32-channel device in shared mode, and a tested exclusive-mode program for channels 1 and 2.
+The program needs WASAPI exclusive mode for playback and recording, at 32 channels and 48 kHz.
+
+It must let you pick output channels 1 and 2, play a quiet test tone and show a level meter.
+
+> **To be verified on hardware:** a named Windows program that meets these needs, the device names Windows 10 and 11 show, and the 32-channel device in shared mode.
 
 ## 2. Check the network adapter
 

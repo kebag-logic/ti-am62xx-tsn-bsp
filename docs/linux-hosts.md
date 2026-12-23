@@ -59,7 +59,13 @@ Until the host kit below is installed, NetworkManager can remove the link-local 
 
 A controller lists the entities and connects their streams. Hive's [releases page](https://github.com/christophe-calmejane/Hive/releases) has installers for Windows and macOS only. On Linux, build Hive from source.
 
-The controller sends raw Ethernet frames. On Linux that needs root, or the capability given to its program file with `sudo setcap cap_net_raw+ep` followed by the file's path.
+Hive's README lists the [build steps](https://github.com/christophe-calmejane/Hive#compilation): CMake, Qt 6, and its `gen_cmake.sh` script, then `cmake --build .`. The build makes a program file named `Hive`.
+
+Hive sends raw Ethernet frames. Its README's [Linux runtime steps](https://github.com/christophe-calmejane/Hive#linux-runtime-specificities) give it that right once, with the path to your build:
+
+```sh
+sudo setcap cap_net_raw+ep path/to/Hive
+```
 
 Select the board's USB network interface in the controller, `bosphorus` once the kit below is installed. Then go on to [First sound](entry/first-sound.md).
 
@@ -89,7 +95,11 @@ Profiles are tied to the verified board (by its MAC or `BOSPHORUS_USB`), never b
 
 ### Install
 
-Run from a checkout of this repository, with the board plugged in: `install.sh` enrols every board plugged in at install time.
+Run it from a checkout of this repository or the release's "Source code" archive, with the board plugged in. `install.sh` enrols every board plugged in at install time.
+
+Both scripts can say to unplug and replug the board. Ignore that on a PB2: its USB cable is its power. Restart it instead, as in [Restart, do not unplug](#restart-do-not-unplug).
+
+Issue [#138](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/138) tracks the scripts' wording.
 
 ```sh
 sudo host/linux/install.sh
@@ -101,9 +111,23 @@ Enrolment warns when the computer changed the board's MAC (a cloned or random ad
 
 Until then, NetworkManager's automatic profile serves it, link-local only: IPv6 and also IPv4 (`169.254.x.x`). The enrolled profile gives IPv6 only.
 
-Then unplug and replug the board's USB cable, or reboot the board. The interface comes back as `bosphorus`.
+Then restart the board as below. The interface comes back as `bosphorus`.
 
-Then run `host/linux/check.sh`; add `--ping` to send one echo request.
+### Restart, do not unplug
+
+Stop playback first: the restart stops sound. On the **board**, then on the **PC**:
+
+```sh
+reboot
+```
+
+```sh
+host/linux/check.sh --ping
+```
+
+`check.sh` prints the new interface name and the board's address. Put that name after the `%` in your ssh alias, as `%%bosphorus`, then log in again.
+
+To take the board away, run `poweroff` on the board first and wait a few seconds before you unplug it.
 
 Several boards: the generic name fits one board; a second board keeps its kernel name. Each `--board` line takes that board's own serial, which `check.sh` prints:
 
@@ -112,7 +136,7 @@ sudo host/linux/install.sh --board bosphorus-a USB_SERIAL
 sudo host/linux/install.sh --board bosphorus-b USB_SERIAL
 ```
 
-Names are `bosphorus-` plus 1 to 5 lowercase letters or digits. Replug the board after naming it. `USB_SERIAL` is a placeholder; see [README placeholders](README.md#placeholders).
+Names are `bosphorus-` plus 1 to 5 lowercase letters or digits. Restart the board after naming it, as above. `USB_SERIAL` is a placeholder; see [README placeholders](README.md#placeholders).
 
 Remove: `sudo host/linux/install.sh --uninstall`
 

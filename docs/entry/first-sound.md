@@ -11,8 +11,11 @@ You need a board that passed [First boot](first-boot.md), and a PC that sees the
 | You need | Windows PC | Linux PC |
 |---|---|---|
 | Controller | Hive, see [Windows PC](../windows-hosts.md#3-install-the-controller) | Hive built from source, or Hive on a Windows PC; see [Linux PC](../linux-hosts.md#the-controller-on-linux) |
-| Audio program | one that uses WASAPI exclusive mode, for 32 channels | `speaker-test` and `arecord`, from alsa-utils |
-| Peer | a Milan device whose input takes an AAF stream of 8 channels, 48 kHz, 32-bit | the same |
+| Audio program | one that uses WASAPI exclusive mode, see [Windows PC](../windows-hosts.md#1-check-the-sound-card) | `speaker-test` and `arecord`, from alsa-utils |
+| Peer | a Milan device whose input takes an AAF stream of 8 channels, 48 kHz, 32-bit, with an output you can hear | the same |
+| Peer, for step 6 | an output stream the bridge's input accepts: AAF, 8 channels, 48 kHz, 32-bit | the same |
+
+> **To be verified on hardware:** a named peer model and firmware that meets these needs, with its monitor route.
 
 ## The path of the sound
 
@@ -124,7 +127,9 @@ flowchart LR
     In --> Rec[PC recording channels 1 to 8]
 ```
 
-Connect a peer output stream to the bridge's input stream `AVB In 01-08`. Its channels arrive on PC recording channels 1 to 8.
+This step needs a peer with a matching output stream; skip it otherwise.
+
+Connect that stream to the bridge's input stream `AVB In 01-08`. Its channels arrive on PC recording channels 1 to 8.
 
 Play a signal on the peer, and record from the bridge's recording device on the PC. On the board, `listener_frames_rx` grows in `milan-dp`.
 
