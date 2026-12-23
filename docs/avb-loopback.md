@@ -13,13 +13,9 @@ The bridge has a two-channel loopback between its Listener side and its Talker s
 | Listener | "Loopback In 01", "Loopback In 02" | the last two AUDIO_CLUSTERs of STREAM_PORT_INPUT 0 |
 | Talker | "Loopback Out 01", "Loopback Out 02" | the last two AUDIO_CLUSTERs of STREAM_PORT_OUTPUT 0 |
 
-A controller maps a channel of a received stream onto "Loopback In 01".
+A controller maps a received channel onto "Loopback In 01". The same samples come out of "Loopback Out 01", which it maps onto a channel of a sent stream.
 
-The same samples then come out of "Loopback Out 01", which it maps onto a channel of any stream the bridge sends.
-
-So any channel of any received stream can be sent back, to check that stream channel by channel. 02 works the same way, independently of 01.
-
-The samples are bit for bit those received: nothing is mixed, converted or resampled.
+So any received channel can be sent back. 02 works the same way, on its own. The samples are bit for bit those received: nothing is mixed, converted or resampled.
 
 The loopback is not a USB channel. The computer has 32 input channels and 32 output channels, and still receives every stream channel mapped onto its "AVB In" clusters.
 
@@ -35,11 +31,9 @@ flowchart LR
 
 ## Clusters per board
 
-The bridge has one stream port per direction: every cluster of a direction in one dynamic map, the loopback's clusters once.
+The bridge has one stream port per direction, so all clusters of a direction share one map. A row may name any AAF stream, 0 to 3.
 
-A row of either map may name any AAF stream of its direction, 0 to 3 (IEEE 1722.1-2021 7.2.19).
-
-Stream 4, CRF, carries no audio and takes no row.
+Stream 4, CRF, carries no audio and takes no row (IEEE 1722.1-2021 7.2.19).
 
 | Board | Model ID | Port | Clusters | Loopback 01 | Loopback 02 |
 |---|---|---|---|---|---|
@@ -66,15 +60,11 @@ The example sends channel 0 of STREAM_INPUT 1 back in channel 7 of STREAM_OUTPUT
 | 4 | Check it: STREAM_PORT_INPUT 0 map_index 4 (clusters 32 and 33, or 32 to 35 on the SK), STREAM_PORT_OUTPUT 0 map_index 0 | AECP `GET_AUDIO_MAP` | IEEE 1722.1-2021 7.4.44; Milan v1.2 5.4.2.26 |
 | 5 | Undo | `REMOVE_AUDIO_MAPPINGS` of the two added mappings, then `ADD_AUDIO_MAPPINGS` of {2, 7, 23, 0} | as above |
 
-In a controller's matrix this is two crossings: the stream input channel with "Loopback In 01", and "Loopback Out 01" with the stream output channel.
+In a controller's matrix this is two crossings. The received channel stays on its "AVB In" cluster too, so the computer still receives it.
 
-The stream channel mapped onto "Loopback In 01" stays mapped onto its "AVB In" cluster too, so the computer still receives it.
+"Loopback Out 01" may feed several stream output channels at once. A stream output channel takes one source, so the channel it takes must first be freed (step 2).
 
-"Loopback Out 01" can be mapped onto several stream output channels at once, of one stream or several.
-
-A stream output channel takes one source, so the channel it takes must first be freed (step 2).
-
-On the SK-AM62B-P1 the loopback's cluster offsets are 34 and 35 on the input port, 33 and 34 on the output port ([the table above](#clusters-per-board)).
+On the SK-AM62B-P1 the loopback's offsets are 34 and 35 on the input port, 33 and 34 on the output port ([table](#clusters-per-board)). Use those in steps 1, 3 and 5.
 
 ## One source at a time
 
@@ -90,15 +80,9 @@ To feed the loopback from another stream channel, remove the first mapping, then
 
 ## Delay
 
-A sample leaves "Loopback Out" 96 frames, 2 ms at 48 kHz, after the presentation time its own stream gave it.
+A sample leaves "Loopback Out" 96 frames, 2 ms, after its presentation time. The stream that carries it away adds its offset, 2 ms by default: 4 ms in all.
 
-The stream that carries it away then adds its presentation time offset, as it does for every channel.
-
-With the default 2 ms offset, the sample is presented 4 ms after it was first due.
-
-The delay is the same every time: for every stream, after a stream stops and starts again, and after a new mapping.
-
-It does not drift, because both sides count frames of the same media clock.
+The delay is the same every time, also after a restart or a new mapping. It does not drift: both sides count frames of the same media clock.
 
 A frame that reaches the bridge more than 2 ms after its presentation time is too late for the loopback: that frame is silent.
 
@@ -130,27 +114,31 @@ The names file `/var/lib/milan/cluster-names-<model>` has a line for each of the
 
 ## What can break
 
-The loopback sends what it receives into a stream other devices listen to.
-
-A wrong row puts the returned channel, or silence, in place of a PC channel for every listener of that stream.
+The loopback sends into a stream others listen to. A wrong row puts the returned channel, or silence, in place of a PC channel for every listener of that stream.
 
 Step 2 of the example takes channel 7 of STREAM_OUTPUT 2 from PC channel 24. Listeners of that channel hear the loopback until you undo.
 
-Retest: the returned channel on a peer, at a constant delay, and PC channel 9 still in the recording. Then read back the maps:
+Save the map lines before the change. Retest: the returned channel on a peer at a constant delay, and PC channel 9 still recorded. Then read back the maps:
 
 ```sh
 milan-dp | grep -e '^input_map0=' -e '^output_map0='
 ```
 
-After the example, `input_map0` holds `1.0>32.0` and `output_map0` holds `2.7>32.0`, no longer `2.7>23.0`.
+After the example on a PB2, `input_map0` holds `1.0>32.0` and `output_map0` holds `2.7>32.0`, no longer `2.7>23.0`. On an SK they are `1.0>34.0` and `2.7>33.0`.
 
 ## Undo
 
 Remove the two added mappings, then add back the one you removed: step 5 of the [example](#map-it-from-a-controller). The maps are saved, so an undo also lasts across restarts.
 
+Then compare the map lines with the ones you saved, and play the peer's signal again.
+
 ## Updating to 4.0.4
 
 This section moved to [the internals page](developer/avb-loopback-internals.md#updating-to-404).
+
+## What does not change
+
+This section moved to [the internals page](developer/avb-loopback-internals.md#what-does-not-change).
 
 ## For integrators
 
