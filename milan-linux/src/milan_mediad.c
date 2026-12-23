@@ -58,6 +58,7 @@
 #include "cushion.h"
 #include "media.h"
 #include "media_clock.h"
+#include "media_mode.h"
 #include "listener.h"
 #include "loop.h"
 #include "loopback.h"
@@ -149,8 +150,9 @@ static volatile sig_atomic_t stop_requested;
 
 // What main does once everything has stopped: nothing more, or the same command line again
 static enum { STAY_STOPPED, START_WITHOUT_LOOPS, START_AGAIN } then;
-// In the environment of a start without the loops: -Z is taken as not given
-#define LOOPS_REFUSED "MILAN_MEDIAD_LOOPS_REFUSED"
+// Why the loops did not start: START_WITHOUT_LOOPS puts its name in the new start's environment
+// (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
+static enum media_mode_why refused_why;
 static volatile sig_atomic_t dump_requested;
 
 static void say(int level, const char *fmt, ...)
@@ -898,8 +900,9 @@ static bool loop_answered(struct loop *l)
 {
 	return atomic_load(&l->busy) != LOOP_BUSY_NO;
 }
-static bool loops_refused(const char *why)
+static bool loops_refused(enum media_mode_why code, const char *why)
 {
+	refused_why = code;
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
 }
@@ -908,13 +911,13 @@ static bool loops_start(struct loop *lp, bool crf)
 {
 	loops_wait(lp, loop_published);
 	if (!loop_published(&lp[0]) || !loop_published(&lp[1])) {
-		return loops_refused("a loop thread did not bind its socket within 2 s");
+		return loops_refused(MEDIA_WHY_BIND, "a loop thread did not bind its socket within 2 s");
 	}
 	struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = -1, .hk_cpu = 0, .xsk_tx = opt.xsk_tx,
 				      .xsk_rx = opt.xsk_rx, .log = say, .sockets = true, .tx_cpu = opt.cpu,
 				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]}};
 	if (rtc_poll_start(&rc_cfg) != 0) {
-		return loops_refused("the socket mode's checks (above)");
+		return loops_refused(MEDIA_WHY_SOCKET_CHECKS, "the socket mode's checks (above)");
 	}
 	atomic_store(&lp[0].mode, LOOP_ON);
 	atomic_store(&lp[1].mode, LOOP_ON);
@@ -925,7 +928,7 @@ static bool loops_start(struct loop *lp, bool crf)
 			char why[128];
 			snprintf(why, sizeof why, "the %s loop's busy mode: %s", lp[i].name,
 				 b == LOOP_BUSY_FAILED ? strerror(atomic_load(&lp[i].err)) : "no answer within 2 s");
-			return loops_refused(why);
+			return loops_refused(MEDIA_WHY_BUSY_MODE, why);
 		}
 	}
 	say(LOG_INFO, "-Z: loops on: the talker on CPU %d, the listener on CPU %d%s, busy polling their sockets",
@@ -980,7 +983,7 @@ static int start_again(char **argv)
 	// the PCMs and whatever else a library opened
 	(void)syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC);
 	if (then == START_WITHOUT_LOOPS) {
-		(void)setenv(LOOPS_REFUSED, "1", 1);
+		(void)setenv(MEDIA_MODE_REFUSED_ENV, media_mode_why_name(refused_why), 1);
 		tell_board();
 	}
 	execv(self, argv);
@@ -1002,12 +1005,15 @@ static int run(int argc, char **argv)
 	if (opt.undo) {
 		return 0;
 	}
-	if (opt.loops && getenv(LOOPS_REFUSED) != NULL) {
+	// why the streams run as they do (media_mode.h): a start after the loops failed has the reason
+	enum media_mode_why why = media_mode_why_parse(getenv(MEDIA_MODE_REFUSED_ENV));
+	if (why != MEDIA_WHY_NONE) {
 		opt.loops = false;
 	}
 	if (opt.loops && !(opt.listener && (opt.talker || opt.crf_out))) {
 		say(LOG_ERR, "-Z: needs the talker and the listener (-r): running without the loops");
 		opt.loops = false;
+		why = MEDIA_WHY_ONE_ROLE;
 	}
 	if (opt.vlan_ifname == NULL) {
 		opt.vlan_ifname = opt.ifname;
@@ -1023,6 +1029,7 @@ static int run(int argc, char **argv)
 			  opt.rx_cpu == opt.playout_cpu || opt.rt_priority < 2)) {
 		say(LOG_ERR, "-Z: needs -x, three different CPUs in -a -b -A, a SCHED_FIFO -P of 2 or more, and no -Y: "
 		    "starting again without the loops");
+		refused_why = MEDIA_WHY_OPTIONS;
 		then = START_WITHOUT_LOOPS;
 		return 0;
 	}
@@ -1181,7 +1188,7 @@ static int run(int argc, char **argv)
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);
 		if (rtc_poll_socket_prepare(opt.ifname, opt.xsk_tx, say) != 0) {
-			(void)loops_refused("the shared poll (above)");
+			(void)loops_refused(MEDIA_WHY_SHARED_POLL, "the shared poll (above)");
 			then = START_WITHOUT_LOOPS;
 			return 1;
 		}
@@ -1469,6 +1476,12 @@ static int run(int argc, char **argv)
 		m.diag_start_ns = (uint64_t)milan_mono_ns();
 	m.n_talkers = tcfg.n_streams;
 	m.n_listeners = opt.listener ? (unsigned)nl : 0u;
+	enum media_mode mode = loops ? MEDIA_MODE_LOOPS : MEDIA_MODE_THREADS;
+	m.mode = (uint8_t)mode;
+	m.mode_why = (uint8_t)why;
+	uint32_t pto_said = 0;
+	char line[320];
+	int level;
 	if (opt.rtc_cpu >= 0) {
 		// the sockets are bound by now (a bind renumbers the NAPIs); a start that fails leaves the interrupts
 		struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = opt.rtc_cpu, .hk_cpu = 0,
@@ -1480,6 +1493,10 @@ static int run(int argc, char **argv)
 		if (!loops_start(lp, opt.crf)) {
 			then = START_WITHOUT_LOOPS;
 		}
+	}
+	if (then == STAY_STOPPED) {
+		media_mode_line(line, sizeof line, mode, why, &level);
+		say(level, "%s", line);
 	}
 	for (unsigned tick = 0; !stop_requested && then == STAY_STOPPED; ++tick) {
 		struct timespec ts = {0, 100000000};
@@ -1507,6 +1524,12 @@ static int run(int argc, char **argv)
 		}
 		if (need_src) {
 			talker_report(&tk, &m);
+		}
+		// the outputs' offsets in use, the start-up's (-o) or a controller's (SET_STREAM_INFO)
+		uint32_t pto_min = media_mode_pto_min(&m, opt.crf_out);
+		m.pto_short = media_mode_pto_short(mode, pto_min) ? 1u : 0u;
+		if (media_mode_pto_line(line, sizeof line, mode, pto_min, &pto_said, &level)) {
+			say(level, "%s", line);
 		}
 		if (opt.listener) {
 			listener_report(&ls, m.listener);
