@@ -25,11 +25,13 @@ Words in **bold** below are in the [glossary](glossary.md).
 | Board | PocketBeagle 2 rev A1 with the Ethernet Cap rev B | TI SK-AM62B-P1 |
 | Card | microSD, 8 GB or more, and a card reader for the PC | the same |
 | USB to the PC | a USB-C **data** cable to the board's USB-C port | a USB-C data cable to J13 |
-| Power | from the same USB-C cable | a separate USB-C supply, 5 V to 15 V, on the power input |
+| Power | from the same USB-C cable | a separate USB-C PD supply, 5 V to 15 V and 3 A, on J11 |
 | Ethernet | a cable from the cap's RJ45 to the network | a cable from the active RJ45 to the network |
 | Console, optional | a 3.3 V USB-serial adapter on P1.30 and P1.32 | a micro-USB cable to J15, the console port |
 | Peer | a Milan device with an audio output you can listen to | the same |
 | PC | Windows 11 or Linux | the same |
+| PC programs | an ssh client (on Windows, the "OpenSSH Client" feature), a controller such as Hive, and Npcap on Windows | the same |
+| First login | a network with DHCP, such as a home router; or USB from a Linux PC; or the serial console | the same |
 
 A charge-only cable gives power but no data. The board needs a USB high-speed link: 32 channels each way do not fit a full-speed link.
 

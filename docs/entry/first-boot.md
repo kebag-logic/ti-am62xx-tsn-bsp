@@ -160,6 +160,7 @@ cat /run/bootgood
 rauc status
 df -h /data
 ls /data/.growrootfs.done
+ip -br link show eth0
 ```
 
 | Command | Healthy result |
@@ -169,6 +170,7 @@ ls /data/.growrootfs.done
 | `rauc status` | two root slots, one booted and marked good |
 | `df -h /data` | much larger than the 256 MiB it shipped with |
 | `.growrootfs.done` | the file exists: `/data` has grown |
+| `ip -br link show eth0` | `UP` with `LOWER_UP`: the Ethernet cable has a link |
 
 `unhealthy` names its reason in `/run/bootgood.why`. Go to [Recover](recover.md) or [Help](help.md) with that line.
 
