@@ -49,11 +49,13 @@ Wait a few seconds after a rename before rebooting. A name saved only by the sto
 
 The descriptors keep the vendor and product. A rename changes strings only.
 
-The device revision (`bcdDevice`) follows the release, so a computer reads the new release's descriptors afresh: 32 input channels from 4.0.4, where 4.0.3 had 34.
+The device revision (`bcdDevice`) follows the release. A new release is a new revision to the computer: 32 input channels from 4.0.4, where 4.0.3 had 34.
 
-A computer may keep the names it read for that device and revision. Whether macOS and Windows read them again after a bridge reboot alone is not yet measured.
+A computer may keep the names it read for that device and revision.
 
-- On Windows, the [cached-descriptor steps](windows-hosts.md#cached-descriptors) make it enumerate afresh.
+> **To be verified on hardware:** whether macOS and Windows read the names again after a bridge reboot alone, or after a new release.
+
+- On Windows, the [cached-descriptor steps](windows-hosts.md#cached-descriptors) remove the cached device, so it is set up again.
 - On Linux, ALSA does not show these names; `lsusb -v -d 1d6b:0104` reads them from the device.
 
 ## Undo a rename
@@ -75,6 +77,7 @@ tdm8-uac2.sh status | grep ch_names
 ```
 
 On a Linux computer, `lsusb -v -d 1d6b:0104` shows each terminal's `iChannelNames` and the first channel's name. The input terminal points at `AVB In 01`, the output at `AVB Out 01`.
+
 ## The AVDECC side
 
 The table gives PB2 indices.
@@ -127,7 +130,31 @@ A controller maps a received stream channel onto "Loopback In", and "Loopback Ou
 
 ## iPhone and iPad
 
-For 32 × 32 on PB2 or SK, set `TDM8_USB_PROFILE=ios` in `etc/avb/local.env` on the persistent partition and reboot.
+The `ios` USB profile keeps 32 × 32 on PB2 or SK. It marks the first two channels the iPhone sends as front left and right. It also accepts its sample-rate request.
 
-The [gadget builder](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) handles the channel mask and clock requests.
+The [gadget builder](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) sets both. Other computers were validated without the profile, so set it only for an iPhone or iPad.
 
+Paste the `env_set` helper from [Change a setting](medium/settings.md#change-one-value) on the board's console or over SSH, then:
+
+```sh
+env_set TDM8_USB_PROFILE=ios && reboot
+```
+
+After the reboot, check it:
+
+```sh
+cat /sys/kernel/config/usb_gadget/g/functions/uac2.0/clk_set_cur
+tdm8-uac2.sh status | grep chmask
+```
+
+The first line prints `1`. If the file is missing, the kernel lacks the patch and the profile was left out with a warning in the boot log.
+
+What can break: write `ios` in lower case. Any other value stops the USB gadget at boot, and with it Ethernet and the AVB stack.
+
+Only the serial console or [the card](medium/settings.md#fix-a-file-from-another-pc) then reach the file.
+
+Retest playback and recording on the iPhone or iPad, then on your other computers.
+
+Undo: `env_undo && reboot`, then the first line prints `0`.
+
+> **To be verified on hardware:** the profile on a current iPhone and iPad, and that a computer already paired sees no change.
