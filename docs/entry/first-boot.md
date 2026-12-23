@@ -31,7 +31,7 @@ If the cap does not slide on without force, or you are unsure of its orientation
 
 ### SK
 
-The SK boots from the card only when its boot switches SW1 and SW2 select microSD. It has three USB connectors with different jobs.
+The SK boots from the card only when its boot switches SW1 and SW2 select microSD. It has four USB connectors with different jobs.
 
 | Connector | Job |
 |---|---|
