@@ -32,7 +32,13 @@ The jack's codec runs on its own 12.288 MHz crystal. A rate converter follows th
 
 ## Play a stream on the headphones
 
-First connect one of the SK's stream inputs 0 to 3 to a talker, as [First sound](../entry/first-sound.md#4-connect-the-stream) does. Then, on STREAM_PORT_INPUT 0:
+Save both map lines first, as [Read it back](#read-it-back) shows: the steps below assume the default rows.
+
+Connect one of the SK's stream inputs 0 to 3 to a peer's talker, the direction [First sound](../entry/first-sound.md#6-the-other-way-record-from-the-peer) records from.
+
+Start the peer at a low level. Put the headphones on only once you have heard that it is quiet.
+
+Then, on STREAM_PORT_INPUT 0:
 
 | Step | Command | Rows |
 |---|---|---|
@@ -53,6 +59,8 @@ The jack's output is not in step with other listeners. Use it to listen, not to 
 
 A stream channel has one source, so free one first. The example puts the microphone in channel 0 of STREAM_OUTPUT 3, in place of PC channel 25.
 
+A peer hears it once it is connected to STREAM_OUTPUT 3, the direction [First sound](../entry/first-sound.md#4-connect-the-stream) connects.
+
 On STREAM_PORT_OUTPUT 0:
 
 | Step | Command | Rows |
@@ -60,7 +68,7 @@ On STREAM_PORT_OUTPUT 0:
 | 1. Free the channel | `REMOVE_AUDIO_MAPPINGS` | {3, 0, 24, 0} |
 | 2. Map the microphone | `ADD_AUDIO_MAPPINGS` | {3, 0, 32, 0} |
 
-The microphone is the headset's mic ring, with the codec's mic bias. The codec adds +20 dB of gain (`SK_JACK_MIC_PGA`, default 40, in half-dB steps).
+The microphone is the headset's mic ring, with the codec's mic bias. The codec adds a fixed +20 dB of gain.
 
 ## Read it back
 
@@ -92,7 +100,7 @@ Retest: a tone from the talker in the headphones; the microphone heard on a peer
 
 ## Undo
 
-Remove the rows you added, and put back the row you freed:
+Remove the rows you added, and put back the row you freed. Then compare the map lines with the ones you saved, and play the original signal again:
 
 | Step | Port | Command | Rows |
 |---|---|---|---|
