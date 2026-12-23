@@ -55,7 +55,7 @@ Short meanings for the words these guides use. Each guide links here the first t
 | WASAPI | the Windows audio interface the bridge works with; there is no ASIO driver |
 | Npcap | the Windows packet driver a controller needs to see AVDECC |
 | ALSA | the Linux sound system |
-| Frame | one sample on every channel at one instant; 48,000 per second |
+| Frame | two meanings. In audio: one sample on every channel at one instant, 48,000 per second. On a network: one Ethernet packet, as in `talker_frames_tx` |
 | Underrun | audio arriving too late to play, heard as a click or a gap |
 | VID, PID, bcdDevice | the USB vendor number, product number and device revision a PC sees |
 

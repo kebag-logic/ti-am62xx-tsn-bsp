@@ -27,7 +27,7 @@ Words in **bold** below are in the [glossary](glossary.md).
 | USB to the PC | a USB-C **data** cable to the board's USB-C port | a USB-C data cable to J13 |
 | Power | from the same USB-C cable | a separate USB-C supply, 5 V to 15 V, on the power input |
 | Ethernet | a cable from the cap's RJ45 to the network | a cable from the active RJ45 to the network |
-| Console, optional | a 3.3 V USB-serial adapter on P1.30 and P1.32 | a USB cable to the XDS110 debug port |
+| Console, optional | a 3.3 V USB-serial adapter on P1.30 and P1.32 | a micro-USB cable to J15, the console port |
 | Peer | a Milan device with an audio output you can listen to | the same |
 | PC | Windows 11 or Linux | the same |
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The USB control relay: only AVDECC crosses; frames to the board itself stay local."""
+"""The USB control relay: AVDECC and filtered IPv4, ARP and IPv6 cross; frames to the board itself stay local."""
 import sys
 from pathlib import Path
 

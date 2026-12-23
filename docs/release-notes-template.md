@@ -4,7 +4,7 @@
 
 Copy everything below the line into the GitHub release body. Replace each `{{PLACEHOLDER}}`, then delete the guidance comments.
 
-Release title: `PocketBeagle 2 + Ethernet Cap rev B — {{DISPLAY_VERSION}} (Bosphorus bridge)`
+Release title: `PocketBeagle 2 + Ethernet Cap rev B and SK-AM62B-P1 — {{DISPLAY_VERSION}} (Bosphorus bridge)`
 
 Placeholders:
 
@@ -20,7 +20,7 @@ Placeholders:
 | `{{IMG_SIZE}}`, `{{XZ_SIZE}}` | Human-readable image sizes, for example `4.1 GB` and `92 MB` |
 | `{{KERNEL_RELEASE}}` | `uname -r` on a board running the image |
 | `{{BUILDROOT_COMMIT}}` | The Buildroot commit the image was built from |
-| `{{SHA_IMG}}`, `{{SHA_XZ}}`, `{{SHA_RAUCB}}` | The SHA-256 of each file |
+| `{{SHA_IMG}}`, `{{SHA_XZ}}`, `{{SHA_SK_IMG}}`, `{{SHA_SK_XZ}}`, `{{SHA_RAUCB}}` | The SHA-256 of each file |
 
 Before publishing:
 
@@ -31,14 +31,14 @@ Before publishing:
 
 ---
 
-microSD image and A/B update bundle for the **BeagleBoard.org PocketBeagle 2** (rev A1, AM6254) wearing the **[Kebag-Logic Ethernet Cap rev B](https://github.com/kebag-logic/pocketbeagle2_ethernet_cap)**.
+microSD images and an A/B update bundle for the **BeagleBoard.org PocketBeagle 2** (rev A1, AM6254) wearing the **[Kebag-Logic Ethernet Cap rev B](https://github.com/kebag-logic/pocketbeagle2_ethernet_cap)**, and for TI's **SK-AM62B-P1**.
 
 It runs as the **Bosphorus bridge**: USB audio and AVDECC control on one side, a Milan AVB Ethernet network on the other.
 
-Supersedes `{{PREVIOUS_TAG}}`. The changes are listed in [`CHANGELOG.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/CHANGELOG.md).
+Supersedes `{{PREVIOUS_TAG}}`. The changes are listed in [`CHANGELOG.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/CHANGELOG.md).
 
 <!-- Say exactly what was checked, and where. -->
-> **Status.** {{WHAT_WAS_CHECKED_AND_WHERE}}. [`docs/FLASH.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/FLASH.md) lists the first-boot checks.
+> **Status.** {{WHAT_WAS_CHECKED_AND_WHERE}}. [`docs/entry/first-boot.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/entry/first-boot.md) lists the first-boot checks.
 
 ## What's new in {{VERSION}}
 
@@ -70,7 +70,7 @@ The new slot starts with password `root` again: run `passwd` after the update.
 
 | | |
 |---|---|
-| Serial console | PocketBeagle 2: `main_uart0` on **P1.30** (TX) / **P1.32** (RX). SK-AM62B-P1: the XDS110 debug USB port. Both 115200 8N1 |
+| Serial console | PocketBeagle 2: `main_uart0` on **P1.30** (TX) / **P1.32** (RX). SK-AM62B-P1: `ttyS2` on the micro-USB port J15, the first of its four serial ports. Both 115200 8N1 |
 | Ethernet (cap) | `eth0`, **DHCP**. This is the Milan AVB port. |
 | USB-C | **CDC-NCM** network `usb0`, with an IPv6 link-local address and **no IPv4 address** by default (AVDECC needs none), plus **UAC2** audio |
 | USB device revision | `{{BCD}}` (`lsusb` shows it as `bcdDevice`) |
@@ -82,16 +82,16 @@ The new slot starts with password `root` again: run `passwd` after the update.
 ## What's in it
 
 <!-- Keep the bullets that still hold. Update the kernel and package lines. -->
-* **Traffic priority:** class A audio and clock reference first, then gPTP, MRP, AVDECC/MAAP, interactive traffic, and bulk traffic. [`docs/traffic-priority.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/traffic-priority.md)
-* **Link policy:** PAUSE and EEE are disabled. [`docs/link-policy.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/link-policy.md)
-* **USB control bridge:** AVDECC and filtered IPv4, ARP and IPv6 cross the USB network link, at most 1,000 frames/s and 2 Mbit/s each way. [`docs/control-relay.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/control-relay.md)
-* **A/B updates with RAUC,** with a generic image. [`docs/owner-provisioning.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/owner-provisioning.md)
+* **Traffic priority:** class A audio and clock reference first, then gPTP, MRP, AVDECC/MAAP, interactive traffic, and bulk traffic. [`docs/traffic-priority.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/traffic-priority.md)
+* **Link policy:** PAUSE and EEE are disabled. [`docs/link-policy.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/link-policy.md)
+* **USB control bridge:** AVDECC and filtered IPv4, ARP and IPv6 cross the USB network link, at most 1,000 frames/s and 2 Mbit/s each way. [`docs/control-relay.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/control-relay.md)
+* **A/B updates with RAUC,** with a generic image. [`docs/build/safe-update.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/build/safe-update.md); per-board settings in [`docs/owner-provisioning.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/owner-provisioning.md)
 * Linux `{{KERNEL_RELEASE}}`
 * Buildroot rootfs, commit `{{BUILDROOT_COMMIT}}`
 
 ## Windows hosts
 
-No driver installation is needed on **Windows 11**. The full guide is in [`docs/windows-hosts.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/windows-hosts.md).
+The USB sound card and network link need no driver installation on **Windows 11**. The controller needs Npcap, which you install. The full guide is in [`docs/windows-hosts.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/windows-hosts.md).
 
 <!-- Update this section only when the USB functions change. -->
 | Function | What Windows uses |
@@ -108,12 +108,12 @@ No driver installation is needed on **Windows 11**. The full guide is in [`docs/
 ## Misc
 
 <!-- Behaviour that looks like a fault but is not, compatibility notes, the next version. -->
-* **Next version:** {{NEXT_VERSION}}. See [`docs/versioning.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/versioning.md).
+* **Next version:** {{NEXT_VERSION}}. See [`docs/versioning.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/versioning.md).
 * {{MISC_NOTE}}
 
 ## Sources
 
-Every binary here is built from public sources plus this repository at tag [`v{{VERSION}}`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/tree/v{{VERSION}}).
+Every binary here is built from public sources plus this repository at tag [`v{{VERSION}}`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/tree/v{{VERSION}}).
 
 | Component | Source | Version |
 |---|---|---|
@@ -133,16 +133,18 @@ The Buildroot rootfs keeps its per-package licenses. This repository is Apache-2
 ```
 {{SHA_IMG}}  sdcard-{{VERSION}}.img
 {{SHA_XZ}}  sdcard-{{VERSION}}.img.xz
+{{SHA_SK_IMG}}  sdcard-sk-am62b-p1-{{VERSION}}.img
+{{SHA_SK_XZ}}  sdcard-sk-am62b-p1-{{VERSION}}.img.xz
 {{SHA_RAUCB}}  bosphorus-{{VERSION}}.raucb
 ```
 
 ## Rebuild it yourself
 
-The files rebuild byte for byte from tag `v{{VERSION}}`. The bundle's signature differs on every signing, so compare its payload:
+The files compared for this release rebuild byte for byte from tag `v{{VERSION}}`; list them in the Status line. The bundle's signature differs on every signing, so compare its payload:
 
 ```
 {{SHA_PAYLOAD}}  bundle payload (bytes before the signature)
 {{SHA_ROOTTAR}}  rootfs.tar.gz inside the bundle
 ```
 
-Recipe and what the tag does not pin: [`docs/build/reproducible-build.md`](https://github.com/kebag-logic/ti-sitara-am65x-bsp/blob/v{{VERSION}}/docs/build/reproducible-build.md).
+Recipe and what the tag does not pin: [`docs/build/reproducible-build.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/build/reproducible-build.md).

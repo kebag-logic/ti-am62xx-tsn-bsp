@@ -101,7 +101,11 @@ rauc status mark-active other && reboot
 
 After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update.
 
-The old slot has its own root password, the one you last set there. Both slots read the same `/data`: a new release's setting can affect the old one.
+The old slot has its own root password, the one you last set there.
+
+Each entity model keeps its controller settings in its own file on `/data`, so the old release finds its own again.
+
+Files in `/data/etc/avb`, such as `local.env`, are shared: a change made under the new release applies to the old one too.
 
 The `make rollback-slot` developer target does **not** do this. It restores development files on the spare slot and never changes the boot order.
 

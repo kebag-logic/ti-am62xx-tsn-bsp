@@ -51,7 +51,9 @@ Updating from an unhealthy slot risks losing your only working system. Fix it fi
 
 The update keeps `/data`: identity, SSH host keys, `authorized_keys`, settings and the controller's saved state. It does not keep the root password or any file you changed inside the running slot.
 
-When the entity model changes between releases, the controller's settings start from defaults once. Names, formats, clock choice, maps and connections are then lost.
+When the entity model changes between releases, the new release starts the controller's settings from defaults: names, formats, clock choice, maps and connections.
+
+The old release's settings stay on `/data` in their own file, so a fallback finds them again. Files in `/data/etc/avb`, such as `local.env`, are shared by both releases.
 
 Save them first: take screenshots or an export from the controller. The release notes say whether the model changes.
 
