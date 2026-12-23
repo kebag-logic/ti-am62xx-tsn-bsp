@@ -18,20 +18,37 @@ flowchart LR
     Cap[Ethernet Cap rev B] --- PB2
     Cap -->|Ethernet cable| Net[Switch or peer]
     PC -->|USB-C data cable: power, audio, network| PB2
-    Serial[3.3 V USB-serial adapter, optional] ---|P1.30 and P1.32| PB2
+    Serial[3.3 V USB-serial adapter, optional] ---|ground and P1.30 first; P1.32 only after boot| PB2
 ```
 
 *PB2 connections. The cap sits on the PB2 headers.*
 
-Seat the Ethernet Cap on the PB2 headers. Insert the card, plug in the Ethernet cable, and connect the serial adapter if you use one. Plug USB-C in last.
+Check the cap's orientation before you seat it. Unsure, or the cap does not slide on without force? Stop: a cap on the wrong pins can damage both boards.
 
-If the cap does not slide on without force, or you are unsure of its orientation, stop: a cap on the wrong pins can damage both boards.
+Seat the cap, insert the card and plug in the Ethernet cable. Wire the serial adapter now if you use one, as below. Plug USB-C in last.
 
 > **To be verified on hardware:** a drawing of the cap on the PB2 rev A1 with pin 1 marked, the power a PC port must supply, and the LEDs.
 
+#### The serial adapter, optional
+
+**Read this before wiring.** A header pin must never see a voltage while the PB2 is off or still in reset: that damages the processor.
+
+BeagleBoard's [PB2 expansion header page](https://docs.beagleboard.org/boards/pocketbeagle-2/04-expansion.html) gives this warning and the pin tables.
+
+| Adapter wire | PB2 pin | When |
+|---|---|---|
+| Ground | P1.15 or P1.16, ground | before power |
+| RX, its input | P1.30, the board's console output (UART0 TX) | before power |
+| TX, its output | P1.32, the board's console input (UART0 RX) | only after the boot log has started; remove it before `poweroff` or unplugging |
+| Power (VCC) | none | never connect it |
+
+Ground and RX alone show the whole boot log. Connect TX only to type at the console. Use a 3.3 V adapter, never a 5 V one.
+
+> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated.
+
 ### SK
 
-The SK boots from the card only when its boot switches SW1 and SW2 select microSD. It has four USB connectors with different jobs.
+The SK boots from the card only when its boot switches SW1 and SW2 select microSD. Set them first, as TI's [user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf#page=15) shows in figures 2-9 and 2-10.
 
 | Connector | Job |
 |---|---|
@@ -39,6 +56,9 @@ The SK boots from the card only when its boot switches SW1 and SW2 select microS
 | J13, USB-C | data to the PC: sound card and network link. It can also power the board |
 | J15, micro-USB | the serial console, through an on-board USB-serial chip (FT4232HL) |
 | J16, micro-USB | the debug probe (XDS110), not needed here |
+| J7, USB Type-A | a host port for USB devices, not used here |
+| J4, RJ45 | the bridge's Ethernet: CPSW port 2, PHY at address 1 |
+| J6, RJ45 | CPSW port 1, switched off in this image |
 
 ```mermaid
 flowchart LR
@@ -47,20 +67,22 @@ flowchart LR
     Console[PC: micro-USB cable to J15] --- SK
     Power[USB-C supply on J11] --> SK
     PC <-->|USB-C data cable on J13| SK
-    SK -->|Ethernet cable, active port| Net[Switch or peer]
+    SK -->|Ethernet cable on J4| Net[Switch or peer]
 ```
 
-*SK connections. Only one RJ45 is active: CPSW port 2, with the PHY at address 1.*
+*SK connections. Only J4 carries the bridge's Ethernet.*
 
-Set the boot switches and insert the card first. Then connect Ethernet and the J15 console cable. Plug in the supply on J11, then the PC on J13.
+Set the boot switches and insert the card first. Then connect Ethernet to J4 and the console to J15. Plug in the supply on J11, then the PC on J13.
 
 Either USB-C connector can power the board. With both plugged in, the port with the higher power contract does.
 
 The J15 console chip is powered by the PC, so the console stays open while the board is off.
 
-> **To be verified on hardware:** the SW1 and SW2 positions for microSD on your board revision, which RJ45 is active, whether a PC port alone powers it, and the LEDs.
+> **To be verified on hardware:** the SW1 and SW2 positions on your board revision, the J4 link light, whether a PC port alone powers the board, and the LEDs.
 
-TI's [SK-AM62B-P1 user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) shows the switches in section 2.1.6.16.2, power in 2.1.6.15.1 and the console in 2.1.6.9.
+The connector names come from TI's [SK-AM62B-P1 design files](https://www.ti.com/lit/zip/sprm860), schematic and netlist, and the [SK device tree](../../res/tdm8-sk/k3-am625-sk-usb.dts).
+
+TI's [user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) covers power in section 2.1.6.15.1 and the console in 2.1.6.9.
 
 ## 2. What the first boot does
 
@@ -109,10 +131,10 @@ Check and accept the host key on the first connection. Windows 10 and 11 include
 
 | Board | Board side | PC side |
 |---|---|---|
-| PB2 | `ttyS3`: P1.30 is the board's TX, P1.32 its RX | a 3.3 V USB-serial adapter: its RX to P1.30, its TX to P1.32, its ground to a board ground |
+| PB2 | `ttyS3`: P1.30 is the board's TX, P1.32 its RX | a 3.3 V USB-serial adapter, wired as in [step 1](#the-serial-adapter-optional) |
 | SK | `ttyS2`, the SoC's UART0, on J15 | the first of the four serial ports the J15 cable adds |
 
-Never use a 5 V adapter on the PB2 pins. On Linux, open the port with a terminal program such as picocom:
+On Linux, open the port with a terminal program such as picocom:
 
 ```sh
 picocom -b 115200 /dev/ttyUSB0
@@ -120,7 +142,7 @@ picocom -b 115200 /dev/ttyUSB0
 
 On Windows, use a terminal program such as PuTTY on that COM port at 115200. The port numbers vary from PC to PC.
 
-> **To be verified on hardware:** the PB2 ground pin to use, and the port name the SK console gets on Linux and Windows.
+> **To be verified on hardware:** the port name the SK console gets on Linux and Windows.
 
 ### A shortcut for later
 
