@@ -20,9 +20,30 @@ Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Re
 
 Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
 
-At the end of every image build, [`check_image_files.py`](../../tools/check_image_files.py) looks at each name in the target tree. A name holding one of the three, in any case, stops the build.
+[`check_image_files.py`](../../tools/check_image_files.py) runs at each stage that can add a file:
 
-CI runs its tests and checks every defconfig for a package option naming one of them. The board's telemetry exporter needs none: the USB host runs the dashboards.
+```text
+ make rootfs   resolved .config ---------------------------- config: no dashboard package
+ Buildroot     target tree, after every post-build hook ---- tree (board/common/check-image-files.sh, last)
+ bundle, abcard   the PB2 slot, overlay laid --------------- tree (tools/slot-finish.sh)
+ make sd, sd-sk   the slot each card extracts -------------- tree (res/sdcard/build-sdcard.py)
+ MYIR bundle, spare cards   the slot as written ------------ tree
+ make receipt  every asset it records, bundles opened ------ assets: no receipt otherwise
+```
+
+Each check reads every name, in any case, and opens archives by their content, four deep.
+
+It also searches files of 256 kB or more for each program's build strings, so a renamed binary is found.
+
+A folder, file or archive it cannot read in full fails the check. An incomplete check never passes.
+
+The boot partition holds four named bootloader files only, and is not opened. A card image is checked through the slot it is made from.
+
+CI runs the tool's tests and checks every defconfig. The board's telemetry exporter needs none of the three: the USB host runs the dashboards.
+
+To change what is forbidden, edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name may match a file of the image: run `check_image_files.py archive` on a built `rootfs.tar.gz` first.
+
+If a release ever attaches the USB host's telemetry kit, it holds our own `prometheus.yml` and `grafana.ini`. The asset check must then skip that archive, never the board's.
 
 See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildroot.md).
 
