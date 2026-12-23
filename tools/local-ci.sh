@@ -80,6 +80,7 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
     milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
 "$CI_OUTPUT_DIR/test_usb_missed"
+make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"
