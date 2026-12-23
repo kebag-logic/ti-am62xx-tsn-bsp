@@ -22,7 +22,8 @@ class CleanupTests(unittest.TestCase):
                 path = target / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('fixture\n')
-            env = dict(os.environ, KL_MODDIR='none')
+            # the board script reads the BSP through its root, as the Makefile gives it
+            env = dict(os.environ, KL_MODDIR='none', KL_BSP_ROOT=str(ROOT))
             subprocess.run(['sh', str(POST), str(target)], check=True, env=env, capture_output=True)
             for name in keep:
                 self.assertEqual((target / name).read_text(), 'fixture\n')
