@@ -1,21 +1,37 @@
-# AM62x USB audio and Milan bridge
+# Bosphorus: USB audio to Milan AVB
 
-PocketBeagle 2 (PB2) with the Ethernet Cap and TI SK-AM62B-P1 (SK) share a kernel and root file system.
-Choose the card image for your board.
+**Level: Entry**
+
+Bosphorus makes a small board a USB audio interface for your PC that plays and records on a Milan AVB network. One USB cable carries 32 channels each way.
+
+```mermaid
+flowchart LR
+    PC[PC: audio app and controller] <-->|one USB data cable| B[Bosphorus bridge]
+    B <-->|Ethernet| N[Milan network]
+    N <--> P[Other Milan devices and speakers]
+```
+
+The same cable gives the PC a network link for the controller program. Two boards run this software: the PocketBeagle 2 with Ethernet Cap (PB2) and the SK-AM62B-P1 (SK).
+
+New words are explained in the [glossary](docs/glossary.md).
+
+## Start here
+
+| I want to | Go to |
+|---|---|
+| Set up a board for the first time and hear sound | [Start here](docs/start-here.md) |
+| Update a board that already runs Bosphorus | [Update safely](docs/build/safe-update.md) |
+| Fix a problem or report one | [Help](docs/entry/help.md) |
+| Change one setting | [Medium guides](docs/README.md#medium-change-one-setting) |
+| Build or modify the software | [Developer guides](docs/README.md#developer-modify-and-rebuild) |
+
+Download images and update files from the [Releases page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases). The [documentation index](docs/README.md) lists every guide by reading level.
+
+## Source
+
+[VERSION](VERSION) names this checkout's version. [CHANGELOG](CHANGELOG.md) records the changes. Run `make help` at the repository root to list the build targets.
 
 The [MYIR MYD-AM62x](docs/boards/myir-am62x.md) has its own TDM8 build. Its port to the shared image is pending.
-
-## Where do I start?
-
-| Role | First task | Next |
-|---|---|---|
-| [Integrator](docs/integrator/README.md) | [Flash the card](docs/FLASH.md) and [provision access](docs/owner-provisioning.md) | [Build a release](docs/build/reproducible-build.md) |
-| [Manager](docs/manager/README.md) | [Read a release page](docs/manager/release-page.md) | [Interpret live numbers](docs/manager/live-numbers.md) |
-| [Developer](docs/developer/README.md) | [Debug audio](docs/developer/audio-debug.md) | [Find a setting](docs/build/config-map.md) or [run host checks](docs/developer/offline-tests.md) |
-
-Run `make help` at the repository root for build targets. See the [guide index](docs/README.md) for command placeholders.
-
-[VERSION](VERSION) identifies this checkout. [CHANGELOG](CHANGELOG.md) records changes.
 
 ## Development
 
