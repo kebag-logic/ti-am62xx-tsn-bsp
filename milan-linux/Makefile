@@ -859,7 +859,9 @@ check-playout-attach-race: $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_jack_in_loss_race
 else
+# REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
 check-playout-attach-race:
+	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-playout-attach-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
 check-jack-in-loss-race:
 	@echo "check-jack-in-loss-race: SKIP, $(CC) has no ThreadSanitizer"
