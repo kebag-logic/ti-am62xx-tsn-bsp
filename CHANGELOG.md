@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.2.0-rc4
+
+Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
+
+### Tools
+
+- The version, release, receipt, document, package-hash and privacy tools take the BSP root with `--root` ([shared host tools](docs/developer/shared-tools.md)). Without it each reads this BSP, as before.
+- The product's names, limits and inputs leave the tools for `tools/bsp-lists.toml`, one table per tool. Each tool reads the table of the root it is given.
+- `tools/check_package_hashes.py` is the neutral part of the download-hash test. This BSP's defconfig and exempt package stay in `tools/test_package_hashes.py`.
+- `build-receipt.py --artifact NAME` records the named outputs, a name without the version too. A missing one stops the receipt.
+- A test runs each tool on two roots: a fault fails its own root only.
+
 ## 4.2.0-rc2
 
 Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
