@@ -111,12 +111,20 @@ The `make rollback-slot` developer target does **not** do this. It restores deve
 
 ### Restore a saved card
 
-If you copied the card before the update, write that copy back with the commands of [Update safely](../build/safe-update.md#a-copy-of-the-whole-card-on-linux). On the **PC**:
+If you copied the card before the update, write that copy back with the commands of [Flash on Linux](../FLASH.md#2-flash-on-linux). On the **PC**, find the card as there, then write:
 
 ```bash
 flash_card card-backup-1.img /dev/sdX
+```
+
+Remove the card and insert it again. Its name can change, so list the disks again and use the name you see now:
+
+```bash
+lsblk -d -o NAME,SIZE,MODEL,TRAN
 check_card card-backup-1.img /dev/sdX
 ```
+
+A card smaller than the copy is refused before anything is written.
 
 The card then holds both slots and `/data` as they were at the copy. Settings made since then are lost.
 

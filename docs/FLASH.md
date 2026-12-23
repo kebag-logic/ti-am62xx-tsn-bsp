@@ -26,53 +26,70 @@ The card needs 8 GB or more. Both images expand to 4,119,855,104 bytes.
 
 ## 2. Flash on Linux
 
-Open a bash terminal in the folder that holds both files. Paste the block below once: it defines four commands and runs nothing yet.
+Open a bash terminal in the folder that holds both files. Paste the block below once: it defines the commands and runs nothing yet.
 
-Each command stops at the first failed check and prints `STOP` with the reason. Nothing is written before every check has passed.
+Each command stops at the first failed check and prints `STOP` with the reason. Every check runs again just before the write, and nothing is written before all have passed.
 
 On the **PC**:
 
 ```bash
-card_ok() {  # card_ok CARD: a whole disk that you confirm, with nothing mounted
-  local card p
-  card=$(readlink -f "$1")
-  [ -b "$card" ] || { echo "STOP: $1 is not a disk"; return 1; }
-  [ ! -e "/sys/class/block/${card##*/}/partition" ] || { echo "STOP: $1 is a partition, not the whole card"; return 1; }
-  lsblk -o NAME,SIZE,MODEL,TRAN "$card" || return 1
+card_id() {  # card_id CARD: one line naming a whole disk; fails for anything else
+  local id
+  id=$(lsblk -dnbro type,maj:min,size,model,serial -- "$1") || return 1
+  [ "${id%% *}" = disk ] && echo "$id"
+}
+card_unmount() {  # card_unmount CARD: unmount all of it; fails if a listing fails or a mount stays
+  local list name mnt
+  list=$(lsblk -rnpo name,mountpoint -- "$1") && [ -n "$list" ] || return 1
+  while read -r name mnt; do
+    [ -z "$mnt" ] || sudo umount -- "$name" || return 1
+  done <<< "$list"
+  list=$(lsblk -rnpo mountpoint -- "$1") || return 1
+  [ -z "${list//[[:space:]]/}" ]
+}
+card_ok() {  # card_ok CARD: you confirm the disk; it is unmounted and remembered
+  local p
+  CARD_ID=$(card_id "$1") || { echo "STOP: $1 is not a whole disk"; return 1; }
+  lsblk -o NAME,SIZE,MODEL,TRAN -- "$1" || { echo "STOP: cannot list $1"; return 1; }
   read -r -p "Is this the card? Type yes: " p
   [ "$p" = yes ] || { echo "STOP: not confirmed"; return 1; }
-  for p in $(lsblk -lnpo NAME "$card"); do
-    if grep -q "^$p " /proc/mounts; then sudo umount "$p" || { echo "STOP: cannot unmount $p"; return 1; }; fi
-  done
-  for p in $(lsblk -lnpo NAME "$card"); do
-    if grep -q "^$p " /proc/mounts; then echo "STOP: $p is still mounted"; return 1; fi
-  done
+  card_unmount "$1" || { echo "STOP: cannot list or unmount all of $1"; return 1; }
 }
-unpack() {  # unpack FILE: an image on standard output, compressed or not
-  case $1 in *.xz) xz -dc "$1" ;; *) cat "$1" ;; esac
+card_ready() {  # card_ready CARD BYTES: still the confirmed disk, unmounted, at least BYTES large
+  local id size
+  id=$(card_id "$1") && [ "$id" = "$CARD_ID" ] || { echo "STOP: $1 changed or is gone"; return 1; }
+  card_unmount "$1" || { echo "STOP: something on $1 is mounted again"; return 1; }
+  size=$(cut -d ' ' -f 3 <<< "$id")
+  [ "$size" -ge "$2" ] || { echo "STOP: $1 holds $size bytes, $2 needed"; return 1; }
+}
+image_size() {  # image_size FILE: the size in bytes of the image in FILE
+  case $1 in
+    *.xz) xz --robot -l -- "$1" | awk '$1 == "totals" { print $5 }' ;;
+    *) stat -c %s -- "$1" ;;
+  esac
+}
+unpack() {  # unpack FILE: the image on standard output, compressed or not
+  case $1 in *.xz) xz -dc -- "$1" ;; *) cat -- "$1" ;; esac
 }
 flash_card() {  # flash_card FILE CARD: check FILE against FILE.sha256, then write it
-  local want have
+  local want have size
   [ -f "$1" ] && [ -f "$1.sha256" ] || { echo "STOP: $1 or $1.sha256 is missing"; return 1; }
   want=$(cut -d ' ' -f 1 "$1.sha256")
   [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "STOP: no checksum in $1.sha256"; return 1; }
-  have=$(sha256sum "$1" | cut -d ' ' -f 1) || return 1
+  have=$(sha256sum -- "$1" | cut -d ' ' -f 1)
   [ "$have" = "$want" ] || { echo "STOP: checksum does not match: download again"; return 1; }
   echo "CHECKSUM OK"
-  card_ok "$2" || return 1
-  (set -o pipefail; unpack "$1" | sudo dd of="$(readlink -f "$2")" bs=4M iflag=fullblock conv=fsync status=progress) ||
+  size=$(image_size "$1") && [ "${size:-0}" -gt 0 ] || { echo "STOP: cannot read the size of $1"; return 1; }
+  card_ok "$2" && card_ready "$2" "$size" || return 1
+  (set -o pipefail; unpack "$1" | sudo dd of="$2" bs=4M iflag=fullblock conv=nocreat,fsync status=progress) ||
     { echo "STOP: the write failed"; return 1; }
   sync && echo "WRITE OK: remove the card, insert it again, then run check_card"
 }
 check_card() {  # check_card FILE CARD: compare every byte of the card with FILE
   local size
-  case $1 in
-    *.xz) size=$(xz --robot -l "$1" | awk '$1 == "totals" { print $5 }') ;;
-    *) size=$(stat -c %s "$1") ;;
-  esac
-  [ "${size:-0}" -gt 0 ] || { echo "STOP: cannot read the size of $1"; return 1; }
-  card_ok "$2" || return 1
-  (set -o pipefail; unpack "$1" | sudo cmp -n "$size" - "$(readlink -f "$2")") ||
+  size=$(image_size "$1") && [ "${size:-0}" -gt 0 ] || { echo "STOP: cannot read the size of $1"; return 1; }
+  card_ok "$2" && card_ready "$2" "$size" || return 1
+  (set -o pipefail; unpack "$1" | sudo cmp -n "$size" - "$2") ||
     { echo "STOP: the card differs from $1: write again or use another card"; return 1; }
   echo "READBACK OK"
 }
@@ -84,7 +101,7 @@ Insert the card and list the disks. Find the card by its size and model; `TRAN` 
 lsblk -d -o NAME,SIZE,MODEL,TRAN
 ```
 
-The card is a whole disk such as `/dev/sdb` or `/dev/mmcblk0`, never a partition such as `/dev/sdb1`. A wrong name here erases another disk: `card_ok` shows it and asks before going on.
+The card is a whole disk such as `/dev/sdb` or `/dev/mmcblk0`, never a partition such as `/dev/sdb1`. A wrong name here erases another disk: `flash_card` shows the disk and asks before going on.
 
 Write the image. This takes several minutes and ends with `WRITE OK`.
 

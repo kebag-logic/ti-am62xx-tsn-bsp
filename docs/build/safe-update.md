@@ -59,19 +59,18 @@ Save them first: take screenshots or an export from the controller. The release 
 
 ### A copy of the whole card, on Linux
 
-For the safest update, copy the whole card first. Paste the four commands of [Flash on Linux](../FLASH.md#2-flash-on-linux) into a bash terminal, then paste this one:
+For the safest update, copy the whole card first. Paste the commands of [Flash on Linux](../FLASH.md#2-flash-on-linux) into a bash terminal, then paste this one:
 
 ```bash
 backup_card() {  # backup_card CARD FILE: copy the whole card into a new FILE, with FILE.sha256
-  local card size
+  local size
   [ ! -e "$2" ] && [ ! -e "$2.sha256" ] || { echo "STOP: $2 already exists: choose a new name"; return 1; }
-  card_ok "$1" || return 1
-  card=$(readlink -f "$1")
-  size=$(sudo blockdev --getsize64 "$card") || return 1
-  (umask 077; sudo dd if="$card" bs=4M iflag=fullblock status=progress > "$2") ||
+  card_ok "$1" && card_ready "$1" 1 || return 1
+  size=$(cut -d ' ' -f 3 <<< "$CARD_ID")
+  (umask 077; set -o pipefail; sudo dd if="$1" bs=4M iflag=fullblock status=progress > "$2") ||
     { echo "STOP: the copy failed"; return 1; }
-  [ "$(stat -c %s "$2")" = "$size" ] || { echo "STOP: $2 is not the size of the card"; return 1; }
-  (umask 077; sha256sum "$2" > "$2.sha256") || return 1
+  [ "$(stat -c %s -- "$2")" = "$size" ] || { echo "STOP: $2 is not the size of the card"; return 1; }
+  (umask 077; sha256sum -- "$2" > "$2.sha256") || return 1
   echo "BACKUP OK: now run check_card $2 $1"
 }
 ```

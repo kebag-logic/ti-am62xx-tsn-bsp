@@ -11,6 +11,9 @@ so every expected result below is what a CommonMark renderer with GitHub tables 
 
 import contextlib
 import io
+import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -575,6 +578,192 @@ class CodeReferenceChecks(unittest.TestCase):
     def test_untracked_tree_has_no_references(self):
         (self.root / "build.sh").write_text("# see docs/gone.md\n")
         self.assertEqual(list(check_doc_links.code_references(self.root, set())), [])
+
+
+REPO = Path(__file__).resolve().parent.parent
+
+# Mock tools for DiskHelperChecks. State lives in files under $MOCK, so a test sets a fault by creating a file.
+MOCK_LSBLK = r"""#!/bin/sh
+# lsblk stand-in: answers the documented helpers' queries from the files in $MOCK.
+echo "lsblk $*" >> "$MOCK/calls"
+case "$*" in
+*-dnbro*)
+    n=$(($(cat "$MOCK/idcalls" 2>/dev/null || echo 0) + 1)); echo $n > "$MOCK/idcalls"
+    if [ -f "$MOCK/gone_after" ] && [ $n -gt "$(cat "$MOCK/gone_after")" ]; then exit 32; fi
+    echo "$(cat "$MOCK/type") 8:16 $(cat "$MOCK/size") Mock\x20Reader 0001" ;;
+*NAME,SIZE*)
+    [ -f "$MOCK/display_fail" ] && exit 1
+    echo "NAME SIZE MODEL TRAN"; echo "sdx 8M Mock usb" ;;
+*name,mountpoint*)
+    [ -f "$MOCK/list_fail" ] && exit 1
+    [ -f "$MOCK/list_empty" ] && exit 0
+    echo "$CARD "; echo "${CARD}1 $(cat "$MOCK/mounted" 2>/dev/null)" ;;
+*mountpoint*)
+    [ -f "$MOCK/recheck_fail" ] && exit 1
+    echo; cat "$MOCK/mounted" "$MOCK/sticky" 2>/dev/null; exit 0 ;;
+*) exit 64 ;;
+esac
+"""
+MOCK_SUDO = """#!/bin/sh
+echo "sudo $*" >> "$MOCK/calls"
+exec "$@"
+"""
+MOCK_UMOUNT = """#!/bin/sh
+echo "umount $*" >> "$MOCK/calls"
+[ -f "$MOCK/umount_fail" ] && exit 32
+rm -f "$MOCK/mounted"
+"""
+
+
+def bash_block(page, marker):
+    """The first bash code block of a documentation page that contains marker."""
+    for block in re.findall(r"^```bash\n(.*?)^```", (REPO / "docs" / page).read_text(), re.S | re.M):
+        if marker in block:
+            return block
+    raise AssertionError(f"no bash block with {marker} in {page}")
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("dd") and shutil.which("cmp"), "needs bash, dd and cmp")
+class DiskHelperChecks(unittest.TestCase):
+    """The card commands of docs/FLASH.md and docs/build/safe-update.md, run against mock lsblk, sudo and umount.
+
+    A failed check must stop before dd runs: every fault below expects STOP and no dd call. The card is a
+    regular file standing in for the disk; dd and cmp are the real tools."""
+
+    SIZE = 64 * 1024
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.mock = self.tmp / "mock"
+        self.bin = self.tmp / "bin"
+        self.mock.mkdir()
+        self.bin.mkdir()
+        for name, text in (("lsblk", MOCK_LSBLK), ("sudo", MOCK_SUDO), ("umount", MOCK_UMOUNT)):
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        (self.tmp / "helpers.sh").write_text(bash_block("FLASH.md", "card_id()") + bash_block(
+            "build/safe-update.md", "backup_card()"))
+        self.image = self.tmp / "sdcard-9.9.9.img"
+        self.image.write_bytes(bytes(range(256)) * (self.SIZE // 256))
+        digest = subprocess.run(["sha256sum", self.image.name], cwd=self.tmp, capture_output=True, text=True,
+                                check=True).stdout
+        (self.tmp / "sdcard-9.9.9.img.sha256").write_text(digest)
+        self.card = self.tmp / "sdx"
+        self.card.write_bytes(b"\0" * (2 * self.SIZE))
+        self.state(type="disk", size=str(2 * self.SIZE))
+
+    def state(self, **files):
+        for name, value in files.items():
+            (self.mock / name).write_text(value)
+
+    def run_helpers(self, command, answer="yes", card=None):
+        env = dict(os.environ, MOCK=str(self.mock), CARD=str(card or self.card),
+                   PATH=f"{self.bin}:{os.environ['PATH']}")
+        (self.mock / "calls").write_text("")
+        script = f'source ./helpers.sh; echo {answer} | {command}'
+        done = subprocess.run(["bash", "-c", script], cwd=self.tmp, env=env, capture_output=True, text=True,
+                              timeout=60)
+        return done.stdout, (self.mock / "calls").read_text()
+
+    def assertStopped(self, command, reason, card=None):
+        out, calls = self.run_helpers(command, card=card)
+        stops = [line for line in out.splitlines() if line.startswith("STOP: ")]
+        self.assertEqual(len(stops), 1, out)
+        self.assertIn(reason, stops[0])
+        self.assertNotIn("sudo dd", calls)
+        self.assertNotIn("OK:", out)
+
+    def flash(self, card=None):
+        return f"flash_card {self.image.name} {card or self.card}"
+
+    def test_flash_and_readback(self):
+        out, calls = self.run_helpers(self.flash())
+        self.assertIn("CHECKSUM OK", out)
+        self.assertIn("WRITE OK", out)
+        self.assertIn("conv=nocreat,fsync", calls)
+        self.assertEqual(self.card.read_bytes()[:self.SIZE], self.image.read_bytes())
+        out, _ = self.run_helpers(f"check_card {self.image.name} {self.card}")
+        self.assertIn("READBACK OK", out)
+
+    def test_readback_finds_a_difference(self):
+        self.run_helpers(self.flash())
+        with self.card.open("r+b") as card:
+            card.seek(100)
+            card.write(b"\xff")
+        out, _ = self.run_helpers(f"check_card {self.image.name} {self.card}")
+        self.assertIn("STOP: the card differs", out)
+        self.assertNotIn("READBACK OK", out)
+
+    def test_checksum_mismatch_stops_before_the_card(self):
+        (self.tmp / "sdcard-9.9.9.img.sha256").write_text("0" * 64 + "  sdcard-9.9.9.img\n")
+        self.assertStopped(self.flash(), "checksum does not match")
+        self.assertNotIn("lsblk", (self.mock / "calls").read_text())
+
+    def test_not_a_whole_disk(self):
+        self.state(type="part")
+        self.assertStopped(self.flash(), "is not a whole disk")
+
+    def test_not_confirmed(self):
+        out, calls = self.run_helpers(self.flash(), answer="no")
+        self.assertIn("STOP: not confirmed", out)
+        self.assertNotIn("sudo dd", calls)
+
+    def test_failed_display(self):
+        self.state(display_fail="")
+        self.assertStopped(self.flash(), "cannot list")
+
+    def test_failed_listing(self):
+        self.state(list_fail="")
+        self.assertStopped(self.flash(), "cannot list or unmount")
+
+    def test_empty_listing(self):
+        self.state(list_empty="")
+        self.assertStopped(self.flash(), "cannot list or unmount")
+
+    def test_failed_mount_recheck(self):
+        self.state(recheck_fail="")
+        self.assertStopped(self.flash(), "cannot list or unmount")
+
+    def test_failed_unmount(self):
+        self.state(mounted="/media/card", umount_fail="")
+        self.assertStopped(self.flash(), "cannot list or unmount")
+
+    def test_mount_that_comes_back(self):
+        self.state(mounted="/media/card", sticky="/media/card")
+        self.assertStopped(self.flash(), "cannot list or unmount")
+
+    def test_unmounts_then_writes(self):
+        self.state(mounted="/media/card")
+        out, calls = self.run_helpers(self.flash())
+        self.assertIn("umount", calls)
+        self.assertIn("WRITE OK", out)
+
+    def test_card_removed_after_confirmation(self):
+        self.state(gone_after="1")
+        self.assertStopped(self.flash(), "changed or is gone")
+
+    def test_short_card(self):
+        self.state(size=str(self.SIZE - 512))
+        self.assertStopped(self.flash(), "holds")
+
+    def test_missing_device_is_never_created(self):
+        gone = self.tmp / "sdgone"
+        out, calls = self.run_helpers(self.flash(gone), card=gone)
+        self.assertIn("sudo dd", calls)
+        self.assertIn("STOP: the write failed", out)
+        self.assertFalse(gone.exists())
+
+    def test_backup_and_restore(self):
+        self.card.write_bytes(bytes(range(256)) * (2 * self.SIZE // 256))
+        out, _ = self.run_helpers(f"backup_card {self.card} copy.img")
+        self.assertIn("BACKUP OK", out)
+        copy = self.tmp / "copy.img"
+        self.assertEqual(copy.read_bytes(), self.card.read_bytes())
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+        self.assertStopped(f"backup_card {self.card} copy.img", "copy.img already exists")
+        self.state(size=str(self.SIZE))
+        self.assertStopped(f"flash_card copy.img {self.card}", "holds")
 
 
 if __name__ == "__main__":
