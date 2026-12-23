@@ -52,7 +52,7 @@ You then see the console from the moment you connect RX, not the early boot log.
 
 Before `reboot` or `poweroff`, take TX and a pulled-up RX off, then give the command over SSH, not on the console. Keep ground on until the board is off.
 
-> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated, and which adapters have a passive RX.
+> **To be verified on hardware:** P1.15 and P1.16 with the cap seated, adapters with a passive RX, and the 30 s wait ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
 
 ### SK
 
