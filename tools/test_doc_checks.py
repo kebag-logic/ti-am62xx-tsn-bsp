@@ -715,6 +715,28 @@ class DiskHelperChecks(unittest.TestCase):
         self.assertIn("STOP: the card differs", out)
         self.assertNotIn("READBACK OK", out)
 
+    def test_readback_names_an_unreadable_card(self):
+        self.run_helpers(self.flash())
+        self.card.unlink()
+        self.card.mkdir()
+        out, _ = self.run_helpers(f"check_card {self.image.name} {self.card}")
+        self.assertIn("STOP: cannot read the card", out)
+        self.assertNotIn("differs", out)
+        self.assertNotIn("READBACK OK", out)
+
+    @unittest.skipUnless(shutil.which("xz"), "needs xz")
+    def test_readback_names_a_damaged_image(self):
+        self.run_helpers(self.flash())
+        subprocess.run(["xz", "-0", "-k", "--check=crc32", self.image.name], cwd=self.tmp, check=True)
+        packed = self.tmp / "sdcard-9.9.9.img.xz"
+        data = bytearray(packed.read_bytes())
+        data[len(data) // 2] ^= 0xff
+        packed.write_bytes(bytes(data))
+        out, _ = self.run_helpers(f"check_card {packed.name} {self.card}")
+        self.assertIn("STOP: cannot unpack", out)
+        self.assertNotIn("differs", out)
+        self.assertNotIn("READBACK OK", out)
+
     def test_checksum_mismatch_stops_before_the_card(self):
         (self.tmp / "sdcard-9.9.9.img.sha256").write_text("0" * 64 + "  sdcard-9.9.9.img\n")
         self.assertStopped(self.flash(), "checksum does not match")
