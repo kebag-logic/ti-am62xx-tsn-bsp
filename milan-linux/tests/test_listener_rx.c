@@ -333,6 +333,7 @@ static void take_cell(const int32_t *cell)
 static void writer_stop(int64_t now)
 {
 	atomic_store(&pob.running, false);
+	atomic_store(&pob.gate, atomic_load(&pob.gate) + 1); // closed: writes refused
 	wrun = false;
 	wresume = now + BACKOFF_NS;
 }
@@ -347,6 +348,7 @@ static void writer(int64_t now)
 		memset(pob.ring, 0, sizeof(int32_t) * RING_FRAMES * USB_CH);
 		wpos = media_clock_frame_at(&ls.clock, now) + 1;
 		atomic_store(&pob.next, wpos);
+		atomic_store(&pob.gate, atomic_load(&pob.gate) + 1); // open, the next generation
 		atomic_store(&pob.running, true);
 		wrun = true;
 		return;

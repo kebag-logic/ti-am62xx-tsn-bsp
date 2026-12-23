@@ -19,9 +19,12 @@
 #define TICK_NS MEDIA_TICK_NS           // the writer wakes every 125 us, at PLAYOUT_TICK_PHASE_NS (playout.h)
 #define SERVO_NS 50000000               // a servo update every 50 ms
 #define RESET_NS 1000000                // a presentation error past 1 ms is placed again
-// after a jump or an underrun, the next placement waits this long: a host that
-// does not take the IN packets (its capture not open) keeps the error growing,
-// and would otherwise have the playout placed afresh every tick
+// a jump or an underrun this long after the last placement (CLOCK_MONOTONIC)
+// is isolated: the playout is placed again at the next tick
+#define ISOLATED_NS 1000000000
+// sooner, the next placement waits this long: a host that does not take the IN
+// packets (its capture not open) keeps the error growing, and would otherwise
+// have the playout placed afresh every tick
 #define BACKOFF_NS 100000000
 #define CHUNK 64u                       // frames written to the PCM at once
 
@@ -40,9 +43,19 @@ void playout_report(const struct playout *p, struct milan_media_playout *out)
 	}
 }
 
+// One producer (playout.h), so a load and a store: the count and the stops
+// change together, and the writer reads both in one load
 void playout_want(struct playout *p, int delta)
 {
-	atomic_fetch_add(&p->want, delta);
+	uint64_t d = atomic_load_explicit(&p->demand, memory_order_relaxed);
+	int32_t n = (int32_t)(uint32_t)d + delta;
+	uint64_t stops = (d >> 32) + (n <= 0);
+	atomic_store_explicit(&p->demand, stops << 32 | (uint32_t)n, memory_order_release);
+}
+
+int playout_listening(const struct playout *p)
+{
+	return (int32_t)(uint32_t)atomic_load_explicit(&p->demand, memory_order_acquire);
 }
 
 int playout_attach(struct playout *p, struct audio_sink *snk)
@@ -88,6 +101,37 @@ void playout_lines(const struct playout *p, int64_t f, unsigned frames, struct p
 	pf_ring(s, p->ring, sizeof(int32_t) * p->cfg.channels, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);
 }
 
+// The reset's gate (playout.h). An input's call samples the generation (L0),
+// announces itself (busy = 1), and checks the generation again (V); the writer
+// closes the gate (a store), then places only once it reads busy at 0, and
+// opens it with the next generation. busy = 1 and the second load on this
+// side, the close and the load of busy on the writer's, are seq_cst: of each
+// pair one sees the other's store. So a call that passed V announced itself
+// before the close and holds the placement off until its busy = 0 (a release:
+// its stores to the ring come before the clear); one that announced itself
+// later finds the gate closed, or at another generation, and is refused. None
+// of the four may be weaker: an acquire load after a release store may pass it
+// (LDAPR), and the pair no longer excludes. No retry and no loop: a call that
+// is refused returns, and the input's next PDU makes a new one.
+static bool enter(struct playout *p)
+{
+	uint64_t g = atomic_load_explicit(&p->gate, memory_order_acquire);
+	if (!(g & 1u)) {
+		return false;
+	}
+	atomic_store_explicit(&p->busy, 1, memory_order_seq_cst);
+	if (atomic_load_explicit(&p->gate, memory_order_seq_cst) != g) {
+		atomic_store_explicit(&p->busy, 0, memory_order_release);
+		return false;
+	}
+	return true;
+}
+
+static void leave(struct playout *p)
+{
+	atomic_store_explicit(&p->busy, 0, memory_order_release);
+}
+
 long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
 		   unsigned frames)
 {
@@ -95,13 +139,10 @@ long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsig
 	return playout_write_span(p, f, off, n, stride, samples, frames, &from);
 }
 
-long playout_write_span(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride,
-			const int32_t *samples, unsigned frames, int64_t *from)
+// playout_write_span's write, admitted by the gate
+static long span(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
+		 unsigned frames, int64_t *from)
 {
-	*from = f;
-	if (!atomic_load_explicit(&p->running, memory_order_acquire)) {
-		return -1;
-	}
 	const unsigned ch = p->cfg.channels;
 	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
 	long written = 0;
@@ -115,32 +156,45 @@ long playout_write_span(struct playout *p, int64_t f, unsigned off, unsigned n, 
 		       sizeof(int32_t) * n);
 		written++;
 	}
+	// the frames written are one run: past the writer's guard (and past any
+	// frame it takes meanwhile, wiped below), up to the ring's end or the last
+	const int64_t end = f + (int64_t)frames < next + (int64_t)p->ring_frames ? f + (int64_t)frames
+										   : next + (int64_t)p->ring_frames;
 	atomic_thread_fence(memory_order_seq_cst);
 	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
 	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < f + (int64_t)frames; ++g) {
+	     g < after && g < end; ++g) {
 		memset(&p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch + off], 0, sizeof(int32_t) * n);
 		written--;
 	}
-	// the frames written are one run: past the writer's guard (and past any
-	// frame it took meanwhile, wiped above), up to the ring's end or the last
-	const int64_t end = f + (int64_t)frames < next + (int64_t)p->ring_frames ? f + (int64_t)frames
-										   : next + (int64_t)p->ring_frames;
 	*from = written > 0 ? end - written : end;
 	return written;
 }
 
-long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
-			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+long playout_write_span(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride,
+			const int32_t *samples, unsigned frames, int64_t *from)
 {
-	if (!atomic_load_explicit(&p->running, memory_order_acquire)) {
-		if (trace) {
-			trace->word[6] = MEDIA_TRACE_IDLE;
-			trace->word[8] = (uint64_t)-1;
-			media_trace_note(path, trace);
-		}
+	*from = f;
+	if (!enter(p)) {
 		return -1;
 	}
+	long written = span(p, f, off, n, stride, samples, frames, from);
+	leave(p);
+	return written;
+}
+
+// What a routed write did: frames written, taken before or during the copy
+// (late), past the ring (over), and the writer's position it began from
+struct routed {
+	long written;
+	unsigned late, over;
+	int64_t next;
+};
+
+// playout_write_record's write, admitted by the gate
+static struct routed routed(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
+			    unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames)
+{
 	const unsigned ch = p->cfg.channels;
 	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
 	long written = 0;
@@ -182,11 +236,12 @@ long playout_write_record(struct playout *p, unsigned path, int64_t f, const str
 	}
 	// PTO401 R4: the writer may have claimed frames while they were copied:
 	// those count late (whether or not it read them in time), and their cells
-	// are cleared so that nothing stale comes round with the ring
+	// are cleared so that nothing stale comes round with the ring. None past
+	// the ring's end: those were not written
 	atomic_thread_fence(memory_order_seq_cst);
 	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
 	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < f + (int64_t)frames; ++g) {
+	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
 		int32_t *cell = &p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch];
 		for (unsigned r = 0; r < n_routes; ++r)
 			if (routes[r].channel < n && routes[r].out < ch)
@@ -194,20 +249,36 @@ long playout_write_record(struct playout *p, unsigned path, int64_t f, const str
 		late++;
 		written--;
 	}
+	return (struct routed){written, late, over, next};
+}
+
+long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
+			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+{
+	if (!enter(p)) {
+		if (trace) {
+			trace->word[6] = MEDIA_TRACE_IDLE;
+			trace->word[8] = (uint64_t)-1;
+			media_trace_note(path, trace);
+		}
+		return -1;
+	}
+	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
+	leave(p);
 	if (media_diagnostics) {
-		media_diag_note(path, MEDIA_RX_LATE_DROP, late);
-		media_diag_note(path, MEDIA_RX_RING_OVER, over);
+		media_diag_note(path, MEDIA_RX_LATE_DROP, w.late);
+		media_diag_note(path, MEDIA_RX_RING_OVER, w.over);
 	}
 	if (trace) {
 		trace->word[4] = (uint64_t)f;
-		trace->word[5] = (uint64_t)next;
-		trace->word[6] = written == (long)frames ? MEDIA_TRACE_WRITE : MEDIA_TRACE_REJECT;
-		trace->word[8] = (uint64_t)written;
-		trace->word[10] = late;
-		trace->word[11] = over;
+		trace->word[5] = (uint64_t)w.next;
+		trace->word[6] = w.written == (long)frames ? MEDIA_TRACE_WRITE : MEDIA_TRACE_REJECT;
+		trace->word[8] = (uint64_t)w.written;
+		trace->word[10] = w.late;
+		trace->word[11] = w.over;
 		media_trace_note(path, trace);
 	}
-	return written;
+	return w.written;
 }
 
 long playout_write_path(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
@@ -293,6 +364,46 @@ static void skip(struct playout *p, int64_t from, int64_t to)
 	}
 }
 
+// The writer's side of the gate (enter): `gen` is its own copy of p->gate
+static void gate_close(struct playout *p, uint64_t *gen)
+{
+	if (*gen & 1u) {
+		atomic_store_explicit(&p->gate, ++*gen, memory_order_seq_cst);
+	}
+}
+
+static void gate_open(struct playout *p, uint64_t *gen)
+{
+	atomic_store_explicit(&p->gate, ++*gen, memory_order_seq_cst);
+}
+
+// No call that found the gate open is still in progress
+static bool gate_quiet(struct playout *p)
+{
+	return atomic_load_explicit(&p->busy, memory_order_seq_cst) == 0;
+}
+
+// A jump, or an underrun, at `mono`: the gate closed, the PCM stopped (its
+// pitch is posted at the next stop or placement, not here), and the next
+// placement at the next tick if the last one held ISOLATED_NS, else
+// BACKOFF_NS later. Published at once: the servo's next update may be far off
+static void failed(struct playout *p, struct audio_sink *snk, uint64_t *gen, struct milan_media_playout *rep,
+		   bool underrun, int64_t mono, int64_t placed_at, int64_t *hold_until)
+{
+	gate_close(p, gen);
+	atomic_store_explicit(&p->running, false, memory_order_release);
+	if (underrun) {
+		rep->underruns++;
+	}
+	snk->stop(snk);
+	if (!underrun) {
+		rep->underruns = snk->underruns;
+	}
+	*hold_until = mono - placed_at >= ISOLATED_NS ? mono : mono + BACKOFF_NS;
+	rep->locked = 0;
+	live_update(p, rep);
+}
+
 static void *playout_main(void *arg)
 {
 	struct playout *p = arg;
@@ -317,8 +428,14 @@ static void *playout_main(void *arg)
 	double err_sum = 0;
 	unsigned err_n = 0;
 	int64_t next_servo = 0;
-	int64_t hold_until = 0;         // no placement before this gPTP time
+	int64_t hold_until = 0;         // no placement before this CLOCK_MONOTONIC time
+	int64_t placed_at = 0;          // the last placement, on CLOCK_MONOTONIC
 	bool measure = false;           // the next measurement takes the sink's latency
+	uint64_t gen = 0;               // p->gate, which only this thread stores
+	uint32_t stops = 0;             // the stops of demand handled (playout_want)
+	bool idle = true;               // no input listened at the last tick
+	bool halted = false;            // the sink stopped since it last started
+	bool pitch_owed = true;         // the sink's pitch may be off nominal: posted at a stop or a placement
 
 	struct timespec tick;
 	media_tick_align(&tick, PLAYOUT_TICK_PHASE_NS);
@@ -336,7 +453,8 @@ static void *playout_main(void *arg)
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &tick, NULL);
 		struct timespec m;
 		clock_gettime(CLOCK_MONOTONIC, &m);
-		if (ts_ns(&m) - ts_ns(&tick) > 10 * (int64_t)TICK_NS) {
+		const int64_t mono = ts_ns(&m);
+		if (mono - ts_ns(&tick) > 10 * (int64_t)TICK_NS) {
 			// held off its core: do not catch up tick by tick
 			media_tick_align(&tick, PLAYOUT_TICK_PHASE_NS);
 		}
@@ -360,35 +478,64 @@ static void *playout_main(void *arg)
 		}
 
 		int64_t now = gptp_now(c->clk);
-		if (atomic_load(&p->want) <= 0) {
+		// One load: the count and the stops agree. A stop is handled once,
+		// at the tick that sees it, even if an input listens again since
+		uint64_t demand = atomic_load_explicit(&p->demand, memory_order_acquire);
+		const bool listening = (int32_t)(uint32_t)demand > 0;
+		if ((uint32_t)(demand >> 32) != stops || (!listening && !idle)) {
 			if (running) {
+				gate_close(p, &gen);
 				atomic_store_explicit(&p->running, false, memory_order_release);
 				running = false;
-				if (snk != NULL) {
-					snk->stop(snk);
-					snk->set_pitch(snk, 1000000);
-				}
-				memset(p->ring, 0, sizeof(int32_t) * p->ring_frames * c->channels);
-				rep.active = 0;
-				rep.locked = 0;
-				rep.pitch = 1000000;
-				live_update(p, &rep);
+				snk->stop(snk);
+				halted = true;
 			}
+			if (pitch_owed) {
+				snk->set_pitch(snk, 1000000);
+				pitch_owed = false;
+			}
+			// the next stream owes nothing to this one's failures
+			hold_until = 0;
+			rep.active = 0;
+			rep.locked = 0;
+			rep.pitch = 1000000;
+			live_update(p, &rep);
+		}
+		stops = (uint32_t)(demand >> 32);
+		idle = !listening;
+		if (idle) {
 			continue;
 		}
 
-		if (!running && now < hold_until) {
+		if (!running && mono < hold_until) {
+			continue;
+		}
+		if (!running && !gate_quiet(p)) {
+			// a call admitted before the gate closed still writes the
+			// ring: placed at a later tick, once it is done
+			atomic_store_explicit(&p->deferred, atomic_load_explicit(&p->deferred, memory_order_relaxed) + 1,
+					      memory_order_relaxed);
 			continue;
 		}
 		if (!running) {
-			// placed: the first frame the gadget can still present on time
-			if (snk != NULL) {
+			// placed: the first frame the gadget can still present on
+			// time. The gate is closed and no call is in progress: the
+			// ring is this thread's until it opens
+			if (!halted) {
 				snk->stop(snk);
+			}
+			if (pitch_owed) {
 				snk->set_pitch(snk, 1000000);
+				pitch_owed = false;
 			}
 			servo_init(&servo, 0.0, lo, hi);
 			rep.pitch = 1000000;
 			memset(p->ring, 0, sizeof(int32_t) * p->ring_frames * c->channels);
+			if (p->diag_tags) {
+				// the frames cleared are not there for the take's count
+				for (size_t i = 0; i < (size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
+					atomic_store_explicit(&p->diag_tags[i], INT64_MIN, memory_order_relaxed);
+			}
 			// PTO401 R4 (option B): frame f is taken at its presentation
 			// time; the USB IN requests and the queue lie after it, a
 			// constant post_ns (= in_flight_ns + queue_ns) the servo holds
@@ -397,14 +544,17 @@ static void *playout_main(void *arg)
 			int64_t end = media_clock_frame_at(&clock, now + c->in_flight_ns + c->queue_ns - c->post_ns);
 			(void)take(p, snk, w, end, &rep);
 			w = end > w ? end : w;
-			if (snk != NULL) {
-				snk->start(snk);
-			}
+			snk->start(snk);
+			halted = false;
+			pitch_owed = true;
+			gate_open(p, &gen);
 			atomic_store_explicit(&p->running, true, memory_order_release);
 			running = true;
+			placed_at = mono;
 			rep.placements++;
 			rep.active = 1;
-			measure = c->measure_latency && snk != NULL;
+			live_update(p, &rep);
+			measure = c->measure_latency;
 			next_servo = now + SERVO_NS;
 			err_sum = 0;
 			err_n = 0;
@@ -444,14 +594,9 @@ static void *playout_main(void *arg)
 			// No more frames are written during backoff. Stop the PCM now:
 			// leaving it running manufactures underruns after its queue drains.
 			// stop() first accounts for any real underrun before this decision.
-			if (snk != NULL) {
-				snk->stop(snk);
-				rep.underruns = snk->underruns;
-			}
-			hold_until = now + BACKOFF_NS;
+			failed(p, snk, &gen, &rep, false, mono, placed_at, &hold_until);
 			running = false;
-			atomic_store_explicit(&p->running, false, memory_order_release);
-			rep.locked = 0;
+			halted = true;
 			continue;
 		}
 		// A wide interval is not a useful servo measurement. Still refill
@@ -469,14 +614,9 @@ static void *playout_main(void *arg)
 		int64_t end = media_clock_frame_at(&clock, take_until(p, now) + c->in_flight_ns + c->queue_ns - c->post_ns);
 		if (end > w) {
 			if (!take(p, snk, w, end, &rep)) {
-				rep.underruns++;
-				if (snk != NULL) {
-					snk->stop(snk);
-				}
-				hold_until = now + BACKOFF_NS;
+				failed(p, snk, &gen, &rep, true, mono, placed_at, &hold_until);
 				running = false;
-				atomic_store_explicit(&p->running, false, memory_order_release);
-				rep.locked = 0;
+				halted = true;
 				continue;
 			}
 			w = end;

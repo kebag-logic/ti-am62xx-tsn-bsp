@@ -19,7 +19,7 @@ post=r'''
 int main(void){
     int32_t usb[6*32], samples[6*8], dst[32*32], want[32*32];
     for(unsigned i=0;i<6*32;i++) usb[i]=(int32_t)0xabc00000+i;
-    struct playout p={0}; p.cfg.channels=32;p.ring_frames=32;p.ring=dst;p.running=true;
+    struct playout p={0}; p.cfg.channels=32;p.ring_frames=32;p.ring=dst;p.running=true;p.gate=1;
     for(unsigned channels=1;channels<=8;channels++) for(unsigned mode=0;mode<5;mode++) for(unsigned offset=0;offset<=24;offset++){
         int8_t tx[8]; struct playout_route rx[8];
         for(unsigned j=0;j<channels;j++){
