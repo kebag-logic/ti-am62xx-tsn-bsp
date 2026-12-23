@@ -12,6 +12,8 @@ Usage: tools/check_privacy.py --commits BASE..HEAD  each commit's added lines, m
                                                     the line that lists WORD, without WORD
        --words FILE                                 another word list
        --product-paths FILE                         another list of the board's own folders
+       --root DIR                                   the repository --commits and --tree read
+                                                    (default: this folder)
 
 Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the
 clock identities and IPv6 addresses made from them, USB serial paths, e-mail addresses
@@ -173,12 +175,12 @@ def findings(lines, listed, products=()):
 LOG_FORMAT = "%x00commit %H%n%x00author %an <%ae>%n%x00committer %cn <%ce>%n%B%n%x00"
 
 
-def commit_lines(revisions):
+def commit_lines(revisions, root=Path(".")):
     """Every added line, message line, author and committer of every commit: a public branch
     shows each commit. A merge shows what it adds to git's own merge of its parents.
 
     Binary files are not read: their bytes match shapes by chance."""
-    run = subprocess.run(["git", "log", "-p", "--unified=0", "--no-renames", "--diff-merges=remerge",
+    run = subprocess.run(["git", "-C", str(root), "log", "-p", "--unified=0", "--no-renames", "--diff-merges=remerge",
                           f"--format={LOG_FORMAT}", revisions],
                          capture_output=True, text=True, errors="replace")
     if run.returncode:
@@ -205,27 +207,27 @@ def commit_lines(revisions):
             yield f"{commit} {name}:{number}", line[1:]
 
 
-def git(*args, stdin=None):
-    """git's output; a failure ends the scan with git's own message."""
-    run = subprocess.run(["git", *args], input=stdin, capture_output=True)
+def git(root, *args, stdin=None):
+    """git's output in the repository at root; a failure ends the scan with git's own message."""
+    run = subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True)
     if run.returncode:
         raise SystemExit(f"git {' '.join(args)}: {run.stderr.decode(errors='replace').strip()}")
     return run.stdout
 
 
-def tracked_blobs(commit):
+def tracked_blobs(root, commit):
     """(object id, path) of each file and link at the commit; submodules are other repositories,
     which their own scan reads."""
-    for entry in filter(None, git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")):
+    for entry in filter(None, git(root, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")):
         info, path = entry.split(b"\t", 1)
         _mode, kind, oid = info.split()
         if kind == b"blob":
             yield oid.decode(), path.decode(errors="replace")
 
 
-def blob_data(oids):
+def blob_data(root, oids):
     """The content of each object, in order, from one git cat-file --batch."""
-    out = git("cat-file", "--batch", stdin="".join(f"{oid}\n" for oid in oids).encode())
+    out = git(root, "cat-file", "--batch", stdin="".join(f"{oid}\n" for oid in oids).encode())
     offset = 0
     for _ in oids:
         header_end = out.index(b"\n", offset)
@@ -234,15 +236,15 @@ def blob_data(oids):
         offset = header_end + 2 + size  # the content, then a newline
 
 
-def tree_lines(revision, binary):
+def tree_lines(revision, binary, root=Path(".")):
     """Every path, and every line of every tracked file, at the revision. A link's line is its
     target, which a clone writes as it is. A blob with a NUL byte is binary: its path goes to
     binary, its bytes are not read."""
-    commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
-    blobs = list(tracked_blobs(commit))
+    commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
+    blobs = list(tracked_blobs(root, commit))
     for number, (_oid, path) in enumerate(blobs, 1):
         yield f"path {number}", path  # by number: a finding must not print the private name
-    for (_oid, path), data in zip(blobs, blob_data([oid for oid, _ in blobs])):
+    for (_oid, path), data in zip(blobs, blob_data(root, [oid for oid, _ in blobs])):
         if b"\0" in data:
             binary.append(path)
             continue
@@ -268,15 +270,16 @@ def main(argv=None):
     parser.add_argument("--kind", choices=KINDS, default="word")
     parser.add_argument("--words", type=Path, metavar="FILE")
     parser.add_argument("--product-paths", type=Path, metavar="FILE")
+    parser.add_argument("--root", type=Path, default=Path("."), metavar="DIR")
     args = parser.parse_args(argv)
     if args.hash:
         print(args.kind, digest(matchable(args.hash, args.kind)))
         return 0
     binary = []
     if args.tree:
-        lines = tree_lines(args.tree, binary)
+        lines = tree_lines(args.tree, binary, args.root)
     else:
-        lines = commit_lines(args.commits) if args.commits else event_lines(args.event)
+        lines = commit_lines(args.commits, args.root) if args.commits else event_lines(args.event)
     found = list(findings(lines, load_words(args.words), load_product_paths(args.product_paths)))
     for place, rule in found:
         print(f"{place}: {rule}")
