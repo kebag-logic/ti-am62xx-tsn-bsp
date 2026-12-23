@@ -6,23 +6,24 @@
 // writer thread, a listener thread routing six stereo frames at next + 84 in a
 // loop, and this thread attaching a simulated sink to the playout started
 // without one, ITERATIONS times. Required: no data race reported (TSan exits
-// 66 on one), and each attach taken up (the playout running with its sink).
+// 66 on one), each attach taken up (the playout running with its sink), and
+// writes both refused (before an attach) and admitted (after one).
 //
-// The listener's routing and the writer's take are ordered by seq_cst fences
-// on `next`: the writer claims a chunk (stores `next` past it), fences, then
-// reads its cells; an input writes its cells, fences, then loads `next` again,
-// and the cells the writer claimed meanwhile count late and are cleared
-// (playout.c's take and the inputs' write). A late write still stores cells
-// the writer may be reading, by design, and ThreadSanitizer does not model the
-// fences either. A late tick claims every frame up to its time, as much as the
-// queue, so no margin ahead of `next` keeps a write clear of it: with the
-// listener and the writer held off their cores, about 1 run in 6 alone, and
-// most runs on a loaded host, failed on such a write. So a tick that starts
-// placed, one that takes, waits here until no write is in progress, and no
-// write starts during it (tick_wait, the playout's clock_nanosleep). A tick
-// that starts unplaced is not held: a write overlapping its placement's clear
-// of the ring, as one that publishes `running` before the clear, is still the
-// data race ThreadSanitizer reports.
+// The steady state does not order a late write against the take: the writer
+// claims a chunk (stores `next` past it), fences, then copies and clears its
+// cells, and an input that is between two of its stores to a frame the take
+// reaches meanwhile has that frame played half written. Its recheck of `next`
+// counts the frame late and wipes it, but cannot recall what was copied. That
+// is a product defect, #151, and the race ThreadSanitizer reported here: a
+// late tick claims every frame up to its time, as much as the queue, so no
+// margin ahead of `next` keeps a write clear of it, and with the listener and
+// the writer held off their cores about 1 run in 6 alone, and most runs on a
+// loaded host, failed on it. This test is for the attach, not for #151: a tick
+// that starts placed, one that takes, waits here until no write is in
+// progress, and no write starts during it (tick_wait, the playout's
+// clock_nanosleep). A tick that starts unplaced is not held: a write
+// overlapping its placement's clear of the ring, as one that publishes
+// `running` before the clear, is still the data race ThreadSanitizer reports.
 
 #define _GNU_SOURCE
 #include <sched.h>
@@ -120,9 +121,11 @@ int main(void)
 		playout_stop(&p);
 		snk->close(snk);
 	}
-	printf("[%s] each attach taken up: %u of %u; writes refused %lu, admitted %lu\n",
-	       taken == ITERATIONS ? "PASS" : "FAIL", taken, ITERATIONS, atomic_load(&refused), atomic_load(&admitted));
+	// a listener that never ran, or never wrote to a placed playout, proves nothing
+	bool ok = taken == ITERATIONS && atomic_load(&refused) > 0 && atomic_load(&admitted) > 0;
+	printf("[%s] each attach taken up: %u of %u; writes refused %lu, admitted %lu\n", ok ? "PASS" : "FAIL", taken,
+	       ITERATIONS, atomic_load(&refused), atomic_load(&admitted));
 	printf("test_playout_attach_race: %s (a data race, if any, is ThreadSanitizer's report above, exit 66)\n",
-	       taken == ITERATIONS ? "no failed check" : "FAIL");
-	return taken == ITERATIONS ? 0 : 1;
+	       ok ? "no failed check" : "FAIL");
+	return ok ? 0 : 1;
 }
