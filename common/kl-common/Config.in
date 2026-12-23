@@ -1,0 +1,2 @@
+# KL_COMMON has no options: its recipe fixes are switches the SoC tree names
+# in KL_COMMON_FIXES (external.mk), and the rest is mandatory.

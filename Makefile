@@ -70,6 +70,22 @@ ifneq ($(KL_RELEASE_REFUSED),)
 $(error make release: $(KL_RELEASE_REFUSED) on the command line: a release takes only $(KL_RELEASE_INPUTS))
 endif
 endif
+
+# The external trees of every Buildroot call, in loading order: the
+# common tree, this SoC tree, the closing tree that applies the common logic
+# (common/README.md). The trees read this BSP's files through KL_BSP_ROOT,
+# never through a path out of themselves. Both are this Makefile's:
+# only the Buildroot calls and tools/dev-piece.sh receive them. A value on the
+# command line, or one that make -e lets the environment force, is refused. A
+# plain environment value is overridden: here, and on each Buildroot command
+# line for BR2_EXTERNAL.
+KL_BSP_ROOT := $(CURDIR)
+KL_BR2_EXTERNAL := $(CURDIR)/common/kl-common:$(CURDIR)/br2-external:$(CURDIR)/common/kl-common-end
+$(foreach v,KL_BSP_ROOT KL_BR2_EXTERNAL,$(if $(filter file,$(origin $(v))),,\
+	$(error $(v) is set by the BSP's Makefile, not by its caller)))
+$(if $(filter command line,$(origin BR2_EXTERNAL)),$(error BR2_EXTERNAL is set by the BSP's Makefile, not by its caller))
+BR_MAKE = $(MAKE) -C $(BR_SRC) O=$(BR_OUT) BR2_EXTERNAL=$(KL_BR2_EXTERNAL) KL_BSP_ROOT=$(KL_BSP_ROOT)
+
 # One shell word: VALUE in single quotes.
 quote = '$(subst ','\'',$(1))'
 KL_RELEASE_ENV = $(foreach v,BR_SRC KL_RELEASE_ROOT,$(v)=$(call quote,$(abspath $($(v))))) \
@@ -140,11 +156,11 @@ build-myir: loaders-myir kernel-myir
 # The defconfig names the bundle's and the cards' host tools too, so one make
 # builds them all into $(BR_HOST).
 rootfs:
-	$(MAKE) -C $(BR_SRC) O=$(BR_OUT) BR2_EXTERNAL=$(CURDIR)/br2-external bb_pocketbeagle2_avb_defconfig
+	$(BR_MAKE) bb_pocketbeagle2_avb_defconfig
 	$(if $(filter 0,$(BR_PER_PACKAGE)),$(BR_CONFIG) --disable PER_PACKAGE_DIRECTORIES)
 	$(if $(filter 1,$(KL_DEVELOPER)),$(BR_CONFIG) --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS)
-	$(if $(filter 0,$(BR_PER_PACKAGE))$(filter 1,$(KL_DEVELOPER)),$(MAKE) -C $(BR_SRC) O=$(BR_OUT) olddefconfig)
-	$(strip $(MAKE) -C $(BR_SRC) O=$(BR_OUT) $(BR_MAKE_JOBS) BR2_JLEVEL=$(BR2_JLEVEL))
+	$(if $(filter 0,$(BR_PER_PACKAGE))$(filter 1,$(KL_DEVELOPER)),$(BR_MAKE) olddefconfig)
+	$(strip $(BR_MAKE) $(BR_MAKE_JOBS) BR2_JLEVEL=$(BR2_JLEVEL))
 
 bundle:
 	BR_HOST=$(BR_HOST) ROOTTAR=$(BR_OUT)/images/rootfs.tar.gz ./build-tdm8-uac2-pb2.sh bundle $(RAUCB)
@@ -188,7 +204,7 @@ pieces := kernel dtb module pkg milan flexptpd overlay
 dev_targets := $(addprefix dev-,$(pieces)) $(addprefix deploy-,$(pieces)) dev-config rollback-slot
 .PHONY: $(dev_targets) sim
 $(dev_targets):
-	@tools/dev-piece.sh $@
+	@KL_BR2_EXTERNAL=$(KL_BR2_EXTERNAL) KL_BSP_ROOT=$(KL_BSP_ROOT) tools/dev-piece.sh $@
 
 sim:
 	@cd milan-linux && { test -n "$${MILAN_FPGA:-}" || tools/fetch-milan-fpga.sh; }

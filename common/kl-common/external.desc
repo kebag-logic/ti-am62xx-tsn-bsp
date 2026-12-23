@@ -1,0 +1,2 @@
+name: KL_COMMON
+desc: Kebag-Logic common base: checks and logic both BSPs share, applied by KL_COMMON_END
