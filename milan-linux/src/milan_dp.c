@@ -188,8 +188,10 @@ int main(int argc, char **argv)
 	printf("maps_supported=%u\nmedia_map_seq=%u\n", m.maps_supported, m.map_seq);
 	printf("talker_maps_supported=%u\ntalker_map_seq=%u\ncrftx_pto_ns=%u\n", m.talker_maps_supported,
 	       m.talker_map_seq, m.crf_tx_pto_ns);
-	// how the streams run, and why (media_mode.h): "unset" from a milan-mediad that predates it
-	printf("media_mode=%s\nmedia_mode_why=%s\nmedia_pto_short=%u\n", media_mode_name((enum media_mode)m.mode),
+	// how the streams run, and why (media_mode.h): "unset" from a milan-mediad that predates it; and which
+	// milan-mediad wrote the block, which stays after it stops
+	printf("media_writer_pid=%u\nmedia_mode=%s\nmedia_mode_why=%s\nmedia_pto_short=%u\n", m.writer_pid,
+	       media_mode_name((enum media_mode)m.mode),
 	       m.mode == MEDIA_MODE_UNSET ? "unset" : media_mode_why_name((enum media_mode_why)m.mode_why), m.pto_short);
 	printf("gptp_rate_ppb=%lld\ngptp_residual_ns=%lld\ngptp_calibrated=%u\n", (long long)m.gptp_rate_ppb,
 	       (long long)m.gptp_residual_ns, m.gptp_calibrated);

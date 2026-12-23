@@ -27,9 +27,10 @@
 # milan-mediad logs why, starts again without -Z, and runs "AVB_LOOPS_HELPER
 # loops-refused PID" (the board's script that places the NAPI threads), which leaves
 # /run/avb/loops-refused: until it is gone, a start leaves the loops out, and
-# tells milan-mediad why (MILAN_MEDIAD_LOOPS_REFUSED=earlier). milan-mediad says
-# the mode it runs in once per start, in a "media-mode:" line of the log, and
-# in its media block; status prints it (src/media_mode.h).
+# tells milan-mediad why (MILAN_MEDIAD_LOOPS_REFUSED=earlier; =options when
+# AVB_RTC_POLL_CPU excludes them). milan-mediad says the mode it runs in once
+# per start, in a "media-mode:" line of the log, and in its media block; status
+# prints it while that milan-mediad runs (src/media_mode.h).
 # "undo" puts back what a milan-mediad killed with its loops on left changed
 # (src/rtc_poll.h RTC_POLL_UNDO_FILE); stop does it too.
 # Each loop writes every pass longer than AVB_LOOP_SLOW_US (empty: 60) with its
@@ -308,6 +309,7 @@ start() {
 	if [ -n "$LOOPS" ]; then
 		if [ -n "$RTCPOLL" ]; then
 			echo "milan-bridge: AVB_LOOPS and AVB_RTC_POLL_CPU exclude each other: the loops are off" >&2
+			export MILAN_MEDIAD_LOOPS_REFUSED=options
 		else
 			rtc="-Z"
 			export AVB_LOOPS_HELPER="${AVB_LOOPS_HELPER:-}"
@@ -388,13 +390,17 @@ stop() {
 	halt milan-ctrld
 }
 
-# <milan-dp's output>: how milan-mediad runs its streams, from its media block
+# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, from its media block. A block
+# another one wrote (one that stopped, or a new one before its first report) is not reported yet.
 mode_line() {
+	writer=$(printf '%s\n' "$1" | sed -n 's/^media_writer_pid=//p')
 	mode=$(printf '%s\n' "$1" | sed -n 's/^media_mode=//p')
 	why=$(printf '%s\n' "$1" | sed -n 's/^media_mode_why=//p')
+	[ -n "$mode" ] || return 0
+	[ "$writer" = "$2" ] || mode=unset
 	case "$mode:$why" in
-	:*) return 0 ;;
-	unset:*) echo "milan-mediad: mode not reported yet" ;;
+	unset:*) echo "milan-mediad: mode not reported yet"; return 0 ;;
+	unknown:*) echo "milan-mediad: mode unknown to this status (a newer milan-mediad)" ;;
 	loops:*) echo "milan-mediad: mode loops" ;;
 	threads:none) echo "milan-mediad: mode threads, as configured (no -Z)" ;;
 	threads:one-role) echo "milan-mediad: mode threads: -Z needs both the talker and the listener" ;;
@@ -416,7 +422,9 @@ status() {
 	done
 	dp=$(milan-dp 2>/dev/null) || true
 	[ -z "$dp" ] || printf '%s\n' "$dp"
-	mode_line "$dp"
+	if running milan-mediad; then
+		mode_line "$dp" "$(cat "$(pidf milan-mediad)")"
+	fi
 }
 
 case "${1:-status}" in
