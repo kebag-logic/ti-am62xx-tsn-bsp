@@ -1,5 +1,7 @@
 # Reproducing the classic issues
 
+**Level: Developer**
+
 Four sequences broke the stack before 3.96.39. Each recipe replays one on a bench board.
 
 Run them from the serial console or USB network. Both stay up while `eth0` restarts.
@@ -10,7 +12,7 @@ Run them from the serial console or USB network. Both stay up while `eth0` resta
 |---|---|---|
 | Turn diagnostics on | `avb-diag on && reboot` | the trace keeps every change across reboots |
 | Follow the trace | `tail -f /var/lib/avb-trace/trace.log` | one line per gPTP or daemon change |
-| Note the start state | `milan-dp -g` | `locked=1` and `gm_changes` before the test |
+| Note the start state | `milan-dp -g` | `locked=1` when the board follows another grandmaster (`port_state=SLAVE`), and `gm_changes`, before the test |
 
 See [Runtime diagnostics](../runtime-diagnostics.md) and [Tools and logs](tools.md).
 
