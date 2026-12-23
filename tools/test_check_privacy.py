@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""tools/check_privacy.py: the shapes, the hashed words, and what a finding prints."""
+"""tools/check_privacy.py: the shapes, the hashed words, the product paths, the tracked-text scan, and what a
+finding prints."""
 import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -53,7 +55,8 @@ class ShapeTests(unittest.TestCase):
                      " * SPDX-FileCopyrightText: 2026 Someone <someone@|mail.org>",
                      "Co-authored-by: x <1+x@users.noreply.github.com>", "GitHub <noreply@github.com>",
                      "release 1.2.3.4", "stream 90e0.f000.0001", "ping fe80::1"):
-            self.assertIsNone(privacy.shape(fixture(line)), line)
+            # the board's /data folders are public because the BSP declares them
+            self.assertIsNone(privacy.shape(fixture(line), products=privacy.load_product_paths()), line)
 
     def test_patches_keep_their_authors_addresses(self):
         line = fixture("Signed-off-by: Someone <someone@|mail.org>")
@@ -106,7 +109,9 @@ class WordTests(unittest.TestCase):
             self.assertEqual(privacy.load_words(path)["prefix"], {privacy.digest("bench7")})
 
 
-class SourceTests(unittest.TestCase):
+class RepoCase(unittest.TestCase):
+    """A git repository with one empty commit and a word list that lists bench7."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -131,6 +136,8 @@ class SourceTests(unittest.TestCase):
             status = privacy.main([*argv, "--words", str(self.dir / "words")])
         return status, out.getvalue()
 
+
+class SourceTests(RepoCase):
     def test_each_commit_and_message_and_never_the_text(self):
         self.commit("a.txt", "fine\n++ b/x on bench7\n", "add a")
         self.commit("a.txt", "fine\n", fixture("drop it; ask 192.|168.3.4"))
@@ -173,6 +180,94 @@ class SourceTests(unittest.TestCase):
         status, out = self.scan("--event", str(event))
         self.assertEqual(out.splitlines()[:2], ["pull request body:2: listed word",
                                                 "pull request branch: listed word"])
+
+
+class ProductPathTests(unittest.TestCase):
+    """The board's declared folders are public; a path near one is still a scratch path."""
+
+    def test_a_declared_path_is_the_product(self):
+        products = ("/data/etc/", "/data/log/")
+        for line in ("/data/etc/avb/local.env", "/data/log/failed-boot/x"):
+            self.assertIsNone(privacy.shape(line, products=products), line)
+
+    def test_a_near_miss_is_still_flagged(self):
+        products = ("/data/etc/", "/data/log/")
+        for line in (fixture("/da|ta/etcx/a"), fixture("/da|ta-2/etc/a"),
+                     fixture("/da|ta/logs/x/"), fixture("/da|ta/et/c/")):
+            self.assertEqual(privacy.shape(line, products=products), "scratch path", line)
+
+    def test_a_bad_declaration_is_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paths"
+            name = path.name
+            for bad in (fixture("/da|ta/"), fixture("da|ta/etc/"), fixture("/da|ta/etc"),
+                        fixture("/da|ta/*/")):
+                path.write_text("# c\n/data/etc/\n" + bad + "\n")
+                with self.assertRaisesRegex(SystemExit, rf"{name}:3: expected"):
+                    privacy.load_product_paths(path)
+
+    def test_the_bsp_declares_its_own(self):
+        self.assertEqual(privacy.PRODUCT_PATHS, ROOT / "tools" / "privacy-product-paths")
+        self.assertEqual(privacy.load_product_paths(privacy.PRODUCT_PATHS),
+                         ("/data/etc/", "/data/log/", "/data/feedback/"))
+
+    def test_a_missing_list_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                privacy.load_product_paths(Path(tmp) / "none")
+
+
+class TreeTests(RepoCase):
+    """--tree reads a revision's tracked text and link targets; it counts binary files, never reads them."""
+
+    def test_every_tracked_line_and_never_the_text(self):
+        self.commit("a.txt", "fine\n" + fixture("see /ho|me/someone/x\n"), "add a")
+        self.commit("b.txt", "bench7 here\n", "add b")
+        status, out = self.scan("--tree", "HEAD")
+        lines = out.splitlines()
+        self.assertEqual(status, 1)
+        self.assertIn("a.txt:2: home path", lines)
+        self.assertIn("b.txt:1: listed word", lines)
+        self.assertNotIn("someone", out)
+        self.assertNotIn("bench7", out)
+        self.assertEqual(lines[-1], "check_privacy: 2 finding(s), 0 binary file(s) not read")
+
+    def test_a_name_is_read_and_never_printed(self):
+        self.commit("bench7-notes.txt", "fine\n", "add notes")
+        status, out = self.scan("--tree", "HEAD")
+        self.assertEqual((status, out.splitlines()[0]), (1, "path 1: listed word"))
+        self.assertNotIn("bench7", out)
+
+    def test_a_link_target_is_read(self):
+        os.symlink(fixture("/ho|me/someone/build"), self.dir / "out")
+        self.git("add", "out")
+        self.git("commit", "-q", "-m", "add link")
+        status, out = self.scan("--tree", "HEAD")
+        self.assertEqual(status, 1)
+        self.assertIn("out:1: home path", out.splitlines())
+
+    def test_binary_is_counted_not_read(self):
+        blob = b"\x00" + fixture("/ho|me/someone/x").encode()
+        (self.dir / "blob.bin").write_bytes(blob)
+        self.git("add", "blob.bin")
+        self.git("commit", "-q", "-m", "add binary")
+        status, out = self.scan("--tree", "HEAD")
+        self.assertEqual(status, 0)
+        self.assertEqual(out.splitlines()[-1],
+                         "check_privacy: 0 finding(s), 1 binary file(s) not read")
+
+    def test_the_revision_not_the_checkout(self):
+        self.commit("a.txt", "fine\n", "add a")
+        (self.dir / "a.txt").write_text(fixture("/ho|me/someone/x\n"))
+        self.assertEqual(self.scan("--tree", "HEAD")[0], 0)
+        with self.assertRaises(SystemExit):
+            self.scan("--tree", "nowhere")
+
+    def test_declared_paths_reach_the_tree_scan(self):
+        self.commit("c.txt", "/data/etc/avb/x\n", "add c")
+        (self.dir / "paths").write_text("/data/etc/\n")
+        status, out = self.scan("--tree", "HEAD", "--product-paths", str(self.dir / "paths"))
+        self.assertEqual(status, 0)
 
 
 if __name__ == "__main__":
