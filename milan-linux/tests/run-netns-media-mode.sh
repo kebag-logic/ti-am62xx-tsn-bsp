@@ -10,9 +10,11 @@
 #     fallback and its reason, "options";
 #   - started again by milan-bridge.sh after an earlier refusal
 #     (MILAN_MEDIAD_LOOPS_REFUSED=earlier): the fallback, "earlier";
-#   - no -Z: threads as configured, "none".
-# On threads a presentation time offset under 2 ms (-o) is warned of once,
-# and media_pto_short is 1; at 2 ms there is no warning.
+#   - no -Z: threads as configured, "none";
+#   - -Z with one role (-r talker): threads, "one-role", and no start again.
+# On threads a presentation time offset under 2 ms (-o), 0 included, and the
+# CRF output's alone (-r crfout), is warned of once, and media_pto_short is 1;
+# at 2 ms there is no warning.
 # Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
 #
 # usage: run-netns-media-mode.sh <build dir>
@@ -65,6 +67,8 @@ run() {
 	check "$what: the mode said once" "$([ "$n" = 1 ]; echo $?)" "$n line(s) 'media-mode: mode=threads why=$why'"
 	n=$(grep -c "media-mode: mode=threads pto_ns=" "$TMP/log" || true)
 	check "$what: the PTO warned of $short time(s)" "$([ "$n" = "$short" ]; echo $?)" "$n warning(s)"
+	check "$what: the block names its writer" "$([ "$(key media_writer_pid)" = "$P" ]; echo $?)" \
+		"media_writer_pid $(key media_writer_pid), pid $P"
 	check "$what: the process milan-bridge.sh knows" "$([ "$(cat "/proc/$P/comm" 2>/dev/null)" = milan-mediad ]; \
 		echo $?)" "comm $(cat "/proc/$P/comm" 2>/dev/null)"
 	kill "$P"
@@ -81,6 +85,11 @@ check "-Z refused at its options: started again once" "$([ "$n" = 1 ]; echo $?)"
 run "after an earlier refusal" earlier 0 MILAN_MEDIAD_LOOPS_REFUSED=earlier -o 2000000
 run "threads as configured" none 1 "" -o 1500000
 run "threads as configured, 2 ms" none 0 "" -o 2000000
+run "a PTO of 0" none 1 "" -o 0
+run "the CRF output alone" none 1 "" -r crfout -o 1000000
+run "-Z with one role" one-role 0 "" -Z -r talker -o 2000000
+n=$(grep -c "starting again without the loops" "$TMP/log" || true)
+check "-Z with one role: not started again" "$([ "$n" = 0 ]; echo $?)" "$n restart(s)"
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- milan-ctrld"; cat "$TMP/ctrld.log"
