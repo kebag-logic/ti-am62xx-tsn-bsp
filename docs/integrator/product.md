@@ -8,17 +8,23 @@ This page follows one sample from the PC to the network and back. It explains wh
 
 ```mermaid
 flowchart LR
-    Play[PC playback channel 9] --> OUT[USB OUT] --> Talker[Bridge talker]
-    Talker --> S1[Stream AVB Out 09-16, channel 0] --> Net[Network]
-    Net --> S2[Stream AVB In 09-16, channel 0] --> Listener[Bridge listener]
-    Listener --> IN[USB IN] --> Rec[PC recording channel 9]
+    subgraph Out[Out: PC to peer]
+        Play[PC playback channel 9] --> OUT[USB OUT] --> Talker[Bridge talker]
+        Talker --> S1[Stream AVB Out 09-16, channel 0] --> PeerIn[Peer listener]
+    end
+    subgraph Back[Back: peer to PC]
+        PeerOut[Peer talker] --> S2[Stream AVB In 09-16, channel 0]
+        S2 --> Listener[Bridge listener] --> IN[USB IN] --> Rec[PC recording channel 9]
+    end
 ```
 
-*Directions are named from the PC: USB OUT carries playback to the board, USB IN carries recording back.*
+*Two separate paths. Directions are named from the PC: USB OUT carries playback to the board, USB IN carries recording back.*
 
 The PC plays channel 9 to the bridge's sound card. The bridge's **talker** sends it in its second output stream, `AVB Out 09-16`, as that stream's channel 0.
 
-A peer listening to that stream plays it. In the other direction, channel 0 of the bridge's second input stream reaches the PC as recording channel 9.
+A peer listening to that stream plays it.
+
+The way back is its own connection. When a peer's stream is connected to the bridge's second input, its channel 0 reaches the PC as recording channel 9.
 
 PC channels count from 1; stream channels and map offsets count from 0. By default, channel j of stream s is PC channel 8 × s + j + 1, both ways.
 
@@ -30,7 +36,9 @@ PC channels count from 1; stream channels and map offsets count from 0. By defau
 
 ## Four separate steps
 
-A controller does four different things. Each can work while the next fails, which is why a listed device can still be silent.
+Sound needs four separate steps. Each can work while the next fails, which is why a listed device can still be silent.
+
+The controller does discovery, connection and the map. The reservation is done by the network: the devices declare their streams, and AVB switches on the path reserve bandwidth.
 
 | Step | What it does | Example of a failure |
 |---|---|---|
@@ -89,7 +97,23 @@ flowchart LR
 | `S99bootgood` | marks a healthy boot good | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
 | RAUC | installs signed updates into the spare slot | [Image build](image-build.md) |
 
-The four processor cores have fixed jobs: CPU 0 control and housekeeping, CPU 1 USB, CPU 2 the listener, CPU 3 the talker. [Invariants](invariants.md#cpu-plan) lists them.
+The four processor cores have fixed jobs. [Invariants](invariants.md#cpu-plan) lists them with their sources.
+
+```mermaid
+flowchart LR
+    subgraph SoC[AM6254: four Cortex-A53 cores]
+        C0[CPU 0: control, gPTP, interrupts, logins]
+        C1[CPU 1: USB playout and capture]
+        C2[CPU 2: listener, CRF input]
+        C3[CPU 3: talker, CRF output]
+    end
+    USB[USB sound card] <--> C1
+    Eth[Ethernet streams] --> C2
+    C3 --> Eth
+    Ctl[usb0 and AVDECC] <--> C0
+```
+
+*CPUs 1 to 3 are kept free of other work; everything else runs on CPU 0.*
 
 | Hardware | PB2 | SK |
 |---|---|---|

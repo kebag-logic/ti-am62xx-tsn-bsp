@@ -69,7 +69,7 @@ See `PB2_ETHCAP_APPEND` in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.
 
 ![Boot path: ROM, SPL stages, U-Boot, bootchooser, slots](../diagrams/boot-rauc.svg)
 
-*Figure 1. Boot chain and the slot choice. Its last step simplifies; the table below and [Recover](../entry/recover.md#how-the-board-picks-a-slot) give the exact rules.*
+*Figure 1. Boot chain and the slot choice. The table below and [Recover](../entry/recover.md#how-the-board-picks-a-slot) give the exact rules.*
 
 | Stage | What happens | Source |
 |---|---|---|
