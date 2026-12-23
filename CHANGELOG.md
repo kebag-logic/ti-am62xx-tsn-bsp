@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.2.0-rc0
+
+Integration baseline for 4.2.0, not qualified, not released.
+
+- The sources of `release-4.1.0` at the commit `integration-4.2.0` was cut from; only the version changes.
+- Hosts see USB device revision 42.00 (`0x4200`).
+- The 4.2.0 image proofs compare a change against this commit or a later one on the branch.
+- No 4.2.0 image is compared with a 4.1.0 image: each release stamps its own version into its bytes.
+
 ## 4.1.0 (unreleased)
 
 Hosts see USB device revision 41.00 (`0x4100`).
