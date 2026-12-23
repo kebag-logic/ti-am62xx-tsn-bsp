@@ -10,7 +10,8 @@ flowchart LR
     USB --> NCM{Network adapter}
     NCM -->|Works| App[Controller program]
     NCM -->|No driver on Windows 10| Access[Log in over Ethernet or serial]
-    Access --> RNDIS[Switch the board to RNDIS] --> App
+    Access --> RNDIS[Switch the board to RNDIS, reboot it]
+    RNDIS --> Check[Find the Remote NDIS adapter] --> App
 ```
 
 *Sound works without the network adapter. The controller needs the adapter.*
@@ -31,13 +32,17 @@ You should find a playback device and a recording device from the bridge. The bo
 
 Each device has 32 channels at 48 kHz, 32-bit. Applications reach it through **WASAPI**; there is no ASIO driver.
 
-> **To be verified on hardware:** the exact names Windows 10 and 11 display, and a tested audio application for playing on channels 1 and 2 of 32.
+Windows mixes sound for ordinary programs in "shared mode", which supports no more than 8 channels. For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
+
+> **To be verified on hardware:** the exact names Windows 10 and 11 display, the 32-channel device in shared mode, and a tested exclusive-mode program for channels 1 and 2.
 
 ## 2. Check the network adapter
 
 Open **Device Manager → Network adapters**. The board's adapter normally shows as "UsbNcm Host Device".
 
-Adapter names can change. Unplug and reconnect the board, and watch which entry disappears and returns.
+Adapter names can change. To be sure which entry is the board, open its **Properties → Details → Hardware Ids**: it shows `VID_1D6B&PID_0104`.
+
+Do not unplug the PB2 to find it: its USB cable is also its power. To compare the list without the board, shut it down first with `poweroff`.
 
 A device under **Other devices** without a driver may mean old cached descriptors: see [cached descriptors](#cached-descriptors). If Windows 10 has no UsbNcm driver at all, use RNDIS below.
 
@@ -47,19 +52,19 @@ RNDIS is an older USB network function that Windows 10 also has. You switch the 
 
 First log in over Ethernet or the serial console ([First boot](entry/first-boot.md#3-log-in)). Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
 
-Sound keeps working while you do this. Check it again after the reboot.
+The switch reboots the board, which stops sound: stop playback first. After the reboot, find the new "Remote NDIS" adapter as above, and select it in the controller.
 
 ## 3. Install the controller
 
 A controller, such as Hive, lists the entities on the network and connects their streams. It needs **Npcap** to send and receive AVDECC frames.
 
-1. Install Npcap.
-2. Install the controller.
-3. In the controller, select the board's USB network adapter as the interface.
+Install Npcap from [npcap.com](https://npcap.com/#download) first. Then install Hive from its [releases page](https://github.com/christophe-calmejane/Hive/releases), which has Windows and macOS installers.
+
+In Hive, select the board's USB network adapter as the interface.
 
 The controller then lists the bridge as `Kebag-logic - Bosphorus bridge`, even with Ethernet unplugged. Other entities appear only once the board's Ethernet is connected.
 
-> **To be verified on hardware:** a tested Hive version and Npcap install options on Windows 10 and 11.
+> **To be verified on hardware:** a tested Hive version on Windows 10 and 11, and whether Npcap's "WinPcap API-compatible mode" option is needed.
 
 Go on to [First sound](entry/first-sound.md).
 
@@ -81,10 +86,12 @@ For SSH, use Ethernet. An optional USB IPv4 address is set on the board in [owne
 
 Windows may keep older descriptors for the same USB identifiers. The device then appears under "Other devices". Removing the cache entry makes Windows read the device afresh.
 
+This is an advanced last resort: try the driver picked by hand, at the end of this section, first. A wrong registry edit can stop other USB devices.
+
 | Step | Action |
 |---|---|
-| 1 | Disconnect the bridge. |
-| 2 | In Device Manager, uninstall that device; choose "delete the driver" if offered. |
+| 1 | Shut the board down with `poweroff`, then disconnect it. |
+| 2 | In Device Manager, choose **View → Show hidden devices**, then uninstall the bridge's device; choose "delete the driver" if offered. |
 | 3 | Export the matching registry key, as a backup. |
 | 4 | As administrator, remove only `HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>`. |
 | 5 | Reconnect the bridge. |
@@ -95,7 +102,7 @@ Windows may keep older descriptors for the same USB identifiers. The device then
 | PID | `0104` | [`tdm8-uac2.sh`](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) |
 | Revision | follows the release: `4004` for 4.0.4, `4100` for 4.1.0 | `usb-bcd-device`, from `VERSION` ([Versioning](versioning.md#usb-device-revision)) |
 
-Confirm the hardware IDs in the device's properties before you edit the key. Microsoft documents the [key format](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-specific-registry-settings).
+Confirm the hardware IDs in the device's properties before you edit the key. Microsoft documents the [key format](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-specific-registry-settings). To undo the edit, double-click the exported backup file.
 
 Where Windows offers it, the driver can also be picked by hand:
 
