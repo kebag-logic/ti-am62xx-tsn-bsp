@@ -50,41 +50,49 @@ The other values in the table are set for every release. Change them only as a d
 
 Do this on a bench, not on a show system. Use the same PC, the same streams and the same load for both runs.
 
-First save a baseline with 8, as in [Change one setting](README.md#save-a-baseline). On the **board**, during 10 minutes of playback and capture:
+Record a continuous signal from a peer on the PC for 10 minutes, such as a steady tone, with capture running the whole time.
+
+A gap in that recording is the real test.
+
+The counters help, but they miss some gaps. `usb_in_missed` counts requests that missed their slot; a slot with no request queued at all is not counted.
+
+First save a baseline with 8, as in [Change one setting](README.md#save-a-baseline). On the **board**, at the start and the end of the 10 minutes:
 
 ```sh
-milan-dp | grep -e '^playout_usb_latency_ns=' -e '^usb_in_missed=' -e 'underruns='
+milan-dp | grep -e '^usb_in_missed=' -e 'underruns='
+tdm8-uac2.sh status | grep 'req_number'
 ```
 
-Run it at the start and at the end. `playout_usb_latency_ns` should read about 1500000 with 8.
+The `usb_in_missed` line must be there: without it, the kernel does not count, and only the recording can judge. `uac2.req_number = 8` is the depth in use.
 
-Then set 6. On the **board**:
+Then set 6. On the **board**, with `env_set` from [Settings files](settings.md#change-one-value):
 
 ```sh
-cp /data/etc/avb/local.env /data/etc/avb/local.env.before
-echo 'TDM8_REQ_NUMBER=6' >> /data/etc/avb/local.env
-reboot
+env_set TDM8_REQ_NUMBER=6 && reboot
 ```
 
-The gadget takes the depth when it starts, so the reboot is needed. Repeat the 10 minutes; `playout_usb_latency_ns` should now read about 1250000.
+The gadget takes the depth when it starts, so the reboot is needed. After it, `tdm8-uac2.sh status` must show `uac2.req_number = 6`. Then repeat the 10 minutes.
+
+`milan-dp` prints `playout_usb_latency_ns`, 1500000 with 8 and 1250000 with 6. It is the configured sum of the two network-to-PC stages, not a measurement.
 
 ## What can break
 
-Fewer requests leave the board less time to refill one. A late refill gives the PC an empty packet: a gap in the recording, and `usb_in_missed` grows.
+Fewer requests leave the board less time to refill one. A late refill gives the PC an empty packet: a gap in the recording.
 
-Keep 6 only if `usb_in_missed` and the underrun counts grew no more than with 8. Any growth that 8 did not show means: go back to 8.
+Keep 6 only if the recording has no gap the run with 8 did not have, and the counters grew no more.
+
+Any new gap means: go back to 8, even with flat counters.
 
 The change touches capture only, network to PC. Playback from the PC keeps its own 16 requests, which add no delay.
 
 ## Undo
 
-On the **board**, put the saved file back and reboot:
+On the **board**:
 
 ```sh
-cp /data/etc/avb/local.env.before /data/etc/avb/local.env
-reboot
+env_undo && reboot
 ```
 
-Retest: `playout_usb_latency_ns` reads about 1500000 again, then [First sound](../entry/first-sound.md).
+Retest: `tdm8-uac2.sh status` shows `uac2.req_number = 8` again, then [First sound](../entry/first-sound.md).
 
 The numbers come from the comments in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and [`uac2-milan.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env).
