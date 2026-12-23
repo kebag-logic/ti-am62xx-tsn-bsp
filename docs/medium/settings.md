@@ -110,6 +110,8 @@ It replaces any line of that name, runs the new file under the strict options bo
 
 It then runs provisioning's identity check, the boot step that refuses a bad identity value. Any `STOP` leaves `local.env` as it was: fix the cause, and do not reboot.
 
+Each boot creates `local.env` when it is missing. `STOP: ... is missing` means `/data` could not be written at the last boot. Check `grep ' /data ' /proc/mounts` before changing anything.
+
 Reboot only after `SET OK`. Then check the setting live, as the page for that setting says, and retest.
 
 ## What can break
