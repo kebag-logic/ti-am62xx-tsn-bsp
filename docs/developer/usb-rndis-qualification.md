@@ -35,7 +35,7 @@ The [shared kernel configuration](../build/config-map.md#kernel-configuration) h
 
 ## Host test
 
-[`test-net-function.py`](../../validation/usb-ncm/test-net-function.py) runs the gadget builder against a fake configfs, without a board. It dumps the tree for NCM, RNDIS and ECM.
+[The net function test](../../validation/usb-ncm/test-net-function.py) runs the gadget builder against a fake configfs, without a board. It dumps the tree for NCM, RNDIS and ECM.
 
 ```sh
 python3 validation/usb-ncm/test-net-function.py --out NEWDIR
@@ -47,7 +47,7 @@ A change to the default gadget's tree fails the test. So does an empty value tha
 
 The test also runs the builder from before RNDIS, taken from git history, on the same owner files. It must keep NCM.
 
-[`test-paced-functions.py`](../../validation/usb-ncm/test-paced-functions.py) reads the patched kernel. Each paced function must register usb0 with `tso_max_segs 1`. `validation/usb-ncm/selftest.sh` runs both, and local CI runs that.
+[The paced function test](../../validation/usb-ncm/test-paced-functions.py) reads the patched kernel. Each paced function must register usb0 with `tso_max_segs 1`. `validation/usb-ncm/selftest.sh` runs both, and local CI runs that.
 
 ## Windows 10 and 11 manual check
 
@@ -294,7 +294,7 @@ Have the serial console or the card repair ready: a gadget that fails at boot al
 
    Between the two reads, the sent packets of `qdisc pfifo 511:`, the ATDECC band, must grow, with `dropped 0`. Those of `qdisc pfifo 512:`, the bulk band, must grow too. Stop the server with Ctrl+C afterwards.
 
-10. Back to NCM, on the board:
+10. Back to NCM, on the board, in a new login: paste the commands of [Select RNDIS](../integrator/usb-rndis.md#select-rndis) again, then:
 
     ```sh
     net_undo && reboot

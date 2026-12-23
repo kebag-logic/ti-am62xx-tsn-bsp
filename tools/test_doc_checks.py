@@ -601,6 +601,8 @@ case "$*" in
 *type,label,fstype*)
     [ -f "$MOCK/nopart" ] && exit 32
     cat "$MOCK/part4" 2>/dev/null || echo "part data ext4" ;;
+*"-dnro maj:min"*)
+    cat "$MOCK/partdev" 2>/dev/null || echo 8:20 ;;
 *mountpoint*)
     [ -f "$MOCK/recheck_fail" ] && exit 1
     echo; cat "$MOCK/mounted" "$MOCK/sticky" 2>/dev/null; exit 0 ;;
@@ -632,6 +634,12 @@ MOCK_MOUNTPOINT = """#!/bin/sh
 # mountpoint -q -- DIR
 for last; do :; done
 [ -f "$MOCK/mnt" ] && [ "$last" = "$(cat "$MOCK/mnt")" ]
+"""
+MOCK_FINDMNT = """#!/bin/sh
+# findmnt -nro maj:min --mountpoint DIR: the device the mount stand-in put there, or $MOCK/mntdev
+for last; do :; done
+[ -f "$MOCK/mnt" ] && [ "$last" = "$(cat "$MOCK/mnt")" ] || exit 1
+cat "$MOCK/mntdev" 2>/dev/null || echo 8:20
 """
 
 
@@ -816,29 +824,60 @@ def sh_block(page, marker):
     raise AssertionError(f"no sh block with {marker} in {page}")
 
 
-@unittest.skipUnless(shutil.which("sh"), "needs sh")
+MOCK_CP = """#!/bin/sh
+# cp stand-in: a copy from a file named $CP_FAIL_FROM writes nothing complete and fails, as a full disk would.
+src=; for a; do case $a in -*) ;; *) [ -n "$src" ] || src=$a; dst=$a ;; esac; done
+if [ -n "${CP_FAIL_FROM:-}" ] && [ "${src##*/}" = "$CP_FAIL_FROM" ]; then : > "$dst"; exit 1; fi
+exec REAL_CP "$@"
+"""
+MOCK_CMP = """#!/bin/sh
+# cmp stand-in: with $CMP_FAIL set, or the file $MOCK/cmp_fail, every comparison finds a difference.
+[ -n "${CMP_FAIL:-}" ] && exit 1
+[ -n "${MOCK:-}" ] && [ -f "$MOCK/cmp_fail" ] && exit 1
+exec REAL_CMP "$@"
+"""
+
+
+def fault_bin(directory):
+    """A folder of cp and cmp stand-ins that can fail on request."""
+    directory.mkdir()
+    for name, text in (("cp", MOCK_CP), ("cmp", MOCK_CMP)):
+        (directory / name).write_text(text.replace("REAL_CP", shutil.which("cp")).replace("REAL_CMP", shutil.which("cmp")))
+        (directory / name).chmod(0o755)
+    return directory
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("cmp"), "needs sh and cmp")
 class BoardEnvChecks(unittest.TestCase):
-    """env_set and env_undo of docs/medium/settings.md on a copy of /data, with the image's own
-    bridge-provision.sh as the identity check. A refused change must leave local.env byte for byte."""
+    """env_set, env_undo and env_keep of docs/medium/settings.md on a copy of /data, with the image's own
+    bridge-provision.sh as the identity check. The starting local.env is the one that script writes for a
+    fixture SoC ID. A refused change, or a failed copy, must leave local.env byte for byte."""
 
     PROVISION = REPO / "br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/bridge-provision.sh"
-    START = ("TDM8_SERIAL='0123456789ABCDEF-a1b2c3d4e5f6'\nTDM8_ECM_DEV_ADDR='02:11:22:33:44:00'\n"
-             "TDM8_ECM_HOST_ADDR='02:11:22:33:44:01'\nTDM8_USB0_IP=''\nAVB_JOURNAL='journal-soc-a1b2.bin'\n")
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "etc/milan").mkdir(parents=True)
+        shutil.copy(REPO / "milan-linux/config/entity.conf", self.tmp / "etc/milan/entity.conf")
+        (self.tmp / "soc-id").write_text("123456abcdef")
+        self.bin = fault_bin(self.tmp / "bin")
         self.env = self.tmp / "data/etc/avb/local.env"
-        self.env.parent.mkdir(parents=True)
-        self.env.write_text(self.START)
+        subprocess.run(["sh", str(self.PROVISION), "identity"], env=self.base_env(), check=True,
+                       capture_output=True)
+        self.start = self.env.read_text()
+        self.assertIn("TDM8_ECM_DEV_ADDR=", self.start)
         block = sh_block("medium/settings.md", "env_set()")
         self.assertIn("/data/etc/avb/local.env", block)
         self.assertIn("/usr/sbin/bridge-provision.sh", block)
         (self.tmp / "helpers.sh").write_text(block.replace("/data/etc/avb/local.env", str(self.env)).replace(
             "/usr/sbin/bridge-provision.sh", str(self.PROVISION)))
 
-    def run_sh(self, command):
-        env = dict(os.environ, ROOT=str(self.tmp))
+    def base_env(self, **extra):
+        return dict(os.environ, ROOT=str(self.tmp), SOC_ID_FILE=str(self.tmp / "soc-id"), **extra)
+
+    def run_sh(self, command, **faults):
+        env = self.base_env(PATH=f"{self.bin}:{os.environ['PATH']}", **faults)
         done = subprocess.run(["sh", "-c", f". ./helpers.sh; {command}"], cwd=self.tmp, env=env,
                               capture_output=True, text=True, timeout=60)
         return done.stdout
@@ -848,28 +887,56 @@ class BoardEnvChecks(unittest.TestCase):
                               capture_output=True, text=True, check=True)
         return done.stdout
 
-    def assertRefused(self, command, reason):
+    def names(self):
+        return sorted(p.name for p in self.env.parent.iterdir())
+
+    def assertRefused(self, command, reason, **faults):
         before = self.env.read_bytes()
-        out = self.run_sh(command)
-        self.assertIn(f"STOP: {reason}", out)
+        out = self.run_sh(command, **faults)
+        self.assertIn("STOP: ", out)
+        self.assertIn(reason, out)
         self.assertNotIn("SET OK", out)
         self.assertEqual(self.env.read_bytes(), before)
+        return out
 
     def test_set_replace_and_undo(self):
         self.assertIn("SET OK", self.run_sh("env_set TDM8_REQ_NUMBER=6"))
         self.assertEqual(self.value("TDM8_REQ_NUMBER"), "6")
-        self.assertIn("SET OK", self.run_sh("env_set TDM8_REQ_NUMBER=4"))
+        out = self.run_sh("env_set TDM8_REQ_NUMBER=4")
+        self.assertIn("SET OK", out)
+        self.assertIn("NOTE: env_undo goes back", out)
         self.assertEqual(self.env.read_text().count("TDM8_REQ_NUMBER="), 1)
         self.assertEqual(self.value("TDM8_REQ_NUMBER"), "4")
-        self.assertEqual((self.tmp / "data/etc/avb/local.env.orig").read_text(), self.START)
+        self.assertEqual((self.env.parent / "local.env.orig").read_text(), self.start)
         self.assertIn("UNDO OK", self.run_sh("env_undo"))
-        self.assertEqual(self.env.read_text(), self.START)
-        self.assertFalse((self.tmp / "data/etc/avb/local.env.orig").exists())
+        self.assertEqual(self.env.read_text(), self.start)
+        self.assertEqual(self.names(), ["local.env"])
+
+    def test_digits_are_written_without_quotes(self):
+        self.assertIn("SET OK", self.run_sh("env_set PB2_CPU_KHZ=1000000"))
+        self.assertIn("PB2_CPU_KHZ=1000000\n", self.env.read_text())
+        self.assertIn("SET OK", self.run_sh("env_set NTP_SERVERS=time.example"))
+        self.assertIn("NTP_SERVERS='time.example'\n", self.env.read_text())
+
+    def test_the_cpu_script_reads_the_value(self):
+        self.run_sh("env_set PB2_CPU_KHZ=1000000")
+        done = subprocess.run(["sed", "-n", r"s/^PB2_CPU_KHZ=\([0-9]*\)[[:space:]]*$/\1/p", str(self.env)],
+                              capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout, "1000000\n")
+
+    def test_keep_closes_the_saved_copy(self):
+        self.run_sh("env_set TDM8_REQ_NUMBER=6")
+        self.assertIn("KEPT", self.run_sh("env_keep"))
+        self.assertEqual(self.names(), ["local.env"])
+        self.run_sh("env_set TDM8_USB_PROFILE=ios")
+        self.assertIn("UNDO OK", self.run_sh("env_undo"))
+        self.assertEqual(self.value("TDM8_REQ_NUMBER"), "6")
+        self.assertNotIn("TDM8_USB_PROFILE", self.env.read_text())
 
     def test_existing_value_is_replaced(self):
-        self.assertIn("SET OK", self.run_sh("env_set TDM8_USB0_IP=10.9.8.7/24"))
+        self.assertIn("SET OK", self.run_sh("env_set TDM8_USB0_IP=192.0.2.7/24"))
         self.assertEqual(self.env.read_text().count("TDM8_USB0_IP="), 1)
-        self.assertEqual(self.value("TDM8_USB0_IP"), "10.9.8.7/24")
+        self.assertEqual(self.value("TDM8_USB0_IP"), "192.0.2.7/24")
 
     def test_missing_file(self):
         self.env.unlink()
@@ -878,12 +945,17 @@ class BoardEnvChecks(unittest.TestCase):
         self.assertFalse(self.env.exists())
 
     def test_file_that_does_not_run(self):
-        self.env.write_text(self.START + "B=$NOT_SET\n")
+        self.env.write_text(self.start + "B=$NOT_SET\n")
         self.assertRefused("env_set TDM8_REQ_NUMBER=6", "the new file does not run")
 
     def test_identity_check_refuses(self):
-        self.assertRefused("env_set 'TDM8_USB0_IP=a b'", "the identity check refused it")
-        self.assertRefused("env_set 'TDM8_SERIAL=x;y'", "the identity check refused it")
+        self.assertRefused("env_set 'TDM8_USB0_IP=a b'", "the identity check refused it; ")
+        self.assertRefused("env_set 'TDM8_SERIAL=x;y'", "the identity check refused it; ")
+
+    def test_usb_macs_refused(self):
+        mac = self.value("TDM8_ECM_DEV_ADDR")
+        self.assertRefused(f"env_set TDM8_ECM_DEV_ADDR={mac}", "the USB MACs are not changed this way")
+        self.assertRefused("env_set TDM8_ECM_HOST_ADDR=oops", "the USB MACs are not changed this way")
 
     def test_quote_refused(self):
         self.assertRefused("env_set \"NTP_SERVERS=it's\"", "the value has a quote")
@@ -891,108 +963,179 @@ class BoardEnvChecks(unittest.TestCase):
     def test_name_value_form(self):
         self.assertRefused("env_set TDM8_REQ_NUMBER 6", "write NAME=VALUE")
 
+    def test_name_with_shell_code_refused(self):
+        out = self.assertRefused("env_set 'A;touch${IFS}hit=1'", "is not a setting name")
+        self.assertFalse((self.tmp / "hit").exists(), out)
+        self.assertRefused("env_set '$(id)=1'", "is not a setting name")
+        self.assertRefused("env_set 1A=1", "is not a setting name")
+
+    def test_failed_backup_then_retry_then_undo(self):
+        self.assertRefused("env_set TDM8_REQ_NUMBER=6", "cannot save", CP_FAIL_FROM="local.env")
+        self.assertEqual(self.names(), ["local.env"])
+        self.assertIn("SET OK", self.run_sh("env_set TDM8_REQ_NUMBER=6"))
+        self.assertIn("UNDO OK", self.run_sh("env_undo"))
+        self.assertEqual(self.env.read_text(), self.start)
+
+    def test_failed_comparison_changes_nothing(self):
+        self.assertRefused("env_set TDM8_REQ_NUMBER=6", "cannot save", CMP_FAIL="1")
+        self.assertEqual(self.names(), ["local.env"])
+
+    def test_failed_rollback_is_reported(self):
+        out = self.run_sh("env_set 'TDM8_SERIAL=x;y'", CP_FAIL_FROM="local.env.prev")
+        self.assertIn("could not be put back: run env_undo", out)
+        self.assertNotIn("is back as before", out)
+        self.assertIn("UNDO OK", self.run_sh("env_undo"))
+        self.assertEqual(self.env.read_text(), self.start)
+
+    def test_failed_undo_keeps_both(self):
+        self.run_sh("env_set TDM8_REQ_NUMBER=6")
+        changed = self.env.read_bytes()
+        out = self.run_sh("env_undo", CP_FAIL_FROM="local.env.orig")
+        self.assertIn("STOP: the restore failed", out)
+        self.assertEqual(self.env.read_bytes(), changed)
+        self.assertEqual((self.env.parent / "local.env.orig").read_text(), self.start)
+
     def test_undo_without_a_saved_copy(self):
         self.assertRefused("env_undo", "no ")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("cmp"), "needs bash and cmp")
 class DataRepairChecks(unittest.TestCase):
-    """data_mount, data_restore, data_remove and data_umount of docs/medium/settings.md on a mock card.
-    Every fault must STOP and leave the card's files as they were."""
+    """data_mount, data_undo and data_umount of docs/medium/settings.md on a mock card. Every fault must
+    STOP and leave the card's files as they were; data_umount always runs, so the mock card shows what a
+    real one would keep."""
 
     SIZE = DiskHelperChecks.SIZE
     state = DiskHelperChecks.state
     run_helpers = DiskHelperChecks.run_helpers
+    BEFORE = {"local.env": "TDM8_REQ_NUMBER='6'\nB=$BROKEN\n", "local.env.orig": "TDM8_REQ_NUMBER='8'\n",
+              "local.env.prev": "TDM8_REQ_NUMBER='7'\n", "usb-net.env": "TDM8_NET_FUNCTION=rndsi\n",
+              "usb-net.env.none": ""}
 
     def setUp(self):
         DiskHelperChecks.setUp(self)
-        for name, text in (("mount", MOCK_MOUNT), ("mountpoint", MOCK_MOUNTPOINT)):
+        for name, text in (("mount", MOCK_MOUNT), ("mountpoint", MOCK_MOUNTPOINT), ("findmnt", MOCK_FINDMNT),
+                           ("cmp", MOCK_CMP.replace("REAL_CMP", shutil.which("cmp")))):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         with (self.tmp / "helpers.sh").open("a") as helpers:
             helpers.write(bash_block("medium/settings.md", "data_mount()"))
         self.fs = self.mock / "datafs" / "etc/avb"
         self.fs.mkdir(parents=True)
-        (self.fs / "local.env").write_text("TDM8_REQ_NUMBER='6'\nB=$BROKEN\n")
-        (self.fs / "local.env.orig").write_text("TDM8_REQ_NUMBER='8'\n")
-        (self.fs / "usb-net.env").write_text("TDM8_NET_FUNCTION=rndsi\n")
+        self.before = dict(self.BEFORE)
+        for name, text in self.before.items():
+            (self.fs / name).write_text(text)
 
     def files(self):
         return {p.name: p.read_text() for p in self.fs.iterdir()}
 
-    def repair(self, *steps):
-        return self.run_helpers("{ data_mount $CARD && " + " && ".join(steps + ("data_umount; }",)))
+    def repair(self, *steps, answer="yes"):
+        return self.run_helpers("{ data_mount $CARD && " + " && ".join(steps) + "; data_umount; }", answer=answer)
 
     def assertUntouched(self, out, reason):
-        before = {"local.env": "TDM8_REQ_NUMBER='6'\nB=$BROKEN\n", "local.env.orig": "TDM8_REQ_NUMBER='8'\n",
-                  "usb-net.env": "TDM8_NET_FUNCTION=rndsi\n"}
         stops = [line for line in out.splitlines() if line.startswith("STOP: ")]
         self.assertTrue(stops and reason in stops[0], out)
-        self.assertEqual(self.files(), before)
+        self.assertEqual(self.files(), self.before)
 
-    def test_restore_and_remove(self):
-        out, calls = self.repair("data_restore etc/avb/local.env", "data_remove etc/avb/usb-net.env")
-        self.assertIn("RESTORED", out)
-        self.assertIn("REMOVED", out)
+    def test_undo_both_files(self):
+        out, calls = self.repair("data_undo etc/avb/local.env", "data_undo etc/avb/usb-net.env")
+        self.assertEqual(out.count("UNDONE"), 2, out)
         self.assertIn("UNMOUNTED", out)
-        self.assertEqual(self.files(), {"local.env": "TDM8_REQ_NUMBER='8'\n", "local.env.orig": "TDM8_REQ_NUMBER='8'\n"})
+        self.assertEqual(self.files(), {"local.env": "TDM8_REQ_NUMBER='8'\n"})
         self.assertIn(f"mount -t ext4 -- {self.card}4 ", calls)
+
+    def test_undo_puts_an_earlier_net_file_back(self):
+        (self.fs / "usb-net.env.none").unlink()
+        (self.fs / "usb-net.env.orig").write_text("TDM8_NET_FUNCTION=ncm\n")
+        out, _ = self.repair("data_undo etc/avb/usb-net.env")
+        self.assertIn("UNDONE", out)
+        self.assertEqual(self.files()["usb-net.env"], "TDM8_NET_FUNCTION=ncm\n")
+        self.assertNotIn("usb-net.env.orig", self.files())
 
     def test_failed_listing(self):
         self.state(list_fail="")
-        out, _ = self.repair("data_restore etc/avb/local.env")
+        out, _ = self.repair("data_undo etc/avb/local.env")
         self.assertUntouched(out, "cannot list or unmount")
 
     def test_not_confirmed(self):
-        out, _ = self.run_helpers("{ data_mount $CARD && data_restore etc/avb/local.env; }", answer="no")
+        out, _ = self.repair("data_undo etc/avb/local.env", answer="no")
         self.assertUntouched(out, "not confirmed")
 
     def test_no_fourth_partition(self):
         self.state(nopart="")
-        out, _ = self.repair("data_restore etc/avb/local.env")
+        out, _ = self.repair("data_undo etc/avb/local.env")
         self.assertUntouched(out, "has no partition 4")
 
     def test_fourth_partition_is_not_data(self):
         self.state(part4="part rootfs.1 ext4")
-        out, _ = self.repair("data_restore etc/avb/local.env")
+        out, _ = self.repair("data_undo etc/avb/local.env")
         self.assertUntouched(out, "is not the board's data partition")
+
+    def test_card_swapped_after_the_question(self):
+        self.state(gone_after="1")
+        out, calls = self.repair("data_undo etc/avb/local.env")
+        self.assertUntouched(out, "changed or is gone")
+        self.assertNotIn("mount -t", calls)
 
     def test_failed_mount(self):
         self.state(mount_fail="")
-        out, _ = self.repair("data_restore etc/avb/local.env")
+        out, _ = self.repair("data_undo etc/avb/local.env")
         self.assertUntouched(out, "cannot mount")
 
-    def test_missing_backup(self):
-        (self.fs / "local.env.orig").unlink()
-        out, _ = self.run_helpers("{ data_mount $CARD && data_restore etc/avb/local.env; data_umount; }")
-        self.assertIn("STOP: no saved", out)
-        self.assertEqual((self.fs / "local.env").read_text(), "TDM8_REQ_NUMBER='6'\nB=$BROKEN\n")
+    def test_second_mount_refused(self):
+        out, calls = self.run_helpers("{ data_mount $CARD && data_mount /dev/sdy; data_umount; }")
+        self.assertIn("STOP: ", out)
+        self.assertIn("is still in use: run data_umount first", out)
+        self.assertEqual(calls.count("sudo mount -t"), 1)
+        self.assertEqual(self.files(), self.BEFORE)
+
+    def test_mount_changed_under_the_folder(self):
+        out, _ = self.repair('echo 8:99 > "$MOCK/mntdev"', "data_undo etc/avb/local.env")
+        self.assertUntouched(out, "is not the card's data partition now")
+
+    def test_failed_comparison(self):
+        out, _ = self.repair('touch "$MOCK/cmp_fail"', "data_undo etc/avb/local.env")
+        self.assertUntouched(out, "the copy failed")
+
+    def test_no_saved_state(self):
+        for name in ("local.env.orig", "local.env.prev"):
+            (self.fs / name).unlink()
+            del self.before[name]
+        out, _ = self.repair("data_undo etc/avb/local.env")
+        self.assertUntouched(out, "no saved state")
 
     def test_nothing_mounted(self):
-        out, _ = self.run_helpers("data_restore etc/avb/local.env")
+        out, _ = self.run_helpers("data_undo etc/avb/local.env")
         self.assertUntouched(out, "run data_mount first")
 
 
-@unittest.skipUnless(shutil.which("sh"), "needs sh")
+@unittest.skipUnless(shutil.which("sh") and shutil.which("cmp"), "needs sh and cmp")
 class NetFunctionChecks(unittest.TestCase):
-    """net_set and net_undo of docs/integrator/usb-rndis.md on a copy of /data: the earlier state, a file or none,
-    comes back byte for byte, and a refused function changes nothing."""
+    """net_set, net_undo and net_keep of docs/integrator/usb-rndis.md, on top of the Settings commands, on a copy
+    of /data: the earlier state, a file or none, comes back byte for byte; a refused function or a failed copy
+    changes nothing."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.file = self.tmp / "usb-net.env"
+        self.bin = fault_bin(self.tmp / "bin")
+        self.dir = self.tmp / "avb"
+        self.dir.mkdir()
+        self.file = self.dir / "usb-net.env"
         block = sh_block("integrator/usb-rndis.md", "net_set()")
         self.assertIn("/data/etc/avb/usb-net.env", block)
-        (self.tmp / "helpers.sh").write_text(block.replace("/data/etc/avb/usb-net.env", str(self.file)))
+        (self.tmp / "net.sh").write_text(block.replace("/data/etc/avb/usb-net.env", str(self.file)))
+        (self.tmp / "settings.sh").write_text(sh_block("medium/settings.md", "file_save()"))
 
-    def run_sh(self, command):
-        done = subprocess.run(["sh", "-c", f". ./helpers.sh; {command}"], cwd=self.tmp, capture_output=True,
-                              text=True, timeout=60)
+    def run_sh(self, command, settings=True, **faults):
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", **faults)
+        source = ". ./settings.sh; " if settings else ""
+        done = subprocess.run(["sh", "-c", f"{source}. ./net.sh; {command}"], cwd=self.tmp, env=env,
+                              capture_output=True, text=True, timeout=60)
         return done.stdout
 
     def names(self):
-        return sorted(p.name for p in self.tmp.iterdir() if p.name != "helpers.sh")
+        return sorted(p.name for p in self.dir.iterdir())
 
     def test_from_no_file_and_back(self):
         self.assertIn("SET OK", self.run_sh("net_set rndis"))
@@ -1007,6 +1150,31 @@ class NetFunctionChecks(unittest.TestCase):
         self.assertIn("UNDO OK", self.run_sh("net_undo"))
         self.assertEqual(self.file.read_text(), "TDM8_NET_FUNCTION=ncm\n# kept\n")
         self.assertEqual(self.names(), ["usb-net.env"])
+
+    def test_keep(self):
+        self.run_sh("net_set rndis")
+        self.assertIn("KEPT", self.run_sh("net_keep"))
+        self.assertEqual(self.names(), ["usb-net.env"])
+        self.assertIn("STOP: no earlier state", self.run_sh("net_undo"))
+
+    def test_failed_backup_changes_nothing(self):
+        self.file.write_text("TDM8_NET_FUNCTION=ncm\n")
+        out = self.run_sh("net_set rndis", CP_FAIL_FROM="usb-net.env")
+        self.assertIn("STOP: cannot save the earlier state", out)
+        self.assertEqual(self.names(), ["usb-net.env"])
+        self.assertEqual(self.file.read_text(), "TDM8_NET_FUNCTION=ncm\n")
+
+    def test_failed_restore_keeps_both(self):
+        self.file.write_text("TDM8_NET_FUNCTION=ncm\n")
+        self.run_sh("net_set rndis")
+        out = self.run_sh("net_undo", CP_FAIL_FROM="usb-net.env.orig")
+        self.assertIn("STOP: the restore failed", out)
+        self.assertEqual(self.file.read_text(), "TDM8_NET_FUNCTION=rndis\n")
+        self.assertEqual(self.names(), ["usb-net.env", "usb-net.env.orig"])
+
+    def test_needs_the_settings_commands(self):
+        self.assertIn("STOP: paste the Settings commands first", self.run_sh("net_set rndis", settings=False))
+        self.assertEqual(self.names(), [])
 
     def test_refused_function(self):
         out = self.run_sh("net_set ecm; net_set rndsi; net_set ''")

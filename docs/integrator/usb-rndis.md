@@ -19,17 +19,19 @@ The setting changes the USB network function only. `usb0` keeps its name, addres
 
 Before you switch, make sure you can reach the board if the gadget fails. A gadget that fails at boot keeps the Ethernet port down too: Ethernet is no fallback.
 
-The dependable ways back are the [serial console](../entry/first-boot.md#1-connect-the-board), or the [card repair](../medium/settings.md#fix-a-file-from-another-pc) on a Linux PC. Have one ready.
+The dependable ways back are an SK's serial console, or the [card repair](../medium/settings.md#fix-a-file-from-another-pc) on a Linux PC. Have one ready.
+
+A PB2 has only the card: [No network left](../medium/settings.md#no-network-left) says why.
 
 ## Select RNDIS
 
 ```mermaid
 flowchart TD
-    Ready[Console or card repair ready] --> Set[net_set rndis]
+    Ready[SK console or card repair ready] --> Set[net_set rndis]
     Set --> Boot[Reboot]
     Boot --> Check{status shows rndis.usb0?}
     Check -->|yes| Win[Windows binds Remote NDIS] --> Audio[Check the sound]
-    Check -->|no USB, no Ethernet| Fix["Console: net_undo<br/>Card: data_remove or data_restore"]
+    Check -->|no USB, no Ethernet| Fix["SK console: net_undo<br/>PB2 or SK: card, data_undo"]
     Fix --> Boot
 ```
 
@@ -37,30 +39,30 @@ flowchart TD
 
 The selection lives in `/data/etc/avb/usb-net.env`; the gadget reads it once per boot, in [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh).
 
-On the **board**, logged in over Ethernet or the console, paste this block once. It defines two commands and runs nothing yet:
+On the **board**, logged in over Ethernet or an SK's console, first paste the commands of [Change one value](../medium/settings.md#change-one-value).
+
+Then paste this block. It defines three more commands and runs nothing yet:
 
 ```sh
 net_set() {  # net_set FUNCTION: rndis or ncm in usb-net.env; the earlier state is kept once
-  local f=/data/etc/avb/usb-net.env
+  local f=/data/etc/avb/usb-net.env t
   case $1 in rndis|ncm) ;; *) echo "STOP: use rndis or ncm"; return 1 ;; esac
-  if [ ! -e "$f.orig" ] && [ ! -e "$f.none" ]; then
-    if [ -e "$f" ]; then cp -p "$f" "$f.orig"; else : > "$f.none"; fi || { echo "STOP: cannot save the earlier state"; return 1; }
-  fi
-  printf 'TDM8_NET_FUNCTION=%s\n' "$1" > "$f.new" &&
-    [ "$(sh -euc '. "$1"; printf %s "$TDM8_NET_FUNCTION"' sh "$f.new")" = "$1" ] && mv "$f.new" "$f" ||
-    { rm -f "$f.new"; echo "STOP: cannot write $f; nothing changed"; return 1; }
+  command -v file_save >/dev/null || { echo "STOP: paste the Settings commands first"; return 1; }
+  file_save "$f" || { echo "STOP: cannot save the earlier state; nothing changed"; return 1; }
+  t=$(mktemp "$f.XXXXXX") || { echo "STOP: cannot make a temporary file; nothing changed"; return 1; }
+  printf 'TDM8_NET_FUNCTION=%s\n' "$1" > "$t" &&
+    [ "$(sh -euc '. "$1"; printf %s "$TDM8_NET_FUNCTION"' sh "$t")" = "$1" ] && mv -f "$t" "$f" ||
+    { rm -f "$t"; echo "STOP: cannot write $f; nothing changed"; return 1; }
   echo "SET OK: TDM8_NET_FUNCTION=$1; reboot to apply"
 }
 net_undo() {  # net_undo: usb-net.env back as it was before the first net_set
   local f=/data/etc/avb/usb-net.env
-  if [ -e "$f.none" ]; then
-    rm -f "$f" && rm -f "$f.none" || { echo "STOP: cannot remove $f"; return 1; }
-  elif [ -e "$f.orig" ]; then
-    cp -p "$f.orig" "$f" && cmp -s "$f.orig" "$f" && rm -f "$f.orig" || { echo "STOP: the restore failed"; return 1; }
-  else
-    echo "STOP: no earlier state saved, nothing to undo"; return 1
-  fi
+  [ -e "$f.orig" ] || [ -e "$f.none" ] || { echo "STOP: no earlier state saved, nothing to undo"; return 1; }
+  file_undo "$f" || { echo "STOP: the restore failed; $f is as it was"; return 1; }
   echo "UNDO OK: reboot, then check the function"
+}
+net_keep() {  # net_keep: keep usb-net.env as it is; the next net_set saves a new state
+  file_keep /data/etc/avb/usb-net.env && echo "KEPT: the next net_set saves the state it finds"
 }
 ```
 
@@ -78,7 +80,9 @@ tdm8-uac2.sh status | grep 'functions:'
 
 It must list `rndis.usb0` and `uac2.0`, and no `ncm.usb0`. On the PC, the network adapter changes; [Windows PC](../windows-hosts.md#no-ncm-driver-switch-to-rndis) shows how to pick it.
 
-Back to NCM, the default, with the commands defined again after a login:
+To keep RNDIS once Windows and the sound pass, run `net_keep`.
+
+Back to NCM, the default, after a new login: paste the [Settings commands](../medium/settings.md#change-one-value) and the block above again, then:
 
 ```sh
 net_undo && reboot
@@ -90,9 +94,9 @@ net_undo && reboot
 
 An empty value, or any value other than `ecm`, `ncm` or `rndis`, stops the whole gadget at boot, audio included. The console shows `unsupported TDM8_NET_FUNCTION`, and Ethernet stays down too.
 
-On the console, define the two commands again and run `net_undo && reboot`. Without a console, take the card to a Linux PC and use the [card repair](../medium/settings.md#fix-a-file-from-another-pc).
+On an SK's console, paste both blocks again and run `net_undo && reboot`. On a PB2, or without a console, take the card to a Linux PC: [No network left](../medium/settings.md#no-network-left).
 
-On the card, `data_remove etc/avb/usb-net.env` goes back to NCM. `data_restore etc/avb/usb-net.env` puts back an earlier file that `net_set` saved.
+On the card, `data_undo etc/avb/usb-net.env` of the [card repair](../medium/settings.md#fix-a-file-from-another-pc) puts back the state `net_set` found: no file, or the earlier one.
 
 Then check the function as above, and the sound.
 
