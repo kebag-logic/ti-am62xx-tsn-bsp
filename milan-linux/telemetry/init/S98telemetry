@@ -1,0 +1,177 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+# Usage: S98telemetry {start|stop|restart|status}.
+# The board's telemetry exporter, milan-telemetryd (its README.md), with the
+# diagnostics switch on only. AVB_TELEMETRY=no in /data/etc/avb/local.env
+# keeps it off with DIAG on too. Like every DIAG consumer it reads the switch
+# at start: a change needs a reboot, or S98telemetry restart.
+#
+# start fails closed, in this order: the telemetry cgroup (avb-cgroup.sh
+# telemetry make), then the nft table telemetry (telemetry.nft: TCP to the
+# port only from usb0), then the supervisor, in that cgroup, as user
+# telemetry, SCHED_OTHER at nice 19. Without the cgroup or the table there
+# is no listener. stop ends the supervisor by PID, which ends the exporter,
+# then takes the table and the cgroup away.
+
+AVB_ENV=${AVB_ENV:-/etc/avb/avb.env}
+[ ! -r "$AVB_ENV" ] || . "$AVB_ENV"
+# the tools and paths, which the host test replaces
+DIAG=${AVB_DIAG_BIN:-/usr/sbin/avb-diag}
+CGROUP=${AVB_CGROUP_HELPER:-/usr/sbin/avb-cgroup.sh}
+NFT=${TELEMETRY_NFT:-nft}
+RULES=${TELEMETRY_RULES:-/etc/avb/telemetry.nft}
+SUPERVISE=${TELEMETRY_SUPERVISE:-/usr/sbin/telemetry-supervise}
+SSD=${TELEMETRY_SSD:-start-stop-daemon}
+CHRT=${TELEMETRY_CHRT:-chrt}
+CHOWN=${TELEMETRY_CHOWN:-chown}
+RUN=${TELEMETRY_RUN:-/run/telemetry}
+TOKEN=${TELEMETRY_TOKEN:-/data/etc/avb/telemetry.token}
+PIDF=$RUN/supervise.pid
+USER_NAME=telemetry
+PORT=${AVB_TELEMETRY_PORT:-9101}
+
+running() {
+	[ -r "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2> /dev/null
+}
+
+valid_port() {
+	case "$PORT" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ]
+}
+
+guard_up() {
+	"$NFT" delete table inet telemetry 2> /dev/null
+	"$NFT" -D TELEMETRY_PORT="$PORT" -f "$RULES" &&
+		"$NFT" list table inet telemetry > /dev/null
+}
+
+guard_down() {
+	"$NFT" delete table inet telemetry 2> /dev/null
+}
+
+# The run folder belongs to the exporter's user. The token is copied there,
+# readable by that user alone: /data/etc/avb stays root's.
+run_dir() {
+	mkdir -p "$RUN" && "$CHOWN" "$USER_NAME:$USER_NAME" "$RUN" && chmod 0750 "$RUN" || return 1
+	rm -f "$RUN/token"
+	[ -e "$TOKEN" ] || return 0
+	cp "$TOKEN" "$RUN/token" && "$CHOWN" "$USER_NAME:$USER_NAME" "$RUN/token" && chmod 0400 "$RUN/token"
+}
+
+# The exporter's options, one a line. A token file that is there but
+# unusable still goes to the exporter, which then refuses to start.
+exporter_args() {
+	echo -p
+	echo "$PORT"
+	[ "${AVB_TELEMETRY_IDENTITY:-0}" != 1 ] || echo -I
+	if [ -e "$RUN/token" ]; then
+		echo -t
+		echo "$RUN/token"
+	fi
+	# usb0's provisioned IPv4 address (address/prefix), the second listener
+	ip=${TDM8_USB0_IP%%/*}
+	case "$ip" in
+	'') ;;
+	*[!0-9.]*) echo "telemetry: TDM8_USB0_IP '$TDM8_USB0_IP' is not IPv4, not listened on" >&2 ;;
+	*)
+		echo -a
+		echo "$ip"
+		;;
+	esac
+}
+
+start() {
+	if ! "$DIAG" enabled; then
+		echo "telemetry: diagnostics off"
+		return 0
+	fi
+	if [ "${AVB_TELEMETRY:-yes}" != yes ]; then
+		echo "telemetry: AVB_TELEMETRY=$AVB_TELEMETRY, off"
+		return 0
+	fi
+	if running; then
+		echo "telemetry: running already (supervisor $(cat "$PIDF"))"
+		return 0
+	fi
+	valid_port || { echo "telemetry: AVB_TELEMETRY_PORT '$PORT' is not a port, not started" >&2; return 1; }
+	"$CGROUP" telemetry make || { echo "telemetry: no telemetry cgroup, not started" >&2; return 1; }
+	if ! guard_up; then
+		echo "telemetry: no nft table telemetry, not started" >&2
+		guard_down
+		"$CGROUP" telemetry remove
+		return 1
+	fi
+	if ! run_dir; then
+		echo "telemetry: cannot prepare $RUN, not started" >&2
+		stop_guards
+		return 1
+	fi
+	# one option a line: no value is split or globbed
+	set -f
+	old_ifs=$IFS
+	IFS='
+'
+	# shellcheck disable=SC2046 # split on newlines on purpose
+	set -- $(exporter_args)
+	IFS=$old_ifs
+	set +f
+	# The helper moves its own process into the group, then the rest runs
+	# there: chrt drops any real-time policy of the caller, start-stop-daemon
+	# forks, writes the PID file, becomes the user and lowers the priority.
+	if ! "$CGROUP" exec-required telemetry "$CHRT" -o 0 \
+		"$SSD" -S -b -m -p "$PIDF" -c "$USER_NAME" -N 19 -x "$SUPERVISE" -- "$@"; then
+		echo "telemetry: the supervisor did not start" >&2
+		stop_guards
+		return 1
+	fi
+	echo "telemetry: started on usb0, port $PORT"
+}
+
+stop_guards() {
+	guard_down
+	"$CGROUP" telemetry remove
+}
+
+stop() {
+	if [ -r "$PIDF" ]; then
+		p=$(cat "$PIDF")
+		# its trap stops the exporter first
+		kill "$p" 2> /dev/null
+		n=0
+		while kill -0 "$p" 2> /dev/null && [ "$n" -lt 20 ]; do
+			sleep 0.1
+			n=$((n + 1))
+		done
+		rm -f "$PIDF"
+	fi
+	# whatever is left in the group, the remove kills
+	stop_guards
+	rm -f "$RUN/token"
+}
+
+status() {
+	if running; then
+		echo "telemetry: supervisor $(cat "$PIDF") running"
+		"$NFT" list table inet telemetry
+		return 0
+	fi
+	echo "telemetry: not running"
+	return 3
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart)
+	stop
+	start
+	;;
+status) status ;;
+*)
+	echo "usage: $0 {start|stop|restart|status}" >&2
+	exit 1
+	;;
+esac

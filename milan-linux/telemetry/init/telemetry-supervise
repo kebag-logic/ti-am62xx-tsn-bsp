@@ -1,0 +1,79 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+# Usage: telemetry-supervise [milan-telemetryd options].
+# Runs the telemetry exporter, and runs it again when it exits: after 2 s,
+# then 4, 8 ... up to 60 s, so a crash loop costs one start a minute. A run
+# of 10 minutes or more counts as healthy and takes the wait back to 2 s.
+# The exporter gets -n <restarts so far>, its milan_exporter_restarts_total.
+#
+# S98telemetry starts it in the telemetry cgroup as user telemetry at nice 19;
+# the exporter inherits all of that. The exporter alone takes oom_score_adj
+# 1000: a cgroup OOM picks it, never this loop, which then starts it again.
+# SIGTERM stops the exporter, then this loop.
+
+BIN=${TELEMETRY_BIN:-/usr/sbin/milan-telemetryd}
+UPTIME=${TELEMETRY_UPTIME:-/proc/uptime}
+SLEEP=${TELEMETRY_SLEEP:-sleep}
+LOGGER=${TELEMETRY_LOGGER:-logger}
+FIRST_WAIT=2
+LAST_WAIT=60
+HEALTHY_S=600
+
+child=
+stopping=
+trap 'stopping=1; [ -z "$child" ] || kill "$child" 2> /dev/null' TERM INT
+trap '' HUP
+
+uptime_s() {
+	read -r up _ < "$UPTIME"
+	echo "${up%%.*}"
+}
+
+# A trapped signal ends wait early: wait again until the child is gone.
+reap() { # <pid>: its exit status
+	wait "$1"
+	rc=$?
+	while kill -0 "$1" 2> /dev/null; do
+		wait "$1"
+		rc=$?
+	done
+	return $rc
+}
+
+# in a subshell, so that only the exporter's OOM score changes; a failed
+# write leaves the default score, which still runs the exporter
+run_exporter() { # <exporter options...>
+	(
+		echo 1000 > /proc/self/oom_score_adj 2> /dev/null
+		exec "$BIN" "$@"
+	) &
+}
+
+restarts=0
+wait_s=$FIRST_WAIT
+while [ -z "$stopping" ]; do
+	started=$(uptime_s)
+	run_exporter "$@" -n "$restarts"
+	child=$!
+	# a SIGTERM before child was set killed nothing
+	[ -z "$stopping" ] || kill "$child" 2> /dev/null
+	reap "$child"
+	rc=$?
+	child=
+	[ -z "$stopping" ] || break
+	ran=$(($(uptime_s) - started))
+	[ "$ran" -lt "$HEALTHY_S" ] || wait_s=$FIRST_WAIT
+	$LOGGER -t milan-telemetry "exporter exited ($rc) after $ran s; again in $wait_s s"
+	# in the background, so that SIGTERM need not wait for it
+	$SLEEP "$wait_s" &
+	child=$!
+	[ -z "$stopping" ] || kill "$child" 2> /dev/null
+	reap "$child"
+	child=
+	restarts=$((restarts + 1))
+	wait_s=$((wait_s * 2))
+	[ "$wait_s" -le "$LAST_WAIT" ] || wait_s=$LAST_WAIT
+done
