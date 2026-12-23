@@ -4,7 +4,29 @@
 
 Grafana loads every `.json` file of this folder at start and every 30 s, into the folder "Milan board". They are read-only in Grafana: change them here.
 
-The dashboards come with their own change; this folder holds their rules until then.
+## The data path
+
+```text
+ board                               USB host, loopback only
+ milan-telemetryd --usb0--> relay --> Prometheus --> Grafana --> these dashboards
+   families                  board label   5 s scrape   datasource      $board
+   (milan-linux/telemetry)   (targets.json)              milan-prometheus
+```
+
+The launcher's file gives each board its alias as the `board` label. Every query selects `board=~"$board"`, so one set of files serves any number of boards.
+
+## The dashboards
+
+| File | uid | Shows |
+|---|---|---|
+| `overview.json` | `milan-overview` | one row per board: up, uptime, firmware, gPTP, inputs, underruns, heat, CPU 0 and 1, usb0, sources down; the media mode |
+| `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups, heat, clock, throttling, interrupts, SD writes, free space, boot stages |
+| `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
+| `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs |
+| `network.json` | `milan-network` | eth0 and usb0 traffic, drops, carrier, usb0 against its cap, class A against its idle slope, the queues |
+| `exporter.json` | `milan-exporter` | the exporter itself: build and scrape time, page size, CPU and memory against its caps, sources, rejections |
+
+The USB audio and control-plane dashboards come with the daemons' publications they need.
 
 ## Rules every dashboard follows
 
@@ -12,11 +34,24 @@ The dashboards come with their own change; this folder holds their rules until t
 |---|---|
 | datasource uid `milan-prometheus` | the one datasource of `../provisioning/datasources/milan.yaml` |
 | a `$board` variable, from `label_values(milan_exporter_build_info, board)` | several boards on one computer; no board fixed in a file |
+| `board=~"$board"` in every selector, no fixed `instance` | a board is its alias; its relay port may change |
 | no address, MAC, entity or stream ID in a title, query or link | the files are public; the board writes entity and stream IDs as short tokens unless started with `-I` |
 | a family missing on the board shows "No data", never zero | a stale source is left out by the exporter on purpose |
+| rates over `$__rate_interval`, or a window of 20 s or more | a shorter window holds under four 5 s scrapes |
 | thresholds drawn on the panels | there is no alerting in this version |
+| `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
 
-A panel that needs a metric the firmware does not publish yet says "needs the next firmware" in its description.
+A panel that shows a family the board does not publish yet says "needs the next firmware" in its description. Until then it shows "No data".
+
+## The check
+
+`check_dashboards.py` checks each rule on every file of this folder. It reads the family names from the exporter's C sources, where each one is written out whole.
+
+A family shown before the board publishes it goes in the `PLANNED` set. Its panels must say "needs the next firmware"; a panel saying so without one fails.
+
+`host/telemetry/check.sh` runs the check and `test_check_dashboards.py`, its own tests; `tools/local-ci.sh` runs `check.sh`.
+
+With `--prometheus URL` it also runs every query on that Prometheus. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
 
 ## How to change one
 
@@ -24,6 +59,8 @@ The kit's Grafana only shows dashboards: its anonymous viewer cannot save one. E
 
 There, import the file, edit it, and export it as JSON with "Export for sharing externally" off. Replace its file here. Keep its `uid`: links between dashboards use it.
 
-Then check the file holds no address or identity, and that every query names a family the exporter publishes (`milan-linux/telemetry/README.md`).
+Then set `editable` back to false and run `sh host/telemetry/check.sh`.
 
-Impact: a renamed `uid` breaks links to it, and a renamed family breaks every panel that queries it.
+When the board starts to publish a planned family, remove it from `PLANNED` and the note from its panels. The check fails on a note left behind.
+
+Impact: a renamed `uid` breaks links to it. A renamed family on the board breaks every panel that queries it, and the check names each one.
