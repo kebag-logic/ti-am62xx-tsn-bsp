@@ -1185,5 +1185,69 @@ class NetFunctionChecks(unittest.TestCase):
         self.assertIn("STOP: no earlier state", self.run_sh("net_undo"))
 
 
+def sh_blocks(page):
+    """Every sh code block of a documentation page, in order."""
+    return re.findall(r"^```sh\n(.*?)^```", (REPO / "docs" / page).read_text(), re.S | re.M)
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("cmp"), "needs sh and cmp")
+class NetworkOverrideChecks(unittest.TestCase):
+    """The network and hostname steps of docs/owner-provisioning.md, with the Settings commands, on a fresh
+    /data that has no network folder yet, then the image's own provisioning copy into the slot. The undo must
+    give the slot back the files it had before, also when no override existed."""
+
+    PROVISION = BoardEnvChecks.PROVISION
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "etc/network").mkdir(parents=True)
+        (self.tmp / "data/etc").mkdir(parents=True)
+        (self.tmp / "scratch").mkdir()
+        self.slot_if = self.tmp / "etc/network/interfaces"
+        self.slot_if.write_text("auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet static\n")
+        (self.tmp / "etc/hostname").write_text("bench-board\n")
+        blocks = sh_blocks("owner-provisioning.md")
+        self.change = [b for b in blocks if "/tmp/interfaces.new" in b or "/tmp/hostname.new" in b]
+        self.undo = [b for b in blocks if "file_undo /data/etc/network" in b]
+        self.assertEqual((len(self.change), len(self.undo)), (3, 1))
+        (self.tmp / "settings.sh").write_text(sh_block("medium/settings.md", "file_save()"))
+
+    def run_sh(self, script):
+        roots = {"/data/": f"{self.tmp}/data/", "/etc/": f"{self.tmp}/etc/", "/tmp/": f"{self.tmp}/scratch/"}
+        script = re.sub(r"(?<![\w/.])(/data/|/etc/|/tmp/)", lambda m: roots[m.group(1)], script)
+        done = subprocess.run(["sh", "-c", f". ./settings.sh; {script}"], cwd=self.tmp, capture_output=True,
+                              text=True, timeout=60)
+        return done.stdout
+
+    def boot(self):
+        env = dict(os.environ, ROOT=str(self.tmp))
+        subprocess.run(["sh", str(self.PROVISION), "access"], env=env, capture_output=True, check=True)
+
+    def test_change_then_undo_gives_the_slot_its_files_back(self):
+        out = "".join(self.run_sh(block) for block in self.change)
+        self.assertEqual(out.count("SET OK"), 2, out)
+        self.boot()
+        self.assertIn("inet dhcp", self.slot_if.read_text())
+        self.assertEqual((self.tmp / "etc/hostname").read_text(), "bosphorus-studio\n")
+        out = self.run_sh(self.undo[0])
+        self.assertIn("UNDO OK: network", out)
+        self.assertIn("UNDO OK: hostname", out)
+        self.boot()
+        self.assertIn("inet static", self.slot_if.read_text())
+        self.assertEqual((self.tmp / "etc/hostname").read_text(), "bench-board\n")
+
+    def test_a_file_without_loopback_is_not_put_in_place(self):
+        self.run_sh("printf 'auto eth0\\niface eth0 inet dhcp\\n' > /tmp/interfaces.new")
+        out = self.run_sh(self.change[1])
+        self.assertNotIn("SET OK", out)
+        self.assertFalse((self.tmp / "data/etc/network/interfaces.d/local").exists())
+
+    def test_a_bad_hostname_is_not_put_in_place(self):
+        out = self.run_sh(self.change[2].replace("bosphorus-studio", "'bad name'"))
+        self.assertNotIn("SET OK", out)
+        self.assertFalse((self.tmp / "data/etc/hostname").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

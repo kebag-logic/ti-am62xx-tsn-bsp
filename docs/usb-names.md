@@ -60,7 +60,15 @@ A computer may keep the names it read for that device and revision.
 
 ## Undo a rename
 
-Rename the channel back to its default name with `SET_NAME`, such as `AVB In 01`, and wait a few seconds. Then reboot the bridge.
+Before a rename, note the channel's current name, even a custom one. The controller shows it; on the **board**, this lists every name with its line number:
+
+```sh
+cat -n "$(milan-bridge.sh cluster-names-path)"
+```
+
+Line n holds cluster n - 1. No file means every channel still has its default name, from [the table below](#the-avdecc-side).
+
+To undo, rename the channel back to the name you noted with `SET_NAME`, and wait a few seconds. Then reboot the bridge.
 
 Retest: the controller shows the default name at once. After the reboot, check the board with the commands in [Check on a board](#check-on-a-board), then the PC's view.
 
@@ -155,6 +163,8 @@ Then only an SK's serial console or [the card](medium/settings.md#fix-a-file-fro
 
 Retest playback and recording on the iPhone or iPad, then on your other computers.
 
-Undo: `env_undo && reboot`, then the first line prints `0`.
+To keep the profile, run `env_keep` ([Keep a change](medium/settings.md#keep-a-change)).
+
+Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then run `env_undo && reboot`. The first line then prints `0`.
 
 > **To be verified on hardware:** the profile on a current iPhone and iPad, and that a computer already paired sees no change ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).

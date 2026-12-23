@@ -85,9 +85,11 @@ Any new gap means: go back to 8, even with flat counters.
 
 The change touches capture only, network to PC. Playback from the PC keeps its own 16 requests, which add no delay.
 
+To keep 6 after a clean run, run `env_keep` ([Keep a change](settings.md#keep-a-change)).
+
 ## Undo
 
-On the **board**:
+On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first.
 
 ```sh
 env_undo && reboot

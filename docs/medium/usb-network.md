@@ -34,7 +34,9 @@ The board can also take a fixed IPv4 address on `usb0`, for a PC that cannot use
 
 Pick a private subnet that no other network of the PC or the board uses.
 
-On the **board**, set it in `local.env` with its prefix length, using `env_set` from [Settings files](settings.md#change-one-value). Reboot only after `SET OK`:
+First note what `usb0` has now, on the **board**: `ip -br addr show usb0`. The undo must give that back.
+
+Then set the address in `local.env` with its prefix length, using `env_set` from [Settings files](settings.md#change-one-value). Reboot only after `SET OK`:
 
 ```sh
 env_set TDM8_USB0_IP=USB0_ADDRESS/PREFIX && reboot
@@ -72,14 +74,16 @@ An IPv4 subnet that overlaps the PC's other networks sends the PC's traffic the 
 
 Retest after each change: log in over the new address, then play and record as [First sound](../entry/first-sound.md) does. The audio must still work after you undo, too.
 
+Once the retests pass and you keep the address, run `env_keep` ([Keep a change](settings.md#keep-a-change)).
+
 ## Undo
 
-On the **board**:
+On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first.
 
 ```sh
 env_undo && reboot
 ```
 
-On the **PC**, remove the fixed address from the USB interface. On Linux, `sudo host/linux/install.sh --uninstall` removes the host kit.
+On the **PC**, remove only the fixed address you gave the USB interface. Leave the Linux host kit installed: it never used that address.
 
-Then check that `ip -br addr show usb0` shows only its IPv6 link-local address, and that sound plays both ways.
+Then check that `ip -br addr show usb0` shows what you noted before the change, and that sound plays both ways.

@@ -37,7 +37,9 @@ The identity comes from a number burned into the processor, its eFuse MAC identi
 | `AVB_JOURNAL` | a file on `/data` named `journal-soc-`, the device ID and `.bin` | the controller journal: names, maps, bindings |
 | `TDM8_USB0_IP` | empty | an IPv4 address on `usb0` ([USB network](medium/usb-network.md)) |
 
-To override a value, set it with `env_set` from [Settings files](medium/settings.md#change-one-value), and reboot only after `SET OK`. Values may hold letters, digits and `_ . / : + -` only.
+To override `TDM8_SERIAL`, `AVB_JOURNAL` or `TDM8_USB0_IP`, set it with `env_set` from [Settings files](medium/settings.md#change-one-value), and reboot only after `SET OK`. Values may hold letters, digits and `_ . / : + -` only.
+
+The two USB MACs are not changed at this level. A wrong one can stop the USB link and, with it, Ethernet; `env_set` refuses them.
 
 A value with any other character makes provisioning stop at boot, in both slots. `env_set` runs that check first and refuses such a value.
 
@@ -52,17 +54,17 @@ The Milan entity's serial field holds 64 bytes. A longer `TDM8_SERIAL` stays who
 | Change | Also changes | Check after the reboot, on the **board** |
 |---|---|---|
 | `TDM8_SERIAL` | the USB serial; a PC may show the board as a new device | `cat /sys/kernel/config/usb_gadget/g/strings/0x409/serialnumber` |
-| `TDM8_ECM_DEV_ADDR` | the board's IPv6 link-local address on `usb0`, so an ssh alias with the old address stops working | `ip -br addr show usb0` |
-| `TDM8_ECM_HOST_ADDR` | the PC's USB network MAC: the Linux host kit's profile is bound to it | on the PC, `host/linux/check.sh` |
 | `AVB_JOURNAL` | the controller's saved names, maps and bindings | `milan-bridge.sh journal-path` |
 
-After a host address change, enrol the board again on a Linux PC: `sudo host/linux/install.sh --enroll`. Update the ssh alias with the address `check.sh` prints.
+Neither changes the network addresses, so your SSH login keeps working. Check it in a new terminal after the reboot.
 
-The journal file the controller uses adds the model ID to that name, as `journal-path` prints.
+For a provisioned name, `journal-soc-` and the device ID, the controller adds the model ID, as `journal-path` prints.
+
+A name of the form `journal-`, hex digits, `.bin` takes the model's own journal instead. Other names are used as they are ([source](../milan-linux/scripts/milan-bridge.sh)).
 
 A new path starts from defaults; a path to an existing journal loads that journal's settings.
 
-Undo: `env_undo && reboot` puts every value back. Then run the same checks, and enrol the board again if the host address changed.
+Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then `env_undo && reboot`. Run the same checks after the reboot.
 
 If `/data` cannot be written, the board still runs with the derived identity, and its SSH host keys last until the next boot only.
 
@@ -103,21 +105,52 @@ Each boot copies that file over the running slot's `/etc/network/interfaces`, al
 
 The copy stays in the slot: removing your file later does not bring the slot's own file back.
 
-Start from the image's own file, here without its comments ([source](../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/interfaces)):
+The steps below start from [the image's own file](../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/interfaces), without its comments.
 
-```text
+Keep the two `lo` lines: the board needs its loopback interface. Change only the `eth0` part.
+
+A hostname, such as `bosphorus-studio`, goes in `/data/etc/hostname`. Letters, digits, dots and dashes only; any other name is refused at boot. The default is `bosphorus`.
+
+The hostname is also copied into the slot, and set before the system log starts, so every log line of that boot carries it.
+
+Both files stay on `/data`. Every slot, and every release you install later, takes them at its next boot instead of its own default.
+
+### Change them
+
+On the **board**, paste the [Settings commands](medium/settings.md#change-one-value) first.
+
+Then write the new text to a scratch file. This one holds the image's own file: edit its `eth0` part before you paste it.
+
+```sh
+cat > /tmp/interfaces.new <<'EOF'
 auto lo
 iface lo inet loopback
 
 auto eth0
 iface eth0 inet dhcp
+EOF
 ```
 
-Keep the two `lo` lines: the board needs its loopback interface. Change only the `eth0` part. Save that copy on the PC too: it is your way back.
+Save the state now in use, once, then put the new file in place:
 
-A hostname, such as `bosphorus-studio`, goes in `/data/etc/hostname`. Letters, digits, dots and dashes only; any other name is refused at boot. The default is `bosphorus`.
+```sh
+file_save /data/etc/network/interfaces.d/local /etc/network/interfaces &&
+  grep -qx 'iface lo inet loopback' /tmp/interfaces.new &&
+  file_copy /tmp/interfaces.new /data/etc/network/interfaces.d/local && echo "SET OK: network; reboot to apply"
+```
 
-The hostname is also copied into the slot, and set before the system log starts, so every log line of that boot carries it.
+For the hostname, the same way:
+
+```sh
+printf '%s\n' bosphorus-studio > /tmp/hostname.new
+file_save /data/etc/hostname /etc/hostname &&
+  grep -qx '[a-zA-Z0-9.-][a-zA-Z0-9.-]*' /tmp/hostname.new &&
+  file_copy /tmp/hostname.new /data/etc/hostname && echo "SET OK: hostname; reboot to apply"
+```
+
+`file_save` makes the folder when it is missing. With no file of yours yet, it saves the slot's file in use, so the undo brings that back.
+
+Reboot over SSH only after `SET OK`. To go back to the image's defaults, run both steps with the text above unchanged and `bosphorus` as the name.
 
 ### What can break
 
@@ -125,27 +158,24 @@ A wrong `interfaces` file can take the board off Ethernet. Keep the USB link, an
 
 Retest after the reboot, on the **board**: `hostname` and `ip -br addr show eth0`. Then log in over Ethernet with the new address in a new terminal, and run the [First sound](entry/first-sound.md) checks.
 
+Once both pass and you keep the change, close the saved state: `file_keep /data/etc/network/interfaces.d/local`, and the same for `/data/etc/hostname`.
+
 ### Undo
 
-Removing your files is not enough: each slot keeps the last copy. Instead, write the image's own file and name back to `/data`; every slot copies them at its next boot.
+Removing your files is not enough: each slot keeps the last copy. Instead, put back the saved state; every slot copies it at its next boot.
 
-On the **board**:
+On the **board**, in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again. Then run only the line you need:
 
 ```sh
-cat > /data/etc/network/interfaces.d/local <<'EOF'
-auto lo
-iface lo inet loopback
-
-auto eth0
-iface eth0 inet dhcp
-EOF
-echo bosphorus > /data/etc/hostname
-reboot
+file_undo /data/etc/network/interfaces.d/local && echo "UNDO OK: network"
+file_undo /data/etc/hostname && echo "UNDO OK: hostname"
 ```
 
-After the reboot, check `hostname` and the Ethernet address as above. The other slot takes them back at its own next boot.
+Check the file before you reboot over SSH, such as `cat /data/etc/hostname`. After the reboot, check `hostname` and the Ethernet address as above, and log in again in a new terminal.
 
-If no login works, write the same file and name on the card from a Linux PC, after `data_mount` of the [card repair](medium/settings.md#fix-a-file-from-another-pc).
+If no login works, use the [card repair](medium/settings.md#fix-a-file-from-another-pc) on a Linux PC. After `data_mount`, run `data_undo etc/network/interfaces.d/local` or `data_undo etc/hostname`.
+
+Then check the file, such as `data_ready && sudo cat "$DATA_DIR/etc/hostname"`, and `data_umount`. Boot the board and log in anew.
 
 ## The model ID
 
