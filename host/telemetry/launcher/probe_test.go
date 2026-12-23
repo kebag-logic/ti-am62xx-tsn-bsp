@@ -13,14 +13,22 @@ import (
 )
 
 const page = `# TYPE board_build_info gauge
-board_build_info{version="4.1.0",build="b",board="sk-am62b",kernel="7.3"} 1
+board_build_info{version="4.1.0",build="b",model="sk-am62b",kernel="7.3"} 1
 # TYPE milan_exporter_build_info gauge
-milan_exporter_build_info{version="4.1.0"} 1
+milan_exporter_build_info{version="4.1.0",model="sk-am62b"} 1
 `
 
 func TestReadPageFindsTheExporterAndTheModel(t *testing.T) {
 	r := readPage(strings.NewReader(page))
 	if !r.Exporter || r.Model != "sk-am62b" {
+		t.Fatalf("readPage = %+v", r)
+	}
+}
+
+func TestTheModelComesFromTheExportersOwnLine(t *testing.T) {
+	// "board" is the alias the launcher adds; a page that calls the model so is not read for it
+	r := readPage(strings.NewReader("board_build_info{board=\"sk-am62b\"} 1\nmilan_exporter_build_info{version=\"4.1.0\"} 1\n"))
+	if !r.Exporter || r.Model != "" {
 		t.Fatalf("readPage = %+v", r)
 	}
 }

@@ -40,7 +40,8 @@ type adapter struct {
 
 var (
 	buildInfoLine = regexp.MustCompile(`^milan_exporter_build_info\{`)
-	boardLabel    = regexp.MustCompile(`^board_build_info\{.*\bboard="([a-z0-9-]+)"`)
+	// the model is "model": "board" is the alias this launcher gives the board
+	modelLabel = regexp.MustCompile(`^milan_exporter_build_info\{.*\bmodel="([a-z0-9-]+)"`)
 )
 
 // probeResult is what a probe learnt: whether the exporter answered, and the
@@ -81,7 +82,7 @@ func readPage(page io.Reader) probeResult {
 		if buildInfoLine.Match(line) {
 			r.Exporter = true
 		}
-		if m := boardLabel.FindSubmatch(line); m != nil {
+		if m := modelLabel.FindSubmatch(line); m != nil {
 			r.Model = string(m[1])
 		}
 	}
