@@ -28,7 +28,9 @@ The card needs 8 GB or more. Both images expand to 4,119,855,104 bytes.
 
 Open a bash terminal in the folder that holds both files. Paste the block below once: it defines the commands and runs nothing yet.
 
-Each command stops at the first failed check and prints `STOP` with the reason. Every check runs again just before the write, and nothing is written before all have passed.
+Each command stops at the first failed check and prints `STOP` with the reason. The checksum is checked once; the disk checks run again just before the write.
+
+Nothing is written before all have passed.
 
 On the **PC**:
 
@@ -115,7 +117,11 @@ Remove the card and insert it again; its name can change, so list the disks agai
 check_card sdcard-X.Y.Z.img.xz /dev/sdX
 ```
 
-A `STOP` from `check_card` means a failed write or a failing card: write again, or use another card. The same commands back up and restore a card in [Update safely](build/safe-update.md#2-save-what-you-would-miss).
+Fix the reason a `STOP` names first: a cancelled confirmation or a listing error stops too.
+
+Only `the card differs` means a failed write or a failing card: write again, or use another card.
+
+The same commands back up and restore a card in [Update safely](build/safe-update.md#2-save-what-you-would-miss).
 
 ## 3. Flash on Windows
 

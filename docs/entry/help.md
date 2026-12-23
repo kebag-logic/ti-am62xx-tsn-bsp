@@ -28,7 +28,7 @@ flowchart LR
 | The PC sees no network adapter | [Windows PC](../windows-hosts.md#2-check-the-network-adapter) or [Linux PC](../linux-hosts.md#check-the-usb-link-now) | Windows 10: switch to RNDIS |
 | The controller lists nothing | the controller uses the board's USB adapter; Npcap on Windows | find the adapter by its hardware ID, as in [Windows PC](../windows-hosts.md#2-check-the-network-adapter) |
 | The bridge is listed, the peer is not | the Ethernet cable and link; `milan-dp -g` shows `link_up=1` | on the PB2, the [Ethernet Cap](../network/pb2-ethcap.md) |
-| The connection is refused | wait a few seconds after boot and connect again | the peer's input format: 8 channels, 48 kHz |
+| The connection is refused | wait a few seconds after boot and connect again | the peer's input format: AAF, 8 channels, 48 kHz, 32-bit |
 | Connected, but `talker_frames_tx` does not grow | a plain switch on the path reserves nothing | `source0` in `milan-dp` shows `declared:1` and `licensed:1` |
 | Frames grow, nothing heard | the peer routes channels 1 and 2 to its output, unmuted; growing frames can carry silence | the PC application plays to channels 1 and 2 of the bridge; on Windows, in exclusive mode |
 | Clicks or gaps | `milan-dp` twice, a minute apart: underrun and missed counts grow | [Live numbers](../manager/live-numbers.md) |

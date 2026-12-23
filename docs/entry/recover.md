@@ -58,7 +58,7 @@ cat /data/log/failed-boot/*/verdict
 
 The save is skipped when `/data` is not writable or has less than 32 MiB free. Then no folder appears, and that boot's log is gone: `/var/log` does not survive a reboot.
 
-To see the reason live, log in on the serial console during the failing boot, before the restart at 150 s, and run `cat /run/bootgood.why`.
+To see the reason live, log in on the serial console during the failing boot, before the watchdog's verdict check, 150 s after it starts, and run `cat /run/bootgood.why`.
 
 A boot with no verdict at all may have no reason file.
 
@@ -105,9 +105,7 @@ RAUC can mark the other slot active, so that the next boot starts it. On the **b
 rauc status mark-active other && reboot
 ```
 
-After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update.
-
-The old slot has its own root password, the one you last set there.
+After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update. The old slot has its own root password, the one you last set there.
 
 Each entity model keeps its controller settings in its own file on `/data`, so an old release with another model finds its own. Releases with one model share one file.
 

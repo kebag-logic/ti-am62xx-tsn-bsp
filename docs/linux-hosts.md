@@ -41,7 +41,11 @@ ip -br link
 
 The USB link has no IPv4 address. The board answers on its IPv6 link-local address, which `check.sh` from this repository finds without installing anything.
 
-Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it. In its folder, on the **PC**:
+Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it.
+
+`check.sh` may say to replug the board. Ignore that on a PB2: its USB cable is also its power. [Restart, do not unplug](#restart-do-not-unplug) gives the safe way.
+
+In the unpacked folder, on the **PC**:
 
 ```sh
 sh host/linux/check.sh --ping

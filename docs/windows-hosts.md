@@ -32,7 +32,9 @@ You should find a playback device and a recording device from the bridge. The bo
 
 Each device has 32 channels at 48 kHz, 32-bit. Applications reach it through **WASAPI**; there is no ASIO driver.
 
-Windows mixes sound for ordinary programs in "shared mode", which supports no more than 8 channels. For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
+Windows mixes sound for ordinary programs in "shared mode". Microsoft's [USB Audio 2.0 driver page](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/usb-2-0-audio-drivers) says it supports no more than 8 channels.
+
+For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
 
 The program needs WASAPI exclusive mode for playback and recording, at 32 channels and 48 kHz.
 

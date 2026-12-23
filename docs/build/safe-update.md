@@ -197,7 +197,7 @@ rm "$d/bosphorus-X.Y.Z.raucb" "$d/bosphorus-X.Y.Z.raucb.sha256" && rmdir "$d"
 |---|---|
 | A wrong or broken file | `install_bundle` prints `STOP`; nothing changed |
 | An install error | the board stays on the running slot; the spare may be half written |
-| The new slot is unhealthy, or gives no verdict | 150 s after boot the watchdog checks the verdict. While the old slot has attempts left, it saves evidence for up to 20 s and restarts; the board then falls back. See [Recover](../entry/recover.md) |
+| The new slot is unhealthy, or gives no verdict | 150 s after the watchdog starts, it checks the verdict. While the old slot has attempts left, it saves evidence for up to 20 s and restarts; the boot order may try the new slot again before it falls back. See [Recover](../entry/recover.md) |
 | The new slot is `uncommitted`, or the other slot has no attempts left | the board stays up, even if the failing slot still has attempts; see [Recover](../entry/recover.md) |
 | The new slot works but you want the old one | see [Recover: go back by choice](../entry/recover.md#go-back-by-choice) |
 | A second update | it overwrites the spare slot, and with it the old release you could fall back to |

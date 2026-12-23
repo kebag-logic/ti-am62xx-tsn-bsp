@@ -38,13 +38,15 @@ BeagleBoard's [PB2 expansion header page](https://docs.beagleboard.org/boards/po
 | Adapter wire | PB2 pin | When |
 |---|---|---|
 | Ground | P1.15 or P1.16, ground | before power |
-| RX, its input | P1.30, the board's console output (UART0 TX) | before power |
+| RX, its input | P1.30, the board's console output (UART0 TX) | after power, unless the adapter's RX has no pull-up |
 | TX, its output | P1.32, the board's console input (UART0 RX) | only after the boot log has started; remove it before `poweroff` or unplugging |
 | Power (VCC) | none | never connect it |
 
-Ground and RX alone show the whole boot log. Connect TX only to type at the console. Use a 3.3 V adapter, never a 5 V one.
+Many adapters pull their RX input up to 3.3 V, a voltage on P1.30. With one of those, connect RX after power, and remove it before power-down.
 
-> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated.
+An adapter without that pull-up can show the whole boot log. Connect TX only to type at the console. Use a 3.3 V adapter, never a 5 V one.
+
+> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated, and which adapters have no RX pull-up.
 
 ### SK
 
