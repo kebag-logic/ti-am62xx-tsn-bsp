@@ -6,15 +6,17 @@ You install a new release into the spare slot and keep the running one as a fall
 
 ```mermaid
 flowchart LR
-    PC[Bundle and checksum on the PC] --> Data[Copy to /data/update]
+    PC[Bundle and checksum on the PC] --> Data[Copy to a new folder on /data]
     Data --> Check{Checksum and bundle OK}
     Check -->|No| Stop1[Stop: nothing changed]
     Check -->|Yes| Install[Install into the spare slot]
     Install -->|Error| Stop2[Stop: still on the old slot]
     Install -->|Success| Reboot[Reboot into the new slot]
-    Reboot --> Verdict{Boot verdict}
+    Reboot --> Landed{New build on the other slot}
+    Landed -->|No: fell back| Recover[Recover]
+    Landed -->|Yes| Verdict{Boot verdict}
     Verdict -->|good| Retest[Change password, retest audio]
-    Verdict -->|other| Recover[Recover]
+    Verdict -->|other| Recover
 ```
 
 *Every check stops before anything is written. The old slot stays until the next update.*
@@ -40,7 +42,7 @@ df -h /data
 | `VERSION_ID` | older than the release you install; note the `BUILD_ID` |
 | `compatible=` | `pocketbeagle2-am62x`, on the PB2 and the SK alike |
 | `/run/bootgood` | `good`: the running slot is healthy |
-| `rauc status` | two root slots, one booted |
+| `rauc status` | two root slots; note the slot in its `Booted from:` line |
 | `/data` | more free space than the bundle's size |
 
 Updating from an unhealthy slot risks losing your only working system. Fix it first with [Recover](../entry/recover.md).
@@ -53,61 +55,107 @@ When the entity model changes between releases, the controller's settings start 
 
 Save them first: take screenshots or an export from the controller. The release notes say whether the model changes.
 
-For the safest update, also copy the whole card on a PC. Shut the board down, then on the **PC** with the card in a reader:
+### A copy of the whole card, on Linux
 
-```sh
-card=/dev/sdX
-sudo dd if="$card" of=bosphorus-backup.img bs=4M status=progress && sync && echo "BACKUP OK"
+For the safest update, copy the whole card first. Paste the four commands of [Flash on Linux](../FLASH.md#2-flash-on-linux) into a bash terminal, then paste this one:
+
+```bash
+backup_card() {  # backup_card CARD FILE: copy the whole card into a new FILE, with FILE.sha256
+  local card size
+  [ ! -e "$2" ] && [ ! -e "$2.sha256" ] || { echo "STOP: $2 already exists: choose a new name"; return 1; }
+  card_ok "$1" || return 1
+  card=$(readlink -f "$1")
+  size=$(sudo blockdev --getsize64 "$card") || return 1
+  (umask 077; sudo dd if="$card" bs=4M iflag=fullblock status=progress > "$2") ||
+    { echo "STOP: the copy failed"; return 1; }
+  [ "$(stat -c %s "$2")" = "$size" ] || { echo "STOP: $2 is not the size of the card"; return 1; }
+  (umask 077; sha256sum "$2" > "$2.sha256") || return 1
+  echo "BACKUP OK: now run check_card $2 $1"
+}
 ```
 
-Find `card` as in [Flash the card](../FLASH.md#2-flash-on-linux). The file is as large as the card. Restoring it is flashing it back, like an image.
+Shut the board down with `poweroff` on the **board**, wait a few seconds, and unplug its power. Put the card in the PC's reader and find its name as for flashing.
+
+```bash
+backup_card /dev/sdX card-backup-1.img
+check_card card-backup-1.img /dev/sdX
+```
+
+The file is as large as the card, so check the free space first. `backup_card` refuses a name that exists, so an older copy is never overwritten.
+
+Put the card back in the board, boot it and log in again before step 3.
+
+To restore, run `flash_card card-backup-1.img /dev/sdX`, then `check_card` as after a flash. This brings back `/data` as it was: any setting made after the copy is lost.
+
+The copy holds the board's keys, password hashes and settings. Keep it private, like a password.
+
+> **To be verified on hardware:** a tested way to copy and restore a whole card on Windows. Until one is documented, keep a second card with the release you run.
 
 ## 3. Copy the bundle to the board
 
 Download `bosphorus-X.Y.Z.raucb` and its `.sha256` file from the [Releases page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases). One bundle serves both boards.
 
-On the **PC**, in the download folder:
+On the **PC**, in the download folder, make a new folder for this release, then copy both files into it:
 
 ```sh
-ssh root@ETH0_ADDRESS mkdir -p /data/update
-scp bosphorus-X.Y.Z.raucb bosphorus-X.Y.Z.raucb.sha256 root@ETH0_ADDRESS:/data/update
+ssh bosphorus mkdir /data/update-X.Y.Z
+scp bosphorus-X.Y.Z.raucb bosphorus-X.Y.Z.raucb.sha256 bosphorus:/data/update-X.Y.Z
 ```
 
-If `scp` stops with a message about `sftp-server`, run it again with `scp -O`. Windows 10 and 11 have `ssh` and `scp` in PowerShell.
+`bosphorus` is the ssh shortcut from [First boot](../entry/first-boot.md#a-shortcut-for-later); `root@ETH0_ADDRESS` works too. Stop when either command prints an error: `mkdir` refuses a folder that exists, so remove an old attempt first.
+
+If `scp` stops with a message about `sftp-server`, run it again with `scp -O`. Windows 10 and 11 have `ssh` and `scp` in PowerShell, as the "OpenSSH Client" feature.
 
 ## 4. Check and install
 
-On the **board**:
+On the **board**, paste this block. It checks the one bundle it names and prints `READY` or `STOP`:
 
 ```sh
-cd /data/update
-sha256sum -c bosphorus-X.Y.Z.raucb.sha256 && rauc info bosphorus-X.Y.Z.raucb
+d=/data/update-X.Y.Z
+b=$d/bosphorus-X.Y.Z.raucb
+ok=no
+want=$(cut -d ' ' -f 1 "$b.sha256")
+if echo "$want" | grep -qx '[0-9a-f]\{64\}' &&
+   [ "$(sha256sum "$b" | cut -d ' ' -f 1)" = "$want" ] &&
+   info=$(rauc info --output-format=shell "$b") && eval "$info" &&
+   [ "$RAUC_MF_COMPATIBLE" = pocketbeagle2-am62x ] &&
+   case $RAUC_MF_VERSION in X.Y.Z+*) true ;; *) false ;; esac
+then ok=yes; echo "READY: $RAUC_MF_VERSION"; else echo "STOP: do not install"; fi
 ```
 
-Go on only when the checksum says `OK` and `rauc info` shows no error. Its compatible string is `pocketbeagle2-am62x`, and its version is the new release's build ID.
+`READY` means the file matches its checksum, RAUC accepts its signature, it is for this board, and its version is the release you chose. Then install that same file:
 
 ```sh
-rauc install bosphorus-X.Y.Z.raucb && reboot
+[ "$ok" = yes ] && rauc install "$b" && reboot
 ```
 
-The board reboots only when the install succeeded. On an error it stays on the old slot: nothing changed there.
+The board reboots only when the install succeeded. On an error it stays on the running slot, which the install never touches.
 
-After an error, save the message and the output of `rauc status`. Check the file pair, the free space and the version, then try again or ask for [help](../entry/help.md).
+After an error, the spare slot may be half written: do not switch to it by hand. Save the message and `rauc status`, then try again or ask for [help](../entry/help.md).
+
+> **To be verified on hardware:** this check block and the `READY` line on both boards.
 
 ## 5. After the reboot
 
-The new slot starts with password `root` again. Log in with it and change it at once:
+Log in again. The new slot accepts the password `root`. If `root` is refused, the board may have fallen back to the old slot: log in with your old password.
 
-```sh
-passwd
-```
-
-Then wait for the boot verdict and compare with step 1:
+Before anything else, see where the board landed, and compare with step 1:
 
 ```sh
 grep '^BUILD_ID=' /etc/os-release
+rauc status | grep 'Booted from'
 cat /run/bootgood
-rauc status
+```
+
+| `BUILD_ID` and booted slot | Meaning | Do |
+|---|---|---|
+| the new build, on the other slot | the update is running | change the password now, then read the verdict below |
+| the old build, on the old slot | the new slot failed and the board fell back | read [Recover](../entry/recover.md) |
+
+On the new slot, change the password at once, before the board joins a network you do not control:
+
+```sh
+passwd
 ```
 
 | Verdict in `/run/bootgood` | Meaning | Do |
@@ -117,19 +165,23 @@ rauc status
 | `uncommitted` | healthy, but the slot could not be marked good | keep the session open; see [Recover](../entry/recover.md) |
 | file missing | the health check has not finished: it takes up to 90 s | wait, then read it again |
 
-The booted slot in `rauc status` has changed, and so has `BUILD_ID`. An old `BUILD_ID` means the board fell back to the old slot: see [Recover](../entry/recover.md).
+A good verdict does not test sound. Repeat [First sound](../entry/first-sound.md#4-connect-the-stream). Then remove the two files and their folder:
 
-A good verdict does not test sound. Repeat [First sound](../entry/first-sound.md#4-connect-the-stream), then remove the bundle with `rm -r /data/update`.
+```sh
+d=/data/update-X.Y.Z
+rm "$d/bosphorus-X.Y.Z.raucb" "$d/bosphorus-X.Y.Z.raucb.sha256" && rmdir "$d"
+```
 
 ## What can go wrong
 
 | Situation | Result |
 |---|---|
-| A wrong or broken file | the checksum or `rauc info` stops you; nothing changed |
-| An install error | the board stays on the old slot |
-| The new slot boots but stays unhealthy | the board restarts it, and after its attempts falls back; see [Recover](../entry/recover.md) |
+| A wrong or broken file | the check block prints `STOP`; nothing changed |
+| An install error | the board stays on the running slot; the spare may be half written |
+| The new slot is unhealthy, or gives no verdict | the watchdog restarts it 150 s after boot while the old slot has attempts left; the board then falls back. See [Recover](../entry/recover.md) |
+| The new slot is `uncommitted`, or no slot has attempts left | the board stays up; see [Recover](../entry/recover.md) |
 | The new slot works but you want the old one | see [Recover: go back by choice](../entry/recover.md#go-back-by-choice) |
-| A second update | it overwrites the spare slot, which then holds your old release |
+| A second update | it overwrites the spare slot, and with it the old release you could fall back to |
 
 The update replaces the root slot only. The boot loaders stay as they are; a broken boot loader needs the card flashed again.
 
