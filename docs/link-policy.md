@@ -1,5 +1,7 @@
 # Ethernet link policy
 
+**Level: Developer**
+
 The bridge neither sends nor honors PAUSE frames. EEE is disabled. Advertise the supported link speeds without flow control.
 
 The device tree contains `eee-broken-100tx` and `eee-broken-1000t` on the DP83867 PHY. The build checks these properties in the compiled device tree.
@@ -630,22 +632,40 @@ Measured on 2026-12-23 on a PocketBeagle 2 with the Ethernet Cap rev B, linked a
 
 The 4.1.0 image with the pin was compared with 4.0.4 final, without it.
 
-An idle hour each, both records whole:
+One hour each, both records whole, the link up throughout. The two hours did not carry the same traffic:
 
-| | Without the pin | With the pin |
+- During the 4.0.4 hour, the board received a stream from the partner, about 8000 frames a second.
+- The stream stopped with the reboot into 4.1.0, so the hour with the pin was idle.
+
+| Per hour | Without the pin (with the stream) | With the pin (idle) |
 |---|---|---|
-| MDIO reads in the hour | 14065 | 1757 |
+| MDIO reads | 14065 | 1757 |
 | Polls: skipped, safety | | 13712, 351 |
 | Summary | recorded | PASS |
 
 The reads fall to an eighth, as the host model expects.
 
+The received stream should not change the read count. This is from the drivers, not measured:
+
+- In both images the polls come from a timer, and each makes a fixed set of reads while the link stays up.
+- Received frames are looked at only after a reading of the link down (0050).
+- No such reading came in either hour: `link_down_debounced` and `link_down_vetoed_rx` stayed 0.
+
 Seven link losses each: the partner's port set down for 10 s, then up. Both boards' link events were stamped on one host clock.
+
+- A loss is timed from the partner's own link-down line to this board's.
+- A return is timed from the partner's port-up line to this board's link-up line.
+- A return includes the autonegotiation: 2.7 to 2.9 s pass before the partner itself has the link.
 
 | | Without the pin | With the pin |
 |---|---|---|
 | Loss reported, mean (min to max) | 1.756 s (1.351 to 2.288) | 1.380 s (1.085 to 1.464) |
 | Link back, mean (max) | 6.119 s (6.511) | 6.046 s (6.556) |
+
+With the pin, over the 7 losses:
+
+- `int_polls_event` rose by 7: each loss was read through the pin.
+- `int_missed_changes`, `int_polls_unconfirmed` and `int_full_runs` stayed 0: no safety poll found a loss, and no run of full polls started.
 
 The test compares the two columns:
 
@@ -658,25 +678,30 @@ Why the difference is about 0.375 s:
 - With the pin, it waits for the next 250 ms tick: 0.125 s on average.
 - The spread of the times shrinks the same way.
 
-Why no loss is reported in under a second, with or without the pin:
+No loss is reported in under a second, with or without the pin. The records do not split that time. The likely parts, the same in both columns:
 
-- Most of that time passes before this board can see the loss at all.
-- The partner's PHY keeps the link up for a while after its port is set down.
-- This PHY then declares a 1000BASE-T link lost only once the partner's signal has stayed away.
-- That time is the same in both columns. The pin removes only the poll's share.
+- the partner's PHY keeping the link up for a while after its port is set down;
+- this PHY declaring a 1000BASE-T link lost only once the partner's signal has stayed away;
+- 0050's 250 ms wait before a reading of the link down is used.
+
+The pin removes only the poll's share.
 
 Cable pulls are not in these figures: they need a person at the bench.
 
-Two counters moved during the losses:
+Two counters moved during the losses.
 
-- `int_isr_invalid` rose by 3 over the 7 losses with the pin, and stayed still in the idle hour.
-  - Three ISR values were read with bit 7 or 9 set, bits the datasheet gives as always 0.
-  - A poll with such a value does not count as confirming the link, so the next poll reads the PHY in full.
-  - Every loss and return was still reported as above.
-  - Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
-  - On an idle link the counter must stay still, and the summary checks that.
-- `mdio_read_ns_max` rose to about 8.6 to 8.8 ms during the losses, in both columns. On the idle link it was at most 2.6 ms.
-  - It is the longest single PHYIDR2 check read (0052).
-  - The bus is driven by software, so a read's time includes any wait of the reading thread in the middle of it.
-  - No `mdio_check_*` fault rose: the values read were right. A long read is a delay, not a wrong read.
-  - It rises without the pin too, so it does not come from the pin.
+`int_isr_invalid` rose by 3 over the 7 losses with the pin. It stayed still in the idle hour.
+
+- It counts the full polls whose ISR read has bit 7 or 9 set, both reserved bits. A misread of 0xffff counts too.
+- A poll with such a value cannot confirm the link.
+- All three came at polls that changed the link, or with the link down: `int_polls_unconfirmed` stayed 0. So they changed nothing.
+- Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
+- On an idle link the counter must stay still, and the summary checks that.
+
+`mdio_read_ns_max` rose during the losses: about 8.6 ms without the pin and about 8.8 ms with it. On the idle link it was about 2.6 ms at most.
+
+- It is the time of the longest single PHYIDR2 check read (0052).
+- No `mdio_check_*` fault rose: the values read were right. A long read was slow, not wrong.
+- It happened in both runs, so it does not come from the pin.
+- Its cause is not known.
+- The bus is driven by software, so a read's time includes any wait in the middle of it, for the bus lock or of the reading thread.
