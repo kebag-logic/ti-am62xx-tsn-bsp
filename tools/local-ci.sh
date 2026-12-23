@@ -45,6 +45,7 @@ python3 tools/test_hooks.py
 python3 tools/test_proof.py
 python3 tools/test_build_receipt.py
 python3 tools/test_package_hashes.py
+python3 tools/test_explicit_root.py
 python3 tools/test_check_privacy.py
 as_root python3 tools/test_growrootfs.py
 python3 tools/test_doc_checks.py
