@@ -10,10 +10,24 @@
 #include <string.h>
 #include <strings.h>
 
-// Where the header block ends: after "\r\n\r\n", or "\n\n" from a lax client.
-static bool header_end(const char *buf, size_t len)
+// The length of the first request's header block, its blank line included:
+// up to "\r\n\r\n", or "\n\n" from a lax client. 0 while it has not ended.
+// Bytes past it belong to no decision: a client cannot change the answer to
+// its first request by what it sends after it, or by how TCP cuts it.
+static size_t header_block(const char *buf, size_t len)
 {
-	return memmem(buf, len, "\r\n\r\n", 4) != NULL || memmem(buf, len, "\n\n", 2) != NULL;
+	for (size_t i = 0; i + 1 < len; ++i) {
+		if (buf[i] != '\n') {
+			continue;
+		}
+		if (buf[i + 1] == '\n') {
+			return i + 2;
+		}
+		if (buf[i + 1] == '\r' && i + 2 < len && buf[i + 2] == '\n') {
+			return i + 3;
+		}
+	}
+	return 0;
 }
 
 // A token compared in constant time, so its length and bytes cannot be
@@ -28,12 +42,13 @@ static bool same_token(const char *given, size_t given_len, const char *token)
 	return diff == 0;
 }
 
-// The "Authorization: Bearer <token>" header, its name and scheme in any case.
-static bool authorised(const char *buf, size_t len, const char *token)
+// The "Authorization: Bearer <token>" header, its name and scheme in any
+// case, among the header lines: after the request line, within the block.
+static bool authorised(const char *headers, size_t len, const char *token)
 {
 	static const char name[] = "authorization:";
-	const char *end = buf + len;
-	for (const char *line = buf; line < end;) {
+	const char *end = headers + len;
+	for (const char *line = headers; line < end;) {
 		const char *eol = memchr(line, '\n', (size_t)(end - line));
 		size_t n = (size_t)((eol != NULL ? eol : end) - line);
 		if (n > sizeof name - 1 && strncasecmp(line, name, sizeof name - 1) == 0) {
@@ -64,6 +79,8 @@ struct request_line {
 	size_t method_len, target_len, version_len;
 };
 
+// The request line is the block's first line, which header_block() found
+// ends with a newline.
 static bool split_request_line(const char *buf, size_t len, struct request_line *r)
 {
 	const char *eol = memchr(buf, '\n', len);
@@ -82,7 +99,7 @@ static bool split_request_line(const char *buf, size_t len, struct request_line 
 	r->target_len = (size_t)(sp2 - sp1 - 1);
 	r->version = sp2 + 1;
 	r->version_len = n - (size_t)(sp2 + 1 - buf);
-	return r->version_len == 8 && memcmp(r->version, "HTTP/1.", 7) == 0;
+	return true;
 }
 
 static bool is(const char *s, size_t len, const char *word)
@@ -92,14 +109,17 @@ static bool is(const char *s, size_t len, const char *word)
 
 enum tm_request tm_request_parse(const char *buf, size_t len, const char *token)
 {
-	if (!header_end(buf, len)) {
+	size_t block = header_block(buf, len);
+	if (block == 0) {
 		return TM_REQ_INCOMPLETE;
 	}
 	struct request_line r;
-	if (!split_request_line(buf, len, &r)) {
+	if (!split_request_line(buf, block, &r) ||
+	    !(is(r.version, r.version_len, "HTTP/1.1") || is(r.version, r.version_len, "HTTP/1.0"))) {
 		return TM_REQ_BAD;
 	}
-	if (token != NULL && !authorised(buf, len, token)) {
+	const char *headers = (const char *)memchr(buf, '\n', block) + 1;
+	if (token != NULL && !authorised(headers, block - (size_t)(headers - buf), token)) {
 		return TM_REQ_AUTH;
 	}
 	if (!is(r.method, r.method_len, "GET")) {
