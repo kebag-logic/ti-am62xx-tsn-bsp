@@ -87,6 +87,21 @@ class VersionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.check(self.base, self.root, manifest=manifest)
 
+    def test_an_artifact_is_judged_without_a_branch(self):
+        # a main that moved on, with a higher VERSION and code changes, fails the branch check, not the build's
+        self.git('checkout', '-qb', 'main-ahead')
+        (self.root / 'VERSION').write_text('9.0.0\n')
+        (self.root / 'code.c').write_text('int x;\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'ahead')
+        ahead = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', self.base)
+        with self.assertRaises(ValueError):
+            module.check(ahead, self.root, artifact=Path('bosphorus-1.2.3.raucb'))
+        self.assertEqual(module.artifact(Path('images/bosphorus-1.2.3.raucb'), self.root), '1.2.3')
+        with self.assertRaises(ValueError):
+            module.artifact(Path('bosphorus-1.2.2.raucb'), self.root)
+
     def test_consumer_bypass(self):
         (self.root / 'build-tdm8-uac2-pb2.sh').write_text('version=1.2.3\n')
         with self.assertRaises(ValueError):
