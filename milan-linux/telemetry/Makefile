@@ -68,6 +68,10 @@ check: $(O)/test-units $(O)/milan-telemetryd-test $(O)/milan-telemetryd-short $(
 		{ echo "the datapath block differs between the boards before its maps"; exit 1; }
 	python3 tests/test_promtext.py
 	python3 tests/test_exporter.py $(O)
+	@# the board's listening path takes two network namespaces: where none can be made, it says so
+	@if unshare -rn true 2>/dev/null && command -v ip nsenter >/dev/null; then \
+		unshare -rn python3 tests/test_listen_netns.py $(O); \
+	else echo "test_listen_netns: SKIPPED: no user and network namespaces here"; fi
 
 install: $(O)/milan-telemetryd
 	install -D -m 0755 $(O)/milan-telemetryd $(DESTDIR)$(PREFIX)/sbin/milan-telemetryd

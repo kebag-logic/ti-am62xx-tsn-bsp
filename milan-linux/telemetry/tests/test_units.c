@@ -11,6 +11,7 @@
 
 #include "tm_body.h"
 #include "tm_limit.h"
+#include "tm_pace.h"
 #include "tm_request.h"
 #include "tm_token.h"
 
@@ -145,6 +146,38 @@ static void test_limiter(void)
 	CHECK(tm_limit_choose(&l, S_NS(14.06)) == TM_BUILD);
 }
 
+// The pacer: a full burst at first, then the rate; idle time earns no more
+// than the burst; the time it names is the first at which the amount goes.
+static void test_pace(void)
+{
+	struct tm_pace p;
+	tm_pace_init(&p, 250000, S_NS(0.04));                   // 250000 B/s, 40 ms: 10000 B at once
+	CHECK(tm_pace_allowed(&p, S_NS(100)) == 10000);
+	tm_pace_spend(&p, S_NS(100), 10000);
+	CHECK(tm_pace_allowed(&p, S_NS(100)) == 0);
+	CHECK(tm_pace_allowed(&p, S_NS(100.004)) == 1000);      // 4 ms later: 1000 B
+	CHECK(tm_pace_ready_ns(&p, S_NS(100), 4096) == S_NS(100) + tm_pace_ns(&p, 4096));
+	CHECK(tm_pace_allowed(&p, tm_pace_ready_ns(&p, S_NS(100), 4096)) >= 4096);
+	CHECK(tm_pace_allowed(&p, tm_pace_ready_ns(&p, S_NS(100), 4096) - 1) < 4096);
+	CHECK(tm_pace_allowed(&p, S_NS(500)) == 10000);         // long idle: the burst, no more
+	CHECK(tm_pace_ready_ns(&p, S_NS(500), 100) == S_NS(500));
+	// over a whole second of sends as allowed, no more than rate + burst go
+	tm_pace_init(&p, 250000, S_NS(0.04));
+	uint64_t sent = 0;
+	for (int64_t t = S_NS(10); t <= S_NS(11); t += S_NS(0.001)) {
+		uint64_t n = tm_pace_allowed(&p, t);
+		tm_pace_spend(&p, t, n);
+		sent += n;
+	}
+	CHECK(sent <= 250000 + 10000 && sent >= 250000);
+	// the CPU budget: 4 % of a second, 50 ms at once
+	tm_pace_init(&p, 40000000, S_NS(1.25));
+	CHECK(tm_pace_allowed(&p, S_NS(1)) == 50000000);
+	tm_pace_spend(&p, S_NS(1), 60000000);                   // a 60 ms turn: over by 10 ms of CPU
+	CHECK(tm_pace_allowed(&p, S_NS(1)) == 0);
+	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == S_NS(1.25) + 25);     // 10 ms at 4 %: 250 ms, and a unit
+}
+
 static enum tm_request parse(const char *text, const char *token)
 {
 	return tm_request_parse(text, strlen(text), token);
@@ -171,6 +204,33 @@ static void test_request(void)
 	CHECK(parse("GET /metrics HTTP/1.1\r\nAuthorization: Basic s3cr3t-T0k.en\r\n\r\n", t) == TM_REQ_AUTH);
 	// the token is checked first: an unauthorised client learns no path
 	CHECK(parse("GET /other HTTP/1.1\r\n\r\n", t) == TM_REQ_AUTH);
+	// the version, exactly
+	CHECK(parse("GET /metrics HTTP/1.X\r\n\r\n", NULL) == TM_REQ_BAD);
+	CHECK(parse("GET /metrics HTTP/1.\r\n\r\n", NULL) == TM_REQ_BAD);
+	CHECK(parse("GET /metrics HTTP/1.10\r\n\r\n", NULL) == TM_REQ_BAD);
+}
+
+// The decision on the first request is made on its own header block: bytes
+// after it, a second request carrying the token, cannot change it.
+static void test_request_bounds(void)
+{
+	const char *t = "s3cr3t-T0k.en";
+	const char *second = "GET /metrics HTTP/1.1\r\nAuthorization: Bearer s3cr3t-T0k.en\r\n\r\n";
+	char two[256];
+	snprintf(two, sizeof two, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n%s", second);
+	CHECK(parse(two, t) == TM_REQ_AUTH);
+	snprintf(two, sizeof two, "GET /metrics HTTP/1.1\n\n%s", second);
+	CHECK(parse(two, t) == TM_REQ_AUTH);
+	// a header in the request line is not a header: a bad request line
+	CHECK(parse("GET /metrics HTTP/1.1 Authorization: Bearer s3cr3t-T0k.en\r\n\r\n", t) == TM_REQ_BAD);
+	// cut anywhere, the bytes so far give the same decision once whole, and
+	// none before
+	const char *whole = "GET /metrics HTTP/1.1\r\nAuthorization: Bearer s3cr3t-T0k.en\r\n\r\nGET / HTTP/1.1\r\n\r\n";
+	size_t block = strlen(whole) - strlen("GET / HTTP/1.1\r\n\r\n");
+	for (size_t cut = 1; cut <= strlen(whole); ++cut) {
+		enum tm_request got = tm_request_parse(whole, cut, t);
+		CHECK(got == (cut < block ? TM_REQ_INCOMPLETE : TM_REQ_METRICS));
+	}
 }
 
 int main(void)
@@ -180,7 +240,9 @@ int main(void)
 	test_label_text();
 	test_token();
 	test_limiter();
+	test_pace();
 	test_request();
+	test_request_bounds();
 	if (failures != 0) {
 		fprintf(stderr, "test-units: %d failures\n", failures);
 		return 1;

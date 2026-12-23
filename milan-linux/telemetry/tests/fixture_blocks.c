@@ -11,6 +11,14 @@
 //   busy-media     the media block left in the middle of an update (odd seq)
 //   no-media       no media block
 //   clean          remove all three
+//   future-media       the media report 10 s ahead: a clock it does not share
+//   diag-off           no media report (milan-mediad with DIAG off)
+//   media-wrong-writer the media block's writer PID is flexptpd's (4244)
+//   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
+//   media-old-version  the media block of the version before this one
+//   partial-valid      FRAMES_TX of talker 0 and FRAMES_RX of listener 1 not valid
+//   gptp-moved         flexptpd's update counter moved by one
+//   media-short        a media block that ends before its talkers
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -20,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,7 +47,15 @@ enum fixture_mode {
 	MODE_STALE_MEDIA,
 	MODE_BUSY_MEDIA,
 	MODE_NO_MEDIA,
-	MODE_CLEAN
+	MODE_CLEAN,
+	MODE_FUTURE_MEDIA,
+	MODE_DIAG_OFF,
+	MODE_MEDIA_WRONG_WRITER,
+	MODE_DP_WRONG_WRITER,
+	MODE_MEDIA_OLD_VERSION,
+	MODE_PARTIAL_VALID,
+	MODE_GPTP_MOVED,
+	MODE_MEDIA_SHORT
 };
 
 static void usage(void)
@@ -83,17 +100,51 @@ static int write_media(const char *name, enum fixture_mode mode)
 		fprintf(stderr, "fixture-blocks: clock_gettime: %s\n", strerror(errno));
 		return -1;
 	}
-	struct milan_media *m = shmblk_create(name, sizeof *m, MILAN_MEDIA_MAGIC, MILAN_MEDIA_VERSION);
+	struct milan_media *m;
+	size_t media_size = sizeof *m;
+	uint32_t media_version = MILAN_MEDIA_VERSION;
+	switch (mode) {
+	case MODE_MEDIA_OLD_VERSION:
+		media_version = MILAN_MEDIA_VERSION - 1u;
+		break;
+	case MODE_MEDIA_SHORT:
+		media_size = offsetof(struct milan_media, talker);
+		break;
+	default:
+		break;
+	}
+	m = shmblk_create(name, media_size, MILAN_MEDIA_MAGIC, media_version);
 	if (m == NULL) {
 		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
 		return -1;
+	}
+	if (mode == MODE_MEDIA_SHORT) {
+		// only the fields before the talkers are inside the mapping
+		shmblk_begin(m);
+		m->writer_pid = 4242;
+		m->diag_snapshot_ns = now;
+		shmblk_end(m);
+		return 0;
 	}
 	shmblk_begin(m);
 	m->writer_pid = 4242;
 	m->diag_start_ns = now - 60000000000ULL;
 	m->diag_snapshot_ns = now;
-	if (mode == MODE_STALE_MEDIA) {
+	switch (mode) {
+	case MODE_STALE_MEDIA:
 		m->diag_snapshot_ns = now - 5000000000ULL;
+		break;
+	case MODE_FUTURE_MEDIA:
+		m->diag_snapshot_ns = now + 10000000000ULL;
+		break;
+	case MODE_DIAG_OFF:
+		m->diag_snapshot_ns = 0;
+		break;
+	case MODE_MEDIA_WRONG_WRITER:
+		m->writer_pid = 4244;
+		break;
+	default:
+		break;
 	}
 	for (unsigned p = 0; p < MILAN_MEDIA_DIAG_PATHS; ++p) {
 		for (unsigned k = 0; k < (unsigned)MEDIA_DIAG_KINDS; ++k) {
@@ -133,6 +184,9 @@ static int write_media(const char *name, enum fixture_mode mode)
 			t->milan.value[q] = 10 * k + q;
 		}
 	}
+	if (mode == MODE_PARTIAL_VALID) {
+		m->talker[0].milan.valid &= ~(1u << MILAN_SO_FRAMES_TX);
+	}
 	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
 		struct milan_media_listener *l = &m->listener[k];
 		l->active = 1;
@@ -152,6 +206,9 @@ static int write_media(const char *name, enum fixture_mode mode)
 		for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
 			l->milan.value[q] = 100 * k + q;
 		}
+	}
+	if (mode == MODE_PARTIAL_VALID) {
+		m->listener[1].milan.valid &= ~(1u << MILAN_SI_FRAMES_RX);
 	}
 	m->crf.active = 1;
 	m->crf.locked = 1;
@@ -192,7 +249,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 	return 0;
 }
 
-static int write_datapath(const char *name)
+static int write_datapath(const char *name, enum fixture_mode mode)
 {
 	struct milan_dp *dp = shmblk_create(name, sizeof *dp, MILAN_DP_MAGIC, MILAN_DP_VERSION);
 	if (dp == NULL) {
@@ -200,7 +257,7 @@ static int write_datapath(const char *name)
 		return -1;
 	}
 	shmblk_begin(dp);
-	dp->writer_pid = 4243;
+	dp->writer_pid = mode == MODE_DP_WRONG_WRITER ? 4242 : 4243;
 	dp->entity_id = 0x0200000000000001ULL;
 	dp->mac = 0x020000000001ULL;
 	dp->gm_id = 0x0200000000000002ULL;
@@ -251,7 +308,7 @@ static int write_datapath(const char *name)
 	return 0;
 }
 
-static int write_gptp(const char *name)
+static int write_gptp(const char *name, enum fixture_mode mode)
 {
 	int fd = shm_open(name, O_RDWR | O_CREAT, 0644);
 	if (fd < 0) {
@@ -287,7 +344,7 @@ static int write_gptp(const char *name)
 	block->steps = 4;
 	struct gptp_status *s = &block->status;
 	s->version = 3;
-	s->updates = 1000;
+	s->updates = mode == MODE_GPTP_MOVED ? 1001 : 1000;
 	s->port_state = GPTP_PORT_SLAVE;
 	s->link_up = 1;
 	s->as_capable = 1;
@@ -352,6 +409,22 @@ int main(int argc, char **argv)
 		mode = MODE_NO_MEDIA;
 	} else if (strcmp(argv[2], "clean") == 0) {
 		mode = MODE_CLEAN;
+	} else if (strcmp(argv[2], "future-media") == 0) {
+		mode = MODE_FUTURE_MEDIA;
+	} else if (strcmp(argv[2], "diag-off") == 0) {
+		mode = MODE_DIAG_OFF;
+	} else if (strcmp(argv[2], "media-wrong-writer") == 0) {
+		mode = MODE_MEDIA_WRONG_WRITER;
+	} else if (strcmp(argv[2], "dp-wrong-writer") == 0) {
+		mode = MODE_DP_WRONG_WRITER;
+	} else if (strcmp(argv[2], "media-old-version") == 0) {
+		mode = MODE_MEDIA_OLD_VERSION;
+	} else if (strcmp(argv[2], "partial-valid") == 0) {
+		mode = MODE_PARTIAL_VALID;
+	} else if (strcmp(argv[2], "gptp-moved") == 0) {
+		mode = MODE_GPTP_MOVED;
+	} else if (strcmp(argv[2], "media-short") == 0) {
+		mode = MODE_MEDIA_SHORT;
 	} else {
 		usage();
 		return 2;
@@ -384,10 +457,10 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (write_datapath(datapath_name) != 0) {
+	if (write_datapath(datapath_name, mode) != 0) {
 		return 1;
 	}
-	if (write_gptp(gptp_name) != 0) {
+	if (write_gptp(gptp_name, mode) != 0) {
 		return 1;
 	}
 	return 0;
