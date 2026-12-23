@@ -9,7 +9,8 @@
 # gadget's TDM8_SERIAL (IEEE 1722.1-2021 7.2.1). It leaves the AUDIO_CLUSTERs'
 # names where the USB gadget reads them (-C, docs/usb-names.md). milan-mediad
 # runs the loops (-Z) with AVB_LOOPS, not once they were refused or without
-# AF_XDP; what one killed with its loops on left is put back at undo and stop.
+# AF_XDP, and is told why when they were refused; what one killed with its
+# loops on left is put back at undo and stop. status says the mode it runs in.
 # start-stop-daemon and chrt are stubs that record each daemon's command line;
 # private user and mount namespaces give the script a /run of its own.
 #
@@ -29,8 +30,9 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin"
 cat > "$TMP/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
-# -S ... -p PIDFILE -x EXE -- ARGS: the command line to $STUB_LOG, a stand-in's
-# PID to PIDFILE; -K ... -p PIDFILE: the stand-in ends
+# -S ... -p PIDFILE -x EXE -- ARGS: the command line and the loops' refusal in
+# the environment to $STUB_LOG, a stand-in's PID to PIDFILE; -K ... -p PIDFILE:
+# the stand-in ends
 mode=$1; pidfile=; exe=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -44,7 +46,12 @@ if [ "$mode" = -K ]; then
 	kill "$(cat "$pidfile")"
 	exit 0
 fi
-{ printf '%s' "${exe##*/}"; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$STUB_LOG"
+{
+	printf '%s' "${exe##*/}"
+	for a in "$@"; do printf ' [%s]' "$a"; done
+	[ -z "${MILAN_MEDIAD_LOOPS_REFUSED+set}" ] || printf ' {MILAN_MEDIAD_LOOPS_REFUSED=%s}' "$MILAN_MEDIAD_LOOPS_REFUSED"
+	echo
+} >> "$STUB_LOG"
 sleep 30 &
 echo $! > "$pidfile"
 EOF
@@ -160,12 +167,45 @@ loops() { # <what> <yes|no> [VAR=value]...
 	case "$(grep '^milan-mediad ' "$TMP/log")" in *" [-Z] "*) got=yes ;; *) got=no ;; esac
 	if [ "$got" = "$want" ]; then echo "PASS $what: the loops $got"; else echo "FAIL $what: the loops $got"; fail=1; fi
 }
+told() { # <what> <yes|no>: the last start told milan-mediad the loops were refused before
+	case "$(grep '^milan-mediad ' "$TMP/log")" in *" {MILAN_MEDIAD_LOOPS_REFUSED=earlier}"*) got=yes ;; *) got=no ;; esac
+	if [ "$got" = "$2" ]; then echo "PASS $1: refusal told $got"; else echo "FAIL $1: refusal told $got"; fail=1; fi
+}
 loops "AVB_LOOPS=1" yes AVB_LOOPS=1
+told "AVB_LOOPS=1" no
 loops "AVB_LOOPS=0" no AVB_LOOPS=0
+told "AVB_LOOPS=0" no
 loops "AVB_LOOPS=1, AVB_XSK empty" no AVB_LOOPS=1 AVB_XSK=
+told "AVB_LOOPS=1, AVB_XSK empty" no
 : > /run/avb/loops-refused
 loops "AVB_LOOPS=1 after loops-refused" no AVB_LOOPS=1
+told "AVB_LOOPS=1 after loops-refused" yes
 rm /run/avb/loops-refused
+
+# status: the mode line, from milan-dp's keys
+dp_stub() { # <milan-dp's output>
+	printf '#!/bin/sh\nprintf "%%b" "%s"\n' "$1" > "$TMP/bin/milan-dp"
+	chmod +x "$TMP/bin/milan-dp"
+}
+dp_says() { # <what> <expected line> <milan-dp's output>
+	dp_stub "$3"
+	check "status, $1" "$2" "$(bridge_out status)"
+}
+bridge_out() {
+	PATH=$TMP/bin:$PATH AVB_ENV=$TMP/avb.env STUB_LOG=$TMP/log "$RUNSH" "$HERE/../scripts/milan-bridge.sh" "$1" 2>&1
+}
+dp_says "loops" "milan-mediad: mode loops" 'media_mode=loops\nmedia_mode_why=none\nmedia_pto_short=0\n'
+dp_says "threads as configured" "milan-mediad: mode threads, as configured" \
+	'media_mode=threads\nmedia_mode_why=none\nmedia_pto_short=0\n'
+dp_says "a fallback" "milan-mediad: mode threads, FALLBACK (bind)" 'media_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=0\n'
+dp_says "a short PTO" "WARNING an output's presentation time offset is under 2 ms" \
+	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=1\n'
+dp_stub 'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=0\n'
+case "$(bridge_out status)" in *WARNING*) echo "FAIL status: a warning with media_pto_short=0"; fail=1 ;;
+*) echo "PASS status, media_pto_short=0: no warning" ;; esac
+rm "$TMP/bin/milan-dp"
+case "$(bridge_out status)" in *"milan-mediad: mode"*) echo "FAIL status: a mode line without a media block"; fail=1 ;;
+*) echo "PASS status without a media block: no mode line" ;; esac
 
 # a killed milan-mediad's record: put back (-z), not while a milan-mediad runs
 printf '#!/bin/sh\necho "$*" >> "%s"\nrm /run/avb/loops-undo\n' "$TMP/undone" > "$TMP/bin/milan-mediad"
