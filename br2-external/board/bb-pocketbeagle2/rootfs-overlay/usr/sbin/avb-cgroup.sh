@@ -1,6 +1,6 @@
 #!/bin/sh
 # Keep what users run on the board off the media plane's CPUs and memory.
-# Usage: avb-cgroup.sh {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|check|status}.
+# Usage: avb-cgroup.sh {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove}|check|status}.
 # Inputs: AVB_ENV profile, procfs and the cgroup2 file system. Root is
 # required for changes. Output: the moves made, check verdicts.
 
@@ -54,6 +54,15 @@
 #   start the bridge in sessions, on CPU 0 alone. Exit 1 when a PID stays in
 #   sessions or system.
 #
+# telemetry make|remove
+#   The telemetry exporter's group (S98telemetry), made only while it runs,
+#   so a board without DIAG has none: on CPU 0 at cpu.weight 10, at most 8
+#   MiB (throttled from 6) and 8 tasks. A memory overrun ends the exporter
+#   alone (its oom_score_adj is 1000), and its supervisor in the same group
+#   starts it again. remove kills what is left in the group, then removes it.
+#   make exits 1 with AVB_CGROUPS other than yes, or without setup's
+#   controllers.
+#
 # check
 #   Whether logins land in sessions: sessions on AVB_SESSION_CPUS with its
 #   limits, bulk at AVB_BULK_CPU_WEIGHT on every CPU the root has (its
@@ -63,8 +72,9 @@
 #   purpose (avb-management.sh exec), which may run on bulk's CPUs or some of
 #   them (a load pins one worker to each CPU), as long as those workers
 #   together are not held to the sessions' CPUs (a load that kept its login's
-#   CPU 0); the processes named in AVB_CGROUP_KEEP in the root cgroup. Exit 0
-#   = it holds, 1 = it does not.
+#   CPU 0); the processes named in AVB_CGROUP_KEEP in the root cgroup, but
+#   the telemetry exporter in its group; that group's limits, when it exists.
+#   Exit 0 = it holds, 1 = it does not.
 #
 # status
 #   Each group's CPUs, limits, memory and tasks, and who is in the root.
@@ -89,6 +99,13 @@ SESSION_MEM_PCT=${AVB_SESSION_MEMORY_PCT:-50}
 SESSION_PIDS=${AVB_SESSION_PIDS_MAX:-1024}
 SYSTEM_CPUS=${AVB_SYSTEM_CPUS:-0}
 BULK_WEIGHT=${AVB_BULK_CPU_WEIGHT:-10}
+# the telemetry exporter's group (S98telemetry): CPU, weight, memory, tasks
+TELEMETRY_CPUS=0
+TELEMETRY_WEIGHT=10
+TELEMETRY_MEM_MAX=8388608
+TELEMETRY_MEM_HIGH=6291456
+TELEMETRY_PIDS=8
+RMDIR=${AVB_RMDIR:-rmdir}
 # never moved out of the root cgroup, by comm (shell patterns)
 KEEP=${AVB_CGROUP_KEEP:-'milan-* flexptpd'}
 # a login's session leader, by comm
@@ -352,6 +369,62 @@ daemons() {
 	return $rc
 }
 
+telemetry_make() {
+	if [ "$ENABLED" != yes ]; then
+		echo "avb-cgroup: AVB_CGROUPS=$ENABLED, no telemetry group" >&2
+		return 1
+	fi
+	mounted || { echo "avb-cgroup: no cgroup2 on $CG, no telemetry group" >&2; return 1; }
+	# setup's controllers: without them the limits below would not hold
+	for c in cpuset cpu memory pids; do
+		grep -qw "$c" "$CG/cgroup.subtree_control" 2>/dev/null ||
+			{ echo "avb-cgroup: the $c controller is off, no telemetry group" >&2; return 1; }
+	done
+	mkgroup telemetry "$TELEMETRY_CPUS" || return 1
+	t=$CG/telemetry
+	# above memory.high the kernel reclaims and throttles; memory.max is the
+	# OOM point. oom.group stays 0: an OOM must not take the supervisor too.
+	echo "$TELEMETRY_WEIGHT" > "$t/cpu.weight" &&
+		echo "$TELEMETRY_MEM_HIGH" > "$t/memory.high" &&
+		echo "$TELEMETRY_MEM_MAX" > "$t/memory.max" &&
+		echo 0 > "$t/memory.oom.group" &&
+		echo "$TELEMETRY_PIDS" > "$t/pids.max" ||
+		{ echo "avb-cgroup: telemetry refuses its limits" >&2; return 1; }
+	echo "avb-cgroup: telemetry on CPU $TELEMETRY_CPUS, cpu.weight $TELEMETRY_WEIGHT," \
+	     "memory.high $TELEMETRY_MEM_HIGH, memory.max $TELEMETRY_MEM_MAX, pids.max $TELEMETRY_PIDS"
+}
+
+telemetry_remove() {
+	t=$CG/telemetry
+	[ -d "$t" ] || return 0
+	if [ -s "$t/cgroup.procs" ]; then
+		echo 1 > "$t/cgroup.kill" 2>/dev/null
+	fi
+	# a killed task leaves the group a moment later
+	n=0
+	until $RMDIR "$t" 2>/dev/null; do
+		n=$((n + 1))
+		[ "$n" -lt 20 ] || { echo "avb-cgroup: telemetry not removed, tasks left: $(cat "$t/cgroup.procs")" >&2; return 1; }
+		sleep 0.1
+	done
+}
+
+# within check: the telemetry group, when the exporter runs (DIAG on)
+check_telemetry() {
+	t=$CG/telemetry
+	if [ ! -d "$t" ]; then
+		echo "  info  no telemetry group: the exporter is off"
+		return
+	fi
+	got="$(cat "$t/cpuset.cpus.effective" "$t/cpu.weight" "$t/memory.high" "$t/memory.max" "$t/pids.max" 2>/dev/null | tr '\n' ' ')"
+	want="$TELEMETRY_CPUS $TELEMETRY_WEIGHT $TELEMETRY_MEM_HIGH $TELEMETRY_MEM_MAX $TELEMETRY_PIDS "
+	if [ "$got" = "$want" ]; then
+		ok "telemetry on CPU $TELEMETRY_CPUS, cpu.weight $TELEMETRY_WEIGHT, memory.high/max $TELEMETRY_MEM_HIGH/$TELEMETRY_MEM_MAX, pids.max $TELEMETRY_PIDS"
+	else
+		bad "telemetry's CPU, cpu.weight, memory.high, memory.max, pids.max: '$got', not '$want'"
+	fi
+}
+
 check() {
 	fails=0
 	ok() { echo "  ok    $*"; }
@@ -389,6 +462,7 @@ check() {
 	else
 		ok "bulk at cpu.weight $bw, on CPU $bulk_cpus (every CPU the root has)"
 	fi
+	check_telemetry
 	sshd=$(sshd_pid)
 	if [ -z "$sshd" ]; then
 		bad "no sshd listener ($SSHD_PIDFILE)"
@@ -426,7 +500,9 @@ check() {
 				strays=$((strays + 1))
 			fi
 		fi
-		if kept "$c"; then
+		# the telemetry exporter (milan-telemetryd) matches milan-*, and
+		# belongs in its own group
+		if kept "$c" && [ "$g" != /telemetry ]; then
 			if [ "$g" = / ]; then
 				kept_ok=$((kept_ok + 1))
 			else
@@ -450,7 +526,7 @@ check() {
 status() {
 	mounted || { echo "avb-cgroup: no cgroup2 on $CG"; return 0; }
 	echo "controllers for the root's children: $(cat "$CG/cgroup.subtree_control")"
-	for g in system sessions bulk; do
+	for g in system sessions bulk telemetry; do
 		d=$CG/$g
 		[ -d "$d" ] || { echo "$g: none"; continue; }
 		echo "$g: CPU $(cat "$d/cpuset.cpus.effective"), cpu.weight $(cat "$d/cpu.weight")," \
@@ -476,10 +552,17 @@ daemons)
 	shift
 	daemons "$@"
 	;;
+telemetry)
+	case "${2:-}" in
+	make) telemetry_make ;;
+	remove) telemetry_remove ;;
+	*) echo "usage: $0 telemetry {make|remove}" >&2; exit 2 ;;
+	esac
+	;;
 check) check ;;
 status) status ;;
 *)
-	echo "usage: $0 {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|check|status}" >&2
+	echo "usage: $0 {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove}|check|status}" >&2
 	exit 2
 	;;
 esac
