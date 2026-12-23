@@ -12,24 +12,50 @@
 // on `next`: the writer claims a chunk (stores `next` past it), fences, then
 // reads its cells; an input writes its cells, fences, then loads `next` again,
 // and the cells the writer claimed meanwhile count late and are cleared
-// (playout.c's take and the inputs' write). ThreadSanitizer does not model
-// those fences: after each
-// write the listener adds 0 to `want`, a release the writer acquires at its
-// next tick, so that the order they keep shows to it. What it still reports
-// is a write overlapping the writer's clear of the ring, as at a placement
-// while an input's write it had admitted still copies.
+// (playout.c's take and the inputs' write). A late write still stores cells
+// the writer may be reading, by design, and ThreadSanitizer does not model the
+// fences either. A late tick claims every frame up to its time, as much as the
+// queue, so no margin ahead of `next` keeps a write clear of it: with the
+// listener and the writer held off their cores, about 1 run in 6 alone, and
+// most runs on a loaded host, failed on such a write. So a tick that starts
+// placed, one that takes, waits here until no write is in progress, and no
+// write starts during it (tick_wait, the playout's clock_nanosleep). A tick
+// that starts unplaced is not held: a write overlapping its placement's clear
+// of the ring, as one that publishes `running` before the clear, is still the
+// data race ThreadSanitizer reports.
 
 #define _GNU_SOURCE
-#include "playout.h"
+#include <sched.h>
+#include <stdatomic.h>
+#include <time.h>
+
+static int tick_wait(clockid_t id, int flags, const struct timespec *t, struct timespec *rem);
+#define clock_nanosleep tick_wait
+#include "playout.c"
+#undef clock_nanosleep
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
 #define ITERATIONS 40
 
 static atomic_bool done;
 static atomic_ulong refused, admitted;
+static atomic_bool writing, taking;    // a write in progress; a tick that takes in progress
+static struct playout *current;
+
+static int tick_wait(clockid_t id, int flags, const struct timespec *t, struct timespec *rem)
+{
+	atomic_store(&taking, false);
+	int rc = clock_nanosleep(id, flags, t, rem);
+	if (atomic_load(&current->running)) {
+		atomic_store(&taking, true);
+		while (atomic_load(&writing)) {
+			sched_yield();
+		}
+	}
+	return rc;
+}
 
 static void *listener(void *arg)
 {
@@ -40,10 +66,18 @@ static void *listener(void *arg)
 		samples[k] = 0x5a000000 + (int32_t)k;
 	}
 	while (!atomic_load(&done)) {
+		atomic_store(&writing, true);
+		if (atomic_load(&taking)) {
+			atomic_store(&writing, false);
+			while (atomic_load(&taking) && !atomic_load(&done)) {
+				sched_yield();
+			}
+			continue;
+		}
 		int64_t next = atomic_load(&p->next);
 		long w = playout_write_routed(p, next + 84, routes, 2, 2, samples, 6);
+		atomic_store(&writing, false);
 		atomic_fetch_add(w < 0 ? &refused : &admitted, 1);
-		atomic_fetch_add(&p->want, 0);
 	}
 	return NULL;
 }
@@ -63,6 +97,8 @@ int main(void)
 	for (unsigned i = 0; i < ITERATIONS; ++i) {
 		static struct playout p;
 		struct playout_cfg cfg = {.channels = 2, .queue_ns = 4000000, .clk = &clk, .mc = &mclock, .cpu = -1};
+		current = &p;
+		atomic_store(&taking, false);
 		if (playout_start(&p, &cfg) != 0) {
 			printf("[FAIL] playout_start\n");
 			return 1;
