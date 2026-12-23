@@ -902,7 +902,7 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
-.PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race
+.PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-gate: $(O)/test_playout_gate
@@ -922,6 +922,9 @@ check-playout-gate-race:
 	@if [ "$(PLAYOUT_GATE_RACE)" != skip ]; then echo "check-playout-gate-race: FAIL, $(CC) has no ThreadSanitizer (PLAYOUT_GATE_RACE=skip to skip)" >&2; exit 1; fi
 	@echo "check-playout-gate-race: SKIP, $(CC) has no ThreadSanitizer"
 endif
+# Each mutant of src/playout.c in tests/playout-mutants.sh must fail its test
+check-playout-mutants:
+	tests/playout-mutants.sh
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race
 
