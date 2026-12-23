@@ -68,6 +68,106 @@ echo "V1.1 every script on the committed samples"
 for s in check-rt.sh check-gptp.sh check-shaper.sh check-usbnet.sh check-prio.sh; do
 	expect 0 "$s --self-test" $SH "$HERE/$s" --self-test
 done
+expect 0 "bench-intpoll-summary pass sample (an idle hour with the INT pin, 256 ms ticks)" $PY \
+	"$HERE/bench-intpoll-summary.py" "$S/intpoll-pass.csv"
+expect 0 "bench-intpoll-summary --baseline sample (an image without the pin)" $PY "$HERE/bench-intpoll-summary.py" \
+	--baseline "$S/intpoll-baseline.csv"
+expect 0 "bench-intpoll-summary pass sample with the fixed-link bus fixed-0 (never read, not checked)" $PY \
+	"$HERE/bench-intpoll-summary.py" "$S/intpoll-pass-fixed.csv"
+expect 0 "bench-intpoll-summary --baseline sample with the fixed-link bus fixed-0" $PY \
+	"$HERE/bench-intpoll-summary.py" --baseline "$S/intpoll-baseline-fixed.csv"
+for f in "fail-reads:14400 MDIO reads an hour, the pin not armed" "fail-missed:int_missed_changes rose" \
+	"fail-faults:int_isr_invalid, mdio_check_other, mdio_wedge_resets rose" "fail-cadence:half the polls full" \
+	"fail-flat:a bus that does not count" "fail-safety:no safety poll" \
+	"fail-events:int_polls_event and int_polls_unconfirmed rose on the idle link" \
+	"fail-idle:link_down_debounced and mdio_invalid_bmcr_seen rose on the idle link"; do
+	expect 1 "bench-intpoll-summary fail sample (${f#*:})" $PY "$HERE/bench-intpoll-summary.py" \
+		"$S/intpoll-${f%%:*}.csv"
+done
+for f in "bad-empty:no bus, no counter" "bad-time:the time not rising" "bad-reset:a counter going back" \
+	"bad-row:a short row" "baseline:no int_* column, without --baseline" "bad-short:30 minutes of 60" \
+	"bad-gap:a sample missing" "bad-columns:int_full_runs and int_mode_mismatch missing" \
+	"bad-fixed-only:the fixed-link bus alone, no bus with a PHY"; do
+	expect 2 "bench-intpoll-summary record not whole (${f#*:})" $PY "$HERE/bench-intpoll-summary.py" \
+		"$S/intpoll-${f%%:*}.csv"
+done
+# the sampler on a fake sysfs and ethtool: the header, then one line with as many fields; INTPOLL_ETHTOOL_FAIL
+# makes the fake ethtool fail at that call, INTPOLL_ETHTOOL_RENAME rename a counter from that call on, and
+# INTPOLL_ETHTOOL_BUMP add a read to the bus at each call up to that one (a poll during ethtool)
+intpoll_sample() { # <buses: 0 or 1> <ethtool call that fails, or 0> <ethtool call that renames, or 0> <bumps>
+	d=$T/intpoll
+	mkdir -p "$d/bin" "$d/sys/class/mdio_bus/8000f00.mdio/statistics"
+	echo 0 > "$d/calls"
+	if [ "$1" = 1 ]; then
+		echo 2160 > "$d/sys/class/mdio_bus/8000f00.mdio/statistics/reads_0"
+	else
+		rm -f "$d/sys/class/mdio_bus/8000f00.mdio/statistics/reads_0"
+	fi
+	cat > "$d/bin/ethtool" <<-'EOF'
+		#!/bin/sh
+		n=$(($(cat "$INTPOLL_CALLS") + 1))
+		echo "$n" > "$INTPOLL_CALLS"
+		reads=$INTPOLL_SYS/class/mdio_bus/8000f00.mdio/statistics/reads_0
+		[ "$n" -gt "$INTPOLL_ETHTOOL_BUMP" ] || echo $(($(cat "$reads") + 1)) > "$reads"
+		[ "$n" != "$INTPOLL_ETHTOOL_FAIL" ] || exit 1
+		name=int_polls_skipped
+		[ "$INTPOLL_ETHTOOL_RENAME" = 0 ] || [ "$n" -lt "$INTPOLL_ETHTOOL_RENAME" ] || name=int_polls_other
+		printf "PHY statistics:\n     int_poll_state: 1\n     %s: 14040\n" "$name"
+	EOF
+	chmod +x "$d/bin/ethtool"
+	env INTPOLL_SYS="$d/sys" INTPOLL_CALLS="$d/calls" INTPOLL_ETHTOOL_FAIL="$2" INTPOLL_ETHTOOL_RENAME="$3" \
+		INTPOLL_ETHTOOL_BUMP="$4" PATH="$d/bin:${BUSYBOX:+$T/bb:}$PATH" ${BUSYBOX:+$T/bb/}sh "$HERE/bench-intpoll-sample.sh" eth0 0 \
+		> "$d/out.csv" || return
+	[ "$(sed -n 1p "$d/out.csv")" = epoch,8000f00.mdio/reads_0,int_poll_state,int_polls_skipped ] &&
+		sed -n 2p "$d/out.csv" | grep -qx "[0-9]*,$((2160 + $4)),1,14040" && [ "$(wc -l < "$d/out.csv")" -eq 2 ]
+}
+expect 0 "bench-intpoll-sample.sh: a header and one sample, on a fake sysfs and ethtool" intpoll_sample 1 0 0 0
+expect 1 "bench-intpoll-sample.sh: no MDIO bus statistics" intpoll_sample 0 0 0 0
+expect 1 "bench-intpoll-sample.sh: ethtool --phy-statistics failing at the first sample" intpoll_sample 1 2 0 0
+expect 1 "bench-intpoll-sample.sh: a counter renamed after the header" intpoll_sample 1 0 2 0
+# a poll during ethtool at the header's call and the sample's first two: the sample taken a third time, its reads
+# those after the last poll; one at every call: exit 1 after 5 tries
+expect 0 "bench-intpoll-sample.sh: a poll during ethtool twice: the sample taken again" intpoll_sample 1 0 0 3
+expect 1 "bench-intpoll-sample.sh: a poll during ethtool 5 times running" intpoll_sample 1 0 0 99
+# a 60-minute run whose ethtool fails at the third sample: the sampler exits 1, and the summary rejects the two
+# samples it wrote (exit 2), not a PASS; date and sleep faked, a minute a sample
+intpoll_cut() {
+	d=$T/intpoll-cut
+	mkdir -p "$d/bin" "$d/sys/class/mdio_bus/8000f00.mdio/statistics"
+	echo 2160 > "$d/sys/class/mdio_bus/8000f00.mdio/statistics/reads_0"
+	echo 0 > "$d/calls"
+	echo 0 > "$d/minutes"
+	cat > "$d/bin/ethtool" <<-'EOF'
+		#!/bin/sh
+		n=$(($(cat "$INTPOLL_CALLS") + 1))
+		echo "$n" > "$INTPOLL_CALLS"
+		[ "$n" -lt 4 ] || exit 1
+		echo "PHY statistics:"
+		for c in mdio_invalid_bmcr_seen mdio_invalid_bmcr_repaired link_down_debounced link_down_vetoed_rx \
+			mdio_check_reads mdio_check_bit_late mdio_check_bit_early mdio_check_no_answer mdio_check_other \
+			mdio_read_ns_min mdio_read_ns_max mdio_wedge_resets int_poll_state int_polls_skipped int_polls_event \
+			int_polls_safety int_polls_unconfirmed int_missed_changes int_full_runs int_arm_failures \
+			int_isr_invalid int_mode_mismatch; do
+			echo "     $c: 1"
+		done
+	EOF
+	cat > "$d/bin/date" <<-'EOF'
+		#!/bin/sh
+		m=$(cat "$INTPOLL_MINUTES")
+		echo $((m + 1)) > "$INTPOLL_MINUTES"
+		echo $((1797900000 + 60 * m))
+	EOF
+	printf '#!/bin/sh\n' > "$d/bin/sleep"
+	chmod +x "$d/bin/ethtool" "$d/bin/date" "$d/bin/sleep"
+	env INTPOLL_SYS="$d/sys" INTPOLL_CALLS="$d/calls" INTPOLL_MINUTES="$d/minutes" \
+		PATH="$d/bin:${BUSYBOX:+$T/bb:}$PATH" ${BUSYBOX:+$T/bb/}sh "$HERE/bench-intpoll-sample.sh" eth0 60 \
+		> "$d/out.csv"
+	[ $? -eq 1 ] && [ "$(wc -l < "$d/out.csv")" -eq 3 ] || return 1
+	$PY "$HERE/bench-intpoll-summary.py" "$d/out.csv"
+	[ $? -eq 2 ]
+}
+expect 0 "bench-intpoll-sample.sh cut at the third sample of 60 minutes: exit 1; its record not whole for the summary" \
+	intpoll_cut
 expect 0 "avb-shaper.sh's PHY step (link modes, flow control off), ethtool faked" sh "$HERE/test-shaper-phy.sh"
 expect 0 "test-strict-psil.sh: the B5 arm checked, the flood steered, the capture on the peer's disk, tools faked" sh "$HERE/test-strict-psil-host.sh"
 expect 0 "grade-psil.py: B5 graded per AAF stream and CRF on a four-AAF-plus-CRF fixture" $PY "$HERE/test-grade-psil.py"

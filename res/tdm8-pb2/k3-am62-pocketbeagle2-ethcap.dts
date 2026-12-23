@@ -46,10 +46,17 @@
  * RGMII/MDIO line (rev B handover §2.1: "keep the second balls as inputs with
  * no pull").  The receivers stay on, so gpioget still reads the line back.
  *
- * The PHY interrupt is NOT wired up.  INT/PWDN_N is an open-drain level
- * interrupt and the DaVinci GPIO controller only takes edge triggers, so the
- * PHY is polled (link changes show up within a second).  E19 is parked as a
- * plain input so the line can still be read with gpioget.
+ * The PHY interrupt is not wired up as an interrupt.  INT/PWDN_N is an
+ * open-drain level interrupt and the DaVinci GPIO controller only takes edge
+ * triggers, so the PHY stays polled.  The driver reads the line instead
+ * (kebag-logic,int-poll-gpios, ethcap patch 0055): it arms the pin for the
+ * link events and tests it each time it sets the PHY up.  With the link up
+ * it reads E19 every 250 ms, and the PHY over MDIO when the pin is asserted,
+ * after a poll that did not confirm the link, and every 10 s.  With the
+ * link down, a pin that failed its test, or dp83867.int_poll=0 at boot, the
+ * PHY is polled every second.  E19 is parked as a plain input (the cap's 2k2
+ * pull-up).  The driver holds the line, so gpioget can no longer read it
+ * (docs/link-policy.md, "The INT pin").
  *
  * P1.06/P1.08 are MAIN_UART1 RXD/TXD in the stock tree (status "reserved",
  * bootph-pre-ram).  U-Boot still muxes them as UART1 before Linux; Linux then
@@ -182,7 +189,7 @@
 			AM62X_IOPAD(0x01a4, PIN_INPUT, 7) /* (B20)  GPIO1_11  P2.01, was MCASP0_ACLKX */
 			AM62X_IOPAD(0x019c, PIN_INPUT, 7) /* (B18)  GPIO1_9   P2.03, was MCASP0_AXR1 */
 			AM62X_IOPAD(0x0140, PIN_INPUT, 7) /* (AD18) GPIO0_78  P1.06, was RGMII1_TD3 */
-			AM62X_IOPAD(0x01ac, PIN_INPUT, 7) /* (E19)  GPIO1_13  P1.06, PHY INT/PWDN_N (polled) */
+			AM62X_IOPAD(0x01ac, PIN_INPUT, 7) /* (E19)  GPIO1_13  P1.06, PHY INT/PWDN_N (int-poll-gpios) */
 		>;
 	};
 
@@ -278,6 +285,9 @@
 		reset-gpios = <&main_gpio1 14 GPIO_ACTIVE_LOW>;
 		reset-assert-us = <100>;
 		reset-deassert-us = <1000>;
+
+		/* INT/PWDN_N, read before each poll (see the header) */
+		kebag-logic,int-poll-gpios = <&main_gpio1 13 GPIO_ACTIVE_LOW>;
 
 		ti,rx-internal-delay = <DP83867_RGMIIDCTL_1_75_NS>;
 		ti,fifo-depth = <DP83867_PHYCR_FIFO_DEPTH_4_B_NIB>;

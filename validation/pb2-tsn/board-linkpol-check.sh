@@ -11,6 +11,9 @@
 #      milan-phyreg and avb-link.sh are installed, avb-link.sh executable; S95avb runs avb-link.sh check
 #   4. the Ethernet Cap's MDC pad: its device tree word for pad 0x160 is 0x00090000 (slow drive), and the pad register
 #      0x000f4160 reads the same (devmem, read only). A tree without the cap's MDIO pin group (the SK) is skipped
+#   5. the Ethernet Cap's INT pin: each PHY node of 3 names its line, kebag-logic,int-poll-gpios = <phandle 13 1>,
+#      the phandle gpio@601000's (GPIO1_13, active low; docs/link-policy.md, "The INT pin"), and has no interrupts
+#      or interrupts-extended (the PHY stays polled). Skipped as 4 is
 #
 # usage: sh board-linkpol-check.sh       (the bench: ssh bridge 'sh -s' < board-linkpol-check.sh)
 # Exit 0 = every check passed; 1 = one failed (each line says which).
@@ -58,11 +61,13 @@ fi
 # arbitrary links below it. DT booleans are empty files: use -e, never -s.
 nodes=$(find "$DT/" -name eee-broken-1000t 2>/dev/null)
 n=0
+phys=
 for p in $nodes; do
 	d=$(dirname "$p")
 	if [ -e "$d/eee-broken-100tx" ] &&
 	   tr '\0' '\n' < "$d/compatible" 2>/dev/null | grep -qx 'ethernet-phy-id2000.a231'; then
 		n=$((n + 1))
+		phys="$phys $d"
 		pass "3. ${d#"$DT"}: eee-broken-100tx and eee-broken-1000t ($(tr '\0' ' ' < "$d/compatible" 2>/dev/null))"
 	fi
 done
@@ -106,6 +111,28 @@ else
 	else
 		bad "4. pad register $MDC_PAD reads $v, expected $MDC_WORD"
 	fi
+fi
+
+# 5. the INT pin's line
+if [ -z "$grp" ]; then
+	echo "SKIP 5. no Ethernet Cap MDIO pin group in the device tree (not a PocketBeagle 2 with the cap)"
+else
+	g=$(find "$DT/" -type d -name gpio@601000 2>/dev/null | head -n 1)
+	g=$(od -An -v -tx1 "${g:-/nonexistent}/phandle" 2>/dev/null | tr -d ' \n')
+	[ ${#g} = 8 ] || bad "5. no phandle for gpio@601000 (main_gpio1) in the device tree"
+	for d in $phys; do
+		w=$(od -An -v -tx1 "$d/kebag-logic,int-poll-gpios" 2>/dev/null | tr -d ' \n')
+		if [ ${#g} = 8 ] && [ "$w" = "${g}0000000d00000001" ]; then
+			pass "5. ${d#"$DT"}: kebag-logic,int-poll-gpios = 0x$w, gpio@601000's GPIO 13 active low"
+		else
+			bad "5. ${d#"$DT"}: kebag-logic,int-poll-gpios = ${w:+0x}${w:-missing}, expected <0x${g:-?} 13 1>"
+		fi
+		for prop in interrupts interrupts-extended; do
+			[ ! -e "$d/$prop" ] || bad "5. ${d#"$DT"} has $prop: the PHY would not be polled, the pin not read"
+		done
+		[ ! -e "$d/ti,int-pwdn-output" ] ||
+			bad "5. ${d#"$DT"} has ti,int-pwdn-output: a shared line, the pin not read"
+	done
 fi
 
 [ "$fail" = 0 ] && echo "board-linkpol-check: all passed" || echo "board-linkpol-check: FAILED"

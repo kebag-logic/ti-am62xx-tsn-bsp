@@ -19,10 +19,13 @@ for prop in eee-broken-100tx eee-broken-1000t; do
 done
 # INT/PWDN_N: on the SK it shares EXTINTn with the PMIC and must be an
 # interrupt output after every reset (ti,int-pwdn-output), not left a
-# power-down input. The cap
-# wires it to a GPIO with a pull-up of its own: no change there.
-# The PHY stays polled there: it keeps every PHY interrupt source masked.
+# power-down input. The PHY stays polled there: it keeps every PHY interrupt
+# source masked, and the shared line is never read as the PHY's. The cap
+# wires it to GPIO1_13 alone, with a pull-up of its own: the driver reads that
+# line before each poll (kebag-logic,int-poll-gpios, GPIO1_13 active low).
 if [ "${2:-0}" = 1 ]; then
+	! fdtget "$dtb" "$phy" kebag-logic,int-poll-gpios >/dev/null 2>&1 ||
+		fail "$phy has kebag-logic,int-poll-gpios, which is for the cap only"
 	fdtget "$dtb" "$phy" ti,int-pwdn-output >/dev/null 2>&1 || fail "$phy lacks ti,int-pwdn-output"
 	for prop in interrupts interrupts-extended; do
 		! fdtget "$dtb" "$phy" "$prop" >/dev/null 2>&1 || fail "$phy has $prop: it must stay polled"
@@ -53,6 +56,28 @@ else
 	mdc=$(pad_words 160 $(fdtget -t x "$dtb" "$pins" pinctrl-single,pins 2>/dev/null))
 	[ "$mdc" = 90000 ] ||
 		fail "MDC pad 0x160 given as: $(echo ${mdc:-nothing}); expected 0x90000, once (slow drive)"
+	# the INT pin's line: <&main_gpio1 13 GPIO_ACTIVE_LOW>
+	gpio1=$(fdtget -t u "$dtb" /bus@f0000/gpio@601000 phandle 2>/dev/null) || gpio1=
+	int_poll=$(fdtget -t u "$dtb" "$phy" kebag-logic,int-poll-gpios 2>/dev/null) || int_poll=
+	[ -n "$gpio1" ] && [ "$int_poll" = "$gpio1 13 1" ] ||
+		fail "$phy: kebag-logic,int-poll-gpios is '${int_poll:-missing}', expected <&main_gpio1 13 GPIO_ACTIVE_LOW>"
+	# an interrupt would stop the polling, and the driver would ignore the line
+	for prop in interrupts interrupts-extended; do
+		! fdtget "$dtb" "$phy" "$prop" >/dev/null 2>&1 || fail "$phy has $prop: it must stay polled"
+	done
+	# E19 (pad 0x1ac) an input at mux 7, GPIO1_13 (0x54007: RXACTIVE, Schmitt, no pull: the cap's 2k2 pulls
+	# it up), in the park group the CPSW selects; main_uart1, its other user, disabled
+	park=/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins
+	ph=$(fdtget -t u "$dtb" "$park" phandle 2>/dev/null) || ph=
+	case " $(fdtget -t u "$dtb" /bus@f0000/ethernet@8000000 pinctrl-0 2>/dev/null) " in
+	*" ${ph:-none} "*) ;;
+	*) fail "/bus@f0000/ethernet@8000000 does not use $park" ;;
+	esac
+	e19=$(pad_words 1ac $(fdtget -t x "$dtb" "$park" pinctrl-single,pins 2>/dev/null))
+	[ "$e19" = 54007 ] ||
+		fail "E19 pad 0x1ac given as: $(echo ${e19:-nothing}); expected 0x54007, once (GPIO1_13, an input)"
+	[ "$(fdtget -t s "$dtb" /bus@f0000/serial@2810000 status 2>/dev/null)" = disabled ] ||
+		fail "/bus@f0000/serial@2810000 (main_uart1, E19's other mux) is not disabled"
 fi
 # Strict TX DMA priority from probe (docs/traffic-priority.md): four channels.
 cpsw=/bus@f0000/ethernet@8000000

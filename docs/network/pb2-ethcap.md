@@ -26,7 +26,7 @@ and checked against the PocketBeagle 2 SRM §4.2 tables:
 | P2.01 | `MDIO_MDC` | AD24 | `0x160` | 0 | `MDIO0_MDC`, slow drive | B20 `0x1a4` GPIO1_11 |
 | P2.03 | `MDIO_DIO` | AB22 | `0x15c` | 0 | `MDIO0_MDIO` | B18 `0x19c` GPIO1_9 |
 | P1.08 | `RESET_N` | A20 | `0x1b0` | 7 | `GPIO1_14`, PHY reset | — |
-| P1.06 | `INT_PWDN_N` | E19 | `0x1ac` | 7 | `GPIO1_13`, input | AD18 `0x140` GPIO0_78 |
+| P1.06 | `INT_PWDN_N` | E19 | `0x1ac` | 7 | `GPIO1_13`, input, read by the PHY driver ([the INT pin](../link-policy.md#the-int-pin)) | AD18 `0x140` GPIO0_78 |
 | P1.14, P2.23 | `VDD_3V3` | | | | feeds the cap | |
 
 RGMII2 is in the PocketBeagle 2's 3.3 V `VDDSHV2` domain, which matches the PHY's 3.3 V VDDIO.
@@ -48,6 +48,7 @@ On the peer, substitute the board address for `HOST`. Run `iperf3 -c HOST -t 30`
 | No `eth0` | Confirm the loaded DT selects the cap and enables CPSW port 2. |
 | No PHY attachment or MDIO response | Check P2.01 and P2.03 seating, reset on P1.08 and address straps. A declared PHY ID can precede a successful bus read. |
 | `mdio_check_*` counters rising under load | `devmem 0x000f4160 32` must read 0x00090000, the MDC pad at slow drive ([MDC drive strength](../link-policy.md#the-mdc-pads-drive-strength)). |
+| `int_poll_state` 2 in `ethtool --phy-statistics eth0` | The INT pin failed its test at set-up and the PHY is polled every second. The kernel log names the fault ([the INT pin](../link-policy.md#faults)). |
 | Link but no traffic, or CRC errors rising at gigabit | Check RGMII timing and wiring. The rev B DTS sets `ti,rx-internal-delay` to 1.75 ns. Compare adjacent 0.25 ns steps only on a bench build. |
 | Only 100 Mb/s | Check all four cable pairs and peer advertisements. Check [link policy](../link-policy.md) before expecting AVB startup. |
 | `Use random MAC address` | Check the eFuse read and the address supplied to `cpsw_port2` by the loader and DT. Confirm stable identity across boots. |

@@ -86,6 +86,12 @@
 #   0053  DP83867 polled, with a reset line: no answer to PHYSTS and PHYIDR2 for 3 polls running -> the reset line
 #         pulsed, the PHY set up again as at attach, autonegotiation restarted; 30 s apart, doubling to 8 min
 #         while it stays silent (mdio_wedge_resets)
+#   0054  device tree binding: kebag-logic,int-poll-gpios (DP83867)
+#   0055  DP83867 polled, with kebag-logic,int-poll-gpios: the INT/PWDN pin armed for the link events and tested
+#         at each set-up (config_init); with the link up, its GPIO line read every 250 ms and the PHY over MDIO
+#         only with the pin asserted, after a poll that did not confirm the link, and every 10 s; with the link
+#         down, or a pin that failed its test, polled every second as before (dp83867.int_poll=0 at boot: the pin
+#         not used; int_poll_state, int_*; docs/link-policy.md)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

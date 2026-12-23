@@ -1,0 +1,46 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] dt-bindings: net: ti,dp83867: kebag-logic,int-poll-gpios
+
+A polled DP83867 is read over MDIO at every poll, once a second, to see
+whether anything changed. On a board that wires the PHY's INT/PWDN pin
+to a GPIO line of its own, on a controller that cannot interrupt on a
+level, the pin can tell the host when the PHY has news. Describe that
+line, so that the driver makes the pin an interrupt output for the link
+events and reads the line before it reads the PHY.
+
+The pin is then an output driven by this PHY alone: not with an
+interrupt (the PHY would no longer be polled), nor with
+ti,int-pwdn-output (a line other devices drive).
+---
+--- a/Documentation/devicetree/bindings/net/ti,dp83867.yaml
++++ b/Documentation/devicetree/bindings/net/ti,dp83867.yaml
+@@ -9,6 +9,13 @@
+ 
+ allOf:
+   - $ref: ethernet-controller.yaml#
++  - if:
++      required:
++        - kebag-logic,int-poll-gpios
++    then:
++      properties:
++        interrupts: false
++        ti,int-pwdn-output: false
+ 
+ maintainers:
+   - Andrew Davis <afd@ti.com>
+@@ -121,6 +128,15 @@
+       interrupt, every PHY interrupt source stays masked, and Wake-on-LAN is
+       refused.
+ 
++  kebag-logic,int-poll-gpios:
++    maxItems: 1
++    description: |
++      The GPIO line the PHY's INT/PWDN pin alone is wired to, on a
++      controller that cannot interrupt on a level. The driver arms the pin
++      for link events, tests it at each set-up, and reads the PHY over MDIO
++      when the line is asserted and at a slower safety poll. Wake-on-LAN is
++      refused. Not with interrupts or ti,int-pwdn-output.
++
+   ti,fifo-depth:
+     deprecated: true
+     $ref: /schemas/types.yaml#/definitions/uint32

@@ -52,7 +52,9 @@ PAUSE uses EtherType `0x8808`, opcode `0x0001`. Priority flow control uses opcod
 
 ## Bad reads on a polled PHY
 
-The DP83867 has no interrupt on either board, so the kernel polls it once a second.
+The DP83867 has no interrupt on either board, so the kernel polls it.
+
+On the Ethernet Cap a poll reads the PHY only when its INT pin asks, or on a timer ([the INT pin](#the-int-pin)).
 
 On the AM62x the kernel drives the MDIO bus bit by bit. A read the PHY does not answer returns `0xffff`.
 
@@ -114,6 +116,7 @@ BMSR's link bit latches low until read (IEEE 802.3 22.2.4.2.13). The first read 
 - A 1000BASE-T link that fails stays down for `break_link_timer`, 1.2 to 1.5 s (802.3 clause 28), before it can come back.
 - A real loss is therefore still down when the second read runs, after the 250 ms wait of the next section.
 - The extra read happens only on a link-down reading. A clean poll still makes its four reads: PHYSTS, BMCR, BMSR and PHYIDR2 (the MDIO check).
+- With the INT pin, a full poll reads ISR before them.
 - Nothing is kept from one poll to the next.
 
 ### What it does not hide, and what it cannot catch
@@ -245,7 +248,7 @@ The slipped frame reads another register, carries an invalid opcode or start, or
 
 ### The MDIO check
 
-Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times the read (ethcap patch 0052). It adds one register read a second.
+Once a poll, the DP83867 driver reads PHYIDR2, whose value is known, and times the read (ethcap patch 0052). It adds one read to each poll that reads the PHY.
 
 `ethtool --phy-statistics eth0` shows these counters:
 
@@ -343,11 +346,12 @@ Expected, not yet shown: that the pulse ends a wedge inside the PHY.
 
 A reboot ended the one wedge seen. A reboot also restarts the SoC's MDIO module, so that evidence does not tell the two apart.
 
-So far the reset path has run on hardware only in the bench test below. If a wedge outlasts the resets, a reboot remains the fallback.
+The reset path has not run on hardware yet: the bench test below is the plan. If a wedge outlasts the resets, a reboot remains the fallback.
 
 ### What the driver does
 
-- A poll is silent when its first read (PHYSTS) and its last (PHYIDR2, the MDIO check) both return 0xffff, with the link down.
+- A poll is silent when its first status read (PHYSTS) and its last read (PHYIDR2, the MDIO check) both return 0xffff, with the link down.
+- With the INT pin, ISR is read before PHYSTS and not counted.
 - After three silent polls running, at least 2 s after the first, the driver pulses the PHY's reset line.
 - The pulse takes the device tree's delays: 100 µs asserted, then 1 ms before the first read.
 - Once PHYIDR2 answers, the driver sets the PHY up again as phylib does at attach: soft reset, RGMII delays, FIFO depth, lane swap, then the advertisement, and autonegotiation restarts.
@@ -407,8 +411,13 @@ A dead PHY logs some 190 lines a day.
 A wedge can be made without a PHY register write: hold MDC low at the SoC pad for 10 s, with the port up.
 
 - Read the MDC pad register (MDIO0_MDC, `0x000f4160`) and keep its value.
+- Set the restore first, so that every exit of the shell writes it back: `trap 'devmem 0x000f4160 32 <kept>' EXIT INT TERM`.
 - Write `0x00000007`: GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
 - After 10 s, write the kept value back.
+
+With the INT pin armed and the link up, hold MDC 16 s instead. A poll then reads the PHY only every 10 s.
+
+The hold must also cover the two silent polls a second apart before the reset. A 10 s hold can end before the first silent poll, and no reset follows.
 
 Expect `Link is Down` at the first silent poll, the reset line logged at the third, and the link back a few seconds after MDC returns.
 
@@ -421,3 +430,196 @@ This test shows the reset path and the set-up on the board. It does not show tha
 Result on the board: not run yet.
 
 `validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases. Its set-up is a stub: it shows when the set-up runs and what it reads back, not what it writes.
+
+## The INT pin
+
+On the Ethernet Cap, the PHY's INT/PWDN pin has a GPIO line of its own: ball E19, header pin P1.06, `GPIO1_13`, with a 2.2 kΩ pull-up.
+
+The SoC's GPIO controller interrupts on edges only, and the pin is a level. So the PHY stays polled, but the driver reads the line first (ethcap patch 0055).
+
+The cap's device tree names the line: `kebag-logic,int-poll-gpios`. The SK-AM62B-P1 shares its PHYs' pins with the PMIC, has no such property, and is polled as before.
+
+### What the driver does
+
+- When it sets the PHY up (`config_init`: attach, `ip link set eth0 up`, a reset), the driver arms the pin and tests it.
+- Arming enables four events on the pin: link status, speed and duplex changed, and autonegotiation complete.
+- The test: released, the line must read high; forced by the PHY (CFG3 `FORCE_INTERRUPT`), low; released again, high.
+- The test shows that the line is this PHY's pin, at the device tree's polarity.
+
+With the pin armed and the link up, phylib polls every 250 ms. Each poll reads the line first:
+
+- Asserted: a full poll.
+- Released, and the next full poll not yet due: the poll ends there. One GPIO read, nothing on MDIO.
+- Released, the next full poll due: a full poll, the safety poll.
+
+A full poll reads ISR first, which releases the pin, then the link status as before: 0048 to 0053 unchanged.
+
+An event during the poll latches in ISR again and asserts the pin for the next one.
+
+With the link down, or the pin not armed, every poll is full and a second apart, as without the pin.
+
+### When the next full poll is due
+
+A full poll confirms the link when all of these hold:
+
+- the link was up before the poll and is up after it;
+- the poll's PHYSTS shows the link up, resolved, at the mode the MAC was given;
+- ISR was read, with no reserved bit set;
+- none of 0048 to 0052's counters moved during the poll.
+
+After a confirming poll, the next full poll is due 10 s later. After any other full poll, it is due at once: the next poll reads the PHY.
+
+A PHYSTS value counts only if it is valid: read, not 0xffff (no answer), not the reserved speed code 11.
+
+### The MAC's mode
+
+phylib gives the MAC a mode only when the link comes up. The driver keeps that mode, also through settings applied with `ethtool` while the link is up.
+
+ISR and BMSR's link bit are latches, and a read takes them. Another reader, or a misread, can take a loss's latch.
+
+The link then seems up throughout, while it came back at another speed or duplex. The MAC keeps the old mode.
+
+So at each full poll with the link up before and after, the driver compares PHYSTS with the MAC's mode:
+
+- PHYSTS up at another mode, and read again up at the same mode: the link goes down for this poll. The log names both modes.
+- The next poll, a second later, brings it up at the PHY's mode.
+- Anything else keeps the link and the MAC's mode. This check never takes the link down on one PHYSTS read.
+- 0048 to 0050 decide as without the pin: 0049 can take the link down on a latched BMSR and one PHYSTS read.
+- phylib's speed and duplex stay the MAC's while the link stays up.
+
+This check runs at every full poll, armed or not. It also covers a link that comes up between a poll's PHYSTS and BMCR reads.
+
+A diagnostic read of ISR (register 0x13), with `milan-phyreg` for one, takes the PHY's events.
+
+The next safety poll, up to 10 s later, finds only what they left: a link still down, or back at another mode.
+
+A loss the pin missed is found by the next safety poll if the link is still down, or came back at another speed or duplex.
+
+A drop over by then, at the same mode, is not reported, as without the pin (0049).
+
+### What it changes
+
+From the host model (`validation/pb2-tsn/test-dp83867-mdio-check.py`), not measured on the board:
+
+| | Without the pin | With the pin |
+|---|---|---|
+| MDIO reads in an idle hour | 14400 | 1800 |
+| A link loss reported after | up to 1 s, plus 0050's 250 ms wait | up to 250 ms, plus the wait; up to 1 s after 8 full polls running (Faults) |
+| A loss the pin did not signal, reported after | up to 1 s, plus the wait | up to 10.25 s, plus the wait |
+| A link back reported after | up to 1 s | up to 1 s |
+| A PHY that stops answering, the link up, found after | 1 s | up to 10.25 s (the safety poll) |
+
+The pin column holds with autonegotiation on. A forced mode, or the pin not armed, is polled as without the pin.
+
+With the link up and nothing changed, a safety poll makes 5 reads: ISR, PHYSTS, BMCR, BMSR and PHYIDR2.
+
+A poll that keeps the link up makes 9 reads at most: one more PHYSTS read for the mode check, and 0048 to 0050's second reads.
+
+The kernel's timer rounds the 250 ms up: about 256 ms at 1000 Hz. A real hour then has about 14062 polls, 13711 of them skipped and 351 safety polls.
+
+Fewer reads mean fewer chances of a bad read. The link policy's other checks, 0048 to 0053, still run at each poll that reads the PHY.
+
+The MDIO check (0052) runs at each poll that reads the PHY. On an idle link that is about 360 polls an hour, not 3600.
+
+So `mdio_check_*` counters rise about ten times slower for the same bus. Compare them against `mdio_check_reads`, or boot with `dp83867.int_poll=0` for an MDIO soak.
+
+### Faults
+
+There is no fault state: the pin stays armed until the next `config_init`, and each fault only changes what the next poll does.
+
+- 8 full polls running, 2 s, with the line asserted at each: stuck low, an ISR that cannot be read, or a partner flapping faster than the poll.
+- Or 8 full polls running with the line released, none confirming the link: a PHYSTS never resolved, or a counter of 0048 to 0052 moving at each poll.
+- Then polls are a second apart until one is skipped, and `int_full_runs` counts the run once.
+- A safety poll finds a link change the pin missed: counted in `int_missed_changes`, nothing else.
+
+When the arm test fails, the driver writes MICR 0 and CFG3 0x0280 (`INT_OE` set, `FORCE_INTERRUPT` clear) and reads each back, 3 tries:
+
+- Both read back: the pin is a masked, released output. `int_poll_state` 2, a warning.
+- One or both did not: `int_poll_state` 3, an error naming them. The pin may be an input, held asserted, or unmasked.
+- Either way, every poll is full and a second apart, as without the pin, until the next `config_init`.
+
+On a bus that loses every write, no driver can set the pin. The second-apart polls still hold.
+
+After 0053's reset pulse, `int_poll_state` reads 3 until the PHY is set up again. The pulse left INT/PWDN an input.
+
+4.0.4 has the pin an input all the time, and 0053 holds the link down until the set-up.
+
+INT/PWDN is a power-down input while CFG3 `INT_OE` is clear. Held low then (a short, another device), it powers the PHY down.
+
+So the driver never clears `INT_OE`. After a soft reset, which clears it, the driver sets it again as its first access, before it arms the pin.
+
+A power-down that a line held low latched while the reset left the pin an input is not cleared by the driver. The link stays down.
+
+phylib clears it at the next start of the port: `ip link set eth0 down`, then `up`. Without the pin the line is an input all the time, so this is no worse.
+
+0055 writes only MICR 0x0000 or 0x6c00 and CFG3 0x0080, 0x0280 or 0x02c0, never a value it read. It adds no BMCR access.
+
+The status reads, 0048's repair and phylib's resume still read or write BMCR, as without the pin.
+
+The kernel log has one line per arm: armed, a warning, or the error above.
+
+0042's "INT/PWDN output not confirmed" comes before it for each CFG3 write that did not read back.
+
+The log also has one line when a run of 8 full polls starts, and one per mode the MAC was taken off.
+
+Wake-on-LAN is refused on a PHY using the pin: MICR is the pin's, and a wake event would have no handler.
+
+### Switching it off
+
+`dp83867.int_poll=0` on the kernel command line switches the pin off: the driver does not take the GPIO, and each poll is as without 0055, every second.
+
+The driver is built into the kernel. The parameter is read at boot only: `/sys/module/dp83867/parameters/int_poll` is read-only.
+
+With the pin in use, the driver holds the line. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
+
+### Reading the counters
+
+`ethtool --phy-statistics eth0` shows the pin's counters after the others. Reading them reads no PHY register.
+
+| Counter | Counts | On an idle link |
+|---|---|---|
+| `int_poll_state` | 0: no pin, or `int_poll` 0 at boot; 1: the pin armed; 2: not armed, the pin masked and released; 3: not armed, the pin's state not known (Faults). 2 and 3: the PHY polled every second | 1 |
+| `int_polls_skipped` | polls that read nothing over MDIO | about 13711 an hour |
+| `int_polls_event` | full polls the pin asked for | still |
+| `int_polls_safety` | full polls with the pin released, the next full poll due | about 351 an hour |
+| `int_polls_unconfirmed` | full polls with the link up before and after that did not confirm it | still |
+| `int_missed_changes` | safety polls that changed the link | still |
+| `int_full_runs` | runs of 8 full polls at 250 ms | still |
+| `int_arm_failures` | arm tests that failed | still |
+| `int_isr_invalid` | ISR values read with a reserved bit set | still |
+| `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
+
+Missed changes that repeat, or runs of full polls, point at the pin's wiring, the pull-up or the PHY's set-up, not at the Ethernet link.
+
+A safety poll that changes the link counts as missed whatever the cause:
+
+- another reader of ISR;
+- 0048's own change on a misread BMCR;
+- a change at the poll after one that did not confirm the link, a safety poll too: a loss 0049 or 0050 held up at an event poll.
+
+### Testing it on the bench
+
+`sh validation/pb2-tsn/bench-intpoll-sample.sh eth0 60` records the MDIO reads and the counters once a minute, on an idle link.
+
+It stops with an error, exit 1, if a read fails: the run counts only if it exits 0.
+
+`bench-intpoll-summary.py` reads that file. It rejects a record that is not a whole 60-minute run:
+
+- fewer than 61 samples, or less than 60 minutes;
+- a gap over 90 s, a missing column, or a counter going back.
+
+The kernel's fixed-link bus (`fixed-0`) has no real PHY and is never read: its column is printed, not checked.
+
+It fails on:
+
+- `int_poll_state` other than 1 in a sample;
+- a counter that stays still on an idle link and rose: the MDIO faults, 0048 to 0050's counters, and seven of the pin's (`int_polls_event`, `int_polls_unconfirmed`, `int_missed_changes`, `int_full_runs`, `int_arm_failures`, `int_isr_invalid`, `int_mode_mismatch`);
+- more than 1900 MDIO reads an hour, or fewer than 5 for each safety poll;
+- fewer than 13500 or more than 14500 polls an hour, or fewer than 95 % of them skipped;
+- fewer than 300 or more than 400 safety polls an hour.
+
+`--baseline` reads an image without the pin. It checks the MDIO fault counters and that the bus counts, and prints the rates as recorded, not as a pass.
+
+Link drops and stream gaps are not in that record: they need the board's log and the stream checks.
+
+Result on the board: not run yet.
