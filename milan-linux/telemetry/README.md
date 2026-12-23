@@ -122,6 +122,14 @@ The group's limits are constants in `avb-cgroup.sh` (`TELEMETRY_*`). Raising one
 
 A crash loop costs one start a minute. A run of 10 minutes or more is healthy and takes the wait back to 2 s.
 
+### Out of memory
+
+The group keeps `memory.oom.group` at 0. Only the exporter takes `oom_score_adj` 1000, so a group OOM kills the exporter alone. The supervisor survives and starts it again.
+
+**Erratum to design sections 3.4 and 3.6.** Section 3.4 sets `memory.oom.group=1`. That kills every task in the group, the supervisor too, and nothing restarts the exporter.
+
+To change it, edit `memory.oom.group` in `avb-cgroup.sh` and the score in `telemetry-supervise`. Then check C4 and C5 of `validation/pb2-tsn/test-telemetry.sh`, which kill the exporter with SIGKILL.
+
 ## Files
 
 | File | What it holds |
