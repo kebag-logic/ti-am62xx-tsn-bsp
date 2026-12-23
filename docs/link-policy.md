@@ -511,6 +511,8 @@ From the host model (`validation/pb2-tsn/test-dp83867-mdio-check.py`), not measu
 
 The pin column holds with autonegotiation on. A forced mode, or the pin not armed, is polled as without the pin.
 
+The board's figures are in [Results on the board](#results-on-the-board).
+
 With the link up and nothing changed, a safety poll makes 5 reads: ISR, PHYSTS, BMCR, BMSR and PHYIDR2.
 
 A poll that keeps the link up makes 9 reads at most: one more PHYSTS read for the mode check, and 0048 to 0050's second reads.
@@ -622,4 +624,59 @@ It fails on:
 
 Link drops and stream gaps are not in that record: they need the board's log and the stream checks.
 
-Result on the board: not run yet.
+### Results on the board
+
+Measured on 2026-12-23 on a PocketBeagle 2 with the Ethernet Cap rev B, linked at 1000 Mb/s full duplex to another PocketBeagle 2.
+
+The 4.1.0 image with the pin was compared with 4.0.4 final, without it.
+
+An idle hour each, both records whole:
+
+| | Without the pin | With the pin |
+|---|---|---|
+| MDIO reads in the hour | 14065 | 1757 |
+| Polls: skipped, safety | | 13712, 351 |
+| Summary | recorded | PASS |
+
+The reads fall to an eighth, as the host model expects.
+
+Seven link losses each: the partner's port set down for 10 s, then up. Both boards' link events were stamped on one host clock.
+
+| | Without the pin | With the pin |
+|---|---|---|
+| Loss reported, mean (min to max) | 1.756 s (1.351 to 2.288) | 1.380 s (1.085 to 1.464) |
+| Link back, mean (max) | 6.119 s (6.511) | 6.046 s (6.556) |
+
+The test compares the two columns:
+
+- **Losses:** with the pin they are reported at least 0.3 s sooner on average. Measured: 0.376 s.
+- **Returns:** with the pin they come within the largest without it plus 0.1 s. Both are met.
+
+Why the difference is about 0.375 s:
+
+- Without the pin, a loss waits for the next poll: up to 1 s, 0.5 s on average.
+- With the pin, it waits for the next 250 ms tick: 0.125 s on average.
+- The spread of the times shrinks the same way.
+
+Why no loss is reported in under a second, with or without the pin:
+
+- Most of that time passes before this board can see the loss at all.
+- The partner's PHY keeps the link up for a while after its port is set down.
+- This PHY then declares a 1000BASE-T link lost only once the partner's signal has stayed away.
+- That time is the same in both columns. The pin removes only the poll's share.
+
+Cable pulls are not in these figures: they need a person at the bench.
+
+Two counters moved during the losses:
+
+- `int_isr_invalid` rose by 3 over the 7 losses with the pin, and stayed still in the idle hour.
+  - Three ISR values were read with bit 7 or 9 set, bits the datasheet gives as always 0.
+  - A poll with such a value does not count as confirming the link, so the next poll reads the PHY in full.
+  - Every loss and return was still reported as above.
+  - Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
+  - On an idle link the counter must stay still, and the summary checks that.
+- `mdio_read_ns_max` rose to about 8.6 to 8.8 ms during the losses, in both columns. On the idle link it was at most 2.6 ms.
+  - It is the longest single PHYIDR2 check read (0052).
+  - The bus is driven by software, so a read's time includes any wait of the reading thread in the middle of it.
+  - No `mdio_check_*` fault rose: the values read were right. A long read is a delay, not a wrong read.
+  - It rises without the pin too, so it does not come from the pin.
