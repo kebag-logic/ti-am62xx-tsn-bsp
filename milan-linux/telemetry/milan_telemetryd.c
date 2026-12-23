@@ -4,10 +4,10 @@
 // milan_telemetryd.c - the board's read-only telemetry exporter.
 //
 // It serves the board's state as a Prometheus page, GET /metrics, on usb0
-// only, to the USB host's Prometheus (docs/telemetry.md). It runs only with
-// DIAG on (S98telemetry), as user telemetry on CPU 0 at SCHED_OTHER, and
-// reads the Milan daemons' shared memory, /proc and /sys without ever
-// waiting for, signalling or changing them.
+// only, to the USB host's Prometheus (README.md beside this file). It runs
+// only with DIAG on (S98telemetry), as user telemetry on CPU 0 at
+// SCHED_OTHER, and reads the Milan daemons' shared memory, /proc and /sys
+// without ever waiting for, signalling or changing them.
 
 #define _GNU_SOURCE
 #include <errno.h>

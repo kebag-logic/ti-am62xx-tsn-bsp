@@ -6,7 +6,7 @@
 //
 // A build first takes one snapshot of each shared-memory block (tm_snap),
 // then runs the collectors in a fixed order. Each collector writes the
-// families of one area of the catalogue (docs/telemetry.md). A source whose
+// families of one area (README.md, "The data path"). A source whose
 // data is stale or absent is marked down and its families are left out, so
 // Prometheus shows a gap and never a flat line.
 //
