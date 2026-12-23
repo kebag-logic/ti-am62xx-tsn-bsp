@@ -309,6 +309,8 @@ Increases apply before the corresponding licence opens. Decreases wait one secon
   no audio; and
   `milan_stream_output0`, STREAM_OUTPUT 0's Milan counters (Milan v1.2 Table
   5.4), which GET_COUNTERS serves ([AECP-STATUS.md](AECP-STATUS.md)).
+* **The media mode** is in the same block: `media_mode` (loops or threads),
+  `media_mode_why` and `media_pto_short` ([media mode](../docs/integrator/media-mode.md)).
 
 **Latency excludes PTO.** USB-packet-to-slot delay is `talker_level_avg` / 48 000, approximately 500 us.
 

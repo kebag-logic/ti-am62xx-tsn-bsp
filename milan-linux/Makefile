@@ -80,9 +80,9 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o usb_missed.o)
+DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -207,6 +207,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
+	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
@@ -278,6 +279,15 @@ check: check-loops
 .PHONY: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
+
+# how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
+$(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_mode.c src/media_mode.c
+check: check-media-mode
+.PHONY: check-media-mode
+check-media-mode: $(O)/test_media_mode
+	$(O)/test_media_mode
 
 # milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
 $(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c

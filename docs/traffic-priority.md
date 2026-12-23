@@ -100,6 +100,8 @@ When a loop stops polling for 2 ms, the NAPI threads on CPU 0 take its queues un
 
 When a start-up check fails, `milan-mediad` logs why to `/var/log/messages` and starts again with its threads, on the same CPUs.
 
+Each start logs the mode in a `media-mode:` line, and `S95avb status` prints it. [Media mode](integrator/media-mode.md) lists the reasons.
+
 - `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
 - The loops stay off until the next `S95avb restart` or boot, which tries them again.
 - `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.

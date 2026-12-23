@@ -6,7 +6,8 @@
 # milan-mediad -Z on an interface whose driver cannot run the loops (veth has no
 # combined-napi flag), and with two of the loops' CPUs the same: each time it
 # starts again without them, in the same process (the
-# pid milan-bridge.sh knows), tells the board once (AVB_LOOPS_HELPER), and ends
+# pid milan-bridge.sh knows), with the reason in its environment (shared-poll,
+# options; src/media_mode.h), tells the board once (AVB_LOOPS_HELPER), and ends
 # on SIGTERM. Without milan-ctrld it waits for the datapath block, short of the
 # threads that need SCHED_FIFO.
 # Runs in a private user and network namespace (unshare -rn).
@@ -50,7 +51,8 @@ ip link set veth1 up
 printf '#!/bin/sh\necho "$*" >> "%s/helper"\ngrep SigBlk /proc/self/status > "%s/blocked"\n' "$TMP" "$TMP" > "$TMP/board"
 chmod +x "$TMP/board"
 
-for rt_cpu in 3 1; do
+for case in 3:shared-poll 1:options; do
+rt_cpu=${case%%:*} why=${case#*:}
 : > "$TMP/log"
 rm -f "$TMP/helper"
 AVB_LOOPS_HELPER="$TMP/board" "$B/milan-mediad" -i veth0 -S 0 -x 3,2 -Z -a "$rt_cpu" -b 2 -A 1 -P 70 \
@@ -61,6 +63,8 @@ wait_log 1 "waiting for milan-ctrld's datapath block"
 [ "$(grep -c "starting again" "$TMP/log")" -eq 1 ] || fail "started again more than once"
 [ "$(cat "/proc/$P/comm")" = milan-mediad ] || fail "comm $(cat "/proc/$P/comm")"
 tr '\0' ' ' < "/proc/$P/cmdline" | grep -q -- ' -Z ' || fail "another command line"
+got=$(tr '\0' '\n' < "/proc/$P/environ" | sed -n 's/^MILAN_MEDIAD_LOOPS_REFUSED=//p')
+[ "$got" = "$why" ] || fail "-a $rt_cpu: started again for '$got', not '$why'"
 [ "$(cat "$TMP/helper")" = "loops-refused $P" ] || fail "the board's helper got: $(cat "$TMP/helper" 2>&1)"
 grep -q '[[:space:]]0*$' "$TMP/blocked" || fail "the board's helper runs with signals blocked: $(cat "$TMP/blocked" 2>&1)"
 kill "$P"
@@ -75,4 +79,5 @@ wait "$P" || rc=$?
 [ "$rc" = 0 ] || fail "stopped while it waited for the datapath block: exit status $rc"
 P=
 done
-echo "PASS loops refused: started again without them in the same process, the board told once, SIGTERM ends it cleanly"
+echo "PASS loops refused: started again without them in the same process and for the reason, the board told once," \
+	"SIGTERM ends it cleanly"
