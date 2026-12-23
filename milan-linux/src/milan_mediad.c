@@ -150,9 +150,6 @@ static volatile sig_atomic_t stop_requested;
 
 // What main does once everything has stopped: nothing more, or the same command line again
 static enum { STAY_STOPPED, START_WITHOUT_LOOPS, START_AGAIN } then;
-// Why the loops did not start: START_WITHOUT_LOOPS puts its name in the new start's environment
-// (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
-static enum media_mode_why refused_why;
 static volatile sig_atomic_t dump_requested;
 
 static void say(int level, const char *fmt, ...)
@@ -900,9 +897,11 @@ static bool loop_answered(struct loop *l)
 {
 	return atomic_load(&l->busy) != LOOP_BUSY_NO;
 }
+// Why the loops did not start: START_WITHOUT_LOOPS puts its name in the new start's environment
+// (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
 static bool loops_refused(enum media_mode_why code, const char *why)
 {
-	refused_why = code;
+	media_mode_refused_set(code);
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
 }
@@ -983,7 +982,7 @@ static int start_again(char **argv)
 	// the PCMs and whatever else a library opened
 	(void)syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC);
 	if (then == START_WITHOUT_LOOPS) {
-		(void)setenv(MEDIA_MODE_REFUSED_ENV, media_mode_why_name(refused_why), 1);
+		(void)setenv(MEDIA_MODE_REFUSED_ENV, media_mode_why_name(media_mode_refused()), 1);
 		tell_board();
 	}
 	execv(self, argv);
@@ -1011,7 +1010,7 @@ static int run(int argc, char **argv)
 		opt.loops = false;
 	}
 	if (opt.loops && !(opt.listener && (opt.talker || opt.crf_out))) {
-		say(LOG_ERR, "-Z: needs the talker and the listener (-r): running without the loops");
+		say(LOG_NOTICE, "-Z: needs the talker and the listener (-r): running without the loops");
 		opt.loops = false;
 		why = MEDIA_WHY_ONE_ROLE;
 	}
@@ -1029,7 +1028,7 @@ static int run(int argc, char **argv)
 			  opt.rx_cpu == opt.playout_cpu || opt.rt_priority < 2)) {
 		say(LOG_ERR, "-Z: needs -x, three different CPUs in -a -b -A, a SCHED_FIFO -P of 2 or more, and no -Y: "
 		    "starting again without the loops");
-		refused_why = MEDIA_WHY_OPTIONS;
+		media_mode_refused_set(MEDIA_WHY_OPTIONS);
 		then = START_WITHOUT_LOOPS;
 		return 0;
 	}
@@ -1479,7 +1478,7 @@ static int run(int argc, char **argv)
 	enum media_mode mode = loops ? MEDIA_MODE_LOOPS : MEDIA_MODE_THREADS;
 	m.mode = (uint8_t)mode;
 	m.mode_why = (uint8_t)why;
-	uint32_t pto_said = 0;
+	uint32_t pto_said = MEDIA_MODE_PTO_NONE;
 	char line[320];
 	int level;
 	if (opt.rtc_cpu >= 0) {

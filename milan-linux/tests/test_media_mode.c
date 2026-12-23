@@ -15,6 +15,13 @@ int main(void)
 	assert(strcmp(media_mode_name(MEDIA_MODE_LOOPS), "loops") == 0);
 	assert(strcmp(media_mode_name(MEDIA_MODE_THREADS), "threads") == 0);
 	assert(strcmp(media_mode_name(MEDIA_MODE_UNSET), "unset") == 0);
+	assert(strcmp(media_mode_name((enum media_mode)3), "unknown") == 0);  // a newer writer's mode
+
+	// the values readers take from the media block: appended to, never renumbered
+	assert(MEDIA_MODE_UNSET == 0 && MEDIA_MODE_LOOPS == 1 && MEDIA_MODE_THREADS == 2);
+	assert(MEDIA_WHY_NONE == 0 && MEDIA_WHY_ONE_ROLE == 1 && MEDIA_WHY_OPTIONS == 2 && MEDIA_WHY_SHARED_POLL == 3 &&
+	       MEDIA_WHY_BIND == 4 && MEDIA_WHY_SOCKET_CHECKS == 5 && MEDIA_WHY_BUSY_MODE == 6 && MEDIA_WHY_EARLIER == 7 &&
+	       MEDIA_WHY_UNKNOWN == 8);
 
 	static const char *const why_names[MEDIA_WHY_COUNT] = {
 		"none",
@@ -102,9 +109,10 @@ int main(void)
 	assert(level == LOG_WARNING);
 	assert(strstr(buf, "why=unknown") != NULL);
 
-	uint32_t said = 0u;
+	// the shortest offset said: UINT32_MAX at the start, the value of no output, which is never short
+	uint32_t said = UINT32_MAX;
 	assert(!media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_LOOPS, 1000000u, &said, &level));
-	assert(said == 0u);
+	assert(said == UINT32_MAX);
 	assert(!media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 2000000u, &said, &level));
 	assert(said == 2000000u);
 	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 1000000u, &said, &level));
@@ -118,8 +126,29 @@ int main(void)
 	assert(level == LOG_NOTICE);
 	assert(strstr(buf, "pto_ns=2000000") != NULL);
 	assert(!media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 2500000u, &said, &level));
-	said = 0u;
+
+	// a start-up offset under 2 ms is said at the first report
+	said = UINT32_MAX;
 	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 1000000u, &said, &level));
+	assert(level == LOG_WARNING);
+
+	// an offset of 0 ns, a value -o and SET_STREAM_INFO take: said once, then from 0 to 1 ms, then back at 2 ms
+	said = UINT32_MAX;
+	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 0u, &said, &level));
+	assert(level == LOG_WARNING);
+	assert(strstr(buf, "pto_ns=0:") != NULL);
+	assert(!media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 0u, &said, &level));
+	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 1000000u, &said, &level));
+	assert(level == LOG_WARNING);
+	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 0u, &said, &level));
+	assert(media_mode_pto_line(buf, sizeof buf, MEDIA_MODE_THREADS, 2000000u, &said, &level));
+	assert(level == LOG_NOTICE);
+	assert(strstr(buf, "pto_ns=2000000") != NULL);
+
+	// the reason a start without the loops carries over its exec
+	assert(media_mode_refused() == MEDIA_WHY_NONE);
+	media_mode_refused_set(MEDIA_WHY_SHARED_POLL);
+	assert(media_mode_refused() == MEDIA_WHY_SHARED_POLL);
 
 	puts("test_media_mode: ok");
 	return 0;
