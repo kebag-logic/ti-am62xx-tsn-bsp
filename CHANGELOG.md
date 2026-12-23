@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.2.0-rc1
+
+Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
+
+### Build
+
+- Two common Buildroot trees hold the logic every BSP shares: the pinned-Buildroot check, the build date, the RPATH hooks and three package fixes ([the common trees](common/README.md)).
+- The AM62x tree loads between them and names the fixes it takes. Every Buildroot call gets the same ordered list and the BSP root, `KL_BSP_ROOT`.
+- The board scripts and recipes read the BSP through `KL_BSP_ROOT`. A caller cannot set the trees or the root.
+- The bundle and card builders check an artifact's name against the commit's version, with no branch.
+
+### Proofs
+
+- `tools/proof` builds two commits with one identity, or one commit twice, and compares every artifact's bytes ([image proofs](docs/developer/image-proofs.md)).
+- It replays one bundle's signing output on the other's payload, and compares Buildroot's per-package options and hooks.
+
 ## 4.2.0-rc0
 
 Integration baseline for 4.2.0, not qualified, not released.
