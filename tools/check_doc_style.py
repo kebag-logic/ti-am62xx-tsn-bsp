@@ -6,7 +6,7 @@ Requirement: kebag-logic/ti-sitara-am65x-bsp#32 restyles the documentation to pa
 checked by a script in tools/ that CI can run. This is that check.
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt
-Usage: python3 tools/check_doc_style.py      (from any directory; the repository root is found from this file)
+Usage: python3 tools/check_doc_style.py [--root DIR]  (from any directory; by default the BSP this file is in)
 
 Exit status: 0 when no paragraph exceeds the limit, 1 when any finding is printed. Each finding is printed as
 "path:line: N words (maximum 30): paragraph"; the last line is a summary.
@@ -21,7 +21,8 @@ not valid UTF-8 is a finding.
 
 import sys
 
-from doc_common import NOT_UTF8, PARSER_VERSION, ROOT, documents, parse, read_markdown, rendered_text, words
+from doc_common import (NOT_UTF8, PARSER_VERSION, ROOT, documents, parse, read_markdown, rendered_text, root_argument,
+                        words)
 
 MAX_WORDS = 30
 
@@ -63,4 +64,4 @@ def main(root=ROOT):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(root_argument(__doc__.splitlines()[0])))

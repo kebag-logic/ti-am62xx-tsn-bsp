@@ -7,7 +7,8 @@ document once with a real CommonMark parser, so both gates read exactly the stru
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt   (markdown-it-py, pinned)
 
-Scope: root *.md files plus every *.md file under docs/ (documents()).
+Scope: root *.md files plus every *.md file under docs/ (documents()), of the checkout --root names, by default
+the BSP this file is in (root_argument()).
 
 Contract: the gates measure what CommonMark renders, plus GitHub's table extension.
 - A link is a rendered link or image (link_open href, image src), a reference definition, or an href/src
@@ -17,6 +18,7 @@ Contract: the gates measure what CommonMark renders, plus GitHub's table extensi
 - Anything CommonMark does not render as a link or a paragraph is out of scope.
 """
 
+import argparse
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -27,7 +29,7 @@ try:
 except ImportError:  # fail closed with the setup command, not a traceback
     raise SystemExit("markdown-it-py is missing: python3 -m pip install --require-hashes -r tools/requirements.txt")
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]  # the default --root
 
 # Finding for a document that cannot be decoded.
 NOT_UTF8 = "not valid UTF-8"
@@ -42,6 +44,13 @@ LETTERS = r"[^\W_]+"
 WORD = re.compile(rf"{LETTERS}(?:['’]{LETTERS})?(?:-{LETTERS})*")
 # A bare URL, which is an address to follow rather than prose, so its parts are not words.
 URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S*")
+
+
+def root_argument(description, argv=None):
+    """The checkout a gate reads: --root DIR, by default the BSP this file is in."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--root", type=Path, default=ROOT, help="the checkout (default: this BSP)")
+    return parser.parse_args(argv).root.resolve()
 
 
 def documents(root=ROOT):

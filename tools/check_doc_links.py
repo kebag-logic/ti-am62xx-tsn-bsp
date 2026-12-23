@@ -6,7 +6,7 @@ Requirement: kebag-logic/ti-sitara-am65x-bsp#32 moves the documentation under do
 link to work, checked by a script in tools/ that CI can run. This is that check.
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt
-Usage: python3 tools/check_doc_links.py      (from any directory; the repository root is found from this file)
+Usage: python3 tools/check_doc_links.py [--root DIR]  (from any directory; by default the BSP this file is in)
 
 Exit status: 0 when every checked link resolves, 1 when any finding is printed. Each finding is printed as
 "path:line: reason"; the last line is a summary.
@@ -31,8 +31,8 @@ import sys
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
-from doc_common import (NOT_UTF8, PARSER_VERSION, ROOT, documents, html_sites, inline_children, parse,
-                        read_markdown, rendered_text)
+from doc_common import (NOT_UTF8, PARSER_VERSION, ROOT, documents, html_sites, inline_children, parse, read_markdown,
+                        rendered_text, root_argument)
 
 # Raw HTML attributes that hold a link target, and those that name an anchor.
 LINK_ATTRIBUTES = ("href", "src")
@@ -208,4 +208,4 @@ def main(root=ROOT):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(root_argument(__doc__.splitlines()[0])))

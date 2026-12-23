@@ -9,7 +9,7 @@ one. This gate keeps that promise in both directions:
 - every listed placeholder appears, as a whole word, in the code of some other document.
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt
-Usage: python3 tools/check_doc_placeholders.py      (from any directory)
+Usage: python3 tools/check_doc_placeholders.py [--root DIR]  (from any directory; by default the BSP this file is in)
 
 Exit status: 0 without findings, 1 when any finding is printed as "path:line: message"; the last line is a summary.
 
@@ -23,7 +23,7 @@ spans and blocks of any other language.
 import re
 import sys
 
-from doc_common import NOT_UTF8, PARSER_VERSION, ROOT, documents, inline_children, parse, read_markdown
+from doc_common import NOT_UTF8, PARSER_VERSION, ROOT, documents, inline_children, parse, read_markdown, root_argument
 
 TABLE = "docs/README.md"
 TABLE_HEADING = "## Placeholders"
@@ -142,4 +142,4 @@ def main(root=ROOT):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(root_argument(__doc__.splitlines()[0])))
