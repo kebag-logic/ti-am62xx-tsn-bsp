@@ -1,5 +1,7 @@
 # Owner invariants and where they are enforced
 
+**Level: Developer**
+
 Each rule below holds in every release image.
 
 The table names the enforcing file and the check.
@@ -34,10 +36,11 @@ The kernel holds the port closed after every open.
 |---|---|---|
 | Place NAPI threads on their CPUs | `avb-irq.sh napi` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
 | Verify queues, shaper and PHY policy | `avb-shaper.sh verify`, `avb-link.sh check` | [`check_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L102) |
+| PHY not attached yet | `avb-link.sh check` returns `PENDING`: the port is admitted, and a verifier checks the PHY policy once it attaches | [`verify_later`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb) |
 | Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L149) |
 | On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L80) |
 
-A refused admission never leaves the port open.
+A refused admission never leaves the port open. `PENDING` is not a failed check: a later violation found by the verifier takes the port down too.
 
 ## CPU plan
 

@@ -1,5 +1,7 @@
 # Porting the bridge to TI SK-AM62B-P1
 
+**Level: Developer**
+
 > **Partly validated on SK-AM62B-P1 hardware.** On 12-12 the owner booted the bridge tree on the board: the RGMII2 PHY, SW5, the `kl:identify` LED and the USB gadget work.
 >
 > SW5 was then read as an identify key. It is now the power button only.
@@ -12,7 +14,9 @@ Most of the port is device tree and configuration.
 
 ![Porting map, PocketBeagle 2 to SK-AM62B-P1](../diagrams/porting-map.svg)
 
-*Figure 1. Red must change, orange is a choice, green stays.*
+*Figure 1. Red must change, green stays.*
+
+The SK card uses CPSW port 2 with the PHY at address 1 and boots from microSD. The other port and the eMMC stay unused.
 
 ## The two boards
 
@@ -31,7 +35,7 @@ Most of the port is device tree and configuration.
 | Power | not documented here | USB Type-C input, 5 V to 15 V | [SPRUJ40F](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) 2.1.1.3 |
 | Reset | not documented here | RESETSTATz resets main-domain peripherals | [SPRUJ40F](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) 2.1.6.2 |
 | Boot media | microSD | microSD, 32 GB eMMC, OSPI; DIP switches select | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf); [SPRUJ40F](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) 2.1.6.11.3, 2.1.6.16.2 |
-| Console | `ttyS3` on header pins | `ttyS2` on the XDS110 USB port | [PB2 defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig#L34); [SK post-build](../../br2-external/board/ti-sk-am62b/post-build.sh) (the SK's `inittab`) |
+| Console | `ttyS3` on header pins | `ttyS2` on the micro-USB port J15, its first serial port | [PB2 defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig#L34); [SK post-build](../../br2-external/board/ti-sk-am62b/post-build.sh) (the SK's `inittab`) |
 | Ethernet pin mux | RGMII2 on header pins | on-board RGMII pins in the upstream tree | [ethcap tree](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts); [upstream SK tree](https://github.com/torvalds/linux/blob/v7.3/arch/arm64/boot/dts/ti/k3-am62x-sk-common.dtsi#L219) |
 
 The upstream SK tree also serves SK-AM62B-P1 in this BSP.
@@ -98,7 +102,7 @@ The SK needs no kernel option the PocketBeagle 2's configuration lacks. Its code
 
 [`board-detect.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/board-detect.sh) runs first in `rcS`. It reads `/proc/device-tree/compatible`.
 
-On `ti,am625-sk` it bind-mounts each file under `/usr/share/board/sk-am62b/` over the same path. The root file system stays read-only.
+On `ti,am625-sk` it bind-mounts each file under `/usr/share/board/sk-am62b/` over the same path. This happens early, while the root is still read-only; boot health later requires a writable root.
 
 Anything else is a PocketBeagle 2: nothing is mounted, so its `/etc` is exactly the image's. The board name goes to `/run/board`.
 
@@ -128,7 +132,7 @@ The SK boots exactly as the PocketBeagle 2 does: [boot path and A/B slots](image
 | U-Boot environment | redundant, mmc 1 at 0x80000 and 0xC0000 | the same ([`pb2-ab-env.sh`](../../res/uboot/pb2-ab-env.sh) `sk`) |
 | Factory environment | [`factory-env.txt`](../../res/sdcard/factory-env.txt) | [`sk-factory-env.txt`](../../res/sdcard/sk-factory-env.txt) |
 | Autoboot | `bootdelay=0`: no wait | the same. Cards made before 4.0.4 have `bootdelay=2`; `S99bootgood` sets it to 0 once a slot is marked good (`UBOOT_ENV_MIGRATE`, SK board data). Only an exact 2 is changed: any other value stays, but a 2 set by hand cannot be told from the factory's and becomes 0 too (set 3 to keep a wait). A failed read, or an empty one (not stored), is logged and nothing is written; a write counts as done only when it reads back 0, else it is logged as unconfirmed; both are tried again at the next good boot |
-| Into the U-Boot prompt | a SPACE waiting on the console at reset (`AUTOBOOT_KEYED`) | any key waiting on the XDS110 console at reset: hold one, or send it repeatedly, while the board resets |
+| Into the U-Boot prompt | a SPACE waiting on the console at reset (`AUTOBOOT_KEYED`) | any key waiting on the J15 console at reset: hold one, or send it repeatedly, while the board resets |
 | `bootmeths` | `script extlinux efi pxe` | the same |
 | `boot.scr` | FIT, [`pb2-mkscr.sh`](../../res/ab/pb2-mkscr.sh) | the same wrapper |
 | Bootchooser | `BOOT_ORDER="A B"`, three attempts each | the same |

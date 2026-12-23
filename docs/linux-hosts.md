@@ -1,12 +1,85 @@
-# Linux hosts
+# Linux PC
+
+**Level: Entry**
+
+The board shows up on Linux as two USB devices: a sound card and a network link. Check both now, then make the network link permanent with the host kit.
+
+```mermaid
+flowchart LR
+    USB[One USB cable] --> Sound[Sound card: ALSA playback and capture]
+    USB --> Net[Network link: cdc_ncm]
+    Net --> Kit{Host kit installed}
+    Kit -->|Yes| Stable[Interface bosphorus, IPv6 link-local, stable]
+    Kit -->|No| Drop[Link-local address can vanish after minutes]
+    Stable --> App[Controller and ssh]
+```
+
+*Sound needs no setup. The network link needs the kit to stay up.*
+
+## Check the USB link now
+
+Plug in the board and wait for it to boot. On the **PC**:
+
+```sh
+lsusb -d 1d6b:0104
+aplay -l
+arecord -l
+cat /proc/asound/card*/stream0
+```
+
+`lsusb` prints one line for the board. `aplay -l` and `arecord -l` each list one card from it. The bridge's `stream0` shows 32 channels at 48000 Hz, both ways.
+
+Then list the network interfaces. A new one appears when the board is plugged in, driven by `cdc_ncm`.
+
+```sh
+ip -br link
+```
+
+> **To be verified on hardware:** the ALSA card name the bridge gets, and a tested Linux audio application for channels 1 and 2 of 32.
+
+## Log in over USB
+
+The USB link has no IPv4 address. The board answers on its IPv6 link-local address, which `check.sh` from this repository finds without installing anything.
+
+Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it. In its folder, on the **PC**:
+
+```sh
+sh host/linux/check.sh --ping
+```
+
+It prints a line `board's address:  fe80::...%IFACE` and whether the ping got a reply. Use that whole address, with its `%` part, as `USB0_ADDRESS`:
+
+```sh
+ssh root@USB0_ADDRESS
+```
+
+Until the host kit below is installed, NetworkManager can remove the link-local address after a few minutes. Log in again after installing the kit if that happens.
+
+## The controller on Linux
+
+A controller lists the entities and connects their streams. Hive's [releases page](https://github.com/christophe-calmejane/Hive/releases) has installers for Windows and macOS only. On Linux, build Hive from source.
+
+Hive's README lists the [build steps](https://github.com/christophe-calmejane/Hive#compilation): CMake, Qt 6, and its `gen_cmake.sh` script, then `cmake --build .`. The build makes a program file named `Hive`.
+
+Hive sends raw Ethernet frames. Its README's [Linux runtime steps](https://github.com/christophe-calmejane/Hive#linux-runtime-specificities) give it that right once, with the path to your build:
+
+```sh
+sudo setcap cap_net_raw+ep path/to/Hive
+```
+
+Select the board's USB network interface in the controller, `bosphorus` once the kit below is installed. Then go on to [First sound](entry/first-sound.md).
+
+> **To be verified on hardware:** a Hive build from source on Linux, its version, and the `setcap` step for it.
+
+## Make the link permanent: the host kit
 
 The board's USB network is CDC-NCM. Linux binds the in-box `cdc_ncm` driver.
 
-Without the kit, a NetworkManager computer handles it like a wired port, and ping to the board stops after a few minutes (troubleshooting, cause 1).
+Without the kit, NetworkManager treats the board like a wired port. It asks DHCP, gets no answer, and drops the link-local address after a few minutes (troubleshooting, cause 1).
 
-The kit is in `host/linux/`. It changes nothing on the board.
+The kit is in `host/linux/` of a checkout of this repository. It changes nothing on the board.
 
-## The host kit
+### The kit's files
 
 | File | Installed as | Does |
 |---|---|---|
@@ -20,9 +93,13 @@ Only a USB device with vendor `1d6b`, product `0104` and manufacturer `Kebag-Log
 
 Profiles are tied to the verified board (by its MAC or `BOSPHORUS_USB`), never by name, so an interface merely named `bosphorus` is not configured. Other adapters keep their existing handling.
 
-## Install
+### Install
 
-Run from a checkout of this repository, with the board plugged in: `install.sh` enrols every board plugged in at install time.
+Run it from a checkout of this repository or the release's "Source code" archive, with the board plugged in. `install.sh` enrols every board plugged in at install time.
+
+Both scripts can say to unplug and replug the board. Ignore that on a PB2: its USB cable is its power. Restart it instead, as in [Restart, do not unplug](#restart-do-not-unplug).
+
+Issue [#138](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/138) tracks the scripts' wording.
 
 ```sh
 sudo host/linux/install.sh
@@ -34,9 +111,23 @@ Enrolment warns when the computer changed the board's MAC (a cloned or random ad
 
 Until then, NetworkManager's automatic profile serves it, link-local only: IPv6 and also IPv4 (`169.254.x.x`). The enrolled profile gives IPv6 only.
 
-Then unplug and replug the board's USB cable, or reboot the board. The interface comes back as `bosphorus`.
+Then restart the board as below. The interface comes back as `bosphorus`.
 
-Then run `host/linux/check.sh`; add `--ping` to send one echo request.
+### Restart, do not unplug
+
+Stop playback first: the restart stops sound. On the **board**, then on the **PC**:
+
+```sh
+reboot
+```
+
+```sh
+host/linux/check.sh --ping
+```
+
+`check.sh` prints the new interface name and the board's address. Put that name after the `%` in your ssh alias, as `%%bosphorus`, then log in again.
+
+To take the board away, run `poweroff` on the board first and wait a few seconds before you unplug it.
 
 Several boards: the generic name fits one board; a second board keeps its kernel name. Each `--board` line takes that board's own serial, which `check.sh` prints:
 
@@ -45,13 +136,13 @@ sudo host/linux/install.sh --board bosphorus-a USB_SERIAL
 sudo host/linux/install.sh --board bosphorus-b USB_SERIAL
 ```
 
-Names are `bosphorus-` plus 1 to 5 lowercase letters or digits. Replug the board after naming it. `USB_SERIAL` is a placeholder; see [README placeholders](README.md#placeholders).
+Names are `bosphorus-` plus 1 to 5 lowercase letters or digits. Restart the board after naming it, as above. `USB_SERIAL` is a placeholder; see [README placeholders](README.md#placeholders).
 
 Remove: `sudo host/linux/install.sh --uninstall`
 
 It removes only the profiles enrolment wrote, recognised by file name and uuid. Hand-made profiles stay, even with a similar name.
 
-## Which profile is active
+### Which profile is active
 
 NetworkManager picks one profile per device. Check which one:
 
@@ -66,11 +157,13 @@ On systemd-networkd, `networkctl status bosphorus` shows the `.network` file in 
 
 ## The board's address
 
-- The board's USB MAC ends in `:00`, the computer's in `:01`. Both derive from the SoC identifier and survive updates.
-- The board's link-local address is a modified EUI-64 of its MAC: `fe80::xxxx:xxff:fexx:xx00`; the computer's is `fe80::xxxx:xxff:fexx:xx01`.
-- `check.sh` prints the board's address, inferred from the default MAC pair; an owner can set the MACs apart.
-- Confirm with `ip -6 neigh show dev bosphorus` after a ping, or on the board `ip -6 addr show dev usb0`.
-- Only the board's `usb0` IPv6 link-local address answers over USB; its `eth0` link-local address appears on the USB link (the relay copies `eth0` traffic) but never answers there.
+The board's USB MAC ends in `:00`, the computer's in `:01`. Both come from the SoC's identifier and survive updates.
+
+Each link-local address is built from its MAC: `fe80::xxxx:xxff:fexx:xx00` for the board, `fe80::xxxx:xxff:fexx:xx01` for the computer. `check.sh` works the board's out from this default pair; an owner can set other MACs.
+
+To confirm it, run `ip -6 neigh show dev bosphorus` after a ping, or `ip -6 addr show dev usb0` on the board.
+
+Only the board's `usb0` address answers over USB. Its `eth0` link-local address also shows on the USB link, as the relay copies `eth0` traffic, but never answers there.
 
 A link-local address needs the interface:
 
@@ -110,9 +203,7 @@ nmcli device status
 journalctl -u NetworkManager -b | grep -E 'bosphorus|ip-config-unavailable'
 ```
 
-No `fe80::` address on the interface means this cause. Fix: the kit.
-
-The fixes are host-side; a 10-minute idle ping and reconnect measurements on boards are still pending.
+No `fe80::` address on the interface means this cause. Fix: the kit. The fixes are host-side; a 10-minute idle ping and reconnect measurements on boards are still pending.
 
 ### 2. A new interface after each board reboot
 
@@ -180,11 +271,11 @@ On the board, read-only:
 ```sh
 cat /sys/class/net/usb0/ifindex
 ip -6 addr show dev usb0
-logread | grep control-relay
+grep control-relay /var/log/messages
 ```
 
-Expect one "attached to it again" line per USB reconnect.
+After the board's `usb0` dropped or was made again, expect a line `usb0 back (...): the relay attached to it again`. Without such a drop there is none.
 
 ## Other computers
 
-Windows 10 and 11: see the Windows notes, coming.
+Windows 10 and 11: see [Windows PC](windows-hosts.md).

@@ -1,5 +1,7 @@
 # Build and deploy one piece
 
+**Level: Developer**
+
 Use a development checkout. Run commands from its root. Start with one change, then run its build and deploy targets together.
 
 ```sh
@@ -96,6 +98,10 @@ After a build that stopped, or a change to any of these files, run `dev-kernel` 
 Boot selection and loader environment stay unchanged. A reboot alone need not select the spare. Use an existing bench boot selection procedure with console recovery available.
 
 From the original slot run `make rollback-slot BOARD=pb2 HOST=target` or substitute `sk`. Restore before staging again.
+
+`rollback-slot` restores the saved files on the spare slot only. It never changes the boot order and cannot bring back an earlier release.
+
+A boot loader failure may need the card flashed again ([Recover](../entry/recover.md)).
 
 ### Interrupted staging or rollback
 

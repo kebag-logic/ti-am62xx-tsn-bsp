@@ -1,5 +1,7 @@
 # Developer guide
 
+**Level: Developer**
+
 [Build and deploy one piece](build-one-piece.md) or [simulate audio on a host](simulation.md).
 
 | Page | Read it to |
@@ -31,6 +33,6 @@ Each fixed defect has a page under [findings](../findings/README.md).
 | [Runtime diagnostics](../runtime-diagnostics.md) |
 | [USB discontinuity diagnostics](../media-diagnostics.md) |
 | [Integrator guide](../integrator/README.md) |
-| [Manager guide](../manager/README.md) |
+| [Live numbers](../manager/live-numbers.md) |
 | [milan-linux README](../../milan-linux/README.md) |
 | [Validation kit README](../../validation/pb2-tsn/README.md) |

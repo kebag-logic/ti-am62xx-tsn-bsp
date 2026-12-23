@@ -1,5 +1,7 @@
 # Debug audio
 
+**Level: Developer**
+
 Start on the board with a known signal playing. Take two snapshots a few seconds apart. Compare counters within one boot and daemon lifetime.
 
 **Use only `cat` for ALSA snapshots. Never poll `amixer` or other ALSA controls on a live board.**

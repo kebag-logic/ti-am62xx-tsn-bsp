@@ -1,5 +1,7 @@
 # The board's live numbers
 
+**Level: Medium**
+
 Six numbers tell you if a board is healthy.
 
 Commands run on the board, logged in as root.
@@ -9,7 +11,7 @@ Commands run on the board, logged in as root.
 | Number | One-line meaning | Where to read | Normal | Bad means | Call |
 |---|---|---|---|---|---|
 | Entity visible time | seconds from power-on until a controller app lists the board | controller app and a stopwatch | under 20 s; 10.6 s median in release tests | over 20 s or never: boot or cabling problem | integrator, then network administrator |
-| gPTP lock | `1` when the board's clock follows the network clock | `milan-dp -g`, field `locked` | `1` about 14 s after the link comes up | `0` for minutes: no usable grandmaster | network administrator |
+| gPTP lock | `1` when the board's clock follows the network clock | `milan-dp -g`, field `locked` | with `port_state=SLAVE`: `1` about 14 s after the link comes up. With `MASTER` the board is the grandmaster and `locked` stays `0` | `0` for minutes as `SLAVE`: no usable grandmaster | network administrator |
 | Time error | distance to the grandmaster's clock, in ns | `milan-dp -g`, field `time_error_ns` | between -100 and 100 | hundreds, steadily | developer |
 | Audio health | stream counters that should stay still | `milan-dp`, fields below | counts do not grow | a count grows during playback | developer |
 | CPU load | how busy the four processor cores are | `htop` | 65 to 67 % mean in the release load test | near 100 % for minutes | developer |
@@ -46,9 +48,7 @@ announce_timeouts=0
 | `time_error_ns` | the current distance, signed | 23 ns: good |
 | `sync_timeouts`, `announce_timeouts` | missed time messages | `0`: good |
 
-After every grandmaster change, `locked` drops to `0` first.
-
-It returns to `1` once the clock settles.
+After every grandmaster change, `locked` drops to `0` first. It returns to `1` once the clock settles, when the board follows another grandmaster.
 
 See [finding 5](../findings/05-lock-across-gm-change.md).
 
@@ -70,7 +70,7 @@ usb_out_missed=0
 
 | Field | Meaning | Normal |
 |---|---|---|
-| `listener_locked`, `talker_locked`, `crf_locked` | the stream follows its media clock | `1` while streaming |
+| `listener_locked`, `talker_locked`, `crf_locked` | the stream follows its media clock | `1` on a stream that runs; an idle one is not a fault |
 | `listener_seq_mismatch` | packets missing or out of order | does not grow |
 | `listener_stream_interrupted` | the incoming stream paused | does not grow |
 | `listener_underruns`, `talker_underruns` | audio arrived too late to play | does not grow |
@@ -79,6 +79,10 @@ usb_out_missed=0
 | `talker_late`, `talker_late_worst_ns` | with diagnostics on: slots sent over 50 us late, and the worst delay since start, in ns | does not grow; worst under 50 000 |
 
 Streams 1 to 3 use `listener1_`, `listener2_`, `listener3_` prefixes.
+
+Check only the directions that stream. A playback-only setup has idle listeners, and an all-ones reading is not expected then.
+
+A lost AAF clock source keeps the clock reported locked for 5 s. A lost CRF source does not: the host test reads it unlocked after 0.7 s.
 
 Read the numbers twice, a minute apart.
 

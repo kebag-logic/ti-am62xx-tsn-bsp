@@ -1,5 +1,7 @@
 # Findings
 
+**Level: Developer**
+
 One page per lesson learned. Each page has the same sections.
 
 ## Index

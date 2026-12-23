@@ -1,5 +1,7 @@
 # Reading the Milan counters
 
+**Level: Medium**
+
 Every Milan device keeps standard counters.
 
 A controller app reads them with the GET_COUNTERS command.
@@ -32,7 +34,9 @@ With the internal clock source the domain is always locked, the device making th
 
 Switching to a stream's clock that is already locked adds nothing. Switching to one not yet locked adds one `UNLOCKED`, then one `LOCKED` when it locks.
 
-A clock-source stream that is disconnected for less than 5 s adds nothing: the clock holds over. Longer, it adds one `UNLOCKED`, and one `LOCKED` when it is back.
+An AAF clock-source stream that is disconnected for less than 5 s adds nothing: the clock holds over. Longer, it adds one `UNLOCKED`, and one `LOCKED` when it is back.
+
+A CRF clock source has no such holdover: the host test reads it unlocked 0.7 s after the loss. The audio inputs' lock counts can stay unchanged.
 
 ## Stream inputs
 

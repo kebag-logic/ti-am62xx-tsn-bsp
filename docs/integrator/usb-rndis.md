@@ -1,5 +1,7 @@
 # USB network on Windows: RNDIS
 
+**Level: Medium**
+
 The board's USB network link, usb0, is NCM by default. Windows takes NCM with Microsoft's in-box UsbNcm driver, Linux and macOS with their own.
 
 RNDIS is the fallback for a Windows 10 or 11 host whose NCM adapter does not work. The owner selects it on the board; the host installs nothing.
