@@ -47,13 +47,14 @@ On the **PC**, with the `ssh bosphorus` [shortcut](../entry/first-boot.md#a-shor
 
 ```sh
 ssh bosphorus milan-dp > before.txt
-ssh bosphorus milan-dp -g >> before.txt
-ssh bosphorus cat /data/etc/avb/local.env > local.env.before
+ssh bosphorus milan-dp -g > before-clock.txt
 ```
+
+The two lines work in a Linux or macOS terminal and in PowerShell. Open both files: a failed `ssh` leaves a file empty, and then you have no baseline.
 
 `milan-dp` prints the stream, map and clock numbers, `milan-dp -g` the network clock's. [Live numbers](../manager/live-numbers.md) explains them.
 
-A board without `local.env` makes the last command fail: then there is nothing to restore.
+A change to `local.env` keeps its own copy on the board: [Settings files](settings.md#change-one-value) saves it as `local.env.orig` before the first edit.
 
 ## What lasts, and when it acts
 
@@ -62,8 +63,8 @@ Settings live in two places: in a slot, which an update replaces, and on `/data`
 | Kind of change | Saved in | Acts | Undo |
 |---|---|---|---|
 | A controller command: a map, a name, a binding, a clock source | the controller journal on `/data` | at once; a name reaches USB at the next boot | the reverse command |
-| A line in `local.env` | `/data/etc/avb/local.env` | at the next boot, in both slots | restore the saved copy, then reboot |
-| The USB network function | `/data/etc/avb/usb-net.env` | at the next boot | remove the file, then reboot |
+| A line in `local.env` | `/data/etc/avb/local.env` | at the next boot, in both slots | `env_undo`, then reboot |
+| The USB network function | `/data/etc/avb/usb-net.env` | at the next boot | put back the earlier file, or remove it, then reboot |
 | The diagnostics mode | `/data/etc/avb/diag.env` | at the next boot | `avb-diag off`, then reboot |
 | SSH keys, network setup, hostname | `/data/etc/ssh`, `/data/etc/network`, `/data/etc/hostname` | keys at the next login; the others at the next boot | [Owner provisioning](../owner-provisioning.md) |
 
@@ -71,7 +72,13 @@ A file on `/data` outlives every update. A wrong value there follows the board i
 
 ## If the board does not come back
 
-Keep a second way in before a change: the Ethernet link or the [serial console](../entry/first-boot.md#1-connect-the-board). A change to the USB side can take the USB link away.
+Keep a second way in before a change. Which one counts depends on what you change:
+
+| You change | Can stop | Dependable second way in |
+|---|---|---|
+| `local.env` or `usb-net.env` | Ethernet, the AVB stack and the USB link together | the [serial console](../entry/first-boot.md#1-connect-the-board), or the card on a Linux PC |
+| the network setup on `/data` | Ethernet | the USB link or the serial console |
+| a controller setting | sound, never a login | Ethernet or USB |
 
 If no way in works, take the card out and fix the file on a Linux PC: [Settings files](settings.md#fix-a-file-from-another-pc).
 

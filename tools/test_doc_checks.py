@@ -598,6 +598,9 @@ case "$*" in
     [ -f "$MOCK/list_fail" ] && exit 1
     [ -f "$MOCK/list_empty" ] && exit 0
     echo "$CARD "; echo "${CARD}1 $(cat "$MOCK/mounted" 2>/dev/null)" ;;
+*type,label,fstype*)
+    [ -f "$MOCK/nopart" ] && exit 32
+    cat "$MOCK/part4" 2>/dev/null || echo "part data ext4" ;;
 *mountpoint*)
     [ -f "$MOCK/recheck_fail" ] && exit 1
     echo; cat "$MOCK/mounted" "$MOCK/sticky" 2>/dev/null; exit 0 ;;
@@ -611,7 +614,24 @@ exec "$@"
 MOCK_UMOUNT = """#!/bin/sh
 echo "umount $*" >> "$MOCK/calls"
 [ -f "$MOCK/umount_fail" ] && exit 32
+for last; do :; done
+if [ -f "$MOCK/mnt" ] && [ "$last" = "$(cat "$MOCK/mnt")" ]; then
+    rm -rf "$MOCK/datafs" && cp -a "$last" "$MOCK/datafs" && find "$last" -mindepth 1 -delete && rm -f "$MOCK/mnt"
+    exit
+fi
 rm -f "$MOCK/mounted"
+"""
+MOCK_MOUNT = """#!/bin/sh
+# mount -t ext4 -- PART DIR: copies $MOCK/datafs into DIR, which umount copies back.
+echo "mount $*" >> "$MOCK/calls"
+[ -f "$MOCK/mount_fail" ] && exit 32
+for last; do :; done
+cp -a "$MOCK/datafs/." "$last/" && echo "$last" > "$MOCK/mnt"
+"""
+MOCK_MOUNTPOINT = """#!/bin/sh
+# mountpoint -q -- DIR
+for last; do :; done
+[ -f "$MOCK/mnt" ] && [ "$last" = "$(cat "$MOCK/mnt")" ]
 """
 
 
@@ -764,6 +784,171 @@ class DiskHelperChecks(unittest.TestCase):
         self.assertStopped(f"backup_card {self.card} copy.img", "copy.img already exists")
         self.state(size=str(self.SIZE))
         self.assertStopped(f"flash_card copy.img {self.card}", "holds")
+
+
+def sh_block(page, marker):
+    """The first sh code block of a documentation page that contains marker."""
+    for block in re.findall(r"^```sh\n(.*?)^```", (REPO / "docs" / page).read_text(), re.S | re.M):
+        if marker in block:
+            return block
+    raise AssertionError(f"no sh block with {marker} in {page}")
+
+
+@unittest.skipUnless(shutil.which("sh"), "needs sh")
+class BoardEnvChecks(unittest.TestCase):
+    """env_set and env_undo of docs/medium/settings.md on a copy of /data, with the image's own
+    bridge-provision.sh as the identity check. A refused change must leave local.env byte for byte."""
+
+    PROVISION = REPO / "br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/bridge-provision.sh"
+    START = ("TDM8_SERIAL='0123456789ABCDEF-a1b2c3d4e5f6'\nTDM8_ECM_DEV_ADDR='02:11:22:33:44:00'\n"
+             "TDM8_ECM_HOST_ADDR='02:11:22:33:44:01'\nTDM8_USB0_IP=''\nAVB_JOURNAL='journal-soc-a1b2.bin'\n")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.env = self.tmp / "data/etc/avb/local.env"
+        self.env.parent.mkdir(parents=True)
+        self.env.write_text(self.START)
+        block = sh_block("medium/settings.md", "env_set()")
+        self.assertIn("/data/etc/avb/local.env", block)
+        self.assertIn("/usr/sbin/bridge-provision.sh", block)
+        (self.tmp / "helpers.sh").write_text(block.replace("/data/etc/avb/local.env", str(self.env)).replace(
+            "/usr/sbin/bridge-provision.sh", str(self.PROVISION)))
+
+    def run_sh(self, command):
+        env = dict(os.environ, ROOT=str(self.tmp))
+        done = subprocess.run(["sh", "-c", f". ./helpers.sh; {command}"], cwd=self.tmp, env=env,
+                              capture_output=True, text=True, timeout=60)
+        return done.stdout
+
+    def value(self, name):
+        done = subprocess.run(["sh", "-euc", f'. "$1"; printf %s "${name}"', "sh", str(self.env)],
+                              capture_output=True, text=True, check=True)
+        return done.stdout
+
+    def assertRefused(self, command, reason):
+        before = self.env.read_bytes()
+        out = self.run_sh(command)
+        self.assertIn(f"STOP: {reason}", out)
+        self.assertNotIn("SET OK", out)
+        self.assertEqual(self.env.read_bytes(), before)
+
+    def test_set_replace_and_undo(self):
+        self.assertIn("SET OK", self.run_sh("env_set TDM8_REQ_NUMBER=6"))
+        self.assertEqual(self.value("TDM8_REQ_NUMBER"), "6")
+        self.assertIn("SET OK", self.run_sh("env_set TDM8_REQ_NUMBER=4"))
+        self.assertEqual(self.env.read_text().count("TDM8_REQ_NUMBER="), 1)
+        self.assertEqual(self.value("TDM8_REQ_NUMBER"), "4")
+        self.assertEqual((self.tmp / "data/etc/avb/local.env.orig").read_text(), self.START)
+        self.assertIn("UNDO OK", self.run_sh("env_undo"))
+        self.assertEqual(self.env.read_text(), self.START)
+        self.assertFalse((self.tmp / "data/etc/avb/local.env.orig").exists())
+
+    def test_existing_value_is_replaced(self):
+        self.assertIn("SET OK", self.run_sh("env_set TDM8_USB0_IP=10.9.8.7/24"))
+        self.assertEqual(self.env.read_text().count("TDM8_USB0_IP="), 1)
+        self.assertEqual(self.value("TDM8_USB0_IP"), "10.9.8.7/24")
+
+    def test_missing_file(self):
+        self.env.unlink()
+        out = self.run_sh("env_set TDM8_REQ_NUMBER=6")
+        self.assertIn("STOP: ", out)
+        self.assertFalse(self.env.exists())
+
+    def test_file_that_does_not_run(self):
+        self.env.write_text(self.START + "B=$NOT_SET\n")
+        self.assertRefused("env_set TDM8_REQ_NUMBER=6", "the new file does not run")
+
+    def test_identity_check_refuses(self):
+        self.assertRefused("env_set 'TDM8_USB0_IP=a b'", "the identity check refused it")
+        self.assertRefused("env_set 'TDM8_SERIAL=x;y'", "the identity check refused it")
+
+    def test_quote_refused(self):
+        self.assertRefused("env_set \"NTP_SERVERS=it's\"", "the value has a quote")
+
+    def test_name_value_form(self):
+        self.assertRefused("env_set TDM8_REQ_NUMBER 6", "write NAME=VALUE")
+
+    def test_undo_without_a_saved_copy(self):
+        self.assertRefused("env_undo", "no ")
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("cmp"), "needs bash and cmp")
+class DataRepairChecks(unittest.TestCase):
+    """data_mount, data_restore, data_remove and data_umount of docs/medium/settings.md on a mock card.
+    Every fault must STOP and leave the card's files as they were."""
+
+    SIZE = DiskHelperChecks.SIZE
+    state = DiskHelperChecks.state
+    run_helpers = DiskHelperChecks.run_helpers
+
+    def setUp(self):
+        DiskHelperChecks.setUp(self)
+        for name, text in (("mount", MOCK_MOUNT), ("mountpoint", MOCK_MOUNTPOINT)):
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        with (self.tmp / "helpers.sh").open("a") as helpers:
+            helpers.write(bash_block("medium/settings.md", "data_mount()"))
+        self.fs = self.mock / "datafs" / "etc/avb"
+        self.fs.mkdir(parents=True)
+        (self.fs / "local.env").write_text("TDM8_REQ_NUMBER='6'\nB=$BROKEN\n")
+        (self.fs / "local.env.orig").write_text("TDM8_REQ_NUMBER='8'\n")
+        (self.fs / "usb-net.env").write_text("TDM8_NET_FUNCTION=rndsi\n")
+
+    def files(self):
+        return {p.name: p.read_text() for p in self.fs.iterdir()}
+
+    def repair(self, *steps):
+        return self.run_helpers("{ data_mount $CARD && " + " && ".join(steps + ("data_umount; }",)))
+
+    def assertUntouched(self, out, reason):
+        before = {"local.env": "TDM8_REQ_NUMBER='6'\nB=$BROKEN\n", "local.env.orig": "TDM8_REQ_NUMBER='8'\n",
+                  "usb-net.env": "TDM8_NET_FUNCTION=rndsi\n"}
+        stops = [line for line in out.splitlines() if line.startswith("STOP: ")]
+        self.assertTrue(stops and reason in stops[0], out)
+        self.assertEqual(self.files(), before)
+
+    def test_restore_and_remove(self):
+        out, calls = self.repair("data_restore etc/avb/local.env", "data_remove etc/avb/usb-net.env")
+        self.assertIn("RESTORED", out)
+        self.assertIn("REMOVED", out)
+        self.assertIn("UNMOUNTED", out)
+        self.assertEqual(self.files(), {"local.env": "TDM8_REQ_NUMBER='8'\n", "local.env.orig": "TDM8_REQ_NUMBER='8'\n"})
+        self.assertIn(f"mount -t ext4 -- {self.card}4 ", calls)
+
+    def test_failed_listing(self):
+        self.state(list_fail="")
+        out, _ = self.repair("data_restore etc/avb/local.env")
+        self.assertUntouched(out, "cannot list or unmount")
+
+    def test_not_confirmed(self):
+        out, _ = self.run_helpers("{ data_mount $CARD && data_restore etc/avb/local.env; }", answer="no")
+        self.assertUntouched(out, "not confirmed")
+
+    def test_no_fourth_partition(self):
+        self.state(nopart="")
+        out, _ = self.repair("data_restore etc/avb/local.env")
+        self.assertUntouched(out, "has no partition 4")
+
+    def test_fourth_partition_is_not_data(self):
+        self.state(part4="part rootfs.1 ext4")
+        out, _ = self.repair("data_restore etc/avb/local.env")
+        self.assertUntouched(out, "is not the board's data partition")
+
+    def test_failed_mount(self):
+        self.state(mount_fail="")
+        out, _ = self.repair("data_restore etc/avb/local.env")
+        self.assertUntouched(out, "cannot mount")
+
+    def test_missing_backup(self):
+        (self.fs / "local.env.orig").unlink()
+        out, _ = self.run_helpers("{ data_mount $CARD && data_restore etc/avb/local.env; data_umount; }")
+        self.assertIn("STOP: no saved", out)
+        self.assertEqual((self.fs / "local.env").read_text(), "TDM8_REQ_NUMBER='6'\nB=$BROKEN\n")
+
+    def test_nothing_mounted(self):
+        out, _ = self.run_helpers("data_restore etc/avb/local.env")
+        self.assertUntouched(out, "run data_mount first")
 
 
 if __name__ == "__main__":
