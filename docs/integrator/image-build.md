@@ -99,7 +99,7 @@ See `PB2_ETHCAP_APPEND` in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.
 | Root slot B | `mmcblk1p3`, ext4, 1.5 GiB | `rootfs.1` | the same root on a new card | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 | Persistent storage | `mmcblk1p4`, ext4, 256 MiB | `data` | empty; identity, SSH host keys and settings after first boot | [Owner provisioning](../owner-provisioning.md) |
 
-`build-sdcard.py` derives every file system UUID from the image name, so all cards of one release are identical ([`build-sdcard.py`](../../res/sdcard/build-sdcard.py#L141)). An update writes only the slot not booted.
+`build-sdcard.py` derives every file system UUID from the image name, so copies of one image are identical; the PB2 and SK images differ ([`build-sdcard.py`](../../res/sdcard/build-sdcard.py#L141)). An update writes only the slot not booted.
 
 The three loaders come from outside this tree and are pinned by hash: `bootdir` copies them only if they match [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256).
 

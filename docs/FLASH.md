@@ -26,72 +26,105 @@ The card needs 8 GB or more. Both images expand to 4,119,855,104 bytes.
 
 ## 2. Flash on Linux
 
-Open a terminal in the folder that holds both files. Set the file name once; the next commands use it.
+Open a bash terminal in the folder that holds both files. Paste the block below once: it defines four commands and runs nothing yet.
+
+Each command stops at the first failed check and prints `STOP` with the reason. Nothing is written before every check has passed.
 
 On the **PC**:
 
 ```bash
-img=sdcard-X.Y.Z.img.xz
-sha256sum -c "$img.sha256" && echo "CHECKSUM OK"
+card_ok() {  # card_ok CARD: a whole disk that you confirm, with nothing mounted
+  local card p
+  card=$(readlink -f "$1")
+  [ -b "$card" ] || { echo "STOP: $1 is not a disk"; return 1; }
+  [ ! -e "/sys/class/block/${card##*/}/partition" ] || { echo "STOP: $1 is a partition, not the whole card"; return 1; }
+  lsblk -o NAME,SIZE,MODEL,TRAN "$card" || return 1
+  read -r -p "Is this the card? Type yes: " p
+  [ "$p" = yes ] || { echo "STOP: not confirmed"; return 1; }
+  for p in $(lsblk -lnpo NAME "$card"); do
+    if grep -q "^$p " /proc/mounts; then sudo umount "$p" || { echo "STOP: cannot unmount $p"; return 1; }; fi
+  done
+  for p in $(lsblk -lnpo NAME "$card"); do
+    if grep -q "^$p " /proc/mounts; then echo "STOP: $p is still mounted"; return 1; fi
+  done
+}
+unpack() {  # unpack FILE: an image on standard output, compressed or not
+  case $1 in *.xz) xz -dc "$1" ;; *) cat "$1" ;; esac
+}
+flash_card() {  # flash_card FILE CARD: check FILE against FILE.sha256, then write it
+  local want have
+  [ -f "$1" ] && [ -f "$1.sha256" ] || { echo "STOP: $1 or $1.sha256 is missing"; return 1; }
+  want=$(cut -d ' ' -f 1 "$1.sha256")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "STOP: no checksum in $1.sha256"; return 1; }
+  have=$(sha256sum "$1" | cut -d ' ' -f 1) || return 1
+  [ "$have" = "$want" ] || { echo "STOP: checksum does not match: download again"; return 1; }
+  echo "CHECKSUM OK"
+  card_ok "$2" || return 1
+  (set -o pipefail; unpack "$1" | sudo dd of="$(readlink -f "$2")" bs=4M iflag=fullblock conv=fsync status=progress) ||
+    { echo "STOP: the write failed"; return 1; }
+  sync && echo "WRITE OK: remove the card, insert it again, then run check_card"
+}
+check_card() {  # check_card FILE CARD: compare every byte of the card with FILE
+  local size
+  case $1 in
+    *.xz) size=$(xz --robot -l "$1" | awk '$1 == "totals" { print $5 }') ;;
+    *) size=$(stat -c %s "$1") ;;
+  esac
+  [ "${size:-0}" -gt 0 ] || { echo "STOP: cannot read the size of $1"; return 1; }
+  card_ok "$2" || return 1
+  (set -o pipefail; unpack "$1" | sudo cmp -n "$size" - "$(readlink -f "$2")") ||
+    { echo "STOP: the card differs from $1: write again or use another card"; return 1; }
+  echo "READBACK OK"
+}
 ```
 
-Go on only after `CHECKSUM OK`. A mismatch means a broken or wrong download: download it again.
-
-Insert the card, then list the disks. Find the card by its size and model; `TRAN` shows `usb` for most card readers.
+Insert the card and list the disks. Find the card by its size and model; `TRAN` shows `usb` for most card readers.
 
 ```bash
 lsblk -d -o NAME,SIZE,MODEL,TRAN
 ```
 
-Set `card` to the whole card, for example `/dev/sdb` or `/dev/mmcblk0`, never a partition such as `/dev/sdb1`. A wrong name here erases another disk.
+The card is a whole disk such as `/dev/sdb` or `/dev/mmcblk0`, never a partition such as `/dev/sdb1`. A wrong name here erases another disk: `card_ok` shows it and asks before going on.
+
+Write the image. This takes several minutes and ends with `WRITE OK`.
 
 ```bash
-card=/dev/sdX
-lsblk -o NAME,SIZE,MODEL "$card"
+flash_card sdcard-X.Y.Z.img.xz /dev/sdX
 ```
 
-Unmount every partition of the card. The second line must print `NOTHING MOUNTED`.
+Remove the card and insert it again; its name can change, so list the disks again. Then compare every byte. It ends with `READBACK OK`.
 
 ```bash
-for p in $(grep -o "^$card[^ ]*" /proc/mounts); do sudo umount "$p"; done
-grep -q "^$card" /proc/mounts && echo "STOP: still mounted" || echo "NOTHING MOUNTED"
+check_card sdcard-X.Y.Z.img.xz /dev/sdX
 ```
 
-Write the image. This takes several minutes. It prints `WRITE OK` only when every step succeeded.
-
-```bash
-set -o pipefail
-xz -dc "$img" | sudo dd of="$card" bs=4M iflag=fullblock conv=fsync status=progress && sync && echo "WRITE OK"
-```
-
-Remove the card and insert it again. Its name can change: run the `lsblk` and `card=` steps again, and the unmount step if your desktop mounted it.
-
-Compare the card with the image. It prints `READBACK OK` when every byte matches.
-
-```bash
-xz -dc "$img" | sudo cmp -n 4119855104 - "$card" && echo "READBACK OK"
-```
-
-`cmp` prints nothing on success, so wait for `READBACK OK`. A difference means a failed write or a failing card: write again, or use another card.
+A `STOP` from `check_card` means a failed write or a failing card: write again, or use another card. The same commands back up and restore a card in [Update safely](build/safe-update.md#2-save-what-you-would-miss).
 
 ## 3. Flash on Windows
 
-Open PowerShell in the folder that holds both files. Compare the checksum:
+Open PowerShell in the folder with both files. Set the file name on the first line, then paste the block. It stops at the first failed check.
 
 On the **PC**:
 
 ```powershell
-$img = "sdcard-X.Y.Z.img.xz"
-$expected = (Get-Content "$img.sha256").Split(" ")[0]
-$actual = (Get-FileHash $img -Algorithm SHA256).Hash
-if ($actual -eq $expected) { "CHECKSUM OK" } else { "STOP: checksum does not match" }
+& {
+  $ErrorActionPreference = "Stop"
+  $img = "sdcard-X.Y.Z.img.xz"
+  $expected = ((Get-Content -LiteralPath "$img.sha256" -TotalCount 1) -split '\s+')[0]
+  if ($expected -notmatch '^[0-9a-fA-F]{64}$') { throw "STOP: no checksum in $img.sha256" }
+  $actual = (Get-FileHash -LiteralPath $img -Algorithm SHA256).Hash
+  if ($actual -ne $expected) { throw "STOP: checksum does not match: download again" }
+  "CHECKSUM OK"
+}
 ```
 
-Write the `.img.xz` file with an imaging application such as balenaEtcher or Rufus. Select the card by its size, and let the application validate the card after writing.
+Go on only after `CHECKSUM OK`. Write the `.img.xz` file with an imaging application that verifies the card after writing, such as balenaEtcher. Select the card by its size.
+
+Without that verification step, the card is unchecked: a write error shows up only at boot.
 
 If Windows then offers to format the card, choose **Cancel**. Windows cannot read the Linux partitions, and formatting would erase them.
 
-> **To be verified on hardware:** a tested imaging application version and its validation step on Windows 10 and Windows 11.
+> **To be verified on hardware:** this PowerShell block, and a tested imaging application with its verification step, on Windows 10 and Windows 11.
 
 ## Next
 
@@ -112,6 +145,6 @@ The image holds two boot environment copies, a boot partition, two root slots an
 | Root slot B | 2240806912 | 1610612736 |
 | Persistent storage | 3851419648 | 268435456 |
 
-The labels are `BOOT`, `rootfs.0`, `rootfs.1` and `data`. Every card of one release has the same UUIDs and the MBR disk signature `0x424f5350`, "BOSP".
+The labels are `BOOT`, `rootfs.0`, `rootfs.1` and `data`. Copies of the same image have the same UUIDs; every card has the MBR disk signature `0x424f5350`, "BOSP".
 
 The persistent partition ships as a fresh 256 MiB ext4 file system. The first boot grows it to the end of the card; the root slots never change size.
