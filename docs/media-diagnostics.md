@@ -10,6 +10,8 @@ Check [MILAN_MEDIA_VERSION](../milan-linux/src/media.h) for the block version. I
 
 Older readers reject the new layout.
 
+The media mode fields, `mode`, `mode_why` and `pto_short`, take version 11's last four bytes, which were padding. The size, the offsets and the version stay.
+
 No Milan observation-interval counter is changed.
 
 Counts persist across binds, stops, format and clock changes; they restart with mediad.
