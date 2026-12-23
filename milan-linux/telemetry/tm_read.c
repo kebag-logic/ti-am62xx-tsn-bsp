@@ -55,6 +55,8 @@ bool tm_shm_name(char *out, size_t cap, const char *base)
 }
 
 // Read to the end: a /proc file may come in several reads of one open file.
+uint64_t tm_read_overflows;
+
 static ssize_t read_all(const char *path, char *buf, size_t cap)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -73,6 +75,9 @@ static ssize_t read_all(const char *path, char *buf, size_t cap)
 	char extra;
 	bool more = n > 0 && read(fd, &extra, 1) > 0;
 	close(fd);
+	if (more) {
+		++tm_read_overflows;
+	}
 	if (n < 0 || more) {
 		return -1;
 	}

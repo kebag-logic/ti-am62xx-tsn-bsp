@@ -25,8 +25,10 @@
 #define MAX_ZONES 16u
 #define SD_DEVICE "mmcblk1"             // the SD card: root file system and /data
 
-// Large enough for /proc/stat's "intr" line and /proc/interrupts on this SoC.
-static char big[16384];
+// For /proc/stat's "intr" line and /proc/interrupts: about 100 bytes a row.
+// A file larger than this is not read and counts in
+// milan_exporter_read_overflows_total (W10 measures both on the boards).
+static char big[32768];
 
 // ---- CPU time and boot time: /proc/stat ---------------------------------------
 
@@ -35,9 +37,12 @@ static const char *const cpu_modes[] = {"user", "nice", "system", "idle", "iowai
 
 static void cpu_line(struct tm_body *b, const char *line)
 {
+	// "cpuN " only: sscanf's %u would skip the blank of the "cpu " total line
+	// and read its first field as a CPU number
 	unsigned cpu;
 	int used;
-	if (sscanf(line, "cpu%u%n", &cpu, &used) != 1 || cpu >= MAX_CPUS) {
+	if (line[3] < '0' || line[3] > '9' || sscanf(line, "cpu%u%n", &cpu, &used) != 1 ||
+	    (line[used] != ' ' && line[used] != '\t') || cpu >= MAX_CPUS) {
 		return;                 // the "cpu" total line, or a CPU past our table
 	}
 	const char *p = line + used;

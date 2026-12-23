@@ -53,6 +53,7 @@ struct tm_config {
 	bool identity;                  // AVB_TELEMETRY_IDENTITY=1: full identities, never the default
 	uint32_t restarts;              // the supervisor's count of our restarts
 	const char *version;            // this exporter's version (milan_exporter_build_info)
+	int64_t gptp_stale_ns;          // TM_GPTP_STALE_NS; the host test shortens it
 };
 
 // What persists from one build to the next.
@@ -61,9 +62,10 @@ struct tm_state {
 	uint32_t gptp_updates;          // flexptpd's update counter at its last movement
 	int64_t gptp_moved_ns;          // CLOCK_MONOTONIC of that movement
 	uint64_t read_retries[TM_SOURCES];
-	// the last build's own cost, reported by the next one
+	// the last build's own cost and the last answer's body, reported by the
+	// next build: neither is known while its own page is written
 	int64_t last_build_ns;
-	uint64_t last_body_bytes;
+	uint64_t last_answer_bytes;     // the body and the tail of that answer
 };
 
 // One build's snapshot of the shared memory, and each source's verdict.
@@ -83,6 +85,9 @@ void tm_snap_take(struct tm_snap *s, struct tm_state *st, const struct tm_config
 // The collectors, in the order the page holds them. The system and net
 // collectors set their own source's up flag.
 void tm_collect_system(struct tm_body *b, struct tm_snap *s);
+// The board's model, board-detect.sh's /run/board as label text ("" and
+// false when unknown).
+bool tm_board_model(char *out, size_t cap);
 void tm_collect_boot(struct tm_body *b);
 void tm_collect_daemons(struct tm_body *b);
 void tm_collect_gptp(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);

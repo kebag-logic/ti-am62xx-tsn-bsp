@@ -30,6 +30,10 @@ bool tm_pathf(char *out, size_t cap, const char *fmt, ...) __attribute__((format
 // The shm_open name of a block ("milan-media" -> "/milan-media").
 bool tm_shm_name(char *out, size_t cap, const char *base);
 
+// Files that tm_readf() refused for being longer than their buffer
+// (milan_exporter_read_overflows_total).
+extern uint64_t tm_read_overflows;
+
 // The whole file, NUL-terminated, at most cap - 1 bytes: its length, or -1.
 // A file longer than the buffer is an error, never a cut read.
 ssize_t tm_readf(char *buf, size_t cap, const char *fmt, ...) __attribute__((format(printf, 3, 4)));

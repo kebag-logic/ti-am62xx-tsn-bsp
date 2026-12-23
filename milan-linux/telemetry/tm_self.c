@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include "tm_read.h"
 #include "tm_time.h"
 
 static void sources(struct tm_body *b, const struct tm_snap *s, const struct tm_state *st)
@@ -70,7 +71,7 @@ static void costs(struct tm_body *b, const struct tm_state *st)
 	tm_family(b, "milan_exporter_scrape_duration_seconds", "gauge");
 	tm_fixed(b, st->last_build_ns, 9, NULL);
 	tm_family(b, "milan_exporter_scrape_bytes", "gauge");
-	tm_u64(b, st->last_body_bytes, NULL);
+	tm_u64(b, st->last_answer_bytes, NULL);
 }
 
 void tm_collect_self(struct tm_body *b, const struct tm_snap *s, const struct tm_state *st,
@@ -80,7 +81,13 @@ void tm_collect_self(struct tm_body *b, const struct tm_snap *s, const struct tm
 	costs(b, st);
 	tm_family(b, "milan_exporter_restarts_total", "counter");
 	tm_u64(b, cfg->restarts, NULL);
-	// the discovery check of the USB host's launcher looks for this family
+	tm_family(b, "milan_exporter_read_overflows_total", "counter");
+	tm_u64(b, tm_read_overflows, NULL);
+	// the USB host's launcher finds a board by this family, and names it by
+	// its model
+	char version[64], model[32];
+	tm_label_text(version, sizeof version, cfg->version);
+	tm_board_model(model, sizeof model);
 	tm_family(b, "milan_exporter_build_info", "gauge");
-	tm_u64(b, 1, "version=\"%s\"", cfg->version);
+	tm_u64(b, 1, "version=\"%s\",model=\"%s\"", version, model);
 }

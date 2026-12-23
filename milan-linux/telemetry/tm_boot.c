@@ -175,24 +175,34 @@ static void os_release(const char *text, const char *field, char *out, size_t ca
 	}
 }
 
-// The version and build of the image, the board board-detect.sh found, the
-// kernel: what a reader needs to know which firmware a curve belongs to.
+bool tm_board_model(char *out, size_t cap)
+{
+	char raw[96];
+	if (!tm_read_linef(raw, sizeof raw, "/run/board")) {
+		out[0] = '\0';
+		return false;
+	}
+	tm_label_text(out, cap, raw);
+	return true;
+}
+
+// The version and build of the image, the board model board-detect.sh found,
+// the kernel: what a reader needs to know which firmware a curve belongs to.
+// The label is "model": "board" is the USB host's alias for the board.
 static void collect_build_info(struct tm_body *b)
 {
 	char text[1024], raw[96];
-	char version[64] = "", build[64] = "", board[32] = "", kernel[64] = "";
+	char version[64] = "", build[64] = "", model[32] = "", kernel[64] = "";
 	if (tm_readf(text, sizeof text, "/etc/os-release") >= 0) {
 		os_release(text, "VERSION_ID", version, sizeof version);
 		os_release(text, "BUILD_ID", build, sizeof build);
 	}
-	if (tm_read_linef(raw, sizeof raw, "/run/board")) {
-		tm_label_text(board, sizeof board, raw);
-	}
+	tm_board_model(model, sizeof model);
 	if (tm_read_linef(raw, sizeof raw, "/proc/sys/kernel/osrelease")) {
 		tm_label_text(kernel, sizeof kernel, raw);
 	}
 	tm_family(b, "board_build_info", "gauge");
-	tm_u64(b, 1, "version=\"%s\",build=\"%s\",board=\"%s\",kernel=\"%s\"", version, build, board, kernel);
+	tm_u64(b, 1, "version=\"%s\",build=\"%s\",model=\"%s\",kernel=\"%s\"", version, build, model, kernel);
 }
 
 void tm_collect_boot(struct tm_body *b)

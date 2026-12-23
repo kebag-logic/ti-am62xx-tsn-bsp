@@ -117,7 +117,8 @@ static void judge_media(struct tm_snap *s, bool read)
 		return;
 	}
 	s->age_ns[TM_SRC_MEDIA] = s->now_ns - (int64_t)m->diag_snapshot_ns;
-	s->up[TM_SRC_MEDIA] = s->age_ns[TM_SRC_MEDIA] <= TM_MEDIA_STALE_NS;
+	// A negative age means a clock the exporter does not share: stale.
+	s->up[TM_SRC_MEDIA] = s->age_ns[TM_SRC_MEDIA] >= 0 && s->age_ns[TM_SRC_MEDIA] <= TM_MEDIA_STALE_NS;
 }
 
 // The datapath block changes only when the control plane does, so it has no
@@ -129,7 +130,7 @@ static void judge_datapath(struct tm_snap *s, bool read)
 
 // flexptpd's block has neither a writer PID nor a time: it is current while
 // its update counter moves. The first sight of it counts as a movement.
-static void judge_gptp(struct tm_snap *s, struct tm_state *st, bool read)
+static void judge_gptp(struct tm_snap *s, struct tm_state *st, const struct tm_config *cfg, bool read)
 {
 	if (!read) {
 		return;
@@ -140,7 +141,7 @@ static void judge_gptp(struct tm_snap *s, struct tm_state *st, bool read)
 		st->gptp_moved_ns = s->now_ns;
 	}
 	s->age_ns[TM_SRC_GPTP] = s->now_ns - st->gptp_moved_ns;
-	s->up[TM_SRC_GPTP] = s->age_ns[TM_SRC_GPTP] <= TM_GPTP_STALE_NS;
+	s->up[TM_SRC_GPTP] = s->age_ns[TM_SRC_GPTP] <= cfg->gptp_stale_ns;
 }
 
 void tm_snap_take(struct tm_snap *s, struct tm_state *st, const struct tm_config *cfg)
@@ -149,15 +150,16 @@ void tm_snap_take(struct tm_snap *s, struct tm_state *st, const struct tm_config
 	for (unsigned k = 0; k < TM_SOURCES; ++k) {
 		s->age_ns[k] = -1;
 	}
-	s->now_ns = tm_mono_ns();
-
 	bool media = read_block("milan-media", &s->media, sizeof s->media, MILAN_MEDIA_MAGIC,
 				MILAN_MEDIA_VERSION, &st->read_retries[TM_SRC_MEDIA]);
 	bool dp = read_block("milan-datapath", &s->dp, TM_DP_READ_BYTES, MILAN_DP_MAGIC, MILAN_DP_VERSION,
 			     &st->read_retries[TM_SRC_DATAPATH]);
 	bool gptp = read_gptp(cfg->gptp_name, &s->gptp, &s->gptp_steps, &st->read_retries[TM_SRC_GPTP]);
+	// Sampled after the copies, so a snapshot written during them cannot
+	// look as if it came from the future.
+	s->now_ns = tm_mono_ns();
 
 	judge_media(s, media);
 	judge_datapath(s, dp);
-	judge_gptp(s, st, gptp);
+	judge_gptp(s, st, cfg, gptp);
 }

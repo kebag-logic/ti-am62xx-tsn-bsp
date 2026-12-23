@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +31,15 @@
 #define TM_VERSION "unknown"
 #endif
 
-#define TOKEN_MAX 256u
+#define TOKEN_MAX 256u                  // the file: 255 bytes at most, its newline included
+
+// The options of the host test build alone: the board's binary always reads
+// the real /proc, /sys and shared memory, listens on usb0 and refuses root.
+#ifdef TM_HOST_TEST
+#define TEST_OPTIONS "i:r:s:F:G:M:D:"
+#else
+#define TEST_OPTIONS ""
+#endif
 
 static volatile sig_atomic_t stop;
 
@@ -42,58 +51,95 @@ static void on_signal(int sig)
 
 static void usage(FILE *to)
 {
-	fputs("usage: milan-telemetryd [-i DEV] [-p PORT] [-a ADDR]... [-L] [-g NAME] [-I] [-t FILE]\n"
-	      "                        [-n RESTARTS] [-P] [-r ROOT] [-s PREFIX] [-F FACTOR]\n"
-	      "  -i DEV     listen on this device only (usb0)\n"
+	fputs("usage: milan-telemetryd [-p PORT] [-a ADDR]... [-L] [-g NAME] [-I] [-t FILE] [-n RESTARTS] [-P]\n"
 	      "  -p PORT    the port (9101)\n"
-	      "  -a ADDR    also listen on ADDR, which DEV must hold (TDM8_USB0_IP); twice at most\n"
-	      "  -L         not on DEV's IPv6 link-local address\n"
+	      "  -a ADDR    also listen on ADDR, which usb0 must hold (TDM8_USB0_IP); twice at most\n"
+	      "  -L         not on usb0's IPv6 link-local address\n"
 	      "  -g NAME    flexptpd's status block (flexptpd.eth0)\n"
 	      "  -I         full identities instead of tokens (AVB_TELEMETRY_IDENTITY=1)\n"
 	      "  -t FILE    require the bearer token FILE holds\n"
 	      "  -n N       the restarts so far, from the supervisor\n"
 	      "  -P         print one page to stdout and exit\n"
-	      "host tests only:\n"
-	      "  -r ROOT    read /proc, /sys, /run and /etc under ROOT\n"
+#ifdef TM_HOST_TEST
+	      "host test build only:\n"
+	      "  -i DEV     listen on DEV instead of usb0\n"
+	      "  -r ROOT    read /proc, /sys, /run and /etc under ROOT; run as root too\n"
 	      "  -s PREFIX  shared-memory names start with PREFIX (/)\n"
-	      "  -F FACTOR  wait FACTOR x a build's CPU time before the next build (50)\n",
-	      to);
+	      "  -F FACTOR  wait FACTOR x a build's CPU time before the next build (50)\n"
+	      "  -G MS      gPTP is stale after MS without movement (15000)\n"
+	      "  -M LINES   the body's line cap (1980): lower, to make a build fail\n"
+	      "  -D MS      each build takes MS longer\n"
+#endif
+	      , to);
 }
 
-// The token file: one token68 word (RFC 7235), its newline allowed. Anything
-// else, an empty file included, stops the daemon: a token that was meant to
-// be required is never silently dropped.
+// A whole decimal number in [min, max]: no sign, no trailing text.
+static bool parse_number(const char *text, unsigned long min, unsigned long max, unsigned long *out)
+{
+	char *end;
+	errno = 0;
+	unsigned long v = strtoul(text, &end, 10);
+	if (text[0] < '0' || text[0] > '9' || *end != '\0' || errno != 0 || v < min || v > max) {
+		return false;
+	}
+	*out = v;
+	return true;
+}
+
+// token68 (RFC 7235): letters, digits and -._~+/, then '=' padding only.
+static bool is_token68(const char *s, size_t len)
+{
+	size_t body = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/");
+	size_t end = body;
+	while (end < len && s[end] == '=') {
+		++end;
+	}
+	return body > 0 && end == len;          // a NUL inside stops both scans short
+}
+
+// The token file: one token68 word, and at most one newline after it. It is
+// read to its end; anything else, an empty or overlong file included, stops
+// the daemon: a token meant to be required is never cut or silently dropped.
 static bool read_token(const char *path, char *out, size_t cap)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
 		return false;
 	}
-	ssize_t n = read(fd, out, cap - 1);
-	close(fd);
-	if (n <= 0) {
-		return false;
+	size_t len = 0;
+	ssize_t n;
+	while (len < cap && (n = read(fd, out + len, cap - len)) > 0) {
+		len += (size_t)n;
 	}
-	out[n] = '\0';
-	out[strcspn(out, "\r\n")] = '\0';
-	size_t len = strlen(out);
-	return len > 0 && strspn(out, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/=") == len;
+	bool failed = len < cap && n < 0;
+	close(fd);
+	if (failed || len == cap) {
+		return false;                   // a read error, or no room left for the end: too long
+	}
+	if (len > 0 && out[len - 1] == '\n') {
+		--len;
+	}
+	out[len] = '\0';
+	return is_token68(out, len);
 }
 
-static int print_page(const struct tm_config *cfg)
+// The body as an answer would carry it, under the same caps, without a tail.
+static int print_page(const struct tm_server_config *cfg)
 {
-	static char buf[TM_PAGE_MAX_BYTES];
+	static char buf[TM_BODY_MAX_BYTES];
 	static struct tm_state state;
 	struct tm_body b;
-	tm_body_init(&b, buf, sizeof buf, TM_PAGE_MAX_LINES);
-	if (!tm_page_build(&b, &state, cfg)) {
+	tm_body_init(&b, buf, sizeof buf, cfg->body_lines);
+	if (!tm_page_build(&b, &state, &cfg->page)) {
 		fputs("milan-telemetryd: the page hit its size or line cap\n", stderr);
 		return 1;
 	}
 	return fwrite(buf, 1, b.len, stdout) == b.len ? 0 : 1;
 }
 
-static void catch_signals(void)
+// SIGTERM and SIGINT set stop. They are blocked but while the server
+// sleeps (tm_server.h): wake_mask is the mask it sleeps with.
+static void catch_signals(sigset_t *wake_mask)
 {
 	struct sigaction sa = {.sa_handler = on_signal};
 	sigemptyset(&sa.sa_mask);
@@ -101,23 +147,49 @@ static void catch_signals(void)
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGHUP, SIG_IGN);
+	sigset_t stops;
+	sigemptyset(&stops);
+	sigaddset(&stops, SIGTERM);
+	sigaddset(&stops, SIGINT);
+	sigprocmask(SIG_BLOCK, &stops, wake_mask);
+	sigdelset(wake_mask, SIGTERM);
+	sigdelset(wake_mask, SIGINT);
 }
+
+#ifdef TM_HOST_TEST
+static bool parse_ms(const char *text, int64_t *out_ns)
+{
+	unsigned long v;
+	if (!parse_number(text, 0, 3600000, &v)) {
+		return false;
+	}
+	*out_ns = (int64_t)v * 1000000LL;
+	return true;
+}
+#endif
 
 int main(int argc, char **argv)
 {
 	static char token[TOKEN_MAX];
 	struct tm_server_config cfg = {
 		.listen = {.device = "usb0", .port = 9101, .link_local = true},
-		.page = {.gptp_name = "flexptpd.eth0", .version = TM_VERSION},
+		.page = {.gptp_name = "flexptpd.eth0", .version = TM_VERSION, .gptp_stale_ns = TM_GPTP_STALE_NS},
 		.cost_factor = TM_COST_FACTOR,
+		.body_lines = TM_BODY_MAX_LINES,
 	};
 	const char *root = NULL, *token_file = NULL;
 	bool once = false;
+	unsigned long v;
 	int opt;
-	while ((opt = getopt(argc, argv, "i:p:a:Lg:It:n:Pr:s:F:h")) != -1) {
+	while ((opt = getopt(argc, argv, "p:a:Lg:It:n:Ph" TEST_OPTIONS)) != -1) {
 		switch (opt) {
-		case 'i': cfg.listen.device = optarg; break;
-		case 'p': cfg.listen.port = (uint16_t)strtoul(optarg, NULL, 10); break;
+		case 'p':
+			if (!parse_number(optarg, 1, 65535, &v)) {
+				usage(stderr);
+				return 2;
+			}
+			cfg.listen.port = (uint16_t)v;
+			break;
 		case 'a':
 			if (cfg.listen.n_extra == TM_LISTEN_MAX - 1) {
 				usage(stderr);
@@ -129,16 +201,50 @@ int main(int argc, char **argv)
 		case 'g': cfg.page.gptp_name = optarg; break;
 		case 'I': cfg.page.identity = true; break;
 		case 't': token_file = optarg; break;
-		case 'n': cfg.page.restarts = (uint32_t)strtoul(optarg, NULL, 10); break;
+		case 'n':
+			if (!parse_number(optarg, 0, UINT32_MAX, &v)) {
+				usage(stderr);
+				return 2;
+			}
+			cfg.page.restarts = (uint32_t)v;
+			break;
 		case 'P': once = true; break;
+#ifdef TM_HOST_TEST
+		case 'i': cfg.listen.device = optarg; break;
 		case 'r': root = optarg; break;
 		case 's': tm_read_set_shm_prefix(optarg); break;
-		case 'F': cfg.cost_factor = (unsigned)strtoul(optarg, NULL, 10); break;
+		case 'F':
+			if (!parse_number(optarg, 1, 1000000, &v)) {
+				usage(stderr);
+				return 2;
+			}
+			cfg.cost_factor = (unsigned)v;
+			break;
+		case 'G':
+			if (!parse_ms(optarg, &cfg.page.gptp_stale_ns)) {
+				usage(stderr);
+				return 2;
+			}
+			break;
+		case 'M':
+			if (!parse_number(optarg, 1, TM_BODY_MAX_LINES, &v)) {
+				usage(stderr);
+				return 2;
+			}
+			cfg.body_lines = (unsigned)v;
+			break;
+		case 'D':
+			if (!parse_ms(optarg, &cfg.build_delay_ns)) {
+				usage(stderr);
+				return 2;
+			}
+			break;
+#endif
 		case 'h': usage(stdout); return 0;
 		default: usage(stderr); return 2;
 		}
 	}
-	if (optind != argc || cfg.listen.port == 0) {
+	if (optind != argc) {
 		usage(stderr);
 		return 2;
 	}
@@ -146,11 +252,12 @@ int main(int argc, char **argv)
 		tm_read_set_root(root);
 	}
 	if (once) {
-		return print_page(&cfg.page);
+		return print_page(&cfg);
 	}
 	tm_log_open("milan-telemetryd", root != NULL);
 	// S98telemetry starts it as user telemetry; as root it would serve the
-	// board with every privilege, so it does not start (a test root aside)
+	// board with every privilege, so it does not start. Only the host test
+	// build, given a test root, runs as root (in a user namespace).
 	if (geteuid() == 0 && root == NULL) {
 		fputs("milan-telemetryd: refusing to run as root\n", stderr);
 		return 1;
@@ -163,6 +270,7 @@ int main(int argc, char **argv)
 		cfg.token = token;
 	}
 	(void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-	catch_signals();
-	return tm_server_run(&cfg, &stop);
+	sigset_t wake_mask;
+	catch_signals(&wake_mask);
+	return tm_server_run(&cfg, &wake_mask, &stop);
 }

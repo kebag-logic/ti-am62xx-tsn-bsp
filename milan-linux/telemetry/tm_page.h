@@ -19,10 +19,14 @@
 #include "tm_body.h"
 #include "tm_collect.h"
 
-#define TM_PAGE_MAX_BYTES (256u * 1024u)        // the expected page is about 60 kB
+#define TM_PAGE_MAX_BYTES (256u * 1024u)        // body and tail; the expected page is about 60 kB
 #define TM_PAGE_MAX_LINES 2000u                 // body and tail together
-#define TM_TAIL_MAX_BYTES 1024u
-#define TM_TAIL_LINES 16u                       // lines the tail may take of the 2000
+#define TM_TAIL_MAX_BYTES 2048u                 // bytes the tail may take of the 256 kB
+#define TM_TAIL_LINES 20u                       // lines the tail may take of the 2000
+// The body's own caps: what the tail may take is kept free, so no answer
+// can pass either cap whatever its tail holds.
+#define TM_BODY_MAX_BYTES (TM_PAGE_MAX_BYTES - TM_TAIL_MAX_BYTES)
+#define TM_BODY_MAX_LINES (TM_PAGE_MAX_LINES - TM_TAIL_LINES)
 
 // Why a request got no page (milan_exporter_rejected_total{reason}).
 enum tm_reject {
@@ -34,8 +38,9 @@ enum tm_reject {
 	TM_REJ_FULL,                    // 503: the connection table was full
 	TM_REJ_BUILD,                   // 503: the build failed
 	TM_REJ_TIMEOUT,                 // closed: no whole request within 2 s
-	TM_REJ_TOO_LONG,                // closed: a request over 1 kB
+	TM_REJ_TOO_LONG,                // 400, then closed: a request over 1 kB
 	TM_REJ_RESET,                   // reset: the answer was not taken in its time
+	TM_REJ_GONE,                    // closed: the client left before its answer was all taken
 	TM_REJECTS
 };
 extern const char *const tm_reject_names[TM_REJECTS];
@@ -44,7 +49,15 @@ extern const char *const tm_reject_names[TM_REJECTS];
 // a cap; it is then not served.
 bool tm_page_build(struct tm_body *b, struct tm_state *st, const struct tm_config *cfg);
 
+// What the tail reports: the server's counts, as they stand at this answer.
+struct tm_tail {
+	uint64_t answers;               // this one included
+	uint64_t rejected[TM_REJECTS];
+	uint64_t accept_pauses;         // the listener paused: no memory or no file for a connection
+	int64_t age_ns;                 // the body's age
+};
+
 // The tail of one answer, into out: its length, 0 if it did not fit.
-size_t tm_page_tail(char *out, size_t cap, uint64_t answers, const uint64_t rejected[TM_REJECTS], int64_t age_ns);
+size_t tm_page_tail(char *out, size_t cap, const struct tm_tail *t);
 
 #endif // MILAN_TM_PAGE_H
