@@ -201,8 +201,8 @@ cmdline_slot() {
 }
 
 config() {
-	local parts=("$HERE/res/kernel/bosphorus_am62x_defconfig" "$HERE/res/kernel/board-pb2-sk.config")
-	[ "$KL_DEVELOPER" = 0 ] || parts+=("$HERE/res/kernel/developer.config")
+	local parts
+	mapfile -t parts < <(kernel_config_parts "$KERNEL_DEFCONFIG")
 	: > "$KSRC/.config"
 	config_merge "${parts[@]}"
 	M olddefconfig

@@ -1,8 +1,8 @@
 # The steps the build-tdm8-uac2*.sh scripts share: the kernel's source,
 # configuration and build, the pieces of a boot menu and a live update, and
-# the bundle check. The sourcing script defines KVER, KSRC, BOARD, JOBS, STAGE,
-# OUTDIR, BOOTDIR, KERNEL_DTBS, M, the kernel's make, and for the bundle check
-# RAUC_CERT.
+# the bundle check. The sourcing script defines HERE, KVER, KSRC, BOARD, JOBS,
+# STAGE, OUTDIR, BOOTDIR, KERNEL_DTBS, KL_DEVELOPER, M, the kernel's make, and
+# for the bundle check RAUC_CERT.
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
@@ -49,6 +49,14 @@ config_from_board() {
 	ssh -o BatchMode=yes "$BOARD" 'zcat /proc/config.gz' > "$KSRC/.config" 2>/dev/null \
 		&& [ -s "$KSRC/.config" ] || return 1
 	echo "config: pulled /proc/config.gz from $BOARD"
+}
+
+# kernel_config_parts DEFCONFIG: the files the kernel's configuration merges, in
+# order: the board's one defconfig, a path in the BSP, then developer.config for
+# a developer build only. Nothing else (tools/test_configs.py runs this).
+kernel_config_parts() {
+	printf '%s\n' "$HERE/$1"
+	[ "$KL_DEVELOPER" = 0 ] || printf '%s\n' "$HERE/res/kernel/developer.config"
 }
 
 # config_merge FRAGMENT...: the fragments over the base configuration.
