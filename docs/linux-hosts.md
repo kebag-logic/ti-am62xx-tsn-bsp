@@ -37,6 +37,24 @@ ip -br link
 
 > **To be verified on hardware:** the ALSA card name the bridge gets, and a tested Linux audio application for channels 1 and 2 of 32.
 
+## Log in over USB
+
+The USB link has no IPv4 address. The board answers on its IPv6 link-local address, which `check.sh` from this repository finds without installing anything.
+
+Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it. In its folder, on the **PC**:
+
+```sh
+sh host/linux/check.sh --ping
+```
+
+It prints a line `board's address:  fe80::...%IFACE` and whether the ping got a reply. Use that whole address, with its `%` part, as `USB0_ADDRESS`:
+
+```sh
+ssh root@USB0_ADDRESS
+```
+
+Until the host kit below is installed, NetworkManager can remove the link-local address after a few minutes. Log in again after installing the kit if that happens.
+
 ## The controller on Linux
 
 A controller lists the entities and connects their streams. It sends raw Ethernet frames, which on Linux needs root or the `CAP_NET_RAW` capability.

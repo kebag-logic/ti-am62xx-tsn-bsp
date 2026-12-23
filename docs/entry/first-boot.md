@@ -4,9 +4,13 @@
 
 You connect the board, boot the new card, log in, change the password and check the boot. You need a card made with [Flash the card](../FLASH.md).
 
-## 1. Connect the PB2
+## 1. Connect the board
 
-Do all wiring with the power off: on the PB2, the USB-C cable is the power.
+Do the part for your board, with everything unplugged. Then go on with step 2.
+
+### PB2
+
+On the PB2 the USB-C cable is the power: the board starts as soon as it is plugged in, and stops when it is unplugged.
 
 ```mermaid
 flowchart LR
@@ -14,36 +18,49 @@ flowchart LR
     Cap[Ethernet Cap rev B] --- PB2
     Cap -->|Ethernet cable| Net[Switch or peer]
     PC -->|USB-C data cable: power, audio, network| PB2
-    Serial[USB-serial adapter, optional] ---|P1.30 and P1.32| PB2
+    Serial[3.3 V USB-serial adapter, optional] ---|P1.30 and P1.32| PB2
 ```
 
 *PB2 connections. The cap sits on the PB2 headers.*
 
-Seat the Ethernet Cap on the PB2 headers, insert the card and plug in the Ethernet cable. Plug the USB-C cable into the PC last: the board starts at once.
+Seat the Ethernet Cap on the PB2 headers. Insert the card, plug in the Ethernet cable, and connect the serial adapter if you use one. Plug USB-C in last.
 
-> **To be verified on hardware:** a photo or drawing of the cap orientation on the headers, with pin 1 marked, and the board LEDs to expect during the first boot.
+If the cap does not slide on without force, or you are unsure of its orientation, stop: a cap on the wrong pins can damage both boards.
 
-## 1. Connect the SK
+> **To be verified on hardware:** a drawing of the cap on the PB2 rev A1 with pin 1 marked, the power a PC port must supply, and the LEDs.
 
-The SK has its own power supply. It must boot from the microSD card, which its boot-mode switches select.
+### SK
+
+The SK boots from the card only when its boot switches SW1 and SW2 select microSD. It has three USB connectors with different jobs.
+
+| Connector | Job |
+|---|---|
+| J11, USB-C | power only, from a USB-C supply of 5 V to 15 V |
+| J13, USB-C | data to the PC: sound card and network link. It can also power the board |
+| J15, micro-USB | the serial console, through an on-board USB-serial chip (FT4232HL) |
+| J16, micro-USB | the debug probe (XDS110), not needed here |
 
 ```mermaid
 flowchart LR
-    Switch[Boot switches set to microSD] --> SK
+    Switch[SW1 and SW2 set to microSD] --> SK
     Card[microSD card] --> SK
-    Power[USB-C supply, 5 V to 15 V] --> SK
-    PC <-->|USB-C data cable to J13| SK
-    PC ---|USB cable to XDS110: console| SK
+    Console[PC: micro-USB cable to J15] --- SK
+    Power[USB-C supply on J11] --> SK
+    PC <-->|USB-C data cable on J13| SK
     SK -->|Ethernet cable, active port| Net[Switch or peer]
 ```
 
 *SK connections. Only one RJ45 is active: CPSW port 2, with the PHY at address 1.*
 
-Set the boot switches for microSD, insert the card, then connect Ethernet, J13 and the XDS110 port to the PC. Connect the power supply last.
+Set the boot switches and insert the card first. Then connect Ethernet and the J15 console cable. Plug in the supply on J11, then the PC on J13.
 
-> **To be verified on hardware:** the exact SK boot switch positions for microSD, a photo marking the active RJ45, and the LEDs to expect.
+Either USB-C connector can power the board. With both plugged in, the port with the higher power contract does.
 
-TI's [SK-AM62B-P1 user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf), section 2.1.6.16.2, documents the boot switches.
+The J15 console chip is powered by the PC, so the console stays open while the board is off.
+
+> **To be verified on hardware:** the SW1 and SW2 positions for microSD on your board revision, which RJ45 is active, whether a PC port alone powers it, and the LEDs.
+
+TI's [SK-AM62B-P1 user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) shows the switches in section 2.1.6.16.2, power in 2.1.6.15.1 and the console in 2.1.6.9.
 
 ## 2. What the first boot does
 
@@ -56,9 +73,9 @@ A health check then runs for at most 90 s. A healthy boot is marked good, and th
 ```mermaid
 flowchart LR
     Boot[Board booted] --> Way{How to reach it}
+    Way --> Eth[Ethernet: a DHCP address]
+    Way --> USB[USB: IPv6 link-local, Linux PC]
     Way --> Serial[Serial console]
-    Way --> Eth[Ethernet: DHCP address]
-    Way --> USB[USB: IPv6 link-local, Linux]
     Eth --> SSH[ssh as root]
     USB --> SSH
     Serial --> Pw[Change the password]
@@ -68,28 +85,32 @@ flowchart LR
 
 *Three ways in. The serial console needs no network at all.*
 
-The login is `root`, password `root`. Change it at once (step 4).
+The login is `root`, password `root`. Change it at once (step 4). Pick the way that fits your bench:
 
-**Ethernet.** The board asks for an address by DHCP on `eth0`. Find the new address in your router's list of DHCP clients.
+| Your bench | Way in |
+|---|---|
+| Ethernet on a network with a DHCP server, such as a home router | Ethernet |
+| Linux PC, any network or none | USB |
+| Windows PC and no DHCP server, for example a direct cable to the peer | serial console |
 
-On the **PC**:
+**Ethernet.** The board asks for an address by DHCP on `eth0`. Find the new address in your router's list of DHCP clients, then on the **PC**:
 
 ```sh
 ssh root@ETH0_ADDRESS
 ```
 
-Check and accept the host key on the first connection. Without a DHCP server on the cable, use the serial console or USB instead.
+Check and accept the host key on the first connection. Windows 10 and 11 include this `ssh` command in PowerShell as the optional feature "OpenSSH Client".
 
-**USB, on Linux.** The USB link has no IPv4 address by default. Its IPv6 link-local address works at once; [Linux PC](../linux-hosts.md#check-the-usb-link-now) finds it.
+**USB, on a Linux PC.** The USB link has an IPv6 link-local address and no IPv4 address. [Linux PC: log in over USB](../linux-hosts.md#log-in-over-usb) finds the board's address without installing anything.
 
-**USB, on Windows.** Use Ethernet or the serial console for the first login. [Windows PC](../windows-hosts.md) explains the USB network link.
+**USB, on a Windows PC.** No USB login route is documented for Windows yet. Use Ethernet or the serial console.
 
 **Serial console.** Both boards use 115200 baud, 8 data bits, no parity, 1 stop bit (115200 8N1).
 
 | Board | Board side | PC side |
 |---|---|---|
 | PB2 | `ttyS3`: P1.30 is the board's TX, P1.32 its RX | a 3.3 V USB-serial adapter: its RX to P1.30, its TX to P1.32, its ground to a board ground |
-| SK | `ttyS2` on the XDS110 debug USB port | the XDS110's serial port |
+| SK | `ttyS2`, the SoC's UART0, on J15 | the first of the four serial ports the J15 cable adds |
 
 Never use a 5 V adapter on the PB2 pins. On Linux, open the port with a terminal program such as picocom:
 
@@ -97,9 +118,23 @@ Never use a 5 V adapter on the PB2 pins. On Linux, open the port with a terminal
 picocom -b 115200 /dev/ttyUSB0
 ```
 
-On Windows, use a terminal program such as PuTTY on the adapter's COM port at 115200.
+On Windows, use a terminal program such as PuTTY on that COM port at 115200. The port numbers vary from PC to PC.
 
-> **To be verified on hardware:** the PB2 ground pin to use, and which of the XDS110's serial ports carries the SK console.
+> **To be verified on hardware:** the PB2 ground pin to use, and the port name the SK console gets on Linux and Windows.
+
+### A shortcut for later
+
+Later guides use `ssh bosphorus`. Save the board's address once in the file `.ssh/config` in your home folder, on Linux and Windows alike:
+
+```text
+Host bosphorus
+    HostName ETH0_ADDRESS
+    User root
+```
+
+Over USB, put the USB address in place of `ETH0_ADDRESS`, and write its `%` as `%%` in this file.
+
+With no network at all, use the serial console to log in. To copy files to the board, connect its Ethernet to a private network with DHCP for that time.
 
 ## 4. Change the password
 
