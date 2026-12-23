@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# The launcher copies this file into its data folder and starts Prometheus on
+# it there, beside targets.json: one loopback relay port per board found,
+# labelled with the board's alias.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  - job_name: milan-board
+    file_sd_configs:
+      - files: [targets.json]
+        refresh_interval: 5s
