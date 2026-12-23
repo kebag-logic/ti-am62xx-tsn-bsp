@@ -17,11 +17,11 @@ This page tells you what the tag fixes, what your build host still supplies, and
 | Input | Pinned by | Source |
 |---|---|---|
 | This tree | the tag `vX.Y.Z`, set on the release commit itself | [Versioning](../versioning.md#tagging-and-merging) |
-| Buildroot | `BUILDROOT_REV` on branch `2026.08.x`; the build refuses any other revision or local changes | [`buildroot.pin`](../../buildroot.pin), [`external.mk`](../../br2-external/external.mk#L50) |
+| Buildroot | `BUILDROOT_REV` on branch `2026.08.x`; the build refuses any other revision or local changes | [`buildroot.pin`](../../buildroot.pin), [`kl-common-end`](../../common/kl-common-end/external.mk#L50) |
 | gPTP daemon | the fork revision in `flexptp.pin` | [`flexptp.pin`](../../br2-external/package/flexptp-gptp/flexptp.pin) |
 | milan-fpga sources | `milan-fpga.pin`, sha256 checked | [`milan-fpga.pin`](../../milan-linux/milan-fpga.pin) |
 | Kernel | [`linux.pin`](../../linux.pin): the `v7.3` tag that the `fetch` phase clones into an empty `linux/`, and its commit, the `linux` gitlink's too. `make release` refuses any other; the build scripts do too, unless `KVER` names another tag | [`linux.pin`](../../linux.pin), [`KVER`](../../build-tdm8-uac2-pb2.sh#L73), [the check](../../scripts/lib/board-build.sh) |
-| Every build date | `SOURCE_DATE_EPOCH` = the release commit's committer date, from `tools/version.py epoch`; the kernel's version string gives it in UTC | [`version.py`](../../tools/version.py), [`build-date.sh`](../../res/build-date.sh), [`external.mk`](../../br2-external/external.mk#L61) |
+| Every build date | `SOURCE_DATE_EPOCH` = the release commit's committer date, from `tools/version.py epoch`; the kernel's version string gives it in UTC | [`version.py`](../../tools/version.py), [`build-date.sh`](../../res/build-date.sh), [`kl-common-end`](../../common/kl-common-end/external.mk#L61) |
 | Build ID | `VERSION` + the commit's 12-digit SHA | [`version.py`](../../tools/version.py#L44) |
 | Card loaders | `tiboot3.bin`, `tispl.bin` and `u-boot.img` by sha256 only: they are built outside this tree | [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256) |
 
@@ -34,7 +34,7 @@ This page tells you what the tag fixes, what your build host still supplies, and
 | Only the release's inputs, a new output folder, clean checkouts at their pins | `make release` runs under `env -i`, in an output folder it makes, from checkouts it has checked ([below](#what-make-release-guarantees)) | [`release.sh`](../../tools/release.sh), [`release_guard.py`](../../tools/release_guard.py) |
 | Root password as a fixed-salt hash | the password is still `root`; a clear-text value got a random salt on every build | [defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig#L19) |
 | `-ffile-prefix-map` on the kernel | the tree's path leaves the debug info that build IDs hash | [`kernel-build-stamps.sh`](../../res/kernel-build-stamps.sh) |
-| libtool and CMake build RPATHs | no build-directory bytes stay in a binary | [`libtool-no-build-rpath.py`](../../br2-external/board/common/libtool-no-build-rpath.py) |
+| libtool and CMake build RPATHs | no build-directory bytes stay in a binary | [`libtool-no-build-rpath.py`](../../common/kl-common/scripts/libtool-no-build-rpath.py), applied by [`kl-common-end`](../../common/kl-common-end/external.mk) |
 | Slot archive | `tar --sort=name --mtime=@SOURCE_DATE_EPOCH`, `gzip -n` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L846) |
 | Factory card | FAT serial, ext4 UUIDs and hash seeds derived from the image name | [`build-sdcard.py`](../../res/sdcard/build-sdcard.py#L141) |
 | Boot script | `bootdir` makes `boot.scr` with Buildroot's `mkimage` and `dtc`, dated by `SOURCE_DATE_EPOCH` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L584) |
@@ -109,7 +109,7 @@ Buildroot builds `mkimage` and `dtc` for `bootdir` (host-uboot-tools in the [def
 
 The system `mke2fs` and `mtools` must come first on `PATH` for the card step.
 
-`bundle` checks the version against `origin/main`, which a clone from GitHub has.
+`bundle` checks the bundle's name against the commit's own version. It compares with no branch.
 
 The two Buildroot clone lines do what [`fetch.sh`](../../fetch.sh) does for Buildroot.
 

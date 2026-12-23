@@ -9,11 +9,13 @@ Every test here runs on a build host. None needs a board or a network.
 | Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR tools/local-ci.sh` | the BSP suites below, in order | [`local-ci.sh`](../../tools/local-ci.sh) |
 | Board scripts | `sh validation/pb2-tsn/selftest.sh` | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
 | Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | the same, without the 10-minute ramp check | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
-| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L56) |
+| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L64) |
 | Port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` | the driver's open, replay, admission and link-up code | [validation README](../../validation/pb2-tsn/README.md#samples) |
 | Packet filters | `python3 validation/pb2-tsn/test-prio-bpf.py` | each shipped BPF string and `.bpf` file is the `prio_bpf.py` program it names | [reading the filters](../traffic-priority.md#reading-and-debugging-the-filters) |
 | Control relay | `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` | relay rules on veth pairs, including board frames | [`test_netns.py`](../../validation/control-relay/test_netns.py#L4) |
 | flexptpd as built | `python3 tools/test_flexptp.py FLEXPTP_DIR NEWDIR` | the fork's unit tests on the patched source; the servo replayed through five recorded load onsets; a new grandmaster up to 150 ms off, stepped to or slewed, on a clock with a frequency limit | [`test_flexptp.py`](../../tools/test_flexptp.py) |
+| Common trees | `python3 tools/test_hooks.py` | the loading order, the BSP root, and the hooks reaching the SoC tree's last recipes | [the common trees](../../common/README.md) |
+| Proof harness | `python3 tools/test_proof.py` | the identity fixture, the release steps, and a comparison that fails on one byte | [image proofs](image-proofs.md) |
 | Documentation | `python3 tools/test_doc_checks.py` | the link, style and placeholder checks | [`test_doc_checks.py`](../../tools/test_doc_checks.py) |
 | Privacy scan | `python3 tools/check_privacy.py --commits origin/main..HEAD` | the shapes and listed words in each commit, as [CI](ci.md) runs it | [`check_privacy.py`](../../tools/check_privacy.py) |
 | Control and media | `make check` in `milan-linux` | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |

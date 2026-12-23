@@ -34,7 +34,7 @@ TFA_PATH=${SCRIPT_DIR}/trusted-firmware-a
 K3_IMG_GEN_PATH=${SCRIPT_DIR}/k3-image-gen
 SNAGBOOT_PATH=${SCRIPT_DIR}/snagboot
 LOADERS_SRC=${SCRIPT_DIR}/loaders-src        # ./build.sh SK, see res/uboot/loaders.pin
-BUILDROOT_PATH=${SCRIPT_DIR}/../buildroot   # sibling of ti-bsp; build with BR2_EXTERNAL=../ti-sitara-am65x-bsp/br2-external
+BUILDROOT_PATH=${SCRIPT_DIR}/../buildroot   # sibling of ti-bsp; make rootfs gives it the external trees
 
 failed=""
 

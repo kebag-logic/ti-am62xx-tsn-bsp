@@ -13,6 +13,10 @@ Run `make kernel` before `make rootfs`. The latter installs the staged modules, 
 
 A build without the kernel's modules on purpose sets `KL_MODDIR=none`.
 
+`make rootfs` gives Buildroot three external trees: `br2-external` between the two [common trees](../../common/README.md). It also gives the BSP root, `KL_BSP_ROOT`.
+
+A direct `make -C "$BR_SRC" O="$BR_OUT"` call keeps the trees the output folder was set up with. Give it `KL_BSP_ROOT="$PWD"` from the BSP.
+
 Give each change of `BR_PER_PACKAGE` or `KL_DEVELOPER` its own output folder (`BR_OUT`): Buildroot keeps what an output folder has built and does not rebuild it for a new setting.
 
 ## Per-package directories and parallel build
@@ -27,7 +31,7 @@ Give each change of `BR_PER_PACKAGE` or `KL_DEVELOPER` its own output folder (`B
 - The bundle's and the cards' host tools (`host-rauc`, `host-squashfs`, `host-genimage`, `host-dosfstools`, `host-mtools`) are in the defconfig.
 - A lone `make host-rauc` would build into its per-package folder only, not into `BR_OUT/host`.
 - Where two packages install one file, the old build kept the later install. The merge keeps the package later in name order.
-- That differs once: util-linux and util-linux-libs both install libblkid, libfdisk, libmount, libsmartcols and libuuid. `external.mk` keeps util-linux's copies, as before.
+- That differs once: util-linux and util-linux-libs both install libblkid, libfdisk, libmount, libsmartcols and libuuid. The closing common tree keeps util-linux's copies, as before: see [the common trees](../../common/README.md).
 
 ### The numbers
 
@@ -79,11 +83,11 @@ The image is the same: both cards and the bundle's payload are byte-identical be
 
 1. Symptom: a package fails to configure or link for a header, library, pkg-config file or host program in the image. Or the image differs from a `BR_PER_PACKAGE=0` build.
 2. Find what it looked for: the package's `config.log`, `meson-logs/meson-log.txt` or `CMakeCache.txt` in `BR_OUT/build/PACKAGE-VERSION/`.
-3. Check its folders: `BR_OUT/per-package/PACKAGE/host/` and its sysroot hold only its dependencies. `make -C "$BR_SRC" O="$BR_OUT" PACKAGE-show-recursive-depends` lists them.
+3. Check its folders: `BR_OUT/per-package/PACKAGE/host/` and its sysroot hold only its dependencies. `make -C "$BR_SRC" O="$BR_OUT" KL_BSP_ROOT="$PWD" PACKAGE-show-recursive-depends`, run from the BSP, lists them.
 4. Find the package that installs the missing file: grep it in `BR_OUT/build/*/.files-list*.txt`.
 5. Add it to `PACKAGE_DEPENDENCIES` in the package's `.mk`, guarded by `ifeq ($(BR2_PACKAGE_X),y)` when optional, as `br2-external/package/pipewire-upstream/pipewire-upstream.mk` does.
-6. For a package of Buildroot's own, add it in `br2-external/external.mk`, with an order-only rule on its configure step, as for stress-ng.
-7. Rebuild the package alone: `make -C "$BR_SRC" O="$BR_OUT" PACKAGE-dirclean`, then the same `make rootfs` command, with the same `BR_SRC`, `BR_OUT` and settings.
+6. For a package of Buildroot's own, add it as a fix in the [common trees](../../common/README.md), with an order-only rule on its configure step, as for stress-ng.
+7. Rebuild the package alone: `make -C "$BR_SRC" O="$BR_OUT" KL_BSP_ROOT="$PWD" PACKAGE-dirclean`, then the same `make rootfs` command, with the same `BR_SRC`, `BR_OUT` and settings.
 8. To compare with the old behaviour, build with `BR_PER_PACKAGE=0` in another `BR_OUT` and compare the two `rootfs.tar.gz` file lists and hashes.
 
 An optional (`auto`) feature is the quiet case: nothing fails, the feature is just left out. Declare the library, or turn the feature off explicitly.
