@@ -32,6 +32,17 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
 
+### Audio and streams
+
+- The USB playout fails on a presentation error past 1 ms, or an underrun ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
+- A failure 1 s or more after the last placement is placed again at the next 125 us tick, not 100 ms later.
+- A failure sooner than that still waits 100 ms, on the monotonic clock. A stream's stop ends the wait.
+- A stall that has ended when it is detected is now silent for about the stall plus the stream's presentation time offset. It was the stall plus 100 ms.
+- A host or controller that stops taking frames gets one immediate retry, then a placement every 100 ms as before.
+- The frames received before a failure are never played after it: a write in progress holds the placement off until it ends, and one that comes later is refused.
+- A stop and a start of the stream between two playout ticks now places the playout again.
+- The jack's playout follows the same rules, on its own.
+
 ## 4.0.4
 
 Hosts see USB device revision 40.04 (`0x4004`).

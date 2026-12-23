@@ -377,7 +377,13 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   same target. The host model measured it constant within half a USB
   microframe (±62.5 us), the phase of the 125 us IN packets.
 * Frames lost in a stall or before a placement are silence, not played
-  later. The playout is placed again 100 ms after a failure.
+  later. A failure (a presentation error past 1 ms, or an underrun) at
+  least 1 s after the last placement is placed again at the next tick;
+  a sooner one waits 100 ms on the monotonic clock. A stop of the stream
+  ends the wait. The frames already received are cleared, and so is
+  what arrives until the placement: the silence of a stall that has
+  ended when it is detected is about the stall plus the stream's
+  presentation time offset.
 * The USB port is therefore not sample-aligned with other listeners of
   the same stream: it is 1.5 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
