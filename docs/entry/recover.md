@@ -34,7 +34,7 @@ After boot, a health check runs for up to 90 s. At 150 s after the watchdog star
 
 ## Install refused
 
-Nothing changed: the board still runs the old slot. Read the error, then check the file pair, free space on `/data` and the bundle version as in [Update safely](../build/safe-update.md#4-check-and-install).
+The board still runs the old slot, which the install never touches. Read the error, then repeat the check block of [Update safely](../build/safe-update.md#4-check-and-install) and check the free space on `/data`.
 
 Never reboot hoping the spare slot is usable after a failed install. A partly written spare is not a fallback.
 
@@ -42,7 +42,7 @@ Never reboot hoping the spare slot is usable after a failed install. A partly wr
 
 The board handles this on its own. It restarts the new slot until its attempts are spent, then boots the old slot.
 
-Before each restart it saves the evidence on `/data`. Once the board is up again, log in and read it.
+Before each restart it tries to save the evidence on `/data`, for up to 20 s. Once the board is up again, log in and read it.
 
 On the **board**:
 
@@ -54,6 +54,10 @@ cat /data/log/failed-boot/*/verdict
 
 `BUILD_ID` shows the old release again. Each `verdict` file names the check that failed and the version that failed it. The three newest failed boots are kept.
 
+The save is skipped when `/data` is not writable or has less than 32 MiB free. Then no folder appears, and that boot's log is gone: `/var/log` does not survive a reboot.
+
+To see the reason live, log in on the serial console during the failing boot, before the restart at 150 s, and run `cat /run/bootgood.why`.
+
 Keep those files for a [problem report](help.md#report-a-problem). Do not install the same bundle again until you know the cause.
 
 If the old slot also has no attempts left, the board stays up on the failing slot instead of restarting. Log in over the serial console and read `/run/bootgood.why`.
@@ -62,11 +66,12 @@ If the old slot also has no attempts left, the board stays up on the failing slo
 
 The slot is healthy, but nothing could mark it good. The watchdog leaves it running, so you keep your login.
 
-Do not reboot yet: each reboot spends one of its attempts. Collect `rauc status`, `/run/bootgood` and the system log, then ask for [help](help.md).
+Do not reboot yet: each reboot spends one of its attempts. Collect these, then ask for [help](help.md):
 
 ```sh
 rauc status
-logread | grep bootgood
+cat /run/bootgood
+grep bootgood /var/log/messages
 ```
 
 ## Go back by choice
@@ -84,15 +89,17 @@ flowchart LR
 
 *Going back by choice. Both slots share `/data`.*
 
+> **To be verified on hardware:** selecting the previous slot with `rauc status mark-active other`, both ways, on both boards. Until then, a saved card is the safer way back.
+
+First check that the spare is the slot you noted as working before the update. No install may have written to it since. If unsure, restore a saved card.
+
 RAUC can mark the other slot active, so that the next boot starts it. On the **board**:
 
 ```sh
 rauc status mark-active other && reboot
 ```
 
-After the reboot, check `BUILD_ID`, `cat /run/bootgood` and the sound, as after an update.
-
-> **To be verified on hardware:** selecting the previous slot with `rauc status mark-active other`, from slot A to B and from B to A, on both boards.
+After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update.
 
 The old slot has its own root password, the one you last set there. Both slots read the same `/data`: a new release's setting can affect the old one.
 
@@ -100,13 +107,16 @@ The `make rollback-slot` developer target does **not** do this. It restores deve
 
 ### Restore a saved card
 
-If you copied the card before the update, flash that copy back. On the **PC**, set `card` as in [Flash the card](../FLASH.md#2-flash-on-linux):
+If you copied the card before the update, write that copy back with the commands of [Update safely](../build/safe-update.md#a-copy-of-the-whole-card-on-linux). On the **PC**:
 
-```sh
-sudo dd if=bosphorus-backup.img of="$card" bs=4M conv=fsync status=progress && sync && echo "RESTORE OK"
+```bash
+flash_card card-backup-1.img /dev/sdX
+check_card card-backup-1.img /dev/sdX
 ```
 
-The card then holds both slots and `/data` exactly as they were. Without a copy, flash the older release's image: that starts a fresh `/data` and loses its settings.
+The card then holds both slots and `/data` as they were at the copy. Settings made since then are lost.
+
+Without a copy, flash the older release's image: that starts a fresh `/data` and loses all its settings.
 
 ## No slot starts
 
