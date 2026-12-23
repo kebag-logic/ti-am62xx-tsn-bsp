@@ -8,7 +8,7 @@
 # `make kernel` configured and built, which they must match.
 PB2_KERNEL_TOOLS_VERSION = kernel-tree
 PB2_KERNEL_TOOLS_SOURCE =
-PB2_KERNEL_TOOLS_KSRC = $(BR2_EXTERNAL_KL_AM62X_PATH)/../linux
+PB2_KERNEL_TOOLS_KSRC = $(KL_BSP_ROOT)/linux
 PB2_KERNEL_TOOLS_LICENSE = GPL-2.0
 PB2_KERNEL_TOOLS_DEPENDENCIES = host-pkgconf host-flex host-bison libtracefs libtraceevent
 

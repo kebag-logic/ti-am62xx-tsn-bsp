@@ -9,7 +9,8 @@
 set -e
 TARGET_DIR="$1"
 HERE=$(cd "$(dirname "$0")" && pwd)
-BSP=$(cd "$HERE/../../.." && pwd)          # .../ti-sitara-am65x-bsp
+# the BSP root, from Buildroot's environment (common/README.md): never a path out of this tree
+BSP=${KL_BSP_ROOT:?post-build.sh: no KL_BSP_ROOT: build through the Makefile of the BSP}
 
 # drop the stale audio-only gadget init (superseded by the composite S99usb_gadgets); target/ is incremental so overlay deletion alone won't remove it
 rm -f "$TARGET_DIR/etc/init.d/S50uac2gadget"

@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-MILAN_OBS_SITE = $(BR2_EXTERNAL_KL_AM62X_PATH)/../milan-obs
+MILAN_OBS_SITE = $(KL_BSP_ROOT)/milan-obs
 MILAN_OBS_SITE_METHOD = local
 MILAN_OBS_LICENSE = Apache-2.0
 MILAN_OBS_DEPENDENCIES = host-pru-binutils host-arm-gnu-toolchain
