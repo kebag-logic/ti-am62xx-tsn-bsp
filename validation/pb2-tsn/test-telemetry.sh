@@ -575,6 +575,74 @@ else
 	bad "C3: runs $(tr '\n' ';' < "$T/got-runs")"
 fi
 
+# C4 and C5 stand in for a cgroup OOM. The kernel's OOM kill is a SIGKILL
+# of the task with the highest score, so a kill -9 of the exporter is that
+# event; the score check shows the kernel would pick the exporter.
+cat > "$T/oom-exporter" <<EOF
+#!/bin/sh
+echo "run \$*" >> "$T/oom.log"
+n=\$(cat "$T/oom-runs")
+n=\$((n + 1))
+echo "\$n" > "$T/oom-runs"
+echo "\$\$" > "$T/oom-exporter-\$n.pid"
+exec sleep 30
+EOF
+cat > "$T/bin/oomlogger" <<EOF
+#!/bin/sh
+echo "log \$*" >> "$T/oom.log"
+EOF
+chmod +x "$T/oom-exporter" "$T/bin/oomlogger"
+
+# wait_file <path>: up to 5 s for a file to appear; prints its content
+wait_file() {
+	n=0
+	while [ ! -s "$1" ] && [ "$n" -lt 50 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	[ ! -s "$1" ] || cat "$1"
+}
+
+: > "$T/oom.log"
+echo 0 > "$T/oom-runs"
+echo "100.00 0.00" > "$T/uptime"
+rm -f "$T"/oom-exporter-*.pid
+(
+	export TELEMETRY_BIN="$T/oom-exporter" TELEMETRY_UPTIME="$T/uptime" \
+		TELEMETRY_SLEEP="$T/bin/fakesleep" TELEMETRY_LOGGER="$T/bin/oomlogger"
+	exec sh "$SUP" -p 9101
+) > "$T/sup.out" 2>&1 &
+sup=$!
+echo "$sup" > "$T/supervisor.pid"
+first=$(wait_file "$T/oom-exporter-1.pid")
+[ -z "$first" ] || echo "$first" > "$T/exporter.pid"
+first_score=
+[ -z "$first" ] || first_score=$(cat "/proc/$first/oom_score_adj" 2>/dev/null)
+sup_score=$(cat "/proc/$sup/oom_score_adj" 2>/dev/null)
+[ -z "$first" ] || kill -KILL "$first" 2>/dev/null
+second=$(wait_file "$T/oom-exporter-2.pid")
+[ -z "$second" ] || echo "$second" > "$T/exporter.pid"
+if [ -n "$first" ] && [ -n "$second" ] && [ "$second" != "$first" ] &&
+   pid_alive "$sup" && pid_is_sleep "$second" &&
+   grep -qx 'run -p 9101 -n 1' "$T/oom.log" &&
+   grep -q '^log -t milan-telemetry exporter exited (137)' "$T/oom.log"; then
+	ok "C4: after a kill -9 of the exporter the supervisor lives and starts run -n 1"
+else
+	bad "C4: supervisor '$sup' alive $(pid_alive "$sup" && echo yes || echo no), exporters '$first' then '$second', log $(tr '\n' ';' < "$T/oom.log")"
+fi
+if [ "$first_score" = 1000 ] && [ -n "$sup_score" ] && [ "$sup_score" != 1000 ]; then
+	ok "C5: the exporter's oom_score_adj is 1000, the supervisor keeps $sup_score"
+else
+	bad "C5: exporter oom_score_adj '$first_score', supervisor '$sup_score'"
+fi
+kill -TERM "$sup" 2>/dev/null
+n=0
+while { pid_alive "$sup" || pid_alive "$second"; } && [ "$n" -lt 20 ]; do
+	sleep 0.1
+	n=$((n + 1))
+done
+wait "$sup" 2>/dev/null
+
 cleanup_all
 
 [ "$FAILS" -eq 0 ] || exit 1
