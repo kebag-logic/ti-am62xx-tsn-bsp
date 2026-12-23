@@ -1,12 +1,59 @@
-# Linux hosts
+# Linux PC
+
+**Level: Entry**
+
+The board shows up on Linux as two USB devices: a sound card and a network link. Check both now, then make the network link permanent with the host kit.
+
+```mermaid
+flowchart LR
+    USB[One USB cable] --> Sound[Sound card: ALSA playback and capture]
+    USB --> Net[Network link: cdc_ncm]
+    Net --> Kit{Host kit installed}
+    Kit -->|Yes| Stable[Interface bosphorus, IPv6 link-local, stable]
+    Kit -->|No| Drop[Link-local address can vanish after minutes]
+    Stable --> App[Controller and ssh]
+```
+
+*Sound needs no setup. The network link needs the kit to stay up.*
+
+## Check the USB link now
+
+Plug in the board and wait for it to boot. On the **PC**:
+
+```sh
+lsusb -d 1d6b:0104
+aplay -l
+arecord -l
+cat /proc/asound/card*/stream0
+```
+
+`lsusb` prints one line for the board. `aplay -l` and `arecord -l` each list one card from it. The bridge's `stream0` shows 32 channels at 48000 Hz, both ways.
+
+Then list the network interfaces. A new one appears when the board is plugged in, driven by `cdc_ncm`.
+
+```sh
+ip -br link
+```
+
+> **To be verified on hardware:** the ALSA card name the bridge gets, and a tested Linux audio application for channels 1 and 2 of 32.
+
+## The controller on Linux
+
+A controller lists the entities and connects their streams. It sends raw Ethernet frames, which on Linux needs root or the `CAP_NET_RAW` capability.
+
+Select the board's USB network interface in the controller, `bosphorus` once the kit below is installed. Then go on to [First sound](entry/first-sound.md).
+
+> **To be verified on hardware:** a tested controller version on Linux and how to grant it packet access.
+
+## Make the link permanent: the host kit
 
 The board's USB network is CDC-NCM. Linux binds the in-box `cdc_ncm` driver.
 
-Without the kit, a NetworkManager computer handles it like a wired port, and ping to the board stops after a few minutes (troubleshooting, cause 1).
+Without the kit, NetworkManager treats the board like a wired port. It asks DHCP, gets no answer, and drops the link-local address after a few minutes (troubleshooting, cause 1).
 
-The kit is in `host/linux/`. It changes nothing on the board.
+The kit is in `host/linux/` of a checkout of this repository. It changes nothing on the board.
 
-## The host kit
+### The kit's files
 
 | File | Installed as | Does |
 |---|---|---|
@@ -20,7 +67,7 @@ Only a USB device with vendor `1d6b`, product `0104` and manufacturer `Kebag-Log
 
 Profiles are tied to the verified board (by its MAC or `BOSPHORUS_USB`), never by name, so an interface merely named `bosphorus` is not configured. Other adapters keep their existing handling.
 
-## Install
+### Install
 
 Run from a checkout of this repository, with the board plugged in: `install.sh` enrols every board plugged in at install time.
 
@@ -51,7 +98,7 @@ Remove: `sudo host/linux/install.sh --uninstall`
 
 It removes only the profiles enrolment wrote, recognised by file name and uuid. Hand-made profiles stay, even with a similar name.
 
-## Which profile is active
+### Which profile is active
 
 NetworkManager picks one profile per device. Check which one:
 
@@ -187,4 +234,4 @@ Expect one "attached to it again" line per USB reconnect.
 
 ## Other computers
 
-Windows 10 and 11: see the Windows notes, coming.
+Windows 10 and 11: see [Windows PC](windows-hosts.md).

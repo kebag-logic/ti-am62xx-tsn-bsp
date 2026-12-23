@@ -1,75 +1,110 @@
-# Windows hosts
+# Windows PC
 
-## USB network
+**Level: Entry**
 
-| Item | Value |
-|---|---|
-| Class | CDC-NCM, with Microsoft OS descriptors |
-| Compatible ID | `WINNCM` |
-| Driver | the in-box UsbNcm driver of Windows 11 |
-| Windows 10 | networking not promised by this release |
-| Gadget setup | `br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh:305-317` |
-| NCM profile | `br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env` |
+The board shows up on Windows as two separate USB devices: a sound card and a network adapter. You check each one, then install the controller program.
 
-No separate driver is required. Microsoft lists NCM in its [supported classes](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes).
+```mermaid
+flowchart LR
+    USB[One USB cable] --> Sound[Sound card: playback and recording]
+    USB --> NCM{Network adapter}
+    NCM -->|Works| App[Controller program]
+    NCM -->|No driver on Windows 10| Access[Log in over Ethernet or serial]
+    Access --> RNDIS[Switch the board to RNDIS] --> App
+```
 
-## USB audio
+*Sound works without the network adapter. The controller needs the adapter.*
 
-| Item | Value |
-|---|---|
-| Driver | the in-box USB Audio 2.0 driver, from Windows 10 1703 |
-| API | WASAPI |
-| ASIO | no driver in this release |
-| Gadget function | `uac2.0`, created in `tdm8-uac2.sh:261` |
+| Function | Windows driver | Windows 10 | Windows 11 |
+|---|---|---|---|
+| Sound card, **UAC2** | in-box USB Audio 2.0 driver | from version 1703 | yes |
+| Network adapter, **NCM** | in-box UsbNcm driver | not promised | yes |
+| Controller packet access | Npcap, installed by you | needed | needed |
 
-See Microsoft's [USB Audio 2.0 documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/usb-2-0-audio-drivers).
+Words in **bold** are in the [glossary](glossary.md). Nothing else needs a driver.
 
-## AVDECC controllers
+## 1. Check the sound card
 
-Install Npcap for Hive or a la_avdecc controller. Then select the USB network adapter.
+Plug in the board and wait for it to boot. Open **Settings → System → Sound**.
 
-It normally shows as “UsbNcm Host Device”. [la_avdecc supports Npcap](https://github.com/L-Acoustics/avdecc/blob/dev/CHANGELOG-avdecc.md).
+You should find a playback device and a recording device from the bridge. The board names its playback stream `AVB Out` and its recording stream `AVB In`; the product name is `Kebag-logic - Bosphorus bridge`.
 
-Adapter names can change. Unplug and reconnect the bridge to identify it.
+Each device has 32 channels at 48 kHz, 32-bit. Applications reach it through **WASAPI**; there is no ASIO driver.
 
-| Crosses the USB network bridge | Does not cross |
-|---|---|
-| ATDECC; IPv4, ARP and IPv6 frames, copied within a budget | gPTP, Milan streams, USB audio |
+> **To be verified on hardware:** the exact names Windows 10 and 11 display, and a tested audio application for playing on channels 1 and 2 of 32.
 
-USB audio uses its separate UAC2 function.
+## 2. Check the network adapter
 
-The packet filters are in `br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/`: `control-relay-avdecc.bpf` for ATDECC, and the shared `control-relay.bpf` for IPv4, ARP and IPv6.
+Open **Device Manager → Network adapters**. The board's adapter normally shows as "UsbNcm Host Device".
 
-See the [control relay documentation](control-relay.md).
+Adapter names can change. Unplug and reconnect the board, and watch which entry disappears and returns.
+
+A device under **Other devices** without a driver may mean old cached descriptors: see [cached descriptors](#cached-descriptors). If Windows 10 has no UsbNcm driver at all, use RNDIS below.
+
+### No NCM driver: switch to RNDIS
+
+RNDIS is an older USB network function that Windows 10 also has. You switch the board to it over a link that is not USB.
+
+First log in over Ethernet or the serial console ([First boot](entry/first-boot.md#3-log-in)). Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
+
+Sound keeps working while you do this. Check it again after the reboot.
+
+## 3. Install the controller
+
+A controller, such as Hive, lists the entities on the network and connects their streams. It needs **Npcap** to send and receive AVDECC frames.
+
+1. Install Npcap.
+2. Install the controller.
+3. In the controller, select the board's USB network adapter as the interface.
+
+The controller then lists the bridge as `Kebag-logic - Bosphorus bridge`, even with Ethernet unplugged. Other entities appear only once the board's Ethernet is connected.
+
+> **To be verified on hardware:** a tested Hive version and Npcap install options on Windows 10 and 11.
+
+Go on to [First sound](entry/first-sound.md).
+
+## What crosses the USB network link
+
+AVDECC control crosses between the PC and the board's Ethernet. IPv4, ARP and IPv6 frames are copied too, within a budget: the PC can get addresses from that network.
+
+Each direction allows 1,000 frames/s and 2 Mbit/s, half of it kept for AVDECC. The whole USB network link is limited to 50 Mbit/s each way.
+
+Clock (gPTP) packets and audio streams never cross; USB audio uses its own sound card function. The [USB control bridge](control-relay.md) page explains the filter.
+
+## IP addresses
+
+AVDECC needs no IP address. The USB link has an IPv6 link-local address and no IPv4 address by default.
+
+For SSH, use Ethernet. An optional USB IPv4 address is set on the board in [owner provisioning](owner-provisioning.md).
 
 ## Cached descriptors
 
-Windows may cache older descriptors for the same identifiers. The device then appears under “Other devices”.
+Windows may keep older descriptors for the same USB identifiers. The device then appears under "Other devices". Removing the cache entry makes Windows read the device afresh.
 
 | Step | Action |
 |---|---|
 | 1 | Disconnect the bridge. |
-| 2 | In Device Manager, uninstall that device; choose “delete the driver” if offered. |
-| 3 | Export the matching registry key. |
+| 2 | In Device Manager, uninstall that device; choose "delete the driver" if offered. |
+| 3 | Export the matching registry key, as a backup. |
 | 4 | As administrator, remove only `HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>`. |
 | 5 | Reconnect the bridge. |
 
 | Identifier | Value | Set by |
 |---|---|---|
-| VID | `1D6B` | `tdm8-uac2.sh` |
-| PID | `0104` | `tdm8-uac2.sh` |
-| Revision | follows the release: `4000` for 4.0.0, `9642` for 3.96.42 | `usb-bcd-device`, from `VERSION` ([Versioning](versioning.md#usb-device-revision)) |
+| VID | `1D6B` | [`tdm8-uac2.sh`](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) |
+| PID | `0104` | [`tdm8-uac2.sh`](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) |
+| Revision | follows the release: `4004` for 4.0.4, `4100` for 4.1.0 | `usb-bcd-device`, from `VERSION` ([Versioning](versioning.md#usb-device-revision)) |
 
-Confirm the hardware IDs before editing the cache key. Microsoft documents the [cache key format](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-specific-registry-settings).
+Confirm the hardware IDs in the device's properties before you edit the key. Microsoft documents the [key format](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-specific-registry-settings).
 
-The driver can also be picked by hand, where available:
+Where Windows offers it, the driver can also be picked by hand:
 
 ```text
 Update driver → Browse → Let me pick → Network adapters → Microsoft → UsbNcm Host Device
 ```
 
-## IP addresses
+## References
 
-AVDECC does not need IP. Use Ethernet for SSH.
+Microsoft lists NCM among its [supported USB classes](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/supported-usb-classes) and documents its [USB Audio 2.0 driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/usb-2-0-audio-drivers). [la_avdecc supports Npcap](https://github.com/L-Acoustics/avdecc/blob/dev/CHANGELOG-avdecc.md).
 
-For a USB address, see [owner provisioning](owner-provisioning.md).
+The gadget is built by [`tdm8-uac2.sh`](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) from the [USB profile](../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env).
