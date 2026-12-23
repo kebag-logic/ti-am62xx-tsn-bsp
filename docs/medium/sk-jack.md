@@ -32,7 +32,7 @@ The jack's codec runs on its own 12.288 MHz crystal. A rate converter follows th
 
 ## Play a stream on the headphones
 
-Save both map lines first, as [Read it back](#read-it-back) shows: the steps below assume the default rows.
+The steps below assume the default rows. Save the rows first, as [Save and compare the rows](routing.md#save-and-compare-the-rows) shows.
 
 Connect one of the SK's stream inputs 0 to 3 to a peer's talker, the direction [First sound](../entry/first-sound.md#6-the-other-way-record-from-the-peer) records from.
 
@@ -100,7 +100,7 @@ Retest: a tone from the talker in the headphones; the microphone heard on a peer
 
 ## Undo
 
-Remove the rows you added, and put back the row you freed. Then compare the map lines with the ones you saved, and play the original signal again:
+Remove the rows you added, and put back the row you freed. Then [compare the rows](routing.md#save-and-compare-the-rows) with the saved ones: they must print `SAME ROWS`. Play the original signal again.
 
 | Step | Port | Command | Rows |
 |---|---|---|---|

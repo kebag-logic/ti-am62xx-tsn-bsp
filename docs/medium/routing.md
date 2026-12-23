@@ -41,7 +41,7 @@ The streams keep running during an edit. The board takes a new map within about 
 
 The example sends PC playback channels 3 and 4 in channels 0 and 1 of STREAM_OUTPUT 0, in place of PC channels 1 and 2.
 
-It starts from the default rows. Save the map lines first, as [Read it back](#read-it-back) shows.
+It assumes the default rows. Save the rows first, as [Save and compare the rows](#save-and-compare-the-rows) shows.
 
 In a controller with a mapping matrix, such as Hive, this is two crossings moved on the output map. In AVDECC commands, on STREAM_PORT_OUTPUT 0:
 
@@ -67,7 +67,29 @@ milan-dp | grep -e '^input_map0=' -e '^output_map0='
 
 Each line gives the row count, then each row as `stream.channel>cluster.cluster_channel`. After the example, `output_map0` holds `0.0>2.0` and `0.1>3.0`, and no longer `0.0>0.0`.
 
-A controller reads the same with `GET_AUDIO_MAP`. Save the two lines before a change: they are your undo list.
+A controller reads the same with `GET_AUDIO_MAP`.
+
+### Save and compare the rows
+
+On the **board**, paste this command once per login. It lists every row of both maps, one per line, sorted, so that the order a controller uses does not count:
+
+```sh
+maps() {  # maps: the rows of both stream-port maps, one per line, sorted
+  milan-dp | awk -F'[= ]' '/^(input|output)_map0=/ { for (i = 2; i <= NF; i++) print $1, $i }' | sort
+}
+```
+
+Before a change, save them; this list is your undo list. The file is in `/tmp`, lost at a reboot, and none of these edits needs one:
+
+```sh
+maps > /tmp/maps-before.txt
+```
+
+After the undo, compare. It prints `SAME ROWS`, or the rows that differ:
+
+```sh
+maps > /tmp/maps-after.txt && diff /tmp/maps-before.txt /tmp/maps-after.txt && echo "SAME ROWS"
+```
 
 ## Receive a 2-channel stream
 
@@ -84,11 +106,14 @@ flowchart LR
 
 *The board refuses a narrower format while a row still uses a channel past it.*
 
-The example narrows STREAM_INPUT 0. Save its format and map first, on the **board**:
+The example narrows STREAM_INPUT 0 on the default rows. Save its format and the rows first, on the **board**, with `maps` from [above](#save-and-compare-the-rows):
 
 ```sh
-milan-dp | grep -e '^sink0=' -e '^input_map0='
+milan-dp | grep '^sink0=' | grep -o 'format:[0-9a-f]*' > /tmp/format-before.txt
+maps > /tmp/maps-before.txt
 ```
+
+On a custom map, step 2 removes every `input_map0` row from `0.2>` to `0.7>`, not only the default ones.
 
 Then, from the controller:
 
@@ -108,7 +133,12 @@ Undo, in this order: disconnect, `SET_STREAM_FORMAT` back to `0x0205022002006000
 
 Rows of channels 2 to 7 are refused until the input is 8 channels wide again.
 
-Retest after the undo: the format and map lines match the ones you saved, and sound plays on PC channels 1 to 8.
+Retest after the undo: the rows compare as `SAME ROWS`, and the format matches, as below. Sound must play on PC channels 1 to 8.
+
+```sh
+milan-dp | grep '^sink0=' | grep -o 'format:[0-9a-f]*' > /tmp/format-after.txt
+diff /tmp/format-before.txt /tmp/format-after.txt && echo "SAME FORMAT"
+```
 
 > **To be verified on hardware:** these steps in Hive, and which narrower formats it offers ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
 
@@ -118,7 +148,7 @@ A wrong row sends the wrong PC channel, or silence, to every listener of that st
 
 Retest: play a test tone on PC channel 3 alone, then on channel 4 alone. The peer must hear them on stream channels 0 and 1.
 
-[First sound](../entry/first-sound.md#5-listen) shows how to listen. Then compare the map lines with the ones you saved.
+[First sound](../entry/first-sound.md#5-listen) shows how to listen. After the undo, compare the rows with the saved ones ([Save and compare the rows](#save-and-compare-the-rows)).
 
 A model change resets the maps to defaults, once, as the update to 4.0.4 did ([updating](../avb-loopback.md#updating-to-404)).
 

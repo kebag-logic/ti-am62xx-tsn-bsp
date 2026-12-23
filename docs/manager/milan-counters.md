@@ -38,7 +38,9 @@ With the internal clock source the domain is always locked, the device making th
 
 Switching to a stream's clock that is already locked adds nothing. Switching to one not yet locked adds one `UNLOCKED`, then one `LOCKED` when it locks.
 
-An AAF clock-source stream is declared lost after 0.5 s without it. The domain then holds over for 5 s more. A loss shorter than both together adds nothing.
+A lost AAF clock-source stream keeps the domain locked for 5.5 s after the loss is seen: a 5 s holdover plus 0.5 s to follow it again.
+
+A shorter loss adds nothing.
 
 Longer, it adds one `UNLOCKED`, and one `LOCKED` when the stream is back.
 

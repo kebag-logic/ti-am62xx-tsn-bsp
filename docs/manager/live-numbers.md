@@ -90,7 +90,7 @@ usb_out_missed=0
 | Field | Meaning | Normal |
 |---|---|---|
 | `listener_locked`, `crf_locked` | the incoming stream follows its media clock | `1` on a stream that runs; an idle one is not a fault |
-| `talker_locked` | USB side of the output: it sends, audio from the computer flows, and the board's rate servo has settled | `1` while the output sends; it can be `1` while the computer plays silence |
+| `talker_locked` | USB side of the output: it sends, audio from the computer flows, and the board's rate servo has settled | `1` once the computer plays into a sending output, even silence; sending alone does not make it `1` |
 | `listener_seq_mismatch` | packets missing or out of order | does not grow |
 | `listener_stream_interrupted` | the incoming stream paused | does not grow |
 | `listener_underruns`, `talker_underruns` | audio arrived too late to play | does not grow |
@@ -104,7 +104,7 @@ Check only the directions that stream. A playback-only setup has idle listeners,
 
 These are stream and USB locks. The clock domain's own lock is `clock_locked` in `milan-dp`: a state, `1` or `0`, with no count.
 
-A lost AAF clock source is declared lost after 0.5 s. The domain then stays reported locked for 5 s more, waiting for it to return.
+A lost AAF clock source keeps the domain locked for 5.5 s after the loss is seen: a 5 s holdover plus 0.5 s to follow it again.
 
 A lost CRF source has no such wait: the host test reads it unlocked after 0.7 s.
 

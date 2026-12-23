@@ -50,7 +50,9 @@ Factory defaults are a first start, and the one reset of the update to 4.0.4. Th
 
 ## Map it from a controller
 
-The example sends channel 0 of STREAM_INPUT 1 back in channel 7 of STREAM_OUTPUT 2, on a PocketBeagle 2.
+The example sends channel 0 of STREAM_INPUT 1 back in channel 7 of STREAM_OUTPUT 2, on a PocketBeagle 2. It assumes the default map.
+
+Save the rows first, on the **board**, as [Save and compare the rows](medium/routing.md#save-and-compare-the-rows) shows.
 
 | # | Step | AVDECC command | Clause |
 |---|---|---|---|
@@ -118,7 +120,7 @@ The loopback sends into a stream others listen to. A wrong row puts the returned
 
 Step 2 of the example takes channel 7 of STREAM_OUTPUT 2 from PC channel 24. Listeners of that channel hear the loopback until you undo.
 
-Save the map lines before the change. Retest: the returned channel on a peer at a constant delay, and PC channel 9 still recorded. Then read back the maps:
+Retest: the returned channel on a peer at a constant delay, and PC channel 9 still recorded. Then read back the maps:
 
 ```sh
 milan-dp | grep -e '^input_map0=' -e '^output_map0='
@@ -130,7 +132,7 @@ After the example on a PB2, `input_map0` holds `1.0>32.0` and `output_map0` hold
 
 Remove the two added mappings, then add back the one you removed: step 5 of the [example](#map-it-from-a-controller). The maps are saved, so an undo also lasts across restarts.
 
-Then compare the map lines with the ones you saved, and play the peer's signal again.
+Then [compare the rows](medium/routing.md#save-and-compare-the-rows) with the saved ones: they must print `SAME ROWS`. Play the peer's signal again.
 
 ## Updating to 4.0.4
 
