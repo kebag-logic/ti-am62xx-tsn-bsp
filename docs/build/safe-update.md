@@ -14,8 +14,8 @@ flowchart LR
     Install -->|Success| Reboot[Reboot into the new slot]
     Reboot --> Landed{New build on the other slot}
     Landed -->|No: fell back| Recover[Recover]
-    Landed -->|Yes| Verdict{Boot verdict}
-    Verdict -->|good| Retest[Change password, retest audio]
+    Landed -->|Yes| Pw[Change password] --> Verdict{Boot verdict}
+    Verdict -->|good| Retest[Retest audio]
     Verdict -->|other| Recover
 ```
 
@@ -96,51 +96,66 @@ The copy holds the board's keys, password hashes and settings. Keep it private, 
 
 Download `bosphorus-X.Y.Z.raucb` and its `.sha256` file from the [Releases page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases). One bundle serves both boards.
 
-On the **PC**, in the download folder, make a new folder for this release, then copy both files into it:
+Note the release's full build ID from its **Build ID** line, such as `4.1.0+0123456789ab`.
+
+A release page without that line shows its tag's commit beside the tag. The build ID is then `X.Y.Z+` and the first 12 characters of that commit.
+
+On the **PC**, in the download folder, make a new folder for this release and copy both files into it. The copy runs only when the folder was made.
+
+On Linux or macOS:
 
 ```sh
-ssh bosphorus mkdir /data/update-X.Y.Z
-scp bosphorus-X.Y.Z.raucb bosphorus-X.Y.Z.raucb.sha256 bosphorus:/data/update-X.Y.Z
+ssh bosphorus mkdir /data/update-X.Y.Z && scp bosphorus-X.Y.Z.raucb bosphorus-X.Y.Z.raucb.sha256 bosphorus:/data/update-X.Y.Z
 ```
 
-`bosphorus` is the ssh shortcut from [First boot](../entry/first-boot.md#a-shortcut-for-later); `root@ETH0_ADDRESS` works too. Stop when either command prints an error: `mkdir` refuses a folder that exists, so remove an old attempt first.
+In Windows PowerShell:
+
+```powershell
+ssh bosphorus mkdir /data/update-X.Y.Z; if ($LASTEXITCODE -eq 0) { scp bosphorus-X.Y.Z.raucb bosphorus-X.Y.Z.raucb.sha256 bosphorus:/data/update-X.Y.Z }
+```
+
+`bosphorus` is the ssh shortcut from [First boot](../entry/first-boot.md#a-shortcut-for-later); `root@ETH0_ADDRESS` works too. `mkdir` refuses a folder that exists: remove an old attempt first.
 
 If `scp` stops with a message about `sftp-server`, run it again with `scp -O`. Windows 10 and 11 have `ssh` and `scp` in PowerShell, as the "OpenSSH Client" feature.
 
 ## 4. Check and install
 
-On the **board**, paste this block. It checks the one bundle it names and prints `READY` or `STOP`:
+On the **board**, paste this block. It defines one command and runs nothing yet:
 
 ```sh
-d=/data/update-X.Y.Z
-b=$d/bosphorus-X.Y.Z.raucb
-ok=no
-want=$(cut -d ' ' -f 1 "$b.sha256")
-if echo "$want" | grep -qx '[0-9a-f]\{64\}' &&
-   [ "$(sha256sum "$b" | cut -d ' ' -f 1)" = "$want" ] &&
-   info=$(rauc info --output-format=shell "$b") && eval "$info" &&
-   [ "$RAUC_MF_COMPATIBLE" = pocketbeagle2-am62x ] &&
-   case $RAUC_MF_VERSION in X.Y.Z+*) true ;; *) false ;; esac
-then ok=yes; echo "READY: $RAUC_MF_VERSION"; else echo "STOP: do not install"; fi
+install_bundle() {  # install_bundle BUILD: check the bundle of that build, then install the same file
+  local v b want info
+  v=${1%%+*}; b=/data/update-$v/bosphorus-$v.raucb
+  want=$(cut -d ' ' -f 1 "$b.sha256") || { echo "STOP: no $b.sha256"; return 1; }
+  echo "$want" | grep -qx '[0-9a-f]\{64\}' || { echo "STOP: no checksum in $b.sha256"; return 1; }
+  [ "$(sha256sum "$b" | cut -d ' ' -f 1)" = "$want" ] || { echo "STOP: checksum does not match"; return 1; }
+  info=$(rauc info --output-format=shell "$b") && eval "$info" || { echo "STOP: RAUC refuses $b"; return 1; }
+  [ "$RAUC_MF_COMPATIBLE" = pocketbeagle2-am62x ] || { echo "STOP: not a bundle for this board"; return 1; }
+  [ "$RAUC_MF_VERSION" = "$1" ] || { echo "STOP: the bundle is $RAUC_MF_VERSION, not $1"; return 1; }
+  echo "READY: $1"
+  rauc install "$b" && echo "INSTALLED: rebooting" && reboot
+}
 ```
 
-`READY` means the file matches its checksum, RAUC accepts its signature, it is for this board, and its version is the release you chose. Then install that same file:
+Then run it with the build ID you noted:
 
 ```sh
-[ "$ok" = yes ] && rauc install "$b" && reboot
+install_bundle BUILD
 ```
 
-The board reboots only when the install succeeded. On an error it stays on the running slot, which the install never touches.
+Each run checks the file against its checksum, RAUC's signature check, this board and the exact build, then installs that same file. The board reboots only when the install succeeded.
 
-After an error, the spare slot may be half written: do not switch to it by hand. Save the message and `rauc status`, then try again or ask for [help](../entry/help.md).
+On an error the board stays on the running slot, which the install never touches. The spare slot may then be half written: do not switch to it by hand.
 
-> **To be verified on hardware:** this check block and the `READY` line on both boards.
+Save the message and `rauc status`, then try again or ask for [help](../entry/help.md).
+
+> **To be verified on hardware:** `install_bundle` on both boards.
 
 ## 5. After the reboot
 
 Log in again. The new slot accepts the password `root`. If `root` is refused, the board may have fallen back to the old slot: log in with your old password.
 
-Before anything else, see where the board landed, and compare with step 1:
+Before anything else, see where the board landed, and compare with step 1 and the build ID you noted:
 
 ```sh
 grep '^BUILD_ID=' /etc/os-release
@@ -150,8 +165,9 @@ cat /run/bootgood
 
 | `BUILD_ID` and booted slot | Meaning | Do |
 |---|---|---|
-| the new build, on the other slot | the update is running | change the password now, then read the verdict below |
+| exactly the build you installed, on the other slot | the update is running | change the password now, then read the verdict below |
 | the old build, on the old slot | the new slot failed and the board fell back | read [Recover](../entry/recover.md) |
+| any other pair | unexpected | stop; keep the session open and ask for [help](../entry/help.md) |
 
 On the new slot, change the password at once, before the board joins a network you do not control:
 
@@ -177,7 +193,7 @@ rm "$d/bosphorus-X.Y.Z.raucb" "$d/bosphorus-X.Y.Z.raucb.sha256" && rmdir "$d"
 
 | Situation | Result |
 |---|---|
-| A wrong or broken file | the check block prints `STOP`; nothing changed |
+| A wrong or broken file | `install_bundle` prints `STOP`; nothing changed |
 | An install error | the board stays on the running slot; the spare may be half written |
 | The new slot is unhealthy, or gives no verdict | the watchdog restarts it 150 s after boot while the old slot has attempts left; the board then falls back. See [Recover](../entry/recover.md) |
 | The new slot is `uncommitted`, or no slot has attempts left | the board stays up; see [Recover](../entry/recover.md) |

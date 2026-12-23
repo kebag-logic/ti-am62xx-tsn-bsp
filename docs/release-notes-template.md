@@ -20,6 +20,7 @@ Placeholders:
 | `{{IMG_SIZE}}`, `{{XZ_SIZE}}` | Human-readable image sizes, for example `4.1 GB` and `92 MB` |
 | `{{KERNEL_RELEASE}}` | `uname -r` on a board running the image |
 | `{{BUILDROOT_COMMIT}}` | The Buildroot commit the image was built from |
+| `{{BUILD_ID}}` | `python3 tools/version.py build-id` at the tag: the images' `BUILD_ID` and the bundle's version, for example `4.1.0+0123456789ab` |
 | `{{SHA_IMG}}`, `{{SHA_XZ}}`, `{{SHA_SK_IMG}}`, `{{SHA_SK_XZ}}`, `{{SHA_RAUCB}}` | The SHA-256 of each file |
 
 Before publishing:
@@ -39,6 +40,8 @@ Supersedes `{{PREVIOUS_TAG}}`. The changes are listed in [`CHANGELOG.md`](https:
 
 <!-- Say exactly what was checked, and where. -->
 > **Status.** {{WHAT_WAS_CHECKED_AND_WHERE}}. [`docs/entry/first-boot.md`](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/v{{VERSION}}/docs/entry/first-boot.md) lists the first-boot checks.
+
+**Build ID:** `{{BUILD_ID}}`. An update checks the bundle against it, and the board shows it after the update.
 
 ## What's new in {{VERSION}}
 

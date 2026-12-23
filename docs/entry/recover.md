@@ -34,7 +34,7 @@ After boot, a health check runs for up to 90 s. At 150 s after the watchdog star
 
 ## Install refused
 
-The board still runs the old slot, which the install never touches. Read the error, then repeat the check block of [Update safely](../build/safe-update.md#4-check-and-install) and check the free space on `/data`.
+The board still runs the old slot, which the install never touches. Read the error, check the free space on `/data`, then run `install_bundle` of [Update safely](../build/safe-update.md#4-check-and-install) again.
 
 Never reboot hoping the spare slot is usable after a failed install. A partly written spare is not a fallback.
 

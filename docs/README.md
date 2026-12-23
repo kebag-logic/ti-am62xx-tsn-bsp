@@ -80,6 +80,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `USB_SERIAL` | the board's USB serial number, as `host/linux/check.sh` prints it |
 | `NEWDIR` | a directory that does not exist yet, for test receipts |
 | `X.Y.Z` | the release version from the VERSION file |
+| `BUILD` | a release's full build ID, `X.Y.Z+` and 12 characters of its commit, as its release page names it |
 | `YOUR_KEY` | your RAUC signing key, a PEM file |
 | `PR_NUMBER` | the number of the pull request under test |
 | `LOADER_DIR` | a directory holding the release's three pinned loaders, `tiboot3.bin`, `tispl.bin` and `u-boot.img` |
