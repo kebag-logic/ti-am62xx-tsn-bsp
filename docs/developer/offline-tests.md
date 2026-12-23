@@ -16,6 +16,7 @@ Every test here runs on a build host. None needs a board or a network.
 | flexptpd as built | `python3 tools/test_flexptp.py FLEXPTP_DIR NEWDIR` | the fork's unit tests on the patched source; the servo replayed through five recorded load onsets; a new grandmaster up to 150 ms off, stepped to or slewed, on a clock with a frequency limit | [`test_flexptp.py`](../../tools/test_flexptp.py) |
 | Common trees | `python3 tools/test_hooks.py` | the loading order, the BSP root, and the hooks reaching the SoC tree's last recipes | [the common trees](../../common/README.md) |
 | Proof harness | `python3 tools/test_proof.py` | the identity fixture, the release steps, and a comparison that fails on one byte | [image proofs](image-proofs.md) |
+| Shared tools | `python3 tools/test_explicit_root.py` | each tool on two roots, a fault failing its own root only | [shared host tools](shared-tools.md) |
 | Documentation | `python3 tools/test_doc_checks.py` | the link, style and placeholder checks | [`test_doc_checks.py`](../../tools/test_doc_checks.py) |
 | Privacy scan | `python3 tools/check_privacy.py --commits origin/main..HEAD` | the shapes and listed words in each commit, as [CI](ci.md) runs it | [`check_privacy.py`](../../tools/check_privacy.py) |
 | Control and media | `make check` in `milan-linux` | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
