@@ -75,6 +75,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `TARGET` | another ssh host alias for the board, in a command that names it directly |
 | `ETH0_ADDRESS` | the board's address on Ethernet, as your router's DHCP list shows it |
 | `USB0_ADDRESS` | the board's address on the USB gadget network link usb0 |
+| `PREFIX` | the prefix length of that address's IPv4 subnet, such as `24` |
 | `KERNEL_DIR` | a Linux tree with the BSP's kernel patches applied |
 | `FLEXPTP_DIR` | a clone of the flexPTP fork that holds the pinned revision |
 | `USB_SERIAL` | the board's USB serial number, as `host/linux/check.sh` prints it |
