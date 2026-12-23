@@ -12,7 +12,7 @@ Run them from the serial console or USB network. Both stay up while `eth0` resta
 | Follow the trace | `tail -f /var/lib/avb-trace/trace.log` | one line per gPTP or daemon change |
 | Note the start state | `milan-dp -g` | `locked=1` and `gm_changes` before the test |
 
-See [The DIAG switch](diag-switch.md) and [Tools and logs](tools.md).
+See [Runtime diagnostics](../runtime-diagnostics.md) and [Tools and logs](tools.md).
 
 ## The four sequences
 
