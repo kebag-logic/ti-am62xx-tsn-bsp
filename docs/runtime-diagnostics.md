@@ -33,21 +33,25 @@ On the **board**. The `on` and `off` commands print nothing when they work.
 | Task | Command |
 |---|---|
 | Read the setting | `avb-diag enabled && echo on \|\| echo off` |
-| Turn it on | `avb-diag on && reboot` |
+| Turn it on | `avb-diag on && reboot`, then read the setting: it prints `on` |
 | Turn it off | `avb-diag off && reboot` |
 
 Before a change, note the current setting: the undo puts it back.
 
 To run one test with diagnostics on, from a build host with sole use of the board: `validation/pb2-tsn/with-board-diagnostics.sh HOST COMMAND`.
 
-It turns DIAG on, waits for a healthy boot, runs the command on the host, then turns DIAG off again.
+It needs SSH to `HOST` without a password prompt, with a key: it uses `ssh -o BatchMode=yes`.
+
+It turns DIAG on, waits for a healthy boot and checks that the diagnostics run. Then it runs the command on the host.
+
+It always ends by turning DIAG off and checking it, even when DIAG was on before. Turn it on again yourself if you need it.
 
 ## What it turns on
 
 | Part | Turned on | Cost |
 |---|---|---|
 | Boot scripts | start and end times in the boot event log | a few log lines |
-| `avb-trace.sh` | scheduling probes, scheduler delay and blocked-thread samples, a saved trace record | nice 19 and idle I/O; two files of at most 4096 KiB |
+| `avb-trace.sh` | scheduling probes, scheduler delay and blocked-thread samples, a saved trace record | nice 19 and idle I/O; the record moves to a second file once it passes 4096 KiB, replacing the older one |
 | `milan-obs` | the outside observer on the PRU and M4F cores; a per-core task publisher | those cores; a publisher on CPU 0 |
 | `milan-mediad` | AAF and CRF receive histories, timestamp jumps, `MEDIA_DIAG` rows | 32 KiB of ring tags |
 | USB audio gadget | completion-error tables in debugfs | about 192 KiB |
