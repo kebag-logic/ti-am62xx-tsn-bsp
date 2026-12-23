@@ -2,22 +2,41 @@
 
 **Level: Medium**
 
-Six numbers tell you if a board is healthy.
+Six numbers tell you if a board is healthy. Read them before and after every change, and compare the two readings.
 
 Commands run on the board, logged in as root.
+
+## How the clocks fit
+
+```mermaid
+flowchart LR
+    GM[Grandmaster] --> Sync[gPTP network time]
+    Internal[Internal clock] --> Choice[Selected media clock source]
+    AAF[AAF input stream] --> Choice
+    CRF[CRF input stream] --> Choice
+    Choice --> Domain[Clock domain lock]
+    Sync --> Schedule[Presentation times]
+    Domain --> Schedule
+```
+
+*Two clocks: gPTP gives every device the same time; the media clock gives the sample rate. Both must hold for sound on time.*
+
+gPTP is the network time ([glossary](../glossary.md#audio-over-the-network)). The media clock source is internal by default; a controller can pick a CRF or AAF input instead.
+
+`milan-dp` prints the selected source as `clock_source_set`: 0 internal, 1 CRF, 2 + k for AAF input k.
 
 ## At a glance
 
 | Number | One-line meaning | Where to read | Normal | Bad means | Call |
 |---|---|---|---|---|---|
-| Entity visible time | seconds from power-on until a controller app lists the board | controller app and a stopwatch | under 20 s; 10.6 s median in release tests | over 20 s or never: boot or cabling problem | integrator, then network administrator |
+| Entity visible time | seconds from power-on until a controller app lists the board | controller app and a stopwatch | under 20 s; the release page gives the measured median of that release | over 20 s or never: boot or cabling problem | integrator, then network administrator |
 | gPTP lock | `1` when the board's clock follows the network clock | `milan-dp -g`, field `locked` | with `port_state=SLAVE`: `1` about 14 s after the link comes up. With `MASTER` the board is the grandmaster and `locked` stays `0` | `0` for minutes as `SLAVE`: no usable grandmaster | network administrator |
 | Time error | distance to the grandmaster's clock, in ns | `milan-dp -g`, field `time_error_ns` | between -100 and 100 | hundreds, steadily | developer |
 | Audio health | stream counters that should stay still | `milan-dp`, fields below | counts do not grow | a count grows during playback | developer |
-| CPU load | how busy the four processor cores are | `htop` | 65 to 67 % mean in the release load test | near 100 % for minutes | developer |
+| CPU load | how busy the four processor cores are | `htop` | the release page gives the load measured for that release, with its test load | near 100 % for minutes | developer |
 | usb0 traffic | bytes over the USB control link | `ip -s link show usb0` | far below 50 Mbit/s | near 50 Mbit/s: usb0 used for bulk data | integrator |
 
-Sources: [latest release](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest), [milan-dp source](../../milan-linux/src/milan_dp.c), [usb0 cap](../integrator/invariants.md).
+Sources: [latest release](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest), [milan-dp source](../../milan-linux/src/milan_dp.c), [usb0 cap](../integrator/invariants.md).
 
 ## gPTP: worked example
 
@@ -112,5 +131,5 @@ Both are far below the 50 Mbit/s cap: normal.
 | [flexPTP lock limit, 100 ns](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144) |
 | [Lock rule after a grandmaster change, flexPTP](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |
 | [NCM bandwidth cap, patch 0004](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) |
-| [Latest release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest): boot times, CPU, known issues |
+| [Latest release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest): boot times, CPU, known issues |
 | IEEE 802.1AS-2011 10.2.3 and 10.2.12: grandmaster and slave synchronization, cited in the flexPTP lock reset |

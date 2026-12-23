@@ -4,7 +4,9 @@
 
 Every Milan device keeps standard counters.
 
-A controller app reads them with the GET_COUNTERS command.
+A controller app reads them with the GET_COUNTERS command. They only count up, so one reading says little: compare two, taken in the same session.
+
+Read them before and after a change. An input's counters restart at each new connection, so compare readings of one connection only. [Live numbers](live-numbers.md#how-the-clocks-fit) shows how the clocks fit.
 
 ## Where to read them
 
