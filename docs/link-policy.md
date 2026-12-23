@@ -608,6 +608,8 @@ It stops with an error, exit 1, if a read fails: the run counts only if it exits
 - fewer than 61 samples, or less than 60 minutes;
 - a gap over 90 s, a missing column, or a counter going back.
 
+The kernel's fixed-link bus (`fixed-0`) has no real PHY and is never read: its column is printed, not checked.
+
 It fails on:
 
 - `int_poll_state` other than 1 in a sample;

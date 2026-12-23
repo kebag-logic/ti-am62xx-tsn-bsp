@@ -72,6 +72,10 @@ expect 0 "bench-intpoll-summary pass sample (an idle hour with the INT pin, 256 
 	"$HERE/bench-intpoll-summary.py" "$S/intpoll-pass.csv"
 expect 0 "bench-intpoll-summary --baseline sample (an image without the pin)" $PY "$HERE/bench-intpoll-summary.py" \
 	--baseline "$S/intpoll-baseline.csv"
+expect 0 "bench-intpoll-summary pass sample with the fixed-link bus fixed-0 (never read, not checked)" $PY \
+	"$HERE/bench-intpoll-summary.py" "$S/intpoll-pass-fixed.csv"
+expect 0 "bench-intpoll-summary --baseline sample with the fixed-link bus fixed-0" $PY \
+	"$HERE/bench-intpoll-summary.py" --baseline "$S/intpoll-baseline-fixed.csv"
 for f in "fail-reads:14400 MDIO reads an hour, the pin not armed" "fail-missed:int_missed_changes rose" \
 	"fail-faults:int_isr_invalid, mdio_check_other, mdio_wedge_resets rose" "fail-cadence:half the polls full" \
 	"fail-flat:a bus that does not count" "fail-safety:no safety poll" \
@@ -82,7 +86,8 @@ for f in "fail-reads:14400 MDIO reads an hour, the pin not armed" "fail-missed:i
 done
 for f in "bad-empty:no bus, no counter" "bad-time:the time not rising" "bad-reset:a counter going back" \
 	"bad-row:a short row" "baseline:no int_* column, without --baseline" "bad-short:30 minutes of 60" \
-	"bad-gap:a sample missing" "bad-columns:int_full_runs and int_mode_mismatch missing"; do
+	"bad-gap:a sample missing" "bad-columns:int_full_runs and int_mode_mismatch missing" \
+	"bad-fixed-only:the fixed-link bus alone, no bus with a PHY"; do
 	expect 2 "bench-intpoll-summary record not whole (${f#*:})" $PY "$HERE/bench-intpoll-summary.py" \
 		"$S/intpoll-${f%%:*}.csv"
 done

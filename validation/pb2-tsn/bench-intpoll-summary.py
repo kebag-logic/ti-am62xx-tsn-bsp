@@ -5,7 +5,8 @@
 Usage: bench-intpoll-summary.py CSV [--minutes N] [--max-reads-per-hour N] [--baseline]
 
 The record must be a whole run of the sampler for --minutes (default 60): an "epoch" column first, each MDIO bus's
-reads_0 column, then every counter of the driver (the 22 of 0053 and 0055; with --baseline, the 12 of 0053), each
+reads_0 column (at least one bus other than the kernel's fixed-link bus fixed-N, which has no real PHY: its column
+is printed, never checked), then every counter of the driver (the 22 of 0053 and 0055; with --baseline, the 12 of 0053), each
 column named once; every row as long as the header and of whole numbers; at least MINUTES + 1 samples, the last at
 least MINUTES minutes after the first, none more than 90 s after the one before; no counter going back (a reboot or
 a driver reload in the record). The sampler stops at its first failed read, so a record cut short is caught here
@@ -29,6 +30,7 @@ docs/link-policy.md, "The INT pin".
 
 import argparse
 import csv
+import re
 import sys
 
 MDIO_COUNTERS = (
@@ -89,6 +91,13 @@ READS_PER_SAFETY_POLL = 5
 BASELINE_READS_PER_HOUR = 3600
 MIN_SKIPPED = 0.95
 MAX_GAP_S = 90
+# the kernel's fixed-link MDIO bus: no real PHY, its reads stay 0
+FIXED_BUS = re.compile(r"fixed-[0-9]+/reads_0")
+
+
+def checked_buses(header):
+    """The reads_0 columns of the buses with a real PHY."""
+    return [name for name in header if name.endswith("/reads_0") and not FIXED_BUS.fullmatch(name)]
 
 
 def load(path, minutes, baseline):
@@ -100,8 +109,8 @@ def load(path, minutes, baseline):
     header, samples = rows[0], rows[1:]
     if header[0] != "epoch" or len(set(header)) != len(header):
         raise ValueError(f"the header must start with epoch and name each column once: {header}")
-    if not any(name.endswith("/reads_0") for name in header):
-        raise ValueError("no MDIO bus reads_0 column")
+    if not checked_buses(header):
+        raise ValueError("no MDIO bus reads_0 column other than the fixed-link bus")
     need = MDIO_COUNTERS if baseline else (*MDIO_COUNTERS, *PIN_COUNTERS)
     missing = [name for name in need if name not in header]
     if missing:
@@ -151,7 +160,7 @@ def main():
         rise[name] = (values[-1][column] - values[0][column]) / hours
         print(f"{name:32} first {values[0][column]:>12} last {values[-1][column]:>12} per hour {rise[name]:>12.1f}")
     print(f"{len(values)} samples over {hours * 60:.1f} minutes")
-    buses = [name for name in header if name.endswith("/reads_0")]
+    buses = checked_buses(header)
 
     fails = []
     for name in (*MDIO_FAULTS, *MDIO_IDLE_STILL) if args.baseline else (*MDIO_FAULTS, *MDIO_IDLE_STILL, *PIN_STILL):
