@@ -31,6 +31,6 @@ Each fixed defect has a page under [findings](../findings/README.md).
 | [Runtime diagnostics](../runtime-diagnostics.md) |
 | [USB discontinuity diagnostics](../media-diagnostics.md) |
 | [Integrator guide](../integrator/README.md) |
-| [Manager guide](../manager/README.md) |
+| [Live numbers](../manager/live-numbers.md) |
 | [milan-linux README](../../milan-linux/README.md) |
 | [Validation kit README](../../validation/pb2-tsn/README.md) |
