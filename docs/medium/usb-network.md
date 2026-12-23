@@ -34,12 +34,18 @@ The board can also take a fixed IPv4 address on `usb0`, for a PC that cannot use
 
 Pick a private subnet that no other network of the PC or the board uses.
 
-On the **board**, set it in `local.env` with its prefix length, then reboot:
+On the **board**, set it in `local.env` with its prefix length, using `env_set` from [Settings files](settings.md#change-one-value). Reboot only after `SET OK`:
 
 ```sh
-cp /data/etc/avb/local.env /data/etc/avb/local.env.before
-echo 'TDM8_USB0_IP=USB0_ADDRESS/PREFIX' >> /data/etc/avb/local.env
-reboot
+env_set TDM8_USB0_IP=USB0_ADDRESS/PREFIX && reboot
+```
+
+Use digits, dots and one `/`. A character outside letters, digits and `_ . / : + -` stops Ethernet and the AVB stack at the next boot, in both slots ([Owner provisioning](../owner-provisioning.md#identity)); `env_set` refuses it.
+
+A value made of those characters that `ip` still cannot take is ignored: `usb0` then keeps only IPv6. Check after the reboot, on the **board**:
+
+```sh
+ip -br addr show usb0
 ```
 
 On the **PC**, give the USB interface a fixed address in the same subnet, with no gateway.
@@ -48,15 +54,9 @@ Do not let the PC take DHCP on that interface: the relay would pass the Ethernet
 
 The Linux host kit's profile turns IPv4 off on the USB link. With the kit, keep IPv6; use IPv4 only on a PC without it.
 
-A value `ip` cannot take is ignored: `usb0` keeps only IPv6. Check after the reboot, on the **board**:
-
-```sh
-ip -br addr show usb0
-```
-
 ## The USB network function
 
-The function is how the link presents itself to the PC. NCM is the default and works on Linux, macOS and Windows 10 or 11 with Microsoft's UsbNcm driver.
+The function is how the link presents itself to the PC. NCM, the default, works on Linux, macOS and Windows 11; on Windows 10 it is not promised ([Windows PC](../windows-hosts.md)).
 
 RNDIS is the fallback for a Windows PC whose NCM adapter does not work. It goes in `/data/etc/avb/usb-net.env`, never in `local.env`: [USB network on Windows: RNDIS](../integrator/usb-rndis.md).
 
@@ -64,21 +64,20 @@ RNDIS is the fallback for a Windows PC whose NCM adapter does not work. It goes 
 
 The USB network shares its cable with the sound card. A change that stops the USB gadget, such as a wrong `TDM8_NET_FUNCTION`, stops USB audio too.
 
-An IPv4 subnet that overlaps the PC's other networks sends the PC's traffic the wrong way. Keep the USB subnet unique.
+A gadget that fails at boot also keeps the Ethernet port down. So a wrong `local.env` or `usb-net.env` can take every network away: plan the [serial console](../entry/first-boot.md#1-connect-the-board) or the [card repair](settings.md#fix-a-file-from-another-pc) first.
 
-Keep Ethernet or the [serial console](../entry/first-boot.md#1-connect-the-board) as a second way in before you change the USB side.
+An IPv4 subnet that overlaps the PC's other networks sends the PC's traffic the wrong way. Keep the USB subnet unique.
 
 Retest after each change: log in over the new address, then play and record as [First sound](../entry/first-sound.md) does. The audio must still work after you undo, too.
 
 ## Undo
 
-On the **board**, put the saved `local.env` back and reboot:
+On the **board**:
 
 ```sh
-cp /data/etc/avb/local.env.before /data/etc/avb/local.env
-reboot
+env_undo && reboot
 ```
 
 On the **PC**, remove the fixed address from the USB interface. On Linux, `sudo host/linux/install.sh --uninstall` removes the host kit.
 
-Then check that `usb0` has its IPv6 link-local address again, and that sound plays both ways.
+Then check that `ip -br addr show usb0` shows only its IPv6 link-local address, and that sound plays both ways.

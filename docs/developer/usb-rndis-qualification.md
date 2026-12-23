@@ -79,15 +79,15 @@ Before you start:
 
    A class with no traffic there stays untested in step 8.
 
-1. Select RNDIS on the board, over ssh on Ethernet:
+Power: a PB2's USB cable is also its power. Plug it into the laptop from the start, and keep it in through every reboot below.
 
-   ```sh
-   ssh TARGET
-   echo TDM8_NET_FUNCTION=rndis > /data/etc/avb/usb-net.env
-   reboot
-   ```
+To take it out, run `poweroff` on the board first and wait a few seconds, as [Windows PC](../windows-hosts.md#cached-descriptors) does. An SK keeps its own supply on J11.
 
-   The gadget is built once per boot. A misspelled value stops it: see [Select RNDIS](../integrator/usb-rndis.md#select-rndis).
+Have the serial console or the card repair ready: a gadget that fails at boot also keeps Ethernet down ([Select RNDIS](../integrator/usb-rndis.md#select-rndis)).
+
+1. Select RNDIS on the board with `net_set rndis && reboot`, logged in over ssh on Ethernet, as [Select RNDIS](../integrator/usb-rndis.md#select-rndis) shows.
+
+   The gadget is built once per boot. A misspelled value stops it, and Ethernet with it.
 
 2. After the board boots, check the board side over ssh on Ethernet.
 
@@ -126,7 +126,7 @@ Before you start:
 
    It must show `qdisc prio 51:` with `bands 2`, as with NCM.
 
-3. Plug the laptop.
+3. Look at the laptop, its USB cable to the board in since the start.
 
    Device Manager under Network adapters must show Remote NDIS Compatible Device. Localized names may differ. There must be no warning sign.
 
@@ -138,7 +138,7 @@ Before you start:
 
    A laptop that saw the board with NCM may keep the old binding: a warning sign, Code 10, or the adapter under Other devices.
 
-   Then, once: choose View, Devices by connection, show hidden devices. Uninstall the board's USB Composite Device, unplug, plug again. Record that this was needed.
+   Then, once: choose View, Devices by connection, show hidden devices. Uninstall the board's USB Composite Device, run `poweroff` on the board, wait, unplug, plug again. Record it.
 
    Still no driver after that is a failure: save the Compatible Ids and stop.
 
@@ -294,11 +294,10 @@ Before you start:
 
    Between the two reads, the sent packets of `qdisc pfifo 511:`, the ATDECC band, must grow, with `dropped 0`. Those of `qdisc pfifo 512:`, the bulk band, must grow too. Stop the server with Ctrl+C afterwards.
 
-10. Back to NCM. Remove the file on the board and reboot:
+10. Back to NCM, on the board:
 
     ```sh
-    rm /data/etc/avb/usb-net.env
-    reboot
+    net_undo && reboot
     ```
 
     Device Manager shows the NCM adapter again, UsbNcm Host Device, on hosts that have UsbNcm. A stale binding is cleared as in step 3.

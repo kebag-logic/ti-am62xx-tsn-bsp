@@ -951,5 +951,49 @@ class DataRepairChecks(unittest.TestCase):
         self.assertUntouched(out, "run data_mount first")
 
 
+@unittest.skipUnless(shutil.which("sh"), "needs sh")
+class NetFunctionChecks(unittest.TestCase):
+    """net_set and net_undo of docs/integrator/usb-rndis.md on a copy of /data: the earlier state, a file or none,
+    comes back byte for byte, and a refused function changes nothing."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.file = self.tmp / "usb-net.env"
+        block = sh_block("integrator/usb-rndis.md", "net_set()")
+        self.assertIn("/data/etc/avb/usb-net.env", block)
+        (self.tmp / "helpers.sh").write_text(block.replace("/data/etc/avb/usb-net.env", str(self.file)))
+
+    def run_sh(self, command):
+        done = subprocess.run(["sh", "-c", f". ./helpers.sh; {command}"], cwd=self.tmp, capture_output=True,
+                              text=True, timeout=60)
+        return done.stdout
+
+    def names(self):
+        return sorted(p.name for p in self.tmp.iterdir() if p.name != "helpers.sh")
+
+    def test_from_no_file_and_back(self):
+        self.assertIn("SET OK", self.run_sh("net_set rndis"))
+        self.assertEqual(self.file.read_text(), "TDM8_NET_FUNCTION=rndis\n")
+        self.assertIn("SET OK", self.run_sh("net_set ncm"))
+        self.assertIn("UNDO OK", self.run_sh("net_undo"))
+        self.assertEqual(self.names(), [])
+
+    def test_from_an_earlier_file_and_back(self):
+        self.file.write_text("TDM8_NET_FUNCTION=ncm\n# kept\n")
+        self.assertIn("SET OK", self.run_sh("net_set rndis"))
+        self.assertIn("UNDO OK", self.run_sh("net_undo"))
+        self.assertEqual(self.file.read_text(), "TDM8_NET_FUNCTION=ncm\n# kept\n")
+        self.assertEqual(self.names(), ["usb-net.env"])
+
+    def test_refused_function(self):
+        out = self.run_sh("net_set ecm; net_set rndsi; net_set ''")
+        self.assertEqual(out.count("STOP: use rndis or ncm"), 3)
+        self.assertEqual(self.names(), [])
+
+    def test_nothing_to_undo(self):
+        self.assertIn("STOP: no earlier state", self.run_sh("net_undo"))
+
+
 if __name__ == "__main__":
     unittest.main()
