@@ -51,9 +51,11 @@ Updating from an unhealthy slot risks losing your only working system. Fix it fi
 
 The update keeps `/data`: identity, SSH host keys, `authorized_keys`, settings and the controller's saved state. It does not keep the root password or any file you changed inside the running slot.
 
-When the entity model changes between releases, the new release starts the controller's settings from defaults: names, formats, clock choice, maps and connections.
+Each entity model keeps the controller's settings in its own file on `/data`: names, formats, clock choice, maps and connections. Two releases with the same model share that file.
 
-The old release's settings stay on `/data` in their own file, so a fallback finds them again. Files in `/data/etc/avb`, such as `local.env`, are shared by both releases.
+When the model changes, the new release starts from defaults if its model has no file yet. The old model's file stays, so a fallback finds it again.
+
+Files in `/data/etc/avb`, such as `local.env`, are shared by every release.
 
 Save them first: take screenshots or an export from the controller. The release notes say whether the model changes.
 
@@ -195,8 +197,8 @@ rm "$d/bosphorus-X.Y.Z.raucb" "$d/bosphorus-X.Y.Z.raucb.sha256" && rmdir "$d"
 |---|---|
 | A wrong or broken file | `install_bundle` prints `STOP`; nothing changed |
 | An install error | the board stays on the running slot; the spare may be half written |
-| The new slot is unhealthy, or gives no verdict | the watchdog restarts it 150 s after boot while the old slot has attempts left; the board then falls back. See [Recover](../entry/recover.md) |
-| The new slot is `uncommitted`, or no slot has attempts left | the board stays up; see [Recover](../entry/recover.md) |
+| The new slot is unhealthy, or gives no verdict | 150 s after boot the watchdog checks the verdict. While the old slot has attempts left, it saves evidence for up to 20 s and restarts; the board then falls back. See [Recover](../entry/recover.md) |
+| The new slot is `uncommitted`, or the other slot has no attempts left | the board stays up, even if the failing slot still has attempts; see [Recover](../entry/recover.md) |
 | The new slot works but you want the old one | see [Recover: go back by choice](../entry/recover.md#go-back-by-choice) |
 | A second update | it overwrites the spare slot, and with it the old release you could fall back to |
 

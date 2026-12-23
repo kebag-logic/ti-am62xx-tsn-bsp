@@ -30,7 +30,9 @@ flowchart LR
 
 The boot loader keeps a boot order and an attempt count per slot. A new install goes first in the order.
 
-After boot, a health check runs for up to 90 s. At 150 s after the watchdog starts, an unhealthy boot is restarted, if the other slot has attempts left.
+After boot, a health check runs for up to 90 s. At 150 s after the watchdog starts, it checks the verdict.
+
+An unhealthy boot, or one with no verdict, is restarted if the other slot has attempts left.
 
 ## Install refused
 
@@ -58,9 +60,13 @@ The save is skipped when `/data` is not writable or has less than 32 MiB free. T
 
 To see the reason live, log in on the serial console during the failing boot, before the restart at 150 s, and run `cat /run/bootgood.why`.
 
+A boot with no verdict at all may have no reason file.
+
 Keep those files for a [problem report](help.md#report-a-problem). Do not install the same bundle again until you know the cause.
 
-If the old slot also has no attempts left, the board stays up on the failing slot instead of restarting. Log in over the serial console and read `/run/bootgood.why`.
+If the other slot has no attempts left, the board stays up on the failing slot instead of restarting, even if that slot still has attempts.
+
+Log in over the serial console and read `/run/bootgood.why`.
 
 ## Uncommitted boot
 
@@ -103,7 +109,7 @@ After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the s
 
 The old slot has its own root password, the one you last set there.
 
-Each entity model keeps its controller settings in its own file on `/data`, so the old release finds its own again.
+Each entity model keeps its controller settings in its own file on `/data`, so an old release with another model finds its own. Releases with one model share one file.
 
 Files in `/data/etc/avb`, such as `local.env`, are shared: a change made under the new release applies to the old one too.
 

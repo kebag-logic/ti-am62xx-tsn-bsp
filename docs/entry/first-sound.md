@@ -107,9 +107,11 @@ On the PC, play a test tone to the bridge's playback device, first on channel 1,
 On Linux, find the bridge's card number with `aplay -l`; here it is card 1. Each command plays a tone on one channel, then stops:
 
 ```sh
-speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -s 1
-speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -s 2
+speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -S 10 -s 1
+speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -S 10 -s 2
 ```
+
+`-S 10` plays the tone at 10 % of full scale. An older `speaker-test` without `-S` plays it at 80 %: keep the peer's volume low.
 
 On Windows, play a tone with your exclusive-mode program on channel 1, then channel 2.
 
@@ -136,12 +138,14 @@ Play a signal on the peer, and record from the bridge's recording device on the 
 On Linux, this records 10 s and shows a level meter while it runs:
 
 ```sh
-arecord -D hw:1 -c 32 -r 48000 -f S32_LE -d 10 -V stereo peer-test.wav
+arecord -D hw:1 -c 32 -r 48000 -f S32_LE -d 10 -V mono peer-test.wav
 ```
 
-The meter moves with the peer's signal. A meter that stays at zero means silence arrives: check the peer's stream and routing.
+With 32 channels the meter shows one peak for all channels together. It moves with the peer's signal; a meter that stays at zero means silence arrives.
 
-> **To be verified on hardware:** this `arecord` line, and which channels its meter shows.
+To check channels 1 and 2 one by one, play the peer's signal on one channel at a time, or open the recording in an audio editor.
+
+> **To be verified on hardware:** this `arecord` line on the bridge.
 
 ## 7. Undo
 

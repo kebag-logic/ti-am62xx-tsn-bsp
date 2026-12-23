@@ -2,7 +2,7 @@
 
 **Level: Entry**
 
-The guides come in three reading levels. Pick the level of the job you have today. The pages listed here name their level under the title.
+The guides come in three reading levels: pick the one for your job today. Every Entry page names its level under its title; other pages follow as they are rewritten.
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ Words are explained in the [glossary](glossary.md).
 
 ## Entry: use it
 
-You have a board and want sound. No build is needed. On Linux, the PC's USB tools come from the release's "Source code" archive, as [Linux PC](linux-hosts.md#log-in-over-usb) shows.
+You have a board and want sound. No BSP build is needed. On Linux, the PC's USB tools come from the release's "Source code" archive, as [Linux PC](linux-hosts.md#log-in-over-usb) shows.
 
 | Order | Page | You end with |
 |---|---|---|
@@ -50,7 +50,6 @@ You change a setting on a working board and can undo it.
 | [USB network on Windows: RNDIS](integrator/usb-rndis.md) | switch the USB network function for a Windows PC without NCM |
 | [Live numbers](manager/live-numbers.md) | read the board's health numbers |
 | [Milan counters](manager/milan-counters.md) | read the network counters |
-| [Debug audio](developer/audio-debug.md) | follow a signal that does not arrive |
 | [Runtime diagnostics](runtime-diagnostics.md) | turn the diagnostics mode on and off |
 
 ## Developer: modify and rebuild
@@ -61,6 +60,7 @@ You change the software, rebuild a piece or a card, and test it.
 |---|---|
 | [Developer guide](developer/README.md) | simulate, build one piece, deploy, test |
 | [Integrator guide](integrator/README.md) | build, pin, sign and port an image |
+| [Debug audio](developer/audio-debug.md) | follow a signal that does not arrive |
 | [Findings](findings/README.md) | past failures, explained |
 | [Related projects](related-projects.md) | the outside projects this one uses |
 | [Diagram sources](diagrams/render.sh) | regenerate the figures |
