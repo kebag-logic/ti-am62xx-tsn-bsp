@@ -113,6 +113,8 @@ Proof 1 signs with a test key and verifies with its certificate. Proof 2 signs w
 
 Paths become names, and a hook's script is named by its content. Every variable must be equal; `flexptp-gptp`'s lists are named in the result.
 
+A change that alters a recipe on purpose differs in that recipe's variables alone. The pull request names them: a new common fix adds one hook.
+
 ## Running it
 
 Set these first, as absolute paths:

@@ -57,7 +57,18 @@ KL_CMAKE_INSTALL_RPATH = -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
 # ---------------------------------------------------------------------------
 # Recipe fixes. Each is a switch: the SoC tree names the ones it needs in
 # KL_COMMON_FIXES, and KL_COMMON_END applies those.
-KL_COMMON_KNOWN_FIXES = rauc-no-pkcs11 stress-ng-libs util-linux-libs
+KL_COMMON_KNOWN_FIXES = bash-pipesize rauc-no-pkcs11 stress-ng-libs util-linux-libs
+
+# bash-pipesize: bash measures PIPESIZE, which decides whether a here-document
+# goes through a pipe, on the build host: builtins/psize.sh fills a pipe for
+# 3 s. A host whose user holds many pipes gives a new one 2 pages, not 16, so
+# the same commit built bash with 8192 or 65536. The probe answers the
+# target's: Linux's 16 pages of 4 KiB, what an unloaded host measures. The
+# check fails the build when a new bash changes the probe.
+define KL_BASH_PIPESIZE
+	$(SED) 's#^\./psize\.aux 2>"\$$TMPFILE" | sleep 3$$#echo 65536 >"$$TMPFILE"#' $(@D)/builtins/psize.sh
+	grep -qx 'echo 65536 >"$$TMPFILE"' $(@D)/builtins/psize.sh
+endef
 
 # rauc-no-pkcs11: RAUC 1.15.2 with OpenSSL 3.6 forces OPENSSL_NO_ENGINE. A
 # BSP that signs with a PEM key drops the deprecated PKCS#11 engine path.

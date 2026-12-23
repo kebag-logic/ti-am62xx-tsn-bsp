@@ -21,6 +21,10 @@ endif
 
 # ---------------------------------------------------------------------------
 # The recipe fixes the SoC tree selected (KL_COMMON_FIXES)
+ifneq ($(filter bash-pipesize,$(KL_COMMON_FIXES)),)
+BASH_POST_PATCH_HOOKS += KL_BASH_PIPESIZE
+endif
+
 ifneq ($(filter rauc-no-pkcs11,$(KL_COMMON_FIXES)),)
 RAUC_CONF_OPTS += $(KL_RAUC_NO_PKCS11)
 HOST_RAUC_CONF_OPTS += $(KL_RAUC_NO_PKCS11)

@@ -22,6 +22,11 @@ GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', '
 BUILDROOT = r'''
 UPPERCASE = $(shell echo '$(1)' | tr 'a-z-' 'A-Z_')
 TOPDIR := $(CURDIR)
+SED := sed -i -e
+define sep
+
+
+endef
 BR2_REPRODUCIBLE := y
 BR2_PER_PACKAGE_DIRECTORIES := y
 BR2_PACKAGE_UTIL_LINUX := y
@@ -50,6 +55,10 @@ show:
 	@echo 'TARGET_FINALIZE_HOOKS=$(TARGET_FINALIZE_HOOKS)'
 	@echo 'SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH)'
 	@echo 'KL_BSP_ROOT=$(KL_BSP_ROOT)'
+	@echo 'BASH_HOOKS=$(BASH_POST_PATCH_HOOKS)'
+# bash's patch step, its directory as Buildroot's: the build directory of the package
+bash/.stamp_patched:
+	$(foreach hook,$(BASH_POST_PATCH_HOOKS),$(call $(hook))$(sep))
 '''
 # A stand-in SoC tree: its recipes come last, after both common trees' Buildroot packages.
 SOC = r'''
@@ -61,6 +70,16 @@ SOC_AUTOTOOLS_TYPE := target
 SOC_AUTOTOOLS_LIBTOOL_PATCH := NO
 SOC_AUTOTOOLS_POST_CONFIGURE_HOOKS := SOC_OWN_HOOK
 KL_COMMON_FIXES += {fixes}
+'''
+
+# The lines of bash 5.2.37's builtins/psize.sh around its probe of the host's pipe.
+BASH_PROBE = './psize.aux 2>"$TMPFILE" | sleep 3'
+PSIZE = '''$used_mktemp || rm -f "$TMPFILE"
+
+{probe}
+
+if [ -s "$TMPFILE" ]; then
+	echo "#define PIPESIZE `cat "$TMPFILE"`"
 '''
 
 
@@ -84,8 +103,8 @@ class Trees:
         (self.bsp / 'VERSION').write_text('1.0.0\n')
         (self.bsp / 'tools/version.py').write_text('print(1234567890)\n')
 
-    def run(self, names=('KL_COMMON', 'KL_AM62X', 'KL_COMMON_END'), fixes='rauc-no-pkcs11 stress-ng-libs util-linux-libs',
-            root=None, extra=()):
+    def run(self, names=('KL_COMMON', 'KL_AM62X', 'KL_COMMON_END'),
+            fixes='bash-pipesize rauc-no-pkcs11 stress-ng-libs util-linux-libs', root=None, extra=(), goal='show'):
         paths = {'KL_COMMON': COMMON, 'KL_COMMON_END': END, 'KL_AM62X': self.soc, 'KL_MILAN': self.other,
                  'KL_OTHER': self.other}
         (self.soc / 'external.mk').write_text(SOC.format(fixes=fixes))
@@ -94,7 +113,7 @@ class Trees:
         (self.br / 'trees.mk').write_text('BR2_EXTERNAL_NAMES :=\nBR2_EXTERNAL_MKS :=\n' + ''.join(lines) +
                                           ''.join(f'BR2_EXTERNAL_MKS += {e}\n' for e in extra))
         root = str(self.bsp) if root is None else root
-        run = subprocess.run(['make', '-s', '-C', str(self.br), 'show', f'KL_BSP_ROOT={root}'],
+        run = subprocess.run(['make', '-s', '-C', str(self.br), goal, f'KL_BSP_ROOT={root}'],
                              capture_output=True, text=True)
         values = dict(line.split('=', 1) for line in run.stdout.splitlines() if '=' in line)
         return run, values
@@ -139,11 +158,32 @@ class HookTests(unittest.TestCase):
         self.assertEqual(values['HOST_RAUC_CONF_OPTS'], '-Dpkcs11_engine=false')
         self.assertEqual(values['STRESS_NG_DEPENDENCIES'].split(), ['zlib'])
         self.assertEqual(values['TARGET_FINALIZE_HOOKS'], 'KL_UTIL_LINUX_LIBS_FROM_UTIL_LINUX')
+        self.assertEqual(values['BASH_HOOKS'], 'KL_BASH_PIPESIZE')
         values = self.applied(fixes='')
+        self.assertEqual(values['BASH_HOOKS'], '')
         self.assertEqual(values['RAUC_CONF_OPTS'], '-Dnetwork=false')
         self.assertEqual(values['STRESS_NG_DEPENDENCIES'].split(), [])
         self.assertEqual(values['TARGET_FINALIZE_HOOKS'], '')
         self.refused('unknown fix "rauc-pkcs11"', fixes='rauc-pkcs11')
+
+    def patched_probe(self, probe):
+        """Run bash's patch step on a psize.sh whose probe line is PROBE; give the step and the file."""
+        script = self.trees.br / 'bash/builtins/psize.sh'
+        script.parent.mkdir(parents=True)
+        script.write_text(PSIZE.format(probe=probe))
+        run, _ = self.trees.run(goal='bash/.stamp_patched')
+        return run, script.read_text()
+
+    def test_bash_takes_the_targets_pipe_size(self):
+        run, text = self.patched_probe(BASH_PROBE)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(text, PSIZE.format(probe='echo 65536 >"$TMPFILE"'))
+
+    def test_a_new_bash_probe_fails_the_build(self):
+        # bash 5.2.37's probe with another wait: the fix would leave the host's answer in place
+        run, text = self.patched_probe(BASH_PROBE.replace('sleep 3', 'sleep 5'))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('psize.aux', text)
 
     def test_no_closing_tree(self):
         self.refused('KL_COMMON loads first and KL_COMMON_END last', names=('KL_COMMON', 'KL_AM62X'))

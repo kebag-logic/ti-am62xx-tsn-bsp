@@ -35,6 +35,7 @@ This page tells you what the tag fixes, what your build host still supplies, and
 | Root password as a fixed-salt hash | the password is still `root`; a clear-text value got a random salt on every build | [defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig#L19) |
 | `-ffile-prefix-map` on the kernel | the tree's path leaves the debug info that build IDs hash | [`kernel-build-stamps.sh`](../../res/kernel-build-stamps.sh) |
 | libtool and CMake build RPATHs | no build-directory bytes stay in a binary | [`libtool-no-build-rpath.py`](../../common/kl-common/scripts/libtool-no-build-rpath.py), applied by [`kl-common-end`](../../common/kl-common-end/external.mk) |
+| bash's pipe size | bash's build measures a pipe on the host, and a host whose user holds many pipes measures 8 KiB, not 64 KiB: the probe answers the target's 64 KiB | the `bash-pipesize` fix in [`kl-common`](../../common/kl-common/external.mk) |
 | Slot archive | `tar --sort=name --mtime=@SOURCE_DATE_EPOCH`, `gzip -n` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L846) |
 | Factory card | FAT serial, ext4 UUIDs and hash seeds derived from the image name | [`build-sdcard.py`](../../res/sdcard/build-sdcard.py#L141) |
 | Boot script | `bootdir` makes `boot.scr` with Buildroot's `mkimage` and `dtc`, dated by `SOURCE_DATE_EPOCH` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L584) |

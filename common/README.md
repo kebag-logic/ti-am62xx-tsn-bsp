@@ -37,11 +37,14 @@ A caller cannot substitute either. A tree reads the BSP's files only through `KL
 | Date the build by the BSP commit (`SOURCE_DATE_EPOCH`) | `BR2_REPRODUCIBLE=y` |
 | No build-tree RPATH in a libtool binary: a post-configure hook | every target autotools package |
 | The installed RPATH from the start: a CMake option | every target CMake package |
+| `bash-pipesize`: bash's pipe size the target's, not the build host's | when the SoC tree names it |
 | `rauc-no-pkcs11`: RAUC without the PKCS#11 engine | when the SoC tree names it |
 | `stress-ng-libs`: stress-ng's undeclared libraries | when the SoC tree names it |
 | `util-linux-libs`: util-linux's libraries over util-linux-libs' copies | when the SoC tree names it |
 
-The SoC tree names its fixes in `KL_COMMON_FIXES`. The AM62x names all three, as it applied them before.
+The SoC tree names its fixes in `KL_COMMON_FIXES`. The AM62x names all four. It applied the last three before.
+
+bash measures its pipe size on the build host, and a host whose user holds many pipes measured a smaller one. The same commit then built a different bash: `bash-pipesize` gives the probe the target's answer.
 
 ## What a build refuses
 

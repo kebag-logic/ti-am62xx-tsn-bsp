@@ -17,7 +17,7 @@ EUDEV_POST_PATCH_HOOKS += KL_USB_CATALOGUE_NAMES
 endif
 
 # The common recipe fixes this image needs (common/kl-common/external.mk):
-# RAUC without the PKCS#11 engine (the bundle is signed with a PEM key),
-# stress-ng's undeclared libraries, util-linux's libraries over
-# util-linux-libs' copies.
-KL_COMMON_FIXES += rauc-no-pkcs11 stress-ng-libs util-linux-libs
+# bash's pipe size the target's, not the build host's; RAUC without the
+# PKCS#11 engine (the bundle is signed with a PEM key); stress-ng's undeclared
+# libraries; util-linux's libraries over util-linux-libs' copies.
+KL_COMMON_FIXES += bash-pipesize rauc-no-pkcs11 stress-ng-libs util-linux-libs
