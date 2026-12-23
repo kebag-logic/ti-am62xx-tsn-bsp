@@ -57,11 +57,13 @@ Until the host kit below is installed, NetworkManager can remove the link-local 
 
 ## The controller on Linux
 
-A controller lists the entities and connects their streams. It sends raw Ethernet frames, which on Linux needs root or the `CAP_NET_RAW` capability.
+A controller lists the entities and connects their streams. Hive's [releases page](https://github.com/christophe-calmejane/Hive/releases) has installers for Windows and macOS only. On Linux, build Hive from source.
+
+The controller sends raw Ethernet frames. On Linux that needs root, or the capability given to its program file with `sudo setcap cap_net_raw+ep` followed by the file's path.
 
 Select the board's USB network interface in the controller, `bosphorus` once the kit below is installed. Then go on to [First sound](entry/first-sound.md).
 
-> **To be verified on hardware:** a tested controller version on Linux and how to grant it packet access.
+> **To be verified on hardware:** a Hive build from source on Linux, its version, and the `setcap` step for it.
 
 ## Make the link permanent: the host kit
 
@@ -131,11 +133,13 @@ On systemd-networkd, `networkctl status bosphorus` shows the `.network` file in 
 
 ## The board's address
 
-- The board's USB MAC ends in `:00`, the computer's in `:01`. Both derive from the SoC identifier and survive updates.
-- The board's link-local address is a modified EUI-64 of its MAC: `fe80::xxxx:xxff:fexx:xx00`; the computer's is `fe80::xxxx:xxff:fexx:xx01`.
-- `check.sh` prints the board's address, inferred from the default MAC pair; an owner can set the MACs apart.
-- Confirm with `ip -6 neigh show dev bosphorus` after a ping, or on the board `ip -6 addr show dev usb0`.
-- Only the board's `usb0` IPv6 link-local address answers over USB; its `eth0` link-local address appears on the USB link (the relay copies `eth0` traffic) but never answers there.
+The board's USB MAC ends in `:00`, the computer's in `:01`. Both come from the SoC's identifier and survive updates.
+
+Each link-local address is built from its MAC: `fe80::xxxx:xxff:fexx:xx00` for the board, `fe80::xxxx:xxff:fexx:xx01` for the computer. `check.sh` works the board's out from this default pair; an owner can set other MACs.
+
+To confirm it, run `ip -6 neigh show dev bosphorus` after a ping, or `ip -6 addr show dev usb0` on the board.
+
+Only the board's `usb0` address answers over USB. Its `eth0` link-local address also shows on the USB link, as the relay copies `eth0` traffic, but never answers there.
 
 A link-local address needs the interface:
 
@@ -175,9 +179,7 @@ nmcli device status
 journalctl -u NetworkManager -b | grep -E 'bosphorus|ip-config-unavailable'
 ```
 
-No `fe80::` address on the interface means this cause. Fix: the kit.
-
-The fixes are host-side; a 10-minute idle ping and reconnect measurements on boards are still pending.
+No `fe80::` address on the interface means this cause. Fix: the kit. The fixes are host-side; a 10-minute idle ping and reconnect measurements on boards are still pending.
 
 ### 2. A new interface after each board reboot
 
@@ -245,10 +247,10 @@ On the board, read-only:
 ```sh
 cat /sys/class/net/usb0/ifindex
 ip -6 addr show dev usb0
-logread | grep control-relay
+grep control-relay /var/log/messages
 ```
 
-Expect one "attached to it again" line per USB reconnect.
+After the board's `usb0` dropped or was made again, expect a line `usb0 back (...): the relay attached to it again`. Without such a drop there is none.
 
 ## Other computers
 

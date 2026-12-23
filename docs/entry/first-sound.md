@@ -8,6 +8,12 @@ You need a board that passed [First boot](first-boot.md), and a PC that sees the
 
 > **To be verified on hardware:** this page has not been run end to end. Still needed: the tested peer and its firmware, Hive version, topology and controller labels.
 
+| You need | Windows PC | Linux PC |
+|---|---|---|
+| Controller | Hive, see [Windows PC](../windows-hosts.md#3-install-the-controller) | Hive built from source, or Hive on a Windows PC; see [Linux PC](../linux-hosts.md#the-controller-on-linux) |
+| Audio program | one that uses WASAPI exclusive mode, for 32 channels | `speaker-test` and `arecord`, from alsa-utils |
+| Peer | a Milan device whose input takes an AAF stream of 8 channels, 48 kHz, 32-bit | the same |
+
 ## The path of the sound
 
 ```mermaid
@@ -28,13 +34,15 @@ Discovery and sound are separate steps. The controller can list both devices whi
 
 Connect the bridge's Ethernet to the peer, directly or through an AVB switch set up for Milan. A plain office switch can show both devices yet pass no audio.
 
-The bridge reserves its streams by default (**SRP**, see the [glossary](../glossary.md)). An AVB switch on the path takes part in the reservation.
+If you log in to the board over Ethernet, that session ends when the cable moves to the peer. Use the USB link or the serial console from here on.
+
+The bridge and the peer declare their streams (**SRP**, see the [glossary](../glossary.md)). AVB switches on the path reserve the bandwidth for them; the controller only connects.
 
 ## 2. Find both devices
 
-Start the controller on the bridge's USB network adapter. With Ethernet unplugged it lists one entity, `Kebag-logic - Bosphorus bridge`: the bridge, seen over USB.
+Start the controller on the bridge's USB network adapter, with the bridge's Ethernet still unplugged. It lists one entity, `Kebag-logic - Bosphorus bridge`: the bridge, seen over USB.
 
-Plug in Ethernet and refresh. The peer appears next to the bridge.
+If it lists nothing, fix that first with [Help](help.md). Then plug in Ethernet and refresh. The peer appears next to the bridge.
 
 ## 3. Check the clock
 
@@ -48,15 +56,17 @@ milan-dp -g
 
 `as_capable=1` means the Ethernet link carries network time. `port_state` reads `SLAVE` when the bridge follows another device, or `MASTER` when it is the grandmaster.
 
-By default the bridge's **media clock**, its 48 kHz sample timeline, is its internal one, derived from network time. Choose the peer's clock source in the controller.
+Go on when `gm_present=1` and `locked=1`: the bridge follows the grandmaster. Check the same on the peer, as its controller page shows it.
 
-> **To be verified on hardware:** the peer clock setting that was tested with the bridge.
+The bridge's **media clock**, its 48 kHz sample timeline, is by default its internal one, taken from network time. Start with the peer on its internal media clock too.
+
+> **To be verified on hardware:** that both devices on their internal media clock play without clicks.
 
 ## 4. Connect the stream
 
 In the controller's connection matrix, connect the bridge's output stream `AVB Out 01-08` to an audio input of the peer. That stream carries PC playback channels 1 to 8, at 48 kHz.
 
-The peer's input must accept an 8-channel 48 kHz stream. Choose such a format on the peer if the controller offers one.
+The stream is AAF, 8 channels, 48 kHz, 32-bit samples. Choose that format for the peer's input if the controller offers a choice.
 
 On the **board**, check that the stream is reserved and sending:
 
@@ -66,15 +76,28 @@ milan-dp | grep -e '^maap_valid=' -e '^source0=' -e '^talker_active=' -e '^talke
 
 `maap_valid=1` means the bridge holds a stream address. `source0` shows `declared:1` and `licensed:1`. Run the command twice: `talker_frames_tx` grows.
 
+Growing frames prove the stream runs, not that it carries sound: they flow with silence too. Step 5 checks the sound itself.
+
 The bridge can refuse a connection in the first seconds after boot, before it holds an address. Wait a few seconds and connect again.
 
 ## 5. Listen
 
 Route the peer's input channels 1 and 2 to its speaker or headphone output. Turn its volume **low** first.
 
-On the PC, play a quiet stereo test signal to the bridge's playback device, channels 1 and 2. A signal that says or plays "left" and "right" separately is best.
+On the PC, play a test tone to the bridge's playback device, first on channel 1, then on channel 2.
 
-You hear left on the peer's channel 1 and right on channel 2. Stop playback: the sound stops.
+On Linux, find the bridge's card number with `aplay -l`; here it is card 1. Each command plays a tone on one channel, then stops:
+
+```sh
+speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -s 1
+speaker-test -D hw:1 -c 32 -r 48000 -F S32_LE -t sine -f 440 -s 2
+```
+
+On Windows, play a tone with your exclusive-mode program on channel 1, then channel 2.
+
+You hear the first tone on the peer's channel 1 and the second on channel 2. Stop playback: the sound stops.
+
+> **To be verified on hardware:** these `speaker-test` lines on the bridge, and a named Windows program and its settings.
 
 Nothing heard while `talker_frames_tx` grows? Check the peer's routing and volume, then go to [Help](help.md#where-silence-starts).
 
@@ -88,7 +111,17 @@ flowchart LR
 
 Connect a peer output stream to the bridge's input stream `AVB In 01-08`. Its channels arrive on PC recording channels 1 to 8.
 
-Record from the bridge's recording device on the PC, and play a signal on the peer. On the board, `listener_frames_rx` grows in `milan-dp`.
+Play a signal on the peer, and record from the bridge's recording device on the PC. On the board, `listener_frames_rx` grows in `milan-dp`.
+
+On Linux, this records 10 s and shows a level meter while it runs:
+
+```sh
+arecord -D hw:1 -c 32 -r 48000 -f S32_LE -d 10 -V stereo peer-test.wav
+```
+
+The meter moves with the peer's signal. A meter that stays at zero means silence arrives: check the peer's stream and routing.
+
+> **To be verified on hardware:** this `arecord` line, and which channels its meter shows.
 
 ## 7. Undo
 
