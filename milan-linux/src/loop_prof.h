@@ -22,9 +22,9 @@
 // A pass is slow when it ends more than AVB_LOOP_SLOW_US (default 60 us) after its spin was due, so a spin that
 // ends late counts. A slow pass goes into a ring that the main thread empties into PROF_FILE (tmpfs) every 10 s
 // (rtc_poll_tick), one line each; syslog gets one short line per loop, the counts of passes over 60, 100 and
-// 150 us (busybox syslogd cuts a message at 256 bytes), and a second with AVB_LOOP_STATS=1 (prof_stats below). The
-// loop side makes no system call, takes no lock and wakes nobody: the main thread looks at the counts and the ring on
-// its own timer.
+// 150 us (busybox syslogd cuts a message at 256 bytes), and a second with AVB_LOOP_STATS=1 (prof_stats below), which
+// also bins every pass into PROF_FILE and keeps the slow passes in a ring of its own. The loop side makes no system
+// call, takes no lock and wakes nobody: the main thread looks at the counts and the ring on its own timer.
 //
 // That line also counts the system calls the loop made other than its socket's sendto and recvfrom ("other syscalls",
 // prof_syscalls): 0 while it streams. It is the code that counts them, at every place a loop can make one but the PCM
@@ -63,6 +63,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <time.h>
 
 #define PROF_PHASES 6u          // the counter read, four marks, the last phase to the pass's end
@@ -263,31 +264,156 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 // AVB_LOOP_STATS=1 (off by default, independent of AVB_DIAGNOSTICS): what a loop counts beyond its record. Kept apart
 // from struct loop and its loop_prof, so that no field a loop uses moves. A loop counts them in a second build of its
 // thread (listener_stats.c, talker_stats.c), which its start takes for a loop with stats; a loop without them runs
-// the thread built as before, which has none of their code. Today: the lines its prefetches leave out.
+// the thread built as before, which has none of their code. They are:
+// - the lines its prefetches leave out (pf_cut);
+// - every pass, in a bank: binned by its total (late and work, as `over` counts it) and by the time of one of its
+//   phases (ring_phase: the listener's AF_XDP ring), and that phase of the passes over PROF_SUBSET_NS in total; the
+//   longest of each; and by the count pdu_key of what it did (the listener's ring PDUs), the passes and the sum and
+//   sum of squares of that phase's ticks. Exact over every pass, so that windows pool exactly;
+// - its slow passes, in a ring of PROF_STATS_RING of its own instead of the record's, each with what it did (did).
+//
+// The banks (#179 R3). The loop thread counts into one of two; the other is the spare, clear and handed to it. On a
+// request (prof_bank_request, every 10 s) the loop thread, after accounting its next pass, takes the spare as its
+// bank and release-publishes the one it completed, numbered by the request. Housekeeping acquires it, exports it,
+// clears it and hands it back (prof_bank_take). So a bank holds whole passes, and every pass is in exactly one bank.
+// The loop thread never waits and never clears: if the spare is not back when a request comes, it keeps counting into
+// its bank and counts the handoff missed there; that bank spans more than its window, which is then invalid.
+// Requests the loop thread did not see (no pass between them: it was idle) close one bank, numbered by the last.
+#define PROF_STATS_RING 2048u   // with stats: the slow passes the loop's ring holds, instead of the record's PROF_RING
+#define PROF_BIN_NS 250u        // with stats: the bins' width,
+#define PROF_BINS 1024u         // to 255.75 us, the last bin for that and more
+#define PROF_SUBSET_NS 30000    // with stats: the passes over this in total are binned by their phase apart too
+#define PROF_PDUS 10u           // with stats: the passes by their count of pdu_key, 0 to 8, and 9 or more
+#define PROF_DID 8u             // with stats: what a pass did, as its loop counts it (prof_did)
+#define PROF_STATS_LINE 65536u  // with stats: a bank's line in PROF_FILE (prof_bank_line), its buffer: every bin fits
+#define PROF_DID_LINE (PROF_LINE + 192u) // with stats: a slow pass's line with what it did (prof_did_format)
+enum { PROF_BIN_PHASE, PROF_BIN_TOTAL, PROF_BIN_SUBSET, PROF_BIN_SETS };
+
+struct prof_bank {
+	uint64_t seq;                   // the request that closed it (prof_bank_request's count); 0 while it is open
+	uint64_t passes;                // the passes in it,
+	uint64_t over[PROF_OVER];       // and those over each of loop_prof's over_ns
+	uint64_t missed;                // the requests that came while it was the loop's and the spare was not back
+	uint64_t max_ns[PROF_BIN_SETS]; // the longest of each binning
+	uint32_t bins[PROF_BIN_SETS][PROF_BINS]; // the phase, the total, the phase over PROF_SUBSET_NS in total
+	// by pdu_key's count: the passes, and the sum and sum of squares of their phase's ticks
+	uint64_t n[PROF_PDUS], ticks[PROF_PDUS], sq[PROF_PDUS];
+};
+
+// a slow pass, with what it did
+struct prof_did_rec {
+	struct prof_rec r;
+	uint32_t did[PROF_DID];
+};
+
 struct prof_stats {
 	// the lines the prefetches left out at their set's cap of lines or of spans (pf_set.cut), << 32, plus the
 	// prefetches that left any out: one word, which the loop thread alone stores, once a prefetch, so a reader sees
 	// all of a prefetch's count or none of it. The difference of two readings splits exactly while each part moved
 	// by less than 2^32.
 	_Atomic uint64_t pf_cut;
+
+	// set by the loop thread before its first pass (listener.c): the phase binned (0, the counter read: none), the
+	// names of what a pass did, PROF_DID of them (NULL: none counted; a NULL name ends them), and the one that sorts
+	// the passes by count (PROF_DID: none). The main thread reads them with a bank or a slow pass it acquired
+	unsigned ring_phase;
+	const char *const *did_names;
+	unsigned pdu_key;
+
+	// the loop thread's only
+	uint32_t did[PROF_DID];         // this pass's (prof_did), cleared at its start (prof_did_clear)
+	unsigned cur;                   // the bank it counts into
+	uint64_t served;                // the last request it saw
+
+	// the handoff
+	_Atomic uint64_t req;           // housekeeping: the requests made
+	_Atomic uint64_t done;          // the loop thread: the last bank it completed, its seq << 1 | its index (release)
+	_Atomic bool spare_back;        // housekeeping: the bank not the loop's is clear and the loop's to take (release)
+	uint64_t taken;                 // housekeeping's only: `done` as it last took a bank
+	struct prof_bank bank[2];
+
+	// the slow passes: single producer (the loop thread), single consumer (the main thread)
+	_Atomic uint32_t head, tail;
+	struct prof_did_rec ring[PROF_STATS_RING];
 };
 #define PROF_STATS_LOOPS 2u     // the loops that can have stats: the talker and the listener
 struct pf_set;
 // AVB_LOOP_STATS is "1"
 bool prof_stats_requested(void);
-// The main thread, before the loop's thread starts: zeroed stats for the loop whose record is p, NULL when
-// PROF_STATS_LOOPS loops have them already. Any thread after that: the loop's stats, NULL for none. Detach (tests):
-// the loop has none again.
+// The main thread, before the loop's thread starts: zeroed stats for the loop whose record is p, their pages touched
+// (milan-mediad locks its memory after), NULL when PROF_STATS_LOOPS loops have them already or there is no memory.
+// Any thread after that: the loop's stats, NULL for none. Detach (tests): the loop has none again, and they are freed.
 struct prof_stats *prof_stats_attach(const struct loop_prof *p);
 struct prof_stats *prof_stats_of(const struct loop_prof *p);
 void prof_stats_detach(const struct loop_prof *p);
 // The loop thread, its prefetch with stats, after prof_pf_end: the lines the set left out, if any.
 void prof_pf_cut(struct prof_stats *st, const struct pf_set *s);
+// The loop thread with stats, each pass: what it did cleared after prof_begin, counted (n more of did_names[k]), and
+// prof_end_stats instead of prof_end: the pass into the bank, a slow one into the stats' ring, and the bank
+// handed over if one was requested. st NULL: none of it (prof_end_stats is then prof_end).
+static inline void prof_did_clear(struct prof_stats *st)
+{
+	if (st != NULL) {
+		memset(st->did, 0, sizeof st->did);
+	}
+}
+static inline void prof_did(struct prof_stats *st, unsigned k, uint32_t n)
+{
+	if (st != NULL) {
+		st->did[k] += n;
+	}
+}
+void prof_end_stats(struct loop_prof *p, struct prof_stats *st);
+// prof_end_stats's bookkeeping, apart for the tests, as prof_account.
+void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok);
+// Housekeeping: a bank requested, and the bank completed since the last take, if any: copied into out, cleared and
+// handed back to the loop thread. False when none is (yet).
+void prof_bank_request(struct prof_stats *st);
+bool prof_bank_take(struct prof_stats *st, struct prof_bank *out);
+// The line of a bank in PROF_FILE ("<loop> 10 s #N: ..."): its number, its passes and those binned (the same), the
+// counts over the thresholds, the handoffs missed, the maxima, every bin that holds any and the table by count, the
+// sums in the counter's ticks at its rate; its length. Written whole (prof_file_text).
+size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
+		      const struct prof_bank *b, char *buf, size_t len);
+// The main thread: the oldest slow pass in the stats' ring, false when none; and what it did, appended to its line
+// (prof_format's) at o: the line's length.
+bool prof_take_did(struct prof_stats *st, struct prof_did_rec *r);
+size_t prof_did_format(const struct prof_stats *st, const struct prof_did_rec *r, char *buf, size_t o, size_t len);
 // The main thread: the lines left out and the prefetches that left any out since the reading in `was`, which this
 // takes; then, with the prefetch on, its line every 10 s and at stop ("<loop> prof: prefetch cut N lines in M
 // prefetches"), after prof_summary's.
 void prof_cut_take(const struct prof_stats *st, uint64_t *was, uint64_t *lines, uint64_t *prefetches);
 size_t prof_cut(const char *loop, uint64_t lines, uint64_t prefetches, char *buf, size_t len);
+
+// AVB_LOOP_STATS=1 with the loops: each playout's copy out of its ring, on the playout's own thread (CPU1), in a
+// second build of that thread (playout_stats.c) as the loops' are. A call of playout.c's take is timed from each
+// chunk's claim to its `done`, summed over its chunks: the sink's writes between them are not in it.
+#define PROF_COPY_PLAYOUTS 2u   // the USB playout and the jack's
+#define PROF_COPY_BINS 256u     // the calls by their copy's time,
+#define PROF_COPY_BIN_NS 250u   // in these bins, to 63.75 us and more
+struct prof_copy_snap {
+	uint64_t calls, frames, ticks, max_ticks;
+	uint32_t bins[PROF_COPY_BINS];
+};
+struct prof_copy {
+	uint64_t ns_q32;                // set at attach: ns per tick of the counter (prof_ticks) << 32
+	// written by the playout's thread alone (plain load + store), read by the main thread
+	_Atomic uint64_t calls, frames, ticks, max_ticks;
+	_Atomic uint32_t bins[PROF_COPY_BINS];
+	struct prof_copy_snap was;      // the main thread's: the counts at its last line
+};
+// The main thread, before the playout's thread starts: zeroed counts for the playout `owner`, NULL when
+// PROF_COPY_PLAYOUTS have them already or there is no memory. Any thread after that: its counts, NULL for none.
+struct prof_copy *prof_copy_attach(const void *owner);
+struct prof_copy *prof_copy_of(const void *owner);
+void prof_copy_detach(const void *owner);
+// The playout's thread: one call more, its copy's ticks and the frames it took.
+void prof_copy_note(struct prof_copy *c, uint64_t ticks, uint64_t frames);
+// The main thread's syslog line every 10 s ("<name> copy 10 s: ..."): the calls since its last line, their frames,
+// ns a frame, and the p50, p99 and p99.9 of a call's copy (the upper end of the bin it falls in; the last bin's lower
+// end and "+"), and the longest since the start. The counts are read one after another: a call that ends between two
+// reads is in the next line for the counts read before it.
+size_t prof_copy_say(struct prof_copy *c, const char *name, char *buf, size_t len);
 
 // The main thread's file of slow passes: appended to, a line each; at `max` bytes it becomes "<path>.1".
 struct prof_file {
@@ -297,8 +423,10 @@ struct prof_file {
 	uint64_t size;
 	int err;                        // errno of the last failure, 0 once a line is written
 };
-// One line, its newline added; opens the file when it is not. False when it could not be written (`err`).
+// One line, its newline added; opens the file when it is not. False when it could not be written (`err`). A line is
+// cut at PROF_LINE; prof_file_text writes its n bytes whole, buf holding one byte more for the newline.
 bool prof_file_line(struct prof_file *f, const char *line);
+bool prof_file_text(struct prof_file *f, char *buf, size_t n);
 void prof_file_close(struct prof_file *f);
 extern const char *const prof_ev_name[PROF_EV];
 

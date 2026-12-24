@@ -945,14 +945,14 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 	S.cfg.ifname = NULL;
 }
 
-static void prof_log(unsigned i);
+static void prof_log(unsigned i, bool stop);
 
 void rtc_poll_stop(void)
 {
 	if (S.on && S.sockets) {
 		// the slow passes since the last 10 s line
-		prof_log(0);
-		prof_log(1);
+		prof_log(0, true);
+		prof_log(1, true);
 	}
 	prof_file_close(&S.slow);
 	xsk_set_polled(false);
@@ -1249,9 +1249,36 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
+// with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
+// requested (loop_prof.h struct prof_stats). At stop, the window since that request too, once the loop has handed it
+// over after its next pass: waited for up to 20 ms
+static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
+{
+	static struct prof_bank b;
+	static char line[PROF_STATS_LINE + 1u];
+	if (prof_bank_take(st, &b)) {
+		(void)prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, &b, line, PROF_STATS_LINE));
+	}
+	prof_bank_request(st);
+	if (!stop) {
+		return;
+	}
+	bool got = false;
+	for (unsigned w = 0; w < 20u && !(got = prof_bank_take(st, &b)); ++w) {
+		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+	}
+	if (got) {
+		(void)prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, &b, line, PROF_STATS_LINE));
+	} else {
+		snprintf(line, sizeof line, "%s 10 s: the window at stop not handed over (no pass in 20 ms)", l->name);
+		(void)prof_file_line(&S.slow, line);
+	}
+}
+
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
-// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on
-static void prof_log(unsigned i)
+// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on; and with the stats, the passes in a
+// bank's line (bank_log)
+static void prof_log(unsigned i, bool stop)
 {
 	struct loop *l = S.cfg.loops[i];
 	struct loop_prof *p = &l->prof;
@@ -1270,11 +1297,29 @@ static void prof_log(unsigned i)
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		s.over[k] = delta(atomic_load_explicit(&p->over[k], memory_order_relaxed), &S.sl[i].pr.over[k]);
 	}
+	// with stats: the bank first, so that at stop the slow passes of the last are in the stats' ring, with what each
+	// did; the loop thread empties its record's ring itself then (loop_prof.c prof_account_stats)
+	struct prof_stats *st = prof_stats_of(p);
+	if (st != NULL) {
+		bank_log(l, st, stop);
+	}
 	struct prof_rec r;
 	char b[PROF_LINE];
-	while (prof_take(p, &r)) {
+	while (st == NULL && prof_take(p, &r)) {
 		prof_format(p, l->name, &r, b, sizeof b);
 		if (prof_file_line(&S.slow, b)) {
+			s.written++;
+		} else {
+			s.lost++;
+			s.file_err = S.slow.err;
+		}
+	}
+	struct prof_did_rec dr;
+	char db[PROF_DID_LINE + 1u];
+	while (st != NULL && prof_take_did(st, &dr)) {
+		size_t n = prof_format(p, l->name, &dr.r, db, PROF_DID_LINE);
+		n = prof_did_format(st, &dr, db, n, PROF_DID_LINE);
+		if (prof_file_text(&S.slow, db, n)) {
 			s.written++;
 		} else {
 			s.lost++;
@@ -1284,7 +1329,6 @@ static void prof_log(unsigned i)
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
-	const struct prof_stats *st = prof_stats_of(p);
 	if (st != NULL && p->pf_on) {
 		uint64_t lines, prefetches;
 		prof_cut_take(st, &S.cut_was[i], &lines, &prefetches);
@@ -1353,7 +1397,7 @@ static void tick_sockets(void)
 		    "%llu preemptions; NAPI %u thread %d ran %llu times (fallback)",
 		    l->name, (unsigned long long)st.passes, st.p50_us, st.p999_us, (unsigned long long)st.max_ns,
 		    (unsigned long long)inv, S.sl[i].napi, (int)S.sl[i].napi_pid, (unsigned long long)vol);
-		prof_log(i);
+		prof_log(i, false);
 	}
 }
 

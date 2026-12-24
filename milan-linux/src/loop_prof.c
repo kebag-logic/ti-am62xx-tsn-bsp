@@ -387,6 +387,101 @@ void prof_account(struct loop_prof *p, uint64_t t_end, const uint64_t *c, bool c
 	}
 }
 
+// with stats: one pass more in bin set `set` at ns
+static void bin(struct prof_bank *b, unsigned set, int64_t ns)
+{
+	uint64_t v = ns > 0 ? (uint64_t)ns : 0u;
+	uint64_t i = v / PROF_BIN_NS;
+	b->bins[set][i < PROF_BINS - 1u ? i : PROF_BINS - 1u]++;
+	if (v > b->max_ns[set]) {
+		b->max_ns[set] = v;
+	}
+}
+
+// with stats: the pass that ends at t_end, `total` in all, into the loop's bank; then the bank handed over if one was
+// requested and the spare is back (struct prof_stats)
+static void bank_pass(const struct loop_prof *p, struct prof_stats *st, uint64_t t_end, int64_t total)
+{
+	struct prof_bank *b = &st->bank[st->cur];
+	b->passes++;
+	for (unsigned k = 0; k < PROF_OVER; ++k) {
+		b->over[k] += total > p->over_ns[k] ? 1u : 0u;
+	}
+	bin(b, PROF_BIN_TOTAL, total);
+	unsigned np = p->np < PROF_PHASES ? p->np : PROF_PHASES - 1u;
+	unsigned i = st->ring_phase;
+	if (i > 0u && i < PROF_PHASES) {
+		// as prof_account's record takes it
+		uint64_t from = p->stamp[i - 1u], to = i < np ? p->stamp[i] : t_end;
+		uint64_t t = i <= np ? to - from : 0u;
+		int64_t ns = prof_ns(p, t);
+		bin(b, PROF_BIN_PHASE, ns);
+		if (total > PROF_SUBSET_NS) {
+			bin(b, PROF_BIN_SUBSET, ns);
+		}
+		if (st->pdu_key < PROF_DID) {
+			uint32_t n = st->did[st->pdu_key];
+			unsigned k = n < PROF_PDUS - 1u ? n : PROF_PDUS - 1u;
+			b->n[k]++;
+			b->ticks[k] += t;
+			b->sq[k] += t * t;
+		}
+	}
+	uint64_t rq = atomic_load_explicit(&st->req, memory_order_relaxed);
+	if (rq != st->served) {
+		st->served = rq;
+		if (atomic_load_explicit(&st->spare_back, memory_order_acquire)) {
+			atomic_store_explicit(&st->spare_back, false, memory_order_relaxed);
+			b->seq = rq;
+			atomic_store_explicit(&st->done, rq << 1 | st->cur, memory_order_release);
+			st->cur ^= 1u;
+		} else {
+			b->missed++;
+		}
+	}
+}
+
+void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok)
+{
+	if (st == NULL) {
+		prof_account(p, t_end, c, c_ok);
+		return;
+	}
+	int64_t late = p->late_ns > 0 ? p->late_ns : 0;
+	int64_t total = late + prof_ns(p, t_end - p->t0);
+	bank_pass(p, st, t_end, total);
+	// The record's own accounting, its slow pass in its ring. With stats the main thread does not read that ring
+	// (rtc_poll.c), so this thread takes the pass back off it at once, into the stats' ring with what it did: the
+	// record's ring holds one at most, and the stats' ring counts the drops.
+	uint32_t h = atomic_load_explicit(&p->head, memory_order_relaxed);
+	prof_account(p, t_end, c, c_ok);
+	if (atomic_load_explicit(&p->head, memory_order_relaxed) == h) {
+		return;
+	}
+	atomic_store_explicit(&p->tail, h + 1u, memory_order_relaxed);
+	uint32_t sh = atomic_load_explicit(&st->head, memory_order_relaxed);
+	uint32_t tl = atomic_load_explicit(&st->tail, memory_order_acquire);
+	if (sh - tl >= PROF_STATS_RING) {
+		bump(&p->drops, 1u);
+		return;
+	}
+	struct prof_did_rec *r = &st->ring[sh % PROF_STATS_RING];
+	r->r = p->ring[h % PROF_RING];
+	memcpy(r->did, st->did, sizeof r->did);
+	atomic_store_explicit(&st->head, sh + 1u, memory_order_release);
+}
+
+void prof_end_stats(struct loop_prof *p, struct prof_stats *st)
+{
+	if (p == NULL) {
+		return;
+	}
+	uint64_t t = prof_ticks();
+	uint64_t c[PROF_EV];
+	bool ok = counters_read(p, c);
+	prof_account_stats(p, st, t, c, ok);
+}
+
 bool prof_take(struct loop_prof *p, struct prof_rec *r)
 {
 	uint32_t tl = atomic_load_explicit(&p->tail, memory_order_relaxed);
@@ -396,6 +491,37 @@ bool prof_take(struct loop_prof *p, struct prof_rec *r)
 	}
 	*r = p->ring[tl % PROF_RING];
 	atomic_store_explicit(&p->tail, tl + 1u, memory_order_release);
+	return true;
+}
+
+bool prof_take_did(struct prof_stats *st, struct prof_did_rec *r)
+{
+	uint32_t tl = atomic_load_explicit(&st->tail, memory_order_relaxed);
+	uint32_t h = atomic_load_explicit(&st->head, memory_order_acquire);
+	if (tl == h) {
+		return false;
+	}
+	*r = st->ring[tl % PROF_STATS_RING];
+	atomic_store_explicit(&st->tail, tl + 1u, memory_order_release);
+	return true;
+}
+
+void prof_bank_request(struct prof_stats *st)
+{
+	atomic_store_explicit(&st->req, atomic_load_explicit(&st->req, memory_order_relaxed) + 1u, memory_order_relaxed);
+}
+
+bool prof_bank_take(struct prof_stats *st, struct prof_bank *out)
+{
+	uint64_t d = atomic_load_explicit(&st->done, memory_order_acquire);
+	if (d == st->taken) {
+		return false;
+	}
+	st->taken = d;
+	struct prof_bank *b = &st->bank[d & 1u];
+	*out = *b;
+	memset(b, 0, sizeof *b);
+	atomic_store_explicit(&st->spare_back, true, memory_order_release);
 	return true;
 }
 
@@ -523,10 +649,16 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 	return o;
 }
 
+// the loops' stats and the playouts' copy counts, by their owner; allocated only with AVB_LOOP_STATS=1, each page
+// written once here, so that none is first touched on a loop's or a playout's thread
 static struct {
 	const struct loop_prof *of;     // NULL: free
-	struct prof_stats st;
+	struct prof_stats *st;
 } stats[PROF_STATS_LOOPS];
+static struct {
+	const void *of;
+	struct prof_copy *c;
+} copies[PROF_COPY_PLAYOUTS];
 
 bool prof_stats_requested(void)
 {
@@ -534,17 +666,32 @@ bool prof_stats_requested(void)
 	return e != NULL && strcmp(e, "1") == 0;
 }
 
+static void *zeroed(size_t n)
+{
+	void *m = malloc(n);
+	if (m != NULL) {
+		memset(m, 0, n);
+	}
+	return m;
+}
+
 struct prof_stats *prof_stats_attach(const struct loop_prof *p)
 {
 	struct prof_stats *st = prof_stats_of(p);
 	for (unsigned i = 0; st == NULL && i < PROF_STATS_LOOPS; ++i) {
 		if (stats[i].of == NULL) {
+			st = zeroed(sizeof *st);
+			if (st == NULL) {
+				return NULL;
+			}
+			stats[i].st = st;
 			stats[i].of = p;
-			st = &stats[i].st;
 		}
 	}
 	if (st != NULL) {
-		atomic_store_explicit(&st->pf_cut, 0u, memory_order_relaxed);
+		memset(st, 0, sizeof *st);
+		st->pdu_key = PROF_DID;
+		atomic_store_explicit(&st->spare_back, true, memory_order_relaxed);
 	}
 	return st;
 }
@@ -553,7 +700,7 @@ struct prof_stats *prof_stats_of(const struct loop_prof *p)
 {
 	for (unsigned i = 0; p != NULL && i < PROF_STATS_LOOPS; ++i) {
 		if (stats[i].of == p) {
-			return &stats[i].st;
+			return stats[i].st;
 		}
 	}
 	return NULL;
@@ -564,8 +711,191 @@ void prof_stats_detach(const struct loop_prof *p)
 	for (unsigned i = 0; p != NULL && i < PROF_STATS_LOOPS; ++i) {
 		if (stats[i].of == p) {
 			stats[i].of = NULL;
+			free(stats[i].st);
+			stats[i].st = NULL;
 		}
 	}
+}
+
+// "; did pdus 3, other 0, ...": what the slow pass did, by did_names
+size_t prof_did_format(const struct prof_stats *st, const struct prof_did_rec *r, char *buf, size_t o, size_t len)
+{
+	for (unsigned k = 0; st->did_names != NULL && k < PROF_DID && st->did_names[k] != NULL && o < len; ++k) {
+		o += cut(snprintf(buf + o, len - o, "%s %s %" PRIu32, k == 0u ? "; did" : ",", st->did_names[k], r->did[k]),
+			 len - o);
+	}
+	return o;
+}
+
+// " 14.25:2 14.50:1 255.75+:1": the bins that hold any, each by its lower end
+static size_t bins(const uint32_t *h, char *buf, size_t len)
+{
+	size_t o = 0;
+	for (unsigned b = 0; b < PROF_BINS && o < len; ++b) {
+		if (h[b] != 0u) {
+			unsigned ns = b * PROF_BIN_NS;
+			o += cut(snprintf(buf + o, len - o, " %u.%02u%s:%" PRIu32, ns / 1000u, ns % 1000u / 10u,
+					  b == PROF_BINS - 1u ? "+" : "", h[b]), len - o);
+		}
+	}
+	return o;
+}
+
+size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
+		      const struct prof_bank *b, char *buf, size_t len)
+{
+	if (len == 0u) {
+		return 0;
+	}
+	uint64_t binned = 0;
+	for (unsigned k = 0; k < PROF_BINS; ++k) {
+		binned += b->bins[PROF_BIN_TOTAL][k];
+	}
+	size_t o = cut(snprintf(buf, len, "%s 10 s #%" PRIu64 ": %" PRIu64 " passes, %" PRIu64 " binned; over %u us %" PRIu64
+				", 100 us %" PRIu64 ", 150 us %" PRIu64 "; handoffs missed %" PRIu64 "%s", loop, b->seq,
+				b->passes, binned, p->slow_us, b->over[0], b->over[1], b->over[2], b->missed,
+				b->missed != 0u ? " (the window is invalid)" : ""), len);
+	const bool phase = st->ring_phase > 0u && st->ring_phase < PROF_PHASES;
+	const char *name = !phase ? "" : p->names != NULL ? p->names[st->ring_phase] : "phase";
+	o += cut(snprintf(buf + o, len - o, "; max total %" PRIu64 " ns", b->max_ns[PROF_BIN_TOTAL]), len - o);
+	if (phase) {
+		o += cut(snprintf(buf + o, len - o, ", %s %" PRIu64 " ns, %s over %u us %" PRIu64 " ns", name,
+				  b->max_ns[PROF_BIN_PHASE], name, PROF_SUBSET_NS / 1000u, b->max_ns[PROF_BIN_SUBSET]),
+			 len - o);
+	}
+	o += cut(snprintf(buf + o, len - o, "; total us"), len - o);
+	o += bins(b->bins[PROF_BIN_TOTAL], buf + o, len - o);
+	if (phase) {
+		o += cut(snprintf(buf + o, len - o, "; %s us", name), len - o);
+		o += bins(b->bins[PROF_BIN_PHASE], buf + o, len - o);
+		o += cut(snprintf(buf + o, len - o, "; %s over %u us, us", name, PROF_SUBSET_NS / 1000u), len - o);
+		o += bins(b->bins[PROF_BIN_SUBSET], buf + o, len - o);
+	}
+	if (phase && st->pdu_key < PROF_DID && st->did_names != NULL) {
+		// each count's passes, and the sum and the sum of squares of their phase in ticks
+		o += cut(snprintf(buf + o, len - o, "; %s by %s, ticks at %" PRIu64 " Hz:", name, st->did_names[st->pdu_key],
+				  p->hz), len - o);
+		for (unsigned k = 0; k < PROF_PDUS && o < len; ++k) {
+			if (b->n[k] != 0u) {
+				o += cut(snprintf(buf + o, len - o, " %u%s n %" PRIu64 " sum %" PRIu64 " sq %" PRIu64, k,
+						  k == PROF_PDUS - 1u ? "+" : "", b->n[k], b->ticks[k], b->sq[k]), len - o);
+			}
+		}
+	}
+	return o;
+}
+
+struct prof_copy *prof_copy_attach(const void *owner)
+{
+	struct prof_copy *c = prof_copy_of(owner);
+	for (unsigned i = 0; c == NULL && i < PROF_COPY_PLAYOUTS; ++i) {
+		if (copies[i].of == NULL) {
+			c = zeroed(sizeof *c);
+			if (c == NULL) {
+				return NULL;
+			}
+			copies[i].c = c;
+			copies[i].of = owner;
+		}
+	}
+	if (c != NULL) {
+		memset(c, 0, sizeof *c);
+		c->ns_q32 = (1000000000ull << 32) / counter_hz();
+	}
+	return c;
+}
+
+struct prof_copy *prof_copy_of(const void *owner)
+{
+	for (unsigned i = 0; owner != NULL && i < PROF_COPY_PLAYOUTS; ++i) {
+		if (copies[i].of == owner) {
+			return copies[i].c;
+		}
+	}
+	return NULL;
+}
+
+void prof_copy_detach(const void *owner)
+{
+	for (unsigned i = 0; owner != NULL && i < PROF_COPY_PLAYOUTS; ++i) {
+		if (copies[i].of == owner) {
+			copies[i].of = NULL;
+			free(copies[i].c);
+			copies[i].c = NULL;
+		}
+	}
+}
+
+static uint64_t copy_ns(const struct prof_copy *c, uint64_t ticks)
+{
+	return (uint64_t)(((unsigned __int128)ticks * c->ns_q32) >> 32);
+}
+
+void prof_copy_note(struct prof_copy *c, uint64_t ticks, uint64_t frames)
+{
+	bump(&c->calls, 1u);
+	bump(&c->frames, frames);
+	bump(&c->ticks, ticks);
+	if (ticks > atomic_load_explicit(&c->max_ticks, memory_order_relaxed)) {
+		atomic_store_explicit(&c->max_ticks, ticks, memory_order_relaxed);
+	}
+	uint64_t b = copy_ns(c, ticks) / PROF_COPY_BIN_NS;
+	_Atomic uint32_t *h = &c->bins[b < PROF_COPY_BINS - 1u ? b : PROF_COPY_BINS - 1u];
+	atomic_store_explicit(h, atomic_load_explicit(h, memory_order_relaxed) + 1u, memory_order_relaxed);
+}
+
+static void copy_read(const struct prof_copy *c, struct prof_copy_snap *s)
+{
+	s->calls = atomic_load_explicit(&c->calls, memory_order_relaxed);
+	s->frames = atomic_load_explicit(&c->frames, memory_order_relaxed);
+	s->ticks = atomic_load_explicit(&c->ticks, memory_order_relaxed);
+	s->max_ticks = atomic_load_explicit(&c->max_ticks, memory_order_relaxed);
+	for (unsigned b = 0; b < PROF_COPY_BINS; ++b) {
+		s->bins[b] = atomic_load_explicit(&c->bins[b], memory_order_relaxed);
+	}
+}
+
+// the upper end of the bin that holds the call of rank ceil(q * n) of the n in d, "-" for none; the last bin's lower
+// end with a "+"
+static void copy_rank(const uint32_t *d, uint64_t n, unsigned q_per_mille, char *buf, size_t len)
+{
+	uint64_t rank = (n * q_per_mille + 999u) / 1000u;
+	uint64_t sum = 0;
+	for (unsigned b = 0; b < PROF_COPY_BINS && rank > 0u; ++b) {
+		sum += d[b];
+		if (sum >= rank) {
+			snprintf(buf, len, "%u%s", (b + (b == PROF_COPY_BINS - 1u ? 0u : 1u)) * PROF_COPY_BIN_NS,
+				 b == PROF_COPY_BINS - 1u ? "+" : "");
+			return;
+		}
+	}
+	snprintf(buf, len, "-");
+}
+
+size_t prof_copy_say(struct prof_copy *c, const char *name, char *buf, size_t len)
+{
+	struct prof_copy_snap s;
+	copy_read(c, &s);
+	const struct prof_copy_snap *now = &s, *was = &c->was;
+	uint32_t d[PROF_COPY_BINS];
+	uint64_t n = 0;
+	for (unsigned b = 0; b < PROF_COPY_BINS; ++b) {
+		d[b] = now->bins[b] - was->bins[b];
+		n += d[b];
+	}
+	char q[3][16];
+	copy_rank(d, n, 500u, q[0], sizeof q[0]);
+	copy_rank(d, n, 990u, q[1], sizeof q[1]);
+	copy_rank(d, n, 999u, q[2], sizeof q[2]);
+	uint64_t frames = now->frames - was->frames;
+	uint64_t ns = copy_ns(c, now->ticks - was->ticks);
+	size_t o = len == 0u ? 0u
+			     : cut(snprintf(buf, len, "%s copy 10 s: %" PRIu64 " calls, %" PRIu64 " frames, %" PRIu64 " ns a "
+					    "frame; a call's copy p50 %s ns, p99 %s, p99.9 %s, max since start %" PRIu64, name,
+					    now->calls - was->calls, frames, frames > 0u ? ns / frames : 0u, q[0], q[1], q[2],
+					    copy_ns(c, now->max_ticks)), len);
+	c->was = s;
+	return o;
 }
 
 void prof_cut_take(const struct prof_stats *st, uint64_t *was, uint64_t *lines, uint64_t *prefetches)
@@ -599,6 +929,11 @@ bool prof_file_line(struct prof_file *f, const char *line)
 	char b[PROF_LINE + 1u];
 	size_t n = strnlen(line, PROF_LINE);
 	memcpy(b, line, n);
+	return prof_file_text(f, b, n);
+}
+
+bool prof_file_text(struct prof_file *f, char *b, size_t n)
+{
 	b[n++] = '\n';
 	if (f->fd >= 0 && f->size + n > f->max) {
 		char old[256];

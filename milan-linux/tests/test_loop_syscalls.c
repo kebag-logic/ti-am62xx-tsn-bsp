@@ -18,7 +18,8 @@
 //   are read (getsockopt) by the worker, not by the loop;
 // - the plant: the worker woken by each post (poll_ms 0): the trap sees the wakes.
 // With LOOP_STATS (test_loop_stats_1 and _2), the same threads as milan-mediad has them with AVB_LOOP_STATS=1: also
-// the line their first prefetch leaves out, counted once, in one prefetch.
+// the line their first prefetch leaves out, counted once, in one prefetch; and every pass in the loop's bank, the
+// listener's by its ring and its ring's PDUs.
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -200,6 +201,29 @@ static void stats_check(void)
 	CHECK(prefetches > 0u && first_cut == 1u && lines == 1u && made == 1u,
 	      "the stats: the first of %u prefetches left out %u line, counted as %llu lines in %llu prefetches", prefetches,
 	      first_cut, (unsigned long long)lines, (unsigned long long)made);
+	// every pass in the bank (none was requested), binned by its total; the listener's by its ring too, and sorted
+	// by the ring's AAF PDUs of its input: 0 or 1 a pass, as the fixture's ring gives them (the CRF PDUs are not)
+	const struct prof_stats *st = prof_stats_of(&lp.prof);
+	const struct prof_bank *b = &st->bank[st->cur];
+	uint64_t passes = atomic_load(&lp.prof.passes), total = 0, ring = 0, sorted = 0;
+	for (unsigned k = 0; k < PROF_BINS; ++k) {
+		total += b->bins[PROF_BIN_TOTAL][k];
+		ring += b->bins[PROF_BIN_PHASE][k];
+	}
+	for (unsigned k = 0; k < PROF_PDUS; ++k) {
+		sorted += b->n[k];
+	}
+	CHECK(passes > 0u && b->passes == passes && total == passes, "the bank: %llu passes of the loop's %llu, %llu binned",
+	      (unsigned long long)b->passes, (unsigned long long)passes, (unsigned long long)total);
+#if LOOP == 2
+	CHECK(st->ring_phase == LISTENER_RING_PHASE && ring == passes && sorted == passes && b->n[0] > 0u && b->n[1] > 0u &&
+	      sorted == b->n[0] + b->n[1], "the listener's bank by its ring: %llu binned, %llu passes with no PDU, %llu with "
+	      "1, %llu with more", (unsigned long long)ring, (unsigned long long)b->n[0], (unsigned long long)b->n[1],
+	      (unsigned long long)(sorted - b->n[0] - b->n[1]));
+#else
+	CHECK(st->ring_phase == 0u && ring == 0u && sorted == 0u, "the talker's bank: by its total only, %llu %llu",
+	      (unsigned long long)ring, (unsigned long long)sorted);
+#endif
 #endif
 }
 
