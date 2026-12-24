@@ -116,9 +116,14 @@ static void judge_media(struct tm_snap *s, bool read)
 	if (!read || !tm_pid_is(m->writer_pid, "milan-mediad") || m->diag_snapshot_ns == 0u) {
 		return;
 	}
+	// A report dated after now comes from a clock the exporter does not
+	// share: stale, with no age, and compared before any subtraction, which
+	// could overflow for a time far ahead.
+	if (m->diag_snapshot_ns > (uint64_t)s->now_ns) {
+		return;
+	}
 	s->age_ns[TM_SRC_MEDIA] = s->now_ns - (int64_t)m->diag_snapshot_ns;
-	// A negative age means a clock the exporter does not share: stale.
-	s->up[TM_SRC_MEDIA] = s->age_ns[TM_SRC_MEDIA] >= 0 && s->age_ns[TM_SRC_MEDIA] <= TM_MEDIA_STALE_NS;
+	s->up[TM_SRC_MEDIA] = s->age_ns[TM_SRC_MEDIA] <= TM_MEDIA_STALE_NS;
 }
 
 // The datapath block changes only when the control plane does, so it has no
