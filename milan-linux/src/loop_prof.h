@@ -22,8 +22,9 @@
 // A pass is slow when it ends more than AVB_LOOP_SLOW_US (default 60 us) after its spin was due, so a spin that
 // ends late counts. A slow pass goes into a ring that the main thread empties into PROF_FILE (tmpfs) every 10 s
 // (rtc_poll_tick), one line each; syslog gets one short line per loop, the counts of passes over 60, 100 and
-// 150 us (busybox syslogd cuts a message at 256 bytes). The loop side makes no system call, takes no lock and wakes
-// nobody: the main thread looks at the counts and the ring on its own timer.
+// 150 us (busybox syslogd cuts a message at 256 bytes), and a second with AVB_LOOP_STATS=1 (prof_stats below). The
+// loop side makes no system call, takes no lock and wakes nobody: the main thread looks at the counts and the ring on
+// its own timer.
 //
 // That line also counts the system calls the loop made other than its socket's sendto and recvfrom ("other syscalls",
 // prof_syscalls): 0 while it streams. It is the code that counts them, at every place a loop can make one but the PCM
@@ -258,6 +259,35 @@ struct prof_sum {
 	int file_err;                   // errno of the file's last failure, 0: none
 };
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len);
+
+// AVB_LOOP_STATS=1 (off by default, independent of AVB_DIAGNOSTICS): what a loop counts beyond its record. Kept apart
+// from struct loop and its loop_prof, so that no field a loop uses moves. A loop counts them in a second build of its
+// thread (listener_stats.c, talker_stats.c), which its start takes for a loop with stats; a loop without them runs
+// the thread built as before, which has none of their code. Today: the lines its prefetches leave out.
+struct prof_stats {
+	// the lines the prefetches left out at their set's cap of lines or of spans (pf_set.cut), << 32, plus the
+	// prefetches that left any out: one word, which the loop thread alone stores, once a prefetch, so a reader sees
+	// all of a prefetch's count or none of it. The difference of two readings splits exactly while each part moved
+	// by less than 2^32.
+	_Atomic uint64_t pf_cut;
+};
+#define PROF_STATS_LOOPS 2u     // the loops that can have stats: the talker and the listener
+struct pf_set;
+// AVB_LOOP_STATS is "1"
+bool prof_stats_requested(void);
+// The main thread, before the loop's thread starts: zeroed stats for the loop whose record is p, NULL when
+// PROF_STATS_LOOPS loops have them already. Any thread after that: the loop's stats, NULL for none. Detach (tests):
+// the loop has none again.
+struct prof_stats *prof_stats_attach(const struct loop_prof *p);
+struct prof_stats *prof_stats_of(const struct loop_prof *p);
+void prof_stats_detach(const struct loop_prof *p);
+// The loop thread, its prefetch with stats, after prof_pf_end: the lines the set left out, if any.
+void prof_pf_cut(struct prof_stats *st, const struct pf_set *s);
+// The main thread: the lines left out and the prefetches that left any out since the reading in `was`, which this
+// takes; then, with the prefetch on, its line every 10 s and at stop ("<loop> prof: prefetch cut N lines in M
+// prefetches"), after prof_summary's.
+void prof_cut_take(const struct prof_stats *st, uint64_t *was, uint64_t *lines, uint64_t *prefetches);
+size_t prof_cut(const char *loop, uint64_t lines, uint64_t prefetches, char *buf, size_t len);
 
 // The main thread's file of slow passes: appended to, a line each; at `max` bytes it becomes "<path>.1".
 struct prof_file {
