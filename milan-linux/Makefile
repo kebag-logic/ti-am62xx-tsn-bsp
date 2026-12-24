@@ -308,7 +308,7 @@ check-alsa-pitch: $(O)/test_alsa_pitch
 	$(O)/test_alsa_pitch
 
 # milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
-$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h src/diagnostics.h
+$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 check: check-loop-prof

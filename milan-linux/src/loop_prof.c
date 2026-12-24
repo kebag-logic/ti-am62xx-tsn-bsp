@@ -4,7 +4,6 @@
 // loop_prof.c - milan-mediad -Z: per-pass timing and PMU counters of the loops (loop_prof.h).
 
 #include "loop_prof.h"
-#include "diagnostics.h"
 #include "loop_prefetch.h"
 
 #include <errno.h>
@@ -215,7 +214,6 @@ void prof_open(struct loop_prof *p)
 	end = NULL;
 	us = e != NULL ? strtoul(e, &end, 10) : 0ul;
 	p->pf_min_us = e != NULL && *e != '\0' && end != NULL && *end == '\0' && us <= 1000ul ? (unsigned)us : PF_MIN_US;
-	p->pf_diag = diagnostics_requested();
 	p->pf = PROF_PF_OFF;
 	p->over_ns[0] = (int64_t)p->slow_us * 1000;
 	p->over_ns[1] = 100000;
@@ -297,7 +295,7 @@ void prof_pf_begin(struct loop_prof *p, struct prof_pf *m)
 	m->c = m->c_ok ? c[0] : 0u;
 }
 
-void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines, unsigned cut)
+void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines)
 {
 	uint64_t c[PROF_EV];
 	p->pf_cycles_ok = m->c_ok && counters_read(p, c);
@@ -306,10 +304,6 @@ void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines, u
 	p->pf_lines = (uint16_t)(lines < UINT16_MAX ? lines : UINT16_MAX);
 	p->pf = PROF_PF_DONE;
 	bump(&p->pf_done, 1u);
-	if (p->pf_diag && cut > 0u) {
-		bump(&p->pf_cut, cut);
-		bump(&p->pf_cut_made, 1u);
-	}
 }
 
 void prof_end(struct loop_prof *p)
@@ -487,15 +481,6 @@ size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, siz
 	return o + (p->pf_on ? cut(snprintf(buf + o, len - o, "; prefetch on (AVB_LOOP_PREFETCH=1), with %u us or more of the "
 					    "spin left", p->pf_min_us), len - o)
 			     : cut(snprintf(buf + o, len - o, "; prefetch off (AVB_LOOP_PREFETCH=0)"), len - o));
-}
-
-size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t len)
-{
-	if (len == 0u) {
-		return 0;
-	}
-	return cut(snprintf(buf, len, "%s prof: prefetch cut %" PRIu64 " lines in %" PRIu64, loop, s->pf_cut,
-			    s->pf_cut_made), len);
 }
 
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len)

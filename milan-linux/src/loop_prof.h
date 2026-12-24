@@ -116,7 +116,6 @@ struct loop_prof {
 	unsigned slow_us;               // AVB_LOOP_SLOW_US
 	bool pf_on;                     // AVB_LOOP_PREFETCH (default 1): the prefetch in the spin (loop_prefetch.h)
 	unsigned pf_min_us;             // AVB_LOOP_PREFETCH_MIN_US (default 20): only with this much of the spin left
-	bool pf_diag;                   // AVB_DIAGNOSTICS=1 (diagnostics.h): the lines each prefetch left out counted
 	int64_t over_ns[PROF_OVER];     // slow_us, 100 us, 150 us
 
 	// the loop thread's only
@@ -145,8 +144,6 @@ struct loop_prof {
 	_Atomic uint64_t drops;         // slow passes the full ring had no room for
 	_Atomic uint64_t pf_done;       // prefetches made,
 	_Atomic uint64_t pf_skipped;    // and not made: under pf_min_us of the spin left
-	_Atomic uint64_t pf_cut;        // with pf_diag: the lines the prefetches left out (pf_set.cut),
-	_Atomic uint64_t pf_cut_made;   // and the prefetches that left some out
 	_Atomic uint64_t syscalls;      // the loop's system calls but its socket's sendto and recvfrom (prof_syscalls)
 	// the ring: single producer (the loop thread), single consumer (the main thread)
 	_Atomic uint32_t head, tail;
@@ -236,7 +233,7 @@ struct prof_pf {
 	bool c_ok;
 };
 void prof_pf_begin(struct loop_prof *p, struct prof_pf *m);
-void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines, unsigned cut);
+void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines);
 
 // The loop thread, in an idle wait between two runs of slots: the next pass is recorded without the spin before it.
 static inline void prof_idle(struct loop_prof *p)
@@ -256,14 +253,11 @@ size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, siz
 
 // The main thread's syslog line every 10 s: what its counts moved by, and the slow passes written and lost.
 struct prof_sum {
-	uint64_t passes, over[PROF_OVER], cycles, cycle_ticks, pf_done, pf_skipped, pf_cut, pf_cut_made, syscalls;
+	uint64_t passes, over[PROF_OVER], cycles, cycle_ticks, pf_done, pf_skipped, syscalls;
 	uint64_t written, lost;
 	int file_err;                   // errno of the file's last failure, 0: none
 };
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len);
-// With pf_diag and the prefetch on, a second line ("<loop> prof: prefetch cut N lines in M"), so the first keeps its
-// room under PROF_SAY.
-size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t len);
 
 // The main thread's file of slow passes: appended to, a line each; at `max` bytes it becomes "<path>.1".
 struct prof_file {

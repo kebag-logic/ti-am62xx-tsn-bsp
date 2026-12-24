@@ -182,8 +182,7 @@ static struct {
 		struct loop_snap snap;
 		struct {                // the loop's per-pass record (loop_prof.h) at the last 10 s line
 			bool said;      // its PMU line logged
-			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, pf_cut, pf_cut_made;
-			uint64_t syscalls;
+			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, syscalls;
 		} pr;
 	} sl[2];
 	struct prof_file slow;  // the loops' slow passes
@@ -1263,8 +1262,6 @@ static void prof_log(unsigned i)
 		.cycle_ticks = delta(atomic_load_explicit(&p->cycle_ticks, memory_order_relaxed), &S.sl[i].pr.ticks),
 		.pf_done = delta(atomic_load_explicit(&p->pf_done, memory_order_relaxed), &S.sl[i].pr.pf_done),
 		.pf_skipped = delta(atomic_load_explicit(&p->pf_skipped, memory_order_relaxed), &S.sl[i].pr.pf_skipped),
-		.pf_cut = delta(atomic_load_explicit(&p->pf_cut, memory_order_relaxed), &S.sl[i].pr.pf_cut),
-		.pf_cut_made = delta(atomic_load_explicit(&p->pf_cut_made, memory_order_relaxed), &S.sl[i].pr.pf_cut_made),
 		.syscalls = delta(atomic_load_explicit(&p->syscalls, memory_order_relaxed), &S.sl[i].pr.syscalls),
 		.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops),
 	};
@@ -1285,10 +1282,6 @@ static void prof_log(unsigned i)
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
-	if (p->pf_diag && p->pf_on) {
-		prof_cut(l->name, &s, line, sizeof line);
-		say(LOG_INFO, "%s", line);
-	}
 }
 
 static void tick_sockets(void)
