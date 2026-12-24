@@ -929,7 +929,10 @@ check-playout-gate-race:
 	@echo "check-playout-gate-race: SKIP, $(CC) has no ThreadSanitizer"
 endif
 # Each mutant of src/playout.c in tests/playout-mutants.sh must fail its test
+# with its own evidence; the runner first shows it counts its own bad mutants
+# (one that does not build, crashes, fails elsewhere or survives) as failed
 check-playout-mutants:
+	tests/playout-mutants.sh --self-test
 	tests/playout-mutants.sh
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race
