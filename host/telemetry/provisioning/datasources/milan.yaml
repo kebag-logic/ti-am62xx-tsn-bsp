@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The one datasource: the launcher's Prometheus, on loopback. Read-only.
+# Prometheus asks for a password the launcher draws at each start; Grafana
+# reads it from its environment and never shows it. It stores it under its
+# default secret key, which is public: the data folder's mode 0700 protects it.
 apiVersion: 1
 datasources:
   - name: Prometheus
@@ -11,5 +14,9 @@ datasources:
     url: $MILAN_PROMETHEUS_URL
     isDefault: true
     editable: false
+    basicAuth: true
+    basicAuthUser: milan
+    secureJsonData:
+      basicAuthPassword: $MILAN_PROMETHEUS_PASSWORD
     jsonData:
       timeInterval: 5s

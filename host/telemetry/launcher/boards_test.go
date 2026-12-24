@@ -178,6 +178,104 @@ func TestTheSameNameWithAnotherIndexIsAReplugToo(t *testing.T) {
 	}
 }
 
+// A board back on a new adapter is refused for a few seconds while its
+// exporter binds to it: once, that is not a reason to name the diagnostics
+// switch. A refusal at the next scan is.
+func TestABoardBackOnANewAdapterGetsOneScanBeforeTheDiagHint(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		answers  bool // the exporter listens by the scan after the replug
+		hints    int
+		retrying int
+	}{{"listening by the next scan", true, 0, 1}, {"still refusing at the next scan", false, 1, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(usbAdapter("usb1", 4, mac1))
+			w.board(at(mac1, "usb1"), "pocketbeagle2")
+			tr := fakeTracker(t, w)
+			tr.scan(context.Background())
+			w.plugged = []adapter{usbAdapter("usb7", 9, mac1)} // usb7 refuses: not yet bound there
+			tr.scan(context.Background())
+			if c.answers {
+				w.board(at(mac1, "usb7"), "pocketbeagle2")
+			}
+			tr.scan(context.Background())
+			if w.said("diagnostics switch") != c.hints || w.said("not listening yet") != c.retrying {
+				t.Fatalf("logs %q", w.logs)
+			}
+			if found := tr.boards[mac1] != nil; found != c.answers {
+				t.Fatalf("board tracked: %v", found)
+			}
+		})
+	}
+}
+
+// The grace is for an exporter not yet bound to the new adapter. One that
+// answered, here with a 401, was listening: its next refusal is the hint.
+func TestAnAnswerSpendsTheGraceOfABoardBack(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 9, mac1)}
+	w.answers[at(mac1, "usb7")] = &probeError{tokenRefused, "401 Unauthorized"}
+	tr.scan(context.Background())
+	delete(w.answers, at(mac1, "usb7")) // now it refuses
+	tr.scan(context.Background())
+	if w.said("wants a token") != 1 || w.said("not listening yet") != 0 || w.said("diagnostics switch") != 1 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
+// The grace is per appearance: a board back, refusing, whose adapter goes
+// again before the next scan (a flaky cable, the gadget remade while the
+// board boots) gets it again when it comes back.
+func TestEachReturnOfABoardGetsItsOwnGrace(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	back := []adapter{usbAdapter("usb7", 9, mac1)} // refusing: not yet bound there
+	w.plugged = back
+	tr.scan(context.Background())
+	w.plugged = nil
+	tr.scan(context.Background())
+	w.plugged = back
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
+// The grace is per adapter too: a board back, refusing, whose adapter is
+// remade by the next scan, with no scan in between that misses it, gets it
+// again on the new one. Its next refusal there is the hint.
+func TestEachAdapterOfABoardBackGetsItsOwnGrace(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 9, mac1)} // refusing: not yet bound there
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 11, mac1)} // remade, still refusing
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 1 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
+func TestABoardNeverSeenGetsTheDiagHintAtOnce(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	if w.said("diagnostics switch") != 1 || w.said("not listening yet") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
 func TestARemadeAdapterIsNotADiagHint(t *testing.T) {
 	w := newWorld(usbAdapter("usb1", 4, mac1))
 	w.answers[at(mac1, "usb1")] = &probeError{adapterChanged, "connect: invalid argument"}
