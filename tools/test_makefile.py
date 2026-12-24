@@ -66,8 +66,8 @@ class DryRunTests(unittest.TestCase):
         config = f'{self.br}/utils/config --file {self.out}/.config'
         # the resolved configuration, checked for a dashboard package before the build
         guard = f'python3 tools/check_image_files.py config {self.out}/.config'
-        # and for the host Python's modules, which Kconfig may have dropped
-        host = f'python3 tools/check_host_python.py {self.out}/.config'
+        # and for the host Python's options, which Kconfig may have dropped
+        host = f'sh tools/check-host-python.sh {self.out}/.config'
         # per-package directories: CPUS packages at once, and BR_JOBS x BR2_JLEVEL = CPUS
         self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, host, f'{base} -j6 BR2_JLEVEL=1'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=3', 'BR2_JLEVEL=2'),
@@ -174,8 +174,8 @@ class DryRunTests(unittest.TestCase):
         self.assertIn('make release runs alone, not with kernel', run.stderr)
 
     def test_check(self):
-        self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F'),
-                         ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F tools/local-ci.sh'])
+        self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F', 'BR_SRC=/B'),
+                         ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F BR_SRC=/B tools/local-ci.sh'])
 
 
 class EnvironmentTests(unittest.TestCase):

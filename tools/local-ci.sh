@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host checks for a branch before a build or merge.
-# Usage: PATCHED_KERNEL=/path/to/patched/linux FLEXPTP_TREE=/path/to/flexptp tools/local-ci.sh [BASE]
+# Usage: PATCHED_KERNEL=/path/to/patched/linux FLEXPTP_TREE=/path/to/flexptp BR_SRC=/path/to/buildroot tools/local-ci.sh [BASE]
 # FLEXPTP_TREE is a clone of the flexPTP fork that holds the pinned revision.
+# BR_SRC is a Buildroot checkout at buildroot.pin: only its Kconfig runs, on each defconfig.
 # CI_OUTPUT_DIR optionally names a new directory for retained test receipts.
 # Root-only fixtures use noninteractive sudo when invoked without root.
 set -eu
@@ -12,6 +13,7 @@ PATCHED_KERNEL=${PATCHED_KERNEL:?set PATCHED_KERNEL to the NCM/UAC2-patched kern
     exit 1
 }
 FLEXPTP_TREE=${FLEXPTP_TREE:?set FLEXPTP_TREE to a clone of the flexPTP fork (br2-external/package/flexptp-gptp/flexptp.pin)}
+BR_SRC=${BR_SRC:?set BR_SRC to a Buildroot checkout at buildroot.pin}
 if [ -n "${CI_OUTPUT_DIR:-}" ]; then
     mkdir "$CI_OUTPUT_DIR"
 else
@@ -45,8 +47,7 @@ python3 tools/test_build_receipt.py
 python3 tools/test_package_hashes.py
 python3 tools/test_check_image_files.py
 python3 tools/check_image_files.py config br2-external/configs/*_defconfig
-python3 tools/test_check_host_python.py
-python3 tools/check_host_python.py br2-external/configs/*_defconfig
+sh tools/test-check-host-python.sh "$BR_SRC" "$CI_OUTPUT_DIR/host-python"
 python3 tools/test_check_privacy.py
 as_root python3 tools/test_growrootfs.py
 python3 tools/test_doc_checks.py

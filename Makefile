@@ -105,7 +105,8 @@ help:
 	@echo '                  the tree needs the vendor tree MYIR ships (BASE_DTB)'
 	@echo 'make check        the host checks, tools/local-ci.sh, on the kernel'
 	@echo '                  make kernel patched, or PATCHED_KERNEL=DIR,'
-	@echo '                  and a flexPTP fork clone, FLEXPTP_TREE=DIR'
+	@echo '                  a flexPTP fork clone, FLEXPTP_TREE=DIR, and'
+	@echo '                  Buildroot at buildroot.pin, BR_SRC=DIR'
 	@echo 'kernel-myir sets BOARD=offline.invalid unless BOARD is given: a BOARD that'
 	@echo 'answers ssh gives its own kernel configuration. make kernel takes res/kernel/.'
 	@echo 'Variables: BR_SRC BR_OUT BR_HOST BR_JOBS BR2_JLEVEL BR_PER_PACKAGE KL_DEVELOPER IMAGES KL_RELEASE_ROOT'
@@ -140,16 +141,16 @@ build-myir: loaders-myir kernel-myir
 # The defconfig names the bundle's and the cards' host tools too, so one make
 # builds them all into $(BR_HOST). Before the build, the configuration as
 # Buildroot resolved it (selects and --enable included) must name no
-# dashboard package (tools/check_image_files.py), and must give the host
-# Python every module the hooks import (tools/check_host_python.py): read
-# from .config, so an option Kconfig drops is seen in the first minute.
+# dashboard package (tools/check_image_files.py), and must keep the host
+# Python options the hooks need (tools/check-host-python.sh): read from
+# .config, so an option Kconfig drops is seen in the first minute.
 rootfs:
 	$(MAKE) -C $(BR_SRC) O=$(BR_OUT) BR2_EXTERNAL=$(CURDIR)/br2-external bb_pocketbeagle2_avb_defconfig
 	$(if $(filter 0,$(BR_PER_PACKAGE)),$(BR_CONFIG) --disable PER_PACKAGE_DIRECTORIES)
 	$(if $(filter 1,$(KL_DEVELOPER)),$(BR_CONFIG) --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS)
 	$(if $(filter 0,$(BR_PER_PACKAGE))$(filter 1,$(KL_DEVELOPER)),$(MAKE) -C $(BR_SRC) O=$(BR_OUT) olddefconfig)
 	python3 tools/check_image_files.py config $(BR_OUT)/.config
-	python3 tools/check_host_python.py $(BR_OUT)/.config
+	sh tools/check-host-python.sh $(BR_OUT)/.config
 	$(strip $(MAKE) -C $(BR_SRC) O=$(BR_OUT) $(BR_MAKE_JOBS) BR2_JLEVEL=$(BR2_JLEVEL))
 
 bundle:
@@ -188,7 +189,7 @@ release:
 	exec /usr/bin/env -i $(strip $(KL_RELEASE_ENV)) /bin/bash tools/release.sh
 
 check:
-	PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) tools/local-ci.sh
+	PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) BR_SRC=$(BR_SRC) tools/local-ci.sh
 
 # Opt in explicitly. Only these targets use BOARD as a profile.
 pieces := kernel dtb module pkg milan flexptpd overlay

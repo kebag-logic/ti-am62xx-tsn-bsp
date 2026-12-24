@@ -62,17 +62,15 @@ The producers take the readers from `BR_HOST/bin`, which the defconfig builds, t
 
 Kconfig drops `_BZIP2` and `_XZ` when their parent `BR2_PACKAGE_HOST_PYTHON3` is unset. So each defconfig sets all three, once each, to a plain `y`.
 
-[`check_host_python.py`](../../tools/check_host_python.py) simulates that host Python on the computer's. It reads a configuration as Kconfig does: the last line wins, and a bool is only `y` or `n`.
+[`check-host-python.sh`](../../tools/check-host-python.sh) reads the `.config` Buildroot wrote, not the defconfig. Kconfig has already applied its rules there, so each option must read exactly `=y`.
 
-It finds the scripts the hooks run: `python3 "$BSP/tools/x.py"`, a hook that is a `.py` file, and the shell scripts a hook runs. A hook running Python any other way is a finding.
+`make rootfs` runs it before any package is built, so a dropped option stops the build in its first minute.
 
-It imports each script's modules with the absent C modules taken away. That is import time only: a module loaded later, as when `tarfile` opens an xz archive, is not seen.
+Local CI runs Kconfig on every defconfig into a scratch folder, then the same check ([`test-check-host-python.sh`](../../tools/test-check-host-python.sh)). It needs `BR_SRC`, a Buildroot checkout at `buildroot.pin`.
 
-Local CI runs it on every defconfig. `make rootfs` runs it on the `.config` Buildroot resolved, so an option Kconfig drops stops the build in its first minute.
+The test also resolves three wrong defconfigs, each refused: the parent unset on a later line, `_XZ` unset, and `_BZIP2="y"`.
 
-**To modify it.** A hook script that imports another optional module needs its option in each defconfig. The check names the option.
-
-A new way to run Python from a hook needs its pattern in `RUNS`. Until then the check refuses the line.
+**To modify it.** A hook that imports another optional module needs that option in each defconfig and in the check's `OPTIONS`. Every board is checked, whatever its hooks run.
 
 **The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
 
