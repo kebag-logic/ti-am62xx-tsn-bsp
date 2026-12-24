@@ -416,6 +416,17 @@
                 "id": "mappings",
                 "value": [
                   {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
                     "type": "value",
                     "options": {
                       "0": {
@@ -644,7 +655,7 @@
               },
               {
                 "color": "orange",
-                "value": 0.01
+                "value": 1e-06
               }
             ]
           },

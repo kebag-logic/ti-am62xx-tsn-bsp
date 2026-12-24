@@ -233,7 +233,7 @@
               },
               {
                 "color": "orange",
-                "value": 0.01
+                "value": 1e-06
               }
             ]
           },

@@ -65,7 +65,7 @@
       "id": 1,
       "type": "table",
       "title": "Boards",
-      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: the board follows the network clock. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. Each cell is green when normal.",
+      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: the board follows the network clock, or provides it as the grandmaster. audio inputs: those bound to a talker, and those of them whose clock holds; the clock stream is not counted. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. Each cell is green when normal, and unknown with no reading.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -88,6 +88,17 @@
               {
                 "id": "mappings",
                 "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
                   {
                     "type": "value",
                     "options": {
@@ -121,6 +132,17 @@
                 "id": "mappings",
                 "value": [
                   {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
                     "type": "value",
                     "options": {
                       "0": {
@@ -129,6 +151,14 @@
                       },
                       "1": {
                         "text": "yes",
+                        "color": "green"
+                      },
+                      "2": {
+                        "text": "provides time",
+                        "color": "green"
+                      },
+                      "3": {
+                        "text": "provides time",
                         "color": "green"
                       }
                     }
@@ -156,6 +186,17 @@
               {
                 "id": "mappings",
                 "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
                   {
                     "type": "range",
                     "options": {
@@ -223,6 +264,22 @@
                 }
               },
               {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background"
@@ -261,6 +318,22 @@
                 }
               },
               {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background"
@@ -295,6 +368,22 @@
                 }
               },
               {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background"
@@ -327,6 +416,22 @@
                     }
                   ]
                 }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
               },
               {
                 "id": "custom.cellOptions",
@@ -367,6 +472,22 @@
                 }
               },
               {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background"
@@ -399,6 +520,22 @@
                     }
                   ]
                 }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
               },
               {
                 "id": "custom.cellOptions",
@@ -446,7 +583,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) (milan_gptp_locked{board=~\"$board\"})",
+          "expr": "max by (board) (milan_gptp_locked{board=~\"$board\"} + 2 * milan_gptp_gm_is_self{board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -468,7 +605,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board) (milan_stream_input_bound{board=~\"$board\"})",
+          "expr": "sum by (board) (milan_stream_input_bound{board=~\"$board\"} and on (board, index) milan_listener_underruns_total{board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -479,7 +616,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board) (milan_media_locked{descriptor=\"STREAM_INPUT\", board=~\"$board\"})",
+          "expr": "sum by (board) (milan_media_locked{descriptor=\"STREAM_INPUT\", board=~\"$board\"} * on (board, index) milan_stream_input_bound{board=~\"$board\"} and on (board, index) milan_listener_underruns_total{board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -663,7 +800,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Time error",
-      "description": "How far each board is from the network clock. Normal is between -100 and 100 ns, the orange lines; hundreds, steadily, is for a developer.",
+      "description": "How far each board is from the network clock. Normal is between the two lines, -100 and 100 ns; hundreds, steadily, is for a developer.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

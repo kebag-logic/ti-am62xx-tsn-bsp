@@ -190,7 +190,8 @@ class QueryTest(unittest.TestCase):
         column = next(override for override in boards["fieldConfig"]["overrides"]
                       if override["matcher"] == {"id": "byName", "options": "reporting"})
         mappings = next(prop["value"] for prop in column["properties"] if prop["id"] == "mappings")
-        self.assertEqual(mappings[0]["options"]["0"], {"text": "down or gone", "color": "red"})
+        by_value = next(mapping for mapping in mappings if mapping["type"] == "value")
+        self.assertEqual(by_value["options"]["0"], {"text": "down or gone", "color": "red"})
 
     def test_a_family_the_page_does_not_declare_is_never_exempt(self):
         self.assertIn("milan_media_mode_info is not a family",

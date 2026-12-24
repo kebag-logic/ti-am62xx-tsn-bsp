@@ -57,8 +57,8 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Build and scrape time",
-      "description": "build: the exporter's time to build one page. scrape: Prometheus's round trip through the relay. The red line is the 4 s scrape timeout.",
+      "title": "Page build time",
+      "description": "build: the exporter's time to build one page. The red line is the 4 s scrape timeout, which a build must stay far below.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
