@@ -13,7 +13,8 @@ The board's side is `milan-telemetryd`, which runs only with the diagnostics swi
 ```text
  board: milan-telemetryd on usb0, [fe80::<from MAC>%adapter]:9101
             ^
-            | GET /metrics every 5 s, over the USB cable only
+            | a new GET /metrics per scrape, with the board's token,
+            | on a socket bound to the board's own USB adapter
             |
  computer:  relay 127.0.0.1:19101 (one per board) <-- Prometheus 127.0.0.1:9090 <-- Grafana 127.0.0.1:3000 <-- browser
             ^
@@ -28,13 +29,39 @@ It accepts the adapter only if that address answers with `milan_exporter_build_i
 
 Every listener is on 127.0.0.1. The USB adapter is a layer 2 view of the board's Milan Ethernet: a service listening there is reachable from it.
 
-The launcher checks where both programs listen, and stops them if either listens anywhere else.
+The launcher checks where both programs listen, at start and every 5 s. It stops everything when either listens anywhere else.
+
+## What reaches the board
+
+Each relay accepts one request: a `GET /metrics` with no body, no query and no upgrade. Anything else is refused at the relay, with a 4xx status.
+
+The relay never forwards the client's request. It sends a new one, with only the board's token added, and copies back the status, type and page.
+
+Every connection to a board is bound to that board's USB adapter (`SO_BINDTODEVICE`). No route, proxy or redirect can carry it, or the token, anywhere else.
+
+A page over 4 MiB is cut, so Prometheus fails to parse it. A second scrape while one is in flight gets 503 at once.
+
+## Why the relay holds the token
+
+Prometheus could send the token itself, from a `credentials_file`. Its targets file, though, gives each board no credential of its own.
+
+So the relay adds each board's token: the one given for that board's adapter. A token never goes to another adapter's board.
+
+The cost: a local program that reaches the relay port gets the board's page.
+
+It could read that same page from Prometheus or Grafana anyway: neither has a login on 127.0.0.1.
+
+What it cannot do: send the board anything but `GET /metrics`, or learn the token.
 
 ## Start on Linux
 
-Install the Linux host kit first (`host/linux/install.sh`). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
+You need:
 
-Build the launcher with Go 1.22 or later, then download the two programs and start:
+- Linux 5.7 or later, for a socket bound to an adapter without root.
+- Go 1.22 or later, to build the launcher.
+- The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
+
+Build the launcher, download the two programs, then start:
 
 ```sh
 go build -C host/telemetry/launcher -o ../milan-telemetry .
@@ -44,9 +71,15 @@ host/telemetry/milan-telemetry
 
 Then open `http://127.0.0.1:3000/`. Ctrl-C stops the launcher, Prometheus and Grafana together. Turn the board's diagnostics switch on first, or nothing answers.
 
-`setup` downloads the archives `versions.txt` names, from the projects' own servers. Each must match its sha256, or nothing is installed.
+`setup` downloads the archives `versions.txt` names, from the projects' own servers. Each must match its sha256.
+
+A computer with no internet takes them from a folder instead: `setup -from DIR`. Put there the archives `versions.txt` names, under their URLs' file names.
+
+`setup` fetches, checks and unpacks every archive before it replaces anything. A bad one leaves the installation as it was.
 
 We never ship either program. Grafana OSS is AGPL-3.0; its download by the user keeps it out of every image, bundle and release asset of ours.
+
+The launcher runs on Linux only in this version. Windows and macOS need their own adapter search first.
 
 ## Files
 
@@ -54,25 +87,45 @@ We never ship either program. Grafana OSS is AGPL-3.0; its download by the user 
 |---|---|
 | `launcher/` | the launcher's source, Go's standard library only |
 | `versions.txt` | the two programs' versions, URLs and sha256 per OS and CPU |
-| `prometheus.yml` | one job, 5 s interval, 4 s timeout, targets from `targets.json` |
-| `grafana.ini` | loopback only, an anonymous viewer, no login, no sign-up, nothing sent out |
-| `provisioning/` | the one datasource and the dashboard folder, read-only |
+| `prometheus.yml` | one job, 5 s interval, 4 s timeout, no redirects, targets from `targets.json` |
+| `grafana.ini` | loopback only, requests must name 127.0.0.1, an anonymous viewer, nothing sent out |
+| `provisioning/` | the datasource and the dashboard folder; empty plugin and alerting files |
 | `dashboards/` | the dashboards, as Grafana JSON |
+| `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests |
+
+## How Grafana is provisioned
+
+```text
+ kit (read-only)                              Grafana
+ provisioning/datasources/milan.yaml  ---->  datasource milan-prometheus -> http://127.0.0.1:9090
+ provisioning/dashboards/milan.yaml   ---->  folder "Milan board" <---- dashboards/*.json, every 30 s
+ provisioning/plugins/milan.yaml      ---->  no plugin app
+ provisioning/alerting/milan.yaml     ---->  no alert rule
+```
+
+The launcher gives Grafana these folders through `GF_PATHS_PROVISIONING` and `MILAN_DASHBOARDS`. It drops every other `GF_*` variable of the user's environment.
+
+The plugin and alerting files provision nothing. They exist so that Grafana logs no error at each start, which would hide a real one.
+
+The dashboards themselves come with their own change. Until then, the folder "Milan board" is empty.
 
 ## The data folder
 
 Everything the launcher writes goes to `~/.local/share/milan-telemetry` on Linux (`-data` changes it). Nothing goes to the kit or the repository.
 
+The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Keep them out of tickets and screenshots.
+
 | File | What it holds |
 |---|---|
-| `opt/` | Prometheus and Grafana, as `setup` unpacked them |
+| `opt/` | Prometheus and Grafana, as `setup` unpacked them, each marked with its sha256 |
 | `tsdb/`, `grafana/` | their data |
 | `logs/` | `prometheus.log`, `grafana.log` and Grafana's own |
 | `aliases.json` | each board's alias by adapter MAC; edit it to rename a board |
 | `targets.json` | the boards Prometheus scrapes, rewritten by the launcher |
 | `settings.json` | optional, below |
+| `.lock` | held while a launcher or a `setup` runs |
 
-These files hold MACs and addresses. Keep them out of tickets and screenshots.
+One launcher uses a data folder at a time. A second one, or a `setup` during a run, stops before writing anything.
 
 `settings.json` may set these keys:
 
@@ -80,10 +133,34 @@ These files hold MACs and addresses. Keep them out of tickets and screenshots.
 |---|---|---|
 | `retention_time` | `"30d"` | Prometheus keeps samples this long |
 | `retention_size` | `"2GB"` | or until its data reaches this size, whichever comes first |
-| `token` | none | the board's bearer token, when it has `/data/etc/avb/telemetry.token` |
-| `boards` | none | addresses the search cannot find: a board whose owner set other MACs, or usb0's provisioned IPv4 address |
+| `tokens` | none | `{"<adapter MAC>": "<token>"}`: the board's bearer token, when it has `/data/etc/avb/telemetry.token` |
+| `boards` | none | `[{"adapter": "<adapter MAC>", "address": "<address>"}]`: a board the search cannot find |
+
+The adapter MAC is the computer's side of the USB link: `ip -br link` shows it. A token goes only to the board behind that adapter.
+
+A file with `tokens` must be mode 0600 (`chmod 600 settings.json`). The launcher refuses it when another user may read or change it.
+
+A `boards` entry is for a board whose owner set other MACs, or for usb0's provisioned IPv4 address. Its adapter must be plugged in and carry the board's USB IDs.
+
+An IPv6 `boards` address is link-local, written without a zone: the adapter gives it. A host name, a loopback or a multicast address is refused.
 
 The launcher refuses to start when the data folder's disk is over 87 % full.
+
+## What the launcher says
+
+Why an adapter holds no board is logged once, and again only when the reason changes.
+
+| Message | What to do |
+|---|---|
+| `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch on (`/data/etc/avb/diag.env`), or check the cable |
+| `the board wants a token, or another one` | add that adapter's token to `tokens`, as the message shows |
+| `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
+| `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
+| `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
+| `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
+| `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |
+| `... listens beyond loopback` | everything stopped: check `grafana.ini` and the user's environment |
+| `... holds tokens and is mode ...: chmod 600 it` | as it says |
 
 ## Several boards
 
@@ -91,21 +168,25 @@ Each board is its own USB adapter, so each gets its own scope, relay port and al
 
 The launcher looks again every 5 s. A board plugged in later appears; an unplugged one goes stale and its relay closes.
 
+A board first seen without a model is `board-1`. It takes its model's alias once its exporter names one. An alias you chose is never changed.
+
 ## How to modify
 
 To move to a newer Prometheus or Grafana, change its lines in `versions.txt`. Take the sha256 from the project's own list, check it against the downloaded archive, and run `setup` again.
 
 Check `grafana.ini` against the new version's `conf/defaults.ini`. Grafana ignores a key it does not know, so a renamed key silently turns a setting back on.
 
-Run the launcher's tests after any change:
+Run the launcher's checks after any change:
 
 ```sh
-cd host/telemetry/launcher && go vet ./... && go test ./...
+host/telemetry/check.sh
 ```
 
 Impact to check before merging:
 
 - A listener off loopback exposes the computer to the Milan Ethernet. Keep every address `127.0.0.1`.
+- A relay that forwards more than a bodyless `GET /metrics` lets a local program act on the board with its token.
+- A connection not bound to the board's adapter can carry the token to another network.
 - A new download must have a pinned sha256 in `versions.txt`. The launcher installs nothing else.
 - A dashboard names families by their names. Renaming a family on the board breaks it here.
 
@@ -113,9 +194,10 @@ Impact to check before merging:
 
 | Limit | Value |
 |---|---|
-| systems | Linux; Windows and macOS need their adapter search |
-| scrape | every 5 s, 4 s timeout, one connection per board at a time |
-| relay | loopback ports from 19101, 5 s per connection |
+| systems | Linux 5.7 or later; Windows and macOS need their adapter search |
+| scrape | every 5 s, 4 s timeout, one at a time per board |
+| relay | loopback ports 19101 to 19164, 5 s and 4 MiB per scrape |
 | memory | Go soft limits of 48 MiB for Prometheus and 96 MiB for Grafana |
 | retention | 30 days or 2 GB by default |
 | disk | no start above 87 % full |
+| first start | Grafana prepares its database for up to 3 minutes |
