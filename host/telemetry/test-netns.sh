@@ -127,8 +127,12 @@ stop_exporter() {
 }
 
 # start_launcher: in the computer's namespace and a mount namespace of its
-# own; nsenter, unshare and sh exec, so $! is the launcher itself
+# own; nsenter, unshare and sh exec, so $! is the launcher itself. The last
+# start's password is looked for first, before its log is emptied.
 start_launcher() {
+	if [ -e "$W/state/prometheus.password" ]; then
+		no_password "$(password)"
+	fi
 	: > "$LOG"
 	entry=$(sysfs_entry "$1")
 	nsenter --net=/proc/$KEEP/ns/net unshare -m --propagation private sh -c \
@@ -175,15 +179,17 @@ code() { host curl -s -o /dev/null -w '%{http_code}' "$@"; }
 # answer gone|fresh [ALIAS]: whether the Prometheus answer on the input is a
 # vector of no series (gone), or of exactly one, ALIAS's by both its board and
 # instance labels (fresh). An error, a page that is no JSON or no answer at
-# all (a refused password, a stopped Prometheus) is neither.
+# all (a refused password, a stopped Prometheus) is neither; so is a result
+# that is no list, though no series is in it.
 answer() {
 	python3 -c '
 import json, sys
 mode, alias = sys.argv[1], sys.argv[2]
 try:
     a = json.load(sys.stdin)
-    vector = a["status"] == "success" and a["data"]["resultType"] == "vector"
-    series = [s["metric"] for s in a["data"]["result"]]
+    result = a["data"]["result"]
+    vector = a["status"] == "success" and a["data"]["resultType"] == "vector" and isinstance(result, list)
+    series = [s["metric"] for s in result] if vector else []
 except (ValueError, KeyError, TypeError):
     sys.exit(1)
 if mode == "gone":
@@ -191,6 +197,14 @@ if mode == "gone":
 one = len(series) == 1 and series[0].get("board") == alias and series[0].get("instance") == alias
 sys.exit(0 if vector and one else 1)
 ' "$1" "${2:-}"
+}
+
+# polled gone|fresh ALIAS PROMQL: answer on the query's one answer, only if
+# curl took all of it. In a pipe the shell keeps the last status only, so a
+# cut answer (curl's exit 18) that parsed would pass.
+polled() {
+	out=$(query "$3") || return 1
+	printf '%s' "$out" | answer "$1" "$2"
 }
 
 # now: the time in seconds to the nanosecond; a sample's timestamp is to the
@@ -210,19 +224,23 @@ fresh_up() {
 	since=$(now)
 	alias=${2:-pocketbeagle2-1}
 	i=0
-	until query "$(fresh_expr "$since")" | answer fresh "$alias"; do
+	until polled fresh "$alias" "$(fresh_expr "$since")"; do
 		i=$((i + 1))
 		[ $i -le "$1" ] || { query up; fail "no fresh scrape of $alias within $1 s"; }
 		sleep 1
 	done
 }
 
-# no_password PASSWORD: in no argument of a curl or an nsenter, nor in a log
+# no_password PASSWORD: in no argument of a curl or an nsenter, nor in any
+# log: the launcher's, the exporter's, and every file in the stack's logs
+# folder, which each start appends to and Grafana may rotate
 no_password() {
 	[ -n "$1" ] || fail "no password to look for"
-	grep -q -- '-K -' "$ARGS" || fail "the argument log saw no curl with its config on its input"
-	for f in "$ARGS" "$LOG" "$W/exporter.log"; do [ -r "$f" ] || fail "no $f to read"; done
-	if printf '%s\n' "$1" | grep -qFf - "$ARGS" "$LOG" "$W/exporter.log"; then
+	pw=$1
+	for f in prometheus grafana; do [ -r "$W/state/logs/$f.log" ] || fail "no $f.log in $W/state/logs"; done
+	set -- "$ARGS" "$LOG" "$W/exporter.log" "$W"/state/logs/*
+	for f; do [ -r "$f" ] || fail "no $f to read"; done
+	if printf '%s\n' "$pw" | grep -qFf - "$@"; then
 		fail "a password reached a command's arguments or a log"
 	fi
 }
@@ -246,6 +264,7 @@ check_answer() {
 	answer_case fail gone $a '' "no answer (curl could not connect)"
 	answer_case fail gone $a '{"status":"error","errorType":"bad_data","error":"parse error"}' "an error"
 	answer_case fail gone $a '{"status":"success","data":{"resultType":"matrix","result":[]}}' "a matrix"
+	answer_case fail gone $a '{"status":"success","data":{"resultType":"vector","result":{}}}' "a result that is no list"
 	answer_case pass fresh $a "$vector$(series $a $a)]}}" "the board's one series"
 	answer_case fail fresh $a "$vector]}}" "no series"
 	answer_case fail fresh $a "$vector$(series board-1 board-1)]}}" "another board's"
@@ -253,15 +272,40 @@ check_answer() {
 	answer_case fail fresh $a "$vector$(series $a $a),$(series $a $a)]}}" "two series"
 	answer_case fail fresh $a 'Unauthorized' "a refused password's page"
 	answer_case fail fresh $a '' "no answer"
+	polled_case gone "$vector]}}"
+	polled_case fresh "$vector$(series $a $a)]}}"
 }
 
-# check_fresh_expr: fresh_expr on a fixed clock, in the pinned promtool. A
-# scrape at 12.2 s and a cutoff at 12.734 s, in the same second: the scrape is
-# old. One at 13.0 s is fresh. Without evaluation_interval, promtool loads the
-# samples only up to its 1 min steps.
+# polled_case MODE TEXT: a query that printed TEXT, an answer MODE passes, but
+# whose curl failed (exit 18: fewer bytes than its Content-Length) is no answer
+polled_case() {
+	text=$2   # in the stand-ins below, $2 is their own argument's
+	(query() { printf '%s' "$text"; }; polled "$1" pocketbeagle2-1 up) || fail "polled $1 refused a whole answer"
+	if (query() { printf '%s' "$text"; return 18; }; polled "$1" pocketbeagle2-1 up); then
+		fail "polled $1 passed a query whose curl failed"
+	fi
+}
+
+# first_fresh_query: the first query fresh_up sends with the clock at
+# 12.734 s. date reads that one time in any format, so a cutoff cut to whole
+# seconds gives 12.
+first_fresh_query() {
+	(
+		date() { command date -d @12.734 "$@"; }
+		polled() { printf '%s\n' "$3"; }
+		fresh_up 1
+	)
+}
+
+# check_fresh_expr: fresh_up's cutoff on a fixed clock, in the pinned
+# promtool. A scrape at 12.2 s and a cutoff at 12.734 s, in the same second:
+# the scrape is old. One at 13.0 s is fresh. Without evaluation_interval,
+# promtool loads the samples only up to its 1 min steps.
 check_fresh_expr() {
 	set -- "$W"/state/opt/prometheus-*/promtool
 	[ $# -eq 1 ] && [ -x "$1" ] || fail "not one pinned promtool in $W/state/opt"
+	expr=$(first_fresh_query)
+	[ -n "$expr" ] || fail "fresh_up sent no query"
 	cat > "$W/fresh.yml" << EOF
 rule_files: []
 evaluation_interval: 1s
@@ -271,7 +315,7 @@ tests:
       - series: 'up{job="milan",board="pocketbeagle2-1",instance="pocketbeagle2-1"}'
         values: '_x122 1'
     promql_expr_test:
-      - expr: '$(fresh_expr 12.734000000)'
+      - expr: '$expr'
         eval_time: 14s
         exp_samples: []
   - interval: 100ms
@@ -279,7 +323,7 @@ tests:
       - series: 'up{job="milan",board="pocketbeagle2-1",instance="pocketbeagle2-1"}'
         values: '_x122 1 _x7 1'
     promql_expr_test:
-      - expr: '$(fresh_expr 12.734000000)'
+      - expr: '$expr'
         eval_time: 14s
         exp_samples:
           - labels: '{board="pocketbeagle2-1",instance="pocketbeagle2-1",job="milan"}'
@@ -291,7 +335,7 @@ EOF
 # 0. the checks' own checks, before they judge the kit
 check_answer
 check_fresh_expr
-say "ok  the checks: a failed query is no answer, a fresh scrape is one series with both labels, a same-second cutoff is old"
+say "ok  the checks: a failed or cut query is no answer, a fresh scrape is one series with both labels, fresh_up's same-second cutoff is old"
 
 sh "$ROOT/milan-linux/telemetry/tests/make-fixture-root.sh" "$W/root" > /dev/null
 "$BUILD/fixture-blocks" $SHM fresh
@@ -339,6 +383,7 @@ api='http://127.0.0.1:9090/api/v1/query?query=up'
 [ "$(code -H 'Host: rebind.example:9090' $api)" = 401 ] || fail "Prometheus answered another host without its password"
 [ "$(as_milan wrong | code -K - $api)" = 401 ] || fail "Prometheus took a wrong password"
 [ "$(as_milan "$(password)" | code -K - $api)" = 200 ] || fail "Prometheus refused its password"
+grep -q -- '-K -' "$ARGS" || fail "the argument log saw no curl with its config on its input"
 no_password "$(password)"
 say "ok  a late start, scraped with the token, refusals at the relay, Grafana on 127.0.0.1 only, Prometheus behind its password"
 
@@ -349,7 +394,7 @@ i=0
 until query 'up == 0' | grep -q pocketbeagle2-1; do
 	i=$((i + 1)); [ $i -le 20 ] || fail "up did not fall to 0"; sleep 1
 done
-query milan_exporter_build_info | answer gone || fail "the build series outlived the failed scrape"
+polled gone "" milan_exporter_build_info || fail "the build series outlived the failed scrape"
 start_exporter
 fresh_up 30
 say "ok  the exporter stopped: up 0, its series gone; back: up 1"
@@ -409,5 +454,5 @@ sleep 1
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"
 no_password "$old"
 no_password "$(password)"
-say "ok  SIGTERM stops everything; no password in a curl's or an nsenter's arguments, nor in a log"
+say "ok  SIGTERM stops everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log"
 say PASS
