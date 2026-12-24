@@ -853,7 +853,7 @@ TSAN_OK = $(shell printf 'int main(void){return 0;}' | $(CC) -fsanitize=thread -
 TSAN_FLAGS = -O1 -g -fsanitize=thread $(shell printf 'int x;' | $(CC) -Werror -Wno-tsan -x c -c -o /dev/null - 2>/dev/null && echo -Wno-tsan)
 $(O)/test_playout_attach_race: tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_attach_race.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 # A capture that loses its device, handed back from the talker's thread to the
 # housekeeping thread (jack_in.h), on real threads: no race, nothing freed
@@ -869,7 +869,9 @@ check-playout-attach-race: $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_jack_in_loss_race
 else
+# REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
 check-playout-attach-race:
+	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-playout-attach-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
 check-jack-in-loss-race:
 	@echo "check-jack-in-loss-race: SKIP, $(CC) has no ThreadSanitizer"
