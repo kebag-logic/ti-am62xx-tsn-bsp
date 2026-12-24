@@ -181,7 +181,7 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 expect 0 "S06usb_gadgets: the AVB gadget once, before udev; S99usb_gadgets keeps its stop" $SHB "$HERE/test-usb-gadgets-early.sh"
 expect 0 "avb-irq.sh's usbnet step, on sysfs and procfs trees of their own" sh "$HERE/test-irq-usbnet.sh"
 expect 0 "avb-irq.sh's usbprio step, on a procfs tree of its own" sh "$HERE/test-irq-usbprio.sh"
-expect 0 "the USB IN pipeline: 6 or 8 IN requests, AVB_USB_IN_FLIGHT_NS and the fallbacks the same time, the SK copy unchanged" sh "$HERE/test-usb-in-budget.sh"
+expect 0 "the USB IN pipeline: 4, 6 or 8 IN requests, AVB_USB_IN_FLIGHT_NS and the fallbacks the same time, the SK copy unchanged" sh "$HERE/test-usb-in-budget.sh"
 expect 0 "avb-irq.sh's mmcprio step, on a procfs tree of its own" sh "$HERE/test-irq-mmcprio.sh"
 expect 0 "avb-irq.sh's napi, napi-verify and check steps, on procfs and sysfs trees of their own" sh "$HERE/test-irq-napi.sh"
 expect 0 "S95avb failing closed on an A/B card: not marked good, the deadline's reboot (the evidence saved to /data first), the chooser's other slot" sh "$HERE/test-boot-chain.sh"

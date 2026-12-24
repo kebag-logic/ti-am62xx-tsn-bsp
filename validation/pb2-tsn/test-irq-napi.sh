@@ -103,7 +103,7 @@ thread() {
 	[ -e "$d/comm" ] || echo "$2" > "$d/comm"
 	z="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
 	if [ "$pp" = "$1" ]; then
-		ln -s .. "$d/task/$1"
+		ln -sfn .. "$d/task/$1"
 		echo "0::/" > "$d/cgroup"
 	else
 		mkdir -p "$d/task/$1"
@@ -940,6 +940,27 @@ if grep -q '^usb irq/291-s-dwc3 pid 1396 policy 1 prio 67 cpu 1' "$T/out"; then
 else
 	bad "readback, the usb rows: output: $(out)"
 fi
+# usb0's submit thread: a "submit" row, unresolved off the controller's CPU or
+# off SCHED_FIFO 1; none at all is the -1 opt-out, judged above
+thread 1400 u_ether/1 1 1 1 9
+if run readback && grep -q '^submit u_ether/1 pid 1400 policy 1 prio 1 cpu 1 ' "$T/out" && ! grep -q unresolved "$T/out"; then
+	ok "readback: a submit row for u_ether/1 at SCHED_FIFO 1 on CPU 1, exit 0"
+else
+	bad "readback, the submit row: output: $(out)"
+fi
+sed -i 's/^Cpus_allowed_list:.*/Cpus_allowed_list:\t0/' "$T/proc/1400/status"
+if ! run readback && grep -q "^unresolved: submit: u_ether/1 (pid 1400) on CPUs '0' at policy/priority '1 1', not CPU 1 (AVB_USB_IRQ_CPU) at SCHED_FIFO 1" "$T/out"; then
+	ok "readback, u_ether/1 allowed on CPU 0: unresolved, exit 1"
+else
+	bad "readback, the submit thread off its CPU: output: $(out)"
+fi
+thread 1400 u_ether/1 1 0 0 9
+if ! run readback && grep -q "^unresolved: submit: u_ether/1 (pid 1400) on CPUs '1' at policy/priority '0 0'" "$T/out"; then
+	ok "readback, u_ether/1 at SCHED_OTHER: unresolved, exit 1"
+else
+	bad "readback, the submit thread off SCHED_FIFO 1: output: $(out)"
+fi
+rm -r "$T/proc/1400"
 "$T/chrt" -f -p 50 1396
 echo 0 > "$T/proc/irq/291/effective_affinity_list"
 if ! run readback && grep -q "^unresolved: usbprio: irq/291-s-dwc3 (pid 1396) reads back policy/priority '1 50', not SCHED_FIFO 67" "$T/out" &&
