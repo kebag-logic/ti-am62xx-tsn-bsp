@@ -36,7 +36,7 @@
 // The options of the host test build alone: the board's binary always reads
 // the real /proc, /sys and shared memory, listens on usb0 and refuses root.
 #ifdef TM_HOST_TEST
-#define TEST_OPTIONS "i:r:s:F:G:M:D:"
+#define TEST_OPTIONS "i:r:s:F:G:M:D:C:"
 #else
 #define TEST_OPTIONS ""
 #endif
@@ -67,8 +67,9 @@ static void usage(FILE *to)
 	      "  -s PREFIX  shared-memory names start with PREFIX (/)\n"
 	      "  -F FACTOR  wait FACTOR x a build's CPU time before the next build (50)\n"
 	      "  -G MS      gPTP is stale after MS without movement (15000)\n"
-	      "  -M LINES   the body's line cap (1980): lower, to make a build fail\n"
+	      "  -M LINES   the body's line cap (1976): lower, to make a build fail\n"
 	      "  -D MS      each build takes MS longer\n"
+	      "  -C MS      each 404 counts MS more CPU against the budget\n"
 #endif
 	      , to);
 }
@@ -235,6 +236,12 @@ int main(int argc, char **argv)
 			break;
 		case 'D':
 			if (!parse_ms(optarg, &cfg.build_delay_ns)) {
+				usage(stderr);
+				return 2;
+			}
+			break;
+		case 'C':
+			if (!parse_ms(optarg, &cfg.cpu_charge_ns)) {
 				usage(stderr);
 				return 2;
 			}

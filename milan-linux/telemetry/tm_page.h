@@ -22,7 +22,7 @@
 #define TM_PAGE_MAX_BYTES (256u * 1024u)        // body and tail; the expected page is about 60 kB
 #define TM_PAGE_MAX_LINES 2000u                 // body and tail together
 #define TM_TAIL_MAX_BYTES 2048u                 // bytes the tail may take of the 256 kB
-#define TM_TAIL_LINES 20u                       // lines the tail may take of the 2000
+#define TM_TAIL_LINES 24u                       // lines the tail may take of the 2000
 // The body's own caps: what the tail may take is kept free, so no answer
 // can pass either cap whatever its tail holds.
 #define TM_BODY_MAX_BYTES (TM_PAGE_MAX_BYTES - TM_TAIL_MAX_BYTES)
@@ -54,6 +54,8 @@ struct tm_tail {
 	uint64_t answers;               // this one included
 	uint64_t rejected[TM_REJECTS];
 	uint64_t accept_pauses;         // the listener paused: no memory or no file for a connection
+	uint64_t cpu_pauses;            // the loop stopped, over its CPU budget (tm_server.h)
+	int64_t cpu_paused_ns;          // for this long in all
 	int64_t age_ns;                 // the body's age
 };
 

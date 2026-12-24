@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // tm_pace.c - see tm_pace.h. The products stay in 64 bits: units under 2^33
-// (8 GB, or 8 s of CPU) times 10^9, and a burst under 2 s times the rate.
+// (8 GB, or 8 s of CPU) times 10^9, and a burst of a few seconds times the
+// rate (2.5 s x 20 ms a second of CPU, the largest, is under 2^56).
 
 #include "tm_pace.h"
 

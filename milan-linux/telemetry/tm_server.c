@@ -14,12 +14,19 @@
 // client that leaves is seen by poll in every state, and its slot freed.
 //
 // Each turn of the loop, in this order:
-//   over the CPU budget? -> sleep, nothing else
+//   over the CPU budget? -> the deadlines that do not wait on the exporter,
+//                           then sleep until the budget or such a deadline
 //   deadlines -> usb0 -> start answers (build) -> send what the pacers allow
 //   ppoll until the next deadline, pacer time or event
 //   deadlines again, then the events
 // Deadlines come first after a wake-up, so a late wake-up never lets a late
 // request or a late send through.
+//
+// During a CPU pause the exporter reads and sends nothing. A silent client
+// (nothing it sent is unread) and a draining answer, which the kernel sends,
+// keep their deadlines. The others wait on the exporter: their deadlines
+// move by the pause when it ends. Connections that arrive meanwhile wait in
+// the kernel's backlog; their 2 s start when they are taken.
 
 #define _GNU_SOURCE
 #include "tm_server.h"
@@ -46,7 +53,7 @@
 #define MS_NS 1000000LL
 #define DRAIN_CHECK_NS (5 * MS_NS)              // the shortest wait between looks at a draining answer
 #define LISTEN_PAUSE_NS (100 * MS_NS)           // no accept for this long after it ran out of memory or files
-#define CPU_PAUSE_MAX_NS (250 * MS_NS)          // a CPU pause is looked at again this often
+#define CPU_RESUME_NS MS_NS                     // a CPU pause lasts until this much CPU is earned
 #define REFUSAL_MAX 192u
 
 enum conn_state { CONN_FREE, CONN_READING, CONN_WAITING, CONN_SENDING, CONN_DRAINING, CONN_REFUSING };
@@ -94,10 +101,40 @@ struct server {
 	int64_t listen_paused_until_ns;
 	unsigned accepts_left;          // of TM_ACCEPTS_PER_TURN, for all listeners together
 	unsigned listen_first;          // the listener polled first, in turn, so none waits behind another
+	int64_t pause_started_ns;       // a CPU pause in progress since then; 0: none
+	int64_t pause_end_ns;           // and when it ends, set when it began
+#ifdef TM_HOST_TEST
+	int64_t cpu_charged_ns;         // CPU the host test made up (-C), counted against the budget
+#endif
 };
 
 static char page_buf[2][TM_BODY_MAX_BYTES];
 static struct server S;
+
+static int64_t sooner(int64_t a, int64_t b)
+{
+	return a < b ? a : b;
+}
+
+// The process's CPU so far, as its budget counts it: the kernel's figure,
+// and in the host test build what -C made up.
+static int64_t process_cpu_ns(void)
+{
+#ifdef TM_HOST_TEST
+	return tm_cpu_ns() + S.cpu_charged_ns;
+#else
+	return tm_cpu_ns();
+#endif
+}
+
+// The host test's way to put the CPU budget in debt at a known moment: a 404
+// counts -C more CPU. Nothing in the board's build.
+static void charge_test_cpu(void)
+{
+#ifdef TM_HOST_TEST
+	S.cpu_charged_ns += S.cfg->cpu_charge_ns;
+#endif
+}
 
 // ---- closing --------------------------------------------------------------------------------
 
@@ -276,7 +313,10 @@ static void on_request(struct conn *c, int64_t now)
 	case TM_REQ_BAD: refuse(c, 400, TM_REJ_BAD, now); return;
 	case TM_REQ_AUTH: refuse(c, 401, TM_REJ_AUTH, now); return;
 	case TM_REQ_METHOD: refuse(c, 405, TM_REJ_METHOD, now); return;
-	case TM_REQ_NOT_FOUND: refuse(c, 404, TM_REJ_NOT_FOUND, now); return;
+	case TM_REQ_NOT_FOUND:
+		charge_test_cpu();
+		refuse(c, 404, TM_REJ_NOT_FOUND, now);
+		return;
 	case TM_REQ_METRICS: break;
 	}
 	if (tm_limit_choose(&S.limiter, now) == TM_REFUSE) {
@@ -476,8 +516,9 @@ static void start_answers(int64_t now)
 enum drain { DRAIN_PENDING, DRAIN_DONE, DRAIN_GONE };
 
 // The kernel's send queue holds the bytes not yet acknowledged, FIN
-// included. It never empties for a client that has gone: its RST leaves the
-// socket closed with an error, which says so at once.
+// included. It never empties for a client that has gone, so two looks say
+// so: SO_ERROR holds the RST's error until something reads it, and once
+// read (by an earlier look, or by a failed call) the TCP state CLOSE remains.
 static enum drain drain_state(const struct conn *c, int *queued)
 {
 	int err = 0;
@@ -513,7 +554,20 @@ static void check_drain(struct conn *c, int64_t now)
 
 // ---- deadlines and the CPU budget -----------------------------------------------------------
 
-static void expire(int64_t now)
+// A deadline that waits on the exporter while it is paused: the client's
+// request is in but unread, or its answer or refusal is not all sent.
+static bool waits_on_exporter(const struct conn *c)
+{
+	if (c->state == CONN_SENDING || c->state == CONN_REFUSING) {
+		return true;
+	}
+	int unread = 0;
+	return c->state == CONN_READING && ioctl(c->fd, FIONREAD, &unread) == 0 && unread > 0;
+}
+
+// Ends each connection whose time is up. During a CPU pause, those whose
+// deadline waits on the exporter are kept: their time moves by the pause.
+static void expire(int64_t now, bool paused)
 {
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
@@ -521,6 +575,9 @@ static void expire(int64_t now)
 			check_drain(c, now);
 		}
 		if (c->state == CONN_FREE || c->state == CONN_WAITING || now < c->deadline_ns) {
+			continue;
+		}
+		if (paused && waits_on_exporter(c)) {
 			continue;
 		}
 		if (c->state == CONN_READING) {
@@ -535,20 +592,26 @@ static void expire(int64_t now)
 	}
 }
 
-// The process's own CPU, everything it does: over its budget the loop sleeps
-// and answers nothing until it has earned its way back. Builds have their
-// own, smaller budget too (tm_limit.h), which keeps pages coming within this.
+// The process's own CPU, everything it does: over its budget the loop
+// pauses (pause_turn) until it has earned its way back. Builds have their
+// own limiter too (tm_limit.h), which keeps pages coming within this.
+// A pause's end is set when it begins, CPU_RESUME_NS earned, and kept: a
+// pause looked at again on each wake-up would never end, as each look
+// spends the little the sleep before it earned.
 // Returns when the pause ends, or 0 when there is none.
 static int64_t cpu_pause_until(int64_t now)
 {
-	int64_t cpu = tm_cpu_ns();
+	int64_t cpu = process_cpu_ns();
 	tm_pace_spend(&S.cpu_pace, now, (uint64_t)(cpu - S.cpu_seen_ns));
 	S.cpu_seen_ns = cpu;
+	if (S.pause_started_ns != 0) {
+		return now < S.pause_end_ns ? S.pause_end_ns : 0;
+	}
 	if (tm_pace_allowed(&S.cpu_pace, now) > 0) {
 		return 0;
 	}
-	int64_t until = tm_pace_ready_ns(&S.cpu_pace, now, 1);
-	return until < now + CPU_PAUSE_MAX_NS ? until : now + CPU_PAUSE_MAX_NS;
+	S.pause_end_ns = tm_pace_ready_ns(&S.cpu_pace, now, (uint64_t)CPU_RESUME_NS);
+	return S.pause_end_ns;
 }
 
 // ---- the loop -------------------------------------------------------------------------------
@@ -621,11 +684,6 @@ static nfds_t poll_set(struct pollfd *p, int *slot_of, unsigned *gen_of, int64_t
 		}
 	}
 	return n;
-}
-
-static int64_t sooner(int64_t a, int64_t b)
-{
-	return a < b ? a : b;
 }
 
 // When the loop must look again with no event: a deadline, a drain check, a
@@ -719,6 +777,52 @@ static struct timespec timeout_of(int64_t until, int64_t now)
 	return (struct timespec){ns / 1000000000LL, ns % 1000000000LL};
 }
 
+// The earliest time a pause must wake for: a deadline or a drain check
+// that does not wait on the exporter, or the pause's end.
+static int64_t next_pause_wake_ns(int64_t until)
+{
+	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
+		const struct conn *c = &S.conns[k];
+		if (c->state == CONN_FREE || c->state == CONN_WAITING || waits_on_exporter(c)) {
+			continue;
+		}
+		until = sooner(until, c->deadline_ns);
+		if (c->state == CONN_DRAINING) {
+			until = sooner(until, c->check_ns);
+		}
+	}
+	return until;
+}
+
+// A turn over the CPU budget: only the deadlines that do not wait on the
+// exporter, which cost microseconds, then a sleep until the budget allows a
+// turn again or one of them is due. No accept, read, build or send.
+static void pause_turn(int64_t until, int64_t now)
+{
+	if (S.pause_started_ns == 0) {
+		S.pause_started_ns = now;
+		++S.counts.cpu_pauses;
+	}
+	expire(now, true);
+	struct timespec ts = timeout_of(next_pause_wake_ns(until), now);
+	(void)ppoll(NULL, 0, &ts, S.wake_mask);
+}
+
+// The end of a pause: the deadlines that waited on the exporter move by it,
+// so no client loses time the exporter took.
+static void resume(int64_t now)
+{
+	int64_t paused = now - S.pause_started_ns;
+	S.counts.cpu_paused_ns += paused;
+	S.pause_started_ns = 0;
+	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
+		struct conn *c = &S.conns[k];
+		if (c->state != CONN_FREE && c->state != CONN_WAITING && waits_on_exporter(c)) {
+			c->deadline_ns += paused;
+		}
+	}
+}
+
 static void init(const struct tm_server_config *cfg, const sigset_t *wake_mask)
 {
 	memset(&S, 0, sizeof S);
@@ -729,7 +833,7 @@ static void init(const struct tm_server_config *cfg, const sigset_t *wake_mask)
 	tm_pace_init(&S.answer_pace, TM_PACE_ANSWER_BYTES_PER_S, TM_PACE_BURST_NS);
 	tm_pace_init(&S.refusal_pace, TM_PACE_REFUSAL_BYTES_PER_S, TM_PACE_BURST_NS);
 	tm_pace_init(&S.cpu_pace, TM_CPU_NS_PER_S, TM_CPU_BURST_NS);
-	S.cpu_seen_ns = tm_cpu_ns();
+	S.cpu_seen_ns = process_cpu_ns();
 	for (unsigned k = 0; k < 2; ++k) {
 		tm_body_init(&S.pages[k], page_buf[k], sizeof page_buf[k], cfg->body_lines);
 	}
@@ -748,11 +852,13 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 		int64_t now = tm_mono_ns();
 		int64_t pause = cpu_pause_until(now);
 		if (pause != 0) {
-			struct timespec ts = timeout_of(pause, now);
-			(void)ppoll(NULL, 0, &ts, S.wake_mask);
+			pause_turn(pause, now);
 			continue;
 		}
-		expire(now);
+		if (S.pause_started_ns != 0) {
+			resume(now);
+		}
+		expire(now, false);
 		refresh_listeners(now);
 		start_answers(now);
 		now = tm_mono_ns();
@@ -767,7 +873,7 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 			return 1;
 		}
 		now = tm_mono_ns();
-		expire(now);
+		expire(now, false);
 		handle(p, slot_of, gen_of, n, now);
 	}
 	tm_listen_close(&S.listen);

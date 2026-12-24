@@ -20,8 +20,11 @@
 // in all, each with a 40 ms burst. A refusal waits in its connection's slot
 // until it is out; four spare slots hold the refusals of a full table.
 //
-// The process's whole CPU time is budgeted too: 4 % of CPU 0, of which the
-// builds take at most 2 % (tm_limit.h). Over it, the loop sleeps.
+// The process's whole CPU time is budgeted too: 2 % of CPU 0, the design's
+// ceiling, builds included (they have their own limiter, tm_limit.h). Over
+// it, the loop takes no connection and reads, builds and sends nothing. It
+// still closes silent clients on time and finishes draining answers; the
+// deadlines it would owe a client for its own pause move by the pause.
 
 #ifndef MILAN_TM_SERVER_H
 #define MILAN_TM_SERVER_H
@@ -46,8 +49,8 @@
 #define TM_PACE_BURST_NS 40000000LL     // 40 ms of either sent at once: 9000 B of answer, 1000 B of refusals
 #define TM_PACE_CHUNK 4096u             // an answer goes in pieces of this much at least
 
-#define TM_CPU_NS_PER_S 40000000u       // the process's CPU: 4 % of one CPU
-#define TM_CPU_BURST_NS 1250000000LL    // 1.25 s ahead at 4 %: 50 ms of CPU at once, more than a build
+#define TM_CPU_NS_PER_S 20000000u       // the process's CPU: 2 % of one CPU (design 3.1, 5.1)
+#define TM_CPU_BURST_NS 2500000000LL    // 2.5 s ahead at 2 %: 50 ms of CPU at once, more than a build
 
 struct tm_server_config {
 	struct tm_listen_config listen;
@@ -56,6 +59,7 @@ struct tm_server_config {
 	unsigned cost_factor;           // TM_COST_FACTOR (tm_limit.h)
 	unsigned body_lines;            // TM_BODY_MAX_LINES; the host test lowers it to make a build fail
 	int64_t build_delay_ns;         // host test build only: each build takes this long more
+	int64_t cpu_charge_ns;          // host test build only: each 404 counts this much CPU more
 };
 
 // Serve until *stop is set (SIGTERM). SIGTERM and SIGINT are blocked by the

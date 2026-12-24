@@ -13,6 +13,7 @@
 #include "tm_limit.h"
 #include "tm_pace.h"
 #include "tm_request.h"
+#include "tm_server.h"
 #include "tm_token.h"
 
 static int failures;
@@ -170,12 +171,12 @@ static void test_pace(void)
 		sent += n;
 	}
 	CHECK(sent <= 250000 + 10000 && sent >= 250000);
-	// the CPU budget: 4 % of a second, 50 ms at once
-	tm_pace_init(&p, 40000000, S_NS(1.25));
+	// the process's CPU budget (tm_server.h): 2 % of a second, 50 ms at once
+	tm_pace_init(&p, TM_CPU_NS_PER_S, TM_CPU_BURST_NS);
 	CHECK(tm_pace_allowed(&p, S_NS(1)) == 50000000);
 	tm_pace_spend(&p, S_NS(1), 60000000);                   // a 60 ms turn: over by 10 ms of CPU
 	CHECK(tm_pace_allowed(&p, S_NS(1)) == 0);
-	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == S_NS(1.25) + 25);     // 10 ms at 4 %: 250 ms, and a unit
+	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == S_NS(1.5) + 50);      // 10 ms at 2 %: 500 ms, and a unit
 }
 
 static enum tm_request parse(const char *text, const char *token)

@@ -42,6 +42,10 @@ size_t tm_page_tail(char *out, size_t cap, const struct tm_tail *tail)
 	}
 	tm_family(&t, "milan_exporter_accept_pauses_total", "counter");
 	tm_u64(&t, tail->accept_pauses, NULL);
+	tm_family(&t, "milan_exporter_cpu_pauses_total", "counter");
+	tm_u64(&t, tail->cpu_pauses, NULL);
+	tm_family(&t, "milan_exporter_cpu_paused_seconds_total", "counter");
+	tm_fixed(&t, tail->cpu_paused_ns, 9, NULL);
 	tm_family(&t, "milan_exporter_snapshot_age_seconds", "gauge");
 	tm_fixed(&t, tail->age_ns, 9, NULL);
 	return t.failed ? 0u : t.len;
