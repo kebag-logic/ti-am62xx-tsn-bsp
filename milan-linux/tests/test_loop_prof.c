@@ -16,6 +16,9 @@
 //     recovered from;
 //   - the prefetch's part (loop_prefetch.h): made only with pf_min_us of the spin left, a skip counted and
 //     recorded, its cost in the next pass's record and line, and gone from the one after;
+//   - the loops' stats (AVB_LOOP_STATS, prof_stats): the switch, which AVB_DIAGNOSTICS does not change; a stats
+//     for each of two loops; the lines sets filled by pf_add left out, each prefetch's count in one store, so that
+//     no reading between two stores has part of it; the readings' differences, across both parts' wraps; the line;
 //   - prof_open on this host: AVB_LOOP_SLOW_US, AVB_LOOP_PREFETCH, AVB_LOOP_PREFETCH_MIN_US and AVB_LOOP_PROF, and
 //     no counters, with the reason: the Cortex-A53's events and the user-space read need an arm64 kernel.
 
@@ -29,6 +32,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/loop_prefetch.h"
 #include "../src/loop_prof.h"
 
 static int failures;
@@ -289,7 +293,7 @@ static void prefetch(void)
 	CHECK(prof_pf_due(&p, 20000), "20 us left: due");
 	struct prof_pf m;
 	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 42, 0);
+	prof_pf_end(&p, &m, 42);
 	CHECK(atomic_load(&p.pf_done) == 1u && p.pf == PROF_PF_DONE && p.pf_lines == 42u && !p.pf_cycles_ok,
 	      "made, 42 lines, no cycles on this host");
 	// as the board's user-space read leaves it: 0.5 us, 1234 cycles
@@ -304,7 +308,7 @@ static void prefetch(void)
 	CHECK(n > strlen(want) && strcmp(b + n - strlen(want), want) == 0, "%s", b);
 	p.pf_ticks = 100;
 	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 7, 0);
+	prof_pf_end(&p, &m, 7);
 	pass(&p, 200000, 5, 0, ph, 5, NULL, NULL);
 	CHECK(prof_take(&p, &r) && r.pf == PROF_PF_DONE && !(r.have & 4u) && r.pf_cycles == 0u, "no cycles: none");
 	n = prof_format(&p, "talker", &r, b, sizeof b);
@@ -315,24 +319,10 @@ static void prefetch(void)
 	CHECK(prof_take(&p, &r) && r.pf == PROF_PF_OFF, "none");
 	prof_format(&p, "talker", &r, b, sizeof b);
 	CHECK(strstr(b, "prefetch") == NULL, "%s", b);
-	// the lines left out (pf_set.cut): counted only with diagnostics on (pf_diag), with the prefetches that cut
-	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 64, 9);
-	CHECK(atomic_load(&p.pf_cut) == 0u && atomic_load(&p.pf_cut_made) == 0u, "diagnostics off: no cut counted");
-	p.pf_diag = true;
-	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 64, 9);
-	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 30, 0);
-	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 64, 2);
-	CHECK(atomic_load(&p.pf_cut) == 11u && atomic_load(&p.pf_cut_made) == 2u && atomic_load(&p.pf_done) == 6u,
-	      "diagnostics on: 11 lines cut in 2 of the prefetches");
-	p.pf_diag = false;
 	// off (AVB_LOOP_PREFETCH=0): never due, nothing counted
 	p.pf_on = false;
 	CHECK(!prof_pf_due(&p, 100000) && !prof_pf_due(&p, 0) && atomic_load(&p.pf_skipped) == 1u &&
-	      atomic_load(&p.pf_done) == 6u, "off");
+	      atomic_load(&p.pf_done) == 2u, "off");
 }
 
 // the pairs' lower counters (loop_prof.h): 32 bits each, read as they are, so a pass or a spin may see them wrap; the
@@ -427,18 +417,6 @@ static void describe(void)
 	n = prof_summary(&p, "listener", &s, b, sizeof b);
 	CHECK(n == strlen(b) && n < sizeof b - 1u && strstr(b, "; other syscalls 160000; file +0 lost 80000 (No space left on "
 							       "device)") != NULL, "%zu: %s", n, b);
-	// with diagnostics on, the same line, so the longest still fits; the cut is a line of its own
-	p.pf_diag = true;
-	s.pf_cut = 99999999999ull;
-	s.pf_cut_made = 80000;
-	size_t n2 = prof_summary(&p, "listener", &s, b, sizeof b);
-	CHECK(n2 == n && strstr(b, "cut") == NULL, "%zu: %s", n2, b);
-	n2 = prof_cut("listener", &s, b, sizeof b);
-	CHECK(n2 == strlen(b) && strcmp(b, "listener prof: prefetch cut 99999999999 lines in 80000") == 0, "%s", b);
-	s = (struct prof_sum){.pf_cut = 11, .pf_cut_made = 2};
-	prof_cut("talker", &s, b, sizeof b);
-	CHECK(strcmp(b, "talker prof: prefetch cut 11 lines in 2") == 0, "%s", b);
-	p.pf_diag = false;
 	// no counters, no prefetch: neither is mentioned
 	p.pf_on = false;
 	s = (struct prof_sum){.passes = 5};
@@ -578,27 +556,142 @@ static void open_here(void)
 		CHECK(q.pmu_on, "AVB_LOOP_PROF %s: on", on[i] ? on[i] : "unset");
 		prof_close(&q);
 	}
-	// AVB_DIAGNOSTICS=1, and only it, counts the prefetches' cut
-	const char *const diag[] = {"1", "0", "", NULL};
-	for (unsigned i = 0; i < 4u; ++i) {
-		static struct loop_prof q;
-		memset(&q, 0, sizeof q);
-		if (diag[i] != NULL) {
-			setenv("AVB_DIAGNOSTICS", diag[i], 1);
-		} else {
-			unsetenv("AVB_DIAGNOSTICS");
-		}
-		prof_open(&q);
-		CHECK(q.pf_diag == (i == 0u), "AVB_DIAGNOSTICS %s: cut %s", diag[i] ? diag[i] : "unset",
-		      i == 0u ? "counted" : "not counted");
-		prof_close(&q);
-	}
-	unsetenv("AVB_DIAGNOSTICS");
 	// not in busy mode: a no-op
 	prof_begin(NULL);
 	prof_when(NULL, 1, 2);
 	prof_mark(NULL);
 	prof_end(NULL);
+}
+
+// Every store of a count (loop_prof.c PROF_PUBLISH, as this test builds it). While `watch` is set, each store to its
+// word is followed by a reading, as a main thread running just then would take it: one prefetch more, with all of
+// its cut, `want`.
+static struct prof_stats *watch;
+static uint64_t watch_was, want;
+static unsigned stores, partial;
+void publish_seen(_Atomic uint64_t *v, uint64_t x);
+void publish_seen(_Atomic uint64_t *v, uint64_t x)
+{
+	atomic_store_explicit(v, x, memory_order_relaxed);
+	if (watch != NULL && v == &watch->pf_cut) {
+		uint64_t lines, made;
+		prof_cut_take(watch, &watch_was, &lines, &made);
+		stores++;
+		partial += lines != want || made != 1u;
+	}
+}
+
+static void cut(struct prof_stats *st, const struct pf_set *s, unsigned lines)
+{
+	CHECK(s->cut == lines, "the set left out %u lines, not %u", s->cut, lines);
+	want = s->cut;
+	prof_pf_cut(st, s);
+}
+
+static void stats(void)
+{
+	// the switch: "1", and only it, whatever AVB_DIAGNOSTICS is
+	const struct {
+		const char *stats, *diag;
+		bool on;
+	} env[] = {{"1", NULL, true}, {"1", "0", true}, {NULL, "1", false}, {"0", "1", false}, {"", NULL, false},
+		   {"yes", NULL, false}, {"11", NULL, false}};
+	for (unsigned i = 0; i < sizeof env / sizeof env[0]; ++i) {
+		if (env[i].stats != NULL) {
+			setenv("AVB_LOOP_STATS", env[i].stats, 1);
+		} else {
+			unsetenv("AVB_LOOP_STATS");
+		}
+		if (env[i].diag != NULL) {
+			setenv("AVB_DIAGNOSTICS", env[i].diag, 1);
+		} else {
+			unsetenv("AVB_DIAGNOSTICS");
+		}
+		CHECK(prof_stats_requested() == env[i].on, "AVB_LOOP_STATS %s, AVB_DIAGNOSTICS %s: %s",
+		      env[i].stats ? env[i].stats : "unset", env[i].diag ? env[i].diag : "unset", env[i].on ? "on" : "off");
+	}
+	unsetenv("AVB_LOOP_STATS");
+	unsetenv("AVB_DIAGNOSTICS");
+
+	// a stats for each of two loops, none for a third; the same loop's again, zeroed
+	static struct loop_prof a, b, c;
+	struct prof_stats *sa = prof_stats_attach(&a), *sb = prof_stats_attach(&b);
+	CHECK(sa != NULL && sb != NULL && sa != sb && prof_stats_attach(&c) == NULL, "two loops' stats, not a third's");
+	CHECK(prof_stats_of(&a) == sa && prof_stats_of(&b) == sb && prof_stats_of(&c) == NULL && prof_stats_of(NULL) == NULL,
+	      "each loop's found");
+	atomic_store(&sa->pf_cut, 99u);
+	CHECK(prof_stats_attach(&a) == sa && atomic_load(&sa->pf_cut) == 0u, "attached again: the same, zeroed");
+
+	// sets filled as the loops fill theirs: past PF_MAX_LINES, past PF_SPANS (spans a line apart), by exactly one
+	// line, and within both; each prefetch's count published in one store
+	static _Alignas(64) char buf[PF_LINE * 300u];
+	struct pf_set s;
+	watch = sa;
+	watch_was = 0;
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * 300u, false);
+	cut(sa, &s, 300u - PF_MAX_LINES);
+	pf_reset(&s);
+	for (unsigned k = 0; k < PF_SPANS + 3u; ++k) {
+		pf_add(&s, buf + 2u * k * PF_LINE, PF_LINE, true);
+	}
+	cut(sa, &s, 3u);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 1u), false);
+	cut(sa, &s, 1u);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * 10u, false);
+	cut(sa, &s, 0u);
+	watch = NULL;
+	CHECK(stores == 3u && partial == 0u, "3 prefetches that left lines out, each in one store: %u stores, %u readings "
+	      "with part of one", stores, partial);
+
+	// the readings: what moved since the one before
+	uint64_t was = 0, lines, made;
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 48u && made == 3u, "48 lines in 3 prefetches: %" PRIu64 " in %" PRIu64, lines, made);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 1u), false);
+	prof_pf_cut(sa, &s);
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 1u && made == 1u, "then 1 line in 1: %" PRIu64 " in %" PRIu64, lines, made);
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 0u && made == 0u, "then none: %" PRIu64 " in %" PRIu64, lines, made);
+	// the prefetches' part past 2^32 (into the lines'), and the whole word past 2^64, between two readings
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 2u), false);
+	const uint64_t from[] = {UINT32_MAX, UINT64_MAX, (UINT64_C(7) << 32) + UINT32_MAX};
+	for (unsigned i = 0; i < 3u; ++i) {
+		atomic_store(&sb->pf_cut, from[i]);
+		was = from[i];
+		prof_pf_cut(sb, &s);
+		prof_cut_take(sb, &was, &lines, &made);
+		CHECK(lines == 2u && made == 1u, "from %#" PRIx64 ": 2 lines in 1, %" PRIu64 " in %" PRIu64, from[i], lines,
+		      made);
+	}
+
+	// the line, the longest whole under PROF_SAY
+	char line[PROF_SAY];
+	size_t n = prof_cut("listener", 48, 3, line, sizeof line);
+	CHECK(n == strlen(line) && strcmp(line, "listener prof: prefetch cut 48 lines in 3 prefetches") == 0, "%s", line);
+	n = prof_cut("listener", UINT32_MAX, UINT32_MAX, line, sizeof line);
+	CHECK(n == strlen(line) && n < sizeof line - 1u, "%zu: %s", n, line);
+	CHECK(prof_cut("listener", 1, 1, line, 0) == 0u, "no room: nothing");
+
+	// the settings line says it, for a loop with stats
+	setup(&a);
+	setup(&c);
+	char b2[PROF_SAY];
+	prof_settings(&a, "talker", b2, sizeof b2);
+	CHECK(strstr(b2, "; stats on (AVB_LOOP_STATS=1)") != NULL, "%s", b2);
+	prof_settings(&c, "talker", b2, sizeof b2);
+	CHECK(strstr(b2, "stats") == NULL, "%s", b2);
+
+	// detached: none, and room for another
+	prof_stats_detach(&a);
+	CHECK(prof_stats_of(&a) == NULL && prof_stats_attach(&c) != NULL, "detached: none, room for another");
+	prof_stats_detach(&b);
+	prof_stats_detach(&c);
 }
 
 int main(void)
@@ -613,6 +706,7 @@ int main(void)
 	calls();
 	describe();
 	file();
+	stats();
 	open_here();
 	if (failures != 0) {
 		printf("test_loop_prof: %d FAILED\n", failures);
