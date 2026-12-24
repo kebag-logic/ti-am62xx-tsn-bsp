@@ -5,69 +5,202 @@
 # The guest side of the QEMU smoke test (docs/developer/qemu-smoke.md). It
 # runs inside the booted release card, from the read-only check disk, and
 # prints one line a check, which smoke.py on the host reads:
-#   QS PASS <id> <what>   QS FAIL <id> <what>   QS RCS <rcS failure line>
+#   QS PASS <id> <what>      QS FAIL <id> <what>
+#   QS STEP <name> ok|fail <what>   a bite's plant and restore
+#   QS RCS <rcS failure line>
 # and QS END last. It changes nothing on the card but what a mode says.
+#
+# A check passes only on what it saw. A probe that cannot look (a tool that
+# fails, a file it cannot read) fails the check, so a broken probe never
+# reports an absence.
 #
 # bash, the image's /bin/sh: its read -d '' reads /proc without a fork, which
 # matters on an emulated CPU 0.
 #
 # usage: check.sh MODE
-#   off        DIAG off: a1-a4
-#   bite-off   starts milan-telemetryd by hand, runs a1-a3, stops it again
-#   on         DIAG on: the usb0 stand-in, then b1-b5
-#   bite-on    deletes the nft table, runs b2, loads the table again
-#   diag-on    avb-diag on: the next boot has DIAG on
-#   rcs        the lines of /run/rcS.failures
+#   off          DIAG off: a0-a5
+#   bite-off     a1 before, with an exporter started by hand, and after
+#   bite-listen  a2 before, with a listener on the port, and after
+#   diag-on      avb-diag on: the next boot has DIAG on
+#   on           DIAG on: the usb0 stand-in, then b1-b6
+#   bite-on      b2 before, with the table deleted, and after
+#   bite-rule    b2 before, with an accept rule ahead of the drop, and after
+#   rcs          the lines of /run/rcS.failures
+# Env (the host tests): QS_ROOT, the root the paths are under (""); the
+# commands are taken from PATH.
 
-AVB_ENV=/etc/avb/avb.env
+R=${QS_ROOT:-}
+AVB_ENV=$R/etc/avb/avb.env
 [ ! -r "$AVB_ENV" ] || . "$AVB_ENV"
-[ ! -r /data/etc/avb/local.env ] || . /data/etc/avb/local.env
+[ ! -r "$R/data/etc/avb/local.env" ] || . "$R/data/etc/avb/local.env"
 PORT=${AVB_TELEMETRY_PORT:-9101}
-PORT_HEX=$(printf '%04X' "$PORT")
+PROC=$R/proc
 EXPORTER=/usr/sbin/milan-telemetryd
-SUPERVISE=/usr/sbin/telemetry-supervise
-INIT=/etc/init.d/S98telemetry
-PIDF=/run/telemetry/supervise.pid
-CG=/sys/fs/cgroup/telemetry
+INIT=$R/etc/init.d/S98telemetry
+RULES=$R/etc/avb/telemetry.nft
+DIAG_FILE=$R/data/etc/avb/diag.env
+CG=$R/sys/fs/cgroup/telemetry
 # The usb0 stand-in (smoke.py): eth1 becomes usb0, its hub peer eth2 is the
 # USB host in namespace host; eth0's hub peer eth3 is the LAN in namespace lan.
 HOST_NS=host
 LAN_NS=lan
+REF_NS=qsref
+TMP=$R/run/qs-tmp
+mkdir -p "$TMP"
 
 pass() { echo "QS PASS $*"; }
 fail() { echo "QS FAIL $*"; }
+step() { echo "QS STEP $*"; }
+# check ID PROBE: PASS or FAIL ID with the probe's MSG; 0 = it holds
+check() {
+	local id=$1
+	shift
+	if "$@"; then pass "$id" "$MSG"; else fail "$id" "$MSG"; fi
+}
 
-# PIDs whose program, or the script their shell runs, is named $1
+# ---- what the probes read; each returns 0 = holds, 1 = it does not, or
+# cannot be seen, with MSG saying which
+
+# PIDs whose program, or the script their shell runs, is named $1. A scan
+# that cannot read PID 1's command line has seen nothing: SCAN_OK stays empty.
+SCAN_OK=
 pids_of() {
 	local d a0 a1
-	for d in /proc/[0-9]*; do
+	SCAN_OK=
+	PIDS=
+	for d in "$PROC"/[0-9]*; do
 		a0= a1=
 		{ read -r -d '' a0 && read -r -d '' a1; } 2> /dev/null < "$d/cmdline"
-		[ "${a0##*/}" = "$1" ] || [ "${a1##*/}" = "$1" ] && echo "${d#/proc/}"
+		[ "$d" != "$PROC/1" ] || [ -z "$a0" ] || SCAN_OK=1
+		[ "${a0##*/}" = "$1" ] || [ "${a1##*/}" = "$1" ] && PIDS="$PIDS ${d##*/}"
 	done
+	PIDS=${PIDS# }
 }
 
-# a TCP socket in LISTEN (0A) on the port, IPv4 or IPv6
-listening() {
-	awk -v p=":$PORT_HEX" '$4 == "0A" && substr($2, length($2) - 4) == p { n++ } END { exit !n }' \
-		/proc/net/tcp /proc/net/tcp6
+status_of() { # PID FIELD: a field of /proc/PID/status
+	awk -v f="$2:" '$1 == f { print $2; exit }' "$PROC/$1/status" 2> /dev/null
 }
 
-uid_of() { awk '$1 == "Uid:" { print $2 }' "/proc/$1/status"; }
+# the listeners on the port, ss's lines; LISTENERS_OK when ss answered
+listeners() {
+	LISTENERS=$(ss -Hltnp "sport = :$PORT" 2> "$TMP/ss.err") && LISTENERS_OK=1 || LISTENERS_OK=
+}
 
-telemetry_uid() { awk -F: '$1 == "telemetry" { print $3 }' /etc/passwd; }
+no_exporter() {
+	local e s
+	pids_of milan-telemetryd
+	e=$PIDS
+	[ -n "$SCAN_OK" ] || { MSG="cannot read $PROC/1/cmdline: no process seen"; return 1; }
+	pids_of telemetry-supervise
+	s=$PIDS
+	[ -z "$e$s" ] && { MSG="no milan-telemetryd, no telemetry-supervise process"; return 0; }
+	MSG="running: milan-telemetryd '$e', telemetry-supervise '$s'"
+	return 1
+}
 
-has_table() { nft list tables 2> /dev/null | grep -qx 'table inet telemetry'; }
+no_listener() {
+	listeners
+	[ -n "$LISTENERS_OK" ] || { MSG="ss failed: $(head -c 200 "$TMP/ss.err")"; return 1; }
+	[ -z "$LISTENERS" ] && { MSG="no TCP listener on port $PORT"; return 0; }
+	MSG="listening on port $PORT: $(echo $LISTENERS)"
+	return 1
+}
 
-counter() { # the drop rule's packets
-	nft list table inet telemetry 2> /dev/null |
-		sed -n 's/.*iifname != "usb0" counter packets \([0-9]*\) .*/\1/p'
+no_table() {
+	local t
+	t=$(nft list tables 2>&1) || { MSG="nft list tables failed: $t"; return 1; }
+	echo "$t" | grep -qx 'table inet telemetry' || { MSG="no nft table inet telemetry"; return 0; }
+	MSG="nft table inet telemetry is loaded"
+	return 1
+}
+
+diag_off_state() {
+	local rc
+	avb-diag enabled
+	rc=$?
+	if [ -e "$DIAG_FILE" ]; then
+		MSG="$DIAG_FILE exists: $(head -c 40 "$DIAG_FILE")"
+		return 1
+	fi
+	[ "$rc" = 1 ] && { MSG="no $DIAG_FILE, avb-diag enabled exits 1"; return 0; }
+	MSG="no $DIAG_FILE, but avb-diag enabled exits $rc"
+	return 1
+}
+
+quiet_start() {
+	local rc out
+	[ -x "$INIT" ] || { MSG="no $INIT in the image"; return 1; }
+	"$INIT" start > "$TMP/out" 2> "$TMP/err"
+	rc=$?
+	out=$(cat "$TMP/out")
+	if [ "$rc" = 0 ] && [ "$out" = "telemetry: diagnostics off" ] && [ ! -s "$TMP/err" ]; then
+		MSG='S98telemetry start: exit 0, stdout "telemetry: diagnostics off", stderr empty'
+		return 0
+	fi
+	MSG="S98telemetry start: exit $rc, stdout '$out', stderr '$(head -c 200 "$TMP/err")'"
+	return 1
+}
+
+still_off() { # a1-a3 again, after S98telemetry start
+	local m=
+	no_exporter || m="$m; $MSG"
+	no_listener || m="$m; $MSG"
+	no_table || m="$m; $MSG"
+	[ -z "$m" ] && { MSG="after S98telemetry start: still no exporter, listener or table"; return 0; }
+	MSG="after S98telemetry start${m}"
+	return 1
+}
+
+# the one telemetry-supervise process, in SUP; MSG says why not
+supervisor() {
+	pids_of telemetry-supervise
+	SUP=$PIDS
+	[ -n "$SCAN_OK" ] || { MSG="cannot read $PROC/1/cmdline: no process seen"; return 1; }
+	[ -n "$SUP" ] && [ "$(echo "$SUP" | wc -w)" = 1 ] || { MSG="telemetry-supervise runs as '$SUP'"; return 1; }
+}
+
+supervised() {
+	local exp want
+	supervisor || return 1
+	pids_of milan-telemetryd
+	exp=$PIDS
+	want=$(awk -F: '$1 == "telemetry" { print $3 }' "$R/etc/passwd")
+	if [ "$(echo "$exp" | wc -w)" != 1 ]; then
+		MSG="supervisor $SUP, exporters '$exp'"
+	elif [ "$(status_of "$exp" PPid)" != "$SUP" ]; then
+		MSG="exporter $exp is not the supervisor's child"
+	elif [ -z "$want" ] || [ "$(status_of "$SUP" Uid)" != "$want" ] || [ "$(status_of "$exp" Uid)" != "$want" ]; then
+		MSG="uids: supervisor '$(status_of "$SUP" Uid)', exporter '$(status_of "$exp" Uid)', telemetry '$want'"
+	else
+		MSG="supervisor $SUP and its exporter $exp run as telemetry"
+		return 0
+	fi
+	return 1
+}
+
+# The whole table, without its counters, against the shipped file loaded the
+# same way in a namespace of its own: any rule more, less or other fails.
+shipped_table() {
+	local live ref
+	live=$(nft -s list table inet telemetry 2>&1) || { MSG="no nft table inet telemetry: $live"; return 1; }
+	ip netns add "$REF_NS" 2> /dev/null || { MSG="cannot make namespace $REF_NS"; return 1; }
+	ref=$(ip netns exec "$REF_NS" nft -D TELEMETRY_PORT="$PORT" -f "$RULES" 2>&1 &&
+		ip netns exec "$REF_NS" nft -s list table inet telemetry 2>&1)
+	local rc=$?
+	ip netns delete "$REF_NS" 2> /dev/null
+	[ "$rc" = 0 ] || { MSG="the shipped $RULES does not load: $ref"; return 1; }
+	if [ "$live" = "$ref" ]; then
+		MSG="nft table inet telemetry is the shipped one: tcp dport $PORT iifname != \"usb0\" counter drop, and nothing else"
+		return 0
+	fi
+	MSG="nft table inet telemetry is not the shipped one: $(echo $live)"
+	return 1
 }
 
 # the IPv6 link-local address of $2 in namespace $1 ("" for the root), once
 # out of duplicate address detection
 link_local() {
-	n=0
+	local n=0 a
 	while [ "$n" -lt 50 ]; do
 		a=$(ip ${1:+-n "$1"} -6 -o addr show dev "$2" scope link -tentative 2> /dev/null |
 			awk '{ sub("/.*", "", $4); print $4; exit }')
@@ -78,82 +211,17 @@ link_local() {
 	return 1
 }
 
-check_a1() {
-	p=$(pids_of milan-telemetryd; pids_of telemetry-supervise)
-	if [ -z "$p" ]; then
-		pass a1 no milan-telemetryd, no telemetry-supervise process
-	else
-		fail a1 running: $(for i in $p; do echo "$i:$(cat /proc/$i/comm 2> /dev/null)"; done)
-	fi
-}
-
-check_a2() {
-	if listening; then
-		fail a2 a TCP listener on port "$PORT"
-	else
-		pass a2 no TCP listener on port "$PORT" "(/proc/net/tcp, tcp6)"
-	fi
-}
-
-check_a3() {
-	if has_table; then
-		fail a3 nft table inet telemetry is loaded
-	else
-		pass a3 no nft table inet telemetry
-	fi
-}
-
-check_a4() {
-	[ -x "$INIT" ] || { fail a4 no "$INIT" in the image; return; }
-	"$INIT" start > /tmp/qs.out 2> /tmp/qs.err
-	rc=$?
-	out=$(cat /tmp/qs.out)
-	if [ "$rc" = 0 ] && [ "$out" = "telemetry: diagnostics off" ] && [ ! -s /tmp/qs.err ]; then
-		pass a4 S98telemetry start: exit 0, stdout '"telemetry: diagnostics off"', stderr empty
-	else
-		fail a4 S98telemetry start: exit "$rc", stdout '"'"$out"'"', stderr '"'"$(cat /tmp/qs.err)"'"'
-	fi
-	rm -f /tmp/qs.out /tmp/qs.err
-}
-
-check_b1() {
-	sup=$(cat "$PIDF" 2> /dev/null)
-	exp=$(pids_of milan-telemetryd)
-	want=$(telemetry_uid)
-	if [ -z "$sup" ] || ! kill -0 "$sup" 2> /dev/null; then
-		fail b1 no supervisor: "$PIDF" "'$sup'"
-	elif [ "$(pids_of telemetry-supervise)" != "$sup" ]; then
-		fail b1 "$PIDF" names "$sup", not the one telemetry-supervise
-	elif [ "$(echo "$exp" | wc -w)" != 1 ]; then
-		fail b1 supervisor "$sup", exporters "'$exp'"
-	elif [ "$(awk '$1 == "PPid:" { print $2 }' "/proc/$exp/status")" != "$sup" ]; then
-		fail b1 exporter "$exp" is not the supervisor\'s child
-	elif [ -z "$want" ] || [ "$(uid_of "$sup")" != "$want" ] || [ "$(uid_of "$exp")" != "$want" ]; then
-		fail b1 uids: supervisor "$(uid_of "$sup")", exporter "$(uid_of "$exp")", telemetry "'$want'"
-	else
-		pass b1 supervisor "$sup" and its exporter "$exp" run as telemetry
-	fi
-}
-
-check_b2() {
-	t=$(nft list table inet telemetry 2>&1)
-	if ! has_table; then
-		fail b2 no nft table inet telemetry: $t
-	elif echo "$t" | grep -q "type filter hook input priority filter; policy accept;" &&
-		echo "$t" | grep -Eq "^[[:space:]]*tcp dport $PORT iifname != \"usb0\" counter packets [0-9]+ bytes [0-9]+ drop$" &&
-		[ "$(echo "$t" | grep -c 'dport')" = 1 ]; then
-		pass b2 nft table inet telemetry holds: tcp dport "$PORT" iifname '!= "usb0"' counter drop
-	else
-		fail b2 nft table inet telemetry is not the shipped rule: $t
-	fi
+drop_counter() { # the drop rule's packets, or nothing
+	nft list table inet telemetry 2> /dev/null |
+		sed -n 's/.*iifname != "usb0" counter packets \([0-9]*\) .*/\1/p'
 }
 
 # The stand-in for the USB host's link and for the LAN. Only the boot with
 # DIAG on needs it; the exporter follows usb0 every 5 s.
 net_up() {
+	local ns
 	for ns in "$HOST_NS" "$LAN_NS"; do
-		ip netns add "$ns" || return 1
-		ip -n "$ns" link set lo up
+		ip netns add "$ns" && ip -n "$ns" link set lo up || return 1
 	done
 	ip link set eth2 netns "$HOST_NS" && ip -n "$HOST_NS" link set eth2 up &&
 		ip link set eth3 netns "$LAN_NS" && ip -n "$LAN_NS" link set eth3 up &&
@@ -161,102 +229,199 @@ net_up() {
 		ip link set eth0 up
 }
 
-check_b3() {
-	usb=$(link_local "" usb0) || { fail b3 usb0 has no link-local address; return; }
-	n=0
-	until listening || [ "$n" -ge 40 ]; do
+answers_on_usb0() {
+	local usb n=0 rc
+	usb=$(link_local "" usb0) || { MSG="usb0 has no link-local address"; return 1; }
+	listeners
+	until [ -n "$LISTENERS" ] || [ "$n" -ge 40 ]; do
 		sleep 0.5
+		listeners
 		n=$((n + 1))
 	done
-	ip netns exec "$HOST_NS" wget -S -q -T 5 -O /tmp/qs.page "http://[$usb%eth2]:$PORT/metrics" 2> /tmp/qs.err
+	ip netns exec "$HOST_NS" wget -S -q -T 5 -O "$TMP/page" "http://[$usb%eth2]:$PORT/metrics" 2> "$TMP/err"
 	rc=$?
-	if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' /tmp/qs.err && grep -q '^milan_exporter_build_info' /tmp/qs.page; then
-		pass b3 GET /metrics over usb0: HTTP 200, milan_exporter_build_info
-	else
-		fail b3 GET /metrics over usb0: wget exit "$rc": $(head -c 300 /tmp/qs.err)
+	if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' "$TMP/err" && grep -q '^milan_exporter_build_info' "$TMP/page"; then
+		MSG="GET /metrics over usb0: HTTP 200, milan_exporter_build_info"
+		return 0
 	fi
-	rm -f /tmp/qs.page /tmp/qs.err
+	MSG="GET /metrics over usb0: wget exit $rc: $(head -c 200 "$TMP/err")"
+	return 1
 }
 
-check_b4() {
-	lan=$(link_local "" eth0) || { fail b4 eth0 has no link-local address; return; }
-	before=$(counter)
+dropped_on_eth0() {
+	local lan before after rc
+	lan=$(link_local "" eth0) || { MSG="eth0 has no link-local address"; return 1; }
+	before=$(drop_counter)
 	ip netns exec "$LAN_NS" wget -q -T 3 -O /dev/null "http://[$lan%eth3]:$PORT/metrics" 2> /dev/null
 	rc=$?
-	after=$(counter)
-	if [ "$rc" != 0 ] && [ -n "$before" ] && [ "${after:-0}" -gt "$before" ]; then
-		pass b4 port "$PORT" over eth0: no answer in 3 s, the table\'s counter rose "$before -> $after"
-	else
-		fail b4 port "$PORT" over eth0: wget exit "$rc", counter "'$before' -> '$after'"
+	after=$(drop_counter)
+	if [ "$rc" != 0 ] && [ -n "$before" ] && [ -n "$after" ] && [ "$after" -gt "$before" ]; then
+		MSG="port $PORT over eth0: no answer in 3 s, the drop counter rose $before -> $after"
+		return 0
 	fi
+	MSG="port $PORT over eth0: wget exit $rc, drop counter '$before' -> '$after'"
+	return 1
 }
 
-check_b5() {
-	sup=$(cat "$PIDF" 2> /dev/null)
-	exp=$(pids_of milan-telemetryd)
-	if [ ! -d "$CG" ]; then
-		fail b5 no cgroup "$CG"
-		return
-	fi
-	procs=$(cat "$CG/cgroup.procs")
-	cpus=$(cat "$CG/cpuset.cpus.effective")
-	allowed=$(awk '$1 == "Cpus_allowed_list:" { print $2 }' "/proc/$exp/status" 2> /dev/null)
-	if ! echo "$procs" | grep -qx "$sup" || ! echo "$procs" | grep -qx "$exp"; then
-		fail b5 cgroup telemetry holds "'$(echo $procs)'", not supervisor "$sup" and exporter "$exp"
+pinned_cgroup() {
+	local exp procs cpus allowed
+	supervisor || return 1
+	pids_of milan-telemetryd
+	exp=$PIDS
+	procs=$(cat "$CG/cgroup.procs" 2> /dev/null) || { MSG="no cgroup $CG"; return 1; }
+	cpus=$(cat "$CG/cpuset.cpus.effective" 2> /dev/null)
+	allowed=$(status_of "$exp" Cpus_allowed_list)
+	if [ -z "$exp" ] || ! echo "$procs" | grep -qx "$SUP" || ! echo "$procs" | grep -qx "$exp"; then
+		MSG="cgroup telemetry holds '$(echo $procs)', not supervisor '$SUP' and exporter '$exp'"
 	elif [ "$cpus" != 0 ] || [ "$allowed" != 0 ]; then
-		fail b5 cgroup telemetry on CPUs "'$cpus'", the exporter allowed on "'$allowed'"
-	elif ! /usr/sbin/avb-cgroup.sh check > /tmp/qs.out 2>&1; then
-		fail b5 avb-cgroup.sh check: $(tail -n 3 /tmp/qs.out)
+		MSG="cgroup telemetry on CPUs '$cpus', the exporter allowed on '$allowed'"
+	elif ! avb-cgroup.sh check > "$TMP/out" 2>&1; then
+		MSG="avb-cgroup.sh check: $(tail -n 3 "$TMP/out")"
 	else
-		pass b5 cgroup telemetry: both PIDs in it, cpuset.cpus.effective 0, avb-cgroup.sh check exits 0
+		MSG="cgroup telemetry: both PIDs in it, cpuset.cpus.effective 0, avb-cgroup.sh check exits 0"
+		return 0
 	fi
-	rm -f /tmp/qs.out
+	return 1
+}
+
+# Every listener on the port is the exporter's, bound to usb0, on usb0's
+# link-local address or TDM8_USB0_IP: never a wildcard, never eth0.
+usb0_listeners() {
+	local usb exp line local_ want=0 bad=
+	usb=$(link_local "" usb0) || { MSG="usb0 has no link-local address"; return 1; }
+	pids_of milan-telemetryd
+	exp=$PIDS
+	listeners
+	[ -n "$LISTENERS_OK" ] || { MSG="ss failed: $(head -c 200 "$TMP/ss.err")"; return 1; }
+	[ -n "$LISTENERS" ] || { MSG="no listener on port $PORT"; return 1; }
+	while read -r line; do
+		[ -n "$line" ] || continue
+		local_=$(echo "$line" | awk '{ print $4 }')
+		case "$local_" in
+		"[$usb]%usb0:$PORT" | "${TDM8_USB0_IP%%/*}%usb0:$PORT") ;;
+		*) bad="$bad $local_" ;;
+		esac
+		case "$line" in
+		*"pid=$exp,"*) want=$((want + 1)) ;;
+		*) bad="$bad (not the exporter's: $line)" ;;
+		esac
+	done <<< "$LISTENERS"
+	if [ -z "$bad" ] && [ "$want" -ge 1 ]; then
+		MSG="$want listener(s) on port $PORT, all the exporter's, on usb0 only: $(echo "$LISTENERS" | awk '{ printf "%s ", $4 }')"
+		return 0
+	fi
+	[ -n "$bad" ] || bad=" none is the exporter's"
+	MSG="listeners on port $PORT beside usb0's:$bad"
+	return 1
+}
+
+# ---- the bites: the check before (it must pass), the plant, the check
+# (it must fail), the restore, the check again (it must pass)
+bite() { # ID PROBE PLANT RESTORE
+	local id=$1 probe=$2 plant=$3 restore=$4
+	check "$id" "$probe"
+	if "$plant"; then step plant ok "$MSG"; else step plant fail "$MSG"; fi
+	check "$id" "$probe"
+	if "$restore"; then step restore ok "$MSG"; else step restore fail "$MSG"; fi
+	check "$id" "$probe"
+}
+
+plant_exporter() {
+	start-stop-daemon -S -b -m -p "$TMP/bite.pid" -c telemetry -x "$EXPORTER" -- -p "$PORT" ||
+		{ MSG="start-stop-daemon exited $?"; return 1; }
+	sleep 1
+	[ -d "$PROC/$(cat "$TMP/bite.pid" 2> /dev/null)" ] || { MSG="the planted exporter is not running"; return 1; }
+	MSG="milan-telemetryd started by hand, PID $(cat "$TMP/bite.pid")"
+}
+
+stop_exporter() {
+	local p
+	p=$(cat "$TMP/bite.pid" 2> /dev/null)
+	start-stop-daemon -K -q -p "$TMP/bite.pid" || { MSG="start-stop-daemon -K exited $?"; return 1; }
+	rm -f "$TMP/bite.pid"
+	sleep 1
+	[ ! -d "$PROC/$p" ] || { MSG="PID $p is still running"; return 1; }
+	MSG="PID $p stopped"
+}
+
+plant_listener() {
+	echo "$PORT stream tcp nowait root /bin/true true" > "$TMP/inetd.conf"
+	inetd -f "$TMP/inetd.conf" &
+	echo $! > "$TMP/inetd.pid"
+	sleep 1
+	[ -d "$PROC/$(cat "$TMP/inetd.pid")" ] || { MSG="inetd is not running"; return 1; }
+	MSG="inetd on port $PORT, PID $(cat "$TMP/inetd.pid")"
+}
+
+stop_listener() {
+	local p
+	p=$(cat "$TMP/inetd.pid" 2> /dev/null)
+	kill "$p" 2> /dev/null || { MSG="cannot stop inetd '$p'"; return 1; }
+	wait "$p" 2> /dev/null
+	rm -f "$TMP/inetd.pid" "$TMP/inetd.conf"
+	MSG="inetd $p stopped"
+}
+
+delete_table() {
+	MSG=$(nft delete table inet telemetry 2>&1) && MSG="nft delete table inet telemetry"
+}
+
+load_table() {
+	MSG=$(nft -D TELEMETRY_PORT="$PORT" -f "$RULES" 2>&1) && MSG="nft -f $RULES"
+}
+
+insert_accept() {
+	MSG=$(nft insert rule inet telemetry input meta nfproto ipv4 accept 2>&1) &&
+		MSG="nft insert rule inet telemetry input meta nfproto ipv4 accept"
+}
+
+remove_accept() {
+	local h
+	h=$(nft -a list chain inet telemetry input 2> /dev/null |
+		sed -n 's/^[[:space:]]*meta nfproto ipv4 accept # handle \([0-9]*\)$/\1/p')
+	[ -n "$h" ] || { MSG="no inserted rule to delete"; return 1; }
+	MSG=$(nft delete rule inet telemetry input handle "$h" 2>&1) && MSG="rule handle $h deleted"
 }
 
 case "$1" in
 off)
-	check_a1
-	check_a2
-	check_a3
-	check_a4
+	check a0 diag_off_state
+	check a1 no_exporter
+	check a2 no_listener
+	check a3 no_table
+	check a4 quiet_start
+	check a5 still_off
 	;;
-bite-off)
-	start-stop-daemon -S -b -c telemetry -x "$EXPORTER" -- -p "$PORT"
-	sleep 1
-	check_a1
-	check_a2
-	check_a3
-	start-stop-daemon -K -q -x "$EXPORTER"
-	;;
-on)
-	if net_up; then
-		check_b1
-		check_b2
-		check_b3
-		check_b4
-		check_b5
-	else
-		fail b0 the usb0 stand-in did not come up: "$(ip -br link | tr '\n' ' ')"
-	fi
-	;;
-bite-on)
-	nft delete table inet telemetry
-	check_b2
-	nft -D TELEMETRY_PORT="$PORT" -f /etc/avb/telemetry.nft
-	;;
+bite-off) bite a1 no_exporter plant_exporter stop_exporter ;;
+bite-listen) bite a2 no_listener plant_listener stop_listener ;;
 diag-on)
-	if /usr/sbin/avb-diag on && /usr/sbin/avb-diag enabled; then
-		pass d1 avb-diag on: "$(cat /data/etc/avb/diag.env)"
+	if avb-diag on && avb-diag enabled && [ "$(cat "$DIAG_FILE")" = DIAG=1 ]; then
+		pass d1 "avb-diag on: $(cat "$DIAG_FILE")"
 	else
-		fail d1 avb-diag on did not take
+		fail d1 "avb-diag on did not take: '$(cat "$DIAG_FILE" 2> /dev/null)'"
 	fi
 	sync
 	;;
+on)
+	if net_up; then
+		check b1 supervised
+		check b2 shipped_table
+		check b3 answers_on_usb0
+		check b4 dropped_on_eth0
+		check b5 pinned_cgroup
+		check b6 usb0_listeners
+	else
+		fail b0 "the usb0 stand-in did not come up: $(ip -br link | tr '\n' ' ')"
+	fi
+	;;
+bite-on) bite b2 shipped_table delete_table load_table ;;
+bite-rule) bite b2 shipped_table insert_accept remove_accept ;;
 rcs)
-	[ ! -e /run/rcS.failures ] || sed 's/^/QS RCS /' /run/rcS.failures
+	[ ! -e "$R/run/rcS.failures" ] || sed 's/^/QS RCS /' "$R/run/rcS.failures"
 	;;
 *)
-	fail usage "$0 {off|bite-off|on|bite-on|diag-on|rcs}"
+	fail usage "$0 {off|bite-off|bite-listen|diag-on|on|bite-on|bite-rule|rcs}"
 	;;
 esac
+rm -rf "$TMP"
 echo QS END
