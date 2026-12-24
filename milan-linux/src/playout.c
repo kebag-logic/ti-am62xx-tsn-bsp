@@ -656,6 +656,8 @@ static void *playout_main(void *arg)
 			// constant post_ns (= in_flight_ns + queue_ns) the servo holds
 			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 1;
 			atomic_store_explicit(&p->next, w, memory_order_release);
+			// the prime below may take no frame (queue_ns 0): a done left
+			// past w by a step back would admit writes a ring past w
 			atomic_store_explicit(&p->done, w, memory_order_release);
 			int64_t end = media_clock_frame_at(&clock, now + c->in_flight_ns + c->queue_ns - c->post_ns);
 			(void)take(p, snk, w, end, &rep);
