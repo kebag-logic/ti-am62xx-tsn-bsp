@@ -902,6 +902,12 @@ $(O)/test_playout_torn: tests/test_playout_torn.c src/playout.c src/media_clock.
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_torn.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# A frame's publication under ThreadSanitizer (#151), ordered by nothing else;
+# its positive control must be reported (exit 66)
+$(O)/test_playout_publish: tests/test_playout_publish.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_publish.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # The gate under ThreadSanitizer, ordered by nothing else; its positive control
 # must be reported (exit 66)
 $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -909,7 +915,7 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn
+.PHONY: check-playout-torn check-playout-publish
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
@@ -931,11 +937,26 @@ check-playout-gate-race: $(O)/test_playout_gate_race
 	cat $(O)/test_playout_gate_race.control >&2; \
 	echo "check-playout-gate-race: FAIL, the positive control's race is not its store against the clear" >&2; exit 1; fi; \
 	echo "check-playout-gate-race: the positive control reported its store against the clear (exit 66)"
+check-playout-publish: $(O)/test_playout_publish
+	$(O)/test_playout_publish
+	@$(O)/test_playout_publish control 2>$(O)/test_playout_publish.control; rc=$$?; \
+	if [ $$rc -ne 66 ]; then cat $(O)/test_playout_publish.control >&2; \
+	echo "check-playout-publish: FAIL, the positive control exited $$rc, not 66" >&2; exit 1; fi; \
+	awk '/WARNING: ThreadSanitizer: data race/ { on = 1 } on && /^$$/ && ++blank == 2 { exit } on' \
+	$(O)/test_playout_publish.control >$(O)/test_playout_publish.stacks; \
+	if ! grep -qE '^    #[0-9]+ (take|take_frame) ' $(O)/test_playout_publish.stacks || \
+	! grep -qE '^    #[0-9]+ routed ' $(O)/test_playout_publish.stacks; then \
+	cat $(O)/test_playout_publish.control >&2; \
+	echo "check-playout-publish: FAIL, the positive control's race is not the take's copy against a write" >&2; exit 1; fi; \
+	echo "check-playout-publish: the positive control reported the take's copy against a write (exit 66)"
 else
 # Not skipped where there is no ThreadSanitizer, unless PLAYOUT_GATE_RACE=skip
 check-playout-gate-race:
 	@if [ "$(PLAYOUT_GATE_RACE)" != skip ]; then echo "check-playout-gate-race: FAIL, $(CC) has no ThreadSanitizer (PLAYOUT_GATE_RACE=skip to skip)" >&2; exit 1; fi
 	@echo "check-playout-gate-race: SKIP, $(CC) has no ThreadSanitizer"
+check-playout-publish:
+	@if [ "$(PLAYOUT_GATE_RACE)" != skip ]; then echo "check-playout-publish: FAIL, $(CC) has no ThreadSanitizer (PLAYOUT_GATE_RACE=skip to skip)" >&2; exit 1; fi
+	@echo "check-playout-publish: SKIP, $(CC) has no ThreadSanitizer"
 endif
 # Each mutant of src/playout.c in tests/playout-mutants.sh must fail its test
 # with its own evidence; the runner first shows it counts its own bad mutants
@@ -951,7 +972,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn
+check: check-playout-torn check-playout-publish
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
