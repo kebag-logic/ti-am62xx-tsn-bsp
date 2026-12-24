@@ -149,7 +149,7 @@ Under `RUNNER_TEMP`, the sparse card copy and its overlay take under 1 GB while 
 
 The tool cache keeps the 60 MB card.
 
-The runner's host needs `qemu-system-aarch64` and `qemu-img` at the pin, `fdtput`, `mke2fs`, an `aarch64-linux-gnu-` cross compiler and Python 3 on `PATH`.
+The runner's host needs, on `PATH`: `qemu-system-aarch64` and `qemu-img` at the pin, `fdtput`, `mke2fs` with `-d`, Python 3, an `aarch64-linux-gnu-` cross compiler and the kernel's build tools, such as `make`, `bison`, `flex` and `bc`.
 
 The job runs on `pull_request` only, in a workflow of its own, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml).
 
