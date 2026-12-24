@@ -6,7 +6,7 @@
 //     fault on its source between the left and the right sample (A1, B1,
 //     B2a); a copy split in two by the test's memcpy (A2 adjacent, A3 span).
 //   - A repeat of committed frames: on the same outputs (B1), on others of the
-//     same row (B1b), from another row (B2a).
+//     same row (B1b), from another row (B2a); a span's, its copy split (A3b).
 //   - Map changes: to free outputs, and a route the copy skips (B2b); onto an
 //     output another row wrote ahead (B2c).
 //   - A write a ring ahead while the take reads the slot (B3); after a skip
@@ -306,6 +306,30 @@ static void a2(bool span)
 	verdict();
 }
 
+static void a3b(void)
+{
+	begin("A3b a span repeat of committed frames, its copy split while the take takes its frame");
+	int32_t s[6 * CH], r[6 * CH];
+	pdu(s, CH, 1000);
+	pdu(r, CH, 3000);
+	const int64_t g = N0 + 1;
+	int64_t from;
+	expect(playout_write_span(&P, g, 0, CH, CH, s, 6, &from) == 6, "the first span");
+	pause_to = g + 1;
+	at_pause = take_at_pause;
+	pause_at = SPLIT_STORE;
+	long w = playout_write_span(&P, g, 0, CH, CH, r, 6, &from);
+	pause_at = NO_PAUSE;
+	take_to(g + 6);
+	struct playout_route all[CH];
+	for (unsigned c = 0; c < CH; ++c)
+		all[c] = (struct playout_route){(uint8_t)c, (uint8_t)c};
+	unsigned whole;
+	whole_or_silent(g, 1000, all, CH, 0xfff, &whole);
+	expect(w == 0 && whole == 6, "the repeat credited %ld; %u of the first span's frames heard whole", w, whole);
+	verdict();
+}
+
 // --- B: a repeat of committed frames ---
 
 static void b1(void)
@@ -564,6 +588,7 @@ int main(void)
 	a1();
 	a2(false);
 	a2(true);
+	a3b();
 	b1();
 	b1b();
 	b2a();
