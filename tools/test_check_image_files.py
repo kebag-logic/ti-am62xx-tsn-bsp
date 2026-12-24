@@ -556,6 +556,47 @@ class BoundTests(Folder):
             findings = '\n'.join(self.scan('b.raucb', tools=str(tools)).findings)
         self.assertIn('over 10 names', findings)
 
+    @needs('tar')
+    def test_a_sparse_tar_member_counts_its_holes(self):
+        # 4 MiB of which 8 KiB are stored: the holes are read back as zeros, so they count too
+        folder = self.tmp / 'sparse'
+        folder.mkdir()
+        with open(folder / 'disk.img', 'wb') as out:
+            out.write(b'x' * 4096)
+            out.seek((4 << 20) - 4096)
+            out.write(b'y' * 4096)
+        subprocess.run(['tar', '--sparse', '-cf', str(self.tmp / 'sparse.tar'), '-C', str(folder), 'disk.img'],
+                       check=True)
+        self.assertLess((self.tmp / 'sparse.tar').stat().st_size, 1 << 20)
+        self.assertEqual(self.scan('sparse.tar').findings, [])
+        with mock.patch.object(check_image_files, 'MAX_READ_BYTES', 1 << 20):
+            self.assertIn('over 0 GiB read in all', '\n'.join(self.scan('sparse.tar').findings))
+
+    def endless_listing(self, reader, line):
+        """A stand-in reader whose listing runs long, then marks that it was read to its end."""
+        return self.stub(reader, 'i=0\nwhile [ $i -lt 50000 ]; do echo "' + line + '"; i=$((i + 1)); done\n'
+                                 'touch "$0.done"\n')
+
+    def test_a_fat_listing_is_bounded_while_it_is_read(self):
+        boot = bytearray(4096)
+        boot[0], boot[54:59], boot[510:512] = 0xEB, b'FAT16', b'\x55\xaa'
+        self.put('boot.vfat', bytes(boot))
+        tools = self.endless_listing('mdir', '::/f$i')
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10):
+            findings = '\n'.join(self.scan('boot.vfat', tools=str(tools)).findings)
+        self.assertIn('over 10 names', findings)
+        self.assertFalse((tools / 'mdir.done').exists(), 'the listing was read whole before the bound')
+
+    def test_an_ext_listing_is_bounded_while_it_is_read(self):
+        root = bytearray(4096)
+        root[1080:1082] = b'\x53\xef'
+        self.put('root.ext4', bytes(root))
+        tools = self.endless_listing('debugfs', '/12/100644/0/0/f$i/1/')
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10):
+            findings = '\n'.join(self.scan('root.ext4', tools=str(tools)).findings)
+        self.assertIn('over 10 names', findings)
+        self.assertFalse((tools / 'debugfs.done').exists(), 'the listing was read whole before the bound')
+
     def test_a_squashfs_member_counts(self):
         tools = self.stub('unsquashfs', 'case "$*" in *-cat*) head -c 2097152 /dev/zero;; *) echo "$LINE";; esac\n')
         self.put('b.raucb', fake_squashfs())

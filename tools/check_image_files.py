@@ -501,6 +501,9 @@ class Scan:
         with tarfile.open(fileobj=counted, mode='r|') as tar:
             for member in tar:
                 self.member_name(where, member.name)
+                if member.issparse():
+                    # its holes are read back as zeros but never pass through the archive's count: charge them first
+                    self.count_bytes(member.size - sum(length for _, length in member.sparse))
                 if member.isreg():
                     with tar.extractfile(member) as data:
                         self.stream_content(f'{where}!{member.name}', Head(data), depth + 1)
@@ -653,16 +656,20 @@ class Scan:
         image = f'{path}@@{offset}'
         # no user's or host's mtools configuration, and no geometry complaint about an image file
         env = dict(os.environ, MTOOLS_SKIP_CHECK='1', MTOOLSRC='/dev/null')
+        files = []
         with Program(self, [self.tool('mdir'), '-/', '-b', '-a', '-i', image, '::'], env=env) as listing:
-            names = [line for line in listing.lines() if line.strip()]
-        for name in names:
-            if not name.startswith('::/'):
-                raise Unchecked(f'mdir listed {name[:80]!r}')
-            member = name[3:]
-            self.member_name(where, member)
-            if not member.endswith('/'):
-                with Program(self, [self.tool('mcopy'), '-n', '-i', image, name, '-'], env=env) as data:
-                    self.stream_content(f'{where}!{member}', Head(Counted(self, data)), depth + 1)
+            # each name counts as it arrives: a listing past the bound is stopped, never held whole
+            for name in listing.lines():
+                if not name.strip():
+                    continue
+                if not name.startswith('::/'):
+                    raise Unchecked(f'mdir listed {name[:80]!r}')
+                self.member_name(where, name[3:])
+                if not name.endswith('/'):
+                    files.append(name)
+        for name in files:
+            with Program(self, [self.tool('mcopy'), '-n', '-i', image, name, '-'], env=env) as data:
+                self.stream_content(f'{where}!{name[3:]}', Head(Counted(self, data)), depth + 1)
 
     EXT_ENTRY = re.compile(r'^/(\d+)/([0-7]{6})/\d+/\d+/(.*)/(\d*)/$')
     DEBUGFS_BANNER = (r'^debugfs \d',)
@@ -674,21 +681,29 @@ class Scan:
         folders = [(2, '')]
         while folders:
             inode, folder = folders.pop()
+            files = []
             with Program(self, [debugfs, '-R', f'ls -p <{inode}>', image], allowed=self.DEBUGFS_BANNER) as out:
-                entries = [line for line in out.lines() if line]
-            for line in entries:
-                match = self.EXT_ENTRY.match(line)
-                if not match:
-                    raise Unchecked(f'debugfs listed {line[:80]!r}')
-                number, mode, name, length = int(match[1]), int(match[2], 8), match[3], match[4]
-                if name in ('.', '..'):
-                    continue
-                member = f'{folder}/{name}' if folder else name
-                self.member_name(where, member)
-                if stat.S_ISDIR(mode):
-                    folders.append((number, member))
-                elif stat.S_ISREG(mode):
-                    self.ext_file(f'{where}!{member}', debugfs, image, number, int(length or 0), depth)
+                # each name counts as it arrives: a folder listed past the bound is stopped, never held whole
+                for line in out.lines():
+                    if line:
+                        self.ext_entry(where, folder, line, folders, files)
+            for member, number, length in files:
+                self.ext_file(f'{where}!{member}', debugfs, image, number, length, depth)
+
+    def ext_entry(self, where, folder, line, folders, files):
+        """One line of a folder's listing: its name counted and looked at, a folder or a file queued."""
+        match = self.EXT_ENTRY.match(line)
+        if not match:
+            raise Unchecked(f'debugfs listed {line[:80]!r}')
+        number, mode, name, length = int(match[1]), int(match[2], 8), match[3], match[4]
+        if name in ('.', '..'):
+            return
+        member = f'{folder}/{name}' if folder else name
+        self.member_name(where, member)
+        if stat.S_ISDIR(mode):
+            folders.append((number, member))
+        elif stat.S_ISREG(mode):
+            files.append((member, number, int(length or 0)))
 
     def ext_file(self, where, debugfs, image, inode, length, depth):
         with Program(self, [debugfs, '-R', f'cat <{inode}>', image], allowed=self.DEBUGFS_BANNER) as data:

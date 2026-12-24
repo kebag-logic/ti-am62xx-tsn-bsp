@@ -59,7 +59,7 @@ A container's raw bytes are searched too. That covers data before, between or af
 
 A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
 
-The bounds are counted while reading, before any directory is loaded.
+The bounds are counted while reading: each name as its listing arrives, before any directory is loaded. A sparse tar member's holes count as bytes read.
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
