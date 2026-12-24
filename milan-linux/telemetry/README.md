@@ -4,7 +4,7 @@
 
 `milan-telemetryd` serves the board's state as one Prometheus page, `GET /metrics`, on usb0 only. The USB host's Prometheus scrapes it; Grafana shows it there, never on the board.
 
-It runs only with DIAG on. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in every image.
+It runs only with DIAG on. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in the PocketBeagle 2 image, the only one that selects it.
 
 On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/etc/init.d/S98telemetry` and the nft table `/etc/avb/telemetry.nft`.
 
@@ -138,9 +138,11 @@ A crash loop costs one start a minute. A run of 10 minutes or more is healthy an
 
 ### Out of memory
 
-The group keeps `memory.oom.group` at 0. A group OOM then kills one task, the one with the highest score. The supervisor survives and starts the exporter again.
+The group keeps `memory.oom.group` at 0. A group OOM then kills one task: the one the kernel scores highest when it chooses.
 
-The exporter asks for `oom_score_adj` 1000, so it is picked first. If that write fails, it keeps the default score, and the kernel picks by memory: the exporter, which holds the most.
+That should be the exporter, which asks for `oom_score_adj` 1000; the supervisor then starts it again. If that write fails, the kernel scores by memory, where the exporter usually leads.
+
+This is a preference, not a promise. If the supervisor is picked, the exporter keeps serving, but nothing starts it again after it exits, until `S98telemetry restart` or a reboot.
 
 `memory.oom.group` 1 would kill every task of the group, the supervisor too, and nothing would start the exporter again. That is why the group keeps 0.
 

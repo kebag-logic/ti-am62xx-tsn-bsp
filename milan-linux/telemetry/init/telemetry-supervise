@@ -11,10 +11,12 @@
 #
 # S98telemetry starts it in the telemetry cgroup as user telemetry at nice 19;
 # the exporter inherits all of that. The exporter alone asks for oom_score_adj
-# 1000, so a cgroup OOM picks it before this loop, which starts it again. If
-# that write fails it keeps the default score, and the kernel picks by memory:
-# still the exporter, which holds the most. SIGTERM stops the exporter, then
-# this loop; S98telemetry stop then ends whatever is left in the group.
+# 1000, so that a cgroup OOM prefers it to this loop, which starts it again. If
+# that write fails it keeps the default score, and the kernel picks by memory,
+# where the exporter usually leads. The kernel scores each task when it
+# chooses: should it pick this loop, the exporter keeps running but is not
+# started again. SIGTERM stops the exporter, then this loop; S98telemetry stop
+# then ends whatever is left in the group.
 
 BIN=${TELEMETRY_BIN:-/usr/sbin/milan-telemetryd}
 UPTIME=${TELEMETRY_UPTIME:-/proc/uptime}

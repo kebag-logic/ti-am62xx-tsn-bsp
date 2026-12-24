@@ -482,6 +482,34 @@ telemetry_board
 mkp 800 milan-telemetry 801 801 /telemetry 0
 telemetry_check "the exporter as root" "800 milan-telemetry runs as uid 0, not telemetry's"
 telemetry_board
+MKP_UID=990 mkp 801 telemetry-super 1 801 / 0-3
+telemetry_check "the supervisor outside its group" "801 telemetry-super in /, not the telemetry group"
+board confined
+MKP_UID=990 mkp 801 telemetry-super 1 801 / 0
+telemetry_check "a supervisor with DIAG off (no group)" "801 telemetry-super in /, not the telemetry group"
+telemetry_board
+mkp 802 logger 801 801 /telemetry 0
+telemetry_check "the supervisor's logger as root" "802 logger runs as uid 0, not telemetry's"
+telemetry_pass() { # <why> <tasks counted>: the check passes and counts them
+	if run "$T/avb.env" check && grep -q "$2 telemetry tasks in theirs" "$T/out"; then
+		ok "check: $1 passes"
+	else
+		bad "check: $1 failed or counted otherwise: $(say)"
+	fi
+}
+# between two runs: the supervisor alone, with its sleep or its logger
+for helper in sleep logger; do
+	telemetry_board
+	rm -rf "$T/proc/800"
+	MKP_UID=990 mkp 802 "$helper" 801 801 /telemetry 0
+	telemetry_pass "the supervisor waiting, with its $helper" 2
+done
+# a helper listed, then gone before its status was read
+telemetry_board
+MKP_UID=990 mkp 802 logger 801 801 /telemetry 0
+rm "$T/proc/802/status"
+telemetry_pass "a logger that exited during the check" 2
+telemetry_board
 echo 100 > "$T/cg/telemetry/cpu.weight"
 telemetry_check "a telemetry group at cpu.weight 100" "telemetry's CPU, cpu.weight, memory.high, memory.max, pids.max: '0 100 "
 

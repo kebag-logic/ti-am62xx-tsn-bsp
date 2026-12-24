@@ -18,7 +18,9 @@
 #
 # stop ends every task of the group (avb-cgroup.sh telemetry remove), the
 # supervisor's trap stopping the exporter first, and only then deletes the
-# table: while a task is left its table stays, and stop fails.
+# table: while a task is left its table stays, and stop fails. It fails too
+# unless nft then lists the tables without it, so a restart with DIAG off
+# says "off" only once nothing of the guard is left.
 #
 # Nothing the exporter's user can write is trusted: the PID file is root's,
 # and so are the run folder and the token, which the group telemetry reads.
@@ -43,8 +45,9 @@ USER_NAME=telemetry
 PORT=${AVB_TELEMETRY_PORT:-9101}
 TOKEN_MAX=255           # bytes, its newline included: the exporter's own bound
 
+# the supervisor the root-owned PID file names, in the group
 running() {
-	"$CGROUP" telemetry running
+	"$CGROUP" telemetry running "$(cat "$PIDF" 2> /dev/null)"
 }
 
 valid_port() {
@@ -58,8 +61,19 @@ guard_up() {
 		"$NFT" list table inet telemetry > /dev/null
 }
 
+# Gone only when nft lists the tables without it: a list that fails
+# proves nothing.
+guard_absent() {
+	tables=$("$NFT" list tables 2> /dev/null) || return 1
+	! printf '%s\n' "$tables" | grep -qx 'table inet telemetry'
+}
+
+# Whether the table was there or not, it must be gone after.
 guard_down() {
 	"$NFT" delete table inet telemetry 2> /dev/null
+	guard_absent && return 0
+	echo "telemetry: the nft table telemetry is still loaded, or nft cannot list the tables" >&2
+	return 1
 }
 
 run_dir() {
@@ -164,8 +178,10 @@ stop() {
 		echo "telemetry: tasks are left in the telemetry group: its nft table stays" >&2
 		return 1
 	fi
-	guard_down
+	rc=0
+	guard_down || rc=1
 	rm -f "$PIDF" "$RUN/token" "$RUN/token.new"
+	return "$rc"
 }
 
 status() {

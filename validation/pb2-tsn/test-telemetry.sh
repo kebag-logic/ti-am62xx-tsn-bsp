@@ -202,35 +202,61 @@ else
 	bad "A8: remove $rc: $(say)"
 fi
 
-# A9: a limit the kernel refuses: make fails and leaves no group
-reset_cg
-echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
-mkdir -p "$T/cg/telemetry/cpu.weight"
-run_cg "$T/avb.env" telemetry make
-rc=$?
-if [ "$rc" -eq 1 ] && [ ! -e "$T/cg/telemetry" ]; then
-	ok "A9: a refused limit fails make and leaves no group"
-else
-	bad "A9: make $rc, group $([ -e "$T/cg/telemetry" ] && echo left || echo gone): $(say)"
-fi
+# A9: a limit or the CPUs the kernel refuses: make fails and leaves no group
+# (a folder where the value would go refuses the write)
+refused_case() { # <file the kernel refuses> <what>
+	reset_cg
+	echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+	mkdir -p "$T/cg/telemetry/$1"
+	run_cg "$T/avb.env" telemetry make
+	rc=$?
+	if [ "$rc" -eq 1 ] && [ ! -e "$T/cg/telemetry" ]; then
+		ok "A9: $2 fails make and leaves no group"
+	else
+		bad "A9: $2: make $rc, group $([ -e "$T/cg/telemetry" ] && echo left || echo gone): $(say)"
+	fi
+}
+refused_case cpu.weight "a refused limit"
+refused_case cpuset.cpus "a refusal of its CPUs"
 
-# A10: running is the supervisor in the group, not any task
+# A10: running is the PID the PID file names, the supervisor, in the group:
+# not any task, and not a task that only took the supervisor's name
 reset_cg
 echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
 run_cg "$T/avb.env" telemetry make
-mkdir -p "$T/proc/801" "$T/proc/802"
+mkdir -p "$T/proc/801" "$T/proc/802" "$T/proc/803"
 echo telemetry-super > "$T/proc/801/comm"
 echo milan-telemetry > "$T/proc/802/comm"
+echo telemetry-super > "$T/proc/803/comm"
 echo 802 > "$T/cg/telemetry/cgroup.procs"
-run_cg "$T/avb.env" telemetry running
+run_cg "$T/avb.env" telemetry running 801
 exporter_only=$?
 printf '801\n802\n' > "$T/cg/telemetry/cgroup.procs"
-run_cg "$T/avb.env" telemetry running
+run_cg "$T/avb.env" telemetry running 801
 both=$?
-if [ "$exporter_only" -eq 1 ] && [ "$both" -eq 0 ]; then
-	ok "A10: running is true with the supervisor in the group, not with the exporter alone"
+run_cg "$T/avb.env" telemetry running 802
+exporter_named=$?
+run_cg "$T/avb.env" telemetry running
+no_pid=$?
+# the supervisor gone, the exporter renamed after it
+printf '802\n803\n' > "$T/cg/telemetry/cgroup.procs"
+run_cg "$T/avb.env" telemetry running 801
+renamed=$?
+if [ "$exporter_only" -eq 1 ] && [ "$both" -eq 0 ] && [ "$exporter_named" -eq 1 ] && [ "$no_pid" -eq 1 ] &&
+   [ "$renamed" -eq 1 ]; then
+	ok "A10: running is true for the named supervisor in the group, not the exporter, no PID or a renamed task"
 else
-	bad "A10: exporter alone $exporter_only, with its supervisor $both"
+	bad "A10: exporter alone $exporter_only, both $both, exporter named $exporter_named, no PID $no_pid," \
+		"renamed task $renamed"
+fi
+# with no group (a first start), running is false and says nothing
+reset_cg
+run_cg "$T/avb.env" telemetry running 801
+rc=$?
+if [ "$rc" -eq 1 ] && [ ! -s "$T/out" ]; then
+	ok "A10: running with no group: false, nothing on stderr"
+else
+	bad "A10: running with no group: exit $rc: $(say)"
 fi
 
 # A11: exec runs in the group on CPU 0 or not at all, whatever the profile
@@ -288,7 +314,8 @@ case "\${1:-} \${2:-}" in
 	: > "$T/group.procs"
 	;;
 "telemetry running")
-	alive "\$(cat "$T/group-supervisor" 2>/dev/null)"
+	# the PID S98 asks about must be the one the launch wrote
+	[ "\${3:-}" = "\$(cat "$T/group-supervisor" 2>/dev/null)" ] && alive "\$3"
 	exit
 	;;
 "telemetry exec")
@@ -298,13 +325,28 @@ case "\${1:-} \${2:-}" in
 esac
 exit 0
 EOF
+# nft keeps the table as a file (nft-table): -f loads it, delete removes it
+# (unless nft-delete-fails), list tables shows it (fails with nft-list-fails)
 cat > "$T/bin/nft" <<EOF
 #!/bin/sh
 echo "nft \$*" >> "$T/ops.log"
+case "\$*" in
+"list tables")
+	[ ! -e "$T/nft-list-fails" ] || exit 1
+	[ ! -e "$T/nft-table" ] || echo "table inet telemetry"
+	exit 0
+	;;
+"delete table inet telemetry")
+	[ ! -e "$T/nft-delete-fails" ] && [ -e "$T/nft-table" ] || exit 1
+	rm -f "$T/nft-table"
+	exit 0
+	;;
+esac
 for a in "\$@"; do
 	[ "\$a" != -f ] || [ ! -e "$T/nft-fails" ] || exit 1
 	[ "\$a" != list ] || [ ! -e "$T/nft-no-table" ] || exit 1
 done
+case " \$* " in *" -f "*) : > "$T/nft-table" ;; esac
 exit 0
 EOF
 cat > "$T/bin/chrt" <<EOF
@@ -416,7 +458,8 @@ reset_s98() {
 	cleanup_s98
 	rm -rf "$T/run" "$T/token"
 	rm -f "$T/diag-on" "$T/cgroup-fails" "$T/nft-fails" "$T/nft-no-table" "$T/remove-fails" \
-		"$T/ssd-no-supervisor" "$T/group-supervisor" "$T/supervise.pid"
+		"$T/ssd-no-supervisor" "$T/group-supervisor" "$T/supervise.pid" "$T/nft-table" \
+		"$T/nft-delete-fails" "$T/nft-list-fails"
 	: > "$T/s98.env"
 	: > "$T/ops.log"
 	S98_EXPORTER=$T/bin/milan-telemetryd
@@ -437,7 +480,7 @@ run_s98() {
 # no_service_lines: no cgroup change, nft or ssd operation was recorded (the
 # question whether it runs changes nothing)
 no_service_lines() {
-	! grep -v '^cgroup telemetry running$' "$T/ops.log" | grep -q '^cgroup ' &&
+	! grep -Ev '^cgroup telemetry running( |$)' "$T/ops.log" | grep -q '^cgroup ' &&
 	! grep -q '^nft ' "$T/ops.log" &&
 	! grep -q '^ssd ' "$T/ops.log"
 }
@@ -488,7 +531,7 @@ reset_s98
 : > "$T/nft-fails"
 run_s98 start
 rc=$?
-printf '%s\n' 'cgroup telemetry remove' 'nft delete table inet telemetry' > "$T/want-b4"
+printf '%s\n' 'cgroup telemetry remove' 'nft delete table inet telemetry' 'nft list tables' > "$T/want-b4"
 after "$T/ops.log" "$nftline" > "$T/got-b4"
 if [ "$rc" -eq 1 ] && cmp -s "$T/want-b4" "$T/got-b4" &&
    ! grep -q '^ssd ' "$T/ops.log" && ! grep -q '^cgroup telemetry exec ' "$T/ops.log" &&
@@ -638,11 +681,43 @@ rm -f "$T/diag-on"
 run_s98 restart
 rc=$?
 if [ "$rc" -eq 0 ] && grep -q 'diagnostics off' "$T/out" && [ -n "$p" ] && wait_gone "$p" &&
-   [ ! -s "$T/group.procs" ] && [ ! -e "$T/supervise.pid" ]; then
-	ok "B13: restart after diagnostics went off leaves no task and no PID file"
+   [ ! -s "$T/group.procs" ] && [ ! -e "$T/supervise.pid" ] && [ ! -e "$T/nft-table" ]; then
+	ok "B13: restart after diagnostics went off leaves no task, no PID file and no table"
 else
-	bad "B13: exit $rc, supervisor '$p', group '$(cat "$T/group.procs" 2>/dev/null)': $(say)"
+	bad "B13: exit $rc, supervisor '$p', group '$(cat "$T/group.procs" 2>/dev/null)'," \
+		"table $([ -e "$T/nft-table" ] && echo left || echo gone): $(say)"
 fi
+# B13: stop with no table loaded (the delete fails, nothing to remove): success
+reset_s98
+run_s98 stop
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qx 'nft list tables' "$T/ops.log"; then
+	ok "B13: stop with no table loaded succeeds once nft lists none"
+else
+	bad "B13: stop with no table: exit $rc, ops $(tr '\n' ';' < "$T/ops.log"): $(say)"
+fi
+# B13: a delete that fails, or a list that fails, with diagnostics off: stop
+# and restart fail and never say off
+table_kept_case() { # <flag file> <what>
+	reset_s98
+	: > "$T/diag-on"
+	run_s98 start
+	rm -f "$T/diag-on"
+	: > "$T/$1"
+	run_s98 stop
+	stop_rc=$?
+	run_s98 restart
+	restart_rc=$?
+	if [ "$stop_rc" -eq 1 ] && [ "$restart_rc" -eq 1 ] && ! grep -q 'diagnostics off' "$T/out" &&
+	   grep -q 'the nft table telemetry is still loaded, or nft cannot list the tables' "$T/out"; then
+		ok "B13: $2 with diagnostics off: stop and restart fail, and say why"
+	else
+		bad "B13: $2: stop $stop_rc, restart $restart_rc: $(say)"
+	fi
+	rm -f "$T/$1"
+}
+table_kept_case nft-delete-fails "a delete that fails"
+table_kept_case nft-list-fails "a table list that fails"
 
 # B14: a launcher that returns 0 and starts nothing: start fails, all undone
 reset_s98
@@ -741,6 +816,25 @@ if [ "$rc" -eq 0 ] && wait_gone "$orphan" && [ -n "$new" ] && pid_is_sleep "$new
 else
 	kill "$orphan" 2>/dev/null
 	bad "B18: exit $rc, orphan $(pid_alive "$orphan" && echo lives || echo gone), ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+cleanup_s98
+
+# B19: running asks about the PID the root-owned PID file names, not any task
+reset_s98
+: > "$T/diag-on"
+run_s98 start
+run_s98 status
+named=$?
+sleep 30 </dev/null >/dev/null 2>&1 &
+UNRELATED=$!
+echo "$UNRELATED" > "$T/supervise.pid"
+run_s98 status
+other=$?
+if [ "$named" -eq 0 ] && [ "$other" -eq 3 ] && grep -q 'not running' "$T/out" &&
+   grep -qx "cgroup telemetry running $UNRELATED" "$T/ops.log"; then
+	ok "B19: status asks about the PID file's supervisor: another PID there is not running"
+else
+	bad "B19: status $named with the launch's PID, $other with another: $(say)"
 fi
 cleanup_s98
 
