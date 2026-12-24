@@ -25,8 +25,8 @@ Exit status: 0 with no finding, 1 with one, 2 on a usage error.
 import bz2
 import collections
 import gzip
-import io
 import hashlib
+import io
 import json
 import lzma
 import os
@@ -39,8 +39,11 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from pathlib import Path
 
-import public_receipt
+# public_receipt is beside this file: found under python3 -I too, the way to run a reader over downloaded files
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import public_receipt  # noqa: E402
 
 USAGE = """usage:
   check_image_files.py final [--tools DIR] FILE...      files as they ship: cards, bundles, archives, anything

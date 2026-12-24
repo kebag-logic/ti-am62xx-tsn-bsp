@@ -26,32 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_image_files  # noqa: E402  (the dashboard guard, beside this file)
 import release_guard  # noqa: E402  (make release's checks: the loader pins)
-# The tools the release recipe takes from PATH: the kernel's, the slot archive's, the cards'.
-HOST_TOOLS = {
-    "aarch64-linux-gnu-gcc": ["--version"],
-    "aarch64-linux-gnu-ld": ["--version"],
-    "gcc": ["--version"],
-    "make": ["--version"],
-    "python3": ["--version"],
-    "openssl": ["version"],
-    "depmod": ["--version"],
-    "tar": ["--version"],
-    "gzip": ["--version"],
-    "xz": ["--version"],
-    "fakeroot": ["--version"],
-    "mke2fs": ["-V"],
-    "mcopy": ["--version"],
-}
-# The ones it takes from Buildroot's host folder: the bundle's, the boot folder's, the card's.
-BR_HOST_TOOLS = {
-    "rauc": ["--version"],
-    "mksquashfs": ["-version"],
-    "mkimage": ["-V"],
-    "dtc": ["--version"],
-    "genimage": ["--version"],
-}
-# Programs whose paths Buildroot's target packages record (docs/build/reproducible-build.md).
-RECORDED_PROGRAMS = ("rsh", "xauth", "passwd")
+# the tools and programs the receipt records: the published receipt takes these and no others
+from public_receipt import BR_HOST_TOOLS, HOST_TOOLS, RECORDED_PROGRAMS  # noqa: E402
 
 
 def checked(*command, cwd=None):

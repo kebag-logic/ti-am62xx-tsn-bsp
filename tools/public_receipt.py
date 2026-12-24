@@ -8,8 +8,10 @@ output folder and the checkouts' places. The upload carries the receipt derived 
 each time, so tools/check_image_files.py shipped derives it again and compares.
 
 Each fact is checked for its type and each digest for its form: a receipt of another shape, or with a null
-digest, is refused, never read around. The text is then checked by tools/check_privacy.py: a receipt that
-would publish a home or scratch path, an address or a listed word is never staged.
+digest, is refused, never read around. Free text is one line with no folder in it, and a tool or program is
+one the build receipt records. Each key and value, then the text, is checked by tools/check_privacy.py: a
+receipt that would publish a home or scratch path, an address or a listed word is never staged. A release's
+loaders are exactly the pinned ones.
 """
 
 import json
@@ -18,6 +20,35 @@ import re
 
 import check_privacy
 import release_guard
+
+# What the build receipt records of the host (tools/build-receipt.py): the tools the release recipe takes from
+# PATH (the kernel's, the slot archive's, the cards'), the ones it takes from Buildroot's host folder (the
+# bundle's, the boot folder's, the card's), each with the arguments that print its version, and the programs
+# whose paths Buildroot's target packages record (docs/build/reproducible-build.md). The published receipt
+# takes no other name.
+HOST_TOOLS = {
+    'aarch64-linux-gnu-gcc': ['--version'],
+    'aarch64-linux-gnu-ld': ['--version'],
+    'gcc': ['--version'],
+    'make': ['--version'],
+    'python3': ['--version'],
+    'openssl': ['version'],
+    'depmod': ['--version'],
+    'tar': ['--version'],
+    'gzip': ['--version'],
+    'xz': ['--version'],
+    'fakeroot': ['--version'],
+    'mke2fs': ['-V'],
+    'mcopy': ['--version'],
+}
+BR_HOST_TOOLS = {
+    'rauc': ['--version'],
+    'mksquashfs': ['-version'],
+    'mkimage': ['-V'],
+    'dtc': ['--version'],
+    'genimage': ['--version'],
+}
+RECORDED_PROGRAMS = ('rsh', 'xauth', 'passwd')
 
 # What a release publishes (docs/start-here.md), by its published name, and where under the images folder the
 # build writes it. A published name is matched to its own source: the bytes of one checked asset under another
@@ -30,9 +61,16 @@ COMMIT = re.compile('[0-9a-f]{40}(?:[0-9a-f]{24})?')       # a SHA-1 or a SHA-25
 UTC_OFFSET = re.compile('[+-][0-9]{4}')
 # A release's loaders, as tools/release_guard.py loaders names them: the board, then the pin list's file name.
 LOADER = re.compile(r'(?:pb2|sk)/[\w.+-]+')
+CONTAINER = re.compile(r'localhost/bsp-build:[0-9a-f]{12}')     # tools/in-container.sh's image tag
+# A folder in free text: a slash at the start or after a space or punctuation, then a name. A date's slashes
+# (2023/03/25) follow a digit, not this.
+FOLDER = re.compile(r"""(?:^|[\s:;=(\[{,"'])/[^\s/]""")
+# A path a tool prints in its version line (its own, mostly): its folders go, its name stays.
+FOLDERS_OF = re.compile(r"""(?<![\w.~-])/(?:[^\s/:'"]+/)+(?=[^\s/:'"])""")
 # tools/release.sh's fixed PATH: under make release, the programs the receipt records are found there or nowhere.
 RELEASE_PATH = tuple(release_guard.PATH.split(':'))
-PATTERN_NAMES = {SHA256: 'sha256', COMMIT: 'commit', UTC_OFFSET: 'UTC offset', LOADER: 'board/file loader name'}
+PATTERN_NAMES = {SHA256: 'sha256', COMMIT: 'commit', UTC_OFFSET: 'UTC offset', LOADER: 'board/file loader name',
+                 CONTAINER: 'bsp-build image tag'}
 
 
 class Malformed(Exception):
@@ -67,10 +105,31 @@ def matching(pattern, value, where, empty=False):
     return value
 
 
+def text(value, where, empty=False):
+    """A free-text fact: one line with no folder in it (a host's own), or None when empty allows it."""
+    if value is None and empty:
+        return None
+    if not isinstance(value, str) or '\n' in value or FOLDER.search(value):
+        raise Malformed(f'{where}: not one line without a folder')
+    return value
+
+
+def pinned_loaders():
+    """{board/file: sha256} of both boards' pin lists in this checkout (res/sdcard/*-loaders.sha256): the
+    release's own, as make publication runs from the release's checkout."""
+    return {f'{board}/{name}': digest for board in release_guard.LOADER_VARIABLES
+            for name, digest in release_guard.pinned(f'res/sdcard/{board}-loaders.sha256').items()}
+
+
 def loaders(receipt):
-    """{board/file: sha256} of a release's loaders, each name as the release's check gave it."""
-    return {matching(LOADER, name, f'inputs.loaders {name}'): matching(SHA256, digest, f'inputs.loaders {name}')
-            for name, digest in take(receipt, 'inputs.loaders', dict).items()}
+    """{board/file: sha256} of a release's loaders: exactly the pinned ones, none missing, none more."""
+    found = {matching(LOADER, name, f'inputs.loaders {name}'): matching(SHA256, digest, f'inputs.loaders {name}')
+             for name, digest in take(receipt, 'inputs.loaders', dict).items()}
+    pins = pinned_loaders()
+    wrong = sorted((set(found) ^ set(pins)) | {name for name in set(found) & set(pins) if found[name] != pins[name]})
+    if wrong:
+        raise Malformed(f'inputs.loaders: not the pinned loaders: {", ".join(wrong)}')
+    return found
 
 
 def assets(receipt):
@@ -86,22 +145,29 @@ def assets(receipt):
 
 
 def programs(receipt):
-    """{program: path or None}: a path outside the release PATH is a host's own folder."""
+    """{program: path or None}, each a program the build receipt records: a path outside the release PATH is a
+    host's own folder."""
     found = {}
     for name, path in take(receipt, 'host.programs', dict).items():
+        if name not in RECORDED_PROGRAMS:
+            raise Malformed(f'host.programs.{name}: not a program the receipt records')
         if path is not None and (not isinstance(path, str) or os.path.dirname(path) not in RELEASE_PATH):
             raise Malformed(f'host.programs.{name}: not in the release PATH, {":".join(RELEASE_PATH)}')
         found[name] = path
     return found
 
 
-def versions(receipt, part):
-    """{tool: its version line}, each a string."""
-    found = take(receipt, f'tools.{part}', dict)
-    for name, line in found.items():
+def versions(receipt, part, known):
+    """{tool: its version line}, each tool one of known. A path in a line (a tool that prints its own) keeps
+    its name only; a line that still holds a folder is refused."""
+    found = {}
+    for name, line in take(receipt, f'tools.{part}', dict).items():
+        if name not in known:
+            raise Malformed(f'tools.{part}.{name}: not a tool the receipt records')
         if not isinstance(line, str):
-            raise Malformed(f'tools.{part} {name}: {type(line).__name__}, not str')
-    return dict(found)
+            raise Malformed(f'tools.{part}.{name}: {type(line).__name__}, not str')
+        found[name] = text(FOLDERS_OF.sub('', line.strip()), f'tools.{part}.{name}')
+    return found
 
 
 def facts(receipt):
@@ -116,31 +182,49 @@ def facts(receipt):
                 'source_date_epoch': take(receipt, 'bsp.source_date_epoch', int),
                 # the changes' names stay on the host: make release builds from a clean clone only
                 'clean': not take(receipt, 'bsp.changes', list)},
-        'host': {'container': take(receipt, 'host.container', str, type(None)),
+        'host': {'container': matching(CONTAINER, take(receipt, 'host.container', str, type(None)), 'host.container',
+                                       empty=True),
                  'utc_offset': matching(UTC_OFFSET, take(receipt, 'host.utc_offset', str), 'host.utc_offset'),
                  'programs': programs(receipt)},
         'inputs': {'buildroot_tree': matching(COMMIT, take(receipt, 'inputs.buildroot_tree', str, type(None)),
                                               'inputs.buildroot_tree', empty=True),
                    'kernel_tree': matching(COMMIT, take(receipt, 'inputs.kernel_tree', str, type(None)),
                                            'inputs.kernel_tree', empty=True),
-                   'kernel_tag': take(receipt, 'inputs.kernel_tag', str, type(None)),
+                   'kernel_tag': text(take(receipt, 'inputs.kernel_tag', str, type(None)), 'inputs.kernel_tag',
+                                      empty=True),
                    # a developer receipt names its loaders by their folders, which stay on the host
                    'loaders': loaders(receipt) if release else None},
-        'tools': {'host': versions(receipt, 'host'), 'buildroot': versions(receipt, 'buildroot')},
+        'tools': {'host': versions(receipt, 'host', HOST_TOOLS),
+                  'buildroot': versions(receipt, 'buildroot', BR_HOST_TOOLS)},
         'assets': published,
         'raucb_payloads': {name: matching(SHA256, bundles.get(source), f'raucb_payloads {source}')
                            for name, source in publication(version).items() if name.endswith('.raucb')},
-        'dashboard_check': {'tool': take(receipt, 'dashboard_check.tool', str),
-                            'read': take(receipt, 'dashboard_check.read', str)},
+        'dashboard_check': {'tool': text(take(receipt, 'dashboard_check.tool', str), 'dashboard_check.tool'),
+                            'read': text(take(receipt, 'dashboard_check.read', str), 'dashboard_check.read')},
     }
+
+
+def strings(value, where=''):
+    """(place, text) for each key and string value of the published facts, as decoded: JSON escapes a character
+    that is not ASCII, and the escaped text may no longer have the shape a check looks for."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield f'{where}{key} (key)', key
+            yield from strings(item, f'{where}{key}.')
+    elif isinstance(value, str):
+        yield where.rstrip('.'), value
 
 
 def derive(receipt):
     """The bytes of the published receipt; Malformed when a fact is missing, of another form, or private."""
     if not isinstance(receipt, dict):
         raise Malformed(f'a {type(receipt).__name__}, not a receipt')
-    text = json.dumps(facts(receipt), indent=2, sort_keys=True) + '\n'
-    lines = ((f'receipt:{number}', line) for number, line in enumerate(text.splitlines(), 1))
-    for place, rule in check_privacy.findings(lines, check_privacy.load_words()):
+    published = facts(receipt)
+    listed = check_privacy.load_words()
+    for place, rule in check_privacy.findings(strings(published), listed):
+        raise Malformed(f'the published receipt would hold a {rule}, at {place}')
+    serialized = json.dumps(published, indent=2, sort_keys=True) + '\n'
+    lines = ((f'receipt:{number}', line) for number, line in enumerate(serialized.splitlines(), 1))
+    for place, rule in check_privacy.findings(lines, listed):
         raise Malformed(f'the published receipt would hold a {rule}, at line {place.split(":")[1]}')
-    return text.encode()
+    return serialized.encode()

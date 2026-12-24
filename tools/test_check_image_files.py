@@ -35,6 +35,8 @@ DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import check_image_files  # noqa: E402
 import check_privacy  # noqa: E402
+import public_receipt  # noqa: E402
+import release_guard  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location('build_receipt', ROOT / 'tools/build-receipt.py')
 build_receipt = importlib.util.module_from_spec(SPEC)
@@ -982,6 +984,9 @@ class ReceiptTests(Folder):
 # where the build writes each published asset, under the images folder
 SOURCES = {'bosphorus-4.1.0.raucb': 'bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz': 'sd/sdcard-4.1.0.img.xz',
            'sdcard-sk-am62b-p1-4.1.0.img.xz': 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'}
+# a release's loaders: both boards' pin lists, board/file
+PINNED_LOADERS = {f'{board}/{name}': digest for board in ('pb2', 'sk')
+                  for name, digest in release_guard.pinned(f'res/sdcard/{board}-loaders.sha256').items()}
 # a build host's own folder, split so that this file holds no such path
 HOST_FOLDER = '/ho|me/someone/work'.replace('|', '')
 # the parts a published receipt holds, and no other
@@ -990,8 +995,7 @@ PUBLIC_PARTS = {'assets', 'bsp', 'dashboard_check', 'host', 'inputs', 'raucb_pay
 
 def build_receipt_of(checked):
     """A build receipt as make release writes it, with the host's own paths in the parts that stay on the host."""
-    loaders = {f'{board}/{name}': hashlib.sha256(f'{board} {name}'.encode()).hexdigest()
-               for board in ('pb2', 'sk') for name in ('tiboot3.bin', 'tispl.bin', 'u-boot.img')}
+    loaders = dict(PINNED_LOADERS)                   # a release's, as its check before the build carries them
     return {
         'release': {'output_dir': f'{HOST_FOLDER}/release/buildroot-x',
                     'checkouts': {'bsp': {'path': f'{HOST_FOLDER}/bsp', 'head': 'a' * 40, 'status': []}},
@@ -1168,8 +1172,7 @@ class PublicationTests(Folder):
         self.assertRefused('receipt-4.1.0.json: not the bytes the receipt checked')
 
     def test_a_receipt_that_would_publish_a_private_fact_stages_nothing(self):
-        cases = {'a home path in a tool line': lambda c: c['tools']['host'].__setitem__('gcc', f'{HOST_FOLDER}/gcc 14'),
-                 'a scratch path as the container': lambda c: c['host'].__setitem__(
+        cases = {'a scratch path as the container': lambda c: c['host'].__setitem__(
                      'container', '/da|ta-2/someone/'.replace('|', '') + 'image'),
                  'a program outside the release PATH': lambda c: c['host']['programs'].__setitem__(
                      'xauth', '/opt/x11/xauth'),
@@ -1181,6 +1184,65 @@ class PublicationTests(Folder):
                 self.rewrite(change)
                 self.assertNotStaged('cannot stage it')
                 self.receipt.write_text(kept)
+
+    def test_free_text_holds_no_folder_and_every_name_is_a_recorded_one(self):
+        # a container's or a tool's free text once published whatever the host gave it
+        cases = {'host.container: not a bsp-build image tag':
+                 lambda c: c['host'].__setitem__('container', '/srv/private/builds/test'),
+                 'inputs.kernel_tag: not one line without a folder':
+                 lambda c: c['inputs'].__setitem__('kernel_tag', '/mnt/kernels/v7.3'),
+                 'dashboard_check.read: not one line without a folder':
+                 lambda c: c['dashboard_check'].__setitem__('read', 'read 2 xz from /opt/release'),
+                 'tools.buildroot.rauc: not one line without a folder':
+                 lambda c: c['tools']['buildroot'].__setitem__('rauc', 'rauc 1.13 prefix=/usr'),
+                 'tools.host.gcc: not one line':
+                 lambda c: c['tools']['host'].__setitem__('gcc', 'gcc 14\nbuilt elsewhere'),
+                 'tools.host.cc: not a tool the receipt records':
+                 lambda c: c['tools']['host'].__setitem__('cc', 'cc 14'),
+                 'host.programs.ssh: not a program the receipt records':
+                 lambda c: c['host']['programs'].__setitem__('ssh', None)}
+        for words, change in cases.items():
+            with self.subTest(case=words):
+                kept = self.receipt.read_text()
+                self.rewrite(change)
+                self.assertNotStaged('cannot stage it', words)
+                self.receipt.write_text(kept)
+
+    def test_a_tool_that_prints_its_own_path_publishes_its_name(self):
+        self.rewrite(lambda c: c['tools']['buildroot'].__setitem__(
+            'rauc', '/var/lib/ci/someone/release/buildroot-ab12/host/bin/rauc: rauc 1.13'))
+        self.rewrite(lambda c: c['tools']['host'].__setitem__('gcc', f'{HOST_FOLDER}/gcc 14'))
+        self.rewrite(lambda c: c['host'].__setitem__('container', None))
+        self.stage()
+        text = (self.upload / 'receipt-4.1.0.json').read_text()
+        published = json.loads(text)
+        self.assertEqual(published['tools']['buildroot']['rauc'], 'rauc: rauc 1.13')
+        self.assertEqual(published['tools']['host']['gcc'], 'gcc 14')
+        self.assertNotIn(HOST_FOLDER.split('/')[2], text)
+        self.assertIsNone(published['host']['container'])
+
+    def test_a_release_publishes_exactly_the_pinned_loaders(self):
+        # a receipt that dropped the SK's loaders, or held others, once published as a release
+        pins = PINNED_LOADERS
+        cases = {'no SK loaders': {k: v for k, v in pins.items() if not k.startswith('sk/')},
+                 'none': {},
+                 'one more': {**pins, 'sk/private-local-note': 'f' * 64},
+                 'another digest': {**pins, 'pb2/tiboot3.bin': 'f' * 64}}
+        self.stage()
+        for case, given in cases.items():
+            with self.subTest(case=case):
+                kept = self.receipt.read_text()
+                self.rewrite(lambda c: c['inputs'].__setitem__('loaders', given))
+                self.assertNotStaged('not the pinned loaders', upload=self.tmp / 'upload-again')
+                self.assertRefused('not the pinned loaders')
+                self.receipt.write_text(kept)
+
+    def test_decoded_values_are_checked_before_they_are_escaped(self):
+        # JSON escapes the accented letter: the escaped text no longer has a scratch path's shape
+        private = '/da|ta/\u00e9quipe/build'.replace('|', '')
+        with mock.patch.object(public_receipt, 'facts', return_value={'tools': {'host': {'gcc': private}}}):
+            with self.assertRaisesRegex(public_receipt.Malformed, 'scratch path, at tools.host.gcc'):
+                public_receipt.derive({})
 
     def test_links_are_refused_when_staging_and_shipping(self):
         # a link names other bytes than the ones read through it, at the next look
@@ -1253,6 +1315,13 @@ def post_build_scripts(defconfig):
 
 
 class WiringTests(Folder):
+    def test_the_check_runs_isolated(self):
+        # python3 -I: neither the current folder nor PYTHONPATH is searched, the safe way to read downloaded files
+        clean = self.put('clean.txt', b'x')
+        done = subprocess.run([sys.executable, '-I', str(TOOL), 'final', str(clean)], capture_output=True,
+                              text=True, cwd=self.tmp)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_every_defconfig_runs_the_check_hook_last(self):
         for defconfig in DEFCONFIGS:
             with self.subTest(defconfig=defconfig.name):

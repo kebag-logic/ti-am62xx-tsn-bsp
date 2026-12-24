@@ -187,6 +187,8 @@ class ReceiptTests(unittest.TestCase):
         content["dashboard_check"]["checked"] = {source: EMPTY_SHA256 for source in sources}
         content["raucb_payloads"] = {source: EMPTY_SHA256 for source in sources if source.endswith(".raucb")}
         content["host"]["programs"] = dict.fromkeys(content["host"]["programs"], "/usr/bin/x")
+        content["inputs"]["loaders"] = {f"{board}/{name}": digest for board in ("pb2", "sk")     # a release's
+                                      for name, digest in receipt.release_guard.pinned(f"res/sdcard/{board}-loaders.sha256").items()}
         published = json.loads(public_receipt.derive(content))
         self.assertEqual(published["bsp"]["commit"], content["bsp"]["commit"])
         self.assertEqual(published["tools"], content["tools"])
