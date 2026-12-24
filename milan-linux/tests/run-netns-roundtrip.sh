@@ -170,7 +170,7 @@ if [ "$MODE" = milan ]; then
 fi
 check "CRF input locked on the 2 ms grid" "$([ "$(fa crf_locked)" = 1 ]; echo $?)" "step error max $(fa crf_step_err_max_ns) ns"
 
-# the streams end here: the grading below is offline, the host's stalls no matter to it
+# the streams end here: the grading below is offline, the host's stalls do not matter to it
 stop_watch
 kill "$MEDIAD_A"
 wait "$MEDIAD_A" 2>/dev/null || true

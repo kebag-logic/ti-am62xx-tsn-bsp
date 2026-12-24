@@ -124,3 +124,4 @@ if [ "$fail" != 0 ]; then
 	report_watch jack
 	exit 1
 fi
+echo "jack: PASS"

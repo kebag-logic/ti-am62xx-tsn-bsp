@@ -151,7 +151,7 @@ check "CRF input locked on the 2 ms grid" "$([ "$(fb crf_locked)" = 1 ]; echo $?
 check "playback pitch cancels the host's -50 ppm" "$([ "${p:-0}" -ge 1000000 ] && [ "${p:-0}" -le 1000100 ]; echo $?)" \
 	"window mean pitch $p (1000050 +/- 50 expected)"
 
-# the streams end here: the grading below is offline, the host's stalls no matter to it
+# the streams end here: the grading below is offline, the host's stalls do not matter to it
 stop_watch
 kill "$MEDIAD_B"
 wait "$MEDIAD_B" 2>/dev/null || true
