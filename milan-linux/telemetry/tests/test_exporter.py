@@ -1014,34 +1014,79 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         self.assertGreaterEqual(sample(page, "milan_exporter_rejected_total", reason="timeout"), 1)
 
-    def test_a_late_wakeup_during_a_cpu_pause_keeps_the_deadline(self):
-        """An expired deadline is final in a pause too. A request whose last bytes came after its 2 s, while the
-        daemon slept past them, is closed and counted; one whole before its 2 s is served once the pause ends."""
+    def test_a_late_look_in_a_cpu_pause_serves_what_is_whole_and_closes_the_rest(self):
+        """A look that comes late, the daemon stopped across the reading clients' 2 s: a request whole by then is
+        served once the pause ends, even one whose last bytes came after its 2 s, or that has more after it. A
+        request still in part at that look is closed and counted, at the look, not at the pause's end."""
         d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
-        late = socket.create_connection(("127.0.0.1", d.port), timeout=15)
-        early = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        clients = {name: socket.create_connection(("127.0.0.1", d.port), timeout=15)
+                   for name in ("early", "late", "trailing", "part")}
         opened = time.monotonic()
-        late.sendall(b"GET /metrics HTTP/1.1\r\n")
-        early.sendall(b"GET /metrics HTTP/1.1\r\n")
-        wait_until(lambda: unread(d, late) == 0 and unread(d, early) == 0, "both read in part: their 2 s running")
+        for c in clients.values():
+            c.sendall(b"GET /metrics HTTP/1.1\r\n")
+        wait_until(lambda: all(unread(d, c) == 0 for c in clients.values()), "all read in part: their 2 s running")
         timeouts0 = sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout")
         self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
-        early.sendall(b"\r\n")                        # whole well before its 2 s
+        clients["early"].sendall(b"\r\n")              # whole well before its 2 s
+        clients["trailing"].sendall(b"\r\n")
         time.sleep(max(0.0, 1.75 - (time.monotonic() - opened)))
         d.proc.send_signal(signal.SIGSTOP)
         wait_until(lambda: stopped(d.proc.pid), "stopped before the 2 s")
         time.sleep(max(0.0, 2.25 - (time.monotonic() - opened)))
-        late.sendall(b"\r\n")                         # whole only after its 2 s
+        clients["late"].sendall(b"\r\n")               # whole only after its 2 s
+        clients["trailing"].sendall(b"G")               # a byte after its whole request
         d.proc.send_signal(signal.SIGCONT)
-        self.assertEqual(read_to_end(late), b"", "a request whole after its 2 s, answered")
-        answer = read_to_end(early)
+        self.assertEqual(read_to_end(clients["part"]), b"", "a request in part, answered")
+        part_closed = time.monotonic() - opened
+        answers = {name: read_to_end(clients[name]) for name in ("early", "late", "trailing")}
         served = time.monotonic() - opened
-        late.close()
-        early.close()
-        self.assertEqual(answer.split()[1:2], [b"200"], answer[:80])
+        for c in clients.values():
+            c.close()
+        for name, answer in answers.items():
+            with self.subTest(client=name):
+                whole_answer(self, answer)
+        self.assertLess(part_closed, 3.5, "closed at the late look, not at the pause's end")
         self.assertGreater(served, 3.5, "served after the pause")
         timeouts = sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout") - timeouts0
-        self.assertEqual(timeouts, 1, "the late one counted")
+        self.assertEqual(timeouts, 1, "the one in part counted")
+
+    def test_a_request_whole_in_the_last_ms_of_its_2_s_waits_for_the_pause_end(self):
+        """During a CPU pause a request whose last bytes come just before its 2 s is whole at the deadline's look:
+        served once the pause ends, as outside a pause."""
+        d = self.start("-C", "150")                     # a pause of about 5 s
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        c.sendall(b"GET /metrics HTTP/1.1\r\n")
+        wait_until(lambda: unread(d, c) == 0, "read in part: its 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        while time.monotonic() - opened < 1.985:        # its 2 s run from its take, after the connect
+            time.sleep(0.0005)
+        c.sendall(b"\r\n")
+        sent = time.monotonic() - opened
+        answer = read_to_end(c)
+        served = time.monotonic() - opened
+        c.close()
+        self.assertLess(sent, 1.998, "the test itself sent late")
+        whole_answer(self, answer)
+        self.assertGreater(served, 3.5, "served after the pause")
+
+    def test_bytes_after_a_whole_request_never_undo_it_in_a_cpu_pause(self):
+        """A request whole early in a CPU pause, looked at whole at its 2 s, stays whole when more bytes come after
+        it before the pause ends: served once it ends, not closed as late."""
+        d = self.start("-C", "150")                     # a pause of about 5 s
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        wait_until(lambda: taken(d, c), "taken, its 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        c.sendall(REQUEST)
+        wait_until(lambda: unread(d, c) == len(REQUEST), "sent, unread: paused")
+        time.sleep(max(0.0, 2.25 - (time.monotonic() - opened)))
+        c.sendall(b"G")                                 # after its 2 s, before the pause's end
+        answer = read_to_end(c)
+        served = time.monotonic() - opened
+        c.close()
+        whole_answer(self, answer)
+        self.assertGreater(served, 3.5, "served after the pause")
 
     def test_what_was_read_before_a_cpu_pause_counts_with_what_came_in_it(self):
         """A request whose start the daemon read before a pause and whose last LF came in it is whole: served once

@@ -12,8 +12,10 @@
 //   look -> over budget? -> pause: end = when resume_ns is earned -> resume at end
 //
 // A pure function of the times and CPU readings it is given, so the unit
-// test drives it with a clock of its own. Any origin will do, 0 included:
-// the times only need to grow.
+// test drives it with a clock of its own. Any origin from 0 up will do: the
+// times only need to grow. An end past INT64_MAX is held there, so a clock
+// must stay below INT64_MAX by the debt: CLOCK_MONOTONIC in ns takes 292
+// years to reach it.
 
 #ifndef MILAN_TM_BUDGET_H
 #define MILAN_TM_BUDGET_H

@@ -25,12 +25,12 @@
 // During a CPU pause the exporter reads and sends nothing. A reading client
 // keeps its deadline until its request is whole, in its buffer and the
 // kernel's queue together: a silent one, or one that sent part of a request,
-// has its own 2 s to finish. Past them, a request is whole only if its last
-// bytes came by then, so a late wake-up lets no late request through, as
-// after any other wake-up. A draining answer, which the kernel sends, keeps
-// its deadline too. The others wait on the exporter: their deadlines move by
-// the pause when it ends. Connections that arrive meanwhile wait in the
-// kernel's backlog; their 2 s start when they are taken.
+// has its own 2 s to finish, and is closed at the first look after them. A
+// request whole when the loop looks waits for the pause's end, however late
+// the look: telemetry served late does no harm. A draining answer, which the
+// kernel sends, keeps its deadline too. The others wait on the exporter:
+// their deadlines move by the pause when it ends. Connections that arrive
+// meanwhile wait in the kernel's backlog; their 2 s start when they are taken.
 
 #define _GNU_SOURCE
 #include "tm_server.h"
@@ -59,7 +59,6 @@
 #define DRAIN_CHECK_NS (5 * MS_NS)              // the shortest wait between looks at a draining answer
 #define LISTEN_PAUSE_NS (100 * MS_NS)           // no accept for this long after it ran out of memory or files
 #define CPU_RESUME_NS MS_NS                     // a CPU pause lasts until this much CPU is earned
-#define LAST_DATA_SLACK_NS (20 * MS_NS)          // TCP_INFO's last receive: two ticks at 100 Hz, rounded
 #define REFUSAL_MAX 192u
 
 enum conn_state { CONN_FREE, CONN_READING, CONN_WAITING, CONN_SENDING, CONN_DRAINING, CONN_REFUSING };
@@ -576,7 +575,8 @@ static void check_drain(struct conn *c, int64_t now)
 // Whether a reading client's request is whole: the bytes read so far and
 // those the kernel holds for it, looked at without taking them, up to the
 // request's room. A request that fills the room is whole too: its refusal is
-// the exporter's to send.
+// the exporter's to send. Bytes after a whole request never undo it: the
+// parse ends at the first request's end.
 static bool request_whole_unread(const struct conn *c)
 {
 	char whole[TM_REQUEST_MAX];
@@ -589,32 +589,12 @@ static bool request_whole_unread(const struct conn *c)
 	return len == sizeof whole || tm_request_parse(whole, len, S.cfg->token) != TM_REQ_INCOMPLETE;
 }
 
-// Whether the kernel took c's last data by deadline, as now tells: TCP_INFO
-// gives the milliseconds since, counted in kernel ticks, so a slack keeps a
-// request whose end came after the deadline from passing for one before it.
-static bool last_data_by(const struct conn *c, int64_t deadline, int64_t now)
-{
-	struct tcp_info info;
-	socklen_t len = sizeof info;
-	if (getsockopt(c->fd, IPPROTO_TCP, TCP_INFO, &info, &len) != 0) {
-		return false;
-	}
-	return now - (int64_t)info.tcpi_last_data_recv * MS_NS + LAST_DATA_SLACK_NS <= deadline;
-}
-
 // A deadline that waits on the exporter while it is paused: the client's
 // whole request is in but unread, or its answer or refusal is not all sent.
-// Past its deadline a request is whole only if it was by then: an expired
-// deadline is final, however late the loop wakes up to look.
-static bool waits_on_exporter(const struct conn *c, int64_t now)
+static bool waits_on_exporter(const struct conn *c)
 {
-	if (c->state == CONN_SENDING || c->state == CONN_REFUSING) {
-		return true;
-	}
-	if (c->state != CONN_READING || !request_whole_unread(c)) {
-		return false;
-	}
-	return now < c->deadline_ns || last_data_by(c, c->deadline_ns, now);
+	return c->state == CONN_SENDING || c->state == CONN_REFUSING ||
+	       (c->state == CONN_READING && request_whole_unread(c));
 }
 
 // Ends each connection whose time is up. During a CPU pause, those whose
@@ -631,7 +611,7 @@ static void expire(int64_t now, bool paused)
 		if (c->state == CONN_FREE || c->state == CONN_WAITING || now < c->deadline_ns) {
 			continue;
 		}
-		if (paused && waits_on_exporter(c, now)) {
+		if (paused && waits_on_exporter(c)) {
 			continue;
 		}
 		if (c->state == CONN_READING) {
@@ -821,11 +801,11 @@ static struct timespec timeout_of(int64_t until, int64_t now)
 
 // The earliest time a pause must wake for: a deadline or a drain check
 // that does not wait on the exporter, or the pause's end.
-static int64_t next_pause_wake_ns(int64_t until, int64_t now)
+static int64_t next_pause_wake_ns(int64_t until)
 {
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		const struct conn *c = &S.conns[k];
-		if (c->state == CONN_FREE || c->state == CONN_WAITING || waits_on_exporter(c, now)) {
+		if (c->state == CONN_FREE || c->state == CONN_WAITING || waits_on_exporter(c)) {
 			continue;
 		}
 		until = sooner(until, c->deadline_ns);
@@ -845,7 +825,7 @@ static void pause_turn(int64_t until, bool began, int64_t now)
 		++S.counts.cpu_pauses;
 	}
 	expire(now, true);
-	struct timespec ts = timeout_of(next_pause_wake_ns(until, now), now);
+	struct timespec ts = timeout_of(next_pause_wake_ns(until), now);
 	(void)ppoll(NULL, 0, &ts, S.wake_mask);
 }
 
@@ -857,7 +837,7 @@ static void resume(int64_t now)
 	S.counts.cpu_paused_ns += paused;
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
-		if (c->state != CONN_FREE && c->state != CONN_WAITING && waits_on_exporter(c, now)) {
+		if (c->state != CONN_FREE && c->state != CONN_WAITING && waits_on_exporter(c)) {
 			c->deadline_ns += paused;
 		}
 	}

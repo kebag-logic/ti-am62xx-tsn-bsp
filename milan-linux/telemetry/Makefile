@@ -23,8 +23,8 @@ TM_VERSION ?= $(shell cat ../../VERSION 2>/dev/null || echo unknown)
 
 WARN := -Wall -Wextra -Werror
 OWN_CFLAGS = -std=gnu11 $(WARN) -I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"$(TM_VERSION)"'
-TEST_CFLAGS = -std=gnu11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-omit-frame-pointer \
-	-I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"test"'
+TEST_CFLAGS = -std=gnu11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	-fno-omit-frame-pointer -I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"test"'
 
 SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_budget.c tm_daemons.c tm_gptp.c tm_limit.c tm_listen.c tm_log.c \
 	tm_media.c tm_net.c tm_pace.c tm_page.c tm_read.c tm_request.c tm_self.c tm_server.c tm_snap.c tm_streams.c \

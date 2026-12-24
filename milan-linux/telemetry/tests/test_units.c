@@ -228,6 +228,15 @@ static void test_large_charges(void)
 	tm_pace_spend(&p, S_NS(1), UINT64_MAX);
 	CHECK(tm_pace_allowed(&p, S_NS(1)) == 0);
 	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == INT64_MAX - TM_CPU_BURST_NS);
+	// at the limit: INT64_MAX / 10^9 whole seconds fit, and with them a rest
+	// that stays under INT64_MAX; one more ns of rest is held at INT64_MAX
+	const uint64_t whole = (uint64_t)(INT64_MAX / S_NS(1)) * TM_CPU_NS_PER_S;
+	CHECK(tm_pace_ns(&p, whole) == INT64_MAX / S_NS(1) * S_NS(1));
+	CHECK(tm_pace_ns(&p, whole + 17095516) == INT64_MAX - 7);      // 854,775,800 ns of rest
+	CHECK(tm_pace_ns(&p, whole + TM_CPU_NS_PER_S - 1) == INT64_MAX);
+	// near the clock's end the room is the burst, with no sum past INT64_MAX
+	tm_pace_init(&p, TM_CPU_NS_PER_S, TM_CPU_BURST_NS);
+	CHECK(tm_pace_allowed(&p, INT64_MAX - S_NS(1)) == (uint64_t)TM_CPU_BURST_NS * TM_CPU_NS_PER_S / S_NS(1));
 }
 
 static enum tm_request parse(const char *text, const char *token)

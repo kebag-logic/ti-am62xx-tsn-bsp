@@ -95,9 +95,11 @@ That arithmetic is in `tm_budget.c`, apart from the loop, so `test_units` checks
                new connections                       wait in the kernel's backlog; their 2 s start when taken
 ```
 
-During a pause, and at its end, the loop peeks at a reading client's queued bytes, bounded, together with what it read already. A whole request waits for the resume; a fragment is closed at its 2 s.
+During a pause, and at its end, the loop peeks at a reading client's queued bytes, bounded, together with what it read already.
 
-Past its 2 s, a request is whole only if its last bytes came by then, as the kernel's `TCP_INFO` tells. An expired deadline stays final when the loop wakes up late.
+A request whole when the loop looks waits for the resume and is served, even after a late look: telemetry served late does no harm. A fragment is closed at its 2 s, or at the first look after them.
+
+Bytes after a whole request never undo it: the parse ends at the first request's end.
 
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
 

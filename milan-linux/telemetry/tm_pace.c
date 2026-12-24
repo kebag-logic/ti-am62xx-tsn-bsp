@@ -25,7 +25,9 @@ static int64_t later(int64_t a, int64_t b)
 
 uint64_t tm_pace_allowed(const struct tm_pace *p, int64_t now_ns)
 {
-	int64_t room = now_ns + p->burst_ns - later(p->due_ns, now_ns);
+	// what is left of the burst: the due's lead over now taken from it, as
+	// now + burst could pass INT64_MAX
+	int64_t room = p->burst_ns - (later(p->due_ns, now_ns) - now_ns);
 	return room <= 0 ? 0u : (uint64_t)room * p->per_s / NS_PER_S;
 }
 
@@ -38,10 +40,12 @@ int64_t tm_pace_ns(const struct tm_pace *p, uint64_t units)
 {
 	uint64_t seconds = units / p->per_s;
 	uint64_t rest = units % p->per_s;
-	if (seconds >= (uint64_t)INT64_MAX / NS_PER_S) {
+	if (seconds > (uint64_t)INT64_MAX / NS_PER_S) {
 		return INT64_MAX;
 	}
-	return (int64_t)(seconds * NS_PER_S + (rest * NS_PER_S + p->per_s - 1u) / p->per_s);
+	// under INT64_MAX / 10^9 + 1 seconds: no wrap in 64 bits unsigned
+	uint64_t ns = seconds * NS_PER_S + (rest * NS_PER_S + p->per_s - 1u) / p->per_s;
+	return ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)ns;
 }
 
 void tm_pace_spend(struct tm_pace *p, int64_t now_ns, uint64_t units)
