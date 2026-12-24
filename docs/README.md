@@ -2,7 +2,7 @@
 
 **Level: Entry**
 
-The guides come in three reading levels: pick the one for your job today. Every Entry page names its level under its title; other pages follow as they are rewritten.
+The guides come in three reading levels: pick the one for your job today. Entry and Medium pages name their level under the title; Developer pages follow when rewritten.
 
 ```mermaid
 flowchart TD
@@ -40,13 +40,18 @@ You have a board and want sound. No BSP build is needed. On Linux, the PC's USB 
 
 ## Medium: change one setting
 
-You change a setting on a working board and can undo it.
+You change a setting on a working board and can undo it. Start at [Change one setting](medium/README.md): it saves a baseline first.
 
 | Page | Change |
 |---|---|
+| [Settings files](medium/settings.md) | a value in `local.env`, and which file wins |
 | [Owner provisioning](owner-provisioning.md) | identity, SSH keys, network and hostname on `/data` |
+| [Channel routing](medium/routing.md) | which PC channel goes to which stream channel |
 | [USB audio names](usb-names.md) | rename a USB channel |
-| [The AVB stream-port loopback](avb-loopback.md) | return a received pair to the network |
+| [The AVB stream-port loopback](avb-loopback.md) | return a received channel to the network |
+| [SK headphone jack](medium/sk-jack.md) | play a stream on the SK's jack, or send its microphone |
+| [Latency](medium/latency.md) | the USB request depth, 8 or 6 |
+| [USB network](medium/usb-network.md) | the USB link's addresses |
 | [USB network on Windows: RNDIS](integrator/usb-rndis.md) | switch the USB network function for a Windows PC without NCM |
 | [Live numbers](manager/live-numbers.md) | read the board's health numbers |
 | [Milan counters](manager/milan-counters.md) | read the network counters |
@@ -75,6 +80,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `TARGET` | another ssh host alias for the board, in a command that names it directly |
 | `ETH0_ADDRESS` | the board's address on Ethernet, as your router's DHCP list shows it |
 | `USB0_ADDRESS` | the board's address on the USB gadget network link usb0 |
+| `PREFIX` | the prefix length of that address's IPv4 subnet, such as `24` |
 | `KERNEL_DIR` | a Linux tree with the BSP's kernel patches applied |
 | `FLEXPTP_DIR` | a clone of the flexPTP fork that holds the pinned revision |
 | `USB_SERIAL` | the board's USB serial number, as `host/linux/check.sh` prints it |

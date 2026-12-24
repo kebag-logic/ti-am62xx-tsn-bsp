@@ -18,14 +18,14 @@ flowchart LR
     Cap[Ethernet Cap rev B] --- PB2
     Cap -->|Ethernet cable| Net[Switch or peer]
     PC -->|USB-C data cable: power, audio, network| PB2
-    Serial[3.3 V USB-serial adapter, optional] ---|ground and P1.30 first; P1.32 only after boot| PB2
+    Serial[3.3 V USB-serial adapter, optional] ---|ground while off; TX and a pulled-up RX only once the boot is good| PB2
 ```
 
 *PB2 connections. The cap sits on the PB2 headers.*
 
 Check the cap's orientation before you seat it. Unsure, or the cap does not slide on without force? Stop: a cap on the wrong pins can damage both boards.
 
-Seat the cap, insert the card and plug in the Ethernet cable. Wire the serial adapter now if you use one, as below. Plug USB-C in last.
+Seat the cap, insert the card and plug in the Ethernet cable. Using a serial adapter? Read its part below before you wire anything. Plug USB-C in last.
 
 > **To be verified on hardware:** a drawing of the cap on the PB2 rev A1 with pin 1 marked, the power a PC port must supply, and the LEDs.
 
@@ -35,16 +35,32 @@ Seat the cap, insert the card and plug in the Ethernet cable. Wire the serial ad
 
 BeagleBoard's [PB2 expansion header page](https://docs.beagleboard.org/boards/pocketbeagle-2/04-expansion.html) gives this warning and the pin tables.
 
+So connect only ground while the board is off. A confirmed passive RX may also stay on from power-on.
+
 | Adapter wire | PB2 pin | When |
 |---|---|---|
-| Ground | P1.15 or P1.16, ground | before power |
-| RX, its input | P1.30, the board's console output (UART0 TX) | before power |
-| TX, its output | P1.32, the board's console input (UART0 RX) | only after the boot log has started; remove it before `poweroff` or unplugging |
+| Ground | P1.15 or P1.16, ground | while the board is off, before USB-C; keep it on until the board is off again |
+| RX, its input | P1.30, the board's console output (UART0 TX) | a passive RX: at any time; a pulled-up RX: only once this boot is marked good |
+| TX, its output | P1.32, the board's console input (UART0 RX) | only once this boot is marked good, and only while you type |
 | Power (VCC) | none | never connect it |
 
-Ground and RX alone show the whole boot log. Connect TX only to type at the console. Use a 3.3 V adapter, never a 5 V one.
+Treat every adapter's RX as pulled up to 3.3 V, a voltage on P1.30, unless its maker says it is passive.
 
-> **To be verified on hardware:** whether P1.15 and P1.16 are still reachable with the cap seated.
+Use a 3.3 V adapter, never a 5 V one.
+
+Until a boot is marked good, the board can restart on its own. The watchdog restarts a boot that fails its checks, even while USB and the console work ([Recover](recover.md#unhealthy-boot)).
+
+So connect TX or a pulled-up RX only after one of these: a passive RX shows this boot's `bootgood: slot A healthy:` or `bootgood: slot B healthy:` line, or `cat /run/bootgood` prints `good` over SSH.
+
+A line with `not healthy` means: leave TX and any pulled-up RX off.
+
+Without either, log in over Ethernet instead, on a network with DHCP for that time. You see the console from the moment you connect RX, not the early boot log.
+
+Take TX and a pulled-up RX off before any change that can restart the board: `reboot`, `poweroff`, an update, or a setting applied by a reboot.
+
+Give that command over SSH, not on the console. Keep ground on until the board is off.
+
+> **To be verified on hardware:** P1.15 and P1.16 with the cap seated, and adapters with a passive RX ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
 
 ### SK
 
@@ -113,7 +129,7 @@ The login is `root`, password `root`. Change it at once (step 4). Pick the way t
 |---|---|
 | Ethernet on a network with a DHCP server, such as a home router | Ethernet |
 | Linux PC, any network or none | USB |
-| Windows PC and no DHCP server, for example a direct cable to the peer | serial console |
+| Windows PC and no DHCP server, for example a direct cable to the peer | an SK: its serial console; a PB2: a network with DHCP for that time, or the serial console once its boot is good |
 
 **Ethernet.** The board asks for an address by DHCP on `eth0`. Find the new address in your router's list of DHCP clients, then on the **PC**:
 
@@ -156,7 +172,9 @@ Host bosphorus
 
 Over USB, put the USB address in place of `ETH0_ADDRESS`, and write its `%` as `%%` in this file.
 
-With no network at all, use the serial console to log in. To copy files to the board, connect its Ethernet to a private network with DHCP for that time.
+With no network at all, use the serial console to log in: on a PB2 only as [the serial adapter part](#the-serial-adapter-optional) allows.
+
+To copy files to the board, connect its Ethernet to a private network with DHCP for that time.
 
 ## 4. Change the password
 

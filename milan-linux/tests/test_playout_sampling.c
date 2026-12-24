@@ -84,14 +84,15 @@ static int exercise(bool plant)
 	struct gptp_time clk = {.phc_fd = -1};
 	struct playout p = {.cfg = {.channels = 1, .queue_ns = 20000000, .clk = &clk, .snk = &sink},
 			    .ring_frames = 8192};
-	p.ring = calloc(p.ring_frames, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	current = &p;
 	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
 	printf("sampling plant=%d: placements=%llu jumps=%llu frames=%llu\n", plant, (unsigned long long)rep.placements,
 	       (unsigned long long)rep.jumps, (unsigned long long)rep.frames);
-	free(p.ring);
+	playout_free(&p);
 	printf("starts=%u\n", starts);
 	return plant ? starts < 2 : starts != 1 || rep.frames < 20000;
 }

@@ -374,14 +374,8 @@ static void run(const char *what, void (*ev)(void), bool listen, bool diag)
 	P.cfg.post_ns = IN_FLIGHT + QUEUE;
 	P.cfg.guard_frames = playout_guard(&P.cfg);
 	P.ring_frames = PLAYOUT_MIN_RING;
-	P.ring = calloc((size_t)P.ring_frames * CH, sizeof(int32_t));
-	if (diag) {
-		P.diag_tags = calloc((size_t)P.ring_frames * MILAN_MEDIA_MAX_AAF, sizeof *P.diag_tags);
-		for (unsigned i = 0; i < P.ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
-			atomic_init(&P.diag_tags[i], INT64_MIN);
-		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
-			playout_diag_bind(&P, i);
-	}
+	if (playout_alloc(&P) != 0)
+		abort();
 	before = at_start = calls_now();
 	tick_idle = !listen;
 	if (listen)
@@ -389,10 +383,7 @@ static void run(const char *what, void (*ev)(void), bool listen, bool diag)
 	tick_demand = atomic_load(&P.demand);
 	events = ev;
 	playout_main(&P);
-	free(P.ring);
-	free(P.diag_tags);
-	P.ring = NULL;
-	P.diag_tags = NULL;
+	playout_free(&P);
 }
 
 // The host's timeline around slot k: the last slot of the run of good tags
@@ -959,10 +950,13 @@ static void ev_demand(void)
 				playout_want(&P, -1);
 				playout_want(&P, 1);
 			}
-			// the new stream's first PDU, over frames the old one wrote
-			s_cell = feed_f - 4 * PDU;
+			// the new stream's first PDUs before the stop is handled: over
+			// frames the old one committed, trimmed (#151); past them, credited
 			for (unsigned j = 0; j < PDU * CH; ++j)
 				s[j] = 0x2d2d2d2d;
+			s_credit = playout_write_path(&P, 0, feed_f - 4 * PDU, routes, CH, CH, s, PDU);
+			expect(s_credit == 0, "the new stream's PDU over the old one's frames: %ld frames, not 0", s_credit);
+			s_cell = feed_f + 4 * PDU;
 			s_credit = playout_write_path(&P, 0, s_cell, routes, CH, CH, s, PDU);
 			expect(s_credit == PDU, "the new stream's PDU: %ld frames, not full credit", s_credit);
 			s_step = 1;
@@ -1198,7 +1192,7 @@ int main(void)
 	       "call");
 
 	demand(5, "B5 cells written before a stop are kept until the placement clears them");
-	demand(1, "B2 a rebind between ticks: one stop, one placement, the new stream's early PDU credited and cleared");
+	demand(1, "B2 a rebind between ticks: one stop, one placement, the new stream's early PDU trimmed over the old one's frames, else credited and cleared");
 	demand(2, "B2 two rebinds between ticks: handled once");
 	demand(3, "B2 a completed blip during the hold: placed at its tick");
 	demand(4, "B2 2 -> 1 -> 2: no stop");

@@ -77,7 +77,11 @@ backup_card() {  # backup_card CARD FILE: copy the whole card into a new FILE, w
 }
 ```
 
-Shut the board down with `poweroff` on the **board**, wait a few seconds, and unplug its power. Put the card in the PC's reader and find its name as for flashing.
+Shut the board down with `poweroff` on the **board**, wait a few seconds, and unplug its power.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)). Put the card in the PC's reader and find its name as for flashing.
 
 ```bash
 backup_card /dev/sdX card-backup-1.img
@@ -122,7 +126,11 @@ If `scp` stops with a message about `sftp-server`, run it again with `scp -O`. W
 
 ## 4. Check and install
 
-On the **board**, paste this block. It defines one command and runs nothing yet:
+On the **board**, over SSH or on the SK's J15 console, paste this block.
+
+Its install ends in a reboot: on a PB2, no TX or pulled-up RX may be on the header ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
+It defines one command and runs nothing yet:
 
 ```sh
 install_bundle() {  # install_bundle BUILD: check the bundle of that build, then install the same file
@@ -197,7 +205,7 @@ rm "$d/bosphorus-X.Y.Z.raucb" "$d/bosphorus-X.Y.Z.raucb.sha256" && rmdir "$d"
 |---|---|
 | A wrong or broken file | `install_bundle` prints `STOP`; nothing changed |
 | An install error | the board stays on the running slot; the spare may be half written |
-| The new slot is unhealthy, or gives no verdict | 150 s after boot the watchdog checks the verdict. While the old slot has attempts left, it saves evidence for up to 20 s and restarts; the board then falls back. See [Recover](../entry/recover.md) |
+| The new slot is unhealthy, or gives no verdict | 150 s after the watchdog starts, it checks the verdict. While the old slot has attempts left, it saves evidence for up to 20 s and restarts; the boot order may try the new slot again before it falls back. See [Recover](../entry/recover.md) |
 | The new slot is `uncommitted`, or the other slot has no attempts left | the board stays up, even if the failing slot still has attempts; see [Recover](../entry/recover.md) |
 | The new slot works but you want the old one | see [Recover: go back by choice](../entry/recover.md#go-back-by-choice) |
 | A second update | it overwrites the spare slot, and with it the old release you could fall back to |
