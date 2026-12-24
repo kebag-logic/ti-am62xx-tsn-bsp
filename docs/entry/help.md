@@ -8,7 +8,7 @@ Start from what you see, and run the least disruptive check first. Do not reboot
 
 ```mermaid
 flowchart LR
-    Boot{Board boots} -->|No| Console[Serial console and card]
+    Boot{Board boots} -->|No| Console["Serial console: PB2 passive RX only; card"]
     Boot -->|Yes| USB{PC sees the sound card}
     USB -->|No| Cable[Data cable and USB port]
     USB -->|Yes| Seen{Controller lists both devices}
@@ -22,7 +22,7 @@ flowchart LR
 
 | Symptom | Check first | Then |
 |---|---|---|
-| The board does not boot | the serial console shows a `BOOTCHOOSER:` line | [Recover: no slot starts](recover.md#no-slot-starts) |
+| The board does not boot | the serial console shows a `BOOTCHOOSER:` line; on a PB2 watch it only through a passive RX | [Recover: no slot starts](recover.md#no-slot-starts) |
 | `/run/bootgood` says `unhealthy` | `cat /run/bootgood.why` | [Recover: unhealthy boot](recover.md#unhealthy-boot) |
 | The PC sees no sound card | another USB-C cable: it must carry data | a USB port on the PC itself, not a hub |
 | The PC sees no network adapter | [Windows PC](../windows-hosts.md#2-check-the-network-adapter) or [Linux PC](../linux-hosts.md#check-the-usb-link-now) | Windows 10: switch to RNDIS |

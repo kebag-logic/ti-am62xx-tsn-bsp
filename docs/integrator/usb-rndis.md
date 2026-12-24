@@ -66,7 +66,7 @@ net_keep() {  # net_keep: keep usb-net.env as it is; the next net_set saves a ne
 }
 ```
 
-Then select RNDIS, and reboot only after `SET OK`:
+Then select RNDIS, and reboot only after `SET OK`. On a PB2 logged in over Ethernet, no TX or pulled-up RX may be on the header ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 net_set rndis && reboot

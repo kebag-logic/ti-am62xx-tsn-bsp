@@ -83,7 +83,7 @@ Power: a PB2's USB cable is also its power. Plug it into the laptop from the sta
 
 To take it out, run `poweroff` on the board first and wait a few seconds, as [Windows PC](../windows-hosts.md#cached-descriptors) does. An SK keeps its own supply on J11.
 
-Have the serial console or the card repair ready: a gadget that fails at boot also keeps Ethernet down ([Select RNDIS](../integrator/usb-rndis.md#select-rndis)).
+Have an SK's J15 console or the card repair ready: a gadget that fails at boot also keeps Ethernet down ([Select RNDIS](../integrator/usb-rndis.md#select-rndis)). A PB2 has only the card ([why](../medium/settings.md#no-network-left)).
 
 1. Select RNDIS on the board with `net_set rndis && reboot`, logged in over ssh on Ethernet, as [Select RNDIS](../integrator/usb-rndis.md#select-rndis) shows.
 
@@ -294,7 +294,7 @@ Have the serial console or the card repair ready: a gadget that fails at boot al
 
    Between the two reads, the sent packets of `qdisc pfifo 511:`, the ATDECC band, must grow, with `dropped 0`. Those of `qdisc pfifo 512:`, the bulk band, must grow too. Stop the server with Ctrl+C afterwards.
 
-10. Back to NCM, on the board, in a new login: paste the commands of [Select RNDIS](../integrator/usb-rndis.md#select-rndis) again, then:
+10. Back to NCM, on the board, in a new ssh login: paste the commands of [Select RNDIS](../integrator/usb-rndis.md#select-rndis) again, then:
 
     ```sh
     net_undo && reboot

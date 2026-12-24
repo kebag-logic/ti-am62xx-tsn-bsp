@@ -9,7 +9,7 @@ flowchart LR
     USB[One USB cable] --> Sound[Sound card: playback and recording]
     USB --> NCM{Network adapter}
     NCM -->|Works| App[Controller program]
-    NCM -->|No driver on Windows 10| Access[Log in over Ethernet or serial]
+    NCM -->|No driver on Windows 10| Access[Log in over Ethernet, or an SK's console]
     Access --> RNDIS[Switch the board to RNDIS, reboot it]
     RNDIS --> Check[Find the Remote NDIS adapter] --> App
 ```
@@ -56,7 +56,9 @@ A device under **Other devices** without a driver may mean old cached descriptor
 
 RNDIS is an older USB network function that Windows 10 also has. You switch the board to it over a link that is not USB.
 
-First log in over Ethernet or the serial console ([First boot](entry/first-boot.md#3-log-in)). Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
+First log in over Ethernet, or on the SK's J15 console ([First boot](entry/first-boot.md#3-log-in)). On a PB2, use Ethernet: the switch reboots the board ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
+Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
 
 The switch reboots the board, which stops sound: stop playback first. After the reboot, find the new "Remote NDIS" adapter as above, and select it in the controller.
 

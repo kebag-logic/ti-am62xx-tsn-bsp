@@ -119,7 +119,9 @@ Then restart the board as below. The interface comes back as `bosphorus`.
 
 ### Restart, do not unplug
 
-Stop playback first: the restart stops sound. On the **board**, then on the **PC**:
+Stop playback first: the restart stops sound.
+
+On the **board**, over SSH or on the SK's J15 console, then on the **PC**. On a PB2, no TX or pulled-up RX may be on the header ([why](entry/first-boot.md#the-serial-adapter-optional)):
 
 ```sh
 reboot

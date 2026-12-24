@@ -103,7 +103,9 @@ flowchart LR
 
 First check that the spare is the slot you noted as working before the update. No install may have written to it since. If unsure, restore a saved card.
 
-RAUC can mark the other slot active, so that the next boot starts it. On the **board**:
+RAUC can mark the other slot active, so that the next boot starts it.
+
+On the **board**, over SSH or on the SK's J15 console; on a PB2, no TX or pulled-up RX on the header ([why](first-boot.md#the-serial-adapter-optional)):
 
 ```sh
 rauc status mark-active other && reboot
@@ -142,7 +144,7 @@ Without a copy, flash the older release's image: that starts a fresh `/data` and
 
 Watch the serial console ([First boot](first-boot.md#3-log-in)). The boot loader prints a `BOOTCHOOSER:` line naming the slot it boots and the attempts left.
 
-On a PB2, watch only through a confirmed passive RX, never with TX on: the board restarts during this ([First boot](first-boot.md#the-serial-adapter-optional)).
+On a PB2, watch only through a confirmed passive RX, never with TX or a pulled-up RX on: the board restarts during this ([First boot](first-boot.md#the-serial-adapter-optional)).
 
 When both slots have spent their attempts, the boot loader gives each 3 again and restarts. A board that never reaches that line has a boot loader problem.
 

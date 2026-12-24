@@ -36,7 +36,9 @@ Pick a private subnet that no other network of the PC or the board uses.
 
 First note what `usb0` has now, on the **board**: `ip -br addr show usb0`. The undo must give that back.
 
-Then set the address in `local.env` with its prefix length, using `env_set` from [Settings files](settings.md#change-one-value). Reboot only after `SET OK`:
+Then set the address in `local.env` with its prefix length, using `env_set` from [Settings files](settings.md#change-one-value). Reboot only after `SET OK`. Run it over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_set TDM8_USB0_IP=USB0_ADDRESS/PREFIX && reboot
@@ -78,7 +80,9 @@ Once the retests pass and you keep the address, run `env_keep` ([Keep a change](
 
 ## Undo
 
-On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first.
+On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first. Run it over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_undo && reboot

@@ -122,7 +122,11 @@ If `scp` stops with a message about `sftp-server`, run it again with `scp -O`. W
 
 ## 4. Check and install
 
-On the **board**, paste this block. It defines one command and runs nothing yet:
+On the **board**, over SSH or on the SK's J15 console, paste this block.
+
+Its install ends in a reboot: on a PB2, no TX or pulled-up RX may be on the header ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
+It defines one command and runs nothing yet:
 
 ```sh
 install_bundle() {  # install_bundle BUILD: check the bundle of that build, then install the same file

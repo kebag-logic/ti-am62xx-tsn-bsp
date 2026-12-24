@@ -4,7 +4,9 @@
 
 Four sequences broke the stack before 3.96.39. Each recipe replays one on a bench board.
 
-Run them from the serial console or USB network. Both stay up while `eth0` restarts.
+Run them over the USB network, or on the SK's J15 console. Both stay up while `eth0` restarts.
+
+On a PB2, the step below reboots the board: disconnect TX and any pulled-up RX before it, and keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ## Before you start
 

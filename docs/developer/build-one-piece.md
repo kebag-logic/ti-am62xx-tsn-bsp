@@ -97,6 +97,8 @@ After a build that stopped, or a change to any of these files, run `dev-kernel` 
 
 Boot selection and loader environment stay unchanged. A reboot alone need not select the spare. Use an existing bench boot selection procedure with console recovery available.
 
+On a PB2 that console is a passive RX only: no TX or pulled-up RX through a restart ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
 From the original slot run `make rollback-slot BOARD=pb2 HOST=target` or substitute `sk`. Restore before staging again.
 
 `rollback-slot` restores the saved files on the spare slot only. It never changes the boot order and cannot bring back an earlier release.

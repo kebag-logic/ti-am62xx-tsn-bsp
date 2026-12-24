@@ -37,7 +37,11 @@ The identity comes from a number burned into the processor, its eFuse MAC identi
 | `AVB_JOURNAL` | a file on `/data` named `journal-soc-`, the device ID and `.bin` | the controller journal: names, maps, bindings |
 | `TDM8_USB0_IP` | empty | an IPv4 address on `usb0` ([USB network](medium/usb-network.md)) |
 
-To override `TDM8_SERIAL`, `AVB_JOURNAL` or `TDM8_USB0_IP`, set it with `env_set` from [Settings files](medium/settings.md#change-one-value), and reboot only after `SET OK`. Values may hold letters, digits and `_ . / : + -` only.
+To override `TDM8_SERIAL`, `AVB_JOURNAL` or `TDM8_USB0_IP`, set it with `env_set` from [Settings files](medium/settings.md#change-one-value), and reboot only after `SET OK`.
+
+Reboot as that page says: over SSH, or on the SK's J15 console, never with driven leads on a PB2.
+
+Values may hold letters, digits and `_ . / : + -` only.
 
 The two USB MACs are not changed at this level. A wrong one can stop the USB link and, with it, Ethernet; `env_set` refuses them.
 
@@ -64,7 +68,7 @@ A name of the form `journal-`, hex digits, `.bin` takes the model's own journal 
 
 A new path starts from defaults; a path to an existing journal loads that journal's settings.
 
-Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then `env_undo && reboot`. Run the same checks after the reboot.
+Undo: in a new login, over SSH or on the SK's J15 console, paste the [Settings commands](medium/settings.md#change-one-value) again, then `env_undo && reboot`. Run the same checks after the reboot.
 
 If `/data` cannot be written, the board still runs with the derived identity, and its SSH host keys last until the next boot only.
 

@@ -142,7 +142,9 @@ The `ios` USB profile keeps 32 × 32 on PB2 or SK. It marks the first two channe
 
 The [gadget builder](../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh) sets both. Other computers were validated without the profile, so set it only for an iPhone or iPad.
 
-Paste the `env_set` helper from [Change a setting](medium/settings.md#change-one-value) on the board's console or over SSH, then:
+Paste the `env_set` helper from [Change a setting](medium/settings.md#change-one-value), then run the line below. Run both over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_set TDM8_USB_PROFILE=ios && reboot
@@ -165,6 +167,6 @@ Retest playback and recording on the iPhone or iPad, then on your other computer
 
 To keep the profile, run `env_keep` ([Keep a change](medium/settings.md#keep-a-change)).
 
-Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then run `env_undo && reboot`. The first line then prints `0`.
+Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then run `env_undo && reboot`, the same way. The first line then prints `0`.
 
 > **To be verified on hardware:** the profile on a current iPhone and iPad, and that a computer already paired sees no change ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).

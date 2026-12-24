@@ -64,7 +64,11 @@ The slot's default files hold a comment above each value. Read it before you set
 
 `PB2_CPU_KHZ` picks the fixed CPU speed in kHz, `1250000` by default, on both boards. Its boot script reads only plain digits: a quoted value is ignored. `env_set` below writes digits without quotes.
 
-A speed the kernel does not offer takes the highest one, and says so at boot. On the **board**, list the speeds it offers, then set one of them:
+A speed the kernel does not offer takes the highest one, and says so at boot.
+
+On the **board**, list the speeds it offers, then set one of them. Run both over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 cat /sys/devices/system/cpu/cpufreq/policy*/scaling_available_frequencies
@@ -152,7 +156,11 @@ Any `STOP` leaves `local.env` as it was, unless the message says otherwise: fix 
 
 Each boot creates `local.env` when it is missing. `STOP: ... is missing` means `/data` could not be written at the last boot. Check `grep ' /data ' /proc/mounts` before changing anything.
 
-Reboot only after `SET OK`. Then check the setting live, as the page for that setting says, and retest.
+Reboot only after `SET OK`. Reboot over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you reboot. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
+Then check the setting live, as the page for that setting says, and retest.
 
 ### Keep a change
 
@@ -189,7 +197,9 @@ On a PB2, take TX and RX off, keep ground on, and unplug USB-C. Then [fix the ca
 
 ## Undo
 
-On the **board**, over SSH, or on an SK's console. A new login has none of the commands: paste the block of [Change one value](#change-one-value) again first.
+On the **board**. A new login has none of the commands: paste the block of [Change one value](#change-one-value) again first. Run it over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_undo && reboot

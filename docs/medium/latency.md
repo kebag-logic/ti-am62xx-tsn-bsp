@@ -65,7 +65,9 @@ tdm8-uac2.sh status | grep 'req_number'
 
 The `usb_in_missed` line must be there: without it, the kernel does not count, and only the recording can judge. `uac2.req_number = 8` is the depth in use.
 
-Then set 6. On the **board**, with `env_set` from [Settings files](settings.md#change-one-value):
+Then set 6. On the **board**, with `env_set` from [Settings files](settings.md#change-one-value). Run it over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_set TDM8_REQ_NUMBER=6 && reboot
@@ -89,7 +91,9 @@ To keep 6 after a clean run, run `env_keep` ([Keep a change](settings.md#keep-a-
 
 ## Undo
 
-On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first.
+On the **board**. A new login has none of the commands: paste the block of [Change one value](settings.md#change-one-value) again first. Run it over SSH, or on the SK's J15 console.
+
+On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ```sh
 env_undo && reboot
