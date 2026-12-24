@@ -25,7 +25,7 @@ import release_guard  # noqa: E402
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
 COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/check_image_files.py')
+          'tools/check_image_files.py', 'tools/public_receipt.py', 'tools/check_privacy.py')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -176,6 +176,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(state[name]['index']['sparse_checkout'])
             self.assertGreater(state[name]['index']['entries'], 0)
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
+        # the loaders as the check found them, by board and pinned name, for the receipt
+        loaders = json.loads((out / 'kl-release-loaders.json').read_text())
+        self.assertEqual(loaders, {board: {'folder': str(folder), 'files': {
+            name: hashlib.sha256(f'{board} {name}'.encode()).hexdigest() for name in LOADER_FILES}}
+            for board, folder in (('pb2', self.pb2_loaders), ('sk', self.sk_loaders))})
 
     def test_a_release_needs_the_sk_loaders(self):
         # a release publishes the SK card (docs/start-here.md): without its loaders, nothing is built
@@ -256,7 +261,8 @@ class ReleaseTests(unittest.TestCase):
         outputs = [p for p in self.outputs() if p.name != 'buildroot-used']
         self.assertEqual(len(outputs), 2)
         for out in outputs:
-            self.assertEqual(sorted(p.name for p in out.iterdir()), ['.config', 'host', 'kl-release-checkouts.json'])
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             ['.config', 'host', 'kl-release-checkouts.json', 'kl-release-loaders.json'])
 
     def test_a_release_root_inside_a_checkout(self):
         self.refused('is inside the BSP checkout', 0, f'KL_RELEASE_ROOT={self.bsp}/out')
@@ -383,6 +389,18 @@ class SameValues(unittest.TestCase):
         text = (ROOT / 'tools/release.sh').read_text()
         fixed = ' '.join(f'{k}={v}' for k, v in release_guard.FIXED.items())
         self.assertIn(f'export {fixed}\n', text)
+
+    def test_the_container_recipe_mounts_and_passes_both_boards_loaders(self):
+        # a release stops without SK_LOADERS, and a folder the container does not mount looks empty in it
+        recipes = {'docs/build/container.md': ('"LOADER_DIR SK_LOADER_DIR"', 'SK_LOADERS=SK_LOADER_DIR'),
+                   'tools/in-container.sh': ('"/abs/pb2-loaders /abs/sk-loaders"', 'SK_LOADERS=/abs/sk-loaders')}
+        for path, (mounts, passed) in recipes.items():
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                command = text[text.index('CONTAINER_MOUNTS='):text.index('make release')]
+                self.assertIn(f'CONTAINER_MOUNTS={mounts}', command)
+                line = text[text.index('make release'):].split('\n', 1)[0]
+                self.assertIn(passed, line)
 
     def test_the_makefile_passes_the_inputs(self):
         text = (ROOT / 'Makefile').read_text()

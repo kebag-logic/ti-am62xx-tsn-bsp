@@ -19,11 +19,13 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_image_files  # noqa: E402  (the dashboard guard, beside this file)
+import release_guard  # noqa: E402  (make release's checks: the loader pins)
 # The tools the release recipe takes from PATH: the kernel's, the slot archive's, the cards'.
 HOST_TOOLS = {
     "aarch64-linux-gnu-gcc": ["--version"],
@@ -105,26 +107,27 @@ def raucb_payload_sha256(path):
     return sha256(path, size - 8 - signature)
 
 
+def unreadable(error):
+    sys.exit(f"build-receipt: {error.filename}: {error.strerror}: the folder must be read in full")
+
+
 def images(folder, version):
     """{relative path: sha256} of this version's outputs under folder, work folders aside."""
     folder = Path(folder)
+    refuse_link(folder, folder)
     found = {}
-
-    def unreadable(error):
-        sys.exit(f"build-receipt: {error.filename}: {error.strerror}: the release folder must be read in full")
-
     for top, folders, files in os.walk(folder, onerror=unreadable):
         relative_top = Path(top).relative_to(folder)
+        # every link, before any is set aside: a work folder's link may point at the cards, the receipt's at any
+        # file, which writing the receipt would overwrite
+        for name in folders + files:
+            refuse_link(Path(top) / name, relative_top / name)
         # work folders, and the upload that tools/publication.py stages from this receipt
         folders[:] = sorted(f for f in folders if not f.startswith(("work-", "upload-")))
-        for name in folders:
-            refuse_link(Path(top) / name, relative_top / name)      # its files would be left out unread
         for name in sorted(files):
             path, relative = Path(top) / name, relative_top / name
-            if version in str(relative) and not name.startswith("receipt-"):
-                refuse_link(path, relative)
-                if path.is_file():
-                    found[str(relative)] = sha256(path)
+            if version in str(relative) and not name.startswith("receipt-") and path.is_file():
+                found[str(relative)] = sha256(path)
     return dict(sorted(found.items()))
 
 
@@ -148,12 +151,36 @@ def loader_names(folders):
 
 
 def loaders(folders):
+    """{folder name/file: sha256} of every file in a developer build's loader folders, each read in full."""
     found = {}
     for name, folder in loader_names(folders).items():
-        for path in sorted(folder.rglob("*")):
-            if path.is_file():
-                found[f"{name}/{path.relative_to(folder)}"] = sha256(path)
-    return found
+        for top, _, files in os.walk(folder, onerror=unreadable):
+            for file in files:
+                path = Path(top) / file
+                if path.is_file():
+                    found[f"{name}/{path.relative_to(folder)}"] = sha256(path)
+    return dict(sorted(found.items()))
+
+
+def release_loaders(output, folders):
+    """{board/file: sha256} of a release's loaders: each file its board's pin list names, read by that name again
+    now the build is over, and the same as make release's check found it before the build. Nothing else of the
+    folders is read, so a stray file is never recorded, and a folder that cannot be listed loses none."""
+    checked = release_file(output, "kl-release-loaders.json")
+    if sorted(str(Path(f).resolve()) for f in folders) != sorted(board["folder"] for board in checked.values()):
+        sys.exit("build-receipt: LOADERS are not the loader folders make release checked")
+    found = {}
+    for board, seen in sorted(checked.items()):
+        try:
+            now = release_guard.board_loaders(board, seen["folder"])
+        except release_guard.Refused as e:
+            sys.exit(f"build-receipt: {e}")
+        names = seen["files"].keys() | now.keys()
+        changed = sorted(name for name in names if seen["files"].get(name) != now.get(name))
+        if changed:
+            sys.exit(f"build-receipt: changed since make release checked them: {board} {', '.join(changed)}")
+        found.update({f"{board}/{name}": digest for name, digest in now.items()})
+    return dict(sorted(found.items()))
 
 
 def checkout(folder):
@@ -168,7 +195,7 @@ def checkout(folder):
     return checked("git", "rev-parse", "HEAD", cwd=folder)
 
 
-def inputs(br_src, loader_folders):
+def inputs(br_src, loader_folders, release_output=None):
     kernel = checkout(ROOT / "linux")
     # The kernel script clones the tag in KVER into an empty linux/.
     tags = kernel and checked("git", "tag", "--points-at", "HEAD", cwd=ROOT / "linux").split()
@@ -176,7 +203,7 @@ def inputs(br_src, loader_folders):
         "buildroot_tree": checkout(br_src),
         "kernel_tree": kernel,
         "kernel_tag": " ".join(sorted(tags)) if tags else None,
-        "loaders": loaders(loader_folders),
+        "loaders": release_loaders(release_output, loader_folders) if release_output else loaders(loader_folders),
     }
 
 
@@ -196,14 +223,22 @@ def host(stamp):
     }
 
 
-def release(output):
-    """make release's own output folder, and the checkouts as its check found them before the build."""
-    checkouts = Path(output) / "kl-release-checkouts.json"
+def release_file(output, name):
+    """A file tools/release.sh wrote into its output folder before the build: what its checks found."""
+    path = Path(output) / name
     try:
-        state = json.loads(checkouts.read_text())
+        return json.loads(path.read_text())
     except (OSError, ValueError) as e:
-        sys.exit(f"build-receipt: {checkouts}: {e}")
-    return {"output_dir": str(Path(output).resolve()), "checkouts": state}
+        sys.exit(f"build-receipt: {path}: {e}")
+
+
+def release(output):
+    """make release's own output folder, the checkouts and the loader folders as its checks found them before the
+    build. These name the host's folders: the published receipt leaves them out (tools/public_receipt.py)."""
+    loaders_checked = release_file(output, "kl-release-loaders.json")
+    loader_folders = {board: entry["folder"] for board, entry in loaders_checked.items()}
+    return {"output_dir": str(Path(output).resolve()), "checkouts": release_file(output, "kl-release-checkouts.json"),
+            "loader_folders": loader_folders}
 
 
 def dashboard_check(images_dir, hashes, br_host):
@@ -244,7 +279,7 @@ def receipt(version, images_dir, br_src, br_host, loader_folders, release_output
             "source_date_epoch": stamp,
         },
         "host": host(stamp),
-        "inputs": inputs(br_src, loader_folders),
+        "inputs": inputs(br_src, loader_folders, release_output),
         "tools": tool_versions(br_host),
         "images": hashes,
         "dashboard_check": guard,
@@ -268,9 +303,19 @@ def main(argv=None):
         parser.error(f"no images folder {args.images}")
     content = receipt(args.version, args.images, args.br_src, args.br_host, args.loaders, args.release_output)
     target = args.images / f"receipt-{args.version}.json"
-    target.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n")
+    write_receipt(target, json.dumps(content, indent=2, sort_keys=True) + "\n")
     print(target)
     return 0
+
+
+def write_receipt(target, text):
+    """Write the receipt to a new file beside target, then put it in target's place: never through a link at
+    target, and never half written."""
+    refuse_link(target, target.name)
+    with tempfile.NamedTemporaryFile("w", dir=target.parent, prefix=".receipt-", delete=False) as out:
+        out.write(text)
+    os.chmod(out.name, 0o644)
+    os.replace(out.name, target)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,8 @@ import tarfile
 import tempfile
 import zipfile
 
+import public_receipt
+
 USAGE = """usage:
   check_image_files.py final [--tools DIR] FILE...      files as they ship: cards, bundles, archives, anything
   check_image_files.py tree TARGET_DIR                  a Buildroot target, before it is packed
@@ -854,17 +856,8 @@ def sha256(path):
     return digest.hexdigest()
 
 
-# What a release publishes (docs/start-here.md), by its published name, and where under the images folder the
-# build writes it. A published name is matched to its own source: the bytes of one checked asset under another
-# name, or under no published name, are never shipped.
-PUBLICATION = {'bosphorus-{v}.raucb': 'bosphorus-{v}.raucb',
-               'sdcard-{v}.img.xz': 'sd/sdcard-{v}.img.xz',
-               'sdcard-sk-am62b-p1-{v}.img.xz': 'sk/sdcard-sk-am62b-p1-{v}.img.xz'}
-
-
-def publication(version):
-    """{published name: its path under the images folder} for one version."""
-    return {name.format(v=version): source.format(v=version) for name, source in PUBLICATION.items()}
+# What a release publishes, and the receipt it publishes, are public_receipt's: PUBLICATION, publication().
+PUBLICATION, publication = public_receipt.PUBLICATION, public_receipt.publication
 
 
 def checksum_line(digest, name):
@@ -872,32 +865,34 @@ def checksum_line(digest, name):
     return f'{digest}  {name}\n'
 
 
-def upload_digests(version, checked, receipt_digest):
-    """{name: sha256} of every file the upload must hold: each asset as the receipt checked it, its .sha256, and the
-    receipt. None for an asset the receipt never checked."""
-    digests = {f'receipt-{version}.json': receipt_digest}
-    for name, source in publication(version).items():
-        digest = checked.get(source)
+def upload_digests(version, assets, published_receipt):
+    """{name: sha256} of every file the upload must hold: each asset as the receipt checked it, its .sha256, and
+    the published receipt."""
+    digests = {f'receipt-{version}.json': hashlib.sha256(published_receipt).hexdigest()}
+    for name, digest in assets.items():
         digests[name] = digest
-        digests[f'{name}.sha256'] = digest and hashlib.sha256(checksum_line(digest, name).encode()).hexdigest()
+        digests[f'{name}.sha256'] = hashlib.sha256(checksum_line(digest, name).encode()).hexdigest()
     return digests
 
 
 def shipped_findings(receipt, folder):
-    """The upload folder must be the publication set, whole and alone: a missing, extra, renamed or changed file is
-    a finding, and so is an asset the receipt never checked."""
+    """The upload folder must be the publication set, whole and alone, beside the receipt derived from the build
+    receipt: a missing, extra, renamed or changed file is a finding, and so is an asset the receipt never checked
+    or a receipt that cannot be published."""
+    for path in (receipt, folder):
+        if os.path.islink(path):
+            yield f'{path}: a symbolic link: the upload and its receipt are read where they are, not through one'
+            return
     with open(receipt, 'rb') as stream:
         raw = stream.read()
-    content = json.loads(raw)
-    version = content.get('bsp', {}).get('version')
-    if not version:
-        yield f'{receipt}: names no version'
+    try:
+        content = json.loads(raw)
+        published = public_receipt.derive(content)
+        version, assets = public_receipt.assets(content)
+    except (ValueError, public_receipt.Malformed) as error:
+        yield f'{receipt}: {error}'
         return
-    checked = content.get('dashboard_check', {}).get('checked', {})
-    for name, source in publication(version).items():
-        if source not in checked:
-            yield f'{receipt}: checked no {source}, so {name} cannot be shipped'
-    wanted = upload_digests(version, checked, hashlib.sha256(raw).hexdigest())
+    wanted = upload_digests(version, assets, published)
     present = {entry.name: entry for entry in os.scandir(folder)}
     for name in sorted(present.keys() - wanted.keys()):
         yield f'{name}: not in the publication set of {version}'
@@ -907,7 +902,7 @@ def shipped_findings(receipt, folder):
             yield f'{name}: missing: the publication set of {version} holds it'
         elif not entry.is_file(follow_symlinks=False):
             yield f'{name}: not a regular file'
-        elif digest is not None and sha256(entry.path) != digest:
+        elif sha256(entry.path) != digest:
             yield f'{name}: not the bytes the receipt checked'
 
 

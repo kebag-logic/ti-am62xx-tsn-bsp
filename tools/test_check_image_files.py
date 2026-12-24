@@ -33,6 +33,7 @@ HOOK = 'board/common/check-image-files.sh'
 DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import check_image_files  # noqa: E402
+import check_privacy  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location('build_receipt', ROOT / 'tools/build-receipt.py')
 build_receipt = importlib.util.module_from_spec(SPEC)
@@ -814,13 +815,40 @@ class ReceiptTests(Folder):
         # a link names other bytes than its own: the receipt would record a card nobody checked under its name
         card = self.put('images/sk/sdcard-sk-am62b-p1-4.1.0.img', b'card')
         # a folder's link, versioned or not, hides its files from the walk
-        for link in ('images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz', 'images/sk-4.1.0', 'images/cards'):
+        # and so does a link the walk would leave out: a work or upload folder's, the receipt's own, any file's
+        unrelated = self.put('scratch/notes.txt', b'kept')
+        links = {'images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz': card, 'images/sk-4.1.0': card.parent,
+                 'images/cards': card.parent, 'images/work-4.1.0': card.parent, 'images/upload-4.1.0': card.parent,
+                 'images/receipt-4.1.0.json': unrelated, 'images/notes.txt': unrelated}
+        for link, target in links.items():
             with self.subTest(link=link):
-                (self.tmp / link).symlink_to(card if link.endswith('.xz') else card.parent)
+                (self.tmp / link).symlink_to(target)
                 with self.assertRaises(SystemExit) as stop:
                     build_receipt.images(self.tmp / 'images', '4.1.0')
                 self.assertIn('is a symbolic link', str(stop.exception))
                 (self.tmp / link).unlink()
+
+    def test_a_linked_images_folder_stops_the_receipt(self):
+        self.put('real/bosphorus-4.1.0.raucb', b'bundle')
+        (self.tmp / 'images').symlink_to(self.tmp / 'real')
+        with self.assertRaises(SystemExit) as stop:
+            build_receipt.images(self.tmp / 'images', '4.1.0')
+        self.assertIn('is a symbolic link', str(stop.exception))
+
+    def test_the_receipt_replaces_a_file_never_writes_through_a_link(self):
+        unrelated = self.put('scratch/notes.txt', b'kept')
+        target = self.tmp / 'images/receipt-4.1.0.json'
+        target.parent.mkdir()
+        target.symlink_to(unrelated)
+        with self.assertRaises(SystemExit) as stop:
+            build_receipt.write_receipt(target, '{}\n')
+        self.assertIn('is a symbolic link', str(stop.exception))
+        self.assertEqual(unrelated.read_bytes(), b'kept')
+        target.unlink()
+        build_receipt.write_receipt(target, '{"a": 1}\n')
+        build_receipt.write_receipt(target, '{"a": 2}\n')
+        self.assertEqual(target.read_text(), '{"a": 2}\n')
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ['receipt-4.1.0.json'])
 
     def test_the_receipt_leaves_out_the_upload_folder(self):
         self.put('images/bosphorus-4.1.0.raucb', b'bundle')
@@ -833,6 +861,31 @@ class ReceiptTests(Folder):
 # where the build writes each published asset, under the images folder
 SOURCES = {'bosphorus-4.1.0.raucb': 'bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz': 'sd/sdcard-4.1.0.img.xz',
            'sdcard-sk-am62b-p1-4.1.0.img.xz': 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'}
+# a build host's own folder, split so that this file holds no such path
+HOST_FOLDER = '/ho|me/someone/work'.replace('|', '')
+# the parts a published receipt holds, and no other
+PUBLIC_PARTS = {'assets', 'bsp', 'dashboard_check', 'host', 'inputs', 'raucb_payloads', 'release', 'tools'}
+
+
+def build_receipt_of(checked):
+    """A build receipt as make release writes it, with the host's own paths in the parts that stay on the host."""
+    loaders = {f'{board}/{name}': hashlib.sha256(f'{board} {name}'.encode()).hexdigest()
+               for board in ('pb2', 'sk') for name in ('tiboot3.bin', 'tispl.bin', 'u-boot.img')}
+    return {
+        'release': {'output_dir': f'{HOST_FOLDER}/release/buildroot-x',
+                    'checkouts': {'bsp': {'path': f'{HOST_FOLDER}/bsp', 'head': 'a' * 40, 'status': []}},
+                    'loaders': {'pb2': {'folder': f'{HOST_FOLDER}/pb2'}, 'sk': {'folder': f'{HOST_FOLDER}/sk'}}},
+        'bsp': {'version': '4.1.0', 'commit': 'a' * 40, 'changes': [], 'source_date_epoch': 1767225600},
+        'host': {'container': 'localhost/bsp-build:0123456789ab', 'utc_offset': '+0000',
+                 'programs': {'rsh': None, 'xauth': '/usr/bin/xauth', 'passwd': '/usr/bin/passwd'}},
+        'inputs': {'buildroot_tree': 'b' * 40, 'kernel_tree': 'c' * 40, 'kernel_tag': 'v7.3', 'loaders': loaders},
+        'tools': {'host': {'gcc': 'gcc (GCC) 14.2.0', 'xz': 'xz (XZ Utils) 5.6.4'},
+                  'buildroot': {'rauc': 'rauc 1.13', 'genimage': 'genimage 18'}},
+        'images': {**checked, 'sd/sdcard-4.1.0.img': hashlib.sha256(b'raw card').hexdigest()},
+        'dashboard_check': {'tool': 'tools/check_image_files.py final', 'read': 'read 2 xz, 9 names, 1 MiB',
+                            'checked': dict(checked)},
+        'raucb_payloads': {'bosphorus-4.1.0.raucb': hashlib.sha256(b'payload').hexdigest()},
+    }
 
 
 class PublicationTests(Folder):
@@ -843,24 +896,42 @@ class PublicationTests(Folder):
             data = f'{name} as built'.encode()
             self.put(f'images/{source}', data)
             checked[source] = hashlib.sha256(data).hexdigest()
-        self.receipt = self.put('images/receipt-4.1.0.json', json.dumps(
-            {'bsp': {'version': '4.1.0'}, 'dashboard_check': {'checked': checked}}).encode())
+        self.content = build_receipt_of(checked)
+        self.receipt = self.put('images/receipt-4.1.0.json', json.dumps(self.content).encode())
         self.upload = self.tmp / 'upload'
 
-    def stage(self):
-        """The upload as a publisher would make it by hand: each asset, its .sha256, the receipt."""
-        self.upload.mkdir()
-        for name, source in SOURCES.items():
-            data = (self.tmp / 'images' / source).read_bytes()
-            (self.upload / name).write_bytes(data)
-            (self.upload / f'{name}.sha256').write_text(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
-        shutil.copy(self.receipt, self.upload)
+    def publish(self, receipt=None, images=None, upload=None):
+        return subprocess.run([sys.executable, str(PUBLISH), receipt or self.receipt, images or self.tmp / 'images',
+                               upload or self.upload], capture_output=True, text=True)
 
-    def assertRefused(self, *words):
-        rc, out = run('shipped', self.receipt, self.upload)
+    def stage(self):
+        """The upload as make publication stages it, each file then a copy of its own, not a link to the build's."""
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for path in self.upload.iterdir():
+            data = path.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+
+    def rewrite(self, change):
+        """The build receipt, changed by change(content)."""
+        content = json.loads(self.receipt.read_text())
+        change(content)
+        self.receipt.write_text(json.dumps(content))
+
+    def assertRefused(self, *words, receipt=None, upload=None):
+        rc, out = run('shipped', receipt or self.receipt, upload or self.upload)
         self.assertEqual(rc, 1, out)
         for word in words:
             self.assertIn(word, out)
+
+    def assertNotStaged(self, *words, **where):
+        done = self.publish(**where)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertFalse(os.path.lexists(where.get('upload', self.upload)))
 
     def test_the_whole_set_passes(self):
         self.stage()
@@ -915,15 +986,106 @@ class PublicationTests(Folder):
 
     def test_an_asset_the_receipt_never_checked_fails(self):
         # the SK card's .xz was made after the receipt: it names the raw card only
-        content = json.loads(self.receipt.read_text())
-        del content['dashboard_check']['checked']['sk/sdcard-sk-am62b-p1-4.1.0.img.xz']
-        self.receipt.write_text(json.dumps(content))
         self.stage()
+        self.rewrite(lambda c: c['dashboard_check']['checked'].pop('sk/sdcard-sk-am62b-p1-4.1.0.img.xz'))
         self.assertRefused('checked no sk/sdcard-sk-am62b-p1-4.1.0.img.xz')
+        shutil.rmtree(self.upload)
+        self.assertNotStaged('checked no sk/sdcard-sk-am62b-p1-4.1.0.img.xz')
+
+    def test_a_digest_that_is_null_or_no_sha256_fails_both_steps(self):
+        # a null once skipped both comparisons: the SK card's bytes, and its .sha256, went unchecked
+        self.stage()
+        source = 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'
+        for value in (None, 'unrelated text', 'A' * 64, 'a' * 63, 12, {'sha256': 'a' * 64}):
+            with self.subTest(value=value):
+                self.rewrite(lambda c: c['dashboard_check']['checked'].__setitem__(source, value))
+                self.assertRefused(f'dashboard_check.checked {source}: not a sha256')
+                self.assertNotStaged('not a sha256', upload=self.tmp / 'upload-again')
+
+    def test_a_receipt_of_another_shape_stages_nothing_and_says_why(self):
+        self.stage()
+        for part, value in (('bsp', 'x'), ('bsp', []), ('dashboard_check', None), ('host', {'programs': 1})):
+            with self.subTest(part=part, value=value):
+                self.receipt.write_text(json.dumps({**self.content, part: value}))
+                self.assertNotStaged('cannot stage it', upload=self.tmp / 'upload-again')
+                self.assertRefused(f'{self.receipt}:')
+
+    def test_an_error_nobody_foresaw_still_removes_the_folder(self):
+        import publication
+        with mock.patch.object(check_image_files, 'shipped_findings', side_effect=AttributeError('unforeseen')), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(AttributeError):
+            publication.main([str(self.receipt), str(self.tmp / 'images'), str(self.upload)])
+        self.assertFalse(self.upload.exists())
+
+    def test_the_published_receipt_holds_no_fact_of_the_build_host(self):
+        # the build receipt keeps the host's paths; the upload's is its public part, by an allowlist
+        self.stage()
+        text = (self.upload / 'receipt-4.1.0.json').read_text()
+        published = json.loads(text)
+        self.assertEqual(set(published), PUBLIC_PARTS)
+        self.assertNotIn(HOST_FOLDER.split('/')[2], text)
+        self.assertNotIn('output_dir', text)
+        lines = ((f'receipt:{n}', line) for n, line in enumerate(text.splitlines(), 1))
+        self.assertEqual(list(check_privacy.findings(lines, check_privacy.load_words())), [])
+        self.assertEqual(published['assets'], {name: self.content['dashboard_check']['checked'][source]
+                                               for name, source in SOURCES.items()})
+        self.assertEqual(published['inputs']['loaders'], self.content['inputs']['loaders'])
+        self.assertEqual(published['raucb_payloads'],
+                         {'bosphorus-4.1.0.raucb': hashlib.sha256(b'payload').hexdigest()})
+        self.assertTrue(published['release'])
+        self.assertTrue(published['bsp']['clean'])
+
+    def test_the_published_receipt_is_the_same_bytes_each_time(self):
+        self.stage()
+        again = self.tmp / 'upload-again'
+        self.assertEqual(self.publish(upload=again).returncode, 0)
+        self.assertEqual((again / 'receipt-4.1.0.json').read_bytes(), (self.upload / 'receipt-4.1.0.json').read_bytes())
+
+    def test_the_build_receipt_itself_is_never_shipped(self):
+        self.stage()
+        shutil.copy(self.receipt, self.upload / 'receipt-4.1.0.json')
+        self.assertRefused('receipt-4.1.0.json: not the bytes the receipt checked')
+
+    def test_a_receipt_that_would_publish_a_private_fact_stages_nothing(self):
+        cases = {'a home path in a tool line': lambda c: c['tools']['host'].__setitem__('gcc', f'{HOST_FOLDER}/gcc 14'),
+                 'a scratch path as the container': lambda c: c['host'].__setitem__(
+                     'container', '/da|ta-2/someone/'.replace('|', '') + 'image'),
+                 'a program outside the release PATH': lambda c: c['host']['programs'].__setitem__(
+                     'xauth', '/opt/x11/xauth'),
+                 'a loader named by its folder': lambda c: c['inputs']['loaders'].__setitem__(
+                     'someones-loaders/tiboot3.bin', 'f' * 64)}
+        for case, change in cases.items():
+            with self.subTest(case=case):
+                kept = self.receipt.read_text()
+                self.rewrite(change)
+                self.assertNotStaged('cannot stage it')
+                self.receipt.write_text(kept)
+
+    def test_links_are_refused_when_staging_and_shipping(self):
+        # a link names other bytes than the ones read through it, at the next look
+        card = self.tmp / 'images/sd/sdcard-4.1.0.img.xz'
+        elsewhere = self.put('elsewhere/sdcard-4.1.0.img.xz', card.read_bytes())
+        card.unlink()
+        card.symlink_to(elsewhere)
+        self.assertNotStaged('symbolic link')
+        card.unlink()
+        card.write_bytes(elsewhere.read_bytes())
+        (self.tmp / 'images/sk').rename(self.tmp / 'sk-real')
+        (self.tmp / 'images/sk').symlink_to(self.tmp / 'sk-real')
+        self.assertNotStaged('symbolic link')
+        (self.tmp / 'images/sk').unlink()
+        (self.tmp / 'sk-real').rename(self.tmp / 'images/sk')
+        linked_receipt = self.tmp / 'linked-receipt.json'
+        linked_receipt.symlink_to(self.receipt)
+        self.assertNotStaged('symbolic link', receipt=linked_receipt)
+        self.stage()
+        linked_upload = self.tmp / 'linked-upload'
+        linked_upload.symlink_to(self.upload)
+        self.assertRefused('symbolic link', upload=linked_upload)
+        self.assertRefused('symbolic link', receipt=linked_receipt)
 
     def test_staging_makes_the_whole_set(self):
-        done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images', self.upload],
-                              capture_output=True, text=True)
+        done = self.publish()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(sorted(p.name for p in self.upload.iterdir()),
                          sorted([*SOURCES, *(f'{n}.sha256' for n in SOURCES), 'receipt-4.1.0.json']))
@@ -937,16 +1099,12 @@ class PublicationTests(Folder):
                 card = self.tmp / 'images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz'
                 kept = card.read_bytes()
                 card.unlink() if broken == 'missing' else card.write_bytes(kept + b'x')
-                done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images',
-                                       self.upload], capture_output=True, text=True)
-                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                self.assertFalse(self.upload.exists())
+                self.assertNotStaged()
                 card.write_bytes(kept)
 
     def test_staging_never_reuses_an_upload_folder(self):
         self.upload.mkdir()
-        done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images', self.upload],
-                              capture_output=True, text=True)
+        done = self.publish()
         self.assertEqual(done.returncode, 1)
         self.assertIn('already exists', done.stderr)
         self.assertTrue(self.upload.is_dir())
