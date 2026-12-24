@@ -584,11 +584,12 @@ class Scan:
             at = max(at, end)
 
     def fat_files(self, where, path, offset, depth):
-        """A FAT file system: every name (mdir), every file (mcopy to stdout)."""
+        """A FAT file system: every name (mdir), every file (mcopy to stdout). -a lists hidden and system
+        entries too: without it mdir leaves them out, and nothing would read them."""
         image = f'{path}@@{offset}'
         # no user's or host's mtools configuration, and no geometry complaint about an image file
         env = dict(os.environ, MTOOLS_SKIP_CHECK='1', MTOOLSRC='/dev/null')
-        with Program(self, [self.tool('mdir'), '-/', '-b', '-i', image, '::'], env=env) as listing:
+        with Program(self, [self.tool('mdir'), '-/', '-b', '-a', '-i', image, '::'], env=env) as listing:
             names = [line for line in listing.lines() if line.strip()]
         for name in names:
             if not name.startswith('::/'):

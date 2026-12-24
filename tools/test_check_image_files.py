@@ -152,16 +152,20 @@ class Folder(unittest.TestCase):
                        check=True, capture_output=True)
         return image
 
-    def fat(self, name, files, size_kb=4096):
+    def fat(self, name, files, size_kb=4096, attributes=None):
+        """A FAT image holding files; attributes maps a member or folder to mattrib's flags, such as '+h'."""
         image = self.tmp / name
         subprocess.run(['mkfs.vfat', '-C', str(image), str(size_kb)], check=True, capture_output=True)
         env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
         for member, data in files.items():
-            source = self.put(f'fat-src/{member}', data)
             folder = os.path.dirname(member)
             if folder:
                 subprocess.run(['mmd', '-D', 's', '-i', str(image), f'::/{folder}'], capture_output=True, env=env)
-            subprocess.run(['mcopy', '-i', str(image), str(source), f'::/{member}'], check=True, env=env)
+            if not member.endswith('/'):    # a name ending in '/' is an empty folder
+                source = self.put(f'fat-src/{member}', data)
+                subprocess.run(['mcopy', '-o', '-i', str(image), str(source), f'::/{member}'], check=True, env=env)
+        for member, flags in (attributes or {}).items():
+            subprocess.run(['mattrib', '-i', str(image), *flags.split(), f'::/{member}'], check=True, env=env)
         return image
 
     def card(self, name, boot, root, gap=b'', after=b''):
@@ -370,6 +374,57 @@ class CardTests(Folder):
         boot = self.fat('dirty.vfat', {'tiboot3.bin': b'r5', 'nginx': b'x'})
         self.card('card.img', boot, self.root)
         self.assertFails('card.img', 'card.img!p1!nginx: names nginx')
+
+    # Round 3: mdir without -a lists neither hidden nor system entries, and nothing reads what it does not list
+    HIDDEN = {'hidden file': ({'tiboot3.bin': b'r5', 'nginx': b'x'}, {'nginx': '+h'}, 'p1!nginx: names nginx'),
+              'system file': ({'tiboot3.bin': b'r5', 'nginx': b'x'}, {'nginx': '+s'}, 'p1!nginx: names nginx'),
+              'hidden folder': ({'tiboot3.bin': b'r5', 'grafana/': None}, {'grafana': '+h'}, 'p1!grafana'),
+              'build in a hidden file': ({'tiboot3.bin': b'r5', 'uEnv.txt': binary(GRAFANA)}, {'uEnv.txt': '+h'},
+                                         'p1!uEnv.txt: holds github.com/grafana/grafana')}
+
+    def hidden_cards(self, case):
+        """The card of case, raw and as .xz."""
+        files, attributes, _ = self.HIDDEN[case]
+        tag = case.replace(' ', '-')
+        card = self.card(f'{tag}.img', self.fat(f'{tag}.vfat', files, attributes=attributes), self.root)
+        packed = self.put(f'{tag}.img.xz', lzma.compress(card.read_bytes(), preset=0))
+        return card, packed
+
+    def test_hidden_and_system_entries_on_the_boot_partition(self):
+        for case, (_, _, finding) in self.HIDDEN.items():
+            for card in self.hidden_cards(case):
+                with self.subTest(case=case, card=card.name):
+                    self.assertFails(card.name, f'{card.name}!{finding}')
+
+    def test_a_producer_removes_a_card_with_a_hidden_entry(self):
+        env = {k: v for k, v in os.environ.items() if k != 'BR_HOST'}
+        for case in self.HIDDEN:
+            with self.subTest(case=case):
+                cards = self.hidden_cards(case)
+                done = subprocess.run(['sh', str(FINAL), *map(str, cards)], capture_output=True, text=True, env=env)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                for card in cards:
+                    self.assertFalse(card.exists(), card.name)
+
+    def test_no_receipt_for_a_card_with_a_hidden_entry(self):
+        for case in self.HIDDEN:
+            with self.subTest(case=case):
+                images = self.tmp / case.replace(' ', '-') / 'images'
+                for card in self.hidden_cards(case):
+                    images.mkdir(parents=True, exist_ok=True)
+                    card.rename(images / f'sdcard-4.1.0{"".join(card.suffixes[1:])}')
+                hashes = build_receipt.images(images, '4.1.0')
+                self.assertEqual(len(hashes), 2, hashes)
+                with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+                    build_receipt.dashboard_check(images, hashes, self.tmp)
+                self.assertIn('no receipt written', str(stop.exception))
+
+    def test_a_clean_hidden_file_is_listed_read_and_passes(self):
+        plain = self.card('plain.img', self.fat('plain.vfat', {'tiboot3.bin': b'r5', 'uEnv.txt': b'k=v'}), self.root)
+        hidden = self.card('hidden.img', self.fat('hidden.vfat', {'tiboot3.bin': b'r5', 'uEnv.txt': b'k=v'},
+                                                  attributes={'uEnv.txt': '+h +s'}), self.root)
+        names = [re.search(r'(\d+) names', self.assertPasses(card.name))[1] for card in (plain, hidden)]
+        self.assertEqual(names[0], names[1], 'the hidden file was not listed')
 
     def test_a_renamed_build_as_boot_scr(self):
         boot = self.fat('dirty.vfat', {'boot.scr': binary(GRAFANA)})
