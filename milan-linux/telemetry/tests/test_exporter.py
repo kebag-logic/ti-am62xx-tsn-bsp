@@ -625,7 +625,7 @@ class ExporterTest(unittest.TestCase):
         abandon(d.port)
         t0 = time.monotonic()
         self.assertEqual(get(d.port)[0], 200)
-        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertLess(time.monotonic() - t0, 0.8)     # a slot held to its deadline: 1 s at least
         time.sleep(1.1)
         self.assertGreaterEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="gone"), 1)
 
@@ -657,11 +657,12 @@ class ExporterTest(unittest.TestCase):
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         slow.connect(("127.0.0.1", d.port))
         slow.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-        time.sleep(0.5)                                 # past its paced time: draining
+        # draining: the daemon has shut its side, FIN_WAIT1 (04) or FIN_WAIT2 (05)
+        wait_until(lambda: held(d).get(port_of(slow), Held("", 0)).state in ("04", "05"), "the answer draining")
         slow.close()                                    # unread data: an RST
         t0 = time.monotonic()
         self.assertEqual(get(d.port)[0], 200)
-        self.assertLess(time.monotonic() - t0, 0.3)
+        self.assertLess(time.monotonic() - t0, 0.8)     # a drain to its deadline: 1 s at least
         _, _, body = get(d.port)
         self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 1)
         self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
@@ -743,7 +744,8 @@ class ExporterTest(unittest.TestCase):
         length = int(re.search(rb"Content-Length: (\d+)", head).group(1))
         self.assertEqual((head.split()[1], len(body)), (b"200", length))
         self.assertLess(len(cut), len(whole), "the first answer is cut where its send failed")
-        self.assertLess(elapsed, 1.5, "the queued request waited for something else to wake the daemon")
+        # without its wake-up, the queued request waits for the 5 s look at usb0
+        self.assertLess(elapsed, 3.0, "the queued request waited for something else to wake the daemon")
         _, _, page = get(d.port)
         self.assertEqual(sample(page, "milan_exporter_rejected_total", reason="gone"), 1)
 
@@ -808,7 +810,7 @@ class ExporterTest(unittest.TestCase):
         late.close()
         silent.close()
         self.assertGreater(closed, 1.8)
-        self.assertLess(closed, 2.6)
+        self.assertLess(closed, 5.0)                    # its 2 s, not the pause's 22
         # a pause costs nothing: one that looked at the budget on each wake-up spent what each sleep earned
         self.assertLess(cpu, 0.03, f"{cpu:.3f} s of CPU in 3 s of a pause")
         rc, err = d.stop()                              # SIGTERM ends a pause at once
@@ -819,12 +821,17 @@ class ExporterTest(unittest.TestCase):
         request sent during the pause, are both served whole once it ends."""
         d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
         reading = socket.create_connection(("127.0.0.1", d.port), timeout=10)
-        time.sleep(0.2)                                 # taken, its 2 s running
-        sending = socket.create_connection(("127.0.0.1", d.port), timeout=10)
-        sending.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-        time.sleep(0.02)                                # its answer is paced over about 130 ms
+        wait_until(lambda: port_of(reading) in held(d), "taken, its 2 s running")
+        sending = socket.socket()
+        sending.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)       # all of it only once read
+        sending.settimeout(10)
+        sending.connect(("127.0.0.1", d.port))
+        sending.sendall(REQUEST)
+        sending.recv(1, socket.MSG_PEEK)                # its answer begun
         t0 = time.monotonic()
         self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        # still sending: the daemon has not shut its side (01, ESTABLISHED)
+        self.assertEqual(held(d)[port_of(sending)].state, "01", "the answer ended before the pause")
         reading.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
         answers = [read_to_end(sending), read_to_end(reading)]
         elapsed = time.monotonic() - t0
