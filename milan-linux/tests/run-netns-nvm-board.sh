@@ -51,6 +51,9 @@
 # usage: run-netns-nvm-board.sh <build dir> [write_us] [sync_us] [clusters]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
