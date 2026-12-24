@@ -168,10 +168,29 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(findings(with_expr(expr)), "")
 
     def test_up_is_the_one_series_of_prometheus_a_query_may_read(self):
-        self.assertEqual(findings(with_expr('up{job="milan-board", board=~"$board"}')), "")
+        up = 'up{job="milan-board", board=~"$board"}'
+        self.assertEqual(findings(with_expr(f"{up} or 0 * max_over_time({up}[$__range])")), "")
         for name in ("scrape_samples_scraped", "scrape_duration_seconds"):
             with self.subTest(name=name):
                 self.assertIn(f"{name} is not a family", findings(with_expr(f'{name}{{board=~"$board"}}')))
+
+    def test_up_keeps_the_boards_that_stopped_answering(self):
+        # up of a board gone from the network ends with its target; over the time range it is still there, as 0
+        bare = 'max by (board) (up{job="milan-board", board=~"$board"})'
+        kept = bare + ' or max by (board) (0 * max_over_time(up{job="milan-board", board=~"$board"}[$__range]))'
+        self.assertIn("a board that stops answering loses its row", findings(with_expr(bare)))
+        self.assertEqual(findings(with_expr(kept)), "")
+
+    def test_the_overview_shows_a_gone_board_as_down(self):
+        dashboard = json.loads((HERE / "overview.json").read_text())
+        boards = next(panel for panel in dashboard["panels"] if panel.get("title") == "Boards")
+        reporting = [target["expr"] for target in boards["targets"] if re.search(r"\bup\{", target["expr"])]
+        self.assertEqual(len(reporting), 1)
+        self.assertEqual(findings(with_expr(reporting[0])), "")
+        column = next(override for override in boards["fieldConfig"]["overrides"]
+                      if override["matcher"] == {"id": "byName", "options": "reporting"})
+        mappings = next(prop["value"] for prop in column["properties"] if prop["id"] == "mappings")
+        self.assertEqual(mappings[0]["options"]["0"], {"text": "down or gone", "color": "red"})
 
     def test_a_family_the_page_does_not_declare_is_never_exempt(self):
         self.assertIn("milan_media_mode_info is not a family",

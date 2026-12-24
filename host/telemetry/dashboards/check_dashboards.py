@@ -43,6 +43,9 @@ TAG = "milan-board"
 # knows a scrape failed, so the Overview's reporting column needs it; every other query reads the page.
 PROMETHEUS = {"up"}
 PROMETHEUS_LABELS = {"board", "instance", "job"}
+# up ends with the target of a board gone from the network; over the time range it was there, so a query of up
+# also reads max_over_time(up[$__range]), and the board keeps its row, shown as 0.
+UP_OVER_THE_RANGE = re.compile(r"max_over_time\(\s*up\s*\{[^}]*\}\s*\[\$__range\]\s*\)")
 # Panels that show one value now: their queries are instant, so a board whose series ended shows nothing, not the
 # last value of the time range.
 CURRENT_VALUE = {"stat", "gauge", "bargauge"}
@@ -237,6 +240,9 @@ def check_expr(where, expr, families):
         for name in selector_names(where, selector, findings):
             findings += check_family(where, name, selector.matchers, families)
             labels |= families.get(name, PROMETHEUS_LABELS if name in PROMETHEUS else set())
+    if any(selector.name == "up" for selector in parsed.selectors) and not UP_OVER_THE_RANGE.search(expr):
+        findings.append(f"{where}: reads up but not max_over_time(up[$__range]), so a board that stops answering "
+                        "loses its row instead of showing 0")
     for label in sorted((parsed.grouped | parsed.used) - labels - parsed.made - {"__name__"}):
         if labels:
             findings.append(f"{where}: groups or reads by {label}, which none of its families has")
