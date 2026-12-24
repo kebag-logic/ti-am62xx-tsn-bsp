@@ -948,6 +948,34 @@ class ExporterTest(unittest.TestCase):
         rc, err = d.stop()                              # SIGTERM ends a pause at once
         self.assertEqual(rc, 0, err)
 
+    def test_a_half_sent_request_keeps_its_own_deadline_during_a_cpu_pause(self):
+        """Only a whole request waits on the exporter during a CPU pause (#153). A client that sent part of one, as
+        a silent one, is closed 2 s after it was taken, not at the pause's end; one that sent all of it is served
+        whole once the pause ends."""
+        d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
+        half = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        whole = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        wait_until(lambda: taken(d, half) and taken(d, whole), "both taken, their 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        half.sendall(b"GET /met")
+        whole.sendall(REQUEST)
+        wait_until(lambda: unread(d, half) == 8 and unread(d, whole) == len(REQUEST), "both sent, unread: paused")
+        self.assertEqual(read_to_end(half), b"", "closed with nothing said")
+        half_closed = time.monotonic() - opened
+        answer = read_to_end(whole)
+        served = time.monotonic() - opened
+        half.close()
+        whole.close()
+        self.assertGreater(half_closed, 1.8)
+        self.assertLess(half_closed, 3.5, "its own 2 s, not the pause's 5")
+        head, _, body = answer.partition(b"\r\n\r\n")
+        self.assertEqual(head.split()[1:2], [b"200"], answer[:80])
+        self.assertEqual(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)))
+        self.assertGreater(served, 3.5, "served after the pause")
+        _, _, page = get(d.port)
+        self.assertGreaterEqual(sample(page, "milan_exporter_rejected_total", reason="timeout"), 1)
+
     def test_a_cpu_pause_costs_the_waiting_clients_no_time(self):
         """Deadlines that wait on the exporter move by its pause: an answer in the middle of its paced sending, and a
         request sent during the pause, are both served whole once it ends."""
@@ -979,10 +1007,20 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)))
         self.assertGreater(elapsed, 3.0, "the pause happened")
 
+    @staticmethod
+    def whole_page(status, headers, body):
+        """A scrape that came whole (#153): a 200 whose body has its Content-Length and ends with the tail's last
+        line. A 200 cut short is not one."""
+        data = body.encode()
+        return (status == 200 and int(headers.get("Content-Length", -1)) == len(data)
+                and data.endswith(b"\n") and data.splitlines()[-1].startswith(b"milan_exporter_snapshot_age_seconds "))
+
     def test_cpu_budget_under_continuous_polling(self):
         """Clients that never stop: cached pages, 429s, a full table's 503s, connections closed at once. The process
-        stays in its budget, pages still go out, and each silent client ends, closed at its deadline or refused.
-        Its 2 s start when it is taken: before that it may wait in the backlog while the loop is paused."""
+        stays in its budget, every page it answers goes out whole, and each silent client ends, closed at its
+        deadline or refused. Its 2 s start when it is taken: before that it may wait in the backlog while the loop
+        is paused. A close is a deadline's only if the timeout counter counts it: one with nothing said before its
+        2 s is none."""
         d = self.start("-F", "50")                      # the board's limiter: its builds are in the budget too
         stop = threading.Event()
         statuses = collections.Counter()
@@ -990,7 +1028,8 @@ class ExporterTest(unittest.TestCase):
         def scrape_forever():
             while not stop.is_set():
                 try:
-                    statuses[request(d.port, "GET /metrics HTTP/1.1\r\n\r\n", timeout=2)[0]] += 1
+                    answer = request(d.port, "GET /metrics HTTP/1.1\r\n\r\n", timeout=2)
+                    statuses["whole" if self.whole_page(*answer) else answer[0]] += 1
                 except (OSError, ValueError, IndexError):
                     statuses["cut or refused"] += 1
 
@@ -1004,15 +1043,18 @@ class ExporterTest(unittest.TestCase):
         threads = [threading.Thread(target=f, daemon=True) for f in [scrape_forever] * 4 + [connect_forever] * 4]
         _, _, page = get(d.port)
         paused0 = sample(page, "milan_exporter_cpu_paused_seconds_total")
+        timeouts0 = sample(page, "milan_exporter_rejected_total", reason="timeout")
         cpu0, t0 = d.cpu_seconds(), time.monotonic()
-        ends = []
+        silent = []                                     # (socket, its connect's end)
+        ends = []                                       # (how it ended, seconds from its own connect)
         try:
             for t in threads:
                 t.start()
             time.sleep(2.0)
-            silent = [socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(8)]
-            opened = time.monotonic()
-            for s in silent:
+            for _ in range(8):
+                s = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+                silent.append((s, time.monotonic()))
+            for s, opened in silent:
                 ends.append((silent_end(s), time.monotonic() - opened))
                 s.close()
             time.sleep(max(0.0, 4.0 - (time.monotonic() - t0)))
@@ -1023,13 +1065,20 @@ class ExporterTest(unittest.TestCase):
         cpu, wall = d.cpu_seconds() - cpu0, time.monotonic() - t0
         _, _, page = get(d.port)
         paused = sample(page, "milan_exporter_cpu_paused_seconds_total") - paused0
-        self.assertGreater(statuses[200], 0, statuses)
+        timeouts = sample(page, "milan_exporter_rejected_total", reason="timeout") - timeouts0
+        self.assertGreater(statuses["whole"], 0, statuses)
+        # a 200 not whole is the daemon's cut: a client's own timeout raises, and counts as "cut or refused"
+        self.assertEqual(statuses[200], 0, f"pages cut short: {statuses}")
         # 2 % of the time, the 50 ms burst, and a clock tick each side
         self.assertLess(cpu, 0.02 * wall + 0.05 + 0.03, f"{cpu:.3f} s of CPU in {wall:.1f} s")
         for end, after in ends:
             self.assertIn(end, ("closed", "503"))
             # its 2 s, the time the loop was paused (the backlog's wait), and a second of slack
             self.assertLess(after, 2.0 + paused + 1.0, f"{end} after {after:.2f} s, {paused:.2f} s paused")
+            if end == "closed":                         # a deadline's close comes after the 2 s, not at once
+                self.assertGreater(after, 1.8, f"closed with nothing said after {after:.2f} s")
+        closed = sum(end == "closed" for end, _ in ends)
+        self.assertGreaterEqual(timeouts, closed, f"{closed} silent clients closed, {timeouts} counted timeouts")
 
     def test_out_of_files_pauses_the_listener(self):
         """accept() out of files: the listener rests 100 ms at a time instead of spinning on CPU 0."""
