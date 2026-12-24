@@ -5,6 +5,7 @@
 
 #define _GNU_SOURCE
 #include "rtc_poll.h"
+#include "crc32.h"
 #include "loop.h"
 #include "xsk.h"
 
@@ -25,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <syslog.h>
@@ -1250,11 +1252,71 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
+// with the loops' stats: this run's id, "<boot id>/<64 random bits>", on its settings line and each bank's line in
+// PROF_FILE, so that no bank or window of another run, or of another boot, passes for this one's (#179 R3); "" if
+// either cannot be read, said once, and the reader then refuses the run
+static const char *run_id(void)
+{
+	static char id[64];
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		char boot[40] = "";
+		uint64_t r = 0;
+		FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+		bool ok = f != NULL && fgets(boot, sizeof boot, f) != NULL && strlen(boot) == 37u && boot[36] == '\n';
+		if (f != NULL) {
+			fclose(f);
+		}
+		ok = ok && getrandom(&r, sizeof r, 0) == (ssize_t)sizeof r;
+		if (ok) {
+			boot[36] = '\0';
+			snprintf(id, sizeof id, "%s/%016" PRIx64, boot, r);
+		} else {
+			say(LOG_WARNING, "%s: no run id (boot id or random bits not read): its windows cannot be measured",
+			    S.slow.path);
+		}
+	}
+	return id;
+}
+
+// a loop's settings line to syslog, and to PROF_FILE whole; with its stats, the run's id after it there
+static void settings_write(const struct loop *l)
+{
+	char b[PROF_SAY], f[PROF_SAY + 128u];
+	prof_settings(&l->prof, l->name, b, sizeof b);
+	say(LOG_INFO, "%s", b);
+	size_t n = prof_settings(&l->prof, l->name, f, sizeof f);
+	if (prof_stats_of(&l->prof) != NULL && n < sizeof f) {
+		snprintf(f + n, sizeof f - n, "; run %s", run_id());
+	}
+	(void)prof_file_line(&S.slow, f);
+}
+
+// a bank's line as prof_bank_line writes it, then the run's id, the count of its bins over all three sets (the
+// total's, the ring's, the ring's over 30 us), and the CRC-32 of the line up to there, into line[BANK_LINE]: a bank
+// edited, cut, or taken from another run does not check (#179 R3)
+#define BANK_LINE (PROF_STATS_LINE + 128u)      // with room for those after the longest line
+static size_t bank_signed(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	size_t n = prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE);
+	uint64_t bins = 0;
+	for (unsigned s = 0; s < PROF_BIN_SETS; ++s) {
+		for (unsigned k = 0; k < PROF_BINS; ++k) {
+			bins += b->bins[s][k];
+		}
+	}
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; run %s; bins %" PRIu64, run_id(), bins);
+	uint32_t c = crc32((const uint8_t *)line, n);
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; crc32 %08" PRIx32, c);
+	return n;
+}
+
 // a bank's line to PROF_FILE whole, true if it is; if it cannot be, said here with its number, since the window is
 // then lost and a later line clears the file's error
 static bool bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
 {
-	if (prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE))) {
+	if (prof_file_text(&S.slow, line, bank_signed(l, st, b, line))) {
 		return true;
 	}
 	say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq, S.slow.path,
@@ -1270,7 +1332,7 @@ static bool bank_write(const struct loop *l, const struct prof_stats *st, const 
 static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 {
 	static struct prof_bank b;
-	static char line[PROF_STATS_LINE + 1u];
+	static char line[BANK_LINE];
 	if (prof_bank_take(st, &b)) {
 		bank_write(l, st, &b, line);
 	}
@@ -1391,9 +1453,7 @@ static void tick_sockets(void)
 			prof_describe(&l->prof, l->name, b, sizeof b);
 			say(LOG_INFO, "%s", b);
 			(void)prof_file_line(&S.slow, b);
-			prof_settings(&l->prof, l->name, b, sizeof b);
-			say(LOG_INFO, "%s", b);
-			(void)prof_file_line(&S.slow, b);
+			settings_write(l);
 			S.sl[i].pr.said = true;
 		}
 	}
