@@ -5,27 +5,29 @@
 Usage: bench-intpoll-summary.py CSV [--minutes N] [--max-reads-per-hour N] [--forced | --baseline]
 
 The record must be a whole run of the sampler for --minutes (default 60): an "epoch" column first, each MDIO bus's
-reads_0 column (at least one bus other than the kernel's fixed-link bus fixed-N, which has no real PHY: its column
-is printed, never checked), then every counter of the driver (the 22 of 0053 and 0055; with --baseline, the 12 of 0053), each
-column named once; every row as long as the header and of whole numbers; at least MINUTES + 1 samples, the last at
-least MINUTES minutes after the first, none more than 90 s after the one before; no counter going back (a reboot or
-a driver reload in the record). The sampler stops at its first failed read, so a record cut short is caught here
-too; its exit status must still be 0.
+reads_0 column (at least one bus other than the kernel's fixed-link bus fixed-N, which has no real PHY: its column is
+printed, never checked), then every counter of the driver (the 22 of 0053 and 0055; with --baseline, the 12 of 0053),
+each column named once; every row as long as the header and of whole numbers; at least MINUTES + 1 samples, the last at
+least MINUTES minutes after the first, none more than 90 s after the one before; no counter going back (a reboot or a
+driver reload in the record). The sampler stops at its first failed read, so a record cut short is caught here too; its
+exit status must still be 0.
 
 Exit status 1 (FAIL), with the INT pin: int_poll_state other than 1 in a sample (the pin not armed); an MDIO bus's
-reads_0 rising faster than --max-reads-per-hour (default 1900; 3000 with --forced), or by fewer than 5 reads per
-safety poll (8 with --forced; a flat or missing bus); fewer than 13500 or more than 14500 polls an hour (int_polls_skipped + int_polls_event +
-int_polls_safety: phylib's 250 ms tick, 256 ms at HZ 1000 with the timer's rounding, is 14062); fewer than 300 or
-more than 400 safety polls an hour (351 at 10.24 s with the link up); fewer than 95 % of the polls skipped; or a
-counter rising that stays still on an idle link: the MDIO faults (mdio_check_bit_late, mdio_check_bit_early,
+reads_0 rising faster than --max-reads-per-hour (default 1900; 3000 with --forced), or by fewer than 5 reads per safety
+poll (8 with --forced; a flat or missing bus); fewer than 13500 or more than 14500 polls an hour (int_polls_skipped +
+int_polls_event + int_polls_safety: phylib's 250 ms tick, 256 ms at HZ 1000 with the timer's rounding, is 14062); fewer
+than 300 or more than 400 safety polls an hour (351 at 10.24 s with the link up); fewer than 95 % of the polls skipped;
+or a counter rising that stays still on an idle link: the MDIO faults (mdio_check_bit_late, mdio_check_bit_early,
 mdio_check_no_answer, mdio_check_other, mdio_wedge_resets), the readings 0048 to 0050 could not use
 (mdio_invalid_bmcr_seen, mdio_invalid_bmcr_repaired, link_down_debounced, link_down_vetoed_rx), int_polls_event,
-int_polls_unconfirmed, int_missed_changes, int_full_runs, int_arm_failures, int_isr_invalid and int_mode_mismatch.
-With --forced: a link with autonegotiation off (ethtool -s ... autoneg off), whose safety polls make 8 reads, not 5:
-genphy's shortcut for a link that stays up is for autonegotiation only, so CTRL1000, STAT1000 and BMCR again are
-read too. With --baseline (an image without the pin, for comparison): FAIL on the MDIO faults and the readings above, or on
-fewer MDIO reads than one a second; otherwise the rates are printed as RECORDED: a baseline has no pass of its own.
-Exit status 2: a record not whole as above; 0 otherwise (PASS, or RECORDED with --baseline).
+int_polls_unconfirmed, int_missed_changes, int_full_runs, int_arm_failures, int_isr_invalid and int_mode_mismatch; and,
+in a record that has them (0057), the loss counters int_link_down_flagged, int_link_down_unflagged and
+int_link_down_unsampled: a loss on an idle link fails the record however it was found, a set-up's poll included. With
+--forced: a link with autonegotiation off (ethtool -s ... autoneg off), whose safety polls make 8 reads, not 5: genphy's
+shortcut for a link that stays up is for autonegotiation only, so CTRL1000, STAT1000 and BMCR again are read too. With
+--baseline (an image without the pin, for comparison): FAIL on the MDIO faults and the readings above, or on fewer MDIO
+reads than one a second; otherwise the rates are printed as RECORDED: a baseline has no pass of its own. Exit status 2:
+a record not whole as above; 0 otherwise (PASS, or RECORDED with --baseline).
 Stream integrity, link losses and their timing are not in this record: BENCH.md, separate evidence.
 docs/link-policy.md, "The INT pin".
 """
@@ -84,6 +86,8 @@ PIN_STILL = (
     "int_isr_invalid",
     "int_mode_mismatch",
 )
+# 0057's loss counters, checked when the record has them: an older record without them stays readable
+LOSS_COUNTERS = ("int_link_down_flagged", "int_link_down_unflagged", "int_link_down_unsampled")
 PIN_POLLS = ("int_polls_skipped", "int_polls_event", "int_polls_safety")
 # values, not counters: they may go down
 GAUGES = ("int_poll_state", "mdio_read_ns_min", "mdio_read_ns_max")
@@ -175,7 +179,9 @@ def main():
     buses = checked_buses(header)
 
     fails = []
-    for name in (*MDIO_FAULTS, *MDIO_IDLE_STILL) if args.baseline else (*MDIO_FAULTS, *MDIO_IDLE_STILL, *PIN_STILL):
+    losses = tuple(name for name in LOSS_COUNTERS if name in header)
+    for name in (*MDIO_FAULTS, *MDIO_IDLE_STILL) if args.baseline else (*MDIO_FAULTS, *MDIO_IDLE_STILL, *PIN_STILL,
+                                                                        *losses):
         column = header.index(name)
         if values[-1][column] > values[0][column]:
             fails.append(f"{name}: rose by {values[-1][column] - values[0][column]}")

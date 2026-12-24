@@ -80,6 +80,10 @@ expect 1 "bench-intpoll-summary fail sample (the same forced record without --fo
 	$PY "$HERE/bench-intpoll-summary.py" "$S/intpoll-forced.csv"
 expect 1 "bench-intpoll-summary --forced fail sample (6 reads a safety poll, fewer than 8)" $PY \
 	"$HERE/bench-intpoll-summary.py" --forced "$S/intpoll-fail-forced-flat.csv"
+expect 0 "bench-intpoll-summary --forced pass sample with 0057's loss counters, all still" $PY \
+	"$HERE/bench-intpoll-summary.py" --forced "$S/intpoll-forced-counted.csv"
+expect 1 "bench-intpoll-summary --forced fail sample (a loss counted flagged at minute 20)" $PY \
+	"$HERE/bench-intpoll-summary.py" --forced "$S/intpoll-fail-forced-loss.csv"
 expect 0 "bench-intpoll-summary --baseline sample with the fixed-link bus fixed-0" $PY \
 	"$HERE/bench-intpoll-summary.py" --baseline "$S/intpoll-baseline-fixed.csv"
 for f in "fail-reads:14400 MDIO reads an hour, the pin not armed" "fail-missed:int_missed_changes rose" \

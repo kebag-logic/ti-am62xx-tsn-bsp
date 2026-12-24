@@ -11,6 +11,9 @@
 # usage: run-netns-aecp-mrp-storm.sh <milan-ctrld> [milan-dp] [entity.conf] [test arguments]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
@@ -23,7 +26,8 @@ fi
 CTRLD=$2; DP=$3; ENTITY=$4
 shift 4
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+. "$HERE/host_watch.sh"
+trap 'stop_watch; rm -rf "$TMP"' EXIT
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -31,5 +35,11 @@ ip link set veth0 up
 ip link set veth1 up
 # veth reports carrier once both ends are up
 sleep 0.2
-python3 -I "$HERE/aecp-mrp-storm.py" --dut veth0 --peer veth1 --ctrld "$CTRLD" --dp "$DP" --entity "$ENTITY" \
-	--tmp "$TMP" "$@"
+# the host through the run, reported beside a failure as context: the test's own verdict stands
+start_watch aecp-mrp-storm
+if ! python3 -I "$HERE/aecp-mrp-storm.py" --dut veth0 --peer veth1 --ctrld "$CTRLD" --dp "$DP" --entity "$ENTITY" \
+	--tmp "$TMP" "$@"; then
+	stop_watch
+	python3 -I "$HERE/host_ready.py" aecp-mrp-storm --report "$TMP/host"
+	exit 1
+fi

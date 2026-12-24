@@ -94,11 +94,13 @@
 #         not used; int_poll_state, int_*; docs/link-policy.md)
 #   0056  DP83867 polled, autonegotiated or forced, at the poll that brings the link up: a PHYSTS value counts
 #         if up and resolved at phylib's mode or at the value's before; up to two more reads; none: held down for
-#         the poll, up after two held polls (a link up between the PHYSTS and BMCR reads was given to the MAC at
-#         10 half or the link's mode before; link_up_physts_again, link_up_held, link_up_unresolved)
-#   0057  dp83867.int_poll writable at run time, each write counted: the first poll after a write sets the pin up
-#         as it is, 0 masked and released (INT_OE kept, never the power-down input), 1 armed, the same value a
-#         retry; each loss counted once by the line read first (int_link_down_flagged, _unflagged, _unsampled)
+#         the poll, up after two held polls at a mode two values show (a link up between the PHYSTS and BMCR
+#         reads was given to the MAC at 10 half or the link's mode before; link_up_physts_again, link_up_held,
+#         link_up_unresolved)
+#   0057  dp83867.int_poll writable at run time, each write counted, value and count one word: the first poll
+#         after a write sets the pin up as it is, 0 masked and released (INT_OE kept, never the power-down input),
+#         1 armed, the same value a retry; each loss counted once by the line read first (int_link_down_flagged,
+#         _unflagged, _unsampled); a failed line read is no level
 #   0058  the INT/PWDN pin with a forced link too: the gate, and the mode check while the link stays up, no
 #         longer need autonegotiation (a forced link was read in full every second); the line read before an
 #         ethtool -s set-up, a loss the pin signalled then counted as flagged
