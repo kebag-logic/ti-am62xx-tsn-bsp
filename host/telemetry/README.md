@@ -122,13 +122,17 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
  no Go, KL_GO_FETCH=0, offline, no archive for the platform, or sha256 mismatch --> fail, never skip
 ```
 
-`check.sh` runs that folder's `go` and `gofmt` by their paths. No other release takes part: every go runs with `GOTOOLCHAIN=local` and without the caller's `GOROOT`.
+`check.sh` runs that folder's `go` and `gofmt` by their paths. No other release takes part.
+
+Every go runs with `GOTOOLCHAIN=local`, without the caller's `GOROOT`, and with `GOENV=off`, so no `GOROOT` saved by `go env -w` applies.
 
 The cache is `KL_GO_CACHE`, else `kl-bsp-go` in `RUNNER_TOOL_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
 
 Hosted runners set `RUNNER_TOOL_CACHE`, and so does a local runner that follows [its guide](../../docs/developer/ci.md#the-runners-tool-cache). A runner without one fetches once per job, into that job's home.
 
 A fetch says so on stderr first. `KL_GO_FETCH=0` forbids it: with no pinned Go on `PATH` or in the cache, the check then fails and names the pin.
+
+Each try of a fetch ends within 4 minutes, all three within 12: before another job stops waiting for the cache's lock. A cancelled fetch frees it at once.
 
 To work offline, fill the cache once while online: `sh tools/go-toolchain.sh`. Or put the pinned release on `PATH`.
 
