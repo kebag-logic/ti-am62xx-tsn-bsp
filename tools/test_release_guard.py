@@ -44,6 +44,7 @@ BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
 all:
 	@echo buildroot >> $(T)/log
 	@env | cut -d= -f1 | sort > $(T)/env-buildroot
+	@echo '$(BR2_EXTERNAL) $(KL_BSP_ROOT)' >> $(T)/trees-buildroot
 	@printf %s "$${MAKEOVERRIDES-}" > $(T)/overrides-buildroot
 	@mkdir -p $(O)/host/bin
 	@for t in rauc mksquashfs unsquashfs mkimage dtc genimage; do \
@@ -52,6 +53,7 @@ all:
 		else printf '#!/bin/sh\n' > $(O)/host/bin/$$t; chmod +x $(O)/host/bin/$$t; fi; done
 %_defconfig:
 	@echo defconfig >> $(T)/log
+	@echo '$(BR2_EXTERNAL) $(KL_BSP_ROOT)' >> $(T)/trees-buildroot
 '''
 KERNEL_STEPS = ['config', 'dtb', 'build']
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
@@ -59,6 +61,8 @@ CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
 # recipe's BOARD, and what release.sh and the rootfs recipe give make on its command line.
 STEP_EXTRA = {'MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKE_TERMOUT', 'MAKE_TERMERR', 'MAKEOVERRIDES', 'BOARD', 'BR_SRC',
               'BR_OUT', 'BR_HOST', 'BR_JOBS', 'LOADERS', 'O', 'BR2_JLEVEL', 'ROOTTAR'}
+# Only the Buildroot calls take the external trees and the BSP root, from the Makefile (common/README.md).
+BUILDROOT_EXTRA = {'BR2_EXTERNAL', 'KL_BSP_ROOT'}
 # GNU make 4.3 (Ubuntu 24.04's) exports MAKEOVERRIDES to the recipes of a make given variables on its command
 # line, as this reference to them, never a value of its own; make 4.4 does not export it. The BSP's Makefile
 # clears it for its own recipes (MAKEOVERRIDES :=), so on 4.3 only the Buildroot make's recipe holds it.
@@ -171,20 +175,25 @@ class ReleaseTests(unittest.TestCase):
                 'BR_HOST': str(self.t / 'old/host'), 'BR_OUT': str(self.t / 'old'), 'KSRC': '/old/linux',
                 'KL_MODDIR': 'none', 'KL_MODDIR_OPTIONAL': '1', 'KL_KERNEL_TREE': '/old', 'KCFLAGS': '-O0',
                 'SOURCE_DATE_EPOCH': '1', 'KL_DEVELOPER': '1', 'BR_PER_PACKAGE': '0', 'MAKEOVERRIDES': 'BR2_CCACHE=y',
+                'BR2_EXTERNAL': '/old/trees', 'KL_BR2_EXTERNAL': '/old/trees', 'KL_BSP_ROOT': '/old/bsp',
                 'PATH': f'{evil}:{os.environ["PATH"]}'}
         run, steps = self.release(env=caller_env(**junk))
         self.assertEqual(steps, CLEAN, run.stderr)
         allowed = set(release_guard.FIXED) | set(release_guard.INPUTS) | set(release_guard.SHELL) | STEP_EXTRA
         for step in ('config', 'buildroot', 'bundle'):
-            self.assertLessEqual(self.seen(step), allowed, step)
+            self.assertLessEqual(self.seen(step), allowed | (BUILDROOT_EXTRA if step == 'buildroot' else set()), step)
             if 'MAKEOVERRIDES' in self.seen(step):
                 self.assertEqual((self.t / f'overrides-{step}').read_text(), MAKE_OVERRIDES, step)
+        # both Buildroot calls take the exact ordered list and the resolved root, whatever the caller had
+        trees = f'{self.bsp}/common/kl-common:{self.bsp}/br2-external:{self.bsp}/common/kl-common-end'
+        self.assertEqual((self.t / 'trees-buildroot').read_text().splitlines(), [f'{trees} {self.bsp}'] * 2)
         [out] = self.outputs()
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
         self.assertFalse((self.t / 'old').exists())
 
     def test_the_command_line_takes_only_the_inputs(self):
         for arg in ('BR_OUT=/x', 'BR_HOST=/x/host', 'KSRC=/x', 'KL_MODDIR=none', 'BR2_CCACHE=y', 'HOSTCC=ccache gcc',
+                    'BR2_EXTERNAL=/x', 'KL_BR2_EXTERNAL=/x', 'KL_BSP_ROOT=/x',
                     'ROOT_OVERLAY=/x', 'MAKE=/x/make', 'IMAGES=/x', 'KL_DEVELOPER=1', 'BR_PER_PACKAGE=0',
                     'FLEXPTP_GPTP_OVERRIDE_SRCDIR=/x', 'CCACHE_DISABLE='):
             self.refused(f'make release: {arg.split("=")[0]} on the command line', 0, arg)

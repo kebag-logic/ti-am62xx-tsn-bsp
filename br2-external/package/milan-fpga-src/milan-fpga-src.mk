@@ -8,7 +8,7 @@
 # firmware's ADP, ACMP, MAAP and wire layer are the tsn-c-stack submodule's,
 # and AECP's bridge includes lwSRP's headers, so both archives are unpacked
 # where their gitlinks sit (third_party/), as tools/fetch-milan-fpga.sh does.
-MILAN_FPGA_SRC_PIN = $(BR2_EXTERNAL_KL_AM62X_PATH)/../milan-linux/milan-fpga.pin
+MILAN_FPGA_SRC_PIN = $(KL_BSP_ROOT)/milan-linux/milan-fpga.pin
 MILAN_FPGA_SRC_VERSION = $(shell sed -n 's/^MILAN_FPGA_REV=//p' $(MILAN_FPGA_SRC_PIN))
 MILAN_FPGA_SRC_SITE = https://github.com/kebag-logic/milan-fpga/archive
 MILAN_FPGA_SRC_SOURCE = $(MILAN_FPGA_SRC_VERSION).tar.gz
@@ -36,7 +36,7 @@ MILAN_FPGA_SRC_POST_EXTRACT_HOOKS += MILAN_FPGA_SRC_EXTRACT_SUBMODULES
 # the board's changes to the pinned tree (milan-linux/patches/milan-fpga/),
 # also applied by milan-linux/tools/fetch-milan-fpga.sh
 define MILAN_FPGA_SRC_APPLY_BOARD_PATCHES
-	$(APPLY_PATCHES) $(@D) $(BR2_EXTERNAL_KL_AM62X_PATH)/../milan-linux/patches/milan-fpga \*.patch
+	$(APPLY_PATCHES) $(@D) $(KL_BSP_ROOT)/milan-linux/patches/milan-fpga \*.patch
 endef
 MILAN_FPGA_SRC_POST_PATCH_HOOKS += MILAN_FPGA_SRC_APPLY_BOARD_PATCHES
 

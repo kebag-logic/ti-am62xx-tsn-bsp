@@ -14,6 +14,8 @@
 | [Offline tests](offline-tests.md) | run the host suites and add a regression test |
 | [Continuous integration](ci.md) | run the mandatory signed local CI, see what runs on each pull request, and keep private words out of it |
 | [Rebuilding a release](../build/reproducible-build.md) | trace a board's files back to the tagged commit |
+| [Image proofs](image-proofs.md) | prove a build change leaves the image's bytes as they were |
+| [The common trees](../../common/README.md) | change the Buildroot logic every BSP shares |
 
 Design and history:
 

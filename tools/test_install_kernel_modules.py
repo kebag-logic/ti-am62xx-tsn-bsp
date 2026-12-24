@@ -47,7 +47,7 @@ class InstallKernelModulesTests(unittest.TestCase):
     def run_helper(self, moddir=None, helper=HELPER, **env):
         """Run the helper; an env value of None leaves that variable unset."""
         base = {k: v for k, v in os.environ.items()
-                if k not in ('KL_MODDIR', 'KL_MODDIR_OPTIONAL', 'KSRC')}
+                if k not in ('KL_MODDIR', 'KL_MODDIR_OPTIONAL', 'KSRC', 'KL_BSP_ROOT')}
         base['KL_KERNEL_TREE'] = str(self.kernel)
         base.update(env)
         base = {k: v for k, v in base.items() if v is not None}
@@ -166,13 +166,20 @@ class InstallKernelModulesTests(unittest.TestCase):
         self.assertIn(f'older than {self.kernel}/', result.stderr)
 
     def test_bsp_linux_is_the_last_default_tree(self):
+        self.stage(staged_after_image=False)
+        result = self.run_helper(KL_KERNEL_TREE=None, KL_BSP_ROOT=str(self.tmp))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'older than {self.kernel}/', result.stderr)
+
+    def test_no_tree_without_the_bsp_root(self):
+        # the BSP root comes from Buildroot's environment, never from the helper's own path
         helper = self.tmp / 'br2-external/board/common' / HELPER.name
         helper.parent.mkdir(parents=True)
         shutil.copy(HELPER, helper)
         self.stage(staged_after_image=False)
-        result = self.run_helper(helper=helper, KL_KERNEL_TREE=None)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(f'older than {self.kernel}/', result.stderr)
+        result = self.run_helper(helper=helper, KL_KERNEL_TREE=None, KL_BSP_ROOT=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('KL_BSP_ROOT, KSRC or KL_KERNEL_TREE names the kernel tree', result.stderr)
 
     def test_kl_moddir_overrides_the_default(self):
         self.stage()

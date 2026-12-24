@@ -22,6 +22,13 @@ def kernel_lines(script):
 
 # nproc reads the OMP_ ones too
 ROOTFS_ENV = ('BR_JOBS', 'BR2_JLEVEL', 'BR_PER_PACKAGE', 'KL_DEVELOPER', 'OMP_NUM_THREADS', 'OMP_THREAD_LIMIT')
+# The external trees in loading order and the BSP root: every Buildroot call takes both (common/README.md).
+TREES = f'{ROOT}/common/kl-common:{ROOT}/br2-external:{ROOT}/common/kl-common-end'
+FIXED = ('BR2_EXTERNAL', 'KL_BR2_EXTERNAL', 'KL_BSP_ROOT')
+
+
+def buildroot(br, out):
+    return f'make -C {br} O={out} BR2_EXTERNAL={TREES} KL_BSP_ROOT={ROOT}'
 
 
 class DryRunTests(unittest.TestCase):
@@ -40,7 +47,7 @@ class DryRunTests(unittest.TestCase):
 
     def lines(self, *args):
         # the rootfs step's settings come from the command line here, never from the caller's environment
-        env = {k: v for k, v in os.environ.items() if k not in ROOTFS_ENV}
+        env = {k: v for k, v in os.environ.items() if k not in ROOTFS_ENV + FIXED}
         out = make('-n', f'BR_SRC={self.br}', f'BR_OUT={self.out}', f'IMAGES={self.img}', *args, env=env)
         # the stand-in Buildroot's own "make[1]: ... is up to date" lines aside
         return [line.rstrip() for line in out.replace('\\\n\t', '').splitlines()
@@ -61,8 +68,8 @@ class DryRunTests(unittest.TestCase):
                          ['./build.sh MYIR'] + kernel_lines('build-tdm8-uac2.sh'))
 
     def test_rootfs(self):
-        base = f'make -C {self.br} O={self.out}'
-        defconfig = f'{base} BR2_EXTERNAL={ROOT}/br2-external bb_pocketbeagle2_avb_defconfig'
+        base = buildroot(self.br, self.out)
+        defconfig = f'{base} bb_pocketbeagle2_avb_defconfig'
         config = f'{self.br}/utils/config --file {self.out}/.config'
         # per-package directories: CPUS packages at once, and BR_JOBS x BR2_JLEVEL = CPUS
         self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, f'{base} -j6 BR2_JLEVEL=1'])
@@ -82,10 +89,10 @@ class DryRunTests(unittest.TestCase):
 
     def test_rootfs_cpus_are_the_affinity(self):
         cpus = min(len(os.sched_getaffinity(0)), 32)
-        last = f'make -C {self.br} O={self.out} -j{cpus} BR2_JLEVEL=1'
+        last = f'{buildroot(self.br, self.out)} -j{cpus} BR2_JLEVEL=1'
         self.assertEqual(self.lines('rootfs')[-1], last)
         # not OpenMP's thread settings, which nproc obeys too
-        env = {k: v for k, v in os.environ.items() if k not in ROOTFS_ENV}
+        env = {k: v for k, v in os.environ.items() if k not in ROOTFS_ENV + FIXED}
         out = make('-n', f'BR_SRC={self.br}', f'BR_OUT={self.out}', 'rootfs',
                    env={**env, 'OMP_NUM_THREADS': '1', 'OMP_THREAD_LIMIT': '1'})
         self.assertIn(last, out.splitlines())
@@ -171,6 +178,36 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F'),
                          ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F tools/local-ci.sh'])
 
+    def test_trees_and_root_are_the_makefiles(self):
+        # a caller's list or root on the command line, or forced by make -e, is refused for every target
+        for name in FIXED:
+            forced = [] if name == 'BR2_EXTERNAL' else [(['-e', 'help'], {name: '/x'})]
+            for args, env in [([f'{name}=/x', 'help'], {})] + forced:
+                run = subprocess.run(['make', '-s', *args], cwd=ROOT, capture_output=True, text=True,
+                                     env={'PATH': os.environ['PATH'], **env})
+                self.assertNotEqual(run.returncode, 0, (name, args))
+                self.assertIn(f"{name} is set by the BSP's Makefile, not by its caller", run.stderr)
+        # a plain environment value is overridden: the Buildroot calls take the Makefile's
+        env = {k: v for k, v in os.environ.items() if k not in ROOTFS_ENV}
+        out = make('-n', f'BR_SRC={self.br}', f'BR_OUT={self.out}', 'rootfs', 'CPUS=1',
+                   env={**env, 'BR2_EXTERNAL': '/x', 'KL_BR2_EXTERNAL': '/x', 'KL_BSP_ROOT': '/x'})
+        self.assertIn(f'{buildroot(self.br, self.out)} bb_pocketbeagle2_avb_defconfig', out.splitlines())
+        self.assertNotIn('/x', out)
+        # under make -e an environment BR2_EXTERNAL stays overridden on the Buildroot command line
+        out = make('-e', '-n', f'BR_SRC={self.br}', f'BR_OUT={self.out}', 'rootfs', 'CPUS=1',
+                   env={**env, 'BR2_EXTERNAL': '/x'})
+        self.assertIn(f'{buildroot(self.br, self.out)} bb_pocketbeagle2_avb_defconfig', out.splitlines())
+
+    def test_only_buildroot_steps_take_the_trees(self):
+        # the kernel, bundle and card steps and make release's environment hold neither
+        for target in ('kernel', 'bundle', 'sd', 'sd-sk', 'receipt'):
+            for line in self.lines(target, 'LOADERS=/L'):
+                self.assertNotIn('KL_BSP_ROOT', line, target)
+                self.assertNotIn('BR2_EXTERNAL', line, target)
+        line = self.release('LOADERS=/L').stdout.splitlines()[1]
+        self.assertNotIn('KL_BSP_ROOT', line)
+        self.assertNotIn('BR2_EXTERNAL', line)
+
 
 class EnvironmentTests(unittest.TestCase):
     """A stand-in script reports BOARD and MAKEFLAGS as the kernel steps see them."""
@@ -196,6 +233,20 @@ class EnvironmentTests(unittest.TestCase):
         for line in self.run_kernel('BOARD=b', 'VERSION=9'):
             self.assertIn(' BOARD=b ', line)
             self.assertNotIn('VERSION', line)
+
+    def test_dev_piece_takes_the_trees_and_root(self):
+        # tools/dev-piece.sh's Buildroot calls take the Makefile's list and root, as the rootfs step's do
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp).resolve()
+            (t / 'tools').mkdir()
+            (t / 'tools/version.py').symlink_to(ROOT / 'tools/version.py')
+            (t / 'VERSION').symlink_to(ROOT / 'VERSION')
+            script = t / 'tools/dev-piece.sh'
+            script.write_text('#!/bin/sh\necho "$1 $KL_BR2_EXTERNAL $KL_BSP_ROOT"\n')
+            script.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if k not in FIXED}
+            trees = f'{t}/common/kl-common:{t}/br2-external:{t}/common/kl-common-end'
+            self.assertEqual(make('-s', 'dev-pkg', cwd=t, env=env).splitlines(), [f'dev-pkg {trees} {t}'])
 
 
 if __name__ == '__main__':

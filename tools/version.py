@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the release version, stamp an assembled target, or check a branch."""
+"""Read the release version, stamp an assembled target, check an artifact's name, or check a branch."""
 import argparse
 from pathlib import Path
 import re
@@ -56,6 +56,24 @@ def stamp(target, root=ROOT):
     path.write_text("\n".join(lines) + "\n")
 
 
+def artifact_name(artifact, current):
+    """One bundle for both boards; a factory card per board (the SK-AM62B-P1's: build-tdm8-uac2-sk.sh sdcard)."""
+    names = [f'bosphorus-{current}.raucb']
+    for board in ('', 'sk-am62b-p1-'):
+        names += [f'sdcard-{board}{current}.img', f'sdcard-{board}{current}.img.xz']
+    if Path(artifact).name not in names:
+        raise ValueError("Artifact filename disagrees with VERSION")
+
+
+def artifact(path, root=ROOT):
+    """What a build checks: the artifact's name agrees with VERSION. Never a branch: a release is judged against
+    its own commit, so a main that moved on changes nothing. The branch comparison is the pull request's
+    CI (check --base)."""
+    current = version(root)
+    artifact_name(path, current)
+    return current
+
+
 def check(base, root=ROOT, target=None, manifest=None, artifact=None):
     current = version(root)
     # The first versioned release may have an unversioned public base.
@@ -86,12 +104,8 @@ def check(base, root=ROOT, target=None, manifest=None, artifact=None):
         config.read(manifest)
         if config['update']['version'] != build_id(root):
             raise ValueError("Bundle manifest disagrees with VERSION")
-    # one bundle for both boards; a factory card per board (the SK-AM62B-P1's: build-tdm8-uac2-sk.sh sdcard)
-    names = [f'bosphorus-{current}.raucb']
-    for board in ('', 'sk-am62b-p1-'):
-        names += [f'sdcard-{board}{current}.img', f'sdcard-{board}{current}.img.xz']
-    if artifact and artifact.name not in names:
-        raise ValueError("Artifact filename disagrees with VERSION")
+    if artifact:
+        artifact_name(artifact, current)
     consumers = {
         'build-tdm8-uac2-pb2.sh': ['tools/version.py" version', 'tools/version.py" build-id'],
         'build-tdm8-uac2-sk.sh': ['tools/version.py" version', 'tools/version.py" build-id'],
@@ -113,7 +127,7 @@ def check(base, root=ROOT, target=None, manifest=None, artifact=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['version', 'build-id', 'epoch', 'stamp', 'check'])
+    parser.add_argument('action', choices=['version', 'build-id', 'epoch', 'stamp', 'artifact', 'check'])
     parser.add_argument('--base', default='origin/main')
     parser.add_argument('--target', type=Path)
     parser.add_argument('--manifest', type=Path)
@@ -132,6 +146,10 @@ def main():
         if not args.target:
             parser.error('stamp requires --target')
         stamp(args.target)
+    elif args.action == 'artifact':
+        if not args.artifact:
+            parser.error('artifact requires --artifact')
+        print('Artifact:', artifact(args.artifact))
     else:
         print('Version check:', check(args.base, target=args.target, manifest=args.manifest, artifact=args.artifact))
 

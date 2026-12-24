@@ -436,8 +436,8 @@ printf '%s\n' '# /etc/inittab' '::sysinit:/etc/init.d/rcS' \
 	'ttyS3::respawn:/sbin/getty -L  ttyS3 115200 vt100 # GENERIC_SERIAL' '::shutdown:/etc/init.d/rcK' > "$TT/etc/inittab"
 : > "$TT/etc/fstab"
 want='ttyS3::respawn:/usr/sbin/avb-cgroup.sh exec sessions /sbin/getty -L  ttyS3 115200 vt100 # GENERIC_SERIAL'
-KL_MODDIR=none sh "$BSP/br2-external/board/bb-pocketbeagle2/post-build.sh" "$TT" > "$T/out" 2>&1
-KL_MODDIR=none sh "$BSP/br2-external/board/bb-pocketbeagle2/post-build.sh" "$TT" >> "$T/out" 2>&1
+KL_MODDIR=none KL_BSP_ROOT=$BSP sh "$BSP/br2-external/board/bb-pocketbeagle2/post-build.sh" "$TT" > "$T/out" 2>&1
+KL_MODDIR=none KL_BSP_ROOT=$BSP sh "$BSP/br2-external/board/bb-pocketbeagle2/post-build.sh" "$TT" >> "$T/out" 2>&1
 if [ "$(grep -c GENERIC_SERIAL "$TT/etc/inittab")" = 1 ] && grep -qxF "$want" "$TT/etc/inittab"; then
 	ok "post-build: getty starts in sessions, wrapped once over two runs"
 else

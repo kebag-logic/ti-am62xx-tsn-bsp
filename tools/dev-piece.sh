@@ -7,6 +7,9 @@ case ${BOARD:-} in pb2|sk|myir) ;; *) die "set BOARD=pb2, sk or myir" ;; esac
 board=$BOARD
 unset BOARD KSRC
 root=$PWD
+# The Makefile's external trees and BSP root (common/README.md), for the Buildroot calls only.
+trees=${KL_BR2_EXTERNAL:?run through make: it gives the external trees} bsp_root=${KL_BSP_ROOT:?run through make}
+unset KL_BR2_EXTERNAL KL_BSP_ROOT
 . "$root/boards/${board}.conf"
 piece=${1#*-}
 # The existing config phase can read a live machine. Disable that probe even
@@ -146,7 +149,8 @@ if [[ $1 == dev-* ]]; then
 		fi
 		;;
 	pkg|milan|flexptpd)
-		br=(make -C "${BR_SRC:-../buildroot}" "O=$out" "BR2_EXTERNAL=$root/br2-external" "BR2_JLEVEL=${BR2_JLEVEL:-$jobs}")
+		br=(make -C "${BR_SRC:-../buildroot}" "O=$out" "BR2_EXTERNAL=$trees" "KL_BSP_ROOT=$bsp_root"
+			"BR2_JLEVEL=${BR2_JLEVEL:-$jobs}")
 		[[ -f $out/.config ]] || "${br[@]}" "$DEV_ROOT"
 		check_profile
 		# Buildroot takes the "before" file list at configure time.

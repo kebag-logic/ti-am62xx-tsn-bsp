@@ -817,7 +817,7 @@ bundle() {
 	roottar="${ROOTTAR:-$HERE/../buildroot-pb2/images/rootfs.tar.gz}"
 	out="${1:-$HERE/res/rauc/bosphorus-$(python3 "$HERE/tools/version.py" version).raucb}"
 	version=$(python3 "$HERE/tools/version.py" build-id)
-	python3 "$HERE/tools/version.py" check --artifact "$out" >/dev/null
+	python3 "$HERE/tools/version.py" artifact --artifact "$out" >/dev/null
 
 	rel=$(ab_inputs "$roottar")
 

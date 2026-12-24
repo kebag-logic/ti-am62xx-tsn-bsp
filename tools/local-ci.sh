@@ -41,6 +41,8 @@ python3 tools/test_makefile.py
 python3 tools/test_fetch_milan_fpga.py
 python3 tools/test_release_guard.py
 python3 tools/test_dev_piece.py
+python3 tools/test_hooks.py
+python3 tools/test_proof.py
 python3 tools/test_build_receipt.py
 python3 tools/test_package_hashes.py
 python3 tools/test_check_privacy.py

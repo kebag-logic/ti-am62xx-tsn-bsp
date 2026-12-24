@@ -455,7 +455,7 @@ sdcard() {
 	local out="${3:?usage: $0 sdcard <bundle> <loaders dir> <out dir>}" name w
 	ab_tmp
 	name="sdcard-sk-am62b-p1-$(python3 "$HERE/tools/version.py" version).img"
-	python3 "$HERE/tools/version.py" check --artifact "$out/$name" >/dev/null
+	python3 "$HERE/tools/version.py" artifact --artifact "$out/$name" >/dev/null
 	[ -x "$BR_HOST/bin/genimage" ] || { echo "missing: $BR_HOST/bin/genimage (make rootfs builds it)" >&2; exit 1; }
 	w="$AB_TMP/sdcard"
 	mkdir -p "$w"

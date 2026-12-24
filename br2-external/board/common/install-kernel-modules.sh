@@ -5,7 +5,8 @@
 #   KL_MODDIR       a <...>/lib/modules directory from `make modules_install`
 #                   (default DEFAULT_MODDIR), or "none" to install nothing
 #   KL_KERNEL_TREE  the kernel tree the modules come from
-#                   (default $KSRC, then <bsp>/linux)
+#                   (default $KSRC, then $KL_BSP_ROOT/linux: Buildroot's
+#                   environment holds the BSP root, common/README.md)
 #   KL_MODDIR_OPTIONAL=1 turns a missing or stale MODDIR into a warning.
 #
 # The releases it installs are listed beside the target tree (Buildroot's
@@ -19,8 +20,7 @@
 set -e
 TARGET_DIR="${1:?usage: install-kernel-modules.sh TARGET_DIR DEFAULT_MODDIR}"
 MODDIR="${KL_MODDIR:-$2}"
-BSP=$(cd "$(dirname "$0")/../../.." && pwd)
-KERNEL_TREE="${KL_KERNEL_TREE:-${KSRC:-$BSP/linux}}"
+KERNEL_TREE="${KL_KERNEL_TREE:-${KSRC:-${KL_BSP_ROOT:?KL_BSP_ROOT, KSRC or KL_KERNEL_TREE names the kernel tree}/linux}}"
 INSTALLED="${TARGET_DIR%/}/../.installed-kernel-modules"
 
 # Stop the build on $1, or only warn under KL_MODDIR_OPTIONAL=1.

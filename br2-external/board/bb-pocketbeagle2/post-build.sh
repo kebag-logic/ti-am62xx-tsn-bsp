@@ -14,7 +14,8 @@
 set -e
 TARGET_DIR="$1"
 HERE=$(cd "$(dirname "$0")" && pwd)
-BSP=$(cd "$HERE/../../.." && pwd)          # .../ti-sitara-am65x-bsp
+# the BSP root, from Buildroot's environment (common/README.md): never a path out of this tree
+BSP=${KL_BSP_ROOT:?post-build.sh: no KL_BSP_ROOT: build through the Makefile of the BSP}
 
 for f in etc/init.d/S99usb_gadgets etc/init.d/S05growrootfs etc/init.d/S95avb etc/init.d/S99bootgood \
 	etc/init.d/S04watchdog etc/init.d/S51cgroups etc/network/if-pre-up.d/avb-pause \
