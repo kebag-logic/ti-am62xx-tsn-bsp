@@ -5,16 +5,20 @@
 Usage:
   margin-gate.py gate MANIFEST [--json OUT]           a candidate's gated legs against BASE
   margin-gate.py freeze MANIFEST OUT                  K from the paired anchors, BASE and FIX, frozen with its fit
-  margin-gate.py replay FROZEN RESULTS [--json OUT]   M0's replay against the frozen K
+  margin-gate.py replay FROZEN RESULTS [--json OUT]   M0's replay on the frozen K, and what M0 decides
 
 MANIFEST, JSON: {"loop": "listener", "windows": [{"variant": "BASE", "pair": 1, "log": PATH}, ...]}. Two variants,
-BASE and one other (the candidate; FIX for freeze), each in the same pairs, one window each a pair. PATH is a window's
-copy of /run/avb/loop-slow.log, relative to the manifest: one run of milan-mediad, its settings line first.
+BASE and one other (the candidate; FIX for freeze), each in the same pairs, one window each a pair: the gate takes
+exactly 6 pairs. PATH is a window's copy of /run/avb/loop-slow.log, relative to the manifest: one run of milan-mediad,
+its settings line first. No file serves twice, by its path or by its bytes.
 
 A window is valid only if (R1, R3): its settings line says the loop's stats on and the diagnostics off; its banks
-("<loop> 10 s #N: ...") are numbered 1, 2, ... with none missing; none missed a handoff or spans more than one
-request; each bank's passes are all binned, by their total, by their ring and in the table by PDUs; and the window at
-stop was handed over. The gate and the freeze refuse an invalid window.
+("<loop> 10 s #N: ...") are numbered 1, 2, ... with none missing, each whole line parsed; none missed a handoff or
+spans more than one request; each bank's passes are all binned, by their total, by their ring and in the table by
+PDUs, and are the passes since the bank before ("to pass P"); and the run's end line ("<loop> 10 s end: #N to pass
+P") is there once, after its last bank, naming it. Housekeeping writes that line only once the stop's bank is in the
+file, so a lost last bank, a copy cut short or taken before the stop has none. The gate and the freeze refuse an
+invalid window: missing or extra input is never a pass.
 
 The legs (DESIGN-151-margin.md section 2), every window pooled exactly from its banks:
 - the per-PDU step, gated: K is the PDU counts 1 to 8 with at least 200 passes in every window of both variants.
@@ -31,14 +35,23 @@ The legs (DESIGN-151-margin.md section 2), every window pooled exactly from its 
   reported.
 The zero counters (underruns, placements, jumps, USB misses, late talker frames) are not in these files.
 
-freeze writes K, the anchors' slopes and their difference, the fit (equal weights, a fitted intercept) and each
-anchor's sha256. replay takes M0's results, JSON: {"BASE": {"k": {"n": N, "sum_ns": S, "sq_ns2": Q}, ...}, "FIX": ...},
-and fits exactly the frozen K the same way (R4). Sizes outside K are stress cases, reported, never fitted. A size of K
-missing from either variant: inconclusive. Valid when the FIX - BASE difference lies within 15 % of the anchors' and
-each step within 15 % of its anchor's.
+freeze writes K, the anchors' slopes and their difference D, the fit (equal weights, a fitted intercept) and each
+anchor's sha256. replay takes M0's paired results (DESIGN-151-margin.md section 4), JSON: {"combined": ARM, "pairs":
+[{"BASE": {"k": {"n": N, "sum_ns": S, "sq_ns2": Q}, ...}, "FIX": {...}, ARM: {...}, ...}, ...]}, 10 pairs or more,
+each with the same variants: BASE, FIX and the candidate arms, ARM the one of F1 + F2 + A' + H together. In each pair
+and variant it fits exactly the frozen K the same way (R4); sizes outside K are stress cases, reported, never fitted;
+a size of K missing anywhere: inconclusive. The replay is the board's (valid) when the mean FIX - BASE difference lies
+within 15 % of D and each mean step within 15 % of its anchor's; otherwise invalid, and nothing is decided. Then for
+each arm, over the pairs, with its two-sided 95 % t interval: the residual (the arm's slope minus BASE's) and the
+fraction of the loss it recovers, (FIX's slope - the arm's) / D. The budget is the fraction that leaves the gate's
+0.31 us a PDU: (D - 0.31) / D. For the combined arm: (b) not needed when the interval's low end reaches the budget,
+(b) needed when its high end is below it, inconclusive when the interval spans it.
 
-Exit status: 0 pass, frozen or valid; 1 fail or invalid; 2 unresolved, ambiguous, too little common data or
-inconclusive; 3 an invalid window or bad input.
+--json writes the result; an unbounded value (a bin's open end, a ratio over a zero at BASE) is the string
+"unbounded".
+
+Exit status: 0 pass, frozen, or M0 decided; 1 fail or an invalid replay; 2 unresolved, ambiguous, too little common
+data or inconclusive; 3 an invalid window or bad input.
 """
 import hashlib
 import json
@@ -55,9 +68,13 @@ STEP_GATE_US = 0.31
 TAIL_GATE_US = 2.5
 MAX_GATE_US = 110.0
 VALIDATE = 0.15
+GATE_PAIRS = 6                  # M2: 6 windows a variant, paired
+REPLAY_PAIRS = 10               # M0: at least 10 paired blocks
+AT_97_5 = 97500 // BIN_NS       # the total's bin from 97.5 us on
 # two-sided 95 % t quantiles, by degrees of freedom
 T95 = [None, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
        2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+UNBOUNDED = 'unbounded'
 
 PASS, FAIL, UNRESOLVED, AMBIGUOUS, LITTLE = 'pass', 'fail', 'unresolved', 'ambiguous', 'too little common data'
 
@@ -71,6 +88,7 @@ BANK = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): (?P<passes>\d+) passes, (?
                   r'requests (?P<requests>\d+)(?: \([^)]*\))?; to pass (?P<pass_end>\d+); max total (?P<max_total>\d+) ns'
                   r'(?:, (?P<phase>\S+) (?P<max_phase>\d+) ns, (?P=phase) over 30 us (?P<max_subset>\d+) ns)?; (?P<rest>.*)')
 STOP_LOST = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): the window at stop not handed over')
+END = re.compile(r'(?P<loop>\S+) 10 s end: #(?P<seq>\d+) to pass (?P<pass_end>\d+)')
 SETTINGS = re.compile(r'(?P<loop>\S+) loop: passes over \d+ us go to ')
 STATS_ON = re.compile(r'; stats on \(AVB_LOOP_STATS=1\), diagnostics (?P<diag>on|off)\b')
 
@@ -135,19 +153,25 @@ def window(path, loop):
         lines = open(path, encoding='utf-8').read().splitlines()
     except OSError as e:
         raise Bad(f'{path}: {e.strerror}')
-    settings, banks = [], []
+    settings, banks, ends = [], [], []
     for line in lines:
         s = SETTINGS.match(line)
         if s and s.group('loop') == loop:
             settings.append(STATS_ON.search(line))
             continue
-        m = BANK.fullmatch(line)
-        if m and m.group('loop') == loop:
-            banks.append(parse_bank(m))
+        if not line.startswith(f'{loop} 10 s '):
             continue
         lost = STOP_LOST.match(line)
         if lost and lost.group('loop') == loop:
             raise Bad(f'{path}: bank #{lost.group("seq")}, the window at stop, not handed over')
+        e = END.fullmatch(line)
+        if e:
+            ends.append((len(banks), int(e.group('seq')), int(e.group('pass_end'))))
+            continue
+        m = BANK.fullmatch(line)
+        if not m:
+            raise Bad(f'{path}: a line of the {loop}\'s banks that does not parse (cut short?): {line[:80]!r}')
+        banks.append(parse_bank(m))
     if len(settings) != 1:
         raise Bad(f'{path}: {len(settings)} settings lines of the {loop} (one run a window)')
     if settings[0] is None:
@@ -156,13 +180,24 @@ def window(path, loop):
         raise Bad(f'{path}: the diagnostics on (every window runs without them, R1)')
     if not banks:
         raise Bad(f'{path}: no bank of the {loop}')
+    if len(ends) != 1:
+        raise Bad(f'{path}: {len(ends)} end lines of the {loop}: the run not whole (its last bank lost, or the copy cut '
+                  f'short or taken before the stop)')
+    after, end_seq, end_pass = ends[0]
+    if after != len(banks) or end_seq != banks[-1]['seq'] or end_pass != banks[-1]['pass_end']:
+        raise Bad(f'{path}: the end line names #{end_seq} to pass {end_pass}, the last bank is #{banks[-1]["seq"]} to '
+                  f'pass {banks[-1]["pass_end"]}{" and a bank follows it" if after != len(banks) else ""}')
     w = {'path': path, 'banks': len(banks), 'passes': 0, 'over': [0, 0, 0], 'ring': [0] * BINS, 'subset': [0] * BINS,
          'total': [0] * BINS, 'n': [0] * PDUS, 'ticks': [0] * PDUS, 'sq': [0] * PDUS, 'max_ring_ns': 0,
          'max_total_ns': 0, 'hz': banks[0]['hz'], 'slow_us': banks[0]['slow']}
+    pass_was = 0
     for i, b in enumerate(banks):
         where = f'{path}: bank #{b["seq"]}'
         if b['seq'] != i + 1:
             raise Bad(f'{path}: bank #{i + 1} missing (#{b["seq"]} next): a window lost')
+        if b['pass_end'] - pass_was != b['passes']:
+            raise Bad(f'{where}: {b["passes"]} passes, to pass {b["pass_end"]} after pass {pass_was}: passes lost')
+        pass_was = b['pass_end']
         if b['missed'] != 0:
             raise Bad(f'{where}: {b["missed"]} handoffs missed: the window is invalid')
         if b['requests'] != 1:
@@ -197,7 +232,7 @@ def load(manifest):
         raise Bad(f'{manifest}: {e}')
     loop = m.get('loop', 'listener')
     here = os.path.dirname(os.path.abspath(manifest))
-    by = {}
+    by, seen = {}, {}
     for e in m.get('windows', []):
         if not {'variant', 'pair', 'log'} <= set(e):
             raise Bad(f'{manifest}: a window without variant, pair or log: {e}')
@@ -207,6 +242,11 @@ def load(manifest):
         path = os.path.join(here, e['log'])
         by[key] = window(path, loop)
         by[key]['sha256'] = hashlib.sha256(open(path, 'rb').read()).hexdigest()
+        for what in (os.path.realpath(path), by[key]['sha256']):
+            if what in seen:
+                raise Bad(f'{manifest}: {e["log"]} is the window of {seen[what]} again (by its '
+                          f'{"path" if what.startswith("/") else "bytes"}): one run a window')
+            seen[what] = f'{e["variant"]} in pair {e["pair"]}'
     variants = sorted({v for v, _ in by})
     if len(variants) != 2 or 'BASE' not in variants:
         raise Bad(f'{manifest}: variants {variants}: BASE and one other')
@@ -323,6 +363,9 @@ def rate_leg(cand, pairs, by):
     if nb <= 0 or nc <= 0:
         raise Bad(f'the rate over 100 us: an exposure of {nb} and {nc} passes (both must be positive)')
     leg['verdict'] = PASS if cc * nb <= cb * nc else FAIL
+    # reported beside it: the passes at 97.5 us or more in total, late plus work, from the total's bins
+    leg['report_at_97_5_us_or_more'] = {v: sum(sum(by[(v, p)]['total'][AT_97_5:]) for p in pairs)
+                                        for v in ('BASE', cand)}
     # reported only: the conditional exact test, given cb + cc events, and the rate ratio's interval
     m, p0 = cb + cc, nc / (nb + nc)
     if m > 0:
@@ -361,10 +404,9 @@ def pooled(by, v, pairs, name):
 
 
 def within(cb, bb, gate):
-    """the candidate's quantile at most BASE's + gate, from the bins that hold each; no pass on either side: none
-    to compare, on one side only: not decided"""
+    """the candidate's quantile at most BASE's + gate, from the bins that hold each; no pass on a side: not decided"""
     if cb is None and bb is None:
-        return PASS
+        return UNRESOLVED
     if cb is None or bb is None:
         return AMBIGUOUS
     if cb[1] - bb[0] <= gate:
@@ -379,14 +421,17 @@ def tail_leg(cand, pairs, by):
     cb = quantile_bin(pooled(by, cand, pairs, 'subset'), 99, 100)
     leg = {'leg': 'tail: ring p99 of the passes over 30 us', 'gated': True, 'BASE_bin_us': bb, 'candidate_bin_us': cb}
     v = within(cb, bb, TAIL_GATE_US)
-    d = []
+    # each pair's difference by its bins' bounds, as the pooled one: within the gate, over it, or either
+    d, sides = [], []
     for p in pairs:
         x = quantile_bin(by[(cand, p)]['subset'], 99, 100)
         y = quantile_bin(by[('BASE', p)]['subset'], 99, 100)
-        if x is not None and y is not None:
-            d.append(x[0] - y[0])
+        d.append(None if x is None or y is None else [x[0] - y[1], x[1] - y[0]])
+        sides.append(within(x, y, TAIL_GATE_US) if x is not None and y is not None else None)
     leg['pair_differences_us'] = d
-    if v != AMBIGUOUS and d and min(d) <= TAIL_GATE_US < max(d):
+    # unresolved when the pairs do not all lie on the pooled verdict's side: they straddle 2.5 us, a pair's bins do not
+    # tell its side, or a pair has no quantile
+    if v in (PASS, FAIL) and any(sd != v for sd in sides):
         v = UNRESOLVED
     leg['verdict'] = v
     return leg
@@ -395,7 +440,8 @@ def tail_leg(cand, pairs, by):
 def max_leg(cand, pairs, by):
     ring = max(by[(cand, p)]['max_ring_ns'] for p in pairs) / 1000
     work = max(by[(cand, p)]['max_total_ns'] for p in pairs) / 1000
-    return {'leg': 'ring max', 'gated': True, 'candidate_max_ring_us': ring, 'candidate_max_total_us': work,
+    # the total's longest is late plus work: the work alone is not measured apart
+    return {'leg': 'ring max', 'gated': True, 'candidate_max_ring_us': ring, 'candidate_max_total_late_and_work_us': work,
             'verdict': PASS if ring < MAX_GATE_US else FAIL}
 
 
@@ -410,6 +456,8 @@ def all_pass_leg(cand, pairs, by):
 
 def gate(manifest):
     cand, pairs, by = load(manifest)
+    if len(pairs) != GATE_PAIRS:
+        raise Bad(f'{manifest}: {len(pairs)} pairs: the gate is pooled over exactly {GATE_PAIRS}')
     legs = [step_leg(cand, pairs, by), rate_leg(cand, pairs, by), tail_leg(cand, pairs, by), max_leg(cand, pairs, by),
             all_pass_leg(cand, pairs, by)]
     gated = [l['verdict'] for l in legs if l['gated']]
@@ -444,28 +492,83 @@ def replay(frozen, results):
     if fz.get('weights') != 'equal' or fz.get('intercept') != 'fitted' or len(fz.get('K', [])) < 3:
         raise Bad(f'{frozen}: not a frozen K with equal weights and a fitted intercept')
     K = [int(k) for k in fz['K']]
-    out = {'K': K, 'stress': {}}
-    slope = {}
-    for v in ('BASE', 'FIX'):
-        sizes = {int(k): s for k, s in rs.get(v, {}).items()}
-        missing = [k for k in K if k not in sizes or sizes[k].get('n', 0) < 1]
-        if missing:
-            out.update(verdict='inconclusive', why=f'K not replayable: {v} has no replay of size {missing}')
-            return out
-        ys = [sizes[k]['sum_ns'] / sizes[k]['n'] / 1000 for k in K]
-        slope[v] = ols_slope(K, ys)[0]
-        out['stress'][v] = {k: s['sum_ns'] / s['n'] / 1000 for k, s in sorted(sizes.items()) if k not in K and s.get('n')}
-    diff = slope['FIX'] - slope['BASE']
-    out.update(slope_us=slope, difference_us=diff, anchors_slope_us=fz['slope_us'],
-               anchors_difference_us=fz['difference_us'])
-    ok = all(abs(slope[v] - fz['slope_us'][v]) <= VALIDATE * abs(fz['slope_us'][v]) for v in ('BASE', 'FIX')) and \
-        abs(diff - fz['difference_us']) <= VALIDATE * abs(fz['difference_us'])
-    out['verdict'] = 'valid' if ok else 'invalid'
+    D = fz['difference_us']
+    pairs, arm = rs.get('pairs'), rs.get('combined')
+    if not isinstance(pairs, list) or len(pairs) < REPLAY_PAIRS:
+        raise Bad(f'{results}: {len(pairs) if isinstance(pairs, list) else "no"} pairs: M0 takes {REPLAY_PAIRS} or more')
+    variants = sorted(pairs[0])
+    if any(sorted(p) != variants for p in pairs) or not {'BASE', 'FIX', arm} <= set(variants):
+        raise Bad(f'{results}: every pair needs the same variants, BASE, FIX and the combined arm {arm!r}')
+    arms = [v for v in variants if v not in ('BASE', 'FIX')]
+    out = {'K': K, 'pairs': len(pairs), 'combined': arm, 'stress': {}}
+    slopes = {v: [] for v in variants}
+    for i, p in enumerate(pairs):
+        for v in variants:
+            sizes = {int(k): s_ for k, s_ in p[v].items()}
+            missing = [k for k in K if k not in sizes or sizes[k].get('n', 0) < 1]
+            if missing:
+                out.update(verdict='inconclusive', why=f'K not replayable: {v} in pair {i + 1} has no replay of size '
+                                                       f'{missing}')
+                return out
+            slopes[v].append(ols_slope(K, [sizes[k]['sum_ns'] / sizes[k]['n'] / 1000 for k in K])[0])
+    # each size's mean and spread over the pairs, K's and the stress sizes apart
+    for v in variants:
+        pooled_ = {}
+        for p in pairs:
+            for k, s_ in p[v].items():
+                a_ = pooled_.setdefault(int(k), [0, 0, 0])
+                a_[0], a_[1], a_[2] = a_[0] + s_['n'], a_[1] + s_['sum_ns'], a_[2] + s_.get('sq_ns2', 0)
+        out.setdefault('means_us', {})[v] = {k: [mean_us(n, t, 1e9), sd_us(n, t, q, 1e9)]
+                                             for k, (n, t, q) in sorted(pooled_.items()) if k in K and n}
+        out['stress'][v] = {k: mean_us(n, t, 1e9) for k, (n, t, q) in sorted(pooled_.items()) if k not in K and n}
+    mean = lambda xs: sum(xs) / len(xs)
+    diff = [f - b for f, b in zip(slopes['FIX'], slopes['BASE'])]
+    out.update(slope_us={v: mean(slopes[v]) for v in variants}, difference_us=mean(diff),
+               anchors_slope_us=fz['slope_us'], anchors_difference_us=D)
+    ok = all(abs(mean(slopes[v]) - fz['slope_us'][v]) <= VALIDATE * abs(fz['slope_us'][v]) for v in ('BASE', 'FIX')) and \
+        abs(mean(diff) - D) <= VALIDATE * abs(D)
+    if not ok:
+        out.update(verdict='invalid', why='the replay is not the board\'s: off the anchors by more than 15 %')
+        return out
+    if D <= 0:
+        out.update(verdict='inconclusive', why=f'the anchors\' difference {D} us a PDU: no loss to recover')
+        return out
+    budget = (D - STEP_GATE_US) / D
+    out['budget_fraction'] = budget
+    out['arms'] = {}
+    for v in arms:
+        r_mean, r_lo, r_hi = t_interval([a_ - b_ for a_, b_ in zip(slopes[v], slopes['BASE'])])
+        f_mean, f_lo, f_hi = t_interval([(f - a_) / D for f, a_ in zip(slopes['FIX'], slopes[v])])
+        out['arms'][v] = {'residual_us': r_mean, 'residual_interval_us': [r_lo, r_hi], 'recovered_fraction': f_mean,
+                          'recovered_interval': [f_lo, f_hi]}
+    lo, hi = out['arms'][arm]['recovered_interval']
+    if lo >= budget:
+        out['verdict'] = '(b) not needed'
+    elif hi < budget:
+        out['verdict'] = '(b) needed'
+    else:
+        out.update(verdict='inconclusive', why=f'{arm} recovers {lo:.3f} to {hi:.3f} of the loss: the interval spans the '
+                                               f'budget {budget:.3f}')
     return out
 
 
+def bounded(x):
+    """x for JSON: an unbounded value as UNBOUNDED"""
+    if isinstance(x, float) and math.isinf(x):
+        return UNBOUNDED
+    if isinstance(x, dict):
+        return {k: bounded(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [bounded(v) for v in x]
+    return x
+
+
+def write_json(r, path):
+    json.dump(bounded(r), open(path, 'w'), indent=1, allow_nan=False)
+
+
 def code(verdict):
-    return {PASS: 0, 'frozen': 0, 'valid': 0, FAIL: 1, 'invalid': 1}.get(verdict, 2)
+    return {PASS: 0, 'frozen': 0, '(b) needed': 0, '(b) not needed': 0, FAIL: 1, 'invalid': 1}.get(verdict, 2)
 
 
 def main(argv):
@@ -486,13 +589,13 @@ def main(argv):
             if r is None:
                 print(f'K {K}: {LITTLE}, not frozen')
                 return 2
-            json.dump(r, open(args[2], 'w'), indent=1)
+            write_json(r, args[2])
             r['verdict'] = 'frozen'
             print(f'K {K} frozen to {args[2]}: BASE {r["slope_us"]["BASE"]:.4f} us a PDU, FIX '
                   f'{r["slope_us"]["FIX"]:.4f}, difference {r["difference_us"]:.4f}')
         elif len(args) == 3 and args[0] == 'replay':
             r = replay(args[1], args[2])
-            print(f'replay of K {r["K"]}: {r["verdict"]}' + (f' ({r["why"]})' if 'why' in r else ''))
+            print(f'replay of K {r["K"]}, {r["pairs"]} pairs: {r["verdict"]}' + (f' ({r["why"]})' if 'why' in r else ''))
         else:
             print(__doc__.split('\n\n')[1], file=sys.stderr)
             return 3
@@ -500,7 +603,7 @@ def main(argv):
         print(f'margin-gate: {e}: nothing decided', file=sys.stderr)
         return 3
     if out:
-        json.dump(r, open(out, 'w'), indent=1, default=str)
+        write_json(r, out)
     return code(r['verdict'])
 
 
