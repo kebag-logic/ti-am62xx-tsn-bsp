@@ -223,4 +223,8 @@ Each case checks:
 
 After the last case, dmesg must hold no BUG, WARNING, lockdep or KASAN report, and kmemleak no object allocated through the gadget's network. The results are in `run/result.txt`; the exit status is 0 only when every check passed.
 
+If a link stops with the host at `NO-CARRIER` and the gadget `LOWER_UP`, the result says the host's `usbnet` missed the link-up. The fault is on the host side, not in the gadget.
+
+`__handle_link_change()` can lose a link-up that lands while it runs. In a VM about 1 unplug in 200 hits it, with or without the submit thread.
+
 `dummy_hcd` gives every request back at once and has no controller lock or interrupt threads. The run shows locking and lifetime on its orderings, not timing on the board.

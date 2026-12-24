@@ -57,6 +57,10 @@ link_up() {
 	done
 	fail "no ping across the link"
 	link_state >> "$log" 2>&1
+	# usbnet's __handle_link_change() can lose a link-up that lands while it runs.
+	if ip -n h link show dev "$nic" | grep -q NO-CARRIER && ip link show dev "$dev" | grep -q LOWER_UP; then
+		say "  note  host at NO-CARRIER, gadget LOWER_UP: the host's usbnet missed the link-up"
+	fi
 	return 1
 }
 
