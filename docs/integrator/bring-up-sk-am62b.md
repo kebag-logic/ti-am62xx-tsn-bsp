@@ -176,8 +176,8 @@ Tested on a host, with no codec:
 
 | Target | Checks |
 |---|---|
-| `make check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
-| `make check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
+| `make -C milan-linux check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
+| `make -C milan-linux check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
 
 ## The jack input
 
@@ -232,9 +232,9 @@ The microphone is rate-adapted, so it is not bit-exact against the codec's sampl
 
 | Target | Checks |
 |---|---|
-| `make check-jack-in` | [`test_jack_in.c`](../../milan-linux/tests/test_jack_in.c): a fake codec, slot by slot; priming silence, ±150 ppm followed and locked, a codec xrun and a codec that stops |
-| `make check-sk-jack` | [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh): the default map, `BAD_ARGUMENTS`, silence while unmapped, the microphone's ramp in stream 3 channel 0 within 0.5 s, the crystal's ±150 ppm followed to within 5 ppm, the stream's other channels bit for bit, silence after REMOVE |
-| `make check-alsa-port` | [`test_alsa_port.c`](../../milan-linux/tests/test_alsa_port.c): the glue's start, xrun, suspend and stop policy on alsa-lib's null PCM; no ALSA call outside it |
+| `make -C milan-linux check-jack-in` | [`test_jack_in.c`](../../milan-linux/tests/test_jack_in.c): a fake codec, slot by slot; priming silence, ±150 ppm followed and locked, a codec xrun and a codec that stops |
+| `make -C milan-linux check-sk-jack` | [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh): the default map, `BAD_ARGUMENTS`, silence while unmapped, the microphone's ramp in stream 3 channel 0 within 0.5 s, the crystal's ±150 ppm followed to within 5 ppm, the stream's other channels bit for bit, silence after REMOVE |
+| `make -C milan-linux check-alsa-port` | [`test_alsa_port.c`](../../milan-linux/tests/test_alsa_port.c): the glue's start, xrun, suspend and stop policy on alsa-lib's null PCM; no ALSA call outside it |
 
 ## References
 

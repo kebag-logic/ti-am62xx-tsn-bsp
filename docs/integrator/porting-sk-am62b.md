@@ -106,6 +106,17 @@ On `ti,am625-sk` it bind-mounts each file under `/usr/share/board/sk-am62b/` ove
 
 Anything else is a PocketBeagle 2: nothing is mounted, so its `/etc` is exactly the image's. The board name goes to `/run/board`.
 
+```mermaid
+flowchart LR
+    Root[One root file system] --> DT{Device tree says ti,am625-sk?}
+    DT -->|yes| Bind[Bind the SK files over /etc and /usr/sbin]
+    DT -->|no| PB2[PocketBeagle 2: the image as it is]
+    Bind --> Init[The rest of the boot]
+    PB2 --> Init
+```
+
+*One image, two boards. The board name goes to `/run/board`.*
+
 | SK file | What it changes |
 |---|---|
 | `etc/avb/avb.env` | no `AVB_IDENTIFY_BUTTON` (`milan-bridge.sh` gives the SK `-B none`: Identify on LD11 alone), the jack's PCM and mixer step |
@@ -205,6 +216,20 @@ How to connect it from a controller, its latency and its clocking: [bring-up che
 Its channels need review before use on the SK.
 
 See [milan-obs README](../../milan-obs/README.md).
+
+## Impact of a change
+
+**What can break.** A change in the shared overlay reaches both boards.
+
+A change to an SK file reaches the SK only, and a file made identical to the PB2's is dropped from the SK set.
+
+A device tree change on the SK can lose the PHY on port 2, the codec or the USB gadget.
+
+**What to retest.** Both boards, since they share the root: the [bring-up checklist](bring-up-sk-am62b.md) on the SK, [First sound](../entry/first-sound.md) on both.
+
+On the build host, `make -C milan-linux check-config` for both entity profiles, and the SK jack targets of the checklist.
+
+**How to undo.** Revert and rebuild. Try a device tree on the spare slot first ([Try a kernel or device tree](../developer/deploy-kernel.md)).
 
 ## Next step
 
