@@ -4,51 +4,61 @@
 """Keep the dashboard stack off the board: no Grafana, Prometheus or nginx in an image, a bundle or a release asset.
 
 The board's telemetry exporter is served to Prometheus and Grafana on the USB host, never on the board. Grafana is
-AGPL-3.0: shipped in an image, a RAUC bundle or a release asset it would oblige us to deliver its source. The build
-runs this check at each stage that can add a file (docs/integrator/image-build.md).
+AGPL-3.0: shipped in an image, a RAUC bundle or a release asset it would oblige us to deliver its source.
 
-What is looked at, in a tree, an archive or a release folder:
-- every name, in any case: a file, folder or link named after one of the forbidden programs;
-- every archive by its content, not its name (tar, plain or gzip, bzip2, xz or zstd; zip), and the archives inside
-  it, four deep at most: the names of their members, and what those members hold in turn;
-- every regular file of 256 kB or more for the strings each program's build carries (its Go module path, nginx's
-  version banner): a renamed binary still holds them;
-- in a release folder, each RAUC bundle's file list and the archives it carries (unsquashfs).
+The check that decides is "final": the last step of every producer, and of the receipt, on the files it wrote. Each
+is read by its content, whatever its name, down to its last byte:
+- a card image: its partition table, each partition's file system (FAT through mtools, ext2/3/4 through debugfs),
+  and every byte outside the partitions;
+- a squashfs (a RAUC bundle): its listing and each file (unsquashfs);
+- tar, zip, gzip, xz, lzma, bzip2 and zstd, nested to MAX_DEPTH: every member, every decoded byte;
+- every file, member and decoded stream of 256 kB or more: the strings each program's build carries.
+Every name is looked at, in any case. Anything else is a finding: a tool that fails or says more than it should,
+a damaged or truncated stream, data after a tar's end, a format this check does not read, a bound reached.
 
-A finding is printed as "path: <why>"; the last line is a summary. What could not be read in full (a folder or a file
-that is not readable, a damaged archive, a bound reached) is a finding too: an incomplete check never passes.
+The "tree" check of a Buildroot target and the "config" check stop a build early; "shipped" tells a publisher
+whether each file is one the receipt names.
 Exit status: 0 with no finding, 1 with one, 2 on a usage error.
 """
 
-import io
-import mmap
+import bz2
+import collections
+import gzip
+import hashlib
+import json
+import lzma
 import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 USAGE = """usage:
-  check_image_files.py tree TARGET_DIR                  an image's tree: Buildroot's target, a slot before packing
-  check_image_files.py archive FILE...                  archives: a slot's rootfs.tar.gz
-  check_image_files.py assets DIR [--unsquashfs BIN]    every file of a release's images folder, bundles opened
-  check_image_files.py config DEFCONFIG...              every BR2_PACKAGE_ option set in each defconfig or .config"""
+  check_image_files.py final [--tools DIR] FILE...      files as they ship: cards, bundles, archives, anything
+  check_image_files.py tree TARGET_DIR                  a Buildroot target, before it is packed
+  check_image_files.py config DEFCONFIG...              every BR2_PACKAGE_ option set in each defconfig or .config
+  check_image_files.py shipped RECEIPT FILE...          each file is one the receipt names, with its sha256"""
 
 FORBIDDEN = ('grafana', 'prometheus', 'nginx')
 # What each program's build holds whatever its file is named: Go embeds its module path in every binary, nginx prints
 # its version banner. A legitimate mention of Prometheus (the exporter's own text) holds neither.
 SIGNATURES = {b'github.com/grafana/grafana': 'grafana', b'github.com/prometheus/prometheus': 'prometheus',
               b'nginx version: nginx/': 'nginx'}
-SIGNATURE_MIN_BYTES = 256 * 1024        # the smallest of these programs is several MB
-MAX_DEPTH = 4                           # archives inside archives
-MAX_MEMBERS = 1_000_000                 # members of all archives together
-MAX_EXPANDED_BYTES = 16 << 30           # bytes read out of archives in all
-MAX_NESTED_BYTES = 512 << 20            # an archive inside an archive is read into memory up to this size
+SIGNATURE_MIN_BYTES = 256 * 1024        # the smallest of these programs is several MB: shorter text is a mention
+MAX_DEPTH = 8                           # containers inside containers: a card's xz, its ext4, a tar.gz in it...
+MAX_MEMBERS = 1_000_000                 # names listed, in all
+MAX_READ_BYTES = 64 << 30               # bytes decoded, extracted or searched, in all
+MAX_SPOOL_BYTES = 8 << 30               # a nested image copied out to be opened (a card image inside its xz)
+MAX_ZIP_DIRECTORY_BYTES = 64 << 20
 CHUNK = 1 << 20
+SECTOR = 512
 PACKAGE_OPTION = re.compile(r'^(BR2_PACKAGE_\w+)=(.*)$')
+TOOLS = ('debugfs', 'mcopy', 'mdir', 'unsquashfs', 'zstd')
 
 
 class Unchecked(Exception):
@@ -64,31 +74,213 @@ def forbidden_in(name):
     return None
 
 
-def archive_kind(head):
-    """What the first 512 bytes of a file say it is: 'tar', 'tar-compressed', 'zstd', 'zip', 'squashfs' or None."""
-    if len(head) >= 262 and head[257:262] == b'ustar':
-        return 'tar'
-    if head[:2] == b'\x1f\x8b' or head[:6] == b'\xfd7zXZ\x00' or (head[:3] == b'BZh' and head[3:4].isdigit()):
-        return 'tar-compressed'         # if it holds a tar: a compressed file alone is an ordinary file
-    if head[:4] == b'\x28\xb5\x2f\xfd':
-        return 'zstd'
-    if head[:4] in (b'PK\x03\x04', b'PK\x05\x06'):
-        return 'zip'
-    if head[:4] == b'hsqs':
-        return 'squashfs'
+# ---- what a file is ---------------------------------------------------------------------------
+
+HEAD_BYTES = 64 * 1024                  # enough for every signature below (ext's is at 1080)
+
+
+def is_tar_header(block):
+    """A tar header of any format (v7 too): its checksum is right and it names something."""
+    if len(block) < SECTOR or block[0] == 0:
+        return False
+    try:
+        stored = int(block[148:156].split(b'\0')[0].strip() or b'-1', 8)
+    except ValueError:
+        return False
+    computed = sum(block[:148]) + 8 * 32 + sum(block[156:SECTOR])
+    return stored == computed
+
+
+def is_fat(head):
+    return (len(head) >= SECTOR and head[510:512] == b'\x55\xaa' and head[0] in (0xEB, 0xE9)
+            and (head[54:59] == b'FAT12' or head[54:59] == b'FAT16' or head[82:87] == b'FAT32'))
+
+
+def is_ext(head):
+    return len(head) >= 1082 and head[1080:1082] == b'\x53\xef'
+
+
+def is_mbr(head):
+    """A partition table: the boot signature, and four entries that are empty or plausible."""
+    if len(head) < SECTOR or head[510:512] != b'\x55\xaa' or is_fat(head):
+        return False
+    entries = [head[446 + 16 * i:462 + 16 * i] for i in range(4)]
+    used = [e for e in entries if e[4] != 0]
+    return bool(used) and all(e[0] in (0, 0x80) for e in entries)
+
+
+def is_lzma_alone(head):
+    """The old .lzma header: properties, a dictionary size, then the size or 'unknown'."""
+    if len(head) < 13 or head[0] != 0x5D:          # the properties every lzma encoder writes by default
+        return False
+    dictionary = int.from_bytes(head[1:5], 'little')
+    size = head[5:13]
+    return dictionary in {1 << n for n in range(12, 31)} and (size == b'\xff' * 8 or size[5:] == b'\0\0\0')
+
+
+def kind_of(head):
+    """What the first HEAD_BYTES of a file say it is, or None for an ordinary file."""
+    checks = (
+        ('gzip', head[:3] == b'\x1f\x8b\x08'),
+        ('xz', head[:6] == b'\xfd7zXZ\x00'),
+        ('bzip2', head[:3] == b'BZh' and head[3:4].isdigit() and head[4:10] in (b'1AY&SY', b'\x17rE8P\x90')),
+        ('zstd', head[:4] == b'\x28\xb5\x2f\xfd' or (head[1:4] == b'\x2a\x4d\x18' and 0x50 <= head[0] <= 0x5f)),
+        ('zip', head[:4] in (b'PK\x03\x04', b'PK\x05\x06')),
+        ('squashfs', head[:4] == b'hsqs'),
+        ('tar', is_tar_header(head[:SECTOR])),
+        ('fat', is_fat(head)),
+        ('ext', is_ext(head)),
+        ('mbr', is_mbr(head)),
+        ('lzma', is_lzma_alone(head)),
+        # what a build could emit that this check does not read: a finding, never an ordinary file
+        ('lz4 (not read)', head[:4] in (b'\x04\x22\x4d\x18', b'\x02\x21\x4c\x18')),
+        ('lzop (not read)', head[:9] == b'\x89LZO\x00\r\n\x1a\n'),
+        ('lzip (not read)', head[:4] == b'LZIP'),
+        ('cpio (not read)', head[:6] in (b'070701', b'070702', b'070707')),
+        ('7z (not read)', head[:6] == b'7z\xbc\xaf\x27\x1c'),
+        ('rar (not read)', head[:6] == b'Rar!\x1a\x07'),
+    )
+    for kind, match in checks:
+        if match:
+            return kind
     return None
 
 
-class Scan:
-    """The findings of one run, and the bounds it has used so far."""
+ZIP_END_SPAN = 22 + 0xFFFF             # the end record and its longest comment
 
-    def __init__(self, unsquashfs=None):
+
+def zip_end_in(tail):
+    """Whether tail, a file's last ZIP_END_SPAN bytes, ends with a zip's end record: its comment reaches the end
+    exactly. A zip may begin with anything (a script, an executable); a mere PK constant inside a program does not
+    end it like this."""
+    at = tail.rfind(b'PK\x05\x06')
+    while at >= 0:
+        if len(tail) >= at + 22 and at + 22 + int.from_bytes(tail[at + 20:at + 22], 'little') == len(tail):
+            return True
+        at = tail.rfind(b'PK\x05\x06', 0, at)
+    return False
+
+
+def has_zip_directory(path, size):
+    with open(path, 'rb') as stream:
+        stream.seek(max(0, size - ZIP_END_SPAN))
+        return zip_end_in(stream.read())
+
+
+# ---- streams ------------------------------------------------------------------------------------
+
+class Counted:
+    """A stream whose bytes count against the scan's bound as they are read; it keeps its last MiB, so a reader
+    that has buffered ahead (tarfile) can be checked from where it stopped."""
+
+    KEEP = 1 << 20
+
+    def __init__(self, scan, raw, keep=False):
+        self.scan, self.raw, self.offset, self.keep = scan, raw, 0, keep
+        self.kept, self.kept_from = bytearray(), 0
+
+    def read(self, size=CHUNK):
+        data = self.raw.read(CHUNK if size is None or size < 0 else size)
+        self.scan.count_bytes(len(data))
+        self.offset += len(data)
+        if not self.keep:
+            return data
+        self.kept += data
+        if len(self.kept) > 2 * self.KEEP:
+            drop = len(self.kept) - self.KEEP
+            del self.kept[:drop]
+            self.kept_from += drop
+        return data
+
+    def since(self, offset):
+        """The bytes read from offset on, if they are still kept."""
+        if offset < self.kept_from:
+            raise Unchecked('tar end beyond what was kept to check it')
+        return bytes(self.kept[offset - self.kept_from:])
+
+
+class Program:
+    """A program's output as a stream: its exit status and stderr are checked at the end, and anything it says on
+    stderr but the lines allowed is a finding."""
+
+    def __init__(self, scan, argv, stdin=subprocess.DEVNULL, allowed=(), env=None):
+        self.argv, self.allowed = argv, allowed
+        self.errors = tempfile.TemporaryFile(dir=scan.tmp)
+        self.run = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=self.errors, env=env)
+        self.done = False
+
+    def read(self, size=CHUNK):
+        data = self.run.stdout.read(CHUNK if size is None or size < 0 else size)
+        if not data and not self.done:
+            self.finish()
+        return data
+
+    def lines(self):
+        for line in self.run.stdout:
+            yield line.decode('utf-8', 'surrogateescape').rstrip('\n')
+        self.finish()
+
+    def finish(self):
+        self.done = True
+        status = self.run.wait()
+        self.errors.seek(0)
+        said = [line for line in self.errors.read().decode('utf-8', 'replace').splitlines()
+                if line.strip() and not any(re.match(a, line) for a in self.allowed)]
+        if status != 0 or said:
+            raise Unchecked(f'{os.path.basename(self.argv[0])} exit {status}: {"; ".join(said)[:300]}')
+
+    def close(self):
+        if not self.done:
+            self.run.kill()
+            self.run.wait()
+        self.run.stdout.close()
+        self.errors.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Head:
+    """A stream with its first bytes read ahead, to decide what it is, and given back."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.head = b''
+        while len(self.head) < HEAD_BYTES:
+            data = stream.read(HEAD_BYTES - len(self.head))
+            if not data:
+                break
+            self.head += data
+        self.pending = self.head
+
+    def read(self, size=CHUNK):
+        if self.pending:
+            size = len(self.pending) if size is None or size < 0 else size
+            data, self.pending = self.pending[:size], self.pending[size:]
+            return data
+        return self.stream.read(size)
+
+
+# ---- the scan -----------------------------------------------------------------------------------
+
+class Scan:
+    """The findings of one run, what it read, and the bounds it has used so far."""
+
+    def __init__(self, tools=None):
         self.findings = []
-        self.reported = set()           # archive paths already reported: one finding for a folder and its files
+        self.reported = set()
         self.unchecked = 0
         self.members = 0
-        self.expanded = 0
-        self.unsquashfs = unsquashfs
+        self.read_bytes = 0
+        self.opened = collections.Counter()
+        self.tools = tools
+        self.tmp = tempfile.mkdtemp(prefix='check-image-files-')
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def found(self, where, why):
         self.findings.append(f'{where}: {why}')
@@ -96,6 +288,24 @@ class Scan:
     def not_checked(self, where, why):
         self.findings.append(f'{where}: not checked: {why}')
         self.unchecked += 1
+
+    def tool(self, name):
+        found = (shutil.which(name, path=self.tools) if self.tools else None) or shutil.which(name)
+        if found is None:
+            raise Unchecked(f'no {name} to read it')
+        return found
+
+    def count_bytes(self, n):
+        self.read_bytes += n
+        if self.read_bytes > MAX_READ_BYTES:
+            raise Unchecked(f'over {MAX_READ_BYTES >> 30} GiB read in all')
+
+    def count_member(self, n=1):
+        self.members += n
+        if self.members > MAX_MEMBERS:
+            raise Unchecked(f'over {MAX_MEMBERS} names listed in all')
+
+    # ---- names ----
 
     def name(self, where, name):
         word = forbidden_in(name)
@@ -106,173 +316,322 @@ class Scan:
         """A path given whole (a release asset's): reported at its first part that names a program."""
         self.member_name('', path)
 
-    def member_name(self, archive, path):
+    def member_name(self, container, path):
         """A member's whole path: an archive may list a file without its folders. Reported at the first part that
         names a program, once."""
+        self.count_member()
         parts = path.strip('/').split('/')
         for i, part in enumerate(parts):
             word = forbidden_in(part)
             if word:
-                where = (f'{archive}!' if archive else '') + '/'.join(parts[:i + 1])
+                where = (f'{container}!' if container else '') + '/'.join(parts[:i + 1])
                 if where not in self.reported:
                     self.reported.add(where)
                     self.found(where, f'names {word}')
                 return
 
-    # ---- content ----------------------------------------------------------------------
+    # ---- content ----
 
-    def signatures_in(self, where, data):
-        for signature, word in SIGNATURES.items():
-            if data.find(signature) >= 0:
-                self.found(where, f'holds {signature.decode()}, a {word} build')
-
-    def signatures_in_stream(self, where, stream, first):
-        """Search a stream for the signatures, chunk by chunk, across chunk borders; first is what was read."""
-        keep = max(len(s) for s in SIGNATURES) - 1
-        seen, tail, data = set(), b'', first
-        while data:
-            window = tail + data
-            for signature, word in SIGNATURES.items():
-                if signature not in seen and window.find(signature) >= 0:
-                    seen.add(signature)
-                    self.found(where, f'holds {signature.decode()}, a {word} build')
-            tail = window[-keep:]
-            data = stream.read(CHUNK)
-
-    def count_bytes(self, n):
-        self.expanded += n
-        if self.expanded > MAX_EXPANDED_BYTES:
-            raise Unchecked(f'over {MAX_EXPANDED_BYTES >> 30} GiB read out of archives')
-
-    def count_member(self):
-        self.members += 1
-        if self.members > MAX_MEMBERS:
-            raise Unchecked(f'over {MAX_MEMBERS} archive members')
-
-    # ---- archives ---------------------------------------------------------------------
-
-    def archive(self, where, opener, kind, depth, path=None):
-        """Check an archive's members; opener() gives a fresh binary stream of it, path its file if it has one."""
-        if depth > MAX_DEPTH:
-            self.not_checked(where, f'archives nested deeper than {MAX_DEPTH}')
-            return
+    def final(self, path, where):
+        """A file as it ships, read to its end; any failure is a finding with its path."""
         try:
-            if kind == 'zip':
-                self.zip_members(where, opener, depth)
-            elif kind == 'zstd':
-                self.zstd_tar(where, opener, depth)
-            elif kind == 'squashfs':
-                self.squashfs(where, path, depth)
-            else:
-                self.tar_members(where, opener, kind, depth)
+            self.path_content(where, path, 0, os.path.getsize(path), 1)
         except Unchecked as e:
             self.not_checked(where, str(e))
-        except (tarfile.TarError, zipfile.BadZipFile, EOFError, OSError, ValueError) as e:
-            self.not_checked(where, f'damaged archive ({e})')
+        except Exception as e:      # noqa: BLE001  a damaged stream, a reader's error: never a pass
+            self.not_checked(where, f'cannot be read: {type(e).__name__}: {e}')
 
-    def tar_members(self, where, opener, kind, depth, stream=None):
-        source = stream if stream is not None else opener()
-        try:
+    def path_content(self, where, path, offset, size, depth):
+        """What bytes [offset, offset + size) of the file at path hold."""
+        with open(path, 'rb') as stream:
+            stream.seek(offset)
+            head = stream.read(min(size, HEAD_BYTES))
+        kind = kind_of(head)
+        if kind is None and offset == 0 and has_zip_directory(path, size):
+            kind = 'zip'
+        if kind in ('zip', 'squashfs', 'mbr', 'fat', 'ext'):
+            self.signatures_in_region(where, path, offset, size)
+            self.container(where, kind, depth, path=path, offset=offset, size=size)
+            return
+        with open(path, 'rb') as raw:
+            raw.seek(offset)
+            self.stream_content(where, Head(Counted(self, Bounded(raw, size))), depth)
+
+    def stream_content(self, where, stream, depth):
+        """What a stream holds (a member, a file, decoded data): opened if it is a container, searched if not."""
+        kind = kind_of(stream.head)
+        if kind is None:
+            self.signatures_in_stream(where, stream)
+        elif kind in ('zip', 'squashfs', 'mbr', 'fat', 'ext'):
+            spooled = self.spool(stream)
             try:
-                tar = tarfile.open(fileobj=source, mode='r|*')
-            except tarfile.ReadError:
-                if kind == 'tar-compressed':
-                    return              # a compressed file, not a tar: an ordinary file
-                raise
-            with tar:
-                for member in tar:
-                    self.member(where, member.name, member.isreg(), member.size,
-                                lambda m=member: tar.extractfile(m), depth)
-        finally:
-            if stream is None:
-                source.close()
+                size = os.path.getsize(spooled)
+                self.signatures_in_region(where, spooled, 0, size)
+                self.container(where, kind, depth, path=spooled, offset=0, size=size)
+            finally:
+                os.unlink(spooled)
+        else:
+            self.container(where, kind, depth, stream=stream)
 
-    def zip_members(self, where, opener, depth):
-        with opener() as raw, zipfile.ZipFile(raw) as archive:
+    def container(self, where, kind, depth, stream=None, path=None, offset=0, size=0):
+        if depth > MAX_DEPTH:
+            raise Unchecked(f'containers nested deeper than {MAX_DEPTH}')
+        if kind.endswith('(not read)'):
+            raise Unchecked(f'{kind[:-11]} data, which this check does not read')
+        self.opened[kind] += 1
+        if kind == 'tar':
+            self.tar_members(where, stream, depth)
+        elif kind in ('gzip', 'xz', 'lzma', 'bzip2', 'zstd'):
+            self.decoded(where, kind, stream, depth)
+        elif kind == 'zip':
+            self.zip_members(where, path, size, depth)
+        elif kind == 'squashfs':
+            self.squashfs_members(where, path, depth)
+        elif kind == 'mbr':
+            self.partitions(where, path, size, depth)
+        elif kind == 'fat':
+            self.fat_files(where, path, offset, depth)
+        elif kind == 'ext':
+            self.ext_files(where, path, offset, depth)
+
+    def spool(self, stream):
+        """Copy a stream to a temporary file, for the readers that need one."""
+        handle, name = tempfile.mkstemp(dir=self.tmp)
+        written = 0
+        with os.fdopen(handle, 'wb') as out:
+            while data := stream.read(CHUNK):
+                written += len(data)
+                if written > MAX_SPOOL_BYTES:
+                    os.unlink(name)
+                    raise Unchecked(f'a nested image over {MAX_SPOOL_BYTES >> 30} GiB')
+                out.write(data)
+        return name
+
+    # ---- signatures ----
+
+    def signatures_in_stream(self, where, stream):
+        """Search a stream to its end, across chunk borders; only a stream of SIGNATURE_MIN_BYTES is reported."""
+        keep = max(len(s) for s in SIGNATURES) - 1
+        seen, tail, end, total = set(), b'', b'', 0
+        while data := stream.read(CHUNK):
+            total += len(data)
+            window = tail + data
+            seen.update(s for s in SIGNATURES if s in window)
+            tail = window[-keep:]
+            end = (end + data)[-ZIP_END_SPAN:]
+        if zip_end_in(end):
+            raise Unchecked('a zip after other data, which this check reads only as a file of its own')
+        if total >= SIGNATURE_MIN_BYTES:
+            for signature in sorted(seen):
+                self.found(where, f'holds {signature.decode()}, a {SIGNATURES[signature]} build')
+
+    def signatures_in_region(self, where, path, offset, size):
+        """A container's raw bytes too: what lies before, between or after its members."""
+        if size >= SIGNATURE_MIN_BYTES:
+            with open(path, 'rb') as raw:
+                raw.seek(offset)
+                self.signatures_in_stream(where, Counted(self, Bounded(raw, size)))
+
+    # ---- containers ----
+
+    def tar_members(self, where, stream, depth):
+        counted = Counted(self, stream, keep=True)
+        with tarfile.open(fileobj=counted, mode='r|') as tar:
+            for member in tar:
+                self.member_name(where, member.name)
+                if member.isreg():
+                    with tar.extractfile(member) as data:
+                        self.stream_content(f'{where}!{member.name}', Head(data), depth + 1)
+            end = tar.offset
+        # tarfile ends quietly at a damaged header: from the end it found, all must be zero blocks
+        rest = counted.since(end)
+        if len(rest) + self.zeros_to_end(counted) < SECTOR or rest.strip(b'\0'):
+            raise Unchecked(f'no clean end of the tar at byte {end}')
+
+    def zeros_to_end(self, stream):
+        n = 0
+        while data := stream.read(CHUNK):
+            if data.strip(b'\0'):
+                raise Unchecked('data after the end of the tar')
+            n += len(data)
+        return n
+
+    def decoded(self, where, kind, stream, depth):
+        """A compressed stream, every frame, decoded to its end: a damaged or cut one is a finding."""
+        if kind == 'zstd':
+            spooled = self.spool(stream)        # the zstd program reads a file; it decodes every frame
+            try:
+                with open(spooled, 'rb') as source, Program(self, [self.tool('zstd'), '-dcq'], stdin=source) as out:
+                    self.stream_content(where, Head(Counted(self, out)), depth + 1)
+            finally:
+                os.unlink(spooled)
+            return
+        opener = {'gzip': lambda s: gzip.GzipFile(fileobj=s), 'xz': lambda s: lzma.LZMAFile(s, format=lzma.FORMAT_XZ),
+                  'lzma': lambda s: lzma.LZMAFile(s, format=lzma.FORMAT_ALONE), 'bzip2': bz2.BZ2File}[kind]
+        with opener(stream) as data:
+            self.stream_content(where, Head(Counted(self, data)), depth + 1)
+
+    def zip_members(self, where, path, size, depth):
+        self.zip_directory_bounds(path, size)
+        with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
-                self.member(where, info.filename, not info.is_dir(), info.file_size,
-                            lambda i=info: archive.open(i), depth)
+                self.member_name(where, info.filename)
+                if not info.is_dir():
+                    with archive.open(info) as data:       # its CRC is checked at its end
+                        self.stream_content(f'{where}!{info.filename}', Head(Counted(self, data)), depth + 1)
 
-    def zstd_tar(self, where, opener, depth):
-        """A zstd file: a tar inside is checked through the zstd program; without it, the file is not checked."""
-        zstd = shutil.which('zstd')
-        if zstd is None:
-            raise Unchecked('zstd data and no zstd program to read it')
-        with opener() as raw:
-            run = subprocess.Popen([zstd, '-dcq'], stdin=raw, stdout=subprocess.PIPE)
-            try:
-                head = run.stdout.peek(512)[:512]
-                if archive_kind(head) == 'tar':
-                    self.tar_members(where, None, 'tar', depth, stream=run.stdout)
-            finally:
-                run.stdout.close()
-                run.wait()
-
-    def squashfs(self, where, path, depth):
-        """A squashfs file (a RAUC bundle): its names, and the archives it carries."""
-        if self.unsquashfs is None or path is None:
-            raise Unchecked('squashfs and no unsquashfs given to read it')
-        listing = subprocess.run([self.unsquashfs, '-lc', '-d', '', path], capture_output=True, text=True)
-        if listing.returncode != 0:
-            raise Unchecked(f'unsquashfs -lc: {listing.stderr.strip()}')
-        for line in listing.stdout.splitlines():
-            member = line.lstrip('/')
-            if not member:
-                continue
-            self.count_member()
-            self.member_name(where, member)
-            run = subprocess.Popen([self.unsquashfs, '-cat', path, member], stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL)
-            try:
-                head = run.stdout.peek(512)[:512]
-                kind = archive_kind(head)
-                if kind in ('tar', 'tar-compressed'):
-                    self.tar_members(f'{where}!{member}', None, kind, depth + 1, stream=run.stdout)
-                elif kind is not None:
-                    self.not_checked(f'{where}!{member}', f'a {kind} inside a bundle')
-            finally:
-                run.stdout.close()
-                run.wait()
-
-    def member(self, archive, name, regular, size, open_member, depth):
-        """One archive member: its path, then its content if it is a file. Its size counts whole against the
-        bound, read or not, so an archive cannot hide a bomb in what is skipped."""
-        self.count_member()
-        self.member_name(archive, name)
-        if not regular:
-            return
-        self.count_bytes(size)
-        where = f'{archive}!{name}'
-        with open_member() as stream:
-            head = stream.read(512)
-            kind = archive_kind(head)
-            if kind is not None and kind != 'squashfs':
-                if size > MAX_NESTED_BYTES:
-                    raise Unchecked(f'{name}: an archive over {MAX_NESTED_BYTES >> 20} MiB inside an archive')
-                data = head + stream.read()
-                self.archive(where, lambda: io.BytesIO(data), kind, depth + 1)
-            elif size >= SIGNATURE_MIN_BYTES:
-                self.signatures_in_stream(where, stream, head)
-
-    # ---- trees ------------------------------------------------------------------------
-
-    def file(self, path, where, size):
-        """A regular file of a tree or a release folder: an archive, or a file whose content may name its build."""
-        try:
+    def zip_directory_bounds(self, path, size):
+        """The end record's counts, before zipfile reads the directory into memory."""
+        with open(path, 'rb') as stream:
+            stream.seek(max(0, size - 65558))
+            tail = stream.read()
+        at = tail.rfind(b'PK\x05\x06')
+        if at < 0 or len(tail) < at + 22:
+            raise Unchecked('a zip with no end record')
+        entries, directory = struct.unpack('<HI', tail[at + 10:at + 16])
+        locator = tail.rfind(b'PK\x06\x07', 0, at)
+        if locator >= 0 and len(tail) >= locator + 20:
             with open(path, 'rb') as stream:
-                kind = archive_kind(stream.read(512))
-        except OSError as e:
-            self.not_checked(where, e.strerror or str(e))
-            return
-        if kind is not None:
-            # an archive's members are what it holds: they are looked at, not its packed bytes
-            self.archive(where, lambda: open(path, 'rb'), kind, 1, path=path)
-        elif size >= SIGNATURE_MIN_BYTES:
-            try:
-                with open(path, 'rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                    self.signatures_in(where, data)
-            except (OSError, ValueError) as e:
-                self.not_checked(where, str(e))
+                stream.seek(struct.unpack('<Q', tail[locator + 8:locator + 16])[0])
+                record = stream.read(56)
+            if record[:4] != b'PK\x06\x06':
+                raise Unchecked('a zip64 end record that is not one')
+            entries, directory = struct.unpack('<QQ', record[32:48])
+        if directory > MAX_ZIP_DIRECTORY_BYTES:
+            raise Unchecked(f'a zip directory over {MAX_ZIP_DIRECTORY_BYTES >> 20} MiB')
+        if self.members + entries > MAX_MEMBERS:
+            raise Unchecked(f'over {MAX_MEMBERS} names listed in all')
+
+    SQUASHFS_ENTRY = re.compile(r'^(\S)\S{9} \S+\s+(?:\d+|\d+,\s*\d+) \d{4}-\d\d-\d\d \d\d:\d\d (.*)$')
+
+    def squashfs_members(self, where, path, depth):
+        """Every entry of a squashfs (a RAUC bundle, or a root) from its long listing, and every regular file read
+        (unsquashfs -cat)."""
+        with open(path, 'rb') as stream:
+            superblock = stream.read(96)
+        inodes, major = struct.unpack('<I', superblock[4:8])[0], struct.unpack('<H', superblock[28:30])[0]
+        if major != 4:
+            raise Unchecked(f'squashfs version {major}')
+        if self.members + inodes > MAX_MEMBERS:
+            raise Unchecked(f'over {MAX_MEMBERS} names listed in all')
+        unsquashfs = self.tool('unsquashfs')
+        files = []
+        with Program(self, [unsquashfs, '-no-progress', '-lls', '-d', '', path]) as listing:
+            for line in listing.lines():
+                match = self.SQUASHFS_ENTRY.match(line)
+                if not match:
+                    raise Unchecked(f'unsquashfs listed {line[:80]!r}')
+                kind, member = match[1], match[2].lstrip('/')
+                if kind == 'l':
+                    member = member.split(' -> ', 1)[0]
+                if member:
+                    self.member_name(where, member)
+                    if kind == '-':
+                        files.append(member)
+        for member in files:
+            with Program(self, [unsquashfs, '-no-progress', '-cat', path, member]) as data:
+                self.stream_content(f'{where}!{member}', Head(Counted(self, data)), depth + 1)
+
+    def partitions(self, where, path, size, depth):
+        """A card: each partition's file system, and nothing but zeros outside them past the first MiB (the table,
+        the boot loader's environment)."""
+        with open(path, 'rb') as stream:
+            table = stream.read(SECTOR)
+        spans = []
+        for number in range(1, 5):
+            entry = table[446 + 16 * (number - 1):462 + 16 * (number - 1)]
+            kind, start, sectors = entry[4], *struct.unpack('<II', entry[8:16])
+            if kind == 0:
+                continue
+            if kind in (0x05, 0x0F, 0x85):
+                raise Unchecked(f'partition {number} is an extended partition, which this check does not read')
+            if kind == 0xEE:
+                raise Unchecked('a GPT card, which this check does not read')
+            first, length = start * SECTOR, sectors * SECTOR
+            if first + length > size:
+                raise Unchecked(f'partition {number} ends past the image')
+            spans.append((first, length))
+            self.partition(f'{where}!p{number}', path, first, length, depth + 1)
+        self.zeros_outside(where, path, size, spans)
+
+    def partition(self, where, path, offset, size, depth):
+        with open(path, 'rb') as stream:
+            stream.seek(offset)
+            head = stream.read(min(size, HEAD_BYTES))
+        kind = kind_of(head)
+        if kind in ('fat', 'ext'):
+            self.container(where, kind, depth, path=path, offset=offset, size=size)
+        elif kind is None and not head.strip(b'\0') and not self.has_data(path, offset, size):
+            return                              # never formatted: nothing in it
+        else:
+            raise Unchecked(f'a partition holding {kind or "data"} that is no FAT or ext file system')
+
+    def has_data(self, path, offset, size):
+        with open(path, 'rb') as raw:
+            raw.seek(offset)
+            stream = Counted(self, Bounded(raw, size))
+            while data := stream.read(CHUNK):
+                if data.strip(b'\0'):
+                    return True
+        return False
+
+    def zeros_outside(self, where, path, size, spans):
+        edges = sorted((first, first + length) for first, length in spans)
+        at = 1 << 20
+        for first, end in edges + [(size, size)]:
+            if first > at and self.has_data(path, at, first - at):
+                raise Unchecked(f'data outside the partitions, between bytes {at} and {first}')
+            at = max(at, end)
+
+    def fat_files(self, where, path, offset, depth):
+        """A FAT file system: every name (mdir), every file (mcopy to stdout)."""
+        image = f'{path}@@{offset}'
+        # no user's or host's mtools configuration, and no geometry complaint about an image file
+        env = dict(os.environ, MTOOLS_SKIP_CHECK='1', MTOOLSRC='/dev/null')
+        with Program(self, [self.tool('mdir'), '-/', '-b', '-i', image, '::'], env=env) as listing:
+            names = [line for line in listing.lines() if line.strip()]
+        for name in names:
+            if not name.startswith('::/'):
+                raise Unchecked(f'mdir listed {name[:80]!r}')
+            member = name[3:]
+            self.member_name(where, member)
+            if not member.endswith('/'):
+                with Program(self, [self.tool('mcopy'), '-n', '-i', image, name, '-'], env=env) as data:
+                    self.stream_content(f'{where}!{member}', Head(Counted(self, data)), depth + 1)
+
+    EXT_ENTRY = re.compile(r'^/(\d+)/([0-7]{6})/\d+/\d+/(.*)/(\d*)/$')
+    DEBUGFS_BANNER = (r'^debugfs \d',)
+
+    def ext_files(self, where, path, offset, depth):
+        """An ext2/3/4 file system: every directory listed by inode (debugfs ls -p), every regular file read
+        (debugfs cat), its length compared with the listing's: debugfs exits 0 on most errors."""
+        debugfs, image = self.tool('debugfs'), f'{path}?offset={offset}'
+        folders = [(2, '')]
+        while folders:
+            inode, folder = folders.pop()
+            with Program(self, [debugfs, '-R', f'ls -p <{inode}>', image], allowed=self.DEBUGFS_BANNER) as out:
+                entries = [line for line in out.lines() if line]
+            for line in entries:
+                match = self.EXT_ENTRY.match(line)
+                if not match:
+                    raise Unchecked(f'debugfs listed {line[:80]!r}')
+                number, mode, name, length = int(match[1]), int(match[2], 8), match[3], match[4]
+                if name in ('.', '..'):
+                    continue
+                member = f'{folder}/{name}' if folder else name
+                self.member_name(where, member)
+                if stat.S_ISDIR(mode):
+                    folders.append((number, member))
+                elif stat.S_ISREG(mode):
+                    self.ext_file(f'{where}!{member}', debugfs, image, number, int(length or 0), depth)
+
+    def ext_file(self, where, debugfs, image, inode, length, depth):
+        with Program(self, [debugfs, '-R', f'cat <{inode}>', image], allowed=self.DEBUGFS_BANNER) as data:
+            sized = Sized(Counted(self, data), length)
+            self.stream_content(where, Head(sized), depth + 1)
+            sized.check()
+
+    # ---- trees ----
 
     def tree(self, top, folder=''):
         """Every entry under top, links not followed; a folder that cannot be listed is a finding."""
@@ -284,7 +643,7 @@ class Scan:
             return
         for entry in entries:
             where = os.path.join(folder, entry.name)
-            self.name(where, entry.name)
+            self.member_name('', where)
             try:
                 mode = entry.stat(follow_symlinks=False)
             except OSError as e:
@@ -293,8 +652,40 @@ class Scan:
             if stat.S_ISDIR(mode.st_mode):
                 self.tree(top, where)
             elif stat.S_ISREG(mode.st_mode):
-                self.file(entry.path, where, mode.st_size)
+                self.final(entry.path, where)
 
+
+class Bounded:
+    """At most size bytes of a stream."""
+
+    def __init__(self, raw, size):
+        self.raw, self.left = raw, size
+
+    def read(self, size=CHUNK):
+        data = self.raw.read(min(self.left, CHUNK if size is None or size < 0 else size))
+        self.left -= len(data)
+        return data
+
+
+class Sized:
+    """A stream that must hold exactly length bytes."""
+
+    def __init__(self, stream, length):
+        self.stream, self.length, self.seen = stream, length, 0
+
+    def read(self, size=CHUNK):
+        data = self.stream.read(size)
+        self.seen += len(data)
+        return data
+
+    def check(self):
+        while self.read(CHUNK):
+            pass
+        if self.seen != self.length:
+            raise Unchecked(f'{self.seen} bytes read of {self.length}')
+
+
+# ---- the other modes ----------------------------------------------------------------------------
 
 def config_findings(defconfig):
     """Yield (path:line option, word) for every package option set in defconfig that names a forbidden package."""
@@ -308,6 +699,29 @@ def config_findings(defconfig):
                 yield f'{defconfig}:{number} {match.group(1)}', f'names {word}'
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while data := stream.read(CHUNK):
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def shipped_findings(receipt, files):
+    """Each file must be one the receipt names, with the bytes the dashboard check read."""
+    with open(receipt, encoding='utf-8') as stream:
+        named = json.load(stream).get('dashboard_check', {}).get('checked', {})
+    known = set(named.values())
+    for path in files:
+        if sha256(path) not in known:
+            yield f'{path}: not one the receipt names as checked'
+
+
+def summary(scan):
+    opened = ', '.join(f'{n} {kind}' for kind, n in sorted(scan.opened.items())) or 'no container'
+    return f'read {opened}, {scan.members} names, {scan.read_bytes >> 20} MiB'
+
+
 def report(findings, unchecked, what):
     """Print the findings and a summary line; return the exit status."""
     for finding in findings:
@@ -318,27 +732,44 @@ def report(findings, unchecked, what):
     return 0 if not findings else 1
 
 
+def final_mode(args):
+    tools = None
+    if args[:1] == ['--tools']:
+        tools, args = args[1], args[2:]
+    if not args or not all(os.path.isfile(a) for a in args):
+        return None
+    scan = Scan(tools=tools)
+    try:
+        for path in args:
+            scan.path_name(os.path.basename(path))
+            scan.final(path, path)
+        return report(scan.findings, scan.unchecked, f'{len(args)} files as shipped, {summary(scan)}')
+    finally:
+        scan.close()
+
+
 def main(argv):
     """Run the mode argv names; return the exit status."""
     mode, args = (argv[0], argv[1:]) if argv else ('', [])
-    if mode == 'tree' and len(args) == 1 and os.path.isdir(args[0]):
+    status = None
+    if mode == 'final':
+        status = final_mode(args)
+    elif mode == 'tree' and len(args) == 1 and os.path.isdir(args[0]):
         scan = Scan()
-        scan.tree(args[0])
-        return report(scan.findings, scan.unchecked, f'tree {args[0]}')
-    if mode == 'archive' and args and all(os.path.isfile(a) for a in args):
-        scan = Scan()
-        for path in args:
-            scan.file(path, path, os.path.getsize(path))
-        return report(scan.findings, scan.unchecked, f'{len(args)} archives')
-    if mode == 'assets' and len(args) in (1, 3) and os.path.isdir(args[0]) and args[1:2] in ([], ['--unsquashfs']):
-        scan = Scan(unsquashfs=args[2] if len(args) == 3 else shutil.which('unsquashfs'))
-        scan.tree(args[0])
-        return report(scan.findings, scan.unchecked, f'assets {args[0]}')
-    if mode == 'config' and args:
+        try:
+            scan.tree(args[0])
+            status = report(scan.findings, scan.unchecked, f'tree {args[0]}, {summary(scan)}')
+        finally:
+            scan.close()
+    elif mode == 'config' and args:
         findings = [f'{where}: {why}' for defconfig in args for where, why in config_findings(defconfig)]
-        return report(findings, 0, f'{len(args)} configurations')
-    print(USAGE, file=sys.stderr)
-    return 2
+        status = report(findings, 0, f'{len(args)} configurations')
+    elif mode == 'shipped' and len(args) >= 2 and all(os.path.isfile(a) for a in args):
+        status = report(list(shipped_findings(args[0], args[1:])), 0, f'{len(args) - 1} files to ship')
+    if status is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    return status
 
 
 if __name__ == '__main__':
