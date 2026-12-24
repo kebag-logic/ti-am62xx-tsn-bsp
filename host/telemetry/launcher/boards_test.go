@@ -302,3 +302,18 @@ func TestAFailedTargetsWriteIsTriedAgain(t *testing.T) {
 		t.Fatalf("targets file %q, %v", data, err)
 	}
 }
+
+// Round 1 said nothing when no board was plugged in.
+func TestNoAdapterIsToldOnceUntilOneComes(t *testing.T) {
+	w := newWorld()
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb1", 4, mac1)}
+	tr.scan(context.Background())
+	w.plugged = nil
+	tr.scan(context.Background())
+	if n := w.said("no adapter with the board's USB IDs"); n != 2 {
+		t.Fatalf("told %d times: %q", n, w.logs)
+	}
+}

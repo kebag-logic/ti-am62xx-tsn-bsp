@@ -48,6 +48,7 @@ type tracker struct {
 	targetsPath string
 	boards      map[string]*tracked
 	told        map[string]failure // the last reason told for each candidate
+	toldNone    bool               // "no adapter" was told, and none came since
 	// the targets file failed to be written: the next scan tries again
 	targetsStale bool
 	// listAdapters, probe, startRelay and log.Printf; tests replace them
@@ -104,7 +105,9 @@ func (t *tracker) candidate(key string, a adapter, addr netip.AddrPort) candidat
 func (t *tracker) scan(ctx context.Context) bool {
 	changed := false
 	seen := map[string]bool{}
-	for _, c := range t.candidates() {
+	found := t.candidates()
+	t.tellNone(len(found) == 0)
+	for _, c := range found {
 		seen[c.key] = true
 		if b, ok := t.boards[c.key]; ok {
 			if b.ident == c.ident {
@@ -185,6 +188,15 @@ func (t *tracker) tell(c candidate, err error) {
 	default:
 		t.logf("%s: %v", c.where, err)
 	}
+}
+
+// tellNone says once that no adapter has the board's USB IDs: a board
+// unplugged, still booting, or with its USB gadget off.
+func (t *tracker) tellNone(none bool) {
+	if none && !t.toldNone {
+		t.logf("no adapter with the board's USB IDs %s:%s yet: is the board plugged in and booted?", usbVendor, usbProduct)
+	}
+	t.toldNone = none
 }
 
 func (t *tracker) drop(key, why string) {
