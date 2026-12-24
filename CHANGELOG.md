@@ -11,6 +11,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Kernel
 
 - With the link up, the kernel reads the Ethernet Cap PHY's INT pin every 250 ms ([the INT pin](docs/link-policy.md#the-int-pin)).
+- This holds with autonegotiation on or off ([a forced link](docs/link-policy.md#a-forced-link)).
 - It reads the PHY over MDIO only when the pin asks, or every 10 s.
 - A poll that does not confirm the link at the MAC's mode is followed by another. With the link down the PHY is read every second, as before.
 - An idle link takes an eighth of the MDIO reads, and a loss the pin signals is reported up to 750 ms sooner.
@@ -33,7 +34,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write of the same value sets the pin up again, so a failed arm can be retried.
 - Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
 - `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
-- A forced link on the cap now uses the pin too, as an autonegotiated one does. It was read in full every second ([a forced link](docs/link-policy.md#a-forced-link)).
+- At an `ethtool -s` set-up the line is read before the set-up's writes, so a loss the pin signalled is counted as flagged.
 
 ### Media plane
 

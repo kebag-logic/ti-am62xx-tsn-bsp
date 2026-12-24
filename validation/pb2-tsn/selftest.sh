@@ -74,6 +74,12 @@ expect 0 "bench-intpoll-summary --baseline sample (an image without the pin)" $P
 	--baseline "$S/intpoll-baseline.csv"
 expect 0 "bench-intpoll-summary pass sample with the fixed-link bus fixed-0 (never read, not checked)" $PY \
 	"$HERE/bench-intpoll-summary.py" "$S/intpoll-pass-fixed.csv"
+expect 0 "bench-intpoll-summary --forced pass sample (autonegotiation off: 8 reads a safety poll, 2806 an hour)" \
+	$PY "$HERE/bench-intpoll-summary.py" --forced "$S/intpoll-forced.csv"
+expect 1 "bench-intpoll-summary fail sample (the same forced record without --forced: over 1900 reads an hour)" \
+	$PY "$HERE/bench-intpoll-summary.py" "$S/intpoll-forced.csv"
+expect 1 "bench-intpoll-summary --forced fail sample (6 reads a safety poll, fewer than 8)" $PY \
+	"$HERE/bench-intpoll-summary.py" --forced "$S/intpoll-fail-forced-flat.csv"
 expect 0 "bench-intpoll-summary --baseline sample with the fixed-link bus fixed-0" $PY \
 	"$HERE/bench-intpoll-summary.py" --baseline "$S/intpoll-baseline-fixed.csv"
 for f in "fail-reads:14400 MDIO reads an hour, the pin not armed" "fail-missed:int_missed_changes rose" \

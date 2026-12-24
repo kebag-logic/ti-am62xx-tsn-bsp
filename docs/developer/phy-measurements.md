@@ -135,9 +135,11 @@ It fails when any row below is not met.
 |---|---|
 | `int_poll_state` | 1 in every sample |
 | Counters that stay still on an idle link | none rose: the MDIO faults, 0048 to 0050's counters, and seven of the pin's (`int_polls_event`, `int_polls_unconfirmed`, `int_missed_changes`, `int_full_runs`, `int_arm_failures`, `int_isr_invalid`, `int_mode_mismatch`) |
-| MDIO reads | at most 1900 an hour, and at least 5 for each safety poll |
+| MDIO reads | at most 1900 an hour, and at least 5 for each safety poll; with `--forced`, at most 3000 and at least 8 |
 | Polls | 13500 to 14500 an hour, at least 95 % of them skipped |
 | Safety polls | 300 to 400 an hour |
+
+`--forced` is for a link with autonegotiation off. Its safety polls read CTRL1000, STAT1000 and BMCR again too: 8 reads, about 2880 an hour.
 
 `--baseline` reads an image without the pin. It checks the MDIO fault counters and that the bus counts, and prints the rates as recorded, not as a pass.
 

@@ -158,7 +158,7 @@ struct phy_device {
 	enum phy_state state;
 	int lock;
 	int link, autoneg, autoneg_complete, is_gigabit_capable, loopback_enabled;
-	int speed, duplex, pause, asym_pause, mdix;
+	int speed, duplex, pause, asym_pause, mdix, mdix_ctrl;
 	int master_slave_get, master_slave_state;
 	int lp_advertising;
 	u32 phy_id;
@@ -170,7 +170,8 @@ struct phy_device {
 static bool wire_up = true;             // the link as the PHY has it now
 static int wire_speed = SPEED_1000;
 static int wire_duplex = DUPLEX_FULL;   // autonegotiated duplex (PHYSTS bit 13)
-static bool forced;                     // BMCR: autonegotiation off, wire_speed full duplex
+static bool forced;                     // BMCR: autonegotiation off, at wire_speed and forced_duplex
+static int forced_duplex;               // BMCR's duplex, forced: as asked (ethtool_set), the PHYSTS duplex the PHY's
 static int reads[32];                   // reads of each register in this poll
 static int cur_poll;
 static bool clean;                      // mode "clean": repairable faults are not injected
@@ -362,7 +363,7 @@ static void wire(bool up, int speed)
 	if (up != wire_up) {
 		reg_isr |= MICR_LINK_CHANGED;
 	}
-	if (up && !wire_up) {
+	if (up && !wire_up && !forced) {
 		reg_isr |= MICR_AUTONEG_COMPLETE;
 	}
 	if (speed != wire_speed) {
@@ -537,7 +538,8 @@ static int phy_read_model(struct phy_device *p, u32 r)
 		return reg_cfg3 | CFG3_TDR_DONE;
 	case MII_BMCR:
 		if (forced) {
-			return BMCR_FULLDPLX | (wire_speed == SPEED_1000 ? BMCR_SPEED1000 : wire_speed == SPEED_100 ? BMCR_SPEED100 : 0);
+			return (forced_duplex == DUPLEX_FULL ? BMCR_FULLDPLX : 0) |
+			       (wire_speed == SPEED_1000 ? BMCR_SPEED1000 : wire_speed == SPEED_100 ? BMCR_SPEED100 : 0);
 		}
 		return 0x1140 | (pdown ? BMCR_PDOWN : 0);
 	case MII_BMSR:
@@ -686,14 +688,18 @@ static int carrier, mac_speed, mac_duplex, ups, downs, error_rc, queued, retrigg
 #define phy_process_state_change(p, s) ((void)(p), (void)(s))
 static unsigned int phy_get_next_update_time(struct phy_device *p);  // after the driver
 #define phy_queue_state_machine(p, t) (queued = 1, next_interval = (t))
-// v7.3's _phy_start_aneg (phy.c:1099), from PHY_UP (ethtool settings applied with the link up): genphy's
-// config_aneg with the advertisement unchanged reads BMSR (genphy_config_advert), taking its latch, and restarts
-// nothing; then a started PHY's link status is read (phy_check_link_status)
+// v7.3's _phy_start_aneg (phy.c:1099), from PHY_UP (ethtool settings applied with the link up): the driver's
+// config_aneg (genphy_config_aneg below), then a started PHY's link status is read (phy_check_link_status)
 static int phy_check_link_status(struct phy_device *p);
 static int phy_read(struct phy_device *p, u32 r);
+static int phy_config_aneg(struct phy_device *p);
 static int _phy_start_aneg(struct phy_device *p)
 {
-	(void)phy_read(p, MII_BMSR);
+	int ret = phy_config_aneg(p);
+
+	if (ret) {
+		return ret;
+	}
 	return phy_check_link_status(p);
 }
 
@@ -782,7 +788,54 @@ static void phy_device_reset(struct phy_device *p, int value)
 	}
 }
 static int phy_init_hw(struct phy_device *p);   // after the driver: it clears the driver's wedge state
-static int phy_config_aneg(struct phy_device *p) { (void)p; assert(inits); anegs++; return 0; }
+// phy_config_aneg: the driver's config_aneg, after a set-up (0053's) or at PHY_UP
+static int dp83867_config_aneg(struct phy_device *p);
+static int phy_config_aneg(struct phy_device *p) { assert(inits || p->state == PHY_UP); return dp83867_config_aneg(p); }
+// dp83867_config_mdix, BMCR's MDI-X setting: not modelled
+static int dp83867_config_mdix(struct phy_device *p, u8 ctrl) { (void)p; (void)ctrl; return 0; }
+// genphy_config_aneg (phy_device.c:2328). Autonegotiation off: genphy_setup_forced writes BMCR with the speed and
+// duplex asked (phylib's write; modelled when it changes BMCR). A duplex change keeps the link (whether the PHY
+// does is a silicon question, left open), PHYSTS showing the new duplex; any other change takes the link down,
+// back 3 polls later. On: genphy_config_advert's BMSR read (at PHY_UP only: 0053's set-up rows count their reads
+// without it), the advertisement unchanged; BMCR without autonegotiation (a forced link before) restarts it
+static int genphy_config_aneg(struct phy_device *p)
+{
+	anegs++;
+	if (p->autoneg != AUTONEG_ENABLE) {
+		if (forced && p->speed == wire_speed && p->duplex == forced_duplex) {
+			return 0;
+		}
+		bool keep = forced && p->speed == wire_speed;
+
+		phylib_writes = true;
+		phy_write(p, MII_BMCR, (p->duplex == DUPLEX_FULL ? BMCR_FULLDPLX : 0) |
+				       (p->speed == SPEED_100 ? BMCR_SPEED100 : 0));
+		phylib_writes = false;
+		forced = true;
+		forced_duplex = p->duplex;
+		if (keep) {
+			wire_mode(wire_up, wire_speed, p->duplex);
+			return 0;
+		}
+		if (wire_up) {
+			relink();
+		}
+		wire_speed = p->speed;
+		wire_duplex = p->duplex;
+		return 0;
+	}
+	if (p->state == PHY_UP) {
+		(void)phy_read(p, MII_BMSR);
+	}
+	if (forced) {
+		forced = false;
+		restarts++;
+		if (wire_up) {
+			relink();
+		}
+	}
+	return 0;
+}
 static int genphy_restart_aneg(struct phy_device *p) { (void)p; assert(anegs); restarts++; relink(); return 0; }
 static bool phy_interface_is_rgmii(struct phy_device *p) { (void)p; return true; }
 // genphy_resume: phy_clear_bits(BMCR, PDOWN), phylib's write
@@ -926,6 +979,7 @@ static void start(int irq, bool force, int speed)
 	latched_down = false;
 	wire_speed = speed;
 	wire_duplex = start_duplex;
+	forced_duplex = start_duplex;
 	start_duplex = DUPLEX_FULL;
 	has_reset = true;
 	wedged = false;
@@ -974,6 +1028,19 @@ static void start(int irq, bool force, int speed)
 	ups = downs = warnings = 0;
 	all_reads = gpio_reads = micr_set = i1_checked = unfired = unread = 0;
 }
+
+// ethtool -s with the PHY started (phy_ethtool_ksettings_set, phy.c:1194): the settings kept, PHY_UP; phylib's
+// state machine runs at once (phy_trigger_machine: the caller's next poll, step_ms 0)
+static void ethtool_set(int autoneg, int speed, int duplex)
+{
+	phy.autoneg = autoneg;
+	if (autoneg == AUTONEG_DISABLE) {
+		phy.speed = speed;
+		phy.duplex = duplex;
+	}
+	phy.state = PHY_UP;
+}
+
 
 // ip link set down, then up: the MAC driver disconnects the PHY (the link down to the MAC) and connects it again:
 // phy_attach_direct sets it up (phy_init_hw), then phy_start resumes it through the driver (phy.c:1726,
@@ -1066,7 +1133,7 @@ static void poll_once(void)
 #endif
 	poll_mdio = line_sampled = false;
 #ifdef HAVE_LOSS_UNSAMPLED
-	int downs0 = downs, link0 = phy.link;
+	int downs0 = downs, link0 = phy.link, running0 = phy.state == PHY_RUNNING;
 	u64 f0 = priv.int_link_down_flagged, u0 = priv.int_link_down_unflagged, s0 = priv.int_link_down_unsampled;
 #endif
 	status_calls = 0;
@@ -1096,14 +1163,16 @@ static void poll_once(void)
 	}
 #ifdef HAVE_LOSS_UNSAMPLED
 	// M40, at every poll: each loss phylib reports of a link up before the poll counted once, error work left out;
-	// by the line read before any MDIO access: asserted, flagged; deasserted, unflagged; not read, unsampled
+	// by the line read before any MDIO access: asserted, flagged; deasserted in phylib's running state,
+	// unflagged; not read, or deasserted before a set-up at PHY_UP (M42), unsampled
 	if (in_use) {
 		u64 df = priv.int_link_down_flagged - f0, du = priv.int_link_down_unflagged - u0;
 		u64 ds = priv.int_link_down_unsampled - s0;
 
 		count_bad += (link0 && !retrigger && df + du + ds != (u64)(downs - downs0)) || (!link0 && df + du + ds) ||
-			     (df && !(line_sampled && sampled_asserted)) || (du && !(line_sampled && !sampled_asserted)) ||
-			     (ds && line_sampled);
+			     (df && !(line_sampled && sampled_asserted)) ||
+			     (du && !(line_sampled && !sampled_asserted && running0)) ||
+			     (ds && line_sampled && (sampled_asserted || running0));
 	}
 #endif
 #ifdef HAVE_INT_POLL
@@ -1191,6 +1260,14 @@ static void step(const char *label)
 #define VETOED(name) scenario = name, tag = "vetoed"
 #define RESET(name) scenario = name, tag = "reset"
 #define PIN(name) scenario = name, tag = "pin"
+// ethtool_set, and the poll phylib's trigger runs at once
+static void ethtool_set_poll(int autoneg, int speed, int duplex)
+{
+	ethtool_set(autoneg, speed, duplex);
+	step_ms = 0;
+	step("ethtool -s");
+	step_ms = -1;
+}
 static void up(void) { start(PHY_POLL, false, SPEED_1000); }
 static void down_poll(void) { up(); wire(false, SPEED_1000); step("link fails"); }
 
@@ -2078,6 +2155,75 @@ static void pin_scenarios(void)
 	wire_at_ms(30100, false, SPEED_100, DUPLEX_FULL);
 	wire_at_ms(40000, true, SPEED_100, DUPLEX_FULL);
 	while (now_ms() < 60000) { step("poll"); }
+	PIN("M41 forced 10 half, a loss at 30.1 s, back at 40 s");
+	start_duplex = DUPLEX_HALF;
+	start(PHY_POLL, true, SPEED_10);
+	wire_at_ms(30100, false, SPEED_10, DUPLEX_HALF);
+	wire_at_ms(40000, true, SPEED_10, DUPLEX_HALF);
+	while (now_ms() < 60000) { step("poll"); }
+	PIN("M41 forced 100 half, a loss at 30.1 s, back at 40 s");
+	start_duplex = DUPLEX_HALF;
+	start(PHY_POLL, true, SPEED_100);
+	wire_at_ms(30100, false, SPEED_100, DUPLEX_HALF);
+	wire_at_ms(40000, true, SPEED_100, DUPLEX_HALF);
+	while (now_ms() < 60000) { step("poll"); }
+	// an idle hour's MDIO reads: genphy's shortcut for a link that stays up is for autonegotiation only, so a
+	// forced link's full polls read CTRL1000, STAT1000 and BMCR again too
+	PIN("M41 forced 100 full, idle an hour");
+	start(PHY_POLL, true, SPEED_100); until_ms(3600000, "an hour");
+	// the pin's event lost (the line stuck deasserted from 20 s): a loss at 30.3 s, just after a safety poll, back
+	// at 50 s
+	PIN("M41 forced 100 full, the pin stuck deasserted, a loss at 30.3 s, back at 50 s");
+	start(PHY_POLL, true, SPEED_100); until_ms(20000, "armed"); pin_mode = PIN_STUCK_DEASSERTED; i1_holds = false;
+	wire_at_ms(30300, false, SPEED_100, DUPLEX_FULL);
+	wire_at_ms(50000, true, SPEED_100, DUPLEX_FULL);
+	while (now_ms() < 60000) { step("poll"); }
+	// PHYSTS at a safety poll: not resolved (bit 11 clear, 0x6702); one sample at 100 half, the second at 100 full
+	PIN("M41 forced 100 full, PHYSTS 0x6702 (not resolved) at a safety poll");
+	start(PHY_POLL, true, SPEED_100); until_ms(20000, "armed"); inject_full(PHYSTS, 1, 0x6702);
+	while (now_ms() < 40000) { step("poll"); }
+	PIN("M41 forced 100 full, one PHYSTS sample at 100 half at a safety poll");
+	start(PHY_POLL, true, SPEED_100); until_ms(20000, "armed"); inject_full(PHYSTS, 1, 0x4f02);
+	while (now_ms() < 40000) { step("poll"); }
+	// the PHY at 100 half from 30.1 s, its link kept (BMSR up): the duplex alone changed
+	PIN("M41 forced 100 full, the PHY at 100 half from 30.1 s, the link kept");
+	start(PHY_POLL, true, SPEED_100);
+	wire_at_ms(30100, true, SPEED_100, DUPLEX_HALF);
+	while (now_ms() < 60000) { step("poll"); }
+	// ethtool -s ... duplex half at 30 s: BMCR written, the PHY keeping its link at the new duplex
+	PIN("M41 forced 100 full, ethtool -s 100 half at 30 s, the link kept");
+	start(PHY_POLL, true, SPEED_100); until_ms(30000, "armed");
+	ethtool_set_poll(AUTONEG_DISABLE, SPEED_100, DUPLEX_HALF);
+	while (now_ms() < 60000) { step("poll"); }
+
+	// M42: ethtool -s switching autonegotiation off or on, at 30 s, the link up at 100 full and the pin armed: after
+	// a loss the pin signals, with a poll first (the loss found there) or not (found at the set-up's poll, the line
+	// read before the set-up), the link back at 35 s; and with no loss (the set-up's own restart takes the link
+	// down, back 3 polls later)
+	static const struct { const char *name; bool from_forced, loss, poll_first; } switches[] = {
+		{"M42 forced 100 full to autonegotiation, a loss, a poll first", true, true, true},
+		{"M42 forced 100 full to autonegotiation, a loss, the set-up first", true, true, false},
+		{"M42 autonegotiation to forced 100 full, a loss, a poll first", false, true, true},
+		{"M42 autonegotiation to forced 100 full, a loss, the set-up first", false, true, false},
+		{"M42 forced 100 full to autonegotiation, no loss", true, false, false},
+		{"M42 autonegotiation to forced 100 full, no loss", false, false, false},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(switches); ++k) {
+		PIN(switches[k].name);
+		start(PHY_POLL, switches[k].from_forced, SPEED_100); until_ms(30000, "armed");
+		if (switches[k].loss) {
+			wire(false, SPEED_100);
+			if (switches[k].poll_first) {
+				step("loss");
+			}
+		}
+		ethtool_set_poll(switches[k].from_forced ? AUTONEG_ENABLE : AUTONEG_DISABLE, SPEED_100, DUPLEX_FULL);
+		while (now_ms() < 35000) { step("poll"); }
+		if (switches[k].loss) {
+			wire(true, SPEED_100);
+		}
+		while (now_ms() < 60000) { step("back"); }
+	}
 
 	// M39: dp83867.int_poll written at run time, the link up and the pin armed: 0 at 5 s, 1 at 20 s; the same with
 	// the line held low from the write on (another device on it); a loss and return while it is 0; a port cycle

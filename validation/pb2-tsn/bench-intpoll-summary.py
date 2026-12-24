@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check a bench-intpoll-sample.sh CSV of an idle link: per column the first value, the last, and the rise per hour.
 
-Usage: bench-intpoll-summary.py CSV [--minutes N] [--max-reads-per-hour N] [--baseline]
+Usage: bench-intpoll-summary.py CSV [--minutes N] [--max-reads-per-hour N] [--forced | --baseline]
 
 The record must be a whole run of the sampler for --minutes (default 60): an "epoch" column first, each MDIO bus's
 reads_0 column (at least one bus other than the kernel's fixed-link bus fixed-N, which has no real PHY: its column
@@ -13,15 +13,17 @@ a driver reload in the record). The sampler stops at its first failed read, so a
 too; its exit status must still be 0.
 
 Exit status 1 (FAIL), with the INT pin: int_poll_state other than 1 in a sample (the pin not armed); an MDIO bus's
-reads_0 rising faster than --max-reads-per-hour (default 1900), or by fewer than 5 reads per safety poll (a flat or
-missing bus); fewer than 13500 or more than 14500 polls an hour (int_polls_skipped + int_polls_event +
+reads_0 rising faster than --max-reads-per-hour (default 1900; 3000 with --forced), or by fewer than 5 reads per
+safety poll (8 with --forced; a flat or missing bus); fewer than 13500 or more than 14500 polls an hour (int_polls_skipped + int_polls_event +
 int_polls_safety: phylib's 250 ms tick, 256 ms at HZ 1000 with the timer's rounding, is 14062); fewer than 300 or
 more than 400 safety polls an hour (351 at 10.24 s with the link up); fewer than 95 % of the polls skipped; or a
 counter rising that stays still on an idle link: the MDIO faults (mdio_check_bit_late, mdio_check_bit_early,
 mdio_check_no_answer, mdio_check_other, mdio_wedge_resets), the readings 0048 to 0050 could not use
 (mdio_invalid_bmcr_seen, mdio_invalid_bmcr_repaired, link_down_debounced, link_down_vetoed_rx), int_polls_event,
 int_polls_unconfirmed, int_missed_changes, int_full_runs, int_arm_failures, int_isr_invalid and int_mode_mismatch.
-With --baseline (an image without the pin, for comparison): FAIL on the MDIO faults and the readings above, or on
+With --forced: a link with autonegotiation off (ethtool -s ... autoneg off), whose safety polls make 8 reads, not 5:
+genphy's shortcut for a link that stays up is for autonegotiation only, so CTRL1000, STAT1000 and BMCR again are
+read too. With --baseline (an image without the pin, for comparison): FAIL on the MDIO faults and the readings above, or on
 fewer MDIO reads than one a second; otherwise the rates are printed as RECORDED: a baseline has no pass of its own.
 Exit status 2: a record not whole as above; 0 otherwise (PASS, or RECORDED with --baseline).
 Stream integrity, link losses and their timing are not in this record: BENCH.md, separate evidence.
@@ -88,6 +90,9 @@ GAUGES = ("int_poll_state", "mdio_read_ns_min", "mdio_read_ns_max")
 POLLS_PER_HOUR = (13500, 14500)
 SAFETY_PER_HOUR = (300, 400)
 READS_PER_SAFETY_POLL = 5
+FORCED_READS_PER_SAFETY_POLL = 8
+MAX_READS_PER_HOUR = 1900
+FORCED_MAX_READS_PER_HOUR = 3000
 BASELINE_READS_PER_HOUR = 3600
 MIN_SKIPPED = 0.95
 MAX_GAP_S = 90
@@ -140,13 +145,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("csv", help="bench CSV path")
     parser.add_argument("--minutes", type=int, default=60, help="the sampler's MINUTES: the length of the run")
-    parser.add_argument("--max-reads-per-hour", type=float, default=1900,
-                        help="maximum rise per hour of each MDIO bus's reads_0 (with the pin)")
-    parser.add_argument("--baseline", action="store_true",
-                        help="an image without the INT pin: no int_* column needed or checked")
+    parser.add_argument("--max-reads-per-hour", type=float,
+                        help=f"maximum rise per hour of each MDIO bus's reads_0 (with the pin; default "
+                             f"{MAX_READS_PER_HOUR}, {FORCED_MAX_READS_PER_HOUR} with --forced)")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--forced", action="store_true",
+                      help=f"a link with autonegotiation off: {FORCED_READS_PER_SAFETY_POLL} reads per safety poll")
+    kind.add_argument("--baseline", action="store_true",
+                      help="an image without the INT pin: no int_* column needed or checked")
     args = parser.parse_args()
     if args.minutes < 1:
         parser.error("--minutes must be 1 or more")
+    if args.max_reads_per_hour is None:
+        args.max_reads_per_hour = FORCED_MAX_READS_PER_HOUR if args.forced else MAX_READS_PER_HOUR
+    per_safety = FORCED_READS_PER_SAFETY_POLL if args.forced else READS_PER_SAFETY_POLL
 
     try:
         header, values = load(args.csv, args.minutes, args.baseline)
@@ -184,9 +196,8 @@ def main():
             reads = values[-1][column] - values[0][column]
             if rise[name] > args.max_reads_per_hour:
                 fails.append(f"{name}: {rise[name]:.0f} reads per hour, more than {args.max_reads_per_hour:.0f}")
-            if reads < READS_PER_SAFETY_POLL * safety:
-                fails.append(f"{name}: {reads} reads, fewer than {READS_PER_SAFETY_POLL} for each "
-                             f"of {safety} safety polls")
+            if reads < per_safety * safety:
+                fails.append(f"{name}: {reads} reads, fewer than {per_safety} for each of {safety} safety polls")
         if not SAFETY_PER_HOUR[0] <= safety_rate <= SAFETY_PER_HOUR[1]:
             fails.append(f"{safety_rate:.0f} safety polls per hour, not {SAFETY_PER_HOUR[0]} to {SAFETY_PER_HOUR[1]}")
         polls = sum(rise[name] for name in PIN_POLLS)

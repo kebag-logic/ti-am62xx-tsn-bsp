@@ -8,17 +8,34 @@ in full every second, as without the pin.
 The gate now holds with autonegotiation off too. The pin's events are
 the same in a forced mode: MICR's link status change asserts the pin at
 a loss (SNLS484J tables 8-17 and 8-18). The check of the MAC's mode runs
-as with autonegotiation on: PHYSTS shows the forced speed and duplex,
-its resolved bit set (SNLS484J table 8-16, bit 11). A loss is read
-within a tick of the pin, a confirming poll makes the next full poll
-10 s away, and the pin's other rules are unchanged. 0048 to 0050 still
-act with autonegotiation on only, as before.
+as with autonegotiation on: PHYSTS shows the forced 10 or 100 speed and
+duplex, its resolved bit set (SNLS484J table 8-16, bit 11). A loss is
+read within a tick of the pin, a confirming poll makes the next full
+poll 10 s away, and the pin's other rules are unchanged. 0048 to 0050
+still act with autonegotiation on only, as before. A forced link's full
+poll also reads CTRL1000, STAT1000 and BMCR again, genphy's shortcut for
+a link kept up being for autonegotiation only: 8 reads a safety poll.
+
+At phylib's PHY_UP (ethtool -s, a resume) the poll is full, not gated,
+and a loss it reported was counted as unsampled, even one the pin had
+signalled before the set-up. dp83867_config_aneg now reads the line
+first, with the pin armed and the link up: asserted, that poll's loss is
+counted as flagged. Otherwise it stays unsampled: the set-up itself may
+take the link down (an autonegotiation restart, a duplex change).
 
 With the link down every poll is still full and a second apart.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
-@@ -1208,11 +1208,12 @@
+@@ -252,6 +252,7 @@
+ 	bool int_released;		/* MICR 0, CFG3 as in A2, read back */
+ 	bool int_off;			/* dp83867.int_poll 0 at the last set-up */
+ 	int int_writes;			/* dp83867_int_poll_writes then */
++	bool int_up_asserted;		/* line asserted before a PHY_UP set-up */
+ 	unsigned long int_next_full;	/* no poll skipped from this jiffy on */
+ 	unsigned int int_full_run;	/* event and safety polls running */
+ 	u64 int_polls_skipped;		/* polls with no MDIO */
+@@ -1208,11 +1209,12 @@
  /* kebag-logic,int-poll-gpios: a polled PHY whose INT/PWDN pin is wired to a
   * GPIO line that cannot interrupt on a level. config_init makes the pin an
   * output for the link events (DP83867_INT_POLL_MICR) and tests it
@@ -36,7 +53,7 @@ With the link down every poll is still full and a second apart.
   */
  #define DP83867_INT_POLL_MICR		(MII_DP83867_MICR_SPEED_CHNG_INT_EN | \
  					 MII_DP83867_MICR_DUP_MODE_CHNG_INT_EN | \
-@@ -1260,15 +1261,15 @@
+@@ -1260,15 +1262,15 @@
  	DP83867_INT_POLL_SAFETY,	/* the same, the next full poll due */
  };
  
@@ -56,18 +73,41 @@ With the link down every poll is still full and a second apart.
  }
  
  /* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
-@@ -1473,7 +1474,9 @@
+@@ -1473,14 +1475,19 @@
   *   reported down for this poll, and the next, phylib's second later, brings
   *   it up at the PHY's mode;
   * - otherwise the link is kept.
 - * The cache keeps the MAC's mode while the link stays up. Any poll that does
-+ * The cache keeps the MAC's mode while the link stays up. Autonegotiation on
-+ * or off: with it off PHYSTS shows the forced mode, its resolved bit set
-+ * (SNLS484J table 8-16, bit 11). Any poll that does
-  * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
-  * safety polls running, polls are a second apart until one is skipped.
+- * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
+- * safety polls running, polls are a second apart until one is skipped.
++ * The cache keeps the MAC's mode while the link stays up, autonegotiation on
++ * or off: with it off (10 or 100) PHYSTS shows the forced mode, its resolved
++ * bit set (SNLS484J table 8-16, bit 11). Any poll that does not confirm makes
++ * the next one full. After DP83867_INT_RUN_MAX event and safety polls
++ * running, polls are a second apart until one is skipped.
   *
-@@ -1527,8 +1530,7 @@
+  * The first poll after a write of dp83867.int_poll sets the pin up again
+  * (dp83867_int_poll_setup) and is full; armed, it reads the line first. A
+  * loss this poll reports is counted by that line read: asserted (flagged),
+  * deasserted (unflagged), or not read (unsampled: not armed, not gated).
++ * At phylib's PHY_UP (ethtool -s, a resume) the line is read before the
++ * set-up (dp83867_config_aneg): asserted, a loss that poll reports is
++ * flagged; otherwise unsampled, as one the set-up itself may cause.
+  */
+ static int dp83867_int_poll_read_status(struct phy_device *phydev)
+ {
+@@ -1504,6 +1511,10 @@
+ 		kind = dp83867_int_poll_kind(phydev);
+ 		found = kind;
+ 	}
++	/* the poll of a set-up at PHY_UP: its line read before the set-up */
++	if (found == DP83867_INT_POLL_FULL && dp83867->int_up_asserted)
++		found = DP83867_INT_POLL_EVENT;
++	dp83867->int_up_asserted = false;
+ 	if (kind == DP83867_INT_POLL_SKIP) {
+ 		dp83867->int_full_run = 0;
+ 		dp83867->int_polls_skipped++;
+@@ -1527,8 +1538,7 @@
  		dp83867->link_up_duplex = up_duplex;
  	}
  
@@ -77,3 +117,21 @@ With the link down every poll is still full and a second apart.
  		shown = dp83867_physts_up(dp83867->physts, &speed, &duplex);
  		if (shown && speed == up_speed && duplex == up_duplex) {
  			confirmed = isr >= 0 &&
+@@ -2274,8 +2284,17 @@
+ 
+ static int dp83867_config_aneg(struct phy_device *phydev)
+ {
++	struct dp83867_private *dp83867 = phydev->priv;
+ 	int ret;
+ 
++	/* phylib's PHY_UP with the link up: the INT/PWDN pin's line before this
++	 * set-up's writes, for a loss the poll then reports
++	 * (dp83867_int_poll_read_status)
++	 */
++	dp83867->int_up_asserted = dp83867->int_gpio && dp83867->int_armed &&
++				   phydev->state == PHY_UP && phydev->link &&
++				   gpiod_get_value_cansleep(dp83867->int_gpio);
++
+ 	ret = dp83867_config_mdix(phydev, phydev->mdix_ctrl);
+ 	if (ret)
+ 		return ret;
