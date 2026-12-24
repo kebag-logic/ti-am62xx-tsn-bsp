@@ -109,12 +109,19 @@ def images(folder, version):
     """{relative path: sha256} of this version's outputs under folder, work folders aside."""
     folder = Path(folder)
     found = {}
-    for path in sorted(folder.rglob(f"*{version}*")):
-        relative = path.relative_to(folder)
-        if (path.is_file() and not path.name.startswith("receipt-")
-                and not any(part.startswith("work-") for part in relative.parts)):
-            found[str(relative)] = sha256(path)
-    return found
+
+    def unreadable(error):
+        sys.exit(f"build-receipt: {error.filename}: {error.strerror}: the release folder must be read in full")
+
+    for top, folders, files in os.walk(folder, onerror=unreadable):
+        relative_top = Path(top).relative_to(folder)
+        folders[:] = sorted(f for f in folders if not f.startswith("work-"))
+        for name in sorted(files):
+            path = Path(top) / name
+            if (version in str(relative_top / name) and not name.startswith("receipt-")
+                    and path.is_file() and not path.is_symlink()):
+                found[str(relative_top / name)] = sha256(path)
+    return dict(sorted(found.items()))
 
 
 def loader_names(folders):
@@ -187,24 +194,32 @@ def release(output):
     return {"output_dir": str(Path(output).resolve()), "checkouts": state}
 
 
-def dashboard_check(images_dir, names, br_host):
-    """check_image_files.py over the assets about to be recorded, bundles opened: the receipt of a release that
-    carries Grafana, Prometheus or nginx is never written."""
-    unsquashfs = Path(br_host) / "bin/unsquashfs"
-    scan = check_image_files.Scan(unsquashfs=str(unsquashfs) if unsquashfs.is_file() else shutil.which("unsquashfs"))
-    for name in names:
-        path = Path(images_dir) / name
-        scan.path_name(name)
-        scan.file(str(path), name, path.stat().st_size)
+def dashboard_check(images_dir, hashes, br_host):
+    """check_image_files.py final over every asset about to be recorded, read to its last byte with the build's
+    own tools: the receipt of a release that carries Grafana, Prometheus or nginx, or of one the check could not
+    read in full, is never written. Returns what the receipt records: each asset's sha256 as checked."""
+    scan = check_image_files.Scan(tools=str(Path(br_host) / "bin"))
+    try:
+        for name in hashes:
+            scan.path_name(name)
+            scan.final(str(Path(images_dir) / name), name)
+        read = check_image_files.summary(scan)
+    finally:
+        scan.close()
     if scan.findings:
         print("\n".join(scan.findings), file=sys.stderr)
         sys.exit(f"build-receipt: {len(scan.findings)} release assets fail the dashboard check: no receipt written")
+    # the bytes recorded are the bytes checked
+    changed = [name for name, digest in hashes.items() if sha256(Path(images_dir) / name) != digest]
+    if changed:
+        sys.exit(f"build-receipt: changed while they were checked: {', '.join(changed)}")
+    return {"tool": "tools/check_image_files.py final", "read": read, "checked": dict(hashes)}
 
 
 def receipt(version, images_dir, br_src, br_host, loader_folders, release_output=None):
     stamp = epoch()
     hashes = images(images_dir, version)
-    dashboard_check(images_dir, hashes, br_host)
+    guard = dashboard_check(images_dir, hashes, br_host)
     extra = {"release": release(release_output)} if release_output else {}
     return {
         **extra,
@@ -220,6 +235,7 @@ def receipt(version, images_dir, br_src, br_host, loader_folders, release_output
         "inputs": inputs(br_src, loader_folders),
         "tools": tool_versions(br_host),
         "images": hashes,
+        "dashboard_check": guard,
         "raucb_payloads": {name: raucb_payload_sha256(Path(images_dir) / name)
                            for name in hashes if name.endswith(".raucb")},
     }
