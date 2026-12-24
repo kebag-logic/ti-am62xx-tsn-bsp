@@ -115,30 +115,38 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 `check.sh` runs with one Go release, pinned in `go.pin`: go.mod's 1.22 at its last patch. Local CI, hosted CI and developers all take it.
 
 ```text
- check.sh --> tools/go-toolchain.sh --> go on PATH, pinned version, with its gofmt? --> its GOROOT/bin
-                                    --> cache entry, pinned version, with its gofmt? --> that bin folder
-                                    --> fetch, said on stderr, under the cache's lock --> go.dev archive
-                                          --> sha256 = go.pin? --> unpack, rename into the cache --> that bin folder
- no Go, KL_GO_FETCH=0, offline, no archive for the platform, or sha256 mismatch --> fail, never skip
+ check.sh --> tools/go-toolchain.sh --> cache entry, pinned version, with its gofmt? --> its GOROOT
+                                    --> fetch, said on stderr --> CACHE/.kl-go-tmp/fetch.PID.* <-- go.dev archive
+                                          --> sha256 = go.pin? --> unpack --> under the lock: rename --> its GOROOT
+ check.sh --> env -i PATH GOROOT GOTOOLCHAIN=local GOENV=off GOFLAGS --> GOROOT/bin/gofmt, GOROOT/bin/go
+ not cached with KL_GO_FETCH=0, offline, a stall, no archive for the platform, or sha256 mismatch --> fail
 ```
 
-`check.sh` runs that folder's `go` and `gofmt` by their paths. No other release takes part.
+No Go on `PATH` is ever taken, even of the pinned version: only the official archive that the pin names.
 
-Every go runs with `GOTOOLCHAIN=local`, without the caller's `GOROOT`, and with `GOENV=off`, so no `GOROOT` saved by `go env -w` applies.
+`check.sh` runs its `go` and `gofmt` by path, in an environment of their own. No Go setting of the caller's applies, exported or saved by `go env -w`.
 
 The cache is `KL_GO_CACHE`, else `kl-bsp-go` in `RUNNER_TOOL_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
 
 Hosted runners set `RUNNER_TOOL_CACHE`, and so does a local runner that follows [its guide](../../docs/developer/ci.md#the-runners-tool-cache). A runner without one fetches once per job, into that job's home.
 
-A fetch says so on stderr first. `KL_GO_FETCH=0` forbids it: with no pinned Go on `PATH` or in the cache, the check then fails and names the pin.
+A fetch says so on stderr first. `KL_GO_FETCH=0` forbids it: with no pinned Go in the cache, the check then fails and names the pin.
 
-Each try of a fetch ends within 4 minutes, all three within 12: before another job stops waiting for the cache's lock. A cancelled fetch frees it at once.
+A fetch has 20 s to connect and 5 minutes in all. Below 1 KB/s for 30 s, it is a stall and fails.
 
-To work offline, fill the cache once while online: `sh tools/go-toolchain.sh`. Or put the pinned release on `PATH`.
+Each fetch works in a folder of its own in `.kl-go-tmp`, with no lock held. A stalled or killed fetch holds up no other job.
+
+Only the final rename takes the lock. An entry another job placed meanwhile is kept, and the extra copy is removed.
+
+A killed fetch's folder is removed by a later fetch once it is an hour old. Nothing else in the cache is ever removed.
+
+To work offline, fill the cache once while online: `sh tools/go-toolchain.sh`. It prints the folder that the checks will use.
 
 To move to another Go release, change `GO_VERSION` and both sha256 lines from the go.dev download page. Then run `python3 tools/test_go_toolchain.py`.
 
 Impact: every cache fetches the new archive once. The sha256 is checked on each fetch: one that does not match go.dev fails every check that has to fetch.
+
+To pass another setting to Go, add it to `pinned()` in `check.sh`. Impact: it applies to every go and gofmt call there, and nowhere else.
 
 ## How Grafana is provisioned
 

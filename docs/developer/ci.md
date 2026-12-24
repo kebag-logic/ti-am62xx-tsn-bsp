@@ -14,7 +14,7 @@ No pull request is reviewed or merged without a signed local CI run at its curre
 
 ### The runner's tool cache
 
-`make check` needs the pinned Go of [`go.pin`](../../host/telemetry/go.pin). [`tools/go-toolchain.sh`](../../tools/go-toolchain.sh) takes it from `PATH`, else from a tool cache, else fetches it from go.dev.
+`make check` needs the pinned Go of [`go.pin`](../../host/telemetry/go.pin). [`tools/go-toolchain.sh`](../../tools/go-toolchain.sh) takes it from a tool cache, else fetches it there from go.dev. It never takes a Go from `PATH`.
 
 ```text
  runner --RUNNER_TOOL_CACHE=DIR--> each job --> tools/go-toolchain.sh --> DIR/kl-bsp-go/go1.22.12.linux-ARCH
