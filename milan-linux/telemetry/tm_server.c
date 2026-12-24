@@ -625,8 +625,13 @@ static int64_t sooner(int64_t a, int64_t b)
 
 // When the loop must look again with no event: a deadline, a drain check, a
 // pacer that will have earned enough, the listener's pause, usb0's check.
+// At once when the answer slot is free and a request waits: an answer that
+// ended in this turn's sends (its client gone) has no event to wake the next.
 static int64_t next_wake_ns(int64_t now)
 {
+	if (S.answer.conn == NULL && oldest_waiting() != NULL) {
+		return now;
+	}
 	int64_t until = S.next_refresh_ns;
 	if (S.listen_paused_until_ns > now) {
 		until = sooner(until, S.listen_paused_until_ns);
