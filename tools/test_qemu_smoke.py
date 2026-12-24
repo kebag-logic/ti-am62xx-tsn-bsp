@@ -9,10 +9,12 @@ import lzma
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -29,7 +31,9 @@ OFF_PASS = ''.join(f'QS PASS {c} fine\n' for c in smoke.CHECKS['off']) + END
 # what rcS writes, as check.sh rcs prints it
 RCS = ''.join(f'QS RCS 11.{n} rcS: {step} exited {code}\n'
               for n, (step, code) in enumerate(sorted(smoke.read_expected()['off']))) + END
-BITE = 'QS PASS a1 none\nQS STEP plant ok started\nQS FAIL a1 running\nQS STEP restore ok stopped\nQS PASS a1 none\n'
+PLANT = "QS STEP plant ok milan-telemetryd started by hand, PID 777\n"
+SEEN = "QS FAIL a1 running: milan-telemetryd '777', telemetry-supervise ''\n"
+BITE = 'QS PASS a1 none\n' + PLANT + SEEN + 'QS STEP restore ok PID 777 stopped\nQS PASS a1 none\n'
 
 
 def failed(results):
@@ -79,6 +83,10 @@ class Checks(unittest.TestCase):
     def test_b0_fails_every_b_check(self):
         self.assertEqual(len(failed(smoke.judge_checks('on', 'QS FAIL b0 no stand-in\n' + END))), 7)
 
+    def test_a_probe_error_fails_its_check(self):
+        text = OFF_PASS.replace('QS PASS a2 fine', 'QS ERROR a2 ss failed: x')
+        self.assertEqual(failed(smoke.judge_checks('off', text)), ['a2 the probe could not look: ss failed: x'])
+
     def test_a_console_line_is_not_a_check(self):
         text = '[   80.1] virtio_net virtio1 usb0: renamed from eth1\n' + OFF_PASS
         self.assertEqual(failed(smoke.judge_checks('off', text)), [])
@@ -90,18 +98,36 @@ class Bites(unittest.TestCase):
 
     def test_every_broken_sequence_fails(self):
         cases = {
-            'failed before the plant': BITE.replace('QS PASS a1 none', 'QS FAIL a1 x', 1),
+            'did not pass before the plant': BITE.replace('QS PASS a1 none', 'QS FAIL a1 x', 1),
             'the plant failed': BITE.replace('plant ok', 'plant fail'),
-            'does not bite': BITE.replace('QS FAIL a1 running', 'QS PASS a1 none'),
+            'does not bite': BITE.replace(SEEN, 'QS PASS a1 none\n'),
+            'could not look': BITE.replace(SEEN, 'QS ERROR a1 cannot read /proc/1/cmdline: no process seen\n'),
+            'is not the one seen': BITE.replace("'777'", "'412'"),
             'the restore failed': BITE.replace('restore ok', 'restore fail'),
-            'fails after the restore': BITE[:BITE.rindex('QS PASS')] + 'QS FAIL a1 running\n',
-            'unexpected lines': BITE.replace('QS STEP restore ok stopped\n', ''),
+            'does not pass after the restore': BITE[:BITE.rindex('QS PASS')] + SEEN,
+            'unexpected lines': BITE.replace('QS STEP restore ok PID 777 stopped\n', ''),
         }
         for why, text in cases.items():
             with self.subTest(why):
                 ok, line = smoke.judge_bite('bite-off', text + END)
                 self.assertFalse(ok)
                 self.assertIn(why, line)
+
+    def bite(self, mode, cid, plant, seen):
+        return smoke.judge_bite(mode, f'QS PASS {cid} fine\nQS STEP plant ok {plant}\nQS FAIL {cid} {seen}\n'
+                                      f'QS STEP restore ok done\nQS PASS {cid} fine\n' + END)
+
+    def test_each_bite_needs_its_own_fault_seen(self):
+        listen = 'listening on port 9101: LISTEN 0 4 *:9101 *:* users:(("inetd",pid=812,fd=3))'
+        absent = 'nft table inet telemetry is absent: nft list tables names no such table'
+        other = 'nft table inet telemetry is not the expected one: table inet telemetry { chain input {'
+        self.assertTrue(self.bite('bite-listen', 'a2', 'inetd on port 9101, PID 812', listen)[0])
+        self.assertFalse(self.bite('bite-listen', 'a2', 'inetd on port 9101, PID 813', listen)[0])
+        self.assertTrue(self.bite('bite-on', 'b2', 'nft delete table inet telemetry', absent)[0])
+        self.assertFalse(self.bite('bite-on', 'b2', 'nft delete table inet telemetry', other + ' } }')[0])
+        self.assertTrue(self.bite('bite-rule', 'b2', 'nft insert rule', other + ' meta nfproto ipv4 accept } }')[0])
+        self.assertFalse(self.bite('bite-rule', 'b2', 'nft insert rule', other + ' } }')[0])
+        self.assertFalse(self.bite('bite-rule', 'b2', 'nft insert rule', absent)[0])
 
     def test_another_checks_lines_fail(self):
         self.assertFalse(smoke.judge_bite('bite-on', BITE + END)[0])
@@ -324,6 +350,9 @@ class Qemu(unittest.TestCase):
         self.assertIn(f'if=none,id=sd,file={self.tmp / "card.qcow2"},format=qcow2', argv)
         self.assertIn(f'if=none,id=qs,file={self.tmp / "qs.ext4"},format=raw,readonly=on', argv)
         self.assertIn(f'file:{self.tmp / "pl011-1.log"}', argv)
+        self.assertEqual(argv[0], 'qemu-system-aarch64')
+        self.assertEqual(argv[argv.index('-monitor') + 1], f'unix:{self.tmp / "qemu-1.mon"},server=on,wait=off')
+        self.assertNotIn('-monitor', smoke.machine(self.args, self.tmp / 'card.qcow2', None, 0))
 
     def boot_with(self, qemu):
         self.args.qemu = str(qemu)
@@ -338,17 +367,157 @@ class Qemu(unittest.TestCase):
         qemu = self.tmp / 'qemu'
         qemu.write_text(f'#!/bin/sh\necho $$ > {self.tmp}/pid\nexec sleep 60\n')
         qemu.chmod(0o755)
-        clean, lines = self.boot_with(qemu)
-        self.assertFalse(clean)
+        outcome, lines = self.boot_with(qemu)
+        self.assertEqual(outcome, 'failed')
         self.assertIn('opened no console', failed(lines)[0])
         pid = int((self.tmp / 'pid').read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
     def test_a_qemu_that_cannot_start_fails(self):
-        clean, lines = self.boot_with(self.tmp / 'no-such-qemu')
-        self.assertFalse(clean)
+        outcome, lines = self.boot_with(self.tmp / 'no-such-qemu')
+        self.assertEqual(outcome, 'failed')
         self.assertEqual(len(failed(lines)), 2)
+
+
+class Poweroff(unittest.TestCase):
+    """c3 on a stand-in console: the guest end of a socket pair answers poweroff with what a test gives."""
+
+    def guest(self, answer: bytes, close=True, rc=0):
+        here, there = socket.socketpair()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        g = smoke.Guest.__new__(smoke.Guest)
+        g.conn, g.buf, g.seen, g.deadline = here, b'', b'', time.monotonic() + 60
+        g.log = (Path(tmp.name) / 'console.log').open('wb')
+        g.qemu = subprocess.Popen(['sh', '-c', f'exit {rc}'])
+
+        def console():
+            there.recv(64)
+            there.sendall(answer)
+            if close:
+                there.close()
+        t = threading.Thread(target=console)
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(g.close)
+        if not close:
+            self.addCleanup(there.close)
+        return g
+
+    def test_a_poweroff(self):
+        ok, line = self.guest(b'The system is going down NOW!\r\n[ 9.1] reboot: Power down\r\n').poweroff()
+        self.assertTrue(ok, line)
+
+    def test_what_is_no_poweroff(self):
+        cases = {
+            'reset': (b'[ 9.1] reboot: Restarting system\r\n', True, 0),
+            'no power-down line': (b'The system is going down NOW!\r\n', True, 0),
+            'exited 1': (b'[ 9.1] reboot: Power down\r\n', True, 1),
+        }
+        for why, (answer, close, rc) in cases.items():
+            with self.subTest(why):
+                ok, line = self.guest(answer, close, rc).poweroff()
+                self.assertFalse(ok, line)
+                self.assertIn(why, line)
+
+    def test_a_console_that_never_closes(self):
+        with mock.patch.object(smoke, 'POWEROFF_S', 1):
+            ok, line = self.guest(b'[ 9.1] reboot: Power down\r\n', close=False).poweroff()
+        self.assertFalse(ok)
+        self.assertIn('did not close', line)
+
+
+class Run(unittest.TestCase):
+    """run_boots around stand-in boots: the order, the one repeat of a hung boot, c4 and the cleanup."""
+
+    def run_with(self, outcomes, card_sha=None):
+        """outcomes: what each call of boot() does, 'clean', 'failed' or 'hung'. A stand-in boot prints the lines a
+        boot of its modes prints, all passing when it is clean."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        args = mock.Mock(work=work, card_pin=work / 'card.pin', cache=work, qemu_img='qemu-img')
+        self.starts = []
+
+        def decompress(xz, raw, deadline=None):
+            raw.write_bytes(b'card')
+            return card_sha or hashlib.sha256(b'card').hexdigest()
+
+        def qemu_img(argv, **kwargs):
+            Path(argv[-2]).write_bytes(b'overlay as made')
+
+        todo = list(outcomes)
+
+        def fake_boot(args, overlay, dtb, n, diag, modes, expected, report, deadline, may_retry=False):
+            self.starts.append((n, overlay.read_bytes(), may_retry))
+            overlay.write_bytes(f'overlay after boot {n}'.encode())
+            outcome = todo.pop(0)
+            if outcome == 'hung':
+                (args.work / f'qemu-{n}-hang.txt').write_text('== info cpus\n* CPU #0: pc=0xffff800080001234\n')
+                if may_retry:
+                    return 'hung'
+                report(False, f'c0 boot {n}: no login: within 180 s')
+                return 'failed'
+            for _ in range(4 + sum(len(smoke.CHECKS.get(m, ())) + (m in smoke.BITES) for m in modes) - 1):
+                report(outcome == 'clean', 'a line')
+            report(True, 'c0')
+            return outcome
+
+        out = io.StringIO()
+        with mock.patch.object(smoke, 'take_card', return_value=(work / 'x.img.xz', {'CARD_NAME': 'c', 'CARD_SHA256': 's'})), \
+                mock.patch.object(smoke, 'decompress_sparse', side_effect=decompress), \
+                mock.patch.object(smoke.subprocess, 'run', side_effect=qemu_img), \
+                mock.patch.object(smoke, 'make_dtb', return_value=work / 'virt.dtb'), \
+                mock.patch.object(smoke, 'boot', side_effect=fake_boot), contextlib.redirect_stdout(out):
+            rc = smoke.run_boots(args)
+        self.assertFalse((work / 'card.img').exists())
+        self.assertEqual(list(work.glob('*.qcow2')), [])
+        return rc, out.getvalue()
+
+    def test_two_clean_boots_pass(self):
+        rc, out = self.run_with(['clean', 'clean'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('qemu-smoke: PASS 2 boots, 26 lines', out)
+        self.assertNotIn('retry', out)
+
+    def test_boot_2_never_starts_after_an_unclean_boot_1(self):
+        rc, out = self.run_with(['failed', 'clean'])
+        self.assertEqual((rc, len(self.starts)), (1, 1))
+        self.assertIn('FAIL boot 2 not started', out)
+        self.assertIn('PASS c4', out)
+
+    def test_a_hung_boot_is_repeated_once_from_where_it_started_and_says_so(self):
+        rc, out = self.run_with(['clean', 'hung', 'clean'])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(n, may) for n, _, may in self.starts], [(1, True), (2, True), (2, False)])
+        self.assertEqual(self.starts[2][1], self.starts[1][1])
+        self.assertIn('qemu-smoke: RETRY boot 2 gave no login within 180 s', out)
+        self.assertIn('pc=0xffff800080001234', out)
+        self.assertIn('PASS 2 boots, 26 lines', out)
+        self.assertIn('1 retry: boot 2 gave no login', out)
+
+    def test_a_second_hang_fails(self):
+        rc, out = self.run_with(['hung', 'hung'])
+        self.assertEqual((rc, len(self.starts)), (1, 2))
+        self.assertIn('FAIL c0 boot 1: no login', out)
+        self.assertIn('retried: boot 1 gave no login', out)
+        rc, out = self.run_with(['hung', 'clean', 'hung'])
+        self.assertEqual((rc, len(self.starts)), (1, 3))
+
+    def test_c4_fails_on_a_changed_card(self):
+        rc, out = self.run_with(['clean', 'clean'], card_sha='0' * 64)
+        self.assertEqual(rc, 1)
+        self.assertIn('FAIL c4', out)
+
+    def test_both_boots_inside_the_jobs_limit(self):
+        minutes = int(re.search(r'(?m)^\s+timeout-minutes:\s*(\d+)$', WORKFLOW.read_text())[1])
+        # the kernel's build takes 1 to 3 minutes on the local runner; 10 leaves it room
+        self.assertLessEqual(smoke.RUN_S + 10 * 60, minutes * 60)
+
+    def test_setup_has_the_runs_deadline(self):
+        with self.assertRaises(TimeoutError):
+            smoke.left(time.monotonic() - 1)
 
 
 class Gate(unittest.TestCase):
@@ -398,14 +567,26 @@ class Workflow(unittest.TestCase):
 # ---- check.sh on a stand-in root: QS_ROOT holds /proc, /etc, /run and /sys, the commands are stubs
 STUBS = {
     'avb-diag': '[ "$1" = enabled ] && exit "${STUB_DIAG:-1}"; exit 0',
-    'ss': 'cat "$QS_ROOT/stub/ss" 2> /dev/null; exit "${STUB_SS_RC:-0}"',
+    # while a planted inetd runs: a listener of its own, or ss failing
+    'ss': textwrap.dedent('''\
+        pidf=$QS_ROOT/run/qs-tmp/inetd.pid
+        if [ -e "$pidf" ] && [ "$STUB_SS_PLANTED" = error ]; then echo "ss: observation failed" >&2; exit 2; fi
+        if [ -e "$pidf" ] && [ "$STUB_SS_PLANTED" = listen ]; then
+            echo "LISTEN 0 4 *:9101 *:* users:((\"inetd\",pid=$(cat "$pidf"),fd=3))"; exit 0
+        fi
+        cat "$QS_ROOT/stub/ss" 2> /dev/null; exit "${STUB_SS_RC:-0}"'''),
+    'inetd': 'mkdir -p "$QS_ROOT/proc/$$"; printf "inetd\\0" > "$QS_ROOT/proc/$$/cmdline"; exec sleep 30',
+    # the reference namespace loads what -f names, as nft lists it here: without comments, the port set
     'nft': textwrap.dedent('''\
         case "$*" in
         "list tables") cat "$QS_ROOT/stub/tables" 2> /dev/null; exit "${STUB_NFT_RC:-0}" ;;
-        -D*) [ "$QS_NS" = qsref ] ;;
+        "list table inet telemetry") cat "$QS_ROOT/stub/counted" 2> /dev/null ;;
         "-s list table inet telemetry")
-        	f=$QS_ROOT/stub/live; [ "$QS_NS" = qsref ] && f=$QS_ROOT/stub/ref
-        	cat "$f" 2> /dev/null || { echo "Error: No such file or directory" >&2; exit 1; } ;;
+            f=$QS_ROOT/stub/live; [ "$QS_NS" = qsref ] && f=$QS_ROOT/stub/ref-loaded
+            cat "$f" 2> /dev/null || { echo "Error: No such file or directory" >&2; exit 1; } ;;
+        -D*)
+            [ "$QS_NS" = qsref ] || exit 1
+            grep -v '^#' "$4" | sed "s/\\$TELEMETRY_PORT/${2#TELEMETRY_PORT=}/" > "$QS_ROOT/stub/ref-loaded" ;;
         *) exit 1 ;;
         esac'''),
     'ip': textwrap.dedent('''\
@@ -414,21 +595,41 @@ STUBS = {
         "netns exec") ns=$3; shift 3; QS_NS=$ns exec "$@" ;;
         esac
         case "$*" in
-        "-6 -o addr show dev usb0 scope link -tentative" | "-n host -6 -o addr show dev eth2 scope link -tentative")
-        	echo "3: if0    inet6 fe80::a/64 scope link \\\\       valid_lft forever" ;;
+        "-6 -o addr show dev usb0 scope link -tentative" | "-n host -6 -o addr show dev eth2 scope link -tentative" | \
+        "-6 -o addr show dev eth0 scope link -tentative")
+            echo "3: if0    inet6 fe80::a/64 scope link \\\\       valid_lft forever" ;;
         esac'''),
+    # each call counts; it answers from the STUB_WGET_OK_AT-th on; STUB_DROP: the drop counter counts the try
     'wget': textwrap.dedent('''\
         n=$(( $(cat "$QS_ROOT/stub/wget-n" 2> /dev/null || echo 0) + 1 )); echo $n > "$QS_ROOT/stub/wget-n"
+        if [ -n "$STUB_DROP" ]; then
+            c=$(sed -n 's/.*counter packets \\([0-9]*\\) .*/\\1/p' "$QS_ROOT/stub/counted")
+            sed -i "s/counter packets $c /counter packets $((c + 1)) /" "$QS_ROOT/stub/counted"
+        fi
         [ "$n" -ge "${STUB_WGET_OK_AT:-1}" ] || { echo "wget: download timed out" >&2; exit 1; }
         while [ $# -gt 0 ]; do [ "$1" = -O ] && out=$2; shift; done
         echo "  HTTP/1.1 200 OK" >&2; echo 'milan_exporter_build_info{version="t"} 1' > "$out"'''),
+    # STUB_BLIND: the planted exporter leaves the process list unreadable until it is stopped
     'start-stop-daemon': textwrap.dedent('''\
         p=; while [ $# -gt 0 ]; do [ "$1" = -p ] && p=$2; [ "$1" = -- ] && break; shift; done
-        if [ -e "$p" ]; then rm -rf "$QS_ROOT/proc/$(cat "$p")"; exit 0; fi
+        if [ -e "$p" ]; then
+            rm -rf "$QS_ROOT/proc/$(cat "$p")"; printf '/sbin/init\\0' > "$QS_ROOT/proc/1/cmdline"; exit 0
+        fi
         mkdir -p "$QS_ROOT/proc/777"; printf '/usr/sbin/milan-telemetryd\\0-p\\0' > "$QS_ROOT/proc/777/cmdline"
+        [ -z "$STUB_BLIND" ] || : > "$QS_ROOT/proc/1/cmdline"
         echo 777 > "$p"'''),
 }
-LIVE = 'table inet telemetry {\n\tchain input {\n\t\ttcp dport 9101 iifname != "usb0" counter drop\n\t}\n}\n'
+
+
+def listed(nft: str, port: str = '9101') -> str:
+    """A table file as the nft stub lists it."""
+    return ''.join(line for line in nft.splitlines(True) if not line.startswith('#')).replace('$TELEMETRY_PORT', port)
+
+
+EXPECTED_NFT = (ROOT / 'tools/qemu-smoke/telemetry-expected.nft').read_text()
+LIVE = listed(EXPECTED_NFT)
+# a card whose own rule drops only IPv6: loaded live, and as the card's telemetry.nft
+IPV6_ONLY = LIVE.replace('tcp dport 9101', 'meta nfproto ipv6 tcp dport 9101')
 
 
 class CheckSh(unittest.TestCase):
@@ -444,8 +645,9 @@ class CheckSh(unittest.TestCase):
         self.proc(1, '/sbin/init')
         self.write('etc/passwd', 'root:x:0:0::/root:/bin/sh\ntelemetry:x:990:990::/:/bin/false\n')
         self.write('etc/init.d/S98telemetry', '#!/bin/sh\necho "telemetry: diagnostics off"\n', 0o755)
-        self.write('stub/ref', LIVE)
-        self.env = {'PATH': f'{bin_}:{os.environ["PATH"]}', 'QS_ROOT': str(self.root)}
+        self.write('etc/avb/telemetry.nft', EXPECTED_NFT)
+        self.env = {'PATH': f'{bin_}:{os.environ["PATH"]}', 'QS_ROOT': str(self.root),
+                    'QS_DIR': str(ROOT / 'tools/qemu-smoke')}
 
     def write(self, rel, text, mode=0o644):
         path = self.root / rel
@@ -453,9 +655,10 @@ class CheckSh(unittest.TestCase):
         path.write_text(text)
         path.chmod(mode)
 
-    def proc(self, pid, *argv, ppid=1, uid=0):
+    def proc(self, pid, *argv, ppid=1, uid=0, uids=None):
         self.write(f'proc/{pid}/cmdline', ''.join(a + '\0' for a in argv))
-        self.write(f'proc/{pid}/status', f'PPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n'
+        uids = uids or (uid,) * 4
+        self.write(f'proc/{pid}/status', f'PPid:\t{ppid}\nUid:\t' + '\t'.join(map(str, uids)) + '\n'
                                          'Cpus_allowed_list:\t0\n')
 
     def check(self, mode, **env):
@@ -463,72 +666,114 @@ class CheckSh(unittest.TestCase):
                            timeout=60)
         return r.stdout + f'QS-DONE-{r.returncode}\n'
 
-    def verdicts(self, mode, **env):
-        return {line.split()[0]: ok for ok, line in smoke.judge_checks(mode, self.check(mode, **env))
-                if line.split()[0] in smoke.CHECKS[mode]}
+    def kinds(self, mode, **env):
+        """What check.sh printed for each check: PASS, FAIL or ERROR."""
+        return {rest.split()[0]: kind for kind, rest in smoke.guest_lines(self.check(mode, **env))
+                if kind in ('PASS', 'FAIL', 'ERROR')}
+
+    def b(self, probe, **env):
+        """One probe of check.sh, sourced with its case statement cut off: 0 holds, 1 violated, 2 blind."""
+        body = CHECK.read_text().split('\ncase "$1" in', 1)[0]
+        script = f'{body}\n{probe}; rc=$?; echo "$MSG" >&2; exit $rc\n'
+        r = subprocess.run(['bash', '-c', script], env={**self.env, **env}, capture_output=True, text=True,
+                           timeout=60)
+        return r.returncode
 
     def test_off_on_a_clean_root(self):
         self.assertEqual(failed(smoke.judge_checks('off', self.check('off'))), [])
 
     def test_a_diag_file_fails_a0(self):
         self.write('data/etc/avb/diag.env', 'DIAG=1\n')
-        self.assertFalse(self.verdicts('off')['a0'])
+        self.assertEqual(self.kinds('off')['a0'], 'FAIL')
+        (self.root / 'data/etc/avb/diag.env').unlink()
+        self.assertEqual(self.kinds('off', STUB_DIAG='3')['a0'], 'ERROR')
 
     def test_a_running_exporter_fails_a1_and_a5(self):
         self.proc(412, '/usr/sbin/milan-telemetryd', '-p', '9101')
-        v = self.verdicts('off')
-        self.assertFalse(v['a1'])
-        self.assertFalse(v['a5'])
+        k = self.kinds('off')
+        self.assertEqual((k['a1'], k['a5']), ('FAIL', 'FAIL'))
 
     def test_an_exporter_started_by_s98telemetry_fails_a5(self):
         self.write('etc/init.d/S98telemetry', '#!/bin/sh\nmkdir -p "$QS_ROOT/proc/500"\n'
                    'printf "/usr/sbin/milan-telemetryd\\0" > "$QS_ROOT/proc/500/cmdline"\n'
                    'echo "telemetry: diagnostics off"\n', 0o755)
-        v = self.verdicts('off')
-        self.assertTrue(v['a1'])
-        self.assertTrue(v['a4'])
-        self.assertFalse(v['a5'])
+        k = self.kinds('off')
+        self.assertEqual((k['a1'], k['a4'], k['a5']), ('PASS', 'PASS', 'FAIL'))
 
-    def test_an_unreadable_process_list_fails_a1(self):
+    def test_a_blind_probe_is_an_error_never_an_absence(self):
         (self.root / 'proc/1/cmdline').write_text('')
-        self.assertFalse(self.verdicts('off')['a1'])
+        self.assertEqual(self.kinds('off')['a1'], 'ERROR')
+        self.proc(1, '/sbin/init')
+        self.assertEqual(self.kinds('off', STUB_SS_RC='1')['a2'], 'ERROR')
+        self.assertEqual(self.kinds('off', STUB_NFT_RC='1')['a3'], 'ERROR')
+        self.assertEqual(self.kinds('off', STUB_NFT_RC='1')['a5'], 'ERROR')
 
-    def test_a_listener_or_a_failed_ss_fails_a2(self):
+    def test_a_listener_fails_a2_and_a_table_a3(self):
         self.write('stub/ss', 'LISTEN 0 4 *:9101 *:* users:(("inetd",pid=9,fd=3))\n')
-        self.assertFalse(self.verdicts('off')['a2'])
-        (self.root / 'stub/ss').unlink()
-        self.assertFalse(self.verdicts('off', STUB_SS_RC='1')['a2'])
-
-    def test_a_table_or_a_failed_nft_fails_a3(self):
         self.write('stub/tables', 'table inet filter\ntable inet telemetry\n')
-        self.assertFalse(self.verdicts('off')['a3'])
-        (self.root / 'stub/tables').unlink()
-        self.assertFalse(self.verdicts('off', STUB_NFT_RC='1')['a3'])
+        k = self.kinds('off')
+        self.assertEqual((k['a2'], k['a3']), ('FAIL', 'FAIL'))
 
     def test_a_noisy_start_fails_a4(self):
         self.write('etc/init.d/S98telemetry', '#!/bin/sh\necho "telemetry: diagnostics off"\necho x >&2\n', 0o755)
-        self.assertFalse(self.verdicts('off')['a4'])
+        self.assertEqual(self.kinds('off')['a4'], 'FAIL')
 
-    def test_the_exporter_bite_on_check_sh(self):
+    def test_the_exporter_bite(self):
         ok, line = smoke.judge_bite('bite-off', self.check('bite-off'))
         self.assertTrue(ok, line)
+        ok, line = smoke.judge_bite('bite-off', self.check('bite-off', STUB_BLIND='1'))
+        self.assertFalse(ok)
+        self.assertIn('could not look', line)
 
-    def test_b2_is_the_shipped_table_and_nothing_else(self):
+    def test_the_listener_bite(self):
+        ok, line = smoke.judge_bite('bite-listen', self.check('bite-listen', STUB_SS_PLANTED='listen'))
+        self.assertTrue(ok, line)
+
+    def test_an_ss_error_while_planted_fails_the_listener_bite(self):
+        text = self.check('bite-listen', STUB_SS_PLANTED='error')
+        self.assertEqual([k for k, _ in smoke.guest_lines(text)], ['PASS', 'STEP', 'ERROR', 'STEP', 'PASS', 'END'])
+        ok, line = smoke.judge_bite('bite-listen', text)
+        self.assertFalse(ok)
+        self.assertIn('could not look', line)
+
+    def test_b2_is_the_expected_table_and_nothing_else(self):
+        self.write('stub/tables', 'table inet telemetry\n')
         self.write('stub/live', LIVE)
-        self.assertEqual(self.b('shipped_table'), 0)
-        self.write('stub/live', LIVE.replace('\t\ttcp', '\t\tmeta nfproto ipv4 accept\n\t\ttcp'))
-        self.assertEqual(self.b('shipped_table'), 1)
-        (self.root / 'stub/live').unlink()
-        self.assertEqual(self.b('shipped_table'), 1)
+        self.assertEqual(self.b('expected_table'), 0)
+        self.write('stub/live', LIVE.replace('        tcp', '        meta nfproto ipv4 accept\n        tcp'))
+        self.assertEqual(self.b('expected_table'), 1)
+        self.write('stub/tables', 'table inet filter\n')
+        self.assertEqual(self.b('expected_table'), 1)
+        self.assertEqual(self.b('expected_table', STUB_NFT_RC='1'), 2)
+
+    def test_b2_a_wrong_shipped_rule_is_not_its_own_reference(self):
+        self.write('stub/tables', 'table inet telemetry\n')
+        self.write('etc/avb/telemetry.nft', IPV6_ONLY)
+        self.write('stub/live', IPV6_ONLY)
+        self.assertEqual(self.b('expected_table'), 1)
 
     def test_b1_the_supervisor_and_its_exporter_as_telemetry(self):
         self.proc(300, '/bin/sh', '/usr/sbin/telemetry-supervise', uid=990)
         self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uid=990)
         self.assertEqual(self.b('supervised'), 0)
-        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uid=0)
+        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uids=(990, 0, 0, 0))
         self.assertEqual(self.b('supervised'), 1)
+        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uid=990)
         self.proc(302, '/bin/sh', '/usr/sbin/telemetry-supervise', uid=990)
         self.assertEqual(self.b('supervised'), 1)
+
+    def test_b3_one_slow_answer_is_tried_again(self):
+        self.write('stub/ss', 'LISTEN 0 8 [fe80::a]%usb0:9101 [::]:* users:(("milan-telemetry",pid=301,fd=4))\n')
+        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='2'), 0)
+        (self.root / 'stub/wget-n').unlink()
+        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='3'), 1)
+
+    def test_b4_only_a_counted_drop_passes(self):
+        self.write('stub/counted', '\t\ttcp dport 9101 iifname != "usb0" counter packets 0 bytes 0 drop\n')
+        self.assertEqual(self.b('dropped_on_eth0', STUB_WGET_OK_AT='99', STUB_DROP='1'), 0)
+        self.assertEqual(self.b('dropped_on_eth0', STUB_WGET_OK_AT='99'), 1)
+        (self.root / 'stub/counted').unlink()
+        self.assertEqual(self.b('dropped_on_eth0', STUB_WGET_OK_AT='99'), 2)
 
     def test_b6_listeners_on_usb0_only(self):
         self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101')
@@ -541,20 +786,6 @@ class CheckSh(unittest.TestCase):
             with self.subTest(other=other):
                 self.write('stub/ss', mine + other)
                 self.assertEqual(self.b('usb0_listeners'), 1)
-
-    def test_b3_one_slow_answer_is_tried_again(self):
-        self.write('stub/ss', 'LISTEN 0 8 [fe80::a]%usb0:9101 [::]:* users:(("milan-telemetry",pid=301,fd=4))\n')
-        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='2'), 0)
-        (self.root / 'stub/wget-n').unlink()
-        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='3'), 1)
-
-    def b(self, probe, **env):
-        """One probe of check.sh, sourced with its case statement cut off."""
-        body = CHECK.read_text().split('\ncase "$1" in', 1)[0]
-        script = f'{body}\n{probe}; rc=$?; echo "$MSG" >&2; exit $rc\n'
-        r = subprocess.run(['bash', '-c', script], env={**self.env, **env}, capture_output=True, text=True,
-                           timeout=60)
-        return r.returncode
 
 
 if __name__ == '__main__':
