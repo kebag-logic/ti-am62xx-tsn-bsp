@@ -18,11 +18,17 @@
 # usage: run-netns-talker.sh <build dir> [seconds]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker.sh <build dir> [seconds]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" talker || exit $?
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
@@ -30,12 +36,16 @@ TMP=$(mktemp -d)
 DP=/milan-dp-talker-$$
 MED=/milan-media-talker-$$
 cleanup() {
+	stop_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
 	rm -rf "$TMP"
 }
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch talker
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -69,14 +79,28 @@ field() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null | sed -n "s/^$1=//p"; }
 i=0
 while [ "$i" -lt 20 ] && [ "$(field talker_locked)" != 1 ]; do sleep 1; i=$((i + 1)); done
 echo "[INFO] servo $([ "$(field talker_locked)" = 1 ] && echo locked || echo "not locked (host jitter)") after ${i} s, pitch $(field talker_pitch)"
-u0=$(field talker_underruns); o0=$(field talker_overruns)
+# the counters around the record itself (tests/record_bracket.sh): capture.py
+# keeps the frames the kernel received after the start's counts were read, and
+# the end's are read from a copy the housekeeping took after the record's end.
+# Each end's counts come from one snapshot of the block
+. "$HERE/record_bracket.sh"
+snap() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null; }
+counts() { bracket_fields snap talker_underruns talker_overruns; }
+moves() { bracket_fields snap talker_frames_tx; }
+mkdir "$TMP/hs"
+python3 -I "$HERE/capture.py" veth1 "$TMP/talker.pcap" "$SECS" --handshake "$TMP/hs" &
+CAPTURE=$!
+c0=$(bracket_start "$TMP/hs" "$CAPTURE" counts) || c0=
+c1=$(bracket_end "$TMP/hs" "$CAPTURE" "$SECS" counts moves) || c1=
+crc=0
+wait "$CAPTURE" || crc=$?
+check "the record bracketed by the counters (capture.py --handshake)" "$(bracket_ok "$c0" "$c1" "$crc"; echo $?)" \
+	"start '${c0:-none}', end '${c1:-none}', capture exit $crc"
+u0=${c0% *} o0=${c0#* } u1=${c1% *} o1=${c1#* }
 
-python3 -I "$HERE/capture.py" veth1 "$TMP/talker.pcap" "$SECS"
-
-u1=$(field talker_underruns); o1=$(field talker_overruns)
 check "every PDU sent" "$([ "$(field talker_send_errors)" = 0 ]; echo $?)" "send errors $(field talker_send_errors)"
 pitch=$(field talker_pitch)
-check "no underrun or overrun while recording" "$([ "$u0" = "$u1" ] && [ "$o0" = "$o1" ]; echo $?)" \
+check "no underrun or overrun while recording" "$(bracket_ok "$c0" "$c1" "$crc" && [ "$u0" = "$u1" ] && [ "$o0" = "$o1" ]; echo $?)" \
 	"underruns $u0 -> $u1, overruns $o0 -> $o1"
 check "pitch cancels the host's +80 ppm" "$([ "${pitch:-0}" -ge 999870 ] && [ "${pitch:-0}" -le 999970 ]; echo $?)" \
 	"pitch $pitch (999920 +/- 50 expected)"
@@ -184,12 +208,14 @@ wait "$MEDIAD" 2>/dev/null || true
 MEDIAD=$!
 sleep 1
 python3 -I "$HERE/pace.py" veth0 veth1 "$MEDIAD" "$TMP/mediad-p.log" || fail=1
+# the last stream check is done: the watch of the host ends
+stop_watch
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/mediad.log"
 	echo "--- milan-mediad, for the pace ---"; cat "$TMP/mediad-p.log"
 	echo "--- milan-ctrld ---"; cat "$TMP/ctrld.log"
-	echo "talker: FAIL"
+	report_watch talker
 	exit 1
 fi
 echo "talker: PASS"

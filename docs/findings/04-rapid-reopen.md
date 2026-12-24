@@ -1,5 +1,7 @@
 # Finding 4: overlapping reopen events stopped the AVB services
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the init script.
 
 ## Symptom
@@ -49,7 +51,7 @@ None. This is init script behaviour.
 | Source |
 |---|
 | [The burst test](../../validation/pb2-tsn/test-avb-resume-burst.sh) |
-| [Self-test: the burst line](../../validation/pb2-tsn/selftest.sh#L80) |
+| [Self-test: the burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Changelog, 3.96.39](../../CHANGELOG.md#39639) |
 | [Reproducing the classic issues](../developer/classic-issues.md#rapid-reopen) |
 | [Findings index](README.md) |

@@ -193,6 +193,7 @@ static struct {
 	bool undo;              // undo_file is this process's
 	unsigned tick;
 	unsigned rebuilds, wakeups;
+	uint64_t cut_was[2];    // each loop's stats (prof_stats, AVB_LOOP_STATS=1) at the last 10 s line
 } S = {.nl = -1, .ring = -1, .flag_bit = -1, .undo_file = RTC_POLL_UNDO_FILE, .slow = {.path = PROF_FILE, .max = PROF_FILE_MAX, .fd = -1}};
 
 static void say(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -1248,7 +1249,8 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
-// every 10 s, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short line here
+// every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
+// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on
 static void prof_log(unsigned i)
 {
 	struct loop *l = S.cfg.loops[i];
@@ -1282,6 +1284,13 @@ static void prof_log(unsigned i)
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
+	const struct prof_stats *st = prof_stats_of(p);
+	if (st != NULL && p->pf_on) {
+		uint64_t lines, prefetches;
+		prof_cut_take(st, &S.cut_was[i], &lines, &prefetches);
+		prof_cut(l->name, lines, prefetches, line, sizeof line);
+		say(LOG_INFO, "%s", line);
+	}
 }
 
 static void tick_sockets(void)
