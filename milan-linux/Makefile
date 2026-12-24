@@ -326,6 +326,12 @@ check: check-prof-log
 check-prof-log: $(O)/test_prof_log
 	$(O)/test_prof_log
 
+# the banks' handoff as an ARMv8.3 core orders it (tests/loop-prof-asm.sh)
+.PHONY: check-loop-prof-asm
+check-loop-prof-asm:
+	tests/loop-prof-asm.sh $(O)/loop-prof-asm
+check: check-loop-prof-asm
+
 # the pitch writer's thread takes no signal (alsa_port.c)
 $(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
 	@mkdir -p $(O)
