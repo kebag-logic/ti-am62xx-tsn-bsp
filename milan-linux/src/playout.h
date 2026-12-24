@@ -37,6 +37,27 @@
 // no lock, and makes its first placement with it: the ring is cleared before
 // running is published, so no input has written it before, and none writes it
 // while it is cleared.
+//
+// A failure (an error past 1 ms, an underrun) stops the PCM. The writer places
+// the playout again at its next tick when the failure came at least 1 s after
+// the last placement (an isolated miss: the silence is about the stall and the
+// stream's PTO), else 100 ms later (a host that does not take the frames).
+// The last input to stop listening (playout_want) ends the 100 ms wait.
+// Each placement clears the ring, and no write may straddle it: the writer
+// closes a gate at the failure, places only at the first due tick at which no
+// write that found the gate open is still in progress, and opens it again with
+// a new generation. Admission is per call: a call that read the gate open, and
+// at the same generation again after announcing itself, lands whole in that
+// generation, even if it ends after the gate closed (the placement waits for
+// it); any other call is refused (-1) and writes nothing. A PDU received before
+// a failure whose call starts after the next placement lands whole in it.
+// Neither side waits for the other: the writer looks once a tick, and a write
+// adds two atomic loads and two stores (playout.c, enter).
+//
+// Contracts: one playout's writes (playout_write_span and playout_write_record
+// alike) come from one thread at a time, each call returning before the next
+// starts (the listener; the jack is a playout of its own). playout_want is
+// called from one thread. Every writer has stopped before playout_stop.
 
 #ifndef MILAN_PLAYOUT_H
 #define MILAN_PLAYOUT_H
@@ -135,12 +156,17 @@ struct playout_live {
 	struct milan_media_playout p;
 };
 
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "the playout's gate is a lock-free 64-bit atomic");
+
 struct playout {
 	struct playout_cfg cfg;
 	pthread_t thread;
 	atomic_bool stop;
-	atomic_int want;                // inputs that listen: the writer runs while any does
-	atomic_bool running;            // the writer is placed on the media clock
+	// the inputs that listen, in the low 32 bits (the writer runs while any
+	// does), and in the high 32 the times they all stopped, so that a stop and
+	// a start between two of the writer's ticks are seen (playout_want)
+	atomic_ullong demand;
+	atomic_bool running;            // the writer is placed on the media clock: a hint, the gate admits writes
 	atomic_llong next;              // the next frame the writer takes
 	_Atomic(struct audio_sink *) attach; // playout_attach's sink, set once
 	atomic_llong drained;           // gPTP time the listener's last drain began, 0 for none (playout_drained)
@@ -154,6 +180,13 @@ struct playout {
 	atomic_llong *diag_tags;
 	atomic_llong diag_first[MILAN_MEDIA_MAX_AAF];
 	struct playout_live live;
+	atomic_uint deferred;           // ticks a due placement waited for a write in progress
+	// The reset's gate (playout.c), each word on a line of its own. gate:
+	// written by the writer thread only; odd, open, its value the placement's
+	// generation; even, closed. busy: written by the input's thread only; 1
+	// while a write that found the gate open is in progress.
+	_Alignas(64) atomic_ullong gate;
+	_Alignas(64) atomic_uint busy;
 };
 
 int playout_start(struct playout *p, const struct playout_cfg *cfg);
@@ -168,8 +201,10 @@ int playout_attach(struct playout *p, struct audio_sink *snk);
 // Whether the playout writes into a sink (its own, or an attached one).
 bool playout_has_sink(struct playout *p);
 
-// An input listens (+1) or no longer does (-1).
+// An input listens (+1) or no longer does (-1). From one thread only.
 void playout_want(struct playout *p, int delta);
+// The inputs that listen
+int playout_listening(const struct playout *p);
 
 // The listener has written every PDU that was in its ring at gPTP time t (its
 // drain began then): the writer takes no frame presented after t, for at most
@@ -181,7 +216,8 @@ void playout_drained(struct playout *p, int64_t t);
 // the first n into channels off..off+n-1. Returns the frames written: those the writer has taken, or
 // will take within PLAYOUT_GUARD frames, are not, nor any past the ring
 // (ahead_ns and more); -1
-// while the writer is not placed.
+// while the writer is not placed, or when it closed or placed again during
+// the call (nothing written). At most ring_frames frames a call.
 long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
 		   unsigned frames);
 // The same, and *from the first frame written: the frames written are

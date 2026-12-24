@@ -152,7 +152,7 @@ int main(void)
 	p.ring = calloc(p.ring_frames * 2u, sizeof(int32_t));
 	atomic_init(&p.attach, NULL);
 	current = &p;
-	atomic_store(&p.want, 1);
+	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
 

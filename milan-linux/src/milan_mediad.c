@@ -841,6 +841,25 @@ static void jack_latency_report(struct playout *jack, unsigned tick)
 	last_tick = tick;
 }
 
+// The ticks a due placement of playout `p` waited for a write in progress
+// (playout.h), when they grew, at most every 10 s (100 ticks)
+struct deferred_report {
+	unsigned last, at;
+	bool said;
+};
+static void deferred_report(const char *what, const struct playout *p, struct deferred_report *r, unsigned tick)
+{
+	unsigned n = atomic_load_explicit(&p->deferred, memory_order_relaxed);
+	if (n == r->last || (r->said && tick - r->at < 100u)) {
+		return;
+	}
+	say(LOG_INFO, "%s placement deferred %u ticks (%u since the last line) for a write in progress", what, n,
+	    n - r->last);
+	r->last = n;
+	r->at = tick;
+	r->said = true;
+}
+
 // The stream-port loopback, every 10 s while a Loopback In takes frames, and
 // at once when one of its channels gains or loses its source or a frame came
 // late: the media block has no room for it
@@ -1617,9 +1636,15 @@ static int run(int argc, char **argv)
 		if (mic != NULL) {
 			jack_try_mic(&jc, mic);
 		}
+		if (opt.listener) {
+			static struct deferred_report usb;
+			deferred_report("USB playout", &po, &usb, tick);
+		}
 		if (lcfg.jack != NULL && playout_has_sink(&jack)) {
+			static struct deferred_report jack_deferred;
 			jack_report(&jack, tick % 100u == 99u);
 			jack_latency_report(&jack, tick);
+			deferred_report("jack", &jack, &jack_deferred, tick);
 		}
 		if (mic != NULL && jack_in_attached(mic)) {
 			mic_report(mic, tick % 100u == 99u);
