@@ -9,5 +9,5 @@
 # At the release the pin moves to the published card and its URL.
 CARD_VERSION=4.1.0-candidate
 CARD_NAME=sdcard-4.1.0.img.xz
-CARD_SHA256=8932d34c8e3012c169c3d2dc5e41cc60dcd33e9d9e340dede52ef6a14c46b2cc
+CARD_SHA256=0cf581cdd8cba97461c3ee0eb89ec91ddf0e458359c351a1afb8a1fbd7ae137b
 CARD_URL=
