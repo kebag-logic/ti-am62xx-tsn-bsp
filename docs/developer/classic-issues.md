@@ -89,12 +89,12 @@ The offline burst test replays this sequence with faked tools.
 
 | Source |
 |---|
-| [S95avb: resume-port and the open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L331) |
-| [S95avb: the refusal message](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L382) |
+| [S95avb: resume-port and the open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L357) |
+| [S95avb: the refusal message](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L408) |
 | [The udev rule](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/udev/rules.d/81-avb-resume.rules) |
 | [Kernel patch 0037: the open ID event](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L312) |
 | [flexPTP: the lock ends with the grandmaster](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |
 | [The burst test](../../validation/pb2-tsn/test-avb-resume-burst.sh) |
 | [Changelog, 3.96.39](../../CHANGELOG.md#39639) |
-| [Latest release: measured recovery times](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| [Latest release: measured recovery times](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest) |
 | [Findings index](../findings/README.md) |

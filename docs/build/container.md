@@ -1,5 +1,7 @@
 # Building in a container
 
+**Level: Developer**
+
 The tag pins the sources, not the host tools that build them ([what the tag does not pin](reproducible-build.md#what-the-tag-does-not-pin)).
 
 The build container pins those too, and the receipt records them next to the images.
@@ -26,7 +28,9 @@ RAUC_KEY=YOUR_KEY CONTAINER_MOUNTS="LOADER_DIR SK_LOADER_DIR" tools/in-container
 
 The script runs the command in the container, as you, from the repository root. It builds the image first when it is missing.
 
-It mounts the repository and the Buildroot tree and output folder, `../buildroot` and `../buildroot-pb2`; set `BR_SRC` or `BR_OUT` in the environment to move them.
+It mounts the repository, the Buildroot tree and output folder, `../buildroot` and `../buildroot-pb2`, and the release output root, `../release`.
+
+Set `BR_SRC`, `BR_OUT` or `KL_RELEASE_ROOT` in the environment to move them. A development build outside the container defaults to another `BR_OUT`: export one for both ([Build and deploy one piece](../developer/build-one-piece.md#example-2-daemon-code)).
 
 It also mounts `RAUC_KEY` read-only, and `BR2_DL_DIR`, `BR2_CCACHE_DIR` and each `CONTAINER_MOUNTS` folder read-write. Every path must be absolute.
 
@@ -34,7 +38,9 @@ Each folder appears at its own path, so every path a build records is the one a 
 
 The host's `/etc/localtime` is mounted read-only, for the time zone. Nothing else of the host is visible.
 
-It passes on `SOURCE_DATE_EPOCH`, `JOBS`, `BR_JOBS`, `BR2_JLEVEL`, `BR_PER_PACKAGE`, `KL_DEVELOPER` and `TZ` when they are set, so the container sees what a host build would. It does not pass `BOARD`.
+It passes on `SOURCE_DATE_EPOCH`, `JOBS`, `BR_JOBS`, `BR2_JLEVEL`, `BR_PER_PACKAGE`, `KL_DEVELOPER` and `TZ` when they are set, so the container sees what a host build would.
+
+It does not pass `BOARD` or `RAUC_CERT`. Give `BOARD` on make's command line, and sign a bench bundle on the host ([Build your own card](../developer/build-image.md#4-build)).
 
 The command runs on the script's own CPUs: `taskset` in the container sets them. Podman and Docker do not pass the caller's affinity on.
 
@@ -88,3 +94,11 @@ A container build and a host build of one commit gave identical files: the kerne
 Each was one `make release` run, one after the other on one host. The bundles' payloads are identical; only their signatures differ.
 
 The scripts run `rauc info` on a copy of the bundle in their temporary folder. rauc refused the bundle on the mounted folder: it trusts tmpfs, not a bind mount.
+
+## Impact
+
+**What can break.** A path outside the mounts is invisible in the container: the build stops with a missing file. A relative path is refused before the container starts.
+
+**What to retest.** For a change to the Containerfile, a whole `make release` in the new image, and a comparison of its receipt and images with the last release's.
+
+**How to undo.** An edited Containerfile gets a new image tag, so the old image stays. Revert the file and the old tag is used again.

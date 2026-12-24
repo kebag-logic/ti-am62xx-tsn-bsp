@@ -201,7 +201,7 @@ The numbers continue the series the fork took in when the pin moved to its gptp 
 |---|---|
 | `0033-servo-skew-variance` | the Kalman servo's skew process variance is 1E-11, not 1E-12, so the servo follows the PHC's frequency as board power changes it. Four loaded cores moved it 135 to 195 ppb in 10 s; the time error peaked at 94 to 119 ns, past the 100 ns lock limit. Replayed, those five onsets peak at 51 to 66 ns and stay locked. [`test_flexptp.py`](../../tools/test_flexptp.py) checks it |
 | `0034-servo-variance-commands` | `ptp servo st`, `sg` and `stm` compare their argument with `default`; they appended to it, so any argument aborted flexptpd, also from its configuration file. `stm default` restores the start value. The fork's `tests/linux/test_servo_cli.c` checks it |
-| `0035-servo-anti-windup` | the core keeps the tuning within the PHC's frequency limit (`max_adj`) and tells the Kalman servo the tuning the clock took. A new grandmaster a few ms off is slewed at the limit; patch 0036 steps to one more than 100 us off. On the first Sync after a grandmaster change, if its time moved past 1 us, the servo starts afresh, keeping the tuning. No overshoot past 1 us in the host cases tested ([finding 9](../findings/09-servo-windup.md)); other orderings: [#83](https://github.com/kebag-logic/ti-sitara-am65x-bsp/issues/83). The fork's `tests/linux/test_servo_windup.c` checks it; [`test_flexptp.py`](../../tools/test_flexptp.py) prints its lines |
+| `0035-servo-anti-windup` | the core keeps the tuning within the PHC's frequency limit (`max_adj`) and tells the Kalman servo the tuning the clock took. A new grandmaster a few ms off is slewed at the limit; patch 0036 steps to one more than 100 us off. On the first Sync after a grandmaster change, if its time moved past 1 us, the servo starts afresh, keeping the tuning. No overshoot past 1 us in the host cases tested ([finding 9](../findings/09-servo-windup.md)); other orderings: [#83](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/83). The fork's `tests/linux/test_servo_windup.c` checks it; [`test_flexptp.py`](../../tools/test_flexptp.py) prints its lines |
 | `0036-servo-step-on-grandmaster-change` | a new grandmaster more than 100 us off is stepped to, once, instead of slewed (12 ms took 26 to 29 s). The servo starts afresh, keeping the tuning. Eight Syncs within 100 us end the wait for a step. Up to 100 us, and for the same grandmaster, nothing changes. `ptp gmstep NS` sets the threshold, 0 turns it off ([finding 9](../findings/09-servo-windup.md#a-step-onto-a-new-grandmaster)). A step the kernel refuses is not counted, and the next Sync tries again. The fork's `tests/linux/test_servo_windup.c`, `test_gmstep_cli.c` and `test_step_hook.c` check it |
 
 ## Kernel patches
@@ -270,9 +270,9 @@ Prefer keys in `etc/ssh/authorized_keys` on the persistent partition: they survi
 
 | Item | Value | Source |
 |---|---|---|
-| Bundle command | `rauc bundle --cert --key` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L891) |
-| Default certificate | `res/rauc/rauc-dev.cert.pem` | [`RAUC_CERT`](../../build-tdm8-uac2-pb2.sh#L520) |
-| Default key | `res/rauc/rauc-dev.key.pem`, not in the repository | [`RAUC_KEY`](../../build-tdm8-uac2-pb2.sh#L520) |
+| Bundle command | `rauc bundle --cert --key` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L897) |
+| Default certificate | `res/rauc/rauc-dev.cert.pem` | [`RAUC_CERT`](../../build-tdm8-uac2-pb2.sh#L531) |
+| Default key | `res/rauc/rauc-dev.key.pem`, not in the repository | [`RAUC_KEY`](../../build-tdm8-uac2-pb2.sh#L532) |
 | Board keyring | `/etc/rauc/keyring.pem` | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 | No RTC on the board | the signing time is used for validity | [`use-bundle-signing-time`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 
@@ -287,7 +287,7 @@ Then ship the matching `keyring.pem` in the overlay.
 | `VERSION` holds `MAJOR.MINOR.PATCH` | for example `4.0.0` | [`VERSION`](../../VERSION), [Versioning](../versioning.md) |
 | `tools/version.py stamp` | writes `VERSION_ID` into `/etc/os-release` | [`version.py`](../../tools/version.py#L48), [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh#L108) |
 | `usb-bcd-device` | packs 3.x as `0xMMPP` (MINOR, PATCH) and 4.x as `0xAMPP` (MAJOR, MINOR, PATCH) | [`usb-bcd-device`](../../br2-external/board/common/rootfs-overlay/usr/sbin/usb-bcd-device) |
-| The gadget script | writes it to `bcdDevice` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L259) |
+| The gadget script | writes it to `bcdDevice` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L472) |
 | Hosts see | `0x4000` for 4.0.0, `0x9642` for 3.96.42 | [Versioning: USB device revision](../versioning.md#usb-device-revision) |
 
 A changed `bcdDevice` makes hosts reload the audio configuration. The build refuses a 4.x version the packing cannot hold ([`version.py`](../../tools/version.py#L25)).
@@ -301,4 +301,4 @@ A changed `bcdDevice` makes hosts reload the audio configuration. The build refu
 | [Update safely](../build/safe-update.md), [Recover](../entry/recover.md) |
 | [Owner provisioning](../owner-provisioning.md) |
 | [Rebuilding a release from its tag](../build/reproducible-build.md) |
-| [Latest release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| [Latest release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest) |

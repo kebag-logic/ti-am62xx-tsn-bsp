@@ -1,5 +1,7 @@
 # Loader sources
 
+**Level: Developer**
+
 [Board configurations](config-map.md) select the R5 and A53 defconfigs. [Boot flow](boot-flow.md) shows where each loader runs.
 
 | Target | Source and limitation |
@@ -12,7 +14,7 @@ For a factory card use the [release loaders](reproducible-build.md#build-from-th
 
 ## Host prerequisites for loaders and MYIR
 
-Build loaders on the host. The [release container](container.md) covers the shared kernel and root filesystem. For the MYIR kernel use the first row and the [vendor DTB](install-kernel.md).
+Build loaders on the host. The [release container](container.md) covers the shared kernel and root filesystem. For the MYIR kernel use the first row and the [vendor DTB](../developer/deploy-kernel.md#myir-kernel).
 
 | Task | Arch packages | Debian or Ubuntu packages |
 |---|---|---|

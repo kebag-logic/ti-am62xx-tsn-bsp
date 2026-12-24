@@ -1,5 +1,7 @@
 # Versioning
 
+**Level: Developer**
+
 The root [VERSION](../VERSION) file is the single source for the current release. The scheme is MAJOR.MINOR.PATCH.
 
 Every modification producing a new build or a merge to main increments PATCH. The 3.x sequence began 3.96.0, 3.96.1, then 3.96.2.
