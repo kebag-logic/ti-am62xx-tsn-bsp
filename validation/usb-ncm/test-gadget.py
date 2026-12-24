@@ -64,7 +64,9 @@ def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False)
                 [ -n "${FAKE_NO_BULK_MBPS:-}" ] || echo 50 > "$arg/bulk_mbps"
                 printf '5\n' > "$arg/qmult"  # u_ether's QMULT_DEFAULT
                 # a kernel without the NCM interface string patch lacks if_ctrl_name
-                [ -n "${FAKE_NO_IF_CTRL_NAME:-}" ] || : > "$arg/if_ctrl_name" ;;
+                [ -n "${FAKE_NO_IF_CTRL_NAME:-}" ] || : > "$arg/if_ctrl_name"
+                # a kernel without the NCM submit thread patches lacks submit_cpu
+                [ -n "${FAKE_NO_SUBMIT_CPU:-}" ] || echo -1 > "$arg/submit_cpu" ;;
             */functions/rndis.usb0)
                 command mkdir -p "$arg/os_desc/interface.rndis"
                 : > "$arg/ifname"
@@ -178,6 +180,19 @@ def check_out_requests_kernel(bsp_root, out):
         print("PASS: a kernel without f_uac2's capture request count stops the builder before it binds")
         return
     raise AssertionError("the gadget was bound with the OUT endpoint's requests at req_number")
+
+
+def check_no_submit_thread_kernel(bsp_root, out):
+    """A kernel without the NCM submit_cpu attribute: the builder stops before it binds the gadget."""
+    run = out / "no-submit-cpu"
+    try:
+        run_builder(bsp_root, run, dict(PROVISIONED, FAKE_NO_SUBMIT_CPU="1"), stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        assert "submit_cpu" in error.stderr, error.stderr
+        assert not (run / "sys/kernel/config/usb_gadget/g/UDC").exists()
+        print("PASS: a kernel without the NCM submit thread stops the builder before it binds")
+        return
+    raise AssertionError("the gadget was bound with usb0's requests queued on CPU 0")
 
 
 def names(prefix, first, last):
@@ -346,6 +361,8 @@ def main():
     assert links == ["uac2.0", "ncm.usb0"], links
     assert files["functions/ncm.usb0/ifname"] == "usb0"
     assert files["functions/ncm.usb0/bulk_mbps"] == "50"
+    # usb0's bulk requests queued by u_ether's thread on CPU 1, the controller's interrupt CPU
+    assert files["functions/ncm.usb0/submit_cpu"] == "1", files["functions/ncm.usb0/submit_cpu"]
     ops = (args.out / "operations.log").read_text().splitlines()
     # docs/versioning.md: 0xMMPP below 4.0.0, 0xAMPP from 4.0.0; a release candidate -rcN packs as its release
     major, minor, patch = (int(v) for v in (bsp_root / "VERSION").read_text().strip().split("-rc")[0].split("."))
@@ -359,13 +376,15 @@ def main():
     assert ops.index("priority usb0") < ops.index("ip link set usb0 up")
     # Private overlays can still carry the previous release's complete profile.
     legacy = args.out / "legacy.env"
-    legacy.write_text(re.sub(r"^TDM8_NCM_BULK_MBPS=.*\n", "", profile.read_text(), flags=re.M))
+    legacy.write_text(re.sub(r"^TDM8_NCM_(BULK_MBPS|SUBMIT_CPU)=.*\n", "", profile.read_text(), flags=re.M))
     for label, rate in [("default", "50"), ("override", "7")]:
         env = dict(PROVISIONED)
         if label == "override":
             env["TDM8_NCM_BULK_MBPS"] = rate
         _, config, log, _ = run_builder(bsp_root, args.out / label, env, profile=legacy)
         assert config["functions/ncm.usb0/bulk_mbps"] == rate
+        # without TDM8_NCM_SUBMIT_CPU the builder leaves the kernel's default
+        assert config["functions/ncm.usb0/submit_cpu"] == "-1", config["functions/ncm.usb0/submit_cpu"]
         assert log.splitlines().index("priority usb0") < log.splitlines().index("ip link set usb0 up")
     try:
         run_builder(bsp_root, args.out / "no-cap", dict(PROVISIONED, FAKE_NO_BULK_MBPS="1"), profile=legacy,
@@ -412,6 +431,7 @@ def main():
     check_fresh(bsp_root, args.out)
     check_unnamed_kernel(bsp_root, args.out)
     check_out_requests_kernel(bsp_root, args.out)
+    check_no_submit_thread_kernel(bsp_root, args.out)
 
 
 if __name__ == "__main__":

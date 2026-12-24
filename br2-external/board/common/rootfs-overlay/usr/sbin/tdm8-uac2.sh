@@ -128,6 +128,10 @@ TDM8_NET_FUNCTION=${TDM8_NET_FUNCTION-ecm}
 TDM8_NCM_NAME=${TDM8_NCM_NAME:-}
 # NCM and RNDIS: usb0's limit each way, 1..50 Mbit/s.
 TDM8_NCM_BULK_MBPS=${TDM8_NCM_BULK_MBPS:-50}
+# NCM only: the CPU whose kernel thread (u_ether/<cpu>) queues usb0's bulk
+# requests, so the controller's lock is taken for the network there only.
+# Empty, or -1, queues each where it is filled (the kernel's default).
+TDM8_NCM_SUBMIT_CPU=${TDM8_NCM_SUBMIT_CPU:-}
 TDM8_ECM=${TDM8_ECM:-yes}
 TDM8_USB0_IP=${TDM8_USB0_IP:-}
 TDM8_ECM_DEV_ADDR=${TDM8_ECM_DEV_ADDR:-}
@@ -598,10 +602,19 @@ gadget_up() {
 				echo ef > "$net/class"
 				echo 04 > "$net/subclass"
 				echo 01 > "$net/protocol"
-			elif [ -n "$TDM8_NCM_NAME" ]; then
-				# Fail closed on a kernel lacking the NCM interface string patch.
-				[ -e "$net/if_ctrl_name" ] || die "kernel lacks the NCM if_ctrl_name attribute"
-				echo "$TDM8_NCM_NAME" > "$net/if_ctrl_name"
+			else
+				if [ -n "$TDM8_NCM_NAME" ]; then
+					# Fail closed on a kernel lacking the NCM interface string patch.
+					[ -e "$net/if_ctrl_name" ] || die "kernel lacks the NCM if_ctrl_name attribute"
+					echo "$TDM8_NCM_NAME" > "$net/if_ctrl_name"
+				fi
+				if [ -n "$TDM8_NCM_SUBMIT_CPU" ]; then
+					# Fail closed on a kernel lacking the NCM submit thread patch.
+					[ -e "$net/submit_cpu" ] || die "kernel lacks the NCM submit_cpu attribute"
+					echo "$TDM8_NCM_SUBMIT_CPU" > "$net/submit_cpu" &&
+						[ "$(cat "$net/submit_cpu")" = "$TDM8_NCM_SUBMIT_CPU" ] ||
+						die "NCM submit_cpu $TDM8_NCM_SUBMIT_CPU refused or not read back"
+				fi
 			fi
 		fi
 	fi
