@@ -209,6 +209,43 @@ func TestABoardBackOnANewAdapterGetsOneScanBeforeTheDiagHint(t *testing.T) {
 	}
 }
 
+// The grace is for an exporter not yet bound to the new adapter. One that
+// answered, here with a 401, was listening: its next refusal is the hint.
+func TestAnAnswerSpendsTheGraceOfABoardBack(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 9, mac1)}
+	w.answers[at(mac1, "usb7")] = &probeError{tokenRefused, "401 Unauthorized"}
+	tr.scan(context.Background())
+	delete(w.answers, at(mac1, "usb7")) // now it refuses
+	tr.scan(context.Background())
+	if w.said("wants a token") != 1 || w.said("not listening yet") != 0 || w.said("diagnostics switch") != 1 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
+// The grace is per appearance: a board back, refusing, whose adapter goes
+// again before the next scan (a flaky cable, the gadget remade while the
+// board boots) gets it again when it comes back.
+func TestEachReturnOfABoardGetsItsOwnGrace(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	back := []adapter{usbAdapter("usb7", 9, mac1)} // refusing: not yet bound there
+	w.plugged = back
+	tr.scan(context.Background())
+	w.plugged = nil
+	tr.scan(context.Background())
+	w.plugged = back
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
 func TestABoardNeverSeenGetsTheDiagHintAtOnce(t *testing.T) {
 	w := newWorld(usbAdapter("usb1", 4, mac1))
 	tr := fakeTracker(t, w)

@@ -8,7 +8,8 @@ package main
 // alias and a relay, replaces the relay of an adapter that came back under
 // another name, and drops the boards whose adapter has gone. Why a place
 // holds no board is told once, and again only when the reason changes. A
-// board back after a replug gets one scan before the diagnostics hint.
+// board back after a replug gets one scan before the diagnostics hint, each
+// time its adapter appears.
 
 import (
 	"context"
@@ -49,9 +50,13 @@ type tracker struct {
 	boards      map[string]*tracked
 	told        map[string]failure // the last reason told for each candidate
 	toldNone    bool               // "no adapter" was told, and none came since
-	// boards dropped, their adapter gone or renamed: on its return, the
-	// exporter binds to the new adapter a few seconds after the host sees it
+	// boards dropped, their adapter gone or renamed, until found again or
+	// told the diagnostics hint: on its return, the exporter binds to the new
+	// adapter a few seconds after the host sees it
 	returning map[string]bool
+	// the returning boards probed since their adapter appeared: the first
+	// probe of each appearance spends its grace, whatever it gets
+	probedBack map[string]bool
 	// the targets file failed to be written: the next scan tries again
 	targetsStale bool
 	// listAdapters, probe, startRelay and log.Printf; tests replace them
@@ -63,7 +68,7 @@ type tracker struct {
 
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
-		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{},
+		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{}, probedBack: map[string]bool{},
 		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
@@ -130,9 +135,15 @@ func (t *tracker) scan(ctx context.Context) bool {
 			changed = true
 		}
 	}
+	// an adapter gone: what was told of it, and its grace, start again
 	for key := range t.told {
 		if !seen[key] {
 			delete(t.told, key)
+		}
+	}
+	for key := range t.probedBack {
+		if !seen[key] {
+			delete(t.probedBack, key)
 		}
 	}
 	if changed || t.targetsStale {
@@ -154,6 +165,7 @@ func (t *tracker) add(ctx context.Context, c candidate) bool {
 	}
 	delete(t.told, c.key)
 	delete(t.returning, c.key)
+	delete(t.probedBack, c.key)
 	alias, isNew := t.aliases.aliasFor(c.key, found.Model)
 	if isNew {
 		if err := t.aliases.save(t.aliasPath); err != nil {
@@ -177,19 +189,17 @@ func (t *tracker) tell(c candidate, err error) {
 	if errors.As(err, &p) {
 		kind = p.kind
 	}
-	if last, ok := t.told[c.key]; ok && last == kind {
+	if t.graced(c.key, kind) {
+		t.logf("%s: the board is back, its exporter not listening yet; trying again at the next scan", c.where)
 		return
 	}
-	if kind == noAnswer && t.returning[c.key] {
-		// one scan's grace, not recorded as told: a refusal at the next scan
-		// names the diagnostics switch
-		delete(t.returning, c.key)
-		t.logf("%s: the board is back, its exporter not listening yet; trying again at the next scan", c.where)
+	if last, ok := t.told[c.key]; ok && last == kind {
 		return
 	}
 	t.told[c.key] = kind
 	switch kind {
 	case noAnswer:
+		delete(t.returning, c.key) // the hint is given: no more grace
 		t.logf("%s: nothing answers on port %d; is the board's diagnostics switch on? (%v)", c.where, exporterPort, err)
 	case tokenRefused:
 		t.logf("%s: the board wants a token, or another one: in settings.json, \"tokens\": {%q: \"...\"}",
@@ -201,6 +211,18 @@ func (t *tracker) tell(c candidate, err error) {
 	default:
 		t.logf("%s: %v", c.where, err)
 	}
+}
+
+// graced reports whether a refusal of the board behind key is its grace: the
+// first probe since a returning board's adapter appeared, refused. The grace
+// is not told, so a refusal at the next scan names the diagnostics switch. An
+// answer of any kind spends it too: the exporter was listening.
+func (t *tracker) graced(key string, kind failure) bool {
+	if !t.returning[key] || t.probedBack[key] {
+		return false
+	}
+	t.probedBack[key] = true
+	return kind == noAnswer
 }
 
 // tellNone says once that no adapter has the board's USB IDs: a board
