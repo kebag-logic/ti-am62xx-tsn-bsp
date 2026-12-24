@@ -2,24 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """margin-gate.py on windows made here: bank lines as milan-mediad -Z writes them (loop_prof.c prof_bank_line).
 
-- the lines as the C code writes them: the C test's bank line (tests/test_loop_prof.c's "the line") read from that
-  test and parsed field by field; the end line's and the lost stop window's formats read from src/rtc_poll.c;
-- invalid windows refused, each for its reason: a handoff missed, a bank across two requests, a bank lost, a bank
-  not whole, passes lost between banks, the diagnostics on, no stats, two runs, the window at stop not handed over,
-  the subset off its count, no end line (the last bank lost, the copy cut short or taken before the stop), two end
-  lines, an end line naming another bank, a bank after the end line, a bank line cut short;
+- the lines as the C code writes them: the C test's bank line (tests/test_loop_prof.c's "the line") read from that test
+  and parsed field by field; the end line's and the lost stop window's formats read from src/rtc_poll.c;
+- invalid windows refused, each by its own check, not by one that follows it: a handoff missed, a bank across two
+  requests, a bank lost, a bank not whole, passes lost between banks, the diagnostics on, no stats, two runs, the window
+  at stop not handed over, the subset off its count, no end line (the last bank lost, the copy cut short or taken before
+  the stop), two end lines, an end line naming another bank, a bank after the end line, a bank line cut short;
 - the gate's input: exactly 6 pairs, never 5 or 7, no file twice by its path or its bytes;
-- the rate over 100 us (R2): unequal exposures, equal rates, both zero, zero at BASE against one, a significance
-  that cannot change the verdict, an exposure of zero, integers where floats compare equal; the passes at 97.5 us
-  or more reported;
-- K and the per-PDU step: counts not consecutive, the 199/200 cutoff in one window, equal weights whatever each
-  count's passes, the fitted intercept, too little common data, a pass, a fail, an unresolved interval;
+- the rate over 100 us (R2): unequal exposures, equal rates, both zero, zero at BASE against one, a significance that
+  cannot change the verdict, an exposure of zero, integers where floats compare equal; the passes at 97.5 us or more
+  reported, from 97.5 us and not 97.25;
+- K and the per-PDU step: counts not consecutive, the 199/200 cutoff in one window, equal weights whatever each count's
+  passes, the fitted intercept, too little common data, a pass, a fail, an unresolved interval;
 - the tail by each pair's bounds: within, over, inside the bins, a definite straddle, a pair whose bins straddle the
-  gate, no pass over 30 us; the max, the all-pass check; the gate end to end, its JSON strict;
+  gate, no pass over 30 us, a pair with none; the max, the all-pass check; the gate end to end, its JSON strict;
 - M0 (R4, section 4): K frozen with the anchors' fit; a paired replay of exactly K, each arm's residual and recovered
-  fraction with their intervals, (b) not needed, needed, or inconclusive across the budget; stress sizes reported,
-  never fitted; a size of K missing inconclusive; a fit that leaves a size out, or a difference off the anchors',
-  invalid; fewer than 10 pairs, pairs without the same variants, no combined arm, a frozen K without its fit refused.
+  fraction (over the anchors' D) with their intervals, (b) not needed (just over the budget too), needed, or
+  inconclusive across the budget; stress sizes reported, never fitted; a size of K missing inconclusive; a fit that
+  leaves a size out, or a difference off the anchors', invalid, and so are both steps off their anchors with their
+  difference on it; fewer than 10 pairs, pairs without the same variants, no combined arm, a frozen K without its fit
+  refused.
 """
 import importlib.util
 import json
@@ -171,31 +173,43 @@ for what, rx, sample in (('the end line', mg.END, ('"%s 10 s end: #', 'listener'
 
 # ---- invalid windows ---------------------------------------------------------------------------------------------------
 good = [linear(10, 2.6, [1, 2, 3])] * 2
+lines_ = window_text(good).splitlines()
+after_end = lines_[:3] + lines_[-1:] + lines_[3:-1]     # the end line, naming the last bank, before it
+# each case refused for its own reason, not by a check that follows
 cases = {
-    'a handoff missed': window_text(good).replace('handoffs missed 0;', 'handoffs missed 1 (the window is invalid);', 1),
-    'a bank across two requests': window_text(good).replace('; requests 1;', '; requests 2 (no pass between them: the '
-                                                             'window is longer);', 1),
-    'a bank lost': window_text(good).replace('listener 10 s #2:', 'listener 10 s #3:'),
-    'a bank not whole': window_text(good).replace('1750 passes, 1750 binned', '1751 passes, 1751 binned', 1),
-    'the diagnostics on': window_text(good, settings=SETTINGS.replace('diagnostics off (AVB_DIAGNOSTICS not 1)',
-                                                                      'diagnostics on (AVB_DIAGNOSTICS=1)')),
-    'no stats': window_text(good, settings=SETTINGS.split('; stats on')[0]),
-    'two runs': window_text(good, extra=[SETTINGS]),
-    'the window at stop not handed over': window_text(good, end=False, extra=['listener 10 s #3: the window at stop not '
-                                                                              'handed over (no pass in 20 ms): it is lost']),
-    'no end line: the last bank lost, the copy cut short or taken before the stop': window_text(good, end=False),
-    'two end lines': window_text(good, extra=['listener 10 s end: #2 to pass 3500']),
-    'an end line naming another bank': window_text(good).replace('listener 10 s end: #2 to pass 3500',
-                                                                 'listener 10 s end: #3 to pass 3500'),
-    'an end line naming another pass': window_text(good).replace('listener 10 s end: #2 to pass 3500',
-                                                                 'listener 10 s end: #2 to pass 3501'),
-    'a bank after the end line': window_text(good[:1], extra=[bank(2, good[1], pass_end=3500)]),
-    'a bank line cut short': '\n'.join(l if not l.startswith('listener 10 s #2:') else l[:80]
-                                       for l in window_text(good).splitlines()) + '\n',
-    'passes lost between banks': window_text(good).replace('; to pass 3500;', '; to pass 3501;').replace(
-        'listener 10 s end: #2 to pass 3500', 'listener 10 s end: #2 to pass 3501'),
+    'a handoff missed': (window_text(good).replace('handoffs missed 0;', 'handoffs missed 1 (the window is invalid);', 1),
+                         '1 handoffs missed: the window is invalid'),
+    'a bank across two requests': (window_text(good).replace('; requests 1;', '; requests 2 (no pass between them: the '
+                                                              'window is longer);', 1), 'it spans 2 requests'),
+    'a bank lost': (window_text(good).replace('listener 10 s #2:', 'listener 10 s #3:').replace(
+        'listener 10 s end: #2 ', 'listener 10 s end: #3 '), 'bank #2 missing (#3 next)'),
+    'a bank not whole': (window_text(good).replace('1750 passes, 1750 binned', '1750 passes, 1751 binned', 1),
+                         '1750 passes, 1751 binned'),
+    'the diagnostics on': (window_text(good, settings=SETTINGS.replace('diagnostics off (AVB_DIAGNOSTICS not 1)',
+                                                                       'diagnostics on (AVB_DIAGNOSTICS=1)')),
+                           'the diagnostics on'),
+    'no stats': (window_text(good, settings=SETTINGS.split('; stats on')[0]), "the listener's stats not on"),
+    'two runs': (window_text(good, extra=[SETTINGS]), '2 settings lines'),
+    'the window at stop not handed over': (window_text(good, end=False, extra=[
+        'listener 10 s #3: the window at stop not handed over (no pass in 20 ms): it is lost']),
+        'bank #3, the window at stop, not handed over'),
+    'no end line: the last bank lost, the copy cut short or taken before the stop': (window_text(good, end=False),
+                                                                                    '0 end lines'),
+    'two end lines': (window_text(good, extra=['listener 10 s end: #2 to pass 3500']), '2 end lines'),
+    'an end line naming another bank': (window_text(good).replace('listener 10 s end: #2 to pass 3500',
+                                                                  'listener 10 s end: #3 to pass 3500'),
+                                        'the end line names #3 to pass 3500, the last bank is #2 to pass 3500'),
+    'an end line naming another pass': (window_text(good).replace('listener 10 s end: #2 to pass 3500',
+                                                                  'listener 10 s end: #2 to pass 3501'),
+                                        'the end line names #2 to pass 3501'),
+    'a bank after the end line': ('\n'.join(after_end) + '\n', 'and a bank follows it'),
+    'a bank line cut short': ('\n'.join(l if not l.startswith('listener 10 s #2:') else l[:80] for l in lines_) + '\n',
+                              'does not parse (cut short?)'),
+    'passes lost between banks': (window_text(good).replace('; to pass 3500;', '; to pass 3501;').replace(
+        'listener 10 s end: #2 to pass 3500', 'listener 10 s end: #2 to pass 3501'), '1750 passes, to pass 3501 after '
+                                  'pass 1750: passes lost'),
 }
-for why, text in cases.items():
+for why, (text, reason) in cases.items():
     path = os.path.join(R.dir, 'bad.log')
     open(path, 'w').write(text)
     try:
@@ -203,7 +217,9 @@ for why, text in cases.items():
         refused = ''
     except mg.Bad as e:
         refused = str(e)
-    check(refused != '', f'refused, {why}: {refused}')
+    except Exception as e:      # a check missing lets the window on to fail elsewhere
+        refused = f'not refused: {type(e).__name__} {e}'
+    check(reason in refused, f'refused, {why}: {refused}')
 # the subset against its count, at a threshold of 30 us
 path = os.path.join(R.dir, 'bad.log')
 good30 = [linear(10, 2.6, [1, 2, 3], other=[(20000, 40000, 1, 5)])]
@@ -240,12 +256,15 @@ check(rc == 3 and 'nothing decided' in out, f'the gate refuses an invalid window
 
 
 # ---- the rate over 100 us (R2) -------------------------------------------------------------------------------------------
-def rate(base, cand):
-    """base, cand: (over 100 us, passes) a pair, two pairs"""
+def rate(base, cand, total=None):
+    """base, cand: (over 100 us, passes) a pair, two pairs; total: each variant's total bins {bin: passes}, pair 1"""
     by = {}
     for v, (o, n) in (('BASE', base), ('CAND', cand)):
         for p in (1, 2):
-            by[(v, p)] = {'over': [o[p - 1], o[p - 1], 0], 'passes': n[p - 1], 'total': [0] * mg.BINS}
+            t = [0] * mg.BINS
+            for i, c in ((total or {}).get(v, {}) if p == 1 else {}).items():
+                t[i] = c
+            by[(v, p)] = {'over': [o[p - 1], o[p - 1], 0], 'passes': n[p - 1], 'total': t}
     return mg.rate_leg('CAND', [1, 2], by)
 
 
@@ -267,6 +286,10 @@ try:
 except mg.Bad:
     refused = True
 check(refused, 'an exposure of zero: nothing decided')
+# reported: the passes from 97.5 us on in total, the bin from 97.25 out, the open last bin in
+r = rate(((0, 0), (250000, 250000)), ((0, 0), (250000, 250000)), total={'BASE': {389: 5, 390: 1}, 'CAND': {1023: 2}})
+check(r['report_at_97_5_us_or_more'] == {'BASE': 1, 'CAND': 2}, f'passes at 97.5 us or more, 97.25 out: '
+      f'{r["report_at_97_5_us_or_more"]}')
 # the rule exact in integers, at a scale where the two rates as floats compare equal
 nb, nc = 10148866858725372, 6627831417943100
 check(32 / nc <= 49 / nb and 32 * nb > 49 * nc, 'the case: as floats the rates compare equal, in integers they do not')
@@ -357,6 +380,12 @@ cand, ps, by = mg.load(m)
 r = mg.tail_leg(cand, ps, by)
 check(r['verdict'] == 'unresolved' and r['BASE_bin_us'] is None and r['pair_differences_us'] == [None, None],
       f'no pass over 30 us on either side: no quantile, not decided: {r["verdict"]}')
+check(mg.within(None, None, mg.TAIL_GATE_US) == 'unresolved' and mg.within(None, (40.0, 40.25), mg.TAIL_GATE_US) ==
+      'ambiguous', 'a quantile with no pass: not decided, by the pools or by a pair')
+r = tail6([])
+check(r['verdict'] == 'unresolved' and r['candidate_bin_us'] == (40.0, 40.25) and r['pair_differences_us'][5] is None,
+      f'the pools pass, one pair\'s candidate with no pass over 30 us: that pair not decided, unresolved: '
+      f'{r["verdict"]} {r["pair_differences_us"]}')
 by = {('C', 1): {'max_ring_ns': 109999, 'max_total_ns': 130000}, ('C', 2): {'max_ring_ns': 1000, 'max_total_ns': 1}}
 check(mg.max_leg('C', [1, 2], by)['verdict'] == 'pass', 'the ring max 109.999 us: passes')
 by[('C', 2)]['max_ring_ns'] = 110000
@@ -451,6 +480,21 @@ gap[4] = dict(gap[4], BASE=lin(3, 2.6, [1, 3, 7, 2]))
 rc, out = cli('replay', frozen, results(gap))
 check(rc == 2 and 'inconclusive' in out and 'pair 5' in out and '[5]' in out,
       f'size 5 of K missing at BASE in one pair: rc {rc} {out.strip()}')
+# just over the budget: the combined arm at 2.85, recovered 0.904 of 2.6, its interval's low end 0.896 over 0.881
+rc, out = cli('replay', frozen, results(ten(2.85)), '--json', os.path.join(R.dir, 'edge.json'))
+eg = strict(open(os.path.join(R.dir, 'edge.json')).read()) if rc == 0 else {}
+lo_ = eg.get('arms', {}).get('ALL', {}).get('recovered_interval', [0])[0]
+check(rc == 0 and eg['verdict'] == '(b) not needed' and eg['budget_fraction'] <= lo_ < eg['budget_fraction'] + 0.02,
+      f'the low end {lo_:.4f} just over the budget {eg.get("budget_fraction", 0):.4f}: (b) not needed, rc {rc}')
+# the fraction over the anchors' D, not the replay's own difference: FIX at 5.0, its difference 2.4 within 15 % of 2.6
+rc, out = cli('replay', frozen, results(ten(2.75, fix=5.0)), '--json', os.path.join(R.dir, 'd.json'))
+dd = strict(open(os.path.join(R.dir, 'd.json')).read()) if rc in (0, 2) else {}
+check(rc in (0, 2) and abs(dd['difference_us'] - 2.4) < 1e-6 and
+      abs(dd['arms']['ALL']['recovered_fraction'] - 2.25 / 2.6) < 1e-6,
+      f'FIX 5.0: recovered {dd.get("arms", {}).get("ALL", {}).get("recovered_fraction")}, (5.0 - 2.75) / 2.6, rc {rc}')
+# both steps off their anchors by 0.9, their difference still 2.6: invalid
+rc, out = cli('replay', frozen, results(ten(2.75, base=3.5, fix=6.1)))
+check(rc == 1 and 'invalid' in out, f'BASE 3.5 and FIX 6.1 against 2.6 and 5.2, the difference 2.6: rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75, fix=6.0)))
 check(rc == 1 and 'invalid' in out, f'FIX\'s step 6.0 against the anchors\' 5.2: rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75)[:9]))
