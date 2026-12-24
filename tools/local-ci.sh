@@ -80,6 +80,12 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
     milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
 "$CI_OUTPUT_DIR/test_usb_missed"
+make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
+# milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
+# which must be present; no milan-fpga tree and no network namespace needed
+mkdir "$CI_OUTPUT_DIR/milan-linux"
+make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-sampling check-playout-drain \
+    check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
 sh host/telemetry/check.sh "$CI_OUTPUT_DIR/telemetry-launcher"

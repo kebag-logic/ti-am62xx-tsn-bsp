@@ -15,6 +15,7 @@ Start with the product page, then your task.
 | [Porting to SK-AM62B-P1](porting-sk-am62b.md) | understand the port to TI's starter kit |
 | [Bring-up checklist](bring-up-sk-am62b.md) | verify every rule on the new board |
 | [USB network on Windows: RNDIS](usb-rndis.md) | select RNDIS for a Windows host without NCM, and check it by hand |
+| [Media mode: loops or threads](media-mode.md) | see which mode the streams run in, why, and how to get the loops back |
 
 By task:
 
