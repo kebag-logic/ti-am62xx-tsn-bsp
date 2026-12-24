@@ -564,6 +564,27 @@ The pin must move to the upstream merge commit after #986 lands.
 
 Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
 
+Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
+
+The scripts that stream at the board's rates check the host first: `run-netns-talker.sh`, `run-netns-4x4.sh`, `run-netns-roundtrip.sh` and `run-netns-jack.sh`.
+
+- Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
+- If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
+- The script then watches the host through its streams, a wake-up every 1 ms.
+- A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
+- A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
+- `make check` runs these four last, together. A refusal stops make, so it hides no script that needs no host check.
+
+`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
+
+Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence that answers it.
+
+A slow reader of the datapath block does not count. The answer is the first licence granted after the Ready.
+
+A licence granted before the Ready, or withdrawn while the Listener is Ready, fails.
+
+`tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
+
 `tests/run-netns-talker.sh` streams a simulated USB host running 80 ppm fast and records the far end.
 
 `tests/run-netns-talker-ring.sh` stops the AF_XDP talker's five outputs twice: its port down for a second, then its MAAP range taken. Each time the talker must keep its AF_XDP socket, and each output's new run must start at sequence number 0, skip none, and see no send error.

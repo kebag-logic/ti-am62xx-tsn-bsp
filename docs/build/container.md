@@ -23,7 +23,7 @@ The loaders are not built in it. The cards take the pinned ones, as on the host,
 Prefix the [release recipe](reproducible-build.md#build-from-the-tag)'s `make` line with [`tools/in-container.sh`](../../tools/in-container.sh), in the same clean clone:
 
 ```sh
-RAUC_KEY=YOUR_KEY CONTAINER_MOUNTS=LOADER_DIR tools/in-container.sh make release LOADERS=LOADER_DIR
+RAUC_KEY=YOUR_KEY CONTAINER_MOUNTS="LOADER_DIR SK_LOADER_DIR" tools/in-container.sh make release LOADERS=LOADER_DIR SK_LOADERS=SK_LOADER_DIR
 ```
 
 The script runs the command in the container, as you, from the repository root. It builds the image first when it is missing.
@@ -52,7 +52,11 @@ Podman runs it by default. `CONTAINER=docker` runs it with Docker instead.
 
 ## The receipt
 
-`make release` writes `images/receipt-X.Y.Z.json` last, with [`tools/build-receipt.py`](../../tools/build-receipt.py). It runs in the same shell as the build, so its host and tools are the build's.
+`make release` writes `images/receipt-X.Y.Z.json` after both cards, with [`tools/build-receipt.py`](../../tools/build-receipt.py). It runs in the same shell as the build, so its host and tools are the build's.
+
+`make publication` then stages the upload from it. The upload carries the [published receipt](../integrator/image-build.md#no-dashboard-stack-in-an-image), its public facts only: this one names the host's folders and stays on it.
+
+The receipt is written to a new file, then moved into place. A link at its path stops it.
 
 `make receipt` writes it alone, and then describes the shell it runs in.
 
@@ -61,17 +65,27 @@ Podman runs it by default. `CONTAINER=docker` runs it with Docker instead.
 | `bsp` | the version, the commit, `changes` (the `git status` lines, untracked files included), and the date the build stamps |
 | `host` | the container's image tag, or `null` on a host; the UTC offset at that date; the `rsh`, `xauth` and `passwd` that `PATH` finds |
 | `inputs` | the commits the Buildroot and kernel trees are at, the kernel's tag, the sha256 of each loader |
+| `release` | `make release` only: its output folder, the checkouts and the loader folders, as its checks found them before the build |
 | `tools` | the version line of each host tool and Buildroot host tool the recipe runs, or `not found`, or `exit N` |
-| `images` | the sha256 of each output of this version under `images/`, the work folders aside |
+| `images` | the sha256 of each output of this version under `images/`, the work folders and the `upload-` folder aside, their files unread; a link in `images/` stops the receipt, those folders included |
+| `dashboard_check` | the sha256 of each asset as the check read it; the upload must hold those bytes |
 | `raucb_payloads` | the sha256 of each bundle without its signature |
 
-The pins are in the commit. Each loader is named by the last folder of its path, or more of the path when two folders share that name.
+The pins are in the commit. In a release, each loader is its board, `pb2/` or `sk/`, then the name its pin list gives.
+
+Each is read by that name again after the build, and must still match. Other files in the folders are never recorded.
+
+In a developer receipt, each loader is named by the last folder of its path, or more of the path when two folders share that name.
 
 The script stops when git cannot give the commit or the changes, rather than write a receipt that guesses.
 
 Two runs on one build give the same receipt. Two builds of one commit differ in the bundle's hash, which carries the signing time: compare `raucb_payloads`.
 
-Attach the receipt to the release beside the images. When two builds' images disagree, compare their receipts first: `host`, `inputs` and `tools` show what changed.
+Attach the published receipt, `images/upload-X.Y.Z/receipt-X.Y.Z.json`, beside the images. `images/receipt-X.Y.Z.json` names the host's folders: it stays on the build host.
+
+The published receipt gives each tool as its name and version only. A version line that holds any other path stops it ([the upload](../integrator/image-build.md#no-dashboard-stack-in-an-image)).
+
+When two builds' images disagree, compare their receipts first: `host`, `inputs` and `tools` show what changed.
 
 ## Proved
 

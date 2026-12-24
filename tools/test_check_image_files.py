@@ -17,6 +17,7 @@ import lzma
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -28,10 +29,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools/check_image_files.py'
 FINAL = ROOT / 'tools/final-check.sh'
+PUBLISH = ROOT / 'tools/publication.py'
 HOOK = 'board/common/check-image-files.sh'
 DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import check_image_files  # noqa: E402
+import check_privacy  # noqa: E402
+import public_receipt  # noqa: E402
+import release_guard  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location('build_receipt', ROOT / 'tools/build-receipt.py')
 build_receipt = importlib.util.module_from_spec(SPEC)
@@ -77,16 +82,82 @@ def v7_tar(name, data):
     return bytes(raw)
 
 
-def zip_bytes(members):
+def zip_bytes(members, method=zipfile.ZIP_DEFLATED):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(out, 'w', method) as archive:
         for name, data in members.items():
             archive.writestr(name, data)
     return out.getvalue()
 
 
+def odd_lzma(data, dictionary=5 << 20):
+    """An lzma-alone stream whose dictionary field no encoder writes: lzmadec still decodes it."""
+    raw = bytearray(lzma.compress(data, format=lzma.FORMAT_ALONE))
+    raw[1:5] = dictionary.to_bytes(4, 'little')
+    return bytes(raw)
+
+
+def zip_with_bytes_at(zipped, at, extra):
+    """The zip with extra bytes put in at offset at, and every offset its records hold past it moved: zipfile
+    still reads it, as other readers do. The bytes belong to no record."""
+    end = zipped.rfind(b'PK\x05\x06')
+    entries, size, directory = struct.unpack('<HII', zipped[end + 10:end + 20])
+    out = bytearray(zipped[:at] + extra + zipped[at:])
+    moved = len(extra) if at <= directory else 0
+    record = directory + moved
+    for _ in range(entries):
+        offset = struct.unpack('<I', out[record + 42:record + 46])[0]
+        if offset >= at:
+            out[record + 42:record + 46] = struct.pack('<I', offset + len(extra))
+        lengths = struct.unpack('<HHH', out[record + 28:record + 34])
+        record += 46 + sum(lengths)
+    end += len(extra)
+    out[end + 16:end + 20] = struct.pack('<I', directory + moved)
+    return bytes(out)
+
+
+def zip_with_member_data(zipped, change):
+    """A zip of one member whose data is change(data), its compressed size and the directory's place moved to
+    match in every record: the records still tile the file."""
+    names, extras, size = struct.unpack('<HH', zipped[26:30]) + struct.unpack('<I', zipped[18:22])
+    start = 30 + names + extras
+    data = change(zipped[start:start + size])
+    out = bytearray(zipped[:start] + data + zipped[start + size:])
+    central, end = out.find(b'PK\x01\x02'), out.rfind(b'PK\x05\x06')
+    out[18:22] = out[central + 20:central + 24] = struct.pack('<I', len(data))
+    out[end + 16:end + 20] = struct.pack('<I', central)
+    return bytes(out)
+
+
+def zip_with_member_data_after(zipped, extra):
+    """extra after the member's stream, counted in its data: zipfile reads the member and checks its CRC
+    without reaching extra."""
+    return zip_with_member_data(zipped, lambda data: data + extra)
+
+
+class Unseekable(io.RawIOBase):
+    """A stream zipfile cannot seek in: it then writes each member's sizes in a descriptor after its data."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.data += data
+        return len(data)
+
+
 def zstd_bytes(data):
     return subprocess.run(['zstd', '-q', '-c'], input=data, capture_output=True, check=True).stdout
+
+
+def fat_head(size=4096):
+    """A FAT boot sector alone: what the probe takes for a FAT file system."""
+    boot = bytearray(size)
+    boot[0], boot[54:59], boot[510:512] = 0xEB, b'FAT16', b'\x55\xaa'
+    return bytes(boot)
 
 
 def fake_squashfs(inodes=4):
@@ -248,6 +319,162 @@ class StreamTests(Folder):
         self.put('a.tar', tar_bytes({'setup.sh': b'#!/bin/sh\n' + zip_bytes({'x': b'1'})}))
         self.assertFails('a.tar', 'a zip after other data')
 
+    def test_zips_below_and_above_the_search_size(self):
+        # from 256 KiB a zip's own bytes are searched too: its own end record is no appended zip
+        noise = os.urandom(BIG)                 # incompressible: the zip stays over 256 KiB
+        for name, members, finding in (('small.zip', {'a': b'1'}, None), ('large.zip', {'a': noise}, None),
+                                       ('small-dirty.zip', {'nginx/conf': b'1'}, 'nginx: names nginx'),
+                                       ('large-dirty.zip', {'a': noise, 'lib/x': binary(GRAFANA)}, 'a grafana build')):
+            with self.subTest(name=name):
+                self.put(name, zip_bytes(members))
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+        self.put('large.tar', tar_bytes({'pkg.zip': zip_bytes({'a': noise})}))
+        self.assertPasses('large.tar')
+
+    def test_what_comes_before_a_zips_first_member_is_read(self):
+        # the zip's directory does not name it: a script passes, an archive or another zip in front is read
+        clean = zip_bytes({'a': b'1'})
+        for name, prefix, finding in (('script.zip', b'#!/bin/sh\nexit 0\n', None),
+                                      # read as a gzip with data after it: refused either way
+                                      ('tgz.zip', tar_bytes({'opt/nginx': b'x'}, 'w:gz'), 'not checked'),
+                                      ('two.zip', zip_bytes({'nginx/conf': b'1'}), 'before the zip)!nginx: names')):
+            with self.subTest(name=name):
+                self.put(name, prefix + clean)
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_a_zip_after_another_containers_bytes_still_fails(self):
+        # a card's, a bundle's or a file system's raw bytes ending in a zip: that zip is read by no one
+        path = self.put('appended.vfat', fat_head() + os.urandom(BIG) + zip_bytes({'x': b'1'}))
+        scan = check_image_files.Scan()
+        self.addCleanup(scan.close)
+        with self.assertRaisesRegex(check_image_files.Unchecked, 'a zip after other data'):
+            scan.signatures_in_region('appended.vfat', str(path), 0, path.stat().st_size)
+
+    def test_bytes_no_zip_record_holds_fail(self):
+        # a gzip'd tar between the last member and the directory, small or over 256 KiB, once passed unread
+        clean = zip_bytes({'a': b'1', 'b': b'2'})
+        small = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        large = tar_bytes({'opt/support': os.urandom(3 << 20) + GRAFANA}, 'w:gz')
+        directory = struct.unpack('<I', clean[clean.rfind(b'PK\x05\x06') + 16:][:4])[0]
+        second = clean.find(b'PK\x03\x04', 4)
+        for name, data, finding in (
+                ('small-gap.zip', zip_with_bytes_at(clean, directory, small), 'between the last zip member'),
+                ('large-gap.zip', zip_with_bytes_at(clean, directory, large), 'between the last zip member'),
+                ('between.zip', zip_with_bytes_at(clean, second, small), 'between two zip members'),
+                ('after.zip', clean + small, 'after a zip\'s end record')):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    self.assertEqual(archive.read('a'), b'1')       # a reader still takes it for a clean zip
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_zip_comments_are_read(self):
+        # a comment may hold anything: an archive in it is read, text passes
+        listing = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        for name, comment, entry_comment, finding in (
+                ('commented.zip', b'built by the release script', b'', None),
+                ('archive-comment.zip', listing, b'', '(zip comment)!opt/nginx: names nginx'),
+                ('entry-comment.zip', b'', listing, 'a(comment)!opt/nginx: names nginx')):
+            with self.subTest(name=name):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    info = zipfile.ZipInfo('a')
+                    info.comment = entry_comment
+                    archive.writestr(info, b'1')
+                    archive.comment = comment
+                self.put(name, out.getvalue())
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_zips_with_descriptors_or_zip64_records_pass(self):
+        # every record a writer may add is accounted for: a member's descriptor, the zip64 extra and end records
+        streamed = Unseekable()
+        with zipfile.ZipFile(streamed, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for name in ('a', 'b'):
+                with archive.open(name, 'w') as member:
+                    member.write(b'1' * 1000)
+        with mock.patch.object(zipfile, 'ZIP64_LIMIT', 10):
+            big = zip_bytes({'a': b'1' * 100, 'b': b'2' * 100})
+        for name, data in (('streamed.zip', bytes(streamed.data)), ('zip64.zip', big)):
+            with self.subTest(name=name):
+                self.assertIn(b'PK\x07\x08' if name == 'streamed.zip' else b'PK\x06\x06', data)
+                self.put(name, data)
+                self.assertPasses(name)
+
+    def test_a_member_whose_last_output_zlib_still_holds_passes(self):
+        # zlib can take every byte of a member's data and still hold output it has not returned: 1,114,113 zeros
+        # at the default level did, and that clean zip failed as "its stream does not end in its data"
+        for size in (1114112, 1114113, 1114114):
+            with self.subTest(size=size):
+                self.put(f'zeros-{size}.zip', zip_bytes({'m.bin': b'\0' * size}))
+                self.assertPasses(f'zeros-{size}.zip')
+
+    def test_bytes_in_a_members_data_its_stream_never_takes_fail(self):
+        # its directory counts them in the member's data, so the records tile the file, yet no reader takes them:
+        # after a deflate stream's end, past a stored member's size, in a folder entry
+        small = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        large = tar_bytes({'opt/support': os.urandom(3 << 20) + GRAFANA}, 'w:gz')
+        deflated, stored = zip_bytes({'a': b'1'}), zip_bytes({'a': b'1'}, zipfile.ZIP_STORED)
+        for name, data, finding in (
+                ('after-deflate.zip', zip_with_member_data_after(deflated, small), 'bytes in its data after'),
+                ('after-deflate-large.zip', zip_with_member_data_after(deflated, large), 'bytes in its data after'),
+                ('past-stored.zip', zip_with_member_data_after(stored, small), 'a stored member whose data is'),
+                ('folder.zip', zip_bytes({'files/': large}), 'a folder entry that holds data')):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    archive.testzip()               # a reader still takes it for a clean zip, its CRCs right
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_a_members_stream_must_end_its_data_with_its_size_and_crc(self):
+        deflated = zip_bytes({'a': b'1' * 1000})
+        at = deflated.find(b'PK\x01\x02')
+        cut = zip_with_member_data(deflated, lambda data: data[:-1])
+        wrong_crc = bytearray(deflated)
+        wrong_crc[at + 16:at + 20] = b'\0\0\0\0'
+        for name, data, finding in (('cut.zip', cut, 'its stream does not end in its data'),
+                                    ('crc.zip', bytes(wrong_crc), 'not the CRC'),
+                                    ('lzma.zip', zip_bytes({'a': b'1'}, zipfile.ZIP_LZMA), 'zip method 14')):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_extra_fields_of_a_kind_no_writer_puts_in_fail(self):
+        # no reader lists an extra field, so its bytes may hold anything: only the kinds writers add, small
+        payload = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        unix_times = struct.pack('<HHBI', 0x5455, 5, 1, 1767225600)
+        for name, extra, finding in (
+                ('times.zip', unix_times, None),
+                ('unknown.zip', struct.pack('<HH', 0x7777, len(payload)) + payload, 'of kind 0x7777'),
+                ('large.zip', struct.pack('<HH', 0x000a, 100) + bytes(100), 'over 64 bytes'),
+                ('partial.zip', unix_times + b'\x55\x54\x01', '3 bytes in its extra that are no field')):
+            with self.subTest(name=name):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    info = zipfile.ZipInfo('a')
+                    info.extra = extra
+                    archive.writestr(info, b'1')
+                self.put(name, out.getvalue())
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_empty_members_and_folders_pass(self):
+        # a deflated empty stream is two bytes: decoded, it is empty, as its directory says
+        self.put('empty.zip', zip_bytes({'d/': b'', 'e': b'', 'f': b'1'}))
+        self.put('stored-empty.zip', zip_bytes({'d/': b'', 'e': b''}, zipfile.ZIP_STORED))
+        self.assertPasses('empty.zip')
+        self.assertPasses('stored-empty.zip')
+
     def test_a_zip_inside_gzip(self):
         self.put('blob.gz', gzip.compress(zip_bytes({'usr/share/grafana/x': b'1'})))
         self.assertFails('blob.gz', 'usr/share/grafana: names grafana')
@@ -320,6 +547,123 @@ class StreamTests(Folder):
             with self.subTest(name=name):
                 self.put(name, data)
                 self.assertFails(name, 'which this check does not read')
+
+    # ---- every encoder setting, every stream to the input's end ----
+
+    def test_lzma_with_other_properties_is_read(self):
+        # lc 2, a 3 MiB dictionary: what xz --format=lzma --lzma1=lc=2,dict=3MiB writes
+        for settings in ({'lc': 2, 'dict_size': 3 << 20}, {'lc': 0, 'lp': 2, 'pb': 0}, {'pb': 4, 'dict_size': 1 << 16}):
+            with self.subTest(settings=settings):
+                data = lzma.compress(tar_bytes({'opt/nginx': b'x'}), format=lzma.FORMAT_ALONE,
+                                     filters=[{'id': lzma.FILTER_LZMA1, **settings}])
+                self.put('root.lzma', data)
+                self.assertFails('root.lzma', 'opt/nginx: names nginx')
+                self.put('root.tar.gz', tar_bytes({'rootfs.lzma': data}, 'w:gz'))
+                self.assertFails('root.tar.gz', 'rootfs.lzma!opt/nginx: names nginx')
+
+    def test_lzma_with_a_dictionary_no_encoder_writes_is_read(self):
+        # lzmadec decodes any dictionary size: 5 MiB, 4097 bytes, none at all; with the size unknown or given
+        tar = tar_bytes({'opt/nginx': b'x'})
+        for dictionary in (5 << 20, 4097, 0, 0x30001000):
+            for unknown_size in (True, False):
+                with self.subTest(dictionary=dictionary, unknown_size=unknown_size):
+                    data = bytearray(lzma.compress(tar, format=lzma.FORMAT_ALONE))
+                    data[1:5] = dictionary.to_bytes(4, 'little')
+                    if not unknown_size:
+                        data[5:13] = len(tar).to_bytes(8, 'little')
+                    self.put('support.lzma', bytes(data))
+                    self.assertFails('support.lzma', 'opt/nginx: names nginx')
+                    self.put('boot.tar.gz', tar_bytes({'support.lzma': bytes(data)}, 'w:gz'))
+                    self.assertFails('boot.tar.gz', 'support.lzma!opt/nginx: names nginx')
+
+    def test_lzma_with_a_dictionary_over_the_bound_fails(self):
+        # a 3 GiB dictionary: decodable by a decoder given the memory, never left unread
+        data = bytearray(lzma.compress(tar_bytes({'opt/clean': b'x'}), format=lzma.FORMAT_ALONE))
+        data[1:5] = (3 << 30).to_bytes(4, 'little')
+        self.put('huge.lzma', bytes(data))
+        self.assertFails('huge.lzma', 'not checked')
+
+    def test_no_receipt_for_lzma_with_an_odd_dictionary(self):
+        data = bytearray(lzma.compress(tar_bytes({'opt/nginx': b'x'}), format=lzma.FORMAT_ALONE))
+        data[1:5] = (5 << 20).to_bytes(4, 'little')
+        self.put('images/sd/sdcard-4.1.0.img.xz', lzma.compress(tar_bytes({'support.lzma': bytes(data)})))
+        hashes = build_receipt.images(self.tmp / 'images', '4.1.0')
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            build_receipt.dashboard_check(self.tmp / 'images', hashes, self.tmp)
+        self.assertIn('no receipt written', str(stop.exception))
+
+    def test_lzma_with_an_odd_dictionary_and_a_long_start_of_zeros_is_read(self):
+        # zeros compress to almost nothing: a stream whose start decodes to more zeros than the trial takes was
+        # read as bytes, what follows the zeros unread
+        for name, data, finding in (
+                ('zeros-66.lzma', odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA)), 'a grafana build'),
+                ('zeros-70.lzma', odd_lzma(b'\0' * (70 << 20) + binary(b'nginx version: nginx/')), 'a nginx build'),
+                ('nested.tar.gz', tar_bytes({'support.lzma': odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA))}, 'w:gz'),
+                 'support.lzma: holds github.com/grafana/grafana'),
+                ('cut.lzma', odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA))[:-64], 'not checked')):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_zero_filled_files_are_not_lzma(self):
+        # zero input decodes as lzma to a few MiB of zeros: it holds nothing, so it stays an ordinary file
+        header = bytes([0x5d]) + (5 << 20).to_bytes(4, 'little') + b'\xff' * 8
+        for name, data in (('zeros.bin', b'\0' * (2 << 20)), ('header-then-zeros.bin', header + b'\0' * (2 << 20))):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertNotIn('lzma', self.assertPasses(name).split('read ')[-1])
+
+    def test_the_lzma_trial_counts_against_the_read_bound(self):
+        head = odd_lzma(b'\0' * (66 << 20) + b'x')[:check_image_files.HEAD_BYTES]
+        counted = []
+        self.assertEqual(check_image_files.kind_of(head, counted.append), 'lzma')
+        self.assertGreater(sum(counted), check_image_files.LZMA_PROBE_ZEROS)
+
+    def test_files_that_only_look_like_lzma_are_ordinary(self):
+        # an executable's header parses as lzma properties; a zero-filled start is an empty lzma stream: neither
+        # decodes to anything, so each is searched as bytes and passes
+        for name, data in (('prog', binary()), ('bios.bin', b'\0' * 4096 + os.urandom(4096)),
+                           ('text.h', b'// <forward_list> -*- C++ -*-\n' * 100)):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertPasses(name)
+
+    def test_lzma_with_properties_the_reader_lacks_fails(self):
+        # lc 8: a valid header that liblzma does not decode (lc + lp over 4): a finding, never an ordinary file
+        header = bytes([(2 * 5 + 0) * 9 + 8]) + (1 << 23).to_bytes(4, 'little') + b'\xff' * 8
+        self.put('odd.lzma', header + os.urandom(64))
+        self.assertFails('odd.lzma', 'not checked')
+
+    def test_data_after_the_last_stream_fails(self):
+        clean = tar_bytes({'opt/clean': b'x'})
+        streams = [('gz', gzip.compress), ('xz', lzma.compress), ('bz2', bz2.compress),
+                   ('lzma', lambda d: lzma.compress(d, format=lzma.FORMAT_ALONE))]
+        if shutil.which('zstd'):
+            streams.append(('zst', zstd_bytes))
+        for suffix, compress in streams:
+            for tail in (b'garbage!', binary(GRAFANA)):
+                with self.subTest(suffix=suffix, tail=len(tail)):
+                    self.put(f'tail.{suffix}', compress(clean) + tail)
+                    self.assertFails(f'tail.{suffix}', 'not checked')
+
+    def test_concatenated_streams_are_each_read(self):
+        clean, dirty = tar_bytes({'opt/clean': b'x'}), tar_bytes({'opt/nginx': b'x'})
+        streams = [('gz', gzip.compress), ('xz', lzma.compress), ('bz2', bz2.compress)]
+        if shutil.which('zstd'):
+            streams.append(('zst', zstd_bytes))
+        for suffix, compress in streams:
+            with self.subTest(suffix=suffix):
+                # two streams of one tar pass; a second stream with its own tar is read too
+                tar = tar_bytes({'opt/a': b'1' * 600, 'opt/b': b'2'})
+                self.put(f'two.{suffix}', compress(tar[:1024]) + compress(tar[1024:]))
+                self.assertPasses(f'two.{suffix}')
+                # the first stream a clean member, the second the forbidden one and the tar's end
+                self.put(f'dirty.{suffix}', compress(clean[:1024]) + compress(dirty))
+                self.assertFails(f'dirty.{suffix}', 'names nginx')
+
+    def test_xz_stream_padding_passes(self):
+        self.put('padded.xz', lzma.compress(tar_bytes({'opt/clean': b'x'})) + b'\0' * 8)
+        self.assertPasses('padded.xz')
 
 
 class SquashfsTests(Folder):
@@ -505,6 +849,73 @@ class BoundTests(Folder):
             findings = '\n'.join(self.scan('b.raucb', tools=str(tools)).findings)
         self.assertIn('over 10 names', findings)
 
+    @needs('tar')
+    def test_a_sparse_tar_member_counts_its_holes(self):
+        # 4 MiB of which 8 KiB are stored: the holes are read back as zeros, so they count too
+        folder = self.tmp / 'sparse'
+        folder.mkdir()
+        with open(folder / 'disk.img', 'wb') as out:
+            out.write(b'x' * 4096)
+            out.seek((4 << 20) - 4096)
+            out.write(b'y' * 4096)
+        subprocess.run(['tar', '--sparse', '-cf', str(self.tmp / 'sparse.tar'), '-C', str(folder), 'disk.img'],
+                       check=True)
+        self.assertLess((self.tmp / 'sparse.tar').stat().st_size, 1 << 20)
+        self.assertEqual(self.scan('sparse.tar').findings, [])
+        with mock.patch.object(check_image_files, 'MAX_READ_BYTES', 1 << 20):
+            self.assertIn('over 0 GiB read in all', '\n'.join(self.scan('sparse.tar').findings))
+
+    @needs('tar')
+    def test_a_sparse_map_past_its_members_size_is_not_read(self):
+        # tarfile takes a sparse member's size from its header, unchecked against its map: a map over that size
+        # once made the charge negative, a credit later members could spend past the read bound
+        folder = self.tmp / 'sparse'
+        folder.mkdir()
+        with open(folder / 'disk.img', 'wb') as out:
+            out.write(b'x' * 4096)
+            out.seek((4 << 20) - 4096)
+            out.write(b'y' * 4096)
+        subprocess.run(['tar', '--sparse', '--format=gnu', '-cf', str(self.tmp / 'sparse.tar'), '-C', str(folder),
+                        'disk.img'], check=True)
+        good = (self.tmp / 'sparse.tar').read_bytes()
+        self.assertEqual(good[156:157], b'S')
+        # the map: 4 KiB at 0 and 4 KiB at 4 MiB - 4 KiB; a size of 0 is under its total, 8 KiB under its end
+        for size in (0, 8192):
+            with self.subTest(size=size):
+                header = bytearray(good[:512])
+                header[483:495] = b'%011o\0' % size
+                header[148:156] = b' ' * 8
+                header[148:156] = b'%06o\0 ' % sum(header)
+                self.put('bad.tar', bytes(header) + good[512:])
+                scan = self.scan('bad.tar')
+                self.assertIn('a sparse map past its member', '\n'.join(scan.findings))
+                self.assertGreaterEqual(scan.read_bytes, 0)
+
+    def endless_listing(self, reader, line):
+        """A stand-in reader whose listing runs long, then marks that it was read to its end."""
+        return self.stub(reader, 'i=0\nwhile [ $i -lt 50000 ]; do echo "' + line + '"; i=$((i + 1)); done\n'
+                                 'touch "$0.done"\n')
+
+    def test_a_fat_listing_is_bounded_while_it_is_read(self):
+        boot = bytearray(4096)
+        boot[0], boot[54:59], boot[510:512] = 0xEB, b'FAT16', b'\x55\xaa'
+        self.put('boot.vfat', bytes(boot))
+        tools = self.endless_listing('mdir', '::/f$i')
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10):
+            findings = '\n'.join(self.scan('boot.vfat', tools=str(tools)).findings)
+        self.assertIn('over 10 names', findings)
+        self.assertFalse((tools / 'mdir.done').exists(), 'the listing was read whole before the bound')
+
+    def test_an_ext_listing_is_bounded_while_it_is_read(self):
+        root = bytearray(4096)
+        root[1080:1082] = b'\x53\xef'
+        self.put('root.ext4', bytes(root))
+        tools = self.endless_listing('debugfs', '/12/100644/0/0/f$i/1/')
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10):
+            findings = '\n'.join(self.scan('root.ext4', tools=str(tools)).findings)
+        self.assertIn('over 10 names', findings)
+        self.assertFalse((tools / 'debugfs.done').exists(), 'the listing was read whole before the bound')
+
     def test_a_squashfs_member_counts(self):
         tools = self.stub('unsquashfs', 'case "$*" in *-cat*) head -c 2097152 /dev/zero;; *) echo "$LINE";; esac\n')
         self.put('b.raucb', fake_squashfs())
@@ -608,15 +1019,394 @@ class ReceiptTests(Folder):
         self.assertLess(body.index('dashboard_check('), body.index('return {'))
         self.assertIn('"dashboard_check": guard', body)
 
-    def test_shipped_names_only_what_the_receipt_checked(self):
-        asset = self.put('bosphorus-4.1.0.raucb', b'bundle')
-        other = self.put('extra-4.1.0.tar', b'other')
-        receipt = self.put('receipt.json', json.dumps(
-            {'dashboard_check': {'checked': {asset.name: hashlib.sha256(b'bundle').hexdigest()}}}).encode())
-        self.assertEqual(run('shipped', receipt, asset)[0], 0)
-        rc, out = run('shipped', receipt, asset, other)
+    def test_a_versioned_symlink_stops_the_receipt(self):
+        # a link names other bytes than its own: the receipt would record a card nobody checked under its name
+        card = self.put('images/sk/sdcard-sk-am62b-p1-4.1.0.img', b'card')
+        # a folder's link, versioned or not, hides its files from the walk
+        # and so does a link the walk would leave out: a work or upload folder's, the receipt's own, any file's
+        unrelated = self.put('scratch/notes.txt', b'kept')
+        links = {'images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz': card, 'images/sk-4.1.0': card.parent,
+                 'images/cards': card.parent, 'images/work-4.1.0': card.parent, 'images/upload-4.1.0': card.parent,
+                 'images/receipt-4.1.0.json': unrelated, 'images/notes.txt': unrelated}
+        for link, target in links.items():
+            with self.subTest(link=link):
+                (self.tmp / link).symlink_to(target)
+                with self.assertRaises(SystemExit) as stop:
+                    build_receipt.images(self.tmp / 'images', '4.1.0')
+                self.assertIn('is a symbolic link', str(stop.exception))
+                (self.tmp / link).unlink()
+
+    def test_a_linked_images_folder_stops_the_receipt(self):
+        self.put('real/bosphorus-4.1.0.raucb', b'bundle')
+        (self.tmp / 'images').symlink_to(self.tmp / 'real')
+        with self.assertRaises(SystemExit) as stop:
+            build_receipt.images(self.tmp / 'images', '4.1.0')
+        self.assertIn('is a symbolic link', str(stop.exception))
+
+    def test_the_receipt_replaces_a_file_never_writes_through_a_link(self):
+        unrelated = self.put('scratch/notes.txt', b'kept')
+        target = self.tmp / 'images/receipt-4.1.0.json'
+        target.parent.mkdir()
+        target.symlink_to(unrelated)
+        with self.assertRaises(SystemExit) as stop:
+            build_receipt.write_receipt(target, '{}\n')
+        self.assertIn('is a symbolic link', str(stop.exception))
+        self.assertEqual(unrelated.read_bytes(), b'kept')
+        target.unlink()
+        build_receipt.write_receipt(target, '{"a": 1}\n')
+        build_receipt.write_receipt(target, '{"a": 2}\n')
+        self.assertEqual(target.read_text(), '{"a": 2}\n')
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ['receipt-4.1.0.json'])
+
+    def test_the_receipt_leaves_out_the_upload_folder(self):
+        self.put('images/bosphorus-4.1.0.raucb', b'bundle')
+        self.put('images/upload-4.1.0/bosphorus-4.1.0.raucb', b'bundle')
+        self.assertEqual(list(build_receipt.images(self.tmp / 'images', '4.1.0')), ['bosphorus-4.1.0.raucb'])
+
+
+# ---- what may be uploaded: the publication set, whole and alone -----------------------------------
+
+# where the build writes each published asset, under the images folder
+SOURCES = {'bosphorus-4.1.0.raucb': 'bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz': 'sd/sdcard-4.1.0.img.xz',
+           'sdcard-sk-am62b-p1-4.1.0.img.xz': 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'}
+# a release's loaders: both boards' pin lists, board/file
+PINNED_LOADERS = {f'{board}/{name}': digest for board in ('pb2', 'sk')
+                  for name, digest in release_guard.pinned(f'res/sdcard/{board}-loaders.sha256').items()}
+# a build host's own folder, split so that this file holds no such path
+HOST_FOLDER = '/ho|me/someone/work'.replace('|', '')
+# the parts a published receipt holds, and no other
+PUBLIC_PARTS = {'assets', 'bsp', 'dashboard_check', 'host', 'inputs', 'raucb_payloads', 'release', 'tools'}
+
+
+def build_receipt_of(checked):
+    """A build receipt as make release writes it, with the host's own paths in the parts that stay on the host."""
+    loaders = dict(PINNED_LOADERS)                   # a release's, as its check before the build carries them
+    return {
+        'release': {'output_dir': f'{HOST_FOLDER}/release/buildroot-x',
+                    'checkouts': {'bsp': {'path': f'{HOST_FOLDER}/bsp', 'head': 'a' * 40, 'status': []}},
+                    'loaders': {'pb2': {'folder': f'{HOST_FOLDER}/pb2'}, 'sk': {'folder': f'{HOST_FOLDER}/sk'}}},
+        'bsp': {'version': '4.1.0', 'commit': 'a' * 40, 'changes': [], 'source_date_epoch': 1767225600},
+        'host': {'container': 'localhost/bsp-build:0123456789ab', 'utc_offset': '+0000',
+                 'programs': {'rsh': None, 'xauth': '/usr/bin/xauth', 'passwd': '/usr/bin/passwd'}},
+        'inputs': {'buildroot_tree': 'b' * 40, 'kernel_tree': 'c' * 40, 'kernel_tag': 'v7.3', 'loaders': loaders},
+        'tools': {'host': {'gcc': 'gcc (GCC) 14.2.0', 'xz': 'xz (XZ Utils) 5.6.4'},
+                  'buildroot': {'rauc': 'rauc 1.13', 'genimage': 'genimage 18'}},
+        'images': {**checked, 'sd/sdcard-4.1.0.img': hashlib.sha256(b'raw card').hexdigest()},
+        'dashboard_check': {'tool': 'tools/check_image_files.py final', 'read': 'read 2 xz, 9 names, 1 MiB',
+                            'checked': dict(checked)},
+        'raucb_payloads': {'bosphorus-4.1.0.raucb': hashlib.sha256(b'payload').hexdigest()},
+    }
+
+
+class PublicationTests(Folder):
+    def setUp(self):
+        super().setUp()
+        checked = {}
+        for name, source in SOURCES.items():
+            data = f'{name} as built'.encode()
+            self.put(f'images/{source}', data)
+            checked[source] = hashlib.sha256(data).hexdigest()
+        self.content = build_receipt_of(checked)
+        self.receipt = self.put('images/receipt-4.1.0.json', json.dumps(self.content).encode())
+        self.upload = self.tmp / 'upload'
+
+    def publish(self, receipt=None, images=None, upload=None):
+        return subprocess.run([sys.executable, str(PUBLISH), receipt or self.receipt, images or self.tmp / 'images',
+                               upload or self.upload], capture_output=True, text=True)
+
+    def stage(self):
+        """The upload as make publication stages it, each file then a copy of its own, not a link to the build's."""
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for path in self.upload.iterdir():
+            data = path.read_bytes()
+            path.unlink()
+            path.write_bytes(data)
+
+    def rewrite(self, change):
+        """The build receipt, changed by change(content)."""
+        content = json.loads(self.receipt.read_text())
+        change(content)
+        self.receipt.write_text(json.dumps(content))
+
+    def assertRefused(self, *words, receipt=None, upload=None):
+        rc, out = run('shipped', receipt or self.receipt, upload or self.upload)
         self.assertEqual(rc, 1, out)
-        self.assertIn('extra-4.1.0.tar: not one the receipt names', out)
+        for word in words:
+            self.assertIn(word, out)
+
+    def assertNotStaged(self, *words, **where):
+        done = self.publish(**where)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertFalse(os.path.lexists(where.get('upload', self.upload)))
+
+    def test_the_whole_set_passes(self):
+        self.stage()
+        rc, out = run('shipped', self.receipt, self.upload)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('7 files to ship', out)
+
+    def test_a_missing_asset_fails(self):
+        self.stage()
+        for name in ('sdcard-sk-am62b-p1-4.1.0.img.xz', 'sdcard-4.1.0.img.xz.sha256', 'receipt-4.1.0.json'):
+            with self.subTest(name=name):
+                kept = (self.upload / name).read_bytes()
+                (self.upload / name).unlink()
+                self.assertRefused(f'{name}: missing')
+                (self.upload / name).write_bytes(kept)
+
+    def test_an_extra_file_fails(self):
+        self.stage()
+        (self.upload / 'notes.txt').write_bytes(b'x')
+        self.assertRefused('notes.txt: not in the publication set of 4.1.0')
+
+    def test_a_renamed_checked_asset_fails(self):
+        # the bytes the receipt checked, under a name it did not: digests alone would let it through
+        self.stage()
+        (self.upload / 'sdcard-4.1.0.img.xz').rename(self.upload / 'nginx-4.1.0.img')
+        self.assertRefused('nginx-4.1.0.img: not in the publication set', 'sdcard-4.1.0.img.xz: missing')
+
+    def test_a_checked_asset_under_another_published_name_fails(self):
+        self.stage()
+        shutil.copy(self.upload / 'sdcard-4.1.0.img.xz', self.upload / 'sdcard-sk-am62b-p1-4.1.0.img.xz')
+        self.assertRefused('sdcard-sk-am62b-p1-4.1.0.img.xz: not the bytes the receipt checked')
+
+    def test_a_changed_asset_fails(self):
+        self.stage()
+        for name in ('bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz.sha256', 'receipt-4.1.0.json'):
+            with self.subTest(name=name):
+                kept = (self.upload / name).read_bytes()
+                (self.upload / name).write_bytes(kept + b'\n')
+                self.assertRefused(f'{name}: not the bytes the receipt checked')
+                (self.upload / name).write_bytes(kept)
+
+    def test_a_link_or_folder_in_the_upload_fails(self):
+        self.stage()
+        target = self.upload / 'bosphorus-4.1.0.raucb'
+        kept = self.tmp / 'kept.raucb'
+        target.rename(kept)
+        target.symlink_to(kept)
+        self.assertRefused('bosphorus-4.1.0.raucb: not a regular file')
+        target.unlink()
+        target.mkdir()
+        self.assertRefused('bosphorus-4.1.0.raucb: not a regular file')
+
+    def test_an_asset_the_receipt_never_checked_fails(self):
+        # the SK card's .xz was made after the receipt: it names the raw card only
+        self.stage()
+        self.rewrite(lambda c: c['dashboard_check']['checked'].pop('sk/sdcard-sk-am62b-p1-4.1.0.img.xz'))
+        self.assertRefused('checked no sk/sdcard-sk-am62b-p1-4.1.0.img.xz')
+        shutil.rmtree(self.upload)
+        self.assertNotStaged('checked no sk/sdcard-sk-am62b-p1-4.1.0.img.xz')
+
+    def test_a_digest_that_is_null_or_no_sha256_fails_both_steps(self):
+        # a null once skipped both comparisons: the SK card's bytes, and its .sha256, went unchecked
+        self.stage()
+        source = 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'
+        for value in (None, 'unrelated text', 'A' * 64, 'a' * 63, 12, {'sha256': 'a' * 64}):
+            with self.subTest(value=value):
+                self.rewrite(lambda c: c['dashboard_check']['checked'].__setitem__(source, value))
+                self.assertRefused(f'dashboard_check.checked {source}: not a sha256')
+                self.assertNotStaged('not a sha256', upload=self.tmp / 'upload-again')
+
+    def test_a_receipt_of_another_shape_stages_nothing_and_says_why(self):
+        self.stage()
+        for part, value in (('bsp', 'x'), ('bsp', []), ('dashboard_check', None), ('host', {'programs': 1})):
+            with self.subTest(part=part, value=value):
+                self.receipt.write_text(json.dumps({**self.content, part: value}))
+                self.assertNotStaged('cannot stage it', upload=self.tmp / 'upload-again')
+                self.assertRefused(f'{self.receipt}:')
+
+    def test_an_error_nobody_foresaw_still_removes_the_folder(self):
+        import publication
+        with mock.patch.object(check_image_files, 'shipped_findings', side_effect=AttributeError('unforeseen')), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(AttributeError):
+            publication.main([str(self.receipt), str(self.tmp / 'images'), str(self.upload)])
+        self.assertFalse(self.upload.exists())
+
+    def test_the_published_receipt_holds_no_fact_of_the_build_host(self):
+        # the build receipt keeps the host's paths; the upload's is its public part, by an allowlist
+        self.stage()
+        text = (self.upload / 'receipt-4.1.0.json').read_text()
+        published = json.loads(text)
+        self.assertEqual(set(published), PUBLIC_PARTS)
+        self.assertNotIn(HOST_FOLDER.split('/')[2], text)
+        self.assertNotIn('output_dir', text)
+        lines = ((f'receipt:{n}', line) for n, line in enumerate(text.splitlines(), 1))
+        self.assertEqual(list(check_privacy.findings(lines, check_privacy.load_words())), [])
+        self.assertEqual(published['assets'], {name: self.content['dashboard_check']['checked'][source]
+                                               for name, source in SOURCES.items()})
+        self.assertEqual(published['inputs']['loaders'], self.content['inputs']['loaders'])
+        self.assertEqual(published['raucb_payloads'],
+                         {'bosphorus-4.1.0.raucb': hashlib.sha256(b'payload').hexdigest()})
+        self.assertTrue(published['release'])
+        self.assertTrue(published['bsp']['clean'])
+
+    def test_the_published_receipt_is_the_same_bytes_each_time(self):
+        self.stage()
+        again = self.tmp / 'upload-again'
+        self.assertEqual(self.publish(upload=again).returncode, 0)
+        self.assertEqual((again / 'receipt-4.1.0.json').read_bytes(), (self.upload / 'receipt-4.1.0.json').read_bytes())
+
+    def test_the_build_receipt_itself_is_never_shipped(self):
+        self.stage()
+        shutil.copy(self.receipt, self.upload / 'receipt-4.1.0.json')
+        self.assertRefused('receipt-4.1.0.json: not the bytes the receipt checked')
+
+    def test_a_receipt_that_would_publish_a_private_fact_stages_nothing(self):
+        cases = {'a scratch path as the container': lambda c: c['host'].__setitem__(
+                     'container', '/da|ta-2/someone/'.replace('|', '') + 'image'),
+                 'a program outside the release PATH': lambda c: c['host']['programs'].__setitem__(
+                     'xauth', '/opt/x11/xauth'),
+                 'a loader named by its folder': lambda c: c['inputs']['loaders'].__setitem__(
+                     'someones-loaders/tiboot3.bin', 'f' * 64)}
+        for case, change in cases.items():
+            with self.subTest(case=case):
+                kept = self.receipt.read_text()
+                self.rewrite(change)
+                self.assertNotStaged('cannot stage it')
+                self.receipt.write_text(kept)
+
+    def test_free_text_holds_no_folder_and_every_name_is_a_recorded_one(self):
+        # a container's or a tool's free text once published whatever the host gave it
+        cases = {'host.container: not a bsp-build image tag':
+                 lambda c: c['host'].__setitem__('container', '/srv/private/builds/test'),
+                 'inputs.kernel_tag: not one line without a folder':
+                 lambda c: c['inputs'].__setitem__('kernel_tag', '/mnt/kernels/v7.3'),
+                 'dashboard_check.read: not one line without a folder':
+                 lambda c: c['dashboard_check'].__setitem__('read', 'read 2 xz from /opt/release'),
+                 'tools.buildroot.rauc: a path in its version line':
+                 lambda c: c['tools']['buildroot'].__setitem__('rauc', 'rauc 1.13 prefix=/usr'),
+                 'tools.host.gcc: not one line':
+                 lambda c: c['tools']['host'].__setitem__('gcc', 'gcc 14\nbuilt elsewhere'),
+                 'tools.host.cc: not a tool the receipt records':
+                 lambda c: c['tools']['host'].__setitem__('cc', 'cc 14'),
+                 'host.programs.ssh: not a program the receipt records':
+                 lambda c: c['host']['programs'].__setitem__('ssh', None)}
+        for words, change in cases.items():
+            with self.subTest(case=words):
+                kept = self.receipt.read_text()
+                self.rewrite(change)
+                self.assertNotStaged('cannot stage it', words)
+                self.receipt.write_text(kept)
+
+    def test_a_tool_that_prints_its_own_path_publishes_its_name(self):
+        self.rewrite(lambda c: c['tools']['buildroot'].__setitem__(
+            'rauc', '/var/lib/ci/someone/release/buildroot-ab12/host/bin/rauc: rauc 1.13'))
+        self.rewrite(lambda c: c['tools']['host'].__setitem__('gcc', f'{HOST_FOLDER}/gcc 14'))
+        self.rewrite(lambda c: c['host'].__setitem__('container', None))
+        self.stage()
+        text = (self.upload / 'receipt-4.1.0.json').read_text()
+        published = json.loads(text)
+        self.assertEqual(published['tools']['buildroot']['rauc'], 'rauc 1.13')
+        self.assertEqual(published['tools']['host']['gcc'], 'gcc 14')
+        self.assertNotIn(HOST_FOLDER.split('/')[2], text)
+        self.assertIsNone(published['host']['container'])
+
+    def test_each_tool_publishes_its_name_and_version_only(self):
+        # the lines the pinned tools print, the tool's own folder in front, a date, the receipt's own words
+        lines = {'aarch64-linux-gnu-gcc': ('aarch64-linux-gnu-gcc (GCC) 14.2.0', 'aarch64-linux-gnu-gcc 14.2.0'),
+                 'openssl': ('OpenSSL 3.4.0 22 Oct 2024 (Library: OpenSSL 3.4.0 22 Oct 2024)', 'openssl 3.4.0'),
+                 'depmod': ('kmod version 33', 'depmod 33'),
+                 'mke2fs': ('mke2fs 1.47.2 (1-Jan-2025)', 'mke2fs 1.47.2'),
+                 'xz': ('/usr/bin/xz: xz (XZ Utils) 5.6.3', 'xz 5.6.3'),
+                 'tar': ('not found', 'not found'),
+                 'gzip': ('exit 2', 'exit 2')}
+        mksquashfs = ('mksquashfs version 4.6.1 (2023/03/25)', 'mksquashfs 4.6.1')
+        for name, (line, _) in lines.items():
+            self.rewrite(lambda c, name=name, line=line: c['tools']['host'].__setitem__(name, line))
+        self.rewrite(lambda c: c['tools']['buildroot'].__setitem__('mksquashfs', mksquashfs[0]))
+        self.stage()
+        published = json.loads((self.upload / 'receipt-4.1.0.json').read_text())['tools']
+        self.assertEqual({name: published['host'][name] for name in lines},
+                         {name: out for name, (_, out) in lines.items()})
+        self.assertEqual(published['buildroot']['mksquashfs'], mksquashfs[1])
+
+    def test_a_path_left_in_a_tool_line_stops_the_receipt(self):
+        # options joined to their path, a folder name after the last slash, a relative or home path
+        for line in ('rauc 1.2 -I/srv/private/builds/test', 'rauc 1.2 -L/var/lib/ci/runner/output/lib',
+                     'rauc 1.12 built in /srv/someone/ today', 'rauc 1.12 ../someone-private/build',
+                     'rauc 1.12 ~someone/build', 'rauc 1.12 ~someone', 'rauc (no version)'):
+            with self.subTest(line=line):
+                kept = self.receipt.read_text()
+                self.rewrite(lambda c, line=line: c['tools']['buildroot'].__setitem__('rauc', line))
+                self.assertNotStaged('cannot stage it', 'tools.buildroot.rauc: ')
+                self.receipt.write_text(kept)
+                shutil.rmtree(self.upload, ignore_errors=True)      # a line that staged would hide the next
+
+    def test_a_release_publishes_exactly_the_pinned_loaders(self):
+        # a receipt that dropped the SK's loaders, or held others, once published as a release
+        pins = PINNED_LOADERS
+        cases = {'no SK loaders': {k: v for k, v in pins.items() if not k.startswith('sk/')},
+                 'none': {},
+                 'one more': {**pins, 'sk/private-local-note': 'f' * 64},
+                 'another digest': {**pins, 'pb2/tiboot3.bin': 'f' * 64}}
+        self.stage()
+        for case, given in cases.items():
+            with self.subTest(case=case):
+                kept = self.receipt.read_text()
+                self.rewrite(lambda c: c['inputs'].__setitem__('loaders', given))
+                self.assertNotStaged('not the pinned loaders', upload=self.tmp / 'upload-again')
+                self.assertRefused('not the pinned loaders')
+                self.receipt.write_text(kept)
+
+    def test_decoded_values_are_checked_before_they_are_escaped(self):
+        # JSON escapes the accented letter: the escaped text no longer has a scratch path's shape
+        private = '/da|ta/\u00e9quipe/build'.replace('|', '')
+        with mock.patch.object(public_receipt, 'facts', return_value={'tools': {'host': {'gcc': private}}}):
+            with self.assertRaisesRegex(public_receipt.Malformed, 'scratch path, at tools.host.gcc'):
+                public_receipt.derive({})
+
+    def test_links_are_refused_when_staging_and_shipping(self):
+        # a link names other bytes than the ones read through it, at the next look
+        card = self.tmp / 'images/sd/sdcard-4.1.0.img.xz'
+        elsewhere = self.put('elsewhere/sdcard-4.1.0.img.xz', card.read_bytes())
+        card.unlink()
+        card.symlink_to(elsewhere)
+        self.assertNotStaged('symbolic link')
+        card.unlink()
+        card.write_bytes(elsewhere.read_bytes())
+        (self.tmp / 'images/sk').rename(self.tmp / 'sk-real')
+        (self.tmp / 'images/sk').symlink_to(self.tmp / 'sk-real')
+        self.assertNotStaged('symbolic link')
+        (self.tmp / 'images/sk').unlink()
+        (self.tmp / 'sk-real').rename(self.tmp / 'images/sk')
+        linked_receipt = self.tmp / 'linked-receipt.json'
+        linked_receipt.symlink_to(self.receipt)
+        self.assertNotStaged('symbolic link', receipt=linked_receipt)
+        self.stage()
+        linked_upload = self.tmp / 'linked-upload'
+        linked_upload.symlink_to(self.upload)
+        self.assertRefused('symbolic link', upload=linked_upload)
+        self.assertRefused('symbolic link', receipt=linked_receipt)
+
+    def test_staging_makes_the_whole_set(self):
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sorted(p.name for p in self.upload.iterdir()),
+                         sorted([*SOURCES, *(f'{n}.sha256' for n in SOURCES), 'receipt-4.1.0.json']))
+        checked = subprocess.run(['sha256sum', '-c', '--strict', *(f'{n}.sha256' for n in SOURCES)],
+                                 cwd=self.upload, capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_staging_without_a_checked_asset_leaves_no_upload(self):
+        for broken in ('missing', 'changed'):
+            with self.subTest(broken=broken):
+                card = self.tmp / 'images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz'
+                kept = card.read_bytes()
+                card.unlink() if broken == 'missing' else card.write_bytes(kept + b'x')
+                self.assertNotStaged()
+                card.write_bytes(kept)
+
+    def test_staging_never_reuses_an_upload_folder(self):
+        self.upload.mkdir()
+        done = self.publish()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('already exists', done.stderr)
+        self.assertTrue(self.upload.is_dir())
 
 
 # ---- every producer checks what it wrote, last --------------------------------------------------
@@ -624,6 +1414,11 @@ class ReceiptTests(Folder):
 def code(path):
     """A script's lines without its comments: an order test must not match a comment."""
     return '\n'.join(line for line in (ROOT / path).read_text().splitlines() if not line.lstrip().startswith('#'))
+
+
+def recipe(target):
+    """A Makefile target's recipe lines."""
+    return code('Makefile').split(f'\n{target}:\n', 1)[1].split('\n\n', 1)[0]
 
 
 SAYS = ('echo ', 'print(', 'sed -n', 'sfdisk -l', 'rm -rf "$w"', 'trap - EXIT', 'if __name__', 'main()')
@@ -636,6 +1431,13 @@ def post_build_scripts(defconfig):
 
 
 class WiringTests(Folder):
+    def test_the_check_runs_isolated(self):
+        # python3 -I: neither the current folder nor PYTHONPATH is searched, the safe way to read downloaded files
+        clean = self.put('clean.txt', b'x')
+        done = subprocess.run([sys.executable, '-I', str(TOOL), 'final', str(clean)], capture_output=True,
+                              text=True, cwd=self.tmp)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_every_defconfig_runs_the_check_hook_last(self):
         for defconfig in DEFCONFIGS:
             with self.subTest(defconfig=defconfig.name):
@@ -671,7 +1473,8 @@ class WiringTests(Folder):
                  (code('build-spare-sd-ab.sh'), 'sudo losetup -d "$LOOP"', 'final-check.sh" "$OUT"'),
                  (code('build-rauc-bundle.sh'), '"$RAUC" bundle', 'final-check.sh" "$OUT"'),
                  (code('res/sdcard/build-sdcard.py'), 'run(args.genimage', 'final_check(out / args.name'),
-                 (code('Makefile'), 'xz -T8 -2 -k $(IMAGES)/sd/sdcard', 'final-check.sh $(IMAGES)/sd/sdcard')]
+                 (recipe('sd'), 'xz -T8 -2 -k $(IMAGES)/sd/sdcard', 'final-check.sh $(IMAGES)/sd/sdcard'),
+                 (recipe('sd-sk'), 'xz -T8 -2 -k $(IMAGES)/sk/sdcard', 'final-check.sh $(IMAGES)/sk/sdcard')]
         for action, last in (('bundle', 'rauc bundle'), ('bootbundle', 'rauc bundle'), ('abcard', 'dd if="$w/$part"')):
             cases.append((pb2.split(f'\n{action}() {{', 1)[1].split('\n}\n', 1)[0], last, 'final-check.sh" "$out"'))
         for text, write, check in cases:
@@ -682,6 +1485,23 @@ class WiringTests(Folder):
                 rest = '\n'.join(line for line in rest if not line.startswith(SAYS))
                 for writer in ('cp ', 'mv ', 'tar ', 'dd ', 'mcopy', 'rauc bundle', 'version.py stamp', 'write_'):
                     self.assertNotIn(writer, rest, writer)
+
+    def test_the_sk_card_is_compressed_and_checked_before_the_receipt(self):
+        # the SK download is the .xz (docs/start-here.md): the receipt must have read those bytes
+        sk = recipe('sd-sk')
+        self.assertIn('xz -T8 -2 -k $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img', sk)
+        self.assertIn('final-check.sh $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img.xz', sk)
+        release = code('tools/release.sh')
+        self.assertLess(release.index(' sd-sk '), release.index(' receipt '))
+
+    def test_a_release_makes_the_sk_card_and_stages_the_upload_last(self):
+        release = code('tools/release.sh')
+        self.assertIn('${SK_LOADERS:?', release)
+        self.assertNotIn('[ -z "${SK_LOADERS:-}" ] ||', release)
+        self.assertLess(release.index(' receipt '), release.index(' publication'))
+        self.assertTrue(release.rstrip().endswith('publication'), release.rstrip()[-80:])
+        self.assertIn('python3 tools/publication.py $(IMAGES)/receipt-$(BSP_VERSION).json $(IMAGES) '
+                      '$(IMAGES)/upload-$(BSP_VERSION)', recipe('publication'))
 
     def test_local_ci_checks_the_defconfigs_directly(self):
         self.assertIn('python3 tools/check_image_files.py config br2-external/configs/*_defconfig',

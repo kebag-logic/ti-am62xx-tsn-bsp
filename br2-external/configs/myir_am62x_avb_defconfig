@@ -39,3 +39,10 @@ BR2_TARGET_ROOTFS_EXT2=y
 BR2_TARGET_ROOTFS_EXT2_4=y
 BR2_TARGET_ROOTFS_EXT2_SIZE="2G"
 BR2_TARGET_ROOTFS_TAR_GZIP=y
+# Host only: Buildroot's host Python runs the post-build hooks, and
+# check-image-files.sh reads bzip2 and xz streams (tools/check_image_files.py
+# imports bz2 and lzma). host-python3 has their C modules only with these;
+# make rootfs and local CI check them in the resolved .config.
+BR2_PACKAGE_HOST_PYTHON3=y
+BR2_PACKAGE_HOST_PYTHON3_BZIP2=y
+BR2_PACKAGE_HOST_PYTHON3_XZ=y
