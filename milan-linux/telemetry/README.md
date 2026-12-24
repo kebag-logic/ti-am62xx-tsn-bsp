@@ -4,7 +4,9 @@
 
 `milan-telemetryd` serves the board's state as one Prometheus page, `GET /metrics`, on usb0 only. The USB host's Prometheus scrapes it; Grafana shows it there, never on the board.
 
-It is meant to run only with DIAG on. The board integration (design W3, `S98telemetry`) starts it then, and never otherwise. This directory holds the daemon alone.
+It runs only with DIAG on. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in every image.
+
+On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/etc/init.d/S98telemetry` and the nft table `/etc/avb/telemetry.nft`.
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
@@ -99,14 +101,26 @@ At most four connections are taken per turn, all listeners together, and the fir
 
 ```text
  S98telemetry start
+   0. both programs installed; an earlier run's tasks stopped first
    1. avb-cgroup.sh telemetry make   group "telemetry": CPU 0, cpu.weight 10, 8 MiB, 8 tasks
    2. nft -f telemetry.nft           table "telemetry": the port dropped on all but usb0
-   3. in that group: chrt -o 0, start-stop-daemon -c telemetry -N 19
+   3. /run/telemetry, root:telemetry 0750; the token copied in, 255 bytes at most, 0440
+   4. avb-cgroup.sh telemetry exec   in the group, on CPU 0, or not at all
+        chrt -o 0, start-stop-daemon -c telemetry -N 19, PID file /run/telemetry-supervise.pid
         telemetry-supervise          restarts after 2, 4 ... 60 s
           milan-telemetryd           oom_score_adj 1000, -n <restarts>
+   5. the supervisor seen in the group within 2 s
 ```
 
-A failed step undoes the earlier ones and starts nothing. `S98telemetry stop` sends SIGTERM to the supervisor's PID, which stops the exporter, then removes the table and the group.
+A failed step undoes the earlier ones and starts nothing. The exporter never writes to `/run/telemetry`, and root trusts no file the exporter's user can write.
+
+`S98telemetry stop` sends SIGTERM to every task of the group, and writes `cgroup.kill` after 2 s. Only then does it remove the table and the group.
+
+When a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
+
+**After a DIAG change.** DIAG is read at boot, by the exporter and by every source it reads. Reboot after turning it on or off.
+
+`S98telemetry stop` ends the exporter at once. A `start` with DIAG on but no reboot serves without the media and datapath blocks: the bridge makes them only when it starts.
 
 The settings live in `/etc/avb/avb.env`, overridden by `/data/etc/avb/local.env`:
 
@@ -124,11 +138,15 @@ A crash loop costs one start a minute. A run of 10 minutes or more is healthy an
 
 ### Out of memory
 
-The group keeps `memory.oom.group` at 0. Only the exporter takes `oom_score_adj` 1000, so a group OOM kills the exporter alone. The supervisor survives and starts it again.
+The group keeps `memory.oom.group` at 0. A group OOM then kills one task, the one with the highest score. The supervisor survives and starts the exporter again.
 
-**Erratum to design sections 3.4 and 3.6.** Section 3.4 sets `memory.oom.group=1`. That kills every task in the group, the supervisor too, and nothing restarts the exporter.
+The exporter asks for `oom_score_adj` 1000, so it is picked first. If that write fails, it keeps the default score, and the kernel picks by memory: the exporter, which holds the most.
 
-To change it, edit `memory.oom.group` in `avb-cgroup.sh` and the score in `telemetry-supervise`. Then check C4 and C5 of `validation/pb2-tsn/test-telemetry.sh`, which kill the exporter with SIGKILL.
+`memory.oom.group` 1 would kill every task of the group, the supervisor too, and nothing would start the exporter again. That is why the group keeps 0.
+
+To change it, edit `memory.oom.group` in `avb-cgroup.sh` and the score in `telemetry-supervise`. Then run C4 and C5 of `validation/pb2-tsn/test-telemetry.sh`.
+
+Those host cases kill the exporter with SIGKILL and read the scores; neither fills the group's memory. A real out-of-memory recovery is part of the board run.
 
 ## Files
 
