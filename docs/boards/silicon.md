@@ -1,5 +1,7 @@
 # AM62x silicon: GP, HS-FS, HS-SE — and which bootloader each one takes
 
+**Level: Developer**
+
 K3 parts ship in one of three *device types*, and the boot ROM will only accept a
 `tiboot3.bin` packaged for the one in front of it.
 

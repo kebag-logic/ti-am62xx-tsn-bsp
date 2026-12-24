@@ -33,9 +33,9 @@ Log in on `ttyS2`: the first serial port of the micro-USB port J15, 115200 8N1.
 | 9 | Strict order | Copy `check-prio.sh` and `check-q8-regs.awk` together from `validation/pb2-tsn/`, then run `sh check-prio.sh` | every check passes | [`check-prio.sh`](../../validation/pb2-tsn/check-prio.sh), [Traffic priority](../traffic-priority.md#verification) |
 | 10 | CBS on class A only | `tc qdisc show dev eth0` and `/usr/sbin/avb-shaper.sh verify` | one `cbs` qdisc, verify exits 0 | [`avb-shaper.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L553) |
 | 11 | PAUSE and EEE off | `/usr/sbin/avb-link.sh check` | exit 0; exit 3, `PENDING`, means no PHY attached yet | [Link policy](../link-policy.md) |
-| 12 | usb0 cap | `cat /sys/kernel/config/usb_gadget/g/functions/*.usb0/bulk_mbps` | `50` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L339) |
+| 12 | usb0 cap | `cat /sys/kernel/config/usb_gadget/g/functions/*.usb0/bulk_mbps` | `50` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L582) |
 | 13 | Diagnostics off | `avb-diag enabled; echo $?` | `1` | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag) |
-| 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L52) |
+| 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L55) |
 | 15 | Bridge daemons | `/etc/init.d/S95avb status` | interrupts, shaper, gPTP and stack sections, no errors | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L245) |
 | 15a | Identify on LD11 | a Milan controller sets the entity's IDENTIFY control | LD11 blinks until it is cleared or times out, then gets its trigger back. The SK has no identify key: SW5 is the power button, never pressed in this check | [Identify](../../milan-linux/IDENTIFY.md#the-identify-key-per-board-and-the-sk-am62b-p1s-ld11) |
 
@@ -46,7 +46,7 @@ Step 9 uses port 2 register addresses by default, the SK bridge's port as the ca
 | # | Invariant or item | Verify with | Expect | Source |
 |---|---|---|---|---|
 | 16 | USB device revision | `lsusb -v -d 1d6b:0104` | `bcdDevice` matches `VERSION` | [Image build](image-build.md#version-to-usb-device-revision) |
-| 17 | 32 x 32 audio | the host's audio settings | 32 input channels, 32 output | [`AVB_USB_CHANNELS`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L145) |
+| 17 | 32 x 32 audio | the host's audio settings | 32 input channels, 32 output | [`AVB_USB_CHANNELS`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L158) |
 | 18 | Entity under 20 s | stopwatch from power-on to the entity in a controller app | every one of ten boots under 20 s | [release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest), known issues |
 | 19 | Entity without a link | unplug Ethernet, refresh the controller | the entity stays listed | [USB entity visibility](../usb-entity-visibility.md) |
 
@@ -176,8 +176,8 @@ Tested on a host, with no codec:
 
 | Target | Checks |
 |---|---|
-| `make check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
-| `make check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
+| `make -C milan-linux check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
+| `make -C milan-linux check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
 
 ## The jack input
 
@@ -232,9 +232,9 @@ The microphone is rate-adapted, so it is not bit-exact against the codec's sampl
 
 | Target | Checks |
 |---|---|
-| `make check-jack-in` | [`test_jack_in.c`](../../milan-linux/tests/test_jack_in.c): a fake codec, slot by slot; priming silence, ±150 ppm followed and locked, a codec xrun and a codec that stops |
-| `make check-sk-jack` | [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh): the default map, `BAD_ARGUMENTS`, silence while unmapped, the microphone's ramp in stream 3 channel 0 within 0.5 s, the crystal's ±150 ppm followed to within 5 ppm, the stream's other channels bit for bit, silence after REMOVE |
-| `make check-alsa-port` | [`test_alsa_port.c`](../../milan-linux/tests/test_alsa_port.c): the glue's start, xrun, suspend and stop policy on alsa-lib's null PCM; no ALSA call outside it |
+| `make -C milan-linux check-jack-in` | [`test_jack_in.c`](../../milan-linux/tests/test_jack_in.c): a fake codec, slot by slot; priming silence, ±150 ppm followed and locked, a codec xrun and a codec that stops |
+| `make -C milan-linux check-sk-jack` | [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh): the default map, `BAD_ARGUMENTS`, silence while unmapped, the microphone's ramp in stream 3 channel 0 within 0.5 s, the crystal's ±150 ppm followed to within 5 ppm, the stream's other channels bit for bit, silence after REMOVE |
+| `make -C milan-linux check-alsa-port` | [`test_alsa_port.c`](../../milan-linux/tests/test_alsa_port.c): the glue's start, xrun, suspend and stop policy on alsa-lib's null PCM; no ALSA call outside it |
 
 ## References
 

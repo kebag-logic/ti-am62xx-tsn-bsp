@@ -1,5 +1,7 @@
 # milan-obs: outside observer for the PocketBeagle 2's A53s
 
+**Level: Developer**
+
 The A53 cores are watched from outside, by other cores on the SoC:
 
 - PRU0 samples each A53's pending timer and IPI interrupts at the GIC.
