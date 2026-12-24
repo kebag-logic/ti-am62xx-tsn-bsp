@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's tests must kill. Each one replaces
+# The mutants of src/playout.c that #125's and #151's tests must kill. Each one replaces
 # fragments of a scratch copy of src/playout.c. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
@@ -26,7 +26,8 @@ failed=0
 count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
-for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race; do
+for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
+	check-playout-publish; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -188,38 +189,6 @@ mutant 3 check-playout-gate 'line:^\[FAIL\] B2\((a|c)\) ' <<'M'
 ----
 	if ((atomic_load_explicit(&p->gate, memory_order_seq_cst) & 1u) != (g & 1u)) {
 M
-# 4: busy = 0 moved before the span's wipe
-mutant 4 check-playout-gate 'line:^\[FAIL\] B1b ' <<'M'
-	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < end; ++g) {
-----
-	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	atomic_store_explicit(&p->busy, 0, memory_order_release);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < end; ++g) {
-====
-	long written = span(p, f, off, n, stride, samples, frames, from);
-	leave(p);
-----
-	long written = span(p, f, off, n, stride, samples, frames, from);
-M
-# 4t: busy = 0 moved before the routed wipe: the wipe against the clear
-mutant 4t check-playout-gate-race 'race:routed,playout_main' <<'M'
-	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
-----
-	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	atomic_store_explicit(&p->busy, 0, memory_order_release);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
-====
-	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
-	leave(p);
-----
-	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
-M
 # 5: busy = 0 relaxed
 mutant 5 check-playout-gate-race 'race:(span|routed),playout_main' <<'M'
 static void leave(struct playout *p)
@@ -370,25 +339,13 @@ mutant 20 check-playout-retry 'line:^\[FAIL\] S1 ' <<'M'
 ----
 			if (!halted || true) {
 M
-# 21: the span's wipe not capped at the ring
-mutant 21 check-playout-gate 'line:^\[FAIL\] B4 the span ' <<'M'
-	     g < after && g < end; ++g) {
-----
-	     g < after && g < f + (int64_t)frames; ++g) {
-M
-# 21r: the routed wipe not capped at the ring
-mutant 21r check-playout-gate 'line:^\[FAIL\] B4 the (adjacent|scattered)' <<'M'
-	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
-----
-	     g < after && g < f + (int64_t)frames; ++g) {
-M
 # 22: diag_tags not reset at the placement
 mutant 22 check-playout-retry 'line:^\[FAIL\] B6 ' <<'M'
-			if (p->diag_tags) {
-				// the frames cleared
+	if (p->diag_tags) {
+		// the frames cleared
 ----
-			if (false) {
-				// the frames cleared
+	if (false) {
+		// the frames cleared
 M
 # 23: no publication on a failure
 mutant 23 check-playout-retry 'line:^\[FAIL\] S0 ' <<'M'
@@ -436,12 +393,12 @@ mutant 26 check-playout-retry 'line:^\[FAIL\] S13 ' <<'M'
 M
 # 27: a refused span's position not f
 mutant 27 check-playout-gate 'line:^FAIL .*refused: from f' <<'M'
-	if (!enter(p)) {
+	if (!gen) {
 		return -1;
 	}
 	long written = span(
 ----
-	if (!enter(p)) {
+	if (!gen) {
 		*from = f + 1;
 		return -1;
 	}
@@ -461,11 +418,11 @@ mutant 28 check-playout-gate 'line:^FAIL .*refused \(L0' <<'M'
 M
 # 29: an admitted span write on odd frames reports a refusal
 mutant 29 check-playout-stress 'line:^test_playout_stress: FAIL.* [1-9][0-9]* calls off their gate loads' <<'M'
-	long written = span(p, f, off, n, stride, samples, frames, from);
+	long written = span(p, gen, f, off, n, stride, samples, frames, from);
 	leave(p);
 	return written;
 ----
-	long written = span(p, f, off, n, stride, samples, frames, from);
+	long written = span(p, gen, f, off, n, stride, samples, frames, from);
 	leave(p);
 	return f & 1 ? -1 : written;
 M
@@ -476,6 +433,117 @@ mutant 30 check-playout-retry 'line:^FAIL .* heard -?[0-9]+ us after its present
 			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 1;
 ----
 			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 17;
+M
+
+# --- the mutants (#151): a frame whole or silent ---
+# 31: the commit's tag stored relaxed
+mutant 31 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
+	atomic_store_explicit(&c->tag, g, memory_order_release);
+----
+	atomic_store_explicit(&c->tag, g, memory_order_relaxed);
+M
+# 32: the take's load of a commit relaxed
+mutant 32 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
+		if (atomic_load_explicit(&c->tag, memory_order_acquire) != frame) {
+----
+		if (atomic_load_explicit(&c->tag, memory_order_relaxed) != frame) {
+M
+# 33: the outputs stored after the tag
+mutant 33 check-playout-publish 'race:(commit|routed),(take|take_frame)' <<'M'
+	c->mask = mask;
+	atomic_store_explicit(&c->tag, g, memory_order_release);
+----
+	atomic_store_explicit(&c->tag, g, memory_order_release);
+	c->mask = mask;
+M
+# 34: no row horizon: a repeat on other outputs of the row commits again
+mutant 34 check-playout-torn 'line:^\[FAIL\] B1b ' <<'M'
+	int64_t h = p->wl_row[row];
+----
+	(void)row;
+	int64_t h = INT64_MIN;
+M
+# 35: the row's horizon only, none an output
+mutant 35 check-playout-torn 'line:^\[FAIL\] B2a ' <<'M'
+		h = o > h ? o : h;
+----
+		(void)o;
+M
+# 36: the far bound a ring past next, not past done
+mutant 36 check-playout-torn 'line:^\[FAIL\] B3 ' <<'M'
+	int64_t hi = done + (int64_t)p->ring_frames;
+----
+	(void)done;
+	int64_t hi = next + (int64_t)p->ring_frames;
+M
+# 37: no far bound
+mutant 37 check-playout-torn 'line:^\[FAIL\] B3 ' <<'M'
+	int64_t hi = done + (int64_t)p->ring_frames;
+----
+	(void)done;
+	int64_t hi = INT64_MAX;
+M
+# 38: skip() clears the cells it drops
+mutant 38 check-playout-publish 'race:skip,routed' <<'M'
+static void skip(struct playout *p, int64_t to)
+{
+----
+static void skip(struct playout *p, int64_t to)
+{
+	for (int64_t g = atomic_load_explicit(&p->next, memory_order_relaxed); g < to; ++g)
+		memset(&p->ring[slot(p, g) * p->cfg.channels], 0, sizeof(int32_t) * p->cfg.channels);
+M
+# 39: the writer's wipe of the frames claimed during its copy kept
+mutant 39 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
+	long written = first < e.hi ? (long)(e.hi - first) : 0;
+	late += (unsigned)(e.hi - e.lo - written);
+----
+	long written = first < e.hi ? (long)(e.hi - first) : 0;
+	late += (unsigned)(e.hi - e.lo - written);
+	for (int64_t g = e.lo; g < first && g < e.hi; ++g)
+		for (unsigned r = 0; r < n_routes; ++r)
+			if (routes[r].channel < n && routes[r].out < ch)
+				p->ring[slot(p, g) * ch + routes[r].out] = 0;
+M
+# 40: the take still clears the cells it copied
+mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
+			take_frame(p, &buf[n * ch], from + (int64_t)n);
+----
+			take_frame(p, &buf[n * ch], from + (int64_t)n);
+			memset(&p->ring[slot(p, from + (int64_t)n) * ch], 0, sizeof(int32_t) * ch);
+M
+# 41: the jack's inputs on one row
+mutant 41 check-playout-torn 'line:^\[FAIL\] J ' <<'M'
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+M
+# 42: done not advanced by skip()
+mutant 42 check-playout-torn 'line:^\[FAIL\] K ' <<'M'
+	atomic_store_explicit(&p->next, to, memory_order_seq_cst);
+	atomic_store_explicit(&p->done, to, memory_order_release);
+----
+	atomic_store_explicit(&p->next, to, memory_order_seq_cst);
+M
+# 43: the outputs from the routes, not those the copy stored
+mutant 43 check-playout-torn 'line:^\[FAIL\] B2b ' <<'M'
+		if (routes[r].channel < n && routes[r].out < ch) {
+			mask |= 1ull << routes[r].out;
+----
+		if (routes[r].out < ch) {
+			mask |= 1ull << routes[r].out;
+M
+# 44: the commits not reset at the placement
+mutant 44 check-playout-torn 'line:^\[FAIL\] P ' <<'M'
+		atomic_store_explicit(&p->commits[i].tag, INT64_MIN, memory_order_relaxed);
+----
+				(void)i;
+M
+# 45: the horizons kept across a placement
+mutant 45 check-playout-torn 'line:^\[FAIL\] P ' <<'M'
+	if (gen != p->wl_gen) {
+----
+	if (p->wl_gen == 0) {
 M
 
 if $self_test; then
