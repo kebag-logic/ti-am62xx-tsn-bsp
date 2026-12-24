@@ -68,7 +68,7 @@ read again, checked against that PHYSTS. Checks:
   read with the link down, PHYSTS 0xffff), the patched driver differs from 4.0.4 only to reach the wire's; M1
   holds for every other scenario. M37 shows the race, misread and stale PHYSTS values, a downshift, parallel
   detection, a PHYSTS never resolved and a forced link, with and without the pin, and fails on the driver without
-  0056, as do the mutants X26, X27, X33 to X37 and X49 to X52.
+  0056, as do the mutants X26, X27, X33 to X37, X49 to X52 and X61 to X63.
 
 Fixtures are retained in WORKDIR.
 """
@@ -1498,6 +1498,9 @@ M37_ROWS = (
     (UNRESOLVED % "the third poll's last read 0x4e05", 100, 1, 3, 2, 1),
     (UNRESOLVED % "the third poll's last read 0xce05", 100, 1, 3, 2, 1),
     (UNRESOLVED % "the third poll's reads 0xffff", 100, 1, 4, 3, 1),
+    (UNRESOLVED % "the third poll's reads 0x4e05, 0x6702, 0x6702", 100, 1, 3, 2, 1),
+    (UNRESOLVED % "the third poll's reads 0x6702, 0x4e05, 0x6702", 100, 1, 3, 2, 1),
+    (UNRESOLVED % "the third poll's reads 0x4702, 0x2702, 0x6702", 100, 1, 4, 3, 1),
     ('M37 link up at 100, PHYSTS 0xffff at every read of three polls, from no link', 100, 1, 3, 3, 0),
     (STALE % 'back at 100', 100, 1, 1, 0, 0),
     (STALE % "back downshifted to 100 (phylib's mode 1000 full)", 100, 1, 1, 0, 0),
@@ -1597,8 +1600,8 @@ print('PASS dp83867: the driver without 0056 fails M37 and I1 only: without the 
       'that is down up')
 
 
-# X1 to X25 (0055), X26, X27, X33 to X37 and X49 to X52 (0056): a driver without one of the rules fails the
-# named cases
+# X1 to X25 (0055), X26, X27, X33 to X37, X49 to X52 and X61 to X63 (0056): a driver without one of the rules
+# fails the named cases
 def failing(name, text):
     """The cases this driver fails: the harness, M1, or the labels of pin_checks."""
     try:
@@ -1717,12 +1720,20 @@ MUTANTS = (
      [('\t       dp83867_physts_up(physts | DP83867_PHYSTS_RESOLVED, speed, duplex);\n',
        '\t       dp83867_physts_up(physts | DP83867_PHYSTS_RESOLVED | DP83867_PHYSTS_LINK,\n'
        '\t\t\t\t speed, duplex);\n')]),
+    # the agreement at the hold limit: no comparison, the duplex not compared, adjacent values only
+    ('X61', 'any two linked values taken as agreeing at the hold limit', ('M37',),
+     [('\t\t\t\t\t\t  &again_duplex) &&\n\t\t\t    again_speed == speed && again_duplex == duplex)\n',
+       '\t\t\t\t\t\t  &again_duplex))\n')]),
+    ('X62', 'the duplex not compared at the hold limit', ('M37',),
+     [('\t\t\t    again_speed == speed && again_duplex == duplex)\n', '\t\t\t    again_speed == speed)\n')]),
+    ('X63', 'only adjacent values compared at the hold limit', ('M37',),
+     [('\t\tfor (j = i + 1; j < 3; j++)\n', '\t\tfor (j = i + 1; j < i + 2; j++)\n')]),
     ('X15', '0053 off with the pin', ('M14',),
      [('\tunsigned int holdoff;\n\n\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n',
        '\tunsigned int holdoff;\n\n\tif (dp83867->int_gpio)\n\t\treturn;\n'
        '\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n')]),
 )
-X_0056 = ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37', 'X49', 'X50', 'X51', 'X52')
+X_0056 = ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37', 'X49', 'X50', 'X51', 'X52', 'X61', 'X62', 'X63')
 for x, what, named, edits in MUTANTS:
     text = drv
     for old, new in edits:

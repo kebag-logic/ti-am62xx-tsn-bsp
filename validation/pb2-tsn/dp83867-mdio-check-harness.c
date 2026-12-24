@@ -1939,11 +1939,15 @@ static void pin_scenarios(void)
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
 	// the same, at the third link-up poll (the hold limit): its last read one bit off, 0x4e05 (100 half, resolved)
-	// or 0xce05 (the reserved speed code); all three reads 0xffff
-	static const struct { const char *how; int read3; } limit[] = {
-		{"the third poll's last read 0x4e05", 0x4e05},
-		{"the third poll's last read 0xce05", 0xce05},
-		{"the third poll's reads 0xffff", 0xffff},
+	// or 0xce05 (the reserved speed code); all three reads 0xffff; one read 0x4e05, first or second, the other two
+	// agreeing; no two agreeing (0x4702 100 half, 0x2702 10 full, then 0x6702). 0: the read as the wire gives it
+	static const struct { const char *how; int read[3]; } limit[] = {
+		{"the third poll's last read 0x4e05", {0, 0, 0x4e05}},
+		{"the third poll's last read 0xce05", {0, 0, 0xce05}},
+		{"the third poll's reads 0xffff", {0xffff, 0xffff, 0xffff}},
+		{"the third poll's reads 0x4e05, 0x6702, 0x6702", {0x4e05, 0, 0}},
+		{"the third poll's reads 0x6702, 0x4e05, 0x6702", {0, 0x4e05, 0}},
+		{"the third poll's reads 0x4702, 0x2702, 0x6702", {0x4702, 0x2702, 0}},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(limit); ++k) {
 		snprintf(name, sizeof name, "M37 link up at 100, PHYSTS never resolved (0x6702), %s, from no link",
@@ -1951,8 +1955,10 @@ static void pin_scenarios(void)
 		PIN(name);
 		start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
 		physts_unresolved = true; wire(true, SPEED_100);
-		for (int nth = limit[k].read3 == 0xffff ? 1 : 3; nth <= 3; ++nth) {
-			inject_kth(3, PHYSTS, nth, limit[k].read3);
+		for (int nth = 1; nth <= 3; ++nth) {
+			if (limit[k].read[nth - 1]) {
+				inject_kth(3, PHYSTS, nth, limit[k].read[nth - 1]);
+			}
 		}
 		while (now_ms() < 20000) { step("poll"); }
 		until_ms(180000, "180 s");
