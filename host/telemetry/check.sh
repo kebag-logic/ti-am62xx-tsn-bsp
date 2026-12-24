@@ -6,6 +6,8 @@
 # detector where cgo is on. Go's caches go to WORKDIR (default: a new
 # temporary folder). The Go is the pinned one, go.pin, that
 # tools/go-toolchain.sh finds or fetches: without it this fails, never skips.
+# Its go and gofmt are run by their absolute paths, with GOTOOLCHAIN=local and
+# no inherited GOROOT, so no other release's tools take part.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -22,20 +24,21 @@ else
 fi
 # before the cd: the helper's path is the caller's
 gobin=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
-export PATH="$gobin:$PATH"
+go=$gobin/go
 cd "$(dirname "$0")/launcher"
+unset GOROOT
 export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOFLAGS=-mod=readonly
-unformatted=$(gofmt -l .)
+unformatted=$("$gobin/gofmt" -l .)
 if [ -n "$unformatted" ]; then
 	echo "telemetry launcher: not gofmt-formatted: $unformatted" >&2
 	exit 1
 fi
-go vet ./...
+"$go" vet ./...
 for os in darwin windows; do
-	GOOS=$os go vet ./...
+	GOOS=$os "$go" vet ./...
 done
 # the race detector needs cgo; without it the tests run plain
 race=
-[ "$(go env CGO_ENABLED)" != 1 ] || race=-race
-go test $race -count=1 ./...
+[ "$("$go" env CGO_ENABLED)" != 1 ] || race=-race
+"$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
