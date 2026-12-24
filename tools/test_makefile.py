@@ -25,6 +25,8 @@ ROOTFS_ENV = ('BR_JOBS', 'BR2_JLEVEL', 'BR_PER_PACKAGE', 'KL_DEVELOPER', 'OMP_NU
 # The external trees in loading order and the BSP root: every Buildroot call takes both (common/README.md).
 TREES = f'{ROOT}/common/kl-common:{ROOT}/br2-external:{ROOT}/common/kl-common-end'
 FIXED = ('BR2_EXTERNAL', 'KL_BR2_EXTERNAL', 'KL_BSP_ROOT')
+# The top-level targets every BSP of the common base has, under these names; make help lists them.
+SHARED_TARGETS = ('help', 'fetch', 'rootfs', 'bundle', 'card', 'receipt', 'release', 'check')
 
 
 def buildroot(br, out):
@@ -125,6 +127,19 @@ class DryRunTests(unittest.TestCase):
 
     def test_fetch(self):
         self.assertEqual(self.lines('fetch'), ['./fetch.sh'])
+
+    def test_the_targets_every_bsp_shares(self):
+        # each plans a command of its own: a missing rule is make's error, or its "Nothing to be done"
+        for target in SHARED_TARGETS:
+            with self.subTest(target=target):
+                if target == 'release':
+                    run = self.release('LOADERS=/L')
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    lines = run.stdout.splitlines()
+                else:
+                    lines = self.lines(target, 'LOADERS=/L')
+                self.assertTrue(lines)
+                self.assertFalse([line for line in lines if 'Nothing to be done' in line], lines)
 
     def test_receipt(self):
         base = (f'python3 tools/build-receipt.py --version "{VERSION}" --images {self.img} '
