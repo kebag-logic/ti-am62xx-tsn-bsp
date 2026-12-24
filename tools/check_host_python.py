@@ -37,14 +37,20 @@ NEVER = {'_uuid', '_sqlite3', '_tkinter', '_codecs_cn', '_codecs_hk', '_codecs_i
 RUNS = re.compile(r'python3\s+"?(\$BSP|\$\{BSP\}|\$\(BR2_EXTERNAL_KL_AM62X_PATH\))/([\w./-]+\.py)')
 BASES = {'$BSP': ROOT, '${BSP}': ROOT, '$(BR2_EXTERNAL_KL_AM62X_PATH)': EXTERNAL}
 # The child: modules the defconfig's host Python lacks raise ModuleNotFoundError, as there; each import is tried.
+# It imports nothing that could load one of them first (importlib.abc loads zipfile, and so _bz2, on Python 3.12),
+# and stops if one is loaded already: a module in sys.modules is never looked for again.
 CHILD = '''
-import importlib, importlib.abc, json, sys
+import importlib, json, sys
 absent, names = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-class Absent(importlib.abc.MetaPathFinder):
+class Absent:
     def find_spec(self, name, path=None, target=None):
         if name in absent:
             raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
 sys.meta_path.insert(0, Absent())
+loaded = sorted(set(absent) & set(sys.modules))
+if loaded:
+    sys.exit(f"loaded before the check could take them away: {' '.join(loaded)}")
 failed = {}
 for name in names:
     try:
@@ -134,8 +140,11 @@ def absent_from(values):
 
 
 def failed_imports(absent, names, python=sys.executable):
+    """The imports among names that fail in a child Python without the absent modules: {name: module}."""
     child = subprocess.run([python, '-I', '-c', CHILD, json.dumps(absent), json.dumps(sorted(names))],
-                           capture_output=True, text=True, check=True)
+                           capture_output=True, text=True)
+    if child.returncode != 0:
+        raise Finding(f'{python}: the import check cannot run: {child.stderr.strip()}')
     return json.loads(child.stdout)
 
 

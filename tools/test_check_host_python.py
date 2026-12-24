@@ -74,6 +74,13 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(self.failed(script, WITH_BOTH), {'sqlite3': '_sqlite3'})
         self.assertIn('_sqlite3 is never in it', chp.why('_sqlite3'))
 
+    def test_a_module_loaded_before_the_check_stops_it(self):
+        # Python 3.12's importlib.abc loads zipfile, and so _bz2: once in sys.modules it is never looked for again,
+        # and bz2 passed in CI where it fails in Buildroot
+        with self.assertRaises(chp.Finding) as caught:
+            chp.failed_imports(['json'], ['bz2'])
+        self.assertIn('loaded before the check could take them away: json', str(caught.exception))
+
     def test_a_stdlib_module_with_its_own_fallback_passes(self):
         # zipfile and hashlib take bz2, lzma and _hashlib if they are there
         self.assertEqual(self.failed(self.script('import zipfile\nimport hashlib\n'), {}), {})
