@@ -122,8 +122,6 @@ struct listener_live {
 
 struct listener_filter;
 
-struct loop_prof;
-
 struct listener {
 	struct listener_cfg cfg;
 	pthread_t thread;
@@ -134,8 +132,6 @@ struct listener {
 	atomic_uint map_seq;            // the datapath block's map_seq the inputs route by
 	struct listener_live live;
 	struct media_clock clock;       // the listener thread's view of the board's media clock
-	struct loop_prof *pass;         // the listener thread's: its loop's record during a pass, NULL otherwise
-					// (prof_count)
 };
 
 int listener_start(struct listener *ls, const struct listener_cfg *cfg);

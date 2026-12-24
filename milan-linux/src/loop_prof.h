@@ -31,12 +31,6 @@
 // counted). That the count is complete without it, the kernel's side says in tests/test_loop_syscalls.c (a seccomp
 // filter on the loops' threads).
 //
-// With AVB_DIAGNOSTICS=1 (diag), for #179's measurements, the loop also bins every pass by the time of one of its
-// phases (hist_phase: the listener's ring) and by its total, in 1 us bins; counts what each pass did (prof_count: the
-// listener's PDUs, playout writes and frames written), into its record; and counts the lines its prefetches left out.
-// The main thread writes the bins into PROF_FILE every 10 s, one line a loop (prof_stats), and the cut into a second
-// syslog line (prof_cut). They cost the pass a few stores, and without diag nothing.
-//
 // No counter interrupts a loop's core, and none is ever re-armed. One that did interrupt cost a loop up to 190 us: the
 // interrupt feeds the kernel's entropy pool, whose per-CPU timer wakes ktimers, FIFO above the loops.
 // The driver (drivers/perf/arm_pmuv3.c) arms each counter to interrupt after half its range, whatever the event is
@@ -72,15 +66,11 @@
 
 #define PROF_PHASES 6u          // the counter read, four marks, the last phase to the pass's end
 #define PROF_EV 4u              // the PMU events, in prof_ev_name's order (cycles first)
-#define PROF_RING 2048u         // slow passes the ring holds between two of the main thread's reads (10 s): 256
-				// lost about 30 % of them at a threshold of 30 us (#179)
+#define PROF_RING 256u          // slow passes the ring holds between two of the main thread's reads (10 s)
 #define PROF_SLOW_US 60u        // AVB_LOOP_SLOW_US's default
 #define PROF_OVER 3u            // the 10 s counts: over the slow threshold, 100 us, 150 us
 #define PROF_LINE 640u          // a slow pass's line in PROF_FILE: its buffer (rtc_poll.c)
 #define PROF_SAY 190u           // a syslog line's buffer: under busybox syslogd's 256 bytes with its header
-#define PROF_HIST 256u          // with diag: the passes by their time, 1 us bins, the last for 255 us and more
-#define PROF_COUNTS 3u          // with diag: what a pass did, as its loop counts it (prof_count, count_names)
-#define PROF_STATS 8192u        // with diag: PROF_FILE's line every 10 s (prof_stats), its buffer: every bin fits
 #define PROF_FILE "/run/avb/loop-slow.log"
 #define PROF_FILE_MAX (16u << 20) // bytes: then it becomes PROF_FILE ".1" (the one before goes) and starts again
 
@@ -107,16 +97,11 @@ struct prof_rec {
 	uint64_t pf_cycles;
 	uint64_t work[PROF_EV];         // counter deltas over the pass
 	uint64_t spin[PROF_EV];         // and over the spin before it
-	uint32_t count[PROF_COUNTS];    // with diag: what it did (prof_count), 0 without
 };
 
 struct loop_prof {
-	// set before the loop thread runs (talker.c, listener.c): the phases' names, PROF_PHASES of them; with diag, the
-	// names of what a pass did, PROF_COUNTS of them (NULL: nothing counted), and the phase whose time is binned
-	// (hist[0]; 0, the counter read: none)
+	// set before the loop thread runs (talker.c, listener.c): the phases' names, PROF_PHASES of them
 	const char *const *names;
-	const char *const *count_names;
-	unsigned hist_phase;
 
 	// the loop thread's when it opens the counters (prof_open), then read-only; the main thread reads them after
 	// `ready` (acquire)
@@ -131,8 +116,7 @@ struct loop_prof {
 	unsigned slow_us;               // AVB_LOOP_SLOW_US
 	bool pf_on;                     // AVB_LOOP_PREFETCH (default 1): the prefetch in the spin (loop_prefetch.h)
 	unsigned pf_min_us;             // AVB_LOOP_PREFETCH_MIN_US (default 20): only with this much of the spin left
-	bool diag;                      // AVB_DIAGNOSTICS=1 (diagnostics.h): the counts marked "diag" below, and the
-					// 10 s line of PROF_FILE (prof_stats)
+	bool pf_diag;                   // AVB_DIAGNOSTICS=1 (diagnostics.h): the lines each prefetch left out counted
 	int64_t over_ns[PROF_OVER];     // slow_us, 100 us, 150 us
 
 	// the loop thread's only
@@ -152,7 +136,6 @@ struct loop_prof {
 	uint32_t pf_ticks;
 	uint64_t pf_cycles;
 	bool pf_cycles_ok;
-	uint32_t cnt[PROF_COUNTS];      // diag: this pass's (prof_count)
 
 	// written by the loop thread alone (plain load + store), read by the main thread
 	_Atomic uint64_t passes;
@@ -162,10 +145,8 @@ struct loop_prof {
 	_Atomic uint64_t drops;         // slow passes the full ring had no room for
 	_Atomic uint64_t pf_done;       // prefetches made,
 	_Atomic uint64_t pf_skipped;    // and not made: under pf_min_us of the spin left
-	_Atomic uint64_t pf_cut;        // diag: the lines the prefetches left out (pf_set.cut),
+	_Atomic uint64_t pf_cut;        // with pf_diag: the lines the prefetches left out (pf_set.cut),
 	_Atomic uint64_t pf_cut_made;   // and the prefetches that left some out
-	_Atomic uint32_t hist[2][PROF_HIST]; // diag: every pass by its hist_phase's time [0] and by its total, late and
-					// work as over[] counts it [1], in us
 	_Atomic uint64_t syscalls;      // the loop's system calls but its socket's sendto and recvfrom (prof_syscalls)
 	// the ring: single producer (the loop thread), single consumer (the main thread)
 	_Atomic uint32_t head, tail;
@@ -257,14 +238,6 @@ struct prof_pf {
 void prof_pf_begin(struct loop_prof *p, struct prof_pf *m);
 void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines, unsigned cut);
 
-// The loop thread, with diag: n more of what count_names[k] names, in this pass. p NULL or no diag: nothing.
-static inline void prof_count(struct loop_prof *p, unsigned k, unsigned n)
-{
-	if (p != NULL && p->diag && k < PROF_COUNTS) {
-		p->cnt[k] += n;
-	}
-}
-
 // The loop thread, in an idle wait between two runs of slots: the next pass is recorded without the spin before it.
 static inline void prof_idle(struct loop_prof *p)
 {
@@ -288,13 +261,9 @@ struct prof_sum {
 	int file_err;                   // errno of the file's last failure, 0: none
 };
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len);
-// With diag and the prefetch on, a second line ("<loop> prof: prefetch cut N lines in M"), so the first keeps its
+// With pf_diag and the prefetch on, a second line ("<loop> prof: prefetch cut N lines in M"), so the first keeps its
 // room under PROF_SAY.
 size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t len);
-// The main thread, with diag, PROF_FILE's line every 10 s ("<loop> 10 s: ..."): the passes (s) and the passes by
-// their time, h the bins' counts since the last line (hist[0], hist[1]); a bin with none is left out.
-size_t prof_stats(const struct loop_prof *p, const char *loop, const struct prof_sum *s, const uint32_t h[2][PROF_HIST],
-		  char *buf, size_t len);
 
 // The main thread's file of slow passes: appended to, a line each; at `max` bytes it becomes "<path>.1".
 struct prof_file {

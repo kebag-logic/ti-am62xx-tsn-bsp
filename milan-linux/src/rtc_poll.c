@@ -184,7 +184,6 @@ static struct {
 			bool said;      // its PMU line logged
 			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, pf_cut, pf_cut_made;
 			uint64_t syscalls;
-			uint32_t hist[2][PROF_HIST];
 		} pr;
 	} sl[2];
 	struct prof_file slow;  // the loops' slow passes
@@ -1283,26 +1282,10 @@ static void prof_log(unsigned i)
 			s.file_err = S.slow.err;
 		}
 	}
-	if (p->diag) {
-		// the bins' counts since the last line: each moves on its own, and its difference modulo 2^32 is right
-		static uint32_t h[2][PROF_HIST];
-		for (unsigned k = 0; k < 2u; ++k) {
-			for (unsigned b = 0; b < PROF_HIST; ++b) {
-				uint32_t now = atomic_load_explicit(&p->hist[k][b], memory_order_relaxed);
-				h[k][b] = now - S.sl[i].pr.hist[k][b];
-				S.sl[i].pr.hist[k][b] = now;
-			}
-		}
-		static char st[PROF_STATS];
-		prof_stats(p, l->name, &s, h, st, sizeof st);
-		if (!prof_file_line(&S.slow, st)) {
-			s.file_err = S.slow.err;
-		}
-	}
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
-	if (p->diag && p->pf_on) {
+	if (p->pf_diag && p->pf_on) {
 		prof_cut(l->name, &s, line, sizeof line);
 		say(LOG_INFO, "%s", line);
 	}

@@ -16,10 +16,6 @@
 //     recovered from;
 //   - the prefetch's part (loop_prefetch.h): made only with pf_min_us of the spin left, a skip counted and
 //     recorded, its cost in the next pass's record and line, and gone from the one after;
-//   - diagnostics (diag): every pass binned by its hist_phase's time and by its total, what a pass did in its record
-//     and line, the file's 10 s line (prof_stats) exactly and whole at its longest; none of it without them, and the
-//     syslog line the same with them;
-//   - the file: a line longer than a slow pass's written whole;
 //   - prof_open on this host: AVB_LOOP_SLOW_US, AVB_LOOP_PREFETCH, AVB_LOOP_PREFETCH_MIN_US and AVB_LOOP_PROF, and
 //     no counters, with the reason: the Cortex-A53's events and the user-space read need an arm64 kernel.
 
@@ -269,14 +265,6 @@ static void longest(void)
 	n = prof_format(&p, "listener", &r, b, sizeof b);
 	const char *end = "; prefetch in it 10.00 us, 256 lines, 99999999 cycles";
 	CHECK(n == strlen(b) && n < sizeof b - 1u && strcmp(b + n - strlen(end), end) == 0, "%zu: %s", n, b);
-	// and with diagnostics, what it did, 8 digits each
-	static const char *const COUNTS[PROF_COUNTS] = {"pdus", "writes", "frames"};
-	p.diag = true;
-	p.count_names = COUNTS;
-	r.count[0] = r.count[1] = r.count[2] = 99999999;
-	n = prof_format(&p, "listener", &r, b, sizeof b);
-	end = " cycles; pdus 99999999, writes 99999999, frames 99999999";
-	CHECK(n == strlen(b) && n < sizeof b - 1u && strcmp(b + n - strlen(end), end) == 0, "%zu: %s", n, b);
 }
 
 // the prefetch's part: due only with pf_min_us of the spin left, a skip counted; the next pass's record holds it
@@ -327,11 +315,11 @@ static void prefetch(void)
 	CHECK(prof_take(&p, &r) && r.pf == PROF_PF_OFF, "none");
 	prof_format(&p, "talker", &r, b, sizeof b);
 	CHECK(strstr(b, "prefetch") == NULL, "%s", b);
-	// the lines left out (pf_set.cut): counted only with diagnostics on (diag), with the prefetches that cut
+	// the lines left out (pf_set.cut): counted only with diagnostics on (pf_diag), with the prefetches that cut
 	prof_pf_begin(&p, &m);
 	prof_pf_end(&p, &m, 64, 9);
 	CHECK(atomic_load(&p.pf_cut) == 0u && atomic_load(&p.pf_cut_made) == 0u, "diagnostics off: no cut counted");
-	p.diag = true;
+	p.pf_diag = true;
 	prof_pf_begin(&p, &m);
 	prof_pf_end(&p, &m, 64, 9);
 	prof_pf_begin(&p, &m);
@@ -340,7 +328,7 @@ static void prefetch(void)
 	prof_pf_end(&p, &m, 64, 2);
 	CHECK(atomic_load(&p.pf_cut) == 11u && atomic_load(&p.pf_cut_made) == 2u && atomic_load(&p.pf_done) == 6u,
 	      "diagnostics on: 11 lines cut in 2 of the prefetches");
-	p.diag = false;
+	p.pf_diag = false;
 	// off (AVB_LOOP_PREFETCH=0): never due, nothing counted
 	p.pf_on = false;
 	CHECK(!prof_pf_due(&p, 100000) && !prof_pf_due(&p, 0) && atomic_load(&p.pf_skipped) == 1u &&
@@ -440,7 +428,7 @@ static void describe(void)
 	CHECK(n == strlen(b) && n < sizeof b - 1u && strstr(b, "; other syscalls 160000; file +0 lost 80000 (No space left on "
 							       "device)") != NULL, "%zu: %s", n, b);
 	// with diagnostics on, the same line, so the longest still fits; the cut is a line of its own
-	p.diag = true;
+	p.pf_diag = true;
 	s.pf_cut = 99999999999ull;
 	s.pf_cut_made = 80000;
 	size_t n2 = prof_summary(&p, "listener", &s, b, sizeof b);
@@ -450,7 +438,7 @@ static void describe(void)
 	s = (struct prof_sum){.pf_cut = 11, .pf_cut_made = 2};
 	prof_cut("talker", &s, b, sizeof b);
 	CHECK(strcmp(b, "talker prof: prefetch cut 11 lines in 2") == 0, "%s", b);
-	p.diag = false;
+	p.pf_diag = false;
 	// no counters, no prefetch: neither is mentioned
 	p.pf_on = false;
 	s = (struct prof_sum){.passes = 5};
@@ -489,14 +477,6 @@ static void file(void)
 	CHECK(prof_file_line(&f, "over") && slurp(path, b, sizeof b) == 5u && strcmp(b, "over\n") == 0, "a new file: %s", b);
 	CHECK(slurp(old, b, sizeof b) == 32u && strncmp(b, "first\n", 6) == 0, "the old one kept whole: %s", b);
 	CHECK(prof_file_line(&f, "a line of thirty characters...") && slurp(old, b, sizeof b) == 5u, "and again: %s", b);
-	prof_file_close(&f);
-	// a line longer than a slow pass's, as prof_stats makes them: whole, its newline after it
-	static char longer[PROF_STATS], back[PROF_STATS + 2u];
-	memset(longer, 'x', sizeof longer - 1u);
-	f.max = PROF_FILE_MAX;
-	unlink(path);
-	CHECK(prof_file_line(&f, longer) && slurp(path, back, sizeof back) == PROF_STATS &&
-	      strncmp(back, longer, PROF_STATS - 1u) == 0 && back[PROF_STATS - 1u] == '\n', "%zu bytes", strlen(back));
 	prof_file_close(&f);
 	prof_file_close(&f);
 	unlink(path);
@@ -609,7 +589,7 @@ static void open_here(void)
 			unsetenv("AVB_DIAGNOSTICS");
 		}
 		prof_open(&q);
-		CHECK(q.diag == (i == 0u), "AVB_DIAGNOSTICS %s: cut %s", diag[i] ? diag[i] : "unset",
+		CHECK(q.pf_diag == (i == 0u), "AVB_DIAGNOSTICS %s: cut %s", diag[i] ? diag[i] : "unset",
 		      i == 0u ? "counted" : "not counted");
 		prof_close(&q);
 	}
@@ -621,86 +601,6 @@ static void open_here(void)
 	prof_end(NULL);
 }
 
-// diagnostics (diag): every pass binned by its hist_phase's time and its total, what a pass did in its record and
-// line, and the 10 s line of the file (prof_stats); none of it without them
-static void diag(void)
-{
-	static struct loop_prof p;
-	static const char *const COUNTS[PROF_COUNTS] = {"pdus", "writes", "frames"};
-	setup(&p);
-	p.count_names = COUNTS;
-	p.hist_phase = 1;                                                       // "ring"
-	const uint32_t ph[PROF_PHASES] = {200, 2900, 2000, 2000, 2000, 6000};  // ring 14.5 us, 75.5 us: slow
-	prof_count(&p, 0, 3);
-	pass(&p, 1000, 5, 0, ph, 5, NULL, NULL);
-	struct prof_rec r;
-	CHECK(prof_take(&p, &r) && r.count[0] == 0u && atomic_load(&p.hist[0][14]) == 0u &&
-	      atomic_load(&p.hist[1][75]) == 0u, "off: nothing counted or binned");
-	char b[PROF_LINE];
-	prof_format(&p, "listener", &r, b, sizeof b);
-	CHECK(strstr(b, "pdus") == NULL, "%s", b);
-
-	p.diag = true;
-	prof_begin(&p);
-	CHECK(p.cnt[0] == 0u, "a pass starts with none");
-	prof_count(&p, 0, 3);
-	prof_count(&p, 1, 12);
-	prof_count(&p, 2, 70);
-	prof_count(&p, 2, 2);
-	prof_count(&p, PROF_COUNTS, 1);
-	prof_count(NULL, 0, 1);
-	pass(&p, 100000, 5, 0, ph, 5, NULL, NULL);
-	CHECK(prof_take(&p, &r) && r.count[0] == 3u && r.count[1] == 12u && r.count[2] == 72u, "the counts, recorded");
-	size_t n = prof_format(&p, "listener", &r, b, sizeof b);
-	const char *end = "; spin before 419.5 us: no counts; pdus 3, writes 12, frames 72";
-	CHECK(n > strlen(end) && strcmp(b + n - strlen(end), end) == 0, "%s", b);
-	CHECK(atomic_load(&p.hist[0][14]) == 1u && atomic_load(&p.hist[1][75]) == 1u, "binned: ring 14, total 75");
-	// a quick pass, late by 100 us, and one past the last bin; the ring phase of the first under a microsecond
-	const uint32_t quick[PROF_PHASES] = {200, 100, 2000, 0, 0, 0};          // 11.5 us, ring 0.5
-	prof_begin(&p);
-	pass(&p, 200000, 5, 100000, quick, 5, NULL, NULL);
-	const uint32_t huge[PROF_PHASES] = {200, 60000, 0, 0, 0, 0};            // 301 us, ring 300
-	prof_begin(&p);
-	pass(&p, 300000, 5, 0, huge, 5, NULL, NULL);
-	CHECK(atomic_load(&p.hist[0][0]) == 1u && atomic_load(&p.hist[1][111]) == 1u &&
-	      atomic_load(&p.hist[0][PROF_HIST - 1u]) == 1u && atomic_load(&p.hist[1][PROF_HIST - 1u]) == 1u,
-	      "the late counted in the total, the longest in the last bin");
-	CHECK(prof_take(&p, &r) && r.count[0] == 0u && prof_take(&p, &r), "each pass its own counts");
-	// no phase binned: the totals only
-	p.hist_phase = 0;
-	prof_begin(&p);
-	pass(&p, 400000, 5, 0, ph, 5, NULL, NULL);
-	CHECK(atomic_load(&p.hist[0][14]) == 1u && atomic_load(&p.hist[1][75]) == 2u, "hist_phase 0: none binned");
-	p.hist_phase = 1;
-
-	// the file's 10 s line
-	uint32_t h[2][PROF_HIST] = {{0}};
-	h[0][14] = 2;
-	h[0][15] = 1;
-	h[1][75] = 2;
-	h[1][PROF_HIST - 1u] = 1;
-	struct prof_sum s = {.passes = 80000};
-	static char st[PROF_STATS];
-	prof_stats(&p, "listener", &s, h, st, sizeof st);
-	CHECK(strcmp(st, "listener 10 s: 80000 passes; ring us 14:2 15:1; total us 75:2 255+:1") == 0, "%s", st);
-	p.hist_phase = 0;
-	prof_stats(&p, "talker", &s, h, st, sizeof st);
-	CHECK(strcmp(st, "talker 10 s: 80000 passes; total us 75:2 255+:1") == 0, "%s", st);
-	// the longest: every bin of both, 80000 passes in each: it fits whole
-	for (unsigned k = 0; k < 2u; ++k) {
-		for (unsigned i = 0; i < PROF_HIST; ++i) {
-			h[k][i] = 80000;
-		}
-	}
-	p.hist_phase = 1;
-	n = prof_stats(&p, "listener", &s, h, st, sizeof st);
-	CHECK(n == strlen(st) && n < sizeof st - 1u && strcmp(st + n - 11, " 255+:80000") == 0, "%zu: %.80s...", n, st);
-	// cut at a short buffer, and ended
-	char small[40];
-	n = prof_stats(&p, "listener", &s, h, small, sizeof small);
-	CHECK(n == strlen(small) && n == sizeof small - 1u, "%zu: %s", n, small);
-}
-
 int main(void)
 {
 	pmc();
@@ -710,7 +610,6 @@ int main(void)
 	longest();
 	prefetch();
 	wrap();
-	diag();
 	calls();
 	describe();
 	file();

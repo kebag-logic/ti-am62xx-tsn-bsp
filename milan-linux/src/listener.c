@@ -31,10 +31,6 @@
 // a pass's phases in milan-mediad -Z (loop_prof.h): the counter read, the RX flow's NAPI poll, the packet socket,
 // the AF_XDP ring's PDUs, the CRF input, the drain and interruption checks
 static const char *const LISTENER_PHASES[PROF_PHASES] = {"pmu", "poll", "recv", "ring", "crf", "drain"};
-// with diagnostics, what a pass did (prof_count): the AAF PDUs it dispatched, and the USB playout's writes and the
-// frames they wrote (the jack's are its own)
-enum { PASS_PDUS, PASS_WRITES, PASS_FRAMES };
-static const char *const LISTENER_COUNTS[PROF_COUNTS] = {"pdus", "writes", "frames"};
 
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
 #define REPORT_NS 50000000              // the report, every 50 ms
@@ -848,8 +844,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	int32_t samples[MAX_FRAMES * MAX_CHANNELS];
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
 	long w = playout_write_record(c->out, in->diag_path, f, in->routes, in->n_routes, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
-	prof_count(ls->pass, PASS_WRITES, 1);
-	prof_count(ls->pass, PASS_FRAMES, w > 0 ? (unsigned)w : 0u);
 	if (c->jack != NULL && in->n_jack > 0) {
 		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's.
 		// Each input commits on its own row there too
@@ -965,7 +959,6 @@ static void dispatch_kept(struct listener *ls, struct state *st, const uint8_t *
 		crf_rx_post_frame(ls->cfg.crf_others, frame, len, now);
 	struct aaf_pdu pdu;
 	if (aaf_parse(frame, len, &pdu)) {
-		prof_count(ls->pass, PASS_PDUS, 1);
 		uint64_t dest = frame_dest(frame);
 		for (unsigned i = 0; i < ls->cfg.n_streams; ++i) {
 			struct input *in = &st->in[i];
@@ -1130,8 +1123,6 @@ static void *listener_main(void *arg)
 	if (c->loop != NULL) {
 		atomic_store_explicit(&ls->filter->xs, xs, memory_order_release);
 		c->loop->prof.names = LISTENER_PHASES;
-		c->loop->prof.count_names = LISTENER_COUNTS;
-		c->loop->prof.hist_phase = 3;   // "ring": the AF_XDP ring's PDUs, #179's
 		loop_publish(c->loop, xs);
 	}
 	struct timespec tick;
@@ -1211,7 +1202,6 @@ static void *listener_main(void *arg)
 			// the pass's phases and counters in busy mode (loop_prof.h), LISTENER_PHASES: NULL otherwise, a no-op
 			struct loop_prof *pf = on ? &c->loop->prof : NULL;
 			prof_begin(pf);
-			ls->pass = pf;
 			int64_t late = work0 - ts_ns(&tick);    // after the tick
 			if (late > 10 * (int64_t)TICK_NS) {
 				media_tick_align(&tick, 0);
@@ -1253,7 +1243,6 @@ static void *listener_main(void *arg)
 				loop_work(c->loop, milan_mono_ns() - work0);
 			}
 			prof_end(pf);   // "drain"
-			ls->pass = NULL;
 			continue;
 		}
 

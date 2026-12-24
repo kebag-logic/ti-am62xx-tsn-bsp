@@ -17,7 +17,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 const char *const prof_ev_name[PROF_EV] = {"cycles", "inst", "L2D-refill", "ld-stall"};
@@ -216,7 +215,7 @@ void prof_open(struct loop_prof *p)
 	end = NULL;
 	us = e != NULL ? strtoul(e, &end, 10) : 0ul;
 	p->pf_min_us = e != NULL && *e != '\0' && end != NULL && *end == '\0' && us <= 1000ul ? (unsigned)us : PF_MIN_US;
-	p->diag = diagnostics_requested();
+	p->pf_diag = diagnostics_requested();
 	p->pf = PROF_PF_OFF;
 	p->over_ns[0] = (int64_t)p->slow_us * 1000;
 	p->over_ns[1] = 100000;
@@ -265,7 +264,6 @@ void prof_begin(struct loop_prof *p)
 	p->stamp[0] = prof_ticks();
 	p->np = 1;
 	p->gptp_ns = p->late_ns = 0;
-	memset(p->cnt, 0, sizeof p->cnt);
 }
 
 static void bump(_Atomic uint64_t *v, uint64_t by)
@@ -308,7 +306,7 @@ void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines, u
 	p->pf_lines = (uint16_t)(lines < UINT16_MAX ? lines : UINT16_MAX);
 	p->pf = PROF_PF_DONE;
 	bump(&p->pf_done, 1u);
-	if (p->diag && cut > 0u) {
+	if (p->pf_diag && cut > 0u) {
 		bump(&p->pf_cut, cut);
 		bump(&p->pf_cut_made, 1u);
 	}
@@ -325,40 +323,11 @@ void prof_end(struct loop_prof *p)
 	prof_account(p, t, c, ok);
 }
 
-// each phase's ticks of the pass that ended at t_end: from its start (the one before's end) to its mark, the pass's
-// end for the phase after the last mark, 0 for those after it
-static void phases(const struct loop_prof *p, uint64_t t_end, uint32_t *ph)
-{
-	uint64_t prev = p->t0;
-	unsigned np = p->np < PROF_PHASES ? p->np : PROF_PHASES - 1u;
-	for (unsigned i = 0; i < PROF_PHASES; ++i) {
-		uint64_t at = i < np ? p->stamp[i] : i == np ? t_end : prev;
-		ph[i] = ticks32(at - prev);
-		prev = at;
-	}
-}
-
-// diag: one pass more in the bin of ns (1 us bins, the last for PROF_HIST - 1 us and more)
-static void hist_add(_Atomic uint32_t *h, int64_t ns)
-{
-	uint64_t us = ns > 0 ? (uint64_t)ns / 1000u : 0u;
-	_Atomic uint32_t *b = &h[us < PROF_HIST - 1u ? us : PROF_HIST - 1u];
-	atomic_store_explicit(b, atomic_load_explicit(b, memory_order_relaxed) + 1u, memory_order_relaxed);
-}
-
 void prof_account(struct loop_prof *p, uint64_t t_end, const uint64_t *c, bool c_ok)
 {
 	int64_t late = p->late_ns > 0 ? p->late_ns : 0;
 	int64_t total = late + prof_ns(p, t_end - p->t0);
 	bump(&p->passes, 1u);
-	if (p->diag) {
-		hist_add(p->hist[1], total);
-		if (p->hist_phase > 0u && p->hist_phase < PROF_PHASES) {
-			uint32_t ph[PROF_PHASES];
-			phases(p, t_end, ph);
-			hist_add(p->hist[0], prof_ns(p, ph[p->hist_phase]));
-		}
-	}
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		if (total > p->over_ns[k]) {
 			bump(&p->over[k], 1u);
@@ -380,8 +349,13 @@ void prof_account(struct loop_prof *p, uint64_t t_end, const uint64_t *c, bool c
 			r->pass = atomic_load_explicit(&p->passes, memory_order_relaxed);
 			r->gptp_ns = p->gptp_ns;
 			r->late_ns = late;
-			phases(p, t_end, r->phase);
-			memcpy(r->count, p->cnt, sizeof r->count);
+			uint64_t prev = p->t0;
+			unsigned np = p->np < PROF_PHASES ? p->np : PROF_PHASES - 1u;
+			for (unsigned i = 0; i < PROF_PHASES; ++i) {
+				uint64_t at = i < np ? p->stamp[i] : i == np ? t_end : prev;
+				r->phase[i] = ticks32(at - prev);
+				prev = at;
+			}
 			r->spin_ticks = p->t_end != 0u ? ticks32(p->t0 - p->t_end) : 0u;
 			r->have = (uint8_t)((p->c0_ok && c_ok ? 1u : 0u) | (spin_ok ? 2u : 0u) |
 					    (p->pf == PROF_PF_DONE && p->pf_cycles_ok ? 4u : 0u));
@@ -478,11 +452,6 @@ size_t prof_format(const struct loop_prof *p, const char *loop, const struct pro
 	} else if (o < len && r->pf == PROF_PF_SKIPPED) {
 		o += (size_t)snprintf(buf + o, len - o, "; prefetch skipped (under %u us left)", p->pf_min_us);
 	}
-	// what it did, with diag (prof_count)
-	for (unsigned k = 0; p->diag && p->count_names != NULL && k < PROF_COUNTS && o < len; ++k) {
-		o += (size_t)snprintf(buf + o, len - o, "%s %s %" PRIu32, k == 0u ? ";" : ",", p->count_names[k],
-				      r->count[k]);
-	}
 	return o < len ? o : len - 1u;
 }
 
@@ -529,33 +498,6 @@ size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t le
 			    s->pf_cut_made), len);
 }
 
-// "; <name> us 14:2 15:1 255+:1": the bins that hold any
-static size_t bins(const char *name, const uint32_t *h, char *buf, size_t len)
-{
-	size_t o = cut(snprintf(buf, len, "; %s us", name), len);
-	for (unsigned b = 0; b < PROF_HIST; ++b) {
-		if (h[b] != 0u) {
-			o += cut(snprintf(buf + o, len - o, " %u%s:%" PRIu32, b, b == PROF_HIST - 1u ? "+" : "", h[b]),
-				 len - o);
-		}
-	}
-	return o;
-}
-
-size_t prof_stats(const struct loop_prof *p, const char *loop, const struct prof_sum *s, const uint32_t h[2][PROF_HIST],
-		  char *buf, size_t len)
-{
-	if (len == 0u) {
-		return 0;
-	}
-	size_t o = cut(snprintf(buf, len, "%s 10 s: %" PRIu64 " passes", loop, s->passes), len);
-	if (p->hist_phase > 0u && p->hist_phase < PROF_PHASES) {
-		o += bins(p->names != NULL ? p->names[p->hist_phase] : "phase", h[0], buf + o, len - o);
-	}
-	o += bins("total", h[1], buf + o, len - o);
-	return o;
-}
-
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len)
 {
 	if (len == 0u) {
@@ -587,9 +529,10 @@ void prof_file_close(struct prof_file *f)
 
 bool prof_file_line(struct prof_file *f, const char *line)
 {
-	// the line and its newline in one write, as O_APPEND appends it whole
-	struct iovec v[2] = {{(void *)line, strlen(line)}, {(void *)"\n", 1u}};
-	size_t n = v[0].iov_len + 1u;
+	char b[PROF_LINE + 1u];
+	size_t n = strnlen(line, PROF_LINE);
+	memcpy(b, line, n);
+	b[n++] = '\n';
 	if (f->fd >= 0 && f->size + n > f->max) {
 		char old[256];
 		prof_file_close(f);
@@ -608,7 +551,7 @@ bool prof_file_line(struct prof_file *f, const char *line)
 		}
 		f->size = (uint64_t)st.st_size;
 	}
-	ssize_t w = writev(f->fd, v, 2);
+	ssize_t w = write(f->fd, b, n);
 	f->size += w > 0 ? (uint64_t)w : 0u;
 	f->err = w == (ssize_t)n ? 0 : w < 0 ? errno : ENOSPC;
 	return f->err == 0;
