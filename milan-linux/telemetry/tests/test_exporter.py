@@ -610,6 +610,21 @@ class ExporterTest(unittest.TestCase):
                 self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), gone)
                 self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
 
+    def test_a_drain_is_looked_at_once_more_at_its_deadline(self):
+        """An answer whose next look would come after its deadline: the deadline looks once more and resets it only
+        if it is still owed. It once reset at once: a client that had taken it all since the last look, its write
+        side still open, was reset. Owed still, or reset by its client with bytes queued, are the controls."""
+        owed = "open/1000000000,open/1000000000"       # a queue that takes far past the deadline at the paced rate
+        for timeline, gone, reset in ((owed, 0, 0), (f"{owed},{owed}", 0, 1), (f"{owed},closed/4096,closed/4096", 1, 0)):
+            with self.subTest(timeline=timeline):
+                d = self.start(binary=SHORT, env={"TM_SOCKET_TIMELINE": timeline})
+                with socket.create_connection(("127.0.0.1", d.port), timeout=5) as s:
+                    s.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+                    self.assertEqual(read_to_end(s).split()[1], b"200")
+                    _, _, body = get(d.port)            # answered once the first drain has ended
+                self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), gone)
+                self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), reset)
+
     def test_short_sends_still_whole(self):
         """Short writes and EAGAIN, at any byte and at each part's boundary: every answer arrives whole."""
         for cut, again in (("1", "0"), ("23", "0"), ("iov", "3"), ("251", "4")):

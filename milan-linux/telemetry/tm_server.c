@@ -586,11 +586,13 @@ static bool waits_on_exporter(const struct conn *c)
 
 // Ends each connection whose time is up. During a CPU pause, those whose
 // deadline waits on the exporter are kept: their time moves by the pause.
+// A draining answer is looked at at its deadline too, even with its next
+// look later: a queue emptied since the last look is done, not reset.
 static void expire(int64_t now, bool paused)
 {
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
-		if (c->state == CONN_DRAINING && now >= c->check_ns) {
+		if (c->state == CONN_DRAINING && (now >= c->check_ns || now >= c->deadline_ns)) {
 			check_drain(c, now);
 		}
 		if (c->state == CONN_FREE || c->state == CONN_WAITING || now < c->deadline_ns) {
