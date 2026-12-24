@@ -4,6 +4,8 @@
 
 Two external trees hold the Buildroot logic that more than one BSP needs. They carry no product: no package list, board, key or version.
 
+Beside them, [`tools`](tools) holds the host tools more than one BSP runs, each on the BSP root it is given ([the shared host tools](../docs/developer/shared-tools.md)).
+
 | Tree | Name | Does |
 |---|---|---|
 | [`kl-common`](kl-common/external.mk) | `KL_COMMON` | loads first; checks the order and the BSP root; defines the logic, applies nothing |
