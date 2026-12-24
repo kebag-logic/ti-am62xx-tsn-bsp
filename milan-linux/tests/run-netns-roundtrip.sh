@@ -126,25 +126,17 @@ snap() { "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1"; date +%s.%N; }
 g() { sed -n "s/^$2=//p" "$1"; }
 rows() { for k in 0 1 2 3; do for f in frames_rx seq_mismatch late_timestamp jumps stream_interrupted underruns; do
 	printf '%s ' "$(g "$1" "$(key listener "$k" "$f")")"; done; done; }
-# the peer's loop at both ends of the window: SIGUSR1 logs its "loop:" line, as
-# every 10 s does, each line's minimum level being since the line before it; the
-# window's lines are those after the first count, up to the second. The mark
-# waits up to 5 s for the line (a loaded host logs it late), and is the count of
-# lines then: 0 if none came
-loop_count() { grep -c "loop: " "$TMP/mediad-b.log" || true; }
-loop_mark() {
-	n=$(loop_count); kill -USR1 "$MEDIAD_B"; i=0
-	while [ "$i" -lt 50 ] && [ "$(loop_count)" -le "$n" ]; do sleep 0.1; i=$((i + 1)); done
-	loop_count
-}
-loop_lines() { [ "$1" -ge 1 ] && [ "$2" -ge "$1" ] && grep "loop: " "$TMP/mediad-b.log" | sed -n "$1,$2p" || true; }
+# the peer's loop at both ends of the window: each mark is its SIGUSR1
+# report's own "loop:" line, 0 if it never came (tests/loop_mark.sh); the
+# window's lines are those after the first mark, up to the second
+. "$HERE/loop_mark.sh"
 # B's playout, which records into the loop
 snap_b() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; }
-loop_n0=$(loop_mark)
+loop_n0=$(loop_mark "$TMP/mediad-b.log" "$MEDIAD_B")
 snap_b "$TMP/dpb0"; t0=$(snap "$TMP/dp0"); sleep "$SECS"; t1=$(snap "$TMP/dp1"); snap_b "$TMP/dpb1"
-loop_n1=$(loop_mark)
-loop0=$(loop_lines "$loop_n0" "$loop_n0")
-loop_window=$(loop_lines "$((loop_n0 + 1))" "$loop_n1")
+loop_n1=$(loop_mark "$TMP/mediad-b.log" "$MEDIAD_B")
+loop0=$(loop_lines "$TMP/mediad-b.log" "$loop_n0" "$loop_n0")
+loop_window=$(loop_lines "$TMP/mediad-b.log" "$((loop_n0 + 1))" "$loop_n1")
 loop1=$(echo "$loop_window" | tail -1)
 s0=$(rows "$TMP/dp0"); c0=$(g "$TMP/dp0" crf_pdus)
 s1=$(rows "$TMP/dp1"); c1=$(g "$TMP/dp1" crf_pdus)
@@ -160,8 +152,8 @@ for k in 0 1 2 3; do
 done
 check "CRF input at 500 PDUs/s" "$(awk -v a="$c0" -v b="$c1" -v s="$SECS_MEASURED" 'BEGIN { r = (b - a) / s; exit !(r > 490 && r < 510) }'; echo $?)" \
 	"$((c1 - c0)) PDUs in $SECS_MEASURED s, locked $(fa crf_locked), grid breaks $(fa crf_grid_breaks)"
-check "the peer's loop reported at both ends of the window" "$([ "$loop_n0" -ge 1 ] && [ "$loop_n1" -gt "$loop_n0" ]; echo $?)" \
-	"loop lines $loop_n0 -> $loop_n1"
+check "the peer's loop reported at the window's start, on SIGUSR1" "$([ "$loop_n0" -ge 1 ]; echo $?)" "its line: $loop_n0"
+check "the peer's loop reported at the window's end, on SIGUSR1" "$([ "$loop_n1" -gt "$loop_n0" ]; echo $?)" "its line: $loop_n1"
 if [ "$MODE" = milan ]; then
 	silence() { echo "$1" | sed -n 's/.*| \([0-9]*\) frames of silence.*/\1/p'; }
 	least=$(echo "$loop_window" | sed -n 's/.*at least \([0-9]*\) since.*/\1/p' | sort -n | head -1)

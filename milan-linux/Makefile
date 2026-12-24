@@ -189,6 +189,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
 	$(O)/test_listener_rx
+	tests/test_loop_mark.sh
 	tests/run-netns.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-aecp.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 # a new entity model beside the previous one's journal: defaults, saved, the old file untouched,
