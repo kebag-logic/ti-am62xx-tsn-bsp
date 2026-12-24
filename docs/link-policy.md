@@ -191,6 +191,37 @@ Each is logged, rate limited, with the BMSR value, the number of frames and PHYS
 
 A rising `link_down_vetoed_rx` while streams run cleanly confirms that the link-down readings came from MDIO, not from the wire.
 
+## A link coming up
+
+A poll reads PHYSTS first, then BMCR and BMSR.
+
+phylib gives the MAC the mode of the poll that brings the link up, and no other until the link goes down.
+
+A link that comes up between those reads shows no link in PHYSTS. Its speed and duplex bits then read 10 Mb/s, half duplex (SNLS484J table 8-16).
+
+The MAC would then stay at 10 half while the PHY runs at 100 or 1000 full.
+
+No fault is needed: a cable plugged in, or a partner's port brought up.
+
+So at the poll that brings a polled, autonegotiated link up, the driver checks that PHYSTS value (ethcap patch 0056):
+
+- It shows the link up and the mode resolved: the MAC gets that mode. This is the usual case, with no extra read.
+- Otherwise PHYSTS is read once more, and the mode taken from that value if it shows the link up and resolved.
+- If neither does, the link stays down for this poll. The next poll, a second later, reads it again.
+- A failed first PHYSTS read is an error, as before. A failed second read only holds the link down.
+
+A value counts only if read, not 0xffff, not the reserved speed code 11, with the link and resolved bits set.
+
+0048 to 0050 and the INT pin use the same test.
+
+The check also holds down two link-ups 4.0.4 makes with the wire down: a missed BMSR read (0xffff) while the link is down. PHYSTS shows no link there.
+
+### Reading `link_up_physts_again` and `link_up_held`
+
+`ethtool --phy-statistics eth0` shows `link_up_physts_again`: the link-ups whose first PHYSTS value did not show the link resolved. `link_up_held` counts those held down for a poll.
+
+Both stay still on a steady link, and rise at most once per link-up. Each `link_up_held` delays that link-up by a second.
+
 ## MDIO timing at the pins
 
 On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.
@@ -489,7 +520,9 @@ So at each full poll with the link up before and after, the driver compares PHYS
 - 0048 to 0050 decide as without the pin: 0049 can take the link down on a latched BMSR and one PHYSTS read.
 - phylib's speed and duplex stay the MAC's while the link stays up.
 
-This check runs at every full poll, armed or not. It also covers a link that comes up between a poll's PHYSTS and BMCR reads.
+This check runs at every full poll, armed or not.
+
+A link that comes up between a poll's PHYSTS and BMCR reads is checked at that poll, pin or not: see [A link coming up](#a-link-coming-up).
 
 A diagnostic read of ISR (register 0x13), with `milan-phyreg` for one, takes the PHY's events.
 

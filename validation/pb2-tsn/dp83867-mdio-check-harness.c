@@ -1063,7 +1063,7 @@ static int setup_pending(void) { return 0; }
 static void step(const char *label)
 {
 	poll_once();
-	u64 st[22] = {0};
+	u64 st[24] = {0};
 	int n_reads = 0;
 	unsigned pending = 0;
 
@@ -1083,7 +1083,7 @@ static void step(const char *label)
 	       "|full_runs=%llu|arm_failures=%llu|isr_invalid=%llu|mismatch=%llu|next_ms=%lu|unfired=%llu|unread=%llu"
 	       "|micr=%d|cfg3=%d|pin_low=%d|wedge_polls=%d|setup_pending=%d|pdown=%d|run=%u|n_reads=%d|pending=%u"
 	       "|odd_writes=%llu|bmcr_writes=%llu|reset_ok=%llu|reset_bad=%llu|init_bmcr=%llu|i1_bad=%llu|aneg=%d"
-	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|log=%s\n",
+	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|wire_speed=%d|wire_duplex=%d|log=%s\n",
 	       VARIANT, mode, scenario, tag,
 	       label,
 	       phy.link, downs, ups, carrier,
@@ -1096,12 +1096,14 @@ static void step(const char *label)
 	       next_interval * 1000 / HZ, unfired, unread,
 	       reg_micr, reg_cfg3 & CFG3_WRITABLE, pin_low(), wedge_polls(), setup_pending(), pdown, full_run(), n_reads,
 	       pending, odd_writes, bmcr_writes, reset_ok, reset_bad, init_bmcr, i1_bad, phy.autoneg,
-	       reset_lost, errors, pin_was_low, skip_bad, last_log);
+	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], wire_speed, wire_duplex, last_log);
 }
 
 #define SAME(name) scenario = name, tag = "same"
 #define REPAIRED(name) scenario = name, tag = "repaired"
 #define NEW_MODE(name) scenario = name, tag = "new mode"
+// 4.0.4 gives the MAC a link the wire does not have, or another mode, at a link-up poll (0056)
+#define LINK_UP(name) scenario = name, tag = "link-up"
 #define DEBOUNCED(name) scenario = name, tag = "debounced"
 #define VETOED(name) scenario = name, tag = "vetoed"
 #define RESET(name) scenario = name, tag = "reset"
@@ -1210,7 +1212,7 @@ static void scenarios(void)
 	SAME("link trains at the BMCR read, BMCR 0xffff");
 	down_poll(); wire_at(MII_BMCR, 1, true, SPEED_1000); inject(MII_BMCR, 1, 0xffff); step("poll"); step("next poll");
 	step("second poll");
-	SAME("link trains at the BMCR read, BMCR valid");
+	LINK_UP("link trains at the BMCR read, BMCR valid");
 	down_poll(); wire_at(MII_BMCR, 1, true, SPEED_1000); step("poll"); step("next poll");
 
 	// ---- BMCR values 0048 does not read again
@@ -1236,9 +1238,9 @@ static void scenarios(void)
 	up(); wire(false, SPEED_1000); inject(MII_BMSR, 1, 0xffff); step("poll"); step("next poll");
 	SAME("link fails, the polled BMSR read missed, latch consumed");
 	up(); wire(false, SPEED_1000); inject_consumed(MII_BMSR, 1); step("poll"); step("next poll");
-	SAME("link down, first of the two BMSR reads missed");
+	LINK_UP("link down, first of the two BMSR reads missed");
 	down_poll(); inject(MII_BMSR, 1, 0xffff); step("poll"); step("next poll");
-	SAME("link down, second of the two BMSR reads missed");
+	LINK_UP("link down, second of the two BMSR reads missed");
 	down_poll(); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
 	DEBOUNCED("drop over by the poll, same speed");
 	up(); wire_r(false, SPEED_1000); wire_r(true, SPEED_1000); step("poll"); step("next poll");
@@ -1246,7 +1248,7 @@ static void scenarios(void)
 	up(); wire(false, SPEED_1000); wire(true, SPEED_100); step("poll"); step("next poll");
 	SAME("PHYSTS 0xffff on a steady link");
 	up(); inject(PHYSTS, 1, 0xffff); step("poll");
-	SAME("back at 100, PHYSTS 0xffff");
+	LINK_UP("back at 100, PHYSTS 0xffff");
 	down_poll(); wire(true, SPEED_100); inject(PHYSTS, 1, 0xffff); step("poll"); step("next poll");
 	static const struct { int reg; const char *name; } errs[] = {
 		{PHYSTS, "PHYSTS -EIO"}, {MII_BMCR, "BMCR -EIO"}, {MII_BMSR, "BMSR -EIO"},
@@ -1909,6 +1911,12 @@ static void pin_scenarios(void)
 	PIN("M37 link up at 100, PHYSTS 0xffff at the link-up poll, from no link");
 	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
 	wire(true, SPEED_100); inject_full(PHYSTS, 1, 0xffff);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	// the same race, PHYSTS read again at the link-up poll 0x0402 (link, not resolved, 10 half): held down there
+	PIN("M37 link up at 100 after the PHYSTS read of a poll, read again unresolved, from no link");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	wire_at_full(MII_BMCR, 1, true, SPEED_100); inject_full(PHYSTS, 2, 0x0402);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
 }

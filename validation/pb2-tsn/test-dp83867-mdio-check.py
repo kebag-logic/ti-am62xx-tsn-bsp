@@ -60,6 +60,12 @@ read again, checked against that PHYSTS. Checks:
   is reported within a tick and 0050's wait; a MAC mode the PHY left is found by two PHYSTS samples that agree (M30,
   M36, M37); a failed arm's clean-up is read back, and what it could not confirm is named (M12, M13, M38); the
   driver's probe takes the pin in one combination only (P1). Each of the mutants X1 to X25 fails its named case.
+- 0056, at a poll that brings a polled, autonegotiated link up: a PHYSTS value that does not show the link up and
+  resolved is read again, and the mode taken from the second; if that does not show it either, the link is held
+  down for the poll. In the scenarios tagged "link-up", where 4.0.4 leaves the MAC off the wire's link or mode (a
+  link up between the PHYSTS and BMCR reads, a missed BMSR read with the link down, PHYSTS 0xffff), the patched
+  driver differs from 4.0.4 only to reach the wire's; M1 holds for every other scenario. M37 shows the race with
+  and without the pin, and fails on the driver without 0056, as do the mutants X26 and X27.
 
 Fixtures are retained in WORKDIR.
 """
@@ -79,8 +85,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055')]
-assert all(len(p) == 1 for p in patches), f'one 0048, 0049, 0050, 0052, 0053 and 0055 patch expected, found {patches}'
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056')]
+assert all(len(p) == 1 for p in patches), \
+    f'one 0048, 0049, 0050, 0052, 0053, 0055 and 0056 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -124,8 +131,9 @@ partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
-drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
-assert 'dp83867_int_poll_read_status' not in drv_0053
+drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+assert 'dp83867_link_up_mode' in drv and 'dp83867_link_up_mode' not in drv_0055, 'the tree has no 0056'
+assert 'dp83867_int_poll_read_status' in drv_0055 and 'dp83867_int_poll_read_status' not in drv_0053
 assert 'dp83867_mdio_wedge' in drv_0053 and 'dp83867_mdio_wedge' not in drv_0052, 'the tree has no 0053'
 assert 'dp83867_mdio_check' in drv_0052 and 'dp83867_mdio_check' not in drv_0050, 'the tree has no 0052'
 assert 'dp83867_rx_veto' in drv_0050 and 'dp83867_rx_veto' not in drv_0049, 'the tree has no 0050'
@@ -157,7 +165,7 @@ assert added == ['static int dp83867_genphy_read_status(struct phy_device *phyde
                  '\terr = dp83867_update_link(phydev, physts);'], added
 (work / 'read_status.diff').write_text('\n'.join(diff) + '\n')
 head = 'static int dp83867_read_status(struct phy_device *phydev)\n{'
-removed, added, diff = changes(body(drv_before, head), body(drv, head))
+removed, added, diff = changes(body(drv_before, head), body(drv_0055, head))
 assert removed == ['\tint ret;', '\tret = genphy_read_status(phydev);'], removed
 assert added == ['\tstruct dp83867_private *dp83867 = phydev->priv;', '\tint ret, id;',
                  '\tdp83867->physts = status;', '\tret = phy_polling_mode(phydev) ?',
@@ -171,6 +179,25 @@ print('PASS dp83867: dp83867_update_link and dp83867_genphy_read_status are phyl
       'lines and PHYSTS; read_status is the one without the patches but for the call, the speed kept at a link up, '
       'the MDIO check with the wedge reset, and the PHYSTS value kept for 0055')
 
+# 0056: read_status checks a link coming up; 0048's and 0050's PHYSTS checks take 0055's decoder
+removed, added, diff = changes(body(drv_0055, head), body(drv, head))
+assert removed == ['\tint ret, id;'], removed
+assert added == ['\tint ret, id, old_link = phydev->link;', '',
+                 '\tif (phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE &&',
+                 '\t    phydev->link && !old_link) {', '\t\tstatus = dp83867_link_up_mode(phydev, status);',
+                 '\t\tdp83867->physts = status;', '\t}'], added
+(work / 'read_status-0056.diff').write_text('\n'.join(diff) + '\n')
+removed, added, _ = changes(body(drv_0055, 'static bool dp83867_mode_changed('),
+                            body(drv, 'static bool dp83867_mode_changed('))
+assert added == ['\treturn dp83867_physts_up(physts, &speed, &duplex) &&',
+                 '\t       (speed != dp83867->link_up_speed ||', '\t\tduplex != dp83867->link_up_duplex);'], added
+removed, added, _ = changes(body(drv_0055, 'static bool dp83867_rx_veto('), body(drv, 'static bool dp83867_rx_veto('))
+assert added == ['\tint now, speed, duplex;', '\tif (!frames || !dp83867_physts_up(now, &speed, &duplex) ||',
+                 '\t    speed != dp83867->link_up_speed ||', '\t    duplex != dp83867->link_up_duplex)'], added
+assert body(drv, 'static bool dp83867_physts_up(') == body(drv_0055, 'static bool dp83867_physts_up(')
+print('PASS dp83867: 0056 adds to read_status only the check of a polled link coming up (dp83867_link_up_mode); '
+      '0048\'s and 0050\'s PHYSTS checks use 0055\'s decoder, moved before them unchanged')
+
 i = drv.index('static struct phy_driver dp83867_driver[] = {')
 table = drv[i:drv.index('\n};\n', i)]
 for op, fn in (('read_status', 'int_poll_read_status'), ('get_next_update_time', 'get_next_update_time'),
@@ -181,7 +208,7 @@ stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debo
          'mdio_check_reads', 'mdio_check_bit_late', 'mdio_check_bit_early', 'mdio_check_no_answer', 'mdio_check_other',
          'mdio_read_ns_min', 'mdio_read_ns_max', 'mdio_wedge_resets', 'int_poll_state', 'int_polls_skipped',
          'int_polls_event', 'int_polls_safety', 'int_polls_unconfirmed', 'int_missed_changes', 'int_full_runs',
-         'int_arm_failures', 'int_isr_invalid', 'int_mode_mismatch']
+         'int_arm_failures', 'int_isr_invalid', 'int_mode_mismatch', 'link_up_physts_again', 'link_up_held']
 assert re.findall(r'"(\w+)"', names) == stats, names
 print(f'PASS dp83867: {", ".join(stats)} in the PHY statistics')
 
@@ -197,16 +224,17 @@ for head in ('int genphy_read_master_slave(struct phy_device *phydev)\n{',
 own_heads = ('static bool dp83867_int_output_polled(', 'static int dp83867_int_output_set(',
              'static int dp83867_int_output_powerup(',
              'static int dp83867_ack_interrupt(', 'static int dp83867_config_intr(',
-             'static int dp83867_bmcr_reread(', 'static bool dp83867_mode_changed(',
+             'static int dp83867_bmcr_reread(', 'static bool dp83867_physts_up(', 'static bool dp83867_mode_changed(',
              'static int dp83867_bmcr_repaired(', 'static bool dp83867_mac_rx_frames(', 'static bool dp83867_rx_veto(',
              'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static bool dp83867_id_answers(', 'static bool dp83867_bit_slip(',
              'static void dp83867_mdio_check(', 'static int dp83867_mdio_check(',
-             'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(', 'static int dp83867_read_status(struct phy_device *phydev)\n{',
+             'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(', 'static int dp83867_link_up_mode(',
+             'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static bool dp83867_int_poll_gated(', 'static u64 dp83867_int_poll_state(',
              'static const char *dp83867_int_poll_release(', 'static int dp83867_int_poll_probe(',
              'static void dp83867_int_poll_arm(', 'static enum dp83867_int_poll dp83867_int_poll_kind(',
-             'static bool dp83867_physts_up(', 'static u64 dp83867_int_poll_faults(',
+             'static u64 dp83867_int_poll_faults(',
              'static bool dp83867_physts_again(', 'static int dp83867_int_poll_read_status(',
              'static unsigned int dp83867_get_next_update_time(', 'static void dp83867_get_stats(',
              'static int dp83867_resume(')
@@ -294,6 +322,12 @@ def outcome(poll):
     return {k: poll[k] for k in OUTCOME}
 
 
+def at_wire(poll):
+    """After the poll the MAC has the wire's link, and with it up, the wire's speed and duplex."""
+    return poll['carrier'] == poll['wire'] and (
+        poll['carrier'] == '0' or (poll['mac'], poll['mac_duplex']) == (poll['wire_speed'], poll['wire_duplex']))
+
+
 FIXED = {'repaired': 'repaired', 'debounced': 'debounced', 'vetoed': 'vetoed'}    # tag: its counter
 
 
@@ -309,8 +343,12 @@ def compare(before, fixed):
             bad.append(f'{scenario}: {len(polls)} polls, {len(ref)} without the patches')
             continue
         latch_read = False
+        # "link-up" (0056): a poll may differ from 4.0.4's only once 4.0.4 has left the MAC off the wire's link or
+        # mode, at that poll or before, and only to the wire's
+        wrong_before = False
         for (step, got), (_, want) in zip(polls, ref):
-            if outcome(got) != outcome(want):
+            wrong_before = wrong_before or not at_wire(want)
+            if outcome(got) != outcome(want) and not (tag == 'link-up' and wrong_before and at_wire(got)):
                 bad.append(f'{scenario} / {step}: {outcome(got)}, want {outcome(want)}')
             # a BMSR read after a second BMCR read reads the latch, so the next poll may read it once, not twice
             extra = {k: int(got[k]) - int(want[k]) for k in READS if got[k] != want[k]}
@@ -322,6 +360,10 @@ def compare(before, fixed):
             for t, counter in FIXED.items():
                 if tag != t and got[counter] != '0':
                     bad.append(f'{scenario} / {step}: counted as {counter}')
+        if tag == 'link-up' and (not wrong_before or not at_wire(polls[-1][1]) or
+                                 all(outcome(a) == outcome(b) for (_, a), (_, b) in zip(polls, ref))):
+            bad.append(f'{scenario}: 4.0.4 at the wire\'s link and mode throughout, or the patches not at the end: '
+                       'not a link-up case')
         if tag in FIXED:
             if polls[-1][1][FIXED[tag]] == '0':
                 bad.append(f'{scenario}: not counted as {FIXED[tag]}')
@@ -357,7 +399,12 @@ if bad:
 n = sum(len(p) for (m, _), (t, p) in fixed.items() if m == 'faults' and t != 'reset')
 print(f'PASS dp83867: {len(rows)} scenarios, {n} polls: as without the patches at every poll, except the '
       + ', '.join(f'{sum(r.startswith(t) for r in rows)} {t}' for t in FIXED)
-      + ' ones, which are as without the missed BMCR read or the link-down BMSR reading')
+      + ' ones, which are as without the missed BMCR read or the link-down BMSR reading, and the '
+      + f'{sum(r.startswith("link-up") for r in rows)} link-up ones (0056), where 4.0.4 leaves the MAC off the wire\'s '
+      'link or mode and the patches differ only to reach it')
+assert sorted(sc for (m, sc), (tag, _) in fixed.items() if m == 'faults' and tag == 'link-up') == [
+    'back at 100, PHYSTS 0xffff', 'link down, first of the two BMSR reads missed',
+    'link down, second of the two BMSR reads missed', 'link trains at the BMCR read, BMCR valid']
 
 def waits(runs, keep=lambda mode, scenario: True):
     return {int(p['wait']) for (m, sc), (_, ps) in runs.items() if keep(m, sc) for _, p in ps}
@@ -470,10 +517,11 @@ print('PASS dp83867: 0048 without the PHYSTS check fails these checks at "back a
 for name, old, new, scenario in (
         ('without-duplex-check', 'duplex != dp83867->link_up_duplex', '((void)duplex, 0)',
          'back at 100 half duplex, BMSR read between polls, BMCR 0xffff'),
-        ('without-resolved-check', '\t    !(physts & DP83867_PHYSTS_RESOLVED) ||\n', '',
-         'BMCR 0xffff, PHYSTS unresolved with 100 Mb/s speed bits')):
-    # in 0048's function: 0055's reconcile has lines of the same text
-    fn = body(drv, 'static bool dp83867_mode_changed(')
+        ('without-resolved-check', '\t    !(physts & DP83867_PHYSTS_LINK) ||\n\t    !(physts & DP83867_PHYSTS_RESOLVED))\n',
+         '\t    !(physts & DP83867_PHYSTS_LINK))\n', 'BMCR 0xffff, PHYSTS unresolved with 100 Mb/s speed bits')):
+    # the duplex in 0048's function, the resolved bit in the decoder it shares with 0050, 0055 and 0056
+    fn = body(drv, 'static bool dp83867_mode_changed(' if name == 'without-duplex-check' else
+              'static bool dp83867_physts_up(')
     assert fn.count(old) == 1 and drv.count(fn) == 1, old
     neg, _ = run(name, drv.replace(fn, fn.replace(old, new)), False)
     bad, _ = compare(before, neg)
@@ -497,11 +545,13 @@ def without(text, line, instead):
 back = 'streams, BMSR 0x7969, back at 100 in the wait, BMSR read meanwhile'
 for name, line, instead, fails in (
         ('without-fresh-physts', '\t*physts = now;\n', '', back),
-        ('without-veto-mode-check', '\t    dp83867_mode_changed(phydev, now))\n', '\t    false)\n', back),
-        ('without-frame-count-check', '\tif (!frames || !(now & DP83867_PHYSTS_LINK) ||\n',
-         '\tif (!(now & DP83867_PHYSTS_LINK) ||\n',
+        ('without-veto-mode-check', '\t    speed != dp83867->link_up_speed ||\n\t    duplex != dp83867->link_up_duplex)\n',
+         '\t    false)\n', back),
+        ('without-frame-count-check', '\tif (!frames || !dp83867_physts_up(now, &speed, &duplex) ||\n',
+         '\tif (!dp83867_physts_up(now, &speed, &duplex) ||\n',
          'streams, link fails, PHYSTS read again 0xaf02 (as before the loss)'),
-        ('without-physts-link-check', '\tif (!frames || !(now & DP83867_PHYSTS_LINK) ||\n', '\tif (!frames ||\n',
+        ('without-physts-link-check', '\tif (!frames || !dp83867_physts_up(now, &speed, &duplex) ||\n',
+         '\tif (!frames || !dp83867_physts_up(now | DP83867_PHYSTS_LINK, &speed, &duplex) ||\n',
          'streams, BMSR 0x7969, PHYSTS read again 0xa802 (resolved, link down)')):
     neg, _ = run(name, without(drv, line, instead), False)
     bad, _ = compare(before, neg)
@@ -712,7 +762,7 @@ for head in ('static int dp83867_update_link(', 'static int dp83867_genphy_read_
              'static int dp83867_bmsr_confirm(', 'static int dp83867_mdio_check(', 'static void dp83867_wedge_setup(',
              'static void dp83867_mdio_wedge(', 'static int dp83867_int_output_set(',
              'static int dp83867_int_output_powerup('):
-    assert body(drv, head) == body(drv_0053, head), f'0055 changes {head}'
+    assert body(drv_0055, head) == body(drv_0053, head), f'0055 changes {head}'
 added = [line[1:] for line in patches[5].read_text().splitlines() if line.startswith('+') and not line.startswith('+++')]
 code = [line for line in added if not line.lstrip().startswith(('/*', '*', '//'))]
 for name in ('phy_modify', 'phy_set_bits', 'phy_clear_bits', 'dp83867_int_output_powerup', 'MII_BMCR'):
@@ -728,12 +778,21 @@ print('PASS dp83867: int_poll is 0444 (read at boot); the pin taken in one place
       'reset has cleared MICR already); 0055 writes MICR and CFG3 constants only, and has no BMCR access '
       f'({len(writes)} write lines)')
 
-# M1: no pin (the SK, or the cap without the property): every line of every scenario as with 4.0.4's driver
+# M1: no pin (the SK, or the cap without the property): every line of every scenario as with 4.0.4's driver, but
+# those of the link-up scenarios, 0056's, checked against the wire above
+LINK_UP = {sc for (m, sc), (tag, _) in fixed.items() if tag == 'link-up'}
+
+
+def m1_lines(name):
+    return [line for line in trace(name, {'faults', 'clean'}) if line.split('|')[3] not in LINK_UP]
+
+
 run('without-0055', drv_0053, False)
-assert trace('without-0055', {'faults', 'clean'}) == trace('patched', {'faults', 'clean'})
-n = len(trace('patched', {'faults', 'clean'}))
+assert m1_lines('without-0055') == m1_lines('patched')
+n, n_up = len(m1_lines('patched')), len(trace('patched', {'faults', 'clean'})) - len(m1_lines('patched'))
 print(f'PASS dp83867: M1 without the pin, all {n} polls of modes faults and clean are those of the driver without '
-      '0055, reads, writes, statistics and the time of each poll included')
+      f'0055 and 0056, reads, writes, statistics and the time of each poll included, but the {n_up} of the '
+      f'{len(LINK_UP)} link-up scenarios (0056)')
 
 STATES = re.findall(r'^\s*(PHY_\w+)', block(phy_h, 'enum phy_state {'), re.M)
 RUNNING = STATES.index('PHY_RUNNING')
@@ -812,18 +871,19 @@ def i1(pin):
     late = [sc for (m, sc), (_, ps) in pin.runs.items() if m == 'pin' and (ps[-1][1]['unfired'] != '0' or (
         sc[0] == 'M' and sc[1].isdigit() and (ps[-1][1]['unread'] != '0' or ps[-1][1]['pending'] != '0')))]
     assert not late, late
-    # a poll that gives the MAC a link while the wire is down: with the pin, only where 4.0.4 has one too (a
-    # missed BMSR read), the scenarios above against mode faults, the M ones against mode no pin
-    def false_ups(mode):
-        return {sc for (m, sc), (_, ps) in pin.runs.items() if m == mode
+    # a poll that gives the MAC a link while the wire is down: none in any mode, pin or not (4.0.4 has two, a
+    # missed BMSR read with the link down; 0056 holds them down)
+    def false_ups(runs, mode):
+        return {sc for (m, sc), (_, ps) in runs.items() if m == mode
                 for (_, a), (_, p) in zip(ps, ps[1:]) if int(p['ups']) > int(a['ups']) and p['wire'] == '0'}
-    extra = false_ups('pin') - false_ups('faults') - false_ups('no pin')
-    assert not extra, extra
+    old = false_ups(before, 'faults')
+    assert len(old) == 2, old
+    assert not any(false_ups(pin.runs, m) for m in ('faults', 'clean', 'no pin', 'pin', 'pin off')), \
+        {m: false_ups(pin.runs, m) for m in ('faults', 'clean', 'no pin', 'pin', 'pin off')}
     return (f'I1 held at {checked} polls with no MDIO access (link, speed and duplex the wire\'s); a poll reads '
             'nothing exactly when its skip condition holds as it begins (all polls with the pin); every planned '
             'link change, and every replaced read of the M scenarios, read by its poll; no poll gives the MAC a '
-            f'link while the wire is down but where 4.0.4 does ({len(false_ups("pin"))} scenarios, a missed BMSR '
-            'read)')
+            f'link while the wire is down, in any mode (4.0.4 does in {len(old)} scenarios, a missed BMSR read)')
 
 
 @case
@@ -1402,27 +1462,29 @@ def m36(pin):
 
 @case
 def m37(pin):
-    """M37 from no link, the MAC given a mode the PHY is not at: down at the next poll, up at the PHY's"""
-    for name, speed in (('M37 link up at 100 after the PHYSTS read of a poll, from no link', 100),
-                        ('M37 link up at 1000 after the PHYSTS read of a poll, from no link', 1000),
-                        ('M37 link up at 100, PHYSTS 0xffff at the link-up poll, from no link', 100)):
-        polls = pin.polls(name)
-        up = [i for i, (_, p) in enumerate(polls) if p['ups'] == 1][0]
-        wrong = polls[up][1]
-        assert (wrong['mac'], wrong['mac_duplex']) != (speed, 1), (name, wrong)
-        nxt = polls[up + 1][1]
-        assert nxt['n_reads'] and nxt['mismatch'] == 1 and nxt['downs'] == 2, (name, nxt)
-        right = [p for _, p in polls if p['carrier'] and (p['mac'], p['mac_duplex']) == (speed, 1)][0]
-        assert right['t_ms'] - wrong['t_ms'] <= 250 + 1000, (name, right['t_ms'] - wrong['t_ms'])
-        end = polls[-1][1]
-        assert (end['t_ms'], end['carrier'], end['mac'], end['mac_duplex'], end['downs'], end['ups']) == \
-            (180000, 1, speed, 1, 2, 2), (name, end)
-    nopin = pin.polls('M37 link up at 100 after the PHYSTS read of a poll, from no link', 'no pin')[-1][1]
-    assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex']) == (1, 10, 0), nopin
-    return ('M37 the link up between the PHYSTS and BMCR reads of a poll (the MAC given 10 half), or a link-up poll '
-            'whose PHYSTS reads 0xffff (the MAC given 1000 full): the next poll is full, takes the link down, and the '
-            'one after brings it up at the PHY\'s mode, 1.25 s at most; held to 180 s. Without the pin the MAC '
-            'stays at 10 half: the issue 4.0.4 has')
+    """M37 a link coming up between a poll's PHYSTS and BMCR reads: the MAC given the PHY's mode, pin or no pin"""
+    race = 'M37 link up at %d after the PHYSTS read of a poll%s, from no link'
+    for name, speed, held in ((race % (100, ''), 100, 0), (race % (1000, ''), 1000, 0),
+                              ('M37 link up at 100, PHYSTS 0xffff at the link-up poll, from no link', 100, 0),
+                              (race % (100, ', read again unresolved'), 100, 1)):
+        for mode in ('pin', 'no pin'):
+            polls = pin.polls(name, mode)
+            up = [i for i, (_, p) in enumerate(polls) if p['ups'] == 1][0]
+            at = polls[up][1]
+            assert (at['mac'], at['mac_duplex'], at['up_again'], at['up_held']) == (speed, 1, 1, held), \
+                (name, mode, at)
+            if held:
+                hold = polls[up - 1][1]
+                assert (hold['link'], hold['carrier'], hold['up_held']) == (0, 0, 1), (name, mode, hold)
+                assert at['t_ms'] - hold['t_ms'] == 1000, (name, mode, at['t_ms'] - hold['t_ms'])
+            end = polls[-1][1]
+            assert (end['t_ms'], end['carrier'], end['mac'], end['mac_duplex'], end['downs'], end['ups'],
+                    end['mismatch'], end['up_again'], end['up_held']) == \
+                (180000, 1, speed, 1, 1, 1, 0, 1, held), (name, mode, end)
+    return ('M37 a link up between the PHYSTS and BMCR reads of a poll (PHYSTS with no link: 10 half), or a link-up '
+            'poll whose PHYSTS reads 0xffff (1000 full): PHYSTS read again, the MAC given the PHY\'s mode at that '
+            'poll, with and without the pin; read again unresolved, the link held down for that poll and up at the '
+            'PHY\'s mode at the next, a second later; no down, held to 180 s')
 
 
 def pin_checks(runs, run_name):
@@ -1445,8 +1507,18 @@ for label, (ok, line) in results.items():
 if not all(ok for ok, _ in results.values()):
     sys.exit('FAIL dp83867: 0055, as above')
 
+# the driver without 0056 fails M37 (4.0.4's issue without the pin, 0055's down and up with it) and I1 (4.0.4's
+# false link-ups), and no other case
+runs_0055, _ = run('without-0056', drv_0055, False)
+no_0056 = {label for label, (ok, _) in pin_checks(runs_0055, 'without-0056').items() if not ok}
+assert no_0056 == {'M37', 'I1'}, no_0056
+nopin = runs_0055[('no pin', 'M37 link up at 100 after the PHYSTS read of a poll, from no link')][1][-1][1]
+assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex']) == ('1', '10', '0'), nopin
+print('PASS dp83867: the driver without 0056 fails M37 and I1 only: without the pin the MAC keeps 10 half to 180 s, '
+      'and a missed BMSR read brings a link that is down up')
 
-# X1 to X25: a driver without one of 0055's rules fails the named cases
+
+# X1 to X25 (0055) and X26, X27 (0056): a driver without one of the rules fails the named cases
 def failing(name, text):
     """The cases this driver fails: the harness, M1, or the labels of pin_checks."""
     try:
@@ -1454,7 +1526,7 @@ def failing(name, text):
     except subprocess.CalledProcessError:
         return {'the harness'}
     failed = {label for label, (ok, _) in pin_checks(runs, name).items() if not ok}
-    if trace(name, {'faults', 'clean'}) != trace('without-0055', {'faults', 'clean'}):
+    if m1_lines(name) != m1_lines('without-0055'):
         failed.add('M1')
     return failed
 
@@ -1525,6 +1597,11 @@ MUTANTS = (
        '\tif (time_before(jiffies, dp83867->int_next_full + HZ))\n\t\treturn DP83867_INT_POLL_SKIP;\n')]),
     ('X25', 'the arm writes another register', ('M33',),
      [('\twhy = "ISR not read";\n', '\tphy_write(phydev, MII_CTRL1000, 0x1e00);\n\twhy = "ISR not read";\n')]),
+    ('X26', 'a link coming up not read again', ('M37',),
+     [('\tagain = phy_read(phydev, MII_DP83867_PHYSTS);\n\tif (dp83867_physts_up(again, &speed, &duplex))\n',
+       '\tagain = physts;\n\tif (dp83867_physts_up(again, &speed, &duplex))\n')]),
+    ('X27', 'a link coming up not held when read again unresolved', ('M37',),
+     [('\tdp83867->link_up_held++;\n\tphydev->link = 0;\n', '\tdp83867->link_up_held++;\n')]),
     ('X15', '0053 off with the pin', ('M14',),
      [('\tunsigned int holdoff;\n\n\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n',
        '\tunsigned int holdoff;\n\n\tif (dp83867->int_gpio)\n\t\treturn;\n'
@@ -1537,5 +1614,5 @@ for x, what, named, edits in MUTANTS:
         text = text.replace(old, new)
     failed = failing(x, text)
     assert set(named) <= failed, f'0055 with {x} ({what}) fails {sorted(failed)}, not {named}'
-    print(f'PASS dp83867: 0055 with {x}, {what}, fails {", ".join(named)}'
+    print(f'PASS dp83867: {"0056" if x in ("X26", "X27") else "0055"} with {x}, {what}, fails {", ".join(named)}'
           + (f' (and {", ".join(sorted(failed - set(named)))})' if failed - set(named) else ''))
