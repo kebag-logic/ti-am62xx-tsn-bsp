@@ -92,13 +92,23 @@ static int64_t take_until(struct playout *p, int64_t now)
 	return d > now - hold ? d : now - hold;
 }
 
-void playout_lines(const struct playout *p, int64_t f, unsigned frames, struct pf_set *s)
+void playout_position_lines(const struct playout *p, struct pf_set *s)
 {
 	if (p == NULL || !atomic_load_explicit(&p->running, memory_order_relaxed) || p->ring == NULL) {
 		return;
 	}
 	pf_add(s, &p->next, sizeof p->next, false);
+	pf_add(s, &p->done, sizeof p->done, false);
+}
+
+void playout_lines(const struct playout *p, unsigned row, int64_t f, unsigned frames, struct pf_set *s)
+{
+	if (p == NULL || !atomic_load_explicit(&p->running, memory_order_relaxed) || p->ring == NULL) {
+		return;
+	}
 	pf_ring(s, p->ring, sizeof(int32_t) * p->cfg.channels, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);
+	pf_ring(s, p->commits + (size_t)(row < PLAYOUT_ROWS ? row : PLAYOUT_ROW_UNTAGGED) * p->ring_frames,
+		sizeof *p->commits, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);
 }
 
 // The reset's gate (playout.h). An input's call samples the generation (L0),
@@ -112,19 +122,20 @@ void playout_lines(const struct playout *p, int64_t f, unsigned frames, struct p
 // later finds the gate closed, or at another generation, and is refused. None
 // of the four may be weaker: an acquire load after a release store may pass it
 // (LDAPR), and the pair no longer excludes. No retry and no loop: a call that
-// is refused returns, and the input's next PDU makes a new one.
-static bool enter(struct playout *p)
+// is refused returns 0, and the input's next PDU makes a new one; one admitted,
+// its generation.
+static uint64_t enter(struct playout *p)
 {
 	uint64_t g = atomic_load_explicit(&p->gate, memory_order_acquire);
 	if (!(g & 1u)) {
-		return false;
+		return 0;
 	}
 	atomic_store_explicit(&p->busy, 1, memory_order_seq_cst);
 	if (atomic_load_explicit(&p->gate, memory_order_seq_cst) != g) {
 		atomic_store_explicit(&p->busy, 0, memory_order_release);
-		return false;
+		return 0;
 	}
-	return true;
+	return g;
 }
 
 static void leave(struct playout *p)
@@ -139,35 +150,94 @@ long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsig
 	return playout_write_span(p, f, off, n, stride, samples, frames, &from);
 }
 
-// playout_write_span's write, admitted by the gate
-static long span(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
-		 unsigned frames, int64_t *from)
+static size_t slot(const struct playout *p, int64_t g)
+{
+	return (size_t)((uint64_t)g & (p->ring_frames - 1u));
+}
+
+// What a write may store, frames [lo, hi): past the writer's guard and the
+// last frame committed on its row or on one of its outputs (`h`), and less
+// than a ring past what the writer has finished copying. The frames before
+// lo are late, those from hi on past the ring.
+struct run {
+	int64_t lo, hi;
+};
+
+// The frames of a write's call: the first commit of a frame wins (playout.h).
+// The horizons are the input thread's own, of the generation it was admitted
+// in. Each slot holds the outputs its write stored, so a map change needs
+// nothing here: an output keeps its horizon whichever row writes it.
+static struct run eligible(struct playout *p, uint64_t gen, unsigned row, uint64_t mask, int64_t f, unsigned frames,
+			   int64_t next, int64_t done)
+{
+	if (gen != p->wl_gen) {
+		for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+			p->wl_row[r] = INT64_MIN;
+		}
+		for (unsigned c = 0; c < PLAYOUT_MAX_CHANNELS; ++c) {
+			p->wl_out[c] = INT64_MIN;
+		}
+		p->wl_gen = gen;
+	}
+	int64_t h = p->wl_row[row];
+	for (uint64_t m = mask; m != 0; m &= m - 1u) {
+		int64_t o = p->wl_out[__builtin_ctzll(m)];
+		h = o > h ? o : h;
+	}
+	const int64_t end = f + (int64_t)frames;
+	int64_t lo = next + (int64_t)playout_guard(&p->cfg);
+	lo = h >= lo ? h + 1 : lo;
+	lo = f > lo ? f : lo < end ? lo : end;
+	int64_t hi = done + (int64_t)p->ring_frames;
+	hi = end < hi ? end : hi > lo ? hi : lo;
+	return (struct run){lo, hi};
+}
+
+// The run stored: its last frame is the row's and the outputs' horizon
+static void committed(struct playout *p, unsigned row, uint64_t mask, struct run e)
+{
+	if (e.lo == e.hi) {
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+	for (uint64_t m = mask; m != 0; m &= m - 1u) {
+		p->wl_out[__builtin_ctzll(m)] = e.hi - 1;
+	}
+}
+
+// Frame g's cells stored on `row`: the outputs, then the frame (the take's
+// acquire of it orders its copy after both)
+static void commit(struct playout *p, unsigned row, int64_t g, uint64_t mask)
+{
+	struct playout_commit *c = &p->commits[(size_t)row * p->ring_frames + slot(p, g)];
+	c->mask = mask;
+	atomic_store_explicit(&c->tag, g, memory_order_release);
+}
+
+// playout_write_span's write, admitted by the gate in generation gen
+static long span(struct playout *p, uint64_t gen, int64_t f, unsigned off, unsigned n, unsigned stride,
+		 const int32_t *samples, unsigned frames, int64_t *from)
 {
 	const unsigned ch = p->cfg.channels;
+	// the outputs stored, of the ring's channels (the copy stays within the
+	// frame only for off + n <= ch, the caller's to keep)
+	const uint64_t run = n == 0 || off >= 64 ? 0 : (n >= 64 ? ~0ull : (1ull << n) - 1u) << off;
+	const uint64_t mask = run & (ch >= 64 ? ~0ull : (1ull << ch) - 1u);
 	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
-	long written = 0;
-	for (unsigned j = 0; j < frames; ++j) {
-		int64_t g = f + (int64_t)j;
-		// taken, or about to be; or too far ahead for the ring
-		if (g < next + (int64_t)playout_guard(&p->cfg) || g >= next + (int64_t)p->ring_frames) {
-			continue;
-		}
-		memcpy(&p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch + off], &samples[(size_t)j * stride],
-		       sizeof(int32_t) * n);
-		written++;
+	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
+	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		memcpy(&p->ring[slot(p, g) * ch + off], &samples[(size_t)(g - f) * stride], sizeof(int32_t) * n);
+		commit(p, PLAYOUT_ROW_UNTAGGED, g, mask);
 	}
-	// the frames written are one run: past the writer's guard (and past any
-	// frame it takes meanwhile, wiped below), up to the ring's end or the last
-	const int64_t end = f + (int64_t)frames < next + (int64_t)p->ring_frames ? f + (int64_t)frames
-										   : next + (int64_t)p->ring_frames;
+	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
+	// frames the writer claimed meanwhile count late, played or not (PTO401
+	// R4): what is left is one run, up to the ring's end or the last
 	atomic_thread_fence(memory_order_seq_cst);
 	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < end; ++g) {
-		memset(&p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch + off], 0, sizeof(int32_t) * n);
-		written--;
-	}
-	*from = written > 0 ? end - written : end;
+	const int64_t first = after > e.lo ? after : e.lo;
+	long written = first < e.hi ? (long)(e.hi - first) : 0;
+	*from = written > 0 ? first : e.hi;
 	return written;
 }
 
@@ -175,10 +245,11 @@ long playout_write_span(struct playout *p, int64_t f, unsigned off, unsigned n, 
 			const int32_t *samples, unsigned frames, int64_t *from)
 {
 	*from = f;
-	if (!enter(p)) {
+	uint64_t gen = enter(p);
+	if (!gen) {
 		return -1;
 	}
-	long written = span(p, f, off, n, stride, samples, frames, from);
+	long written = span(p, gen, f, off, n, stride, samples, frames, from);
 	leave(p);
 	return written;
 }
@@ -191,32 +262,33 @@ struct routed {
 	int64_t next;
 };
 
-// playout_write_record's write, admitted by the gate
-static struct routed routed(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
-			    unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames)
+// playout_write_record's write on `row`, admitted by the gate in generation
+// gen; `path` its diagnostics' (MILAN_MEDIA_MAX_AAF: none)
+static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsigned path, int64_t f,
+			    const struct playout_route *routes, unsigned n_routes, unsigned n, const int32_t *samples,
+			    unsigned frames)
 {
 	const unsigned ch = p->cfg.channels;
-	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
-	long written = 0;
-	unsigned late = 0, over = 0;
 	/* Validate the whole mapping once so reordered and duplicate routes
 	 * retain the individual assignment order below. */
 	bool adjacent = n == 8 && n_routes == 8 && ch >= 8 && routes[0].out <= ch - 8;
 	for (unsigned r = 0; adjacent && r < 8; ++r)
 		adjacent = routes[r].channel == r && routes[r].out == routes[0].out + r;
+	// the outputs stored: those of the routes the copy takes
+	uint64_t mask = 0;
+	for (unsigned r = 0; r < n_routes; ++r) {
+		if (routes[r].channel < n && routes[r].out < ch) {
+			mask |= 1ull << routes[r].out;
+		}
+	}
+	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
+	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
+	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
+	unsigned late = (unsigned)(e.lo - f), over = (unsigned)(f + (int64_t)frames - e.hi);
 
-	for (unsigned j = 0; j < frames; ++j) {
-		int64_t g = f + (int64_t)j;
-		if (g < next + (int64_t)playout_guard(&p->cfg)) {
-			late++;
-			continue;
-		}
-		if (g >= next + (int64_t)p->ring_frames) {
-			over++;
-			continue;
-		}
-		int32_t *cell = &p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch];
-		const int32_t *in = &samples[(size_t)j * n];
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		int32_t *cell = &p->ring[slot(p, g) * ch];
+		const int32_t *in = &samples[(size_t)(g - f) * n];
 		if (adjacent) {
 			memcpy(cell + routes[0].out, in, 8 * sizeof(*in));
 		} else {
@@ -226,36 +298,29 @@ static struct routed routed(struct playout *p, unsigned path, int64_t f, const s
 				}
 			}
 		}
+		commit(p, row, g, mask);
 		if (p->diag_tags && path < MILAN_MEDIA_MAX_AAF && n_routes) {
-			size_t slot = (size_t)((uint64_t)g & (p->ring_frames - 1u));
-			atomic_store_explicit(&p->diag_tags[path * p->ring_frames + slot], g, memory_order_release);
+			atomic_store_explicit(&p->diag_tags[path * p->ring_frames + slot(p, g)], g, memory_order_release);
 			if (atomic_load_explicit(&p->diag_first[path], memory_order_relaxed) == INT64_MAX)
 				atomic_store_explicit(&p->diag_first[path], g, memory_order_release);
 		}
-		written++;
 	}
+	committed(p, row, mask, e);
 	// PTO401 R4: the writer may have claimed frames while they were copied:
-	// those count late (whether or not it read them in time), and their cells
-	// are cleared so that nothing stale comes round with the ring. None past
-	// the ring's end: those were not written
+	// those count late, whether or not it read them in time
 	atomic_thread_fence(memory_order_seq_cst);
 	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
-	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
-	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
-		int32_t *cell = &p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch];
-		for (unsigned r = 0; r < n_routes; ++r)
-			if (routes[r].channel < n && routes[r].out < ch)
-				cell[routes[r].out] = 0;
-		late++;
-		written--;
-	}
+	const int64_t first = after > e.lo ? after : e.lo;
+	long written = first < e.hi ? (long)(e.hi - first) : 0;
+	late += (unsigned)(e.hi - e.lo - written);
 	return (struct routed){written, late, over, next};
 }
 
-long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
-			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+static long record(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_route *routes,
+		   unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
 {
-	if (!enter(p)) {
+	uint64_t gen = enter(p);
+	if (!gen) {
 		if (trace) {
 			trace->word[6] = MEDIA_TRACE_IDLE;
 			trace->word[8] = (uint64_t)-1;
@@ -263,9 +328,9 @@ long playout_write_record(struct playout *p, unsigned path, int64_t f, const str
 		}
 		return -1;
 	}
-	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
+	struct routed w = routed(p, gen, row, path, f, routes, n_routes, n, samples, frames);
 	leave(p);
-	if (media_diagnostics) {
+	if (media_diagnostics && path < MILAN_MEDIA_MAX_AAF) {
 		media_diag_note(path, MEDIA_RX_LATE_DROP, w.late);
 		media_diag_note(path, MEDIA_RX_RING_OVER, w.over);
 	}
@@ -281,6 +346,14 @@ long playout_write_record(struct playout *p, unsigned path, int64_t f, const str
 	return w.written;
 }
 
+long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
+			  unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames,
+			  struct media_trace_record *trace)
+{
+	unsigned row = path < MILAN_MEDIA_MAX_AAF ? path : PLAYOUT_ROW_UNTAGGED;
+	return record(p, row, path, f, routes, n_routes, n, samples, frames, trace);
+}
+
 long playout_write_path(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
 			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames)
 {
@@ -293,14 +366,51 @@ long playout_write_routed(struct playout *p, int64_t f, const struct playout_rou
 	return playout_write_path(p, MILAN_MEDIA_MAX_AAF, f, routes, n_routes, n, samples, frames);
 }
 
+long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct playout_route *routes,
+		       unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames)
+{
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record(p, row, MILAN_MEDIA_MAX_AAF, f, routes, n_routes, n, samples, frames, NULL);
+}
+
 void playout_diag_bind(struct playout *p, unsigned path)
 {
 	if (p->diag_tags && path < MILAN_MEDIA_MAX_AAF)
 		atomic_store_explicit(&p->diag_first[path], INT64_MAX, memory_order_release);
 }
 
-// Take frames [from, to) out of the ring into the PCM, leaving their cells
-// silent for the frames that come round next. False on an underrun.
+// Frame `frame`'s outputs of each row that committed it, into out: the rest
+// silent. Its cells are read only after the acquire of their commit
+static void take_frame(const struct playout *p, int32_t *out, int64_t frame)
+{
+	const unsigned ch = p->cfg.channels;
+	const int32_t *cell = &p->ring[slot(p, frame) * ch];
+	memset(out, 0, sizeof(int32_t) * ch);
+	for (unsigned row = 0; row < PLAYOUT_ROWS; ++row) {
+		const struct playout_commit *c = &p->commits[(size_t)row * p->ring_frames + slot(p, frame)];
+		if (atomic_load_explicit(&c->tag, memory_order_acquire) != frame) {
+			continue;
+		}
+		uint64_t m = c->mask;
+		if (m == 0) {
+			continue;
+		}
+		unsigned lo = (unsigned)__builtin_ctzll(m);
+		uint64_t run = m >> lo;
+		if ((run & (run + 1u)) == 0) {
+			memcpy(out + lo, cell + lo, sizeof(int32_t) * (unsigned)__builtin_popcountll(m));
+		} else {
+			for (; m != 0; m &= m - 1u) {
+				unsigned o = (unsigned)__builtin_ctzll(m);
+				out[o] = cell[o];
+			}
+		}
+	}
+}
+
+// Take frames [from, to) out of the ring into the PCM; then done, the end of
+// what was copied, a release: no input writes a slot again before it. False
+// on an underrun.
 static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_t to, struct milan_media_playout *rep)
 {
 	const unsigned ch = p->cfg.channels;
@@ -318,7 +428,6 @@ static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_
 		atomic_store_explicit(&p->next, from + (int64_t)chunk, memory_order_seq_cst);
 		atomic_thread_fence(memory_order_seq_cst);
 		while (n < chunk) {
-			int32_t *cell = &p->ring[(size_t)((uint64_t)(from + (int64_t)n) & (p->ring_frames - 1u)) * ch];
 			if (p->diag_tags) {
 				int64_t frame = from + (int64_t)n;
 				size_t slot = (size_t)((uint64_t)frame & (p->ring_frames - 1u));
@@ -329,10 +438,10 @@ static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_
 						missing[path]++;
 				}
 			}
-			memcpy(&buf[n * ch], cell, sizeof(int32_t) * ch);
-			memset(cell, 0, sizeof(int32_t) * ch);
+			take_frame(p, &buf[n * ch], from + (int64_t)n);
 			n++;
 		}
+		atomic_store_explicit(&p->done, from + (int64_t)n, memory_order_release);
 		if (p->diag_tags) {
 			for (unsigned path = 0; path < MILAN_MEDIA_MAX_AAF; ++path)
 				media_diag_note(path, MEDIA_RX_RING_UNDER, missing[path]);
@@ -353,15 +462,12 @@ static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_
 	return ok;
 }
 
-// Drop frames [from, to) unplayed: claimed and left silent as take() leaves them
-static void skip(struct playout *p, int64_t from, int64_t to)
+// Drop the frames before `to` unplayed: claimed, and done with, as take()
+// leaves them; no cell is touched
+static void skip(struct playout *p, int64_t to)
 {
-	const unsigned ch = p->cfg.channels;
 	atomic_store_explicit(&p->next, to, memory_order_seq_cst);
-	atomic_thread_fence(memory_order_seq_cst);
-	for (int64_t g = from; g < to; ++g) {
-		memset(&p->ring[(size_t)((uint64_t)g & (p->ring_frames - 1u)) * ch], 0, sizeof(int32_t) * ch);
-	}
+	atomic_store_explicit(&p->done, to, memory_order_release);
 }
 
 // The writer's side of the gate (enter): `gen` is its own copy of p->gate
@@ -381,6 +487,21 @@ static void gate_open(struct playout *p, uint64_t *gen)
 static bool gate_quiet(struct playout *p)
 {
 	return atomic_load_explicit(&p->busy, memory_order_seq_cst) == 0;
+}
+
+// The placement's, with the gate quiet: no cell, commit or diagnostic tag of
+// the frames before it counts. The open orders these stores before any write
+static void clear(struct playout *p)
+{
+	memset(p->ring, 0, sizeof(int32_t) * p->ring_frames * p->cfg.channels);
+	for (size_t i = 0; i < (size_t)p->ring_frames * PLAYOUT_ROWS; ++i) {
+		atomic_store_explicit(&p->commits[i].tag, INT64_MIN, memory_order_relaxed);
+	}
+	if (p->diag_tags) {
+		// the frames cleared are not there for the take's count
+		for (size_t i = 0; i < (size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
+			atomic_store_explicit(&p->diag_tags[i], INT64_MIN, memory_order_relaxed);
+	}
 }
 
 // The PCM stopped, and what it counted until then taken as it is: an xrun
@@ -536,17 +657,15 @@ static void *playout_main(void *arg)
 			}
 			servo_init(&servo, 0.0, lo, hi);
 			rep.pitch = 1000000;
-			memset(p->ring, 0, sizeof(int32_t) * p->ring_frames * c->channels);
-			if (p->diag_tags) {
-				// the frames cleared are not there for the take's count
-				for (size_t i = 0; i < (size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
-					atomic_store_explicit(&p->diag_tags[i], INT64_MIN, memory_order_relaxed);
-			}
+			clear(p);
 			// PTO401 R4 (option B): frame f is taken at its presentation
 			// time; the USB IN requests and the queue lie after it, a
 			// constant post_ns (= in_flight_ns + queue_ns) the servo holds
 			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 1;
 			atomic_store_explicit(&p->next, w, memory_order_release);
+			// the prime below may take no frame (queue_ns 0): a done left
+			// past w by a step back would admit writes a ring past w
+			atomic_store_explicit(&p->done, w, memory_order_release);
 			int64_t end = media_clock_frame_at(&clock, now + c->in_flight_ns + c->queue_ns - c->post_ns);
 			(void)take(p, snk, w, end, &rep);
 			w = end > w ? end : w;
@@ -590,7 +709,7 @@ static void *playout_main(void *arg)
 			atomic_store_explicit(&p->latency_skipped, (unsigned)late, memory_order_relaxed);
 			atomic_fetch_add_explicit(&p->latency_n, 1, memory_order_release);
 			if (late > 0) {
-				skip(p, w, w + late);
+				skip(p, w + late);
 				w += late;
 				continue;
 			}
@@ -679,19 +798,7 @@ int playout_start(struct playout *p, const struct playout_cfg *cfg)
 	while ((int64_t)p->ring_frames < need && p->ring_frames < (1u << 20)) {
 		p->ring_frames <<= 1;
 	}
-	if (media_diagnostics) {
-		p->diag_tags = calloc((size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF, sizeof *p->diag_tags);
-		if (!p->diag_tags)
-			return ENOMEM;
-		for (unsigned i = 0; i < p->ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
-			atomic_init(&p->diag_tags[i], INT64_MIN);
-		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
-			playout_diag_bind(p, i);
-	}
-	p->ring = calloc((size_t)p->ring_frames * cfg->channels, sizeof(int32_t));
-	if (p->ring == NULL) {
-		free(p->diag_tags);
-		p->diag_tags = NULL;
+	if (playout_alloc(p) != 0) {
 		return ENOMEM;
 	}
 	pthread_attr_t attr;
@@ -712,10 +819,7 @@ int playout_start(struct playout *p, const struct playout_cfg *cfg)
 	int rc = pthread_create(&p->thread, &attr, playout_main, p);
 	pthread_attr_destroy(&attr);
 	if (rc) {
-		free(p->ring);
-		free(p->diag_tags);
-		p->ring = NULL;
-		p->diag_tags = NULL;
+		playout_free(p);
 	}
 	return rc;
 }
@@ -724,8 +828,40 @@ void playout_stop(struct playout *p)
 {
 	atomic_store(&p->stop, true);
 	pthread_join(p->thread, NULL);
+	playout_free(p);
+}
+
+int playout_alloc(struct playout *p)
+{
+	p->ring = calloc((size_t)p->ring_frames * p->cfg.channels, sizeof(int32_t));
+	p->commits = calloc((size_t)p->ring_frames * PLAYOUT_ROWS, sizeof *p->commits);
+	if (p->ring == NULL || p->commits == NULL) {
+		playout_free(p);
+		return ENOMEM;
+	}
+	for (size_t i = 0; i < (size_t)p->ring_frames * PLAYOUT_ROWS; ++i) {
+		atomic_init(&p->commits[i].tag, INT64_MIN);
+	}
+	if (media_diagnostics) {
+		p->diag_tags = calloc((size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF, sizeof *p->diag_tags);
+		if (p->diag_tags == NULL) {
+			playout_free(p);
+			return ENOMEM;
+		}
+		for (size_t i = 0; i < (size_t)p->ring_frames * MILAN_MEDIA_MAX_AAF; ++i)
+			atomic_init(&p->diag_tags[i], INT64_MIN);
+		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
+			playout_diag_bind(p, i);
+	}
+	return 0;
+}
+
+void playout_free(struct playout *p)
+{
 	free(p->ring);
+	free(p->commits);
 	free(p->diag_tags);
-	p->diag_tags = NULL;
 	p->ring = NULL;
+	p->commits = NULL;
+	p->diag_tags = NULL;
 }
