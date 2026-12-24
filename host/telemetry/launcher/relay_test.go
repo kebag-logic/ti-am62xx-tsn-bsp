@@ -181,14 +181,18 @@ func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
 	}
 }
 
+// pageLimit is the README's 4 MiB, written out: a fixture made from
+// relayMaxBytes would move with it and pass any limit.
+const pageLimit = 4 << 20
+
 // Round 2 cut an oversized page at the limit: a cut on a line's end still
 // parses, and Prometheus took half a page for a whole one. So the limit is
-// tested on its byte: a valid page of exactly relayMaxBytes passes whole, and
-// one byte more fails, as does one more whole sample, without and with a
-// declared length.
+// tested on its byte: a valid page of exactly 4 MiB passes whole, and one byte
+// more fails, as does one more whole sample, without and with a declared
+// length.
 func TestAPageOverTheLimitFailsTheScrapeOnItsByte(t *testing.T) {
 	sample := "milan_x 1\n"
-	full := sample + strings.Repeat("\n", relayMaxBytes-len(sample)) // blank lines parse as nothing
+	full := sample + strings.Repeat("\n", pageLimit-len(sample)) // blank lines parse as nothing
 	for _, c := range []struct {
 		name string
 		page string
