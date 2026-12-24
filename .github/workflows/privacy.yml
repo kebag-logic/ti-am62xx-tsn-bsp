@@ -18,12 +18,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: The scanner and word list from the base, which the pull request cannot weaken
+      - name: The scanner and its lists from the base, which the pull request cannot weaken
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        # a base without them is older than the scan: the pull request brings them
+        # a base without one is older than it: the pull request brings it. The scanner
+        # reads the product paths beside itself.
         run: |
-          for file in check_privacy.py privacy-words.sha256; do
+          for file in check_privacy.py privacy-words.sha256 privacy-product-paths; do
             git show "$BASE:tools/$file" >"$RUNNER_TEMP/$file" 2>/dev/null ||
               cp "tools/$file" "$RUNNER_TEMP/$file"
           done

@@ -43,6 +43,7 @@ check 4.0.3 0x4003 'VERSION_ID="4.0.3"'
 check 4.0.4 0x4004 'VERSION_ID="4.0.4"'
 check 4.2.0-rc0 0x4200 'VERSION_ID="4.2.0-rc0"'
 check 4.2.0-rc1 0x4200 'VERSION_ID="4.2.0-rc1"'
+check 4.2.0-rc2 0x4200 'VERSION_ID="4.2.0-rc2"'
 check duplicate 0x0000 'VERSION_ID=3.96.28
 VERSION_ID=3.96.29'
 check 4.0.0 0x4000 'VERSION_ID="4.0.0"'

@@ -88,6 +88,14 @@ So a commit's author and committer need an address of those domains or GitHub's 
 
 The script lists the exceptions, each with its reason.
 
+Product paths: the board's own folders, such as `/data/etc/`, have a scratch path's shape. [`tools/privacy-product-paths`](../../tools/privacy-product-paths) declares them, one per line.
+
+A path under a declared folder is no finding.
+
+A near one still is: a folder whose name only starts like a declared one, or the same folder on another disk.
+
+Each declared folder is absolute, two names deep and ends in `/`, so no line can excuse all of `/data`. The list sits beside the scanner, which fails without it.
+
 Words: [`tools/privacy-words.sha256`](../../tools/privacy-words.sha256) holds the sha256 of each word kept out of the tree, such as the names of hosts and labs. It never holds the word.
 
 A token matches when its hash is listed: a word in any case or exactly as written, the start of a word, or two or three words in a row.
@@ -98,14 +106,21 @@ A finding names the commit, the file and line, and the rule, never the text, so 
 
 To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind prefix`, `exact` or `phrase` if needed. Add the line it prints to the list, and nothing else. It refuses a word that no line could match.
 
-The workflow runs the scanner and the list of the pull request's base, so a pull request cannot weaken them.
+The workflow runs the scanner and the lists of the pull request's base, so a pull request cannot weaken them.
 
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
+
+The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path and every line of every tracked text file at a commit, and each link's target.
+
+It judges a tree as a clone shows it, whatever its history.
+
+It counts the binary files it does not read, and never names them. A path it flags is given by its number. Another BSP gives its own folders with `--product-paths FILE`.
 
 What it cannot do:
 
 - A hash hides a word from a reader, not from a guess: anyone can hash a candidate and look for it in the list.
 - It does not read binary files; their bytes match shapes by chance.
-- It does not judge what is already on `main`.
+- The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run. CI does not run it yet.
 - A pull request can change `privacy.yml` itself; review must catch that.
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
+- It leaves out the `10.x` range, whose shape IEEE 802.1AS clause numbers share. Keys and vendor files need a reviewed list of assets, not this scan.
