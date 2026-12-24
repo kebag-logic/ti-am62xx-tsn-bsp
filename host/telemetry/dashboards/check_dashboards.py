@@ -10,7 +10,7 @@ Each file must have:
     Grafana reads it (an annotation's target.expr before its expr);
   - board=~"$board" in every selector, so no board or instance is fixed;
   - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), each
-    selector naming one; up only in the Overview's reporting query;
+    selector naming one; up only in the Overview's reporting and firmware queries;
   - every query read into its operands: each label a selector matches, an aggregation groups by, a binary
     operation matches on or a label function reads is one its operand carries, and each label a legend
     names one the result keeps; the same for every variable and annotation query;
@@ -58,10 +58,12 @@ VARIABLE_QUERY = re.compile(r"(label_values|query_result)\s*\((.*)\)", re.S)
 QUIET_VARIABLES = {"custom", "constant", "interval"}
 
 # The one series of Prometheus's own a dashboard may read: whether a board's scrape answered. Only Prometheus
-# knows a scrape failed, so the Overview's reporting column needs it, and only that query may read it.
+# knows a scrape failed, so the Overview's reporting column needs it, and only that query may read it. Its
+# firmware column reads it for one thing: a row, unknown, of a board with no build line now, as a table drops a
+# column no row has.
 PROMETHEUS = {"up"}
 PROMETHEUS_LABELS = {"board", "instance", "job"}
-REPORTING = ("milan-overview", "Boards", "A")        # dashboard uid, panel title, query refId
+REPORTING = {("milan-overview", "Boards", "A"), ("milan-overview", "Boards", "C")}  # dashboard uid, panel, refId
 # A table cell with no reading: shown as unknown, in no state's colour, before any mapping by value.
 UNKNOWN = {"text": "unknown", "color": "transparent", "index": 0}
 # up ends with the target of a board gone from the network; over the time range it was there, so a query of up
@@ -138,18 +140,25 @@ MATCH_OPS = ("=", "!=", "=~", "!~")
 
 
 class Operand:
-    """What an operand gives: its series' labels (None for a scalar), the families it reads over a window or at a
-    past time, and those it reads as they are now."""
+    """What an operand gives: its series' labels (None for a scalar) and the selectors it reads, each a (family,
+    its matchers). Those read over a window or at a past time are windowed while a later 'and' of the same
+    selector may still guard them, sealed once nothing can: an aggregation, a match on other labels or the right
+    side of and or unless ends each series' own labels. now are those read as they are now; guard is the one
+    selector the operand is, if it is a bare selector."""
 
-    def __init__(self, labels, windowed=frozenset(), now=frozenset()):
+    def __init__(self, labels, windowed=frozenset(), now=frozenset(), sealed=frozenset(), guard=None):
         self.labels, self.windowed, self.now = labels, frozenset(windowed), frozenset(now)
+        self.sealed, self.guard = frozenset(sealed), guard
 
 
-def joined(labels, operands):
-    """An operand of these labels that reads what all of operands read."""
+def joined(labels, operands, seal=False):
+    """An operand of these labels that reads what all of operands read; seal: its windows can no longer be
+    guarded, as its series are no longer theirs."""
     operands = list(operands)
-    return Operand(labels, frozenset().union(*(o.windowed for o in operands)),
-                   frozenset().union(*(o.now for o in operands)))
+    windowed = frozenset().union(*(o.windowed for o in operands))
+    sealed = frozenset().union(*(o.sealed for o in operands))
+    return Operand(labels, frozenset() if seal else windowed, frozenset().union(*(o.now for o in operands)),
+                   sealed | windowed if seal else sealed)
 
 
 class Unreadable(Exception):
@@ -190,12 +199,12 @@ class Query:
         self.names = set()          # the families it reads
         self.unknown = False        # a family the page lacks: its labels are unknown, so no label is judged
         self.labels = None          # the result's labels; None for a scalar
-        self.windowed = frozenset()  # the families read over a window that no fresh sample of theirs guards
+        self.windowed = frozenset()  # the selectors read over a window that no fresh sample of theirs guards
         if problems:
             return
         try:
             result = self.expression(0)
-            self.labels, self.windowed = result.labels, result.windowed
+            self.labels, self.windowed = result.labels, result.windowed | result.sealed
             if self.at < len(self.items):
                 raise Unreadable(f"{self.text()!r} after the end")
         except Unreadable as error:
@@ -259,15 +268,18 @@ class Query:
         return labels
 
     def combine(self, operator, matching, grouping, left, right):
-        """The operand of left operator right. and keeps the left's series where the right has one: a family the
-        right reads now guards the left's window of it, since a failed scrape or a withdrawn reading ends it."""
-        if operator == "and":
-            return Operand(self.combined_labels(operator, matching, grouping, left.labels, right.labels),
-                           left.windowed - right.now, left.now | right.now)
-        if operator == "unless":
-            return Operand(self.combined_labels(operator, matching, grouping, left.labels, right.labels),
-                           left.windowed, left.now)
-        return joined(self.combined_labels(operator, matching, grouping, left.labels, right.labels), (left, right))
+        """The operand of left operator right. and keeps the left's series where the right has one: a right that
+        is the very selector of a window, matched on all labels, guards that window, since a failed scrape or a
+        withdrawn reading ends its sample of now. Nothing else guards: not another series, family or board, not
+        a choice of them by or. The right of and or unless decides which series show, so its own windows must
+        be guarded inside it."""
+        labels = self.combined_labels(operator, matching, grouping, left.labels, right.labels)
+        if operator in ("and", "unless"):
+            guard = right.guard if operator == "and" and matching is None and grouping is None else None
+            return Operand(labels, left.windowed - {guard}, left.now | right.now,
+                           left.sealed | right.sealed | right.windowed)
+        vectors = left.labels is not None and right.labels is not None
+        return joined(labels, (left, right), seal=vectors and operator != "or")
 
     def combined_labels(self, operator, matching, grouping, left, right):
         """The labels of left operator right, as Prometheus labels its result."""
@@ -302,7 +314,7 @@ class Query:
         while True:                                     # a range, a subquery, offset or @: the same series,
             kind, text = self.peek()                    # read over a window or at a past time
             if kind == "range" or text in ("offset", "@"):
-                operand = Operand(operand.labels, operand.windowed | operand.now)
+                operand = Operand(operand.labels, operand.windowed | operand.now, sealed=operand.sealed)
             if kind == "range":
                 self.take()
             elif text == "offset":
@@ -356,12 +368,13 @@ class Query:
             return Operand(set())
         self.names.add(family)
         self.findings += check_family(self.where, family, matchers, self.families, self.reporting)
+        read = (family, tuple(sorted(matchers)))
         if family in self.families:
-            return Operand(set(self.families[family]), now={family})
+            return Operand(set(self.families[family]), now={read}, guard=read)
         if family in PROMETHEUS and self.reporting:
-            return Operand(set(PROMETHEUS_LABELS), now={family})
+            return Operand(set(PROMETHEUS_LABELS), now={read}, guard=read)
         self.unknown = True
-        return Operand(set(), now={family})
+        return Operand(set(), now={read}, guard=read)
 
     def matchers(self):
         self.take("{")
@@ -422,12 +435,12 @@ class Query:
         word, labels = clause or (None, set())
         self.need(labels, inner.labels, f"{name} groups {word}")
         if name in SELECTING:
-            return joined(inner.labels, read)
+            return joined(inner.labels, read, seal=True)
         if word == "by":
-            return joined(set(labels) | made, read)
+            return joined(set(labels) | made, read, seal=True)
         if word == "without":
-            return joined(inner.labels - labels | made, read)
-        return joined(made, read)
+            return joined(inner.labels - labels | made, read, seal=True)
+        return joined(made, read, seal=True)
 
     def function(self):
         name = self.take()[1]
@@ -445,15 +458,17 @@ class Query:
         self.take(")")
         read = [operand for kind, operand in args if kind == "value"]
         if name in ("label_replace", "label_join"):
-            return joined(self.label_function(name, args), read)
+            return joined(self.label_function(name, args), read, seal=True)
         if name in SCALARS:
-            return joined(None, read)
+            return joined(None, read, seal=True)
         if name in ("vector", "absent", "absent_over_time"):    # one series, no labels
-            return joined(set(), read)
+            return joined(set(), read, seal=True)
         vectors = [operand.labels for operand in read if operand.labels is not None]
         if not vectors:
             return joined(None, read)
-        return joined(vectors[0] - {"le"} if name == "histogram_quantile" else vectors[0], read)
+        if name == "histogram_quantile":
+            return joined(vectors[0] - {"le"}, read, seal=True)
+        return joined(vectors[0], read, seal=len(vectors) > 1)  # rate, increase and the like keep each series
 
     def label_function(self, name, args):
         """label_replace(v, dst, replacement, src, regex), label_join(v, dst, separator, src...): each source
@@ -479,9 +494,10 @@ def check_expr(where, expr, families, reporting=False):
     for count, unit in WINDOW.findall(expr):
         if int(count) * SECONDS[unit] < SHORTEST_WINDOW_S:
             findings.append(f"{where}: window [{count}{unit}] holds under four scrapes; use $__rate_interval")
-    for family in sorted(query.windowed - (PROMETHEUS if reporting else set())):
-        findings.append(f"{where}: reads {family} over a window or a past time with no 'and {family}' of now, so "
-                        "a failed scrape or a withdrawn reading keeps showing its past")
+    for family in sorted({family for family, _ in query.windowed} - (PROMETHEUS if reporting else set())):
+        findings.append(f"{where}: reads {family} over a window or a past time with no 'and' of that same "
+                        "selector of now, on all labels and before any aggregation, so a failed scrape or a "
+                        "withdrawn reading keeps showing its past")
     return findings, query.labels, query.unknown
 
 
@@ -492,7 +508,7 @@ def check_family(where, name, matchers, families, reporting=False):
     if any(label == "instance" and not value.startswith("$") for label, _, value in matchers):
         findings.append(f"{where}: {name} fixes an instance")
     if name not in families and not (name in PROMETHEUS and reporting):
-        where_up = " (up only in the Overview's reporting query)" if name in PROMETHEUS else ""
+        where_up = " (up only in the Overview's reporting and firmware queries)" if name in PROMETHEUS else ""
         findings.append(f"{where}: {name} is not a family the exporter publishes{where_up}")
         return findings
     known = families.get(name, PROMETHEUS_LABELS) | {"__name__"}
@@ -640,7 +656,7 @@ def check_panel(name, panel, families, dashboard_uid=None):
     for target, expr in panel_queries(panel):
         if datasource_uid(target) != DATASOURCE:
             findings.append(f"{where}: query {target.get('refId')} does not use {DATASOURCE}")
-        reporting = (dashboard_uid, panel.get("title"), target.get("refId")) == REPORTING
+        reporting = (dashboard_uid, panel.get("title"), target.get("refId")) in REPORTING
         found, labels, unknown = check_expr(f"{where} {target.get('refId')}", expr, families, reporting)
         findings += found
         for label in sorted(set(LEGEND_LABEL.findall(target.get("legendFormat", ""))) - (labels or set())):

@@ -42,11 +42,13 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
 | a table cell with no reading shows `unknown`, in no colour: the table's default value mappings, and each column's own, start with it | a missing reading must not look normal, nor be a blank read as no news |
 | a reading only from a sample of now: the datasource sends `lookback_delta=10s`, two scrape intervals | Prometheus's default 5 min showed a failed board's last reading for 5 min |
-| a family read over a window (`rate`, `increase`, `max_over_time`) or at a past time (`offset`, `@`) is also `and` itself, as it is now | the window keeps the samples of before a failed scrape, or a withdrawn reading, for its whole length |
+| a family read over a window (`rate`, `increase`, `max_over_time`) or at a past time (`offset`, `@`) is also `and` its very selector, as it is now, before any aggregation; nothing else counts | the window keeps the samples of before a failed scrape, or a withdrawn reading, for its whole length |
 
-Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`, in the Overview's reporting query only.
+Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`, in the Overview's reporting and firmware queries only.
 
 Only Prometheus knows a scrape failed, so the Overview's reporting column reads `up`. Prometheus's other scrape series are not used.
+
+The firmware column reads `up` only to keep its own column: a board with no build line now gets the version `unknown`. Grafana's table drops a column no row has.
 
 `up` ends with the target of a board gone from the network. So the query also reads `max_over_time(up[$__range])`, and the gone board keeps its row as "down or gone".
 
@@ -68,9 +70,13 @@ Each query is read where Grafana reads it. An annotation sends `target.expr`, el
 
 `builtIn` alone exempts nothing. Only Grafana's own annotation, on its own datasource with no query, runs none.
 
-An operand that reads a family over a window carries it, until `and` that family as it is now. A family still carried at the end fails.
+An operand that reads a selector over a window carries it until `and` that selector as it is now. Only a bare selector, same matchers, matched on all labels, counts.
 
-The `up` of the reporting query is the one exception: its window keeps a gone board's row.
+An `on`, `ignoring` or group modifier, an `or` in the guard, an aggregation or a label function first: each ends that chance. A window carried to the end fails.
+
+The right side of `and` or `unless` picks the series shown, so a window there needs its own guard inside it.
+
+The `up` of those two queries is the one exception: its window keeps a gone board's row.
 
 `host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 

@@ -594,7 +594,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, version) (board_build_info{board=~\"$board\"})",
+          "expr": "max by (board, version) (board_build_info{board=~\"$board\"}) or label_replace(max by (board) (0 * max_over_time(up{job=\"milan-board\", board=~\"$board\"}[$__range])) unless on (board) board_build_info{board=~\"$board\"}, \"version\", \"unknown\", \"\", \"\")",
           "format": "table",
           "instant": true,
           "range": false

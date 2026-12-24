@@ -57,7 +57,7 @@ Read a row from the left: the first columns say whether the board works, the las
 | CPU 0, CPU 1 busy | how busy the two system cores are | under 70 % | over 70 % for minutes | developer |
 | USB link of its cap | traffic on the USB link against its limit | far below 100 % | near 100 %: bulk data on the control link | integrator |
 | hottest zone | the warmest temperature sensor | under 95 °C | 95 °C or more | integrator |
-| firmware | the release the board runs | the release installed | `unknown`: the board gives no build line | integrator |
+| firmware | the release the board runs | the release installed | `unknown`: the board gives no build line, or stopped answering | integrator |
 
 A board that was never seen in the chosen time range has no row. Widen the time range, or check the cable and the kit's log.
 

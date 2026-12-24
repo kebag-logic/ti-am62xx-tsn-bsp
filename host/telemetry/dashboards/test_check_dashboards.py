@@ -229,8 +229,8 @@ class QueryTest(unittest.TestCase):
                 self.assertIn("up is not a family the exporter publishes (up only in the Overview's reporting",
                               findings(with_expr(expr)))
         overview = copy.deepcopy(OVERVIEW)
-        next(t for t in boards(overview)["targets"] if t["refId"] == "C")["expr"] = reporting
-        self.assertIn("'Boards' C: up is not a family", findings(overview))
+        next(t for t in boards(overview)["targets"] if t["refId"] == "D")["expr"] = reporting
+        self.assertIn("'Boards' D: up is not a family", findings(overview))
         for name in ("scrape_samples_scraped", "scrape_duration_seconds"):
             with self.subTest(name=name):
                 self.assertIn(f"{name} is not a family", findings(with_expr(f'{name}{{board=~"$board"}}')))
@@ -241,6 +241,13 @@ class QueryTest(unittest.TestCase):
         next(t for t in boards(overview)["targets"] if t["refId"] == "A")["expr"] = \
             'max by (board) (up{job="milan-board", board=~"$board"})'
         self.assertIn("a board that stops answering loses its row", findings(overview))
+
+    # A's delta case: with only a failed board chosen no build line came back, and the table lost its column
+    def test_the_firmware_column_keeps_a_row_of_a_board_with_no_build_line(self):
+        firmware = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "C")
+        self.assertTrue(firmware.startswith('max by (board, version) (board_build_info{board=~"$board"}) or '))
+        self.assertIn('max_over_time(up{job="milan-board", board=~"$board"}[$__range])) unless on (board) '
+                      'board_build_info{board=~"$board"}, "version", "unknown", "", "")', firmware)
 
     def test_the_overview_shows_a_gone_board_as_down(self):
         self.assertEqual(cell(column(boards(OVERVIEW), "reporting"), 0), ("down or gone", "red"))
@@ -318,6 +325,9 @@ class VariableAndAnnotationTest(unittest.TestCase):
         self.assertTrue(list(cd.all_queries("d0.json", dashboard)))
 
 
+Y = 'milan_exporter_scrape_bytes{board=~"$board"}'
+
+
 class FreshTest(unittest.TestCase):
     """A reading only from a sample of now: Prometheus's lookback holds a selector of now to the last two scrapes,
     and a family read over a window is shown only where its sample of now is there too."""
@@ -336,8 +346,56 @@ class FreshTest(unittest.TestCase):
         self.assertTrue(self.guard_finding(f"increase({x}[1h]) unless {x}"))
         self.assertTrue(self.guard_finding(f"increase({x}[1h]) or {x}"))
         self.assertFalse(self.guard_finding(f"increase({x}[1h]) and {x}"))
-        self.assertFalse(self.guard_finding(f"sum by (board) (rate({x}[$__rate_interval]) and {x})"))
-        self.assertFalse(self.guard_finding(f"sum by (board) (increase({x}[1h])) and on (board) {x}"))
+        self.assertFalse(self.guard_finding(f"sum by (board) (rate({x}[$__rate_interval]) and ({x}))"))
+        self.assertFalse(self.guard_finding(f"(increase({x}[1h]) and {x}) * 8 / on (board) group_left () {Y}"))
+
+    # A's delta case: a guard of another series, family or board, or of a choice of them, passed as fresh
+    def test_only_the_same_selector_on_all_labels_guards(self):
+        x = self.X
+        for guard in ("and on () " + x, "and on (board) " + x, "and ignoring (instance) " + x,
+                      "and on (board) group_left () " + x, f"and ({x} or {Y})", f"and ({Y} or {x})",
+                      'and milan_exporter_scrapes_total{board=~".*"}',
+                      'and milan_exporter_scrapes_total{board=~"$board", instance!=""}',
+                      "and rate(" + x + "[$__rate_interval])", "and (" + x + " > 0)", "and sum(" + x + ")"):
+            with self.subTest(guard=guard):
+                self.assertTrue(self.guard_finding(f"increase({x}[1h]) {guard}"))
+        # guarded after an aggregation or a match: its series are no longer the window's
+        self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and {x}"))
+        self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and on (board) {x}"))
+        self.assertTrue(self.guard_finding(f"(increase({x}[1h]) * on (board) group_left () {Y}) and {x}"))
+        self.assertTrue(self.guard_finding(f'label_replace(increase({x}[1h]), "k", "v", "", "") and {x}'))
+
+    # A's delta case: a window on the right of and or unless picks the series shown, and was never checked
+    def test_a_window_on_either_side_of_and_or_unless_needs_its_own_guard(self):
+        x = self.X
+        for operator in ("and", "unless"):
+            with self.subTest(operator=operator):
+                self.assertTrue(self.guard_finding(f"{Y} {operator} on (board) (increase({x}[1h]) == 0)"))
+                self.assertTrue(self.guard_finding(f"{Y} {operator} increase({x}[1h])"))
+                self.assertTrue(self.guard_finding(f"(increase({x}[1h]) == 0) {operator} on (board) {Y}"))
+                self.assertTrue(self.guard_finding(f"({Y} {operator} increase({x}[1h])) and {x}"))
+                self.assertFalse(self.guard_finding(f"{Y} {operator} on (board) (increase({x}[1h]) and {x})"))
+
+    def overview_with(self, ref, old, new):
+        overview = copy.deepcopy(OVERVIEW)
+        target = next(t for t in boards(overview)["targets"] if t["refId"] == ref)
+        self.assertEqual(target["expr"].count(old), 1)
+        target["expr"] = target["expr"].replace(old, new)
+        return overview
+
+    # A's delta edits of the shipped Overview, each a green reading of a failed board beside a healthy one
+    def test_the_overviews_planted_guards_are_refused(self):
+        playout = 'milan_playout_underruns_total{board=~"$board"}'
+        listener = 'milan_listener_underruns_total{board=~"$board"}'
+        edits = (("H", f"and {playout}", f"and on () {playout}"),
+                 ("H", f"and {playout}", f'and ({playout} or milan_exporter_scrape_bytes{{board=~"$board"}})'),
+                 ("F", f"and on (board, index) {listener}", f"and on (board, index) (increase({listener}[1h]) == 0)"),
+                 ("F", f"and on (board, index) {listener}", f"unless on (board, index) (increase({listener}[1h]) == 0)"))
+        for ref, old, new in edits:
+            with self.subTest(edit=new):
+                found = findings(self.overview_with(ref, old, new))
+                self.assertIn(f"Boards' {ref}: reads milan_", found)
+                self.assertIn("over a window or a past time with no 'and' of that same selector", found)
 
     def test_every_shipped_window_is_guarded(self):     # a family the list lacks is still read for it
         self.assertNotIn("over a window", "\n".join(cd.check_folder(HERE, FAMILIES)[0]))
