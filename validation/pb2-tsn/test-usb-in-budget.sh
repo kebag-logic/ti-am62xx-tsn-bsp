@@ -45,7 +45,8 @@ resolved() {
 	T=$(mktemp -d)
 	printf '%s\n' "$1" > "$T/local.env"
 	printf '%s\n' "${2:-}" > "$T/usb-net.env"
-	sed -e "s#/data/etc/avb/#$T/#g" -e "s#/run/avb/#$T/run-#g" "$OV/etc/avb/uac2-milan.env" > "$T/profile.env"
+	sed -e "s#/data/etc/avb/#$T/#g" -e "s#/run/avb/#$T/run-#g" -e "s#/etc/avb/avb.env#$OV/etc/avb/avb.env#g" \
+		"$OV/etc/avb/uac2-milan.env" > "$T/profile.env"
 	env -i sh -c '. "$1" && echo "$TDM8_REQ_NUMBER"' resolved "$T/profile.env"
 	rm -r "$T"
 }
@@ -64,8 +65,14 @@ if [ -z "$flight" ] || [ "$flight" = "$gadget" ]; then
 else
 	bad "avb.env AVB_USB_IN_FLIGHT_NS $flight, the gadget's $gadget"
 fi
-# the depth the profile picks: 4 with the submit thread, 8 without it, an
-# owner's own kept
+# the depth the profile picks: 4 with the submit thread on the controller's
+# interrupt CPU, 8 without it or with it elsewhere, an owner's own kept
+shipped=$(resolved '')
+elsewhere=$(resolved TDM8_NCM_SUBMIT_CPU=0)
+moved=$(resolved 'TDM8_NCM_SUBMIT_CPU=2
+AVB_USB_IRQ_CPU=2')
+noirq=$(resolved 'TDM8_NCM_SUBMIT_CPU=
+AVB_USB_IRQ_CPU=')
 cpu0=$(resolved TDM8_NCM_SUBMIT_CPU=-1)
 unset_cpu=$(resolved TDM8_NCM_SUBMIT_CPU=)
 rndis=$(resolved '' TDM8_NET_FUNCTION=rndis)
@@ -73,10 +80,10 @@ ecm=$(resolved '' TDM8_NET_FUNCTION=ecm)
 kept=$(resolved 'TDM8_NCM_SUBMIT_CPU=-1
 TDM8_REQ_NUMBER=4')
 six=$(resolved TDM8_REQ_NUMBER=6)
-if [ "$cpu0 $unset_cpu $rndis $ecm $kept $six" = "8 8 4 8 4 6" ]; then
-	ok "the profile's depth: 8 with TDM8_NCM_SUBMIT_CPU -1 or empty, 4 on RNDIS, 8 on ECM, local.env's 4 and 6 kept"
+if [ "$shipped $elsewhere $moved $noirq $cpu0 $unset_cpu $rndis $ecm $kept $six" = "4 8 4 8 8 8 4 8 4 6" ]; then
+	ok "the profile's depth: 4 as shipped, 8 with the thread on CPU 0, 4 with both moved to CPU 2, 8 with both empty, 8 with TDM8_NCM_SUBMIT_CPU -1 or empty, 4 on RNDIS, 8 on ECM, local.env's 4 and 6 kept"
 else
-	bad "the profile's depth: -1 '$cpu0', empty '$unset_cpu', RNDIS '$rndis', ECM '$ecm', local.env 4 '$kept' and 6 '$six'; want 8 8 4 8 4 6"
+	bad "the profile's depth: shipped '$shipped', CPU 0 '$elsewhere', both CPU 2 '$moved', both empty '$noirq', -1 '$cpu0', empty '$unset_cpu', RNDIS '$rndis', ECM '$ecm', local.env 4 '$kept' and 6 '$six'; want 4 8 4 8 8 8 4 8 4 6"
 fi
 # usb0's submit thread on the controller's interrupt CPU: two settings, one CPU
 submit=$(value TDM8_NCM_SUBMIT_CPU "$OV/etc/avb/uac2-milan.env")

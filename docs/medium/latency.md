@@ -46,7 +46,7 @@ The board's network requests are queued on the USB controller's own CPU. This is
 
 Before, 4 requests gave empty packets under load. 4, the default, are not yet qualified on the board under the full load; 8 are, in 4.0.4.
 
-Without that queueing, the board picks 8: with `TDM8_NCM_SUBMIT_CPU=-1`, or with ECM. A `TDM8_REQ_NUMBER` you set is kept.
+Without that queueing, the board picks 8: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on a CPU other than `AVB_USB_IRQ_CPU`. A `TDM8_REQ_NUMBER` you set is kept.
 
 6 and 8 requests are the other supported depths, 250 and 500 µs later at the PC, with 625 and 875 µs of margin.
 

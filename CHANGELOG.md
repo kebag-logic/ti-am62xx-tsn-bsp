@@ -41,7 +41,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Audio and streams
 
 - The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).
-- That is with usb0's submit thread. Without it, with `TDM8_NCM_SUBMIT_CPU=-1` or ECM, the gadget keeps 8, as in 4.0.4.
+- That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1). Without the thread (`TDM8_NCM_SUBMIT_CPU=-1`, or ECM), or with it on another CPU, the gadget keeps 8, as in 4.0.4.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
 - A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
