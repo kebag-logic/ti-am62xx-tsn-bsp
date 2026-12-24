@@ -1250,19 +1250,23 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
-// a bank's line to PROF_FILE whole; if it cannot be, said here with its number, since the window is then lost and a
-// later line clears the file's error
-static void bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+// a bank's line to PROF_FILE whole, true if it is; if it cannot be, said here with its number, since the window is
+// then lost and a later line clears the file's error
+static bool bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
 {
-	if (!prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE))) {
-		say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq,
-		    S.slow.path, strerror(S.slow.err));
+	if (prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE))) {
+		return true;
 	}
+	say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq, S.slow.path,
+	    strerror(S.slow.err));
+	return false;
 }
 
 // with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
 // requested (loop_prof.h struct prof_stats). At stop, the bank that this request closes too, once the loop has handed
-// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said
+// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said. Once that
+// last bank is in the file, the run's end line follows it, "<loop> 10 s end: #N to pass P", N and P that bank's: a
+// copy of the file without it is not a whole run
 static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 {
 	static struct prof_bank b;
@@ -1276,8 +1280,14 @@ static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 	}
 	for (unsigned w = 0;; ++w) {
 		while (prof_bank_take(st, &b)) {
-			bank_write(l, st, &b, line);
+			bool written = bank_write(l, st, &b, line);
 			if (b.seq >= want) {
+				snprintf(line, sizeof line, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64, l->name, b.seq,
+					 b.pass_end);
+				if (written && !prof_file_line(&S.slow, line)) {
+					say(LOG_WARNING, "%s: not written to %s (%s): the run reads as cut short", line,
+					    S.slow.path, strerror(S.slow.err));
+				}
 				return;
 			}
 		}
@@ -1309,7 +1319,6 @@ static void prof_log(unsigned i, bool stop)
 		.pf_done = delta(atomic_load_explicit(&p->pf_done, memory_order_relaxed), &S.sl[i].pr.pf_done),
 		.pf_skipped = delta(atomic_load_explicit(&p->pf_skipped, memory_order_relaxed), &S.sl[i].pr.pf_skipped),
 		.syscalls = delta(atomic_load_explicit(&p->syscalls, memory_order_relaxed), &S.sl[i].pr.syscalls),
-		.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops),
 	};
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		s.over[k] = delta(atomic_load_explicit(&p->over[k], memory_order_relaxed), &S.sl[i].pr.over[k]);
@@ -1320,6 +1329,8 @@ static void prof_log(unsigned i, bool stop)
 	if (st != NULL) {
 		bank_log(l, st, stop);
 	}
+	// the drops after the bank: at stop the loop's last pass may drop its slow record before it hands the bank over
+	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
 	char b[PROF_LINE];
 	while (st == NULL && prof_take(p, &r)) {
