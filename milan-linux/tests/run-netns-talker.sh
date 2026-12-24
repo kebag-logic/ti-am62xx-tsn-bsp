@@ -80,24 +80,27 @@ i=0
 while [ "$i" -lt 20 ] && [ "$(field talker_locked)" != 1 ]; do sleep 1; i=$((i + 1)); done
 echo "[INFO] servo $([ "$(field talker_locked)" = 1 ] && echo locked || echo "not locked (host jitter)") after ${i} s, pitch $(field talker_pitch)"
 # the counters around the record itself (tests/record_bracket.sh): capture.py
-# keeps frames only after the start's counts are read, and the end's are read
-# from a copy the housekeeping took after the record's end
+# keeps the frames the kernel received after the start's counts were read, and
+# the end's are read from a copy the housekeeping took after the record's end.
+# Each end's counts come from one snapshot of the block
 . "$HERE/record_bracket.sh"
-counts() { echo "$(field talker_underruns) $(field talker_overruns)"; }
-moves() { field talker_frames_tx; }
+snap() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null; }
+counts() { bracket_fields snap talker_underruns talker_overruns; }
+moves() { bracket_fields snap talker_frames_tx; }
 mkdir "$TMP/hs"
 python3 -I "$HERE/capture.py" veth1 "$TMP/talker.pcap" "$SECS" --handshake "$TMP/hs" &
 CAPTURE=$!
 c0=$(bracket_start "$TMP/hs" "$CAPTURE" counts) || c0=
 c1=$(bracket_end "$TMP/hs" "$CAPTURE" "$SECS" counts moves) || c1=
-wait "$CAPTURE" || true
-check "the record bracketed by the counters (capture.py --handshake)" "$([ -n "$c0" ] && [ -n "$c1" ]; echo $?)" \
-	"start '${c0:-none}', end '${c1:-none}'"
+crc=0
+wait "$CAPTURE" || crc=$?
+check "the record bracketed by the counters (capture.py --handshake)" "$(bracket_ok "$c0" "$c1" "$crc"; echo $?)" \
+	"start '${c0:-none}', end '${c1:-none}', capture exit $crc"
 u0=${c0% *} o0=${c0#* } u1=${c1% *} o1=${c1#* }
 
 check "every PDU sent" "$([ "$(field talker_send_errors)" = 0 ]; echo $?)" "send errors $(field talker_send_errors)"
 pitch=$(field talker_pitch)
-check "no underrun or overrun while recording" "$([ -n "$c0" ] && [ -n "$c1" ] && [ "$u0" = "$u1" ] && [ "$o0" = "$o1" ]; echo $?)" \
+check "no underrun or overrun while recording" "$(bracket_ok "$c0" "$c1" "$crc" && [ "$u0" = "$u1" ] && [ "$o0" = "$o1" ]; echo $?)" \
 	"underruns $u0 -> $u1, overruns $o0 -> $o1"
 check "pitch cancels the host's +80 ppm" "$([ "${pitch:-0}" -ge 999870 ] && [ "${pitch:-0}" -le 999970 ]; echo $?)" \
 	"pitch $pitch (999920 +/- 50 expected)"
