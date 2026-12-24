@@ -15,6 +15,7 @@ Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both
 - In a patch, an address is excused only on the mail header, the trailers and the kept or removed lines. A link's target never is.
 - `10.x` addresses are findings. A section number of that shape is excused after its standard's name, such as `802.1AS-2020 10.3.9.23`.
 - Another BSP gives its own folders with `--product-paths FILE`. CI takes the list from the base, as it takes the scanner.
+- CI takes nothing from the pull request: a base without the scanner or its words fails the job. A list the base lacks is left out.
 - A finding names a file by its number, never its path, in both scans: a name can be what is private. The guide shows how to look a number up.
 
 ## 4.2.0-rc0

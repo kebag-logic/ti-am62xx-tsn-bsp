@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -438,6 +439,90 @@ class TreeTests(RepoCase):
         status, out = self.scan("--tree", "HEAD", "--assets", str(self.assets),
                                 "--product-paths", str(self.dir / "paths"))
         self.assertEqual(status, 0)
+
+
+class WorkflowStepTests(unittest.TestCase):
+    """The privacy workflow's copy step, run as the runner runs it, against bases of each kind."""
+
+    STEP = "- name: The scanner and its lists from the base"
+    FILES = ("check_privacy.py", "privacy-words.sha256", "privacy-product-paths", "privacy-assets")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir, self.temp = Path(self.tmp.name) / "repo", Path(self.tmp.name) / "runner"
+        self.temp.mkdir()
+        subprocess.run([*GIT, "init", "-q", self.dir], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def step_script(self):
+        """The step's run: | block, as the workflow file holds it."""
+        lines = (ROOT / ".github" / "workflows" / "privacy.yml").read_text().splitlines()
+        start = next(n for n, line in enumerate(lines) if line.strip().startswith(self.STEP))
+        run = next(n for n in range(start, len(lines)) if lines[n].strip() == "run: |")
+        indent = len(lines[run + 1]) - len(lines[run + 1].lstrip())
+        body = []
+        for line in lines[run + 1:]:
+            if line.strip() and len(line) - len(line.lstrip()) < indent:
+                break
+            body.append(line[indent:])
+        return "\n".join(body) + "\n"
+
+    def commit(self, files):
+        """A commit whose tools/ holds files {name: text}, and nothing else; its object id."""
+        tools = self.dir / "tools"
+        tools.mkdir(exist_ok=True)
+        for old in tools.iterdir():
+            old.unlink()
+        for name, text in files.items():
+            (tools / name).write_text(text)
+        subprocess.run([*GIT, "-C", self.dir, "add", "-A"], check=True)
+        subprocess.run([*GIT, "-C", self.dir, "commit", "-q", "--allow-empty", "-m", "tools"], check=True)
+        return subprocess.run([*GIT, "-C", self.dir, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def run_step(self, base):
+        env = dict(os.environ, BASE=base, RUNNER_TEMP=str(self.temp))
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", self.step_script()],
+                              cwd=self.dir, env=env, capture_output=True, text=True).returncode
+
+    def copied(self):
+        return {path.name: path.read_text() for path in self.temp.iterdir()}
+
+    def test_a_base_from_before_the_lists(self):
+        base = self.commit({"check_privacy.py": "base scanner", "privacy-words.sha256": "base words"})
+        self.commit({name: "head" for name in self.FILES})
+        self.assertEqual(self.run_step(base), 0)
+        self.assertEqual(self.copied(), {"check_privacy.py": "base scanner", "privacy-words.sha256": "base words"})
+
+    def test_a_complete_base_and_a_head_that_differs(self):
+        base = self.commit({name: f"base {name}" for name in self.FILES})
+        self.commit({name: "head" for name in self.FILES})
+        self.assertEqual(self.run_step(base), 0)
+        self.assertEqual(self.copied(), {name: f"base {name}" for name in self.FILES})
+
+    def test_a_base_without_its_words_fails(self):
+        base = self.commit({"check_privacy.py": "base scanner"})
+        self.commit({name: "head" for name in self.FILES})
+        self.assertNotEqual(self.run_step(base), 0)
+        self.assertNotIn("head", self.copied().values())
+
+    def test_an_unavailable_base_fails(self):
+        self.commit({name: "head" for name in self.FILES})
+        self.assertNotEqual(self.run_step("0" * 40), 0)
+        self.assertEqual(self.copied(), {})
+
+    def test_a_scanner_without_the_list_it_reads_fails_the_scan(self):
+        scanner = (ROOT / "tools" / "check_privacy.py").read_text()
+        base = self.commit({"check_privacy.py": scanner, "privacy-words.sha256": "# none\n"})
+        head = self.commit({name: "head" for name in self.FILES})
+        self.assertEqual(self.run_step(base), 0)
+        scan = subprocess.run([sys.executable, self.temp / "check_privacy.py", "--words",
+                               self.temp / "privacy-words.sha256", "--commits", f"{base}..{head}"],
+                              cwd=self.dir, capture_output=True, text=True)
+        self.assertNotEqual(scan.returncode, 0)
+        self.assertIn("no list of product paths", scan.stderr)
 
 
 if __name__ == "__main__":

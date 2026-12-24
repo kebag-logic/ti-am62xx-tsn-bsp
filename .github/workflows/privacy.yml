@@ -21,12 +21,18 @@ jobs:
       - name: The scanner and its lists from the base, which the pull request cannot weaken
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        # a base without one is older than it: the pull request brings it. The scanner
-        # reads the product paths beside itself.
+        # Nothing comes from the pull request: a base without the scanner or its words fails
+        # the job. A list the base lacks is left out, as its scanner predates the list; a
+        # scanner that reads a list beside itself fails without it.
         run: |
-          for file in check_privacy.py privacy-words.sha256 privacy-product-paths; do
-            git show "$BASE:tools/$file" >"$RUNNER_TEMP/$file" 2>/dev/null ||
-              cp "tools/$file" "$RUNNER_TEMP/$file"
+          git cat-file -e "$BASE^{commit}"
+          for file in check_privacy.py privacy-words.sha256; do
+            git show "$BASE:tools/$file" >"$RUNNER_TEMP/$file"
+          done
+          for file in privacy-product-paths privacy-assets; do
+            if git cat-file -e "$BASE:tools/$file" 2>/dev/null; then
+              git show "$BASE:tools/$file" >"$RUNNER_TEMP/$file"
+            fi
           done
       - name: Every commit of the pull request
         env:

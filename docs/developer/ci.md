@@ -135,6 +135,10 @@ To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind pr
 
 The workflow runs the scanner and the lists of the pull request's base, so a pull request cannot weaken them.
 
+Nothing comes from the pull request. A base without the scanner or its word list fails the job.
+
+A list the base lacks is left out: that base's scanner predates it. A scanner that reads a list beside itself fails without it.
+
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
 
 The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path at a commit: files, links and submodules.
