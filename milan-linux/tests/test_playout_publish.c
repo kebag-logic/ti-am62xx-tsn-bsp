@@ -11,6 +11,10 @@
 //   T3 a repeat of committed frames.
 //   T4 far: a write a ring ahead while the take is paused at its read of the
 //      slot it would reuse.
+//   T5 the same write once the take is done: only the take's release of done
+//      orders its read of the slot before the write's store.
+//   T6 the same for a span: a span on time, the take of its frames, and a span
+//      a ring past them.
 //   S  a write paused before its load of `after` across a skip of its frames.
 //
 // `test_playout_publish control`: the take loads each commit relaxed, so its
@@ -144,7 +148,7 @@ static void resume(void)
 // --- the threads ---
 
 static _Atomic int64_t w_f;
-static _Atomic int w_row;
+static _Atomic int w_row; // a span to outputs 2 and 3 if -1
 static _Atomic long w_ret;
 static _Atomic int64_t t_to;
 static _Atomic int t_skip;
@@ -165,7 +169,10 @@ static void *writer_thread(void *arg)
 		for (unsigned j = 0; j < 12; ++j)
 			s[j] = (int32_t)(f + j / 2);
 		next_loads = 0;
-		SET(w_ret, playout_write_path(&P, (unsigned)GET(w_row), f, routes, 2, 2, s, 6));
+		int64_t from;
+		const int row = GET(w_row);
+		SET(w_ret, row < 0 ? playout_write_span(&P, f, 2, 2, 2, s, 6, &from)
+				   : playout_write_path(&P, (unsigned)row, f, routes, 2, 2, s, 6));
 		SET(w_done, cmd);
 	}
 }
@@ -280,6 +287,18 @@ int main(int argc, char **argv)
 	resume();
 	take_wait();
 	step("T4 a write a ring ahead while the take reads the slot", w == 6 && far == 0, far);
+
+	write_start(2, N0 + 40 + RING);
+	w = write_wait();
+	step("T5 a write a ring past frames the take finished, ordered by done alone", w == 6, w);
+
+	write_start(-1, N0 + 50);
+	w = write_wait();
+	take_start(N0 + 56, false);
+	take_wait();
+	write_start(-1, N0 + 50 + RING);
+	far = write_wait();
+	step("T6 a span a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
 
 	SET(arm_after, 1);
 	write_start(3, N0 + 60);
