@@ -80,6 +80,7 @@ static struct host {
 	int32_t *heard;                 // the tag at each slot, 0 for silence
 	bool epipe;                     // the next write fails
 	int64_t write_delay;            // and takes this long first
+	bool xrun_at_stop;              // the next stop finds an xrun (ALSA's XRUN or SUSPENDED state)
 	unsigned stops, starts, pitches, servo, writes, delays, fills;
 	int64_t start_t[256], stop_t[256];
 	unsigned dropped[256];          // frames each stop dropped
@@ -147,14 +148,20 @@ static int h_start(struct audio_sink *s);
 static void h_stop(struct audio_sink *s)
 {
 	(void)s;
-	if (h.stops < 256) {
+	expect(h.stops < 256, "more than 256 stops in one run");
+	if (h.stops >= 256)
+		atomic_store(&P.stop, true);
+	else {
 		h.stop_t[h.stops] = mono;
 		// not the thread's own stop as it exits
 		h.stop_running[h.stops] = h.started && !atomic_load(&P.stop);
+		h.dropped[h.stops] = h.len;
 	}
 	h.stops++;
-	if (h.stops <= 256)
-		h.dropped[h.stops - 1] = h.len;
+	if (h.xrun_at_stop) {
+		h.s.underruns++;
+		h.xrun_at_stop = false;
+	}
 	h.started = h.xrun = false;
 	h.len = 0;
 	prime_first = INT64_MIN;
@@ -217,7 +224,10 @@ static int h_start(struct audio_sink *s)
 	for (size_t i = 0; i < (size_t)P.ring_frames * CH; ++i)
 		dirty += P.ring[i] != 0;
 	expect(dirty == 0, "placement %u: %zu ring cells not cleared", h.starts + 1, dirty);
-	if (h.starts < 256)
+	expect(h.starts < 256, "more than 256 placements in one run");
+	if (h.starts >= 256)
+		atomic_store(&P.stop, true);
+	else
 		h.start_t[h.starts] = mono;
 	h.starts++;
 	h.started = true;
@@ -237,7 +247,7 @@ static void fill(struct audio_src *s)
 	}
 }
 
-// The per-tick rules (DESIGN-125 §3.1), checked on every tick of every
+// The per-tick rules (#125), checked on every tick of every
 // scenario: capture_fill once; no sink call on a deferred or an idle tick;
 // no pitch post on a failure; one stop and one nominal pitch post a reset
 static struct calls {
@@ -436,12 +446,26 @@ static unsigned failures(void)
 
 static int64_t last_stop(void)
 {
-	return h.stop_t[h.stops - 1];
+	return h.stop_t[(h.stops < 256 ? h.stops : 256) - 1];
 }
 
 static int64_t last_start(void)
 {
-	return h.start_t[h.starts - 1];
+	return h.start_t[(h.starts < 256 ? h.starts : 256) - 1];
+}
+
+// The frame a heard tag names, the nearest to `near` with that tag
+static int64_t frame_of(int32_t tag, int64_t near)
+{
+	int64_t d = (int64_t)(((uint32_t)tag - (uint32_t)TAG(near)) & 0x3fffffff);
+	return near + (d >= 0x20000000 ? d - 0x40000000 : d);
+}
+
+// How late the host hears slot k after the presentation time of its frame
+// (on CLOCK_MONOTONIC, with gPTP time at mono + off)
+static int64_t heard_late(int64_t k, int64_t frame, int64_t off)
+{
+	return t_start + slots_ns(k) - (media_clock_time_of(&internal, frame) - off);
 }
 
 // --- S1, S1c, S1d: the gap of a failure that has ended when it is detected ---
@@ -451,12 +475,14 @@ static enum stall s_kind;
 static int64_t s_h;                     // the stall's elapsed time, or the step
 static struct milan_media_playout s_before;
 static int64_t s_event;                 // when it came
+static int64_t s_off;                   // gPTP's offset before it
 
 static void ev_stall(void)
 {
 	if (since() == 1500 * MS) {
 		s_before = live();
 		s_event = mono;
+		s_off = gptp_off;
 		if (s_kind == HELD_OFF)
 			advance(mono + s_h);
 		else if (s_kind == SLOW_FILL)
@@ -494,17 +520,35 @@ static void stall(enum stall kind, int64_t hold_off)
 	// the retry deadline: the failure's own tick, so placed at the next
 	int64_t retry = h.start_t[1] - h.stop_t[1];
 	expect(retry >= 0 && retry <= TICK, "placed %lld ns after the failure", (long long)retry);
-	// the gap on the host's timeline: the stall, the retry, the feed's lead
-	// (the PTO) and the frames the stop dropped, within a tick
+	// the gap on the host's timeline, within a tick: the stall; the retry; the
+	// frames the PCM held at the failure, which its stop drops unplayed (at
+	// most its queue, post_ns); and the feed's lead (the PTO), written ahead
+	// and cleared by the placement
 	struct gap g = gap_at(s_event);
 	int64_t stalled = kind == GPTP_STEP ? 0 : s_h;
 	int64_t want = stalled + retry + PTO + slots_ns(h.dropped[1]);
 	expect(!g.stray, "a tag heard inside the gap");
+	expect(slots_ns(h.dropped[1]) <= QUEUE + IN_FLIGHT, "the stop dropped %u frames, more than the queue",
+	       h.dropped[1]);
 	expect(llabs(slots_ns(g.slots) - want) <= TICK, "gap %lld us, not %lld us within a tick",
 	       (long long)slots_ns(g.slots) / 1000, (long long)want / 1000);
-	verdict("%s: gap %lld us = %lld stalled + %lld retry + %lld PTO + %lld dropped (+- 125)", what,
-	       (long long)slots_ns(g.slots) / 1000, (long long)stalled / 1000, (long long)retry / 1000,
-	       (long long)PTO / 1000, (long long)slots_ns(h.dropped[1]) / 1000);
+	// what is heard after it: from the first frame credited since the
+	// placement, each at its presentation time as before the failure. This
+	// host has the PCM's queue but no IN requests: the playout takes a frame
+	// at its presentation time, and the host hears it queue_ns later
+	int64_t first = first_new != INT64_MIN ? first_new : feed_f;
+	expect(first_new != INT64_MIN && h.heard[g.first] == TAG(first), "heard %#x first, not frame %lld's tag",
+	       (unsigned)h.heard[g.first], (long long)first);
+	int64_t late_before = heard_late(g.last, frame_of(h.heard[g.last], first), s_off);
+	int64_t late_after = heard_late(g.first, first, gptp_off);
+	expect(llabs(late_after - late_before) <= TICK && llabs(late_after - QUEUE) <= TICK,
+	       "heard %lld us after its presentation time, %lld us before, not %lld", (long long)late_after / 1000,
+	       (long long)late_before / 1000, (long long)QUEUE / 1000);
+	verdict("%s: gap %lld us = %lld stalled + %lld retry + %lld PTO + %lld dropped (+- 125); heard %lld us after "
+		"its time (%lld before)",
+		what, (long long)slots_ns(g.slots) / 1000, (long long)stalled / 1000, (long long)retry / 1000,
+		(long long)PTO / 1000, (long long)slots_ns(h.dropped[1]) / 1000, (long long)late_after / 1000,
+		(long long)late_before / 1000);
 }
 
 // --- S1b, S5: the host stops taking frames while the writer runs ---
@@ -714,22 +758,20 @@ static void hold(int which, int64_t step)
 	s_step = 0;
 	run(what, ev_hold, true, false);
 	expect(s_step == 9, "stopped at step %u", s_step);
-	if (which == 3)
+	if (which == 3) {
+		expect(s_place[1] - s_f == 30 * MS, "placed %lld us after the failure",
+		       (long long)(s_place[1] - s_f) / 1000);
 		verdict("%s: placed %lld ms after the failure, at the start's tick; then 100 ms, then at once", what,
 		       (long long)(s_place[1] - s_f) / MS);
-	else if (which == 8)
+	} else if (which == 8) {
+		expect(s_place[1] - s_f == 150 * MS && h.stops == 3, "placed at %lld ms, %u stops",
+		       (long long)(s_place[1] - s_f) / MS, h.stops);
 		verdict("%s: placed once, at the start %lld ms after the failure; %u stops", what,
 		       (long long)(s_place[1] - s_f) / MS, h.stops);
-	if (which == 6) {
+	} else {
 		expect(s_place[1] - s_f == BACKOFF_NS, "the hold %lld us", (long long)(s_place[1] - s_f) / 1000);
 		verdict("%s: the hold %lld ms", what, (long long)(s_place[1] - s_f) / MS);
 	}
-	if (which == 8)
-		expect(s_place[1] - s_f == 150 * MS && h.stops == 3, "placed at %lld ms, %u stops",
-		       (long long)(s_place[1] - s_f) / MS, h.stops);
-	if (which == 3)
-		expect(s_place[1] - s_f == 30 * MS, "placed %lld us after the failure",
-		       (long long)(s_place[1] - s_f) / 1000);
 }
 
 // S4: a restart after an isolated failure: the rule runs from the restart's
@@ -855,7 +897,7 @@ static void ev_idle(void)
 	if (s_step == 0 || s_step == 4) {
 		expect(!(atomic_load(&P.gate) & 1) && !live().active, "idle tick %u: gate %llu, active %u", s_i,
 		       (unsigned long long)atomic_load(&P.gate), live().active);
-		if (++s_i == 50) {
+		if (++s_i == 51) {             // 50 idle ticks completed, each checked by the rules
 			if (s_step == 0) {
 				playout_want(&P, 1);
 				s_step = 1;
@@ -999,9 +1041,93 @@ static void ev_diag(void)
 		stop_run();
 }
 
+// S0: a failure exit called directly, at controlled times. The next
+// placement is due at the failure's own time if the last one held at least
+// ISOLATED_NS, else BACKOFF_NS after it; the exit closes the gate, halts the
+// PCM once (its count taken after the stop), posts no pitch and publishes
+static unsigned s0_stops, s0_pitches;
+static void s0_stop(struct audio_sink *s)
+{
+	s0_stops++;
+	s->underruns += 2;              // one met by the failed write, one found by the stop
+}
+
+static int s0_pitch(struct audio_sink *s, long pitch)
+{
+	(void)s;
+	(void)pitch;
+	s0_pitches++;
+	return 0;
+}
+
+static void failure_clock(void)
+{
+	name = "S0 the failure clock";
+	fails_at_run = fails;
+	static const struct {
+		int64_t held;           // since the last placement
+		bool jump;
+		int64_t wait;           // the next placement after the failure
+	} cases[] = {{ISOLATED_NS, false, 0},      {ISOLATED_NS + 1, true, 0},       {5 * (int64_t)ISOLATED_NS, false, 0},
+		     {ISOLATED_NS - 1, false, BACKOFF_NS}, {ISOLATED_NS - TICK, true, BACKOFF_NS}, {0, false, BACKOFF_NS}};
+	for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+		memset(&P, 0, sizeof P);
+		uint64_t gen = 7;
+		atomic_store(&P.gate, gen);
+		atomic_store(&P.running, true);
+		struct audio_sink k = {.stop = s0_stop, .set_pitch = s0_pitch, .underruns = 3};
+		struct milan_media_playout r = {.active = 1, .locked = 1, .jumps = 4, .underruns = 1};
+		bool halted = false;
+		int64_t hold = -1, t = 7000 * MS + (int64_t)i;
+		s0_stops = s0_pitches = 0;
+		failed(&P, &k, &gen, &r, &halted, cases[i].jump, t, t - cases[i].held, &hold);
+		expect(hold == t + cases[i].wait, "held %lld ns: the next placement %lld ns after, not %lld",
+		       (long long)cases[i].held, (long long)(hold - t), (long long)cases[i].wait);
+		expect(gen == 8 && atomic_load(&P.gate) == 8 && !atomic_load(&P.running), "case %u: gate %llu running %d", i,
+		       (unsigned long long)atomic_load(&P.gate), atomic_load(&P.running));
+		expect(halted && s0_stops == 1 && s0_pitches == 0 && r.underruns == 5 && r.jumps == 4u + cases[i].jump && !r.locked,
+		       "case %u: %u stops, %u pitch posts, underruns %llu jumps %llu locked %u", i, s0_stops, s0_pitches,
+		       (unsigned long long)r.underruns, (unsigned long long)r.jumps, r.locked);
+		struct milan_media_playout pub = live();
+		expect(pub.underruns == 5 && pub.jumps == r.jumps && !pub.locked && pub.active,
+		       "case %u: published underruns %llu locked %u", i, (unsigned long long)pub.underruns, pub.locked);
+	}
+	verdict("S0 the failure clock: at once from 1 s after the placement, else 100 ms; closed, halted once, no "
+		"pitch post, published");
+}
+
+// S13: the live block's underruns are the sink's after every stop: an xrun
+// the demand stop itself finds, and one the sink counted unreported before a
+// failed write
+static void ev_counted(void)
+{
+	int64_t t = mono;
+	if (s_step == 0 && h.starts == 1 && t == h.start_t[0] + 50 * MS) {
+		if (s_case == 0) {
+			h.xrun_at_stop = true;
+			playout_want(&P, -1);
+		} else {
+			h.s.underruns++;
+			h.epipe = true;
+		}
+		s_step = 1;
+	} else if (s_step == 1) {
+		struct milan_media_playout r = live();
+		expect(h.stops == 2 && r.underruns == h.s.underruns && h.s.underruns == (s_case == 0 ? 1u : 2u),
+		       "after the %s: %u stops, published %llu underruns, the sink %lu", s_case ? "failure" : "stop",
+		       h.stops, (unsigned long long)r.underruns, h.s.underruns);
+		s_step = 2;
+		stop_run();
+	}
+	if (rel() > 2000 * MS)
+		stop_run();
+}
+
 int main(void)
 {
 	h.heard = calloc(SLOTS, sizeof(int32_t));
+
+	failure_clock();
 
 	for (int64_t s = 3; s <= 50; s = s == 3 ? 10 : s == 10 ? 25 : 50) {
 		stall(HELD_OFF, s * MS);
@@ -1055,6 +1181,14 @@ int main(void)
 	run("S10 a demand stop while running", ev_stop_running, true, false);
 	expect(s_step == 3, "stopped at step %u", s_step);
 	verdict("S10 a demand stop while running: one stop and one pitch post, placed again at the start");
+
+	for (s_case = 0; s_case < 2; ++s_case) {
+		s_step = 0;
+		run(s_case ? "S13 a count unreported before a failed write" : "S13 an xrun found by the demand stop",
+		    ev_counted, true, false);
+		expect(s_step == 2, "stopped at step %u", s_step);
+		verdict("%s: published at the stop's tick", name);
+	}
 
 	s_step = 0;
 	s_i = 0;

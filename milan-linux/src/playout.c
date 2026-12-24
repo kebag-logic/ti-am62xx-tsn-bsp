@@ -383,22 +383,29 @@ static bool gate_quiet(struct playout *p)
 	return atomic_load_explicit(&p->busy, memory_order_seq_cst) == 0;
 }
 
-// A jump, or an underrun, at `mono`: the gate closed, the PCM stopped (its
+// The PCM stopped, and what it counted until then taken as it is: an xrun
+// the stop itself finds is one (alsa_port_stop), and so is the write's that
+// failed
+static void halt(struct audio_sink *snk, struct milan_media_playout *rep, bool *halted)
+{
+	snk->stop(snk);
+	rep->underruns = snk->underruns;
+	*halted = true;
+}
+
+// A jump, or an underrun, at `mono`: the gate closed, the PCM halted (its
 // pitch is posted at the next stop or placement, not here), and the next
 // placement at the next tick if the last one held ISOLATED_NS, else
 // BACKOFF_NS later. Published at once: the servo's next update may be far off
 static void failed(struct playout *p, struct audio_sink *snk, uint64_t *gen, struct milan_media_playout *rep,
-		   bool underrun, int64_t mono, int64_t placed_at, int64_t *hold_until)
+		   bool *halted, bool jump, int64_t mono, int64_t placed_at, int64_t *hold_until)
 {
 	gate_close(p, gen);
 	atomic_store_explicit(&p->running, false, memory_order_release);
-	if (underrun) {
-		rep->underruns++;
+	if (jump) {
+		rep->jumps++;
 	}
-	snk->stop(snk);
-	if (!underrun) {
-		rep->underruns = snk->underruns;
-	}
+	halt(snk, rep, halted);
 	*hold_until = mono - placed_at >= ISOLATED_NS ? mono : mono + BACKOFF_NS;
 	rep->locked = 0;
 	live_update(p, rep);
@@ -487,8 +494,7 @@ static void *playout_main(void *arg)
 				gate_close(p, &gen);
 				atomic_store_explicit(&p->running, false, memory_order_release);
 				running = false;
-				snk->stop(snk);
-				halted = true;
+				halt(snk, &rep, &halted);
 			}
 			if (pitch_owed) {
 				snk->set_pitch(snk, 1000000);
@@ -522,7 +528,7 @@ static void *playout_main(void *arg)
 			// time. The gate is closed and no call is in progress: the
 			// ring is this thread's until it opens
 			if (!halted) {
-				snk->stop(snk);
+				halt(snk, &rep, &halted);
 			}
 			if (pitch_owed) {
 				snk->set_pitch(snk, 1000000);
@@ -590,13 +596,11 @@ static void *playout_main(void *arg)
 			}
 		}
 		if (now < sample_start || err_lo > RESET_NS || err_hi < -RESET_NS) {
-			rep.jumps++;
 			// No more frames are written during backoff. Stop the PCM now:
 			// leaving it running manufactures underruns after its queue drains.
 			// stop() first accounts for any real underrun before this decision.
-			failed(p, snk, &gen, &rep, false, mono, placed_at, &hold_until);
+			failed(p, snk, &gen, &rep, &halted, true, mono, placed_at, &hold_until);
 			running = false;
-			halted = true;
 			continue;
 		}
 		// A wide interval is not a useful servo measurement. Still refill
@@ -614,9 +618,8 @@ static void *playout_main(void *arg)
 		int64_t end = media_clock_frame_at(&clock, take_until(p, now) + c->in_flight_ns + c->queue_ns - c->post_ns);
 		if (end > w) {
 			if (!take(p, snk, w, end, &rep)) {
-				failed(p, snk, &gen, &rep, true, mono, placed_at, &hold_until);
+				failed(p, snk, &gen, &rep, &halted, false, mono, placed_at, &hold_until);
 				running = false;
-				halted = true;
 				continue;
 			}
 			w = end;
