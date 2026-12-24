@@ -90,11 +90,17 @@ The script lists the exceptions, each with its reason.
 
 Product paths: the board's own folders, such as `/data/etc/`, have a scratch path's shape. [`tools/privacy-product-paths`](../../tools/privacy-product-paths) declares them, one per line.
 
-A path under a declared folder is no finding.
+A path under a declared folder is no finding, when it stays there.
 
 A near one still is: a folder whose name only starts like a declared one, or the same folder on another disk.
 
-Each declared folder is absolute, two names deep and ends in `/`, so no line can excuse all of `/data`. The list sits beside the scanner, which fails without it.
+So is a path with a `.` or `..` part, which can lead out of the folder.
+
+Each declared folder is under `/data/`, the board's data partition, and ends in `/`. It has no `.` or `..` part and no other private shape.
+
+So no line can excuse all of `/data` or another disk. The list sits beside the scanner, which fails without it.
+
+A test holds the BSP's list to its three folders: a new folder takes a reviewed change to the test too.
 
 Words: [`tools/privacy-words.sha256`](../../tools/privacy-words.sha256) holds the sha256 of each word kept out of the tree, such as the names of hosts and labs. It never holds the word.
 

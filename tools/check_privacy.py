@@ -39,7 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WORDS = ROOT / "tools" / "privacy-words.sha256"
 # beside the scanner, so a copy of both, as CI takes them from the base, still finds it
 PRODUCT_PATHS = Path(__file__).resolve().with_name("privacy-product-paths")
-PRODUCT_PATH = re.compile(r"(?:/[\w.-]+){2,}/")
+# a declaration is a folder of the board's one data partition, with no . or .. part
+PRODUCT_PATH = re.compile(r"/data(?:/(?!\.\.?/)[\w.-]+)+/")
+# the path a match starts: up to a space, a quote or what a shell or a list puts after a path
+PATH_TOKEN = re.compile(r"[^\s'\"`<>|;,(){}\[\]]+")
+DOT_PART = re.compile(r"/\.\.?(?:/|$)")
 HEX = "[0-9A-Fa-f]"
 # 90:e0:f0 is the IEEE 1722 block the standards' and this tree's examples use
 EDGE, END = r"(?<![\w:-])(?!90[:-]?[eE]0[:-]?[fF]0)", r"(?![\w:-])"
@@ -93,7 +97,8 @@ def load_words(path=None):
 
 
 def load_product_paths(path=None):
-    """The board's own folders, one per line, each absolute, two names deep and ending in /."""
+    """The board's own folders, one per line, each under /data/, ending in / and with no other
+    shape: a declaration cannot excuse another disk or a private name."""
     path = path or PRODUCT_PATHS
     try:
         text = path.read_text()
@@ -102,8 +107,9 @@ def load_product_paths(path=None):
     folders = []
     for number, line in enumerate(text.splitlines(), 1):
         folder = line.split("#", 1)[0].strip()
-        if folder and not PRODUCT_PATH.fullmatch(folder):
-            raise SystemExit(f"{path}:{number}: expected an absolute folder, two names deep, ending in /")
+        if folder and (not PRODUCT_PATH.fullmatch(folder) or other_shapes(folder)):
+            raise SystemExit(f"{path}:{number}: expected a folder under /data/, ending in /, "
+                             "with no . or .. part and no other private shape")
         if folder:
             folders.append(folder)
     return tuple(folders)
@@ -150,8 +156,19 @@ def excused(name, match, line, mail, products):
     if name == "e-mail address":
         return not mail or MAIL_DOMAINS.search(match.group(1)) or MAIL_LINES.search(line)
     if name == "scratch path":
-        return line.startswith(products, match.start())
+        return in_product(PATH_TOKEN.match(line, match.start()).group(), products)
     return False
+
+
+def in_product(path, products):
+    """True when the path is under a declared folder and stays there: a . or .. part could
+    lead out of it, so it is never excused."""
+    return path.startswith(products) and not DOT_PART.search(path)
+
+
+def other_shapes(text):
+    """The shapes the text has besides a scratch path's."""
+    return [name for name, pattern in SHAPES.items() if name != "scratch path" and pattern.search(text)]
 
 
 def shape(line, mail=True, products=()):

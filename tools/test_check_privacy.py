@@ -209,12 +209,30 @@ class ProductPathTests(unittest.TestCase):
                      fixture("/da|ta/logs/x/"), fixture("/da|ta/et/c/")):
             self.assertEqual(privacy.shape(line, products=products), "scratch path", line)
 
+    def test_a_path_that_leaves_its_folder_is_flagged(self):
+        products = ("/data/etc/", "/data/log/", "/data/feedback/")
+        for line in (fixture("/da|ta/etc/../x/"), fixture("/da|ta/log/../lab/tmp/x"),
+                     fixture("/da|ta/feedback/./../lab/x/"), fixture("cp '/da|ta/etc/./../x/y' ."),
+                     fixture("/da|ta/etc/a /da|ta-2/x/y"), fixture("/da|ta/etc/a:/da|ta/../x/")):
+            self.assertEqual(privacy.shape(line, products=products), "scratch path", line)
+
+    def test_a_declared_folder_excuses_its_path_only(self):
+        products = ("/data/etc/", "/data/log/")
+        listed = {kind: set() for kind in privacy.KINDS} | {"word": {privacy.digest("bench7")}}
+        for line, rule in (("/data/etc/bench7/x", "listed word"),
+                           (fixture("/data/log/x 192.|168.1.2"), "private IPv4 address"),
+                           (fixture("/data/etc/a /ho|me/someone/b"), "home path")):
+            found = privacy.findings([privacy.Line("path 1:1", line, "a.txt")], listed, products)
+            self.assertEqual(list(found), [("path 1:1", rule)], line)
+
     def test_a_bad_declaration_is_named(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "paths"
             name = path.name
             for bad in (fixture("/da|ta/"), fixture("da|ta/etc/"), fixture("/da|ta/etc"),
-                        fixture("/da|ta/*/")):
+                        fixture("/da|ta/*/"), fixture("/da|ta-2/x/"), fixture("/da|ta/../x/"),
+                        fixture("/da|ta/./x/"), fixture("/da|ta/etc/../x/"), "/srv/etc/",
+                        fixture("/da|ta/192.|168.1.2/")):
                 path.write_text("# c\n/data/etc/\n" + bad + "\n")
                 with self.assertRaisesRegex(SystemExit, rf"{name}:3: expected"):
                     privacy.load_product_paths(path)

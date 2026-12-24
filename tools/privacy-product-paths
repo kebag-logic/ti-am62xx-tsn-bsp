@@ -1,5 +1,5 @@
 # The board's own folders: they have a scratch path's shape and are the product's.
-# One absolute folder per line, two names deep, ending in /. tools/check_privacy.py reads this
+# One folder under /data/ per line, ending in /, no . or .. part. tools/check_privacy.py reads this
 # file beside itself; a line under one of these folders is no finding (docs/developer/ci.md).
 /data/etc/
 /data/log/
