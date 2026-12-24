@@ -41,7 +41,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Audio and streams
 
 - The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).
-- That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1). Without the thread (`TDM8_NCM_SUBMIT_CPU=-1`, or ECM), or with it on another CPU, the gadget keeps 8, as in 4.0.4.
+- That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1).
+- Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
 - A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
@@ -64,7 +65,10 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Known issues
 
-- 4 IN requests are not yet qualified on the board under the full load. 8 are, in 4.0.4.
+- On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.
+- usb0 carried about 25 Mbit/s to the board and 18 Mbit/s from it then, not its 50 Mbit/s cap.
+- Both versions lost a single frame now and then: 2 and 1 in 37 minutes.
+- Each time, a stream packet reached the board after its presentation time. The cause lies before the USB path and is not yet known.
 
 ## 4.0.4
 

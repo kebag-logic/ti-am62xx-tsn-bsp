@@ -44,7 +44,9 @@ The USB requests are queued ahead of the PC's polls. 4 requests leave the board 
 
 The board's network requests are queued on the USB controller's own CPU. This is meant to keep a refill from waiting for network work on the other CPU.
 
-Before, 4 requests gave empty packets under load. 4, the default, are not yet qualified on the board under the full load; 8 are, in 4.0.4.
+Before, 4 requests gave empty packets under load. With the thread, 4 (the default) and 4.0.4's 8 gave no empty packet, underrun or USB slip on one board.
+
+usb0 carried about half its 50 Mbit/s cap in that run.
 
 Without that queueing, the board picks 8: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on a CPU other than `AVB_USB_IRQ_CPU`. A `TDM8_REQ_NUMBER` you set is kept.
 
