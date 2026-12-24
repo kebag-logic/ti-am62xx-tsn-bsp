@@ -8,8 +8,9 @@ Each file must have:
   - the $board variable from label_values(milan_exporter_build_info, board);
   - the datasource milan-prometheus on every panel and query;
   - board=~"$board" in every selector, so no board or instance is fixed;
-  - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), or a
-    planned family on a panel whose description says "needs the next firmware";
+  - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), and up;
+    every selector read whole, each of its labels one its family carries on that page or the scrape adds,
+    each label a query groups by or a legend names one of its families carries;
   - nothing that turns a missing family into zero; no rate window shorter than four scrapes;
   - no address, MAC or host path; links to dashboards that exist; panels inside the 24-column grid,
     none on top of another.
@@ -23,6 +24,7 @@ Exit 0 = pass, 1 = findings, 2 = usage.
 """
 
 import argparse
+import collections
 import json
 import re
 import sys
@@ -35,26 +37,12 @@ DATASOURCE = "milan-prometheus"
 BOARD_QUERY = "label_values(milan_exporter_build_info, board)"
 BOARD_MATCH = 'board=~"$board"'
 TAG = "milan-board"
-NEXT_FIRMWARE = "needs the next firmware"
 
-# Families the dashboards may show before the board publishes them. Their panels say NEXT_FIRMWARE.
-PLANNED = {
-    # the follow-up exporter PR: the media mode of milan-mediad's block, eth0's driver counters, the qdiscs
-    "milan_media_mode_info", "milan_media_pto_short",
-    "milan_eth_tx_priority_frames_total", "milan_eth_tx_priority_bytes_total",
-    "milan_eth_tx_priority_drop_frames_total", "milan_eth_tx_priority_drop_bytes_total",
-    "milan_eth_host_tx_priority_frames_total", "milan_eth_errors_total",
-    "milan_qdisc_bytes_total", "milan_qdisc_packets_total", "milan_qdisc_drops_total", "milan_qdisc_backlog_bytes",
-    # the loops' own figures, published by milan-mediad (design 3.3)
-    "board_loop_work_seconds_total", "board_loop_work_seconds", "board_loop_slow_passes_total",
-}
-# Prometheus's own series per target
-PROMETHEUS = {"up", "scrape_duration_seconds", "scrape_samples_scraped"}
-
-FAMILY = re.compile(r"\b((?:milan|board)_[a-z0-9_]+|up|scrape_duration_seconds|scrape_samples_scraped)\b")
-NAME_MATCH = re.compile(r'__name__=~?"([^"]*)"')
-# functions whose result has no __name__: several families of one name match then share label sets
-NAME_DROPPING = re.compile(r"\b(rate|irate|increase|delta|idelta|deriv|changes|resets|[a-z]+_over_time)\s*\(\s*$")
+# The one series of Prometheus's own a dashboard may read: whether a board's scrape answered. Only Prometheus
+# knows a scrape failed, so the Overview's reporting column needs it; every other query reads the page.
+PROMETHEUS = {"up"}
+PROMETHEUS_LABELS = {"board", "instance", "job"}
+LEGEND_LABEL = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 WINDOW = re.compile(r"\[(\d+)([smhd])\]")
 SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 SHORTEST_WINDOW_S = 20              # four 5 s scrapes, what $__rate_interval gives
@@ -65,10 +53,21 @@ IPV6 = re.compile(r"\b[0-9a-fA-F]{1,4}::[0-9a-fA-F:]*|\b[0-9a-fA-F]{1,4}(:[0-9a-
 LINK_UID = re.compile(r"/d/([A-Za-z0-9_-]+)")
 
 
+SAMPLE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+\S+")
+LABEL_PAIR = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="(?:\\.|[^"\\])*"')
+# the labels Prometheus adds to every series it scrapes from a board (the kit's file discovery)
+TARGET_LABELS = {"board", "instance", "job"}
+
+
 def page_families(page):
-    """The families a page of the exporter declares: each has its # TYPE line, so a name in a help text, a
-    label or a source comment is none."""
-    return set(re.findall(r"^# TYPE ((?:milan|board)_[a-z0-9_]+) ", page, re.M))
+    """{family: its label names} of a page of the exporter: a family is declared by its # TYPE line, so a name in
+    a help text or a comment is none; its labels are those its sample lines carry, and the target's."""
+    families = {name: set(TARGET_LABELS) for name in re.findall(r"^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) ", page, re.M)}
+    for line in page.splitlines():
+        sample = SAMPLE.match(line)
+        if sample and sample.group(1) in families:
+            families[sample.group(1)] |= set(LABEL_PAIR.findall(sample.group(2) or ""))
+    return families
 
 
 def all_panels(dashboard):
@@ -87,17 +86,126 @@ def datasource_uid(holder):
     return source.get("uid") if isinstance(source, dict) else source
 
 
-def selectors(expr, start):
-    """The text between the braces that open at expr[start], or None when no brace opens there."""
-    if start >= len(expr) or expr[start] != "{":
-        return None
-    end = expr.find("}", start)
-    return expr[start + 1:end] if end > 0 else None
+TOKEN = re.compile(r"""
+    (?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)
+  | (?P<range>\[[^\]]*\])
+  | (?P<variable>\$[A-Za-z_][A-Za-z0-9_]*)
+  | (?P<number>0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?:[smhdwy]|ms)?)
+  | (?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)
+  | (?P<op>=~|!~|!=|==|<=|>=|[-+*/%^<>=,(){}@])
+  | (?P<space>\s+)
+""", re.X)
+GROUPING = {"by", "without", "on", "ignoring", "group_left", "group_right"}
+AGGREGATIONS = {"sum", "min", "max", "avg", "group", "stddev", "stdvar", "count", "count_values", "bottomk", "topk",
+                "quantile", "limitk", "limit_ratio"}
+WORDS = {"and", "or", "unless", "bool", "offset", "inf", "nan"}
+# label_replace(v, dst, replacement, src, regex), label_join(v, dst, separator, src...): the strings that are labels
+MADE = {"label_replace": (0, [2]), "label_join": (0, "rest")}
+
+Selector = collections.namedtuple("Selector", "name matchers")      # matchers: [(label, op, value)]
+Parsed = collections.namedtuple("Parsed", "selectors grouped made used problems")
 
 
-def quoted_spans(expr):
-    """The spans of quoted text, label values and __name__ matches, which FAMILY must not read as series."""
-    return [m.span() for m in re.finditer(r'"[^"]*"', expr)]
+def tokens(expr):
+    """The tokens of a query, spaces left out; an unknown character is a problem."""
+    found, problems, at = [], [], 0
+    while at < len(expr):
+        match = TOKEN.match(expr, at)
+        if not match:
+            problems.append(f"cannot read {expr[at:at + 10]!r}")
+            break
+        if match.lastgroup != "space":
+            found.append((match.lastgroup, match.group()))
+        at = match.end()
+    return found, problems
+
+
+def unquote(text):
+    return text[1:-1]
+
+
+def parse(expr):
+    """Every vector selector of a query, the labels its grouping clauses and legend name, the labels
+    label_replace and label_join make, and what this reader cannot read. It reads the forms the dashboards use:
+    a family name with or without {matchers}, {__name__...}, functions, aggregations, grouping clauses."""
+    items, problems = tokens(expr)
+    found, grouped, made, used = [], set(), set(), set()
+    i = 0
+    while i < len(items):
+        kind, text = items[i]
+        following = items[i + 1][1] if i + 1 < len(items) else ""
+        if kind == "name" and text in GROUPING:
+            if following == "(":
+                i, labels = label_list(items, i + 1, problems)
+                grouped |= labels
+                continue
+        elif kind == "name" and following == "(" and (text in AGGREGATIONS or text not in WORDS):
+            if text in MADE:
+                made_by, used_by = label_function(items, i + 1)
+                made |= made_by
+                used |= used_by
+        elif kind == "name" and text not in AGGREGATIONS and text not in WORDS:
+            matchers = []
+            if following == "{":
+                i, matchers = matcher_list(items, i + 1, problems)
+            found.append(Selector(text, matchers))
+            if following == "{":
+                continue
+        elif text == "{":
+            i, matchers = matcher_list(items, i, problems)
+            found.append(Selector(None, matchers))
+            continue
+        i += 1
+    return Parsed(found, grouped, made, used, problems)
+
+
+def label_list(items, i, problems):
+    """(the index after the closing parenthesis, the label names) of a list that opens at items[i]."""
+    labels, i = set(), i + 1
+    while i < len(items) and items[i][1] != ")":
+        kind, text = items[i]
+        if kind == "name":
+            labels.add(text)
+        elif text != ",":
+            problems.append(f"a label list holds {text!r}")
+        i += 1
+    return i + 1, labels
+
+
+def matcher_list(items, i, problems):
+    """(the index after the closing brace, [(label, op, value)]) of the matchers that open at items[i]."""
+    matchers, i = [], i + 1
+    while i < len(items) and items[i][1] != "}":
+        if items[i][1] == ",":
+            i += 1
+            continue
+        part = items[i:i + 3]
+        if len(part) < 3 or part[0][0] != "name" or part[1][1] not in ("=", "!=", "=~", "!~") or part[2][0] != "string":
+            problems.append(f"a selector holds {' '.join(t for _, t in part)!r}, not label op \"value\"")
+            while i < len(items) and items[i][1] != "}":
+                i += 1
+            break
+        matchers.append((part[0][1], part[1][1], unquote(part[2][1])))
+        i += 3
+    return i + 1, matchers
+
+
+def label_function(items, i):
+    """(labels made, labels read) of a label_replace or label_join whose arguments open at items[i]."""
+    name = items[i - 1][1]
+    strings, depth, braces = [], 0, 0
+    for kind, text in items[i:]:
+        depth += text == "("
+        depth -= text == ")"
+        braces += (text == "{") - (text == "}")
+        if depth == 0:
+            break
+        if depth == 1 and not braces and kind == "string":        # an argument, not a matcher's value
+            strings.append(unquote(text))
+    if not strings:
+        return set(), set()
+    made, sources = {strings[0]}, (strings[2:3] if name == "label_replace" else strings[2:])
+    return made, {label for label in sources if label}
 
 
 def expand(pattern):
@@ -117,54 +225,56 @@ def expand(pattern):
 
 
 def check_expr(where, expr, families):
-    """Findings for one query; the planned families it names."""
-    findings, planned = [], set()
-    quoted = quoted_spans(expr)
-    bare = "".join(" " if any(a <= i < b for a, b in quoted) else c for i, c in enumerate(expr))
-    for match in FAMILY.finditer(bare):
-        name = match.group(1)
-        if bare[match.end():match.end() + 1] == "(" or (name == "up" and bare[match.end():match.end() + 1] != "{"):
-            continue                    # a function or a word, not a series
-        if re.search(r"\b(by|on|without|ignoring|group_left|group_right)\s*\([^)]*$", bare[:match.start()]):
-            continue                    # a label list
-        text = selectors(expr, match.end())
-        findings += check_family(where, name, text, families, planned)
-    for match in NAME_MATCH.finditer(expr):
-        text = selectors(expr, expr.rfind("{", 0, match.start()))
-        names = expand(match.group(1))
-        if names is None:
-            findings.append(f"{where}: __name__ pattern {match.group(1)!r} is more than names, groups and |")
-            continue
-        for name in sorted(names):
-            findings += check_family(where, name, text, families, planned)
-        if len(names) > 1 and NAME_DROPPING.search(expr[:expr.rfind("{", 0, match.start())]):
-            findings.append(f"{where}: {match.group(1)!r} inside a function that drops the name: "
-                            "two families with one label set collide")
+    """Findings for one query; the labels its families carry, and those it makes."""
+    findings, labels = [], set()
+    parsed = parse(expr)
+    findings += [f"{where}: {problem}" for problem in parsed.problems]
+    for selector in parsed.selectors:
+        for name in selector_names(where, selector, findings):
+            findings += check_family(where, name, selector.matchers, families)
+            labels |= families.get(name, PROMETHEUS_LABELS if name in PROMETHEUS else set())
+    for label in sorted((parsed.grouped | parsed.used) - labels - parsed.made - {"__name__"}):
+        if labels:
+            findings.append(f"{where}: groups or reads by {label}, which none of its families has")
     if ZERO_FILL.search(expr):
         findings.append(f"{where}: fills a missing family with a value; absent must stay absent")
     for count, unit in WINDOW.findall(expr):
         if int(count) * SECONDS[unit] < SHORTEST_WINDOW_S:
             findings.append(f"{where}: window [{count}{unit}] holds under four scrapes; use $__rate_interval")
-    return findings, planned
+    return findings, labels | parsed.made
 
 
-def check_family(where, name, text, families, planned):
+def selector_names(where, selector, findings):
+    """The family names a selector reads: its name, or its __name__ matcher's plain names."""
+    if selector.name is not None:
+        return [selector.name]
+    by_name = [value for label, op, value in selector.matchers if label == "__name__"]
+    if not by_name:
+        findings.append(f"{where}: a selector with no family name, which reads every family of the board")
+        return []
+    names = expand(by_name[0])
+    if names is None:
+        findings.append(f"{where}: __name__ pattern {by_name[0]!r} is more than names, groups and |")
+        return []
+    if len(names) > 1:
+        findings.append(f"{where}: {by_name[0]!r} reads several families in one selector, whose label sets "
+                        "collide once a function drops the name")
+    return sorted(names)
+
+
+def check_family(where, name, matchers, families):
     findings = []
-    if text is None or BOARD_MATCH not in text:
+    if ("board", "=~", "$board") not in matchers:
         findings.append(f'{where}: {name} without {BOARD_MATCH}')
-    if text is not None and re.search(r'\binstance\s*=~?\s*"[^$]', text):
+    if any(label == "instance" and not value.startswith("$") for label, _, value in matchers):
         findings.append(f"{where}: {name} fixes an instance")
-    if name in PLANNED:
-        planned.add(name)
-    elif name not in families and name not in PROMETHEUS:
+    if name not in families and name not in PROMETHEUS:
         findings.append(f"{where}: {name} is not a family the exporter publishes")
+        return findings
+    known = families.get(name, PROMETHEUS_LABELS) | {"__name__"}
+    for label in sorted({label for label, _, _ in matchers} - known):
+        findings.append(f"{where}: {name} has no label {label}")
     return findings
-
-
-def planned_but_served(families):
-    """A planned family the exporter serves now: PLANNED and its panels' note are stale."""
-    return [f"PLANNED: the exporter serves {name} now; remove it there and the note from its panels"
-            for name in sorted(PLANNED & families)]
 
 
 def check_board_variable(name, dashboard):
@@ -203,18 +313,14 @@ def check_panel(name, panel, families):
     targets = panel.get("targets", [])
     if not targets:
         findings.append(f"{where}: no query")
-    planned = set()
     for target in targets:
         if datasource_uid(target) != DATASOURCE:
             findings.append(f"{where}: query {target.get('refId')} does not use {DATASOURCE}")
-        found, names = check_expr(f"{where} {target.get('refId')}", target.get("expr", ""), families)
+        found, labels = check_expr(f"{where} {target.get('refId')}", target.get("expr", ""), families)
         findings += found
-        planned |= names
-    noted = NEXT_FIRMWARE in panel.get("description", "")
-    if planned and not noted:
-        findings.append(f"{where}: shows {', '.join(sorted(planned))} without saying it {NEXT_FIRMWARE}")
-    if noted and not planned:
-        findings.append(f"{where}: says it {NEXT_FIRMWARE} but every family it shows exists")
+        for label in sorted(set(LEGEND_LABEL.findall(target.get("legendFormat", ""))) - labels):
+            if labels:
+                findings.append(f"{where} {target.get('refId')}: its legend names {label}, which its series lack")
     if str(panel.get("fieldConfig", {}).get("defaults", {}).get("noValue", "")).strip() == "0":
         findings.append(f"{where}: noValue 0 shows a missing family as zero")
     return findings
@@ -328,7 +434,6 @@ def main(argv):
         print(f"check_dashboards: {args.page} declares no family: not a page of the exporter", file=sys.stderr)
         return 2
     findings, read = check_folder(args.folder, families)
-    findings += planned_but_served(families)
     if args.prometheus:
         errors, empty = run_live(args.prometheus.rstrip("/"), read)
         findings += errors

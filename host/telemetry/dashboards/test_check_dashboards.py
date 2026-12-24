@@ -19,14 +19,28 @@ sys.path.insert(0, str(HERE))
 import check_dashboards as cd  # noqa: E402
 
 TEMPLATE = json.loads((HERE / "exporter.json").read_text())
-FAMILIES = {
-    "milan_exporter_scrape_duration_seconds", "milan_exporter_scrape_bytes", "milan_exporter_cpu_seconds_total",
-    "board_cgroup_memory_bytes", "milan_exporter_resident_bytes", "milan_exporter_restarts_total",
-    "milan_exporter_source_up", "milan_exporter_source_age_seconds", "milan_exporter_read_retries_total",
-    "milan_exporter_rejected_total", "milan_exporter_scrapes_total", "milan_exporter_accept_pauses_total",
-    "milan_exporter_read_overflows_total", "milan_exporter_snapshot_age_seconds",
-    "milan_talker_underruns_total", "milan_listener_underruns_total", "board_cpu_seconds_total",
+# the families exporter.json shows, with the labels the merged exporter's page gives them
+LABELS = {
+    "milan_exporter_scrape_duration_seconds": (), "milan_exporter_scrape_bytes": (),
+    "milan_exporter_cpu_seconds_total": (), "board_cgroup_memory_bytes": ("group",),
+    "milan_exporter_resident_bytes": (), "milan_exporter_restarts_total": (),
+    "milan_exporter_source_up": ("source",), "milan_exporter_source_age_seconds": ("source",),
+    "milan_exporter_read_retries_total": ("source",), "milan_exporter_rejected_total": ("reason",),
+    "milan_exporter_scrapes_total": (), "milan_exporter_accept_pauses_total": (),
+    "milan_exporter_read_overflows_total": (), "milan_exporter_snapshot_age_seconds": (),
+    "milan_talker_underruns_total": ("index",), "milan_listener_underruns_total": ("index",),
+    "board_cpu_seconds_total": ("cpu", "mode"),
 }
+FAMILIES = {name: set(labels) | cd.TARGET_LABELS for name, labels in LABELS.items()}
+
+
+def page_of(names):
+    """A page declaring these families, each with one sample carrying its labels."""
+    lines = []
+    for name in sorted(names):
+        labels = ",".join(f'{label}="x"' for label in LABELS[name])
+        lines.append(f"# TYPE {name} gauge\n{name}{{{labels}}} 0\n" if labels else f"# TYPE {name} gauge\n{name} 0\n")
+    return "".join(lines)
 
 
 def findings(*dashboards, families=FAMILIES):
@@ -131,10 +145,13 @@ class QueryTest(unittest.TestCase):
         self.assertNotIn("milan_talker_underruns_total is not", text)
         self.assertIn("without board", findings(with_expr('{__name__=~"milan_talker_underruns_total"}')))
 
-    def test_several_names_inside_a_function_that_drops_the_name(self):
-        expr = 'sum(increase({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"}[1h]))'
-        self.assertIn("two families with one label set collide", findings(with_expr(expr)))
-        expr = 'sum by (board) ({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"})'
+    def test_several_names_in_one_selector(self):
+        # their label sets collide once a function drops the name; one selector per family reads the same
+        for expr in ('sum(increase({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"}[1h]))',
+                     'sum by (board) ({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"})'):
+            with self.subTest(expr=expr):
+                self.assertIn("reads several families in one selector", findings(with_expr(expr)))
+        expr = 'sum by (board) ({__name__="milan_talker_underruns_total", board=~"$board"})'
         self.assertEqual(findings(with_expr(expr)), "")
 
     def test_a_name_match_beyond_names_and_groups(self):
@@ -143,32 +160,59 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(cd.expand("a_(b|c)_d|e"), {"a_b_d", "a_c_d", "e"})
 
     def test_label_lists_and_label_values_are_not_families(self):
-        expr = ('sum by (board, milan_label) (rate(board_cpu_seconds_total{mode="milan_mode", board=~"$board"}'
-                '[$__rate_interval])) * on (board) group_left (board_thing) milan_exporter_restarts_total'
+        expr = ('sum by (board, mode) (rate(board_cpu_seconds_total{mode="milan_mode", board=~"$board"}'
+                '[$__rate_interval])) * on (board) group_left (instance) milan_exporter_restarts_total'
                 '{board=~"$board"}')
         self.assertEqual(findings(with_expr(expr)), "")
 
-    def test_prometheus_series_need_the_board_but_exist(self):
+    def test_up_is_the_one_series_of_prometheus_a_query_may_read(self):
         self.assertEqual(findings(with_expr('up{job="milan-board", board=~"$board"}')), "")
-        self.assertEqual(findings(with_expr('scrape_samples_scraped{board=~"$board"}')), "")
+        for name in ("scrape_samples_scraped", "scrape_duration_seconds"):
+            with self.subTest(name=name):
+                self.assertIn(f"{name} is not a family", findings(with_expr(f'{name}{{board=~"$board"}}')))
+
+    def test_a_family_the_page_does_not_declare_is_never_exempt(self):
+        self.assertIn("milan_media_mode_info is not a family",
+                      findings(with_expr('milan_media_mode_info{board=~"$board"}', "It needs the next firmware.")))
 
 
-class PlannedTest(unittest.TestCase):
-    def test_a_planned_family_needs_the_note(self):
-        expr = 'milan_media_mode_info{board=~"$board"}'
-        self.assertIn("without saying it needs the next firmware", findings(with_expr(expr, "The mode.")))
-        self.assertEqual(findings(with_expr(expr, "The mode. It needs the next firmware.")), "")
+class LabelTest(unittest.TestCase):
+    """Each label a query names must be one its families carry on the page, or the scrape's."""
 
-    def test_a_note_without_a_planned_family_is_stale(self):
-        expr = 'milan_exporter_scrape_bytes{board=~"$board"}'
-        self.assertIn("but every family it shows exists", findings(with_expr(expr, "It needs the next firmware.")))
+    def test_a_matcher_on_a_label_the_family_lacks(self):
+        for expr in ('milan_exporter_scrape_bytes{board=~"$board",nonsense="x"}',
+                     'milan_exporter_source_up{board=~"$board", reason="x"}'):
+            with self.subTest(expr=expr):
+                self.assertIn("has no label", findings(with_expr(expr)))
 
-    def test_a_planned_family_the_exporter_now_publishes_is_still_planned(self):
-        # PLANNED must shrink when the exporter publishes one: the note would then be wrong
-        expr = 'milan_media_mode_info{board=~"$board"}'
-        families = FAMILIES | {"milan_media_mode_info"}
-        self.assertEqual(findings(with_expr(expr, "It needs the next firmware."), families=families), "")
-        self.assertIn("milan_media_mode_info", cd.PLANNED)
+    def test_a_grouping_on_a_label_no_family_has(self):
+        for expr in ('sum by (no_such_label) (milan_exporter_source_up{board=~"$board"})',
+                     'sum without (no_such_label) (milan_exporter_source_up{board=~"$board"})',
+                     'milan_exporter_source_up{board=~"$board"} * on (board, port) group_left '
+                     'milan_exporter_restarts_total{board=~"$board"}'):
+            with self.subTest(expr=expr):
+                self.assertIn("which none of its families has", findings(with_expr(expr)))
+
+    def test_a_label_label_replace_makes_may_be_grouped_on(self):
+        expr = ('sum by (kind) (label_replace(milan_exporter_source_up{board=~"$board"}, '
+                '"kind", "$1", "source", "(.*)"))')
+        self.assertEqual(findings(with_expr(expr)), "")
+        expr = ('sum by (kind) (label_replace(milan_exporter_source_up{board=~"$board"}, '
+                '"kind", "$1", "nonsense", "(.*)"))')
+        self.assertIn("reads by nonsense", findings(with_expr(expr)))
+
+    def test_a_legend_naming_a_label_the_series_lack(self):
+        dashboard = with_expr('milan_exporter_source_up{board=~"$board"}')
+        dashboard["panels"][0]["targets"][0]["legendFormat"] = "{{board}} {{reason}}"
+        self.assertIn("its legend names reason", findings(dashboard))
+        dashboard["panels"][0]["targets"][0]["legendFormat"] = "{{board}} {{source}}"
+        self.assertEqual(findings(dashboard), "")
+
+    def test_a_selector_with_no_family_name(self):
+        self.assertIn("a selector with no family name", findings(with_expr('{board=~"$board"}')))
+
+    def test_a_selector_this_reader_cannot_read(self):
+        self.assertIn("not label op", findings(with_expr('milan_exporter_scrape_bytes{board=~"$board", 3}')))
 
 
 class NeverZeroTest(unittest.TestCase):
@@ -237,30 +281,31 @@ class FamiliesTest(unittest.TestCase):
         page = ("# HELP milan_one_total One.\n# TYPE milan_one_total counter\nmilan_one_total 1\n"
                 "# HELP board_two_bytes only helped, never typed\nboard_two_bytes 2\n"
                 "# TYPE board_three_bytes gauge\nboard_three_bytes{x=\"milan_four\"} 3\n")
-        self.assertEqual(cd.page_families(page), {"milan_one_total", "board_three_bytes"})
+        self.assertEqual(set(cd.page_families(page)), {"milan_one_total", "board_three_bytes"})
+        self.assertEqual(cd.page_families(page)["board_three_bytes"], {"x"} | cd.TARGET_LABELS)
 
     def test_a_family_the_page_lacks_fails(self):
         # every family exporter.json shows but one: its panel is named
-        served = sorted(FAMILIES - {"milan_exporter_scrapes_total"})
-        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in served))
+        page = self.page(page_of(set(FAMILIES) - {"milan_exporter_scrapes_total"}))
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
             self.assertEqual(cd.main(["--page", page, folder]), 1)
 
     def test_the_whole_page_passes(self):
-        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in sorted(FAMILIES)))
+        page = self.page(page_of(FAMILIES))
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
             self.assertEqual(cd.main(["--page", page, folder]), 0)
 
-    def test_a_planned_family_the_page_serves_fails(self):
-        # the board publishes it now: PLANNED and the panels' note must go
-        served = sorted(FAMILIES | {"milan_media_mode_info"})
-        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in served))
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
-            self.assertEqual(cd.main(["--page", page, folder]), 1)
-        self.assertIn("milan_media_mode_info", cd.planned_but_served(set(served))[0])
+    def test_a_label_the_page_never_shows_fails_through_the_command(self):
+        # the reviewers' cases: each once passed with 0 findings
+        page = self.page(page_of(FAMILIES))
+        for expr in ('nonexistent_metric{board=~"$board",nonsense="x"}',
+                     'milan_exporter_scrape_bytes{board=~"$board",nonsense="x"}',
+                     '{__name__ = "milan_nonexistent",board=~"$board"}'):
+            with self.subTest(expr=expr), tempfile.TemporaryDirectory() as folder:
+                Path(folder, "exporter.json").write_text(json.dumps(with_expr(expr)))
+                self.assertEqual(cd.main(["--page", page, folder]), 1)
 
     def test_a_page_with_no_family_is_a_usage_error(self):
         self.assertEqual(cd.main(["--page", self.page("not a page\n"), str(HERE)]), 2)
