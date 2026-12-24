@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 # usb-audio-ab.sh: one image's pass through the USB audio A/B harness on a bridge and its partner.
 # Run it once per image on the same bench, ladder and load: the verdict is the A/B between the two runs.
-# What each step does and the load profile: README.md.
+# What each phase does, the load, the grading and the recovery: README.md.
 #
-#   BENCH=bench.env usb-audio-ab.sh LABEL     LABEL names the image the bridge is booted on; receipts in out/LABEL
+#   BENCH=bench.env usb-audio-ab.sh LABEL             a run, its receipts in OUT/LABEL (refused when that exists)
+#   BENCH=bench.env usb-audio-ab.sh --restore LABEL   both boards back as OUT/LABEL found them, from its journal
 #
 # Environment (defaults in brackets):
 #   LADDER   "B:SECONDS ..." bursts in ms on the bridge's CPU 1 under the load   ["0:900 0.3:240 0.6:240 1.0:600"]
@@ -12,268 +13,402 @@
 #   QUIET    "B:SECONDS" step with the load minus usb0's traffic, at the end      ["1.0:240"]
 #   NCM_MBPS iperf3 TCP rate per direction on usb0 (the cap is 50)                [40]
 #   RELAY_MBPS iperf3 UDP rate from the host through the bridge's relay to the partner [5]
-# Stops at the first wire gap (the bridge's listener 1: sequence gap, stream interrupted or media unlocked), when the
-# capture ends early or when the bridge stops answering; every stop restores both boards (trap) before it exits.
+#   OUT      where each LABEL's directory goes                                    [out, here]
+# Each change is logged and journaled before it is made. Every exit restores both boards from the journal and
+# checks them against their found state; a guard unit does it when the runner itself is killed.
 set -uo pipefail
-LABEL=${1:?usage: usb-audio-ab.sh LABEL}
+RESTORE_ONLY=0
+[ "${1:-}" = --restore ] && { RESTORE_ONLY=1; shift; }
+LABEL=${1:?usage: usb-audio-ab.sh [--restore] LABEL}
+case $LABEL in *[!A-Za-z0-9._-]* | .*) echo "LABEL: letters, digits, '.', '_' and '-' only"; exit 2 ;; esac
 H=$(cd "$(dirname "$0")" && pwd)
-O=${OUT:-$H/out}/$LABEL
-BENCH=${BENCH:?usage: BENCH=bench.env usb-audio-ab.sh LABEL (see bench.env.example)}
+OUT=$(realpath -m "${OUT:-$H/out}")
+O=$OUT/$LABEL
+BENCH=$(realpath "${BENCH:?usage: BENCH=bench.env usb-audio-ab.sh LABEL (see bench.env.example)}") || exit 2
+# shellcheck source=bench.env.example
 . "$BENCH"
 SSH=${SSH:-ssh}
-PT=/tmp/usb-audio-ab                               # on both boards: everything staged lives here, removed at the end
-U=usb-audio-ab                                     # host user units: $U-<part>
+SYSFS=${SYSFS:-/sys}                               # the host's sysfs and usbmon nodes (the desk test's are fake)
+USBMON=${USBMON:-/dev/usbmon}
+U=usb-audio-ab                                     # host user units: $U-RUN-<part>, the guard $U-guard-RUN
 BRIDGE_INPUT=1                                     # the bridge's input the partner feeds; its counters are listener1's
 LADDER=${LADDER:-0:900 0.3:240 0.6:240 1.0:600}
 TALT_N=${TALT_N:-60}
 QUIET=${QUIET:-1.0:240}
 NCM_MBPS=${NCM_MBPS:-40}
 RELAY_MBPS=${RELAY_MBPS:-5}
+CL=${CHANGE_LOG:-$O/changes.log}
 
 say() { echo "$(date -Ins) $*" | tee -a "$O/run.log"; }
 post() { [ -z "${STATUS_FILE:-}" ] || echo "$(date +%H:%M) $*" >> "$STATUS_FILE"; say "posted: $*"; }
-bc() { echo "$(date -Is) $* (usb-audio-ab $LABEL)" >> "${CHANGE_LOG:-$O/changes.log}"; }
-bridge() { timeout 60 $SSH -n -T "$BRIDGE_SSH" "$@" 2>/dev/null ; }
-bridge_long() { timeout 180 $SSH -n -T "$BRIDGE_SSH" "$@" 2>&1 ; }          # the stack restart (eth0 re-admitted, gPTP, the bridge)
-partner() { timeout 30 $SSH -n -T "$PARTNER_SSH" "$@" 2>/dev/null ; }
-CTL() { sudo -n timeout 30 python3 -I "$H/aecp-ctl.py" "$HOST_IF" "$O/aecp.jsonl" "$@" 2>/dev/null | tail -1; }
-unit() { systemd-run --user -q --collect --unit "$U-$1" -p CPUAffinity="$2" "${@:3}"; }
-units_stop() { for u in "$@"; do systemctl --user stop "$U-$u" 2>/dev/null; done; }
-bridge_bulk() { echo "sh -c 'echo \$\$ > /sys/fs/cgroup/bulk/cgroup.procs && exec env $*'"; }   # bulk work, CPUs 0-3
+die() { echo "$*" >&2; [ -d "$O" ] && say "not started: $*"; exit 3; }    # before the first change
+stop() { say "STOP: $*"; post "AB $LABEL STOP: $*"; exit 1; }             # from the first change on: restores
+log_change() { printf '%s %s (usb-audio-ab %s)\n' "$(date -Is)" "$*" "$LABEL" >> "$CL" 2> /dev/null; }
+# change FLAG|- TEXT: the change logged, then its flag journaled, before the caller makes it
+change() {
+	log_change "${*:2}" || stop "the change log $CL is not writable: not made: ${*:2}"
+	[ "$1" = - ] || echo "$1=1" >> "$O/journal" || stop "$O/journal is not writable: not made: ${*:2}"
+}
+# restore's log: the change log, or a fallback next to the journal; a restore never stops on it
+rlog() { log_change "$@" || echo "$(date -Is) $* (usb-audio-ab $LABEL)" >> "$O/changes-fallback.log"; }
 
-mkdir -p "$O"
-[ -e "$O/done" ] && { echo "$O: done already"; exit 0; }
-[ -z "${LOCK_CHECK:-}" ] || sh -c "$LOCK_CHECK" || { echo "LOCK_CHECK failed: not started"; exit 2; }
+# board.sh on a board: B on the bridge, P on the partner; B_LONG for the stack restart
+B() { timeout 60 $SSH -T "$BRIDGE_SSH" sh -s -- "$@" < "$H/board.sh" 2> /dev/null; }
+B_LONG() { timeout 240 $SSH -T "$BRIDGE_SSH" sh -s -- "$@" < "$H/board.sh" 2>&1; }
+P() { timeout 30 $SSH -T "$PARTNER_SSH" sh -s -- "$@" < "$H/board.sh" 2> /dev/null; }
+put() { # FILE DEST: FILE copied to the bridge, its hash read back
+	local h
+	h=$(sha256sum "$1" | cut -c1-64)
+	grep -q "^$h " <<< "$(timeout 60 $SSH -T "$BRIDGE_SSH" "cat > $2 && chmod 755 $2 && sha256sum $2" < "$1" 2> /dev/null)"
+}
+CTL() { sudo -n timeout 30 python3 -I "$H/aecp-ctl.py" --controller "$CONTROLLER_ID" "$HOST_IF" "$O/aecp" "$@" 2> /dev/null | tail -1; }
+fields() { grep -oE '"(st|fmt|tk|tu)": ("[0-9a-f]*"|-?[0-9]+|null)' "$@" | tr '\n' ' '; }   # what found and restored compare
+unit() { # NAME CPUS COMMAND...: a host user unit of this run, ended at UNIT_MAX seconds at the latest
+	systemd-run --user -q --collect --unit "$U-$RUN-$1" -p CPUAffinity="$2" -p RuntimeMaxSec="$UNIT_MAX" "${@:3}"
+}
+unit_stop() { for u; do systemctl --user stop "$U-$RUN-$u" 2> /dev/null; done; }
+active() { systemctl --user -q is-active "$U-$RUN-$1"; }
+mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >> "$O/phases.tsv"; }   # a phase starts: a named window to the next
+new_controller() { # a random unicast, locally administered entity ID
+	local b
+	b=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+	printf '%02x%s' $(((0x${b:0:2} & 0xfc) | 2)) "${b:2}"
+}
 
-# ---- 0. the host's link to the bridge: NetworkManager can drop the host's link-local after a bridge boot ----
-link() {
-	[ -n "${HOST_LL:-}" ] || return 0
-	ip -6 addr show dev "$HOST_IF" | grep -q "$HOST_LL" && return 0
-	bc "host: nmcli device set $HOST_IF managed no + ip -6 addr add $HOST_LL/64 dev $HOST_IF nodad (the bridge's link-local lost after a boot)"
+# ---- restore: what the journal says changed, put back, then both boards checked against the found state ----
+restore() {
+	trap '' INT TERM HUP                           # a second signal does not cut it short (its commands inherit that)
+	. "$O/journal"                                 # what changed, by this process or by one that died
+	say "restore: $(grep -v '^PARTNER_ARGS=' "$O/journal" | tr '\n' ' ')"
+	rlog "host: this run's user units stopped ($U-$RUN-*)"
+	systemctl --user stop "$U-$RUN-*" 2> /dev/null
+	if [ "${STAGED:-0}" = 1 ]; then
+		rlog "the bridge: the processes $PT's PID files name stopped (the load, iperf3 -s, fifo-burst)"
+		B stop "$PT" >> "$O/restore.txt"
+	fi
+	if [ "${BOUND:-0}" = 1 ]; then
+		rlog "the bridge: input $BRIDGE_INPUT unbound from the partner's output 0, its format set back to $FMT and read back"
+		CTL unbind "$PARTNER_EID" 0 "$BRIDGE_EID" $BRIDGE_INPUT >> "$O/restore.jsonl"
+		CTL setfmt "$BRIDGE_EID" in $BRIDGE_INPUT "$FMT" >> "$O/restore.jsonl"
+	fi
+	if [ "${PARTNER_SIM:-0}" = 1 ]; then
+		rlog "the partner: milan-mediad stopped (TERM, as milan-bridge.sh halt) and started with its found arguments (no -S)"
+		P mediad-halt >> "$O/restore.txt"
+		# shellcheck disable=SC2086 # the found arguments, split as milan-bridge.sh passes them
+		P mediad-start $PARTNER_ARGS >> "$O/restore.txt"
+	fi
+	if [ "${PARTNER_STAGED:-0}" = 1 ]; then
+		rlog "the partner: its transient iperf3 -s stopped by PID, $PT removed"
+		P stop "$PT" >> "$O/restore.txt"
+		P unstage "$PT" >> "$O/restore.txt"
+	fi
+	if [ "${BRIDGE:-0}" = 1 ]; then
+		rlog "the bridge: /etc/init.d/S95avb restart (back to /etc/avb/avb.env; eth0 re-admitted, the loops tried again; the USB gadget untouched)"
+		B_LONG stack > "$O/restore-bridge.txt"
+		sleep 15
+	fi
+	if [ "${STAGED:-0}" = 1 ]; then
+		rlog "the bridge: $PT and its load file in /data removed"
+		B unstage "$PT" >> "$O/restore.txt"
+	fi
+	touch "$O/restore.end"
+	verify
+}
+verify() { # 0 when both boards, the bridge's inputs and the host's units are as found
+	local why=
+	B state > "$O/restored-bridge.txt"
+	P state > "$O/restored-partner.txt"
+	for i in 0 1 2 3; do CTL getfmt "$BRIDGE_EID" in $i; done > "$O/restored-fmt.jsonl"
+	for i in 0 1 2 3; do CTL rx "$BRIDGE_EID" $i; done > "$O/restored-rx.jsonl"
+	diff "$O/found-bridge.txt" "$O/restored-bridge.txt" > "$O/restored-bridge.diff" ||
+		why="$why the bridge: $(grep '^[<>]' "$O/restored-bridge.diff" | tr '\n' ' ' | cut -c1-300);"
+	diff "$O/found-partner.txt" "$O/restored-partner.txt" > "$O/restored-partner.diff" ||
+		why="$why the partner: $(grep '^[<>]' "$O/restored-partner.diff" | tr '\n' ' ' | cut -c1-300);"
+	[ "$(fields "$O/found-fmt.jsonl")" = "$(fields "$O/restored-fmt.jsonl")" ] ||
+		why="$why the bridge's input formats: found $(fields "$O/found-fmt.jsonl"), now $(fields "$O/restored-fmt.jsonl");"
+	[ "$(fields "$O/found-rx.jsonl")" = "$(fields "$O/restored-rx.jsonl")" ] ||
+		why="$why the bridge's input bindings: found $(fields "$O/found-rx.jsonl"), now $(fields "$O/restored-rx.jsonl");"
+	grep -q . <<< "$(systemctl --user list-units --no-legend --state=active "$U-$RUN-*" 2> /dev/null)" &&
+		why="$why host units still active;"
+	if [ -z "$why" ]; then
+		say "restored: both boards, the bridge's input formats and bindings as found; no unit of the run left"
+		rm -f "$O/RECOVERY"
+		return 0
+	fi
+	say "NOT RESTORED:$why"
+	post "AB $LABEL NOT RESTORED:${why:0:300} ($O/RECOVERY)"
+	return 1
+}
+
+if [ $RESTORE_ONLY = 1 ]; then
+	[ -s "$O/journal" ] || { echo "$O/journal: no run to restore"; exit 2; }
+	exec 9>> "$O/lock"
+	flock -w 900 9 || { echo "$O: another run or restore holds it"; exit 2; }
+	say "restore requested (--restore)"
+	restore
+	exit $?
+fi
+
+# ---- 0. before any change: a fresh run directory, the host's prerequisites, nothing else running ----
+mkdir -p "$OUT" && mkdir "$O" 2> /dev/null || { echo "$O exists: take a new LABEL (a run directory holds one attempt)"; exit 3; }
+exec 9>> "$O/lock"
+flock -n 9 || die "$O: another run holds it"
+for f in "$H/build/usbiso-ramp" "$H/build/fifo-burst-arm64" "$H/board.sh"; do [ -s "$f" ] || die "$f missing (README: building)"; done
+for c in aplay arecord "${IPERF3:-iperf3}" systemd-run flock python3; do command -v "$c" > /dev/null || die "$c not found"; done
+sudo -n true 2> /dev/null || die "sudo -n asks for a password"
+grep -q . <<< "$(systemctl --user list-units --no-legend --state=active "$U-*" 2> /dev/null)" && die "another usb-audio-ab run's units are active on this host"
+log_change "usb-audio-ab $LABEL: run starting (no change yet)" || die "the change log $CL is not writable"
+RUN=$(date +%Y%m%d%H%M%S)-$$
+PT=/tmp/usb-audio-ab-$RUN                          # the run's directory on both boards
+CONTROLLER_ID=${CONTROLLER_ID:-$(new_controller)}
+
+# the host's link to the bridge: NetworkManager can drop the host's link-local after a bridge boot
+if [ -n "${HOST_LL:-}" ] && ! grep -q "$HOST_LL" <<< "$(ip -6 addr show dev "$HOST_IF")"; then
+	log_change "host: nmcli device set $HOST_IF managed no + ip -6 addr add $HOST_LL/64 dev $HOST_IF nodad (the bridge's link-local lost after a boot)" || die "change log"
 	sudo -n nmcli device set "$HOST_IF" managed no
 	sudo -n ip -6 addr add "$HOST_LL/64" dev "$HOST_IF" nodad
-}
-link
-bridge true || { echo "the bridge does not answer: not started"; exit 3; }
+fi
+B uptime > /dev/null || die "the bridge does not answer"
 
-# ---- 1. found state: the image, the gadget, both media daemons, the formats ----
-say "start $LABEL: ladder '$LADDER', T-ALT $TALT_N, quiet step '$QUIET', usb0 TCP $NCM_MBPS Mb/s each way + relay UDP $RELAY_MBPS Mb/s"
-bridge '. /usr/lib/os-release; echo "build $BUILD_ID boot $(cat /proc/sys/kernel/random/boot_id) up $(cut -d" " -f1 /proc/uptime)"
-	g=$(ls -d /sys/kernel/config/usb_gadget/*/functions); echo "req_number $(cat $g/uac2.0/req_number) submit_cpu $(cat $g/ncm.usb0/submit_cpu 2>/dev/null || echo none)"
-	for p in milan-ctrld milan-mediad flexptpd; do echo "$p: $(tr "\0" " " < /proc/$(pidof $p)/cmdline)"; done
-	for t in /proc/[0-9]*/task/[0-9]*; do c=$(cat $t/comm 2>/dev/null); case $c in u_ether*|irq/*dwc3*|napi/usb0*|milan-playout|milan-listener|milan-talker) echo "thread $c $(chrt -p ${t##*/} | sed -n "s/.*: //p" | tr "\n" " ")cpu $(awk "{print \$39}" $t/stat)";; esac; done
-	sha256sum /data/etc/avb/local.env' > "$O/found-bridge.txt"
-grep -q '^build ' "$O/found-bridge.txt" || { say "the bridge's found state not read: not started"; exit 3; }
-say "the bridge: $(head -2 "$O/found-bridge.txt" | tr '\n' ' ')"
-partner 'tr "\0" " " < /proc/$(cat /run/avb/milan-mediad.pid)/cmdline' > "$O/found-partner-mediad.txt"
-PARTNER_ARGS=$(sed 's|^/usr/sbin/milan-mediad ||; s/ *$//' "$O/found-partner-mediad.txt")
-case " $PARTNER_ARGS " in *" -i eth0 "*) ;; *) say "the partner's milan-mediad not read ($(cat "$O/found-partner-mediad.txt")): not started"; exit 3;; esac
-case " $PARTNER_ARGS " in *" -S "*) say "the partner's milan-mediad already runs -S: not started"; exit 3;; esac
-for i in 0 1 2 3; do CTL getfmt $BRIDGE_EID in $i; done > "$O/found-fmt.jsonl"
-grep -c "\"fmt\": \"$FMT\"" "$O/found-fmt.jsonl" | grep -qx 4 || { say "the bridge's inputs not all at $FMT: not started"; exit 3; }
-CTL rx $BRIDGE_EID $BRIDGE_INPUT > "$O/found-rx.json"
-grep -q '"tk": "0000000000000000"' "$O/found-rx.json" || { say "the bridge's input $BRIDGE_INPUT already bound: not started"; exit 3; }
+# ---- 1. found state: both boards, the bridge's inputs; refused unless as expected ----
+say "start $LABEL (run $RUN, controller $CONTROLLER_ID): ladder '$LADDER', T-ALT $TALT_N, quiet step '$QUIET', usb0 TCP $NCM_MBPS Mb/s each way + relay UDP $RELAY_MBPS Mb/s"
+B state > "$O/found-bridge.txt"
+grep -q '^build ' "$O/found-bridge.txt" || die "the bridge's found state not read"
+grep -qx 'staged none' "$O/found-bridge.txt" || die "the bridge holds another run's directory ($(grep '^staged' "$O/found-bridge.txt")): restore that run first"
+grep -q ': none$' "$O/found-bridge.txt" && die "a media daemon of the bridge is not running: $(grep ': none$' "$O/found-bridge.txt" | tr '\n' ' ')"
+say "the bridge: $(grep -E '^(build|boot|req_number)' "$O/found-bridge.txt" | tr '\n' ' ') up $(B uptime)"
+P state > "$O/found-partner.txt"
+grep -qx 'staged none' "$O/found-partner.txt" || die "the partner's found state not read, or it holds another run's directory"
+PARTNER_ARGS=$(P mediad-args)
+case " $PARTNER_ARGS " in *" -i eth0 "*) ;; *) die "the partner's milan-mediad not read ($PARTNER_ARGS)" ;; esac
+case " $PARTNER_ARGS " in *" -S "*) die "the partner's milan-mediad already runs -S" ;; esac
+for i in 0 1 2 3; do CTL getfmt "$BRIDGE_EID" in $i; done > "$O/found-fmt.jsonl"
+[ "$(grep -c "\"st\": 0, \"fmt\": \"$FMT\"" "$O/found-fmt.jsonl")" = 4 ] || die "the bridge's inputs not all at $FMT: $(fields "$O/found-fmt.jsonl")"
+for i in 0 1 2 3; do CTL rx "$BRIDGE_EID" $i; done > "$O/found-rx.jsonl"
+[ "$(grep -c '"st": 0' "$O/found-rx.jsonl")" = 4 ] || die "the bridge's input bindings not all read: $(fields "$O/found-rx.jsonl")"
+grep -q '"tk": "0000000000000000"' <<< "$(sed -n "$((BRIDGE_INPUT + 1))p" "$O/found-rx.jsonl")" || die "the bridge's input $BRIDGE_INPUT already bound"
 
 # host: the bridge's USB device, its usbmon bus, its sound card
-dev=; for d in /sys/bus/usb/devices/*; do [ "$(cat "$d/serial" 2>/dev/null)" = "$BRIDGE_USB_SERIAL" ] && dev=$d && break; done
-[ -n "$dev" ] || { say "no USB device with serial $BRIDGE_USB_SERIAL: not started"; exit 3; }
-BUS=$(cat "$dev/busnum"); DEV=$(cat "$dev/devnum")
-CARD=; for c in /sys/class/sound/card*; do case $(readlink -f "$c/device") in "$(readlink -f "$dev")"/*) CARD=$(cat "$c/id");; esac; done
-[ -n "$CARD" ] && [ -c "/dev/usbmon$BUS" ] || { say "the bridge's card '$CARD' or /dev/usbmon$BUS missing: not started"; exit 3; }
+dev=
+for d in "$SYSFS"/bus/usb/devices/*; do [ "$(cat "$d/serial" 2> /dev/null)" = "$BRIDGE_USB_SERIAL" ] && dev=$d && break; done
+[ -n "$dev" ] || die "no USB device with serial $BRIDGE_USB_SERIAL"
+BUS=$(cat "$dev/busnum") DEV=$(cat "$dev/devnum") CARD=
+for c in "$SYSFS"/class/sound/card*; do case $(readlink -f "$c/device") in "$(readlink -f "$dev")"/*) CARD=$(cat "$c/id") ;; esac; done
+[ -n "$CARD" ] && [ -c "$USBMON$BUS" ] || die "the bridge's card '$CARD' or $USBMON$BUS missing"
 say "host: the bridge $(basename "$dev") bus $BUS dev $DEV card $CARD"
 
-# ---- restore: both boards back as found; runs on every exit from here on ----
-STAGED=0 BRIDGE=0 PARTNER_SIM=0 BOUND=0 PARTNER_IPERF=0
-restore() {
-	trap - EXIT INT TERM
-	say "restore"
-	units_stop aplay talt arecord iperf-ncm iperf-relay sshcycle aecp diag cap jit
-	if [ $STAGED = 1 ]; then
-		bridge "[ -f $PT/load.pid ] && kill \$(cat $PT/load.pid); [ -f $PT/iperf3.pid ] && kill \$(cat $PT/iperf3.pid); killall -TERM fifo-burst" 2>/dev/null
-		bc "the bridge: load, iperf3 -s and fifo-burst stopped"
-	fi
-	if [ $BOUND = 1 ]; then
-		bc "the bridge: input $BRIDGE_INPUT unbound from the partner's output 0, its format set back to $FMT and read back"
-		CTL unbind $PARTNER_EID 0 $BRIDGE_EID $BRIDGE_INPUT >> "$O/restore.jsonl"; CTL setfmt $BRIDGE_EID in $BRIDGE_INPUT $FMT >> "$O/restore.jsonl"
-		CTL getfmt $BRIDGE_EID in $BRIDGE_INPUT >> "$O/restore.jsonl"
-	fi
-	if [ $PARTNER_SIM = 1 ]; then
-		bc "the partner: milan-mediad stopped (TERM, as milan-bridge.sh halt) and started by start-stop-daemon with the found arguments (no -S)"
-		partner "$PARTNER_HALT" > "$O/restore-partner-halt.txt"
-		tail -1 "$O/restore-partner-halt.txt" | grep -qx stopped || say "the partner's milan-mediad -S did not stop: $(cat "$O/restore-partner-halt.txt")"
-		partner_start "$PARTNER_ARGS" > "$O/restore-partner.txt"
-	fi
-	if [ $PARTNER_IPERF = 1 ]; then
-		bc "the partner: the transient iperf3 -s stopped by PID, $PT removed"
-		partner "kill \$(cat $PT/iperf3.pid) 2>/dev/null; rm -rf $PT"
-	fi
-	if [ $BRIDGE = 1 ]; then
-		bc "the bridge: /etc/init.d/S95avb restart (back to /etc/avb/avb.env; eth0 re-admitted, loops tried again; the USB gadget untouched)"
-		bridge_long "/etc/init.d/S95avb restart" > "$O/restore-bridge.txt"
-		sleep 10
-	fi
-	if [ $STAGED = 1 ]; then
-		bc "the bridge: $PT and /data/usb-audio-ab-load removed"
-		bridge "rm -rf $PT /data/usb-audio-ab-load"
-	fi
-	bridge 'for p in milan-ctrld milan-mediad flexptpd; do echo "$p: $(tr "\0" " " < /proc/$(pidof $p)/cmdline)"; done; sha256sum /data/etc/avb/local.env' > "$O/restored-bridge.txt"
-	if diff <(grep -E '^(milan|flexptpd|[0-9a-f]{64})' "$O/found-bridge.txt") "$O/restored-bridge.txt" > "$O/restored-bridge.diff" &&
-	   [ "$(sed -n 's/^\/usr\/sbin\/milan-mediad //p' "$O/restore-partner.txt" 2>/dev/null | sed 's/ *$//')" = "$PARTNER_ARGS" -o $PARTNER_SIM = 0 ]; then
-		say "restored: the bridge's daemons and local.env as found, the partner's milan-mediad on its found arguments"
-	else
-		say "RESTORE MISMATCH: $(tr '\n' ' ' < "$O/restored-bridge.diff" | cut -c1-300) | the partner: $(cut -c1-200 "$O/restore-partner.txt" 2>/dev/null)"
-	fi
+# lifetimes from the plan: the load and every unit end on their own if nothing else ends them
+PLAN=$((20 + 40 + 20 + 40 + TALT_N * 10 + ${QUIET#*:} + 10))
+for s in $LADDER; do PLAN=$((PLAN + ${s#*:} + 15)); done
+LS=$((PLAN + 300)) SECS=$((PLAN + 600)) UNIT_MAX=$((PLAN + 900))
+
+# ---- from here on every exit restores: the journal and the recovery note first, then the guard ----
+printf '%s=%q\n' RUN "$RUN" PT "$PT" CONTROLLER_ID "$CONTROLLER_ID" PARTNER_ARGS "$PARTNER_ARGS" > "$O/journal"
+cat > "$O/RECOVERY" << EOF
+A usb-audio-ab run changed the boards and has not restored them, or its restore did not match the found state.
+The journal (what changed) and the found state are in this directory. To restore both boards:
+  BENCH=$BENCH OUT=$OUT $H/usb-audio-ab.sh --restore $LABEL
+EOF
+on_exit() {
+	trap '' INT TERM HUP
+	trap - EXIT
+	restore
+	exit 1
 }
-trap restore EXIT
-trap 'say "signal"; exit 1' INT TERM
-stop() { say "STOP: $*"; post "AB $LABEL STOP: $*"; exit 1; }
-# the partner: its milan-mediad stopped exactly as milan-bridge.sh halt stops it: TERM, 3 s of grace, then kill -9 and the
-# pidfile removed (its TERM shutdown can hang with the listener blocked in recv). Last line: "stopped" or "alive".
-PARTNER_HALT="f=/run/avb/milan-mediad.pid; p=\$(cat \$f); start-stop-daemon -K -s TERM -p \$f; i=0; while kill -0 \$p 2>/dev/null && [ \$i -lt 30 ]; do sleep 0.1; i=\$((i+1)); done
-	kill -0 \$p 2>/dev/null && { echo \"did not stop in 3 s: kill -9\"; kill -9 \$p; sleep 1; }; kill -0 \$p 2>/dev/null && echo alive || { rm -f \$f; echo stopped; }"
-partner_start() { # <milan-mediad arguments>: started as milan-bridge.sh starts it; prints its command line
-	partner "start-stop-daemon -S -b -m -p /run/avb/milan-mediad.pid -x /usr/sbin/milan-mediad -- $*; sleep 1; tr '\0' ' ' < /proc/\$(cat /run/avb/milan-mediad.pid)/cmdline"
-}
+trap on_exit EXIT
+trap 'say "signal TERM"; exit 1' TERM
+trap 'say "signal INT"; exit 1' INT
+trap 'say "signal HUP"; exit 1' HUP
+change - "host: unit $U-guard-$RUN, which restores both boards from $O/journal if this run ends without restoring"
+systemd-run --user -q --collect --unit "$U-guard-$RUN" -p RuntimeMaxSec=$((UNIT_MAX + 3600)) \
+	-E BENCH="$BENCH" -E OUT="$OUT" -E SSH="$SSH" -E CHANGE_LOG="${CHANGE_LOG:-}" -E STATUS_FILE="${STATUS_FILE:-}" -E PATH="$PATH" \
+	bash -c "while kill -0 $$ 2> /dev/null; do sleep 2; done; [ -e '$O/RECOVERY' ] && [ ! -e '$O/restore.end' ] && exec '$H/usb-audio-ab.sh' --restore '$LABEL'" ||
+	stop "the guard unit not started"
 
 # ---- 2. the source: the partner's simulated USB host ramp into the bridge's input 1 ----
-bc "the bridge: stage $PT (avb.env with AVB_SRP_DOMAIN=none, load.sh, fifo-burst); AVB_ENV=$PT/avb.env /etc/init.d/S95avb restart (direct-link mode, runtime only: eth0 re-admitted, gPTP and the bridge restarted, the loops as found; the USB gadget untouched)"
-bridge "mkdir -p $PT && sed 's/^AVB_SRP_DOMAIN=.*/AVB_SRP_DOMAIN=none/' /etc/avb/avb.env > $PT/avb.env && grep -c '^AVB_SRP_DOMAIN=none' $PT/avb.env" | grep -qx 1 || stop "avb.env copy not made"
-STAGED=1
-BURST=$H/build/fifo-burst-arm64; BS=$(sha256sum "$BURST" | cut -c1-64)
-timeout 60 $SSH -T "$BRIDGE_SSH" "cat > $PT/fifo-burst && chmod 755 $PT/fifo-burst && sha256sum $PT/fifo-burst" < "$BURST" | grep -q "^$BS " || stop "fifo-burst not staged"
-timeout 60 $SSH -T "$BRIDGE_SSH" "cat > $PT/load.sh" < "$H/bridge-load.sh"
-bridge "sh -n $PT/load.sh" || stop "load.sh not staged"
-BRIDGE=1
-bridge_long "AVB_ENV=$PT/avb.env /etc/init.d/S95avb restart" > "$O/bridge.txt"
+change STAGED "the bridge: stage $PT (avb.env with AVB_SRP_DOMAIN=none, board.sh, fifo-burst)"
+[ "$(B stage "$PT")" = 1 ] || stop "$PT not staged"
+put "$H/board.sh" "$PT/board.sh" || stop "board.sh not staged"
+put "$H/build/fifo-burst-arm64" "$PT/fifo-burst" || stop "fifo-burst not staged"
+change BRIDGE "the bridge: AVB_ENV=$PT/avb.env /etc/init.d/S95avb restart (direct-link mode, runtime only: eth0 re-admitted, gPTP and the bridge restarted, the loops as found; the USB gadget untouched)"
+B_LONG stack "$PT/avb.env" > "$O/bridge.txt"
 sleep 15
 # the loops run when the new milan-mediad logs its 10 s listener-loop line (both images do; 4.0.4 has no media-mode line)
-bridge 'p=$(pidof milan-mediad); tr "\0" " " < /proc/$p/cmdline; echo; ls /run/avb/loops-refused 2>/dev/null; grep -E "milan-mediad\[$p\]: (media-mode|rtc-poll: listener loop:)" /var/log/messages | tail -1' > "$O/mediad-run.txt"
+B media > "$O/mediad-run.txt"
 say "the bridge's stack restarted: $(tr '\n' ' ' < "$O/mediad-run.txt" | cut -c1-400)"
-# the image's media mode as found: the loops (-Z) when it was found with them
 if grep -q -- ' -Z ' "$O/found-bridge.txt"; then
 	grep -q -- ' -Z ' "$O/mediad-run.txt" && ! grep -q loops-refused "$O/mediad-run.txt" && grep -q -E 'mode=loops|listener loop:' "$O/mediad-run.txt" ||
 		stop "the bridge's loops did not start after the stack restart: $(tr '\n' ' ' < "$O/mediad-run.txt" | cut -c1-300)"
 fi
-n=0; until bridge 'milan-dp -g flexptpd.eth0' | grep -q -E '^(locked=1|port_state=MASTER)' || [ $n -ge 30 ]; do n=$((n+1)); sleep 2; done
-say "the bridge's gPTP: $(bridge 'milan-dp -g flexptpd.eth0' | grep -E '^(port_state|locked)=' | tr '\n' ' ') after $((2 * n)) s"
-bc "the partner: milan-mediad stopped (TERM, as milan-bridge.sh halt) and started by start-stop-daemon with the found arguments plus -S 0 (simulated USB host ramp locked to gPTP)"
-PARTNER_SIM=1
-partner "$PARTNER_HALT" > "$O/partner-halt.txt"
-tail -1 "$O/partner-halt.txt" | grep -qx stopped || stop "the partner's milan-mediad did not stop: $(cat "$O/partner-halt.txt")"
-partner_start "$PARTNER_ARGS -S 0" > "$O/partner-sim.txt"
+n=0
+until grep -q -E '^(locked=1|port_state=MASTER)' <<< "$(B gptp)"; do
+	n=$((n + 1))
+	[ $n -lt 30 ] || stop "the bridge's gPTP neither locked nor master after 60 s: $(B gptp | tr '\n' ' ')"
+	sleep 2
+done
+say "the bridge's gPTP: $(B gptp | tr '\n' ' ') after $((2 * n)) s"
+change PARTNER_SIM "the partner: milan-mediad stopped (TERM, as milan-bridge.sh halt) and started by start-stop-daemon with the found arguments plus -S 0 (simulated USB host ramp locked to gPTP)"
+P mediad-halt > "$O/partner-halt.txt"
+[ "$(tail -1 "$O/partner-halt.txt")" = stopped ] || stop "the partner's milan-mediad did not stop: $(cat "$O/partner-halt.txt")"
+# shellcheck disable=SC2086 # the found arguments, split as milan-bridge.sh passes them
+P mediad-start $PARTNER_ARGS -S 0 > "$O/partner-sim.txt"
 grep -q -- ' -S 0' "$O/partner-sim.txt" || stop "the partner's milan-mediad -S 0 not running ($(cat "$O/partner-sim.txt"))"
 sleep 5
-bc "the bridge: input $BRIDGE_INPUT SET_STREAM_FORMAT $FMT + read back, then ACMP bind to the partner ($PARTNER_EID) output 0"
 for try in 1 2 3; do
-	CTL setfmt $BRIDGE_EID in $BRIDGE_INPUT $FMT > "$O/fmt-set-$try.json"
-	CTL getfmt $BRIDGE_EID in $BRIDGE_INPUT > "$O/fmt-read-$try.json"
-	grep -q '"ok": true' "$O/fmt-set-$try.json" && grep -q "\"fmt\": \"$FMT\"" "$O/fmt-read-$try.json" || { say "format set/read back not ok (try $try): no bind"; sleep 5; continue; }
-	CTL bind $PARTNER_EID 0 $BRIDGE_EID $BRIDGE_INPUT > "$O/bind-$try.json"; BOUND=1
+	change - "the bridge: input $BRIDGE_INPUT SET_STREAM_FORMAT $FMT + read back (try $try)"
+	CTL setfmt "$BRIDGE_EID" in $BRIDGE_INPUT "$FMT" > "$O/fmt-set-$try.json"
+	grep -q '"ok": true' "$O/fmt-set-$try.json" || { say "format set/read back not ok (try $try): no bind"; sleep 5; continue; }
+	change BOUND "the bridge: input $BRIDGE_INPUT ACMP BIND_RX to the partner ($PARTNER_EID) output 0 (try $try)"
+	CTL bind "$PARTNER_EID" 0 "$BRIDGE_EID" $BRIDGE_INPUT > "$O/bind-$try.json"
 	sleep 5
-	bridge 'milan-dp | grep -E "^listener1_(locked|frames_rx)="' | tr '\n' ' ' > "$O/listen-$try.txt"
-	grep -q 'listener1_locked=1' "$O/listen-$try.txt" && break
-	say "input $BRIDGE_INPUT not locked after bind $try: $(cat "$O/listen-$try.txt")"
+	CTL rx "$BRIDGE_EID" $BRIDGE_INPUT > "$O/rx-$try.json"
+	B listener $BRIDGE_INPUT | tr '\n' ' ' > "$O/listen-$try.txt"
+	grep -q '"st": 0' "$O/bind-$try.json" && grep -q "\"st\": 0, .*\"tk\": \"$PARTNER_EID\", \"tu\": 0," "$O/rx-$try.json" &&
+		grep -q "listener${BRIDGE_INPUT}_locked=1" "$O/listen-$try.txt" && break
+	say "input $BRIDGE_INPUT not bound to the partner's output 0 and locked after bind $try: $(fields "$O/bind-$try.json" "$O/rx-$try.json") $(cat "$O/listen-$try.txt")"
+	try=fail
 done
-grep -q 'listener1_locked=1' "$O/listen-$try.txt" || stop "the bridge's input $BRIDGE_INPUT not locked to the partner after 3 binds (the bench setup, not a verdict on the image)"
-say "the bridge's input $BRIDGE_INPUT bound and locked: $(cat "$O/listen-$try.txt")"
+[ "$try" != fail ] || stop "the bridge's input $BRIDGE_INPUT not bound and locked to the partner after 3 binds (the bench setup, not a verdict on the image)"
+say "the bridge's input $BRIDGE_INPUT bound to the partner's output 0 and locked: $(cat "$O/listen-$try.txt")"
 
 # ---- 3. the capture: usbiso-ramp on the bridge's IN endpoint, the host holding capture and playback open ----
 { echo "start $(date +%s.%N) $(date -Is)"; echo "device $(basename "$dev") bus $BUS dev $DEV serial $BRIDGE_USB_SERIAL product $(cat "$dev/product")"
   echo "usbiso-ramp sha256 $(sha256sum "$H/build/usbiso-ramp" | cut -c1-64) ramp-bits 3 (milan-mediad -S, 8 channels) on IN channels 8-15"; } > "$O/usbcap.txt"
-SECS=7200
-unit cap $CPU_CAP sudo -n chrt -f 50 taskset -c $CPU_CAP "$H/build/usbiso-ramp" --live "$BUS" --dev "$DEV" --ep 0x82 --ramp-bits 3 \
+APLAY="sudo -n chrt -f 60 taskset -c $CPUS_AUDIO aplay -q -D hw:CARD=$CARD,DEV=0 -t raw -c 32 -f S32_LE -r 48000 --buffer-time=200000"
+change - "host: usbiso-ramp (usbmon $BUS, read only), arecord and aplay holding the bridge's card open, a stall check, for <= $SECS s"
+unit cap "$CPU_CAP" sudo -n chrt -f 50 taskset -c "$CPU_CAP" "$H/build/usbiso-ramp" --live "$BUS" --dev "$DEV" --ep 0x82 --ramp-bits 3 \
 	--seconds $SECS --out "$O/usb" --ring-mb 128 --evidence-mb 256
-unit jit $CPU_JIT python3 -I "$H/hostjitter.py" "$O/hostjitter.jsonl" $SECS
-unit arecord $CPUS_AUDIO sudo -n chrt -f 60 taskset -c $CPUS_AUDIO arecord -q -D "hw:CARD=$CARD,DEV=0" -t raw -c 32 -f S32_LE -r 48000 --buffer-time=200000 /dev/null
-unit aplay $CPUS_AUDIO sudo -n chrt -f 60 taskset -c $CPUS_AUDIO aplay -q -D "hw:CARD=$CARD,DEV=0" -t raw -c 32 -f S32_LE -r 48000 --buffer-time=200000 /dev/zero
-say "clock anchor: host $(date +%s.%N) bridge uptime $(bridge 'cut -d" " -f1 /proc/uptime')"
+unit jit "$CPU_JIT" python3 -I "$H/hostjitter.py" "$O/hostjitter.jsonl" $SECS
+unit arecord "$CPUS_AUDIO" sudo -n chrt -f 60 taskset -c "$CPUS_AUDIO" arecord -q -D "hw:CARD=$CARD,DEV=0" -t raw -c 32 -f S32_LE -r 48000 --buffer-time=200000 /dev/null
+# shellcheck disable=SC2086 # APLAY is a command line
+unit aplay "$CPUS_AUDIO" $APLAY /dev/zero
+say "clock anchor: host $(date +%s.%N) bridge uptime $(B uptime)"
 # the bridge's counters once a second over one long login (also the load profile's long session)
-unit diag $CPUS_GEN bash -c "exec timeout $((SECS + 60)) $SSH -n -T $BRIDGE_SSH sh $PT/load.sh diag > $O/diag-1hz.txt 2> $O/diag-1hz.err"
+unit diag "$CPUS_GEN" bash -c "exec timeout $SECS $SSH -T $BRIDGE_SSH sh -s -- diag < $H/board.sh > $O/diag-1hz.txt 2> $O/diag-1hz.err"
 sleep 25
-grep -q '"ev":"ramp_start"' "$O/usb/events.jsonl" 2>/dev/null || stop "no ramp on IN channels 8-15 after 25 s ($(tail -c 300 "$O/usb/events.jsonl" 2>/dev/null | tr '\n' ' '))"
-a=$(date +%s.%N); sleep 20; b=$(date +%s.%N)
-python3 -I "$H/grade.py" step "$O" "$a" "$b" > "$O/control.txt"
+grep -q '"ev":"ramp_start"' "$O/usb/events.jsonl" 2> /dev/null || stop "no ramp on IN channels 8-15 after 25 s ($(tail -c 300 "$O/usb/events.jsonl" 2> /dev/null | tr '\n' ' '))"
+LOADED=0 NCM_ON=0
+mark control
+a=$(date +%s.%N); sleep 20; e=$(date +%s.%N)
+mark load-start
+sleep 5
+python3 -I "$H/grade.py" step "$O" "$a" "$e" > "$O/control.txt"
 say "control (20 s, no load): $(cat "$O/control.txt")"
 grep -q '^CLEAN' "$O/control.txt" || stop "the 20 s control window is not clean: $(cut -c1-300 "$O/control.txt")"
 
-# ---- 4. the load profile (README: what each item is) ----
-LS=3600
-bc "the bridge: load for <= $LS s in the bulk cgroup: four SCHED_OTHER spinners (not pinned), stress-ng --cpu 1 on CPU 0, logger 10/s, fsync'd writes to /data/usb-audio-ab-load; iperf3 -s"
-bridge "$(bridge_bulk "setsid sh $PT/load.sh load $LS") > $PT/load.log 2>&1 < /dev/null &"
-bridge "$(bridge_bulk "setsid iperf3 -s -1 -D -I $PT/iperf3.pid")"
-sleep 3
-bridge "cat $PT/load.pid $PT/iperf3.pid" | tr '\n' ' ' > "$O/load-pids.txt"
-[ "$(wc -w < "$O/load-pids.txt")" = 2 ] || stop "the bridge's load not started ($(cat "$O/load-pids.txt"))"
-bc "the partner: a transient iperf3 -s (the relay's peer), killed by PID at the end"
-PARTNER_IPERF=1
-partner "mkdir -p $PT; iperf3 -s -D -I $PT/iperf3.pid; sleep 1; cat $PT/iperf3.pid" > "$O/partner-iperf.txt"
-bc "host: iperf3 $NCM_MBPS Mb/s TCP each way to the bridge over usb0, $RELAY_MBPS Mb/s UDP to the partner through the bridge's relay, ssh every 10 s, AECP reads every 2 s"
-unit iperf-ncm $CPUS_GEN "${IPERF3:-iperf3}" -c "$BRIDGE_LL%$HOST_IF" --bidir -b "${NCM_MBPS}M" -t $LS -i 10 --forceflush --logfile "$O/iperf-ncm.txt"
-unit iperf-relay $CPUS_GEN "${IPERF3:-iperf3}" -c "$PARTNER_LL%$HOST_IF" -u -b "${RELAY_MBPS}M" -l 1200 -t $LS -i 10 --forceflush --logfile "$O/iperf-relay.txt"
-unit sshcycle $CPUS_GEN bash -c "while :; do timeout 30 $SSH -n -T $BRIDGE_SSH 'cat /proc/loadavg' >> $O/sshcycle.txt 2>&1 || echo \"\$(date +%s) ssh rc=\$?\" >> $O/sshcycle.txt; sleep 10; done"
-unit aecp $CPUS_GEN bash -c "while :; do sudo -n timeout 10 python3 -I $H/aecp-ctl.py $HOST_IF $O/aecp-poll.jsonl getfmt $BRIDGE_EID in $BRIDGE_INPUT > /dev/null 2>&1; sudo -n timeout 10 python3 -I $H/aecp-ctl.py $HOST_IF $O/aecp-poll.jsonl cnt $BRIDGE_EID in $BRIDGE_INPUT > /dev/null 2>&1; sleep 2; done"
+# ---- 4. the load (README: what each item is) ----
+change - "the bridge: load for <= $LS s in the bulk cgroup: four SCHED_OTHER spinners (not pinned), stress-ng --cpu 1 on CPU 0, logger 10/s, fsync'd writes to /data/$(basename "$PT").load; iperf3 -s"
+B start-load "$PT" $LS
+grep -q running <<< "$(B iperf3-server "$PT" -1)" || stop "the bridge's iperf3 -s not started"
+change PARTNER_STAGED "the partner: $PT with a transient iperf3 -s (the relay's peer), killed by PID at the end"
+P stage "$PT" > /dev/null && grep -q running <<< "$(P iperf3-server "$PT")" || stop "the partner's iperf3 -s not started"
+change - "host: iperf3 $NCM_MBPS Mb/s TCP each way to the bridge over usb0, $RELAY_MBPS Mb/s UDP to the partner through the bridge's relay, ssh every 10 s, AECP reads every 2 s, for <= $LS s"
+IPERF="${IPERF3:-iperf3} -t $LS -i 10 --timestamps=%s --forceflush"
+# shellcheck disable=SC2086 # IPERF is a command line
+unit iperf-ncm "$CPUS_GEN" $IPERF -c "$BRIDGE_LL%$HOST_IF" --bidir -b "${NCM_MBPS}M" --logfile "$O/iperf-ncm.txt"
+# shellcheck disable=SC2086
+unit iperf-relay "$CPUS_GEN" $IPERF -c "$PARTNER_LL%$HOST_IF" -u -b "${RELAY_MBPS}M" -l 1200 --logfile "$O/iperf-relay.txt"
+unit sshcycle "$CPUS_GEN" bash -c "while :; do timeout 30 $SSH -n -T $BRIDGE_SSH 'cat /proc/loadavg' >> $O/sshcycle.txt 2>&1 || echo \"\$(date +%s) ssh rc=\$?\" >> $O/sshcycle.txt; sleep 10; done"
+AECP="sudo -n timeout 10 python3 -I $H/aecp-ctl.py --controller $CONTROLLER_ID $HOST_IF $O/aecp-poll"
+unit aecp "$CPUS_GEN" bash -c "while :; do $AECP getfmt $BRIDGE_EID in $BRIDGE_INPUT > /dev/null 2>&1; $AECP cnt $BRIDGE_EID in $BRIDGE_INPUT > /dev/null 2>&1; sleep 2; done"
 sleep 30
-say "load running: the bridge $(bridge 'cut -d" " -f1-3 /proc/loadavg'), ncm $(grep -E 'sec .*bits/sec' "$O/iperf-ncm.txt" | tail -2 | awk '{print $(NF-1), $NF}' | tr '\n' ' '), relay $(grep -E 'sec .*bits/sec' "$O/iperf-relay.txt" | tail -1 | grep -oE '[0-9.]+ [KM]bits/sec')"
+LOADED=1 NCM_ON=1
 
-# a step: B ms bursts on the bridge's CPU 1 at SCHED_FIFO 65 once a second for D s, graded over [start, end]
+# the stop rules since A, every 10 s: the capture, the counters' login, the wire, the load
 alive() {
-	systemctl --user -q is-active "$U-cap" || stop "usbiso-ramp ended ($(tail -1 "$O/usb/events.jsonl"))"
-	systemctl --user -q is-active "$U-arecord" || stop "host arecord ended"
-	systemctl --user -q is-active "$U-diag" || stop "the bridge's counter login ended (the bridge not answering?): $(tail -1 "$O/diag-1hz.err")"
-	python3 -I "$H/grade.py" wire "$O" "$1" "$(date +%s.%N)" > /dev/null || stop "wire gap at the bridge's input $BRIDGE_INPUT: $(python3 -I "$H/grade.py" wire "$O" "$1" "$(date +%s.%N)")"
+	local l w
+	active cap || stop "usbiso-ramp ended ($(tail -1 "$O/usb/events.jsonl"))"
+	active arecord || stop "host arecord ended"
+	active diag || stop "the bridge's counter login ended (the bridge not answering?): $(tail -1 "$O/diag-1hz.err")"
+	w=$(python3 -I "$H/grade.py" wire "$O" "$1" "$(date +%s.%N)") || stop "the bridge's input $BRIDGE_INPUT: $w"
+	[ $LOADED = 1 ] || return 0
+	l=$(B load-check "$PT")
+	case "$l" in "load 7/7 iperf3 $NCM_ON/1") ;; *) stop "the bridge's load lost: ${l:-no answer}" ;; esac
+	[ $NCM_ON = 1 ] || return 0
+	active iperf-ncm && active iperf-relay || stop "a host iperf3 client ended"
+	python3 -I "$H/grade.py" load "$O" > "$O/load-check.txt" || stop "the load's traffic lost: $(cat "$O/load-check.txt")"
+	l=$(P iperf3-rate "$PT")
+	awk '{ m = $2 * ($3 ~ /^G/ ? 1000 : $3 ~ /^M/ ? 1 : $3 ~ /^K/ ? 0.001 : 1e-6) } END { exit !(NR && $1 < 25 && m >= 1) }' <<< "$l" ||
+		stop "the relay's traffic not reaching the partner (its iperf3 -s: last interval, rate: ${l:-no answer})"
 }
-step() { # <name> <B:D>
-	local name=$1 b=${2%%:*} d=${2#*:} a e r t0
+say "load running: the bridge $(B load-check "$PT"), $(python3 -I "$H/grade.py" load "$O"), the partner's iperf3 -s $(P iperf3-rate "$PT")"
+alive "$(date +%s.%N)"
+
+# a step: B ms bursts on the bridge's CPU 1 at SCHED_FIFO 65 once a second for D s, graded as the phase NAME
+step() { # NAME B:D
+	local name=$1 b=${2%%:*} d=${2#*:} a e r t0 got
+	mark "$name"
+	a=$(date +%s.%N)
 	if [ "$b" != 0 ]; then
-		bc "the bridge: $PT/fifo-burst $b $d 1 65 (CPU 1 SCHED_FIFO 65, $b ms once a second for $d s; step $name)"
-		bridge "$(bridge_bulk "setsid $PT/fifo-burst $b $d 1 65") > $PT/burst-$name.txt 2>&1 < /dev/null &"
-		sleep 3
-		bridge "pidof fifo-burst" | grep -q . || stop "fifo-burst not running ($(bridge "cat $PT/burst-$name.txt"))"
+		change - "the bridge: $PT/fifo-burst $b $d 1 65 (CPU 1 SCHED_FIFO 65, $b ms once a second for $d s; phase $name)"
+		B burst "$PT" "$name" "$b" "$d"
 	fi
-	a=$(date +%s.%N); say "step $name B=$b ms ${d} s"
+	say "step $name B=$b ms ${d} s"
 	t0=$(date +%s)
-	while [ $(( $(date +%s) - t0 )) -lt "$d" ]; do sleep 10; alive "$a"; done
-	sleep 3; e=$(date +%s.%N)
-	[ "$b" != 0 ] && say "fifo-burst: $(bridge "tail -1 $PT/burst-$name.txt")"
+	while [ $(($(date +%s) - t0)) -lt "$d" ]; do sleep 10; alive "$a"; done
+	sleep 3
+	e=$(date +%s.%N)
+	mark "after-$name"
+	if [ "$b" != 0 ]; then
+		got=$(B burst-result "$PT" "$name")
+		say "fifo-burst: $got"
+		[ "${got:-0}" -ge $((d - 2)) ] 2> /dev/null || stop "fifo-burst did ${got:-no} bursts of $d (phase $name)"
+	fi
+	sleep 5                                    # the closing evidence: the capture's last second, a counter sample
 	r=$(python3 -I "$H/grade.py" step "$O" "$a" "$e")
 	printf '%s\t%s\t%s\t%s\n' "$name" "$a" "$e" "$r" >> "$O/steps.tsv"
 	say "step $name B=$b: $r"
-	post "AB $LABEL $name B=$b ms ${d} s: $r"
+	post "AB $LABEL $name B=$b ms ${d} s: ${r:0:300}"
 }
 
 # ---- 5. the ladder under the load ----
 for s in $LADDER; do step "B${s%%:*}" "$s"; done
 
 # ---- 6. T-ALT: playback opened and closed under the load, capture continuous ----
-units_stop aplay
-sleep 20; a=$(date +%s.%N); sleep 20; e=$(date +%s.%N)
-say "capture only, 20 s: $(python3 -I "$H/grade.py" step "$O" "$a" "$e")"
+mark playback-stop
+change - "host: aplay closed, then opened for 5 s and closed $TALT_N times, one every 10 s"
+unit_stop aplay
+sleep 20
+mark capture-only
+sleep 20
 : > "$O/toggles.tsv"
+mark talt
 ta=$(date +%s.%N)
 for i in $(seq 1 "$TALT_N"); do
-	c0=$(date +%s); o=$(date +%s.%N)
-	taskset -c $CPUS_AUDIO aplay -q -D "hw:CARD=$CARD,DEV=0" -t raw -c 32 -f S32_LE -r 48000 -d 5 /dev/zero > "$O/talt-aplay.err" 2>&1; rc=$?
+	c0=$(date +%s) o=$(date +%s.%N)
+	# shellcheck disable=SC2086 # APLAY is a command line
+	$APLAY -d 5 /dev/zero > "$O/talt-aplay.err" 2>&1
+	rc=$?
 	printf '%s\t%s\t%s\n' "$o" "$(date +%s.%N)" "$rc" >> "$O/toggles.tsv"
 	[ $rc = 0 ] || say "T-ALT aplay $i rc=$rc: $(tail -1 "$O/talt-aplay.err")"
 	alive "$ta"
-	sleep $(( c0 + 10 - $(date +%s) > 0 ? c0 + 10 - $(date +%s) : 0 ))
+	sleep $((c0 + 10 - $(date +%s) > 0 ? c0 + 10 - $(date +%s) : 0))
 done
-sleep 2
-python3 -I "$H/grade.py" talt "$O" "$O/toggles.tsv" > "$O/talt.txt"
+mark quiet-change
+sleep 5
+python3 -I "$H/grade.py" talt "$O" "$O/toggles.tsv" "$TALT_N" > "$O/talt.txt"
 say "T-ALT: $(head -1 "$O/talt.txt")"
-post "AB $LABEL T-ALT: $(head -1 "$O/talt.txt") (aplay rc!=0: $(awk -F'\t' '$3 != 0' "$O/toggles.tsv" | wc -l))"
-unit aplay $CPUS_AUDIO sudo -n chrt -f 60 taskset -c $CPUS_AUDIO aplay -q -D "hw:CARD=$CARD,DEV=0" -t raw -c 32 -f S32_LE -r 48000 --buffer-time=200000 /dev/zero
+post "AB $LABEL T-ALT: $(head -1 "$O/talt.txt" | cut -c1-300)"
 
 # ---- 7. the quiet step: the same burst and load without usb0's traffic (attribution) ----
-units_stop iperf-ncm iperf-relay
+change - "host: aplay holding the bridge's card open again; the host's iperf3 clients stopped"
+# shellcheck disable=SC2086 # APLAY is a command line
+unit aplay "$CPUS_AUDIO" $APLAY /dev/zero
+unit_stop iperf-ncm iperf-relay
+NCM_ON=0
 sleep 10
 step "quiet-B${QUIET%%:*}" "$QUIET"
 
-# ---- 8. end: load and capture stopped, both boards restored (trap), the summary ----
-units_stop aecp sshcycle
-grep -E 'sender|receiver' "$O/iperf-ncm.txt" "$O/iperf-relay.txt" > "$O/iperf-summary.txt" 2>/dev/null
+# ---- 8. end: the run graded phase by phase, load and capture stopped, both boards restored and checked ----
+mark end
+sleep 5
+python3 -I "$H/grade.py" run "$O" > "$O/run-grade.txt"
+say "$(tail -1 "$O/run-grade.txt")"
+post "AB $LABEL $(tail -1 "$O/run-grade.txt" | cut -c1-400)"
+grep -E 'sender|receiver' "$O/iperf-ncm.txt" "$O/iperf-relay.txt" > "$O/iperf-summary.txt" 2> /dev/null
 say "iperf3 totals: $(tr -s ' ' < "$O/iperf-summary.txt" | cut -c1-400 | tr '\n' ';')"
-units_stop aplay arecord cap jit diag
-restore
+trap '' INT TERM HUP
+trap - EXIT
+restore || exit 1
 touch "$O/done"
 say "end"
