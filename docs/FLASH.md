@@ -28,7 +28,9 @@ The card needs 8 GB or more. Both images expand to 4,119,855,104 bytes.
 
 Open a bash terminal in the folder that holds both files. Paste the block below once: it defines the commands and runs nothing yet.
 
-Each command stops at the first failed check and prints `STOP` with the reason. Every check runs again just before the write, and nothing is written before all have passed.
+Each command stops at the first failed check and prints `STOP` with the reason. The checksum is checked once; the disk checks run again just before the write.
+
+Nothing is written before all have passed.
 
 On the **PC**:
 
@@ -86,12 +88,17 @@ flash_card() {  # flash_card FILE CARD: check FILE against FILE.sha256, then wri
   sync && echo "WRITE OK: remove the card, insert it again, then run check_card"
 }
 check_card() {  # check_card FILE CARD: compare every byte of the card with FILE
-  local size
+  local size st
   size=$(image_size "$1") && [ "${size:-0}" -gt 0 ] || { echo "STOP: cannot read the size of $1"; return 1; }
   card_ok "$2" && card_ready "$2" "$size" || return 1
-  (set -o pipefail; unpack "$1" | sudo cmp -n "$size" - "$2") ||
-    { echo "STOP: the card differs from $1: write again or use another card"; return 1; }
-  echo "READBACK OK"
+  unpack "$1" | sudo cmp -n "$size" - "$2"
+  st="${PIPESTATUS[0]} ${PIPESTATUS[1]}"
+  case $st in
+    "0 0"|"141 0") echo "READBACK OK" ;;
+    "0 "*|"141 "*) [ "${st#* }" = 1 ] && echo "STOP: the card differs from $1: write again or use another card" ||
+      echo "STOP: cannot read the card $2"; return 1 ;;
+    *) echo "STOP: cannot unpack $1: download it again"; return 1 ;;
+  esac
 }
 ```
 
@@ -115,7 +122,13 @@ Remove the card and insert it again; its name can change, so list the disks agai
 check_card sdcard-X.Y.Z.img.xz /dev/sdX
 ```
 
-A `STOP` from `check_card` means a failed write or a failing card: write again, or use another card. The same commands back up and restore a card in [Update safely](build/safe-update.md#2-save-what-you-would-miss).
+Fix the reason a `STOP` names first: a cancelled confirmation or a listing error stops too.
+
+Only `the card differs` means a failed write or a failing card: write again, or use another card.
+
+`cannot unpack` means the file is damaged on this PC. `cannot read the card` means the reader or the card failed while reading.
+
+The same commands back up and restore a card in [Update safely](build/safe-update.md#2-save-what-you-would-miss).
 
 ## 3. Flash on Windows
 

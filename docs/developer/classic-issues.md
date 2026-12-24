@@ -1,8 +1,12 @@
 # Reproducing the classic issues
 
+**Level: Developer**
+
 Four sequences broke the stack before 3.96.39. Each recipe replays one on a bench board.
 
-Run them from the serial console or USB network. Both stay up while `eth0` restarts.
+Run them over the USB network, or on the SK's J15 console. Both stay up while `eth0` restarts.
+
+On a PB2, the step below reboots the board: disconnect TX and any pulled-up RX before it, and keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ## Before you start
 
@@ -10,9 +14,9 @@ Run them from the serial console or USB network. Both stay up while `eth0` resta
 |---|---|---|
 | Turn diagnostics on | `avb-diag on && reboot` | the trace keeps every change across reboots |
 | Follow the trace | `tail -f /var/lib/avb-trace/trace.log` | one line per gPTP or daemon change |
-| Note the start state | `milan-dp -g` | `locked=1` and `gm_changes` before the test |
+| Note the start state | `milan-dp -g` | `locked=1` when the board follows another grandmaster (`port_state=SLAVE`), and `gm_changes`, before the test |
 
-See [The DIAG switch](diag-switch.md) and [Tools and logs](tools.md).
+See [Runtime diagnostics](../runtime-diagnostics.md) and [Tools and logs](tools.md).
 
 ## The four sequences
 

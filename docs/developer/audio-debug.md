@@ -100,7 +100,7 @@ A growing `usb_in_missed` is a USB IN request that missed its interval: queued l
 | `milan-obs summary` | `faults=0` | Healthy rings and recorder. | Drops, missed anchors or faults compromise evidence. |
 | `milan-obs dump` | `# trigger` | A triggered capture shows the recorder window and task snapshot. | No trigger or missing records. The trace service can already have saved and rearmed it. |
 
-Changing [DIAG](diag-switch.md#commands) requires a planned reboot. It adds timing, recording and card writes.
+Changing [DIAG](../runtime-diagnostics.md#commands) requires a planned reboot. It adds timing, recording and card writes.
 
 [Event definitions](../media-diagnostics.md) distinguish lost frames from protocol counters. [Observer notes](../../milan-obs/README.md) explain frozen captures.
 

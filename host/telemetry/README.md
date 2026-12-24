@@ -68,7 +68,7 @@ Such a page can read the stored samples and Prometheus's status pages. The sampl
 You need:
 
 - Linux 5.7 or later, for a socket bound to an adapter without root.
-- Go 1.22 or later, to build the launcher.
+- Go 1.22 or later, to build the launcher. Its checks take the pinned release in `go.pin`: see [The Go toolchain](#the-go-toolchain).
 - The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
 - A board firmware with the telemetry service, BSP 4.1.0 or later, and its diagnostics switch on: see [the diagnostics switch](../../docs/developer/diag-switch.md).
 
@@ -106,8 +106,47 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 | `grafana.ini` | loopback only, requests must name 127.0.0.1, an anonymous viewer, nothing sent out |
 | `provisioning/` | the datasource and the dashboard folder; empty plugin and alerting files |
 | `dashboards/` | the dashboards, as Grafana JSON |
-| `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests |
+| `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests, with the pinned Go |
+| `go.pin` | the Go release the checks take, and the sha256 of its archives |
 | `test-netns.sh` | optional: the whole kit against the exporter on fixtures, in two network namespaces |
+
+## The Go toolchain
+
+`check.sh` runs with one Go release, pinned in `go.pin`: go.mod's 1.22 at its last patch. Local CI, hosted CI and developers all take it.
+
+```text
+ check.sh --> tools/go-toolchain.sh --> cache entry, pinned version, with its gofmt? --> its GOROOT
+                                    --> fetch, said on stderr --> CACHE/.kl-go-tmp/fetch.PID.* <-- go.dev archive
+                                          --> sha256 = go.pin? --> unpack --> under the lock: rename --> its GOROOT
+ check.sh --> env -i PATH GOROOT GOTOOLCHAIN=local GOENV=off GOFLAGS --> GOROOT/bin/gofmt, GOROOT/bin/go
+ not cached with KL_GO_FETCH=0, offline, a stall, no archive for the platform, or sha256 mismatch --> fail
+```
+
+No Go on `PATH` is ever taken, even of the pinned version: only the official archive that the pin names.
+
+`check.sh` runs its `go` and `gofmt` by path, in an environment of their own. No Go setting of the caller's applies, exported or saved by `go env -w`.
+
+The cache is `KL_GO_CACHE`, else `kl-bsp-go` in `RUNNER_TOOL_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
+
+Hosted runners set `RUNNER_TOOL_CACHE`, and so does a local runner that follows [its guide](../../docs/developer/ci.md#the-runners-tool-cache). A runner without one fetches once per job, into that job's home.
+
+A fetch says so on stderr first. `KL_GO_FETCH=0` forbids it: with no pinned Go in the cache, the check then fails and names the pin.
+
+A fetch has 20 s to connect and 5 minutes in all. Below 1 KB/s for 30 s, it is a stall and fails.
+
+Each fetch works in a folder of its own in `.kl-go-tmp`, with no lock held. A stalled or killed fetch holds up no other job.
+
+Only the final rename takes the lock. An entry another job placed meanwhile is kept, and the extra copy is removed.
+
+A killed fetch's folder is removed by a later fetch once it is an hour old. Nothing else in the cache is ever removed.
+
+To work offline, fill the cache once while online: `sh tools/go-toolchain.sh`. It prints the folder that the checks will use.
+
+To move to another Go release, change `GO_VERSION` and both sha256 lines from the go.dev download page. Then run `python3 tools/test_go_toolchain.py`.
+
+Impact: every cache fetches the new archive once. The sha256 is checked on each fetch: one that does not match go.dev fails every check that has to fetch.
+
+To pass another setting to Go, add it to `pinned()` in `check.sh`. Impact: it applies to every go and gofmt call there, and nowhere else.
 
 ## How Grafana is provisioned
 

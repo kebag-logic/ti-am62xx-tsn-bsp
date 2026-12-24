@@ -7,7 +7,7 @@
 | Page | Read it to |
 |---|---|
 | [Debug audio](audio-debug.md) | trace a sample from the host to a stream and back |
-| [The DIAG switch](diag-switch.md) | turn qualification diagnostics on and off safely |
+| [Runtime diagnostics](../runtime-diagnostics.md) | turn qualification diagnostics on and off safely |
 | [Developer kernel](trace-kernel.md) | build a kernel with tracers, perf and a panic log, never a release |
 | [Tools and logs](tools.md) | read every trace, status block and log in the image |
 | [Classic issues](classic-issues.md) | reproduce link flaps, grandmaster changes, rapid reopens |

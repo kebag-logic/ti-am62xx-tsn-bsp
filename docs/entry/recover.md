@@ -58,7 +58,9 @@ cat /data/log/failed-boot/*/verdict
 
 The save is skipped when `/data` is not writable or has less than 32 MiB free. Then no folder appears, and that boot's log is gone: `/var/log` does not survive a reboot.
 
-To see the reason live, log in on the serial console during the failing boot, before the restart at 150 s, and run `cat /run/bootgood.why`.
+To see the reason live on an SK, log in on its serial console during the failing boot, before the watchdog's verdict check, 150 s after it starts. Then run `cat /run/bootgood.why`.
+
+On a PB2, do not: the watchdog restarts the board with the leads on, which can damage it ([First boot](first-boot.md#the-serial-adapter-optional)). Read the saved evidence after the restart instead.
 
 A boot with no verdict at all may have no reason file.
 
@@ -66,7 +68,9 @@ Keep those files for a [problem report](help.md#report-a-problem). Do not instal
 
 If the other slot has no attempts left, the board stays up on the failing slot instead of restarting, even if that slot still has attempts.
 
-Log in over the serial console and read `/run/bootgood.why`.
+Read `/run/bootgood.why` over SSH, or on the SK's J15 console.
+
+On a PB2, connect no TX and no pulled-up RX: this slot is unhealthy and is never marked good. Only a confirmed passive RX may watch its console ([why](first-boot.md#the-serial-adapter-optional)).
 
 ## Uncommitted boot
 
@@ -99,15 +103,15 @@ flowchart LR
 
 First check that the spare is the slot you noted as working before the update. No install may have written to it since. If unsure, restore a saved card.
 
-RAUC can mark the other slot active, so that the next boot starts it. On the **board**:
+RAUC can mark the other slot active, so that the next boot starts it.
+
+On the **board**, over SSH or on the SK's J15 console; on a PB2, no TX or pulled-up RX on the header ([why](first-boot.md#the-serial-adapter-optional)):
 
 ```sh
 rauc status mark-active other && reboot
 ```
 
-After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update.
-
-The old slot has its own root password, the one you last set there.
+After the reboot, check `BUILD_ID`, `rauc status`, `cat /run/bootgood` and the sound, as after an update. The old slot has its own root password, the one you last set there.
 
 Each entity model keeps its controller settings in its own file on `/data`, so an old release with another model finds its own. Releases with one model share one file.
 
@@ -139,6 +143,8 @@ Without a copy, flash the older release's image: that starts a fresh `/data` and
 ## No slot starts
 
 Watch the serial console ([First boot](first-boot.md#3-log-in)). The boot loader prints a `BOOTCHOOSER:` line naming the slot it boots and the attempts left.
+
+On a PB2, watch only through a confirmed passive RX, never with TX or a pulled-up RX on: the board restarts during this ([First boot](first-boot.md#the-serial-adapter-optional)).
 
 When both slots have spent their attempts, the boot loader gives each 3 again and restarts. A board that never reaches that line has a boot loader problem.
 
