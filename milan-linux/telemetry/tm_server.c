@@ -22,11 +22,13 @@
 // Deadlines come first after a wake-up, so a late wake-up never lets a late
 // request or a late send through.
 //
-// During a CPU pause the exporter reads and sends nothing. A silent client
-// (nothing it sent is unread) and a draining answer, which the kernel sends,
-// keep their deadlines. The others wait on the exporter: their deadlines
-// move by the pause when it ends. Connections that arrive meanwhile wait in
-// the kernel's backlog; their 2 s start when they are taken.
+// During a CPU pause the exporter reads and sends nothing. A reading client
+// keeps its deadline until its request is whole, in its buffer and the
+// kernel's queue together: a silent one, or one that sent part of a request,
+// has its own 2 s to finish. A draining answer, which the kernel sends, keeps
+// its deadline too. The others wait on the exporter: their deadlines move by
+// the pause when it ends. Connections that arrive meanwhile wait in the
+// kernel's backlog; their 2 s start when they are taken.
 
 #define _GNU_SOURCE
 #include "tm_server.h"
@@ -43,6 +45,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include "tm_budget.h"
 #include "tm_limit.h"
 #include "tm_log.h"
 #include "tm_pace.h"
@@ -92,8 +95,8 @@ struct server {
 	struct conn conns[TM_CONN_TABLE];
 	struct answer answer;
 	struct tm_limiter limiter;
-	struct tm_pace answer_pace, refusal_pace, cpu_pace;
-	int64_t cpu_seen_ns;            // the process CPU clock at the last turn
+	struct tm_pace answer_pace, refusal_pace;
+	struct tm_budget budget;        // the process's CPU, and its pauses
 	struct tm_state state;
 	struct tm_body pages[2];        // a build fills the one not current
 	unsigned current;
@@ -103,8 +106,6 @@ struct server {
 	unsigned accepts_left;          // of TM_ACCEPTS_PER_TURN, for all listeners together
 	unsigned listen_first;          // the listener polled first, in turn, so none waits behind another
 	uint64_t arrivals;              // connections taken so far: the next one's arrival
-	int64_t pause_started_ns;       // a CPU pause in progress since then; 0: none
-	int64_t pause_end_ns;           // and when it ends, set when it began
 #ifdef TM_HOST_TEST
 	int64_t cpu_charged_ns;         // CPU the host test made up (-C), counted against the budget
 #endif
@@ -569,15 +570,30 @@ static void check_drain(struct conn *c, int64_t now)
 
 // ---- deadlines and the CPU budget -----------------------------------------------------------
 
+// Whether a reading client's request is whole: the bytes read so far and
+// those the kernel holds for it, looked at without taking them, up to the
+// request's room. A request that fills the room is whole too: its refusal is
+// the exporter's to send. (#153)
+static bool request_whole_unread(const struct conn *c)
+{
+	char whole[TM_REQUEST_MAX];
+	memcpy(whole, c->req, c->req_len);
+	ssize_t n = recv(c->fd, whole + c->req_len, sizeof whole - c->req_len, MSG_PEEK | MSG_DONTWAIT);
+	if (n <= 0) {
+		return false;                   // nothing more, or the client gone: its own deadline
+	}
+	size_t len = c->req_len + (size_t)n;
+	return len == sizeof whole || tm_request_parse(whole, len, S.cfg->token) != TM_REQ_INCOMPLETE;
+}
+
 // A deadline that waits on the exporter while it is paused: the client's
-// request is in but unread, or its answer or refusal is not all sent.
+// whole request is in but unread, or its answer or refusal is not all sent.
 static bool waits_on_exporter(const struct conn *c)
 {
 	if (c->state == CONN_SENDING || c->state == CONN_REFUSING) {
 		return true;
 	}
-	int unread = 0;
-	return c->state == CONN_READING && ioctl(c->fd, FIONREAD, &unread) == 0 && unread > 0;
+	return c->state == CONN_READING && request_whole_unread(c);
 }
 
 // Ends each connection whose time is up. During a CPU pause, those whose
@@ -610,25 +626,12 @@ static void expire(int64_t now, bool paused)
 }
 
 // The process's own CPU, everything it does: over its budget the loop
-// pauses (pause_turn) until it has earned its way back. Builds have their
-// own limiter too (tm_limit.h), which keeps pages coming within this.
-// A pause's end is set when it begins, CPU_RESUME_NS earned, and kept: a
-// pause looked at again on each wake-up would never end, as each look
-// spends the little the sleep before it earned.
-// Returns when the pause ends, or 0 when there is none.
+// pauses (pause_turn) until it has earned its way back (tm_budget.h). Builds
+// have their own limiter too (tm_limit.h), which keeps pages coming within
+// this. Returns when the pause ends, or 0 when there is none.
 static int64_t cpu_pause_until(int64_t now)
 {
-	int64_t cpu = process_cpu_ns();
-	tm_pace_spend(&S.cpu_pace, now, (uint64_t)(cpu - S.cpu_seen_ns));
-	S.cpu_seen_ns = cpu;
-	if (S.pause_started_ns != 0) {
-		return now < S.pause_end_ns ? S.pause_end_ns : 0;
-	}
-	if (tm_pace_allowed(&S.cpu_pace, now) > 0) {
-		return 0;
-	}
-	S.pause_end_ns = tm_pace_ready_ns(&S.cpu_pace, now, (uint64_t)CPU_RESUME_NS);
-	return S.pause_end_ns;
+	return tm_budget_pause_until(&S.budget, now, process_cpu_ns());
 }
 
 // ---- the loop -------------------------------------------------------------------------------
@@ -816,8 +819,7 @@ static int64_t next_pause_wake_ns(int64_t until)
 // turn again or one of them is due. No accept, read, build or send.
 static void pause_turn(int64_t until, int64_t now)
 {
-	if (S.pause_started_ns == 0) {
-		S.pause_started_ns = now;
+	if (tm_budget_begin(&S.budget, now)) {
 		++S.counts.cpu_pauses;
 	}
 	expire(now, true);
@@ -829,9 +831,8 @@ static void pause_turn(int64_t until, int64_t now)
 // so no client loses time the exporter took.
 static void resume(int64_t now)
 {
-	int64_t paused = now - S.pause_started_ns;
+	int64_t paused = tm_budget_resume(&S.budget, now);
 	S.counts.cpu_paused_ns += paused;
-	S.pause_started_ns = 0;
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
 		if (c->state != CONN_FREE && c->state != CONN_WAITING && waits_on_exporter(c)) {
@@ -849,8 +850,7 @@ static void init(const struct tm_server_config *cfg, const sigset_t *wake_mask)
 	tm_limit_init(&S.limiter, cfg->cost_factor);
 	tm_pace_init(&S.answer_pace, TM_PACE_ANSWER_BYTES_PER_S, TM_PACE_BURST_NS);
 	tm_pace_init(&S.refusal_pace, TM_PACE_REFUSAL_BYTES_PER_S, TM_PACE_BURST_NS);
-	tm_pace_init(&S.cpu_pace, TM_CPU_NS_PER_S, TM_CPU_BURST_NS);
-	S.cpu_seen_ns = process_cpu_ns();
+	tm_budget_init(&S.budget, TM_CPU_NS_PER_S, TM_CPU_BURST_NS, CPU_RESUME_NS, process_cpu_ns());
 	for (unsigned k = 0; k < 2; ++k) {
 		tm_body_init(&S.pages[k], page_buf[k], sizeof page_buf[k], cfg->body_lines);
 	}
@@ -872,7 +872,7 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 			pause_turn(pause, now);
 			continue;
 		}
-		if (S.pause_started_ns != 0) {
+		if (tm_budget_paused(&S.budget)) {
 			resume(now);
 		}
 		expire(now, false);

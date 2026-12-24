@@ -83,13 +83,19 @@ The whole process has its own budget: 2 % of CPU 0, the design's ceiling, with 5
 
 Over it, the loop pauses until it has earned 1 ms of CPU back. The pause's end is set when it starts: a wake-up cannot push it further.
 
+That arithmetic is in `tm_budget.c`, apart from the loop, so `test_units` checks it on a made-up clock, whatever the machine's speed.
+
 ```text
- in a pause:   accept  read  build  send        stopped
-               a silent client's 2 s            kept: closed on time
-               a draining answer                kept: the kernel sends it
-               unread request, answer, refusal  their deadlines move by the pause
-               new connections                  wait in the kernel's backlog; their 2 s start when taken
+ in a pause:   accept  read  build  send             stopped
+               a silent client's 2 s                 kept: closed on time
+               a request cut short                   kept: closed on time
+               a draining answer                     kept: the kernel sends it
+               a whole unread request, an answer     their deadlines move by the pause
+               or a refusal
+               new connections                       wait in the kernel's backlog; their 2 s start when taken
 ```
+
+At a reading client's deadline, the loop peeks at its queued bytes, bounded, together with what it read already. A whole request waits for the resume; a fragment is closed.
 
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
 

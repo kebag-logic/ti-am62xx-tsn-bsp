@@ -3,13 +3,14 @@
 //
 // test_units.c - the exporter's pure parts, without a socket or a fixture:
 // the page writer (exact decimals, caps, label text), the identity token, the
-// limiter's choices over time and the request parser.
+// limiter's choices over time, the CPU budget's pauses and the request parser.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "tm_body.h"
+#include "tm_budget.h"
 #include "tm_limit.h"
 #include "tm_pace.h"
 #include "tm_request.h"
@@ -179,6 +180,34 @@ static void test_pace(void)
 	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == S_NS(1.5) + 50);      // 10 ms at 2 %: 500 ms, and a unit
 }
 
+// A pause keeps the end it was given when it began (#153): a mutant that
+// looked at the budget again on each wake-up passed the host test on a fast
+// machine, where a wake-up costs less than its sleep earns. On a clock of the
+// test's own: 90 ms of CPU at once, 40 ms over the 50 ms burst, owes 2 s at
+// 2 %, and 50 ms more for the 1 ms a pause earns back. 2 ms spent during the
+// pause move nothing, and are counted.
+static void test_budget(void)
+{
+	const int64_t ms = 1000000;
+	struct tm_budget b;
+	tm_budget_init(&b, TM_CPU_NS_PER_S, TM_CPU_BURST_NS, ms, 0);
+	CHECK(tm_budget_pause_until(&b, S_NS(10), 40 * ms) == 0);      // in the burst: no pause
+	CHECK(!tm_budget_paused(&b));
+	int64_t end = tm_budget_pause_until(&b, S_NS(10), 90 * ms);
+	CHECK(end == S_NS(10) + 2050 * ms);
+	CHECK(tm_budget_begin(&b, S_NS(10)));
+	CHECK(!tm_budget_begin(&b, S_NS(10.5)));                        // one pause, counted once
+	CHECK(tm_budget_pause_until(&b, S_NS(11), 92 * ms) == end);    // the first end, kept
+	CHECK(tm_budget_pause_until(&b, end - 1, 92 * ms) == end);
+	CHECK(tm_budget_pause_until(&b, end, 92 * ms) == 0);            // over at its end
+	CHECK(tm_budget_resume(&b, end) == 2050 * ms);
+	CHECK(!tm_budget_paused(&b));
+	// all 92 ms counted: 4.6 s of the budget's clock from 10 s
+	CHECK(b.pace.due_ns == S_NS(10) + 4600 * ms);
+	// so the 2 ms are still owed: the next look pauses again, 100 ms on
+	CHECK(tm_budget_pause_until(&b, end, 92 * ms) == end + 100 * ms);
+}
+
 static enum tm_request parse(const char *text, const char *token)
 {
 	return tm_request_parse(text, strlen(text), token);
@@ -242,6 +271,7 @@ int main(void)
 	test_token();
 	test_limiter();
 	test_pace();
+	test_budget();
 	test_request();
 	test_request_bounds();
 	if (failures != 0) {
