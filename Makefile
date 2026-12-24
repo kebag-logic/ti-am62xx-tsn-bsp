@@ -93,19 +93,20 @@ KL_RELEASE_ENV = $(foreach v,BR_SRC KL_RELEASE_ROOT,$(v)=$(call quote,$(abspath 
 		$(if $(filter-out undefined,$(origin $(v))),$(v)=$(call quote,$($(v))))) \
 	$(if $(KL_CALLER_BR_JOBS),BR_JOBS=$(call quote,$(KL_CALLER_BR_JOBS)))
 
-.PHONY: help kernel kernel-myir loaders-pb2 loaders-sk loaders-myir \
-	build-pb2 build-sk build-myir rootfs bundle sd sd-sk receipt release check
+.PHONY: help fetch kernel kernel-myir loaders-pb2 loaders-sk loaders-myir \
+	build-pb2 build-sk build-myir rootfs bundle card sd sd-sk receipt release check
 
 help:
 	@echo 'Development: make dev-config, dev-kernel, dev-dtb, dev-module, dev-pkg, dev-overlay BOARD=pb2|sk|myir'
 	@echo '  PB2 and SK only: dev-milan, dev-flexptpd, rollback-slot HOST=alias'
 	@echo '  deploy-... adds HOST=alias. See docs/developer/build-one-piece.md. Host loop: make sim'
+	@echo 'make fetch            the firmware, loader and Buildroot sources fetch.sh clones'
 	@echo 'The release images, in this order (docs/build/reproducible-build.md):'
 	@echo '  make kernel            the kernel and device trees of the PocketBeagle 2 and the SK'
 	@echo '  make rootfs            the root file system and its host tools, BR_JOBS packages at once'
 	@echo '                         (BR_JOBS=N, BR2_JLEVEL=N, BR_PER_PACKAGE=0, KL_DEVELOPER=1: docs/build/buildroot.md)'
 	@echo '  make bundle            the signed bundle IMAGES/bosphorus-VERSION.raucb (RAUC_KEY=)'
-	@echo '  make sd LOADERS=DIR    the PocketBeagle 2 factory card, from the bundle'
+	@echo '  make card LOADERS=DIR  the PocketBeagle 2 factory card, from the bundle (make sd: the same)'
 	@echo '  make sd-sk LOADERS=DIR the SK factory card, from the bundle'
 	@echo '    DIR holds the pinned loaders (res/sdcard/*-loaders.sha256)'
 	@echo '  make receipt LOADERS="DIR..."'
@@ -140,6 +141,10 @@ kernel:
 kernel-myir:
 	$(call kernel_steps,build-tdm8-uac2.sh)
 
+# The sources fetch.sh clones next to the BSP; a tree already there is left alone.
+fetch:
+	./fetch.sh
+
 loaders-pb2:
 	./build.sh PB2
 
@@ -167,8 +172,8 @@ bundle:
 
 # The work folders are cleared first, so a stopped run can be run again; the
 # card itself is never overwritten.
-sd:
-	@test -n "$(LOADERS)" || { echo 'usage: make sd LOADERS=DIR' >&2; exit 1; }
+card:
+	@test -n "$(LOADERS)" || { echo 'usage: make card LOADERS=DIR' >&2; exit 1; }
 	rm -rf $(SD_WORK)
 	mkdir -p $(SD_WORK)
 	$(BR_HOST)/bin/unsquashfs -d $(SD_WORK)/raucb $(RAUCB)
@@ -177,6 +182,9 @@ sd:
 		--rootfs-tar $(SD_WORK)/raucb/rootfs.tar.gz --boot-dir $(SD_WORK)/boot \
 		--work-dir $(SD_WORK)/card --output-dir $(IMAGES)/sd
 	xz -T8 -2 -k $(IMAGES)/sd/sdcard-$(BSP_VERSION).img
+
+# The card's earlier name, which make release still runs.
+sd: card
 
 sd-sk:
 	@test -n "$(LOADERS)" || { echo 'usage: make sd-sk LOADERS=DIR' >&2; exit 1; }

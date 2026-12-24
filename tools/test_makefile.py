@@ -105,7 +105,7 @@ class DryRunTests(unittest.TestCase):
     def test_cards(self):
         raucb, work = f'{self.img}/bosphorus-{VERSION}.raucb', f'{self.img}/work-{VERSION}'
         host = f'{self.out}/host'
-        self.assertEqual(self.lines('sd', 'LOADERS=/L')[1:], [
+        self.assertEqual(self.lines('card', 'LOADERS=/L')[1:], [
             f'rm -rf {work}',
             f'mkdir -p {work}',
             f'{host}/bin/unsquashfs -d {work}/raucb {raucb}',
@@ -114,12 +114,17 @@ class DryRunTests(unittest.TestCase):
             f'--rootfs-tar {work}/raucb/rootfs.tar.gz --boot-dir {work}/boot '
             f'--work-dir {work}/card --output-dir {self.img}/sd',
             f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img'])
+        # sd, the earlier name, is the same card
+        self.assertEqual(self.lines('sd', 'LOADERS=/L'), self.lines('card', 'LOADERS=/L'))
         self.assertEqual(self.lines('sd-sk', 'LOADERS=/L')[1:], [
             f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk'])
-        for target in ('sd', 'sd-sk'):
+        for target, usage in (('card', 'card'), ('sd', 'card'), ('sd-sk', 'sd-sk')):
             run = subprocess.run(['make', '-s', target], cwd=ROOT, capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
-            self.assertIn(f'usage: make {target} LOADERS=DIR', run.stderr)
+            self.assertIn(f'usage: make {usage} LOADERS=DIR', run.stderr)
+
+    def test_fetch(self):
+        self.assertEqual(self.lines('fetch'), ['./fetch.sh'])
 
     def test_receipt(self):
         base = (f'python3 tools/build-receipt.py --version "{VERSION}" --images {self.img} '
@@ -200,7 +205,7 @@ class DryRunTests(unittest.TestCase):
 
     def test_only_buildroot_steps_take_the_trees(self):
         # the kernel, bundle and card steps and make release's environment hold neither
-        for target in ('kernel', 'bundle', 'sd', 'sd-sk', 'receipt'):
+        for target in ('kernel', 'bundle', 'card', 'sd', 'sd-sk', 'receipt'):
             for line in self.lines(target, 'LOADERS=/L'):
                 self.assertNotIn('KL_BSP_ROOT', line, target)
                 self.assertNotIn('BR2_EXTERNAL', line, target)
