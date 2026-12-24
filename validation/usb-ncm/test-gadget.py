@@ -24,6 +24,7 @@ SHELL_PATH = None
 
 
 PROFILE = "br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env"
+AVB_ENV = "br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env"
 PROVISIONED = dict(TDM8_SERIAL="fixture-device", TDM8_USB0_IP="192.0.2.2/24",
                    TDM8_ECM_DEV_ADDR="02:00:00:00:00:01", TDM8_ECM_HOST_ADDR="02:00:00:00:00:02")
 
@@ -34,9 +35,13 @@ def shell_env(env):
     return env
 
 
-def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False):
-    """Run gadget-up against a fake configfs in OUT; return the gadget, its files, the log and the env."""
+def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False, avb_env=None):
+    """Run gadget-up against a fake configfs in OUT; return the gadget, its files, the log and the env.
+    A profile that reads the board's avb.env gets the overlay's, or the avb_env file if given (a missing one models none)."""
     out.mkdir(parents=True)
+    text = Path(profile or bsp_root / PROFILE).read_text()
+    board_profile = out / "profile.env"
+    board_profile.write_text(text.replace("/etc/avb/avb.env", str(avb_env or bsp_root / AVB_ENV)))
     script = (bsp_root / "br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh").read_text()
     script = script.replace("/usr/sbin/usb-net-priority.sh", "usb_priority")
     overlay = bsp_root / "br2-external/board/common/rootfs-overlay"
@@ -119,7 +124,7 @@ def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False)
     (out / "proc/mounts").write_text("")
     (out / "builder.sh").write_text(script)
     env = {k: v for k, v in os.environ.items() if not k.startswith("TDM8_")}
-    env.update(identity, TDM8_ENV=str(profile or bsp_root / PROFILE), TDM8_UDC="fixture-udc",
+    env.update(identity, TDM8_ENV=str(board_profile), TDM8_UDC="fixture-udc",
                TEST_LOG=str(out / "operations.log"),
                TDM8_ENTITY_CONF=str(bsp_root / "milan-linux/config/entity.conf"))
     shell_env(env)
@@ -225,8 +230,11 @@ def check_in_depth(bsp_root, out):
         _, files, _, _ = run_builder(bsp_root, out / run, PROVISIONED, profile=profile)
         assert files.get(f"functions/{function}.usb0/submit_cpu") == cpu, (run, files.get(f"functions/{function}.usb0/submit_cpu"))
         assert files["functions/uac2.0/req_number"] == depth, (run, files["functions/uac2.0/req_number"])
-    print("PASS: the IN depth: 4 with usb0's submit thread (NCM or RNDIS), 8 without it (-1, ECM), "
-          "an owner's depth kept")
+    # without avb.env the interrupt CPU is unknown: 8, and the builder still binds
+    _, files, _, _ = run_builder(bsp_root, out / "depth-no-avb-env", PROVISIONED, avb_env=out / "no-avb.env")
+    assert files["functions/uac2.0/req_number"] == "8", files["functions/uac2.0/req_number"]
+    print("PASS: the IN depth: 4 with usb0's submit thread (NCM or RNDIS), 8 without it (-1, ECM) or without "
+          "avb.env, an owner's depth kept")
 
 
 def check_rndis_no_submit_thread_kernel(bsp_root, out):
