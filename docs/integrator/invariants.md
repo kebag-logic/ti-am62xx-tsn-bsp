@@ -58,8 +58,8 @@ A refused admission never leaves the port open. `PENDING` is not a failed check:
 |---|---|---|
 | 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L176) |
 | 1 | playout to the gadget, USB capture, USB controller interrupt, `u_ether/1` queueing usb0's bulk requests | [`AVB_PLAYOUT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L186), [`TDM8_NCM_SUBMIT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L26) |
-| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L185) |
-| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L184) |
+| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L186) |
+| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L185) |
 
 ```mermaid
 flowchart LR
