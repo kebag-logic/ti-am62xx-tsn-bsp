@@ -516,6 +516,8 @@ With the link up and nothing changed, a safety poll makes 5 reads: ISR, PHYSTS, 
 
 A poll that keeps the link up makes 9 reads at most: one more PHYSTS read for the mode check, and 0048 to 0050's second reads.
 
+The first poll after a write of `int_poll` also makes its set-up's reads (below).
+
 The kernel's timer rounds the 250 ms up: about 256 ms at 1000 Hz. A real hour then has about 14062 polls, 13711 of them skipped and 351 safety polls.
 
 Fewer reads mean fewer chances of a bad read. The link policy's other checks, 0048 to 0053, still run at each poll that reads the PHY.
@@ -577,9 +579,15 @@ The PHY is then polled every second, every poll full, as after a failed arm: `in
 
 `echo 1` arms the pin again at the next poll, with the same test as at set-up. A port taken down and up keeps the switch's value.
 
-With 0 at boot the GPIO is not taken, so a later 1 changes nothing until the next boot.
+Each write counts, the same value too. So `echo 1` retries a failed arm, and `echo 0` a release that did not read back (`int_poll_state` 3).
 
-With the pin in use, the driver holds the line. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
+Writes between two polls count as one, at the last value. Read `int_poll_state` a second later to see the outcome.
+
+With 0 at a PHY's probe the GPIO is not taken, so a later 1 changes nothing until the PHY is probed again: in practice, the next boot.
+
+A write while the PHY is being probed may come before or after the probe's read of it.
+
+With the pin in use, the driver holds the line, switched off at run time too. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
 
 ### Reading the counters
 
@@ -597,8 +605,11 @@ With the pin in use, the driver holds the line. `gpioget` can no longer read E19
 | `int_arm_failures` | arm tests that failed | still |
 | `int_isr_invalid` | ISR values read with a reserved bit set | still |
 | `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
-| `int_link_down_flagged` | losses reported at a poll the pin asked for | still |
-| `int_link_down_unflagged` | losses reported at a safety poll: the pin did not signal them | still |
+| `int_link_down_flagged` | losses found with the line read asserted: at an event poll, or at the first poll after a write | still |
+| `int_link_down_unflagged` | losses found with the line read deasserted: the pin had not signalled them by then | still |
+| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), or the poll not gated | still |
+
+Each loss a poll reports to phylib is in one of the three. A loss whose poll failed with an error, and a PHY without the pin, count in none.
 
 Missed changes that repeat, or runs of full polls, point at the pin's wiring, the pull-up or the PHY's set-up, not at the Ethernet link.
 
@@ -624,7 +635,7 @@ The pin says that an enabled event has latched. It does not say that this poll's
 
 Skipping the wait on ISR's link bit would trust one more MDIO read. During that test's 7 losses, 3 ISR reads were invalid.
 
-`int_link_down_flagged` and `int_link_down_unflagged` count the losses by the poll that found them, for the next bench (ethcap patch 0057).
+`int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss by the line read at the poll that found it, for the next bench (ethcap patch 0057).
 
 ## Impact of a change
 
