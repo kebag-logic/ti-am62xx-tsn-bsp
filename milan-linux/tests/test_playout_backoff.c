@@ -59,7 +59,7 @@ static int exercise(void)
 			    .ring_frames = 8192};
 	p.ring = calloc(p.ring_frames, sizeof(int32_t));
 	current = &p;
-	atomic_store(&p.want, 1);
+	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
 	printf("sampling plant=%d: placements=%llu jumps=%llu frames=%llu\n", scenario, (unsigned long long)rep.placements,
