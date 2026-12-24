@@ -6,7 +6,9 @@ int main(void)
 {
 	media_diagnostics = true;
  struct playout po={0}; po.cfg.channels=1; po.cfg.guard_frames=12; po.ring_frames=8192; // all six frames inside the guard
- po.ring=calloc(po.ring_frames,sizeof(int32_t)); atomic_store(&po.running,true); atomic_store(&po.gate,1);
+ if (playout_alloc(&po) != 0)
+  abort();
+ atomic_store(&po.running,true); atomic_store(&po.gate,1);
  struct listener ls={.cfg={.out=&po,.pto_ns=50000000,.interrupt_ns=100000000}};
  media_clock_init(&ls.clock);
  struct input in={.state=L_WAITING,.ch_now=1,.n_routes=1};
@@ -15,7 +17,7 @@ int main(void)
  struct aaf_pdu p={.sv=true,.tv=true,.stream_id=123,.seq=77,.avtp_timestamp=1000000000,
   .format=AAF_FORMAT_INT_32BIT,.nsr=AAF_NSR_48KHZ,.channels=1,.data_len=24,.data=data};
  int64_t frame=media_clock_frame_at(&ls.clock,1000000000);
- atomic_store(&po.next,frame);
+ atomic_store(&po.next,frame); atomic_store(&po.done,frame);
  pdu_in(&ls,&in,&p,950000000);
  assert(in.rep.underruns==6);
 #ifdef MEDIA_TRACE_SLOTS
@@ -39,6 +41,6 @@ int main(void)
 #else
  assert(!"missing receive/placement evidence");
 #endif
- free(po.ring);
+ playout_free(&po);
  return 0;
 }

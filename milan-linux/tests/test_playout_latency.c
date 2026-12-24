@@ -82,7 +82,8 @@ static struct milan_media_playout exercise(unsigned latency, bool measured)
 	struct playout p = {.cfg = {.channels = 2, .queue_ns = 4000000, .post_ns = 4000000, .measure_latency = measured,
 				    .clk = &clk, .mc = &mclock, .snk = sink},
 			    .ring_frames = 8192};
-	p.ring = calloc(p.ring_frames * 2u, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	current = &p;
 	playout_want(&p, 1);
 	playout_main(&p);
@@ -90,7 +91,7 @@ static struct milan_media_playout exercise(unsigned latency, bool measured)
 	measured_n = atomic_load(&p.latency_n);
 	measured_ns = atomic_load(&p.latency_ns);
 	measured_skipped = atomic_load(&p.latency_skipped);
-	free(p.ring);
+	playout_free(&p);
 	sink->close(sink);
 	printf("latency=%u measured=%d: before the step placements=%llu jumps=%llu locked=%u err=%d; "
 	       "at the end placements=%llu jumps=%llu locked=%u err=%d underruns=%llu; sink started %u times; "
