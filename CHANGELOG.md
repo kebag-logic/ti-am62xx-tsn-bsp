@@ -12,6 +12,7 @@ Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both
 - A listed word is found inside a longer name, such as a host's DNS name.
 - A labelled MAC or IPv6 address, a home other than root's own and a labelled USB serial number are findings.
 - In a patch, an address is excused only on the mail header, the trailers and the kept or removed lines. A link's target never is.
+- `10.x` addresses are findings. A section number of that shape is excused after its standard's name, such as `802.1AS-2020 10.3.9.23`.
 - Another BSP gives its own folders with `--product-paths FILE`. CI takes the list from the base, as it takes the scanner.
 - A finding names a file by its number, never its path, in both scans: a name can be what is private. The guide shows how to look a number up.
 

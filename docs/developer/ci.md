@@ -86,6 +86,8 @@ Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses an
 
 Also USB serial paths, and a serial number after the label lsusb, udev, sysfs or configfs writes, such as `iSerial` or `ID_SERIAL`.
 
+IEEE section numbers can have a `10.x` address's shape. One is excused only after its standard's name, as in `802.1AS-2020 10.3.9.23`: cite a section that way.
+
 A label before a shape hides nothing: `mac:` and `ip:` are read through. Only root's own home folder is excused, not one whose name starts with root.
 
 So a commit's author and committer need an address of those domains or GitHub's noreply one.
@@ -150,4 +152,5 @@ What it cannot do:
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
 - A serial number without its label is found only as a listed word.
 - An address on a copyright line, or in a patch's header or trailers, is taken as upstream's, even a private one.
-- It leaves out the `10.x` range, whose shape IEEE 802.1AS clause numbers share. Keys and vendor files need a reviewed list of assets, not this scan.
+- A `10.x` address written right after a standard's name, like a section number, is excused.
+- Keys and vendor files need a reviewed list of assets, not this scan.

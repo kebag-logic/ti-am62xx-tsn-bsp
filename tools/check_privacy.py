@@ -55,9 +55,9 @@ SHAPES = {
     "home path": re.compile(r"/home/(?!root(?![\w.-]))[\w.-]+|/Users/\w+"),
     # the board's own /data folders are declared: see PRODUCT_PATHS
     "scratch path": re.compile(r"/data(?:-\d+)?/[\w.-]+/"),
-    # 10.x is left out: IEEE 802.1AS clause numbers have its shape
+    # a 10.x section number of a named standard is excused: see cites_a_standard
     "private IPv4 address": re.compile(
-        r"(?<![\d.])(?:192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2}(?!\.?\d)"),
+        r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|(?:192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2})(?!\.?\d)"),
     # unicast and globally administered: the second hex digit is 0, 4, 8 or C
     "MAC address": re.compile(rf"{EDGE}(?!00[:-]00[:-]00[:-]00[:-]00[:-]00)"
                               rf"{HEX}[048cC](?P<sep>[:-]){HEX}{{2}}(?:(?P=sep){HEX}{{2}}){{4}}{END}"),
@@ -86,6 +86,11 @@ PATCHES = (".patch", ".diff")
 # removed lines, which must match upstream's text for the patch to apply.
 PATCH_MAIL = re.compile(r"^(?:[ -]|\+?\s*(?:From|To|Cc|Contact|Link|Message-Id|In-Reply-To|References"
                         r"|[A-Za-z-]+-by):)", re.I)
+# a standard whose section numbers have a 10.x address's shape, with its year if given
+STANDARD = re.compile(r"(?:\b802\.1[A-Za-z]{1,4}|\b1722(?:\.1)?|\b1588|\bIEC \d{4,5}(?:-\d+)*|\bISO \d{3,5})"
+                      r"(?:-\d{4}[a-z]?)?$")
+# what can stand between the standard and a section number: other numbers, separators, words
+CITED_BEFORE = re.compile(r"(?:[\s,;(|§]+|\b(?:sections?|clauses?|and)|\d+(?:\.\d+)*[a-z]?)$", re.I)
 TOKEN = re.compile(r"\w+(?:[.-]\w+)*")
 PARTS = re.compile(r"[._-]|(?<=[a-z0-9])(?=[A-Z])")
 KINDS = ("word", "exact", "prefix", "phrase")
@@ -183,7 +188,20 @@ def excused(name, match, line, products, patch):
         return bool(LONGER.search(line[:match.start()]))
     if name == "serial number":
         return not re.search(r"\d", match.group("value"))
+    if name == "private IPv4 address":
+        return match.group().startswith("10.") and cites_a_standard(line[:match.start()])
     return False
+
+
+def cites_a_standard(before):
+    """True when the text before a number ends with a standard's name, past the section
+    numbers, separators and words a citation puts between, as in 802.1AS-2020 10.2.3; 10.3.1."""
+    while not STANDARD.search(before):
+        shorter = CITED_BEFORE.sub("", before, count=1)
+        if shorter == before:
+            return False
+        before = shorter
+    return True
 
 
 def in_product(path, products):

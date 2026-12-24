@@ -34,6 +34,11 @@ class ShapeTests(unittest.TestCase):
         self.assertShape("out in /da|ta-2/x/", "scratch path")
         self.assertShape("ssh 192.|168.1.20", "private IPv4 address")
         self.assertShape("gw 172.|20.0.1.", "private IPv4 address")
+        self.assertShape("ssh admin@10.|1.2.3", "private IPv4 address")
+        self.assertShape("ping 10.|20.30.40", "private IPv4 address")
+        self.assertShape("IEEE 802.1AS-2020 10.3.9.23 via ssh admin@10.|1.2.3", "private IPv4 address")
+        self.assertShape("802.1AS 10.3.9.23 and the board, 10.|1.2.3", "private IPv4 address")
+        self.assertShape("the timestamp (10.|4.13.1): a section with no standard named", "private IPv4 address")
         self.assertShape("ether 00:1b:|21:3a:4b:5c", "MAC address")
         self.assertShape("ether 00-1B-|21-3A-4B-5C", "MAC address")
         self.assertShape("see /ho|me/Alice/src", "home path")
@@ -60,6 +65,8 @@ class ShapeTests(unittest.TestCase):
     def test_public_shapes(self):
         for line in ("/ho|me/root/.profile", "/data/etc/avb/local.env", "/data/log/failed-boot",
                      "/data/pocketbeagle2-am62x-boot.raucb", "IEEE 802.1AS-2011 10.2.4.1; 10.6.2.2.3",
+                     "| IEEE 802.1AS-2011 | 10.2.3; 10.2.4.1; 10.2.6; 10.2.12 |", "(IEEE 802.1AS-2020 10.3.9.23)",
+                     "IEEE 802.1Q-2018 section 10.7.6.3 defines", "IEEE 1722.1-2021 7.4.1 and 10.1.2.3",
                      "192.|168.1", "MAAP 91:e0:f0:00:fe:00", "local 02:00:00:00:00:01",
                      "entity 90:e0:f0:ff:fe:01:00:01", "00:1b:21:3a:4b:5c:6d:7e",
                      "a@example.org", "b@kebag-logic.com", "t@example.invalid",
