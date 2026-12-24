@@ -140,13 +140,16 @@ build-myir: loaders-myir kernel-myir
 # The defconfig names the bundle's and the cards' host tools too, so one make
 # builds them all into $(BR_HOST). Before the build, the configuration as
 # Buildroot resolved it (selects and --enable included) must name no
-# dashboard package (tools/check_image_files.py).
+# dashboard package (tools/check_image_files.py), and must give the host
+# Python every module the hooks import (tools/check_host_python.py): read
+# from .config, so an option Kconfig drops is seen in the first minute.
 rootfs:
 	$(MAKE) -C $(BR_SRC) O=$(BR_OUT) BR2_EXTERNAL=$(CURDIR)/br2-external bb_pocketbeagle2_avb_defconfig
 	$(if $(filter 0,$(BR_PER_PACKAGE)),$(BR_CONFIG) --disable PER_PACKAGE_DIRECTORIES)
 	$(if $(filter 1,$(KL_DEVELOPER)),$(BR_CONFIG) --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS)
 	$(if $(filter 0,$(BR_PER_PACKAGE))$(filter 1,$(KL_DEVELOPER)),$(MAKE) -C $(BR_SRC) O=$(BR_OUT) olddefconfig)
 	python3 tools/check_image_files.py config $(BR_OUT)/.config
+	python3 tools/check_host_python.py $(BR_OUT)/.config
 	$(strip $(MAKE) -C $(BR_SRC) O=$(BR_OUT) $(BR_MAKE_JOBS) BR2_JLEVEL=$(BR2_JLEVEL))
 
 bundle:

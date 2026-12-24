@@ -66,16 +66,19 @@ class DryRunTests(unittest.TestCase):
         config = f'{self.br}/utils/config --file {self.out}/.config'
         # the resolved configuration, checked for a dashboard package before the build
         guard = f'python3 tools/check_image_files.py config {self.out}/.config'
+        # and for the host Python's modules, which Kconfig may have dropped
+        host = f'python3 tools/check_host_python.py {self.out}/.config'
         # per-package directories: CPUS packages at once, and BR_JOBS x BR2_JLEVEL = CPUS
-        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, f'{base} -j6 BR2_JLEVEL=1'])
+        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, host, f'{base} -j6 BR2_JLEVEL=1'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=3', 'BR2_JLEVEL=2'),
-                         [defconfig, guard, f'{base} -j3 BR2_JLEVEL=2'])
+                         [defconfig, guard, host, f'{base} -j3 BR2_JLEVEL=2'])
         # as before them: one package at a time, CPUS jobs each
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_PER_PACKAGE=0'), [
-            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig', guard,
+            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig', guard, host,
             f'{base} BR2_JLEVEL=6'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'KL_DEVELOPER=1'), [
-            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig', guard,
+            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig',
+            guard, host,
             f'{base} -j6 BR2_JLEVEL=1'])
         # an empty BR_JOBS takes the default: a bare -j would start every job at once
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=')[-1], f'{base} -j6 BR2_JLEVEL=1')

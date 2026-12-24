@@ -7,12 +7,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import check_host_python as chp  # noqa: E402
 
 DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
+PB2 = ROOT / 'br2-external/configs/bb_pocketbeagle2_avb_defconfig'
 WITH_BOTH = {chp.PARENT: 'y', 'BR2_PACKAGE_HOST_PYTHON3_BZIP2': 'y', 'BR2_PACKAGE_HOST_PYTHON3_XZ': 'y'}
 
 
@@ -33,6 +35,50 @@ class TreeTest(unittest.TestCase):
         steps = (ROOT / 'tools/local-ci.sh').read_text().splitlines()
         self.assertIn('python3 tools/test_check_host_python.py', steps)
         self.assertIn('python3 tools/check_host_python.py br2-external/configs/*_defconfig', steps)
+
+    def test_make_rootfs_checks_the_configuration_buildroot_resolved(self):
+        # the defconfig's text is not what the build takes: a pin bump's new "depends on" shows only in .config
+        recipe = (ROOT / 'Makefile').read_text().split('\nrootfs:\n', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('\tpython3 tools/check_host_python.py $(BR_OUT)/.config\n', recipe + '\n')
+
+
+class ConfigTest(unittest.TestCase):
+    """A configuration read as Kconfig reads it. The mutations of the PB2 defconfig are the round-1 review's:
+    with each, the release build fails at its last hook while a reading of the text passed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def mutant(self, text):
+        path = self.dir / PB2.name
+        path.write_text(text)
+        return chp.check(path)
+
+    def test_a_later_unset_of_the_parent_wins(self):
+        findings = self.mutant(PB2.read_text() + '# BR2_PACKAGE_HOST_PYTHON3 is not set\n')
+        self.assertTrue(any('BR2_PACKAGE_HOST_PYTHON3 is set 2 times' in f for f in findings), findings)
+        self.assertTrue(any('imports bz2' in f for f in findings) and any('imports lzma' in f for f in findings))
+
+    def test_a_later_unset_of_xz_wins(self):
+        findings = self.mutant(PB2.read_text() + '# BR2_PACKAGE_HOST_PYTHON3_XZ is not set\n')
+        self.assertTrue(any('imports lzma' in f for f in findings), findings)
+        self.assertFalse(any('imports bz2' in f for f in findings), findings)
+
+    def test_a_quoted_y_is_no_y(self):
+        text = PB2.read_text()
+        self.assertIn('\nBR2_PACKAGE_HOST_PYTHON3_BZIP2=y\n', text)
+        quoted = text.replace('\nBR2_PACKAGE_HOST_PYTHON3_BZIP2=y\n', '\nBR2_PACKAGE_HOST_PYTHON3_BZIP2="y"\n')
+        findings = self.mutant(quoted)
+        self.assertTrue(any('BR2_PACKAGE_HOST_PYTHON3_BZIP2="y": a bool is y or n' in f for f in findings), findings)
+        self.assertTrue(any('imports bz2' in f for f in findings), findings)
+
+    def test_the_last_line_wins_and_is_not_set_is_n(self):
+        path = self.dir / 'x_defconfig'
+        path.write_text('BR2_A=y\n# BR2_A is not set\n# BR2_B is not set\nBR2_B=y\nBR2_C="a b"\n')
+        self.assertEqual(chp.config_values(path), {'BR2_A': 'n', 'BR2_B': 'y', 'BR2_C': '"a b"'})
+        self.assertEqual(chp.unquoted('"a b"'), 'a b')
 
 
 class ImportTest(unittest.TestCase):
@@ -62,6 +108,19 @@ class ImportTest(unittest.TestCase):
     def test_imports_in_functions_count_and_optional_ones_do_not(self):
         script = self.script('def f():\n    import lzma\ntry:\n    import bz2\nexcept ImportError:\n    bz2 = None\n')
         self.assertEqual(self.failed(script, {}), {'lzma': '_lzma'})
+
+    def test_only_the_body_of_the_try_is_optional(self):
+        # the handler, the else and the finally run whatever the import did; a function the try defines runs later
+        for text in ('try:\n    import json\nexcept ImportError:\n    import bz2\n',
+                     'try:\n    pass\nexcept ImportError:\n    pass\nelse:\n    import bz2\n',
+                     'try:\n    pass\nexcept ImportError:\n    pass\nfinally:\n    import bz2\n',
+                     'try:\n    def f():\n        import bz2\nexcept ImportError:\n    pass\n'):
+            with self.subTest(text):
+                self.assertEqual(self.failed(self.script(text), {}), {'bz2': '_bz2'})
+        # a try that takes no ImportError, in the body of one that does
+        nested = ('try:\n    try:\n        import bz2\n    except KeyError:\n        pass\n'
+                  'except ImportError:\n    pass\n')
+        self.assertEqual(self.failed(self.script(nested), {}), {})
 
     def test_the_trees_own_modules_are_followed(self):
         self.script('import lzma\n', 'helper.py')
@@ -99,8 +158,68 @@ class RunsTest(unittest.TestCase):
         with self.assertRaises(chp.Finding):
             chp.expand('$(HOME)/post-build.sh')
 
-    def test_no_defconfig_is_a_usage_error(self):
+    def test_no_configuration_is_a_usage_error(self):
         self.assertEqual(chp.main([]), 2)
+
+
+class HookTest(unittest.TestCase):
+    """The scripts a configuration's hooks run, in a tree of its own."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.external = self.root / 'br2-external'
+        for name, value in (('ROOT', self.root), ('EXTERNAL', self.external)):
+            patch = mock.patch.object(chp, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.file('br2-external/external.mk', '')
+        self.file('tools/x.py', 'import bz2\n')
+
+    def file(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def found(self, option, hook):
+        values = {option: f'"$(BR2_EXTERNAL_KL_AM62X_PATH)/{hook}"'}
+        return [str(p.relative_to(self.root)) for p in chp.scripts_run(values)]
+
+    def test_each_hook_list_is_read(self):
+        # Buildroot runs the post-image and fakeroot lists with its host Python first in PATH too
+        self.file('br2-external/board/hook.sh', 'python3 "$BSP/tools/x.py"\n')
+        for option in chp.HOOKS:
+            with self.subTest(option):
+                self.assertEqual(self.found(option, 'board/hook.sh'), ['tools/x.py'])
+
+    def test_a_hook_that_is_a_python_script_is_checked(self):
+        self.file('br2-external/board/hook.py', 'import lzma\n')
+        self.assertEqual(self.found('BR2_ROOTFS_POST_BUILD_SCRIPT', 'board/hook.py'), ['br2-external/board/hook.py'])
+
+    def test_a_shell_script_a_hook_runs_is_followed(self):
+        self.file('tools/inner.sh', 'python3 "$BSP/tools/x.py" go\n')
+        self.file('br2-external/board/hook.sh', 'out=$(sh "$BSP/tools/inner.sh" a)\nsh "$HERE/more.sh"\n')
+        self.file('br2-external/board/more.sh', 'true\n')
+        self.assertEqual(self.found('BR2_ROOTFS_POST_BUILD_SCRIPT', 'board/hook.sh'), ['tools/x.py'])
+
+    def test_a_line_that_only_names_a_python_file_runs_none(self):
+        self.file('br2-external/board/hook.sh', "find \"$TARGET_DIR/usr\" \\( -name '*-gdb.py' -o -name '*.a' \\) -exec rm {} +\n")
+        self.assertEqual(self.found('BR2_ROOTFS_POST_BUILD_SCRIPT', 'board/hook.sh'), [])
+
+    def test_python_run_any_other_way_is_a_finding(self):
+        # each passed with 0 findings in round 1: the check did not see the script, so it checked nothing
+        for line in ('python3 "$BR2_EXTERNAL_KL_AM62X_PATH/../tools/x.py"',
+                     'python3 "$(dirname "$0")/../../tools/x.py"',
+                     '"$HOST_DIR/bin/python3" "$BSP/tools/x.py"',
+                     'exec "$BSP/tools/x.py" tree',
+                     'out=$(env PYTHONPATH=x python3.12 -c pass)'):
+            with self.subTest(line):
+                self.file('br2-external/board/hook.sh', f'# a comment naming python3 is fine\n{line}\n')
+                with self.assertRaises(chp.Finding) as caught:
+                    self.found('BR2_ROOTFS_POST_BUILD_SCRIPT', 'board/hook.sh')
+                self.assertIn('board/hook.sh:2: runs Python in a way this check cannot follow', str(caught.exception))
 
 
 if __name__ == '__main__':

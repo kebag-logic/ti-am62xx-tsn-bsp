@@ -23,8 +23,10 @@ import release_guard  # noqa: E402
 
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
+# make rootfs checks the host Python against the scripts external.mk runs, so they come too
 COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/check_image_files.py')
+          'tools/check_image_files.py', 'tools/check_host_python.py', 'br2-external/external.mk',
+          'br2-external/board/common/libtool-no-build-rpath.py')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -114,6 +116,7 @@ class ReleaseTests(unittest.TestCase):
         (self.bsp / 'tools').mkdir(parents=True)
         subprocess.run([*GIT, 'init', '-q', str(self.bsp)], check=True)
         for name in COPIED:
+            (self.bsp / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.bsp / name)
         for name in ('build-tdm8-uac2-pb2.sh', 'build-tdm8-uac2-sk.sh'):
             (self.bsp / name).write_text(SCRIPT)
