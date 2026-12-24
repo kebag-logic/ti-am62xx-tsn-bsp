@@ -13,7 +13,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 )
 
 // aliases maps an adapter's MAC to the board's generic alias, its model and
@@ -22,24 +24,59 @@ import (
 type aliases map[string]string
 
 func loadAliases(path string) (aliases, error) {
-	a := aliases{}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return a, nil
+		return aliases{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	var a aliases
 	if err := json.Unmarshal(data, &a); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := a.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return a, nil
 }
 
-// aliasFor returns the alias of mac, giving it the next free number of its
-// model when it has none yet. It reports whether the table changed.
-func (a aliases) aliasFor(mac, model string) (string, bool) {
-	if alias, ok := a[mac]; ok {
+// check refuses a table that would mix two boards' series: one alias for
+// two adapters, or an empty one. A file edited to null is refused too.
+func (a aliases) check() error {
+	if a == nil {
+		return errors.New("not a table of adapter MAC to alias")
+	}
+	owner := map[string]string{}
+	for key, alias := range a {
+		if strings.TrimSpace(alias) == "" {
+			return fmt.Errorf("%s has an empty alias", key)
+		}
+		if other, ok := owner[alias]; ok {
+			first, second := sortedPair(other, key)
+			return fmt.Errorf("%s and %s both have the alias %q: give each board its own", first, second, alias)
+		}
+		owner[alias] = key
+	}
+	return nil
+}
+
+func sortedPair(a, b string) (string, string) {
+	if b < a {
+		return b, a
+	}
+	return a, b
+}
+
+// genericAlias is the alias of a board whose exporter named no model.
+var genericAlias = regexp.MustCompile(`^board-[0-9]+$`)
+
+// aliasFor returns the alias of key, giving it the next free number of its
+// model when it has none yet, or has only the generic one and the board now
+// names its model. It reports whether the table changed.
+func (a aliases) aliasFor(key, model string) (string, bool) {
+	alias, ok := a[key]
+	if ok && !(model != "" && genericAlias.MatchString(alias)) {
 		return alias, false
 	}
 	if model == "" {
@@ -52,7 +89,7 @@ func (a aliases) aliasFor(mac, model string) (string, bool) {
 	for n := 1; ; n++ {
 		alias := fmt.Sprintf("%s-%d", model, n)
 		if !taken[alias] {
-			a[mac] = alias
+			a[key] = alias
 			return alias, true
 		}
 	}

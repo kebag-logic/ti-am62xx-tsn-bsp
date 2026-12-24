@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -34,7 +35,8 @@ func listAdapters() ([]adapter, error) {
 		if err != nil {
 			continue
 		}
-		found = append(found, adapter{Name: name, Zone: name, MAC: mac})
+		index, _ := strconv.Atoi(readAttr(filepath.Join(sysfsRoot, "class/net", name), "ifindex"))
+		found = append(found, adapter{Name: name, Zone: name, Index: index, MAC: mac})
 	}
 	return found, nil
 }

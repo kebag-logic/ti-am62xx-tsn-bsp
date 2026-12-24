@@ -5,27 +5,38 @@ package main
 
 // The boards the launcher serves to Prometheus. Every 5 s it lists the
 // adapters with the board's USB IDs, probes each new one, gives a board an
-// alias and a relay, and drops the boards whose adapter has gone.
+// alias and a relay, replaces the relay of an adapter that came back under
+// another name, and drops the boards whose adapter has gone. Why a place
+// holds no board is told once, and again only when the reason changes.
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net/netip"
 )
 
-// firstRelayPort is the first loopback port a board's relay takes.
-const firstRelayPort = 19101
+// The loopback ports the boards' relays take, the first one free.
+const (
+	firstRelayPort = 19101
+	lastRelayPort  = 19164
+)
 
 // candidate is a place a board may answer: an adapter's computed address,
-// or an address from settings.json. key names it in the alias table.
+// or a settings.json board behind its adapter.
 type candidate struct {
-	key, where string
-	addr       netip.AddrPort
+	key   string // the alias table's key: the adapter's MAC, then the address for a settings board
+	mac   string // the adapter's MAC: the tokens' key
+	where string // for the log
+	ident string // the adapter's name and index, and the address: a change is a replug
+	board boardAt
 }
 
 // tracked is a board that answered, with its relay.
 type tracked struct {
 	alias string
+	ident string
 	relay *relay
 }
 
@@ -36,37 +47,57 @@ type tracker struct {
 	aliasPath   string
 	targetsPath string
 	boards      map[string]*tracked
-	// listAdapters, probe and startRelay; tests replace them
+	told        map[string]failure // the last reason told for each candidate
+	// the targets file failed to be written: the next scan tries again
+	targetsStale bool
+	// listAdapters, probe, startRelay and log.Printf; tests replace them
 	list  func() ([]adapter, error)
-	probe func(context.Context, netip.AddrPort, string) (probeResult, error)
-	relay func(int, netip.AddrPort) (*relay, error)
+	probe func(context.Context, boardAt) (probeResult, error)
+	relay func(int, boardAt) (*relay, error)
+	logf  func(string, ...any)
 }
 
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
-		boards: map[string]*tracked{}, list: listAdapters, probe: probe, relay: startRelay}
+		boards: map[string]*tracked{}, told: map[string]failure{},
+		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
-// candidates lists every adapter's board address and the settings' boards.
+// candidates lists every adapter's board address and the settings' boards
+// whose adapter is there.
 func (t *tracker) candidates() []candidate {
-	var found []candidate
 	adapters, err := t.list()
-	if err != nil && len(t.settings.Boards) == 0 {
-		log.Printf("adapter search: %v", err)
+	if err != nil {
+		t.logf("adapter search: %v", err)
 	}
+	var found []candidate
+	byMAC := map[string]adapter{}
 	for _, a := range adapters {
+		byMAC[a.MAC.String()] = a
 		mac, err := boardMAC(a.MAC)
 		if err != nil {
 			continue
 		}
-		addr := netip.AddrPortFrom(linkLocal(mac, a.Zone), exporterPort)
-		found = append(found, candidate{key: a.MAC.String(), where: "adapter " + a.Name, addr: addr})
+		found = append(found, t.candidate(a.MAC.String(), a, netip.AddrPortFrom(linkLocal(mac, a.Zone), exporterPort)))
 	}
 	for _, b := range t.settings.Boards {
-		addr := netip.AddrPortFrom(netip.MustParseAddr(b), exporterPort)
-		found = append(found, candidate{key: "settings " + b, where: "settings.json", addr: addr})
+		a, ok := byMAC[b.Adapter]
+		if !ok {
+			continue // its adapter has gone: no board, and no route elsewhere
+		}
+		addr := netip.MustParseAddr(b.Address)
+		if addr.Is6() {
+			addr = addr.WithZone(a.Zone)
+		}
+		found = append(found, t.candidate(b.Adapter+" "+b.Address, a, netip.AddrPortFrom(addr, exporterPort)))
 	}
 	return found
+}
+
+func (t *tracker) candidate(key string, a adapter, addr netip.AddrPort) candidate {
+	return candidate{key: key, mac: a.MAC.String(), where: "adapter " + a.Name,
+		ident: fmt.Sprintf("%s#%d %s", a.Name, a.Index, addr),
+		board: boardAt{Adapter: a.Name, Addr: addr, Token: t.settings.Tokens[a.MAC.String()]}}
 }
 
 // scan brings the boards up to date; it reports whether the set changed.
@@ -75,24 +106,34 @@ func (t *tracker) scan(ctx context.Context) bool {
 	seen := map[string]bool{}
 	for _, c := range t.candidates() {
 		seen[c.key] = true
-		if _, ok := t.boards[c.key]; ok {
-			continue
+		if b, ok := t.boards[c.key]; ok {
+			if b.ident == c.ident {
+				continue
+			}
+			// the same adapter back under another name or index: its relay leads nowhere
+			t.drop(c.key, "its adapter came back as "+c.where)
+			changed = true
 		}
 		if t.add(ctx, c) {
 			changed = true
 		}
 	}
-	for key, b := range t.boards {
+	for key := range t.boards {
 		if !seen[key] {
-			b.relay.Close()
-			delete(t.boards, key)
-			log.Printf("board %s: gone", b.alias)
+			t.drop(key, "gone")
 			changed = true
 		}
 	}
-	if changed {
+	for key := range t.told {
+		if !seen[key] {
+			delete(t.told, key)
+		}
+	}
+	if changed || t.targetsStale {
+		t.targetsStale = false
 		if err := writeTargets(t.targetsPath, t.ports()); err != nil {
-			log.Printf("targets file: %v", err)
+			t.logf("targets file: %v", err)
+			t.targetsStale = true
 		}
 	}
 	return changed
@@ -100,38 +141,78 @@ func (t *tracker) scan(ctx context.Context) bool {
 
 // add probes c; a board there gets its alias and a relay.
 func (t *tracker) add(ctx context.Context, c candidate) bool {
-	found, err := t.probe(ctx, c.addr, t.settings.Token)
-	if err != nil || !found.Exporter {
-		// not a board, or one that has not booted: the next scan tries again
+	found, err := t.probe(ctx, c.board)
+	if err != nil {
+		t.tell(c, err)
 		return false
 	}
+	delete(t.told, c.key)
 	alias, isNew := t.aliases.aliasFor(c.key, found.Model)
 	if isNew {
 		if err := t.aliases.save(t.aliasPath); err != nil {
-			log.Printf("alias table: %v", err)
+			t.logf("alias table: %v", err)
 		}
 	}
-	r, err := t.relay(t.freePort(), c.addr)
+	r, err := t.startRelay(c.board)
 	if err != nil {
-		log.Printf("board %s: no relay: %v", alias, err)
+		t.logf("board %s: no relay: %v", alias, err)
 		return false
 	}
-	t.boards[c.key] = &tracked{alias: alias, relay: r}
-	log.Printf("board %s: found on %s, served on 127.0.0.1:%d", alias, c.where, r.Port())
+	t.boards[c.key] = &tracked{alias: alias, ident: c.ident, relay: r}
+	t.logf("board %s: found on %s, served on 127.0.0.1:%d", alias, c.where, r.Port())
 	return true
 }
 
-// freePort is the lowest relay port no board holds.
-func (t *tracker) freePort() int {
+// tell says why c holds no board, unless that was the last thing said of it.
+func (t *tracker) tell(c candidate, err error) {
+	var p *probeError
+	kind := failure(0)
+	if errors.As(err, &p) {
+		kind = p.kind
+	}
+	if last, ok := t.told[c.key]; ok && last == kind {
+		return
+	}
+	t.told[c.key] = kind
+	switch kind {
+	case noAnswer:
+		t.logf("%s: nothing answers on port %d; is the board's diagnostics switch on? (%v)", c.where, exporterPort, err)
+	case tokenRefused:
+		t.logf("%s: the board wants a token, or another one: in settings.json, \"tokens\": {%q: \"...\"}",
+			c.where, c.mac)
+	case notABoard:
+		t.logf("%s: something answers on port %d, but not a board's exporter", c.where, exporterPort)
+	default:
+		t.logf("%s: %v", c.where, err)
+	}
+}
+
+func (t *tracker) drop(key, why string) {
+	b := t.boards[key]
+	b.relay.Close()
+	delete(t.boards, key)
+	t.logf("board %s: %s", b.alias, why)
+}
+
+// startRelay starts b's relay on the first relay port that is free: one of
+// ours, or another program's.
+func (t *tracker) startRelay(b boardAt) (*relay, error) {
 	held := map[int]bool{}
-	for _, b := range t.boards {
-		held[b.relay.Port()] = true
+	for _, tb := range t.boards {
+		held[tb.relay.Port()] = true
 	}
-	port := firstRelayPort
-	for held[port] {
-		port++
+	var last error
+	for port := firstRelayPort; port <= lastRelayPort; port++ {
+		if held[port] {
+			continue
+		}
+		r, err := t.relay(port, b)
+		if err == nil {
+			return r, nil
+		}
+		last = err
 	}
-	return port
+	return nil, fmt.Errorf("no free port from %d to %d: %w", firstRelayPort, lastRelayPort, last)
 }
 
 // ports maps each board's alias to its relay port.

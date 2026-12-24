@@ -6,94 +6,195 @@ package main
 import (
 	"io"
 	"net"
-	"net/netip"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
-// fakeBoard listens like the exporter: it reads a request, answers, closes.
-// hold, when not nil, keeps each connection open until it is closed.
-func fakeBoard(t *testing.T, hold chan struct{}) netip.AddrPort {
+// fakeBoard is an exporter on loopback: it counts the requests that reach
+// it, keeps the last one, and serve answers them.
+type fakeBoard struct {
+	asked atomic.Int32
+	last  atomic.Pointer[http.Request]
+	serve func(http.ResponseWriter, *http.Request)
+}
+
+func newFakeBoard(t *testing.T, serve func(http.ResponseWriter, *http.Request)) (*fakeBoard, *httptest.Server) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	b := &fakeBoard{serve: serve}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.asked.Add(1)
+		b.last.Store(r.Clone(r.Context()))
+		b.serve(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return b, srv
+}
+
+func servePage(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	w.Write([]byte(page))
+}
+
+func relayFor(t *testing.T, b boardAt) *relay {
+	t.Helper()
+	r, err := startRelay(0, b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				buf := make([]byte, 64)
-				c.Read(buf)
-				if hold != nil {
-					<-hold
-				}
-				c.Write([]byte("HTTP/1.1 200 OK\r\n\r\npage"))
-			}()
+	t.Cleanup(r.Close)
+	return r
+}
+
+func relayURL(r *relay, path string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(r.Port()) + path
+}
+
+// status sends one request to the relay and gives the answer's status.
+func status(t *testing.T, method, url string, body io.Reader, header http.Header) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, body)
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestRelayGivesTheBoardsPageWithItsType(t *testing.T) {
+	_, srv := newFakeBoard(t, servePage)
+	r := relayFor(t, onLoopback(t, srv, ""))
+	resp, err := http.Get(relayURL(r, "/metrics"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(got) != page || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") {
+		t.Fatalf("relayed %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), got)
+	}
+}
+
+// Round 1's relay copied bytes both ways: whatever the client sent, the
+// board got, and the token had to stay with Prometheus.
+func TestTheRelaySendsItsOwnRequestWithTheBoardsToken(t *testing.T) {
+	board, srv := newFakeBoard(t, servePage)
+	r := relayFor(t, onLoopback(t, srv, "s3cret"))
+	status(t, http.MethodGet, relayURL(r, "/metrics"), nil, http.Header{
+		"Authorization":   {"Bearer someone-elses"},
+		"X-Forwarded-For": {"198.51.100.9"},
+	})
+	got := board.last.Load()
+	if got == nil || got.Header.Get("Authorization") != "Bearer s3cret" || got.Header.Get("X-Forwarded-For") != "" {
+		t.Fatalf("the board got %+v", got)
+	}
+}
+
+func TestARefusedTokenReachesPrometheus(t *testing.T) {
+	_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	r := relayFor(t, onLoopback(t, srv, "wrong"))
+	if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusUnauthorized {
+		t.Fatalf("status %d", got)
+	}
+}
+
+func TestAnythingButABodylessGetOfMetricsStaysHere(t *testing.T) {
+	board, srv := newFakeBoard(t, servePage)
+	r := relayFor(t, onLoopback(t, srv, "s3cret"))
+	upgrade := http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}
+	cases := []struct {
+		method, path, body string
+		header             http.Header
+		want               int
+	}{
+		{"GET", "/", "", nil, http.StatusNotFound},
+		{"GET", "/debug/pprof/", "", nil, http.StatusNotFound},
+		{"POST", "/metrics", "", nil, http.StatusMethodNotAllowed},
+		{"PUT", "/metrics", "x", nil, http.StatusMethodNotAllowed},
+		{"GET", "/metrics", "x", nil, http.StatusBadRequest},
+		{"GET", "/metrics?name[]=up", "", nil, http.StatusBadRequest},
+		{"GET", "/metrics", "", upgrade, http.StatusBadRequest},
+	}
+	for _, c := range cases {
+		var body io.Reader
+		if c.body != "" {
+			body = strings.NewReader(c.body)
 		}
-	}()
-	return netip.MustParseAddrPort(l.Addr().String())
-}
-
-func ask(t *testing.T, port int) (string, error) {
-	t.Helper()
-	c, err := net.Dial("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String())
-	if err != nil {
-		return "", err
+		if got := status(t, c.method, relayURL(r, c.path), body, c.header); got != c.want {
+			t.Errorf("%s %s with %q %v: %d, want %d", c.method, c.path, c.body, c.header, got, c.want)
+		}
 	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(2 * time.Second))
-	c.Write([]byte("GET /metrics HTTP/1.1\r\n\r\n"))
-	got, err := io.ReadAll(c)
-	return string(got), err
-}
-
-func TestRelayCarriesAScrapeBothWays(t *testing.T) {
-	r, err := startRelay(0, fakeBoard(t, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	got, err := ask(t, r.Port())
-	if err != nil || got != "HTTP/1.1 200 OK\r\n\r\npage" {
-		t.Fatalf("relayed answer %q, %v", got, err)
-	}
-}
-
-func TestRelayListensOnLoopbackOnly(t *testing.T) {
-	r, err := startRelay(0, fakeBoard(t, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	if a := r.listener.Addr().(*net.TCPAddr); !a.IP.IsLoopback() {
-		t.Fatalf("relay listens on %s", a)
+	if n := board.asked.Load(); n != 0 {
+		t.Fatalf("%d refused requests reached the board", n)
 	}
 }
 
 func TestRelayRefusesASecondScrapeInFlight(t *testing.T) {
-	hold := make(chan struct{})
-	r, err := startRelay(0, fakeBoard(t, hold))
+	entered, hold := make(chan struct{}), make(chan struct{})
+	_, srv := newFakeBoard(t, func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-hold
+		servePage(w, r)
+	})
+	r := relayFor(t, onLoopback(t, srv, ""))
+	first := make(chan int)
+	go func() {
+		resp, err := http.Get(relayURL(r, "/metrics"))
+		if err != nil {
+			first <- 0
+			return
+		}
+		resp.Body.Close()
+		first <- resp.StatusCode
+	}()
+	<-entered // the first scrape is at the board
+	second := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil)
+	close(hold)
+	if second != http.StatusServiceUnavailable {
+		t.Fatalf("second scrape in flight: %d", second)
+	}
+	if got := <-first; got != 200 {
+		t.Fatalf("first scrape: %d", got)
+	}
+}
+
+func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
+	_, srv := newFakeBoard(t, servePage)
+	b := onLoopback(t, srv, "")
+	srv.Close()
+	r := relayFor(t, b)
+	if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
+		t.Fatalf("status %d", got)
+	}
+}
+
+func TestAnOversizedPageIsCut(t *testing.T) {
+	_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
+		// no length: the relay cannot refuse it before reading
+		w.Write([]byte(strings.Repeat("x", relayMaxBytes+1000)))
+	})
+	r := relayFor(t, onLoopback(t, srv, ""))
+	resp, err := http.Get(relayURL(r, "/metrics"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	first := make(chan string)
-	go func() {
-		got, _ := ask(t, r.Port())
-		first <- got
-	}()
-	time.Sleep(100 * time.Millisecond)
-	if got, _ := ask(t, r.Port()); got != "" {
-		t.Fatalf("second scrape got %q while the first was in flight", got)
+	defer resp.Body.Close()
+	if n, _ := io.Copy(io.Discard, resp.Body); n > relayMaxBytes {
+		t.Fatalf("relayed %d bytes", n)
 	}
-	close(hold)
-	if got := <-first; got != "HTTP/1.1 200 OK\r\n\r\npage" {
-		t.Fatalf("first scrape got %q", got)
+}
+
+func TestRelayListensOnLoopbackOnly(t *testing.T) {
+	_, srv := newFakeBoard(t, servePage)
+	r := relayFor(t, onLoopback(t, srv, ""))
+	if a := r.listener.Addr().(*net.TCPAddr); !a.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatalf("relay listens on %s", a)
 	}
 }

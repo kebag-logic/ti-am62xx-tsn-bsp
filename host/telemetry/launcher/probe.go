@@ -9,7 +9,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,11 +30,20 @@ const (
 
 // adapter is one of the computer's network adapters with the board's USB IDs.
 // Zone is what a scoped address names it by: its name on Linux and macOS,
-// its index on Windows.
+// its index on Windows. Index tells a replugged adapter from the old one.
 type adapter struct {
-	Name string
-	Zone string
-	MAC  net.HardwareAddr
+	Name  string
+	Zone  string
+	Index int
+	MAC   net.HardwareAddr
+}
+
+// boardAt is a place a board may answer: an address behind one adapter, and
+// the token that board wants, if the user gave one for that adapter.
+type boardAt struct {
+	Adapter string // every connection is bound to this adapter
+	Addr    netip.AddrPort
+	Token   string
 }
 
 var (
@@ -51,26 +59,78 @@ type probeResult struct {
 	Model    string
 }
 
-// probe fetches /metrics from addr and reads it for the exporter's lines.
-func probe(ctx context.Context, addr netip.AddrPort, token string) (probeResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metricsURL(addr), nil)
+// failure is why a probe found no board, in the words the user is told.
+type failure int
+
+const (
+	noAnswer     failure = iota + 1 // nothing listens, or the link is down
+	tokenRefused                    // 401: no token, or the wrong one
+	notABoard                       // a page without the exporter's build line
+	otherStatus                     // any other status, a redirect included
+)
+
+// probeError is a probe that found no board, and why.
+type probeError struct {
+	kind   failure
+	detail string
+}
+
+func (e *probeError) Error() string { return e.detail }
+
+// dial is dialAdapter; tests replace it.
+var dial = dialAdapter
+
+// boardClient reaches b only: no proxy, no redirect, one connection a
+// request, each bound to b's adapter whatever the URL says.
+func boardClient(b boardAt, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dial(ctx, b.Adapter, b.Addr)
+			},
+			DisableKeepAlives:      true,
+			MaxResponseHeaderBytes: 16 << 10,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// boardRequest is a GET of b's /metrics, with b's token if it has one.
+func boardRequest(ctx context.Context, b boardAt) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metricsURL(b.Addr), nil)
+	if err != nil {
+		return nil, err
+	}
+	if b.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+b.Token)
+	}
+	return req, nil
+}
+
+// probe fetches b's /metrics and reads it for the exporter's lines.
+func probe(ctx context.Context, b boardAt) (probeResult, error) {
+	req, err := boardRequest(ctx, b)
 	if err != nil {
 		return probeResult{}, err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := boardClient(b, probeTimeout).Do(req)
 	if err != nil {
-		return probeResult{}, err
+		return probeResult{}, &probeError{noAnswer, err.Error()}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return probeResult{}, fmt.Errorf("%s answered %s", addr, resp.Status)
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+		return probeResult{}, &probeError{tokenRefused, resp.Status}
+	case resp.StatusCode != http.StatusOK:
+		return probeResult{}, &probeError{otherStatus, resp.Status}
 	}
-	return readPage(io.LimitReader(resp.Body, probeMaxBytes)), nil
+	r := readPage(io.LimitReader(resp.Body, probeMaxBytes))
+	if !r.Exporter {
+		return r, &probeError{notABoard, "no milan_exporter_build_info"}
+	}
+	return r, nil
 }
 
 // readPage finds the exporter's build line and the board's model in a page.

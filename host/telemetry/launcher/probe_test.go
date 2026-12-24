@@ -5,10 +5,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -17,6 +20,20 @@ board_build_info{version="4.1.0",build="b",model="sk-am62b",kernel="7.3"} 1
 # TYPE milan_exporter_build_info gauge
 milan_exporter_build_info{version="4.1.0",model="sk-am62b"} 1
 `
+
+// onLoopback is a test board's place: the server's address, behind lo.
+func onLoopback(t *testing.T, srv *httptest.Server, token string) boardAt {
+	t.Helper()
+	return boardAt{Adapter: "lo", Addr: netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://")), Token: token}
+}
+
+func kindOf(err error) failure {
+	var p *probeError
+	if errors.As(err, &p) {
+		return p.kind
+	}
+	return 0
+}
 
 func TestReadPageFindsTheExporterAndTheModel(t *testing.T) {
 	r := readPage(strings.NewReader(page))
@@ -34,9 +51,12 @@ func TestTheModelComesFromTheExportersOwnLine(t *testing.T) {
 }
 
 func TestAnotherGadgetsPageIsNoBoard(t *testing.T) {
-	r := readPage(strings.NewReader("# TYPE up gauge\nup 1\nnode_build_info{board=\"x\"} 1\n"))
-	if r.Exporter {
-		t.Fatal("a page without milan_exporter_build_info counted as a board")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("# TYPE up gauge\nup 1\nnode_build_info{board=\"x\"} 1\n"))
+	}))
+	defer srv.Close()
+	if _, err := probe(context.Background(), onLoopback(t, srv, "")); kindOf(err) != notABoard {
+		t.Fatalf("probe = %v, want not a board", err)
 	}
 }
 
@@ -63,8 +83,7 @@ func TestProbeSendsTheTokenAndReadsThePage(t *testing.T) {
 		w.Write([]byte(page))
 	}))
 	defer srv.Close()
-	addr := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
-	r, err := probe(context.Background(), addr, "s3cret")
+	r, err := probe(context.Background(), onLoopback(t, srv, "s3cret"))
 	if err != nil || !r.Exporter || r.Model != "sk-am62b" {
 		t.Fatalf("probe = %+v, %v", r, err)
 	}
@@ -73,13 +92,62 @@ func TestProbeSendsTheTokenAndReadsThePage(t *testing.T) {
 	}
 }
 
-func TestProbeFailsOnARefusal(t *testing.T) {
+func TestProbeTellsARefusedToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	addr := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
-	if _, err := probe(context.Background(), addr, ""); err == nil {
-		t.Fatal("probe took a 401 for a board")
+	if _, err := probe(context.Background(), onLoopback(t, srv, "")); kindOf(err) != tokenRefused {
+		t.Fatalf("probe = %v, want a refused token", err)
+	}
+}
+
+// Round 1's probe used Go's default client: a proxy from the environment
+// received the token, and a redirect was followed.
+func TestTheBoardClientHasNoProxyAndFollowsNoRedirect(t *testing.T) {
+	transport := boardClient(boardAt{Adapter: "lo"}, probeTimeout).Transport.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("the board client takes a proxy")
+	}
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		w.Write([]byte(page))
+	}))
+	defer other.Close()
+	var asked atomic.Int32
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, r, other.URL+"/metrics", http.StatusFound)
+	}))
+	defer board.Close()
+	_, err := probe(context.Background(), onLoopback(t, board, "s3cret"))
+	if kindOf(err) != otherStatus || asked.Load() != 1 || elsewhere.Load() != 0 {
+		t.Fatalf("probe = %v, board asked %d times, the redirect's target %d", err, asked.Load(), elsewhere.Load())
+	}
+}
+
+func TestEveryConnectionIsBoundToTheBoardsAdapter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(page)) }))
+	defer srv.Close()
+	b := onLoopback(t, srv, "")
+	if _, err := probe(context.Background(), b); err != nil {
+		t.Fatalf("through lo: %v", err)
+	}
+	// the server is on loopback: bound to any other adapter, nothing reaches it
+	others := []string{"milan-none0"}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, i := range ifaces {
+			if i.Flags&net.FlagLoopback == 0 && i.Flags&net.FlagUp != 0 {
+				others = append(others, i.Name)
+				break
+			}
+		}
+	}
+	for _, name := range others {
+		b.Adapter = name
+		if _, err := probe(context.Background(), b); kindOf(err) != noAnswer {
+			t.Errorf("bound to %s: probe = %v, want no answer", name, err)
+		}
 	}
 }

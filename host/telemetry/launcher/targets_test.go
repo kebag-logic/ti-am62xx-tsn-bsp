@@ -68,3 +68,34 @@ func TestNoBoardIsAnEmptyList(t *testing.T) {
 		t.Fatalf("targets file %q", data)
 	}
 }
+
+// Round 1 took any table: two boards with one alias shared their series.
+func TestAnAliasTableThatMixesBoardsIsRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"null":      "null",
+		"empty":     `{"m1": " "}`,
+		"duplicate": `{"m1": "desk", "m2": "desk"}`,
+	} {
+		path := filepath.Join(t.TempDir(), "aliases.json")
+		os.WriteFile(path, []byte(text), 0o600)
+		if _, err := loadAliases(path); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+}
+
+func TestAGenericAliasTakesTheModelOnceKnown(t *testing.T) {
+	a := aliases{}
+	if got, _ := a.aliasFor("m1", ""); got != "board-1" {
+		t.Fatalf("no model: %s", got)
+	}
+	got, changed := a.aliasFor("m1", "sk-am62b")
+	if got != "sk-am62b-1" || !changed {
+		t.Fatalf("model known: %s, %v", got, changed)
+	}
+	// a name the user chose is never replaced
+	a["m1"] = "desk-left"
+	if got, changed := a.aliasFor("m1", "sk-am62b"); got != "desk-left" || changed {
+		t.Fatalf("user's name: %s, %v", got, changed)
+	}
+}

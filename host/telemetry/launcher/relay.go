@@ -3,39 +3,57 @@
 
 package main
 
-// Prometheus scrapes a loopback port; the relay carries each scrape to the
-// board's scoped address. That hides the zone, which each OS writes in its
-// own way and not every tool parses, and keeps every listener on 127.0.0.1.
+// Prometheus scrapes a loopback port; the relay turns each scrape into a
+// new GET of the board's /metrics, over the board's adapter, with the
+// board's token. That hides the zone, which each OS writes in its own way,
+// keeps every listener on 127.0.0.1, and lets nothing but that one request
+// reach the board: no other path, method, body or client header.
 
 import (
+	"context"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 )
 
-// relayTimeout bounds one relayed connection: Prometheus gives up at 4 s.
-const relayTimeout = 5 * time.Second
+const (
+	// relayTimeout bounds one scrape: Prometheus gives up at 4 s
+	relayTimeout = 5 * time.Second
+	// a page is about 30 kB, at most 2 MB (the exporter's cap)
+	relayMaxBytes = 4 << 20
+)
 
-// relay forwards connections from a loopback listener to one board, one at
-// a time: the exporter answers one client at a time anyway, and a second
-// scrape in flight would only wait there.
+// relay serves one board on one loopback port, one scrape at a time: the
+// exporter answers one client at a time anyway.
 type relay struct {
 	listener net.Listener
-	target   netip.AddrPort
+	server   *http.Server
+	board    boardAt
 	busy     sync.Mutex
 	done     chan struct{}
 }
 
-// startRelay listens on 127.0.0.1:port and forwards to target.
-func startRelay(port int, target netip.AddrPort) (*relay, error) {
+// startRelay listens on 127.0.0.1:port and relays scrapes to b.
+func startRelay(port int, b boardAt) (*relay, error) {
 	l, err := net.Listen("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(port)).String())
 	if err != nil {
 		return nil, err
 	}
-	r := &relay{listener: l, target: target, done: make(chan struct{})}
-	go r.serve()
+	r := &relay{listener: l, board: b, done: make(chan struct{})}
+	r.server = &http.Server{
+		Handler:           http.HandlerFunc(r.scrape),
+		ReadHeaderTimeout: 2 * time.Second,
+		WriteTimeout:      relayTimeout,
+		MaxHeaderBytes:    8 << 10,
+	}
+	go func() {
+		defer close(r.done)
+		r.server.Serve(l)
+	}()
 	return r, nil
 }
 
@@ -44,52 +62,67 @@ func (r *relay) Port() int {
 	return r.listener.Addr().(*net.TCPAddr).Port
 }
 
-// Close stops the listener; a connection in flight ends at its deadline.
+// Board is where the relay sends its scrapes.
+func (r *relay) Board() boardAt {
+	return r.board
+}
+
+// Close stops the relay and any scrape in flight.
 func (r *relay) Close() {
-	r.listener.Close()
+	r.server.Close()
 	<-r.done
 }
 
-func (r *relay) serve() {
-	defer close(r.done)
-	for {
-		conn, err := r.listener.Accept()
-		if err != nil {
-			return
-		}
-		if !r.busy.TryLock() {
-			// refused at once: Prometheus counts a failed scrape, never a slow one
-			conn.Close()
-			continue
-		}
-		go func() {
-			defer r.busy.Unlock()
-			r.forward(conn)
-		}()
-	}
-}
-
-// forward copies both ways until either side closes or the deadline passes.
-func (r *relay) forward(client net.Conn) {
-	defer client.Close()
-	deadline := time.Now().Add(relayTimeout)
-	board, err := net.DialTimeout("tcp", r.target.String(), relayTimeout)
-	if err != nil {
+// scrape answers a bodyless GET /metrics, with no query, with the board's
+// page; anything else is refused here and never reaches the board.
+func (r *relay) scrape(w http.ResponseWriter, req *http.Request) {
+	switch {
+	case req.URL.Path != "/metrics":
+		http.NotFound(w, req)
+		return
+	case req.Method != http.MethodGet:
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "GET only", http.StatusMethodNotAllowed)
+		return
+	case req.ContentLength != 0 || len(req.TransferEncoding) > 0:
+		http.Error(w, "no body", http.StatusBadRequest)
+		return
+	case req.URL.RawQuery != "" || req.Header.Get("Upgrade") != "":
+		// the exporter takes neither: refused, not quietly dropped
+		http.Error(w, "no query, no upgrade", http.StatusBadRequest)
 		return
 	}
-	defer board.Close()
-	client.SetDeadline(deadline)
-	board.SetDeadline(deadline)
-	sent := make(chan struct{})
-	go func() {
-		io.Copy(board, client)
-		// the request is whole: the exporter may now answer and close
-		if tcp, ok := board.(*net.TCPConn); ok {
-			tcp.CloseWrite()
-		}
-		close(sent)
-	}()
-	io.Copy(client, board)
-	client.Close()
-	<-sent
+	if !r.busy.TryLock() {
+		// refused at once: Prometheus counts a failed scrape, never a slow one
+		http.Error(w, "a scrape is in flight", http.StatusServiceUnavailable)
+		return
+	}
+	defer r.busy.Unlock()
+	ctx, cancel := context.WithTimeout(req.Context(), relayTimeout)
+	defer cancel()
+	out, err := boardRequest(ctx, r.board)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	resp, err := boardClient(r.board, relayTimeout).Do(out)
+	if err != nil {
+		http.Error(w, "the board did not answer", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	copyAnswer(w, resp)
+}
+
+// copyAnswer gives Prometheus the board's status, page and content type. A
+// page over relayMaxBytes is cut, so it fails to parse rather than passing.
+func copyAnswer(w http.ResponseWriter, resp *http.Response) {
+	if v := resp.Header.Get("Content-Type"); v != "" {
+		w.Header().Set("Content-Type", v)
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength <= relayMaxBytes {
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	}
+	w.WriteHeader(resp.StatusCode)
+	io.Copy(w, io.LimitReader(resp.Body, relayMaxBytes))
 }
