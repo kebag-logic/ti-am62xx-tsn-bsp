@@ -47,8 +47,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write near the end of the playout's ring no longer clears another frame's samples.
 - The jack's playout follows the same rules, on its own.
 - A frame is now played whole or silent. A write held between two samples could leave half a frame in the playout ([#151](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/151)).
-- The first write of a frame wins. A repeated or overlapping PDU's frames already written on the same outputs, by the same input or another, are not written and count as late; its frames past them are written.
-- A stream placed back within frames it wrote ahead is silent on each output until it passes the last frame written there, at most a ring past what the playout has copied. It overwrote them before.
+- The first write of a frame wins. A PDU's frames already written on the same outputs, by any input, are not written and count as late.
+- A PDU partly over frames already written still writes the rest.
+- A stream placed back within frames it wrote ahead is silent per output until past the last one written, at most a ring past the playout. It overwrote them before.
 - A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
 - On the jack's playout, each input also commits on its own row.
 
