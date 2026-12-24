@@ -52,6 +52,20 @@ Do not change link settings while collecting register evidence. Capture PAUSE co
 
 PAUSE uses EtherType `0x8808`, opcode `0x0001`. Priority flow control uses opcode `0x0101`; neither is enabled by this release.
 
+```mermaid
+flowchart LR
+    Read{BMSR reads link down, link was up} -->|PHYSTS shows new speed or duplex| Down[Link down at this poll]
+    Read -->|otherwise| Wait[Count good frames over 250 ms]
+    Wait --> Rose{Count rose, PHYSTS matches the MAC?}
+    Rose -->|yes| Keep[Keep the link]
+    Rose -->|no| Again[Read BMSR again, check PHYSTS]
+    Again -->|up, complete, matching| Keep
+    Again -->|otherwise| Down
+    Silent[Three silent polls, 2 s or more] -->|reset line given| Reset[Pulse reset, set the PHY up again]
+```
+
+*How a link-down reading is checked before the link goes down, and what a silent PHY gets. Each step is explained below.*
+
 ## Bad reads on a polled PHY
 
 The DP83867 has no interrupt on either board, so the kernel polls it.
@@ -705,3 +719,21 @@ Two counters moved during the losses.
 - It happened in both runs, so it does not come from the pin.
 - Its cause is not known.
 - The bus is driven by software, so a read's time includes any wait in the middle of it, for the bus lock or of the reading thread.
+
+## Impact of a change
+
+**What can break.** A check that is too loose hides a real link loss: the stack keeps sending into a dead link.
+
+One that is too strict drops a good link, and every stream with it.
+
+**What to retest.** On the build host, with a patched kernel tree as `KERNEL_DIR` and new folders as `NEWDIR`:
+
+```sh
+python3 validation/pb2-tsn/test-dp83867-mdio-check.py KERNEL_DIR NEWDIR
+python3 validation/pb2-tsn/test-mdio-manual-timing.py KERNEL_DIR NEWDIR
+python3 validation/pb2-tsn/test-linkpol-dt.py NEWDIR
+```
+
+Each needs its own new `NEWDIR`. On a board: a cable pull and reconnect, a soak under load, and the counters this page explains.
+
+**How to undo.** The policy is in the kernel patches and the device tree: revert, rebuild, and [try the kernel](developer/deploy-kernel.md) on the spare slot first.

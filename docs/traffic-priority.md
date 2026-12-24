@@ -2,13 +2,33 @@
 
 **Level: Developer**
 
-The traffic order is the owner's (12-06), strict and highest first: class A audio and clock reference, gPTP, MRP, ATDECC and MAAP, interactive traffic, then bulk.
+The traffic order is strict, highest first: class A audio and clock reference, gPTP, MRP, ATDECC and MAAP, interactive traffic, then bulk.
 
 No arbitration point the board configures uses round robin. Transmit is strict priority, with an 802.1Qav credit-based shaper on class A only.
 
 The points the hardware fixes as round robin, or cannot tell apart, are listed under "Residuals", with the TRM's words.
 
 AAF and CRF share one class A transmit FIFO and one CBS shaper, the only shaper. The reservation combines their bandwidth. Class B is disabled.
+
+```mermaid
+flowchart LR
+    Audio[Class A: AAF and CRF] --> TX3[TX channel 3, CBS]
+    PTP[gPTP] --> TX2[TX channel 2]
+    MRP --> TX1[TX channel 1]
+    Ctrl[ATDECC and MAAP] --> Shared[TX channel 0, shared, three bands]
+    Inter[Interactive] --> Shared
+    Bulk --> Shared
+    TX3 --> Wire[eth0]
+    TX2 --> Wire
+    TX1 --> Wire
+    Shared --> Wire
+    Wire --> A2[RX flow 2: audio]
+    Wire --> T5[RX flow 5: gPTP]
+    Wire --> M6[RX flow 6: MRP]
+    Wire --> C4[RX flow 4: control]
+```
+
+*Transmit, highest first from the top, and the receive flows of the main kinds. The tables below give every queue.*
 
 ## Priority encodings
 
@@ -113,7 +133,7 @@ How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 
 - It knows each thread by its queue, through `milan-napi`: netdev netlink gives the queue's NAPI ID, then that NAPI's thread pid.
 - It never uses a thread's name. A name carries the NAPI ID the thread had when made. Before the TX NAPI ID patch, every TX channel's thread was `napi/eth0-0`.
-- It checks the layout first: the queue counts, each role's queue, and the owner's order (`AVB_NAPI_RX_QUEUES`, `AVB_NAPI_TX_QUEUES` and the role variables).
+- It checks the layout first: the queue counts, each role's queue, and the order above (`AVB_NAPI_RX_QUEUES`, `AVB_NAPI_TX_QUEUES` and the role variables).
 - `avb.env` gives the strict layout: eight RX flows, four TX channels, and class A, gPTP, MRP and ATDECC on TX channels 3, 2, 1 and 0.
 - The order holds over RX and TX together, with the usb0 relay (`AVB_RELAY_PRIO`) between ATDECC and interactive.
 - When the layout fails or a thread cannot be named, it changes no thread.
@@ -212,11 +232,11 @@ A system that adds an `XDP_TX` program on `eth0`, or a redirect into it, therefo
 
 ## Residuals
 
-These points cannot be made strict with class A first, or are not shown. The owner rules on each.
+These points cannot be made strict with class A first, or are not shown. Each is accepted as it stands.
 
 | Point | What remains | TRM words or source | State |
 |---|---|---|---|
-| PKTDMA channel buffers to PSI-L | round robin between the TX channels | 11.1.1.4.1.6: "round robin arbitration between the different threads for the use of the Transmit PSI-L interface" | no register. This silicon residual is accepted by the owner. |
+| PKTDMA channel buffers to PSI-L | round robin between the TX channels | 11.1.1.4.1.6: "round robin arbitration between the different threads for the use of the Transmit PSI-L interface" | no register; a silicon residual, accepted |
 | Untagged gPTP, MRP and ATDECC toward the host | one host queue, arrival order, shared with every other untagged non-IP frame (ARP, LLDP, any EtherType) | 12.3.1.4.6.2 items 1-4: untagged non-IP frames take the port priority; the classifier outputs a flow, not a priority (12.3.1.4.6.1.12) | hardware limit; their RX flows and NAPI threads stay strict |
 | Tagged PCP 3 frames that are not AVTP | host queue 7, class A's, in arrival order | P0 `TX_PRI_MAP` `0x00007600` maps by priority, not by EtherType | their RX flow is not class A's: no rule steers them to flow 2 |
 | Tagged PCP 2 frames | host queue 6 with the untagged control frames; PCP 2 AVTP on ATDECC's flow | P0 `TX_PRI_MAP` `0x00007600`; no rule by PCP 2 | class B is disabled; port priority 7 with map `0x60007000` would avoid it |
@@ -326,6 +346,16 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
 
+## Impact of a change
+
+**What can break.** A wrong queue or priority puts a kind of traffic behind another: late audio packets, a lost gPTP lock, or control replies that stall under load.
+
+**What to retest.** On the build host, `sh validation/pb2-tsn/selftest.sh --skip-v13` and `python3 validation/pb2-tsn/test-prio-bpf.py`; for a kernel patch, the kernel suites of [Offline tests](developer/offline-tests.md).
+
+On a board, `validation/pb2-tsn/check-prio.sh` checks every knob and judges the counters. Then [First sound](entry/first-sound.md) under load.
+
+**How to undo.** A setting in `local.env`: `env_undo`, then reboot ([Settings files](medium/settings.md)). A script or patch: revert and rebuild.
+
 ## Reading and debugging the filters
 
 Every classic BPF program the board attaches with `tc` comes from `validation/pb2-tsn/prio_bpf.py`. Each is labelled assembly there, in `SOURCES`, with a comment saying what it matches.
@@ -396,7 +426,7 @@ No peers means a clean disabled service.
 
 Numeric servers on an attached subnet require neither a default route nor DNS.
 
-For other servers, the owner must provision the route and resolver in the persistent network configuration.
+For other servers, provision the route and resolver in the persistent network configuration.
 
 No public server, gateway or resolver is assumed.
 

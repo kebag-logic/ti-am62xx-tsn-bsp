@@ -1,4 +1,4 @@
-# Owner invariants and where they are enforced
+# Invariants and where they are enforced
 
 **Level: Developer**
 

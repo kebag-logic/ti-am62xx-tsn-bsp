@@ -2,7 +2,7 @@
 
 **Level: Developer**
 
-> **Partly validated on SK-AM62B-P1 hardware.** On 12-12 the owner booted the bridge tree on the board: the RGMII2 PHY, SW5, the `kl:identify` LED and the USB gadget work.
+> **Partly validated on SK-AM62B-P1 hardware.** On 12-12 the bridge tree booted on an SK-AM62B-P1: the RGMII2 PHY, SW5, the `kl:identify` LED and the USB gadget work.
 >
 > SW5 was then read as an identify key. It is now the power button only.
 >
