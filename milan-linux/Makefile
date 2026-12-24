@@ -80,7 +80,8 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c \
+	src/playout_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -104,9 +105,11 @@ $(O)/%.o: src/%.c src/*.h $(GEN) | $(CTRL)/mbx/mbx.c
 $(O)/milan-ctrld: $(CTRLD_OBJS) $(FW_OBJS) $(LWSRP_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -lrt
 
-# the loops' threads with AVB_LOOP_STATS's counts: talker.c and listener.c again (loop_prof.h prof_stats)
+# the loops' threads with AVB_LOOP_STATS's counts: talker.c and listener.c again (loop_prof.h prof_stats), and the
+# playouts' writer thread with its copy's (prof_copy): playout.c again
 $(O)/talker_stats.o: src/talker.c
 $(O)/listener_stats.o: src/listener.c
+$(O)/playout_stats.o: src/playout.c
 
 $(O)/milan-mediad: $(MEDIAD_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lasound -lpthread -lm -lrt
@@ -302,11 +305,12 @@ check: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
-# milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS)
+# milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS); the loop's
+# passes put around housekeeping's requests by a wrapper of prof_bank_request
 $(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
 		src/loop_prof.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c -lpthread -Wl,--wrap=prof_bank_request
 check: check-prof-log
 .PHONY: check-prof-log
 check-prof-log: $(O)/test_prof_log
@@ -738,6 +742,18 @@ $(O)/test_nvm_file_reopen: tests/test_nvm_file_reopen.c $(O)/nvm_file.o
 check-backpressure: $(O)/test_softfab_backpressure
 	tests/run-netns-backpressure.sh $(O)/test_softfab_backpressure
 
+# the playouts' copy with AVB_LOOP_STATS (loop_prof.h prof_copy): 1, timed in playout_stats.c's build of the writer
+# thread; 2, that thread taken by the start for a playout with the counts only
+$(O)/test_playout_copy_%: tests/test_playout_copy.c src/playout.c src/playout_stats.c src/loop_prof.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DCOPY=$* -o $@ tests/test_playout_copy.c src/media.c src/media_clock.c src/shmblk.c src/servo.c \
+		$(if $(filter 1,$*),src/loop_prof.c) -lpthread -lm
+check: check-playout-copy
+.PHONY: check-playout-copy
+check-playout-copy: $(O)/test_playout_copy_1 $(O)/test_playout_copy_2
+	$(O)/test_playout_copy_1
+	$(O)/test_playout_copy_2
+
 $(O)/test_playout_sampling: tests/test_playout_sampling.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_sampling.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
@@ -884,12 +900,19 @@ $(O)/test_jack_in_loss_race: tests/test_jack_in_loss_race.c src/jack_in.c src/ja
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_jack_in_loss_race.c src/jack_in.c src/asrc.c src/servo.c src/shmblk.c -lpthread -lm
 
-.PHONY: check-playout-attach-race check-jack-in-loss-race
+.PHONY: check-playout-attach-race check-jack-in-loss-race check-loop-prof-race
+# test_loop_prof under ThreadSanitizer: with stats, a loop thread's banks handed over to a main thread's
+# (prof_bank_take), and the rings
+$(O)/test_loop_prof_race: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h src/loop_prefetch.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 ifeq ($(TSAN_OK),1)
 check-playout-attach-race: $(O)/test_playout_attach_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_jack_in_loss_race
+check-loop-prof-race: $(O)/test_loop_prof_race
+	TSAN_OPTIONS=halt_on_error=1 $(O)/test_loop_prof_race
 else
 # REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
 check-playout-attach-race:
@@ -897,9 +920,11 @@ check-playout-attach-race:
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
 check-jack-in-loss-race:
 	@echo "check-jack-in-loss-race: SKIP, $(CC) has no ThreadSanitizer"
+check-loop-prof-race:
+	@echo "check-loop-prof-race: SKIP, $(CC) has no ThreadSanitizer"
 endif
 
-check: check-playout-attach-race check-jack-in-loss-race
+check: check-playout-attach-race check-jack-in-loss-race check-loop-prof-race
 
 # The retry after a failure on a virtual clock: the gap on the host's own
 # timeline, the failure clock, the demand's stops, and the calls of each tick
