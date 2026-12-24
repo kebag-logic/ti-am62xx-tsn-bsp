@@ -61,8 +61,11 @@ class ShapeTests(unittest.TestCase):
     def test_patches_keep_their_authors_addresses(self):
         line = fixture("Signed-off-by: Someone <someone@|mail.org>")
         empty = {kind: set() for kind in privacy.KINDS}
-        self.assertEqual(list(privacy.findings([("a.patch:3", line), ("a.md:3", line)], empty)),
-                         [("a.md:3", "e-mail address")])
+        lines = [privacy.Line("path 1:3", line, "a.patch"), privacy.Line("path 2:3", line, "a.md"),
+                 privacy.Line("path 3", fixture("someone@|mail.org.patch"), fixture("someone@|mail.org.patch"),
+                              "name")]
+        self.assertEqual(list(privacy.findings(lines, empty)),
+                         [("path 2:3", "e-mail address"), ("path 3", "e-mail address")])
 
 
 class WordTests(unittest.TestCase):
@@ -143,12 +146,12 @@ class SourceTests(RepoCase):
         self.commit("a.txt", "fine\n", fixture("drop it; ask 192.|168.3.4"))
         status, out = self.scan("--commits", "HEAD~2..HEAD")
         self.assertEqual(status, 1)
-        self.assertRegex(out, r"\w{12} a\.txt:2: listed word")
+        self.assertRegex(out, r"\w{12} path 1:2: listed word")
         self.assertRegex(out, r"\w{12} message:1: private IPv4 address")
         self.assertNotIn("bench7", out)
         self.assertNotIn(fixture("192.|168"), out)
         self.assertEqual(self.scan("--commits", "HEAD~1..HEAD~1")[0], 0)
-        with self.assertRaisesRegex(SystemExit, r"^git log nowhere\.\.HEAD: fatal: "):
+        with self.assertRaisesRegex(SystemExit, r"^git log .*nowhere\.\.HEAD: fatal: "):
             self.scan("--commits", "nowhere..HEAD")
 
     def test_message_lines_that_look_like_log_structure(self):
@@ -170,8 +173,18 @@ class SourceTests(RepoCase):
         self.git("merge", "-q", "--no-commit", "side")
         self.commit("a.txt", "main\nbench7 in the merge\n", "merge side")
         status, out = self.scan("--commits", "HEAD~2..HEAD")
-        self.assertEqual(out.splitlines()[0][13:], "a.txt:2: listed word")
+        self.assertEqual(out.splitlines()[0][13:], "path 1:2: listed word")
         self.assertEqual(status, 1)
+
+    def test_a_private_name_is_numbered_in_every_finding(self):
+        self.commit("bench7-notes.txt", fixture("fine\nsee /ho|me/someone/x\n"), "add notes")
+        self.commit("a\nbench7", "fine\n", "add a name with a newline in it")
+        status, out = self.scan("--commits", "HEAD~2..HEAD")
+        found = [line[13:] for line in out.splitlines()[:-1]]
+        self.assertEqual((status, sorted(found)),
+                         (1, ["path 1: listed word", "path 1: listed word", "path 1:2: home path"]))
+        self.assertNotIn("bench7", out)
+        self.assertNotIn("notes", out)
 
     def test_pull_request_title_body_and_branch(self):
         event = self.dir / "event.json"
@@ -226,8 +239,8 @@ class TreeTests(RepoCase):
         status, out = self.scan("--tree", "HEAD")
         lines = out.splitlines()
         self.assertEqual(status, 1)
-        self.assertIn("a.txt:2: home path", lines)
-        self.assertIn("b.txt:1: listed word", lines)
+        self.assertIn("path 1:2: home path", lines)
+        self.assertIn("path 2:1: listed word", lines)
         self.assertNotIn("someone", out)
         self.assertNotIn("bench7", out)
         self.assertEqual(lines[-1], "check_privacy: 2 finding(s), 0 binary file(s) not read")
@@ -238,13 +251,23 @@ class TreeTests(RepoCase):
         self.assertEqual((status, out.splitlines()[0]), (1, "path 1: listed word"))
         self.assertNotIn("bench7", out)
 
+    def test_a_private_name_is_numbered_in_its_lines_too(self):
+        self.commit("a.txt", "fine\n", "add a")
+        self.commit("bench7-notes.txt", fixture("fine\nsee /ho|me/someone/x\n"), "add notes")
+        self.commit("c\nbench7", "fine\n", "add a name with a newline in it")
+        status, out = self.scan("--tree", "HEAD")
+        self.assertEqual(out.splitlines(), ["path 2: listed word", "path 3: listed word", "path 2:2: home path",
+                                            "check_privacy: 3 finding(s), 0 binary file(s) not read"])
+        self.assertNotIn("bench7", out)
+        self.assertNotIn("notes", out)
+
     def test_a_link_target_is_read(self):
         os.symlink(fixture("/ho|me/someone/build"), self.dir / "out")
         self.git("add", "out")
         self.git("commit", "-q", "-m", "add link")
         status, out = self.scan("--tree", "HEAD")
         self.assertEqual(status, 1)
-        self.assertIn("out:1: home path", out.splitlines())
+        self.assertIn("path 1:1: home path", out.splitlines())
 
     def test_binary_is_counted_not_read(self):
         blob = b"\x00" + fixture("/ho|me/someone/x").encode()

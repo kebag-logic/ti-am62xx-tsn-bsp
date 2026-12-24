@@ -102,7 +102,18 @@ A token matches when its hash is listed: a word in any case or exactly as writte
 
 So does each part of a token split at `.`, `-`, `_` or a camelCase join.
 
-A finding names the commit, the file and line, and the rule, never the text, so the job's public log does not publish what it found.
+A finding names the place and the rule, never the text, so the job's public log does not publish what it found.
+
+It names a file by its number, never its path, which can be the private part.
+
+In `path 3:12`, 3 is the file and 12 its line; `path 3` is the file's name. The commit scan puts the commit first.
+
+To see the file on your own machine:
+
+```sh
+git log -1 --no-renames --diff-merges=remerge --format= --name-only COMMIT | sed -n 3p  # path 3 of a commit
+git ls-tree -r --full-tree --name-only COMMIT | sed -n 3p                              # path 3 of the tree
+```
 
 To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind prefix`, `exact` or `phrase` if needed. Add the line it prints to the list, and nothing else. It refuses a word that no line could match.
 
@@ -114,7 +125,7 @@ The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every
 
 It judges a tree as a clone shows it, whatever its history.
 
-It counts the binary files it does not read, and never names them. A path it flags is given by its number. Another BSP gives its own folders with `--product-paths FILE`.
+It counts the binary files it does not read, and never names them. Another BSP gives its own folders with `--product-paths FILE`.
 
 What it cannot do:
 

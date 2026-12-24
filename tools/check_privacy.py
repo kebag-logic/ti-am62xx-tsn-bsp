@@ -20,10 +20,14 @@ word kept out of the tree, never the word (docs/developer/ci.md#the-privacy-scan
 tools/privacy-product-paths declares the board's own folders, which have a scratch path's
 shape but are the product's.
 
-A finding names the place and the rule, never the text, so a CI log does not publish it.
+A finding names the place and the rule, never the text, so a CI log does not publish it. A file
+is named by its number, never its path, which can be what is private: path N is the Nth line of
+git ls-tree -r --full-tree --name-only REV, or of git log -1 --no-renames --diff-merges=remerge
+--format= --name-only COMMIT for a commit's path N.
 """
 
 import argparse
+import collections
 import hashlib
 import json
 from pathlib import Path
@@ -160,49 +164,91 @@ def shape(line, mail=True, products=()):
     return None
 
 
+# One scanned line. place is all a finding prints; path, which can be the private part, only
+# decides which rules apply. kind is name, text, message, person or event.
+Line = collections.namedtuple("Line", "place text path kind", defaults=(None, "text"))
+
+
 def findings(lines, listed, products=()):
-    """(place, rule) for each line with a private identifier; lines are (place, text)."""
-    for place, text in lines:
-        mail = not place.rsplit(":", 1)[0].endswith(PATCHES)
-        rule = shape(text, mail, products) or ("listed word" if listed_word(text, listed) else None)
-        if rule:
-            yield place, rule
+    """(place, rule) for each Line with a private identifier, each pair once: a commit's file
+    name is read from its list and from each diff header line that names it."""
+    seen = set()
+    for line in lines:
+        mail = not (line.kind == "text" and line.path.endswith(PATCHES))
+        rule = shape(line.text, mail, products) or ("listed word" if listed_word(line.text, listed) else None)
+        if rule and (line.place, rule) not in seen:
+            seen.add((line.place, rule))
+            yield line.place, rule
 
 
 # NUL starts each record of the log: no message or file line can
 LOG_FORMAT = "%x00commit %H%n%x00author %an <%ae>%n%x00committer %cn <%ce>%n%B%n%x00"
 
 
+# what both logs show of a commit: the same files in the same order
+LOG_DIFF = ("--no-renames", "--diff-merges=remerge", "--no-abbrev")
+
+
 def commit_lines(revisions):
-    """Every added line, message line, author and committer of every commit: a public branch
-    shows each commit. A merge shows what it adds to git's own merge of its parents.
+    """Every file name, added line, message line, author and committer of every commit: a
+    public branch shows each commit. A merge shows what it adds to git's own merge of its
+    parents. A commit's path N is the Nth file of its diff.
 
     Binary files are not read: their bytes match shapes by chance."""
-    run = subprocess.run(["git", "log", "-p", "--unified=0", "--no-renames", "--diff-merges=remerge",
-                          f"--format={LOG_FORMAT}", revisions],
+    changed = changed_files(revisions)
+    run = subprocess.run(["git", "log", "-p", "--unified=0", *LOG_DIFF, f"--format={LOG_FORMAT}", revisions],
                          capture_output=True, text=True, errors="replace")
     if run.returncode:
         raise SystemExit(f"git log {revisions}: {run.stderr.strip()}")
-    commit = name = None
-    number = 0
+    commit = section = path = None
+    number = files = 0
     for line in run.stdout.splitlines():
         if line.startswith("\0commit "):
-            commit, name, number = line.split()[1][:12], "message", 0
+            commit, section, number, files = line.split()[1], "message", 0, 0
+            yield from name_lines(commit, changed[commit])
         elif line.startswith(("\0author ", "\0committer ")):
             role, person = line[1:].split(" ", 1)
-            yield f"{commit} {role}", person
+            yield Line(f"{commit[:12]} {role}", person, kind="person")
         elif line.startswith("\0"):
-            name = None
-        elif name == "message":
+            section = None
+        elif section == "message":
             number += 1
-            yield f"{commit} message:{number}", line
+            yield Line(f"{commit[:12]} message:{number}", line, kind="message")
         elif line.startswith("diff --git "):
-            name, number = line.split(" b/", 1)[-1], 0
-        elif name != "message" and line.startswith("@@"):
-            number = int(re.search(r"\+(\d+)", line).group(1)) - 1
-        elif name and line.startswith("+"):  # file headers too: fail closed
+            files += 1
+            if files > len(changed[commit]):
+                raise SystemExit(f"git log {revisions}: {commit[:12]} shows a file it does not list")
+            section, path = "header", changed[commit][files - 1]
+            yield Line(f"{commit[:12]} path {files}", line, path, "name")
+        elif line.startswith("@@") and section in ("header", "hunk"):
+            section, number = "hunk", int(re.search(r"\+(\d+)", line).group(1)) - 1
+        elif section == "header":  # the file's mode, quoted name or merge conflict
+            yield Line(f"{commit[:12]} path {files}", line, path, "name")
+        elif section == "hunk" and line.startswith("+"):
             number += 1
-            yield f"{commit} {name}:{number}", line[1:]
+            yield Line(f"{commit[:12]} path {files}:{number}", line[1:], path)
+
+
+def name_lines(commit, paths):
+    for number, path in enumerate(paths, 1):
+        yield Line(f"{commit[:12]} path {number}", path, path, "name")
+
+
+def changed_files(revisions):
+    """{commit: [path]}, each commit's files as its diff lists them. -z gives every name as it
+    is, where a diff header quotes a name with a newline or a quote in it."""
+    tokens = git("log", "--raw", "-z", *LOG_DIFF, "--format=%x00%H", revisions).split(b"\0")
+    changed, commit, index = {}, None, 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith((b":", b"\n:")):  # :modes object-ids status, then the path
+            changed[commit].append(tokens[index + 1].decode(errors="replace"))
+            index += 1
+        elif token:
+            commit = token.decode()
+            changed[commit] = []
+        index += 1
+    return changed
 
 
 def git(*args, stdin=None):
@@ -213,14 +259,14 @@ def git(*args, stdin=None):
     return run.stdout
 
 
-def tracked_blobs(commit):
-    """(object id, path) of each file and link at the commit; submodules are other repositories,
-    which their own scan reads."""
+Entry = collections.namedtuple("Entry", "mode kind oid path")
+
+
+def tree_entries(commit):
+    """Each file, link and submodule at the commit, in git ls-tree's order."""
     for entry in filter(None, git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")):
         info, path = entry.split(b"\t", 1)
-        _mode, kind, oid = info.split()
-        if kind == b"blob":
-            yield oid.decode(), path.decode(errors="replace")
+        yield Entry(*info.decode().split(), path.decode(errors="replace"))
 
 
 def blob_data(oids):
@@ -235,27 +281,28 @@ def blob_data(oids):
 
 
 def tree_lines(revision, binary):
-    """Every path, and every line of every tracked file, at the revision. A link's line is its
-    target, which a clone writes as it is. A blob with a NUL byte is binary: its path goes to
+    """Every path, and every line of every tracked file, at the revision; path N is the Nth
+    entry of git ls-tree -r. A link's line is its target, which a clone writes as it is. A blob with a NUL byte is binary: its path goes to
     binary, its bytes are not read."""
     commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
-    blobs = list(tracked_blobs(commit))
-    for number, (_oid, path) in enumerate(blobs, 1):
-        yield f"path {number}", path  # by number: a finding must not print the private name
-    for (_oid, path), data in zip(blobs, blob_data([oid for oid, _ in blobs])):
+    entries = list(enumerate(tree_entries(commit), 1))
+    for number, entry in entries:
+        yield Line(f"path {number}", entry.path, entry.path, "name")
+    blobs = [(number, entry) for number, entry in entries if entry.kind == "blob"]
+    for (number, entry), data in zip(blobs, blob_data([entry.oid for _, entry in blobs])):
         if b"\0" in data:
-            binary.append(path)
+            binary.append(entry.path)
             continue
-        for number, line in enumerate(data.decode(errors="replace").splitlines(), 1):
-            yield f"{path}:{number}", line
+        for line_number, line in enumerate(data.decode(errors="replace").splitlines(), 1):
+            yield Line(f"path {number}:{line_number}", line, entry.path)
 
 
 def event_lines(path):
     request = json.loads(Path(path).read_text()).get("pull_request") or {}
     for field in ("title", "body"):
         for number, line in enumerate((request.get(field) or "").splitlines(), 1):
-            yield f"pull request {field}:{number}", line
-    yield "pull request branch", (request.get("head") or {}).get("ref") or ""
+            yield Line(f"pull request {field}:{number}", line, kind="event")
+    yield Line("pull request branch", (request.get("head") or {}).get("ref") or "", kind="event")
 
 
 def main(argv=None):

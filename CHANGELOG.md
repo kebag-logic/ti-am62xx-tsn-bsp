@@ -9,6 +9,7 @@ Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both
 - `tools/check_privacy.py --tree REV` reads every line of every tracked text file at a commit, and each link's target. It counts the binary files it leaves out ([the privacy scan](docs/developer/ci.md#the-privacy-scan)).
 - The board's own `/data` folders are declared in `tools/privacy-product-paths`, beside the scanner. The same folders on another disk are now a finding, as any scratch path.
 - Another BSP gives its own folders with `--product-paths FILE`. CI takes the list from the base, as it takes the scanner.
+- A finding names a file by its number, never its path, in both scans: a name can be what is private. The guide shows how to look a number up.
 
 ## 4.2.0-rc0
 
