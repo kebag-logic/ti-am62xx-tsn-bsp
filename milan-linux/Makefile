@@ -915,7 +915,13 @@ check-playout-gate-race: $(O)/test_playout_gate_race
 	@$(O)/test_playout_gate_race control 2>$(O)/test_playout_gate_race.control; rc=$$?; \
 	if [ $$rc -ne 66 ]; then cat $(O)/test_playout_gate_race.control >&2; \
 	echo "check-playout-gate-race: FAIL, the positive control exited $$rc, not 66" >&2; exit 1; fi; \
-	echo "check-playout-gate-race: the positive control reported (exit 66)"
+	awk '/WARNING: ThreadSanitizer: data race/ { on = 1 } on && /^$$/ && ++blank == 2 { exit } on' \
+	$(O)/test_playout_gate_race.control >$(O)/test_playout_gate_race.stacks; \
+	if ! grep -qE '^    #[0-9]+ playout_main ' $(O)/test_playout_gate_race.stacks || \
+	! grep -qE '^    #[0-9]+ input_thread ' $(O)/test_playout_gate_race.stacks; then \
+	cat $(O)/test_playout_gate_race.control >&2; \
+	echo "check-playout-gate-race: FAIL, the positive control's race is not its store against the clear" >&2; exit 1; fi; \
+	echo "check-playout-gate-race: the positive control reported its store against the clear (exit 66)"
 else
 # Not skipped where there is no ThreadSanitizer, unless PLAYOUT_GATE_RACE=skip
 check-playout-gate-race:

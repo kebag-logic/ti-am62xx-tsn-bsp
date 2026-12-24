@@ -16,8 +16,13 @@
 // `test_playout_gate_race control`: the input stores to a cell of its write
 // after its busy = 0, which nothing orders before the clear. ThreadSanitizer
 // must report it: the harness adds no order of its own.
+//
+// A scenario that hangs (a hook never reached) ends the run after 30 s with
+// exit 67, a thread not created with exit 68: neither is a pass nor a race.
 #define _GNU_SOURCE
 #include <sched.h>
+#include <signal.h>
+#include <unistd.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -243,6 +248,22 @@ static void wait_done(void)
 static unsigned fails;
 static const char *const routes[] = {"span", "adjacent", "scattered"};
 
+static void hung(int sig)
+{
+	(void)sig;
+	static const char m[] = "test_playout_gate_race: FAIL, a scenario still waiting after 30 s\n";
+	(void)!write(2, m, sizeof m - 1);
+	_exit(67);
+}
+
+static void start_thread(pthread_t *t, void *(*fn)(void *))
+{
+	if (pthread_create(t, NULL, fn, NULL)) {
+		fprintf(stderr, "test_playout_gate_race: FAIL, pthread_create\n");
+		exit(68);
+	}
+}
+
 // One scenario: order 'a' or 'b', the claim forced or not, the exit EPIPE or a jump
 static void scenario(enum route route, char order, bool claim, bool jump)
 {
@@ -264,8 +285,9 @@ static void scenario(enum route route, char order, bool claim, bool jump)
 	SET(at, 0);
 	SET(go, 0);
 	pthread_t pt, it;
-	pthread_create(&pt, NULL, playout_thread, NULL);
-	pthread_create(&it, NULL, input_thread, NULL);
+	alarm(30);
+	start_thread(&pt, playout_thread);
+	start_thread(&it, input_thread);
 
 	// --- from here to the join, the threads share nothing but atomics ---
 	for (int i = 0; i < 40; ++i)
@@ -304,6 +326,7 @@ static void scenario(enum route route, char order, bool claim, bool jump)
 	SET(granted, GET(granted) + 1);
 	pthread_join(pt, NULL);
 	pthread_join(it, NULL);
+	alarm(0);
 	// --- joined ---
 
 	bool ok = placed == 2 && w == (claim ? 3 : 6) && deferred == (order == 'b' ? 2u : 0u);
@@ -318,6 +341,7 @@ static void scenario(enum route route, char order, bool claim, bool jump)
 int main(int argc, char **argv)
 {
 	control = argc > 1 && strcmp(argv[1], "control") == 0;
+	signal(SIGALRM, hung);
 	if (control) {
 		scenario(ADJACENT, 'b', false, false);
 		printf("test_playout_gate_race control: FAIL, the unordered store was not reported\n");
