@@ -12,10 +12,12 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("check_privacy", ROOT / "tools" / "check_privacy.py")
+SPEC = importlib.util.spec_from_file_location("check_privacy", ROOT / "common" / "tools" / "check_privacy.py")
 privacy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(privacy)
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+# this BSP's list, which its entry point gives the shared scanner
+PRODUCT_PATHS = ROOT / "tools" / "privacy-product-paths"
 
 
 def fixture(text):
@@ -56,7 +58,7 @@ class ShapeTests(unittest.TestCase):
                      "Co-authored-by: x <1+x@users.noreply.github.com>", "GitHub <noreply@github.com>",
                      "release 1.2.3.4", "stream 90e0.f000.0001", "ping fe80::1"):
             # the board's /data folders are public because the BSP declares them
-            self.assertIsNone(privacy.shape(fixture(line), products=privacy.load_product_paths()), line)
+            self.assertIsNone(privacy.shape(fixture(line), products=privacy.load_product_paths(PRODUCT_PATHS)), line)
 
     def test_patches_keep_their_authors_addresses(self):
         line = fixture("Signed-off-by: Someone <someone@|mail.org>")
@@ -133,7 +135,7 @@ class RepoCase(unittest.TestCase):
     def scan(self, *argv):
         out = io.StringIO()
         with contextlib.chdir(self.dir), contextlib.redirect_stdout(out):
-            status = privacy.main([*argv, "--words", str(self.dir / "words")])
+            status = privacy.main([*argv, "--words", str(self.dir / "words"), "--product-paths", str(PRODUCT_PATHS)])
         return status, out.getvalue()
 
 
@@ -207,8 +209,12 @@ class ProductPathTests(unittest.TestCase):
                     privacy.load_product_paths(path)
 
     def test_the_bsp_declares_its_own(self):
-        self.assertEqual(privacy.PRODUCT_PATHS, ROOT / "tools" / "privacy-product-paths")
-        self.assertEqual(privacy.load_product_paths(privacy.PRODUCT_PATHS),
+        # the shared scanner looks beside itself, where CI's copy has the base's list; this BSP's entry point
+        # names the BSP's own
+        self.assertEqual(privacy.PRODUCT_PATHS, ROOT / "common" / "tools" / "privacy-product-paths")
+        self.assertIn("'--product-paths', str(shared_tool.BSP / 'tools' / 'privacy-product-paths')",
+                      (ROOT / "tools" / "check_privacy.py").read_text())
+        self.assertEqual(privacy.load_product_paths(ROOT / "tools" / "privacy-product-paths"),
                          ("/data/etc/", "/data/log/", "/data/feedback/"))
 
     def test_a_missing_list_fails_closed(self):

@@ -33,15 +33,22 @@ def git(folder, *args):
     return subprocess.run([*GIT, '-C', str(folder), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-# the version tool, the module it reads lists with, and the lists
-VERSION_TOOL = ('tools/version.py', 'tools/bsp_lists.py', 'tools/bsp-lists.toml')
+# the version tool: this BSP's entry point, the shared tool and the module it reads lists with, and the lists
+VERSION_TOOL = ('tools/version.py', 'tools/shared_tool.py', 'common/tools/version.py', 'common/tools/bsp_lists.py',
+                'tools/bsp-lists.toml')
+
+
+def copy(names, bsp):
+    """This BSP's files NAMES, at the same places in the stand-in BSP."""
+    for name in names:
+        (bsp / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, bsp / name)
 
 
 def tree(path, version='4.2.0-rc1'):
     """A committed stand-in BSP with the real version tool and this BSP's lists."""
-    (path / 'tools').mkdir(parents=True)
-    for name in VERSION_TOOL:
-        shutil.copy(ROOT / name, path / name)
+    path.mkdir(parents=True)
+    copy(VERSION_TOOL, path)
     (path / 'VERSION').write_text(version + '\n')
     git(path.parent, 'init', '-q', str(path))
     git(path, 'add', '-A')
@@ -82,8 +89,8 @@ class FixtureTests(unittest.TestCase):
             fixture.apply(self.t / 'bsp')
         second = self.t / 'two'
         tree(second)
-        (second / 'common').mkdir()
-        shutil.copy(ROOT / 'tools/version.py', second / 'common/version.py')
+        (second / 'common').mkdir(exist_ok=True)
+        shutil.copy(ROOT / 'common/tools/version.py', second / 'common/version.py')
         git(second, 'add', '-A')
         git(second, 'commit', '-qm', 'two tools')
         with self.assertRaisesRegex(fixture.FixtureError, 'expected one version tool'):
@@ -118,11 +125,8 @@ class MakeReleaseRefusesTheFixtureTests(unittest.TestCase):
     def test_a_fixture_tree_is_not_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
             bsp = Path(tmp, 'bsp')
-            for name in ('Makefile', 'tools/release.sh', 'tools/release_guard.py', 'buildroot.pin', 'linux.pin'):
-                (bsp / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ROOT / name, bsp / name)
-            for name in VERSION_TOOL:
-                shutil.copy(ROOT / name, bsp / name)
+            copy(('Makefile', 'tools/release.sh', 'tools/release_guard.py', 'common/tools/release_guard.py',
+                  'buildroot.pin', 'linux.pin', *VERSION_TOOL), bsp)
             (bsp / 'VERSION').write_text('4.2.0-rc1\n')
             git(Path(tmp), 'init', '-q', str(bsp))
             git(bsp, 'add', '-A')

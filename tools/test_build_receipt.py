@@ -8,12 +8,15 @@ import shutil
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("build_receipt", ROOT / "tools" / "build-receipt.py")
+# the shared tool itself, and the module it reads lists with
+sys.path.insert(0, str(ROOT / "common" / "tools"))
+SPEC = importlib.util.spec_from_file_location("build_receipt", ROOT / "common" / "tools" / "build-receipt.py")
 receipt = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(receipt)
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()

@@ -29,7 +29,7 @@ try:
 except ImportError:  # fail closed with the setup command, not a traceback
     raise SystemExit("markdown-it-py is missing: python3 -m pip install --require-hashes -r tools/requirements.txt")
 
-ROOT = Path(__file__).resolve().parents[1]  # the default --root
+ROOT = Path(__file__).resolve().parents[2]  # the default --root: the BSP whose common/ holds this file
 
 # Finding for a document that cannot be decoded.
 NOT_UTF8 = "not valid UTF-8"

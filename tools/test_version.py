@@ -3,10 +3,13 @@ import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
-spec = importlib.util.spec_from_file_location('release_version', Path(__file__).with_name('version.py'))
+COMMON = Path(__file__).resolve().parents[1] / 'common' / 'tools'
+sys.path.insert(0, str(COMMON))  # the module the tool reads lists with
+spec = importlib.util.spec_from_file_location('release_version', COMMON / 'version.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 

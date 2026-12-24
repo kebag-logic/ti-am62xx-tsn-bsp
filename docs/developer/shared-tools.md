@@ -15,7 +15,7 @@ flowchart LR
 
 ## What each tool reads
 
-The product's names, limits and inputs are in [`tools/bsp-lists.toml`](../../tools/bsp-lists.toml), one table per tool. [`bsp_lists.py`](../../tools/bsp_lists.py) reads a table under the root; a missing file or table stops the tool.
+The product's names, limits and inputs are in [`tools/bsp-lists.toml`](../../tools/bsp-lists.toml), one table per tool. [`bsp_lists.py`](../../common/tools/bsp_lists.py) reads a table under the root; a missing file or table stops the tool.
 
 | Tool | Reads in the root | Its table in the lists |
 |---|---|---|

@@ -14,7 +14,7 @@ python3 -m unittest discover -s tools -p 'test_doc_checks.py'
 
 - The checks parse Markdown with [markdown-it-py](https://github.com/executablebooks/markdown-it-py), a CommonMark parser, plus GitHub's table extension.
 - `tools/requirements.txt` pins its version and that of its one dependency, with hashes. Each check prints the parser version in its summary line.
-- The shared code is `tools/doc_common.py`. Both checks read the parser's token stream; neither scans Markdown text itself.
+- The shared code is [`common/tools/doc_common.py`](../../common/tools/doc_common.py). Both checks read the parser's token stream; neither scans Markdown text itself.
 
 ## Contract
 

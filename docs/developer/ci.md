@@ -94,9 +94,11 @@ A path under a declared folder is no finding.
 
 A near one still is: a folder whose name only starts like a declared one, or the same folder on another disk.
 
-Each declared folder is absolute, two names deep and ends in `/`, so no line can excuse all of `/data`. The list sits beside the scanner, which fails without it.
+Each declared folder is absolute, two names deep and ends in `/`, so no line can excuse all of `/data`. The scanner fails without the list.
 
-Words: [`tools/privacy-words.sha256`](../../tools/privacy-words.sha256) holds the sha256 of each word kept out of the tree, such as the names of hosts and labs. It never holds the word.
+The scanner is shared: [`common/tools/check_privacy.py`](../../common/tools/check_privacy.py). This BSP's `tools/check_privacy.py` runs it with this BSP's list.
+
+Words: [`common/tools/privacy-words.sha256`](../../common/tools/privacy-words.sha256), beside the scanner, holds the sha256 of each word kept out of the tree, such as the names of hosts and labs. It never holds the word.
 
 A token matches when its hash is listed: a word in any case or exactly as written, the start of a word, or two or three words in a row.
 

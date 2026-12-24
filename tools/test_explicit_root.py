@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ROOT / 'tools'
+TOOLS = ROOT / 'common' / 'tools'  # the shared tools, given each root
 DOCS_PYTHON = os.environ.get('DOC_PYTHON', sys.executable)
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 
@@ -298,8 +298,9 @@ class PrivacyTests(TwoRoots):
         b = self.t / 'b'
         repo(a, {'notes.txt': 'see /ho' + 'me/someone/x\n'})
         repo(b, {'notes.txt': 'fine\n'})
-        a_result = run('check_privacy.py', '--root', str(a), '--tree', 'HEAD', cwd=self.elsewhere)
-        b_result = run('check_privacy.py', '--root', str(b), '--tree', 'HEAD', cwd=self.elsewhere)
+        paths = ('--product-paths', str(ROOT / 'tools/privacy-product-paths'))
+        a_result = run('check_privacy.py', '--root', str(a), '--tree', 'HEAD', *paths, cwd=self.elsewhere)
+        b_result = run('check_privacy.py', '--root', str(b), '--tree', 'HEAD', *paths, cwd=self.elsewhere)
         self.assertEqual(a_result.returncode, 1, a_result.stdout + a_result.stderr)
         self.assertIn('notes.txt:1: home path', a_result.stdout)
         self.assertNotIn('someone', a_result.stdout)

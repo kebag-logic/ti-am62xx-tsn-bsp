@@ -18,13 +18,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'common' / 'tools'))
 import release_guard  # noqa: E402
 
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
-COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/bsp_lists.py', 'tools/bsp-lists.toml')
+COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/release.sh', 'tools/bsp-lists.toml', 'tools/shared_tool.py',
+          'tools/version.py', 'tools/release_guard.py', 'common/tools/version.py', 'common/tools/release_guard.py',
+          'common/tools/bsp_lists.py')
 # the release's inputs, as this BSP lists them
 INPUTS = release_guard.lists(ROOT, 'release')['inputs']
 
@@ -116,6 +117,7 @@ class ReleaseTests(unittest.TestCase):
         # the BSP, with linux as a gitlink to a commit that is not the pin, as in the real tree
         self.bsp = t / 'bsp'
         (self.bsp / 'tools').mkdir(parents=True)
+        (self.bsp / 'common/tools').mkdir(parents=True)
         subprocess.run([*GIT, 'init', '-q', str(self.bsp)], check=True)
         for name in COPIED:
             shutil.copy(ROOT / name, self.bsp / name)

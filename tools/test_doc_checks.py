@@ -16,15 +16,17 @@ import re
 import shutil
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
-import check_doc_links
-import check_doc_placeholders
-import check_doc_style
-from check_doc_links import anchors, check
-from check_doc_style import analyze
-from doc_common import documents
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common" / "tools"))  # the shared gates themselves
+import check_doc_links  # noqa: E402
+import check_doc_placeholders  # noqa: E402
+import check_doc_style  # noqa: E402
+from check_doc_links import anchors, check  # noqa: E402
+from check_doc_style import analyze  # noqa: E402
+from doc_common import documents  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
 THIRTY = " ".join(["word"] * 30)
