@@ -58,11 +58,21 @@ The bounds are counted while reading, before any directory is loaded.
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
-**The tree check runs under Buildroot's host Python.** Buildroot puts it first in `PATH` for every hook. It has the `bz2` and `lzma` modules only with `BR2_PACKAGE_HOST_PYTHON3_BZIP2` and `_XZ`, so each defconfig sets them.
+**The tree check runs under Buildroot's host Python.** Buildroot puts it first in `PATH` for every hook. It has `bz2` and `lzma` only with three options: `BR2_PACKAGE_HOST_PYTHON3`, `_BZIP2` and `_XZ`.
 
-[`check_host_python.py`](../../tools/check_host_python.py) imports every module each hook's script names, with the C modules that defconfig's host Python lacks taken away. Local CI runs it on every defconfig.
+Kconfig drops `_BZIP2` and `_XZ` when their parent `BR2_PACKAGE_HOST_PYTHON3` is unset. So each defconfig sets all three, once each, to a plain `y`.
+
+[`check_host_python.py`](../../tools/check_host_python.py) simulates that host Python on the computer's. It reads a configuration as Kconfig does: the last line wins, and a bool is only `y` or `n`.
+
+It finds the scripts the hooks run: `python3 "$BSP/tools/x.py"`, a hook that is a `.py` file, and the shell scripts a hook runs. A hook running Python any other way is a finding.
+
+It imports each script's modules with the absent C modules taken away. That is import time only: a module loaded later, as when `tarfile` opens an xz archive, is not seen.
+
+Local CI runs it on every defconfig. `make rootfs` runs it on the `.config` Buildroot resolved, so an option Kconfig drops stops the build in its first minute.
 
 **To modify it.** A hook script that imports another optional module needs its option in each defconfig. The check names the option.
+
+A new way to run Python from a hook needs its pattern in `RUNS`. Until then the check refuses the line.
 
 **The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
 
