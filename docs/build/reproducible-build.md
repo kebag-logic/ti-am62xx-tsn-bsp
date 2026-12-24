@@ -1,5 +1,7 @@
 # Rebuilding a release from its tag
 
+**Level: Developer**
+
 Since 3.96.42, one release commit gives the same bytes in any directory.
 
 This holds for the kernel, the root file system, the update bundle's payload and the factory card.
@@ -23,7 +25,7 @@ This page tells you what the tag fixes, what your build host still supplies, and
 | Kernel | [`linux.pin`](../../linux.pin): the `v7.3` tag that the `fetch` phase clones into an empty `linux/`, and its commit, the `linux` gitlink's too. `make release` refuses any other; the build scripts do too, unless `KVER` names another tag | [`linux.pin`](../../linux.pin), [`KVER`](../../build-tdm8-uac2-pb2.sh#L73), [the check](../../scripts/lib/board-build.sh) |
 | Every build date | `SOURCE_DATE_EPOCH` = the release commit's committer date, from `tools/version.py epoch`; the kernel's version string gives it in UTC | [`version.py`](../../tools/version.py), [`build-date.sh`](../../res/build-date.sh), [`external.mk`](../../br2-external/external.mk#L61) |
 | Build ID | `VERSION` + the commit's 12-digit SHA | [`version.py`](../../tools/version.py#L44) |
-| Card loaders | `tiboot3.bin`, `tispl.bin` and `u-boot.img` by sha256 only: they are built outside this tree | [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256) |
+| Card loaders | `tiboot3.bin`, `tispl.bin` and `u-boot.img` of each board, by sha256 only: they are built outside the release clone | [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256), [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) |
 
 ## What makes the bytes repeat
 
@@ -70,36 +72,68 @@ No two MYIR builds have been compared yet: the MYIR row says what is set, not wh
 Run in fresh clones, with [uppercase placeholders](../README.md#placeholders) replaced. Keep the loaders and the key outside the clones: `make release` refuses a checkout with any file git does not track.
 
 ```sh
-git clone -b vX.Y.Z https://github.com/kebag-logic/ti-sitara-am65x-bsp.git bsp && cd bsp
+git clone -b vX.Y.Z https://github.com/kebag-logic/ti-am62xx-tsn-bsp.git bsp && cd bsp
 git clone -b 2026.08.x https://gitlab.com/buildroot.org/buildroot.git ../buildroot
 git -C ../buildroot checkout --detach "$(sed -n 's/^BUILDROOT_REV=//p' buildroot.pin)"
-RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR
+RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR SK_LOADERS=SK_LOADER_DIR
 ```
 
-`make release` runs [`tools/release.sh`](../../tools/release.sh): kernel, root file system, bundle, card, receipt, in that order. Each step is the [`Makefile`](../../Makefile) target of that name.
+`YOUR_KEY` must be the private key of the release certificate, [`res/rauc/rauc-dev.cert.pem`](../../res/rauc/rauc-dev.cert.pem). `make release` signs with that certificate and takes no other: it refuses `RAUC_CERT` on the command line and drops it from the environment.
+
+Without that key, build a bench card with a pair of your own instead ([Build your own card](../developer/build-image.md)).
+
+`make release` runs [`tools/release.sh`](../../tools/release.sh): kernel, root file system, bundle, both cards, receipt, upload, in that order. Each step is the [`Makefile`](../../Makefile) target of that name.
 
 ### What make release guarantees
 
 | Guarantee | How | Refused |
 | --- | --- | --- |
 | Only its inputs | It starts `release.sh` under `env -i` with `PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin`, `LANG=C`, `CCACHE_DISABLE=1`, `HOME`, and the inputs `LOADERS`, `SK_LOADERS`, `RAUC_KEY`, `BR_SRC`, `BR2_DL_DIR`, `BR_JOBS`, `KL_RELEASE_ROOT`, `TZ` (and `BUILD_CONTAINER` in the container). Nothing else of the environment reaches a step: `HOSTCC`, `BR2_` symbols, `*_OVERRIDE_SRCDIR`, `KSRC`, `KL_MODDIR` are dropped. | Any other variable on the command line or in `MAKEFLAGS`; `release` with another target; `release.sh` started with anything else in its environment. |
+| The pinned loaders | Before anything is built, every file that `pb2-loaders.sha256` and `sk-loaders.sha256` list, in `LOADERS` and `SK_LOADERS`, with its sha256. The receipt records them (`inputs.loaders`). | A missing `SK_LOADERS`; a missing or different loader. |
 | Its own output folder | `mktemp -d KL_RELEASE_ROOT/buildroot-XXXXXXXX` (by default `../release`), printed and recorded in the receipt (`release.output_dir`). Every package builds there from its pinned source, each download checked against its hash (`BR2_DOWNLOAD_FORCE_CHECK_HASHES`); the defconfig enables no ccache. | A `KL_RELEASE_ROOT` inside the BSP or Buildroot checkout. |
 | Clean checkouts at their pins | Before anything builds, `git status --porcelain --ignored` and `git ls-files -v` of the BSP, `BR_SRC` and `linux/`, and their HEADs, recorded in the receipt (`release.checkouts`). | Any changed, untracked or ignored file but `__pycache__` and Buildroot's `dl/`; a tracked file hidden from `git status`: a sparse checkout, an index entry marked skip-worktree or assume-unchanged; a Buildroot HEAD other than `buildroot.pin`; a `linux/` HEAD other than `linux.pin`, before and after the kernel step. `linux/` may be empty: the kernel step clones it. |
 | This run's tools | After the root file system, `rauc`, `mksquashfs`, `unsquashfs`, `mkimage`, `dtc` and `genimage` must resolve to the run's `host/bin`. | A missing one. |
 
 A second release needs fresh clones: the first leaves `images/` and a built `linux/`.
 
-The outputs go to `images/`: the bundle `bosphorus-X.Y.Z.raucb`, the card `sd/sdcard-X.Y.Z.img` with its `.xz`, and the [receipt](container.md#the-receipt) `receipt-X.Y.Z.json`.
+The outputs go to `images/`: the bundle `bosphorus-X.Y.Z.raucb`, and the [receipt](container.md#the-receipt) `receipt-X.Y.Z.json`.
 
-`SK_LOADERS=` with the SK's loaders adds the SK card, `sk/sdcard-sk-am62b-p1-X.Y.Z.img`.
+The cards go there too, each with its `.xz`: `sd/sdcard-X.Y.Z.img` for the PocketBeagle 2, `sk/sdcard-sk-am62b-p1-X.Y.Z.img` for the SK.
+
+A release publishes both cards, so it needs `SK_LOADERS`. Without it, `make release` stops before it builds anything.
+
+The upload is `images/upload-X.Y.Z/`: [what may be published](../integrator/image-build.md#no-dashboard-stack-in-an-image), staged by `make publication`.
 
 `LOADER_DIR` holds the release's `tiboot3.bin`, `tispl.bin` and `u-boot.img`. They are built outside this tree and pinned by hash only.
+
+Take them from the boot partition of a released PocketBeagle 2 card, `sdcard-X.Y.Z.img.xz`, then check them as below.
+
+The list is unchanged since 4.0.1, and `bootdir` puts only its files on that partition.
 
 `bootdir` copies them only if they match [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256). It adds `boot.scr`, made from the tree.
 
 [`build.sh`](../../build.sh) `PB2` does not rebuild those loaders. It builds TF-A at the `v2.16.0` that [`fetch.sh`](../../fetch.sh) pins, without `EARLY_CONSOLE`; the pinned loaders predate both. `bootdir` refuses what it builds.
 
 Two builds of one commit give the same three loaders, for `PB2` and for `SK`, in any directory.
+
+`SK_LOADER_DIR` holds the SK's three, which [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) pins. Build them in a clone of their own, never the release clone, which must stay clean:
+
+1. `./fetch.sh`, which puts the loader trees at the commits of [`loaders.pin`](../../res/uboot/loaders.pin);
+2. `SK_AB_ENV=on ./build.sh SK`, which builds them;
+3. `./build-tdm8-uac2-sk.sh loaders SK_LOADER_DIR`, which copies them into that new folder under their card names, then prints their sha256.
+
+Then check the folder as below. A different sha256 means another source or toolchain: `make release` refuses it.
+
+`make release` checks both folders against their lists before it builds anything. A missing or different file stops it.
+
+The receipt records each loader's sha256 under `inputs.loaders`, as `pb2/NAME` or `sk/NAME`. To check a folder yourself, from the BSP checkout:
+
+```sh
+(cd LOADER_DIR && sha256sum --check --strict "$OLDPWD/res/sdcard/pb2-loaders.sha256")
+(cd SK_LOADER_DIR && sha256sum --check --strict "$OLDPWD/res/sdcard/sk-loaders.sha256")
+```
+
+A developer build needs no SK loaders: only `make release` asks for both boards. `make sd-sk` and each card step check just the loaders they take.
 
 Start from fresh source trees: TF-A and OP-TEE keep the date of a tree's first build, and OP-TEE counts its builds. `build.sh` notes a reused tree at its end.
 
@@ -113,28 +147,28 @@ The system `mke2fs` and `mtools` must come first on `PATH` for the card step.
 
 The two Buildroot clone lines do what [`fetch.sh`](../../fetch.sh) does for Buildroot.
 
-The [board guide](../audio/tdm8-pb2.md) explains each kernel phase.
+[Build your own card](../developer/build-image.md) explains each build step, and [Try a kernel](../developer/deploy-kernel.md) the kernel phases.
 
 ## Prove it is the release
 
-The release page lists four hashes. Compare yours:
+The release page lists four hashes. Compare yours.
+
+First find `N`, where the bundle's signature starts: the squashfs size, rounded up to 4 KiB.
+
+```sh
+N=$(python3 -c "import struct,sys;f=open(sys.argv[1],'rb');f.seek(40);print((struct.unpack('<Q',f.read(8))[0]+4095)//4096*4096)" images/bosphorus-X.Y.Z.raucb)
+```
 
 | File | Command |
 |---|---|
-| Bundle payload | `head -c N bosphorus-X.Y.Z.raucb \| sha256sum` |
+| Bundle payload | `head -c "$N" images/bosphorus-X.Y.Z.raucb \| sha256sum` |
 | Root archive | `sha256sum images/work-X.Y.Z/raucb/rootfs.tar.gz` |
 | Card image | `sha256sum images/sd/sdcard-X.Y.Z.img` |
 | Compressed card | `sha256sum images/sd/sdcard-X.Y.Z.img.xz` |
 
-`N` is where the signature starts: the squashfs size, rounded up to 4 KiB.
-
-```sh
-N=$(python3 -c "import struct,sys;f=open(sys.argv[1],'rb');f.seek(40);print((struct.unpack('<Q',f.read(8))[0]+4095)//4096*4096)" bosphorus-X.Y.Z.raucb)
-```
-
 The squashfs superblock stores `bytes_used` at offset 40 ([squashfs format](https://dr-emann.github.io/squashfs/squashfs.html#_the_superblock)).
 
-`rauc info` with the signing certificate as its keyring checks the signature of `bosphorus-X.Y.Z.raucb`. A different signing key changes only the bytes after `N`.
+`rauc info` with the signing certificate as its keyring checks the signature of `images/bosphorus-X.Y.Z.raucb`. A different signing key changes only the bytes after `N`.
 
 ## References
 

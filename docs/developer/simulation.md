@@ -2,7 +2,7 @@
 
 **Level: Developer**
 
-Run `make sim` from the BSP root on a Linux host. The default exercise sends a 32-channel ramp through one bridge and checks the recording bit for bit.
+Run `make sim` from the BSP root on a [prepared build host](host.md). The default exercise sends a 32-channel ramp through one bridge and checks the recording bit for bit.
 
 These are native Linux processes in network namespaces. No QEMU or emulated AM62x is involved. On x86 the compiler builds x86 programs.
 
@@ -19,14 +19,16 @@ The [fetcher](../../milan-linux/tools/fetch-milan-fpga.sh) checks the pinned arc
 
 The [loop runner](../../milan-linux/tests/run-netns-loop.sh) waits up to 30 seconds for lock and measures for 10 seconds. Allow about a minute on a prepared host.
 
-```text
- private user and network namespace
- simulated USB host (+80 ppm) -> milan-mediad -> veth0 ==== veth1
-           ^                         ^              |         |
-           |                      shared state      |   tc returns tagged
-           +---- recorded playout    |              |   frames only
-                                 milan-ctrld        +---------+
+```mermaid
+flowchart LR
+    Ramp[Simulated USB host, +80 ppm] --> Media[milan-mediad]
+    Media --> Veth0[veth0] --> Veth1[veth1]
+    Veth1 --> Return[tc returns tagged frames only] --> Media
+    Media --> Recording[Recorded playout]
+    Control[milan-ctrld] -->|shared state| Media
 ```
+
+*The loop, all inside one private user and network namespace.*
 
 The control daemon runs without a gPTP daemon here. Media falls back to the host’s `CLOCK_TAI`. No hardware timestamps or physical USB traffic enter the loop.
 
@@ -50,7 +52,7 @@ Run from the root after `make sim`. Runners create private links and normally re
 | `sh validation/pb2-tsn/test-milan-napi.sh` | Queue and NAPI thread discovery and restoration on veth |
 | `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` | Separate Ethernet and USB network peers. Needs nft and root. Use a new directory and check `result.json` for an empty failures list. |
 
-For broader coverage, follow the [host setup](offline-tests.md#preparing-the-two-external-trees) including generator submodules and retain Git history. Run `make -C milan-linux check`. Budget minutes, depending on scheduler load.
+For broader coverage, follow the [host setup](offline-tests.md#prepare-once) including generator submodules and keep the Git history. Run `make -C milan-linux check`. Budget minutes, depending on scheduler load.
 
 The [Makefile](../../milan-linux/Makefile) supplies each runner's arguments, model and helper binaries. Use these suffixes to find `run-netns-*.sh` in [tests](../../milan-linux/tests).
 
@@ -61,7 +63,7 @@ The [Makefile](../../milan-linux/Makefile) supplies each runner's arguments, mod
 | Are bindings and reservations correct? | `acmp-bind-probe`, `acmp-stall`, `maap-reprobe`, `maap-stall`, `srp`, `srp-unbound`, `srp-leaveall`, `srp-redeclare` exercise replacement, stalls and declarations. |
 | What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration. |
 | Is the media path healthy? | `talker`, `talker-stop`, `talker-ring`, `listener`, `rxfail`, `counters`, `medialock`, `clock`, `tu` cover transport, failures, timestamps and lock. |
-| Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `usb-loopback`, `loopback-map` check returns and routing. `jack` and `jack-in` simulate the SK codec clocks. |
+| Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `loopback-map` check returns and routing; `make -C milan-linux check-loopback` tests the stream-port loopback alone. `jack` and `jack-in` simulate the SK codec clocks. |
 
 Additional targets cover [controller interoperability](../../milan-linux/tests/milan-compat/README.md), privileged `check-xdp` for veth steering and `check-milan-roundtrip` for shorter playout queues.
 

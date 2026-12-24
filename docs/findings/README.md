@@ -45,6 +45,6 @@ Method findings replace the fix with the method.
 | Source |
 |---|
 | [Changelog](../../CHANGELOG.md) |
-| [Latest release](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| [Latest release](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest) |
 | [Offline tests](../developer/offline-tests.md) |
 | [Documentation index](../README.md) |

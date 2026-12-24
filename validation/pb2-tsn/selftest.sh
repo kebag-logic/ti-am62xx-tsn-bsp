@@ -201,6 +201,12 @@ else
 	echo "  skip  trace-skip on a fake tracefs: no cc"
 fi
 expect 0 "avb-cgroup.sh: logins confined to CPU 0, on procfs and cgroup2 trees of their own" sh "$HERE/test-cgroups.sh"
+expect 0 "S98telemetry, its supervisor and avb-cgroup.sh telemetry: fail closed, the user, the backoff, on stubs" sh "$HERE/test-telemetry.sh"
+if unshare -rn true 2>/dev/null && command -v nft > /dev/null; then
+	expect 0 "telemetry.nft: the exporter's port answers over usb0 only, on veths" unshare -rn $PY "$HERE/test-telemetry-nft.py"
+else
+	echo "  skip  telemetry.nft on veths: no unprivileged user namespaces (unshare -rn) or no nft"
+fi
 expect 0 "S99bootgood: the AVB port expected from the booted device tree, on fake roots" sh "$HERE/test-bootgood-port.sh"
 expect 0 "S99bootgood: the board data's former U-Boot factory values moved on once the slot is good (the SK's bootdelay 2 -> 0), nothing on a PocketBeagle 2" sh "$HERE/test-bootgood-env.sh"
 expect 0 "the factory U-Boot environments: bootdelay 0 on both boards, valid CRCs, the bootchooser's start" $PY "$HERE/../../res/sdcard/test-factory-env.py"

@@ -66,16 +66,19 @@ class DryRunTests(unittest.TestCase):
         config = f'{self.br}/utils/config --file {self.out}/.config'
         # the resolved configuration, checked for a dashboard package before the build
         guard = f'python3 tools/check_image_files.py config {self.out}/.config'
+        # and for the host Python's options, which Kconfig may have dropped
+        host = f'sh tools/check-host-python.sh {self.out}/.config'
         # per-package directories: CPUS packages at once, and BR_JOBS x BR2_JLEVEL = CPUS
-        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, f'{base} -j6 BR2_JLEVEL=1'])
+        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, host, f'{base} -j6 BR2_JLEVEL=1'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=3', 'BR2_JLEVEL=2'),
-                         [defconfig, guard, f'{base} -j3 BR2_JLEVEL=2'])
+                         [defconfig, guard, host, f'{base} -j3 BR2_JLEVEL=2'])
         # as before them: one package at a time, CPUS jobs each
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_PER_PACKAGE=0'), [
-            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig', guard,
+            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig', guard, host,
             f'{base} BR2_JLEVEL=6'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'KL_DEVELOPER=1'), [
-            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig', guard,
+            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig',
+            guard, host,
             f'{base} -j6 BR2_JLEVEL=1'])
         # an empty BR_JOBS takes the default: a bare -j would start every job at once
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=')[-1], f'{base} -j6 BR2_JLEVEL=1')
@@ -111,7 +114,9 @@ class DryRunTests(unittest.TestCase):
             f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img',
             f'BR_HOST={host} sh tools/final-check.sh {self.img}/sd/sdcard-{VERSION}.img.xz'])
         self.assertEqual(self.lines('sd-sk', 'LOADERS=/L')[1:], [
-            f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk'])
+            f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk',
+            f'xz -T8 -2 -k {self.img}/sk/sdcard-sk-am62b-p1-{VERSION}.img',
+            f'BR_HOST={host} sh tools/final-check.sh {self.img}/sk/sdcard-sk-am62b-p1-{VERSION}.img.xz'])
         for target in ('sd', 'sd-sk'):
             run = subprocess.run(['make', '-s', target], cwd=ROOT, capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
@@ -124,6 +129,10 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(self.lines('receipt', 'LOADERS=/L /M'), [f'{base} /L /M'])
         # make release's names its output folder
         self.assertEqual(self.lines('receipt', 'LOADERS=/L', 'KL_RELEASE_OUT=/o'), [f'{base} /L --release-output /o'])
+
+    def test_publication(self):
+        self.assertEqual(self.lines('publication'), [
+            f'python3 tools/publication.py {self.img}/receipt-{VERSION}.json {self.img} {self.img}/upload-{VERSION}'])
 
     def release(self, *args, **env):
         # make -n release with only the given environment (and HOME): its two lines, or make's refusal
@@ -171,8 +180,8 @@ class DryRunTests(unittest.TestCase):
         self.assertIn('make release runs alone, not with kernel', run.stderr)
 
     def test_check(self):
-        self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F'),
-                         ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F tools/local-ci.sh'])
+        self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F', 'BR_SRC=/B'),
+                         ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F BR_SRC=/B tools/local-ci.sh'])
 
 
 class EnvironmentTests(unittest.TestCase):

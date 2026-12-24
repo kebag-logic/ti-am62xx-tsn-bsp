@@ -264,9 +264,17 @@ void prof_begin(struct loop_prof *p)
 	p->gptp_ns = p->late_ns = 0;
 }
 
+// Every count the loop thread publishes is one relaxed store. PROF_PUBLISH: a test's function instead, which sees each
+// store as a reader running between two of them would (tests/test_loop_prof.c).
+#ifdef PROF_PUBLISH
+void PROF_PUBLISH(_Atomic uint64_t *v, uint64_t x);
+#else
+#define PROF_PUBLISH(v, x) atomic_store_explicit((v), (x), memory_order_relaxed)
+#endif
+
 static void bump(_Atomic uint64_t *v, uint64_t by)
 {
-	atomic_store_explicit(v, atomic_load_explicit(v, memory_order_relaxed) + by, memory_order_relaxed);
+	PROF_PUBLISH(v, atomic_load_explicit(v, memory_order_relaxed) + by);
 }
 
 static uint32_t ticks32(uint64_t t)
@@ -304,6 +312,13 @@ void prof_pf_end(struct loop_prof *p, const struct prof_pf *m, unsigned lines)
 	p->pf_lines = (uint16_t)(lines < UINT16_MAX ? lines : UINT16_MAX);
 	p->pf = PROF_PF_DONE;
 	bump(&p->pf_done, 1u);
+}
+
+void prof_pf_cut(struct prof_stats *st, const struct pf_set *s)
+{
+	if (s->cut > 0u) {
+		bump(&st->pf_cut, ((uint64_t)s->cut << 32) + 1u);
+	}
 }
 
 void prof_end(struct loop_prof *p)
@@ -478,9 +493,13 @@ size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, siz
 		return 0;
 	}
 	size_t o = cut(snprintf(buf, len, "%s loop: passes over %u us go to " PROF_FILE, loop, p->slow_us), len);
-	return o + (p->pf_on ? cut(snprintf(buf + o, len - o, "; prefetch on (AVB_LOOP_PREFETCH=1), with %u us or more of the "
-					    "spin left", p->pf_min_us), len - o)
-			     : cut(snprintf(buf + o, len - o, "; prefetch off (AVB_LOOP_PREFETCH=0)"), len - o));
+	o += p->pf_on ? cut(snprintf(buf + o, len - o, "; prefetch on (AVB_LOOP_PREFETCH=1), with %u us or more of the spin "
+				     "left", p->pf_min_us), len - o)
+		      : cut(snprintf(buf + o, len - o, "; prefetch off (AVB_LOOP_PREFETCH=0)"), len - o);
+	if (prof_stats_of(p) != NULL) {
+		o += cut(snprintf(buf + o, len - o, "; stats on (AVB_LOOP_STATS=1)"), len - o);
+	}
+	return o;
 }
 
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len)
@@ -502,6 +521,69 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 		o += cut(snprintf(buf + o, len - o, " (%s)", strerror(s->file_err)), len - o);
 	}
 	return o;
+}
+
+static struct {
+	const struct loop_prof *of;     // NULL: free
+	struct prof_stats st;
+} stats[PROF_STATS_LOOPS];
+
+bool prof_stats_requested(void)
+{
+	const char *e = getenv("AVB_LOOP_STATS");
+	return e != NULL && strcmp(e, "1") == 0;
+}
+
+struct prof_stats *prof_stats_attach(const struct loop_prof *p)
+{
+	struct prof_stats *st = prof_stats_of(p);
+	for (unsigned i = 0; st == NULL && i < PROF_STATS_LOOPS; ++i) {
+		if (stats[i].of == NULL) {
+			stats[i].of = p;
+			st = &stats[i].st;
+		}
+	}
+	if (st != NULL) {
+		atomic_store_explicit(&st->pf_cut, 0u, memory_order_relaxed);
+	}
+	return st;
+}
+
+struct prof_stats *prof_stats_of(const struct loop_prof *p)
+{
+	for (unsigned i = 0; p != NULL && i < PROF_STATS_LOOPS; ++i) {
+		if (stats[i].of == p) {
+			return &stats[i].st;
+		}
+	}
+	return NULL;
+}
+
+void prof_stats_detach(const struct loop_prof *p)
+{
+	for (unsigned i = 0; p != NULL && i < PROF_STATS_LOOPS; ++i) {
+		if (stats[i].of == p) {
+			stats[i].of = NULL;
+		}
+	}
+}
+
+void prof_cut_take(const struct prof_stats *st, uint64_t *was, uint64_t *lines, uint64_t *prefetches)
+{
+	uint64_t now = atomic_load_explicit(&st->pf_cut, memory_order_relaxed);
+	uint64_t d = now - *was;
+	*was = now;
+	*lines = d >> 32;
+	*prefetches = d & UINT32_MAX;
+}
+
+size_t prof_cut(const char *loop, uint64_t lines, uint64_t prefetches, char *buf, size_t len)
+{
+	if (len == 0u) {
+		return 0;
+	}
+	return cut(snprintf(buf, len, "%s prof: prefetch cut %" PRIu64 " lines in %" PRIu64 " prefetches", loop, lines,
+			    prefetches), len);
 }
 
 void prof_file_close(struct prof_file *f)

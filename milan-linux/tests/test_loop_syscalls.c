@@ -17,6 +17,8 @@
 // - no trapped call, though each binding is handed to the filter worker, which applies it, and the socket's drops
 //   are read (getsockopt) by the worker, not by the loop;
 // - the plant: the worker woken by each post (poll_ms 0): the trap sees the wakes.
+// With LOOP_STATS (test_loop_stats_1 and _2), the same threads as milan-mediad has them with AVB_LOOP_STATS=1: also
+// the line their first prefetch leaves out, counted once, in one prefetch.
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -24,6 +26,30 @@
 #include <stdlib.h>
 #include <sys/socket.h>
 #include "syscall_trap.h"
+
+#if LOOP_STATS
+// The thread with the loop's stats, as talker_stats.c and listener_stats.c build it: its first prefetch leaves out
+// exactly one line, at the set's cap of lines (the talker) or of spans (the listener), and the count must say one
+// line in one prefetch, as the loop's own call site passes it.
+#include "../src/loop_prefetch.h"
+static unsigned prefetches, first_cut;
+static void one_cut(struct pf_set *s)
+{
+	static _Alignas(64) char pad[PF_LINE * (PF_MAX_LINES + 1u)];
+	if (++prefetches == 1u) {
+#if LOOP == 1
+		pf_add(s, pad, (PF_MAX_LINES + 1u - s->lines) * PF_LINE, false);
+#else
+		for (unsigned k = s->n; k <= PF_SPANS; ++k) {
+			pf_add(s, pad + k * PF_LINE, PF_LINE, false);
+		}
+#endif
+		first_cut = s->cut;
+	}
+	pf_touch(s);
+}
+#define pf_touch one_cut
+#endif
 
 #if LOOP == 1
 // the packet socket, which needs CAP_NET_RAW: a datagram one, not bound (the AF_XDP one sends)
@@ -40,6 +66,25 @@ static int fixture_setsockopt(int fd, int level, int name, const void *value, so
 #include "../src/listener.c"
 #undef setsockopt
 #include "../src/crf.h"
+#endif
+
+#if !LOOP_STATS
+// listener_stats.c's or talker_stats.c's thread, stood in for: the start must take it for a loop with stats, and only
+// for one (this unit's thread runs, which counts none)
+static atomic_bool stats_thread;
+#if LOOP == 1
+void *talker_main_stats(void *arg)
+{
+	atomic_store(&stats_thread, true);
+	return talker_main(arg);
+}
+#else
+void *listener_main_stats(void *arg)
+{
+	atomic_store(&stats_thread, true);
+	return listener_main(arg);
+}
+#endif
 #endif
 
 static int failures;
@@ -127,6 +172,35 @@ static void reset(const char *name)
 	atomic_store(&polls, 0);
 	atomic_store(&kernel_calls, 0);
 	atomic_store(&code_calls, 0);
+#if LOOP_STATS
+	prefetches = first_cut = 0;
+	(void)prof_stats_attach(&lp.prof);
+#else
+	// the first run's loop has stats, the second's none
+	static unsigned runs;
+	atomic_store(&stats_thread, false);
+	if (runs++ == 0u) {
+		(void)prof_stats_attach(&lp.prof);
+	} else {
+		prof_stats_detach(&lp.prof);
+	}
+#endif
+}
+
+// after the thread stopped: which thread its start took, and what its stats counted (LOOP_STATS)
+static void stats_check(void)
+{
+#if !LOOP_STATS
+	bool with = prof_stats_of(&lp.prof) != NULL;
+	CHECK(atomic_load(&stats_thread) == with, "a loop %s stats: its start took the thread %s them", with ? "with" : "without",
+	      atomic_load(&stats_thread) ? "with" : "without");
+#else
+	uint64_t was = 0, lines, made;
+	prof_cut_take(prof_stats_of(&lp.prof), &was, &lines, &made);
+	CHECK(prefetches > 0u && first_cut == 1u && lines == 1u && made == 1u,
+	      "the stats: the first of %u prefetches left out %u line, counted as %llu lines in %llu prefetches", prefetches,
+	      first_cut, (unsigned long long)lines, (unsigned long long)made);
+#endif
 }
 
 static void loop_start(void)
@@ -292,6 +366,7 @@ static void run_talker(unsigned pitch_poll_ms)
 	}
 stop:
 	talker_stop(&tk);
+	stats_check();
 	atomic_store(&fill_stop, true);
 	pthread_join(fill, NULL);
 	ring->close(ring);
@@ -299,7 +374,8 @@ stop:
 
 int main(void)
 {
-	media_diagnostics = true;
+	// the stats as they are measured: without the diagnostics
+	media_diagnostics = !LOOP_STATS;
 	run_talker(LOOP_PITCH_POLL_MS);
 	run_talker(0);
 	printf("test_loop_syscalls talker: %s\n", failures ? "FAIL" : "OK");
@@ -474,13 +550,15 @@ static void run_listener(bool woken)
 		      "the trap", kernel);
 	}
 	listener_stop(&ls);
+	stats_check();
 	crf_rx_stop(&crf);
 	free(out.ring);
 }
 
 int main(void)
 {
-	media_diagnostics = true;
+	// the stats as they are measured: without the diagnostics
+	media_diagnostics = !LOOP_STATS;
 	run_listener(false);
 	run_listener(true);
 	printf("test_loop_syscalls listener: %s\n", failures ? "FAIL" : "OK");

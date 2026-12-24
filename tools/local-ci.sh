@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host checks for a branch before a build or merge.
-# Usage: PATCHED_KERNEL=/path/to/patched/linux FLEXPTP_TREE=/path/to/flexptp tools/local-ci.sh [BASE]
+# Usage: PATCHED_KERNEL=/path/to/patched/linux FLEXPTP_TREE=/path/to/flexptp BR_SRC=/path/to/buildroot tools/local-ci.sh [BASE]
 # FLEXPTP_TREE is a clone of the flexPTP fork that holds the pinned revision.
+# BR_SRC is a Buildroot checkout at buildroot.pin: only its Kconfig runs, on each defconfig.
 # CI_OUTPUT_DIR optionally names a new directory for retained test receipts.
 # Root-only fixtures use noninteractive sudo when invoked without root.
 set -eu
@@ -12,6 +13,7 @@ PATCHED_KERNEL=${PATCHED_KERNEL:?set PATCHED_KERNEL to the NCM/UAC2-patched kern
     exit 1
 }
 FLEXPTP_TREE=${FLEXPTP_TREE:?set FLEXPTP_TREE to a clone of the flexPTP fork (br2-external/package/flexptp-gptp/flexptp.pin)}
+BR_SRC=${BR_SRC:?set BR_SRC to a Buildroot checkout at buildroot.pin}
 if [ -n "${CI_OUTPUT_DIR:-}" ]; then
     mkdir "$CI_OUTPUT_DIR"
 else
@@ -40,11 +42,13 @@ python3 tools/test_sk_rootfs_check.py
 python3 tools/test_makefile.py
 python3 tools/test_fetch_milan_fpga.py
 python3 tools/test_release_guard.py
+python3 tools/test_release_packages.py
 python3 tools/test_dev_piece.py
 python3 tools/test_build_receipt.py
 python3 tools/test_package_hashes.py
 python3 tools/test_check_image_files.py
 python3 tools/check_image_files.py config br2-external/configs/*_defconfig
+sh tools/test-check-host-python.sh "$BR_SRC" "$CI_OUTPUT_DIR/host-python"
 python3 tools/test_check_privacy.py
 as_root python3 tools/test_growrootfs.py
 python3 tools/test_doc_checks.py
@@ -72,6 +76,7 @@ python3 validation/pb2-tsn/test-mdio-manual-timing.py "$PATCHED_KERNEL" "$CI_OUT
 sh validation/pb2-tsn/test-bridge-identify.sh
 python3 validation/pb2-tsn/test-management.py
 python3 validation/pb2-tsn/test-prio-bpf.py
+python3 validation/pb2-tsn/test-nft-kernel.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/nft-kernel"
 python3 tools/test_flexptp.py "$FLEXPTP_TREE" "$CI_OUTPUT_DIR/flexptp"
 sh validation/usb-ncm/selftest.sh "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/usb-ncm"
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$PATCHED_KERNEL/drivers/usb/gadget/function" \
@@ -88,7 +93,8 @@ make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
 mkdir "$CI_OUTPUT_DIR/milan-linux"
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-sampling check-playout-drain \
     check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
-    check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm
+    check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
+    check-playout-torn check-playout-publish
 python3 validation/pb2-tsn/test-eight-channel-routes.py
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py

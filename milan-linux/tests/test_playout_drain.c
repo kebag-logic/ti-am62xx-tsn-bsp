@@ -174,12 +174,13 @@ static int scenario(unsigned phase_frames, int64_t start_ns, unsigned late)
 				    .clk = &clk,
 				    .snk = &sink},
 			    .ring_frames = 8192};
-	p.ring = calloc(p.ring_frames, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	current = &p;
 	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
-	free(p.ring);
+	playout_free(&p);
 	int bad = refused != 0 || wrong != 0 || written_pdus < 2000 || rep.placements != 1 || rep.jumps != 0;
 	printf("[%s] arrivals %u frames past the listener's wake, playout started %lld us past it%s: "
 	       "%ld PDUs written, %ld frames refused, %ld samples wrong at the sink, placements %llu jumps %llu\n",
