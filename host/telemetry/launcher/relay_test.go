@@ -60,6 +60,9 @@ func status(t *testing.T, method, url string, body io.Reader, header http.Header
 	for k, v := range header {
 		req.Header[k] = v
 	}
+	if h := header.Get("Host"); h != "" {
+		req.Host = h // Go's client sends req.Host, not the header
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +124,9 @@ func TestAnythingButABodylessGetOfMetricsStaysHere(t *testing.T) {
 		{"GET", "/metrics", "x", nil, http.StatusBadRequest},
 		{"GET", "/metrics?name[]=up", "", nil, http.StatusBadRequest},
 		{"GET", "/metrics", "", upgrade, http.StatusBadRequest},
+		// DNS rebinding: a web page's request names the page's host
+		{"GET", "/metrics", "", http.Header{"Host": {"rebind.example:" + strconv.Itoa(r.Port())}}, http.StatusMisdirectedRequest},
+		{"GET", "/metrics", "", http.Header{"Host": {"localhost:" + strconv.Itoa(r.Port())}}, http.StatusMisdirectedRequest},
 	}
 	for _, c := range cases {
 		var body io.Reader
@@ -175,19 +181,33 @@ func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
 	}
 }
 
-func TestAnOversizedPageIsCut(t *testing.T) {
+// Round 2 cut an oversized page at the limit: a cut on a line's end still
+// parses, and Prometheus took half a page for a whole one.
+func TestAnOversizedPageFailsTheScrape(t *testing.T) {
+	// complete samples, without and with a length: the cut would parse
+	lines := strings.Repeat("milan_x 1\n", relayMaxBytes/10+100)
+	for name, withLength := range map[string]bool{"streamed": false, "with its length": true} {
+		_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
+			if withLength {
+				w.Header().Set("Content-Length", strconv.Itoa(len(lines)))
+			}
+			w.Write([]byte(lines))
+		})
+		r := relayFor(t, onLoopback(t, srv, ""))
+		if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
+			t.Errorf("%s: status %d", name, got)
+		}
+	}
+}
+
+func TestAPageCutShortFailsTheScrape(t *testing.T) {
 	_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
-		// no length: the relay cannot refuse it before reading
-		w.Write([]byte(strings.Repeat("x", relayMaxBytes+1000)))
+		w.Header().Set("Content-Length", "100000")
+		w.Write([]byte("milan_x 1\n"))
 	})
 	r := relayFor(t, onLoopback(t, srv, ""))
-	resp, err := http.Get(relayURL(r, "/metrics"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if n, _ := io.Copy(io.Discard, resp.Body); n > relayMaxBytes {
-		t.Fatalf("relayed %d bytes", n)
+	if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
+		t.Fatalf("status %d", got)
 	}
 }
 
