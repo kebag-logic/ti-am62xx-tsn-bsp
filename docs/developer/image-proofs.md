@@ -128,6 +128,8 @@ Set these first, as absolute paths:
 | `BR2_DL_DIR` | the download cache; an empty folder for the empty-cache run |
 | `KL_PROOF_MAIN` | optional: a commit that `origin/main` is moved to |
 
+The comparison runs `rauc info` on the replayed bundle, which reads it with `unsquashfs`: both must be on `PATH`. It stops before any check without them.
+
 Then build and compare, with `$base` and `$head` the two commits and `$work` a new folder:
 
 ```sh

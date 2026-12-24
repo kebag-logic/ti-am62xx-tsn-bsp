@@ -14,7 +14,8 @@ Both    each kept file matches its recorded hash; the cards carry the pinned loa
         signing output is A's bundle, byte for byte, and verifies; an altered payload or a cut signing output
         does not verify.
 
-Exit 0 when every check holds, 1 when any fails. Nothing is allowed to differ: there is no allowed-difference list.
+Exit 0 when every check holds, 1 when any fails, 2 before any check when rauc or unsquashfs is not on PATH.
+Nothing is allowed to differ: there is no allowed-difference list.
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
@@ -22,6 +23,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,6 +73,11 @@ def artifacts_table(a, b):
     """Every artifact of either build, with both hashes. Missing on one side counts as different."""
     names = sorted(set(a['artifacts']) | set(b['artifacts']))
     return [(n, a['artifacts'].get(n), b['artifacts'].get(n)) for n in names]
+
+
+# rauc info verifies the replayed bundle and reads its manifest with unsquashfs. Without either, every bundle
+# would fail verification: a fault of the host that would read as one of the builds.
+REPLAY_TOOLS = ('rauc', 'unsquashfs')
 
 
 def rauc_verifies(bundle, cert):
@@ -175,6 +182,9 @@ def main(argv):
     args = parser.parse_args(argv[1:])
     if args.proof == 'proof2' and not (args.repo and args.commit):
         parser.error('proof2 needs --repo and --commit')
+    missing = [name for name in REPLAY_TOOLS if not shutil.which(name)]
+    if missing:
+        parser.error(f'{" and ".join(missing)} not on PATH: rauc info verifies the replayed bundle with both')
     a, b, table, apart, problems = judge(args)
     report(args, a, b, table, apart, problems)
     return 1 if problems else 0

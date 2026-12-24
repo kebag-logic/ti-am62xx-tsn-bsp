@@ -159,7 +159,8 @@ def record(folder, mode, commit, stamps, artifacts=None):
     folder.mkdir(parents=True)
     bundle = stand_in_payload() + b'SIGNATURE-' + mode.encode()
     (folder / 'bundle.raucb').write_bytes(bundle)
-    (folder / 'receipt.json').write_text(json.dumps({'tools': {'rauc': '1.15.2'}, 'release': {'output_dir': str(folder)}}))
+    receipt = {'tools': {'rauc': '1.15.2'}, 'release': {'output_dir': str(folder)}}
+    (folder / 'receipt.json').write_text(json.dumps(receipt))
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
     pinned = {'tiboot3.bin': 'a', 'tispl.bin': 'b', 'u-boot.img': 'c'}
     data = {'mode': mode, 'commit': commit, 'stamps': stamps,
@@ -194,7 +195,8 @@ class CompareTests(unittest.TestCase):
         class A:
             pass
         a = A()
-        a.proof, a.a, a.b, a.cert, a.repo, a.report = proof, str(self.t / 'a'), str(self.t / 'b'), 'c', self.t / 'repo', None
+        a.proof, a.a, a.b, a.cert = proof, str(self.t / 'a'), str(self.t / 'b'), 'c'
+        a.repo, a.report = self.t / 'repo', None
         a.commit = commit or self.commit
         return a
 
@@ -254,6 +256,15 @@ class CompareTests(unittest.TestCase):
     def test_a_fixture_build_is_no_release_build(self):
         self.pair('fixture', self.fake)
         self.assertIn('a: a fixture build, not release', self.problems('proof2'))
+
+    def test_no_replay_tools_no_comparison(self):
+        # a PATH without rauc and unsquashfs: the comparison does not start, so no bundle reads as failing
+        empty = self.t / 'empty-path'
+        empty.mkdir()
+        run = subprocess.run([sys.executable, str(ROOT / 'tools/proof/compare.py'), 'proof1', 'a', 'b', '--cert', 'c'],
+                             capture_output=True, text=True, env={'PATH': str(empty)})
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn('rauc and unsquashfs not on PATH', run.stderr)
 
     def test_the_replay(self):
         self.pair('release', self.real)
