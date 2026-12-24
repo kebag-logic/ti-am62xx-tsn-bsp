@@ -1127,8 +1127,8 @@ class ExporterTest(unittest.TestCase):
         opened = time.monotonic()
         c.sendall(REQUEST[:-2])
         wait_until(lambda: taken(d, c) and unread(d, c) == 0, "read in part: its 2 s running")
-        time.sleep(max(0.0, 1.8 - (time.monotonic() - opened)))
-        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        time.sleep(max(0.0, 1.0 - (time.monotonic() - opened)))    # a second's room for a slow runner
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the turn at its 2 s pauses
         wait_until(lambda: stopped(d.proc.pid), "stopped just before the pause's first look")
         c.sendall(b"\r")
         time.sleep(max(0.0, 2.2 - (time.monotonic() - opened)))
@@ -1150,10 +1150,11 @@ class ExporterTest(unittest.TestCase):
         opened = time.monotonic()
         a.sendall(REQUEST[:-2])
         wait_until(lambda: taken(d, a) and unread(d, a) == 0, "read in part: its 2 s running")
-        time.sleep(max(0.0, 1.85 - (time.monotonic() - opened)))
+        time.sleep(max(0.0, 1.0 - (time.monotonic() - opened)))    # a second's room for a slow runner
         c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
         c.sendall(b"GET /nope HTTP/1.1\r\n\r\n")
         wait_until(lambda: stopped(d.proc.pid), "stopped with the refusal's request read, before its charge")
+        self.assertLess(time.monotonic() - opened, 2.0, "the held turn looked only after the 2 s: nothing to show")
         time.sleep(max(0.0, 2.05 - (time.monotonic() - opened)))
         a.sendall(b"\r\n")                             # whole after its 2 s, before the turn that pauses
         d.proc.send_signal(signal.SIGCONT)
