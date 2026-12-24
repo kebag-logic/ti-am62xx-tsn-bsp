@@ -11,10 +11,66 @@ One external tree, a few pinned sources, one version file.
 | External tree | [`br2-external/`](../../br2-external) (name `KL_AM62X`) | Buildroot packages, configs, overlays |
 | Defconfig | [`bb_pocketbeagle2_avb_defconfig`](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig) | every package of the bridge image |
 | Overlays | [`board/common`](../../br2-external/board/common/rootfs-overlay) then [`board/bb-pocketbeagle2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay) | init scripts, `avb.env`, tools |
-| Post-build | [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh) | modules, executable bits, version stamp |
+| Post-build | [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh) | modules, executable bits, version stamp; then the early image file check |
 | Build script | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L2) | kernel, bootloader, `abcard`, `bundle`, `bootdir` actions |
 
 Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Rebuilding a release from its tag](../build/reproducible-build.md) gives the commands, and a release rebuilds byte for byte from its tag.
+
+## No dashboard stack in an image
+
+Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
+
+The check that decides runs on the bytes that ship. Every producer ends with [`final-check.sh`](../../tools/final-check.sh) on the file it wrote, and the receipt checks every asset again:
+
+```text
+ make rootfs      resolved .config ---------------------- config   stops the build early
+ Buildroot        target tree, last post-build hook ----- tree     stops the build early
+ bundle, bootbundle, MYIR bundle   the signed .raucb ---- final  \
+ abcard, spare cards, make sd, sd-sk   the card image --- final   >  a file that fails is removed
+ make sd          the card's .img.xz -------------------- final  /
+ make receipt     every asset of the version ------------ final, then sha256 of each, in the receipt
+```
+
+[`check_image_files.py final`](../../tools/check_image_files.py) reads each file by its content, whatever its name, to its last byte.
+
+| A file that is | Is read as | With |
+|---|---|---|
+| a card image | its MBR, each partition's file system, the bytes outside them | Python |
+| a FAT file system | every name, every file | `mdir`, `mcopy` |
+| an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
+| a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
+| tar, zip | every member; after a tar's end, zeros only | Python |
+| gzip, xz, lzma, bzip2, zstd | every frame, decoded to its end | Python, `zstd` |
+| anything else | its bytes, for each program's build strings | Python |
+
+Every name is checked, in any case. Files of 256 kB or more are searched for build strings, so a renamed binary is found.
+
+A container's raw bytes are searched too. That covers data before, between or after its members.
+
+**Fail closed.** Each of these is a finding, with its path:
+
+- a tool that is missing, exits non-zero, or prints anything on stderr but its banner;
+- a damaged or cut stream;
+- a format the check does not read (lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition);
+- a bound reached: 8 containers deep, a million names, 64 GiB read.
+
+The bounds are counted while reading, before any directory is loaded.
+
+The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
+
+**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
+
+Before publishing, run `check_image_files.py shipped receipt-VERSION.json FILE...`. It fails on any file the receipt does not name as checked.
+
+**To modify it.** Edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name can match a real file: run `final` on a built bundle and card first.
+
+A new output format needs a reader in `kind_of` and `container`. Until then it fails the check, which is the intent.
+
+A new producer must end with `final-check.sh` on what it writes. [`test_check_image_files.py`](../../tools/test_check_image_files.py) holds each producer to that order.
+
+**Impact.** The final check reads a whole card. It takes about 25 s per 1.5 GiB root on a desktop, and adds to every card build.
+
+The telemetry kit for the USB host holds our own `prometheus.yml` and `grafana.ini`. It is never a release asset: if that changes, this check must not be weakened for the board's files.
 
 See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildroot.md).
 

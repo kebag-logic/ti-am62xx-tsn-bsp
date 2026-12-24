@@ -53,5 +53,7 @@ EOF
 
 rm -f "$OUT"
 "$RAUC" bundle --cert="$CERT" --key="$KEY" "$WORK/content" "$OUT"
+# the bundle as signed: no dashboard stack; a bundle that fails is removed
+sh "$HERE/tools/final-check.sh" "$OUT"
 echo "built $OUT ($(du -h "$OUT"|cut -f1)) version=$VERSION"
 echo "verify: $RAUC info $OUT   |   install on target: scp $OUT board:/tmp/ && ssh board rauc install /tmp/$(basename "$OUT")"
