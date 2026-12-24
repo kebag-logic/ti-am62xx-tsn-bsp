@@ -206,8 +206,12 @@ at 50 ms. The host receiver signals readiness before the hog starts.
 
 ```sh
 mkdir run
-validation/usb-ncm/paced/lifecycle.sh run ecm ncm:1:5 ncm:-1:5 rndis:1:5 rndis:-1
+validation/usb-ncm/paced/lifecycle.sh run ecm ncm:1:5
 ```
+
+Then run `ecm ncm:-1:5`, `ecm rndis:1:5` and `rndis:-1`, each in a fresh boot. Build the guest kernel with `CONFIG_LOCKDEP_CHAINS_BITS=18`.
+
+Lockdep has too few chains at 16: it switches itself off partway through a case, and the dmesg check fails. Even at 18, run at most two cases in one boot.
 
 A case is `function:submit_cpu:bulk_mbps`. An empty `submit_cpu` leaves the attribute alone, for a kernel without it. Put an uncapped case first (here `ecm`): the cap's floor is judged against it.
 
