@@ -158,6 +158,68 @@ def abandon(port):
     s.close()
 
 
+REQUEST = b"GET /metrics HTTP/1.1\r\n\r\n"
+Held = collections.namedtuple("Held", "state unread")     # /proc/net/tcp's state, in hex, and rx_queue
+
+
+def held(d):
+    """{client port: Held} of each connection the daemon holds on its port: what its file table and the kernel
+    show, not a guess from the time gone by."""
+    inodes = set()
+    for fd in Path(f"/proc/{d.proc.pid}/fd").iterdir():
+        try:
+            link = os.readlink(fd)
+        except FileNotFoundError:
+            continue                                    # closed while listed
+        if link.startswith("socket:["):
+            inodes.add(link[len("socket:["):-1])
+    found = {}
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        _, local, remote, state, queues, *_, inode = line.split()[:10]
+        if inode in inodes and int(local.split(":")[1], 16) == d.port and state != "0A":     # 0A: listening
+            found[int(remote.split(":")[1], 16)] = Held(state, int(queues.split(":")[1], 16))
+    return found
+
+
+def port_of(s):
+    return s.getsockname()[1]
+
+
+def wait_until(condition, what, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError(f"not within {seconds} s: {what}")
+        time.sleep(0.01)
+
+
+def stopped(pid):
+    """True once SIGSTOP has taken: the state in /proc/PID/stat is T."""
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "T"
+
+
+def send_in_one_turn(d, clients, text=REQUEST):
+    """Each client's request in the daemon's socket before it looks again: the daemon stopped, the requests sent,
+    each seen queued whole, then the daemon let go. Its next turn reads them all."""
+    os.kill(d.proc.pid, signal.SIGSTOP)
+    try:
+        wait_until(lambda: stopped(d.proc.pid), "the daemon stopped")
+        for s in clients:
+            s.sendall(text)
+        wait_until(lambda: all(held(d).get(port_of(s), Held("", 0)).unread == len(text) for s in clients),
+                   "each request queued whole")
+    finally:
+        os.kill(d.proc.pid, signal.SIGCONT)
+
+
+def whole_answer(test, data):
+    """The body of a whole 200 answer, which test asserts it is."""
+    head, _, body = data.partition(b"\r\n\r\n")
+    test.assertEqual(head.split()[1:2], [b"200"], data[:80])
+    test.assertEqual(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)))
+    return body.decode()
+
+
 def get(port, path="/metrics", extra=""):
     return request(port, f"GET {path} HTTP/1.1\r\nHost: board\r\n{extra}\r\n")
 
@@ -663,9 +725,9 @@ class ExporterTest(unittest.TestCase):
         d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})     # the first answer's second paced piece
         first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
         second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        wait_until(lambda: set(held(d)) == {port_of(first), port_of(second)}, "both taken")
+        send_in_one_turn(d, (first, second))            # the second waits before the first fails
         t0 = time.monotonic()
-        first.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-        second.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
         whole, cut = read_to_end(second), read_to_end(first)
         elapsed = time.monotonic() - t0
         first.close()
@@ -680,38 +742,24 @@ class ExporterTest(unittest.TestCase):
 
     def test_requests_read_in_one_turn_are_answered_in_arrival_order(self):
         """Two requests that one turn reads together: the earlier connection's is answered first, whatever slots the
-        two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot."""
+        two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot.
+        Each step waits until the daemon's sockets show it; each answer's tail numbers it among the answers."""
         d = self.start()
-        time.sleep(0.2)                                 # the start's own probe gone: slot 0 is free
+        wait_until(lambda: held(d) == {}, "the start's own probe gone: slot 0 free")
         probe = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        time.sleep(0.2)                                 # slot 0
+        wait_until(lambda: set(held(d)) == {port_of(probe)}, "the probe taken, in slot 0")
         early = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        time.sleep(0.2)                                 # slot 1
+        wait_until(lambda: set(held(d)) == {port_of(probe), port_of(early)}, "the early one taken, in slot 1")
         probe.close()
-        time.sleep(0.2)                                 # slot 0 free again: the later connection takes it
+        wait_until(lambda: set(held(d)) == {port_of(early)}, "the probe closed: slot 0 free again")
         late = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        time.sleep(0.2)
-        os.kill(d.proc.pid, signal.SIGSTOP)             # both requests arrive before the daemon looks again
-        try:
-            early.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-            late.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-            time.sleep(0.1)
-        finally:
-            os.kill(d.proc.pid, signal.SIGCONT)
-        done = {}
-
-        def finish(name, s):
-            read_to_end(s)
-            done[name] = time.monotonic()
-
-        readers = [threading.Thread(target=finish, args=pair) for pair in (("early", early), ("late", late))]
-        for reader in readers:
-            reader.start()
-        for reader in readers:
-            reader.join(10)
+        wait_until(lambda: set(held(d)) == {port_of(early), port_of(late)}, "the late one taken, in slot 0")
+        send_in_one_turn(d, (early, late))
+        bodies = [whole_answer(self, read_to_end(s)) for s in (early, late)]   # the late one starts after
         early.close()
         late.close()
-        self.assertLess(done["early"], done["late"], "the later connection was answered first")
+        numbers = [sample(body, "milan_exporter_scrapes_total") for body in bodies]
+        self.assertLess(numbers[0], numbers[1], "the later connection was answered first")
 
     def test_the_cpu_budget_pauses_the_loop_then_lets_it_go(self):
         """In debt to its CPU budget (-C: a 404 counts 90 ms), the loop takes nothing until 2 % of the time has paid
