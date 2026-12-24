@@ -1,5 +1,7 @@
 # Local entity visibility on USB
 
+**Level: Developer**
+
 The USB network is a controller transport. Removing the Ethernet cable must not remove the Bosphorus Bridge entity from that controller.
 
 `milan-linux/src/usb_control.c` gives the existing entity a bounded ADP/AECP/ACMP socket on usb0, using the same entity ID, source MAC, model, configuration and interface index.

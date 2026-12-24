@@ -1,5 +1,7 @@
 # Finding 3: the relay copied the host's traffic for the board onto Ethernet
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the control relay rules.
 
 ## Symptom

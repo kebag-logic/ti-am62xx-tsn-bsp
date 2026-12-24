@@ -1,5 +1,7 @@
 # Traffic priority: strict at every arbitration point
 
+**Level: Developer**
+
 The traffic order is the owner's (12-06), strict and highest first: class A audio and clock reference, gPTP, MRP, ATDECC and MAAP, interactive traffic, then bulk.
 
 No arbitration point the board configures uses round robin. Transmit is strict priority, with an 802.1Qav credit-based shaper on class A only.

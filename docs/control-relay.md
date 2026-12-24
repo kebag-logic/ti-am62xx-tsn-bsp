@@ -1,5 +1,7 @@
 # USB control bridge
 
+**Level: Developer**
+
 The USB CDC-NCM interface carries AVDECC control. It links a host controller and Ethernet.
 
 The relay copies frames at layer 2, within a budget. It never routes: IP forwarding stays off. Each direction allows 1000 frames/s and 2 Mbit/s.

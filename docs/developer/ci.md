@@ -1,5 +1,7 @@
 # Continuous integration
 
+**Level: Developer**
+
 ## Local CI (mandatory)
 
 No pull request is reviewed or merged without a signed local CI run at its current head.

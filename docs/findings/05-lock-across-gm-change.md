@@ -1,5 +1,7 @@
 # Finding 5: the gPTP lock carried over a grandmaster change
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the gPTP daemon.
 
 ## Symptom

@@ -1,5 +1,7 @@
 # Finding 9: the gPTP servo wound up past the clock's frequency limit
 
+**Level: Developer**
+
 > Fixed in 4.0.3. Product defect in the gPTP daemon.
 >
 > Since 4.0.4 a new grandmaster more than 100 us off is stepped to, not slewed: [A step onto a new grandmaster](#a-step-onto-a-new-grandmaster).
@@ -184,7 +186,7 @@ Since 4.0.4 the step covers the first and the last case over 100 us. The second,
 
 The anti-windup clamp holds in all three: the tuning stays within the limit, and the lock comes.
 
-Issue [#83](https://github.com/kebag-logic/ti-sitara-am65x-bsp/issues/83) records the host figures, two code proposals and the tests to add.
+Issue [#83](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/83) records the host figures, two code proposals and the tests to add.
 
 ## Regression test
 

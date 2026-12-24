@@ -1,5 +1,7 @@
 # Developer kernel
 
+**Level: Developer**
+
 A developer build of the kernel with tracers, perf, debugfs and a panic log, for finding what holds a CPU of the media plane.
 
 It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1`.

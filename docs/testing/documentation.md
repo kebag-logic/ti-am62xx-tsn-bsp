@@ -1,5 +1,7 @@
 # Documentation checks
 
+**Level: Developer**
+
 Run these checks from the repository root with Python 3.10 or later. They need no build, hardware, or network access once the parser is installed.
 
 ```sh

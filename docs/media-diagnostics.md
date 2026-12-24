@@ -1,5 +1,7 @@
 # USB discontinuity diagnostics
 
+**Level: Developer**
+
 Enable qualification mode and reboot before collecting a trace. [Runtime diagnostics](runtime-diagnostics.md)
 
 Read `milan-dp` for `MEDIA_DIAG v=1` rows and `DIAG_CLOCK`.

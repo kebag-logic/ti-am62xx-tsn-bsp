@@ -1,5 +1,7 @@
 # Finding 4: overlapping reopen events stopped the AVB services
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the init script.
 
 ## Symptom
