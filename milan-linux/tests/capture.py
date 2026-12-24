@@ -8,14 +8,16 @@ time base the bridge stamps AVTP with when it has no PTP clock, so the
 validation kit's latency-peer.py reads them as it reads an I210's. A VLAN tag the
 device took off the frame (PACKET_AUXDATA) is put back, as tcpdump does.
 
-usage: capture.py IFACE OUT.pcap SECONDS [ETHERTYPE] [--started FILE]
-  --started FILE: FILE is created as the record begins, after the warm-up, so
-  that a caller reads its counters at the record's start, not at this
-  interpreter's (seconds earlier on a loaded host)
+usage: capture.py IFACE OUT.pcap SECONDS [ETHERTYPE] [--handshake DIR]
+  --handshake DIR: the record is bracketed by its caller's counters. After the
+  warm-up this creates DIR/ready, then keeps no frame until DIR/go exists (the
+  caller has read its counters), and creates DIR/ended as the record ends,
+  before anything else. No go within 30 s: exit 1, no record
 """
 
 import ctypes
 import ctypes.util
+import os
 import socket
 import struct
 import sys
@@ -47,10 +49,10 @@ def tai_offset() -> int:
 
 def main() -> int:
     args = sys.argv[1:]
-    started = None
-    if "--started" in args:
-        i = args.index("--started")
-        started = args[i + 1]
+    hs = None
+    if "--handshake" in args:
+        i = args.index("--handshake")
+        hs = args[i + 1]
         del args[i:i + 2]
     ifname, out, seconds = args[0], args[1], float(args[2])
     ethertype = int(args[3], 0) if len(args) > 3 else 0x22F0
@@ -68,13 +70,24 @@ def main() -> int:
     f.write(struct.pack("<IHHiIII", 0xA1B23C4D, 2, 4, 0, 0, 65535, 1))
     # Frames are handled the same way through a 0.3 s warm-up and only kept
     # after it, so the interpreter's first-pass stalls fall outside the record.
+    # With a handshake, the record starts at the caller's go instead.
     start = time.monotonic() + 0.3
     end = start + seconds
+    waiting = hs is not None
+    deadline = None
     n = 0
-    while time.monotonic() < end:
-        if started is not None and time.monotonic() >= start:
-            open(started, "w").close()
-            started = None
+    while waiting or time.monotonic() < end:
+        if waiting and time.monotonic() >= start:
+            if deadline is None:
+                open(os.path.join(hs, "ready"), "w").close()
+                deadline = time.monotonic() + 30
+            if os.path.exists(os.path.join(hs, "go")):
+                waiting = False
+                start = time.monotonic()
+                end = start + seconds
+            elif time.monotonic() > deadline:
+                print("capture: no go within 30 s of ready: no record", file=sys.stderr)
+                return 1
         try:
             data, anc, _flags, addr = s.recvmsg(2048, 1024)
         except socket.timeout:
@@ -94,11 +107,13 @@ def main() -> int:
         if tci is not None:
             data = data[:12] + struct.pack(">HH", tci[0], tci[1]) + data[12:]
         inner = struct.unpack(">H", data[16:18])[0] if data[12:14] == b"\x81\x00" else struct.unpack(">H", data[12:14])[0]
-        if inner != ethertype or ts is None or time.monotonic() < start:
+        if inner != ethertype or ts is None or waiting or not start <= time.monotonic() < end:
             continue
         f.write(struct.pack("<IIII", ts // 1_000_000_000, ts % 1_000_000_000, len(data), len(data)))
         f.write(data)
         n += 1
+    if hs is not None:
+        open(os.path.join(hs, "ended"), "w").close()
     f.close()
     print(f"capture: {n} frames in {seconds:.0f} s on {ifname} -> {out}")
     return 0
