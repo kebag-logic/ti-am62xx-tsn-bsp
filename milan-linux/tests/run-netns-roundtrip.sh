@@ -30,6 +30,9 @@
 # usage: [LOOP_MS=N] run-netns-roundtrip.sh <build dir> [seconds] [milan]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 

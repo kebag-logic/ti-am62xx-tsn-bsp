@@ -28,6 +28,9 @@
 #        (JAPPEAR=MS, 20000 by default; KEEP=DIR keeps the logs and the codec's recording there)
 
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 JPPM=${JPPM:-150}
 JLAT=${JLAT:-1100}
