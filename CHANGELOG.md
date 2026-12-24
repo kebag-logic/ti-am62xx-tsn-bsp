@@ -23,6 +23,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `dp83867.int_poll=0` at boot leaves the pin unused ([switching it off](docs/link-policy.md#switching-it-off)).
 - The cap's PHY refuses Wake-on-LAN: its interrupt register is the pin's.
 - `gpioget` can no longer read the cap's INT pin (P1.06): the PHY driver holds the line.
+- usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1 ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
+- The USB controller's lock is then taken for the network on CPU 1 only. The audio's IN refill no longer waits for a network holder preempted on CPU 0.
+- usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
 
 ### Media plane
 
@@ -34,6 +37,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Audio and streams
 
+- The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).
+- 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
 - A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
 - The wait ends when the last input stops listening.
