@@ -92,6 +92,8 @@ struct server {
 	struct tm_tail counts;          // what the next tail reports, but its age
 	int64_t next_refresh_ns;
 	int64_t listen_paused_until_ns;
+	unsigned accepts_left;          // of TM_ACCEPTS_PER_TURN, for all listeners together
+	unsigned listen_first;          // the listener polled first, in turn, so none waits behind another
 };
 
 static char page_buf[2][TM_BODY_MAX_BYTES];
@@ -236,11 +238,13 @@ static void take_conn(int fd, int64_t now)
 	}
 }
 
-// A few connections a turn, then back to the ones in the table: arrivals
-// cannot starve them, and the rest wait in the kernel's backlog.
+// A few connections a turn, all listeners together, then back to the ones
+// in the table: arrivals cannot starve them, and the rest wait in the
+// kernel's backlog.
 static void accept_some(int listener, int64_t now)
 {
-	for (unsigned k = 0; k < TM_ACCEPTS_PER_TURN; ++k) {
+	while (S.accepts_left > 0) {
+		--S.accepts_left;
 		int fd = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (fd >= 0) {
 			take_conn(fd, now);
@@ -601,7 +605,8 @@ static short events_of(const struct conn *c)
 static nfds_t poll_set(struct pollfd *p, int *slot_of, unsigned *gen_of, int64_t now)
 {
 	nfds_t n = 0;
-	for (unsigned k = 0; k < S.listen.n && now >= S.listen_paused_until_ns; ++k) {
+	for (unsigned i = 0; i < S.listen.n && now >= S.listen_paused_until_ns; ++i) {
+		unsigned k = (S.listen_first + i) % S.listen.n;
 		if (S.listen.fd[k] >= 0) {
 			p[n] = (struct pollfd){.fd = S.listen.fd[k], .events = POLLIN};
 			slot_of[n++] = -1;
@@ -690,6 +695,8 @@ static void on_event(struct conn *c, short revents, int64_t now)
 
 static void handle(const struct pollfd *p, const int *slot_of, const unsigned *gen_of, nfds_t n, int64_t now)
 {
+	S.accepts_left = TM_ACCEPTS_PER_TURN;
+	++S.listen_first;
 	for (nfds_t i = 0; i < n; ++i) {
 		if (p[i].revents == 0) {
 			continue;
