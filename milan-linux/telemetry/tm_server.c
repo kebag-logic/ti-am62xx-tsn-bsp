@@ -24,8 +24,10 @@
 // look at the reading clients comes first then, before any build: a request
 // whole by then leaves READING, however late the wake-up; one still in part
 // past its deadline is closed and counted at that look, by the time the
-// look is made at. Then the deadlines, so a late wake-up never lets a late
-// send through.
+// look is made at. It is a reading client's only read in the turn: the
+// poll's events serve the other states, and bytes that come after the look
+// wait for the next one. Then the deadlines, so a late wake-up never lets a
+// late send through.
 //
 // During a CPU pause the exporter reads and sends nothing. A reading client
 // keeps its deadline until its request is whole, in its buffer and the
@@ -33,10 +35,11 @@
 // has its own 2 s to finish, and is closed at the first look after them. A
 // request whole when the loop looks waits for the pause's end, however late
 // the look: telemetry served late does no harm. A look in a pause takes
-// nothing: it peeks, and what it saw whole stays so until the resume reads it. A draining answer, which the
-// kernel sends, keeps its deadline too. The others wait on the exporter:
-// their deadlines move by the pause when it ends. Connections that arrive
-// meanwhile wait in the kernel's backlog; their 2 s start when they are taken.
+// nothing: it peeks, and what it saw whole stays so until the resume reads
+// it. A draining answer, which the kernel sends, keeps its deadline too.
+// The others wait on the exporter: their deadlines move by the pause when
+// it ends. Connections that arrive meanwhile wait in the kernel's backlog;
+// their 2 s start when they are taken.
 
 #define _GNU_SOURCE
 #include "tm_server.h"
@@ -803,7 +806,9 @@ static void on_event(struct conn *c, short revents, int64_t now)
 	}
 	switch (c->state) {
 	case CONN_READING:
-		read_request(c, now);   // its FIN reads as 0 bytes: closed there
+		// Nothing: the turn's look read it, a FIN included, and decided by
+		// its clock. What came since waits in the kernel for the next look,
+		// and wakes the next poll.
 		break;
 	case CONN_WAITING:
 		// POLLRDHUP: it shut its side before its answer; HTTP/1.x clients

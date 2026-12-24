@@ -103,6 +103,8 @@ Bytes after a whole request never undo it: the parse ends at the first request's
 
 Each turn looks at the budget first, then at every reading client, before any deadline or build. Outside a pause the look reads, so a whole request is taken however late the wake-up.
 
+That look is a reading client's only read in a turn. Bytes that come after it wait in the kernel for the next look, even when poll reports them.
+
 A look decides by the clock after its peek or read. In a pause, what it saw whole stays so until the resume reads it.
 
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.

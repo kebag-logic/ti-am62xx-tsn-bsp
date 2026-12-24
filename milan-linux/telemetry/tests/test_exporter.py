@@ -16,6 +16,7 @@ import math
 import os
 import re
 import resource
+import select
 import shutil
 import signal
 import socket
@@ -750,6 +751,40 @@ class ExporterTest(unittest.TestCase):
         whole.close()
         part.close()
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_a_turn_reads_a_reading_client_at_its_look_only_not_again_at_its_poll_event(self):
+        """A turn takes a reading client's bytes once, at its look. Held up past A's 2 s in B's read, the turn
+        leaves A's late CR queued through C's build, though A's earlier LF gave it a poll event; A's next look
+        decides on what it finds."""
+        d = self.start("-D", "350", binary=SHORT, env={"TM_SHORT_READ_STOP": "GET /nope"})    # C's 350 ms build
+        a, b, c = (socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(3))
+        opened = time.monotonic()
+        a.sendall(REQUEST[:-3])
+        wait_until(lambda: all(taken(d, s) and unread(d, s) == 0 for s in (a, b, c)), "A read in part: its 2 s run")
+        time.sleep(max(0.0, 1.7 - (time.monotonic() - opened)))
+        d.proc.send_signal(signal.SIGSTOP)
+        wait_until(lambda: stopped(d.proc.pid), "stopped between two turns")
+        a.sendall(b"\n")                               # a poll event for A, and its byte for the next look
+        b.sendall(b"GET /nope HTTP/1.1\r\n\r\n")
+        c.sendall(REQUEST)
+        wait_until(lambda: unread(d, a) == 1 and unread(d, b) > 0 and unread(d, c) > 0, "the three queued")
+        d.proc.send_signal(signal.SIGCONT)
+        wait_until(lambda: unread(d, a) == 0 and unread(d, b) == 0 and stopped(d.proc.pid),
+                   "the look took A's LF, then stopped in B's read")
+        time.sleep(max(0.0, 2.2 - (time.monotonic() - opened)))
+        a.sendall(b"\r")                               # past A's 2 s, before the turn goes on
+        wait_until(lambda: unread(d, a) == 1, "A's CR queued")
+        d.proc.send_signal(signal.SIGCONT)
+        self.assert_whole_refusal(read_to_end(b), 404)
+        time.sleep(max(0.0, 2.29 - (time.monotonic() - opened)))
+        self.assertEqual(select.select([c], [], [], 0)[0], [], "C answered: its build over, this check too late")
+        self.assertEqual(unread(d, a), 1, "A's CR read in C's turn, past A's 2 s and after its look")
+        a.sendall(b"\n")
+        whole_answer(self, read_to_end(a))             # whole at its next look: served, as at any look
+        whole_answer(self, read_to_end(c))
+        for s in (a, b, c):
+            s.close()
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 0)
 
     def test_slow_build_keeps_its_time(self):
         """An answer's time starts when its page is ready, and the page states the build's time as its age."""
