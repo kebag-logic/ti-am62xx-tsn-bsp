@@ -427,14 +427,17 @@ static void describe(void)
 	n = prof_summary(&p, "listener", &s, b, sizeof b);
 	CHECK(n == strlen(b) && n < sizeof b - 1u && strstr(b, "; other syscalls 160000; file +0 lost 80000 (No space left on "
 							       "device)") != NULL, "%zu: %s", n, b);
-	// with diagnostics on, the cut after the skips; without them, none (above)
+	// with diagnostics on, the same line, so the longest still fits; the cut is a line of its own
 	p.pf_diag = true;
-	s = (struct prof_sum){.passes = 80000, .pf_done = 79990, .pf_skipped = 10, .pf_cut = 11, .pf_cut_made = 2};
-	prof_summary(&p, "listener", &s, b, sizeof b);
-	CHECK(strstr(b, "; prefetch 79990 skip 10 cut 11 lines in 2; other syscalls 0") != NULL, "%s", b);
-	s.pf_cut = s.pf_cut_made = 0;
-	prof_summary(&p, "listener", &s, b, sizeof b);
-	CHECK(strstr(b, "; prefetch 79990 skip 10 cut 0 lines in 0;") != NULL, "%s", b);
+	s.pf_cut = 99999999999ull;
+	s.pf_cut_made = 80000;
+	size_t n2 = prof_summary(&p, "listener", &s, b, sizeof b);
+	CHECK(n2 == n && strstr(b, "cut") == NULL, "%zu: %s", n2, b);
+	n2 = prof_cut("listener", &s, b, sizeof b);
+	CHECK(n2 == strlen(b) && strcmp(b, "listener prof: prefetch cut 99999999999 lines in 80000") == 0, "%s", b);
+	s = (struct prof_sum){.pf_cut = 11, .pf_cut_made = 2};
+	prof_cut("talker", &s, b, sizeof b);
+	CHECK(strcmp(b, "talker prof: prefetch cut 11 lines in 2") == 0, "%s", b);
 	p.pf_diag = false;
 	// no counters, no prefetch: neither is mentioned
 	p.pf_on = false;

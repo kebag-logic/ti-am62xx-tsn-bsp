@@ -261,6 +261,9 @@ struct prof_sum {
 	int file_err;                   // errno of the file's last failure, 0: none
 };
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len);
+// With pf_diag and the prefetch on, a second line ("<loop> prof: prefetch cut N lines in M"), so the first keeps its
+// room under PROF_SAY.
+size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t len);
 
 // The main thread's file of slow passes: appended to, a line each; at `max` bytes it becomes "<path>.1".
 struct prof_file {

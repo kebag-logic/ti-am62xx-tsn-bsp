@@ -489,6 +489,15 @@ size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, siz
 			     : cut(snprintf(buf + o, len - o, "; prefetch off (AVB_LOOP_PREFETCH=0)"), len - o));
 }
 
+size_t prof_cut(const char *loop, const struct prof_sum *s, char *buf, size_t len)
+{
+	if (len == 0u) {
+		return 0;
+	}
+	return cut(snprintf(buf, len, "%s prof: prefetch cut %" PRIu64 " lines in %" PRIu64, loop, s->pf_cut,
+			    s->pf_cut_made), len);
+}
+
 size_t prof_summary(const struct loop_prof *p, const char *loop, const struct prof_sum *s, char *buf, size_t len)
 {
 	if (len == 0u) {
@@ -501,10 +510,6 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 	}
 	if (p->pf_on) {
 		o += cut(snprintf(buf + o, len - o, "; prefetch %" PRIu64 " skip %" PRIu64, s->pf_done, s->pf_skipped), len - o);
-		if (p->pf_diag) {
-			o += cut(snprintf(buf + o, len - o, " cut %" PRIu64 " lines in %" PRIu64, s->pf_cut, s->pf_cut_made),
-				 len - o);
-		}
 	}
 	o += cut(snprintf(buf + o, len - o, "; other syscalls %" PRIu64, s->syscalls), len - o);
 	o += cut(snprintf(buf + o, len - o, "; file +%" PRIu64 " lost %" PRIu64, s->written, s->lost), len - o);

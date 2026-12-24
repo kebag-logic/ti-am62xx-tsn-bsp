@@ -1285,6 +1285,10 @@ static void prof_log(unsigned i)
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
+	if (p->pf_diag && p->pf_on) {
+		prof_cut(l->name, &s, line, sizeof line);
+		say(LOG_INFO, "%s", line);
+	}
 }
 
 static void tick_sockets(void)
