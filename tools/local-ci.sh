@@ -85,7 +85,7 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 mkdir "$CI_OUTPUT_DIR/milan-linux"
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-sampling check-playout-drain \
     check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
-    check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress
+    check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm
 python3 validation/pb2-tsn/test-eight-channel-routes.py
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py

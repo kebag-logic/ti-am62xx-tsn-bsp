@@ -935,7 +935,13 @@ check-playout-mutants:
 	tests/playout-mutants.sh --self-test
 	tests/playout-mutants.sh
 
-check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race
+# The gate's instructions on an ARMv8.3 core: V and the quiet load as LDAR, no
+# exclusive pair (skipped without aarch64-linux-gnu-gcc)
+.PHONY: check-playout-asm
+check-playout-asm:
+	tests/playout-asm.sh $(O)/playout-asm
+
+check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
