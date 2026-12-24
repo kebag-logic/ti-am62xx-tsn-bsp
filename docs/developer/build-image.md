@@ -47,15 +47,20 @@ A loader folder that fails the check is the wrong set. [U-Boot](../build/uboot.m
 
 A bundle must be signed, and a board installs only bundles its keyring trusts. The release key is not in this tree: only its certificate is, in [`res/rauc`](../../res/rauc).
 
-Make a pair of your own, outside the checkout:
+Make a pair of your own, outside the checkout. If `../bench-key.pem` exists already, keep it: a card built with a pair trusts only that pair.
+
+The first line makes a new one only when there is none:
 
 ```sh
+[ -e ../bench-key.pem ] || [ -e ../bench-cert.pem ] ||
 openssl req -x509 -newkey rsa:4096 -nodes -days 365 \
     -subj "/O=Bench/CN=bench signing" \
     -keyout ../bench-key.pem -out ../bench-cert.pem
 ```
 
-Keep the key private and out of every commit. `make release` refuses a checkout with any file Git does not track.
+Keep the pair as long as a card built with it needs updates. Keep the key private and out of every commit.
+
+`make release` refuses a checkout with any file Git does not track.
 
 ## 3. Decide what the card trusts
 
@@ -73,6 +78,8 @@ The image's keyring is [`keyring.pem`](../../br2-external/board/bb-pocketbeagle2
 
 Your bundle builds with the stock keyring too. Then the bench card boots, but it installs only release bundles, not yours.
 
+First note what `git status --short` lists: those are your own changes, which the restore at the end must keep.
+
 For a bench card that takes your later bundles, copy your certificate over that file before `make rootfs`:
 
 ```sh
@@ -81,13 +88,15 @@ cp ../bench-cert.pem br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc
 
 That card then refuses release bundles. To go back to release updates, flash a release card.
 
-`git status` now shows the keyring as changed. Never commit it: put it back with `git checkout --` that path after the build.
+`git status` now shows the keyring as changed. Never commit it, and keep it until the last bundle for that card is built: the second bundle needs it too.
 
-That change also matters to `make bundle`. It compares the tree with `origin/main`, and any change outside `docs/` needs a `VERSION` above main's. `make kernel` can add one too, as it rewrites the tracked device trees in `res/tdm8-pb2/`.
+That change also matters to `make bundle`. It compares the tree with `origin/main`, and any change outside `docs/` needs a `VERSION` above main's. `make kernel` can add some too, as it rewrites the four tracked device trees `res/tdm8-pb2/*.dtb`.
 
 Without a higher number, it stops with `Changes outside docs/ require VERSION above the base`. For a bench build, write one into `VERSION`, such as `4.1.1-rc0` when main is at `4.1.0`.
 
 A release candidate sorts before its release, so `4.1.0-rc1` is not enough. Never commit this change either.
+
+The number also sets the USB device revision a host sees: `4.1.1-rc0` shows as 4.1.1 ([USB device revision](../versioning.md#usb-device-revision)).
 
 ## 4. Build
 
@@ -164,6 +173,14 @@ A card that refuses every update, from a keyring that does not match your key.
 
 **What to retest.** First boot and First sound. If you changed the keyring, install one of your bundles with [Update safely](../build/safe-update.md) and check that the board refuses a release bundle.
 
-**How to undo.** Flash a release card. In the checkout, `git checkout --` the keyring, `VERSION` and `res/tdm8-pb2/`, and remove the `images/` outputs.
+**How to undo.** Flash a release card. In the checkout, after the last build for that card, restore only the files this recipe changed:
 
-Remove `../buildroot-bench` too, the output folder you made for this card. The bench key and certificate are outside the tree: delete them when done.
+```sh
+git checkout -- VERSION br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/keyring.pem $(git ls-files 'res/tdm8-pb2/*.dtb')
+```
+
+If one of these files was in your first `git status` list, restore it by hand instead. Other files under `res/tdm8-pb2/` keep your edits.
+
+Remove this card's files from `images/`: their names carry its `VERSION`. Remove `../buildroot-bench` too, the output folder you made for it.
+
+Delete the bench key and certificate only when no card built with them needs another update.

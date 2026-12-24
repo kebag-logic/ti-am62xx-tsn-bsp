@@ -37,7 +37,7 @@ flowchart LR
 
 | Task | Needs |
 |---|---|
-| Simulation and host tests | a C compiler, make, ALSA headers, Python 3, iproute2 with tc, curl, tar, patch; user and network namespaces |
+| Simulation and host tests | a C compiler, make, ALSA headers, Python 3 with pip and its `venv` module (`python3-venv` on Debian and Ubuntu), iproute2 with tc, curl, tar, patch; user and network namespaces |
 | `make check`, as CI runs it | the packages of [`checks.yml`](../../.github/workflows/checks.yml), among them the device-tree compiler, nftables, fdisk and udev; ThreadSanitizer in the compiler; loop devices and passwordless `sudo -n` for the root fixtures; the Python packages of [Prepare once](offline-tests.md#prepare-once) |
 | Kernel and device tree | the cross compiler `aarch64-linux-gnu-gcc`, bc, cpio, kmod, libelf |
 | Root file system, one package | Buildroot's needs: wget, rsync, unzip, Python's setuptools and pyelftools |

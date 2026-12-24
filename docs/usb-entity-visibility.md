@@ -40,11 +40,32 @@ flowchart LR
 
 ## How to change it
 
-The USB control socket takes only AVTP frames, EtherType `0x22f0`, of three subtypes: ADP `0xfa`, AECP `0xfb` and ACMP `0xfc`. The [receive filter in `usb_control.c`](../milan-linux/src/usb_control.c#L189) holds that list.
+The USB control socket takes only AVTP frames, EtherType `0x22f0`, of three subtypes: ADP `0xfa`, AECP `0xfb` and ACMP `0xfc`. A classic BPF program, the [receive filter in `usb_control.c`](../milan-linux/src/usb_control.c#L189), holds that list.
 
-To let another subtype in, add a compare to that filter. Then test on the host and deploy the three programs as in [Example 2](developer/build-one-piece.md#example-2-daemon-code).
+| # | Instruction | If true | If false |
+|---|---|---|---|
+| 0 | load the EtherType | | |
+| 1 | is it `0x22f0`? | 2 | skip 5: to 7, reject |
+| 2 | load the subtype | | |
+| 3 | is it `0xfa`? | skip 2: to 6, accept | 4 |
+| 4 | is it `0xfb`? | skip 1: to 6, accept | 5 |
+| 5 | is it `0xfc`? | 6, accept | skip 1: to 7, reject |
+| 6 | accept, up to 2048 bytes | | |
+| 7 | reject | | |
 
-A wider filter lets media traffic from the controller into the firmware's Ethernet model.
+Each jump counts the instructions it skips, so an added compare moves every target after it.
+
+For a fourth subtype, insert its compare between 4 and 5, with a true jump of 1.
+
+Then raise by one each jump that crosses the new line: the EtherType test's false jump to 6, and the `0xfa` and `0xfb` true jumps to 3 and 2.
+
+A jump left unchanged lands on the wrong return, accepting what it should reject.
+
+On the host, `make -C milan-linux check-backpressure` sends 100 AECP frames through this socket, on a veth pair named `usb0`.
+
+It checks that AECP still passes, not that other frames are refused. `make sim` and the relay test do not open this socket.
+
+So also check on a board. Rebuild and deploy the three programs as in [Example 2](developer/build-one-piece.md#example-2-daemon-code), then check that a controller over USB still discovers and controls the entity.
 
 ## Impact of a change
 

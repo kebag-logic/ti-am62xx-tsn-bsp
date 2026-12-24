@@ -20,12 +20,18 @@ flowchart LR
 
 Four things come from the network. Fetch them while online, from the repository root.
 
-The documentation checkers' parser, pinned by hash, and PyYAML for the profile generator:
+The documentation checkers' parser, pinned by hash, and PyYAML for the profile generator.
+
+They go into a Python virtual environment beside the checkout, as many Linux systems refuse a `pip install` into their own Python:
 
 ```sh
+python3 -m venv ../bsp-venv
+. ../bsp-venv/bin/activate
 python3 -m pip install --require-hashes -r tools/requirements.txt
 python3 -m pip install pyyaml
 ```
+
+In each new shell, activate it again before the tests: `. ../bsp-venv/bin/activate`, from the repository root.
 
 The milan-linux sources, with the generator submodules. Without the submodules, `check-config` fails on the missing generator:
 
@@ -57,7 +63,7 @@ These are the shortest checks. The documentation checks need the parser from [Pr
 |---|---|
 | a page under `docs/` | `python3 tools/check_doc_links.py`, `python3 tools/check_doc_style.py` and `python3 tools/check_doc_placeholders.py`, then `python3 tools/test_doc_checks.py` |
 | a board script | `sh validation/pb2-tsn/selftest.sh --skip-v13` |
-| a commit message or any text | `python3 tools/check_privacy.py --commits origin/main..HEAD` |
+| a commit message or any text | `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main` |
 
 The three checkers read the live pages; `test_doc_checks.py` tests the checkers on fixtures only. Run both ([Documentation checks](../testing/documentation.md)).
 
@@ -106,7 +112,7 @@ The telemetry launcher's tests fail when the disk of the temporary folder is ove
 | No ADP at link return | ADP link return | `make -C milan-linux check-adp-link-return` |
 | Board frames relayed to Ethernet | board addressed | the relay `test_netns.py` above |
 | Rapid reopen stops services | resume burst | `selftest.sh`, line "resume-port under a burst" |
-| Lock kept across a grandmaster change | `test_lock_gm_change` | `make -C ../flexptp/tests/linux unit` |
+| Lock kept across a grandmaster change | lock reacquisition | `make -C ../flexptp/tests/linux unit` |
 
 See [Reproducing the classic issues](classic-issues.md) for the board side.
 
@@ -138,7 +144,7 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 | [Board script self-test: the expect helper](../../validation/pb2-tsn/selftest.sh#L36) |
 | [Board script self-test: the resume burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
-| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1036) |
+| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1067) |
 | [Image build: the admission test runs here](../../build-tdm8-uac2-pb2.sh#L175) |
 | [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/tests/linux/Makefile#L33) |
 | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |

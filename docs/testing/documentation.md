@@ -6,15 +6,21 @@ Three checks guard the guides: links, style and placeholders. Run them on every 
 
 ## Run the checks
 
-From the repository root, with Python 3.10 or later. The first line installs the pinned Markdown parser, once; after it, no network is needed.
+From the repository root, with Python 3.10 or later and its `venv` module.
+
+The first three lines make a virtual environment and install the pinned Markdown parser into it, once; after them, no network is needed.
 
 ```sh
+python3 -m venv ../bsp-venv
+. ../bsp-venv/bin/activate
 python3 -m pip install --require-hashes -r tools/requirements.txt
 python3 tools/check_doc_links.py
 python3 tools/check_doc_style.py
 python3 tools/check_doc_placeholders.py
 python3 tools/test_doc_checks.py
 ```
+
+In a new shell, run only `. ../bsp-venv/bin/activate` before the checks. [Prepare once](../developer/offline-tests.md#prepare-once) uses the same environment for all offline tests.
 
 Each check prints one line per finding, then a summary with `OK` or `FAIL` and the number of documents read. It exits 1 on a finding, 0 otherwise.
 
