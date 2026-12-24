@@ -8,19 +8,26 @@ Run the smallest suite that covers your change first. Run the whole branch befor
 
 ```mermaid
 flowchart LR
-    Prep[Prepare once, online] --> Quick[Quick checks: seconds]
-    Quick --> Suite[The suite of the changed part: minutes]
+    Prep[Prepare once, online] --> Quick[Quick checks]
+    Quick --> Suite[The suite of the changed part]
     Suite --> Branch[Whole branch: local-ci.sh]
     Branch --> Signed[Signed CI, for a pull request]
 ```
 
-*Four tiers. Each one runs the earlier ones' tests again, and more.*
+*Four tiers, run in this order. The signed CI runs `tools/local-ci.sh`; the table below marks what that covers.*
 
 ## Prepare once
 
-Three things come from the network. Fetch them while online, from the repository root.
+Four things come from the network. Fetch them while online, from the repository root.
 
-The milan-linux sources, with the generator submodules:
+The documentation checkers' parser, pinned by hash, and PyYAML for the profile generator:
+
+```sh
+python3 -m pip install --require-hashes -r tools/requirements.txt
+python3 -m pip install pyyaml
+```
+
+The milan-linux sources, with the generator submodules. Without the submodules, `check-config` fails on the missing generator:
 
 ```sh
 (cd milan-linux && tools/fetch-milan-fpga.sh --with-submodules && make)
@@ -44,11 +51,11 @@ The subshell and `git -C` keep your shell in the repository root, so the next co
 
 ## Quick checks
 
-These take seconds and need nothing fetched.
+These are the shortest checks. The documentation checks need the parser from [Prepare once](#prepare-once).
 
 | You changed | Run |
 |---|---|
-| a page under `docs/` | `python3 tools/check_doc_links.py`, `check_doc_style.py` and `check_doc_placeholders.py`, then `python3 tools/test_doc_checks.py` |
+| a page under `docs/` | `python3 tools/check_doc_links.py`, `python3 tools/check_doc_style.py` and `python3 tools/check_doc_placeholders.py`, then `python3 tools/test_doc_checks.py` |
 | a board script | `sh validation/pb2-tsn/selftest.sh --skip-v13` |
 | a commit message or any text | `python3 tools/check_privacy.py --commits origin/main..HEAD` |
 
@@ -58,24 +65,24 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 
 ## The suites
 
-| Suite | Command | Covers | Source |
-|---|---|---|---|
-| Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR tools/local-ci.sh` | the BSP suites below, in order | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Board scripts | `sh validation/pb2-tsn/selftest.sh` | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
-| Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | the same, without the 10-minute ramp check | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
-| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L64) |
-| Port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` | the driver's open, replay, admission and link-up code | [validation README](../../validation/pb2-tsn/README.md#samples) |
-| Packet filters | `python3 validation/pb2-tsn/test-prio-bpf.py` | each shipped BPF string and `.bpf` file is the `prio_bpf.py` program it names | [reading the filters](../traffic-priority.md#reading-and-debugging-the-filters) |
-| Control relay | `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` | relay rules on veth pairs, including board frames | [`test_netns.py`](../../validation/control-relay/test_netns.py#L4) |
-| flexptpd as built | `python3 tools/test_flexptp.py FLEXPTP_DIR NEWDIR` | the fork's unit tests on the patched source; the servo replayed through five recorded load onsets; a new grandmaster up to 150 ms off, stepped to or slewed, on a clock with a frequency limit | [`test_flexptp.py`](../../tools/test_flexptp.py) |
-| Documentation | `python3 tools/test_doc_checks.py` | the link, style and placeholder checks | [`test_doc_checks.py`](../../tools/test_doc_checks.py) |
-| Privacy scan | `python3 tools/check_privacy.py --commits origin/main..HEAD` | the shapes and listed words in each commit, as [CI](ci.md) runs it | [`check_privacy.py`](../../tools/check_privacy.py) |
-| Playout | `make -C milan-linux REQUIRE_TSAN=1 check-playout-attach-race` and the other `check-playout-*` targets | the USB playout on a virtual clock, its retry after a failure, its reset's gate at each step of a write, and its handover and gate on real threads under ThreadSanitizer, which must be present | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Playout mutants | `make -C milan-linux check-playout-mutants` | each mutant of the playout's reset fails its own case, or is reported by ThreadSanitizer between the two functions named (`tests/playout-mutants.sh`); the runner first checks it counts its own bad mutants as failed; not in `check` | by hand |
-| Playout instructions | `make -C milan-linux check-playout-asm` | on an ARMv8.3 core the gate's check and quiet loads are LDAR, with no exclusive pair; skipped without `aarch64-linux-gnu-gcc` | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Control and media | `make -C milan-linux check` | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
-| gPTP | `make -C ../flexptp/tests/linux unit` | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#tests) |
-| gPTP conformance | `(cd ../flexptp && tests/conformance/run.sh --selftest-only)` | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
+| Suite | Command | In `make check` | Covers | Source |
+|---|---|---|---|---|
+| Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR tools/local-ci.sh` | it is `make check` | every row marked yes below, with the version gate and the board configuration checks | [`local-ci.sh`](../../tools/local-ci.sh) |
+| Board scripts | `sh validation/pb2-tsn/selftest.sh` | yes | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
+| Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | no, a part of the above | the same, without the check of a generated 10-minute ramp | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
+| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L64) |
+| Port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` | no: the image build runs it | the driver's open, replay, admission and link-up code | [validation README](../../validation/pb2-tsn/README.md#samples) |
+| Packet filters | `python3 validation/pb2-tsn/test-prio-bpf.py` | yes | each shipped BPF string and `.bpf` file is the `prio_bpf.py` program it names | [reading the filters](../traffic-priority.md#reading-and-debugging-the-filters) |
+| Control relay | `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` | yes | relay rules on veth pairs, including board frames | [`test_netns.py`](../../validation/control-relay/test_netns.py#L4) |
+| flexptpd as built | `python3 tools/test_flexptp.py FLEXPTP_DIR NEWDIR` | yes | the fork's unit tests on the patched source; the servo replayed through five recorded load onsets; a new grandmaster up to 150 ms off, stepped to or slewed, on a clock with a frequency limit | [`test_flexptp.py`](../../tools/test_flexptp.py) |
+| Documentation | `python3 tools/test_doc_checks.py` | yes | the link, style and placeholder checks | [`test_doc_checks.py`](../../tools/test_doc_checks.py) |
+| Privacy scan | `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main` | no: a CI job of its own | the shapes and listed words in each commit, as [CI](ci.md) runs it | [`check_privacy.py`](../../tools/check_privacy.py) |
+| Playout | `make -C milan-linux REQUIRE_TSAN=1 check-playout-attach-race` and the other `check-playout-*` targets | yes, with `REQUIRE_TSAN=1` | the USB playout on a virtual clock, its retry after a failure, its reset's gate at each step of a write, and its handover and gate on real threads under ThreadSanitizer, which must be present | [`local-ci.sh`](../../tools/local-ci.sh) |
+| Playout mutants | `make -C milan-linux check-playout-mutants` | no | each mutant of the playout's reset fails its own case, or is reported by ThreadSanitizer between the two functions named (`tests/playout-mutants.sh`); the runner first checks it counts its own bad mutants as failed; not in `check` | by hand |
+| Playout instructions | `make -C milan-linux check-playout-asm` | yes | on an ARMv8.3 core the gate's check and quiet loads are LDAR, with no exclusive pair; skipped without `aarch64-linux-gnu-gcc` | [`local-ci.sh`](../../tools/local-ci.sh) |
+| Control and media | `make -C milan-linux check` | no | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
+| gPTP | `make -C ../flexptp/tests/linux unit` | yes, inside flexptpd as built | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/linux/README.md#tests) |
+| gPTP conformance | `(cd ../flexptp && tests/conformance/run.sh --selftest-only)` | no | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
 
 `KERNEL_DIR`, `FLEXPTP_DIR` and `NEWDIR` are in the [placeholders table](../README.md#placeholders); `NEWDIR` must not exist yet, the test creates it.
 
@@ -133,5 +140,5 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 | [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
 | [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1036) |
 | [Image build: the admission test runs here](../../build-tdm8-uac2-pb2.sh#L175) |
-| [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/tests/linux/Makefile#L33) |
+| [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/tests/linux/Makefile#L33) |
 | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |

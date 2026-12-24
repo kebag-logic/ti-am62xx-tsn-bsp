@@ -16,11 +16,25 @@ flowchart LR
 
 ## Build it
 
-| Step | Command |
-|---|---|
-| Kernel | `KL_DEVELOPER=1 make kernel` |
-| In the build container | `KL_DEVELOPER=1 tools/in-container.sh make kernel rootfs` |
-| Bundle and card | as in [Build your own card, step 4](build-image.md#4-build), signed with your bench pair on the host |
+The developer kernel goes on a [bench card](build-image.md) of its own, never on the card of a working board.
+
+Build the kernel and the root file system with `KL_DEVELOPER=1`, in a fresh output folder:
+
+```sh
+export KL_DEVELOPER=1 BR_OUT="$PWD/../buildroot-trace"
+make kernel
+make rootfs
+```
+
+Then make the bundle and the card in the same shell, as in [Build your own card, step 4](build-image.md#4-build), signed with your bench pair on the host.
+
+Both slots of that card hold the developer build.
+
+`tools/in-container.sh` passes `KL_DEVELOPER` on, so `make kernel` and `make rootfs` can run in the container too.
+
+### A later kernel on that card
+
+Its spare slot already has the `-dev` modules, so [Try a kernel](deploy-kernel.md) works there. Build with the same flag: `KL_DEVELOPER=1 make dev-config BOARD=pb2`, then `KL_DEVELOPER=1 make dev-kernel BOARD=pb2`.
 
 `KL_DEVELOPER=1` merges [`developer.config`](../../res/kernel/developer.config) over the boards' configuration.
 
@@ -97,11 +111,9 @@ cp /sys/fs/pstore/* /data/
 
 ## Back to a release kernel
 
-Try a developer kernel on a bench card ([Build your own card](build-image.md)), never on the card of a working board.
+A release card's spare slot refuses a developer kernel: its module release ends in `-dev`, and [Try a kernel](deploy-kernel.md) needs a matching module folder on the spare.
 
-Its module release ends in `-dev`, so [Try a kernel](deploy-kernel.md) refuses it on a release card's spare slot.
-
-To return, flash a release card ([Flash the card](../FLASH.md)).
+To return from a bench card, flash a release card ([Flash the card](../FLASH.md)). Remove `../buildroot-trace` when you no longer need it.
 
 **Impact.** The tracers cost little while off, as above, but a running trace adds load to the CPU it watches. Compare skip and gap rates with tracing off first.
 

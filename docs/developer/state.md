@@ -46,11 +46,15 @@ That is what lets an A/B fallback find its own state ([Go back by choice](../ent
 
 At boot, and on `SIGUSR1`, `milan-ctrld` logs the store verdict: the slot and sequence it took, restored or blank bindings, and any read faults.
 
+It does so only with [runtime diagnostics](../runtime-diagnostics.md) on: a stock image logs nothing. Turn them on and reboot before you collect it, then restore the original setting.
+
 ## How to change it
 
 The store's shape comes from the entity profile, through milan-fpga's generators: `tools/gen-config.sh` writes `config/nvm_shape_gen.h`. `milan-ctrld` refuses a shape derived for another model ID.
 
-So a change to the entity profile can change the model ID, and with it the journal file. Regenerate with `tools/gen-config.sh`; `make check` refuses a stale file.
+So a change to the entity profile can change the model ID, and with it the journal file.
+
+Follow [A new model ID](control.md#a-new-model-id) for such a change. `make -C milan-linux check-config` refuses a stale generated file.
 
 The writer is [`src/nvm_file.c`](../../milan-linux/src/nvm_file.c), the binding log [`src/binding_log.h`](../../milan-linux/src/binding_log.h).
 

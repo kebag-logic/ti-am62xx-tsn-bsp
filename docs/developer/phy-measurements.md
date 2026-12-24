@@ -65,26 +65,38 @@ Whether an extra edge caused the PHY that stopped answering is not known. The re
 
 Background: [link policy](../link-policy.md#a-phy-that-stops-answering).
 
+> **To be verified on hardware:** this test has not been run on a board yet. What it should show is below, not a result.
+
 A wedge can be made without a PHY register write: hold MDC low at the SoC pad for 10 s, with the port up.
 
-- Read the MDC pad register (MDIO0_MDC, `0x000f4160`) and keep its value.
-- Set the restore first, so that every exit of the shell writes it back: `trap 'devmem 0x000f4160 32 <kept>' EXIT INT TERM`.
-- Write `0x00000007`: GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
-- After 10 s, write the kept value back.
+On the **board**, first save the MDC pad register (MDIO0_MDC, `0x000f4160`):
 
-With the INT pin armed and the link up, hold MDC 16 s instead. A poll then reads the PHY only every 10 s.
+```sh
+kept=$(devmem 0x000f4160 32); echo "kept: $kept"
+```
+
+Go on only if it printed a value. Then set the restore first, and hold MDC.
+
+The trap writes the value back when the shell exits (0), is interrupted (2) or is told to stop (15):
+
+```sh
+trap 'devmem 0x000f4160 32 "$kept"' 0 2 15
+devmem 0x000f4160 32 0x00000007; sleep 10; devmem 0x000f4160 32 "$kept"
+```
+
+`0x00000007` is GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
+
+With the INT pin armed and the link up, hold MDC 16 s instead (`sleep 16`). A poll then reads the PHY only every 10 s.
 
 The hold must also cover the two silent polls a second apart before the reset. A 10 s hold can end before the first silent poll, and no reset follows.
 
-Expect `Link is Down` at the first silent poll, the reset line logged at the third, and the link back a few seconds after MDC returns.
+If the reset path works, the log should show `Link is Down` at the first silent poll, the reset line at the third, and the link back a few seconds after MDC returns.
 
-The PHY was reset while MDC was held, so it is set up at the first poll it answers.
+The PHY would then have been reset while MDC was held, so it should be set up at the first poll it answers.
 
 A held MDC makes no edge: no frame, and so no write, can reach the PHY.
 
-This test shows the reset path and the set-up on the board. It does not show that a pulse ends a wedge inside the PHY: only a real wedge can.
-
-Result on the board: not run yet.
+This test can show the reset path and the set-up on the board. It cannot show that a pulse ends a wedge inside the PHY: only a real wedge can.
 
 `validation/pb2-tsn/test-dp83867-mdio-check.py` covers the model cases. Its set-up is a stub: it shows when the set-up runs and what it reads back, not what it writes.
 
@@ -92,11 +104,18 @@ Result on the board: not run yet.
 
 Background: [link policy](../link-policy.md#the-int-pin).
 
-`sh validation/pb2-tsn/bench-intpoll-sample.sh eth0 60` records the MDIO reads and the counters once a minute, on an idle link.
+The sampler runs on the board and reads the board's own counters. Start it from the build host, in the repository root, so the record lands there:
+
+```sh
+ssh bosphorus 'sh -s eth0 60' < validation/pb2-tsn/bench-intpoll-sample.sh > intpoll.csv
+python3 validation/pb2-tsn/bench-intpoll-summary.py intpoll.csv
+```
+
+The first line records the MDIO reads and the counters once a minute for an hour, on an idle link.
 
 It stops with an error, exit 1, if a read fails: the run counts only if it exits 0.
 
-`bench-intpoll-summary.py` reads that file. It rejects a record that is not a whole 60-minute run.
+Run the second line only after that. The summary reads the record. It rejects a record that is not a whole 60-minute run.
 
 That is fewer than 61 samples or less than 60 minutes, a gap over 90 s, a missing column, or a counter going back.
 

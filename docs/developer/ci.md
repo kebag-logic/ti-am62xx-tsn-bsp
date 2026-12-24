@@ -24,7 +24,9 @@ PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR make check
 python3 tools/check_privacy.py --commits origin/main..HEAD
 ```
 
-`make check` runs `tools/local-ci.sh`: every [offline test](offline-tests.md), the version gate and the documentation checks. The second line is [the privacy scan](#the-privacy-scan).
+`make check` runs `tools/local-ci.sh`: the version gate, the documentation checks and the suites that [Offline tests](offline-tests.md#the-suites) marks as in `make check`. Run the others by hand when your change touches them.
+
+The second line is [the privacy scan](#the-privacy-scan), a CI job of its own. Put the branch your pull request targets in place of `main`.
 
 For a change to the documentation only, the [quick checks](offline-tests.md#quick-checks) cover most of it. Run `make check` before the pull request anyway: it is what the signed run runs.
 
@@ -98,7 +100,7 @@ GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks
 
 | Job | When | What |
 |---|---|---|
-| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: every [offline test](offline-tests.md), the version gate and the documentation checks |
+| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.

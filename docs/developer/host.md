@@ -38,12 +38,13 @@ flowchart LR
 | Task | Needs |
 |---|---|
 | Simulation and host tests | a C compiler, make, ALSA headers, Python 3, iproute2 with tc, curl, tar, patch; user and network namespaces |
+| `make check`, as CI runs it | the packages of [`checks.yml`](../../.github/workflows/checks.yml), among them the device-tree compiler, nftables, fdisk and udev; ThreadSanitizer in the compiler; loop devices and passwordless `sudo -n` for the root fixtures; the Python packages of [Prepare once](offline-tests.md#prepare-once) |
 | Kernel and device tree | the cross compiler `aarch64-linux-gnu-gcc`, bc, cpio, kmod, libelf |
 | Root file system, one package | Buildroot's needs: wget, rsync, unzip, Python's setuptools and pyelftools |
-| Cards | mtools, e2fsprogs, dosfstools, squashfs-tools, fakeroot, xz |
+| Cards | Python 3.11 or later, mtools, e2fsprogs, dosfstools, squashfs-tools, fakeroot, xz |
 | The release build | Podman or Docker: the container brings the release build's tools |
 
-The full list is [`tools/Containerfile`](../../tools/Containerfile). It is the release host's package list, on Arch Linux.
+The release build's full list is [`tools/Containerfile`](../../tools/Containerfile), the release host's packages on Arch Linux. It lacks several of the test packages, so run the tests on the host.
 
 The loaders are not built in the container: their 32-bit Arm toolchain is not in it. The cards take the pinned loaders ([U-Boot](../build/uboot.md)).
 
@@ -67,11 +68,11 @@ A few test fixtures need root. They use `sudo -n`, which never asks for a passwo
 | `make sim`, prepared host | about a minute | [Simulation](simulation.md) |
 | `make release`, fresh trees, 8 CPUs, container | 47 to 61 minutes | [Buildroot: measured](../build/buildroot.md#measured) |
 | Root file system step alone, 8 CPUs | 35 to 38 minutes | the same |
-| Board script self-test, full | 10 minutes more than `--skip-v13`, for the ramp check | [Offline tests](offline-tests.md) |
+| Board script self-test, full | longer than with `--skip-v13`: it also checks a generated 10-minute ramp; not timed | [Offline tests](offline-tests.md) |
 
 Downloads come on top. Buildroot fetches every package source on the first build; `BR2_DL_DIR` keeps them for the next.
 
-> **To be measured on a build host:** the peak disk use and RAM of a first `make release`, with downloads and the ccache. The repository gives no figure yet.
+> **To be measured on a build host:** the peak disk use and RAM of a first `make release`, with its downloads. `make release` uses no ccache. The repository gives no figure yet.
 
 Fewer CPUs make the build slower, not different: `taskset -c 0-3 make rootfs` builds on 4 ([the numbers](../build/buildroot.md#the-numbers)).
 
@@ -85,9 +86,13 @@ Use a Linux PC or a Linux virtual machine. The build scripts are Bash scripts fo
 
 A wrong host shows up early. A missing tool stops the first build with its name. A missing namespace permission stops `make sim` at setup.
 
-The bytes depend on the host tools. Only the container build matches the release byte for byte ([what the tag does not pin](../build/reproducible-build.md#what-the-tag-does-not-pin)).
+The bytes can depend on the host tools. The container pins them, so build a release there.
 
-To undo, remove the sibling folders and the container image. A developer build's ccache stays in `BR2_CCACHE_DIR` ([ccache](../build/buildroot.md#developer-builds-ccache)).
+Compare the bundle's payload, not the whole `.raucb`: its signature carries the signing time ([what the tag does not pin](../build/reproducible-build.md#what-the-tag-does-not-pin)).
+
+To undo, remove only what you made for this work: the build output folders, such as `buildroot-pb2` and `buildroot-dev-*`, and the container image.
+
+Keep `buildroot`, `flexptp` and `release` when another checkout or release uses them. `./fetch.sh` reuses an existing checkout and leaves it as it is. A developer build's ccache stays in `BR2_CCACHE_DIR` ([ccache](../build/buildroot.md#developer-builds-ccache)).
 
 ## Next
 

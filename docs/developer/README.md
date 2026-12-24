@@ -49,7 +49,7 @@ Open these when you change that part.
 | [Traffic priority](../traffic-priority.md) | the order of traffic at every queue |
 | [Packet filters](../traffic-priority.md#reading-and-debugging-the-filters) | where each BPF filter comes from, and how to read it |
 | [Ethernet link policy](../link-policy.md) | why the link is kept or dropped, without PAUSE frames or EEE |
-| [PHY measurements](phy-measurements.md) | the scope readings and bench procedures behind the link policy |
+| [PHY measurements](phy-measurements.md) | the register readings, link timings and bench procedures behind the link policy |
 | [USB control bridge](../control-relay.md) | control traffic between the USB host and Ethernet |
 | [Local entity on USB](../usb-entity-visibility.md) | why the entity stays visible over USB |
 | [SK porting](../integrator/porting-sk-am62b.md) and [SK bring-up](../integrator/bring-up-sk-am62b.md) | what differs on the SK, and its checks |

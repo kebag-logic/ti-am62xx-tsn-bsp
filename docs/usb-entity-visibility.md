@@ -38,6 +38,14 @@ flowchart LR
 
 *One entity, two carriers. Pulling the Ethernet cable leaves the USB advertisement running.*
 
+## How to change it
+
+The USB control socket takes only AVTP frames, EtherType `0x22f0`, of three subtypes: ADP `0xfa`, AECP `0xfb` and ACMP `0xfc`. The [receive filter in `usb_control.c`](../milan-linux/src/usb_control.c#L189) holds that list.
+
+To let another subtype in, add a compare to that filter. Then test on the host and deploy the three programs as in [Example 2](developer/build-one-piece.md#example-2-daemon-code).
+
+A wider filter lets media traffic from the controller into the firmware's Ethernet model.
+
 ## Impact of a change
 
 **What can break.** The entity can vanish from a USB controller when the Ethernet cable is out, or appear twice when the relay's duplicate suppression fails.

@@ -12,13 +12,23 @@ The shipped default boot label reads two other files instead, covered in [The de
 
 To change a setting on a running board instead, read [Settings files](../medium/settings.md).
 
-The TDM8 table below is an appendix: by default the image boots the default label, not a TDM8 one.
+The TDM8 table below is an appendix.
+
+On the A/B cards, the boot script boots the Ethernet Cap tree on a PB2 and the USB tree on the SK, never a TDM8 one.
+
+Only the older extlinux menus that the scripts' `stage` phases write default to a `tdm8` label (`PB2_DEFAULT_LABEL`, `SK_DEFAULT_LABEL`).
 
 ## Board facts: boards/*.conf
 
 One file per board: [`pb2.conf`](../../boards/pb2.conf), [`sk.conf`](../../boards/sk.conf) and [`myir.conf`](../../boards/myir.conf). Each holds plain `NAME=VALUE` lines, with paths relative to the BSP.
 
 `boards/` holds what the build scripts need to know about a board. `br2-external/board/` holds what Buildroot puts into its root file system.
+
+### Three kinds of board name
+
+`./build.sh` takes an uppercase loader selector: `PB2`, `SK` or `MYIR`. Any other word, an SSH alias too, builds the MYIR loaders after one warning line.
+
+The developer targets take a lowercase profile, `BOARD=pb2`, `sk` or `myir`, with the live board in `HOST`. The `build-tdm8-uac2*.sh` scripts read `BOARD` as the live board's SSH alias instead ([placeholders](../README.md#placeholders)).
 
 A script that sources no conf reads one value with [`tools/board-conf.sh`](../../tools/board-conf.sh) `BOARD NAME`. The value comes from the conf alone, never from the caller's environment.
 

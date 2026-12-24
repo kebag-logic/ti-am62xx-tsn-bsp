@@ -314,7 +314,9 @@ RX flow 2 carries AAF and CRF through a bounded handoff. Control frames pass to 
 
 ## Verification
 
-Run `validation/pb2-tsn/check-prio.sh` on the board. It checks every knob above, the registers included, and judges FIFO and flow counters.
+`validation/pb2-tsn/check-prio.sh` runs on the board. Copy it there together with `check-q8-regs.awk` from the same folder, then run `sh check-prio.sh`.
+
+It checks every knob above, the registers included, and judges FIFO and flow counters.
 
 For the threads alone, `avb-management.sh check` (`avb-irq.sh napi-verify`: every eth0 NAPI and relay thread's policy, priority, nice, CPU and cgroup; `avb-cgroup.sh check`) and `avb-irq.sh check`.
 
@@ -352,7 +354,7 @@ FIFO packet counters belong to the queried netdev's port.
 
 **What to retest.** On the build host, `sh validation/pb2-tsn/selftest.sh --skip-v13` and `python3 validation/pb2-tsn/test-prio-bpf.py`; for a kernel patch, the kernel suites of [Offline tests](developer/offline-tests.md).
 
-On a board, `validation/pb2-tsn/check-prio.sh` checks every knob and judges the counters. Then [First sound](entry/first-sound.md) under load.
+On a board, `check-prio.sh`, copied with its `check-q8-regs.awk` as in [Verification](#verification), checks every knob and judges the counters. Then [First sound](entry/first-sound.md) under load.
 
 **How to undo.** A setting in `local.env`: `env_undo`, then reboot ([Settings files](medium/settings.md)). A script or patch: revert and rebuild.
 

@@ -36,7 +36,9 @@ The default layout is four AAF streams of eight channels each way, with the CRF 
 
 The USB host's clock is not the media clock.
 
-A *servo* watches the talker's buffer level and steers the host's rate through the gadget's feedback. No sample is resampled, dropped or repeated.
+A *servo* watches the talker's buffer level and steers the host's rate through the gadget's feedback. While it holds the level, no sample is resampled, dropped or repeated.
+
+A host that runs too far ahead is the exception. Frames past `AVB_TALKER_LEVEL_MAX`, 288 in the shipped `avb.env`, are dropped, and the talker's `overruns` line in `milan-dp` counts them.
 
 The listener writes each packet's frames into the *playout*, one ring of the USB capture channels. Each frame lands at the media clock frame its presentation time names.
 
@@ -76,7 +78,7 @@ These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-ov
 
 Late packets, from a PTO or level too small for the network. Drift or clicks, from a servo or clock change.
 
-**What to retest.** On the host, the loop and the clock change:
+**What to retest.** On the host, after [Prepare once](offline-tests.md#prepare-once), the loop and the clock change:
 
 ```sh
 make sim

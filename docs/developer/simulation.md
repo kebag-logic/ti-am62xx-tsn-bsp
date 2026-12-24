@@ -63,7 +63,7 @@ The [Makefile](../../milan-linux/Makefile) supplies each runner's arguments, mod
 | Are bindings and reservations correct? | `acmp-bind-probe`, `acmp-stall`, `maap-reprobe`, `maap-stall`, `srp`, `srp-unbound`, `srp-leaveall`, `srp-redeclare` exercise replacement, stalls and declarations. |
 | What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration. |
 | Is the media path healthy? | `talker`, `talker-stop`, `talker-ring`, `listener`, `rxfail`, `counters`, `medialock`, `clock`, `tu` cover transport, failures, timestamps and lock. |
-| Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `usb-loopback`, `loopback-map` check returns and routing. `jack` and `jack-in` simulate the SK codec clocks. |
+| Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `loopback-map` check returns and routing; `make -C milan-linux check-loopback` tests the stream-port loopback alone. `jack` and `jack-in` simulate the SK codec clocks. |
 
 Additional targets cover [controller interoperability](../../milan-linux/tests/milan-compat/README.md), privileged `check-xdp` for veth steering and `check-milan-roundtrip` for shorter playout queues.
 

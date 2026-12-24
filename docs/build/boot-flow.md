@@ -42,8 +42,9 @@ The three files are the card's *loaders*, on its first partition. `tiboot3.bin` 
 
 | Last thing you see | Stage that failed | Next |
 |---|---|---|
-| nothing on the console at all | the ROM or `tiboot3.bin`: a wrong loader set, or the card is not the boot medium | check the card and the loaders' sha256 |
-| a `BOOTCHOOSER:` line, then a restart | Linux in that slot | [Recover](../entry/recover.md) |
+| nothing on the console at all | not known: the ROM or a loader, the card not being the boot medium, or a console that does not show the board | check the console wiring first, then the card and the loaders' sha256 |
+| `BOOTCHOOSER: slot ... did not boot; resetting` | loading or starting that slot's kernel: a missing `Image.gz` or device tree, or `booti` refused it | [Recover](../entry/recover.md) |
+| a `BOOTCHOOSER: slot` line, then a restart without `did not boot` | the kernel or Linux in that slot, or the watchdog during the start | [Recover](../entry/recover.md) |
 | `BOOTCHOOSER:` lines, both slots out of attempts | both slots | [No slot starts](../entry/recover.md#no-slot-starts) |
 
 > **To be verified on hardware:** the console lines each loader stage prints on the PB2 and the SK, so that this table can name the last line of each stage.

@@ -58,7 +58,7 @@ See the [SK build script](../../build-tdm8-uac2-sk.sh#L6).
 | Bootchooser | [`pb2-boot.cmd.in`](../../res/ab/pb2-boot.cmd.in) | done: the same script through [`sk-boot.sed`](../../res/ab/sk-boot.sed): no LED lines, `sk_dtb`, `sk.boot=` | [Boot flow](#boot-flow) |
 | Bootloader files | PB2 `tiboot3.bin` | done: the same U-Boot, TF-A, OP-TEE and TI firmware commits ([`loaders.pin`](../../res/uboot/loaders.pin)), built for the SK's board configuration, HS-FS | [Silicon variants](../boards/silicon.md) |
 | Console | `ttyS3` | `ttyS2`: the SK's `inittab`, picked at boot | [Board detection](#board-detection) |
-| Entity model | [`config/`](../../milan-linux/config), model ID `0x024B4C4250420205` | done: [`config/sk-am62b/`](../../milan-linux/config/sk-am62b), model ID `0x024B4C534B000105`, the PB2 model plus the jack's three clusters (two out, one in); `BR2_PACKAGE_MILAN_BRIDGE_PROFILE` in the SK defconfig | [The jack output](#the-jack-output) |
+| Entity model | [`config/`](../../milan-linux/config), model ID `0x024B4C4250420205` | done: [`config/sk-am62b/`](../../milan-linux/config/sk-am62b), model ID `0x024B4C534B000105`, the PB2 model plus the jack's three clusters (two out, one in); built into the shared root file system by `BR2_PACKAGE_MILAN_BRIDGE_BOARD_PROFILES` in the [shared defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig) | [The jack output](#the-jack-output) |
 
 ### The new device tree
 

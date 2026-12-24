@@ -46,9 +46,9 @@ The entity ID is made from `eth0`'s MAC address at start.
 
 ## How to change it
 
-Edit the profile, then regenerate for that board from `milan-linux`.
+Edit the profile, then regenerate for that board. Run the lines below from the repository root: each one enters `milan-linux` in a subshell.
 
-A change to the descriptors also needs a new model ID, as controllers cache a model by its ID. Set `entity_model_id` in that board's `entity.conf` first: the generator reads it there.
+A change to the descriptors also needs a new model ID, as controllers cache a model by its ID. Set it first, as in [A new model ID](#a-new-model-id).
 
 ```sh
 (cd milan-linux && tools/gen-config.sh)
@@ -56,6 +56,21 @@ A change to the descriptors also needs a new model ID, as controllers cache a mo
 ```
 
 The first line is the PB2's, the second the SK's. The generator needs the milan-fpga tree with its submodules and PyYAML ([Prepare once](offline-tests.md#prepare-once)).
+
+### A new model ID
+
+A new ID touches more than the profile.
+
+The SK's profile is built into the shared root file system by `BR2_PACKAGE_MILAN_BRIDGE_BOARD_PROFILES` in the [shared defconfig](../../br2-external/configs/bb_pocketbeagle2_avb_defconfig), so its checks stop that build too.
+
+| Where | What to change |
+|---|---|
+| the board's `entity.conf`: [PB2](../../milan-linux/config/entity.conf), [SK](../../milan-linux/config/sk-am62b/entity.conf) | `entity_model_id`, before you regenerate: the generator reads it there |
+| [`model_update.c`](../../milan-linux/src/model_update.c), the `replaces` table | a line for each model the new one replaces, so it finds the journal of the image in the other slot |
+| SK only: [`post-build.sh`](../../br2-external/board/ti-sk-am62b/post-build.sh), [`build-tdm8-uac2-sk.sh`](../../build-tdm8-uac2-sk.sh) and the `milan-linux/tests/run-netns-jack*.sh` runners | each checks the SK's exact ID |
+| [`model-change.py`](../../milan-linux/tests/model-change.py) | the models it tests |
+
+Then build an image ([Build your own card](build-image.md)) and test both models on a board: the update from the old model, and the way back to it.
 
 Logic changes belong in milan-fpga's firmware, upstream, or in the board's patches under `milan-linux/patches/milan-fpga/`. The soft fabric is `milan-linux/src/softfab.c`.
 
@@ -65,7 +80,7 @@ Logic changes belong in milan-fpga's firmware, upstream, or in the board's patch
 
 Lost maps and bindings, from a new model ID: the new model starts on its defaults.
 
-A generated file that does not match its profile is a build of another entity: `make check` refuses it.
+A generated file that does not match its profile is a build of another entity: `make -C milan-linux check-config` refuses it.
 
 **What to retest.** On the host:
 

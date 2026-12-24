@@ -59,7 +59,9 @@ On the board, [`dev-remote.sh`](../../tools/dev-remote.sh) finds the spare from 
 
 It saves the spare's old files to `.bsp-previous` on that slot. For a kernel, it checks every sent file against the build's checksums before it replaces any.
 
-For a device tree alone, it checks only that the file is not empty.
+A device tree alone has no such sums. The deploy checks it against the board's PHY before sending, and the board checks only that it is not empty.
+
+When you need the checksum comparison, deploy the whole kernel.
 
 The kernel's module release must match a module folder already on the spare. Otherwise it refuses: use a spare with the same release.
 
@@ -67,7 +69,9 @@ The kernel's module release must match a module folder already on the spare. Oth
 
 ## Boot the spare and test
 
-Staging leaves the boot order alone. Select the spare as in [Go back by choice](../entry/recover.md#go-back-by-choice):
+Staging leaves the boot order alone. Keep the board on a network you control for the trial: the spare slot may still accept the factory password `root` over SSH ([why](../entry/first-boot.md#4-change-the-password)).
+
+Select the spare as in [Go back by choice](../entry/recover.md#go-back-by-choice):
 
 ```sh
 ssh bosphorus 'rauc status mark-active other && reboot'
@@ -75,7 +79,15 @@ ssh bosphorus 'rauc status mark-active other && reboot'
 
 > **To be verified on hardware:** selecting the other slot with `rauc status mark-active other`, both ways, on both boards.
 
-After the boot, `rauc status` names the slot the board booted from: it must be the spare. Then wait for `cat /run/bootgood` and repeat [First sound](../entry/first-sound.md).
+After the boot, check where the board landed and its verdict. The verdict file appears once the boot check has decided:
+
+```sh
+ssh bosphorus 'rauc status | grep "Booted from"; cat /run/bootgood'
+```
+
+It must name the spare. If that slot still takes the password `root`, run `passwd` there first.
+
+Test only on `good`: then repeat [First sound](../entry/first-sound.md). For `unhealthy` or `uncommitted`, follow [Unhealthy boot](../entry/recover.md#unhealthy-boot) or [Uncommitted boot](../entry/recover.md#uncommitted-boot).
 
 An unhealthy boot is restarted in the other slot while that slot has attempts left ([How the board picks a slot](../entry/recover.md#how-the-board-picks-a-slot)).
 
@@ -85,7 +97,7 @@ So a bad kernel usually returns you to the good slot by itself.
 
 From the spare, select the good slot again: the same `mark-active other` command, then reboot.
 
-From the good slot, put the spare's files back:
+After that reboot, check that `rauc status` names the good slot again. From there, put the spare's files back:
 
 ```sh
 make rollback-slot BOARD=pb2 HOST=bosphorus
@@ -121,19 +133,33 @@ PB2 and SK have most drivers built in, the USB gadget's included. A change to on
 
 ## MYIR kernel
 
-The MYIR board has no slot deploy yet. It needs its vendor device tree, here `vendor.dtb`, and an existing extlinux card. Use a separate checkout for it.
+The MYIR board has no slot deploy yet: the deploy writes into the card it runs from.
+
+It needs its vendor device tree, here `vendor.dtb`, and an existing extlinux card. Use a separate checkout for it.
+
+Build first:
 
 ```sh
 make dev-kernel BOARD=myir BASE_DTB=vendor.dtb
+```
+
+Before the deploy, check these on the board, and stop on any mismatch. The [legacy deploy phase](../../build-tdm8-uac2.sh) assumes all of them.
+
+| Check | Why |
+|---|---|
+| The boot partition is `/dev/mmcblk1p1` | the deploy mounts that device, fixed in the script |
+| The first `append` line of `extlinux/extlinux.conf.orig` names the right `root=`; with no `.orig` yet, that of `extlinux.conf` | every new menu entry reuses it |
+| `Image.gz` and the stock device tree under `ti/` are on that partition | the `linux` entry, your way back, boots them |
+| The serial console works ([console and boot switches](../boards/myir-am62x.md#find-the-console-and-boot-medium)) | you pick a menu entry there |
+
+Then back up the card, or at least its boot partition and the modules folder of the kernel release you build.
+
+```sh
 make deploy-kernel BOARD=myir EXTLINUX=yes HOST=TARGET
 ```
 
-Back up the boot files, menu and matching modules first. The deploy checks the MYIR RAUC identity, then calls the [legacy deploy phase](../../build-tdm8-uac2.sh).
+The deploy checks the MYIR RAUC identity.
 
-It changes the menu default. To go back, select `linux` at the console and restore the backups.
+It then copies the kernel and tree to the boot partition, unpacks the modules over those of the same release, and writes a new menu with `tdm8` as the default.
 
-The MYIR `stage` phase reuses the first extlinux append line, or falls back to the [script defaults](../../build-tdm8-uac2.sh). Check the [console and boot switches](../boards/myir-am62x.md#find-the-console-and-boot-medium) and the root partition before booting.
-
-`make kernel-myir BASE_DTB=vendor.dtb` builds the MYIR kernel outside the image chain. It reconfigures `linux/`, so run `make kernel` after it for the PB2 and SK.
-
-For an offline build leave `BOARD` unset: a `BOARD` that answers SSH gives its own kernel configuration ([configuration map](../build/config-map.md)).
+The `stage` phase's fallback command line does not apply to this deploy. To go back, select `linux` at the console and restore the backups.

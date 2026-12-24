@@ -58,7 +58,9 @@ ssh bosphorus avb-gptp.sh status
 
 The first line now says `running, test build`. A script takes effect the next time it runs: no restart needed.
 
-Undo it: reboot the board, run the same status command, and see the original line. Then drop the edit with `git checkout -- br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh`.
+Undo it: reboot the board, run the same status command, and see the original line. Then remove your test line from the file.
+
+`git checkout -- br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh` does it too, but only for a file that was clean before: it drops every change in it.
 
 The SK takes the same script from the PB2 overlay. With `BOARD=sk`, `dev-overlay` looks in the SK overlay first, then the PB2 one.
 
@@ -98,7 +100,9 @@ ssh bosphorus milan-dp | grep dev_note
 
 It prints `dev_note=test`. Then repeat the checks of [First sound](../entry/first-sound.md): the streams must run again after the restart.
 
-Undo it: reboot the board, and `milan-dp` prints no `dev_note` line. Drop the edit with `git checkout -- milan-linux/src/milan_dp.c`.
+Undo it: reboot the board, and `milan-dp` prints no `dev_note` line. Remove the added `printf`, or run `git checkout -- milan-linux/src/milan_dp.c` if the file was clean before.
+
+The exported `BR_OUT` stays in this shell. Before an [image build](build-image.md), open a new shell or set the image's own `BR_OUT`.
 
 ### What the Milan deploy does not carry
 
@@ -116,10 +120,12 @@ Rebuild in a new `BR_OUT` after a change to the defconfig or to a package's patc
 | The Milan programs, PB2 or SK | `make dev-milan BOARD=pb2` | `make deploy-milan BOARD=pb2 HOST=bosphorus` | at once: the stack restarts |
 | The clock daemon, PB2 or SK | `make dev-flexptpd BOARD=pb2` | `make deploy-flexptpd BOARD=pb2 HOST=bosphorus` | at once: the stack restarts |
 | One file of a package | `make dev-pkg BOARD=pb2 PKG=ethtool` | `make deploy-pkg BOARD=pb2 PKG=ethtool FILE=usr/sbin/ethtool HOST=bosphorus` | its next run |
-| One kernel module | `make dev-module BOARD=sk MODULE=drivers/net/usb/r8152.ko` | `make deploy-module`, same arguments, plus `HOST=` | its next load |
+| One kernel module, after `make dev-kernel` for that board | `make dev-module BOARD=sk MODULE=drivers/net/usb/r8152.ko` | `make deploy-module`, same arguments, plus `HOST=` | its next load |
 | The kernel or a device tree | `make dev-kernel BOARD=pb2` | on the spare slot: [Try a kernel](deploy-kernel.md) | after a boot of that slot |
 
 Use the same board and file for the build and the deploy. Build the packages, the Milan programs and the clock daemon in the [container](../build/container.md), with `BR_OUT` exported as above.
+
+A module deploy also needs the board to run a kernel of the built release, as `uname -r` shows: otherwise it stops with `kernel mismatch`.
 
 For the SK try `FILE=usr/sbin/sk-jack-mixer.sh`; for MYIR, `FILE=usr/sbin/setup-uac2-gadget.sh`. MYIR has no Milan or clock daemon package profile.
 
@@ -156,7 +162,9 @@ A second deploy adds another mount on top. A reboot drops them all. Only a regul
 
 **What can break.** A Milan or clock deploy stops every stream while the stack restarts.
 
-If the restart fails, the deploy removes its mounts and restarts the stack with the image's programs. A program that starts but misbehaves stays until a reboot.
+If the restart fails, the deploy removes its own mounts and restarts the stack. Mounts of an earlier deploy stay: those programs come back, not the image's, until a reboot.
+
+A program that starts but misbehaves stays until a reboot.
 
 A module mount changes the next load only; the loaded module keeps running. Never unload an active audio driver.
 
@@ -164,7 +172,7 @@ The temporary programs assume the image's data and settings. A changed profile, 
 
 **What to retest.** The check of the change itself, then [First sound](../entry/first-sound.md). After a Milan or clock deploy, also compare `milan-dp` and `milan-dp -g` with a [baseline](../medium/README.md#save-a-baseline).
 
-**How to undo.** Reboot the board. Then drop the edit in the checkout with `git checkout`, or keep it for an image build.
+**How to undo.** Reboot the board. Then remove your edit in the checkout, or keep it for an image build.
 
 ## Release boundary
 
