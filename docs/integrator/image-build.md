@@ -20,13 +20,15 @@ Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Re
 
 Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
 
-**What the guard guarantees.** A release built from a reviewed tag holds no developer, tracer or host-only package, and no file the build cannot account for.
+**Which control holds which property.** Each stops an accidental inclusion: a package selected by mistake, a host kit file copied into an overlay, a leftover file.
 
-That covers an accidental inclusion: a package selected by mistake, a host kit file copied into an overlay, a leftover file, a private path in the published receipt.
+- [The package check](#the-package-check), at `make release`: no forbidden package selected or owning a file, every file accounted for, no host kit file's bytes.
+- The byte guard, at each producer and at the receipt: no Grafana, Prometheus or nginx, by name or build string, in what ships.
+- The receipt, [`public_receipt.py`](../../tools/public_receipt.py) and `shipped`: no private path in what is published, and the upload is exactly the checked set.
+- The telemetry exporter ships, off by default: `S98telemetry` starts it only with [the diagnostics switch](../developer/diag-switch.md) on. Its host test, a boot test in QEMU and a board run hold that.
+- Review and a release that rebuilds byte for byte from its tag hold the rest: a container crafted to hide bytes, which only someone with commit access can add.
 
-**What it does not.** It does not stop a container built on purpose to hide bytes from a reader. Only someone with commit access can add one.
-
-Review of every change, and a release that rebuilds byte for byte from its tag, catch that case. The byte checks below fail closed only on the cases they know.
+The byte checks below fail closed only on the cases they know.
 
 The check that decides runs on the bytes that ship. Every producer ends with [`final-check.sh`](../../tools/final-check.sh) on the file it wrote, and the receipt checks every asset again:
 
@@ -146,24 +148,33 @@ See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildr
 `make release` runs [`release_packages.py`](../../tools/release_packages.py) after the root file system step. It reads what Buildroot recorded, not the bytes.
 
 ```text
- tools/release-packages.txt  forbid NAME, made GLOB WHO, host DIR
+ tools/release-packages.txt  forbid NAME, made PATH WHO, modules STAGE WHO, host DIR
         |
  BR_OUT/.config ------------------- a forbidden package selected? -------------------\
  BR_OUT/build/packages-file-list.txt  each file's package                              \
  BR2_ROOTFS_OVERLAY folders --------- each overlay file                                 > refused, naming each file
+ STAGE/lib/modules ------------------ each staged kernel module                          |
  BR_OUT/images/rootfs.tar.gz ------- each file and link: a package's, an overlay's,    /
-                                     or a made line's; no host kit file's bytes ------/
+                                     a staged module or a made path; no host kit bytes /
 ```
 
 The list forbids the dashboard stack, the developer tracers and the host kit. A package it does not name is allowed, so a new package needs no edit.
 
-Every file and link of the tar must be a package's, an overlay's or a `made` line's. Folders, device nodes and fifos hold no bytes and are skipped.
+Every file and link of the tar must be a package's, an overlay's, a staged kernel module or a `made` path. Folders, device nodes and fifos are skipped.
 
 Buildroot takes each package's file list as the package installs. Its target-finalize step and the board hooks write later, so their files have `made` lines.
+
+A `made` line names one path, never a pattern. The SK hook's four files are listed one by one; the rest of the SK's board profile is the milan-bridge package's.
+
+The kernel modules are the files `make kernel` staged, without the `build` and `source` links. With `BR2_ROOTFS_MERGED_USR`, as on the PB2, they are under `usr/lib/modules`.
+
+A name is compared as written. `etc/hostname ` with a trailing space is another file, refused unless something accounts for it.
 
 A file a forbidden package owns is refused whatever the configuration says. So is any file with the bytes of a tracked file under `host/`.
 
 **To modify it.** A new file from a post-build hook, or from a new package's finalize hook, needs a `made` line naming its writer. Else the release stops there.
+
+A kernel staged elsewhere needs its `modules` line changed with `STAGE_DIR` in `boards/pb2.conf`: a test holds the two equal.
 
 A new developer-only package needs a `forbid` line. Run `make release` once on a full build: the check lists every file it refuses.
 
