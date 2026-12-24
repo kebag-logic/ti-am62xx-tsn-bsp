@@ -8,6 +8,7 @@ own; (c) clean checkouts at their pins; (d) packaging takes this run's Buildroot
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,10 +25,12 @@ import release_guard  # noqa: E402
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
 COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/check_image_files.py', 'tools/check-host-python.sh')
+          'tools/check_image_files.py', 'tools/public_receipt.py', 'tools/check_privacy.py',
+          'tools/release_packages.py', 'tools/release-packages.txt', 'tools/check-host-python.sh')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
-# empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
+# empty linux/ (at T/kernel-rev when that exists); build stages its modules, where the package check reads them;
+# bundle logs the rauc it would run, and ends the run.
 SCRIPT = r'''#!/bin/bash
 T=$(cd "$(dirname "$0")/.." && pwd)
 echo "$1" >> "$T/log"
@@ -36,11 +39,14 @@ printf %s "${MAKEOVERRIDES-}" > "$T/overrides-$1"
 case $1 in
 config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 	[ ! -e "$T/kernel-rev" ] || git -C linux checkout -q "$(cat "$T/kernel-rev")" ;;
+build) mkdir -p "$T/bsp/@STAGE@/lib/modules/7.1.0"
+	: > "$T/bsp/@STAGE@/lib/modules/7.1.0/modules.order" ;;
 bundle) PATH="$BR_HOST/bin:$PATH" command -v rauc > "$T/bundle-rauc"; exit 3 ;;
 esac
 '''
 # A stand-in Buildroot: the defconfig (with the host Python options make rootfs checks) and the build log; the build logs its environment and puts the
 # packaging tools in host/bin, but not those named in T/notools, and links those in T/linktools to T/elsewhere.
+# Its root file system is busybox's one file, as its file list says, and T/stray too when that exists.
 BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
 HOST_PYTHON := BR2_PACKAGE_HOST_PYTHON3 BR2_PACKAGE_HOST_PYTHON3_BZIP2 BR2_PACKAGE_HOST_PYTHON3_XZ
 all:
@@ -52,12 +58,22 @@ all:
 		if grep -qx $$t $(T)/notools 2>/dev/null; then :; \
 		elif grep -qx $$t $(T)/linktools 2>/dev/null; then ln -s $(T)/elsewhere/$$t $(O)/host/bin/$$t; \
 		else printf '#!/bin/sh\n' > $(O)/host/bin/$$t; chmod +x $(O)/host/bin/$$t; fi; done
+	@mkdir -p $(O)/build $(O)/images $(O)/target/bin
+	@printf 'busybox,./bin/busybox\n' > $(O)/build/packages-file-list.txt
+	@printf 'busybox\n' > $(O)/target/bin/busybox
+	@if [ -e $(T)/stray ]; then mkdir -p $(O)/target/opt && cp $(T)/stray $(O)/target/opt/stray; fi
+	@tar -C $(O)/target -czf $(O)/images/rootfs.tar.gz .
 %_defconfig:
 	@echo defconfig >> $(T)/log
 	@mkdir -p $(O)
 	@{ echo BR2_PACKAGE_BUSYBOX=y; printf '%s=y\n' $(HOST_PYTHON); cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
 '''
+# the PB2's stage, where the stand-in kernel build puts its modules for the package check
+STAGE = subprocess.run(['sh', str(ROOT / 'tools/board-conf.sh'), 'pb2', 'STAGE_DIR'], capture_output=True, text=True,
+                       check=True).stdout.strip()
+SCRIPT = SCRIPT.replace('@STAGE@', STAGE)
 KERNEL_STEPS = ['config', 'dtb', 'build']
+LOADER_FILES = ('tiboot3.bin', 'tispl.bin', 'u-boot.img')
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
 # What the build steps may see besides the release's inputs: make's and the shell's own, the kernel
 # recipe's BOARD, and what release.sh and the rootfs recipe give make on its command line.
@@ -121,6 +137,17 @@ class ReleaseTests(unittest.TestCase):
             (self.bsp / name).write_text(SCRIPT)
             (self.bsp / name).chmod(0o755)
         (self.bsp / 'buildroot.pin').write_text(f'BUILDROOT_REV={self.br_rev}\n')
+        # each board's stand-in loaders, outside the checkouts, and the BSP's lists that pin them
+        self.pb2_loaders, self.sk_loaders = t / 'loaders-pb2', t / 'loaders-sk'
+        for board, folder in (('pb2', self.pb2_loaders), ('sk', self.sk_loaders)):
+            folder.mkdir()
+            sums = []
+            for name in LOADER_FILES:
+                data = f'{board} {name}'.encode()
+                (folder / name).write_bytes(data)
+                sums.append(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
+            (self.bsp / 'res/sdcard').mkdir(parents=True, exist_ok=True)
+            (self.bsp / f'res/sdcard/{board}-loaders.sha256').write_text(''.join(sums))
         (self.bsp / 'linux.pin').write_text(f'KERNEL_TAG=v7.1\nKERNEL_REV={self.kernel_rev}\n')
         commit(self.bsp)
         git(self.bsp, 'update-index', '--add', '--cacheinfo', f'160000,{self.kernel_old},linux')
@@ -132,7 +159,8 @@ class ReleaseTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def release(self, *args, env=None):
-        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', f'BR_SRC={self.br}',
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', f'LOADERS={self.pb2_loaders}',
+                              f'SK_LOADERS={self.sk_loaders}', f'BR_SRC={self.br}',
                               f'KL_RELEASE_ROOT={self.root}', *args], cwd=self.bsp, text=True,
                              capture_output=True, env=env or caller_env())
         steps = self.log.read_text().splitlines() if self.log.exists() else []
@@ -164,6 +192,36 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(state[name]['index']['sparse_checkout'])
             self.assertGreater(state[name]['index']['entries'], 0)
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
+        # the loaders as the check found them, by board and pinned name, for the receipt
+        loaders = json.loads((out / 'kl-release-loaders.json').read_text())
+        self.assertEqual(loaders, {board: {'folder': str(folder), 'files': {
+            name: hashlib.sha256(f'{board} {name}'.encode()).hexdigest() for name in LOADER_FILES}}
+            for board, folder in (('pb2', self.pb2_loaders), ('sk', self.sk_loaders))})
+
+    def test_a_release_needs_the_sk_loaders(self):
+        # a release publishes the SK card (docs/start-here.md): without its loaders, nothing is built
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', f'LOADERS={self.pb2_loaders}',
+                              f'BR_SRC={self.br}', f'KL_RELEASE_ROOT={self.root}'], cwd=self.bsp, text=True,
+                             capture_output=True, env=caller_env())
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('a release publishes the SK card', run.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(self.outputs(), [])
+
+    def test_each_boards_loaders_are_the_pinned_ones_before_the_build(self):
+        # a card step an hour in would refuse them: the release stops before it builds anything
+        for board, folder in (('LOADERS', self.pb2_loaders), ('SK_LOADERS', self.sk_loaders)):
+            listing = 'pb2' if board == 'LOADERS' else 'sk'
+            with self.subTest(board=board, broken='changed'):
+                kept = (folder / 'tispl.bin').read_bytes()
+                (folder / 'tispl.bin').write_bytes(kept + b'x')
+                self.refused(f'{board}: tispl.bin is not the one res/sdcard/{listing}-loaders.sha256 pins', 0)
+                (folder / 'tispl.bin').write_bytes(kept)
+            with self.subTest(board=board, broken='missing'):
+                (folder / 'u-boot.img').rename(self.t / 'kept')
+                self.refused(f'{board}: no file u-boot.img in {folder}', 0)
+                (self.t / 'kept').rename(folder / 'u-boot.img')
+        self.assertEqual(self.outputs(), [])
 
     # (a) the environment and the command line
     def test_the_callers_environment_reaches_no_step(self):
@@ -215,11 +273,15 @@ class ReleaseTests(unittest.TestCase):
         (self.root / 'buildroot-used/build/flexptp-gptp-old').mkdir(parents=True)
         self.release()
         self.log.unlink()
+        # a release takes a clean checkout: the first one's staged kernel goes, as git clean -xdf would take it
+        shutil.rmtree(self.bsp / STAGE)
         self.release()
         outputs = [p for p in self.outputs() if p.name != 'buildroot-used']
         self.assertEqual(len(outputs), 2)
         for out in outputs:
-            self.assertEqual(sorted(p.name for p in out.iterdir()), ['.config', 'host', 'kl-release-checkouts.json'])
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             ['.config', 'build', 'host', 'images', 'kl-release-checkouts.json',
+                              'kl-release-loaders.json', 'target'])
 
     def test_a_release_root_inside_a_checkout(self):
         self.refused('is inside the BSP checkout', 0, f'KL_RELEASE_ROOT={self.bsp}/out')
@@ -325,6 +387,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(steps, CLEAN, run.stderr)
 
     # (d) this run's tools
+    def test_a_file_no_package_accounts_for_stops_before_the_bundle(self):
+        (self.t / 'stray').write_text('x')
+        self.refused('/opt/stray: no package lists it', CLEAN.index('bundle'))
+
     def test_packaging_takes_this_runs_tools_only(self):
         (self.t / 'notools').write_text('genimage\n')
         self.refused('not there: genimage', 5)
@@ -346,6 +412,18 @@ class SameValues(unittest.TestCase):
         text = (ROOT / 'tools/release.sh').read_text()
         fixed = ' '.join(f'{k}={v}' for k, v in release_guard.FIXED.items())
         self.assertIn(f'export {fixed}\n', text)
+
+    def test_the_container_recipe_mounts_and_passes_both_boards_loaders(self):
+        # a release stops without SK_LOADERS, and a folder the container does not mount looks empty in it
+        recipes = {'docs/build/container.md': ('"LOADER_DIR SK_LOADER_DIR"', 'SK_LOADERS=SK_LOADER_DIR'),
+                   'tools/in-container.sh': ('"/abs/pb2-loaders /abs/sk-loaders"', 'SK_LOADERS=/abs/sk-loaders')}
+        for path, (mounts, passed) in recipes.items():
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                command = text[text.index('CONTAINER_MOUNTS='):text.index('make release')]
+                self.assertIn(f'CONTAINER_MOUNTS={mounts}', command)
+                line = text[text.index('make release'):].split('\n', 1)[0]
+                self.assertIn(passed, line)
 
     def test_the_makefile_passes_the_inputs(self):
         text = (ROOT / 'Makefile').read_text()

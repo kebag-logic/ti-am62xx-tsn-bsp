@@ -114,7 +114,9 @@ class DryRunTests(unittest.TestCase):
             f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img',
             f'BR_HOST={host} sh tools/final-check.sh {self.img}/sd/sdcard-{VERSION}.img.xz'])
         self.assertEqual(self.lines('sd-sk', 'LOADERS=/L')[1:], [
-            f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk'])
+            f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk',
+            f'xz -T8 -2 -k {self.img}/sk/sdcard-sk-am62b-p1-{VERSION}.img',
+            f'BR_HOST={host} sh tools/final-check.sh {self.img}/sk/sdcard-sk-am62b-p1-{VERSION}.img.xz'])
         for target in ('sd', 'sd-sk'):
             run = subprocess.run(['make', '-s', target], cwd=ROOT, capture_output=True, text=True)
             self.assertNotEqual(run.returncode, 0)
@@ -127,6 +129,10 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(self.lines('receipt', 'LOADERS=/L /M'), [f'{base} /L /M'])
         # make release's names its output folder
         self.assertEqual(self.lines('receipt', 'LOADERS=/L', 'KL_RELEASE_OUT=/o'), [f'{base} /L --release-output /o'])
+
+    def test_publication(self):
+        self.assertEqual(self.lines('publication'), [
+            f'python3 tools/publication.py {self.img}/receipt-{VERSION}.json {self.img} {self.img}/upload-{VERSION}'])
 
     def release(self, *args, **env):
         # make -n release with only the given environment (and HOME): its two lines, or make's refusal
