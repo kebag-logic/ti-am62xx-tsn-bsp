@@ -21,6 +21,10 @@ flowchart LR
 
 Start on a [prepared build host](host.md) with the pinned Buildroot in `../buildroot` (`./fetch.sh` clones it).
 
+Build the card in a separate checkout, so that this recipe never touches your own: `git worktree add ../bsp-bench HEAD`. Run every step below in `../bsp-bench`, which holds your committed changes only.
+
+Its `linux/` starts empty, so the first `make kernel` clones the kernel again.
+
 ## 1. Get the pinned loaders
 
 The cards carry three loader files that this tree does not build: `tiboot3.bin`, `tispl.bin` and `u-boot.img`. The tree pins them by sha256.
@@ -77,8 +81,6 @@ flowchart LR
 The image's keyring is [`keyring.pem`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/keyring.pem) in the PB2 overlay. It is the release certificate, so stock boards install only release bundles.
 
 Your bundle builds with the stock keyring too. Then the bench card boots, but it installs only release bundles, not yours.
-
-First note what `git status --short` lists: those are your own changes, which the restore at the end must keep.
 
 For a bench card that takes your later bundles, copy your certificate over that file before `make rootfs`:
 
@@ -173,14 +175,6 @@ A card that refuses every update, from a keyring that does not match your key.
 
 **What to retest.** First boot and First sound. If you changed the keyring, install one of your bundles with [Update safely](../build/safe-update.md) and check that the board refuses a release bundle.
 
-**How to undo.** Flash a release card. In the checkout, after the last build for that card, restore only the files this recipe changed:
-
-```sh
-git checkout -- VERSION br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/keyring.pem $(git ls-files 'res/tdm8-pb2/*.dtb')
-```
-
-If one of these files was in your first `git status` list, restore it by hand instead. Other files under `res/tdm8-pb2/` keep your edits.
-
-Remove this card's files from `images/`: their names carry its `VERSION`. Remove `../buildroot-bench` too, the output folder you made for it.
+**How to undo.** Flash a release card. After the last build for that card, run `git worktree remove --force ../bsp-bench` from your own checkout, and remove `../buildroot-bench`, the card's output folder.
 
 Delete the bench key and certificate only when no card built with them needs another update.
