@@ -22,7 +22,6 @@ import hashlib
 import lzma
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -234,12 +233,14 @@ def judge_rcs(diag: str, text: str, expected: dict[str, collections.Counter]) ->
 
 
 def judge_console(boot: int, text: str, login_s: float | None) -> tuple[bool, str]:
-    """c0: the login prompt within the bound, and no panic, Oops or BUG on the whole console."""
+    """c0: the login prompt within the bound, and no panic, Oops or BUG on the whole console, that of a boot with no
+    login included. A failure names the console's first such line."""
     bad = next((line.strip() for line in text.splitlines() if PANIC.search(line)), None)
+    held = f'; the console holds: {bad}' if bad else ''
     if login_s is None:
-        return False, f'c0 boot {boot}: no login: within {LOGIN_BOUND_S} s'
+        return False, f'c0 boot {boot}: no login: within {LOGIN_BOUND_S} s{held}'
     if login_s > LOGIN_BOUND_S:
-        return False, f'c0 boot {boot}: login: after {login_s:.1f} s, past the bound of {LOGIN_BOUND_S} s'
+        return False, f'c0 boot {boot}: login: after {login_s:.1f} s, past the bound of {LOGIN_BOUND_S} s{held}'
     if bad:
         return False, f'c0 boot {boot}: {bad}'
     return True, f'c0 boot {boot}: login: after {login_s:.0f} s (bound {LOGIN_BOUND_S} s), no panic, Oops or BUG'
@@ -594,22 +595,20 @@ class Guest:
         self.log.close()
 
 
-def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, report, deadline,
-         may_retry: bool = False) -> str:
-    """One boot: log in, run its modes, read dmesg, power off. 'clean' when it powered off cleanly; 'hung' when no
-    login came, QEMU's CPU state is saved, and may_retry lets the caller repeat it, c0 then left to the repeat;
-    'failed' otherwise."""
+def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, report, deadline) -> bool:
+    """One boot: log in, run its modes, read dmesg, power off; True when it powered off cleanly. A boot with no
+    login fails c0, its console judged as any other; QEMU's CPU state is saved first, in qemu-N-hang.txt."""
     guest = None
     took = None
-    outcome = 'failed'
+    clean = False
+    hang = args.work / f'qemu-{n}-hang.txt'
+    hang.unlink(missing_ok=True)
     try:
         guest = Guest(args, overlay, dtb, n, deadline)
         took = guest.login()
         if took is None:
-            (args.work / f'qemu-{n}-hang.txt').write_text(guest.state())
-            if may_retry:
-                outcome = 'hung'
-            return outcome
+            hang.write_text(guest.state())
+            return False
         for mode in modes:
             text = guest.run(f'bash /run/qs/check.sh {mode}')
             if mode == 'rcs':
@@ -622,23 +621,13 @@ def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, rep
         report(*judge_dmesg(n, guest.run('dmesg')))
         clean, line = guest.poweroff()
         report(clean, f'c3 boot {n}: {line}')
-        outcome = 'clean' if clean else 'failed'
     except (TimeoutError, RuntimeError, OSError) as e:
         report(False, f'boot {n}: {e}')
     finally:
         if guest is not None:
             guest.close()
-        if outcome != 'hung':
-            report(*judge_console(n, guest.seen.decode(errors='replace') if guest else '', took))
-    return outcome
-
-
-def set_aside(work: Path, n: int) -> None:
-    """A hung boot's logs, kept as *-hung.log beside the repeat's."""
-    for name in (f'console-{n}', f'pl011-{n}', f'qemu-{n}'):
-        log = work / f'{name}.log'
-        if log.exists():
-            log.rename(work / f'{name}-hung.log')
+        report(*judge_console(n, guest.seen.decode(errors='replace') if guest else '', took))
+    return clean
 
 
 def run_boots(args) -> int:
@@ -654,7 +643,6 @@ def run_boots(args) -> int:
 
     raw = args.work / 'card.img'
     overlay = args.work / 'card.qcow2'
-    retries: list[str] = []
     try:
         xz, values = take_card(args.card_pin, args.cache, deadline)
         if raw.exists():
@@ -668,22 +656,7 @@ def run_boots(args) -> int:
                         str(overlay), OVERLAY_SIZE], check=True, timeout=left(deadline))
         dtb = make_dtb(args, overlay, deadline)
         for n, (diag, modes) in enumerate(BOOTS, 1):
-            # the overlay as boot n starts, for its one repeat
-            start = args.work / f'card-{n}.qcow2'
-            shutil.copyfile(overlay, start)
-            outcome = boot(args, overlay, dtb, n, diag, modes, expected, report, deadline, may_retry=not retries)
-            if outcome == 'hung':
-                set_aside(args.work, n)
-                retries.append(f'boot {n} gave no login within {LOGIN_BOUND_S} s')
-                say(f'RETRY {retries[-1]}: it is repeated once, from the overlay it started with; '
-                    f'console-{n}-hung.log, and QEMU\'s CPU state in qemu-{n}-hang.txt:')
-                for line in (args.work / f'qemu-{n}-hang.txt').read_text().splitlines():
-                    if 'CPU #' in line or re.search(r'\bPC=', line):
-                        print(f'  | {line.rstrip()}')
-                shutil.copyfile(start, overlay)
-                outcome = boot(args, overlay, dtb, n, diag, modes, expected, report, deadline)
-            start.unlink()
-            if outcome != 'clean':
+            if not boot(args, overlay, dtb, n, diag, modes, expected, report, deadline):
                 if n < len(BOOTS):
                     report(False, f'boot {n + 1} not started: boot {n} did not power off cleanly')
                 break
@@ -693,8 +666,7 @@ def run_boots(args) -> int:
     except (CardError, subprocess.SubprocessError, OSError, TimeoutError) as e:
         report(False, f'setup: {e}')
     finally:
-        for qcow2 in args.work.glob('card*.qcow2'):
-            qcow2.unlink()
+        overlay.unlink(missing_ok=True)
         if raw.exists():
             raw.chmod(0o644)
             raw.unlink()
@@ -702,16 +674,21 @@ def run_boots(args) -> int:
     want = expected_lines()
     if counts['fail'] or counts['pass'] != want:
         for n in (1, 2):
-            for name, last in ((f'qemu-{n}.log', 10), (f'console-{n}-hung.log', 30), (f'console-{n}.log', 60)):
+            hang = args.work / f'qemu-{n}-hang.txt'
+            if hang.exists():
+                say(f'{hang.name}, QEMU\'s CPUs when boot {n} gave no login:')
+                for line in hang.read_text().splitlines():
+                    if 'CPU #' in line or re.search(r'\bPC=', line):
+                        print(f'  | {line.rstrip()}')
+            for name, last in ((f'qemu-{n}.log', 10), (f'console-{n}.log', 60)):
                 log = args.work / name
                 if log.exists():
                     say(f'{name}, its last {last} lines:')
                     for line in log.read_bytes().decode(errors='replace').splitlines()[-last:]:
                         print(f'  | {line.rstrip()}')
-        say(f'FAIL {counts["fail"]} lines failed, {counts["pass"]} of the {want} required passed, {took:.0f} s'
-            + ''.join(f'; retried: {r}' for r in retries))
+        say(f'FAIL {counts["fail"]} lines failed, {counts["pass"]} of the {want} required passed, {took:.0f} s')
         return 1
-    say(f'PASS 2 boots, {want} lines, {took:.0f} s' + ''.join(f', 1 retry: {r}' for r in retries))
+    say(f'PASS 2 boots, {want} lines, {took:.0f} s')
     return 0
 
 

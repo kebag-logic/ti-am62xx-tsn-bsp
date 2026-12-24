@@ -79,11 +79,11 @@ It moves `eth0`'s peer `eth3` into a namespace `lan`. BusyBox `wget` then reache
 
 Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 26 lines` or a `FAIL` summary and exit 1.
 
-A probe that cannot look, such as a failing `nft` or `ss`, prints `QS ERROR` and fails its check. An absence, and a fault, are only reported when they were seen.
+A probe that cannot look, such as a failing `nft`, `ss` or `grep`, prints `QS ERROR` and fails its check. An absence, and a fault, are only reported when they were seen.
 
 | Id | Boot | Passes when |
 |---|---|---|
-| `c0` | each | `login:` within 180 s, and no panic, Oops or BUG on the console; see a boot with no login, below |
+| `c0` | each | `login:` within 180 s, and no panic, Oops or BUG on the console, one with no login included; see a boot with no login, below |
 | `c1` | each | `/run/rcS.failures` names exactly the steps of [`expected-failures`](../../tools/qemu-smoke/expected-failures), each once |
 | `c2` | each | `dmesg` before the poweroff holds no panic, Oops, BUG or WARNING |
 | `c3` | each | after `poweroff`, the kernel's `reboot: Power down`, the console closes, and QEMU exits 0, all within 120 s; a reset fails |
@@ -102,15 +102,15 @@ A probe that cannot look, such as a failing `nft` or `ss`, prints `QS ERROR` and
 | `b6` | 2 | every listener on the port is the exporter's, on `usb0`'s address, never a wildcard |
 | `c4` | end | the card's sha256 is the one it had before the boots |
 
-**A boot with no login.** One boot in 18 of a review stopped before `login:` under QEMU, its console silent.
+**A boot with no login.** A boot with no `login:` within 180 s fails `c0`, and the next boot does not start.
 
-340 more boots, from the card and from boot 1's state, all logged in.
+Nothing repeats it: a hang is a defect to find, not a flake to pass.
 
-Then `smoke.py` saves QEMU's view of the guest's CPUs as `qemu-N-hang.txt`, and its console as `console-N-hung.log`. The CPUs' PCs go into the job's log too.
+`smoke.py` first saves QEMU's view of the guest's CPUs as `qemu-N-hang.txt`. The CPUs' PCs go into the job's log.
 
-It repeats that boot once, from the overlay as the boot started, and prints `qemu-smoke: RETRY boot N gave no login within 180 s`. The summary line names the retry, so a passing run says it had one.
+The console is still scanned: `c0` names its first panic, Oops or BUG line. It tells a kernel that died from a silent one.
 
-A second boot with no login, in the same run, fails `c0`. No other failure is retried.
+One boot in 18 of a review stopped before `login:`, its console silent. 340 more boots, from the card and from boot 1's state, all logged in.
 
 `c1` sees the failures `rcS` reports: a step that exits non-zero. A step that hangs keeps `login:` away, as above.
 

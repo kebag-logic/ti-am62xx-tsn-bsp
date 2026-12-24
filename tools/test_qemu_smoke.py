@@ -40,6 +40,30 @@ def failed(results):
     return [line for ok, line in results if not ok]
 
 
+# what the console shows when init exits: a guest booted with init=/bin/false panic=0, which then holds
+INIT_PANIC = b'[ 2.9] Run /bin/false as init process\r\n[ 3.0] Kernel panic - not syncing: Attempted to kill init!\r\n'
+
+
+def hanging_qemu(tmp: Path, console: bytes) -> Path:
+    """A stand-in QEMU whose ttyS3 sends console, then nothing: no login, ever. tmp/starts counts its starts."""
+    qemu = tmp / 'qemu'
+    qemu.write_text(textwrap.dedent(f'''\
+        #!{sys.executable}
+        import socket, sys, time
+        with open({str(tmp / 'starts')!r}, 'a') as f:
+            f.write('start\\n')
+        path = next(a for a in sys.argv if a.startswith('socket,id=s3,')).split('path=')[1].split(',')[0]
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(path)
+        server.listen(1)
+        conn, _ = server.accept()
+        conn.sendall({console!r})
+        time.sleep(60)
+        '''))
+    qemu.chmod(0o755)
+    return qemu
+
+
 class Framing(unittest.TestCase):
     def test_one_end_last_and_exit_0(self):
         self.assertIsNone(smoke.framing('off', OFF_PASS))
@@ -202,14 +226,19 @@ class Console(unittest.TestCase):
         self.assertEqual(smoke.LOGIN_BOUND_S, 180)
         self.assertFalse(smoke.judge_console(1, 'bosphorus login: ', 180.5)[0])
 
-    def test_panic_oops_bug(self):
+    def test_panic_oops_bug_named_with_or_without_a_login(self):
         for line in ('Kernel panic - not syncing: Attempted to kill init!', 'Internal error: Oops: 96000004',
                      'BUG: scheduling while atomic'):
-            with self.subTest(line=line):
-                self.assertFalse(smoke.judge_console(1, f'x\n[ 3.1] {line}\n', 51.0)[0])
+            for login_s in (51.0, None, 200.0):
+                with self.subTest(line=line, login_s=login_s):
+                    ok, verdict = smoke.judge_console(1, f'x\n[ 3.1] {line}\n', login_s)
+                    self.assertFalse(ok)
+                    self.assertIn(f'[ 3.1] {line}', verdict)
 
     def test_no_login(self):
-        self.assertFalse(smoke.judge_console(2, 'Welcome to Buildroot\n', None)[0])
+        ok, verdict = smoke.judge_console(2, 'Welcome to Buildroot\n', None)
+        self.assertFalse(ok)
+        self.assertEqual(verdict, 'c0 boot 2: no login: within 180 s')
 
     def test_dmesg(self):
         self.assertTrue(smoke.judge_dmesg(1, '[ 1.0] Booting Linux\nQS-DONE-0\n')[0])
@@ -376,17 +405,30 @@ class Qemu(unittest.TestCase):
         qemu = self.tmp / 'qemu'
         qemu.write_text(f'#!/bin/sh\necho $$ > {self.tmp}/pid\nexec sleep 60\n')
         qemu.chmod(0o755)
-        outcome, lines = self.boot_with(qemu)
-        self.assertEqual(outcome, 'failed')
+        clean, lines = self.boot_with(qemu)
+        self.assertIs(clean, False)
         self.assertIn('opened no console', failed(lines)[0])
         pid = int((self.tmp / 'pid').read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
     def test_a_qemu_that_cannot_start_fails(self):
-        outcome, lines = self.boot_with(self.tmp / 'no-such-qemu')
-        self.assertEqual(outcome, 'failed')
+        clean, lines = self.boot_with(self.tmp / 'no-such-qemu')
+        self.assertIs(clean, False)
         self.assertEqual(len(failed(lines)), 2)
+
+    def test_a_boot_without_a_start_leaves_no_cpu_state(self):
+        (self.tmp / 'qemu-1-hang.txt').write_text('from an earlier run')
+        self.boot_with(self.tmp / 'no-such-qemu')
+        self.assertFalse((self.tmp / 'qemu-1-hang.txt').exists())
+
+    def test_a_boot_with_no_login_fails_c0_and_names_the_panic(self):
+        with mock.patch.object(smoke, 'LOGIN_BOUND_S', 1):
+            clean, lines = self.boot_with(hanging_qemu(self.tmp, INIT_PANIC))
+        self.assertIs(clean, False)
+        self.assertEqual(failed(lines), ['c0 boot 1: no login: within 1 s; the console holds: '
+                                         '[ 3.0] Kernel panic - not syncing: Attempted to kill init!'])
+        self.assertIn('== info cpus', (self.tmp / 'qemu-1-hang.txt').read_text())
 
 
 class Poweroff(unittest.TestCase):
@@ -438,15 +480,16 @@ class Poweroff(unittest.TestCase):
 
 
 class Run(unittest.TestCase):
-    """run_boots around stand-in boots: the order, the one repeat of a hung boot, c4 and the cleanup."""
+    """run_boots around stand-in boots, or the real boot() on a stand-in QEMU: the order, c4 and the cleanup."""
 
-    def run_with(self, outcomes, card_sha=None):
-        """outcomes: what each call of boot() does, 'clean', 'failed' or 'hung'. A stand-in boot prints the lines a
-        boot of its modes prints, all passing when it is clean."""
+    def run_with(self, outcomes=(), card_sha=None, qemu=None):
+        """outcomes: what each stand-in boot() does, 'clean' or 'failed'; a stand-in boot prints the lines a boot of
+        its modes prints, all passing when it is clean. With qemu, the real boot() starts that QEMU instead."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         work = Path(tmp.name)
-        args = mock.Mock(work=work, card_pin=work / 'card.pin', cache=work, qemu_img='qemu-img')
+        args = mock.Mock(work=work, card_pin=work / 'card.pin', cache=work, qemu_img='qemu-img', qemu=str(qemu),
+                         kernel=work / 'Image', check_disk=work / 'qs.ext4', cmdline='console=ttyS3')
         self.starts = []
 
         def decompress(xz, raw, deadline=None):
@@ -458,27 +501,23 @@ class Run(unittest.TestCase):
 
         todo = list(outcomes)
 
-        def fake_boot(args, overlay, dtb, n, diag, modes, expected, report, deadline, may_retry=False):
-            self.starts.append((n, overlay.read_bytes(), may_retry))
+        def fake_boot(args, overlay, dtb, n, diag, modes, expected, report, deadline):
+            self.starts.append((n, overlay.read_bytes()))
             overlay.write_bytes(f'overlay after boot {n}'.encode())
             outcome = todo.pop(0)
-            if outcome == 'hung':
-                (args.work / f'qemu-{n}-hang.txt').write_text('== info cpus\n* CPU #0: pc=0xffff800080001234\n')
-                if may_retry:
-                    return 'hung'
-                report(False, f'c0 boot {n}: no login: within 180 s')
-                return 'failed'
             for _ in range(4 + sum(len(smoke.CHECKS.get(m, ())) + (m in smoke.BITES) for m in modes) - 1):
                 report(outcome == 'clean', 'a line')
             report(True, 'c0')
-            return outcome
+            return outcome == 'clean'
 
         out = io.StringIO()
         with mock.patch.object(smoke, 'take_card', return_value=(work / 'x.img.xz', {'CARD_NAME': 'c', 'CARD_SHA256': 's'})), \
                 mock.patch.object(smoke, 'decompress_sparse', side_effect=decompress), \
                 mock.patch.object(smoke.subprocess, 'run', side_effect=qemu_img), \
                 mock.patch.object(smoke, 'make_dtb', return_value=work / 'virt.dtb'), \
-                mock.patch.object(smoke, 'boot', side_effect=fake_boot), contextlib.redirect_stdout(out):
+                mock.patch.object(smoke, 'LOGIN_BOUND_S', 1 if qemu else smoke.LOGIN_BOUND_S), \
+                (contextlib.nullcontext() if qemu else mock.patch.object(smoke, 'boot', side_effect=fake_boot)), \
+                contextlib.redirect_stdout(out):
             rc = smoke.run_boots(args)
         self.assertFalse((work / 'card.img').exists())
         self.assertEqual(list(work.glob('*.qcow2')), [])
@@ -488,7 +527,6 @@ class Run(unittest.TestCase):
         rc, out = self.run_with(['clean', 'clean'])
         self.assertEqual(rc, 0, out)
         self.assertIn('qemu-smoke: PASS 2 boots, 26 lines', out)
-        self.assertNotIn('retry', out)
 
     def test_boot_2_never_starts_after_an_unclean_boot_1(self):
         rc, out = self.run_with(['failed', 'clean'])
@@ -496,23 +534,19 @@ class Run(unittest.TestCase):
         self.assertIn('FAIL boot 2 not started', out)
         self.assertIn('PASS c4', out)
 
-    def test_a_hung_boot_is_repeated_once_from_where_it_started_and_says_so(self):
-        rc, out = self.run_with(['clean', 'hung', 'clean'])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual([(n, may) for n, _, may in self.starts], [(1, True), (2, True), (2, False)])
-        self.assertEqual(self.starts[2][1], self.starts[1][1])
-        self.assertIn('qemu-smoke: RETRY boot 2 gave no login within 180 s', out)
-        self.assertIn('pc=0xffff800080001234', out)
-        self.assertIn('PASS 2 boots, 26 lines', out)
-        self.assertIn('1 retry: boot 2 gave no login', out)
-
-    def test_a_second_hang_fails(self):
-        rc, out = self.run_with(['hung', 'hung'])
-        self.assertEqual((rc, len(self.starts)), (1, 2))
-        self.assertIn('FAIL c0 boot 1: no login', out)
-        self.assertIn('retried: boot 1 gave no login', out)
-        rc, out = self.run_with(['hung', 'clean', 'hung'])
-        self.assertEqual((rc, len(self.starts)), (1, 3))
+    def test_a_first_boot_with_no_login_fails_the_run(self):
+        """The real boot() on a guest that panics and holds: one start, c0 failed with the panic, no repeat."""
+        with tempfile.TemporaryDirectory() as tmp:
+            qemu = hanging_qemu(Path(tmp), INIT_PANIC)
+            rc, out = self.run_with(qemu=qemu)
+            starts = (Path(tmp) / 'starts').read_text().count('start')
+        self.assertEqual((rc, starts), (1, 1), out)
+        self.assertIn('qemu-smoke: FAIL c0 boot 1: no login: within 1 s; the console holds: '
+                      '[ 3.0] Kernel panic - not syncing: Attempted to kill init!', out)
+        self.assertIn('qemu-smoke: FAIL boot 2 not started', out)
+        self.assertIn("qemu-smoke: qemu-1-hang.txt, QEMU's CPUs when boot 1 gave no login:", out)
+        self.assertRegex(out, r'qemu-smoke: FAIL \d+ lines failed')
+        self.assertNotIn('RETRY', out)
 
     def test_c4_fails_on_a_changed_card(self):
         rc, out = self.run_with(['clean', 'clean'], card_sha='0' * 64)
@@ -584,18 +618,27 @@ STUBS = {
             echo "LISTEN 0 4 *:9101 *:* users:((\"inetd\",pid=$(cat "$pidf"),fd=3))"; exit 0
         fi
         cat "$QS_ROOT/stub/ss" 2> /dev/null; exit "${STUB_SS_RC:-0}"'''),
+    # the match on nft's list of tables fails with exit 2 at its STUB_GREP_BROKEN_AT-th call
+    'grep': textwrap.dedent('''\
+        if [ "$*" = "-qx table inet telemetry" ]; then
+            n=$(( $(cat "$QS_ROOT/stub/grep-n" 2> /dev/null || echo 0) + 1 )); echo $n > "$QS_ROOT/stub/grep-n"
+            [ "$n" != "$STUB_GREP_BROKEN_AT" ] || { echo "grep: (standard input): Input/output error" >&2; exit 2; }
+        fi
+        PATH=${PATH#*:} exec grep "$@"'''),
     'inetd': 'mkdir -p "$QS_ROOT/proc/$$"; printf "inetd\\0" > "$QS_ROOT/proc/$$/cmdline"; exec sleep 30',
     # the reference namespace loads what -f names, as nft lists it here: without comments, the port set
     'nft': textwrap.dedent('''\
         case "$*" in
         "list tables") cat "$QS_ROOT/stub/tables" 2> /dev/null; exit "${STUB_NFT_RC:-0}" ;;
+        "delete table inet telemetry")
+            sed -i '/^table inet telemetry$/d' "$QS_ROOT/stub/tables"; rm "$QS_ROOT/stub/live" ;;
         "list table inet telemetry") cat "$QS_ROOT/stub/counted" 2> /dev/null ;;
         "-s list table inet telemetry")
             f=$QS_ROOT/stub/live; [ "$QS_NS" = qsref ] && f=$QS_ROOT/stub/ref-loaded
             cat "$f" 2> /dev/null || { echo "Error: No such file or directory" >&2; exit 1; } ;;
         -D*)
-            [ "$QS_NS" = qsref ] || exit 1
-            grep -v '^#' "$4" | sed "s/\\$TELEMETRY_PORT/${2#TELEMETRY_PORT=}/" > "$QS_ROOT/stub/ref-loaded" ;;
+            out=ref-loaded; [ "$QS_NS" = qsref ] || { out=live; echo 'table inet telemetry' >> "$QS_ROOT/stub/tables"; }
+            grep -v '^#' "$4" | sed "s/\\$TELEMETRY_PORT/${2#TELEMETRY_PORT=}/" > "$QS_ROOT/stub/$out" ;;
         *) exit 1 ;;
         esac'''),
     'ip': textwrap.dedent('''\
@@ -754,6 +797,29 @@ class CheckSh(unittest.TestCase):
         self.write('stub/tables', 'table inet filter\n')
         self.assertEqual(self.b('expected_table'), 1)
         self.assertEqual(self.b('expected_table', STUB_NFT_RC='1'), 2)
+
+    def test_a_failed_match_on_the_tables_is_an_error_never_an_absence(self):
+        self.assertEqual(self.kinds('off', STUB_GREP_BROKEN_AT='1')['a3'], 'ERROR')
+        (self.root / 'stub/grep-n').unlink()
+        self.write('stub/tables', 'table inet telemetry\n')
+        self.write('stub/live', LIVE)
+        self.assertEqual(self.b('expected_table', STUB_GREP_BROKEN_AT='1'), 2)
+
+    def test_the_table_bite(self):
+        self.write('stub/tables', 'table inet telemetry\n')
+        self.write('stub/live', LIVE)
+        ok, line = smoke.judge_bite('bite-on', self.check('bite-on'))
+        self.assertTrue(ok, line)
+
+    def test_a_failed_match_once_the_table_is_deleted_fails_the_bite(self):
+        """The listing succeeds and still names no table, but the match on it fails: no proof of the deletion."""
+        self.write('stub/tables', 'table inet telemetry\n')
+        self.write('stub/live', LIVE)
+        text = self.check('bite-on', STUB_GREP_BROKEN_AT='2')
+        self.assertEqual([k for k, _ in smoke.guest_lines(text)], ['PASS', 'STEP', 'ERROR', 'STEP', 'PASS', 'END'])
+        ok, line = smoke.judge_bite('bite-on', text)
+        self.assertFalse(ok)
+        self.assertIn('could not look', line)
 
     def test_b2_a_wrong_shipped_rule_is_not_its_own_reference(self):
         self.write('stub/tables', 'table inet telemetry\n')

@@ -123,12 +123,25 @@ no_listener() {
 	return 1
 }
 
-no_table() {
-	local t
+# 0 when nft list tables names table inet telemetry, 1 when it names no such
+# table, 2 when nft or grep fails: only grep's exit 1 is an absence
+has_table() {
+	local t rc
 	t=$(nft list tables 2>&1) || { MSG="nft list tables failed: $t"; return 2; }
-	echo "$t" | grep -qx 'table inet telemetry' || { MSG="no nft table inet telemetry"; return 0; }
-	MSG="nft table inet telemetry is loaded"
-	return 1
+	echo "$t" | grep -qx 'table inet telemetry'
+	rc=$?
+	[ "$rc" -le 1 ] && return "$rc"
+	MSG="grep exited $rc on nft list tables"
+	return 2
+}
+
+no_table() {
+	has_table
+	case $? in
+	0) MSG="nft table inet telemetry is loaded"; return 1 ;;
+	1) MSG="no nft table inet telemetry"; return 0 ;;
+	esac
+	return 2
 }
 
 diag_off_state() {
@@ -202,13 +215,16 @@ supervised() {
 
 # The whole table, without its counters, against telemetry-expected.nft
 # loaded the same way in a namespace of its own, never against the image's own
-# file: any rule more, less or other fails. A table that is not there is seen
-# so only in a listing that succeeded.
+# file: any rule more, less or other fails. A table is absent only when a
+# listing that succeeded does not name it (has_table).
 expected_table() {
-	local tables live ref rc
-	tables=$(nft list tables 2>&1) || { MSG="nft list tables failed: $tables"; return 2; }
-	echo "$tables" | grep -qx 'table inet telemetry' ||
-		{ MSG="nft table inet telemetry is absent: nft list tables names no such table"; return 1; }
+	local live ref rc
+	has_table
+	case $? in
+	0) ;;
+	1) MSG="nft table inet telemetry is absent: nft list tables names no such table"; return 1 ;;
+	*) return 2 ;;
+	esac
 	live=$(nft -s list table inet telemetry 2>&1) || { MSG="nft -s list table inet telemetry failed: $live"; return 2; }
 	ip netns add "$REF_NS" 2> /dev/null || { MSG="cannot make namespace $REF_NS"; return 2; }
 	ref=$(ip netns exec "$REF_NS" nft -D TELEMETRY_PORT="$PORT" -f "$EXPECTED_NFT" 2>&1 &&
