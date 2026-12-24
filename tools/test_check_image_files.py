@@ -409,6 +409,14 @@ class StreamTests(Folder):
                 self.put(name, data)
                 self.assertPasses(name)
 
+    def test_a_member_whose_last_output_zlib_still_holds_passes(self):
+        # zlib can take every byte of a member's data and still hold output it has not returned: 1,114,113 zeros
+        # at the default level did, and that clean zip failed as "its stream does not end in its data"
+        for size in (1114112, 1114113, 1114114):
+            with self.subTest(size=size):
+                self.put(f'zeros-{size}.zip', zip_bytes({'m.bin': b'\0' * size}))
+                self.assertPasses(f'zeros-{size}.zip')
+
     def test_bytes_in_a_members_data_its_stream_never_takes_fail(self):
         # its directory counts them in the member's data, so the records tile the file, yet no reader takes them:
         # after a deflate stream's end, past a stored member's size, in a folder entry

@@ -1025,7 +1025,9 @@ class ZipData:
             if self.decoder.needs_input:
                 more = self.source.read(CHUNK)
                 if not more:
-                    break                   # the data ends before the stream: check() says so
+                    # zlib may have taken every byte and still hold output: what it gives now is the last; with
+                    # none and no end, the data ends before the stream, and check() says so
+                    return self.decoder.decompress(b'', size)
             data = self.decoder.decompress(more, size)
         return data
 
