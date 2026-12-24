@@ -27,15 +27,26 @@ func TestHelperChild(t *testing.T) {
 	case "wide":
 		net.Listen("tcp", "0.0.0.0:0")
 	case "late-wide":
-		// starts well, then opens a listener beyond loopback
+		// starts well, then opens a listener beyond loopback once the test
+		// creates the file MILAN_HELPER_WIDEN names: after the start, however
+		// long the start's check takes
 		net.Listen("tcp", "127.0.0.1:0")
-		time.Sleep(300 * time.Millisecond)
+		waitForFile(os.Getenv("MILAN_HELPER_WIDEN"), time.Minute)
 		net.Listen("tcp", "0.0.0.0:0")
 	case "exit":
 		os.Exit(3)
 	}
 	time.Sleep(time.Minute)
 	os.Exit(0)
+}
+
+// waitForFile waits until path exists, or for at most limit.
+func waitForFile(path string, limit time.Duration) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
 }
 
 func helper(mode string) namedCmd {
@@ -85,13 +96,20 @@ func TestAChildThatExitsAtStartStopsTheStart(t *testing.T) {
 }
 
 // Round 1 checked the listeners once, at start: one opened later stayed.
+// The later one opens when the test says, after the start: a start's check
+// that takes long, on a host with a large TCP table, cannot see it first.
 func TestServeStopsOnALaterListenerBeyondLoopback(t *testing.T) {
 	linuxOnly(t)
 	old := scanEvery
 	scanEvery = 50 * time.Millisecond
 	t.Cleanup(func() { scanEvery = old })
+	widen := filepath.Join(t.TempDir(), "widen")
+	t.Setenv("MILAN_HELPER_WIDEN", widen)
 	children, err := startHelpers(t, "late-wide")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(widen, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
