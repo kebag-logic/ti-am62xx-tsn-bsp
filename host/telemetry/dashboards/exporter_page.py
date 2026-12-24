@@ -8,7 +8,7 @@ exporter's own tests, and asks its /metrics on the loopback device, as Prometheu
 fixtures, so the page holds every family the exporter can serve, its own server families included.
 
 usage: exporter_page.py OUT        (host/telemetry/check.sh runs it; it needs a C compiler, HOSTCC or cc)
-Exit 0 = OUT written, 1 = the build, the daemon or the page failed.
+Exit 0 = OUT written, 1 = the build, the daemon or the page failed (the daemon's own errors follow), 2 = usage.
 """
 
 import os
@@ -70,9 +70,15 @@ def serve_page(work):
                                "-p", str(port), "-r", str(root), "-s", PREFIX], stderr=subprocess.PIPE)
     try:
         return fetch(port)
-    finally:
+    except (OSError, RuntimeError):
+        # a daemon that exited early (a bad option, a sanitizer report) says why on its error output only
         daemon.send_signal(signal.SIGTERM)
-        daemon.communicate(timeout=10)
+        sys.stderr.write(daemon.communicate(timeout=10)[1].decode(errors="replace"))
+        raise
+    finally:
+        if daemon.returncode is None:
+            daemon.send_signal(signal.SIGTERM)
+            daemon.communicate(timeout=10)
         subprocess.run([blocks, PREFIX, "clean"], check=True)
 
 
@@ -90,7 +96,8 @@ def main(argv):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     Path(argv[0]).write_text(page)
-    print(f"exporter_page: {argv[0]}: {page.count(chr(10) + '# TYPE ')} families from the merged exporter")
+    families = sum(line.startswith("# TYPE ") for line in page.splitlines())
+    print(f"exporter_page: {argv[0]}: {families} families from the merged exporter")
     return 0
 
 
