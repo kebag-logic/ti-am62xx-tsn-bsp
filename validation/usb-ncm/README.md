@@ -44,9 +44,15 @@ Patch 0003 moves u_ether's network work out of the USB completions into a thread
 
 Patch 0007 keeps each paced request in a slot. Its completion takes no lock: it publishes the request, and the poll takes it under the link's own lock.
 
-Patches 0008 and 0009 add NCM's `submit_cpu`: a kernel thread on that CPU queues the paced requests. The profile sets 1 from `TDM8_NCM_SUBMIT_CPU`, the USB controller's interrupt CPU.
+Once the link is gone, a request that comes back goes to its free list. The next connect counts it with the others, and disconnect frees it.
 
-The USB controller's lock is then taken for the network on CPU 1 only. A holder the audio's refill waits for runs at once there, by priority inheritance.
+Patches 0008 to 0010 add `submit_cpu` to NCM (0009) and RNDIS (0010): a kernel thread on that CPU queues the paced requests. The profile sets 1 from `TDM8_NCM_SUBMIT_CPU`, the USB controller's interrupt CPU.
+
+The USB controller's lock is then meant to be taken for the network on CPU 1 only. A holder the audio's refill waits for would run at once there, by priority inheritance.
+
+Each request then costs CPU 1 one wakeup of that thread: up to about 12 k a second each way with small packets at 50 Mbit/s.
+
+The thread stops with the net device. Removing the function frees both.
 
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
@@ -193,3 +199,27 @@ and a third argument of `rt-spin` or `rt-duty` at 50 Mbit/s. These rows
 pin gadget NAPI at FIFO 20 and contend for CPU 0 at FIFO 2. They check
 all 1,100 AECP markers both at dequeue and on host receipt, and bound p99
 at 50 ms. The host receiver signals readiness before the hog starts.
+
+## Paced links: lifecycle and submit thread
+
+`paced/lifecycle.sh` runs the paced links through their life on `dummy_hcd`, with lockdep, KASAN and kmemleak where the kernel has them. Build a guest kernel with the bridge NCM patches, `dummy_hcd`, the NCM, RNDIS and ECM functions, and the `cdc_ncm`, `rndis_host` and `cdc_ether` host drivers. Boot it in a disposable VM with configfs mounted, iproute2 and Python, and run as root:
+
+```sh
+mkdir run
+validation/usb-ncm/paced/lifecycle.sh run ncm:1:5 ncm:-1:5 rndis:1:5 rndis:-1 ecm
+```
+
+A case is `function:submit_cpu:bulk_mbps`. An empty `submit_cpu` leaves the attribute alone, for a kernel without it.
+
+Apply the test-only `paced/dummy-hcd-late-giveback.patch` to the guest kernel as well. At the host driver rebind, `dummy_hcd` then gives the queued requests back 10 ms after the function's disconnect returned, as dwc3 does when it delays an End Transfer. Without the patch, the run says so and they come back at once.
+
+Each case checks:
+
+- the attribute: -1 at first, a CPU out of range refused, refused while linked, writable again once unlinked;
+- `u_ether/<cpu>` at SCHED_FIFO 1 on that CPU, running under traffic, and gone with the function;
+- verified TCP both ways with small UDP beside it, steady, after five interface downs and ups, a gadget unbind and bind, a host driver unbind and bind, an unplug (the root hub unbound and bound) and a host suspend attempt;
+- with a `bulk_mbps`, one transfer alone each way at 70 to 100 % of the cap: headers take about 5 %, and a late refill gets no credit.
+
+After the last case, dmesg must hold no BUG, WARNING, lockdep or KASAN report, and kmemleak no object allocated through the gadget's network. The results are in `run/result.txt`; the exit status is 0 only when every check passed.
+
+`dummy_hcd` gives every request back at once and has no controller lock or interrupt threads. The run shows locking and lifetime on its orderings, not timing on the board.
