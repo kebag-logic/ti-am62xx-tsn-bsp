@@ -433,12 +433,14 @@ class TreeTests(RepoCase):
         with self.assertRaises(SystemExit):
             self.scan("--tree", "nowhere")
 
-    def test_declared_paths_reach_the_tree_scan(self):
-        self.commit("c.txt", "/data/etc/avb/x\n", "add c")
-        (self.dir / "paths").write_text("/data/etc/\n")
+    def test_the_given_paths_replace_the_bsp_list(self):
+        # the test grants a folder of its own and leaves out /data/log/, one of the BSP's
+        self.commit("c.txt", fixture("/da|ta/tst/avb/x\n/data/log/x\n"), "add c")
+        (self.dir / "paths").write_text(fixture("/da|ta/tst/\n"))
         status, out = self.scan("--tree", "HEAD", "--assets", str(self.assets),
                                 "--product-paths", str(self.dir / "paths"))
-        self.assertEqual(status, 0)
+        self.assertEqual((status, out.splitlines()[0]), (1, "path 1:2: scratch path"))
+        self.assertEqual(self.tree()[1].splitlines()[0], "path 1:1: scratch path")
 
 
 class WorkflowStepTests(unittest.TestCase):

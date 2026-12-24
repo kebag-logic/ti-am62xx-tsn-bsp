@@ -162,7 +162,8 @@ What it cannot do:
 - A hash hides a word from a reader, not from a guess: anyone can hash a candidate and look for it in the list.
 - In a binary file it reads text, not values: a MAC address stored as six bytes is the asset review's to find.
 - The asset list records a review; it does not prove one.
-- The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run. CI does not run it yet.
+- The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run.
+- CI does not run the tracked-text scan yet. A follow-up change rewrites the lines it finds today, then turns it on at 0 findings.
 - A pull request can change `privacy.yml` itself; review must catch that.
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
 - A serial number without its label is found only as a listed word.
