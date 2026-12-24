@@ -533,6 +533,12 @@ mutant 43 check-playout-torn 'line:^\[FAIL\] B2b ' <<'M'
 		if (routes[r].out < ch) {
 			mask |= 1ull << routes[r].out;
 M
+# 43b: the mask of the row's latest frame, not the one stored with this frame
+mutant 43b check-playout-torn 'line:^\[FAIL\] B2b ' <<'M'
+		uint64_t m = c->mask;
+----
+		uint64_t m = p->commits[(size_t)row * p->ring_frames + slot(p, p->wl_row[row])].mask;
+M
 # 44: the commits not reset at the placement
 mutant 44 check-playout-torn 'line:^\[FAIL\] P ' <<'M'
 		atomic_store_explicit(&p->commits[i].tag, INT64_MIN, memory_order_relaxed);
@@ -544,6 +550,29 @@ mutant 45 check-playout-torn 'line:^\[FAIL\] P ' <<'M'
 	if (gen != p->wl_gen) {
 ----
 	if (p->wl_gen == 0) {
+M
+
+# 46: the take's done stored relaxed, so its copy is ordered before no reuse
+mutant 46 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
+		atomic_store_explicit(&p->done, from + (int64_t)n, memory_order_release);
+----
+		atomic_store_explicit(&p->done, from + (int64_t)n, memory_order_relaxed);
+M
+# 47: the routed write's done loaded relaxed
+mutant 47 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
+	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
+	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
+----
+	int64_t done = atomic_load_explicit(&p->done, memory_order_relaxed);
+	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
+M
+# 48: the span's done loaded relaxed
+mutant 48 check-playout-publish 'race:span,(take|take_frame)' <<'M'
+	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
+	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
+----
+	int64_t done = atomic_load_explicit(&p->done, memory_order_relaxed);
+	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
 M
 
 if $self_test; then
