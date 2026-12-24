@@ -332,33 +332,33 @@ void prof_end(struct loop_prof *p)
 	prof_account(p, t, c, ok);
 }
 
-// A pass's record into r, numbered pass_, as it ends at t_end: before its accounting moves the loop's state on (the
-// spin's start and counts, the prefetch). A macro, not a function, so that prof_account compiles as it did before
-// prof_account_stats also kept passes: as a function, even always inlined, it changes the order of its code
-#define PROF_FILL(p, r, pass_, t_end, c, c_ok, late, spin_ok)                                                      \
-	do {                                                                                                        \
-		(r)->pass = (pass_);                                                                                \
-		(r)->gptp_ns = (p)->gptp_ns;                                                                        \
-		(r)->late_ns = (late);                                                                              \
-		uint64_t prev = (p)->t0;                                                                            \
-		unsigned np = (p)->np < PROF_PHASES ? (p)->np : PROF_PHASES - 1u;                                   \
-		for (unsigned i = 0; i < PROF_PHASES; ++i) {                                                        \
-			uint64_t at = i < np ? (p)->stamp[i] : i == np ? (t_end) : prev;                            \
-			(r)->phase[i] = ticks32(at - prev);                                                         \
-			prev = at;                                                                                  \
-		}                                                                                                   \
-		(r)->spin_ticks = (p)->t_end != 0u ? ticks32((p)->t0 - (p)->t_end) : 0u;                            \
-		(r)->have = (uint8_t)(((p)->c0_ok && (c_ok) ? 1u : 0u) | ((spin_ok) ? 2u : 0u) |                    \
-				      ((p)->pf == PROF_PF_DONE && (p)->pf_cycles_ok ? 4u : 0u));                    \
-		(r)->pf = (p)->pf;                                                                                  \
-		(r)->pf_lines = (p)->pf == PROF_PF_DONE ? (p)->pf_lines : 0u;                                       \
-		(r)->pf_ticks = (p)->pf == PROF_PF_DONE ? (p)->pf_ticks : 0u;                                       \
-		(r)->pf_cycles = ((r)->have & 4u) ? (p)->pf_cycles : 0u;                                            \
-		for (unsigned i = 0; i < PROF_EV; ++i) {                                                            \
-			(r)->work[i] = i < (p)->n_ev && ((r)->have & 1u) ? prof_since(i, (c)[i], (p)->c0[i]) : 0u;  \
-			(r)->spin[i] = i < (p)->n_ev && ((r)->have & 2u) ? prof_since(i, (p)->c0[i], (p)->c_end[i]) \
-									    : 0u;                           \
-		}                                                                                                   \
+// A pass's record into r, numbered pass_, as it ends at end_ticks_: before its accounting moves the loop's state on
+// (the spin's start and counts, the prefetch). A macro, not a function, so that prof_account compiles as it did
+// before prof_account_stats also kept passes: as a function, even always inlined, it changes the order of its code
+#define PROF_FILL(p, r, pass_, end_ticks_, c, c_ok, late, spin_ok)                                                   \
+	do {                                                                                                         \
+		(r)->pass = (pass_);                                                                                 \
+		(r)->gptp_ns = (p)->gptp_ns;                                                                         \
+		(r)->late_ns = (late);                                                                               \
+		uint64_t prev = (p)->t0;                                                                             \
+		unsigned np = (p)->np < PROF_PHASES ? (p)->np : PROF_PHASES - 1u;                                    \
+		for (unsigned i = 0; i < PROF_PHASES; ++i) {                                                         \
+			uint64_t at = i < np ? (p)->stamp[i] : i == np ? (end_ticks_) : prev;                        \
+			(r)->phase[i] = ticks32(at - prev);                                                          \
+			prev = at;                                                                                   \
+		}                                                                                                    \
+		(r)->spin_ticks = (p)->t_end != 0u ? ticks32((p)->t0 - (p)->t_end) : 0u;                             \
+		(r)->have = (uint8_t)(((p)->c0_ok && (c_ok) ? PROF_HAVE_WORK : 0u) | ((spin_ok) ? PROF_HAVE_SPIN : 0u) | \
+				      ((p)->pf == PROF_PF_DONE && (p)->pf_cycles_ok ? PROF_HAVE_PF : 0u));           \
+		(r)->pf = (p)->pf;                                                                                   \
+		(r)->pf_lines = (p)->pf == PROF_PF_DONE ? (p)->pf_lines : 0u;                                        \
+		(r)->pf_ticks = (p)->pf == PROF_PF_DONE ? (p)->pf_ticks : 0u;                                        \
+		(r)->pf_cycles = ((r)->have & PROF_HAVE_PF) ? (p)->pf_cycles : 0u;                                   \
+		for (unsigned i = 0; i < PROF_EV; ++i) {                                                             \
+			(r)->work[i] = i < (p)->n_ev && ((r)->have & PROF_HAVE_WORK) ? prof_since(i, (c)[i], (p)->c0[i]) : 0u; \
+			(r)->spin[i] = i < (p)->n_ev && ((r)->have & PROF_HAVE_SPIN) ? prof_since(i, (p)->c0[i], (p)->c_end[i]) \
+										     : 0u;                           \
+		}                                                                                                    \
 	} while (0)
 
 void prof_account(struct loop_prof *p, uint64_t t_end, const uint64_t *c, bool c_ok)
@@ -465,6 +465,52 @@ static void bank_handoff(const struct loop_prof *p, struct prof_stats *st)
 	st->cur ^= 1u;
 }
 
+// with stats: the next free record of a ring, NULL when it is full
+static struct prof_did_rec *rec_slot(struct prof_stats *st, unsigned ring)
+{
+	_Atomic uint32_t *head = ring == PROF_RING_SLOW ? &st->head : &st->khead;
+	_Atomic uint32_t *tail = ring == PROF_RING_SLOW ? &st->tail : &st->ktail;
+	uint32_t size = ring == PROF_RING_SLOW ? PROF_STATS_RING : PROF_KEPT_RING;
+	uint32_t h = atomic_load_explicit(head, memory_order_relaxed);
+	if (h - atomic_load_explicit(tail, memory_order_acquire) >= size) {
+		return NULL;
+	}
+	return ring == PROF_RING_SLOW ? &st->ring[h % size] : &st->kring[h % size];
+}
+
+// with stats: the record in slot r (rec_slot's, NULL: none, the ring full) of kind `kind`, with what was done and
+// keep_key by input; into the bank, as a record or a record dropped; published
+static void rec_done(struct prof_stats *st, unsigned ring, struct prof_did_rec *r, unsigned kind)
+{
+	struct prof_bank *b = &st->bank[st->cur];
+	if (r == NULL) {
+		b->dropped[kind]++;
+		for (unsigned i = 0; i < PROF_IN; ++i) {
+			b->key_dropped[i] += st->key_in[i];
+		}
+		return;
+	}
+	memcpy(r->did, st->did, sizeof r->did);
+	memcpy(r->key_in, st->key_in, sizeof r->key_in);
+	r->kind = kind;
+	b->recs[kind]++;
+	for (unsigned i = 0; i < PROF_IN; ++i) {
+		b->key_recorded[i] += st->key_in[i];
+	}
+	_Atomic uint32_t *head = ring == PROF_RING_SLOW ? &st->head : &st->khead;
+	atomic_store_explicit(head, atomic_load_explicit(head, memory_order_relaxed) + 1u, memory_order_release);
+}
+
+// with stats: keep_key counted for any input since it was last cleared
+static bool key_any(const struct prof_stats *st)
+{
+	uint32_t any = 0;
+	for (unsigned i = 0; i < PROF_IN; ++i) {
+		any |= st->key_in[i];
+	}
+	return any != 0u;
+}
+
 void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok)
 {
 	if (st == NULL) {
@@ -474,42 +520,48 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 	int64_t late = p->late_ns > 0 ? p->late_ns : 0;
 	int64_t total = late + prof_ns(p, t_end - p->t0);
 	bank_pass(p, st, t_end, total);
-	// A pass not slow that did any of keep_key: into the stats' ring as prof_account records a slow one, marked
-	// kept, before that accounting moves the loop's state on
-	if (st->keep_key < PROF_DID && st->did[st->keep_key] != 0u && !(total > p->over_ns[0])) {
-		uint32_t sh = atomic_load_explicit(&st->head, memory_order_relaxed);
-		uint32_t tl = atomic_load_explicit(&st->tail, memory_order_acquire);
-		if (sh - tl >= PROF_STATS_RING) {
-			bump(&p->drops, 1u);
-		} else {
-			struct prof_did_rec *r = &st->ring[sh % PROF_STATS_RING];
+	// A pass not slow that counted keep_key: into the second ring as prof_account records a slow one, marked kept,
+	// before that accounting moves the loop's state on
+	if (key_any(st) && !(total > p->over_ns[0])) {
+		struct prof_did_rec *r = rec_slot(st, PROF_RING_KEPT);
+		if (r != NULL) {
 			PROF_FILL(p, &r->r, atomic_load_explicit(&p->passes, memory_order_relaxed) + 1u, t_end, c, c_ok, late,
 				  p->c0_ok && p->c_end_ok && p->t_end != 0u);
-			r->r.have |= 8u;
-			memcpy(r->did, st->did, sizeof r->did);
-			atomic_store_explicit(&st->head, sh + 1u, memory_order_release);
+			r->r.have |= PROF_HAVE_KEPT;
 		}
+		rec_done(st, PROF_RING_KEPT, r, PROF_REC_KEPT);
 	}
 	// The record's own accounting, its slow pass in its ring. With stats the main thread does not read that ring
 	// (rtc_poll.c), so this thread takes the pass back off it at once, into the stats' ring with what it did: the
 	// record's ring holds one at most, and the stats' ring counts the drops. Then the handoff, so that a bank the
-	// main thread takes has its slow passes in the ring, or their drops counted.
+	// main thread takes has its passes' records in the rings, or their drops counted.
 	uint32_t h = atomic_load_explicit(&p->head, memory_order_relaxed);
 	prof_account(p, t_end, c, c_ok);
 	if (atomic_load_explicit(&p->head, memory_order_relaxed) != h) {
 		atomic_store_explicit(&p->tail, h + 1u, memory_order_relaxed);
-		uint32_t sh = atomic_load_explicit(&st->head, memory_order_relaxed);
-		uint32_t tl = atomic_load_explicit(&st->tail, memory_order_acquire);
-		if (sh - tl >= PROF_STATS_RING) {
-			bump(&p->drops, 1u);
-		} else {
-			struct prof_did_rec *r = &st->ring[sh % PROF_STATS_RING];
+		struct prof_did_rec *r = rec_slot(st, PROF_RING_SLOW);
+		if (r != NULL) {
 			r->r = p->ring[h % PROF_RING];
-			memcpy(r->did, st->did, sizeof r->did);
-			atomic_store_explicit(&st->head, sh + 1u, memory_order_release);
+		} else {
+			bump(&p->drops, 1u);
 		}
+		rec_done(st, PROF_RING_SLOW, r, PROF_REC_SLOW);
 	}
 	bank_handoff(p, st);
+}
+
+void prof_key_close(const struct loop_prof *p, struct prof_stats *st, unsigned kind, int64_t gptp_ns)
+{
+	if (st == NULL || !key_any(st)) {
+		return;
+	}
+	struct prof_did_rec *r = rec_slot(st, PROF_RING_KEPT);
+	if (r != NULL) {
+		memset(&r->r, 0, sizeof r->r);
+		r->r.pass = atomic_load_explicit(&p->passes, memory_order_relaxed);
+		r->r.gptp_ns = gptp_ns;
+	}
+	rec_done(st, PROF_RING_KEPT, r, kind);
 }
 
 void prof_end_stats(struct loop_prof *p, struct prof_stats *st)
@@ -535,15 +587,18 @@ bool prof_take(struct loop_prof *p, struct prof_rec *r)
 	return true;
 }
 
-bool prof_take_did(struct prof_stats *st, struct prof_did_rec *r)
+bool prof_take_did(struct prof_stats *st, unsigned ring, struct prof_did_rec *r, uint32_t *n)
 {
-	uint32_t tl = atomic_load_explicit(&st->tail, memory_order_relaxed);
-	uint32_t h = atomic_load_explicit(&st->head, memory_order_acquire);
+	_Atomic uint32_t *head = ring == PROF_RING_SLOW ? &st->head : &st->khead;
+	_Atomic uint32_t *tail = ring == PROF_RING_SLOW ? &st->tail : &st->ktail;
+	uint32_t tl = atomic_load_explicit(tail, memory_order_relaxed);
+	uint32_t h = atomic_load_explicit(head, memory_order_acquire);
 	if (tl == h) {
 		return false;
 	}
-	*r = st->ring[tl % PROF_STATS_RING];
-	atomic_store_explicit(&st->tail, tl + 1u, memory_order_release);
+	*r = ring == PROF_RING_SLOW ? st->ring[tl % PROF_STATS_RING] : st->kring[tl % PROF_KEPT_RING];
+	*n = tl;
+	atomic_store_explicit(tail, tl + 1u, memory_order_release);
 	return true;
 }
 
@@ -601,7 +656,7 @@ size_t prof_format(const struct loop_prof *p, const char *loop, const struct pro
 	size_t o = 0;
 	int64_t s = r->gptp_ns / 1000000000, ns = r->gptp_ns % 1000000000;
 	o += (size_t)snprintf(buf + o, len - o, "%s %s pass %" PRIu64 " at gPTP %" PRId64 ".%09" PRId64 ": %.1f us = late "
-			      "%.1f", loop, (r->have & 8u) ? "kept" : "slow", r->pass, s, ns < 0 ? -ns : ns,
+			      "%.1f", loop, (r->have & PROF_HAVE_KEPT) ? "kept" : "slow", r->pass, s, ns < 0 ? -ns : ns,
 			      late + us_of(p, work), late);
 	for (unsigned i = 0; i < PROF_PHASES && o < len; ++i) {
 		o += (size_t)snprintf(buf + o, len - o, "%s %s %.1f", i == 0u ? " +" : "",
@@ -611,21 +666,21 @@ size_t prof_format(const struct loop_prof *p, const char *loop, const struct pro
 		o += (size_t)snprintf(buf + o, len - o, "; work %.1f us: ", us_of(p, work));
 	}
 	if (o < len) {
-		o += (r->have & 1u) ? counts(p, r->work, us_of(p, work), buf + o, len - o)
+		o += (r->have & PROF_HAVE_WORK) ? counts(p, r->work, us_of(p, work), buf + o, len - o)
 				    : (size_t)snprintf(buf + o, len - o, "no counts");
 	}
 	if (o < len) {
 		o += (size_t)snprintf(buf + o, len - o, "; spin before %.1f us: ", us_of(p, r->spin_ticks));
 	}
 	if (o < len) {
-		o += (r->have & 2u) ? counts(p, r->spin, us_of(p, r->spin_ticks), buf + o, len - o)
+		o += (r->have & PROF_HAVE_SPIN) ? counts(p, r->spin, us_of(p, r->spin_ticks), buf + o, len - o)
 				    : (size_t)snprintf(buf + o, len - o, "no counts");
 	}
 	// the prefetch in that spin (loop_prefetch.h)
 	if (o < len && r->pf == PROF_PF_DONE) {
 		o += (size_t)snprintf(buf + o, len - o, "; prefetch in it %.2f us, %u lines", us_of(p, r->pf_ticks),
 				      (unsigned)r->pf_lines);
-		if (o < len && (r->have & 4u)) {
+		if (o < len && (r->have & PROF_HAVE_PF)) {
 			o += (size_t)snprintf(buf + o, len - o, ", %" PRIu64 " cycles", r->pf_cycles);
 		}
 	} else if (o < len && r->pf == PROF_PF_SKIPPED) {
@@ -780,6 +835,50 @@ size_t prof_did_format(const struct prof_stats *st, const struct prof_did_rec *r
 	return o;
 }
 
+// " 1,0,0,0,0,0,0,0": PROF_IN counts, one an input
+static size_t by_input(const uint64_t *v, char *buf, size_t len)
+{
+	size_t o = 0;
+	for (unsigned i = 0; i < PROF_IN && o < len; ++i) {
+		o += cut(snprintf(buf + o, len - o, "%s%" PRIu64, i == 0u ? " " : ",", v[i]), len - o);
+	}
+	return o;
+}
+
+// with keep_key named: its name
+static const char *key_name(const struct prof_stats *st)
+{
+	return st->keep_key < PROF_DID && st->did_names != NULL ? st->did_names[st->keep_key] : NULL;
+}
+
+size_t prof_rec_format(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
+		       const struct prof_did_rec *r, char *buf, size_t len)
+{
+	if (len == 0u) {
+		return 0;
+	}
+	static const char *const where[PROF_RECS] = {"slow", "kept", "rebind", "untimed"};
+	size_t o;
+	if (r->kind == PROF_REC_SLOW || r->kind == PROF_REC_KEPT) {
+		o = prof_format(p, loop, &r->r, buf, len);
+	} else {
+		int64_t s = r->r.gptp_ns / 1000000000, ns = r->r.gptp_ns % 1000000000;
+		o = cut(snprintf(buf, len, "%s %s after pass %" PRIu64 " at gPTP %" PRId64 ".%09" PRId64, loop,
+				 r->kind < PROF_RECS ? where[r->kind] : "?", r->r.pass, s, ns < 0 ? -ns : ns), len);
+	}
+	o = prof_did_format(st, r, buf, o, len);
+	const char *key = key_name(st);
+	if (key != NULL && o < len) {
+		uint64_t v[PROF_IN];
+		for (unsigned i = 0; i < PROF_IN; ++i) {
+			v[i] = r->key_in[i];
+		}
+		o += cut(snprintf(buf + o, len - o, "; %s by input", key), len - o);
+		o += by_input(v, buf + o, len - o);
+	}
+	return o;
+}
+
 // " 14.25:2 14.50:1 255.75+:1": the bins that hold any, each by its lower end
 static size_t bins(const uint32_t *h, char *buf, size_t len)
 {
@@ -835,6 +934,20 @@ size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, co
 						  k == PROF_PDUS - 1u ? "+" : "", b->n[k], b->ticks[k], b->sq[k]), len - o);
 			}
 		}
+	}
+	o += cut(snprintf(buf + o, len - o, "; records slow %" PRIu64 ", kept %" PRIu64 ", rebind %" PRIu64 ", untimed %"
+			  PRIu64 "; dropped slow %" PRIu64 ", kept %" PRIu64 ", rebind %" PRIu64 ", untimed %" PRIu64,
+			  b->recs[PROF_REC_SLOW], b->recs[PROF_REC_KEPT], b->recs[PROF_REC_REBIND],
+			  b->recs[PROF_REC_UNTIMED], b->dropped[PROF_REC_SLOW], b->dropped[PROF_REC_KEPT],
+			  b->dropped[PROF_REC_REBIND], b->dropped[PROF_REC_UNTIMED]), len - o);
+	const char *key = key_name(st);
+	if (key != NULL) {
+		o += cut(snprintf(buf + o, len - o, "; %s by input counted", key), len - o);
+		o += by_input(b->key_said, buf + o, len - o);
+		o += cut(snprintf(buf + o, len - o, ", recorded"), len - o);
+		o += by_input(b->key_recorded, buf + o, len - o);
+		o += cut(snprintf(buf + o, len - o, ", dropped"), len - o);
+		o += by_input(b->key_dropped, buf + o, len - o);
 	}
 	return o;
 }

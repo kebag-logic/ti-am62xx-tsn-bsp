@@ -1326,10 +1326,10 @@ static bool bank_write(const struct loop *l, const struct prof_stats *st, const 
 
 // with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
 // requested (loop_prof.h struct prof_stats). At stop, the bank that this request closes too, once the loop has handed
-// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said. Once that
-// last bank is in the file, the run's end line follows it, "<loop> 10 s end: #N to pass P", N and P that bank's: a
-// copy of the file without it is not a whole run
-static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
+// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said. True when
+// that last bank is in the file, its number and its last pass in end[2]: the run's end line, "<loop> 10 s end: #N to
+// pass P", follows the records of its passes (prof_log)
+static bool bank_log(const struct loop *l, struct prof_stats *st, bool stop, uint64_t end[2])
 {
 	static struct prof_bank b;
 	static char line[BANK_LINE];
@@ -1338,19 +1338,15 @@ static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 	}
 	uint64_t want = prof_bank_request(st);
 	if (!stop) {
-		return;
+		return false;
 	}
 	for (unsigned w = 0;; ++w) {
 		while (prof_bank_take(st, &b)) {
 			bool written = bank_write(l, st, &b, line);
 			if (b.seq >= want) {
-				snprintf(line, sizeof line, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64, l->name, b.seq,
-					 b.pass_end);
-				if (written && !prof_file_line(&S.slow, line)) {
-					say(LOG_WARNING, "%s: not written to %s (%s): the run reads as cut short", line,
-					    S.slow.path, strerror(S.slow.err));
-				}
-				return;
+				end[0] = b.seq;
+				end[1] = b.pass_end;
+				return written;
 			}
 		}
 		if (w == 20u) {
@@ -1362,6 +1358,22 @@ static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 		 l->name, want);
 	say(LOG_WARNING, "%s", line);
 	(void)prof_file_line(&S.slow, line);
+	return false;
+}
+
+// a record of the stats' rings to PROF_FILE whole, as prof_rec_format writes it, then the run's id, its ring and its
+// number there (from 0, one more each: one lost, twice or out of its order shows), and the CRC-32 of the line up to
+// there (#179 R3)
+static bool rec_write(const struct loop *l, const struct prof_stats *st, const struct prof_did_rec *r, unsigned ring,
+		      uint32_t n)
+{
+	char b[PROF_DID_LINE + 128u];
+	size_t o = prof_rec_format(&l->prof, st, l->name, r, b, PROF_DID_LINE);
+	o += (size_t)snprintf(b + o, sizeof b - o, "; run %s; %s rec %" PRIu32, run_id(),
+			      ring == PROF_RING_SLOW ? "slow" : "kept", n);
+	uint32_t c = crc32((const uint8_t *)b, o);
+	o += (size_t)snprintf(b + o, sizeof b - o, "; crc32 %08" PRIx32, c);
+	return prof_file_text(&S.slow, b, o);
 }
 
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
@@ -1388,9 +1400,8 @@ static void prof_log(unsigned i, bool stop)
 	// with stats: the bank first, so that at stop the slow passes of the last are in the stats' ring, with what each
 	// did; the loop thread empties its record's ring itself then (loop_prof.c prof_account_stats)
 	struct prof_stats *st = prof_stats_of(p);
-	if (st != NULL) {
-		bank_log(l, st, stop);
-	}
+	uint64_t end[2];
+	bool ended = st != NULL && bank_log(l, st, stop, end);
 	// the drops after the bank: at stop the loop's last pass may drop its slow record before it hands the bank over
 	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
@@ -1405,15 +1416,28 @@ static void prof_log(unsigned i, bool stop)
 		}
 	}
 	struct prof_did_rec dr;
-	char db[PROF_DID_LINE + 1u];
-	while (st != NULL && prof_take_did(st, &dr)) {
-		size_t n = prof_format(p, l->name, &dr.r, db, PROF_DID_LINE);
-		n = prof_did_format(st, &dr, db, n, PROF_DID_LINE);
-		if (prof_file_text(&S.slow, db, n)) {
-			s.written++;
-		} else {
-			s.lost++;
-			s.file_err = S.slow.err;
+	uint32_t n;
+	for (unsigned ring = PROF_RING_SLOW; st != NULL && ring <= PROF_RING_KEPT; ++ring) {
+		while (prof_take_did(st, ring, &dr, &n)) {
+			if (rec_write(l, st, &dr, ring, n)) {
+				s.written++;
+			} else {
+				s.lost++;
+				s.file_err = S.slow.err;
+			}
+		}
+	}
+	// at stop, the end line once the last bank and every record are in the file: every record of its passes was
+	// in a ring when it was handed over
+	if (ended) {
+		char e[PROF_SAY];
+		snprintf(e, sizeof e, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64, l->name, end[0], end[1]);
+		if (s.file_err != 0) {
+			say(LOG_WARNING, "%s: not written to %s: a record before it was not (%s): the run reads as cut short",
+			    e, S.slow.path, strerror(s.file_err));
+		} else if (!prof_file_line(&S.slow, e)) {
+			say(LOG_WARNING, "%s: not written to %s (%s): the run reads as cut short", e, S.slow.path,
+			    strerror(S.slow.err));
 		}
 	}
 	char line[PROF_SAY];
