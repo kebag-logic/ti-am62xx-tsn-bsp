@@ -1,10 +1,60 @@
 # Offline tests
 
-Every test here runs on a build host. None needs a board or a network.
+**Level: Developer**
 
-One step fetches once: the telemetry launcher's checks need the pinned Go. Without it in the tool cache, they fetch it from go.dev, and say so first.
+Every test here runs on a [build host](host.md). None needs a board or a network, once the inputs are fetched.
 
-To stay offline, run `sh tools/go-toolchain.sh` once while online. A Go on `PATH` is never taken. With `KL_GO_FETCH=0`, a missing Go fails instead: [the Go toolchain](../../host/telemetry/README.md#the-go-toolchain).
+Run the smallest suite that covers your change first. Run the whole branch before a pull request.
+
+```mermaid
+flowchart LR
+    Prep[Prepare once, online] --> Quick[Quick checks: seconds]
+    Quick --> Suite[The suite of the changed part: minutes]
+    Suite --> Branch[Whole branch: local-ci.sh]
+    Branch --> Signed[Signed CI, for a pull request]
+```
+
+*Four tiers. Each one runs the earlier ones' tests again, and more.*
+
+## Prepare once
+
+Three things come from the network. Fetch them while online, from the repository root.
+
+The milan-linux sources, with the generator submodules:
+
+```sh
+(cd milan-linux && tools/fetch-milan-fpga.sh --with-submodules && make)
+```
+
+The flexPTP fork at its pinned commit, beside the BSP:
+
+```sh
+. br2-external/package/flexptp-gptp/flexptp.pin
+git clone "$FLEXPTP_REPO" ../flexptp
+git -C ../flexptp checkout "$FLEXPTP_REV"
+```
+
+The Go toolchain of the telemetry launcher's checks: `sh tools/go-toolchain.sh`. Without it they fetch Go from go.dev, and say so first.
+
+A Go on `PATH` is never taken. With `KL_GO_FETCH=0`, a missing Go fails instead ([the Go toolchain](../../host/telemetry/README.md#the-go-toolchain)).
+
+The kernel suites also need a patched kernel tree: `make kernel` patches `linux/`, or point `PATCHED_KERNEL` at another.
+
+The subshell and `git -C` keep your shell in the repository root, so the next command still finds its paths.
+
+## Quick checks
+
+These take seconds and need nothing fetched.
+
+| You changed | Run |
+|---|---|
+| a page under `docs/` | `python3 tools/check_doc_links.py`, `check_doc_style.py` and `check_doc_placeholders.py`, then `python3 tools/test_doc_checks.py` |
+| a board script | `sh validation/pb2-tsn/selftest.sh --skip-v13` |
+| a commit message or any text | `python3 tools/check_privacy.py --commits origin/main..HEAD` |
+
+The three checkers read the live pages; `test_doc_checks.py` tests the checkers on fixtures only. Run both ([Documentation checks](../testing/documentation.md)).
+
+A pass looks like this: each checker prints `OK` and its document count, `test_doc_checks.py` ends with `OK`, and `selftest.sh` exits 0.
 
 ## The suites
 
@@ -23,23 +73,21 @@ To stay offline, run `sh tools/go-toolchain.sh` once while online. A Go on `PATH
 | Playout | `make -C milan-linux REQUIRE_TSAN=1 check-playout-attach-race` and the other `check-playout-*` targets | the USB playout on a virtual clock, its retry after a failure, its reset's gate at each step of a write, and its handover and gate on real threads under ThreadSanitizer, which must be present | [`local-ci.sh`](../../tools/local-ci.sh) |
 | Playout mutants | `make -C milan-linux check-playout-mutants` | each mutant of the playout's reset fails its own case, or is reported by ThreadSanitizer between the two functions named (`tests/playout-mutants.sh`); the runner first checks it counts its own bad mutants as failed; not in `check` | by hand |
 | Playout instructions | `make -C milan-linux check-playout-asm` | on an ARMv8.3 core the gate's check and quiet loads are LDAR, with no exclusive pair; skipped without `aarch64-linux-gnu-gcc` | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Control and media | `make check` in `milan-linux` | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
-| gPTP | `make -C tests/linux unit` in flexPTP | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#tests) |
-| gPTP conformance | `tests/conformance/run.sh --selftest-only` in flexPTP | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
+| Control and media | `make -C milan-linux check` | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
+| gPTP | `make -C ../flexptp/tests/linux unit` | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#tests) |
+| gPTP conformance | `(cd ../flexptp && tests/conformance/run.sh --selftest-only)` | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
 
 `KERNEL_DIR`, `FLEXPTP_DIR` and `NEWDIR` are in the [placeholders table](../README.md#placeholders); `NEWDIR` must not exist yet, the test creates it.
 
-## Preparing the two external trees
+## Pass markers
 
-| Tree | Steps |
-|---|---|
-| milan-linux | `cd milan-linux && tools/fetch-milan-fpga.sh --with-submodules && make` |
-| flexPTP | clone the fork and check out the pinned commit |
+`tools/local-ci.sh` stops at the first failing step, with that step's output last. It exits 0 only when every step passed.
 
-```sh
-. br2-external/package/flexptp-gptp/flexptp.pin
-git clone "$FLEXPTP_REPO" ../flexptp && cd ../flexptp && git checkout "$FLEXPTP_REV"
-```
+Its receipts go to a new folder that it names first: `Local CI receipts: DIR`. Keep that folder with a test report.
+
+Some fixtures need root. They run through `sudo -n`, which never asks for a password, so they fail on a host without passwordless sudo.
+
+The telemetry launcher's tests fail when the disk of the temporary folder is over 87 % full: the launcher refuses such a disk, and one test then sees that refusal first.
 
 `make check` takes `../flexptp` unless `FLEXPTP_TREE` names another clone. The test applies this tree's patches to the pinned revision itself.
 
@@ -48,10 +96,10 @@ git clone "$FLEXPTP_REPO" ../flexptp && cd ../flexptp && git checkout "$FLEXPTP_
 | Issue | Test | Command |
 |---|---|---|
 | Link restart not admitted | port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` |
-| No ADP at link return | ADP link return | `make check-adp-link-return` in `milan-linux` |
+| No ADP at link return | ADP link return | `make -C milan-linux check-adp-link-return` |
 | Board frames relayed to Ethernet | board addressed | the relay `test_netns.py` above |
 | Rapid reopen stops services | resume burst | `selftest.sh`, line "resume-port under a burst" |
-| Lock kept across a grandmaster change | `test_lock_gm_change` | `make -C tests/linux unit` in flexPTP |
+| Lock kept across a grandmaster change | `test_lock_gm_change` | `make -C ../flexptp/tests/linux unit` |
 
 See [Reproducing the classic issues](classic-issues.md) for the board side.
 
