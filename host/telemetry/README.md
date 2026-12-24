@@ -115,19 +115,26 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 `check.sh` runs with one Go release, pinned in `go.pin`: go.mod's 1.22 at its last patch. Local CI, hosted CI and developers all take it.
 
 ```text
- check.sh --> tools/go-toolchain.sh --> go on PATH, pinned version? --> use it
-                                    --> cache entry, pinned version? --> use it
-                                    --> go.dev archive --> sha256 = go.pin? --> unpack into the cache --> use it
-                                                                       no  --> fail, never skip
+ check.sh --> tools/go-toolchain.sh --> go on PATH, pinned version, with its gofmt? --> its GOROOT/bin
+                                    --> cache entry, pinned version, with its gofmt? --> that bin folder
+                                    --> fetch, said on stderr, under the cache's lock --> go.dev archive
+                                          --> sha256 = go.pin? --> unpack, rename into the cache --> that bin folder
+ no Go, KL_GO_FETCH=0, offline, no archive for the platform, or sha256 mismatch --> fail, never skip
 ```
 
-The cache is `KL_GO_CACHE`. On a CI runner it is `kl-bsp-go` in `RUNNER_TOOL_CACHE`, which outlives each job. Otherwise it is `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
+`check.sh` runs that folder's `go` and `gofmt` by their paths. No other release takes part: every go runs with `GOTOOLCHAIN=local` and without the caller's `GOROOT`.
 
-A host with no Go and no internet fails with a message that names the pin.
+The cache is `KL_GO_CACHE`, else `kl-bsp-go` in `RUNNER_TOOL_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
+
+Hosted runners set `RUNNER_TOOL_CACHE`, and so does a local runner that follows [its guide](../../docs/developer/ci.md#the-runners-tool-cache). A runner without one fetches once per job, into that job's home.
+
+A fetch says so on stderr first. `KL_GO_FETCH=0` forbids it: with no pinned Go on `PATH` or in the cache, the check then fails and names the pin.
+
+To work offline, fill the cache once while online: `sh tools/go-toolchain.sh`. Or put the pinned release on `PATH`.
 
 To move to another Go release, change `GO_VERSION` and both sha256 lines from the go.dev download page. Then run `python3 tools/test_go_toolchain.py`.
 
-Impact: every check fetches the new archive once. A sha256 that does not match go.dev fails every check run.
+Impact: every cache fetches the new archive once. The sha256 is checked on each fetch: one that does not match go.dev fails every check that has to fetch.
 
 ## How Grafana is provisioned
 
