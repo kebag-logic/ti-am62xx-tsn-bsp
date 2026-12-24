@@ -33,10 +33,15 @@ def git(folder, *args):
     return subprocess.run([*GIT, '-C', str(folder), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+# the version tool, the module it reads lists with, and the lists
+VERSION_TOOL = ('tools/version.py', 'tools/bsp_lists.py', 'tools/bsp-lists.toml')
+
+
 def tree(path, version='4.2.0-rc1'):
-    """A committed stand-in BSP with the real version tool."""
+    """A committed stand-in BSP with the real version tool and this BSP's lists."""
     (path / 'tools').mkdir(parents=True)
-    shutil.copy(ROOT / 'tools/version.py', path / 'tools/version.py')
+    for name in VERSION_TOOL:
+        shutil.copy(ROOT / name, path / name)
     (path / 'VERSION').write_text(version + '\n')
     git(path.parent, 'init', '-q', str(path))
     git(path, 'add', '-A')
@@ -116,7 +121,8 @@ class MakeReleaseRefusesTheFixtureTests(unittest.TestCase):
             for name in ('Makefile', 'tools/release.sh', 'tools/release_guard.py', 'buildroot.pin', 'linux.pin'):
                 (bsp / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / name, bsp / name)
-            shutil.copy(ROOT / 'tools/version.py', bsp / 'tools/version.py')
+            for name in VERSION_TOOL:
+                shutil.copy(ROOT / name, bsp / name)
             (bsp / 'VERSION').write_text('4.2.0-rc1\n')
             git(Path(tmp), 'init', '-q', str(bsp))
             git(bsp, 'add', '-A')

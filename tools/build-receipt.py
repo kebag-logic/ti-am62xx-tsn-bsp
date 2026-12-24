@@ -10,9 +10,11 @@ Writes IMAGES/receipt-V.json; docs/build/container.md#the-receipt lists what it 
 Its host and tools are those of the shell it runs in: make release runs it in the shell
 that built the images. It stops when git cannot say what the tree holds.
 
---root names the BSP checkout, by default the one this file is in. The images are the files of IMAGES whose
-names hold V; --artifact names them instead, so an output without V in its name is recorded, and a missing one
-stops the receipt.
+--root names the BSP checkout, by default the one this file is in. The tools whose versions it records, and the
+programs whose paths it records, are that BSP's: the [receipt] table of tools/bsp-lists.toml under the root.
+
+The images are the files of IMAGES whose names hold V; --artifact names them instead, so an output without V in
+its name is recorded, and a missing one stops the receipt.
 """
 
 import argparse
@@ -26,34 +28,10 @@ import subprocess
 import sys
 import time
 
+from bsp_lists import lists
+
 ROOT = Path(__file__).resolve().parents[1]  # the default --root
 VERSION_TOOL = Path(__file__).resolve().with_name("version.py")
-# The tools the release recipe takes from PATH: the kernel's, the slot archive's, the cards'.
-HOST_TOOLS = {
-    "aarch64-linux-gnu-gcc": ["--version"],
-    "aarch64-linux-gnu-ld": ["--version"],
-    "gcc": ["--version"],
-    "make": ["--version"],
-    "python3": ["--version"],
-    "openssl": ["version"],
-    "depmod": ["--version"],
-    "tar": ["--version"],
-    "gzip": ["--version"],
-    "xz": ["--version"],
-    "fakeroot": ["--version"],
-    "mke2fs": ["-V"],
-    "mcopy": ["--version"],
-}
-# The ones it takes from Buildroot's host folder: the bundle's, the boot folder's, the card's.
-BR_HOST_TOOLS = {
-    "rauc": ["--version"],
-    "mksquashfs": ["-version"],
-    "mkimage": ["-V"],
-    "dtc": ["--version"],
-    "genimage": ["--version"],
-}
-# Programs whose paths Buildroot's target packages record (docs/build/reproducible-build.md).
-RECORDED_PROGRAMS = ("rsh", "xauth", "passwd")
 
 
 def checked(*command, cwd):
@@ -75,10 +53,12 @@ def tool_version(path, args):
     return next(iter((done.stdout + done.stderr).strip().splitlines()), "")
 
 
-def tool_versions(br_host):
-    host = {name: tool_version(name, args) for name, args in HOST_TOOLS.items()}
+def tool_versions(br_host, root):
+    """The tools the recipe takes from PATH, and those it takes from Buildroot's host folder."""
+    listed = lists(root, "receipt")
+    host = {name: tool_version(name, args) for name, args in listed["host_tools"].items()}
     buildroot = {name: tool_version(Path(br_host) / "bin" / name, args)
-                 for name, args in BR_HOST_TOOLS.items()}
+                 for name, args in listed["buildroot_tools"].items()}
     return {"host": host, "buildroot": buildroot}
 
 
@@ -178,12 +158,12 @@ def epoch(root):
     return int(value)
 
 
-def host(stamp):
+def host(stamp, root):
     """The host facts that change bytes, and the container that was the host."""
     return {
         "container": os.environ.get("BUILD_CONTAINER"),
         "utc_offset": time.strftime("%z", time.localtime(stamp)),
-        "programs": {name: shutil.which(name) for name in RECORDED_PROGRAMS},
+        "programs": {name: shutil.which(name) for name in lists(root, "receipt")["recorded_programs"]},
     }
 
 
@@ -212,9 +192,9 @@ def receipt(version, images_dir, br_src, br_host, loader_folders, release_output
                                "--ignore-submodules=all", cwd=root).splitlines(),
             "source_date_epoch": stamp,
         },
-        "host": host(stamp),
+        "host": host(stamp, root),
         "inputs": inputs(br_src, loader_folders, root),
-        "tools": tool_versions(br_host),
+        "tools": tool_versions(br_host, root),
         "images": hashes,
         "raucb_payloads": {name: raucb_payload_sha256(Path(images_dir) / name)
                            for name in hashes if name.endswith(".raucb")},

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,9 @@ class VersionTests(unittest.TestCase):
         self.git('config', 'user.name', 'Version fixture')
         self.git('config', 'user.email', 'test@localhost')
         (self.root / 'VERSION').write_text('1.2.3\n')
+        # this BSP's limits and names
+        (self.root / 'tools').mkdir()
+        shutil.copy(Path(__file__).with_name('bsp-lists.toml'), self.root / 'tools')
         self.git('add', '.')
         self.git('commit', '-qm', 'Initial version')
         self.base = self.git('rev-parse', 'HEAD')

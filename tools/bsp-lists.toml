@@ -1,0 +1,87 @@
+# This BSP's lists for the shared host tools (docs/developer/shared-tools.md).
+# The tools name no product: each reads its table here, under the BSP root it
+# is given. Another BSP keeps its own file at the same place.
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+[version]
+# From 4.0.0 the USB bcdDevice packs MAJOR, MINOR and PATCH as 0xAMPP
+# (usb-bcd-device, docs/versioning.md): VERSION must fit it.
+fits = { from = "4.0.0", major = 9, minor = 9, patch = 99, field = "bcdDevice 0xAMPP" }
+# One bundle for both boards; a factory card per board, also compressed (the
+# SK-AM62B-P1's: build-tdm8-uac2-sk.sh sdcard). {version} stands for VERSION.
+artifacts = [
+    "bosphorus-{version}.raucb",
+    "sdcard-{version}.img",
+    "sdcard-{version}.img.xz",
+    "sdcard-sk-am62b-p1-{version}.img",
+    "sdcard-sk-am62b-p1-{version}.img.xz",
+]
+
+# Each file that uses the version, and the text that shows it reads VERSION
+# through the tool rather than a copy of the number.
+[version.consumers]
+"build-tdm8-uac2-pb2.sh" = ['tools/version.py" version', 'tools/version.py" build-id']
+"build-tdm8-uac2-sk.sh" = ['tools/version.py" version', 'tools/version.py" build-id']
+"br2-external/board/bb-pocketbeagle2/post-build.sh" = ['tools/version.py" stamp']
+"res/sdcard/build-sdcard.py" = ['"VERSION").read_text()']
+# the AEM ENTITY's firmware_version (IEEE 1722.1-2021 7.2.1)
+"milan-linux/scripts/milan-bridge.sh" = ["/etc/bsp-version"]
+
+[release]
+# The release's inputs: the Makefile passes these on, when set.
+inputs = [
+    "LOADERS", "SK_LOADERS", "RAUC_KEY", "BR_SRC", "BR2_DL_DIR", "BR_JOBS",
+    "KL_RELEASE_ROOT", "TZ", "HOME", "BUILD_CONTAINER",
+]
+# The Buildroot tools the bundle, the boot folder and the cards run.
+packaging_tools = ["rauc", "mksquashfs", "unsquashfs", "mkimage", "dtc", "genimage"]
+
+# Ignored files a checkout may hold: Python's byte code, and Buildroot's
+# download cache (each archive the release downloads has a .hash file:
+# tools/test_package_hashes.py).
+[release.ignored]
+bsp = ["__pycache__"]
+buildroot = ["__pycache__", "dl"]
+
+[receipt]
+# Programs whose paths Buildroot's target packages record
+# (docs/build/reproducible-build.md).
+recorded_programs = ["rsh", "xauth", "passwd"]
+
+# The tools the release recipe takes from PATH, each with its version option:
+# the kernel's, the slot archive's, the cards'.
+[receipt.host_tools]
+aarch64-linux-gnu-gcc = ["--version"]
+aarch64-linux-gnu-ld = ["--version"]
+gcc = ["--version"]
+make = ["--version"]
+python3 = ["--version"]
+openssl = ["version"]
+depmod = ["--version"]
+tar = ["--version"]
+gzip = ["--version"]
+xz = ["--version"]
+fakeroot = ["--version"]
+mke2fs = ["-V"]
+mcopy = ["--version"]
+
+# The ones it takes from Buildroot's host folder: the bundle's, the boot
+# folder's, the card's.
+[receipt.buildroot_tools]
+rauc = ["--version"]
+mksquashfs = ["-version"]
+mkimage = ["-V"]
+dtc = ["--version"]
+genimage = ["--version"]
+
+[docs]
+# Uppercase words commands take literally, not values of the reader's setup.
+literals = [
+    "PB2", "MYIR",                                        # ./build.sh board names
+    "TDM8", "S32_LE",                                     # the ALSA card and sample format
+    "NAME", "SIZE", "MODEL", "TRAN",                      # lsblk columns
+    "MCASP1_FET_EN", "MCASP1_BUF_BT_EN", "MCASP1_FET_SEL",  # the SK's GPIO line names
+    "VERSION", "HEAD",                                    # the file, the git ref
+]

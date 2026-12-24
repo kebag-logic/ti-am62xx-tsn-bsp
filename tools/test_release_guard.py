@@ -23,7 +23,10 @@ import release_guard  # noqa: E402
 
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
-COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py')
+COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
+          'tools/bsp_lists.py', 'tools/bsp-lists.toml')
+# the release's inputs, as this BSP lists them
+INPUTS = release_guard.lists(ROOT, 'release')['inputs']
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -179,7 +182,7 @@ class ReleaseTests(unittest.TestCase):
                 'PATH': f'{evil}:{os.environ["PATH"]}'}
         run, steps = self.release(env=caller_env(**junk))
         self.assertEqual(steps, CLEAN, run.stderr)
-        allowed = set(release_guard.FIXED) | set(release_guard.INPUTS) | set(release_guard.SHELL) | STEP_EXTRA
+        allowed = set(release_guard.FIXED) | set(INPUTS) | set(release_guard.SHELL) | STEP_EXTRA
         for step in ('config', 'buildroot', 'bundle'):
             self.assertLessEqual(self.seen(step), allowed | (BUILDROOT_EXTRA if step == 'buildroot' else set()), step)
             if 'MAKEOVERRIDES' in self.seen(step):
@@ -345,7 +348,7 @@ class SameValues(unittest.TestCase):
 
     def test_the_makefile_passes_the_inputs(self):
         text = (ROOT / 'Makefile').read_text()
-        for name in release_guard.INPUTS:
+        for name in INPUTS:
             self.assertIn(name, text)
 
     def test_the_kernel_pin_names_the_scripts_tag(self):

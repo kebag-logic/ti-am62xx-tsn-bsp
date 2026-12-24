@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -26,10 +27,17 @@ def files(root, *names):
         path.touch()
 
 
+def lists(folder):
+    """This BSP's tool lists, in a stand-in BSP."""
+    (Path(folder) / "tools").mkdir(exist_ok=True)
+    shutil.copy(ROOT / "tools" / "bsp-lists.toml", Path(folder) / "tools")
+
+
 def repository(folder):
     subprocess.run([*GIT, "init", "-q", folder], check=True)
     (Path(folder) / "tracked").write_text("x\n")
-    subprocess.run([*GIT, "-C", folder, "add", "tracked"], check=True)
+    lists(folder)
+    subprocess.run([*GIT, "-C", folder, "add", "tracked", "tools"], check=True)
     subprocess.run([*GIT, "-C", folder, "commit", "-qm", "c"], check=True)
 
 
@@ -94,6 +102,7 @@ class ReceiptTests(unittest.TestCase):
 
     def test_a_tree_without_git_stops_the_receipt(self):
         files(self.dir, "images/x-1.img")
+        lists(self.dir)
         with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1"}), self.assertRaises(SystemExit):
             receipt.receipt("1", self.dir / "images", self.dir, self.dir, [], root=self.dir)
 

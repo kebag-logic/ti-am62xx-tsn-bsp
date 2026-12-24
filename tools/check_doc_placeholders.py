@@ -5,7 +5,8 @@
 docs/README.md says that uppercase names in commands stand for values of the reader's own setup, and lists each
 one. This gate keeps that promise in both directions:
 - every bare uppercase word in a shell code block (info string sh, bash or shell) is a listed placeholder, a part
-  of one (USER1 in USER1@HOST1), or one of the LITERALS below that commands take as they are;
+  of one (USER1 in USER1@HOST1), or a word commands take as they are: the BSP's literals, the [docs] table of
+  tools/bsp-lists.toml under the root;
 - every listed placeholder appears, as a whole word, in the code of some other document.
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt
@@ -23,19 +24,12 @@ spans and blocks of any other language.
 import re
 import sys
 
+from bsp_lists import lists
 from doc_common import NOT_UTF8, PARSER_VERSION, ROOT, documents, inline_children, parse, read_markdown, root_argument
 
 TABLE = "docs/README.md"
 TABLE_HEADING = "## Placeholders"
 SHELL = {"sh", "bash", "shell"}
-# Uppercase words commands take literally, not values of the reader's setup.
-LITERALS = {
-    "PB2", "MYIR",                                         # ./build.sh board names
-    "TDM8", "S32_LE",                                      # the ALSA card and sample format
-    "NAME", "SIZE", "MODEL", "TRAN",                       # lsblk columns
-    "MCASP1_FET_EN", "MCASP1_BUF_BT_EN", "MCASP1_FET_SEL",  # the SK's GPIO line names
-    "VERSION", "HEAD",                                     # the file, the git ref
-}
 BARE = re.compile(r"(?<![\w${./-])([A-Z][A-Z0-9_]{2,})(?![\w=}])")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 URL = re.compile(r"\w+://\S*")
@@ -117,7 +111,7 @@ def main(root=ROOT):
         print(f"{TABLE}:1: no '{TABLE_HEADING}' heading")
         print("documentation placeholders: FAIL (no table)")
         return 1
-    allowed = known | LITERALS | {word for name in known for word in BARE.findall(name)}
+    allowed = known | set(lists(root, "docs")["literals"]) | {word for name in known for word in BARE.findall(name)}
     failures, used = 0, set()
     paths = documents(root)
     for path in paths:

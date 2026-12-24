@@ -12,7 +12,9 @@
   tools BR_OUT            before the bundle: each Buildroot tool packaging runs is the one found first, in
                           BR_OUT/host/bin, and is a file of BR_OUT's once its links are followed.
 
-Each command reads one BSP: --root DIR before the command, by default the BSP this file is in.
+Each command reads one BSP: --root DIR before the command, by default the BSP this file is in. Its inputs, the
+ignored files a checkout may hold and the packaging tools are its own: the [release] table of
+tools/bsp-lists.toml under that root.
 
 Any failure stops the release.
 """
@@ -25,19 +27,14 @@ import shutil
 import subprocess
 import sys
 
+from bsp_lists import lists
+
 ROOT = Path(__file__).resolve().parents[1]  # the default --root
 # tools/release.sh sets these; a test holds the two files to the same values.
 PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin'
 FIXED = {'PATH': PATH, 'LANG': 'C', 'CCACHE_DISABLE': '1'}
-# The release's inputs (the Makefile passes these on, when set), and what bash adds.
-INPUTS = ('LOADERS', 'SK_LOADERS', 'RAUC_KEY', 'BR_SRC', 'BR2_DL_DIR', 'BR_JOBS', 'KL_RELEASE_ROOT', 'TZ',
-          'HOME', 'BUILD_CONTAINER')
+# What bash adds to the release's inputs.
 SHELL = ('PWD', 'OLDPWD', 'SHLVL', '_')
-# Ignored files a checkout may hold: Python's byte code, and Buildroot's download cache (each archive the release
-# downloads has a .hash file: tools/test_package_hashes.py).
-ALLOWED = {'bsp': ('__pycache__',), 'buildroot': ('__pycache__', 'dl')}
-# The Buildroot tools the bundle, the boot folder and the cards run.
-PACKAGING_TOOLS = ('rauc', 'mksquashfs', 'unsquashfs', 'mkimage', 'dtc', 'genimage')
 
 
 class Refused(Exception):
@@ -58,9 +55,9 @@ def git(folder, *args):
     return run.stdout
 
 
-def env():
+def env(root=ROOT):
     problems = [f'{k}={os.environ.get(k)!r}, not {v!r}' for k, v in FIXED.items() if os.environ.get(k) != v]
-    extra = set(os.environ) - set(FIXED) - set(INPUTS) - set(SHELL)
+    extra = set(os.environ) - set(FIXED) - set(lists(root, 'release')['inputs']) - set(SHELL)
     # Python itself sets LC_CTYPE under LANG=C (PEP 538), in its own environment only
     if os.environ.get('LC_CTYPE') in ('C.UTF-8', 'C.utf8', 'UTF-8'):
         extra.discard('LC_CTYPE')
@@ -79,12 +76,12 @@ def is_top(folder):
     return run.returncode == 0 and Path(run.stdout.strip()) == folder
 
 
-def status(name, folder):
-    """git status of everything, ignored files included, less what ALLOWED lets a checkout hold."""
+def status(name, folder, root):
+    """git status of everything, ignored files included, less the ignored files the BSP lets a checkout hold."""
     # fileMode: a checkout may be set to ignore a changed executable bit, which the image would carry
     lines = git(folder, '-c', 'core.fileMode=true', 'status', '--porcelain', '--ignored', '--untracked-files=all',
                 '--ignore-submodules=all').splitlines()
-    allowed = ALLOWED.get(name, ())
+    allowed = lists(root, 'release').get('ignored', {}).get(name, ())
     kept = [line for line in lines
             if not (line.startswith('!! ') and set(Path(line[3:]).parts) & set(allowed))]
     if kept:
@@ -116,13 +113,13 @@ def pristine(br_src, release_root, root=ROOT):
         if release_root == folder or folder in release_root.parents:
             raise Refused(f'KL_RELEASE_ROOT {release_root} is inside {name} {folder}')
     state = {'bsp': {'path': str(bsp), 'head': git(bsp, 'rev-parse', 'HEAD').strip(),
-                     'status': status('bsp', bsp), 'index': index(bsp)}}
+                     'status': status('bsp', bsp, root), 'index': index(bsp)}}
     if not is_top(br_src):
         raise Refused(f'BR_SRC {br_src} is not the top of a git checkout')
     head, want = git(br_src, 'rev-parse', 'HEAD').strip(), pin('buildroot.pin', 'BUILDROOT_REV', root)
     if head != want:
         raise Refused(f'BR_SRC {br_src} is at {head}, not at buildroot.pin {want}')
-    state['buildroot'] = {'path': str(br_src), 'head': head, 'status': status('buildroot', br_src),
+    state['buildroot'] = {'path': str(br_src), 'head': head, 'status': status('buildroot', br_src, root),
                           'index': index(br_src)}
     linux = bsp / 'linux'
     if not linux.exists() or not any(linux.iterdir()):
@@ -131,7 +128,7 @@ def pristine(br_src, release_root, root=ROOT):
     elif is_top(linux):
         kernel(root, linux)
         state['kernel'] = {'path': str(linux), 'head': git(linux, 'rev-parse', 'HEAD').strip(),
-                           'status': status('kernel', linux), 'index': index(linux)}
+                           'status': status('kernel', linux, root), 'index': index(linux)}
     else:
         raise Refused(f'{linux} is neither empty nor a git clone')
     return state
@@ -144,11 +141,11 @@ def kernel(root=ROOT, linux=None):
         raise Refused(f'{linux} is at {head}, not at linux.pin {want}')
 
 
-def tools(br_out):
+def tools(br_out, root=ROOT):
     out = Path(br_out).resolve()
     bindir = out / 'host' / 'bin'
     problems = []
-    for name in PACKAGING_TOOLS:
+    for name in lists(root, 'release')['packaging_tools']:
         found = shutil.which(name, path=f'{bindir}:{PATH}')
         if not found or Path(found).parent != bindir:
             problems.append(f'{name} ({found or "not found"})')
@@ -159,18 +156,17 @@ def tools(br_out):
 
 
 def main(argv):
-    # (function, its arguments, whether it reads the BSP)
-    commands = {'env': (env, 0, False), 'pristine': (pristine, 2, True), 'kernel': (kernel, 0, True),
-                'tools': (tools, 1, False)}
+    # (function, its arguments); each reads the BSP's lists, or its checkout
+    commands = {'env': (env, 0), 'pristine': (pristine, 2), 'kernel': (kernel, 0), 'tools': (tools, 1)}
     root = ROOT
     if argv[1:2] == ['--root'] and len(argv) > 2:
         root, argv = Path(argv[2]).resolve(), argv[:1] + argv[3:]
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2
-    function, _, reads_bsp = commands[argv[1]]
+    function = commands[argv[1]][0]
     try:
-        result = function(*argv[2:], root) if reads_bsp else function(*argv[2:])
+        result = function(*argv[2:], root)
     except Refused as e:
         print(f'make release: {e}', file=sys.stderr)
         return 1

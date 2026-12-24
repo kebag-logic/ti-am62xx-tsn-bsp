@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Read the release version, stamp an assembled target, check an artifact's name, or check a branch.
 
-Every action reads one BSP: --root DIR, by default the BSP this file is in. The USB revision limits, the
-artifact names and the consumer table below are this BSP's.
+Every action reads one BSP: --root DIR, by default the BSP this file is in. Its limits, artifact names and
+version consumers are its own: the [version] table of tools/bsp-lists.toml under that root.
 """
 import argparse
 from pathlib import Path
 import re
 import subprocess
+
+from bsp_lists import lists
 
 ROOT = Path(__file__).resolve().parents[1]  # the default --root
 # MAJOR.MINOR.PATCH, optionally a release candidate -rcN (4.0.2-rc0 comes before 4.0.2, after 4.0.1)
@@ -24,11 +26,18 @@ def version(root=ROOT):
     value = (root / "VERSION").read_text()
     if not SEMVER.fullmatch(value):
         raise ValueError("VERSION must contain MAJOR.MINOR.PATCH[-rcN] without leading zeros")
-    major, minor, patch = key(value)[:3]
-    # From 4.0.0 the USB bcdDevice packs MAJOR, MINOR and PATCH as 0xAMPP (usb-bcd-device, docs/versioning.md)
-    if major >= 4 and (major > 9 or minor > 9 or patch > 99):
-        raise ValueError("From 4.0.0 VERSION must fit bcdDevice 0xAMPP: MAJOR <= 9, MINOR <= 9, PATCH <= 99")
+    fits(value, lists(root, 'version').get('fits'))
     return value.strip()
+
+
+def fits(value, rule):
+    """From the version RULE names on, VERSION fits the field the BSP packs it into (a USB revision, say)."""
+    if not rule or key(value)[:3] < key(rule['from'])[:3]:
+        return
+    major, minor, patch = key(value)[:3]
+    if major > rule['major'] or minor > rule['minor'] or patch > rule['patch']:
+        raise ValueError(f"From {rule['from']} VERSION must fit {rule['field']}: MAJOR <= {rule['major']}, "
+                         f"MINOR <= {rule['minor']}, PATCH <= {rule['patch']}")
 
 
 def git(*args, root=ROOT):
@@ -60,11 +69,9 @@ def stamp(target, root=ROOT):
     path.write_text("\n".join(lines) + "\n")
 
 
-def artifact_name(artifact, current):
-    """One bundle for both boards; a factory card per board (the SK-AM62B-P1's: build-tdm8-uac2-sk.sh sdcard)."""
-    names = [f'bosphorus-{current}.raucb']
-    for board in ('', 'sk-am62b-p1-'):
-        names += [f'sdcard-{board}{current}.img', f'sdcard-{board}{current}.img.xz']
+def artifact_name(artifact, current, root=ROOT):
+    """The artifact's file name is one the BSP lists, for this version."""
+    names = [pattern.format(version=current) for pattern in lists(root, 'version')['artifacts']]
     if Path(artifact).name not in names:
         raise ValueError("Artifact filename disagrees with VERSION")
 
@@ -74,7 +81,7 @@ def artifact(path, root=ROOT):
     its own commit, so a main that moved on changes nothing. The branch comparison is the pull request's
     CI (check --base)."""
     current = version(root)
-    artifact_name(path, current)
+    artifact_name(path, current, root)
     return current
 
 
@@ -109,16 +116,8 @@ def check(base, root=ROOT, target=None, manifest=None, artifact=None):
         if config['update']['version'] != build_id(root):
             raise ValueError("Bundle manifest disagrees with VERSION")
     if artifact:
-        artifact_name(artifact, current)
-    consumers = {
-        'build-tdm8-uac2-pb2.sh': ['tools/version.py" version', 'tools/version.py" build-id'],
-        'build-tdm8-uac2-sk.sh': ['tools/version.py" version', 'tools/version.py" build-id'],
-        'br2-external/board/bb-pocketbeagle2/post-build.sh': ['tools/version.py" stamp'],
-        'res/sdcard/build-sdcard.py': ['"VERSION").read_text()'],
-        # the AEM ENTITY's firmware_version (IEEE 1722.1-2021 7.2.1)
-        'milan-linux/scripts/milan-bridge.sh': ['/etc/bsp-version'],
-    }
-    for name, required in consumers.items():
+        artifact_name(artifact, current, root)
+    for name, required in lists(root, 'version').get('consumers', {}).items():
         path = root / name
         if path.exists() and any(token not in path.read_text() for token in required):
             raise ValueError(f"Version consumer bypasses VERSION: {name}")

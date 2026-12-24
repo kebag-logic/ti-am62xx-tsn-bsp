@@ -26,6 +26,7 @@ from check_doc_links import anchors, check
 from check_doc_style import analyze
 from doc_common import documents
 
+TOOLS = Path(__file__).resolve().parent
 THIRTY = " ".join(["word"] * 30)
 
 
@@ -482,6 +483,9 @@ class PlaceholderChecks(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "docs").mkdir()
         (self.root / "docs" / "README.md").write_text(self.TABLE)
+        # the BSP's literals: MYIR and PB2 among them
+        (self.root / "tools").mkdir()
+        shutil.copy(TOOLS / "bsp-lists.toml", self.root / "tools")
 
     def run_guide(self, text, uses=USES):
         (self.root / "docs" / "guide.md").write_text(text + uses)
