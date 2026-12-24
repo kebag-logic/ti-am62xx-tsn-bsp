@@ -40,7 +40,7 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 | a FAT file system | every name, every file | `mdir`, `mcopy` |
 | an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
 | a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
-| tar, zip | every member; after a tar's end, zeros only; before a zip's first member, read as a file | Python |
+| tar, zip | every member; after a tar's end, zeros only; before a zip's first member, and each zip comment, read as a file | Python |
 | gzip, xz, lzma, bzip2, zstd | every stream or frame, decoded, to the file's last byte | Python, `zstd` |
 | a format of none of these signatures | its bytes, for each program's build strings | Python |
 
@@ -48,7 +48,7 @@ Every name is checked, in any case. Files of 256 kB or more are searched for bui
 
 A container's raw bytes are searched too, from 256 kB. That covers data before, between or after its members.
 
-Bytes of a zip that no member, directory or end record covers are searched that way only.
+Every byte of a zip after its prefix must be a record's: a member's header, data and descriptor, the directory, the end records. Any other byte is a finding.
 
 **Fail closed.** Each of these is a finding, with its path:
 
@@ -58,11 +58,16 @@ Bytes of a zip that no member, directory or end record covers are searched that 
 - a format whose signature the check knows but does not read: lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition;
 - an lzma stream with settings the reader cannot decode, or a dictionary over 1.6 GiB;
 - a sparse tar member whose map goes past the member's size;
+- bytes of a zip that no record holds: between its members, before its directory, or after its end record;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
 
 A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
 
-lzma has no signature. A header any encoder writes is lzma. Any other header is lzma when its first bytes decode to something other than zeros, as `lzmadec` would decode them.
+lzma has no signature. A header any encoder writes is lzma. Any other header is lzma when its first bytes decode, as `lzmadec` would decode them.
+
+A trial decode ends at the first byte other than zero. The trial counts as bytes read.
+
+A start that decodes to zeros only is lzma when non-zero bytes go on past it, or past 64 MiB of zeros. A zero-filled file stays ordinary.
 
 The bounds are counted while reading: each name as its listing arrives, before any directory is loaded. A sparse tar member's holes count as bytes read.
 
