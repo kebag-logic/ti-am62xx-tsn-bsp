@@ -190,6 +190,18 @@ class CurrentValueTest(unittest.TestCase):
         self.assertIn("a current value from a range query", findings(dashboard))
 
 
+class StackTest(unittest.TestCase):
+    def test_a_stack_is_one_boards(self):
+        # two boards at 40 % each once drew 80 % on a one-CPU stack
+        dashboard = copy.deepcopy(TEMPLATE)
+        panel = dashboard["panels"][0]
+        panel.setdefault("fieldConfig", {}).setdefault("defaults", {}).setdefault("custom", {})["stacking"] = {
+            "mode": "normal", "group": "A"}
+        self.assertIn("stacks its series without a panel per board", findings(dashboard))
+        panel["repeat"] = "board"
+        self.assertEqual(findings(dashboard), "")
+
+
 class BudgetTest(unittest.TestCase):
     def test_the_cpu_line_is_the_exporters_budget(self):
         # the red line of Exporter CPU is the budget the exporter enforces, TM_CPU_NS_PER_S of each second

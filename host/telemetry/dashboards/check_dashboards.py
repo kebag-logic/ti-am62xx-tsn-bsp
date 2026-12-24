@@ -12,7 +12,7 @@ Each file must have:
     every selector read whole, each of its labels one its family carries on that page or the scrape adds,
     each label a query groups by or a legend names one of its families carries;
   - nothing that turns a missing family into zero; no rate window shorter than four scrapes; a stat, gauge or bar
-    gauge read by instant queries only;
+    gauge read by instant queries only; a stacked panel repeated per board;
   - no address, MAC or host path; links to dashboards that exist; panels inside the 24-column grid,
     none on top of another.
 
@@ -325,6 +325,9 @@ def check_panel(name, panel, families):
         for label in sorted(set(LEGEND_LABEL.findall(target.get("legendFormat", ""))) - labels):
             if labels:
                 findings.append(f"{where} {target.get('refId')}: its legend names {label}, which its series lack")
+    stacking = panel.get("fieldConfig", {}).get("defaults", {}).get("custom", {}).get("stacking", {})
+    if stacking.get("mode") in ("normal", "percent") and panel.get("repeat") != "board":
+        findings.append(f"{where}: stacks its series without a panel per board, so two boards add up")
     if panel.get("type") in CURRENT_VALUE and any(t.get("instant") is not True or t.get("range") is not False
                                                   for t in targets):
         findings.append(f"{where}: a current value from a range query, which keeps a gone board's last reading")

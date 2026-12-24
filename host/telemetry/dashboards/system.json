@@ -57,8 +57,8 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "CPU 0 by mode",
-      "description": "CPU 0's busy time by mode, stacked. It runs the system, the logins, best-effort network work and the exporter. The orange line is 70 %.",
+      "title": "CPU 0 by mode, $board",
+      "description": "CPU 0's busy time by mode, stacked, one panel per board: the stack is one CPU. It runs the system, the logins, best-effort network work and the exporter. The orange line is 70 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -117,15 +117,17 @@
             "uid": "milan-prometheus"
           },
           "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
-          "legendFormat": "{{board}} {{mode}}"
+          "legendFormat": "{{mode}}"
         }
-      ]
+      ],
+      "repeat": "board",
+      "repeatDirection": "v"
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "CPU 1 by mode",
-      "description": "CPU 1's busy time by mode, stacked. It runs the USB playout and the USB controller's interrupt threads. The orange line is 70 %.",
+      "title": "CPU 1 by mode, $board",
+      "description": "CPU 1's busy time by mode, stacked, one panel per board: the stack is one CPU. It runs the USB playout and the USB controller's interrupt threads. The orange line is 70 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -184,9 +186,11 @@
             "uid": "milan-prometheus"
           },
           "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
-          "legendFormat": "{{board}} {{mode}}"
+          "legendFormat": "{{mode}}"
         }
-      ]
+      ],
+      "repeat": "board",
+      "repeatDirection": "v"
     },
     {
       "id": 7,
