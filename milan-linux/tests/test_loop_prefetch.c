@@ -10,7 +10,8 @@
 //   - xsk_rx_lines: the RX ring's next descriptors and the fill ring's, and only the frames its producer handed
 //     over: none past it (the DMA rule);
 //   - audio_ring_lines: nothing before audio_ring_on(), then the next read's window from the tail, at the wrap;
-//   - playout_lines: the rows of the next frames, at the wrap, nothing while the writer is not placed.
+//   - playout_lines: the rows of the next frames, at the wrap, nothing while the writer is not placed;
+//     playout_position_lines: its position and done.
 // It includes xsk.c to reach its struct xsk, as test_xsk does.
 
 #include "../src/xsk.c"
@@ -273,10 +274,12 @@ static void playout_rows(void)
 	atomic_store(&p.running, true);
 	playout_lines(&p, 1, 62, 6, &s);
 	const size_t rec = sizeof commits[0];
-	CHECK(s.n == 6 && has(&s, &p.next, sizeof p.next, false) && has(&s, &p.done, sizeof p.done, false) &&
-	      has(&s, ring + 62 * 8, 2 * 32, true) && has(&s, ring, 4 * 32, true) &&
+	CHECK(s.n == 4 && has(&s, ring + 62 * 8, 2 * 32, true) && has(&s, ring, 4 * 32, true) &&
 	      has(&s, commits + 64 + 62, 2 * rec, true) && has(&s, commits + 64, 4 * rec, true),
 	      "rows 62, 63, then 0..3, and input 1's records of them, to write");
+	playout_position_lines(&p, &s);
+	CHECK(s.n == 6 && has(&s, &p.next, sizeof p.next, false) && has(&s, &p.done, sizeof p.done, false),
+	      "and the writer's position and done, to read");
 	pf_reset(&s);
 	playout_lines(&p, 1, -2, 6, &s);
 	CHECK(has(&s, ring + 62 * 8, 2 * 32, true) && has(&s, commits + 64 + 62, 2 * rec, true), "frame -2 is row 62");

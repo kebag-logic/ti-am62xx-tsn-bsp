@@ -92,13 +92,20 @@ static int64_t take_until(struct playout *p, int64_t now)
 	return d > now - hold ? d : now - hold;
 }
 
-void playout_lines(const struct playout *p, unsigned row, int64_t f, unsigned frames, struct pf_set *s)
+void playout_position_lines(const struct playout *p, struct pf_set *s)
 {
 	if (p == NULL || !atomic_load_explicit(&p->running, memory_order_relaxed) || p->ring == NULL) {
 		return;
 	}
 	pf_add(s, &p->next, sizeof p->next, false);
 	pf_add(s, &p->done, sizeof p->done, false);
+}
+
+void playout_lines(const struct playout *p, unsigned row, int64_t f, unsigned frames, struct pf_set *s)
+{
+	if (p == NULL || !atomic_load_explicit(&p->running, memory_order_relaxed) || p->ring == NULL) {
+		return;
+	}
 	pf_ring(s, p->ring, sizeof(int32_t) * p->cfg.channels, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);
 	pf_ring(s, p->commits + (size_t)(row < PLAYOUT_ROWS ? row : PLAYOUT_ROW_UNTAGGED) * p->ring_frames,
 		sizeof *p->commits, p->ring_frames - 1u, (uint32_t)(uint64_t)f, frames, true);

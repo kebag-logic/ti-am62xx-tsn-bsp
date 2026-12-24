@@ -287,9 +287,10 @@ long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct 
 void playout_diag_bind(struct playout *p, unsigned path);
 struct pf_set;
 // The listener, the prefetch (loop_prefetch.h): the ring's rows of frames [f, f + frames) and input row's
-// records of them, which its next writes fill, and the writer's position and done, which it reads. Nothing
-// while the writer is not placed (not running).
+// records of them, which its next writes fill; once a tick for all inputs, the writer's position and done,
+// which each write reads. Nothing while the writer is not placed (not running).
 void playout_lines(const struct playout *p, unsigned row, int64_t f, unsigned frames, struct pf_set *s);
+void playout_position_lines(const struct playout *p, struct pf_set *s);
 long playout_write_path(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
 			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames);
 long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,

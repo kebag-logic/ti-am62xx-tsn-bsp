@@ -1038,6 +1038,7 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 {
 	const struct listener_cfg *c = &ls->cfg;
 	xsk_rx_lines(xs, c->n_streams + 1u, PF_RX_HEAD, ps);
+	bool out = false, jack = false;
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		const struct input *in = &st->in[i];
 		if (in->state == L_NONE) {
@@ -1046,10 +1047,19 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		pf_add(ps, in, sizeof *in, true);
 		if (in->state == L_RUNNING) {
 			playout_lines(c->out, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			out = true;
 			if (c->jack != NULL && in->n_jack > 0u) {
 				playout_lines(c->jack, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+				jack = true;
 			}
 		}
+	}
+	// next and done, once for each playout the inputs write
+	if (out) {
+		playout_position_lines(c->out, ps);
+	}
+	if (jack) {
+		playout_position_lines(c->jack, ps);
 	}
 	if (c->crf != NULL) {
 		crf_rx_lines(c->crf, ps);
