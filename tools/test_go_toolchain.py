@@ -28,28 +28,25 @@ CHECK = ROOT / 'host/telemetry/check.sh'
 VERSION = '9.9.9'
 
 
-def go_script(version, switches_to=None):
-    """A stand-in go, as Go's own behaves: 'env GOVERSION' prints version, or switches_to unless GOTOOLCHAIN is
-    local; 'env GOROOT' prints GOROOT when set, else the folder above its own bin, links followed, as Go's does;
-    'env CGO_ENABLED' prints 0. Each call
-    is logged to GO_LOG, when set, with the go's own path."""
-    reported = (f'if [ "${{GOTOOLCHAIN:-auto}}" != local ]; then echo go{switches_to}; else echo go{version}; fi'
-                if switches_to else f'echo go{version}')
+def go_script(version):
+    """A stand-in go, as Go's own behaves: 'env GOVERSION' prints version, 'env CGO_ENABLED' 0. Each call is logged
+    to GO_LOG, when the caller's environment still holds it, with the go's own path and the GOROOT whose compiler
+    it would take: GOROOT, else one saved by go env -w unless GOENV=off, else the folder above its own bin."""
     return ('#!/bin/sh\n'
-            '[ -z "${GO_LOG:-}" ] || echo "$0 GOTOOLCHAIN=${GOTOOLCHAIN:-} GOROOT=${GOROOT:-} GOENV=${GOENV:-} $*" >> "$GO_LOG"\n'
-            # go env -w writes GOROOT to the env file, which every later go reads unless GOENV=off
             'saved=$( [ "${GOENV:-}" = off ] || sed -n "s/^GOROOT=//p" "${XDG_CONFIG_HOME:-$HOME/.config}/go/env" 2>/dev/null)\n'
+            'own=$(cd "$(dirname "$0")/.." && pwd)\n'
+            '[ -z "${GO_LOG:-}" ] || echo "$0 compiler=${GOROOT:-${saved:-$own}} GOTOOLCHAIN=${GOTOOLCHAIN:-}'
+            ' GOENV=${GOENV:-} GOFLAGS=${GOFLAGS:-} GOOS=${GOOS:-} CGO_CFLAGS=${CGO_CFLAGS:-} $*" >> "$GO_LOG"\n'
             'case "$1 ${2:-}" in\n'
-            f'"env GOVERSION") {reported} ;;\n'
-            '"env GOROOT") if [ -n "${GOROOT:-$saved}" ]; then echo "${GOROOT:-$saved}"; '
-            'else cd "$(dirname "$(readlink -f "$0")")/.." && pwd; fi ;;\n'
+            f'"env GOVERSION") echo go{version} ;;\n'
             '"env CGO_ENABLED") echo 0 ;;\n'
             'esac\n')
 
 
-# A stand-in curl's first lines: OUT is what -o names, URL the last argument, whatever options come first.
+# A stand-in curl's first lines: OUT is what -o names, URL the last argument, whatever options come first. With
+# STALL set, its transfer never ends.
 CURL = ('#!/bin/sh\nfor a; do url=$a; done\nwhile [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done\n'
-        'echo "$url" >> "$CURL_LOG"\n')
+        'echo "$url" >> "$CURL_LOG"\n[ -z "${STALL:-}" ] || exec sleep 60\n')
 GOFMT = '#!/bin/sh\n[ -z "${GO_LOG:-}" ] || echo "$0 $*" >> "$GO_LOG"\n'
 
 
@@ -73,7 +70,7 @@ class GoToolchainTest(unittest.TestCase):
         self.pin(hashlib.sha256(self.archive.read_bytes()).hexdigest())
         self.bin = self.tmp / 'bin'
         self.bin.mkdir()
-        # curl -fsSL --retry 3 -o OUT URL: copies the stand-in archive, logs the URL; offline when told so
+        # curl ... -o OUT URL: copies the stand-in archive, logs the URL; offline when told so
         self.tool('curl', CURL + '[ -z "${OFFLINE:-}" ] || exit 6\n'
                           'cp "$ARCHIVE" "$out"\n')
         self.cache = self.tmp / 'cache'
@@ -95,20 +92,27 @@ class GoToolchainTest(unittest.TestCase):
     def run_helper(self, cwd=None, **extra):
         return subprocess.run(['sh', str(HELPER)], capture_output=True, text=True, env=self.env(**extra), cwd=cwd)
 
-    def toolchain(self, name, version, switches_to=None, gofmt=True):
-        """A Go installation of its own, NAME/bin/go (and gofmt), as a PATH may hold one."""
+    def toolchain(self, name, version):
+        """A Go installation of its own, NAME/bin/go and gofmt, as a PATH or a GOROOT may name one."""
         bin_dir = self.tmp / name / 'bin'
         bin_dir.mkdir(parents=True)
-        (bin_dir / 'go').write_text(go_script(version, switches_to))
-        (bin_dir / 'go').chmod(0o755)
-        if gofmt:
-            (bin_dir / 'gofmt').write_text(GOFMT)
-            (bin_dir / 'gofmt').chmod(0o755)
+        for tool, text in (('go', go_script(version)), ('gofmt', GOFMT)):
+            (bin_dir / tool).write_text(text)
+            (bin_dir / tool).chmod(0o755)
         return bin_dir
 
+    def root(self, cache=None):
+        """The GOROOT the helper prints for a cache."""
+        return (cache or self.cache) / f'go{VERSION}.linux-{self.arch()}/go'
+
     def entries(self):
-        """The cache's entries, its lock and work folders aside."""
+        """The cache's entries, the helper's own .kl-go-tmp aside."""
         return sorted(p for p in self.cache.iterdir() if not p.name.startswith('.'))
+
+    def stages(self):
+        """What fetches have left in .kl-go-tmp, its lock aside."""
+        tmp = self.cache / '.kl-go-tmp'
+        return sorted(p.name for p in tmp.iterdir() if p.name != 'lock') if tmp.exists() else []
 
     def fetches(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -121,7 +125,7 @@ class GoToolchainTest(unittest.TestCase):
         arch = self.arch()
         first = self.run_helper()
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(first.stdout.strip(), str(self.cache / f'go{VERSION}.linux-{arch}/go/bin'))
+        self.assertEqual(first.stdout.strip(), str(self.root()))
         self.assertEqual(self.fetches(), [f'https://go.dev/dl/go{VERSION}.linux-{arch}.tar.gz'])
         again = self.run_helper()
         self.assertEqual(again.stdout, first.stdout)
@@ -142,54 +146,32 @@ class GoToolchainTest(unittest.TestCase):
         run = self.run_helper(RUNNER_TOOL_CACHE=str(tools))
         self.assertTrue(run.stdout.startswith(str(self.cache) + '/'), run.stdout)
 
-    def test_the_pinned_go_on_path_is_taken_as_it_is(self):
-        other = self.toolchain('pinned', VERSION)
-        run = self.run_helper(PATH=f'{other}:{self.bin}:/usr/bin:/bin')
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(other)), run.stderr)
-        self.assertEqual(self.fetches(), [])
-
-    def test_a_go_that_would_switch_to_the_pin_is_not_taken(self):
-        # GOTOOLCHAIN makes a go of another release run, and report, the one it names: probed so, 1.0.0 would pass
-        other = self.toolchain('other', '1.0.0', switches_to=VERSION)
-        log = self.tmp / 'go.log'
-        run = self.run_helper(PATH=f'{other}:{self.bin}:/usr/bin:/bin', GOTOOLCHAIN=f'go{VERSION}', GO_LOG=str(log))
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertNotEqual(run.stdout.strip(), str(other))
+    def test_no_go_on_path_is_ever_taken(self):
+        # a go of the pinned version on PATH may be built otherwise, or switch, or take a GOROOT of its own
+        on_path = self.toolchain('on-path', VERSION)
+        path = f'{on_path}:{self.bin}:/usr/bin:/bin'
+        offline = self.run_helper(PATH=path, KL_GO_FETCH='0')
+        self.assertEqual((offline.returncode, offline.stdout), (1, ''), offline.stderr)
+        run = self.run_helper(PATH=path)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(self.root())), run.stderr)
         self.assertEqual(len(self.fetches()), 1)
-        calls = log.read_text().splitlines()
-        self.assertTrue(calls and all(' GOTOOLCHAIN=local ' in call for call in calls), calls)
 
-    def test_an_inherited_goroot_is_not_the_toolchains(self):
-        # a GOROOT from the caller makes any go take that release's compiler and tools
-        other = self.toolchain('pinned', VERSION)
-        wrong = self.toolchain('wrong', '1.0.0')
-        run = self.run_helper(PATH=f'{other}:{self.bin}:/usr/bin:/bin', GOROOT=str(wrong.parent))
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(other)), run.stderr)
-
-    def test_a_goroot_saved_in_gos_own_settings_is_not_taken(self):
-        # go env -w GOROOT=... outlives the environment: every go would take that release's compiler
-        pinned = self.toolchain('pinned', VERSION)
+    def test_the_callers_go_settings_never_reach_the_version_probe(self):
+        # a GOROOT, exported or saved by go env -w, a toolchain switch or GOFLAGS: each would change what go reports
         wrong = self.toolchain('wrong', '1.0.0')
         config = self.tmp / 'config'
         (config / 'go').mkdir(parents=True)
         (config / 'go/env').write_text(f'GOROOT={wrong.parent}\n')
-        run = self.run_helper(PATH=f'{pinned}:{self.bin}:/usr/bin:/bin', XDG_CONFIG_HOME=str(config))
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(pinned)), run.stderr)
-
-    def test_a_go_on_path_is_taken_with_its_own_gofmt(self):
-        # a folder of links that holds a go but no gofmt: a later gofmt on PATH would be another release's
-        pinned = self.toolchain('pinned', VERSION)
-        links = self.tmp / 'links'
-        links.mkdir()
-        (links / 'go').symlink_to(pinned / 'go')
-        run = self.run_helper(PATH=f'{links}:{self.bin}:/usr/bin:/bin')
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(pinned)), run.stderr)
+        log = self.tmp / 'go.log'
+        self.assertEqual(self.run_helper().returncode, 0)
+        run = self.run_helper(GOROOT=str(wrong.parent), XDG_CONFIG_HOME=str(config), GOTOOLCHAIN='go1.0.0',
+                              GOFLAGS='-tags=wrong', GO_LOG=str(log))
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(self.root())), run.stderr)
+        # the probe runs in an environment of its own: not even GO_LOG reaches it
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
 
     def test_a_toolchain_without_gofmt_is_not_taken(self):
-        without = self.toolchain('without', VERSION, gofmt=False)
-        run = self.run_helper(PATH=f'{without}:{self.bin}:/usr/bin:/bin')
-        self.assertNotEqual(run.stdout.strip(), str(without))
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.run_helper().returncode, 0)
         [entry] = self.entries()
         (entry / 'go/bin/gofmt').unlink()
         again = self.run_helper()
@@ -202,14 +184,7 @@ class GoToolchainTest(unittest.TestCase):
         work.mkdir()
         run = self.run_helper(cwd=work, KL_GO_CACHE='relative-cache')
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(run.stdout.strip(), str(work / f'relative-cache/go{VERSION}.linux-{self.arch()}/go/bin'))
-
-    def test_another_go_on_path_is_not_taken(self):
-        other = self.toolchain('other', '1.0.0')
-        run = self.run_helper(PATH=f'{other}:{self.bin}:/usr/bin:/bin')
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertNotEqual(run.stdout.strip(), str(other))
-        self.assertEqual(len(self.fetches()), 1)
+        self.assertEqual(run.stdout.strip(), str(self.root(work / 'relative-cache')))
 
     def test_an_archive_that_is_not_the_pinned_one_fails(self):
         self.pin('0' * 64)
@@ -218,13 +193,13 @@ class GoToolchainTest(unittest.TestCase):
         self.assertIn('does not match its sha256', run.stderr)
         self.assertIn(f'need Go {VERSION}', run.stderr)
         self.assertEqual(self.entries(), [], 'an entry was left in the cache')
-        self.assertEqual(list((self.cache / '.kl-bsp-go-staging').iterdir()), [], 'a stage was left')
+        self.assertEqual(self.stages(), [], 'a stage was left')
 
     def test_an_offline_host_fails_and_says_why(self):
         run = self.run_helper(OFFLINE='1')
         self.assertEqual((run.returncode, run.stdout), (1, ''))
         self.assertIn('cannot fetch https://go.dev/dl/', run.stderr)
-        self.assertIn('put it on PATH', run.stderr)
+        self.assertIn('fill its cache', run.stderr)
 
     def test_a_broken_cache_entry_is_fetched_again(self):
         self.assertEqual(self.run_helper().returncode, 0)
@@ -236,28 +211,62 @@ class GoToolchainTest(unittest.TestCase):
         self.assertIn(f'go{VERSION}', subprocess.run([str(entry / 'go/bin/go'), 'env', 'GOVERSION'],
                                                      capture_output=True, text=True).stdout)
 
-    def test_the_launcher_checks_run_the_selected_go_after_their_cd(self):
-        # a relative cache once named a folder that the check's cd left behind: PATH then gave it another go
-        other = self.toolchain('other', '1.0.0')
+    def logging_archive(self):
+        """The stand-in archive, its go and gofmt logging to a fixed file: the check passes them no GO_LOG."""
         log = self.tmp / 'go.log'
-        work = self.tmp / 'caller'
-        work.mkdir()
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode='w:gz') as tar:
+            for name, text in (('go/bin/go', go_script(VERSION)), ('go/bin/gofmt', GOFMT)):
+                text = text.replace('#!/bin/sh\n', f'#!/bin/sh\nGO_LOG={log}\n', 1)
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(text), 0o755
+                tar.addfile(info, io.BytesIO(text.encode()))
+        self.archive.write_bytes(out.getvalue())
+        self.pin(hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        return log
+
+    def test_the_launcher_checks_run_the_pinned_go_after_their_cd(self):
+        # a relative cache once named a folder that the check's cd left behind: PATH then gave it another go
+        log = self.logging_archive()
+        other = self.toolchain('other', '1.0.0')
+        caller = self.tmp / 'caller'
+        caller.mkdir()
         run = subprocess.run(['sh', str(CHECK), str(self.tmp / 'check-work')], capture_output=True, text=True,
-                             cwd=work, env=self.env(PATH=f'{other}:{self.bin}:/usr/bin:/bin', GO_LOG=str(log),
-                                                    KL_GO_CACHE='relative-cache', GOROOT=str(other.parent)))
+                             cwd=caller, env=self.env(PATH=f'{other}:{self.bin}:/usr/bin:/bin',
+                                                      KL_GO_CACHE='relative-cache'))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        # the check's own commands, the helper's version probes aside
-        calls = [call for call in log.read_text().splitlines() if not re.search(' env GO(VERSION|ROOT)$', call)]
-        used = {call.split()[0] for call in calls}
-        selected = str(work / f'relative-cache/go{VERSION}.linux-{self.arch()}/go/bin')
-        self.assertEqual(used, {f'{selected}/go', f'{selected}/gofmt'}, calls)
+        calls = [call for call in log.read_text().splitlines() if not call.endswith(' env GOVERSION')]
+        root = self.root(caller / 'relative-cache')
+        self.assertEqual({call.split()[0] for call in calls}, {f'{root}/bin/go', f'{root}/bin/gofmt'}, calls)
         self.assertTrue(any(' vet ' in call for call in calls) and any(' test ' in call for call in calls), calls)
-        # neither the caller's GOROOT nor a switch of toolchain reaches a go the check runs
-        go_calls = [call for call in calls if call.split()[0].endswith('/go')]
-        self.assertTrue(all(' GOTOOLCHAIN=local GOROOT= GOENV=off ' in call for call in go_calls), go_calls)
+
+    def test_no_go_setting_of_the_callers_reaches_the_launcher_checks(self):
+        # a GOROOT saved by go env -w once gave the pinned go another release's compiler and vet
+        log = self.logging_archive()
+        wrong = self.toolchain('wrong', '1.0.0')
+        config = self.tmp / 'config'
+        (config / 'go').mkdir(parents=True)
+        (config / 'go/env').write_text(f'GOROOT={wrong.parent}\n')
+        for extra in ({'XDG_CONFIG_HOME': str(config)},
+                      {'GOROOT': str(wrong.parent), 'GOTOOLCHAIN': 'go1.0.0', 'GOFLAGS': '-tags=wrong',
+                       'GOOS': 'plan9', 'CGO_CFLAGS': '-DWRONG', 'GOENV': str(config / 'go/env')}):
+            with self.subTest(settings=sorted(extra)):
+                if log.exists():
+                    log.unlink()
+                run = subprocess.run(['sh', str(CHECK), str(self.tmp / 'check-work')], capture_output=True,
+                                     text=True, env=self.env(**extra))
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                go_calls = [call for call in log.read_text().splitlines()
+                            if call.split()[0].endswith('/go') and not call.endswith(' env GOVERSION')]
+                self.assertTrue(go_calls)
+                # the pinned compiler, no switch, no saved settings, only the check's own flags and targets
+                clean = (re.escape(f' compiler={self.root()} GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=readonly ')
+                         + r'GOOS=(darwin|windows)? CGO_CFLAGS= ')
+                for call in go_calls:
+                    self.assertRegex(call, clean)
 
     def test_two_repairs_at_once_keep_a_usable_toolchain(self):
-        # a broken entry, repaired by several jobs at once: one fetch, and no job removes another's toolchain
+        # a broken entry, repaired by several jobs at once: each fetches, and each is given the one entry placed
         self.assertEqual(self.run_helper().returncode, 0)
         [entry] = self.entries()
         (entry / 'go/bin/go').write_text(go_script('0.0.1'))
@@ -267,11 +276,11 @@ class GoToolchainTest(unittest.TestCase):
         results = [job.communicate() + (job.returncode,) for job in jobs]
         for out, err, rc in results:
             self.assertEqual(rc, 0, err)
-            self.assertEqual(subprocess.run([f'{out.strip()}/go', 'env', 'GOVERSION'], capture_output=True,
-                                            text=True).stdout.strip(), f'go{VERSION}')
-        self.assertEqual(len(self.fetches()), 2, 'the repair was fetched more than once')
+            self.assertEqual(out.strip(), str(self.root()))
+        self.assertEqual(subprocess.run([str(self.root() / 'bin/go'), 'env', 'GOVERSION'], capture_output=True,
+                                        text=True).stdout.strip(), f'go{VERSION}')
         self.assertEqual(self.entries(), [entry])
-        self.assertEqual([p.name for p in self.cache.iterdir() if p.name.startswith('.fetch')], [])
+        self.assertEqual(self.stages(), [], 'a work folder was left')
 
     def test_a_fetch_says_so_before_it_starts(self):
         # curl copies what the helper had written to stderr when it ran
@@ -323,69 +332,70 @@ class GoToolchainTest(unittest.TestCase):
                 self.fail('the helper never fetched')
             time.sleep(0.05)
 
-    def stalled_curl(self):
-        """A curl whose transfer never ends: it logs, then waits."""
-        self.tool('curl', CURL + 'exec sleep 60\n')
-
     def test_an_interrupted_fetch_leaves_no_work_folder(self):
-        self.stalled_curl()
-        job = self.start_helper()
+        # ^C reaches the helper and its curl alike
+        job = self.start_helper(STALL='1')
         self.wait_for_fetch(job)
-        job.send_signal(signal.SIGTERM)
+        os.killpg(job.pid, signal.SIGINT)
         job.communicate(timeout=10)
         self.assertNotEqual(job.returncode, 0)
         self.assertEqual(self.entries(), [])
-        self.assertEqual([p.name for p in self.cache.rglob('*') if 'stag' in p.name or p.name.startswith('.fetch')
-                          if p.is_dir() and any(p.iterdir())], [])
+        self.assertEqual(self.stages(), [])
 
-    def test_a_cancelled_or_killed_fetch_frees_the_cache_for_the_next(self):
-        # a stalled transfer once kept the lock: curl had it open, and outlived the helper
-        for how in (signal.SIGTERM, signal.SIGKILL):
-            with self.subTest(signal=how.name):
-                self.stalled_curl()
-                job = self.start_helper()
-                self.wait_for_fetch(job)
-                os.kill(job.pid, how)                   # the helper alone, not its group
-                job.wait(timeout=10)                    # a killed helper's curl may still hold its stderr
-                self.assertEqual(job.stdout.read(), '', "the caller's stdout is held by what the helper started")
-                self.tool('curl', CURL + 'cp "$ARCHIVE" "$out"\n')
-                started = time.monotonic()
-                run = subprocess.run(['sh', str(HELPER)], capture_output=True, text=True, env=self.env(),
-                                     timeout=30)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertLess(time.monotonic() - started, 5, 'the next job waited for the stalled one')
-                shutil.rmtree(self.cache)
-                self.log.unlink()
+    def test_a_stalled_fetch_holds_up_no_other_job(self):
+        # a stalled transfer once kept the cache's lock, even once the helper was cancelled or killed
+        stalled = self.start_helper(STALL='1')
+        self.wait_for_fetch(stalled)
+        try:
+            run = subprocess.run(['sh', str(HELPER)], capture_output=True, text=True, env=self.env(), timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail('the next job waited for the stalled one')
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(self.root())), run.stderr)
+        # the stalled helper killed alone, its curl living on: the caller's stdout is not held, the cache is kept
+        os.kill(stalled.pid, signal.SIGKILL)
+        stalled.wait(timeout=10)
+        self.assertEqual(stalled.stdout.read(), '', "the caller's stdout is held by what the helper started")
+        warm = self.run_helper(KL_GO_FETCH='0')
+        self.assertEqual((warm.returncode, warm.stdout.strip()), (0, str(self.root())), warm.stderr)
 
-    def test_a_transfer_is_bounded_below_the_lock_wait(self):
-        # each try, and all the tries, end before another job stops waiting for the lock
-        text = HELPER.read_text()
-        call = re.search(r'^curl .*$', text, re.M).group(0)
-        tries = 1 + int(re.search(r'--retry (\d+)', call).group(1))
-        each = int(re.search(r'--max-time (\d+)', call).group(1))
-        wait = int(re.search(r'flock -w (\d+)', text).group(1))
-        self.assertLess(tries * each, wait, call)
+    def test_a_transfer_is_bounded(self):
+        # a stall ends within half a minute, any transfer within 5; a retry would multiply both
+        call = re.search(r'^curl .*\n.*$', HELPER.read_text(), re.M).group(0)
+        for option in ('--fail', '--speed-limit', '--speed-time 30', '--connect-timeout 20'):
+            self.assertIn(option, call)
+        self.assertLessEqual(int(re.search(r'--max-time (\d+)', call).group(1)), 300, call)
+        self.assertNotIn('--retry', call)
 
-    def test_old_stages_are_swept_and_nothing_else(self):
-        # a caller's cache may hold other tools' files: only this helper's own stages go
+    def test_only_the_helpers_own_old_work_folders_are_swept(self):
+        # a caller's cache may hold other tools' files; a live fetch's folder is young
         self.cache.mkdir()
-        (self.cache / '.fetch.notes').write_text('not ours')
-        (self.cache / '.fetch.other-tool').mkdir()
-        (self.cache / '.fetch.other-tool/kept').write_text('not ours')
-        (self.cache / 'other-tool').mkdir()
-        self.stalled_curl()
-        job = self.start_helper()
-        self.wait_for_fetch(job)
-        os.killpg(job.pid, signal.SIGKILL)              # a stage left behind, as a host crash leaves one
-        job.communicate(timeout=10)
-        self.tool('curl', CURL + 'cp "$ARCHIVE" "$out"\n')
+        tmp = self.cache / '.kl-go-tmp'
+        tmp.mkdir()
+        kept = (self.cache / '.fetch.notes', self.cache / '.fetch.other-tool/kept', self.cache / 'other-tool/kept',
+                tmp / 'notes', tmp / 'fetch.1.live/go.tar.gz')
+        for path in kept:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('not to sweep')
+        old = tmp / 'fetch.2.killed'
+        (old / 'entry/go/bin').mkdir(parents=True)
+        hour_ago = time.time() - 2 * 3600
+        for path in (old / 'entry/go/bin', old / 'entry/go', old / 'entry', old):
+            os.utime(path, (hour_ago, hour_ago))
         run = self.run_helper()
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual((self.cache / '.fetch.notes').read_text(), 'not ours')
-        self.assertEqual((self.cache / '.fetch.other-tool/kept').read_text(), 'not ours')
-        self.assertTrue((self.cache / 'other-tool').is_dir())
-        stages = [p for p in self.cache.rglob('*') if p.is_dir() and p.parent.name.endswith('staging')]
-        self.assertEqual(stages, [], 'a stage was left')
+        for path in kept:
+            self.assertTrue(path.exists(), f'{path} was swept')
+        self.assertFalse(old.exists(), 'a killed fetch was left')
+
+    def test_a_pin_without_a_well_formed_sha256_says_so(self):
+        # a pin given by KL_GO_PIN is not the repository's, which a test holds to its form
+        for line in ('', 'not-a-digest'):
+            with self.subTest(line=line):
+                self.pin_file.write_text(f'GO_VERSION={VERSION}\nGO_SHA256_AMD64={line}\nGO_SHA256_ARM64={line}\n')
+                run = self.run_helper()
+                self.assertEqual(run.returncode, 1)
+                self.assertIn('pins no sha256 for linux-', run.stderr)
+                self.assertEqual(self.fetches(), [], 'fetched with no sha256 to check it against')
 
     def test_the_pin_is_data_never_run(self):
         for line in (ROOT / 'host/telemetry/go.pin').read_text().splitlines():

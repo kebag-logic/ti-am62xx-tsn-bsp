@@ -6,8 +6,6 @@
 # detector where cgo is on. Go's caches go to WORKDIR (default: a new
 # temporary folder). The Go is the pinned one, go.pin, that
 # tools/go-toolchain.sh finds or fetches: without it this fails, never skips.
-# Its go and gofmt are run by their absolute paths, with GOTOOLCHAIN=local, no
-# inherited GOROOT and GOENV=off, so no other release's tools take part.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -23,22 +21,29 @@ else
 	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 fi
 # before the cd: the helper's path is the caller's
-gobin=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
-go=$gobin/go
+root=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
+go=$root/bin/go
 cd "$(dirname "$0")/launcher"
-unset GOROOT
-export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=readonly
-unformatted=$("$gobin/gofmt" -l .)
+
+# The pinned tools run by path in an environment of their own, so no Go
+# setting of the caller's (GOROOT, GOTOOLCHAIN, GOFLAGS, CGO_*, or one saved by
+# go env -w) takes part: PATH stays for the C compiler that cgo runs.
+pinned() {
+	env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" GOROOT="$root" GOTOOLCHAIN=local GOENV=off \
+		GOFLAGS=-mod=readonly GOCACHE="$W/cache" GOPATH="$W/path" "$@"
+}
+
+unformatted=$(pinned "$root/bin/gofmt" -l .)
 if [ -n "$unformatted" ]; then
 	echo "telemetry launcher: not gofmt-formatted: $unformatted" >&2
 	exit 1
 fi
-"$go" vet ./...
+pinned "$go" vet ./...
 for os in darwin windows; do
-	GOOS=$os "$go" vet ./...
+	pinned GOOS=$os "$go" vet ./...
 done
 # the race detector needs cgo; without it the tests run plain
 race=
-[ "$("$go" env CGO_ENABLED)" != 1 ] || race=-race
-"$go" test $race -count=1 ./...
+[ "$(pinned "$go" env CGO_ENABLED)" != 1 ] || race=-race
+pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
