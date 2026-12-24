@@ -96,7 +96,13 @@ ab_inputs {q(str(case / 'rootfs.tar.gz'))}
         (dst / 'overlay/boot').mkdir(parents=True)
         shutil.copyfile(dtb, dst / 'overlay/boot' / name)
         packaged = dst / 'packaged'
+        # tools/slot-finish.sh, a script of its own, takes chown from PATH
+        stubs = dst / 'stubs'
+        stubs.mkdir()
+        (stubs / 'chown').write_text('#!/bin/sh\n')
+        (stubs / 'chown').chmod(0o755)
         shim = f'''
+PATH={q(str(stubs))}:$PATH
 HERE={q(str(root))}
 DTB_ETHCAP_NAME=k3-am62-pocketbeagle2-ethcap
 ab_slot_tree() {{ cp {q(str(good))} "$1/boot/$DTB_ETHCAP_NAME.dtb"; }}
