@@ -73,7 +73,7 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 
 | Suite | Command | In `make check` | Covers | Source |
 |---|---|---|---|---|
-| Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR tools/local-ci.sh` | it is `make check` | every row marked yes below, with the version gate and the board configuration checks | [`local-ci.sh`](../../tools/local-ci.sh) |
+| Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR BR_SRC=BUILDROOT_DIR tools/local-ci.sh` | it is `make check` | every row marked yes below, with the version gate and the board configuration checks | [`local-ci.sh`](../../tools/local-ci.sh) |
 | Board scripts | `sh validation/pb2-tsn/selftest.sh` | yes | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
 | Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | no, a part of the above | the same, without the check of a generated 10-minute ramp | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
 | Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L64) |
@@ -103,6 +103,8 @@ Some fixtures need root. They run through `sudo -n`, which never asks for a pass
 The telemetry launcher's tests fail when the disk of the temporary folder is over 87 % full: the launcher refuses such a disk, and one test then sees that refusal first.
 
 `make check` takes `../flexptp` unless `FLEXPTP_TREE` names another clone. The test applies this tree's patches to the pinned revision itself.
+
+It takes `../buildroot` unless `BR_SRC` names another checkout at `buildroot.pin`. Only its Kconfig runs, once per defconfig, so nothing is built there.
 
 ## Tests behind the classic issues
 

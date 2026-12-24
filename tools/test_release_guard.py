@@ -24,7 +24,7 @@ import release_guard  # noqa: E402
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
 COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/check_image_files.py')
+          'tools/check_image_files.py', 'tools/check-host-python.sh')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -39,9 +39,10 @@ config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 bundle) PATH="$BR_HOST/bin:$PATH" command -v rauc > "$T/bundle-rauc"; exit 3 ;;
 esac
 '''
-# A stand-in Buildroot: the defconfig and the build log; the build logs its environment and puts the
+# A stand-in Buildroot: the defconfig (with the host Python options make rootfs checks) and the build log; the build logs its environment and puts the
 # packaging tools in host/bin, but not those named in T/notools, and links those in T/linktools to T/elsewhere.
 BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
+HOST_PYTHON := BR2_PACKAGE_HOST_PYTHON3 BR2_PACKAGE_HOST_PYTHON3_BZIP2 BR2_PACKAGE_HOST_PYTHON3_XZ
 all:
 	@echo buildroot >> $(T)/log
 	@env | cut -d= -f1 | sort > $(T)/env-buildroot
@@ -54,7 +55,7 @@ all:
 %_defconfig:
 	@echo defconfig >> $(T)/log
 	@mkdir -p $(O)
-	@{ echo BR2_PACKAGE_BUSYBOX=y; cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
+	@{ echo BR2_PACKAGE_BUSYBOX=y; printf '%s=y\n' $(HOST_PYTHON); cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
 '''
 KERNEL_STEPS = ['config', 'dtb', 'build']
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
@@ -114,6 +115,7 @@ class ReleaseTests(unittest.TestCase):
         (self.bsp / 'tools').mkdir(parents=True)
         subprocess.run([*GIT, 'init', '-q', str(self.bsp)], check=True)
         for name in COPIED:
+            (self.bsp / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.bsp / name)
         for name in ('build-tdm8-uac2-pb2.sh', 'build-tdm8-uac2-sk.sh'):
             (self.bsp / name).write_text(SCRIPT)
