@@ -5,7 +5,8 @@
 #
 #   make [O=dir]                      the daemon; CC=<target cc> for the board
 #   make [O=dir] check                host tests: units, then the daemon on fixtures
-#   make install DESTDIR=...          /usr/sbin/milan-telemetryd
+#   make install DESTDIR=...          /usr/sbin/milan-telemetryd, its supervisor, its
+#                                     init script and its nft table (init/)
 #
 # It needs no milan-fpga tree: it is built from this directory and two readers
 # of ../src (shmblk.c, gptp_shm.c). datapath.h sizes its maps by the board's
@@ -75,6 +76,9 @@ check: $(O)/test-units $(O)/milan-telemetryd-test $(O)/milan-telemetryd-short $(
 
 install: $(O)/milan-telemetryd
 	install -D -m 0755 $(O)/milan-telemetryd $(DESTDIR)$(PREFIX)/sbin/milan-telemetryd
+	install -D -m 0755 init/telemetry-supervise $(DESTDIR)$(PREFIX)/sbin/telemetry-supervise
+	install -D -m 0755 init/S98telemetry $(DESTDIR)/etc/init.d/S98telemetry
+	install -D -m 0644 init/telemetry.nft $(DESTDIR)/etc/avb/telemetry.nft
 
 clean:
 	rm -rf $(O)

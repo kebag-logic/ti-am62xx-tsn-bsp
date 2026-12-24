@@ -20,15 +20,27 @@ Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Re
 
 Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
 
+**Which control holds which property.** Each stops an accidental inclusion: a package selected by mistake, a host kit file copied into an overlay, a leftover file.
+
+- [The package check](#the-package-check), at `make release`: no forbidden package selected or owning a file, every file accounted for, no host kit file's bytes.
+- The byte guard, at each producer and at the receipt: no Grafana, Prometheus or nginx, by name or build string, in what ships.
+- The receipt, [`public_receipt.py`](../../tools/public_receipt.py) and `shipped`: no private path in what is published, and the upload is exactly the checked set.
+- The telemetry exporter ships, off by default: `S98telemetry` starts it only with [the diagnostics switch](../developer/diag-switch.md) on. Its host test, a boot test in QEMU and a board run hold that.
+- Review and a release that rebuilds byte for byte from its tag hold the rest: a container crafted to hide bytes, which only someone with commit access can add.
+
+The byte checks below fail closed only on the cases they know.
+
 The check that decides runs on the bytes that ship. Every producer ends with [`final-check.sh`](../../tools/final-check.sh) on the file it wrote, and the receipt checks every asset again:
 
 ```text
  make rootfs      resolved .config ---------------------- config   stops the build early
  Buildroot        target tree, last post-build hook ----- tree     stops the build early
+ make release     .config, file list, rootfs.tar.gz ----- packages stops the release before the bundle
  bundle, bootbundle, MYIR bundle   the signed .raucb ---- final  \
  abcard, spare cards, make sd, sd-sk   the card image --- final   >  a file that fails is removed
- make sd          the card's .img.xz -------------------- final  /
+ make sd, sd-sk   each card's .img.xz ------------------- final  /
  make receipt     every asset of the version ------------ final, then sha256 of each, in the receipt
+ make publication the upload folder -------------------- shipped: the publication set, as the receipt checked it
 ```
 
 [`check_image_files.py final`](../../tools/check_image_files.py) reads each file by its content, whatever its name, to its last byte.
@@ -39,40 +51,148 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 | a FAT file system | every name, every file | `mdir`, `mcopy` |
 | an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
 | a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
-| tar, zip | every member; after a tar's end, zeros only | Python |
-| gzip, xz, lzma, bzip2, zstd | every frame, decoded to its end | Python, `zstd` |
-| anything else | its bytes, for each program's build strings | Python |
+| tar, zip | every member; after a tar's end, zeros only; a zip member decoded from its own data, to its end; before a zip's first member, and each zip comment, read as a file | Python |
+| gzip, xz, lzma, bzip2, zstd | every stream or frame, decoded, to the file's last byte | Python, `zstd` |
+| a format of none of these signatures | its bytes, for each program's build strings | Python |
 
 Every name is checked, in any case. Files of 256 kB or more are searched for build strings, so a renamed binary is found.
 
-A container's raw bytes are searched too. That covers data before, between or after its members.
+A container's raw bytes are searched too, from 256 kB. That covers data before, between or after its members.
+
+Every byte of a zip after its prefix must be a record's: a member's header, data and descriptor, the directory, the end records. Any other byte is a finding.
+
+A member's data is decoded from the span its directory gives it. Its stream must end at that span's last byte, with the member's size and CRC.
+
+Readers stop at a deflate stream's end, or at a stored member's size. Bytes after that point are read by no one, so they are a finding.
+
+An extra field must be a kind writers add: zip64, NTFS or Unix times, Unix ids, a Unicode name or comment, the jar marker. Each is 64 bytes at most.
 
 **Fail closed.** Each of these is a finding, with its path:
 
 - a tool that is missing, exits non-zero, or prints anything on stderr but its banner;
 - a damaged or cut stream;
-- a format the check does not read (lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition);
+- data after a compressed stream that is neither another stream nor xz padding;
+- a format whose signature the check knows but does not read: lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition;
+- an lzma stream with settings the reader cannot decode, or a dictionary over 1.6 GiB;
+- a sparse tar member whose map goes past the member's size;
+- bytes of a zip that no record holds: between its members, before its directory, or after its end record;
+- a zip member whose stream ends before its data does, or is cut, or gives another size or CRC;
+- a zip folder entry that holds data, an encrypted member, a method other than stored, deflate or bzip2;
+- a zip extra field of another kind, over 64 bytes, or cut short;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
 
-The bounds are counted while reading, before any directory is loaded.
+A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
+
+lzma has no signature. A header any encoder writes is lzma. Any other header is lzma when its first bytes decode, as `lzmadec` would decode them.
+
+A trial decode ends at the first byte other than zero. The trial counts as bytes read.
+
+A start that decodes to zeros only is lzma when non-zero bytes go on past it, or past 64 MiB of zeros. A zero-filled file stays ordinary.
+
+The bounds are counted while reading: each name as its listing arrives, before any directory is loaded. A sparse tar member's holes count as bytes read.
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
-**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
+**The tree check runs under Buildroot's host Python.** Buildroot puts it first in `PATH` for every hook. It has `bz2` and `lzma` only with three options: `BR2_PACKAGE_HOST_PYTHON3`, `_BZIP2` and `_XZ`.
 
-Before publishing, run `check_image_files.py shipped receipt-VERSION.json FILE...`. It fails on any file the receipt does not name as checked.
+Kconfig drops `_BZIP2` and `_XZ` when their parent `BR2_PACKAGE_HOST_PYTHON3` is unset. So each defconfig sets all three, once each, to a plain `y`.
+
+[`check-host-python.sh`](../../tools/check-host-python.sh) reads the `.config` Buildroot wrote, not the defconfig. Kconfig has already applied its rules there, so each option must read exactly `=y`.
+
+`make rootfs` runs it before any package is built, so a dropped option stops the build in its first minute.
+
+Local CI runs Kconfig on every defconfig into a scratch folder, then the same check ([`test-check-host-python.sh`](../../tools/test-check-host-python.sh)). It needs `BR_SRC`, a Buildroot checkout at `buildroot.pin`.
+
+The test also resolves three wrong defconfigs, each refused: the parent unset on a later line, `_XZ` unset, and `_BZIP2="y"`.
+
+**To modify it.** A hook that imports another optional module needs that option in each defconfig and in the check's `OPTIONS`. Every board is checked, whatever its hooks run.
+
+**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list, or a link in `images/`, stops it.
+
+A work or `upload-` folder that is a link stops it too. Their files are not read: none of them ships, and the upload is checked whole later.
+
+**The upload.** `make publication`, last in `make release`, stages `images/upload-VERSION/` with [`publication.py`](../../tools/publication.py). It holds the bundle and both cards' `.xz`, each with its `.sha256`, and the published receipt.
+
+```text
+ images/receipt-VERSION.json (build receipt, stays on the build host)
+   |-- dashboard_check.checked: each asset's sha256 ----> the assets, their .sha256
+   '-- public_receipt.py: allowlist, types, sha256s, check_privacy.py ----> upload's receipt-VERSION.json
+```
+
+The build receipt names the host's folders, so it never ships. The published receipt holds only the facts [`public_receipt.py`](../../tools/public_receipt.py) lists, the same bytes each time.
+
+Every digest must be a sha256. The container is `null` or a `localhost/bsp-build:` tag of 12 hex digits. Tools and programs are only those the receipt records.
+
+Free text is one line with no folder. A tool publishes its name and version only: `/usr/bin/gcc 14` becomes `gcc 14`.
+
+Any other path in a tool's version line stops the receipt: an option joined to it (`-I/srv/x`), a relative path, a home (`~user`). A date such as `2023/03/25` is no path.
+
+A release's loaders are exactly both boards' pin lists: none missing, none added, no other digest.
+
+Each string must pass [`check_privacy.py`](../../tools/check_privacy.py) as decoded, then the whole text as written. Otherwise nothing is staged.
+
+`check_image_files.py shipped RECEIPT DIR` then reads that folder whole. `RECEIPT` is the build receipt: the check derives the published one again and compares.
+
+It fails on a missing, extra, renamed or changed file, a link, an asset the receipt never checked, or a receipt it cannot publish.
+
+A folder that fails, for any reason, is removed. Upload that folder as it is, and nothing else.
 
 **To modify it.** Edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name can match a real file: run `final` on a built bundle and card first.
 
-A new output format needs a reader in `kind_of` and `container`. Until then it fails the check, which is the intent.
+A new output format needs its signature in `kind_of`, a test that recognises it, and a reader in `container`.
+
+Until the reader exists, list the signature as not read: the check then fails on it. A format with no signature at all is searched as bytes only.
 
 A new producer must end with `final-check.sh` on what it writes. [`test_check_image_files.py`](../../tools/test_check_image_files.py) holds each producer to that order.
+
+A new release asset needs its published name and its path under `images/` in `PUBLICATION` (`public_receipt.py`), and a producer that checks it before the receipt.
+
+A new fact in the published receipt needs its line in `facts`, with its type checked. Every download then carries it: make sure it names nothing of the build host.
+
+Add it to the download table in [Start here](../start-here.md) too.
 
 **Impact.** The final check reads a whole card. It takes about 25 s per 1.5 GiB root on a desktop, and adds to every card build.
 
 The telemetry kit for the USB host holds our own `prometheus.yml` and `grafana.ini`. It is never a release asset: if that changes, this check must not be weakened for the board's files.
 
 See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildroot.md).
+
+## The package check
+
+`make release` runs [`release_packages.py`](../../tools/release_packages.py) after the root file system step. It reads what Buildroot recorded, not the bytes.
+
+```text
+ tools/release-packages.txt  forbid NAME, made PATH WHO, modules STAGE WHO, host DIR
+        |
+ BR_OUT/.config ------------------- a forbidden package selected? -------------------\
+ BR_OUT/build/packages-file-list.txt  each file's package                              \
+ BR2_ROOTFS_OVERLAY folders --------- each overlay file                                 > refused, naming each file
+ STAGE/lib/modules ------------------ each staged kernel module                          |
+ BR_OUT/images/rootfs.tar.gz ------- each file and link: a package's, an overlay's,    /
+                                     a staged module or a made path; no host kit bytes /
+```
+
+The list forbids the dashboard stack, the developer tracers and the host kit. A package it does not name is allowed, so a new package needs no edit.
+
+Every file and link of the tar must be a package's, an overlay's, a staged kernel module or a `made` path. Folders, device nodes and fifos are skipped.
+
+Buildroot takes each package's file list as the package installs. Its target-finalize step and the board hooks write later, so their files have `made` lines.
+
+A `made` line names one path, never a pattern. The SK hook's four files are listed one by one; the rest of the SK's board profile is the milan-bridge package's.
+
+The kernel modules are the files `make kernel` staged, without the `build` and `source` links. With `BR2_ROOTFS_MERGED_USR`, as on the PB2, they are under `usr/lib/modules`.
+
+A name is compared as written. `etc/hostname ` with a trailing space is another file, refused unless something accounts for it.
+
+A file a forbidden package owns is refused whatever the configuration says. So is any file with the bytes of a tracked file under `host/`.
+
+**To modify it.** A new file from a post-build hook, or from a new package's finalize hook, needs a `made` line naming its writer. Else the release stops there.
+
+A kernel staged elsewhere needs its `modules` line changed with `STAGE_DIR` in `boards/pb2.conf`: a test holds the two equal.
+
+A new developer-only package needs a `forbid` line. Run `make release` once on a full build: the check lists every file it refuses.
+
+**Impact.** It reads the tar once and hashes only files the size of a host kit file. It adds a few seconds to a release.
 
 ## Packages this tree adds
 
@@ -106,7 +226,7 @@ The numbers continue the series the fork took in when the pin moved to its gptp 
 |---|---|
 | `0033-servo-skew-variance` | the Kalman servo's skew process variance is 1E-11, not 1E-12, so the servo follows the PHC's frequency as board power changes it. Four loaded cores moved it 135 to 195 ppb in 10 s; the time error peaked at 94 to 119 ns, past the 100 ns lock limit. Replayed, those five onsets peak at 51 to 66 ns and stay locked. [`test_flexptp.py`](../../tools/test_flexptp.py) checks it |
 | `0034-servo-variance-commands` | `ptp servo st`, `sg` and `stm` compare their argument with `default`; they appended to it, so any argument aborted flexptpd, also from its configuration file. `stm default` restores the start value. The fork's `tests/linux/test_servo_cli.c` checks it |
-| `0035-servo-anti-windup` | the core keeps the tuning within the PHC's frequency limit (`max_adj`) and tells the Kalman servo the tuning the clock took. A new grandmaster a few ms off is slewed at the limit; patch 0036 steps to one more than 100 us off. On the first Sync after a grandmaster change, if its time moved past 1 us, the servo starts afresh, keeping the tuning. No overshoot past 1 us in the host cases tested ([finding 9](../findings/09-servo-windup.md)); other orderings: [#83](https://github.com/kebag-logic/ti-sitara-am65x-bsp/issues/83). The fork's `tests/linux/test_servo_windup.c` checks it; [`test_flexptp.py`](../../tools/test_flexptp.py) prints its lines |
+| `0035-servo-anti-windup` | the core keeps the tuning within the PHC's frequency limit (`max_adj`) and tells the Kalman servo the tuning the clock took. A new grandmaster a few ms off is slewed at the limit; patch 0036 steps to one more than 100 us off. On the first Sync after a grandmaster change, if its time moved past 1 us, the servo starts afresh, keeping the tuning. No overshoot past 1 us in the host cases tested ([finding 9](../findings/09-servo-windup.md)); other orderings: [#83](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/83). The fork's `tests/linux/test_servo_windup.c` checks it; [`test_flexptp.py`](../../tools/test_flexptp.py) prints its lines |
 | `0036-servo-step-on-grandmaster-change` | a new grandmaster more than 100 us off is stepped to, once, instead of slewed (12 ms took 26 to 29 s). The servo starts afresh, keeping the tuning. Eight Syncs within 100 us end the wait for a step. Up to 100 us, and for the same grandmaster, nothing changes. `ptp gmstep NS` sets the threshold, 0 turns it off ([finding 9](../findings/09-servo-windup.md#a-step-onto-a-new-grandmaster)). A step the kernel refuses is not counted, and the next Sync tries again. The fork's `tests/linux/test_servo_windup.c`, `test_gmstep_cli.c` and `test_step_hook.c` check it |
 
 ## Kernel patches
@@ -175,9 +295,9 @@ Prefer keys in `etc/ssh/authorized_keys` on the persistent partition: they survi
 
 | Item | Value | Source |
 |---|---|---|
-| Bundle command | `rauc bundle --cert --key` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L891) |
-| Default certificate | `res/rauc/rauc-dev.cert.pem` | [`RAUC_CERT`](../../build-tdm8-uac2-pb2.sh#L520) |
-| Default key | `res/rauc/rauc-dev.key.pem`, not in the repository | [`RAUC_KEY`](../../build-tdm8-uac2-pb2.sh#L520) |
+| Bundle command | `rauc bundle --cert --key` | [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh#L897) |
+| Default certificate | `res/rauc/rauc-dev.cert.pem` | [`RAUC_CERT`](../../build-tdm8-uac2-pb2.sh#L531) |
+| Default key | `res/rauc/rauc-dev.key.pem`, not in the repository | [`RAUC_KEY`](../../build-tdm8-uac2-pb2.sh#L532) |
 | Board keyring | `/etc/rauc/keyring.pem` | [`system.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 | No RTC on the board | the signing time is used for validity | [`use-bundle-signing-time`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/rauc/system.conf) |
 
@@ -192,7 +312,7 @@ Then ship the matching `keyring.pem` in the overlay.
 | `VERSION` holds `MAJOR.MINOR.PATCH` | for example `4.0.0` | [`VERSION`](../../VERSION), [Versioning](../versioning.md) |
 | `tools/version.py stamp` | writes `VERSION_ID` into `/etc/os-release` | [`version.py`](../../tools/version.py#L48), [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh#L108) |
 | `usb-bcd-device` | packs 3.x as `0xMMPP` (MINOR, PATCH) and 4.x as `0xAMPP` (MAJOR, MINOR, PATCH) | [`usb-bcd-device`](../../br2-external/board/common/rootfs-overlay/usr/sbin/usb-bcd-device) |
-| The gadget script | writes it to `bcdDevice` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L259) |
+| The gadget script | writes it to `bcdDevice` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L472) |
 | Hosts see | `0x4000` for 4.0.0, `0x9642` for 3.96.42 | [Versioning: USB device revision](../versioning.md#usb-device-revision) |
 
 A changed `bcdDevice` makes hosts reload the audio configuration. The build refuses a 4.x version the packing cannot hold ([`version.py`](../../tools/version.py#L25)).
@@ -206,4 +326,4 @@ A changed `bcdDevice` makes hosts reload the audio configuration. The build refu
 | [Update safely](../build/safe-update.md), [Recover](../entry/recover.md) |
 | [Owner provisioning](../owner-provisioning.md) |
 | [Rebuilding a release from its tag](../build/reproducible-build.md) |
-| [Latest release page](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| [Latest release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest) |

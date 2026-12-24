@@ -32,6 +32,19 @@
 // the AF_XDP ring's PDUs, the CRF input, the drain and interruption checks
 static const char *const LISTENER_PHASES[PROF_PHASES] = {"pmu", "poll", "recv", "ring", "crf", "drain"};
 
+// milan-mediad -Z with AVB_LOOP_STATS=1 (loop_prof.h prof_stats): listener_stats.c compiles this file again with
+// LOOP_STATS, as a unit of its own, for the thread that counts them, listener_main_stats. This unit's thread then has
+// none of their code, and is built as it is without them. Weak: a test that includes this file alone has no such
+// thread.
+#ifndef LOOP_STATS
+#define LOOP_STATS 0
+#endif
+#if LOOP_STATS
+void *listener_main_stats(void *arg);
+#else
+void *listener_main_stats(void *arg) __attribute__((weak));
+#endif
+
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
 #define REPORT_NS 50000000              // the report, every 50 ms
 #define DROPS_POLLS 5u                  // -Z: the filter worker reads the socket's drops every so many polls, 50 ms
@@ -1070,6 +1083,9 @@ static void *listener_main(void *arg)
 {
 	struct listener *ls = arg;
 	const struct listener_cfg *c = &ls->cfg;
+#if LOOP_STATS
+	struct prof_stats *cnt = c->loop != NULL ? prof_stats_of(&c->loop->prof) : NULL;
+#endif
 	static struct state st;
 	memset(&st, 0, sizeof st);
 	for (unsigned i = 0, off = 0; i < c->n_streams; ++i) {
@@ -1190,6 +1206,11 @@ static void *listener_main(void *arg)
 					prefetch_tick(ls, &st, xs, &ps);
 					pf_touch(&ps);
 					prof_pf_end(pq, &pm, ps.lines);
+#if LOOP_STATS
+					if (cnt != NULL) {
+						prof_pf_cut(cnt, &ps);
+					}
+#endif
 				}
 				while (milan_mono_ns() < due) {
 				}
@@ -1283,6 +1304,13 @@ static void *listener_main(void *arg)
 	return NULL;
 }
 
+#if LOOP_STATS
+void *listener_main_stats(void *arg)
+{
+	return listener_main(arg);
+}
+#endif
+
 int listener_start(struct listener *ls, const struct listener_cfg *cfg)
 {
 	memset(ls, 0, sizeof *ls);
@@ -1318,7 +1346,15 @@ int listener_start(struct listener *ls, const struct listener_cfg *cfg)
 		CPU_SET(cfg->cpu, &set);
 		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
 	}
-	rc = pthread_create(&ls->thread, &attr, listener_main, ls);
+	void *(*thread)(void *) = listener_main;
+#if !LOOP_STATS
+	// the loop's stats (AVB_LOOP_STATS=1): the copy of the thread that counts them, if this binary has it. With
+	// LOOP_STATS this unit's own counts them
+	if (listener_main_stats != NULL && cfg->loop != NULL && prof_stats_of(&cfg->loop->prof) != NULL) {
+		thread = listener_main_stats;
+	}
+#endif
+	rc = pthread_create(&ls->thread, &attr, thread, ls);
 	pthread_attr_destroy(&attr);
 	if (rc != 0) filter_stop(ls);
 	return rc;

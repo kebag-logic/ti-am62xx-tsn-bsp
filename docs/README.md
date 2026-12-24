@@ -2,7 +2,7 @@
 
 **Level: Entry**
 
-The guides come in three reading levels: pick the one for your job today. Entry and Medium pages name their level under the title; Developer pages follow when rewritten.
+The guides come in three reading levels: pick the one for your job today. Each page names its level under the title.
 
 ```mermaid
 flowchart TD
@@ -59,16 +59,20 @@ You change a setting on a working board and can undo it. Start at [Change one se
 
 ## Developer: modify and rebuild
 
-You change the software, rebuild a piece or a card, and test it.
+You change the software, rebuild a piece or a card, and test it. Start at the [Developer guide](developer/README.md).
 
-| Page | Task |
-|---|---|
-| [Developer guide](developer/README.md) | simulate, build one piece, deploy, test |
-| [Integrator guide](integrator/README.md) | build, pin, sign and port an image |
-| [Debug audio](developer/audio-debug.md) | follow a signal that does not arrive |
-| [Findings](findings/README.md) | past failures, explained |
-| [Related projects](related-projects.md) | the outside projects this one uses |
-| [Diagram sources](diagrams/render.sh) | regenerate the figures |
+| Order | Page | You end with |
+|---|---|---|
+| 1 | [Prepare a build host](developer/host.md) | a checkout and a checked build host |
+| 2 | [Run the bridge without a board](developer/simulation.md) | a passing loop on the PC |
+| 3 | [Build and deploy one piece](developer/build-one-piece.md) | one change on a running board, undone by a reboot |
+| 4 | [Try a kernel or device tree](developer/deploy-kernel.md) | a kernel on the spare slot, and the way back |
+| 5 | [Build your own card](developer/build-image.md) | a bench card with your own signing pair |
+| 6 | [Offline tests](developer/offline-tests.md) and [CI](developer/ci.md) | the checks a pull request must pass |
+
+The [Developer guide](developer/README.md) also lists the component references, the debugging pages and the [findings](findings/README.md).
+
+The [Integrator guide](integrator/README.md) covers porting and image composition; [Related projects](related-projects.md) the outside projects; the [diagram sources](diagrams/render.sh) regenerate the figures.
 
 ## Placeholders
 
@@ -76,7 +80,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 
 | Placeholder | Stands for |
 |---|---|
-| `BOARD` | an ssh host alias that reaches the board; `BOARD` is the variable the `build-tdm8-uac2*.sh` scripts read for their live-board phases (default `pb2`, `sk` or, for the MYIR board, `board`) |
+| `BOARD` | an ssh host alias that reaches the board; `BOARD` is the variable the `build-tdm8-uac2*.sh` scripts read for their live-board phases (default `pb2`, `sk` or, for the MYIR board, `board`). Two other meanings: `./build.sh` takes an uppercase loader selector, the developer targets a lowercase profile ([three kinds of board name](build/config-map.md#three-kinds-of-board-name)) |
 | `TARGET` | another ssh host alias for the board, in a command that names it directly |
 | `ETH0_ADDRESS` | the board's address on Ethernet, as your router's DHCP list shows it |
 | `USB0_ADDRESS` | the board's address on the USB gadget network link usb0 |
@@ -87,6 +91,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `NEWDIR` | a directory that does not exist yet, for test receipts |
 | `X.Y.Z` | the release version from the VERSION file |
 | `BUILD` | a release's full build ID, `X.Y.Z+` and 12 characters of its commit, as its release page names it |
-| `YOUR_KEY` | your RAUC signing key, a PEM file |
+| `YOUR_KEY` | the RAUC signing key of the release certificate, a PEM file; a bench card uses a pair of its own |
 | `PR_NUMBER` | the number of the pull request under test |
 | `LOADER_DIR` | a directory holding the release's three pinned loaders, `tiboot3.bin`, `tispl.bin` and `u-boot.img` |
+| `SK_LOADER_DIR` | the same for the SK-AM62B-P1's loaders, in a folder of its own, as [`sk-loaders.sha256`](../res/sdcard/sk-loaders.sha256) lists them |
