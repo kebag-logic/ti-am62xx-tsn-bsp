@@ -18,7 +18,9 @@ milan-ctrld runs with SRP on the DUT end of a veth pair. The peer, on the other 
   Listener     a Listener Ready for each STREAM_OUTPUT in turn, added to the flood: its source must be licensed in
                the datapath block within T_svc, 20 ms (the firmware's own service bound, FR_NFR.md 3.4.1), from
                the kernel's time of the first MSRPDU carrying it to milan-ctrld's of the licence it published (its
-               diagnostics' log), so neither this script's threads nor milan-dp's start are timed;
+               diagnostics' log), so neither this script's threads nor milan-dp's start are timed. That licence is
+               the first granted after the Ready; one granted before it, or withdrawn before the run ends, fails
+               (tests/licence.py);
   ACMP         after each LeaveAll a GET_TX_STATE or a GET_RX_STATE, in turn, over the five sources and sinks: each
                answered SUCCESS within its timeout, 200 ms (IEEE 1722.1-2021 Table 8-1).
 
@@ -45,6 +47,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import licence as lic  # noqa: E402
 import peer  # noqa: E402
 import srp  # noqa: E402
 
@@ -259,12 +262,6 @@ class Readys:
                     self.first.setdefault(v["stream_id"], t)
 
 
-def published(text, n):
-    """When milan-ctrld published source n's licence (its diagnostics' log line), monotonic s, or None."""
-    m = re.search(rf"^source {n}: licensed \(a Listener registered, reserved\), published at (\d+) us$", text, re.M)
-    return int(m.group(1)) / 1e6 if m else None
-
-
 def licensed(dp_bin, shm, n):
     return "licensed:1" in peer.milan_dp(dp_bin, shm).get(f"source{n}", "")
 
@@ -347,6 +344,7 @@ def main() -> int:
         threads[0].join(timeout=2.0)
         time.sleep(0.2)
     finally:
+        t_end = time.monotonic()         # every Ready still declared until now: a withdrawal after it is the stop's
         proc.send_signal(signal.SIGTERM)
         try:
             proc.wait(timeout=10)
@@ -366,12 +364,14 @@ def main() -> int:
     la = [((ans - t) * 1e3 if ans is not None else None) for t, ans in br.leaveall]
     la_ok = [x for x in la if x is not None]
     text = open(log_path).read()
-    # T_svc from the Ready on the wire to the licence in the block, both as they happened, so a late reader does
-    # not count; what milan-dp's reader saw is reported beside it
-    licence, licence_seen = {}, {}
+    # T_svc from the Ready on the wire to the licence that answers it in the block, both as they happened, so a
+    # late reader does not count; what milan-dp's reader saw is reported beside it
+    licence, licence_seen, why = {}, {}, {}
     for n, t_seen in seen.items():
-        sent, pub = readys.first.get((mac << 16) | n), published(text, n)
-        licence[n] = (pub - sent) * 1e3 if t_seen is not None and sent is not None and pub is not None else None
+        sent = readys.first.get((mac << 16) | n)
+        licence[n], why[n] = lic.delay(lic.events(text, n), sent, t_end)
+        if t_seen is None and why[n] is None:
+            why[n] = "milan-dp never showed it"
         licence_seen[n] = (t_seen - sent) * 1e3 if t_seen is not None and sent is not None else None
     drops = re.findall(r"ingress rate drops: .* srp (\d+) \| rx drops: .* srp (\d+)", text)
     mrp_rx = re.findall(r"fabric rx (\d+) \(MRP (\d+)\)", text)
@@ -398,9 +398,10 @@ def main() -> int:
     g.check(f"MRP: every LeaveAll answered by a Domain declaration within {LEAVEALL_MS:.0f} ms (JoinTime, Milan v1.2 "
             "Table 4.3)", la and len(la_ok) == len(la) and max(la_ok) <= LEAVEALL_MS, str([round(x, 1) if x else x
                                                                                        for x in la]))
+    bad = {n: w for n, w in why.items() if w is not None}
     g.check(f"MRP: every Listener Ready licenses its source within {LICENCE_MS:.0f} ms (T_svc)",
-            len(licence) == 5 and all(v is not None and v <= LICENCE_MS for v in licence.values()),
-            f"published {rnd(licence)}, seen by milan-dp {rnd(licence_seen)}")
+            len(licence) == 5 and not bad and all(0.0 <= v <= LICENCE_MS for v in licence.values()),
+            f"published {rnd(licence)}, seen by milan-dp {rnd(licence_seen)}" + (f"; not graded: {bad}" if bad else ""))
     late = [(n, ms, s) for n, ms, s in acmp if ms is None or ms > ACMP_MS or s != 0]
     g.check(f"ACMP under the storm: {len(acmp)} GET_TX_STATE/GET_RX_STATE, every one answered SUCCESS within "
             f"{ACMP_MS:.0f} ms (IEEE 1722.1-2021 Table 8-1)", acmp and not late,

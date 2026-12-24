@@ -575,7 +575,13 @@ The scripts that stream at the board's rates check the host first: `run-netns-ta
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
 - `make check` runs these four last. A refusal stops make, so it no longer hides the scripts that need no host check.
 
-`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it. Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence published. A slow reader of the datapath block does not count.
+`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
+
+Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence that answers it.
+
+A slow reader of the datapath block does not count. The answer is the first licence granted after the Ready.
+
+A licence granted before the Ready, or withdrawn while the Listener is Ready, fails.
 
 `tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
 
