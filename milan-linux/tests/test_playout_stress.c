@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The reset's gate on real threads and the real clock: an input writes a
 // tagged PDU every 125 us by a random route, and at random fails the sink's
-// write (EPIPE), steps gPTP time (a jump) or stops and starts (a demand blip).
-// Each write's return is checked against its own loads of the writer's
-// position (DESIGN-125 §6), and every frame the sink takes must be silent or
-// the tag of a write admitted in the generation it is taken in.
+// write (EPIPE), steps gPTP time (a jump) or stops and starts (a demand blip);
+// one EPIPE comes at half time in any case. Each call is checked against its
+// own loads: refused (-1, *from = f) exactly when the gate read closed or
+// changed; admitted, the credit from its two loads of the writer's position
+// (#125). Every frame the sink takes must be silent or the tag of a write
+// admitted in the generation it is taken in.
 // Not under ThreadSanitizer: the steady state's claim protocol rests on fences,
 // which it does not model. STRESS_SECONDS (default 2) sets the length.
 #define _GNU_SOURCE
@@ -70,11 +72,11 @@ static int stepped_clock_gettime(clockid_t id, struct timespec *ts)
 	return r;
 }
 
-// The input's loads in its current write: the gate (L0), and the writer's
-// position before (N) and after (A) its copy
+// The input's loads in its current write: the gate (L0, V), and the
+// writer's position before (N) and after (A) its copy
 static _Thread_local bool input;
 static _Thread_local unsigned gate_loads, next_loads;
-static _Thread_local uint64_t l0;
+static _Thread_local uint64_t l0, v0;
 static _Thread_local int64_t N, A;
 static _Thread_local unsigned id_now;
 static atomic_ullong admitted[1024];    // the generation each write id was admitted in
@@ -84,19 +86,22 @@ static void hook(const volatile void *x, char op, uint64_t v)
 	(void)op;
 	if (!input)
 		return;
-	if (x == &P.gate && gate_loads++ == 0) {
-		// its tags may be taken from here on: published before any cell
+	if (x == &P.gate && gate_loads++ == 0)
 		l0 = v;
-		atomic_store_explicit(&admitted[id_now], v, memory_order_release);
-	}
-	else if (x == &P.next && next_loads++ == 0)
+	else if (x == &P.gate && gate_loads == 2) {
+		v0 = v;
+		// admitted: its tags may be taken from here on, published before
+		// any cell; a check that fails publishes nothing
+		if ((l0 & 1u) && v == l0)
+			atomic_store_explicit(&admitted[id_now], v, memory_order_release);
+	} else if (x == &P.next && next_loads++ == 0)
 		N = (int64_t)v;
 	else if (x == &P.next)
 		A = (int64_t)v;
 }
 
 static atomic_bool epipe;
-static atomic_ullong violations, taken, credited, writes, refused, bad_credit;
+static atomic_ullong violations, taken, credited, writes, refused, bad_credit, bad_call;
 static char first[200];
 
 static struct audio_sink sink;
@@ -193,12 +198,19 @@ static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 		samples[j] = TAG(id, f + j / 8);
 	atomic_store_explicit(&admitted[id], 0, memory_order_relaxed);
 	gate_loads = next_loads = 0;
+	l0 = v0 = 0;
 	id_now = id;
-	int64_t from = f;
+	int64_t from = f - 1;
 	long w = route == 0 ? playout_write_span(&P, f, 8, 8, 8, samples, frames, &from)
 			    : playout_write_routed(&P, f, route == 1 ? adjacent : scattered, 8, 8, samples, frames);
 	atomic_fetch_add_explicit(&writes, 1, memory_order_relaxed);
-	if (w < 0) {
+	bool refuse = !(l0 & 1u) || v0 != l0;
+	if (gate_loads != (l0 & 1u ? 2u : 1u) || (refuse ? w != -1 || next_loads != 0 || (route == 0 && from != f)
+							  : w < 0 || next_loads != 2)) {
+		atomic_fetch_add_explicit(&bad_call, 1, memory_order_relaxed);
+		return;
+	}
+	if (refuse) {
 		atomic_fetch_add_explicit(&refused, 1, memory_order_relaxed);
 		return;
 	}
@@ -215,15 +227,17 @@ static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 static atomic_bool done;
 static unsigned long long jumps_made, epipes_made, blips_made;
 
+// `arg`: the run's length, in ns
 static void *input_thread(void *arg)
 {
-	(void)arg;
 	input = true;
 	struct media_clock internal;
 	media_clock_init(&internal);
 	uint64_t rng = 0x9e3779b97f4a7c15u;
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
+	const int64_t half = ts_ns(&t) + *(const int64_t *)arg / 2;
+	bool halfway = false;
 	unsigned id = 1;
 	while (!atomic_load(&done)) {
 		t.tv_nsec += 125000;
@@ -241,6 +255,10 @@ static void *input_thread(void *arg)
 		write_one(id, f, 6, (int)(rng % 3));
 		id = id % 1023 + 1;
 		unsigned r = (unsigned)(rng >> 32) % 20000;
+		if (!halfway && ts_ns(&t) >= half) {
+			halfway = true;
+			r = 0;
+		}
 		if (r < 3) {
 			atomic_store(&epipe, true);
 			epipes_made++;
@@ -275,7 +293,11 @@ int main(void)
 	}
 	playout_want(&P, 1);
 	pthread_t it;
-	pthread_create(&it, NULL, input_thread, NULL);
+	int64_t length = seconds * 1000000000LL;
+	if (pthread_create(&it, NULL, input_thread, &length)) {
+		printf("test_playout_stress: FAIL, pthread_create\n");
+		return 1;
+	}
 	struct timespec d = {seconds, 0};
 	nanosleep(&d, NULL);
 	atomic_store(&done, true);
@@ -283,13 +305,13 @@ int main(void)
 	struct milan_media_playout rep;
 	playout_report(&P, &rep);
 	playout_stop(&P);
-	bool ok = !violations && !bad_credit && rep.placements > 1 && taken > 0;
+	bool ok = !violations && !bad_credit && !bad_call && rep.placements > 1 && taken > 0;
 	printf("test_playout_stress: %s, %d s: %llu writes (%llu refused, %llu frames credited), %llu frames taken, "
 	       "%llu placements, %llu jumps, %llu underruns; injected %llu EPIPE, %llu gPTP steps, %llu demand blips; "
-	       "%llu writes off their credit, %llu frames taken outside their generation%s%s\n",
+	       "%llu writes off their credit, %llu calls off their gate loads, %llu frames taken outside their generation%s%s\n",
 	       ok ? "PASS" : "FAIL", seconds, (unsigned long long)writes, (unsigned long long)refused,
 	       (unsigned long long)credited, (unsigned long long)taken, (unsigned long long)rep.placements,
 	       (unsigned long long)rep.jumps, (unsigned long long)rep.underruns, epipes_made, jumps_made, blips_made,
-	       (unsigned long long)bad_credit, (unsigned long long)violations, violations ? "; the first: " : "", first);
+	       (unsigned long long)bad_credit, (unsigned long long)bad_call, (unsigned long long)violations, violations ? "; the first: " : "", first);
 	return ok ? 0 : 1;
 }

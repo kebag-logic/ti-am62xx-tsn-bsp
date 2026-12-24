@@ -134,6 +134,8 @@ struct actor {
 	uint64_t l0;
 	unsigned copies;
 	bool s1;                        // it stored busy = 1
+	unsigned gates, nexts;          // its loads of the gate and of the position
+	uint64_t g[2];                  // what the first two gate loads read: L0 and V
 	// a playout's inline action at its second load of demand in a tick
 	unsigned demand_loads;
 	bool straddle, straddled;
@@ -217,6 +219,10 @@ static bool in_ring(const void *d, const struct playout *p)
 static void writer_hook(struct actor *a, const volatile void *x, char op, uint64_t v, bool after)
 {
 	struct playout *p = hp;
+	if (after && op == 'l' && x == &p->gate && a->gates++ < 2)
+		a->g[a->gates - 1] = v;
+	if (after && op == 'l' && x == &p->next)
+		a->nexts++;
 	if (x == &p->gate && op == 'l') {
 		if (after && a->ws == 0 && (v & 1u)) {
 			a->l0 = v;
@@ -298,16 +304,17 @@ static void *h_memcpy(void *d, const void *s, size_t n)
 static void *h_memset(void *d, int c, size_t n)
 {
 	struct actor *a = me;
-	if (a && !a->in_hook) {
-		a->in_hook = true;
-		if (a->role == WRITER && (a->ws == 5 || a->ws == 6) && in_ring(d, hp))
-			maybe_park(a, P7);
-		else if (a->role == PLAYOUT && d == a->pl->ring &&
-			 n == sizeof(int32_t) * a->pl->ring_frames * a->pl->cfg.channels)
-			maybe_park(a, CLEAR);
-		a->in_hook = false;
-	}
-	return __builtin_memset(d, c, n);
+	if (!a || a->in_hook)
+		return __builtin_memset(d, c, n);
+	a->in_hook = true;
+	if (a->role == WRITER && (a->ws == 5 || a->ws == 6) && in_ring(d, hp))
+		maybe_park(a, P7);
+	__builtin_memset(d, c, n);
+	// CLEAR: the placement's clear of the whole ring is stored
+	if (a->role == PLAYOUT && d == a->pl->ring && n == sizeof(int32_t) * a->pl->ring_frames * a->pl->cfg.channels)
+		maybe_park(a, CLEAR);
+	a->in_hook = false;
+	return d;
 }
 
 static int fake_clock_nanosleep(clockid_t id, int flags, const struct timespec *t, struct timespec *rem)
@@ -497,6 +504,28 @@ static struct write {
 static struct actor W = {.role = WRITER};
 static pthread_t writer;
 
+// Every call against its own loads: refused exactly when L0 read the gate
+// closed or V read another value, then with -1 and no load of the position,
+// *from = f (span) or the IDLE trace (routed); admitted, with both loads of
+// the position (#125: the credit itself is checked by each script)
+static void call_checked(void)
+{
+	bool refuse = !(W.g[0] & 1u) || W.gates < 2 || W.g[1] != W.g[0];
+	expect(W.gates == (W.g[0] & 1u ? 2u : 1u), "the call loaded the gate %u times", W.gates);
+	if (refuse) {
+		expect(cmd.ret == -1 && W.nexts == 0, "refused (L0 %llu, V %llu): returned %ld, %u loads of next",
+		       (unsigned long long)W.g[0], (unsigned long long)W.g[1], cmd.ret, W.nexts);
+		if (cmd.route == SPAN)
+			expect(cmd.from == cmd.f, "refused: from f%+lld", (long long)(cmd.from - cmd.f));
+		else
+			expect(cmd.trace.word[6] == MEDIA_TRACE_IDLE && cmd.trace.word[8] == (uint64_t)-1,
+			       "refused: the trace %llu, %llu", (unsigned long long)cmd.trace.word[6],
+			       (unsigned long long)cmd.trace.word[8]);
+	} else
+		expect(cmd.ret >= 0 && W.nexts == 2, "admitted at %llu: returned %ld, %u loads of next",
+		       (unsigned long long)W.g[0], cmd.ret, W.nexts);
+}
+
 static void *writer_thread(void *arg)
 {
 	(void)arg;
@@ -512,14 +541,17 @@ static void *writer_thread(void *arg)
 		W.copies = 0;
 		W.s1 = false;
 		W.l0 = 0;
+		W.gates = W.nexts = 0;
 		memset(&cmd.trace, 0, sizeof cmd.trace);
 		if (cmd.route == SPAN)
 			cmd.ret = playout_write_span(cmd.p, cmd.f, 8, 8, 8, samples, cmd.frames, &cmd.from);
 		else
 			cmd.ret = playout_write_record(cmd.p, 0, cmd.f, cmd.route == ADJACENT ? adjacent : scattered, 8, 8,
 						       samples, cmd.frames, &cmd.trace);
-		if (cmd.p == &U.p)
+		if (cmd.p == &U.p) {
 			admitted[cmd.id] = cmd.ret < 0 ? 0 : W.l0;
+			call_checked();
+		}
 	}
 }
 
@@ -644,7 +676,10 @@ static void lands(struct rig *r, enum route route, unsigned id, int64_t f)
 	}
 	long w = write_now(r, route, id, g, 6);
 	expect(w == 6, "a fresh write after the placement: %ld frames", w);
-	ticks(r, (unsigned)((g + 6 - RD(r->p.next)) / 6) + 4);
+	// until the take has claimed them (after a catch-up tick the clock
+	// stands still for a few ticks)
+	for (unsigned i = 0; i < 400 && RD(r->p.next) < g + 6; ++i)
+		ticks(r, 1);
 	expect(r->heard[id] == 6, "the fresh write: %u of 6 frames taken whole", r->heard[id]);
 }
 
@@ -769,10 +804,11 @@ static void b1b(enum failure how)
 // across the close, V resumed while closed; (c) L0 before the close, busy = 1
 // after a quiet that passed, V after the open. Each is refused and touches
 // nothing; a fresh write to the same slots lands
-static void b2(char which, enum route route, enum failure how)
+static void b2(char which, enum route route, enum failure how, int64_t in_flight, bool catchup)
 {
-	begin("B2(%c) the %s write, %s", which, route_names[route], failure_names[how]);
-	rig_start(&U, 750000, route == SCATTERED);
+	begin("B2(%c) the %s write, %s, %lld IN requests, a %s tick", which, route_names[route], failure_names[how],
+	      (long long)(in_flight / 125000), catchup ? "catch-up" : "normal");
+	rig_start(&U, in_flight, route == SCATTERED);
 	steady(&U);
 	arm(&W, which == 'b' ? P2 : P1, 0);
 	int64_t f = RD(U.p.next) + 300;
@@ -780,16 +816,16 @@ static void b2(char which, enum route route, enum failure how)
 	expect(at == (which == 'b' ? P2 : P1), "the write parked at %s", points[at]);
 	fail(&U, how);
 	if (which == 'a') {
-		at = hold_end(&U, false);
+		at = hold_end(&U, catchup);
 		expect(U.starts == 2, "not placed while the write is between L0 and busy = 1");
 		ticks(&U, 3);
 	} else if (which == 'b') {
 		unsigned d = RD(U.p.deferred);
-		at = hold_end(&U, false);
+		at = hold_end(&U, catchup);
 		expect(U.starts == 1 && RD(U.p.deferred) == d + 1, "placed while the write announced itself");
 	} else {
 		arm(&U.a, QUIET, 0);
-		at = hold_end(&U, false);
+		at = hold_end(&U, catchup);
 		expect(at == QUIET, "the due tick parked at %s", points[at]);
 		arm(&W, P2, 0);
 		release(&W);
@@ -838,17 +874,17 @@ static void straddle(void)
 	verdict("%s", U.a.straddled ? "read twice" : "one read a tick");
 }
 
-// B3: a write while the playout is inside its placement (in the sink's
-// start) is refused, and touches nothing
-static void b3(enum route route)
+// B3: a write while the playout is inside its placement, just after its
+// clear of the ring or in the sink's start, is refused, and touches nothing
+static void b3(enum route route, enum point pt)
 {
-	begin("B3 the %s write during the placement", route_names[route]);
+	begin("B3 the %s write during the placement, at its %s", route_names[route], points[pt]);
 	rig_start(&U, 750000, route == SCATTERED);
 	steady(&U);
 	fail(&U, EPIPE_EXIT);
-	arm(&U.a, START, 0);
+	arm(&U.a, pt, 0);
 	enum point at = hold_end(&U, false);
-	expect(at == START, "the due tick parked at %s", points[at]);
+	expect(at == pt, "the due tick parked at %s", points[at]);
 	int32_t *s = snapshot(&U);
 	long w = write_now(&U, route, 1, RD(U.p.next) + 300, 6);
 	expect(w == -1 && !W.s1 && RD(U.p.busy) == 0, "returned %ld, busy = 1 %s", w, W.s1 ? "stored" : "not stored");
@@ -861,7 +897,7 @@ static void b3(enum route route)
 	verdict(NULL);
 }
 
-// B4: the credit (DESIGN-125 §6). N is the writer's position at the write's
+// B4: the credit (#125). N is the writer's position at the write's
 // first load, A at its second (a claim forced at P5). Eligible E = [f, f +
 // frames) within [N + guard, N + ring); wiped E below A; credit K the rest
 static void b4(enum route route)
@@ -1026,14 +1062,18 @@ int main(void)
 	for (char c = 'a'; c <= 'c'; ++c)
 		for (enum route r = SPAN; r <= SCATTERED; ++r)
 			for (enum failure x = EPIPE_EXIT; x <= JUMP_EXIT; ++x)
-				b2(c, r, x);
+				for (int64_t in = 750000; in <= 1000000; in += 250000)
+					for (int catchup = 0; catchup < 2; ++catchup)
+						b2(c, r, x, in, catchup);
 	group("B2 the old request, (a) paused at P1 through a reset, (b) at P2 across the close, (c) busy = 1 after "
-	      "a quiet that passed");
+	      "a quiet that passed (route x exit x 6/8 IN x normal/catch-up tick)");
 	straddle();
 	group(NULL);
-	for (enum route r = SPAN; r <= SCATTERED; ++r)
-		b3(r);
-	group("B3 a write during the placement is refused");
+	for (enum route r = SPAN; r <= SCATTERED; ++r) {
+		b3(r, CLEAR);
+		b3(r, START);
+	}
+	group("B3 a write during the placement, after its clear or in the sink's start, is refused");
 	for (enum route r = SPAN; r <= SCATTERED; ++r)
 		b4(r);
 	group("B4 the credit: return, from, trace words and cells, the wipe capped at the ring (R8)");
