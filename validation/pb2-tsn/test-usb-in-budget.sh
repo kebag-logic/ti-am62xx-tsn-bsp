@@ -6,7 +6,8 @@
 # The shipped USB IN pipeline, said in several places, must be one time:
 #   - the gadget's IN requests (uac2-milan.env TDM8_REQ_NUMBER, one per
 #     TDM8_HS_BINT interval): 4, 6 or 8, the supported depths (4 as shipped,
-#     with usb0's requests queued on CPU 1), bInterval 1 to 4 in
+#     with usb0's requests queued on CPU 1; 8 without that thread, an
+#     owner's depth kept), bInterval 1 to 4 in
 #     the arithmetic, 1 in the shipped profile: 32 channels of 4 bytes need
 #     1536 bytes a packet at interval 2, over the 1024 a high-speed
 #     isochronous packet carries;
@@ -14,6 +15,8 @@
 #     gadget's own, as milan-bridge.sh reads it) or equal to it;
 #   - milan-bridge.sh's and milan-mediad's fallbacks without a profile, and
 #     the drain test's board model: 4 x 125 us, as the profile ships;
+#   - usb0's submit thread (TDM8_NCM_SUBMIT_CPU) on the controller's
+#     interrupt CPU (avb.env AVB_USB_IRQ_CPU);
 #   - the SK-AM62B-P1's image copies both files without changing these keys.
 # Otherwise every frame reaches the host at another time than milan-dp's
 # playout_usb_latency_ns says.
@@ -36,7 +39,18 @@ in_ns() {
 	esac
 }
 
-req=$(value TDM8_REQ_NUMBER "$OV/etc/avb/uac2-milan.env")
+# <local.env lines> [usb-net.env lines]: the profile's TDM8_REQ_NUMBER as the
+# board resolves it, with these settings in place of the data partition's
+resolved() {
+	T=$(mktemp -d)
+	printf '%s\n' "$1" > "$T/local.env"
+	printf '%s\n' "${2:-}" > "$T/usb-net.env"
+	sed -e "s#/data/etc/avb/#$T/#g" -e "s#/run/avb/#$T/run-#g" "$OV/etc/avb/uac2-milan.env" > "$T/profile.env"
+	env -i sh -c '. "$1" && echo "$TDM8_REQ_NUMBER"' resolved "$T/profile.env"
+	rm -r "$T"
+}
+
+req=$(resolved '')
 bint=$(value TDM8_HS_BINT "$OV/etc/avb/uac2-milan.env")
 flight=$(value AVB_USB_IN_FLIGHT_NS "$OV/etc/avb/avb.env")
 gadget=$(in_ns "$req" "$bint")
@@ -49,6 +63,28 @@ if [ -z "$flight" ] || [ "$flight" = "$gadget" ]; then
 	ok "avb.env AVB_USB_IN_FLIGHT_NS '${flight}': the gadget's"
 else
 	bad "avb.env AVB_USB_IN_FLIGHT_NS $flight, the gadget's $gadget"
+fi
+# the depth the profile picks: 4 with the submit thread, 8 without it, an
+# owner's own kept
+cpu0=$(resolved TDM8_NCM_SUBMIT_CPU=-1)
+unset_cpu=$(resolved TDM8_NCM_SUBMIT_CPU=)
+rndis=$(resolved '' TDM8_NET_FUNCTION=rndis)
+ecm=$(resolved '' TDM8_NET_FUNCTION=ecm)
+kept=$(resolved 'TDM8_NCM_SUBMIT_CPU=-1
+TDM8_REQ_NUMBER=4')
+six=$(resolved TDM8_REQ_NUMBER=6)
+if [ "$cpu0 $unset_cpu $rndis $ecm $kept $six" = "8 8 4 8 4 6" ]; then
+	ok "the profile's depth: 8 with TDM8_NCM_SUBMIT_CPU -1 or empty, 4 on RNDIS, 8 on ECM, local.env's 4 and 6 kept"
+else
+	bad "the profile's depth: -1 '$cpu0', empty '$unset_cpu', RNDIS '$rndis', ECM '$ecm', local.env 4 '$kept' and 6 '$six'; want 8 8 4 8 4 6"
+fi
+# usb0's submit thread on the controller's interrupt CPU: two settings, one CPU
+submit=$(value TDM8_NCM_SUBMIT_CPU "$OV/etc/avb/uac2-milan.env")
+irq=$(value AVB_USB_IRQ_CPU "$OV/etc/avb/avb.env")
+if [ -n "$submit" ] && [ "$submit" = "$irq" ]; then
+	ok "uac2-milan.env TDM8_NCM_SUBMIT_CPU $submit: avb.env AVB_USB_IRQ_CPU's"
+else
+	bad "uac2-milan.env TDM8_NCM_SUBMIT_CPU '$submit', avb.env AVB_USB_IRQ_CPU '$irq': not one CPU"
 fi
 # the checks of in_ns itself: what it must refuse and the depth it must take
 if [ -z "$(in_ns 5 1)" ] && [ -z "$(in_ns 6 65)" ] && [ -z "$(in_ns 6 0)" ] && [ -z "$(in_ns 16 1)" ] &&
