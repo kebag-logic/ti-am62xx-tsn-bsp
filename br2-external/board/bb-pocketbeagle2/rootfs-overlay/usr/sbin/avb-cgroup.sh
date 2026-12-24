@@ -1,6 +1,6 @@
 #!/bin/sh
 # Keep what users run on the board off the media plane's CPUs and memory.
-# Usage: avb-cgroup.sh {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove}|check|status}.
+# Usage: avb-cgroup.sh {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove|running|exec CMD...}|check|status}.
 # Inputs: AVB_ENV profile, procfs and the cgroup2 file system. Root is
 # required for changes. Output: the moves made, check verdicts.
 
@@ -54,14 +54,18 @@
 #   start the bridge in sessions, on CPU 0 alone. Exit 1 when a PID stays in
 #   sessions or system.
 #
-# telemetry make|remove
+# telemetry make|remove|running|exec CMD...
 #   The telemetry exporter's group (S98telemetry), made only while it runs,
 #   so a board without DIAG has none: on CPU 0 at cpu.weight 10, at most 8
 #   MiB (throttled from 6) and 8 tasks. A memory overrun ends the exporter
 #   alone (its oom_score_adj is 1000), and its supervisor in the same group
-#   starts it again. remove kills what is left in the group, then removes it.
-#   make exits 1 with AVB_CGROUPS other than yes, or without setup's
-#   controllers.
+#   starts it again. make exits 1 with AVB_CGROUPS other than yes, or
+#   without setup's controllers, and leaves no group when a limit is refused.
+#   remove sends SIGTERM to every task of the group, then cgroup.kill to any
+#   left after 2 s, and exits 1 unless the group is gone. running: exit 0
+#   when the supervisor runs in the group. exec: CMD in the group on CPU 0,
+#   or not at all: never with AVB_CGROUPS other than yes, whatever the
+#   profile said at make.
 #
 # check
 #   Whether logins land in sessions: sessions on AVB_SESSION_CPUS with its
@@ -105,7 +109,13 @@ TELEMETRY_WEIGHT=10
 TELEMETRY_MEM_MAX=8388608
 TELEMETRY_MEM_HIGH=6291456
 TELEMETRY_PIDS=8
+# its tasks: the exporter, its supervisor (a script, so its comm is the
+# script's name, cut to 15 bytes) and the supervisor's sleep, as this user
+TELEMETRY_COMMS='milan-telemetry telemetry-super sleep'
+TELEMETRY_SUPERVISOR=telemetry-super
+TELEMETRY_USER=telemetry
 RMDIR=${AVB_RMDIR:-rmdir}
+KILL=${AVB_KILL:-kill}
 # never moved out of the root cgroup, by comm (shell patterns)
 KEEP=${AVB_CGROUP_KEEP:-'milan-* flexptpd'}
 # a login's session leader, by comm
@@ -384,29 +394,65 @@ telemetry_make() {
 	t=$CG/telemetry
 	# above memory.high the kernel reclaims and throttles; memory.max is the
 	# OOM point. oom.group stays 0: an OOM must not take the supervisor too.
-	echo "$TELEMETRY_WEIGHT" > "$t/cpu.weight" &&
+	if ! { echo "$TELEMETRY_WEIGHT" > "$t/cpu.weight" &&
 		echo "$TELEMETRY_MEM_HIGH" > "$t/memory.high" &&
 		echo "$TELEMETRY_MEM_MAX" > "$t/memory.max" &&
 		echo 0 > "$t/memory.oom.group" &&
-		echo "$TELEMETRY_PIDS" > "$t/pids.max" ||
-		{ echo "avb-cgroup: telemetry refuses its limits" >&2; return 1; }
+		echo "$TELEMETRY_PIDS" > "$t/pids.max"; }; then
+		echo "avb-cgroup: telemetry refuses its limits" >&2
+		telemetry_remove
+		return 1
+	fi
 	echo "avb-cgroup: telemetry on CPU $TELEMETRY_CPUS, cpu.weight $TELEMETRY_WEIGHT," \
 	     "memory.high $TELEMETRY_MEM_HIGH, memory.max $TELEMETRY_MEM_MAX, pids.max $TELEMETRY_PIDS"
 }
 
+members() { # <group dir>: its tasks, one line
+	tr '\n' ' ' < "$1/cgroup.procs" 2>/dev/null
+}
+
+# SIGTERM first: the supervisor's trap stops the exporter, which closes its
+# listener. Then cgroup.kill for whatever is left, always: cgroup.procs, a
+# virtual file, has no size to test, whatever it lists.
 telemetry_remove() {
 	t=$CG/telemetry
 	[ -d "$t" ] || return 0
-	if [ -s "$t/cgroup.procs" ]; then
-		echo 1 > "$t/cgroup.kill" 2>/dev/null
-	fi
+	for p in $(members "$t"); do
+		$KILL "$p" 2>/dev/null
+	done
+	n=0
+	while [ -n "$(members "$t")" ] && [ "$n" -lt 20 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	echo 1 > "$t/cgroup.kill" 2>/dev/null
 	# a killed task leaves the group a moment later
 	n=0
 	until $RMDIR "$t" 2>/dev/null; do
 		n=$((n + 1))
-		[ "$n" -lt 20 ] || { echo "avb-cgroup: telemetry not removed, tasks left: $(cat "$t/cgroup.procs")" >&2; return 1; }
+		[ "$n" -lt 20 ] || { echo "avb-cgroup: telemetry not removed, tasks left: $(members "$t")" >&2; return 1; }
 		sleep 0.1
 	done
+}
+
+telemetry_running() {
+	for p in $(members "$CG/telemetry"); do
+		[ "$(comm_of "$p")" != "$TELEMETRY_SUPERVISOR" ] || return 0
+	done
+	return 1
+}
+
+# Checked when it runs, not at make: a profile changed since then
+# (AVB_CGROUPS=no) or a move that did not hold runs nothing.
+telemetry_exec() {
+	if [ "$ENABLED" != yes ]; then
+		echo "avb-cgroup: AVB_CGROUPS=$ENABLED: $* not launched outside the telemetry group" >&2
+		return 1
+	fi
+	move telemetry "$SELF" && [ "$(group_of "$SELF")" = /telemetry ] &&
+		[ "$(cpus_of "$SELF")" = "$TELEMETRY_CPUS" ] ||
+		{ echo "avb-cgroup: cannot launch $* in telemetry on CPU $TELEMETRY_CPUS" >&2; return 1; }
+	exec "$@"
 }
 
 # within check: the telemetry group, when the exporter runs (DIAG on)
@@ -556,13 +602,19 @@ telemetry)
 	case "${2:-}" in
 	make) telemetry_make ;;
 	remove) telemetry_remove ;;
-	*) echo "usage: $0 telemetry {make|remove}" >&2; exit 2 ;;
+	running) telemetry_running ;;
+	exec)
+		[ $# -ge 3 ] || { echo "usage: $0 telemetry exec CMD..." >&2; exit 2; }
+		shift 2
+		telemetry_exec "$@"
+		;;
+	*) echo "usage: $0 telemetry {make|remove|running|exec CMD...}" >&2; exit 2 ;;
 	esac
 	;;
 check) check ;;
 status) status ;;
 *)
-	echo "usage: $0 {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove}|check|status}" >&2
+	echo "usage: $0 {setup|groups|exec GROUP CMD...|exec-required GROUP CMD...|daemons PID...|telemetry {make|remove|running|exec CMD...}|check|status}" >&2
 	exit 2
 	;;
 esac

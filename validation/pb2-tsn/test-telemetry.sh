@@ -8,13 +8,21 @@
 #
 #   - avb-cgroup.sh telemetry make sets CPU 0, cpu.weight 10, memory.high
 #     6 MiB, memory.max 8 MiB, memory.oom.group 0 and 8 tasks; it refuses
-#     with AVB_CGROUPS=no or a controller off; remove kills what is left
-#     (cgroup.kill) before it removes the group, and passes with no group;
+#     with AVB_CGROUPS=no, a controller off or a limit refused, and leaves no
+#     group then; remove sends SIGTERM to each task, then cgroup.kill, even
+#     when the procs file reads with no size, removes the group, fails when
+#     it stays, and passes with no group; running is the supervisor in the
+#     group; exec runs in the group on CPU 0 or not at all;
 #   - S98telemetry starts nothing with DIAG off or AVB_TELEMETRY=no; fails
-#     closed, in order, without the cgroup, the nft table or a valid port;
-#     starts the supervisor in the group, as user telemetry at nice 19, with
-#     the port, -I, the token copied mode 0400 and usb0's IPv4 address (never
-#     an IPv6 one); stop ends it by PID and removes the table and the group;
+#     closed, in order, without a valid port, an installed exporter, the
+#     cgroup, the nft table, a usable token of at most 255 bytes or a
+#     supervisor seen running, and undoes what it made; starts the
+#     supervisor in the group, as user telemetry at nice 19, with the port,
+#     -I, the token root's and read by the group (0440) and usb0's IPv4
+#     address (never an IPv6 one); stop ends the group's tasks, never a PID
+#     a file names, then removes the table, and fails keeping the table when
+#     the group stays; start ends an orphaned exporter first; status fails
+#     without the table;
 #   - telemetry-supervise waits 2, 4, 8 ... s between runs, back to 2 after a
 #     run of 10 minutes, numbers the runs with -n, and SIGTERM stops it and
 #     the exporter within 2 s.
@@ -46,12 +54,15 @@ done
 cat > "$T/rmdir" <<EOF
 #!/bin/sh
 echo "rmdir \$*" >> "$T/ops.log"
+[ ! -e "$T/rmdir-fails" ] || exit 1
 if [ -f "\$1/cgroup.kill" ]; then
 	echo "kill \$(cat "\$1/cgroup.kill")" >> "$T/ops.log"
 fi
 rm -rf "\$1"
 EOF
-chmod +x "$T/rmdir"
+# kill records the signal it would send: the fake group's PIDs are not real
+printf '#!/bin/sh\necho "signal $*" >> "%s/ops.log"\n' "$T" > "$T/kill"
+chmod +x "$T/rmdir" "$T/kill"
 
 # reset_cg: empty the fake procfs/cgroup tree and operation log
 reset_cg() {
@@ -67,8 +78,20 @@ reset_cg() {
 run_cg() {
 	e=$1
 	shift
-	AVB_ENV="$e" AVB_CGROUPFS="$T/cg" AVB_PROC="$T/proc" AVB_RMDIR="$T/rmdir" \
-		sh "$CGS" "$@" > "$T/out" 2>&1
+	AVB_ENV="$e" AVB_CGROUPFS="$T/cg" AVB_PROC="$T/proc" AVB_RMDIR="$T/rmdir" AVB_KILL="$T/kill" \
+		AVB_SELF=302 sh "$CGS" "$@" > "$T/out" 2>&1
+}
+
+# before <file> <first> <second>: ordered text; =prefix requires a whole line
+before() {
+	awk -v a="$2" -v b="$3" '
+		function has_text(s, v) {
+			return substr(v, 1, 1) == "=" ? s == substr(v, 2) : index(s, v)
+		}
+		has_text($0, a) && !x { x = NR }
+		has_text($0, b) && !y { y = NR }
+		END { exit !(x && y && x < y) }
+	' "$1"
 }
 
 # content_is <file> <expected>: compare one file's complete content
@@ -125,8 +148,8 @@ echo 4321 > "$T/cg/telemetry/cgroup.procs" 2>/dev/null
 run_cg "$T/avb.env" telemetry remove
 rc=$?
 if [ "$make_rc" -eq 0 ] && [ "$rc" -eq 0 ] && [ ! -e "$T/cg/telemetry" ] &&
-   grep -qx 'kill 1' "$T/ops.log"; then
-	ok "A4: telemetry remove kills group members before removal"
+   before "$T/ops.log" '=signal 4321' '=kill 1'; then
+	ok "A4: telemetry remove sends SIGTERM, then kills group members before removal"
 else
 	bad "A4: make $make_rc, remove $rc, ops $(tr '\n' ';' < "$T/ops.log")"
 fi
@@ -149,7 +172,97 @@ else
 	bad "A6: exit $rc, not 2: $(say)"
 fi
 
+# A7: an orphan in a group whose procs file has no size, as a virtual file
+# never has: remove still sends cgroup.kill
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+run_cg "$T/avb.env" telemetry make
+ln -sf /proc/sys/kernel/pid_max "$T/cg/telemetry/cgroup.procs"
+run_cg "$T/avb.env" telemetry remove
+rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$T/cg/telemetry" ] && grep -qx 'kill 1' "$T/ops.log"; then
+	ok "A7: remove kills a group whose procs file reads with no size"
+else
+	bad "A7: remove $rc, ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+
+# A8: a group that will not go: remove fails and says what is left
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+run_cg "$T/avb.env" telemetry make
+echo 4321 > "$T/cg/telemetry/cgroup.procs"
+: > "$T/rmdir-fails"
+run_cg "$T/avb.env" telemetry remove
+rc=$?
+rm -f "$T/rmdir-fails"
+if [ "$rc" -eq 1 ] && grep -q 'telemetry not removed, tasks left: 4321' "$T/out" &&
+   grep -qx 'signal 4321' "$T/ops.log"; then
+	ok "A8: a group that is not removed fails remove, its tasks named"
+else
+	bad "A8: remove $rc: $(say)"
+fi
+
+# A9: a limit the kernel refuses: make fails and leaves no group
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+mkdir -p "$T/cg/telemetry/cpu.weight"
+run_cg "$T/avb.env" telemetry make
+rc=$?
+if [ "$rc" -eq 1 ] && [ ! -e "$T/cg/telemetry" ]; then
+	ok "A9: a refused limit fails make and leaves no group"
+else
+	bad "A9: make $rc, group $([ -e "$T/cg/telemetry" ] && echo left || echo gone): $(say)"
+fi
+
+# A10: running is the supervisor in the group, not any task
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+run_cg "$T/avb.env" telemetry make
+mkdir -p "$T/proc/801" "$T/proc/802"
+echo telemetry-super > "$T/proc/801/comm"
+echo milan-telemetry > "$T/proc/802/comm"
+echo 802 > "$T/cg/telemetry/cgroup.procs"
+run_cg "$T/avb.env" telemetry running
+exporter_only=$?
+printf '801\n802\n' > "$T/cg/telemetry/cgroup.procs"
+run_cg "$T/avb.env" telemetry running
+both=$?
+if [ "$exporter_only" -eq 1 ] && [ "$both" -eq 0 ]; then
+	ok "A10: running is true with the supervisor in the group, not with the exporter alone"
+else
+	bad "A10: exporter alone $exporter_only, with its supervisor $both"
+fi
+
+# A11: exec runs in the group on CPU 0 or not at all, whatever the profile
+# says by the time it runs. This process (302) as the kernel would show it.
+exec_case() { # <profile> <its cgroup> <its CPUs> <exit> <what>
+	reset_cg
+	echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+	run_cg "$T/avb.env" telemetry make
+	mkdir -p "$T/proc/302"
+	echo "0::$2" > "$T/proc/302/cgroup"
+	printf 'Cpus_allowed_list:\t%s\n' "$3" > "$T/proc/302/status"
+	run_cg "$1" telemetry exec sh -c 'echo ran'
+	got=$?
+	ran=no
+	! grep -qx ran "$T/out" || ran=yes
+	want_ran=no
+	[ "$4" -ne 0 ] || want_ran=yes
+	if [ "$got" -eq "$4" ] && [ "$ran" = "$want_ran" ]; then
+		ok "A11: exec $5: exit $got, the command ran: $ran"
+	else
+		bad "A11: exec $5: exit $got, not $4, the command ran: $ran: $(say)"
+	fi
+}
+echo AVB_CGROUPS=no > "$T/avb-no.env"
+exec_case "$T/avb.env" /telemetry 0 0 "placed on CPU 0"
+exec_case "$T/avb-no.env" /telemetry 0 1 "with AVB_CGROUPS=no since make"
+exec_case "$T/avb.env" / 0 1 "with a move that did not hold"
+exec_case "$T/avb.env" /telemetry 0-3 1 "on CPUs 0-3"
+
 # --- Part B: S98telemetry with stubbed helpers ---
+# The cgroup stub keeps the group as a list of PIDs (group.procs): remove
+# kills them, running asks whether the supervisor (group-supervisor) lives.
 mkdir -p "$T/bin"
 cat > "$T/bin/avb-diag" <<EOF
 #!/bin/sh
@@ -159,23 +272,39 @@ EOF
 cat > "$T/bin/cgroup" <<EOF
 #!/bin/sh
 echo "cgroup \$*" >> "$T/ops.log"
-if [ "\${1:-}" = telemetry ] && [ "\${2:-}" = make ] && [ -e "$T/cgroup-fails" ]; then
-	exit 1
-fi
-if [ "\${1:-}" = exec-required ]; then
+alive() {
+	[ -n "\$1" ] && kill -0 "\$1" 2>/dev/null &&
+		[ "\$(sed -n 's/.*) \\(.\\).*/\\1/p' "/proc/\$1/stat" 2>/dev/null)" != Z ]
+}
+case "\${1:-} \${2:-}" in
+"telemetry make")
+	[ ! -e "$T/cgroup-fails" ] || exit 1
+	;;
+"telemetry remove")
+	[ ! -e "$T/remove-fails" ] || exit 1
+	for p in \$(cat "$T/group.procs" 2>/dev/null); do
+		kill "\$p" 2>/dev/null
+	done
+	: > "$T/group.procs"
+	;;
+"telemetry running")
+	alive "\$(cat "$T/group-supervisor" 2>/dev/null)"
+	exit
+	;;
+"telemetry exec")
 	shift 2
 	exec "\$@"
-fi
+	;;
+esac
 exit 0
 EOF
 cat > "$T/bin/nft" <<EOF
 #!/bin/sh
 echo "nft \$*" >> "$T/ops.log"
-if [ -e "$T/nft-fails" ]; then
-	for a in "\$@"; do
-		[ "\$a" != -f ] || exit 1
-	done
-fi
+for a in "\$@"; do
+	[ "\$a" != -f ] || [ ! -e "$T/nft-fails" ] || exit 1
+	[ "\$a" != list ] || [ ! -e "$T/nft-no-table" ] || exit 1
+done
 exit 0
 EOF
 cat > "$T/bin/chrt" <<EOF
@@ -187,6 +316,9 @@ if [ "\${1:-}" = -o ] && [ "\${2:-}" = 0 ]; then
 fi
 exit 0
 EOF
+# start-stop-daemon -b: a sleep stands in for the supervisor, in the group.
+# With ssd-no-supervisor it returns 0 and starts nothing, as busybox's does
+# when the program it forked cannot run.
 cat > "$T/bin/ssd" <<EOF
 #!/bin/sh
 echo "ssd \$*" >> "$T/ops.log"
@@ -199,9 +331,12 @@ while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do
 		shift
 	fi
 done
+[ ! -e "$T/ssd-no-supervisor" ] || exit 0
 sleep 30 </dev/null >/dev/null 2>&1 &
 p=\$!
 printf '%s\n' "\$p" > "\$pidfile" || exit 1
+echo "\$p" >> "$T/group.procs"
+echo "\$p" > "$T/group-supervisor"
 exit 0
 EOF
 cat > "$T/bin/chown" <<EOF
@@ -209,41 +344,27 @@ cat > "$T/bin/chown" <<EOF
 echo "chown \$*" >> "$T/ops.log"
 exit 0
 EOF
-for stub in avb-diag cgroup nft chrt ssd chown; do
+# a copy that runs out of room: three bytes written, then a failure
+cat > "$T/bin/dd-full" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+	case "\$a" in of=*) printf abc > "\${a#of=}" ;; esac
+done
+exit 1
+EOF
+# the two programs S98 checks are installed; never run here
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/telemetry-supervise"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/milan-telemetryd"
+for stub in avb-diag cgroup nft chrt ssd chown dd-full telemetry-supervise milan-telemetryd; do
 	chmod +x "$T/bin/$stub"
 done
-
-# reset_s98: clear per-case flags, environment, output and runtime state
-reset_s98() {
-	rm -rf "$T/run"
-	rm -f "$T/token" "$T/diag-on" "$T/cgroup-fails" "$T/nft-fails"
-	: > "$T/s98.env"
-	: > "$T/ops.log"
-}
-
-# run_s98 <args...>: run S98telemetry with all host paths redirected
-run_s98() {
-	AVB_ENV="$T/s98.env" AVB_DIAG_BIN="$T/bin/avb-diag" \
-	AVB_CGROUP_HELPER="$T/bin/cgroup" TELEMETRY_NFT="$T/bin/nft" \
-	TELEMETRY_RULES="$RULES" TELEMETRY_SUPERVISE=/usr/sbin/telemetry-supervise \
-	TELEMETRY_SSD="$T/bin/ssd" TELEMETRY_CHRT="$T/bin/chrt" \
-	TELEMETRY_CHOWN="$T/bin/chown" TELEMETRY_RUN="$T/run" \
-	TELEMETRY_TOKEN="$T/token" sh "$INIT" "$@" > "$T/out" 2>&1
-}
-
-# no_service_lines: no cgroup, nft or ssd operation was recorded
-no_service_lines() {
-	! grep -q '^cgroup ' "$T/ops.log" &&
-	! grep -q '^nft ' "$T/ops.log" &&
-	! grep -q '^ssd ' "$T/ops.log"
-}
 
 # pid_alive <pid>: whether the process exists and is not a zombie
 pid_alive() {
 	[ -n "${1:-}" ] || return 1
 	kill -0 "$1" 2>/dev/null || return 1
 	if [ -r "/proc/$1/stat" ]; then
-		state=$(sed -n 's/.*) \(.\)/\1/p' "/proc/$1/stat" 2>/dev/null)
+		state=$(sed -n 's/.*) \(.\).*/\1/p' "/proc/$1/stat" 2>/dev/null)
 		[ -n "$state" ] || return 1
 		[ "$state" != Z ] || return 1
 	fi
@@ -258,19 +379,24 @@ pid_is_sleep() {
 	[ "$comm" = sleep ]
 }
 
-# cleanup_s98: kill and forget a supervisor started by the ssd stub
-cleanup_s98() {
-	p=
-	if [ -r "$T/run/supervise.pid" ]; then
-		p=$(cat "$T/run/supervise.pid")
-		kill "$p" 2>/dev/null
-	fi
+# wait_gone <pid>: up to 2 s for it to end; whether it did
+wait_gone() {
 	n=0
-	while pid_alive "$p" && [ "$n" -lt 20 ]; do
+	while pid_alive "$1" && [ "$n" -lt 20 ]; do
 		sleep 0.1
 		n=$((n + 1))
 	done
-	rm -f "$T/run/supervise.pid" "$T/run/token"
+	! pid_alive "$1"
+}
+
+# cleanup_s98: end every stand-in a case started
+cleanup_s98() {
+	for p in $(cat "$T/group.procs" 2>/dev/null) ${UNRELATED:-}; do
+		kill "$p" 2>/dev/null
+		wait_gone "$p"
+	done
+	UNRELATED=
+	: > "$T/group.procs"
 }
 
 # cleanup_all: leave no stubbed supervisor or exporter behind
@@ -285,17 +411,45 @@ cleanup_all() {
 }
 trap 'cleanup_all; exit 1' INT TERM
 
-# before <file> <first> <second>: ordered text; =prefix requires a whole line
-before() {
-	awk -v a="$2" -v b="$3" '
-		function has_text(s, v) {
-			return substr(v, 1, 1) == "=" ? s == substr(v, 2) : index(s, v)
-		}
-		has_text($0, a) && !x { x = NR }
-		has_text($0, b) && !y { y = NR }
-		END { exit !(x && y && x < y) }
-	' "$1"
+# reset_s98: clear per-case flags, environment, output and runtime state
+reset_s98() {
+	cleanup_s98
+	rm -rf "$T/run" "$T/token"
+	rm -f "$T/diag-on" "$T/cgroup-fails" "$T/nft-fails" "$T/nft-no-table" "$T/remove-fails" \
+		"$T/ssd-no-supervisor" "$T/group-supervisor" "$T/supervise.pid"
+	: > "$T/s98.env"
+	: > "$T/ops.log"
+	S98_EXPORTER=$T/bin/milan-telemetryd
+	S98_DD=dd
 }
+
+# run_s98 <args...>: run S98telemetry with all host paths redirected
+run_s98() {
+	AVB_ENV="$T/s98.env" AVB_DIAG_BIN="$T/bin/avb-diag" \
+	AVB_CGROUP_HELPER="$T/bin/cgroup" TELEMETRY_NFT="$T/bin/nft" \
+	TELEMETRY_RULES="$RULES" TELEMETRY_SUPERVISE="$T/bin/telemetry-supervise" \
+	TELEMETRY_EXPORTER="$S98_EXPORTER" TELEMETRY_DD="$S98_DD" \
+	TELEMETRY_SSD="$T/bin/ssd" TELEMETRY_CHRT="$T/bin/chrt" \
+	TELEMETRY_CHOWN="$T/bin/chown" TELEMETRY_RUN="$T/run" TELEMETRY_PIDFILE="$T/supervise.pid" \
+	TELEMETRY_TOKEN="$T/token" sh "$INIT" "$@" > "$T/out" 2>&1
+}
+
+# no_service_lines: no cgroup change, nft or ssd operation was recorded (the
+# question whether it runs changes nothing)
+no_service_lines() {
+	! grep -v '^cgroup telemetry running$' "$T/ops.log" | grep -q '^cgroup ' &&
+	! grep -q '^nft ' "$T/ops.log" &&
+	! grep -q '^ssd ' "$T/ops.log"
+}
+
+# after <file> <text>: the lines after the last one that holds text
+after() {
+	awk -v t="$2" 'index($0, t) { n = NR } { line[NR] = $0 } END { for (i = n + 1; i <= NR; i++) print line[i] }' "$1"
+}
+
+# the ssd line of a start, the exporter's options after --
+ssd_want="ssd -S -b -m -p $T/supervise.pid -c telemetry -N 19 -x $T/bin/telemetry-supervise --"
+nftline="nft -D TELEMETRY_PORT=9101 -f $RULES"
 
 reset_s98
 run_s98 start
@@ -323,8 +477,8 @@ reset_s98
 run_s98 start
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qx 'cgroup telemetry make' "$T/ops.log" &&
-   ! grep -q '^nft ' "$T/ops.log" && ! grep -q '^ssd ' "$T/ops.log"; then
-	ok "B3: cgroup failure stops before nft and supervisor startup"
+   ! grep -qxF "$nftline" "$T/ops.log" && ! grep -q '^ssd ' "$T/ops.log"; then
+	ok "B3: cgroup failure stops before the nft table and the supervisor"
 else
 	bad "B3: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
 fi
@@ -334,14 +488,12 @@ reset_s98
 : > "$T/nft-fails"
 run_s98 start
 rc=$?
-printf '%s\n' "nft -D TELEMETRY_PORT=9101 -f $RULES" \
-	'nft delete table inet telemetry' 'cgroup telemetry remove' > "$T/want-b4"
-tail -n 3 "$T/ops.log" > "$T/got-b4"
+printf '%s\n' 'cgroup telemetry remove' 'nft delete table inet telemetry' > "$T/want-b4"
+after "$T/ops.log" "$nftline" > "$T/got-b4"
 if [ "$rc" -eq 1 ] && cmp -s "$T/want-b4" "$T/got-b4" &&
-   ! grep -q '^ssd ' "$T/ops.log" &&
-   ! grep -q '^cgroup exec-required ' "$T/ops.log" &&
+   ! grep -q '^ssd ' "$T/ops.log" && ! grep -q '^cgroup telemetry exec ' "$T/ops.log" &&
    ! grep -q '^chrt ' "$T/ops.log"; then
-	ok "B4: nft failure removes the telemetry cgroup and starts no supervisor"
+	ok "B4: nft failure removes the group, then the table, and starts no supervisor"
 else
 	bad "B4: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
 fi
@@ -351,7 +503,7 @@ reset_s98
 echo AVB_TELEMETRY_PORT=99999 > "$T/s98.env"
 run_s98 start
 rc=$?
-if [ "$rc" -eq 1 ] && ! grep -q '^cgroup ' "$T/ops.log"; then
+if [ "$rc" -eq 1 ] && no_service_lines; then
 	ok "B5: an invalid port is rejected before cgroup setup"
 else
 	bad "B5: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
@@ -361,39 +513,34 @@ reset_s98
 : > "$T/diag-on"
 run_s98 start
 rc=$?
-p=
-[ ! -r "$T/run/supervise.pid" ] || p=$(cat "$T/run/supervise.pid")
-want="ssd -S -b -m -p $T/run/supervise.pid -c telemetry -N 19 -x /usr/sbin/telemetry-supervise -- -p 9101"
-nftline="nft -D TELEMETRY_PORT=9101 -f $RULES"
+p=$(cat "$T/supervise.pid" 2>/dev/null)
+want="$ssd_want -p 9101"
 order=0
 if before "$T/ops.log" 'cgroup telemetry make' "$nftline" &&
-   before "$T/ops.log" "$nftline" 'cgroup exec-required telemetry' &&
-   before "$T/ops.log" 'cgroup exec-required telemetry' "=$want"; then
+   before "$T/ops.log" "$nftline" 'cgroup telemetry exec' &&
+   before "$T/ops.log" 'cgroup telemetry exec' "=$want"; then
 	order=1
 fi
 if [ "$rc" -eq 0 ] && [ "$order" -eq 1 ] && grep -qxF "$want" "$T/ops.log" &&
-   [ -n "$p" ] && pid_is_sleep "$p"; then
-	ok "B6: default start orders cgroup, nft and supervisor and leaves a live sleep PID"
+   [ -n "$p" ] && pid_is_sleep "$p" && grep -qxF "chown root:telemetry $T/run" "$T/ops.log"; then
+	ok "B6: start orders cgroup, nft and supervisor, the run folder root's, and leaves a live supervisor"
 else
 	bad "B6: exit $rc, order $order, pid '$p', output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
 fi
 
 # B7 continues B6's supervisor; only the operation log is reset.
 : > "$T/ops.log"
-p=
-[ ! -r "$T/run/supervise.pid" ] || p=$(cat "$T/run/supervise.pid")
 run_s98 status
 status_rc=$?
 run_s98 stop
 stop_rc=$?
-if [ "$status_rc" -eq 0 ] && [ "$stop_rc" -eq 0 ] && [ -n "$p" ] &&
-   ! pid_alive "$p" && [ ! -e "$T/run/supervise.pid" ] &&
-   before "$T/ops.log" 'nft delete table inet telemetry' 'cgroup telemetry remove'; then
-	ok "B7: status runs and stop kills the supervisor and removes both guards"
+if [ "$status_rc" -eq 0 ] && [ "$stop_rc" -eq 0 ] && [ -n "$p" ] && wait_gone "$p" &&
+   [ ! -e "$T/supervise.pid" ] &&
+   before "$T/ops.log" 'cgroup telemetry remove' 'nft delete table inet telemetry'; then
+	ok "B7: status runs; stop ends the group's tasks, then removes the table"
 else
 	bad "B7: status $status_rc, stop $stop_rc, pid '$p', ops $(tr '\n' ';' < "$T/ops.log")"
 fi
-cleanup_s98
 
 reset_s98
 : > "$T/diag-on"
@@ -405,11 +552,6 @@ printf '%s' abc > "$T/token"
 run_s98 start
 rc=$?
 ssd_line=$(grep '^ssd ' "$T/ops.log" | tail -n 1)
-suffix="-- -p 9101 -I -t $T/run/token -a 192.0.2.7"
-suffix_state=0
-case "$ssd_line" in
-*"$suffix") suffix_state=1 ;;
-esac
 mode=
 token_content=
 if [ -r "$T/run/token" ]; then
@@ -418,10 +560,10 @@ if [ -r "$T/run/token" ]; then
 fi
 run_s98 stop
 stop_rc=$?
-cleanup_s98
-if [ "$rc" -eq 0 ] && [ "$suffix_state" -eq 1 ] &&
-   [ "$token_content" = abc ] && [ "$mode" = '-r--------' ] && [ "$stop_rc" -eq 0 ]; then
-	ok "B8: identity, IPv4 listener and a mode-400 token reach the exporter"
+if [ "$rc" -eq 0 ] && [ "$ssd_line" = "$ssd_want -p 9101 -I -t $T/run/token -a 192.0.2.7" ] &&
+   [ "$token_content" = abc ] && [ "$mode" = '-r--r-----' ] && [ "$stop_rc" -eq 0 ] &&
+   grep -qxF "chown root:telemetry $T/run/token.new" "$T/ops.log"; then
+	ok "B8: identity, IPv4 listener and a token root's, read by the group, reach the exporter"
 else
 	bad "B8: start $rc, stop $stop_rc, mode '$mode', ssd '$ssd_line'"
 fi
@@ -432,16 +574,9 @@ echo TDM8_USB0_IP=fd00::1/64 > "$T/s98.env"
 run_s98 start
 rc=$?
 ssd_line=$(grep '^ssd ' "$T/ops.log" | tail -n 1)
-want="ssd -S -b -m -p $T/run/supervise.pid -c telemetry -N 19 -x /usr/sbin/telemetry-supervise -- -p 9101"
-address_state=1
-case " $ssd_line " in
-*" -a "*) address_state=0 ;;
-esac
 run_s98 stop
 stop_rc=$?
-cleanup_s98
-if [ "$rc" -eq 0 ] && [ "$stop_rc" -eq 0 ] && [ "$address_state" -eq 1 ] &&
-   grep -qxF "$want" "$T/ops.log"; then
+if [ "$rc" -eq 0 ] && [ "$stop_rc" -eq 0 ] && [ "$ssd_line" = "$ssd_want -p 9101" ]; then
 	ok "B9: an IPv6 usb0 address adds no exporter listener address"
 else
 	bad "B9: start $rc, stop $stop_rc, ssd '$ssd_line'"
@@ -455,6 +590,159 @@ if [ "$rc" -eq 3 ] && grep -q 'not running' "$T/out"; then
 else
 	bad "B10: exit $rc, not 3: $(say)"
 fi
+
+# B11: a PID file naming another process, in the old place and the new one:
+# stop ends the group's tasks, never a PID a file names
+reset_s98
+sleep 30 </dev/null >/dev/null 2>&1 &
+UNRELATED=$!
+mkdir -p "$T/run"
+echo "$UNRELATED" > "$T/run/supervise.pid"
+echo "$UNRELATED" > "$T/supervise.pid"
+run_s98 stop
+rc=$?
+if [ "$rc" -eq 0 ] && pid_is_sleep "$UNRELATED"; then
+	ok "B11: stop leaves a process a PID file names alone"
+else
+	bad "B11: exit $rc, the named process $(pid_alive "$UNRELATED" && echo lives || echo was killed)"
+fi
+
+# B12: a group that will not go: stop fails and keeps the table, restart
+# starts nothing
+reset_s98
+: > "$T/diag-on"
+run_s98 start
+: > "$T/remove-fails"
+: > "$T/ops.log"
+run_s98 stop
+stop_rc=$?
+kept_table=1
+after "$T/ops.log" 'cgroup telemetry remove' | grep -q '^nft delete' && kept_table=0
+: > "$T/ops.log"
+run_s98 restart
+restart_rc=$?
+if [ "$stop_rc" -eq 1 ] && [ "$kept_table" -eq 1 ] && [ "$restart_rc" -eq 1 ] &&
+   ! grep -q '^ssd ' "$T/ops.log" && ! grep -q '^nft delete' "$T/ops.log"; then
+	ok "B12: a group that is not removed fails stop and restart, its table kept"
+else
+	bad "B12: stop $stop_rc, table kept $kept_table, restart $restart_rc, ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+rm -f "$T/remove-fails"
+
+# B13: restart once diagnostics went off: nothing of the run is left
+reset_s98
+: > "$T/diag-on"
+run_s98 start
+p=$(cat "$T/group-supervisor" 2>/dev/null)
+rm -f "$T/diag-on"
+run_s98 restart
+rc=$?
+if [ "$rc" -eq 0 ] && grep -q 'diagnostics off' "$T/out" && [ -n "$p" ] && wait_gone "$p" &&
+   [ ! -s "$T/group.procs" ] && [ ! -e "$T/supervise.pid" ]; then
+	ok "B13: restart after diagnostics went off leaves no task and no PID file"
+else
+	bad "B13: exit $rc, supervisor '$p', group '$(cat "$T/group.procs" 2>/dev/null)': $(say)"
+fi
+
+# B14: a launcher that returns 0 and starts nothing: start fails, all undone
+reset_s98
+: > "$T/diag-on"
+printf '%s' abc > "$T/token"
+: > "$T/ssd-no-supervisor"
+run_s98 start
+rc=$?
+after "$T/ops.log" 'ssd ' > "$T/got-b14"
+if [ "$rc" -eq 1 ] && grep -q 'the supervisor did not run' "$T/out" &&
+   grep -qx 'cgroup telemetry remove' "$T/got-b14" &&
+   before "$T/got-b14" '=cgroup telemetry remove' '=nft delete table inet telemetry' &&
+   [ ! -e "$T/run/token" ]; then
+	ok "B14: a launch that starts no supervisor fails, its group, table and token undone"
+else
+	bad "B14: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+
+# B15: the exporter not installed: nothing is set up
+reset_s98
+: > "$T/diag-on"
+S98_EXPORTER=$T/bin/no-such-exporter
+run_s98 start
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'is not installed' "$T/out" && no_service_lines; then
+	ok "B15: a missing exporter starts nothing and sets nothing up"
+else
+	bad "B15: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+
+# B16: tokens at the bound and past it, unusable entries, a copy that fails
+token_case() { # <what> <start's exit>: start with $T/token as the case left it
+	: > "$T/diag-on"
+	run_s98 start
+	got=$?
+	launched=no
+	! grep -q '^ssd ' "$T/ops.log" || launched=yes
+	want_launched=no
+	[ "$2" -ne 0 ] || want_launched=yes
+	leftover=no
+	[ ! -e "$T/run/token.new" ] || leftover=yes
+	run_s98 stop
+	if [ "$got" -eq "$2" ] && [ "$launched" = "$want_launched" ] && [ "$leftover" = no ]; then
+		ok "B16: token $1: start exit $got"
+	else
+		bad "B16: token $1: start exit $got, not $2, launched $launched, partial copy $leftover: $(say)"
+	fi
+}
+reset_s98
+head -c 254 /dev/zero | tr '\0' a > "$T/token"
+echo >> "$T/token"
+token_case "of 255 bytes, its newline included" 0
+reset_s98
+head -c 256 /dev/zero | tr '\0' a > "$T/token"
+token_case "of 256 bytes" 1
+reset_s98
+ln -s "$T/no-such-token" "$T/token"
+token_case "a dangling link" 1
+reset_s98
+mkfifo "$T/token"
+token_case "a FIFO" 1
+reset_s98
+mkdir "$T/token"
+token_case "a folder" 1
+reset_s98
+printf '%s' abc > "$T/token"
+S98_DD=$T/bin/dd-full
+token_case "copied to a full file system" 1
+
+# B17: the table gone while the supervisor runs: status says so
+reset_s98
+: > "$T/diag-on"
+run_s98 start
+: > "$T/nft-no-table"
+run_s98 status
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'running without its nft table' "$T/out"; then
+	ok "B17: status without the nft table exits 1"
+else
+	bad "B17: exit $rc: $(say)"
+fi
+rm -f "$T/nft-no-table"
+
+# B18: the supervisor died, its exporter still serves: start ends it first
+reset_s98
+: > "$T/diag-on"
+sleep 30 </dev/null >/dev/null 2>&1 &
+orphan=$!
+echo "$orphan" > "$T/group.procs"
+run_s98 start
+rc=$?
+new=$(cat "$T/group-supervisor" 2>/dev/null)
+if [ "$rc" -eq 0 ] && wait_gone "$orphan" && [ -n "$new" ] && pid_is_sleep "$new" &&
+   before "$T/ops.log" 'cgroup telemetry remove' 'cgroup telemetry make'; then
+	ok "B18: start ends an orphaned exporter before it starts again"
+else
+	kill "$orphan" 2>/dev/null
+	bad "B18: exit $rc, orphan $(pid_alive "$orphan" && echo lives || echo gone), ops $(tr '\n' ';' < "$T/ops.log")"
+fi
+cleanup_s98
 
 # --- Part C: telemetry-supervise ---
 cat > "$T/fake-exporter" <<EOF
