@@ -803,23 +803,34 @@ class ExporterTest(unittest.TestCase):
         wait_until(lambda: set(held(d)) == {port_of(early), port_of(late)}, "the late one taken, in slot 0")
         return early, late, since
 
+    @staticmethod
+    def paid_back(cpu_seconds, share=0.02):
+        """The seconds the CPU budget's 2 % takes to pay back what the daemon used, its two readings each a clock
+        tick out (/proc counts in ticks)."""
+        return (cpu_seconds + 2 / os.sysconf("SC_CLK_TCK")) / share
+
     def test_the_cpu_budget_pauses_the_loop_then_lets_it_go(self):
         """In debt to its CPU budget (-C: a 404 counts 90 ms), the loop takes nothing until 2 % of the time has paid
         the debt back, then serves again. The pause is counted in the tail."""
         d = self.start("-C", "90")
         time.sleep(3.0)                                 # the budget's 50 ms burst full again after the start
+        cpu0 = d.cpu_seconds()
         self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
         t0 = time.monotonic()
         self.assertEqual(get(d.port)[0], 200)
         waited = time.monotonic() - t0
+        cpu1 = d.cpu_seconds()
         t1 = time.monotonic()
         status, _, page = get(d.port)
         again = time.monotonic() - t1
-        # 40 ms over the 50 ms burst, paid back at 20 ms a second: 2 s (1 s at 4 %, nothing without a pause)
+        cpu2 = d.cpu_seconds()
+        # 40 ms over the 50 ms burst, paid back at 20 ms a second: 2 s (1 s at 4 %, nothing without a pause).
+        # The daemon's own CPU is charged too, 1 s for each 20 ms: microseconds on a desktop, tens of ms in a
+        # slow virtual machine. The bounds add what it used, and a clock tick each side of the reading.
         self.assertGreater(waited, 1.6)
-        self.assertLess(waited, 4.0)
+        self.assertLess(waited, 4.0 + self.paid_back(cpu1 - cpu0), f"own CPU {cpu1 - cpu0:.2f} s")
         self.assertEqual(status, 200)
-        self.assertLess(again, 1.2, "served again once the debt is paid")
+        self.assertLess(again, 1.2 + self.paid_back(cpu2 - cpu0), "served again once the debt is paid")
         self.assertGreaterEqual(sample(page, "milan_exporter_cpu_pauses_total"), 1)
         self.assertGreater(sample(page, "milan_exporter_cpu_paused_seconds_total"), 1.5)
 
