@@ -142,7 +142,8 @@ def record(s, f, seconds, ethertype, hs, tai):
     warm = time.monotonic() + 0.3
     start = time.time_ns() + 300_000_000 if hs is None else None
     deadline = None
-    early = collections.deque(maxlen=64)    # read while waiting for go: those after it are kept
+    early = collections.deque(maxlen=64)    # the last read while waiting for go: those after it are kept
+    gone = None                             # the kernel time of the last frame the full deque let go
     n = 0
 
     def keep(data, ts):
@@ -163,6 +164,10 @@ def record(s, f, seconds, ethertype, hs, tai):
                 if start is None:
                     print("capture: a go without the caller's time: no record", file=sys.stderr)
                     return None
+                if gone is not None and gone >= start:
+                    print("capture: frames of the record were let go while waiting for its go: no record",
+                          file=sys.stderr)
+                    return None
                 for data, ts in early:
                     keep(data, ts)
                 early.clear()
@@ -173,6 +178,8 @@ def record(s, f, seconds, ethertype, hs, tai):
         if got is None or got[0] is None:
             continue
         if start is None:
+            if len(early) == early.maxlen:
+                gone = early[0][1]
             early.append(got)
         else:
             keep(*got)

@@ -7,7 +7,8 @@
 # inside the 1 s record, just after its start or just before its end, must be
 # counted; one well before or after it must not. A capture stalled through the
 # record keeps the frames the kernel received inside it, and none from before
-# or after. Counts that are missing, doubled or not numbers, a failed read, a
+# or after; one whose go is published late keeps the record's first frames or
+# fails. Counts that are missing, doubled or not numbers, a failed read, a
 # capture that fails to write its file and one that exits failing break the
 # bracket.
 # usage: tests/test_record_bracket.sh
@@ -123,6 +124,41 @@ for t in (b"BEFORE", b"INSIDE", b"AFTERS"):
 verdict "a stalled capture: the frames received inside the record, none before or after" \
 	"$(bracket_ok "${c0#none}" "${c1#none}" $crc && [ "$(n BEFORE)" = 0 ] && [ "$(n INSIDE)" = 20 ] && [ "$(n AFTERS)" = 0 ]; echo $?)" \
 	"before $(n BEFORE), inside $(n INSIDE), after $(n AFTERS) of 20 each; counts $c0 -> $c1, capture exit $crc"
+# the caller stalled between its go's time and the rename that publishes it,
+# while the capture reads on: 120 frames sent in that gap, more than the 64 it
+# holds back for the go. It must keep them all or fail; never a record without
+# its start
+kill -STOP $SEND
+hs=$TMP/hs-late; mkdir "$hs"
+python3 -I "$HERE/capture.py" veth1 "$TMP/late.pcap" 1 --handshake "$hs" > "$TMP/late.log" 2>&1 &
+cap=$!
+bracket_wait "$hs/ready" $cap 3000
+python3 -I -c '
+import os, socket, sys, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("veth0", 0))
+go = os.path.join(sys.argv[1], "go.new")
+while not os.path.exists(go) or os.stat(go).st_size == 0:
+	time.sleep(0.0001)
+for i in range(120):
+	s.send(b"\xff" * 6 + b"\x02\x00\x00\x00\x00\x01" + b"\x22\xf0" + b"LATE" + bytes([i]) + bytes(55))
+	time.sleep(0.000125)
+open(os.path.join(sys.argv[1], "sent"), "w").close()
+' "$hs" &
+late=$!
+# the rename waits for the last frame, and the capture has 0.3 s to read them
+mv() { while [ ! -e "$hs/sent" ]; do sleep 0.01; done; sleep 0.3; command mv "$@"; }
+c0=$(bracket_start "$hs" $cap counts) || c0=none
+unset -f mv
+wait $late
+c1=$(bracket_end "$hs" $cap 1 counts moves) || c1=none
+crc=0
+wait $cap || crc=$?
+kill -CONT $SEND
+kept=$(python3 -I -c 'import sys; print(open(sys.argv[1], "rb").read().count(b"LATE"))' "$TMP/late.pcap")
+verdict "a go published late: the record keeps its first frames or fails" \
+	"$(if bracket_ok "${c0#none}" "${c1#none}" $crc; then [ "$kept" = 120 ]; else [ ! -e "$hs/ended" ]; fi; echo $?)" \
+	"$kept of 120 kept; counts $c0 -> $c1, capture exit $crc, $(tail -1 "$TMP/late.log")"
 # the counts: one snapshot, each field once and unsigned
 snap_ok() { printf 'talker_underruns=0\ntalker_overruns=3\ntalker_frames_tx=8\n'; }
 snap_missing() { printf 'talker_frames_tx=8\n'; }
