@@ -628,7 +628,7 @@ static void run_listener(bool woken, unsigned n_inputs)
 // With the stats, inputs bound to one stream (#179 R4: the passes by their ring's PDUs): each of its PDUs counted
 // once, whatever the inputs it goes to; the other stream's, the CRF's and the slots with none not counted; 8 apart
 // from 9 or more; each count's sum and sum of squares of the ring's ticks; and the ring binned: the passes with PDUs
-// at FAN_SPIN_NS or more
+// at FAN_SPIN_NS or more, and few others
 static void fan_check(void)
 {
 #if LOOP_STATS
@@ -657,8 +657,10 @@ static void fan_check(void)
 	}
 	static char line[PROF_STATS_LINE + 1u];
 	prof_bank_line(&lp.prof, st, lp.name, b, line, PROF_STATS_LINE);
-	CHECK(long_ring == with && strstr(line, "; ring us ") != NULL && strstr(line, "; ring by pdus, ") != NULL,
-	      "the ring binned: %llu passes at %u us or more, the %llu with PDUs; the line names it",
+	// a pass without PDUs preempted in its ring for 20 us on a loaded host lands there too: a few more, never fewer
+	CHECK(long_ring >= with && long_ring - with <= with / 100u + 5u && strstr(line, "; ring us ") != NULL &&
+	      strstr(line, "; ring by pdus, ") != NULL,
+	      "the ring binned: %llu passes at %u us or more, the %llu with PDUs and at most 1 %% more; the line names it",
 	      (unsigned long long)long_ring, FAN_SPIN_NS / 1000u, (unsigned long long)with);
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		CHECK(b->over[k] == atomic_load(&lp.prof.over[k]), "over %u: the bank's %llu, the loop's own %llu", k,

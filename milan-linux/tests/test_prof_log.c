@@ -7,6 +7,7 @@
 // line before; without either, none. Each loop's from its own reading. With the stats, in PROF_FILE: each bank the
 // loop handed over since the line before, whole, then the next requested; the slow passes from the stats' ring with
 // what each did; at stop the window since the last request, once the loop has handed it over, or that it did not.
+// With "run PATH": a whole run of the listener's to PATH, for the gate's reader (validation/pb2-tsn/margin-gate.py).
 
 #define _GNU_SOURCE
 #include <inttypes.h>
@@ -104,12 +105,13 @@ static const char *file_now(void)
 static struct loop *stop_loop;
 static struct prof_stats *stop_st;
 static uint64_t stop_was;
+static uint32_t stop_ns = 2000;         // that pass's time
 static void *stop_pass(void *arg)
 {
 	uint64_t *t = arg;
 	while (atomic_load(&stop_st->req) == stop_was) {
 	}
-	pass(stop_loop, stop_st, t, 2000, 1);
+	pass(stop_loop, stop_st, t, stop_ns, 1);
 	return NULL;
 }
 
@@ -126,6 +128,27 @@ uint64_t __wrap_prof_bank_request(struct prof_stats *st)
 		around(true);
 	}
 	return rq;
+}
+
+// a line to the file that starts with `refused`, refused as a full card would refuse it
+static const char *refused;
+static bool refuse(struct prof_file *f, const char *line)
+{
+	if (refused != NULL && strncmp(line, refused, strlen(refused)) == 0) {
+		f->err = ENOSPC;
+		return true;
+	}
+	return false;
+}
+bool __real_prof_file_text(struct prof_file *f, char *buf, size_t n);
+bool __wrap_prof_file_text(struct prof_file *f, char *buf, size_t n)
+{
+	return !refuse(f, buf) && __real_prof_file_text(f, buf, n);
+}
+bool __real_prof_file_line(struct prof_file *f, const char *line);
+bool __wrap_prof_file_line(struct prof_file *f, const char *line)
+{
+	return !refuse(f, line) && __real_prof_file_line(f, line);
 }
 
 static uint64_t around_t;
@@ -231,6 +254,10 @@ static void handoffs(struct loop *listener, const char *path)
 	CHECK(strstr(bank_of(f, k + 1u, b, sizeof b), " 2 passes, 2 binned; over 60 us 1, 100 us 1, 150 us 0; handoffs "
 		     "missed 1 (the window is invalid); ") != NULL && strstr(f, "not handed over") == NULL,
 	      "the stop's, request %" PRIu64 ", with the 111 us pass, invalid: %s", k + 1u, f);
+	snprintf(b, sizeof b, "listener 10 s end: #%" PRIu64 " to pass %" PRIu64 "\n", k + 1u,
+		 atomic_load(&listener->prof.passes));
+	CHECK(strstr(f, b) != NULL && strstr(f, b) > strstr(f, "missed 1 (the window is invalid)"),
+	      "then the run's end, after its last bank: %s", f);
 
 	// a bank that cannot be written: said, with its number, and the next written
 	unlink(path);
@@ -248,6 +275,44 @@ static void handoffs(struct loop *listener, const char *path)
 	pass(listener, st, &around_t, 1000, 1);
 	tick(1, passes++, 0, 0);
 	CHECK(strstr(bank_of(file_now(), k + 1u, b, sizeof b), " 1 passes, ") != NULL, "the next written: %s", file_text);
+	// the last, at stop, refused by the file: said, and no end line after it
+	unlink(path);
+	prof_file_close(&S.slow);
+	pass(listener, st, &around_t, 1000, 1);
+	k = atomic_load(&st->req);
+	snprintf(b, sizeof b, "listener 10 s #%" PRIu64 ": ", k + 1u);
+	refused = b;
+	n_said = 0;
+	stop_loop = listener;
+	stop_st = st;
+	stop_was = k;
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, stop_pass, &around_t) == 0, "thread");
+	prof_log(1, true);
+	pthread_join(th, NULL);
+	refused = NULL;
+	f = file_now();
+	char want[512];
+	snprintf(want, sizeof want, "listener 10 s #%" PRIu64 ": not written to %s (No space left on device): that window is "
+		 "lost", k + 1u, path);
+	CHECK(said_has(want) && strstr(bank_of(f, k, b, sizeof b), " 1 passes, ") != NULL && strstr(f, " 10 s end") == NULL &&
+	      strstr(f, "not handed over") == NULL,
+	      "the last bank refused at stop: said, the one before it written, and no end line: %s | %s", said[0], f);
+	// its end line refused: said
+	unlink(path);
+	prof_file_close(&S.slow);
+	pass(listener, st, &around_t, 1000, 1);
+	refused = "listener 10 s end: ";
+	n_said = 0;
+	stop_was = atomic_load(&st->req);
+	CHECK(pthread_create(&th, NULL, stop_pass, &around_t) == 0, "thread");
+	prof_log(1, true);
+	pthread_join(th, NULL);
+	refused = NULL;
+	snprintf(want, sizeof want, ": not written to %s (No space left on device): the run reads as cut short", path);
+	CHECK(said_has("listener 10 s end: #") && said_has(want) && strstr(file_now(), " 10 s end") == NULL,
+	      "the end line refused: said: %s | %s", said[0], said[1]);
+	tick(1, passes++, 0, 0);
 	// the last, at stop: said too, and the stop's window that did not come
 	pass(listener, st, &around_t, 1000, 1);
 	prof_file_close(&S.slow);
@@ -260,8 +325,27 @@ static void handoffs(struct loop *listener, const char *path)
 	snprintf(b, sizeof b, "listener 10 s #%" PRIu64 ": the window at stop not handed over (no pass in 20 ms): it is lost",
 		 k + 1u);
 	CHECK(said_has(b), "the stop's window, said: %s | %s | %s", said[0], said[1], said[2]);
+	CHECK(!said_has(" 10 s end"), "no end line tried");
 	prof_file_close(&S.slow);
 	S.slow.path = path;
+	unlink(path);
+
+	// the slow ring full at stop: the stop's pass, slow, drops its record before it hands the bank over, and the
+	// summary counts that drop
+	for (unsigned i = 0; i < PROF_STATS_RING; ++i) {
+		pass(listener, st, &around_t, 80000, 1);
+	}
+	stop_was = atomic_load(&st->req);
+	stop_ns = 80000;
+	n_said = 0;
+	pthread_t th2;
+	CHECK(pthread_create(&th2, NULL, stop_pass, &around_t) == 0, "thread");
+	prof_log(1, true);
+	pthread_join(th2, NULL);
+	stop_ns = 2000;
+	snprintf(b, sizeof b, "; file +%u lost 1", PROF_STATS_RING);
+	CHECK(said_has(b), "the stop's dropped record counted: %s | %s", said[0], said[1]);
+	prof_file_close(&S.slow);
 	unlink(path);
 }
 
@@ -305,8 +389,9 @@ static void file_lines(struct loop *listener)
 	prof_file_close(&S.slow);
 	prof_log(1, true);
 	CHECK(strstr(file_now(), " passes, ") == NULL &&
-	      strstr(file_text, "listener 10 s #3: the window at stop not handed over (no pass in 20 ms): it is lost\n") != NULL,
-	      "at stop, no pass: %s", file_text);
+	      strstr(file_text, "listener 10 s #3: the window at stop not handed over (no pass in 20 ms): it is lost\n") != NULL &&
+	      strstr(file_text, " 10 s end") == NULL,
+	      "at stop, no pass: no end line: %s", file_text);
 	// at stop, a pass after the request: its window too
 	unlink(path);
 	prof_file_close(&S.slow);
@@ -317,9 +402,12 @@ static void file_lines(struct loop *listener)
 	CHECK(pthread_create(&th, NULL, stop_pass, &t) == 0, "thread");
 	prof_log(1, true);
 	pthread_join(th, NULL);
+	char end[128];
+	snprintf(end, sizeof end, "listener 10 s end: #4 to pass %" PRIu64 "\n", atomic_load(&listener->prof.passes));
 	CHECK(strstr(file_now(), "listener 10 s #4: 2 passes, 2 binned; over 60 us 1,") != NULL &&
-	      strstr(file_text, "not handed over") == NULL,
-	      "at stop, the window since the last handover, the slow pass and the one after request 4: %s", file_text);
+	      strstr(file_text, "not handed over") == NULL && strstr(file_text, end) > strstr(file_text, "10 s #4: "),
+	      "at stop, the window since the last handover, the slow pass and the one after request 4, then the end: %s",
+	      file_text);
 	// a bank whose line is longer than a slow pass's PROF_LINE: written whole
 	unlink(path);
 	prof_file_close(&S.slow);
@@ -339,7 +427,48 @@ static void file_lines(struct loop *listener)
 	unlink(path);
 }
 
-int main(void)
+// a whole run of the listener's with its stats, as milan-mediad -Z writes it, to `path`: its settings line, banks of
+// passes of 20 to 74 us in total with 0 to 4 PDUs, then at stop the window since the last request, its end line and
+// the slow passes after it
+static void whole_run(struct loop *listener, const char *path)
+{
+	static const char *const did[PROF_DID] = {"pdus", NULL};
+	static const char *const names[PROF_PHASES] = {"pmu", "poll", "recv", "ring", "crf", "drain"};
+	unlink(path);
+	S.slow.path = path;
+	S.slow.max = 1u << 20;
+	listener->prof.names = names;
+	struct prof_stats *st = prof_stats_of(&listener->prof);
+	st->ring_phase = 3;
+	st->did_names = did;
+	st->pdu_key = 0;
+	char b[PROF_SAY];
+	prof_settings(&listener->prof, listener->name, b, sizeof b);
+	CHECK(prof_file_line(&S.slow, b), "the settings line written");
+	uint64_t t = 1000000u;
+	for (unsigned k = 0; k < 4u; ++k) {
+		n_said = 0;
+		prof_log(1, false);
+		for (unsigned i = 0; i < 100u; ++i) {
+			pass(listener, st, &t, 20000u + i % 7u * 9000u, i % 5u);
+		}
+	}
+	stop_loop = listener;
+	stop_st = st;
+	stop_was = atomic_load(&st->req);
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, stop_pass, &t) == 0, "thread");
+	prof_log(1, true);
+	pthread_join(th, NULL);
+	prof_file_close(&S.slow);
+	char end[128];
+	snprintf(end, sizeof end, "listener 10 s end: #5 to pass %" PRIu64 "\n", atomic_load(&listener->prof.passes));
+	const char *f = file_now(), *last = strstr(f, "listener 10 s #5: 100 passes");
+	CHECK(atomic_load(&listener->prof.passes) == 401u && last != NULL && strstr(last, end) != NULL &&
+	      strlen(f) < sizeof file_text - 1u, "the run's end line after its last bank, %s: %s", end, f);
+}
+
+int main(int argc, char **argv)
 {
 	static struct loop talker, listener;
 	loop_ready(&talker, "talker");
@@ -349,6 +478,11 @@ int main(void)
 	S.cfg.log = log_line;
 	(void)prof_stats_attach(&talker.prof);
 	(void)prof_stats_attach(&listener.prof);
+	if (argc == 3 && strcmp(argv[1], "run") == 0) {
+		whole_run(&listener, argv[2]);
+		printf("test_prof_log run: %s\n", failures == 0 ? "OK" : "FAILED");
+		return failures != 0;
+	}
 
 	// the first 10 s: 5 lines left out in 2 prefetches
 	tick(1, 8000, 7000, (UINT64_C(5) << 32) + 2u);

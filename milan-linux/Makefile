@@ -306,15 +306,31 @@ check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
 # milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS); the loop's
-# passes put around housekeeping's requests by a wrapper of prof_bank_request
+# passes put around housekeeping's requests by a wrapper of prof_bank_request, and a line refused by wrappers of
+# prof_file_text and prof_file_line
 $(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
 		src/loop_prof.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c -lpthread -Wl,--wrap=prof_bank_request
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c -lpthread -Wl,--wrap=prof_bank_request \
+		-Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line
 check: check-prof-log
 .PHONY: check-prof-log
 check-prof-log: $(O)/test_prof_log
 	$(O)/test_prof_log
+
+# a whole run through that logger, read whole by the gate's reader (../validation/pb2-tsn/margin-gate.py), and refused
+# without its last bank, cut short or without its end line
+check: check-prof-log-run
+.PHONY: check-prof-log-run
+check-prof-log-run: $(O)/test_prof_log
+	$(O)/test_prof_log run $(O)/prof-log-run.log
+	python3 ../validation/pb2-tsn/test-margin-gate.py $(O)/prof-log-run.log
+
+# the banks' handoff as an ARMv8.3 core orders it (tests/loop-prof-asm.sh)
+.PHONY: check-loop-prof-asm
+check-loop-prof-asm:
+	tests/loop-prof-asm.sh $(O)/loop-prof-asm
+check: check-loop-prof-asm
 
 # the pitch writer's thread takes no signal (alsa_port.c)
 $(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
