@@ -75,7 +75,9 @@ def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False)
                 # f_rndis's IAD class triple, as its configfs shows it
                 printf '02\n' > "$arg/class"
                 printf '06\n' > "$arg/subclass"
-                printf '00\n' > "$arg/protocol" ;;
+                printf '00\n' > "$arg/protocol"
+                # a kernel without f_rndis's submit thread patch lacks submit_cpu
+                [ -n "${FAKE_NO_SUBMIT_CPU:-}" ] || echo -1 > "$arg/submit_cpu" ;;
             */functions/uac2.0)
                 for attr in c_sync fb_max req_number p_hs_bint c_hs_bint function_name \
                             c_terminal_type p_terminal_type; do
@@ -128,6 +130,20 @@ def run_builder(bsp_root, out, identity, stderr=None, profile=None, trace=False)
     files = {str(p.relative_to(gadget_dir)): p.read_text().strip() for p in gadget_dir.rglob("*")
              if p.is_file() and not p.is_symlink()}
     return gadget_dir, files, (out / "operations.log").read_text(), env
+
+
+def owner_profile(bsp_root, out, name, local="", usb_net=""):
+    """Model the owner's local.env and usb-net.env in a copy of the board profile."""
+    text = (bsp_root / PROFILE).read_text()
+    for line, settings in (
+        ("[ ! -r /data/etc/avb/local.env ] || . /data/etc/avb/local.env", local),
+        ("[ ! -r /data/etc/avb/usb-net.env ] || . /data/etc/avb/usb-net.env", usb_net),
+    ):
+        assert text.count(line) == 1
+        text = text.replace(line, settings.rstrip("\n"))
+    profile = out / (name + ".env")
+    profile.write_text(text)
+    return profile
 
 
 def check_fresh(bsp_root, out):
@@ -191,6 +207,39 @@ def check_no_submit_thread_kernel(bsp_root, out):
         assert "submit_cpu" in error.stderr, error.stderr
         assert not (run / "sys/kernel/config/usb_gadget/g/UDC").exists()
         print("PASS: a kernel without the NCM submit thread stops the builder before it binds")
+        return
+    raise AssertionError("the gadget was bound with usb0's requests queued on CPU 0")
+
+
+def check_in_depth(bsp_root, out):
+    """The IN depth as local.env and usb-net.env leave it: 4 with usb0's submit thread, 8 without it, an owner's
+    own depth kept."""
+    # run, local.env, usb-net.env, the network function, its submit_cpu (None: no such file), req_number
+    cases = (("depth-cpu0", "TDM8_NCM_SUBMIT_CPU=-1\n", "", "ncm", "-1", "8"),
+             ("depth-kept", "TDM8_NCM_SUBMIT_CPU=-1\nTDM8_REQ_NUMBER=4\n", "", "ncm", "-1", "4"),
+             ("depth-six", "TDM8_REQ_NUMBER=6\n", "", "ncm", "1", "6"),
+             ("depth-rndis", "", "TDM8_NET_FUNCTION=rndis\n", "rndis", "1", "4"),
+             ("depth-ecm", "", "TDM8_NET_FUNCTION=ecm\n", "ecm", None, "8"))
+    for run, local, usb_net, function, cpu, depth in cases:
+        profile = owner_profile(bsp_root, out, run, local=local, usb_net=usb_net)
+        _, files, _, _ = run_builder(bsp_root, out / run, PROVISIONED, profile=profile)
+        assert files.get(f"functions/{function}.usb0/submit_cpu") == cpu, (run, files.get(f"functions/{function}.usb0/submit_cpu"))
+        assert files["functions/uac2.0/req_number"] == depth, (run, files["functions/uac2.0/req_number"])
+    print("PASS: the IN depth: 4 with usb0's submit thread (NCM or RNDIS), 8 without it (-1, ECM), "
+          "an owner's depth kept")
+
+
+def check_rndis_no_submit_thread_kernel(bsp_root, out):
+    """An RNDIS kernel without submit_cpu: the builder stops before it binds the gadget."""
+    profile = owner_profile(bsp_root, out, "rndis-old", usb_net="TDM8_NET_FUNCTION=rndis\n")
+    run = out / "rndis-no-submit-cpu"
+    try:
+        run_builder(bsp_root, run, dict(PROVISIONED, FAKE_NO_SUBMIT_CPU="1"),
+                    stderr=subprocess.PIPE, profile=profile)
+    except subprocess.CalledProcessError as error:
+        assert "submit_cpu" in error.stderr, error.stderr
+        assert not (run / "sys/kernel/config/usb_gadget/g/UDC").exists()
+        print("PASS: an RNDIS kernel without the submit thread stops the builder before it binds")
         return
     raise AssertionError("the gadget was bound with usb0's requests queued on CPU 0")
 
@@ -385,6 +434,8 @@ def main():
         assert config["functions/ncm.usb0/bulk_mbps"] == rate
         # without TDM8_NCM_SUBMIT_CPU the builder leaves the kernel's default
         assert config["functions/ncm.usb0/submit_cpu"] == "-1", config["functions/ncm.usb0/submit_cpu"]
+        # and the IN depth falls back to 8
+        assert config["functions/uac2.0/req_number"] == "8", config["functions/uac2.0/req_number"]
         assert log.splitlines().index("priority usb0") < log.splitlines().index("ip link set usb0 up")
     try:
         run_builder(bsp_root, args.out / "no-cap", dict(PROVISIONED, FAKE_NO_BULK_MBPS="1"), profile=legacy,
@@ -432,6 +483,8 @@ def main():
     check_unnamed_kernel(bsp_root, args.out)
     check_out_requests_kernel(bsp_root, args.out)
     check_no_submit_thread_kernel(bsp_root, args.out)
+    check_in_depth(bsp_root, args.out)
+    check_rndis_no_submit_thread_kernel(bsp_root, args.out)
 
 
 if __name__ == "__main__":
