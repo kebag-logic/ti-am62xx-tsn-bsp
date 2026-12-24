@@ -91,21 +91,30 @@ A release candidate sorts before its release, so `4.1.0-rc1` is not enough. Neve
 
 ## 4. Build
 
-From the repository root, in this order:
+Give the image an output folder of its own. A folder that built a [single piece](build-one-piece.md) keeps that package as built, even after you undo the source edit.
+
+Set it once, as an absolute path, and keep it for every step below. The card steps take Buildroot's host tools from it too.
+
+```sh
+export BR_OUT="$PWD/../buildroot-bench"
+```
+
+Then, from the repository root, in this order:
 
 ```sh
 make kernel
 make rootfs
 RAUC_CERT="$PWD/../bench-cert.pem" RAUC_KEY="$PWD/../bench-key.pem" make bundle
 make sd LOADERS=LOADER_DIR
+RAUC_CERT="$PWD/../bench-cert.pem" make sd-sk LOADERS=SK_LOADER_DIR
 ```
 
-For the SK card, run `make sd-sk LOADERS=LOADER_DIR` with the SK loaders instead of, or after, `make sd`.
+The last line makes the SK card, from the SK loaders. It checks the bundle again with `RAUC_CERT`, so it needs your certificate too. Leave it out for a PB2 only.
 
 | Step | Output | Notes |
 |---|---|---|
 | `make kernel` | `linux/arch/arm64/boot/Image.gz`, the modules and both boards' device trees | clones the kernel into an empty `linux/` |
-| `make rootfs` | `../buildroot-pb2/images/rootfs.tar.gz` and Buildroot's host tools | `BR_OUT` moves it; build it in the [container](../build/container.md) to match the release host |
+| `make rootfs` | `BR_OUT/images/rootfs.tar.gz` and Buildroot's host tools | without `BR_OUT`, in `../buildroot-pb2` |
 | `make bundle` | `images/bosphorus-X.Y.Z.raucb` | refuses to overwrite an existing bundle |
 | `make sd` | `images/sd/sdcard-X.Y.Z.img` and `.img.xz` | the PB2 card |
 | `make sd-sk` | `images/sk/sdcard-sk-am62b-p1-X.Y.Z.img` | the SK card |
@@ -114,13 +123,36 @@ For the SK card, run `make sd-sk LOADERS=LOADER_DIR` with the SK loaders instead
 
 `make bundle` also refuses to overwrite a bundle in `images/`. For a second bundle, move the first one away or set `IMAGES` to another folder.
 
-Prefix `make kernel`, `make rootfs` or a card step with `tools/in-container.sh` to run it in the container. The container takes only absolute paths: use an absolute `LOADER_DIR` for `LOADERS`, and list it in `CONTAINER_MOUNTS`.
+Prefix `make kernel`, `make rootfs` or `make sd` with `tools/in-container.sh` to run it in the [container](../build/container.md), as the release host does. The container takes only absolute paths: an absolute `LOADER_DIR`, also listed in `CONTAINER_MOUNTS`.
 
-Run `make bundle` on the host: the container passes `RAUC_KEY` on, but not `RAUC_CERT`.
+Run `make bundle` and `make sd-sk` on the host: the container passes `RAUC_KEY` on, but not `RAUC_CERT`.
 
 ## 5. Try the card
 
-Flash it on a spare card, not on the card of a working board, with [Flash the card](../FLASH.md). Then run [First boot](../entry/first-boot.md) and [First sound](../entry/first-sound.md).
+The flash helper and the update both check a `.sha256` file next to each file. The build writes none, so make them, from the repository root:
+
+```sh
+v=$(python3 tools/version.py version)
+(cd images/sd && sha256sum "sdcard-$v.img.xz" > "sdcard-$v.img.xz.sha256")
+(cd images/sk && sha256sum "sdcard-sk-am62b-p1-$v.img" > "sdcard-sk-am62b-p1-$v.img.sha256")
+(cd images && sha256sum "bosphorus-$v.raucb" > "bosphorus-$v.raucb.sha256")
+```
+
+Leave out the line of a card you did not build. These sums show only that a copy arrived whole.
+
+Flash the card on a spare card, not on the card of a working board, with [Flash the card](../FLASH.md).
+
+Use your file and its `.sha256` in place of the download. Then run [First boot](../entry/first-boot.md) and [First sound](../entry/first-sound.md).
+
+### A second bundle, for the update
+
+To try an update on the bench card, build a second bundle with the same pair and keyring. Give it a higher number in `VERSION`, such as `4.1.1-rc1` after `4.1.1-rc0`.
+
+Move the first bundle out of `images/`, then run `make rootfs` and the `make bundle` line again, and make its `.sha256` as above.
+
+Install it with [Update safely](../build/safe-update.md), using your two files in place of the download.
+
+The build ID it asks for is the output of `python3 tools/version.py build-id`, run in the checkout that built the bundle.
 
 > **To be verified on hardware:** a bench card built this way, with its own keyring, booting and then installing a second bundle signed with the same pair.
 
@@ -132,4 +164,6 @@ A card that refuses every update, from a keyring that does not match your key.
 
 **What to retest.** First boot and First sound. If you changed the keyring, install one of your bundles with [Update safely](../build/safe-update.md) and check that the board refuses a release bundle.
 
-**How to undo.** Flash a release card. In the checkout, `git checkout --` the keyring, `VERSION` and `res/tdm8-pb2/`, and remove the `images/` outputs. The bench key and certificate are outside the tree: delete them when done.
+**How to undo.** Flash a release card. In the checkout, `git checkout --` the keyring, `VERSION` and `res/tdm8-pb2/`, and remove the `images/` outputs.
+
+Remove `../buildroot-bench` too, the output folder you made for this card. The bench key and certificate are outside the tree: delete them when done.

@@ -94,3 +94,4 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `YOUR_KEY` | the RAUC signing key of the release certificate, a PEM file; a bench card uses a pair of its own |
 | `PR_NUMBER` | the number of the pull request under test |
 | `LOADER_DIR` | a directory holding the release's three pinned loaders, `tiboot3.bin`, `tispl.bin` and `u-boot.img` |
+| `SK_LOADER_DIR` | the same for the SK-AM62B-P1's loaders, in a folder of its own |
