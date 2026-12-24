@@ -1042,21 +1042,23 @@ static void bank_threads(void)
 
 // the slow ring shared: a loop thread with only slow passes and a main thread slower than it, so that the ring fills
 // and the loop writes each slot as soon as it is taken: every record taken whole, as its pass made it, or counted
-// dropped (ThreadSanitizer, test_loop_prof_race: the slot's copy before the tail's release). With `kept`, every other
-// pass is a fast one kept for what it did (late_kept)
+// dropped (ThreadSanitizer, test_loop_prof_race: the slot's copy before the tail's release). With `kept` 1, every
+// other pass is a fast one kept for what it did (late_kept); with 2, every pass, so that each slot is published by
+// the kept path's own release
 #define RING_PASSES (3u * PROF_STATS_RING)
 static void late_pass(struct loop_prof *p, struct prof_stats *st, uint64_t *t, const uint32_t *ph, uint32_t late_pdus);
 static const char *const LATE_DID[PROF_DID];
 static const uint32_t FAST[PROF_PHASES] = {200, 300, 0, 0, 0, 100};      // 3 us
 static struct loop_prof ring_loop;
 static struct prof_stats *ring_st;
-static atomic_bool ring_done, ring_kept;
+static atomic_bool ring_done;
+static atomic_uint ring_kept;
 static void *ring_producer(void *arg)
 {
 	(void)arg;
 	uint64_t t = 1000000u;
 	for (unsigned i = 0; i < RING_PASSES; ++i) {
-		if (atomic_load(&ring_kept) && i % 2u == 1u) {
+		if (atomic_load(&ring_kept) == 2u || (atomic_load(&ring_kept) == 1u && i % 2u == 1u)) {
 			late_pass(&ring_loop, ring_st, &t, FAST, 1);
 		} else {
 			quick(&ring_loop, ring_st, &t, BANK_SLOW_RING + i % 64u, 0, i % 11u);
@@ -1066,14 +1068,14 @@ static void *ring_producer(void *arg)
 	return NULL;
 }
 
-static void slow_ring_threads(bool kept)
+static void slow_ring_threads(unsigned kept)
 {
 	ring_st = stats_for(&ring_loop);
 	CHECK(ring_st != NULL, "stats");
 	if (ring_st == NULL) {
 		return;
 	}
-	if (kept) {
+	if (kept != 0u) {
 		ring_st->did_names = LATE_DID;
 		ring_st->keep_key = 2;
 	}
@@ -1087,7 +1089,7 @@ static void slow_ring_threads(bool kept)
 		bool done = atomic_load(&ring_done);
 		if (prof_take_did(ring_st, &d)) {
 			taken++;
-			bad += kept && d.r.pass % 2u == 0u
+			bad += kept == 2u || (kept == 1u && d.r.pass % 2u == 0u)
 				       ? !(d.r.have & 8u) || d.r.phase[1] != FAST[1] || d.did[0] != 3u || d.did[2] != 1u
 				       : (d.r.have & 8u) || d.r.phase[1] != BANK_SLOW_RING + (d.r.pass - 1u) % 64u ||
 						 d.did[0] != (d.r.pass - 1u) % 11u;
@@ -1099,8 +1101,8 @@ static void slow_ring_threads(bool kept)
 	pthread_join(th, NULL);
 	uint64_t dropped = atomic_load(&ring_loop.drops);
 	CHECK(taken + dropped == RING_PASSES && bad == 0u && dropped > 0u, "the slow ring shared%s: %" PRIu64 " taken, %"
-	      PRIu64 " dropped of %u, %" PRIu64 " not as their pass made them", kept ? ", every other pass kept" : "", taken,
-	      dropped, RING_PASSES, bad);
+	      PRIu64 " dropped of %u, %" PRIu64 " not as their pass made them",
+	      kept == 2u ? ", every pass kept" : kept == 1u ? ", every other pass kept" : "", taken, dropped, RING_PASSES, bad);
 	prof_stats_detach(&ring_loop);
 }
 
@@ -1314,8 +1316,9 @@ int main(void)
 	banks();
 	edges();
 	bank_threads();
-	slow_ring_threads(false);
-	slow_ring_threads(true);
+	slow_ring_threads(0);
+	slow_ring_threads(1);
+	slow_ring_threads(2);
 	did_ring();
 	late_kept();
 	file_text();

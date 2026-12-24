@@ -705,7 +705,7 @@ static void late_check(struct listener *ls)
 		slow_with += (d.r.have & 8u) == 0u && d.did[DID_LATE] != 0u;
 	}
 	CHECK(st->keep_key == DID_LATE && strcmp(st->did_names[DID_LATE], "late") == 0 && l[0].late_timestamp > 0u &&
-	      late == l[0].late_timestamp && with == late && kept + slow_with == with && kept_without == 0u &&
+	      late == l[0].late_timestamp && with == late && kept > 0u && kept + slow_with == with && kept_without == 0u &&
 	      atomic_load(&lp.prof.drops) == 0u, "PDUs stamped 11 ms past: %llu late, %llu in the ring's passes, %llu of "
 	      "them kept, %llu slow; %llu kept without one; %llu dropped", (unsigned long long)l[0].late_timestamp,
 	      (unsigned long long)late, (unsigned long long)kept, (unsigned long long)slow_with,
