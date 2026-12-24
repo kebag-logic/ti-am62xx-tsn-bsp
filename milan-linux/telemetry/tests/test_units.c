@@ -180,32 +180,54 @@ static void test_pace(void)
 	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == S_NS(1.5) + 50);      // 10 ms at 2 %: 500 ms, and a unit
 }
 
-// A pause keeps the end it was given when it began (#153): a mutant that
-// looked at the budget again on each wake-up passed the host test on a fast
-// machine, where a wake-up costs less than its sleep earns. On a clock of the
-// test's own: 90 ms of CPU at once, 40 ms over the 50 ms burst, owes 2 s at
-// 2 %, and 50 ms more for the 1 ms a pause earns back. 2 ms spent during the
-// pause move nothing, and are counted.
-static void test_budget(void)
+// A pause keeps the end it was given when it began; CPU spent during it
+// moves nothing and is counted. On a clock of the test's own, from origin:
+// 90 ms of CPU at once, 40 ms over the 50 ms burst, owes 2 s at 2 %, and
+// 50 ms more for the 1 ms a pause earns back.
+static void budget_from(int64_t origin)
 {
 	const int64_t ms = 1000000;
 	struct tm_budget b;
+	bool began;
 	tm_budget_init(&b, TM_CPU_NS_PER_S, TM_CPU_BURST_NS, ms, 0);
-	CHECK(tm_budget_pause_until(&b, S_NS(10), 40 * ms) == 0);      // in the burst: no pause
+	CHECK(tm_budget_resume(&b, origin) == 0);                       // none in progress
+	CHECK(tm_budget_pause_until(&b, origin, 40 * ms, &began) == 0 && !began);      // in the burst
 	CHECK(!tm_budget_paused(&b));
-	int64_t end = tm_budget_pause_until(&b, S_NS(10), 90 * ms);
-	CHECK(end == S_NS(10) + 2050 * ms);
-	CHECK(tm_budget_begin(&b, S_NS(10)));
-	CHECK(!tm_budget_begin(&b, S_NS(10.5)));                        // one pause, counted once
-	CHECK(tm_budget_pause_until(&b, S_NS(11), 92 * ms) == end);    // the first end, kept
-	CHECK(tm_budget_pause_until(&b, end - 1, 92 * ms) == end);
-	CHECK(tm_budget_pause_until(&b, end, 92 * ms) == 0);            // over at its end
+	int64_t end = tm_budget_pause_until(&b, origin, 90 * ms, &began);
+	CHECK(end == origin + 2050 * ms && began);
+	CHECK(tm_budget_paused(&b));
+	// 2 ms more a second later: the first end kept, one pause
+	CHECK(tm_budget_pause_until(&b, origin + S_NS(1), 92 * ms, &began) == end && !began);
+	CHECK(tm_budget_pause_until(&b, end - 1, 92 * ms, &began) == end && !began);
+	CHECK(tm_budget_pause_until(&b, end, 92 * ms, &began) == 0 && !began);        // over at its end
 	CHECK(tm_budget_resume(&b, end) == 2050 * ms);
 	CHECK(!tm_budget_paused(&b));
-	// all 92 ms counted: 4.6 s of the budget's clock from 10 s
-	CHECK(b.pace.due_ns == S_NS(10) + 4600 * ms);
-	// so the 2 ms are still owed: the next look pauses again, 100 ms on
-	CHECK(tm_budget_pause_until(&b, end, 92 * ms) == end + 100 * ms);
+	// all 92 ms counted: the 2 ms are still owed, so the next look pauses again, 100 ms on
+	CHECK(tm_budget_pause_until(&b, end, 92 * ms, &began) == end + 100 * ms && began);
+}
+
+static void test_budget(void)
+{
+	budget_from(S_NS(10));
+	budget_from(0);                                                 // 0 is a time like any other
+}
+
+// A charge far past the burst, as the host test's -C can make: 18,447 ms of
+// CPU owe 922.35 s at 2 %, less the 2.5 s burst, and 50 ms for the 1 ms a
+// pause earns back. The pacer's sums saturate, never wrap to the past.
+static void test_large_charges(void)
+{
+	const int64_t ms = 1000000;
+	struct tm_budget b;
+	bool began;
+	tm_budget_init(&b, TM_CPU_NS_PER_S, TM_CPU_BURST_NS, ms, 0);
+	CHECK(tm_budget_pause_until(&b, S_NS(10), 18447 * ms, &began) == S_NS(10) + 919900 * ms && began);
+	struct tm_pace p;
+	tm_pace_init(&p, TM_CPU_NS_PER_S, TM_CPU_BURST_NS);
+	CHECK(tm_pace_ns(&p, UINT64_MAX) == INT64_MAX);
+	tm_pace_spend(&p, S_NS(1), UINT64_MAX);
+	CHECK(tm_pace_allowed(&p, S_NS(1)) == 0);
+	CHECK(tm_pace_ready_ns(&p, S_NS(1), 1) == INT64_MAX - TM_CPU_BURST_NS);
 }
 
 static enum tm_request parse(const char *text, const char *token)
@@ -272,6 +294,7 @@ int main(void)
 	test_limiter();
 	test_pace();
 	test_budget();
+	test_large_charges();
 	test_request();
 	test_request_bounds();
 	if (failures != 0) {

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// tm_pace.c - see tm_pace.h. The products stay in 64 bits: units under 2^33
-// (8 GB, or 8 s of CPU) times 10^9, and a burst of a few seconds times the
-// rate (2.5 s x 20 ms a second of CPU, the largest, is under 2^56).
+// tm_pace.c - see tm_pace.h. The products stay in 64 bits: units are cut
+// into whole seconds at the rate and the rest, the rest under the rate
+// (under 2^34) times 10^9, and a burst of a few seconds times the rate
+// (2.5 s x 20 ms a second of CPU, the largest, is under 2^56). A time too
+// far ahead to hold saturates at INT64_MAX, never wraps to the past.
 
 #include "tm_pace.h"
 
@@ -27,18 +29,28 @@ uint64_t tm_pace_allowed(const struct tm_pace *p, int64_t now_ns)
 	return room <= 0 ? 0u : (uint64_t)room * p->per_s / NS_PER_S;
 }
 
+static int64_t saturated_sum(int64_t a, int64_t b)
+{
+	return b > INT64_MAX - a ? INT64_MAX : a + b;
+}
+
 int64_t tm_pace_ns(const struct tm_pace *p, uint64_t units)
 {
-	return (int64_t)((units * NS_PER_S + p->per_s - 1u) / p->per_s);
+	uint64_t seconds = units / p->per_s;
+	uint64_t rest = units % p->per_s;
+	if (seconds >= (uint64_t)INT64_MAX / NS_PER_S) {
+		return INT64_MAX;
+	}
+	return (int64_t)(seconds * NS_PER_S + (rest * NS_PER_S + p->per_s - 1u) / p->per_s);
 }
 
 void tm_pace_spend(struct tm_pace *p, int64_t now_ns, uint64_t units)
 {
-	p->due_ns = later(p->due_ns, now_ns) + tm_pace_ns(p, units);
+	p->due_ns = saturated_sum(later(p->due_ns, now_ns), tm_pace_ns(p, units));
 }
 
 int64_t tm_pace_ready_ns(const struct tm_pace *p, int64_t now_ns, uint64_t units)
 {
 	// allowed(t) >= units once due + units / rate <= t + burst
-	return later(now_ns, later(p->due_ns, now_ns) + tm_pace_ns(p, units) - p->burst_ns);
+	return later(now_ns, saturated_sum(later(p->due_ns, now_ns), tm_pace_ns(p, units)) - p->burst_ns);
 }
