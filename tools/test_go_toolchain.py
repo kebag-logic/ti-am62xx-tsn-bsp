@@ -86,6 +86,20 @@ class GoToolchainTest(unittest.TestCase):
         self.assertEqual(len(self.fetches()), 1, 'fetched again')
         self.assertEqual([p.name for p in self.cache.iterdir()], [f'go{VERSION}.linux-{arch}'])
 
+    def test_a_runners_tool_cache_is_the_default(self):
+        # a CI runner's job gets a fresh HOME: its tool cache outlives the job, so Go is fetched once per runner
+        tools = self.tmp / 'runner-tools'
+        env = {k: v for k, v in self.env(RUNNER_TOOL_CACHE=str(tools)).items() if k != 'KL_GO_CACHE'}
+        for home in ('home-1', 'home-2'):
+            run = subprocess.run(['sh', str(HELPER)], capture_output=True, text=True,
+                                 env={**env, 'HOME': str(self.tmp / home)})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertTrue(run.stdout.startswith(str(tools / 'kl-bsp-go') + '/'), run.stdout)
+        self.assertEqual(len(self.fetches()), 1, 'fetched again')
+        # KL_GO_CACHE still decides first
+        run = self.run_helper(RUNNER_TOOL_CACHE=str(tools))
+        self.assertTrue(run.stdout.startswith(str(self.cache) + '/'), run.stdout)
+
     def test_the_pinned_go_on_path_is_taken_as_it_is(self):
         self.tool('go', go_script(VERSION))
         run = self.run_helper()

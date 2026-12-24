@@ -121,7 +121,9 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
                                                                        no  --> fail, never skip
 ```
 
-The cache is `KL_GO_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`. A host with no Go and no internet fails with a message that names the pin.
+The cache is `KL_GO_CACHE`. On a CI runner it is `kl-bsp-go` in `RUNNER_TOOL_CACHE`, which outlives each job. Otherwise it is `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`.
+
+A host with no Go and no internet fails with a message that names the pin.
 
 To move to another Go release, change `GO_VERSION` and both sha256 lines from the go.dev download page. Then run `python3 tools/test_go_toolchain.py`.
 

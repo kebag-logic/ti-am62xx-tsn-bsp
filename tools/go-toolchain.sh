@@ -9,7 +9,9 @@
 # Without either, it fails and says why: a check never runs without Go.
 #
 # usage: tools/go-toolchain.sh
-#   KL_GO_CACHE  the tool cache (default ${XDG_CACHE_HOME:-~/.cache}/kl-bsp/go)
+#   KL_GO_CACHE  the tool cache; by default $RUNNER_TOOL_CACHE/kl-bsp-go on a
+#                CI runner, which outlives each job's HOME, else
+#                ${XDG_CACHE_HOME:-~/.cache}/kl-bsp/go
 #   KL_GO_PIN    another pin file (the tests' own)
 # Exit 0 = the folder printed, 1 = no pinned Go.
 
@@ -39,8 +41,15 @@ x86_64) arch=amd64 sum=$GO_SHA256_AMD64 ;;
 aarch64 | arm64) arch=arm64 sum=$GO_SHA256_ARM64 ;;
 *) fail "no pinned archive for $(uname -m)" ;;
 esac
-[ -n "${KL_GO_CACHE:-}${XDG_CACHE_HOME:-}${HOME:-}" ] || fail "no tool cache: set KL_GO_CACHE, XDG_CACHE_HOME or HOME"
-cache=${KL_GO_CACHE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/kl-bsp/go}
+if [ -n "${KL_GO_CACHE:-}" ]; then
+	cache=$KL_GO_CACHE
+elif [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
+	cache=$RUNNER_TOOL_CACHE/kl-bsp-go
+elif [ -n "${XDG_CACHE_HOME:-}${HOME:-}" ]; then
+	cache=${XDG_CACHE_HOME:-$HOME/.cache}/kl-bsp/go
+else
+	fail "no tool cache: set KL_GO_CACHE, RUNNER_TOOL_CACHE, XDG_CACHE_HOME or HOME"
+fi
 dir=$cache/go$GO_VERSION.linux-$arch
 if [ "$(version_of "$dir/go/bin/go")" = "go$GO_VERSION" ]; then
 	echo "$dir/go/bin"
