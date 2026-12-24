@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: build-tdm8-uac2-pb2.sh ACTION [ACTION_ARGUMENTS].
-# Actions: fetch, shim, dts, config, dtb, build, stage, deploy, probe,
+# Actions: fetch, shim, dts, config, parts, dtb, build, stage, deploy, probe,
 # bootloader, sdimage, abcard, bundle, bootbundle, bootdir, all (default), image.
 # Inputs: sources, cross-toolchain and environment settings documented below.
 # Outputs: kernel, modules, staged files or update images; deploy/all access a device.
@@ -59,6 +59,7 @@
 # Usage: build-tdm8-uac2-pb2.sh [fetch|shim|dts|config|dtb|build|stage|deploy|probe|bootloader|all|image]
 #        all        = ... build + deploy over ssh (live board)
 #        image      = ... build + stage into res/spare-sd-pb2/boot for build-spare-sd.sh
+#        parts      = the kernel configuration's parts, in merge order (KL_DEVELOPER too)
 #        probe      = ask a live board what it is (rev A1/AM6254 vs rev A0/AM6232)
 #        bootloader = verify u-boot-pb/out_bp2 is a complete HS-FS chain
 #        sdimage    = build the microSD image (wraps build-spare-sd.sh; needs sudo)
@@ -200,9 +201,17 @@ cmdline_slot() {
 	echo "config: command line forced for slot $PB2_CMDLINE_SLOT: $cl"
 }
 
+# The kernel configuration's parts, in merge order, one per line: the one
+# list config merges and validation/pb2-tsn/test-nft-kernel.py resolves.
+config_parts() {
+	echo "$HERE/res/kernel/bosphorus_am62x_defconfig"
+	echo "$HERE/res/kernel/board-pb2-sk.config"
+	[ "$KL_DEVELOPER" = 0 ] || echo "$HERE/res/kernel/developer.config"
+}
+
 config() {
-	local parts=("$HERE/res/kernel/bosphorus_am62x_defconfig" "$HERE/res/kernel/board-pb2-sk.config")
-	[ "$KL_DEVELOPER" = 0 ] || parts+=("$HERE/res/kernel/developer.config")
+	local parts
+	mapfile -t parts < <(config_parts)
 	: > "$KSRC/.config"
 	config_merge "${parts[@]}"
 	M olddefconfig
@@ -916,6 +925,7 @@ fetch)  kernel_fetch ;;
 shim)   kernel_fetch; shim ;;
 dts)    kernel_fetch; dts ;;
 config) kernel_fetch; shim; dts; config ;;
+parts)  config_parts ;;
 dtb)    dtb ;;
 build)  kernel_fetch; shim; kernel_build ;;
 stage)  stage ;;
@@ -929,5 +939,5 @@ bootbundle) shift 2>/dev/null; bootbundle "$@" ;;
 bootdir) shift 2>/dev/null; bootdir "$@" ;;
 all)    kernel_fetch; shim; dts; config; dtb; kernel_build; deploy ;;
 image)  kernel_fetch; shim; dts; config; dtb; kernel_build; stage ;;
-*) echo "Usage: $0 {fetch|shim|dts|config|dtb|build|stage|deploy|probe|bootloader|sdimage|abcard|bundle|bootbundle|bootdir|all|image}"; exit 1 ;;
+*) echo "Usage: $0 {fetch|shim|dts|config|parts|dtb|build|stage|deploy|probe|bootloader|sdimage|abcard|bundle|bootbundle|bootdir|all|image}"; exit 1 ;;
 esac
