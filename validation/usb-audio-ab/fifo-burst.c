@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // fifo-burst: a SCHED_FIFO busy spin on one CPU, BURST_MS once a second.
-// On the bridge it holds the USB controller's interrupt threads (FIFO 61
-// and 62) off their CPU for that long, while the playout (69) still runs.
+// On the bridge's CPU 1 at FIFO 65 it holds off everything below 65 there
+// for that long. The USB controller's interrupt threads (FIFO 68 and 67 on
+// this BSP) and the playout (69) still run.
 //
 //   fifo-burst BURST_MS SECONDS [CPU=1] [PRIO=65]
 //
