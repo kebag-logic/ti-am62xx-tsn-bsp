@@ -1,5 +1,7 @@
 # Configuration map
 
+**Level: Developer**
+
 This page covers the build: the knobs that change what the scripts build. It also covers the shape of the TDM8 gadget on a booted board.
 
 For each knob it gives the file that sets it, the code that reads it and when a change takes effect.
@@ -7,6 +9,10 @@ For each knob it gives the file that sets it, the code that reads it and when a 
 There are three layers. Board facts live in `boards/<board>.conf`. Build scripts take environment variables. A board booted with a TDM8 label reads `/etc/tdm8/tdm8.env`.
 
 The shipped default boot label reads two other files instead, covered in [The default boot label](#the-default-boot-label-etcavb).
+
+To change a setting on a running board instead, read [Settings files](../medium/settings.md).
+
+The TDM8 table below is an appendix: by default the image boots the default label, not a TDM8 one.
 
 ## Board facts: boards/*.conf
 
@@ -154,7 +160,7 @@ The PocketBeagle 2's and the SK's default label boots the Ethernet Cap or USB tr
 
 Each file explains its settings. A change takes effect at the next boot. `check-tdm8-env.sh` does not read them.
 
-## TDM8 labels: /etc/tdm8/tdm8.env
+## Appendix: TDM8 labels, /etc/tdm8/tdm8.env
 
 `S99usb_gadgets` and `tdm8-uac2.sh` source it at boot. Each board has its own copy: the PocketBeagle 2's and MYIR's in their root file system overlays, the SK's in `board-data/`.
 
@@ -180,6 +186,18 @@ It is stricter than the shell: a value is one unquoted word, or `${NAME:-}`. A q
 | `TDM8_USB0_IP`, `TDM8_ECM_DEV_ADDR`, `TDM8_ECM_HOST_ADDR` | empty | the management link's address and MAC addresses, per device through `TDM8_IDENTITY_ENV` |
 
 A change takes effect at the next boot, or at `tdm8-uac2.sh gadget-down` then `gadget-up`. `tdm8-uac2.sh` reads more `TDM8_*` names than the files set; its header lists them.
+
+## Impact of a change
+
+**What can break.** A board conf value that no script reads, or one copied into a script, fails `tools/check_board_confs.py`.
+
+A kernel option that loses a dependency stops the `config` phase, with the line named.
+
+A wrong device tree name or folder builds a card that boots another tree, or none.
+
+**What to retest.** `python3 tools/check_board_confs.py`, then the build step the table names under "Takes effect". For a kernel option, the `config` phase, then [Try a kernel](../developer/deploy-kernel.md).
+
+**How to undo.** Revert the file with `git checkout --`, and rerun the same step. An output folder keeps old results: rebuild in a new `BR_OUT` after a defconfig change.
 
 ## References
 

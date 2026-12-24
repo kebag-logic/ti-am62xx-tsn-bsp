@@ -1,5 +1,9 @@
 # Buildroot external tree
 
+**Level: Developer**
+
+Buildroot builds the root file system: every program and file of a root slot. This tree adds its own packages, overlays and configurations as a *Buildroot external tree*, in `br2-external/`.
+
 [buildroot.pin](../../buildroot.pin) identifies the source revision. Use the [release recipe](reproducible-build.md#build-from-the-tag) for checkout and host requirements.
 
 Run `make kernel` before `make rootfs`. The latter installs the staged modules, builds the target archive and prepares the packaging tools.
@@ -87,3 +91,15 @@ The image is the same: both cards and the bundle's payload are byte-identical be
 8. To compare with the old behaviour, build with `BR_PER_PACKAGE=0` in another `BR_OUT` and compare the two `rootfs.tar.gz` file lists and hashes.
 
 An optional (`auto`) feature is the quiet case: nothing fails, the feature is just left out. Declare the library, or turn the feature off explicitly.
+
+## Impact of a package change
+
+**What can break.** A missing dependency fails the build, or silently drops an optional feature, as above.
+
+A changed package changes the image's bytes, so the release's hashes no longer match.
+
+**What to retest.** `make rootfs` in a new `BR_OUT`, then a card ([Build your own card](../developer/build-image.md)) and [First sound](../entry/first-sound.md) on a spare card.
+
+For one package, [Build and deploy one piece](../developer/build-one-piece.md) is faster, but it does not test the whole image.
+
+**How to undo.** Revert the package or defconfig change and rebuild in a new `BR_OUT`. An output folder keeps what it built.
