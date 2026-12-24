@@ -2,7 +2,7 @@
 
 **Level: Entry**
 
-The guides come in three reading levels: pick the one for your job today. Entry and Medium pages name their level under the title; Developer pages follow when rewritten.
+The guides come in three reading levels: pick the one for your job today. Each page names its level under the title.
 
 ```mermaid
 flowchart TD
@@ -87,6 +87,6 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 | `NEWDIR` | a directory that does not exist yet, for test receipts |
 | `X.Y.Z` | the release version from the VERSION file |
 | `BUILD` | a release's full build ID, `X.Y.Z+` and 12 characters of its commit, as its release page names it |
-| `YOUR_KEY` | your RAUC signing key, a PEM file |
+| `YOUR_KEY` | the RAUC signing key of the release certificate, a PEM file; a bench card uses a pair of its own |
 | `PR_NUMBER` | the number of the pull request under test |
 | `LOADER_DIR` | a directory holding the release's three pinned loaders, `tiboot3.bin`, `tispl.bin` and `u-boot.img` |
