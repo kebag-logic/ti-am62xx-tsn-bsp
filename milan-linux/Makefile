@@ -81,7 +81,7 @@ CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
 	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c \
-	src/playout_stats.c
+	src/playout_stats.c src/crc32.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -280,12 +280,13 @@ $(O)/test_binding_log: config/nvm_shape_gen.h tests/test_binding_log.c src/bindi
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_binding_log.c src/binding_log.c src/crc32.c -lpthread
 
-$(O)/test_rtc_poll_order: tests/test_rtc_poll_order.c src/rtc_poll.c src/rtc_poll.h src/xsk.c src/xsk.h src/loop_prof.c src/loop_prof.h
+$(O)/test_rtc_poll_order: tests/test_rtc_poll_order.c src/rtc_poll.c src/rtc_poll.h src/xsk.c src/xsk.h \
+		src/loop_prof.c src/loop_prof.h src/crc32.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_rtc_poll_order.c src/rtc_poll.c src/xsk.c src/loop_prof.c
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_rtc_poll_order.c src/rtc_poll.c src/xsk.c src/loop_prof.c src/crc32.c
 
 # milan-mediad -Z's host-testable parts (loop.h): the USB ring, the socket mode's map, the work statistics
-LOOPS_SRCS := src/audio_ring.c src/rtc_poll.c src/xsk.c src/gptp_time.c src/gptp_shm.c src/loop_prof.c
+LOOPS_SRCS := src/audio_ring.c src/rtc_poll.c src/xsk.c src/gptp_time.c src/gptp_shm.c src/loop_prof.c src/crc32.c
 $(O)/test_loops: tests/test_loops.c $(LOOPS_SRCS) src/audio_ring.h src/loop.h src/rtc_poll.h src/xsk.h src/gptp_time.h \
 	src/loop_prof.h
 	@mkdir -p $(O)
@@ -305,9 +306,10 @@ check-media-mode: $(O)/test_media_mode
 	$(O)/test_media_mode
 
 # milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
-$(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c
+$(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
+		src/crc32.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c src/crc32.c
 check: check-loops-undo
 .PHONY: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
@@ -315,16 +317,25 @@ check-loops-undo: $(O)/test_loops_undo
 
 # milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS); the loop's
 # passes put around housekeeping's requests by a wrapper of prof_bank_request, and a line refused by wrappers of
-# prof_file_text and prof_file_line
+# prof_file_text and prof_file_line; the run id's random bits refused by one of getrandom
 $(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
-		src/loop_prof.h
+		src/loop_prof.h src/crc32.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c -lpthread -Wl,--wrap=prof_bank_request \
-		-Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread \
+		-Wl,--wrap=prof_bank_request -Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line -Wl,--wrap=getrandom
 check: check-prof-log
 .PHONY: check-prof-log
 check-prof-log: $(O)/test_prof_log
 	$(O)/test_prof_log
+	$(O)/test_prof_log norun
+
+# a whole run through that logger, read whole by the gate's reader (../validation/pb2-tsn/margin-gate.py), and refused
+# without its last bank, cut short or without its end line
+check: check-prof-log-run
+.PHONY: check-prof-log-run
+check-prof-log-run: $(O)/test_prof_log
+	$(O)/test_prof_log run $(O)/prof-log-run.log
+	python3 ../validation/pb2-tsn/test-margin-gate.py $(O)/prof-log-run.log
 
 # the banks' handoff as an ARMv8.3 core orders it (tests/loop-prof-asm.sh)
 .PHONY: check-loop-prof-asm

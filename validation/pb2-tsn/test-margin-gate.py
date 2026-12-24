@@ -8,7 +8,12 @@
   requests, a bank lost, a bank not whole, passes lost between banks, the diagnostics on, no stats, two runs, the window
   at stop not handed over, the subset off its count, no end line (the last bank lost, the copy cut short or taken before
   the stop), two end lines, an end line naming another bank, a bank after the end line, a bank line cut short;
-- the gate's input: exactly 6 pairs, never 5 or 7, no file twice by its path or its bytes;
+- each bank's sections: the C test's line read whole in a run; a total of 30.00 us out of the subset and 30.10 in; the
+  tail's subset missing, twice, short of the total's passes over 30 us or over them, a bin over its ring bin; each
+  max off its top bin; the total, the ring or the table missing or twice; a bin or a count twice; the six pairs of a
+  reviewer's, FIX's tail missing, twice or short in bank 2, refused by the gate and the freeze;
+- the gate's input: exactly 6 pairs, never 5 or 7, no file twice by its path or its bytes, no pair twice, a pair a
+  whole number;
 - the rate over 100 us (R2): unequal exposures, equal rates, both zero, zero at BASE against one, a significance that
   cannot change the verdict, an exposure of zero, integers where floats compare equal; the passes at 97.5 us or more
   reported, from 97.5 us and not 97.25;
@@ -21,7 +26,13 @@
   inconclusive across the budget; stress sizes reported, never fitted; a size of K missing inconclusive; a fit that
   leaves a size out, or a difference off the anchors', invalid, and so are both steps off their anchors with their
   difference on it; fewer than 10 pairs, pairs without the same variants, no combined arm, a frozen K without its fit
-  refused.
+  refused; FIX_overlap, the arms' own FIX: missing refused, off its anchor invalid, at 4.9 against the disjoint 5.2
+  what the arm recovers and (b) needed; the combined arm named as a FIX or BASE refused; a size twice (as "07", or the
+  same member twice), a size not whole, without one of its numbers or with one more, NaN, a pair twice, one pair ten
+  times, FIX copied as FIX_overlap: refused; the t quantile for any count, against the table and at 31 degrees of
+  freedom; 32 pairs inconclusive on their own interval, not 1.96's;
+- each run given as an argument, as the logger wrote it (milan-linux: make check-prof-log-run): read whole; without
+  its end line, without its last bank or cut short in it: refused.
 """
 import importlib.util
 import json
@@ -30,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(HERE, 'margin-gate.py')
@@ -59,8 +71,41 @@ def bins_text(h):
     return out
 
 
-def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0):
-    """a bank's line from groups of passes: (ring ns, total ns, PDUs, count)"""
+# a bank line as the logger signs it, the test's own reading of rtc_poll.c bank_signed (its formats checked below)
+SIGNED = re.compile(r'(?P<body>(?P<bank>.*); run (?P<run>\S*); bins (?P<bins>\d+)); crc32 (?P<crc>[0-9a-f]{8})')
+
+
+def run_id(n):
+    """run n's id, as the logger writes it: <boot id>/<64 bits in hex>"""
+    return f'0123abcd-0000-4000-8000-{n:012x}/{n:016x}'
+
+
+def signed(line, run, bins):
+    """a bank's line signed as the logger signs it (rtc_poll.c bank_signed)"""
+    body = f'{line}; run {run}; bins {bins}'
+    return f'{body}; crc32 {zlib.crc32(body.encode()):08x}'
+
+
+def edit_bank(line, f, sign=True):
+    """a signed bank line with its bank part edited by f: signed again (as a logger writing that bank would), or
+    with its old crc32 (an edit of the file)"""
+    m = SIGNED.fullmatch(line)
+    if not sign:
+        return f'{f(m.group("bank"))}; run {m.group("run")}; bins {m.group("bins")}; crc32 {m.group("crc")}'
+    return signed(f(m.group('bank')), m.group('run'), m.group('bins'))
+
+
+def resign(text):
+    """each bank line of text signed again as it now reads, its run and bins as they are"""
+    out = []
+    for l in text.split('\n'):
+        m = SIGNED.fullmatch(l)
+        out.append(signed(m.group('bank'), m.group('run'), m.group('bins')) if m else l)
+    return '\n'.join(out)
+
+
+def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0, run=run_id(0)):
+    """a bank's line from groups of passes: (ring ns, total ns, PDUs, count), signed for run"""
     n = sum(g[3] for g in groups)
     over = [sum(c for _, t, _, c in groups if t > th) for th in (slow * 1000, 100000, 150000)]
     total, ring, subset, table = {}, {}, {}, {}
@@ -74,21 +119,22 @@ def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0):
         table[kk] = [a[0] + c, a[1] + c * r, a[2] + c * r * r]
     mx = lambda vs: max(vs, default=0)
     t = ''.join(f' {k}{"+" if k == 9 else ""} n {v[0]} sum {v[1]} sq {v[2]}' for k, v in sorted(table.items()))
-    return (f'listener 10 s #{seq}: {n} passes, {n} binned; over {slow} us {over[0]}, 100 us {over[1]}, 150 us {over[2]}; '
-            f'handoffs missed {missed}{" (the window is invalid)" if missed else ""}; requests {requests}'
-            f'{" (no pass between them: the window is longer)" if requests > 1 else ""}; to pass {pass_end}; max total '
-            f'{mx(g[1] for g in groups)} ns, ring {mx(g[0] for g in groups)} ns, ring over 30 us '
-            f'{mx(g[0] for g in groups if g[1] > 30000)} ns; total us{bins_text(total)}; ring us{bins_text(ring)}; ring '
-            f'over 30 us, us{bins_text(subset)}; ring by pdus, ticks at {HZ} Hz:{t}')
+    line = (f'listener 10 s #{seq}: {n} passes, {n} binned; over {slow} us {over[0]}, 100 us {over[1]}, 150 us '
+            f'{over[2]}; handoffs missed {missed}{" (the window is invalid)" if missed else ""}; requests {requests}'
+            f'{" (no pass between them: the window is longer)" if requests > 1 else ""}; to pass {pass_end}; max '
+            f'total {mx(g[1] for g in groups)} ns, ring {mx(g[0] for g in groups)} ns, ring over 30 us '
+            f'{mx(g[0] for g in groups if g[1] > 30000)} ns; total us{bins_text(total)}; ring us{bins_text(ring)}; '
+            f'ring over 30 us, us{bins_text(subset)}; ring by pdus, ticks at {HZ} Hz:{t}')
+    return signed(line, run, 2 * n + sum(subset.values()))
 
 
 def window_text(banks_groups, settings=SETTINGS, slow=60, extra=(), end=True, run=0):
-    """a run's file: its settings line, its banks with a slow pass each (`run` makes each run's own), and its end
-    line after the last"""
-    lines, pass_end = [settings], 0
+    """run `run`'s file: its settings line with the run's id, its banks with a slow pass each, and its end line after
+    the last"""
+    lines, pass_end = [f'{settings}; run {run_id(run)}'], 0
     for i, g in enumerate(banks_groups):
         pass_end += sum(c[3] for c in g)
-        lines.append(bank(i + 1, g, slow=slow, pass_end=pass_end))
+        lines.append(bank(i + 1, g, slow=slow, pass_end=pass_end, run=run_id(run)))
         lines.append(f'listener slow pass {run * 1000000 + pass_end} at gPTP 0.000000000: 61.0 us; did pdus 3')
     if end:
         lines.append(f'listener 10 s end: #{len(banks_groups)} to pass {pass_end}')
@@ -142,13 +188,15 @@ LINUX = os.path.join(HERE, '..', '..', 'milan-linux')
 
 
 def c_string(text, start):
-    """the C string literal, its adjacent pieces joined, that starts at text[start] (a quote); PRIu64 as llu"""
+    """the C string literal, its adjacent pieces joined, that starts at text[start] (a quote); PRIu64 as llu, PRIx32
+    as x"""
     out, i = '', start
     while True:
-        m = re.compile(r'\s*"((?:[^"\\]|\\.)*)"|\s*(PRIu64)').match(text, i)
+        m = re.compile(r'\s*"((?:[^"\\]|\\.)*)"|\s*(PRIu64|PRIx32)').match(text, i)
         if not m:
             return out
-        out += m.group(1).encode().decode('unicode_escape') if m.group(1) is not None else 'llu'
+        out += m.group(1).encode().decode('unicode_escape') if m.group(1) is not None else \
+            {'PRIu64': 'llu', 'PRIx32': 'x'}[m.group(2)]
         i = m.end()
 
 
@@ -164,6 +212,10 @@ check(b['seq'] == 1 and b['passes'] == 4 and (b['o0'], b['o1'], b['o2']) == (1, 
       b['ring'] == {57: 2, 140: 1, 1023: 1} and b['subset'] == {140: 1, 1023: 1} and b['total'] == {63: 2, 184: 1, 1023: 1},
       'the C test\'s line, parsed field by field')
 rp_c = open(os.path.join(LINUX, 'src', 'rtc_poll.c'), encoding='utf-8').read()
+sig = [c_string(rp_c, rp_c.index(f)) for f in ('"; run %s; bins %"', '"; crc32 %08"')]
+check(sig == ['; run %s; bins %llu', '; crc32 %08x'] and
+      SIGNED.fullmatch('x' + sig[0].replace('%s', run_id(1)).replace('%llu', '7') + '; crc32 0a1b2c3d'),
+      f'the signature as rtc_poll.c writes it, read: {sig}')
 for what, rx, sample in (('the end line', mg.END, ('"%s 10 s end: #', 'listener', 7, 1234)),
                          ('the stop window lost', mg.STOP_LOST, ('"%s 10 s #%" PRIu64 ": the window', 'listener', 7, None))):
     fmt = c_string(rp_c, rp_c.index(sample[0]))
@@ -211,7 +263,7 @@ cases = {
 }
 for why, (text, reason) in cases.items():
     path = os.path.join(R.dir, 'bad.log')
-    open(path, 'w').write(text)
+    open(path, 'w').write(resign(text))
     try:
         mg.window(path, 'listener')
         refused = ''
@@ -223,8 +275,8 @@ for why, (text, reason) in cases.items():
 # the subset against its count, at a threshold of 30 us
 path = os.path.join(R.dir, 'bad.log')
 good30 = [linear(10, 2.6, [1, 2, 3], other=[(20000, 40000, 1, 5)])]
-open(path, 'w').write(window_text(good30, slow=30, settings=SETTINGS.replace('over 60 us', 'over 30 us')).replace(
-    'over 30 us 5,', 'over 30 us 4,', 1))
+at30 = window_text(good30, slow=30, settings=SETTINGS.replace('over 60 us', 'over 30 us'))
+open(path, 'w').write(resign(at30.replace('over 30 us 5,', 'over 30 us 4,', 1)))
 try:
     mg.window(path, 'listener')
     refused = ''
@@ -253,6 +305,134 @@ bad = R.manifest([('BASE', 1, 'bad.log'), ('FIX', 1, R.window(good))] +
                  [(v, p, R.window(good)) for p in range(2, 7) for v in ('BASE', 'FIX')])
 rc, out = cli('gate', bad)
 check(rc == 3 and 'nothing decided' in out, f'the gate refuses an invalid window: rc {rc}, {out.strip()[-90:]}')
+rc, out = cli('gate', R.manifest(e + [('BASE', 1, R.window(gw))]))
+check(rc == 3 and 'two windows of BASE in pair 1' in out, f'two windows of BASE in pair 1: refused, rc {rc}')
+rc, out = cli('gate', R.manifest(e[:-1] + [('FIX', '6', e[-1][2])]))
+check(rc == 3 and 'pair' in out and 'a whole number' in out, f'a pair given as "6": refused, rc {rc}')
+
+
+# ---- each bank's sections, each once and each against the others -------------------------------------------------
+def refusal(text):
+    path = os.path.join(R.dir, 'bad.log')
+    open(path, 'w').write(text)
+    try:
+        mg.window(path, 'listener')
+        return ''
+    except mg.Bad as e:
+        return str(e)
+    except Exception as e:
+        return f'not refused: {type(e).__name__} {e}'
+
+
+check(refusal(f'{SETTINGS}; run {run_id(0)}\n{signed(C_LINE, run_id(0), 10)}\nlistener 10 s end: #1 to pass 4\n') == '',
+      'the C test\'s bank line, in a run with its end line: read whole')
+# the passes with a total of exactly 30 us are in the 30.00 bin and not over 30 us, those of 30.1 us in both
+edge = [[(5000, 20000, 0, 100), (20000, 30000, 1, 5), (21000, 30100, 1, 7)]]
+check(refusal(window_text(edge)) == '' and mg.window(os.path.join(R.dir, 'bad.log'), 'listener')['subset'][84] == 7,
+      'totals of 30.00 and 30.10 us, one bin: 7 over 30 us, read')
+two = window_text([[(5000, 20000, 0, 100), (40000, 55000, 1, 980)], [(5000, 20000, 0, 100), (50000, 55000, 1, 20)]])
+bank2 = [l for l in two.splitlines() if l.startswith('listener 10 s #2:')][0]
+# a reviewer's edits of bank 2's tail histogram, its 20 passes at 50 us of ring: missing, twice, short of them
+tail_edits = {'missing': (lambda l: l.replace('; ring over 30 us, us 50.00:20', ''),
+                          'the tail histogram (ring over 30 us) missing'),
+              'extra': (lambda l: l + '; ring over 30 us, us 40.00:20', 'the tail histogram (ring over 30 us) twice'),
+              'lostbin': (lambda l: l.replace('us, us 50.00:20', 'us, us 50.00:1'),
+                          '1 by the ring over 30 us, 20 to 20 by their total')}
+in2 = lambda f: two.replace(bank2, edit_bank(bank2, f))
+edits = {
+    'its tail histogram missing': (in2(tail_edits['missing'][0]), tail_edits['missing'][1]),
+    'its tail histogram twice': (in2(tail_edits['extra'][0]), tail_edits['extra'][1]),
+    'its tail histogram short': (in2(tail_edits['lostbin'][0]), tail_edits['lostbin'][1]),
+    'its tail histogram long': (in2(lambda l: l.replace('us, us 50.00:20', 'us, us 40.00:1 50.00:20')),
+                                '21 by the ring over 30 us, 20 to 20 by their total'),
+    'a tail bin over its ring bin': (in2(lambda l: l.replace('us, us 50.00:20', 'us, us 50.25:20')),
+                                     'over 30 us at 50.25 us: 20, by the ring 0'),
+    'the tail\'s max off its top bin': (in2(lambda l: l.replace('over 30 us 50000 ns', 'over 30 us 60000 ns')),
+                                        'the ring over 30 us\'s max 60000 ns, its top bin 50.00 us'),
+    'the ring\'s max off its top bin': (in2(lambda l: l.replace(', ring 50000 ns,', ', ring 49000 ns,')),
+                                        'the ring\'s max 49000 ns, its top bin 50.00 us'),
+    'the total\'s max off its top bin': (in2(lambda l: l.replace('max total 55000 ns', 'max total 80000 ns')),
+                                         'the total\'s max 80000 ns, its top bin 55.00 us'),
+    'the total histogram twice': (in2(lambda l: l.replace('; ring us', '; total us 5.00:1; ring us')),
+                                  'the total histogram twice'),
+    'the ring histogram missing': (in2(lambda l: l.replace(' ring us 5.00:100 50.00:20;', '')),
+                                   'the ring histogram missing'),
+    'the table twice': (in2(lambda l: l + '; ring by pdus, ticks at 1000000000 Hz: 0 n 1 sum 1 sq 1'),
+                        'the table by PDUs twice'),
+    'a bin twice': (in2(lambda l: l.replace('ring us 5.00:100', 'ring us 5.00:50 5.00:50')), 'bin 5.00 twice'),
+    'a count twice in the table': (in2(lambda l: l.replace(' 1 n 20 ', ' 1 n 10 sum 500000 sq 25000000000 1 n 10 ')),
+                                   'count 1 twice'),
+}
+for why, (text, reason) in edits.items():
+    got = refusal(text)
+    check(text != two and reason in got, f'refused, {why}: {got}')
+check(refusal(two) == '', 'the same run unedited: read')
+got = refusal(resign(window_text([[(5000, 20000, 0, 100)]]).replace('ring over 30 us 0 ns', 'ring over 30 us 5000 ns')))
+check('the ring over 30 us\'s max 5000 ns, its top bin none' in got, f'refused, a max with no pass in its set: {got}')
+# each bank's provenance: as its logger signed it, of the window's run, its bins all there
+m2 = SIGNED.fullmatch(bank2)
+prov = {
+    'a bin edited, the crc32 as it was': (two.replace(bank2, edit_bank(bank2, lambda l: l.replace(
+        'ring us 5.00:100', 'ring us 5.00:99'), sign=False)), 'bank #2: its crc32 ' + m2.group('crc') + ' is not its'),
+    'a bank not signed': (two.replace(bank2, m2.group('bank')), 'does not parse (cut short?)'),
+    'its bins said off': (two.replace(bank2, signed(m2.group('bank'), m2.group('run'), int(m2.group('bins')) + 1)),
+                          f'{int(m2.group("bins")) + 1} bins said, {m2.group("bins")} in its three sets'),
+    'a bank of another run': (two.replace(bank2, signed(m2.group('bank'), run_id(7), m2.group('bins'))),
+                              f'of run {run_id(7)}, not the window\'s {run_id(0)}'),
+    'the settings line without the run\'s id': (two.replace(f'; run {run_id(0)}\n', '\n', 1),
+                                               'settings line ends without its run id'),
+    'a run id not the logger\'s': (two.replace(f'; run {run_id(0)}\n', '; run 1234\n', 1),
+                                   'settings line ends without its run id'),
+    'the run\'s id not at the settings line\'s end': (two.replace(f'; run {run_id(0)}\n', f'; run {run_id(0)}; x\n', 1),
+                                                    'settings line ends without its run id'),
+}
+for why, (text, reason) in prov.items():
+    got = refusal(text)
+    check(text != two and reason in got, f'refused, {why}: {got}')
+# two windows of one run, their bytes not the same: refused by its id
+for k, g in enumerate((gw, [linear(10, 2.7, [1, 2, 3], other=[(30000, 60000, 1, 20)])] * 2)):
+    open(os.path.join(R.dir, f'same-run{k}.log'), 'w').write(window_text(g, run=4242))
+rc, out = cli('gate', R.manifest(e[:-2] + [('BASE', 6, 'same-run0.log'), ('FIX', 6, 'same-run1.log')]))
+check(rc == 3 and 'again (by its run id)' in out, f'two windows of one run, other bytes: refused, rc {rc} '
+      f'{out.strip()[-70:]}')
+
+
+# six pairs whose FIX bank 2 fails the tail; each edit of that bank, the crc32 as it was, refused by the gate and the
+# freeze, never a pass: a reviewer's at 50 us, its tail histogram missing, twice or short; and another's below the
+# max, at 30.1 us in total, the 20.00 bin lost or replaced by BASE's 10.00
+def six(why, bank1, base2, fix2, edit):
+    e6 = []
+    for p in range(1, 7):
+        e6.append(('BASE', p, R.window([linear(10, 2.6 + 0.01 * p, [1, 3, 5, 7], other=bank1(p)), base2])))
+        name = R.window([linear(10, 2.6 + 0.01 * p, [1, 3, 5, 7], other=bank1(p)), fix2])
+        if edit is not None:
+            path = os.path.join(R.dir, name)
+            t_ = open(path).read()
+            b2 = [l for l in t_.splitlines() if l.startswith('listener 10 s #2:')][0]
+            assert edit(SIGNED.fullmatch(b2).group('bank')) != SIGNED.fullmatch(b2).group('bank'), why
+            open(path, 'w').write(t_.replace(b2, edit_bank(b2, edit, sign=False)))
+        e6.append(('FIX', p, name))
+    m6 = R.manifest(e6)
+    rc_g, out_g = cli('gate', m6)
+    rc_f, out_f = cli('freeze', m6, os.path.join(R.dir, f'k-{why}.json'))
+    want = (1, 0) if edit is None else (3, 3)
+    check((rc_g, rc_f) == want and (edit is None or 'is not its contents' in out_g and 'is not its contents' in out_f),
+          f'six pairs, FIX\'s bank 2 {why}: gate rc {rc_g}, freeze rc {rc_f}, want {want}: {out_g.strip()[-70:]}')
+
+
+at50 = lambda p: [(40000, 55000, 1, 980 + p)]
+quiet2 = (5000, 20000, 0, 100)
+six('at 50 us, intact', at50, [quiet2, (40000, 55000, 1, 20)], [quiet2, (50000, 55000, 1, 20)], None)
+for why, (edit, _) in tail_edits.items():
+    six(f'at 50 us, {why}', at50, [quiet2, (40000, 55000, 1, 20)], [quiet2, (50000, 55000, 1, 20)], edit)
+at10 = lambda p: [(10000, 40000, 1, 980 + p)]
+base_b2 = [quiet2, (10000, 30000, 1, 20), (10000, 30100, 1, 20), (40000, 50000, 1, 1)]
+fix_b2 = [quiet2, (10000, 30000, 1, 20), (20000, 30100, 1, 20), (40000, 50000, 1, 1)]
+six('below the max, intact', at10, base_b2, fix_b2, None)
+six('below the max, its 20.00 bin lost', at10, base_b2, fix_b2,
+    lambda l: l.replace('ring over 30 us, us 20.00:20 40.00:1', 'ring over 30 us, us 40.00:1'))
+six('below the max, its 20.00 bin replaced by BASE\'s 10.00', at10, base_b2, fix_b2,
+    lambda l: l.replace('ring over 30 us, us 20.00:20 40.00:1', 'ring over 30 us, us 10.00:20 40.00:1'))
 
 
 # ---- the rate over 100 us (R2) -------------------------------------------------------------------------------------------
@@ -430,12 +610,19 @@ check(rc == 0 and fz['K'] == [1, 3, 5, 7] and fz['weights'] == 'equal' and fz['i
       f'frozen: K {fz.get("K")}, the anchors\' difference {fz.get("difference_us")}')
 
 
-def results(pairs, combined='ALL'):
-    """M0's paired results: each pair {variant: {k: mean us}}, 1000 replays a size, no spread within"""
+def results(pairs, combined='ALL', distinct=True, edit=None, one_run=False):
+    """M0's paired results: each pair {variant: {k: mean us}}, 1000 replays a size, no spread within, each block of
+    its own run, banks 1 to 6 (one_run: each pair's blocks of the first pair's runs); distinct: each pair's sums 1 ns
+    apart from the pair before's (each slope as given); edit: the JSON's text, changed by it"""
     path = os.path.join(R.dir, f'r{len(os.listdir(R.dir))}.json')
-    to = lambda d: {str(k): {'n': 1000, 'sum_ns': round(v * 1000 * 1000), 'sq_ns2': round(1000 * (v * 1000) ** 2)}
-                    for k, v in d.items()}
-    json.dump({'combined': combined, 'pairs': [{v: to(d) for v, d in p.items()} for p in pairs]}, open(path, 'w'))
+    one = lambda t: {'n': 1000, 'sum_ns': t, 'sq_ns2': -(-t * t // 1000)}
+    to = lambda d, at, run: {'run': run_id(run), 'banks': [1, 6],
+                             'sizes': {str(k): one(round((v + at) * 1000 * 1000)) for k, v in d.items()}}
+    text = json.dumps({'combined': combined, 'pairs': [{v: to(d, 1e-6 * i if distinct else 0,
+                                                              10000 + 100 * (0 if one_run else i) + j)
+                                                        for j, (v, d) in enumerate(p.items())}
+                                                       for i, p in enumerate(pairs)]})
+    open(path, 'w').write(edit(text) if edit else text)
     return path
 
 
@@ -444,8 +631,10 @@ K4 = [1, 3, 5, 7]
 # 10 pairs; the combined arm at 2.75 us a PDU, 2.70 to 2.80 over the pairs: residual 0.15, recovered about 0.94 of
 # 2.6, the budget (2.6 - 0.31) / 2.6 = 0.881
 spread = [-0.05, 0.05, -0.03, 0.03, 0.0, -0.01, 0.01, 0.02, -0.02, 0.0]
-ten = lambda arm, base=2.6, fix=5.2: [{'BASE': lin(3, base, K4), 'FIX': lin(3, fix, K4), 'F1': lin(3, 4.0, K4),
-                                       'ALL': lin(3, arm + d, K4)} for d in spread]
+ten = lambda arm, base=2.6, fix=5.2, overlap=None: [{'BASE': lin(3, base, K4), 'FIX': lin(3, fix, K4),
+                                                     'FIX_overlap': lin(3.01, fix if overlap is None else overlap, K4),
+                                                     'F1': lin(3.02, 4.0, K4), 'ALL': lin(3, arm + d, K4)}
+                                                    for d in spread]
 rc, out = cli('replay', frozen, results(ten(2.75)), '--json', os.path.join(R.dir, 'rp.json'))
 rp = strict(open(os.path.join(R.dir, 'rp.json')).read()) if rc == 0 else {}
 a_ = rp.get('arms', {}).get('ALL', {})
@@ -457,13 +646,15 @@ check(rc == 0 and rp['verdict'] == '(b) not needed' and abs(rp['budget_fraction'
       f'{rp.get("budget_fraction")}: (b) not needed, rc {rc}')
 rc, out = cli('replay', frozen, results(ten(4.0)))
 check(rc == 0 and '(b) needed' in out and 'not needed' not in out, f'the combined arm at 4.0: (b) needed, rc {rc}')
-wide = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'ALL': lin(3, 2.91 + 3 * d, K4)} for d in spread]
+wide = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'FIX_overlap': lin(3.01, 5.2, K4),
+         'ALL': lin(3, 2.91 + 3 * d, K4)} for d in spread]
 rc, out = cli('replay', frozen, results(wide))
 check(rc == 2 and 'inconclusive' in out and 'spans the budget' in out, f'the interval across the budget: rc {rc} '
       f'{out.strip()}')
 # a fit that leaves out a size of K: FIX's at 7 3 us longer, its slope 5.65, within 15 % of 5.2, its difference 3.05
 # from 2.60 not
-odd = [{'BASE': lin(3, 2.6, K4), 'FIX': {**lin(3, 5.2, K4), 7: 3 + 5.2 * 7 + 3}, 'ALL': lin(3, 2.75, K4)}] * 10
+odd = [{'BASE': lin(3, 2.6, K4), 'FIX': {**lin(3, 5.2, K4), 7: 3 + 5.2 * 7 + 3}, 'FIX_overlap': lin(3.01, 5.2, K4),
+        'ALL': lin(3, 2.75, K4)}] * 10
 rc, out = cli('replay', frozen, results(odd), '--json', os.path.join(R.dir, 'odd.json'))
 od = strict(open(os.path.join(R.dir, 'odd.json')).read())
 check(rc == 1 and od['verdict'] == 'invalid' and abs(od['slope_us']['BASE'] - 2.6) < 1e-6 and
@@ -492,11 +683,12 @@ dd = strict(open(os.path.join(R.dir, 'd.json')).read()) if rc in (0, 2) else {}
 check(rc in (0, 2) and abs(dd['difference_us'] - 2.4) < 1e-6 and
       abs(dd['arms']['ALL']['recovered_fraction'] - 2.25 / 2.6) < 1e-6,
       f'FIX 5.0: recovered {dd.get("arms", {}).get("ALL", {}).get("recovered_fraction")}, (5.0 - 2.75) / 2.6, rc {rc}')
-# both steps off their anchors by 0.9, their difference still 2.6: invalid
-rc, out = cli('replay', frozen, results(ten(2.75, base=3.5, fix=6.1)))
-check(rc == 1 and 'invalid' in out, f'BASE 3.5 and FIX 6.1 against 2.6 and 5.2, the difference 2.6: rc {rc}')
-rc, out = cli('replay', frozen, results(ten(2.75, fix=6.0)))
-check(rc == 1 and 'invalid' in out, f'FIX\'s step 6.0 against the anchors\' 5.2: rc {rc}')
+# both steps off their anchors by 0.9, their difference still 2.6, FIX_overlap on its anchor: invalid
+rc, out = cli('replay', frozen, results(ten(2.75, base=3.5, fix=6.1, overlap=5.2)))
+check(rc == 1 and 'invalid' in out and 'the control' in out, f'BASE 3.5 and FIX 6.1 against 2.6 and 5.2, the '
+      f'difference 2.6: rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75, fix=6.0, overlap=5.2)))
+check(rc == 1 and 'invalid' in out and 'the control' in out, f'FIX\'s step 6.0 against the anchors\' 5.2: rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75)[:9]))
 check(rc == 3 and '9 pairs: M0 takes 10 or more' in out, f'9 pairs: refused, rc {rc}')
 uneven_ = ten(2.75)
@@ -505,6 +697,108 @@ rc, out = cli('replay', frozen, results(uneven_))
 check(rc == 3 and 'the same variants' in out, f'a pair without one arm: refused, rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75), combined='F1+F2'))
 check(rc == 3 and 'the combined arm' in out, f'no combined arm: refused, rc {rc}')
+# two FIX series, each its own: FIX, disjoint from the arms, the control with BASE; FIX_overlap, overlapping them as the
+# arms do, what they recover from
+no_ov = [{v: d for v, d in p.items() if v != 'FIX_overlap'} for p in ten(2.75)]
+rc, out = cli('replay', frozen, results(no_ov))
+check(rc == 3 and 'FIX_overlap' in out, f'no overlapping FIX: refused, rc {rc} {out.strip()[-80:]}')
+rc, out = cli('replay', frozen, results(ten(2.75, overlap=6.1)), '--json', os.path.join(R.dir, 'ov61.json'))
+ov = strict(open(os.path.join(R.dir, 'ov61.json')).read()) if rc == 1 else {}
+check(rc == 1 and ov['verdict'] == 'invalid' and 'FIX_overlap' in ov['why'] and 'arms' not in ov and
+      abs(ov['overlap_shift_us'] - 0.9) < 1e-6, f'FIX_overlap at 6.1, the disjoint FIX at 5.2: invalid, rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75, overlap=4.9)), '--json', os.path.join(R.dir, 'ov49.json'))
+ov = strict(open(os.path.join(R.dir, 'ov49.json')).read()) if rc == 0 else {}
+check(rc == 0 and ov['verdict'] == '(b) needed' and abs(ov['overlap_shift_us'] + 0.3) < 1e-6 and
+      sorted(ov['arms']) == ['ALL', 'F1'] and
+      abs(ov['arms']['ALL']['recovered_fraction'] - 2.15 / 2.6) < 1e-6,
+      f'FIX_overlap at 4.9: the arm recovers (4.9 - 2.75) / 2.6 = 0.827 of the loss, (b) needed, rc {rc} '
+      f'{ov.get("arms", {}).get("ALL", {}).get("recovered_interval")}')
+for combined in ('FIX', 'FIX_overlap', 'BASE'):
+    rc, out = cli('replay', frozen, results(ten(2.75), combined=combined))
+    check(rc == 3 and 'the combined arm' in out, f'the combined arm named {combined}: refused, rc {rc}')
+
+
+# each size once, each whole; each pair its own block
+def add07(text):
+    """each FIX block's size 7 again as "07", unchanged by the 3 us that makes the replay invalid"""
+    r = json.loads(text)
+    for i, p in enumerate(r['pairs']):
+        v = 3 + 5.2 * 7 + 1e-6 * i
+        p['FIX']['sizes']['07'] = {'n': 1000, 'sum_ns': round(v * 1e6), 'sq_ns2': -(-round(v * 1e6) ** 2 // 1000)}
+    return json.dumps(r)
+
+
+def edited(f):
+    def edit(text):
+        r = json.loads(text)
+        f(r)
+        return json.dumps(r)
+    return edit
+
+
+rc, out = cli('replay', frozen, results(odd, edit=add07))
+check(rc == 3 and '"07"' in out, f'size 7 again as "07" in each FIX block: refused, rc {rc} {out.strip()[-80:]}')
+rc, out = cli('replay', frozen, results(odd, edit=lambda t: add07(t).replace('"07"', '"7"')))
+check(rc == 3 and '"7" twice' in out, f'size 7 twice in each FIX block: refused, rc {rc} {out.strip()[-80:]}')
+for why, f, reason in (
+        ('a size without sq_ns2', lambda r: r['pairs'][0]['BASE']['sizes']['1'].pop('sq_ns2'), 'n, sum_ns and sq_ns2'),
+        ('a size without sum_ns', lambda r: r['pairs'][3]['ALL']['sizes']['5'].pop('sum_ns'), 'n, sum_ns and sq_ns2'),
+        ('a size with a field more', lambda r: r['pairs'][0]['FIX']['sizes']['3'].update(x=1), 'n, sum_ns and sq_ns2'),
+        ('a size\'s n not whole', lambda r: r['pairs'][0]['FIX']['sizes']['3'].update(n=1000.0), 'whole numbers'),
+        ('a size of no replay', lambda r: r['pairs'][0]['FIX']['sizes']['3'].update(n=0, sum_ns=0, sq_ns2=0),
+         'whole numbers'),
+        ('a size\'s sq_ns2 below sum_ns squared over n', lambda r: r['pairs'][0]['FIX']['sizes']['3'].update(sq_ns2=0),
+         'below'),
+        ('a pair twice among ten', lambda r: r['pairs'].__setitem__(9, r['pairs'][0]),
+         'ALL in pair 10, banks 1 to 6, is of run'),
+        ('a pair not an object', lambda r: r['pairs'].__setitem__(9, []), 'pair 10'),
+        ('a block without its run', lambda r: r['pairs'][2]['FIX'].pop('run'), 'not {"run", "banks", "sizes"}'),
+        ('a block\'s run not a logger\'s id', lambda r: r['pairs'][2]['FIX'].update(run='run 7'), 'the run \'run 7\''),
+        ('a block\'s banks backwards', lambda r: r['pairs'][2]['FIX'].update(banks=[6, 1]), 'the banks [6, 1]'),
+        ('two blocks of one run, other banks', lambda r: r['pairs'][4]['ALL'].update(run=r['pairs'][1]['F1']['run'],
+                                                                                   banks=[7, 9]),
+         'ALL in pair 5, banks 7 to 9, is of run')):
+    rc, out = cli('replay', frozen, results(ten(2.75), edit=edited(f)))
+    check(rc == 3 and reason in out, f'{why}: refused, rc {rc} {out.strip()[-90:]}')
+nan = lambda t: re.sub(r'"sq_ns2": \d+', '"sq_ns2": NaN', t, count=1)
+rc, out = cli('replay', frozen, results(ten(2.75), edit=nan))
+check(rc == 3 and 'NaN' in out, f'a size\'s sq_ns2 NaN: refused, rc {rc}')
+rc, out = cli('replay', frozen, results([ten(2.80)[0]] * 10, distinct=False, one_run=True))
+check(rc == 3 and 'ALL in pair 2, banks 1 to 6, is of run' in out, f'one pair ten times: refused, rc {rc}')
+# a reviewer's: one pair ten times, each block named another run and given another stress size 9: the same on K
+stressed = [{v: {**d, 9: 50.0 + i} for v, d in ten(2.80)[0].items()} for i in range(10)]
+rc, out = cli('replay', frozen, results(stressed, distinct=False))
+check(rc == 3 and 'ALL in pair 2 is ALL in pair 1 again on K' in out, f'one pair ten times, its stress size 9 other '
+      f'each time: refused, rc {rc} {out.strip()[-80:]}')
+copied = [dict(p, FIX_overlap=p['FIX']) for p in ten(2.75)]
+rc, out = cli('replay', frozen, results(copied))
+check(rc == 3 and 'FIX_overlap in pair 1 is FIX in pair 1 again on K' in out, f'FIX copied as FIX_overlap: refused, '
+      f'rc {rc}')
+copied9 = [dict(p, FIX_overlap={**p['FIX'], 9: 70.0}) for p in ten(2.75)]
+rc, out = cli('replay', frozen, results(copied9))
+check(rc == 3 and 'FIX_overlap in pair 1 is FIX in pair 1 again on K' in out,
+      f'FIX copied as FIX_overlap with a size 9 more: refused, rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75)), '--json')
+check(rc == 3, f'--json without its file: refused, rc {rc}')
+
+# the t interval's width from the pairs' own count: 32 pairs, the combined arm at 2.53 and 3.09 in turn, its recovered
+# fraction 0.919 +- 2.0395 x 0.0193 (31 degrees of freedom, not 1.96): across the budget 0.8808
+T_REF = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+         2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+t95 = getattr(mg, 't95', lambda df: mg.T95[df] if df < len(mg.T95) else 1.96)     # the table's, before
+t_off = max(abs(t95(df) - t_) for df, t_ in enumerate(T_REF, 1))
+check(t_off < 6e-4 and abs(t95(31) - 2.039513) < 1e-6 and abs(t95(120) - 1.979930) < 1e-6 and
+      abs(t95(10 ** 6) - 1.959966) < 1e-5,
+      f'the two-sided 95 % t quantile: the table\'s df 1 to 30 within {t_off:.5f}, df 31 {t95(31):.6f}, 120 '
+      f'{t95(120):.6f}')
+large = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'FIX_overlap': lin(3.01, 5.2, K4),
+          'ALL': lin(3, 2.53 if i % 2 == 0 else 3.09, K4)} for i in range(32)]
+rc, out = cli('replay', frozen, results(large), '--json', os.path.join(R.dir, 'lg.json'))
+lg = strict(open(os.path.join(R.dir, 'lg.json')).read()) if rc == 2 else {}
+iv = lg.get('arms', {}).get('ALL', {}).get('recovered_interval', [0, 0])
+check(rc == 2 and lg['verdict'] == 'inconclusive' and abs(iv[0] - 0.879782) < 2e-6 and abs(iv[1] - 0.958679) < 2e-6,
+      f'32 pairs: recovered {iv}, the budget {lg.get("budget_fraction")}: inconclusive, rc {rc}')
+
 fz2 = dict(fz, weights='by passes')
 json.dump(fz2, open(os.path.join(R.dir, 'k2.json'), 'w'))
 rc, out = cli('replay', os.path.join(R.dir, 'k2.json'), results(ten(2.75)))
@@ -512,6 +806,24 @@ check(rc == 3, f'a frozen K weighted by passes: refused, rc {rc}')
 rc, out = cli('freeze', R.pairs([[linear(10, 2.6, [1, 2])]] * 2, [[linear(10, 5.2, [1, 2])]] * 2),
               os.path.join(R.dir, 'k3.json'))
 check(rc == 2 and not os.path.exists(os.path.join(R.dir, 'k3.json')), f'K of 2 counts: not frozen, rc {rc}')
+
+# ---- whole runs from the logger itself, each given (milan-linux: make check-prof-log-run) ----------------------------
+for run_ in sys.argv[1:]:
+    lines_ = open(run_, encoding='utf-8').read().splitlines()
+    banks_at = [i for i, l in enumerate(lines_) if re.match(r'listener 10 s #\d+: \d+ passes', l)]
+    ends_at = [i for i, l in enumerate(lines_) if mg.END.fullmatch(l)]
+    whole_ = refusal('\n'.join(lines_) + '\n')
+    check(whole_ == '' and len(banks_at) >= 2 and len(ends_at) == 1,
+          f'{run_}, a run as the logger wrote it: read whole, {len(banks_at)} banks: {whole_}')
+    last = banks_at[-1] if banks_at else -1
+    for why, kept, reason in (('without its end line', [l for i, l in enumerate(lines_) if i not in ends_at],
+                               '0 end lines'),
+                              ('without its last bank', [l for i, l in enumerate(lines_) if i != last],
+                               'the end line names #'),
+                              ('cut short in its last bank', lines_[:last] + [lines_[last][:100]] if banks_at else [],
+                               'does not parse (cut short?)')):
+        got = refusal('\n'.join(kept) + '\n')
+        check(reason in got, f'{run_} {why}: refused, {got}')
 
 subprocess.run(['rm', '-rf', R.dir])
 print(f'test-margin-gate: {"OK" if failures == 0 else f"{failures} FAILED"}')

@@ -128,6 +128,10 @@ TDM8_NET_FUNCTION=${TDM8_NET_FUNCTION-ecm}
 TDM8_NCM_NAME=${TDM8_NCM_NAME:-}
 # NCM and RNDIS: usb0's limit each way, 1..50 Mbit/s.
 TDM8_NCM_BULK_MBPS=${TDM8_NCM_BULK_MBPS:-50}
+# NCM and RNDIS: the CPU whose kernel thread (u_ether/<cpu>) queues usb0's
+# bulk requests, so the controller's lock is taken for the network there
+# only. Empty, or -1, queues each where it is filled (the kernel's default).
+TDM8_NCM_SUBMIT_CPU=${TDM8_NCM_SUBMIT_CPU:-}
 TDM8_ECM=${TDM8_ECM:-yes}
 TDM8_USB0_IP=${TDM8_USB0_IP:-}
 TDM8_ECM_DEV_ADDR=${TDM8_ECM_DEV_ADDR:-}
@@ -582,6 +586,13 @@ gadget_up() {
 			echo "$TDM8_NCM_BULK_MBPS" > "$net/bulk_mbps"
 			[ "$(cat "$net/bulk_mbps")" = "$TDM8_NCM_BULK_MBPS" ] ||
 				die "$paced bulk_mbps readback failed"
+			if [ -n "$TDM8_NCM_SUBMIT_CPU" ]; then
+				# Fail closed on a kernel lacking the submit thread patches.
+				[ -e "$net/submit_cpu" ] || die "$paced kernel lacks submit_cpu"
+				echo "$TDM8_NCM_SUBMIT_CPU" > "$net/submit_cpu" &&
+					[ "$(cat "$net/submit_cpu")" = "$TDM8_NCM_SUBMIT_CPU" ] ||
+					die "$paced submit_cpu $TDM8_NCM_SUBMIT_CPU refused or not read back"
+			fi
 			# qmult also bounds received transfers waiting for the NAPI thread.
 			echo 1 > "$net/qmult"
 			echo 0x0210 > "$G/bcdUSB"
@@ -598,10 +609,12 @@ gadget_up() {
 				echo ef > "$net/class"
 				echo 04 > "$net/subclass"
 				echo 01 > "$net/protocol"
-			elif [ -n "$TDM8_NCM_NAME" ]; then
-				# Fail closed on a kernel lacking the NCM interface string patch.
-				[ -e "$net/if_ctrl_name" ] || die "kernel lacks the NCM if_ctrl_name attribute"
-				echo "$TDM8_NCM_NAME" > "$net/if_ctrl_name"
+			else
+				if [ -n "$TDM8_NCM_NAME" ]; then
+					# Fail closed on a kernel lacking the NCM interface string patch.
+					[ -e "$net/if_ctrl_name" ] || die "kernel lacks the NCM if_ctrl_name attribute"
+					echo "$TDM8_NCM_NAME" > "$net/if_ctrl_name"
+				fi
 			fi
 		fi
 	fi
@@ -734,6 +747,24 @@ bridge_down() { loop_stop; }
 
 # ---------------------------------------------------------------- status ----
 
+# u_ether's submit threads: "u_ether/<cpu>: pid P, policy N (1 = SCHED_FIFO)
+# priority R, CPUs L", from /proc only
+submit_threads() {
+	for c in /proc/[0-9]*/comm; do
+		case $(cat "$c" 2> /dev/null) in
+		u_ether/*) ;;
+		*) continue ;;
+		esac
+		d=${c%/comm}
+		# after the name, field 38 is rt_priority and 39 the policy (proc(5))
+		set -- $(sed 's/.*) //' "$d/stat" 2> /dev/null)
+		[ $# -ge 39 ] || continue
+		shift 37
+		echo "$(cat "$c"): pid ${d#/proc/}, policy $2 priority $1," \
+		     "CPUs $(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "$d/status")"
+	done
+}
+
 status() {
 	echo "--- ALSA cards ---"
 	cat /proc/asound/cards 2>/dev/null || echo "(no sound cards)"
@@ -752,6 +783,14 @@ status() {
 				echo "uac2.$a = $(grep -c . "$G/functions/uac2.0/$a") names"
 			fi
 		done
+		for n in "$G"/functions/ncm.usb0 "$G"/functions/rndis.usb0; do
+			for a in bulk_mbps submit_cpu; do
+				if [ -e "$n/$a" ]; then
+					echo "${n##*/}.$a = $(cat "$n/$a")"
+				fi
+			done
+		done
+		submit_threads
 	else
 		echo "(no gadget at $G)"
 	fi
