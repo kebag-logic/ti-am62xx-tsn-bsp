@@ -549,13 +549,16 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="gptp"), 1)
 
     def test_block_replaced_under_a_running_reader(self):
+        """Each block is written once the limiter's second has passed, just before the build that reads it. The
+        fresh one's report is then under media's 2 s however long the wait took; written before it, a slow host's
+        wait made it stale."""
         d = self.start()
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 1)
+        time.sleep(1.1)                                 # past the limiter's second: a new build
         blocks("no-media")
-        time.sleep(1.1)
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 0)
-        blocks("fresh")
         time.sleep(1.1)
+        blocks("fresh")
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 1)
 
     # ---- the page's caps (design 3.1) ------------------------------------------------
