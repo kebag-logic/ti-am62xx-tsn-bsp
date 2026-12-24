@@ -404,7 +404,21 @@
         "h": 6
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": [
           {
             "matcher": {
@@ -683,7 +697,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_sync_timeouts_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_sync_timeouts_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_sync_timeouts_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Sync timeouts"
         },
         {
@@ -692,7 +706,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_announce_timeouts_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_announce_timeouts_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_announce_timeouts_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Announce timeouts"
         },
         {
@@ -701,7 +715,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_pdelay_lost_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_pdelay_lost_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_pdelay_lost_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Pdelay lost"
         },
         {
@@ -710,7 +724,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_pdelay_multiple_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_pdelay_multiple_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_pdelay_multiple_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Pdelay multiple answers"
         },
         {
@@ -719,7 +733,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_tx_timestamps_lost_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_tx_timestamps_lost_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_tx_timestamps_lost_total{board=~\"$board\"})",
           "legendFormat": "{{board}} TX timestamps lost"
         }
       ]
@@ -778,7 +792,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "increase(milan_gptp_phc_steps_total{board=~\"$board\"}[1h])",
+          "expr": "(increase(milan_gptp_phc_steps_total{board=~\"$board\"}[1h]) and milan_gptp_phc_steps_total{board=~\"$board\"})",
           "legendFormat": "{{board}} PHC steps",
           "instant": true,
           "range": false
@@ -789,7 +803,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "increase(milan_gptp_gm_changes_total{board=~\"$board\"}[1h])",
+          "expr": "(increase(milan_gptp_gm_changes_total{board=~\"$board\"}[1h]) and milan_gptp_gm_changes_total{board=~\"$board\"})",
           "legendFormat": "{{board}} grandmaster changes",
           "instant": true,
           "range": false
@@ -834,7 +848,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_updates_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_updates_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_updates_total{board=~\"$board\"})",
           "legendFormat": "{{board}} updates"
         },
         {
@@ -843,7 +857,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_sync_rx_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_sync_rx_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_sync_rx_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Sync"
         },
         {
@@ -852,7 +866,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_gptp_announce_rx_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_gptp_announce_rx_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_announce_rx_total{board=~\"$board\"})",
           "legendFormat": "{{board}} Announce"
         }
       ]

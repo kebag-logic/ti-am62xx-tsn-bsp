@@ -232,7 +232,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_cpu_seconds_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_exporter_cpu_seconds_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_cpu_seconds_total{board=~\"$board\"})",
           "legendFormat": "{{board}}"
         },
         {
@@ -241,7 +241,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_cpu_paused_seconds_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_exporter_cpu_paused_seconds_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_cpu_paused_seconds_total{board=~\"$board\"})",
           "legendFormat": "{{board}} paused"
         }
       ]
@@ -551,7 +551,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_read_retries_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_exporter_read_retries_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_read_retries_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{source}}"
         }
       ]
@@ -594,7 +594,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_rejected_total{board=~\"$board\"}[$__rate_interval]) > 0",
+          "expr": "(rate(milan_exporter_rejected_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_rejected_total{board=~\"$board\"}) > 0",
           "legendFormat": "{{board}} {{reason}}"
         }
       ]
@@ -637,7 +637,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_scrapes_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_exporter_scrapes_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_scrapes_total{board=~\"$board\"})",
           "legendFormat": "{{board}} answers"
         },
         {
@@ -646,7 +646,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_exporter_accept_pauses_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_exporter_accept_pauses_total{board=~\"$board\"}[$__rate_interval]) and milan_exporter_accept_pauses_total{board=~\"$board\"})",
           "legendFormat": "{{board}} pauses"
         }
       ]
@@ -705,7 +705,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "increase(milan_exporter_read_overflows_total{board=~\"$board\"}[1h])",
+          "expr": "(increase(milan_exporter_read_overflows_total{board=~\"$board\"}[1h]) and milan_exporter_read_overflows_total{board=~\"$board\"})",
           "legendFormat": "{{board}}",
           "instant": true,
           "range": false

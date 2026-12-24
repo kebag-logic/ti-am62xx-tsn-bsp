@@ -40,7 +40,9 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | rates over `$__rate_interval`, or a window of 20 s or more | a shorter window holds under four 5 s scrapes |
 | each time series, stat or gauge draws its threshold, or its description says "No limit:" and why | there is no alerting in this version: the line is the only warning |
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
-| a coloured table cell with no reading shows `unknown`, in no colour | a missing reading must not look normal |
+| a table cell with no reading shows `unknown`, in no colour: the table's default value mappings, and each column's own, start with it | a missing reading must not look normal, nor be a blank read as no news |
+| a reading only from a sample of now: the datasource sends `lookback_delta=10s`, two scrape intervals | Prometheus's default 5 min showed a failed board's last reading for 5 min |
+| a family read over a window (`rate`, `increase`, `max_over_time`) or at a past time (`offset`, `@`) is also `and` itself, as it is now | the window keeps the samples of before a failed scrape, or a withdrawn reading, for its whole length |
 
 Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`, in the Overview's reporting query only.
 
@@ -62,9 +64,17 @@ The sample lines give a family's labels; the scrape adds `board`, `instance` and
 
 Variables and annotations are read as panel queries are. `$board` must list a family and label the page has.
 
+Each query is read where Grafana reads it. An annotation sends `target.expr`, else `expr`: two that differ fail, and both are read.
+
+`builtIn` alone exempts nothing. Only Grafana's own annotation, on its own datasource with no query, runs none.
+
+An operand that reads a family over a window carries it, until `and` that family as it is now. A family still carried at the end fails.
+
+The `up` of the reporting query is the one exception: its window keeps a gone board's row.
+
 `host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 
-With `--prometheus URL` it also runs every query on that Prometheus. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
+With `--prometheus URL` it also runs every query on that Prometheus, with the datasource's `lookback_delta`. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
 
 ## How to change one
 
@@ -76,6 +86,10 @@ Then set `editable` back to false and run `sh host/telemetry/check.sh`.
 
 The Overview's "How to read this" link names the release branch. Change it with each new release branch, or it keeps pointing at the old release's page.
 
+A new scrape interval in `../prometheus.yml` needs a new `lookback_delta` in the datasource, twice the interval. The check holds the two together.
+
 A panel for a family the board does not publish yet waits for the exporter change that adds it: the check fails on it until then.
 
 Impact: a renamed `uid` breaks links to it. A renamed family on the board breaks every panel that queries it, and the check names each one.
+
+Impact: a longer `lookback_delta` shows a failed board's last readings for that long. A shorter one than two intervals blanks cells between scrapes.

@@ -6,7 +6,8 @@
 Each file must have:
   - a uid milan-<name>, the tag milan-board, no editing in Grafana, a 5 s refresh;
   - the $board variable from label_values(milan_exporter_build_info, board), a family and label of the page;
-  - the datasource milan-prometheus on every panel, query, variable and annotation;
+  - the datasource milan-prometheus on every panel, query, variable and annotation, each query read where
+    Grafana reads it (an annotation's target.expr before its expr);
   - board=~"$board" in every selector, so no board or instance is fixed;
   - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), each
     selector naming one; up only in the Overview's reporting query;
@@ -14,13 +15,15 @@ Each file must have:
     operation matches on or a label function reads is one its operand carries, and each label a legend
     names one the result keeps; the same for every variable and annotation query;
   - nothing that turns a missing family into zero; no rate window shorter than four scrapes; a stat, gauge or bar
-    gauge read by instant queries only; a stacked panel repeated per board; a coloured table cell with no
-    reading shown as unknown;
+    gauge read by instant queries only; a stacked panel repeated per board; a table cell with no reading shown
+    as unknown, in no colour;
+  - a reading only from a sample of now: the datasource's lookback_delta is two scrape intervals, and a family read
+    over a window or at a past time reaches the result only through 'and' that family as it is now;
   - no address, MAC or host path; links to dashboards that exist; panels inside the 24-column grid,
     none on top of another.
 
-With --prometheus URL, every query also runs on that Prometheus ($board as .*). A query error fails;
-an empty answer is listed, since some panels are empty on a healthy board.
+With --prometheus URL, every query also runs on that Prometheus ($board as .*), with the datasource's
+lookback_delta. A query error fails; an empty answer is listed, since some panels are empty on a healthy board.
 
 usage: check_dashboards.py --page FILE [--prometheus URL] [FOLDER]
        FILE: a page of the exporter, as exporter_page.py writes it (host/telemetry/check.sh does both)
@@ -37,7 +40,14 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+KIT = HERE.parent
 DATASOURCE = "milan-prometheus"
+# The datasource sends Prometheus a lookback of this many scrape intervals: a selector of now finds a sample only
+# from the last scrapes, so a failed scrape or a withdrawn reading is missing at once, not shown for 5 min.
+FRESH_SCRAPES = 2
+SCRAPE_INTERVAL = re.compile(r"^\s*scrape_interval:\s*(\d+)s\s*$", re.M)
+GRAFANA_ANNOTATIONS = "-- Grafana --"    # the datasource of Grafana's own annotations and alerts
+QUERY_PARAMETERS = re.compile(r"^\s*customQueryParameters:\s*(\S+)\s*$", re.M)
 BOARD_FAMILY = "milan_exporter_build_info"
 BOARD_QUERY = f"label_values({BOARD_FAMILY}, board)"
 BOARD_MATCH = 'board=~"$board"'
@@ -127,6 +137,21 @@ SCALARS = {"time", "scalar", "pi"}
 MATCH_OPS = ("=", "!=", "=~", "!~")
 
 
+class Operand:
+    """What an operand gives: its series' labels (None for a scalar), the families it reads over a window or at a
+    past time, and those it reads as they are now."""
+
+    def __init__(self, labels, windowed=frozenset(), now=frozenset()):
+        self.labels, self.windowed, self.now = labels, frozenset(windowed), frozenset(now)
+
+
+def joined(labels, operands):
+    """An operand of these labels that reads what all of operands read."""
+    operands = list(operands)
+    return Operand(labels, frozenset().union(*(o.windowed for o in operands)),
+                   frozenset().union(*(o.now for o in operands)))
+
+
 class Unreadable(Exception):
     """A query this reader cannot read: a finding, as Grafana would show it to no one."""
 
@@ -153,7 +178,9 @@ class Query:
     """One query, read into its operands as Prometheus evaluates it. Each operand carries the labels its series
     have: a selector its family's, an aggregation those it keeps, a binary operation those its matching leaves.
     So a label read, grouped or matched on is checked against the operand it applies to, and a legend against the
-    result. It reads the forms PromQL has, not Grafana's other query languages."""
+    result. Each operand also carries the families it reads over a window: what is left unguarded at the end is
+    read from samples a failed scrape or a withdrawn reading left behind. It reads the forms PromQL has, not
+    Grafana's other query languages."""
 
     def __init__(self, where, expr, families, reporting=False):
         self.where, self.families, self.reporting = where, families, reporting
@@ -163,10 +190,12 @@ class Query:
         self.names = set()          # the families it reads
         self.unknown = False        # a family the page lacks: its labels are unknown, so no label is judged
         self.labels = None          # the result's labels; None for a scalar
+        self.windowed = frozenset()  # the families read over a window that no fresh sample of theirs guards
         if problems:
             return
         try:
-            self.labels = self.expression(0)
+            result = self.expression(0)
+            self.labels, self.windowed = result.labels, result.windowed
             if self.at < len(self.items):
                 raise Unreadable(f"{self.text()!r} after the end")
         except Unreadable as error:
@@ -196,7 +225,7 @@ class Query:
 
     # ---- expressions ----
     def expression(self, level):
-        """The labels of an expression whose loosest operator is at this level of BINARY."""
+        """The operand of an expression whose loosest operator is at this level of BINARY."""
         if level == len(BINARY):
             return self.unary()
         left = self.expression(level + 1)
@@ -230,6 +259,17 @@ class Query:
         return labels
 
     def combine(self, operator, matching, grouping, left, right):
+        """The operand of left operator right. and keeps the left's series where the right has one: a family the
+        right reads now guards the left's window of it, since a failed scrape or a withdrawn reading ends it."""
+        if operator == "and":
+            return Operand(self.combined_labels(operator, matching, grouping, left.labels, right.labels),
+                           left.windowed - right.now, left.now | right.now)
+        if operator == "unless":
+            return Operand(self.combined_labels(operator, matching, grouping, left.labels, right.labels),
+                           left.windowed, left.now)
+        return joined(self.combined_labels(operator, matching, grouping, left.labels, right.labels), (left, right))
+
+    def combined_labels(self, operator, matching, grouping, left, right):
         """The labels of left operator right, as Prometheus labels its result."""
         if left is None or right is None:               # a scalar on one side: the vector's series, as they are
             return right if left is None else left
@@ -258,9 +298,11 @@ class Query:
         if self.text() in ("-", "+"):
             self.take()
             return self.unary()
-        labels = self.primary()
-        while True:                                     # a range, a subquery, offset or @: the same series
-            kind, text = self.peek()
+        operand = self.primary()
+        while True:                                     # a range, a subquery, offset or @: the same series,
+            kind, text = self.peek()                    # read over a window or at a past time
+            if kind == "range" or text in ("offset", "@"):
+                operand = Operand(operand.labels, operand.windowed | operand.now)
             if kind == "range":
                 self.take()
             elif text == "offset":
@@ -281,18 +323,18 @@ class Query:
                 else:
                     raise Unreadable("@ without a time")
             else:
-                return labels
+                return operand
 
     def primary(self):
         kind, text = self.peek()
         if kind in ("number", "string"):
             self.take()
-            return None
+            return Operand(None)
         if text == "(":
             self.take()
-            labels = self.expression(0)
+            operand = self.expression(0)
             self.take(")")
-            return labels
+            return operand
         if text == "{":
             return self.selector(None)
         if kind == "name" and text in AGGREGATIONS and self.text(1) in ("(", "by", "without"):
@@ -301,7 +343,7 @@ class Query:
             return self.function()
         if kind == "name" and text in ("inf", "nan"):
             self.take()
-            return None
+            return Operand(None)
         if kind == "name":
             return self.selector(self.take()[1])
         raise Unreadable(f"{text or 'the end'!r} where a value belongs")
@@ -311,15 +353,15 @@ class Query:
         matchers = self.matchers() if self.text() == "{" else []
         family = self.family(name, matchers)
         if family is None:
-            return set()
+            return Operand(set())
         self.names.add(family)
         self.findings += check_family(self.where, family, matchers, self.families, self.reporting)
         if family in self.families:
-            return set(self.families[family])
+            return Operand(set(self.families[family]), now={family})
         if family in PROMETHEUS and self.reporting:
-            return set(PROMETHEUS_LABELS)
+            return Operand(set(PROMETHEUS_LABELS), now={family})
         self.unknown = True
-        return set()
+        return Operand(set(), now={family})
 
     def matchers(self):
         self.take("{")
@@ -360,7 +402,7 @@ class Query:
         name = self.take()[1]
         clause = self.clause(("by", "without"))
         self.take("(")
-        made = set()
+        made, read = set(), []
         if name in WITH_A_PARAMETER:
             kind, text = self.peek()
             if name == "count_values":                  # its parameter is the label it makes
@@ -369,22 +411,23 @@ class Query:
                 self.take()
                 made.add(unquote(text))
             else:
-                self.expression(0)
+                read.append(self.expression(0))
             self.take(",")
         inner = self.expression(0)
+        read.append(inner)
         self.take(")")
         clause = clause or self.clause(("by", "without"))
-        if inner is None:
+        if inner.labels is None:
             raise Unreadable(f"{name} of a scalar")
         word, labels = clause or (None, set())
-        self.need(labels, inner, f"{name} groups {word}")
+        self.need(labels, inner.labels, f"{name} groups {word}")
         if name in SELECTING:
-            return inner
+            return joined(inner.labels, read)
         if word == "by":
-            return set(labels) | made
+            return joined(set(labels) | made, read)
         if word == "without":
-            return inner - labels | made
-        return made
+            return joined(inner.labels - labels | made, read)
+        return joined(made, read)
 
     def function(self):
         name = self.take()[1]
@@ -400,21 +443,22 @@ class Query:
             else:
                 args.append(("value", self.expression(0)))
         self.take(")")
+        read = [operand for kind, operand in args if kind == "value"]
         if name in ("label_replace", "label_join"):
-            return self.label_function(name, args)
+            return joined(self.label_function(name, args), read)
         if name in SCALARS:
-            return None
+            return joined(None, read)
         if name in ("vector", "absent", "absent_over_time"):    # one series, no labels
-            return set()
-        vectors = [labels for kind, labels in args if kind == "value" and labels is not None]
+            return joined(set(), read)
+        vectors = [operand.labels for operand in read if operand.labels is not None]
         if not vectors:
-            return None
-        return vectors[0] - {"le"} if name == "histogram_quantile" else vectors[0]
+            return joined(None, read)
+        return joined(vectors[0] - {"le"} if name == "histogram_quantile" else vectors[0], read)
 
     def label_function(self, name, args):
         """label_replace(v, dst, replacement, src, regex), label_join(v, dst, separator, src...): each source
         label is v's, then v's labels and dst."""
-        inner = args[0][1] if args and args[0][0] == "value" else None
+        inner = args[0][1].labels if args and args[0][0] == "value" else None
         strings = [text for kind, text in args[1:] if kind == "string"]
         if inner is None or len(strings) != len(args) - 1 or len(strings) < (4 if name == "label_replace" else 2):
             raise Unreadable(f"{name} takes a vector, then its strings")
@@ -435,6 +479,9 @@ def check_expr(where, expr, families, reporting=False):
     for count, unit in WINDOW.findall(expr):
         if int(count) * SECONDS[unit] < SHORTEST_WINDOW_S:
             findings.append(f"{where}: window [{count}{unit}] holds under four scrapes; use $__rate_interval")
+    for family in sorted(query.windowed - (PROMETHEUS if reporting else set())):
+        findings.append(f"{where}: reads {family} over a window or a past time with no 'and {family}' of now, so "
+                        "a failed scrape or a withdrawn reading keeps showing its past")
     return findings, query.labels, query.unknown
 
 
@@ -535,25 +582,37 @@ def check_board_query(name, variable, query, families):
     return findings
 
 
-def annotation_expr(annotation):
-    return annotation.get("expr") or annotation.get("target", {}).get("expr", "")
+def annotation_queries(where, annotation):
+    """(findings, its queries) of an annotation, as Grafana runs it. Grafana sends target.expr, and the older expr
+    when there is no target.expr: one that says otherwise is a finding, and both are read. Only Grafana's own
+    annotation, on its own datasource with no query, runs none; builtIn alone exempts nothing."""
+    target = annotation.get("target") if isinstance(annotation.get("target"), dict) else {}
+    sent, older = target.get("expr", ""), annotation.get("expr", "")
+    source = annotation.get("datasource")
+    grafanas = datasource_uid(annotation) == GRAFANA_ANNOTATIONS or (isinstance(source, dict)
+                                                                     and source.get("type") == "grafana")
+    if grafanas and not sent and not older:
+        return [], []
+    findings = []
+    if datasource_uid(annotation) != DATASOURCE:
+        findings.append(f"{where} does not use the datasource {DATASOURCE}")
+    if sent and older and sent != older:
+        findings.append(f"{where} holds two queries, target.expr and expr; Grafana sends target.expr")
+    queries = [expr for expr in dict.fromkeys((sent, older)) if expr]
+    if not queries:
+        findings.append(f"{where} has no query this check can read")
+    return findings, queries
 
 
 def check_annotations(name, dashboard, families):
-    """Every annotation but Grafana's own: its query, as a panel's. A disabled one too, as a reader can turn it
-    on."""
+    """Every annotation: its queries, as a panel's. A disabled one too, as a reader can turn it on."""
     findings = []
     for annotation in dashboard.get("annotations", {}).get("list", []):
-        if annotation.get("builtIn") == 1:
-            continue
         where = f"{name}: annotation {annotation.get('name')!r}"
-        if datasource_uid(annotation) != DATASOURCE:
-            findings.append(f"{where} does not use the datasource {DATASOURCE}")
-        expr = annotation_expr(annotation)
-        if not expr:
-            findings.append(f"{where} has no query this check can read")
-            continue
-        findings += check_expr(where, expr, families)[0]
+        found, queries = annotation_queries(where, annotation)
+        findings += found
+        for expr in queries:
+            findings += check_expr(where, expr, families)[0]
     return findings
 
 
@@ -578,12 +637,11 @@ def check_panel(name, panel, families, dashboard_uid=None):
     targets = panel.get("targets", [])
     if not targets:
         findings.append(f"{where}: no query")
-    for target in targets:
+    for target, expr in panel_queries(panel):
         if datasource_uid(target) != DATASOURCE:
             findings.append(f"{where}: query {target.get('refId')} does not use {DATASOURCE}")
         reporting = (dashboard_uid, panel.get("title"), target.get("refId")) == REPORTING
-        found, labels, unknown = check_expr(f"{where} {target.get('refId')}", target.get("expr", ""), families,
-                                            reporting)
+        found, labels, unknown = check_expr(f"{where} {target.get('refId')}", expr, families, reporting)
         findings += found
         for label in sorted(set(LEGEND_LABEL.findall(target.get("legendFormat", ""))) - (labels or set())):
             if not unknown:
@@ -598,25 +656,38 @@ def check_panel(name, panel, families, dashboard_uid=None):
         findings.append(f"{where}: noValue 0 shows a missing family as zero")
     if panel.get("type") in LIMITED and not draws_a_limit(panel) and not NO_LIMIT.search(panel.get("description", "")):
         findings.append(f"{where}: draws no threshold, and its description gives no 'No limit: <why>'")
-    for column in coloured_columns(panel):
-        if not shows_null_first(column["properties"]):
-            findings.append(f"{where}: column {column['matcher'].get('options')!r} colours a missing reading as "
-                            "its base step; its first value mapping must show null as unknown")
+    findings += check_unknown_cells(where, panel)
     return findings
 
 
-def coloured_columns(panel):
-    """The overrides of a table that colour their cells."""
+def panel_queries(panel):
+    """(target, its query) of each query a panel runs: Grafana sends a Prometheus target's expr, and nothing else
+    of it is PromQL."""
+    return [(target, target.get("expr", "")) for target in panel.get("targets", [])]
+
+
+def check_unknown_cells(where, panel):
+    """A table cell with no reading says unknown, in no state's colour: the default value mappings, and those of
+    each column that sets its own (they replace the default), show null as unknown first. Blank, a cell read as
+    no news; coloured, as its base step, which is green."""
     if panel.get("type") != "table":
         return []
-    return [o for o in panel.get("fieldConfig", {}).get("overrides", [])
-            if any(p.get("id") == "custom.cellOptions" and p.get("value", {}).get("type") == "color-background"
-                   for p in o.get("properties", []))]
+    config = panel.get("fieldConfig", {})
+    findings = []
+    if not shows_null_first(config.get("defaults", {}).get("mappings", [])):
+        findings.append(f"{where}: a cell with no reading is blank; the default value mappings must show null as "
+                        "unknown first")
+    for override in config.get("overrides", []):
+        mappings = next((p.get("value", []) for p in override.get("properties", []) if p.get("id") == "mappings"),
+                        None)
+        if mappings is not None and not shows_null_first(mappings):
+            findings.append(f"{where}: column {override.get('matcher', {}).get('options')!r} shows a missing "
+                            "reading as its base step; its first value mapping must show null as unknown")
+    return findings
 
 
-def shows_null_first(properties):
+def shows_null_first(mappings):
     """Whether the first value mapping shows a missing reading (null or NaN) as unknown, in no state's colour."""
-    mappings = next((p.get("value", []) for p in properties if p.get("id") == "mappings"), [])
     if not mappings or mappings[0].get("type") != "special":
         return False
     options = mappings[0].get("options", {})
@@ -682,6 +753,23 @@ def check_links(name, dashboard, uids):
     return findings
 
 
+def lookback(kit):
+    """(findings, the lookback_delta the kit's datasource sends): twice prometheus.yml's scrape interval."""
+    try:
+        interval = SCRAPE_INTERVAL.search((Path(kit) / "prometheus.yml").read_text())
+        parameters = QUERY_PARAMETERS.search((Path(kit) / "provisioning/datasources/milan.yaml").read_text())
+    except OSError as error:
+        return [f"the kit: {error}"], None
+    if interval is None:
+        return ["the kit: prometheus.yml gives no scrape_interval in whole seconds"], None
+    want = f"{FRESH_SCRAPES * int(interval.group(1))}s"
+    sent = urllib.parse.parse_qs(parameters.group(1)).get("lookback_delta", [None])[0] if parameters else None
+    if sent != want:
+        return [f"the datasource sends lookback_delta {sent}, not {want}, {FRESH_SCRAPES} scrape intervals: a query "
+                "of now would show a sample up to 5 min old"], sent
+    return [], sent
+
+
 def check_folder(folder, families):
     """Findings for every .json file of the folder; the (name, dashboard) pairs read."""
     findings, read = [], []
@@ -714,25 +802,28 @@ def live_expr(expr):
 
 
 def all_queries(name, dashboard):
-    """(where, expr) of every query a dashboard runs: its panels', its variables' and its annotations'."""
+    """(where, expr) of every query a dashboard runs: its panels', its variables' and its annotations', read
+    by the functions the offline check reads them with."""
     for panel in query_panels(dashboard):
-        for target in panel.get("targets", []):
-            yield f"{name}: panel {panel.get('title')!r} {target.get('refId')}", target.get("expr", "")
+        for target, expr in panel_queries(panel):
+            yield f"{name}: panel {panel.get('title')!r} {target.get('refId')}", expr
     for variable in dashboard.get("templating", {}).get("list", []):
         if variable.get("type", "query") == "query":
             for expr, _ in variable_exprs("", variable_query(variable))[1]:
                 yield f"{name}: variable ${variable.get('name')}", expr
     for annotation in dashboard.get("annotations", {}).get("list", []):
-        if annotation.get("builtIn") != 1 and annotation_expr(annotation):
-            yield f"{name}: annotation {annotation.get('name')!r}", annotation_expr(annotation)
+        where = f"{name}: annotation {annotation.get('name')!r}"
+        for expr in annotation_queries(where, annotation)[1]:
+            yield where, expr
 
 
-def run_live(url, read):
-    """(errors, empty): queries Prometheus refuses, and queries it answers with no series."""
+def run_live(url, read, lookback_delta):
+    """(errors, empty): queries Prometheus refuses, and queries it answers with no series. Each is sent as
+    Grafana sends it, with the datasource's lookback_delta."""
     errors, empty = [], []
     for name, dashboard in read:
         for where, expr in all_queries(name, dashboard):
-            query = urllib.parse.urlencode({"query": live_expr(expr)})
+            query = urllib.parse.urlencode({"query": live_expr(expr), "lookback_delta": lookback_delta})
             try:
                 with urllib.request.urlopen(f"{url}/api/v1/query?{query}", timeout=10) as answer:
                     result = json.load(answer)["data"]["result"]
@@ -759,8 +850,10 @@ def main(argv):
         print(f"check_dashboards: {args.page} declares no family: not a page of the exporter", file=sys.stderr)
         return 2
     findings, read = check_folder(args.folder, families)
+    found, lookback_delta = lookback(KIT)
+    findings += found
     if args.prometheus:
-        errors, empty = run_live(args.prometheus.rstrip("/"), read)
+        errors, empty = run_live(args.prometheus.rstrip("/"), read, lookback_delta)
         findings += errors
         for where in empty:
             print(f"  empty {where}")

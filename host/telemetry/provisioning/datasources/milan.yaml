@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The one datasource: the launcher's Prometheus, on loopback. Read-only.
+# lookback_delta is twice the scrape interval: a query of now finds a sample
+# only from the last two scrapes, so a board that stops answering, or a
+# reading it withdraws, shows as missing at once, never as its last value.
+# dashboards/check_dashboards.py holds it to prometheus.yml's interval.
 apiVersion: 1
 datasources:
   - name: Prometheus
@@ -13,3 +17,4 @@ datasources:
     editable: false
     jsonData:
       timeInterval: 5s
+      customQueryParameters: lookback_delta=10s

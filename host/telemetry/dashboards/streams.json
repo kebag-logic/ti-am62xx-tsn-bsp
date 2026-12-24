@@ -92,7 +92,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_stream_input_counter_total{counter!=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_stream_input_counter_total{counter!=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval]) and milan_stream_input_counter_total{counter!=\"FRAMES_RX\", board=~\"$board\"})",
           "legendFormat": "{{board}} in {{index}} {{counter}}"
         }
       ]
@@ -135,7 +135,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_stream_output_counter_total{counter!=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_stream_output_counter_total{counter!=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval]) and milan_stream_output_counter_total{counter!=\"FRAMES_TX\", board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} {{counter}}"
         }
       ]
@@ -178,7 +178,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_stream_input_counter_total{counter=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_stream_input_counter_total{counter=\"FRAMES_RX\", board=~\"$board\"}[$__rate_interval]) and milan_stream_input_counter_total{counter=\"FRAMES_RX\", board=~\"$board\"})",
           "legendFormat": "{{board}} in {{index}}"
         },
         {
@@ -187,7 +187,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_stream_output_counter_total{counter=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_stream_output_counter_total{counter=\"FRAMES_TX\", board=~\"$board\"}[$__rate_interval]) and milan_stream_output_counter_total{counter=\"FRAMES_TX\", board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}}"
         }
       ]
@@ -252,7 +252,21 @@
         "h": 9
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": []
       },
       "options": {
@@ -318,7 +332,21 @@
         "h": 9
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": []
       },
       "options": {
@@ -528,7 +556,21 @@
         "h": 8
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": []
       },
       "options": {
@@ -656,7 +698,21 @@
         "h": 8
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": [
           {
             "matcher": {
@@ -930,7 +986,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_talker_late_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_talker_late_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_late_total{board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} late"
         },
         {
@@ -939,7 +995,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_talker_skipped_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_talker_skipped_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_skipped_total{board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} skipped"
         },
         {
@@ -948,7 +1004,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_talker_underruns_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_talker_underruns_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_underruns_total{board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} underruns"
         },
         {
@@ -957,7 +1013,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_talker_overruns_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_talker_overruns_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_overruns_total{board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} overruns"
         },
         {
@@ -966,7 +1022,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_talker_send_errors_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_talker_send_errors_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_send_errors_total{board=~\"$board\"})",
           "legendFormat": "{{board}} out {{index}} send errors"
         },
         {
@@ -975,7 +1031,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_listener_underruns_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_listener_underruns_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_underruns_total{board=~\"$board\"})",
           "legendFormat": "{{board}} in {{index}} underruns"
         },
         {
@@ -984,7 +1040,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_listener_jumps_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_listener_jumps_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_jumps_total{board=~\"$board\"})",
           "legendFormat": "{{board}} in {{index}} jumps"
         },
         {
@@ -993,7 +1049,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(milan_listener_xsk_drops_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(milan_listener_xsk_drops_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_xsk_drops_total{board=~\"$board\"})",
           "legendFormat": "{{board}} in {{index}} socket drops"
         }
       ]

@@ -92,7 +92,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_net_bytes_total{board=~\"$board\"}[$__rate_interval]) * 8",
+          "expr": "(rate(board_net_bytes_total{board=~\"$board\"}[$__rate_interval]) and board_net_bytes_total{board=~\"$board\"}) * 8",
           "legendFormat": "{{board}} {{dev}} {{direction}}"
         }
       ]
@@ -157,7 +157,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}[$__rate_interval]) * 8 / on (board) group_left () board_usb_net_cap_bits_per_second{board=~\"$board\"}",
+          "expr": "(rate(board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}[$__rate_interval]) and board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}) * 8 / on (board) group_left () board_usb_net_cap_bits_per_second{board=~\"$board\"}",
           "legendFormat": "{{board}} {{direction}}"
         }
       ]
@@ -200,7 +200,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_net_packets_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(board_net_packets_total{board=~\"$board\"}[$__rate_interval]) and board_net_packets_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{dev}} {{direction}}"
         }
       ]
@@ -261,7 +261,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_net_drops_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(board_net_drops_total{board=~\"$board\"}[$__rate_interval]) and board_net_drops_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{dev}} {{direction}} drops"
         },
         {
@@ -270,7 +270,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_net_errors_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(board_net_errors_total{board=~\"$board\"}[$__rate_interval]) and board_net_errors_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{dev}} {{direction}} errors"
         }
       ]
@@ -329,7 +329,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "increase(board_net_carrier_changes_total{board=~\"$board\"}[1h])",
+          "expr": "(increase(board_net_carrier_changes_total{board=~\"$board\"}[1h]) and board_net_carrier_changes_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{dev}} {{direction}}",
           "instant": true,
           "range": false

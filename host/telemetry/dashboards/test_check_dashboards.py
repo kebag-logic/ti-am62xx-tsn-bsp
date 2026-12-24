@@ -7,6 +7,7 @@ usage: python3 -I test_check_dashboards.py    (host/telemetry/check.sh runs it)
 Exit 0 = pass, 1 = fail.
 """
 
+import ast
 import copy
 import json
 import re
@@ -37,6 +38,7 @@ LABELS = {
     "board_build_info": ("build", "kernel", "model", "version"), "board_net_bytes_total": ("dev", "direction"),
     "board_temperature_celsius": ("type", "zone"), "board_usb_net_cap_bits_per_second": (),
     "milan_gptp_gm_is_self": (), "milan_gptp_locked": (), "milan_gptp_offset_seconds": (),
+    "milan_gptp_link_up": (), "milan_gptp_as_capable": (), "milan_gptp_gm_present": (), "milan_gptp_port_state": (),
     "milan_media_locked": ("descriptor", "index"), "milan_playout_underruns_total": (),
     "milan_stream_input_bound": ("index",),
 }
@@ -87,6 +89,29 @@ def cell(properties, value):
     steps = next((p["value"]["steps"] for p in properties if p["id"] == "thresholds"), [{"color": "green"}])
     reached = [s for s in steps if s.get("value") is None or (value is not None and value >= s["value"])]
     return None, reached[-1]["color"]
+
+
+GPTP_SELECTOR = re.compile(r'(milan_gptp_\w+)\{board=~"\$board"\}')
+ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b}
+
+
+def arithmetic(node):
+    """The value of a parsed sum, difference, product or == of numbers; anything else is no such query."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in ARITHMETIC:
+        return ARITHMETIC[type(node.op)](arithmetic(node.left), arithmetic(node.right))
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
+        return int(arithmetic(node.left) == arithmetic(node.comparators[0]))
+    raise ValueError(f"not arithmetic: {ast.dump(node)}")
+
+
+def one_boards_value(expr, gauges):
+    """The value Prometheus gives max by (board) (ARITHMETIC) for one board whose unlabelled gauges are these:
+    each selector its value, == bool a 0 or 1."""
+    body = re.fullmatch(r"max by \(board\) \((.*)\)", expr.strip()).group(1)
+    body = GPTP_SELECTOR.sub(lambda m: repr(gauges[m.group(1).removeprefix("milan_gptp_")]), body)
+    return arithmetic(ast.parse(body.replace("== bool", "=="), mode="eval").body)
 
 
 def with_expr(expr, description=None):
@@ -191,8 +216,8 @@ class QueryTest(unittest.TestCase):
 
     def test_label_lists_and_label_values_are_not_families(self):
         expr = ('sum by (board, mode) (rate(board_cpu_seconds_total{mode="milan_mode", board=~"$board"}'
-                '[$__rate_interval])) * on (board) group_left (instance) milan_exporter_restarts_total'
-                '{board=~"$board"}')
+                '[$__rate_interval]) and board_cpu_seconds_total{mode="milan_mode", board=~"$board"}) * on (board) '
+                'group_left (instance) milan_exporter_restarts_total{board=~"$board"}')
         self.assertEqual(findings(with_expr(expr)), "")
 
     def test_up_is_read_by_the_overviews_reporting_query_only(self):
@@ -263,38 +288,134 @@ class VariableAndAnnotationTest(unittest.TestCase):
         self.assertIn("annotation 'restarts': nonexistent_metric is not a family", findings(dashboard))
         annotations[-1]["enable"] = False                   # a reader can turn it on
         self.assertIn("annotation 'restarts': nonexistent_metric is not a family", findings(dashboard))
-        annotations[-1]["expr"] = 'changes(milan_exporter_restarts_total{board=~"$board"}[5m]) > 0'
+        annotations[-1]["expr"] = ('changes(milan_exporter_restarts_total{board=~"$board"}[5m]) > 0 '
+                                   'and milan_exporter_restarts_total{board=~"$board"}')
         self.assertEqual(findings(dashboard), "")
+
+    # Grafana sends target.expr: an expr beside it went unread by Grafana, and the check read only that one
+    def test_an_annotation_is_read_as_grafana_sends_it(self):
+        dashboard = copy.deepcopy(TEMPLATE)
+        good = 'milan_exporter_scrape_bytes{board=~"$board"}'
+        bad = 'nonexistent_metric{board=~"$board",nonsense="x"}'
+        annotation = {"name": "two", "enable": True, "datasource": {"type": "prometheus", "uid": "milan-prometheus"},
+                      "expr": good, "target": {"refId": "Anno", "expr": bad}}
+        dashboard["annotations"] = {"list": [annotation]}
+        found = findings(dashboard)
+        self.assertIn("holds two queries, target.expr and expr; Grafana sends target.expr", found)
+        self.assertIn("annotation 'two': nonexistent_metric is not a family", found)
+        self.assertIn(bad, [expr for _, expr in cd.all_queries("d0.json", dashboard)])   # the live mode too
+        annotation.pop("expr")
+        self.assertIn("nonexistent_metric is not a family", findings(dashboard))
+        annotation["target"]["expr"] = good
+        self.assertEqual(findings(dashboard), "")
+
+    def test_builtin_exempts_only_grafanas_own_annotation(self):
+        dashboard = copy.deepcopy(TEMPLATE)
+        dashboard["annotations"] = {"list": [{"builtIn": 1, "name": "planted", "enable": True,
+                                              "datasource": {"type": "prometheus", "uid": "milan-prometheus"},
+                                              "expr": self.BAD}]}
+        self.assertIn("annotation 'planted': nonexistent_metric is not a family", findings(dashboard))
+        self.assertTrue(list(cd.all_queries("d0.json", dashboard)))
+
+
+class FreshTest(unittest.TestCase):
+    """A reading only from a sample of now: Prometheus's lookback holds a selector of now to the last two scrapes,
+    and a family read over a window is shown only where its sample of now is there too."""
+    X = 'milan_exporter_scrapes_total{board=~"$board"}'
+
+    def guard_finding(self, expr):
+        return "reads milan_exporter_scrapes_total over a window or a past time" in findings(with_expr(expr))
+
+    # a failed scrape, or a reading withdrawn, left increase[1h] and rate green with the hour's samples
+    def test_a_window_needs_its_sample_of_now(self):
+        x = self.X
+        self.assertTrue(self.guard_finding(f"increase({x}[1h])"))
+        self.assertTrue(self.guard_finding(f"sum by (board) (rate({x}[$__rate_interval]))"))
+        self.assertTrue(self.guard_finding(f"{x} offset 1h"))
+        self.assertTrue(self.guard_finding(f"increase({x}[1h]) and milan_exporter_scrape_bytes{{board=~\"$board\"}}"))
+        self.assertTrue(self.guard_finding(f"increase({x}[1h]) unless {x}"))
+        self.assertTrue(self.guard_finding(f"increase({x}[1h]) or {x}"))
+        self.assertFalse(self.guard_finding(f"increase({x}[1h]) and {x}"))
+        self.assertFalse(self.guard_finding(f"sum by (board) (rate({x}[$__rate_interval]) and {x})"))
+        self.assertFalse(self.guard_finding(f"sum by (board) (increase({x}[1h])) and on (board) {x}"))
+
+    def test_every_shipped_window_is_guarded(self):     # a family the list lacks is still read for it
+        self.assertNotIn("over a window", "\n".join(cd.check_folder(HERE, FAMILIES)[0]))
+
+    def kit(self, interval="5s", parameters="lookback_delta=10s"):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name)
+        (folder / "provisioning/datasources").mkdir(parents=True)
+        (folder / "prometheus.yml").write_text(f"global:\n  scrape_interval: {interval}\n")
+        line = f"      customQueryParameters: {parameters}\n" if parameters is not None else ""
+        (folder / "provisioning/datasources/milan.yaml").write_text(f"    jsonData:\n      timeInterval: 5s\n{line}")
+        return folder
+
+    # with Prometheus's default 5 min, a selector of now showed a sample up to 5 min old
+    def test_the_datasource_looks_back_two_scrapes(self):
+        self.assertEqual(cd.lookback(cd.KIT), ([], "10s"))
+        self.assertEqual(cd.lookback(self.kit()), ([], "10s"))
+        self.assertEqual(cd.lookback(self.kit("2s", "timeout=5s&lookback_delta=4s")), ([], "4s"))
+        for kit in (self.kit(parameters=None), self.kit(parameters="lookback_delta=5m"), self.kit("10s")):
+            found, _ = cd.lookback(kit)
+            self.assertIn("2 scrape intervals", "\n".join(found))
 
 
 class OverviewTest(unittest.TestCase):
     """What the Overview's cells show a manager, read from its own file."""
 
-    def test_a_missing_reading_is_unknown_not_normal(self):
-        # A's round-2 case: a missing source and a failed scrape left solid green blank cells
-        table = boards(OVERVIEW)
-        coloured = cd.coloured_columns(table)
-        self.assertEqual(len(coloured), 9)
-        for override in coloured:
-            with self.subTest(column=override["matcher"]["options"]):
-                self.assertEqual(cell(override["properties"], None), ("unknown", "transparent"))
-                self.assertEqual(cell(override["properties"], float("nan")), ("unknown", "transparent"))
-        overview = copy.deepcopy(OVERVIEW)
-        column(boards(overview), "time error").remove(next(p for p in column(boards(overview), "time error")
-                                                           if p["id"] == "mappings"))
-        self.assertIn("column 'time error' colours a missing reading", findings(overview))
+    def columns(self, table):
+        """{name: properties} of every column the Boards table shows: its own, or the table's default mappings."""
+        shown = next(t for t in table["transformations"] if t["id"] == "organize")["options"]["renameByName"]
+        default = [{"id": "mappings", "value": table["fieldConfig"]["defaults"].get("mappings", [])}]
+        own = {o["matcher"]["options"]: o["properties"] for o in table["fieldConfig"]["overrides"]
+               if any(p["id"] == "mappings" for p in o["properties"])}
+        return {name: own.get(name, default) for name in shown.values()}
 
-    def test_in_time_says_a_grandmaster_provides_time(self):
-        # A and B's round-2 case: a grandmaster's own lock stays 0, and was shown as a red no
+    def test_a_missing_reading_is_unknown_not_normal(self):
+        # A's round-2 case: a missing source and a failed scrape left solid green blank cells; round 3's, the audio
+        # counts and the firmware blank
+        columns = self.columns(boards(OVERVIEW))
+        self.assertEqual(len(columns), 12)
+        for name, properties in columns.items():
+            with self.subTest(column=name):
+                self.assertEqual(cell(properties, None), ("unknown", "transparent"))
+                self.assertEqual(cell(properties, float("nan")), ("unknown", "transparent"))
+        overview = copy.deepcopy(OVERVIEW)
+        boards(overview)["fieldConfig"]["defaults"]["mappings"] = []
+        self.assertIn("panel 'Boards': a cell with no reading is blank", findings(overview))
+        overview = copy.deepcopy(OVERVIEW)
+        mappings = next(p for p in column(boards(overview), "time error") if p["id"] == "mappings")
+        mappings["value"] = mappings["value"][1:]
+        self.assertIn("column 'time error' shows a missing reading as its base step", findings(overview))
+
+    # A's round-3 case: an isolated board compares its own identity with itself, and showed a green provides time
+    def test_in_time_names_the_boards_gptp_state(self):
         query = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "D")
-        self.assertEqual(re.sub(r"\s+", " ", query), 'max by (board) (milan_gptp_locked{board=~"$board"} + 2 * '
-                                                      'milan_gptp_gm_is_self{board=~"$board"})')
         in_time = column(boards(OVERVIEW), "in time")
-        for locked, gm_is_self, shown in ((0, 1, ("provides time", "green")), (1, 0, ("yes", "green")),
-                                          (0, 0, ("no", "red")), (None, None, ("unknown", "transparent"))):
-            with self.subTest(locked=locked, gm_is_self=gm_is_self):
-                value = None if locked is None else locked + 2 * gm_is_self
-                self.assertEqual(cell(in_time, value), shown)
+        follower = dict(link_up=1, as_capable=1, gm_present=1, gm_is_self=0, port_state=4, locked=1)
+        grandmaster = dict(follower, gm_is_self=1, port_state=3, locked=0)
+        for name, gauges, shown in (
+                ("a locked follower", follower, ("yes", "green")),
+                ("the grandmaster serving a neighbour", grandmaster, ("provides time", "green")),
+                ("an isolated board", dict(link_up=0, as_capable=0, gm_present=0, gm_is_self=1, port_state=1,
+                                           locked=0), ("no: link down", "red")),
+                ("a link to no gPTP device", dict(grandmaster, as_capable=0), ("no: no gPTP neighbour", "red")),
+                ("no grandmaster", dict(follower, gm_present=0, locked=0), ("no: no grandmaster", "red")),
+                ("a follower not locked", dict(follower, locked=0), ("no: not in sync", "red")),
+                ("its own grandmaster, not yet master", dict(grandmaster, port_state=1), ("no: not in sync", "red")),
+                ("locked, but no longer a follower", dict(follower, port_state=1), ("no: not in sync", "red"))):
+            with self.subTest(name):
+                self.assertEqual(cell(in_time, one_boards_value(query, gauges)), shown)
+        self.assertEqual(cell(in_time, None), ("unknown", "transparent"))
+
+    # A's round-3 case: the isolated board's offset from itself showed a green 0 s
+    def test_the_time_error_is_a_followers_only(self):
+        query = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "E")
+        conditions = re.findall(r'and on \(board\) \(milan_gptp_(\w+)\{board=~"\$board"\} == (\d)\)', query)
+        self.assertEqual(sorted(conditions), [("gm_is_self", "0"), ("gm_present", "1"), ("link_up", "1")])
+        self.assertTrue(query.startswith('max by (board) (milan_gptp_offset_seconds{board=~"$board"} and on (board) '))
 
     def test_the_audio_counts_read_audio_inputs_only(self):
         # A's round-2 case: the clock stream counted, and an unbound input counted as locked
@@ -469,7 +590,7 @@ class NeverZeroTest(unittest.TestCase):
     def test_a_window_under_four_scrapes(self):
         expr = 'rate(milan_exporter_scrapes_total{board=~"$board"}[10s])'
         self.assertIn("window [10s]", findings(with_expr(expr)))
-        expr = 'increase(milan_exporter_scrapes_total{board=~"$board"}[1h])'
+        expr = 'increase(milan_exporter_scrapes_total{board=~"$board"}[1h]) and milan_exporter_scrapes_total{board=~"$board"}'
         self.assertEqual(findings(with_expr(expr)), "")
 
 

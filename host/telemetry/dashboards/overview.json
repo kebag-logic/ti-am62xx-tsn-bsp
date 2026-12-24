@@ -65,7 +65,7 @@
       "id": 1,
       "type": "table",
       "title": "Boards",
-      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: the board follows the network clock, or provides it as the grandmaster. audio inputs: those bound to a talker, and those of them whose clock holds; the clock stream is not counted. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. Each cell is green when normal, and unknown with no reading.",
+      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: yes, a follower locked to its grandmaster; provides time, the grandmaster, serving a gPTP neighbour; otherwise no, and why: link down, no gPTP neighbour, no grandmaster, or not in sync. time error: a follower's offset from its grandmaster, unknown on a grandmaster or with no reference. audio inputs: those bound to a talker, and those of them whose clock holds; the clock stream is not counted. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. A cell shows only a reading of the board's last two scrapes: with none, it says unknown, in no colour. Each coloured cell is green when normal.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -77,7 +77,21 @@
         "h": 8
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": [
           {
             "matcher": {
@@ -146,18 +160,26 @@
                     "type": "value",
                     "options": {
                       "0": {
-                        "text": "no",
+                        "text": "no: link down",
                         "color": "red"
                       },
                       "1": {
+                        "text": "no: no gPTP neighbour",
+                        "color": "red"
+                      },
+                      "2": {
+                        "text": "no: no grandmaster",
+                        "color": "red"
+                      },
+                      "3": {
+                        "text": "no: not in sync",
+                        "color": "red"
+                      },
+                      "4": {
                         "text": "yes",
                         "color": "green"
                       },
-                      "2": {
-                        "text": "provides time",
-                        "color": "green"
-                      },
-                      "3": {
+                      "5": {
                         "text": "provides time",
                         "color": "green"
                       }
@@ -583,7 +605,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) (milan_gptp_locked{board=~\"$board\"} + 2 * milan_gptp_gm_is_self{board=~\"$board\"})",
+          "expr": "max by (board) (milan_gptp_link_up{board=~\"$board\"} * (1 + milan_gptp_as_capable{board=~\"$board\"} * (1 + milan_gptp_gm_present{board=~\"$board\"} * (1 + 2 * milan_gptp_gm_is_self{board=~\"$board\"} * (milan_gptp_port_state{board=~\"$board\"} == bool 3) + (1 - milan_gptp_gm_is_self{board=~\"$board\"}) * milan_gptp_locked{board=~\"$board\"} * (milan_gptp_port_state{board=~\"$board\"} == bool 4)))))",
           "format": "table",
           "instant": true,
           "range": false
@@ -594,7 +616,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) (milan_gptp_offset_seconds{board=~\"$board\"})",
+          "expr": "max by (board) (milan_gptp_offset_seconds{board=~\"$board\"} and on (board) (milan_gptp_link_up{board=~\"$board\"} == 1) and on (board) (milan_gptp_gm_present{board=~\"$board\"} == 1) and on (board) (milan_gptp_gm_is_self{board=~\"$board\"} == 0))",
           "format": "table",
           "instant": true,
           "range": false
@@ -627,7 +649,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board) (label_replace(sum by (board) (increase(milan_talker_underruns_total{board=~\"$board\"}[1h])), \"kind\", \"talker\", \"\", \"\") or label_replace(sum by (board) (increase(milan_listener_underruns_total{board=~\"$board\"}[1h])), \"kind\", \"listener\", \"\", \"\") or label_replace(sum by (board) (increase(milan_playout_underruns_total{board=~\"$board\"}[1h])), \"kind\", \"playout\", \"\", \"\"))",
+          "expr": "sum by (board) (label_replace(sum by (board) (increase(milan_talker_underruns_total{board=~\"$board\"}[1h]) and milan_talker_underruns_total{board=~\"$board\"}), \"kind\", \"talker\", \"\", \"\") or label_replace(sum by (board) (increase(milan_listener_underruns_total{board=~\"$board\"}[1h]) and milan_listener_underruns_total{board=~\"$board\"}), \"kind\", \"listener\", \"\", \"\") or label_replace(sum by (board) (increase(milan_playout_underruns_total{board=~\"$board\"}[1h]) and milan_playout_underruns_total{board=~\"$board\"}), \"kind\", \"playout\", \"\", \"\"))",
           "format": "table",
           "instant": true,
           "range": false
@@ -649,7 +671,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"0\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
+          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"0\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"0\", mode=~\"idle|iowait\", board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -660,7 +682,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
+          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"1\", mode=~\"idle|iowait\", board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -671,7 +693,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) (rate(board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}[$__rate_interval]) * 8 / on (board) group_left () board_usb_net_cap_bits_per_second{board=~\"$board\"})",
+          "expr": "max by (board) ((rate(board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}[$__rate_interval]) and board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}) * 8 / on (board) group_left () board_usb_net_cap_bits_per_second{board=~\"$board\"})",
           "format": "table",
           "instant": true,
           "range": false
@@ -749,7 +771,21 @@
         "h": 6
       },
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
         "overrides": []
       },
       "options": {
@@ -917,7 +953,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "1 - sum by (board, cpu) (rate(board_cpu_seconds_total{cpu=~\"0|1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
+          "expr": "1 - sum by (board, cpu) (rate(board_cpu_seconds_total{cpu=~\"0|1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=~\"0|1\", mode=~\"idle|iowait\", board=~\"$board\"})",
           "legendFormat": "{{board}} CPU {{cpu}}"
         }
       ]

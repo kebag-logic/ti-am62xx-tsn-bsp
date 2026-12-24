@@ -116,7 +116,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
+          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"})",
           "legendFormat": "{{mode}}"
         }
       ],
@@ -185,7 +185,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]))",
+          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"})",
           "legendFormat": "{{mode}}"
         }
       ],
@@ -230,7 +230,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_loop_preemptions_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(board_loop_preemptions_total{board=~\"$board\"}[$__rate_interval]) and board_loop_preemptions_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{loop}} preempted"
         }
       ]
@@ -273,7 +273,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "topk(10, rate(board_thread_cpu_seconds_total{board=~\"$board\"}[$__rate_interval]))",
+          "expr": "topk(10, (rate(board_thread_cpu_seconds_total{board=~\"$board\"}[$__rate_interval]) and board_thread_cpu_seconds_total{board=~\"$board\"}))",
           "legendFormat": "{{board}} {{process}} {{thread}}"
         }
       ]
@@ -561,7 +561,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board, class) (rate(board_irq_total{board=~\"$board\"}[$__rate_interval]))",
+          "expr": "sum by (board, class) (rate(board_irq_total{board=~\"$board\"}[$__rate_interval]) and board_irq_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{class}}"
         }
       ]
@@ -604,7 +604,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "rate(board_disk_written_bytes_total{board=~\"$board\"}[$__rate_interval])",
+          "expr": "(rate(board_disk_written_bytes_total{board=~\"$board\"}[$__rate_interval]) and board_disk_written_bytes_total{board=~\"$board\"})",
           "legendFormat": "{{board}} {{device}}"
         }
       ]
