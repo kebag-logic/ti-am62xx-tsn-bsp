@@ -25,7 +25,8 @@ import release_guard  # noqa: E402
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main']
 MAKE = shutil.which('make')
 COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/release.sh', 'tools/release_guard.py',
-          'tools/check_image_files.py', 'tools/public_receipt.py', 'tools/check_privacy.py')
+          'tools/check_image_files.py', 'tools/public_receipt.py', 'tools/check_privacy.py',
+          'tools/release_packages.py', 'tools/release-packages.txt')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
 # empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
@@ -42,6 +43,7 @@ esac
 '''
 # A stand-in Buildroot: the defconfig and the build log; the build logs its environment and puts the
 # packaging tools in host/bin, but not those named in T/notools, and links those in T/linktools to T/elsewhere.
+# Its root file system is busybox's one file, as its file list says, and T/stray too when that exists.
 BUILDROOT = r'''T := $(abspath $(CURDIR)/..)
 all:
 	@echo buildroot >> $(T)/log
@@ -52,6 +54,11 @@ all:
 		if grep -qx $$t $(T)/notools 2>/dev/null; then :; \
 		elif grep -qx $$t $(T)/linktools 2>/dev/null; then ln -s $(T)/elsewhere/$$t $(O)/host/bin/$$t; \
 		else printf '#!/bin/sh\n' > $(O)/host/bin/$$t; chmod +x $(O)/host/bin/$$t; fi; done
+	@mkdir -p $(O)/build $(O)/images $(O)/target/bin
+	@printf 'busybox,./bin/busybox\n' > $(O)/build/packages-file-list.txt
+	@printf 'busybox\n' > $(O)/target/bin/busybox
+	@if [ -e $(T)/stray ]; then mkdir -p $(O)/target/opt && cp $(T)/stray $(O)/target/opt/stray; fi
+	@tar -C $(O)/target -czf $(O)/images/rootfs.tar.gz .
 %_defconfig:
 	@echo defconfig >> $(T)/log
 	@mkdir -p $(O)
@@ -262,7 +269,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(outputs), 2)
         for out in outputs:
             self.assertEqual(sorted(p.name for p in out.iterdir()),
-                             ['.config', 'host', 'kl-release-checkouts.json', 'kl-release-loaders.json'])
+                             ['.config', 'build', 'host', 'images', 'kl-release-checkouts.json',
+                              'kl-release-loaders.json', 'target'])
 
     def test_a_release_root_inside_a_checkout(self):
         self.refused('is inside the BSP checkout', 0, f'KL_RELEASE_ROOT={self.bsp}/out')
@@ -368,6 +376,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(steps, CLEAN, run.stderr)
 
     # (d) this run's tools
+    def test_a_file_no_package_accounts_for_stops_before_the_bundle(self):
+        (self.t / 'stray').write_text('x')
+        self.refused('/opt/stray: no package lists it', CLEAN.index('bundle'))
+
     def test_packaging_takes_this_runs_tools_only(self):
         (self.t / 'notools').write_text('genimage\n')
         self.refused('not there: genimage', 5)

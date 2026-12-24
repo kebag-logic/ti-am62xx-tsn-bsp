@@ -1,0 +1,41 @@
+# What a release root file system may hold, by package (tools/release_packages.py,
+# docs/integrator/image-build.md#the-package-check). make release reads it after the
+# root file system step and stops on the first build that breaks it.
+#
+# forbid NAME     a Buildroot package no release selects: its option BR2_PACKAGE_NAME
+#                 (upper case, - as _) is unset, and no file of the image is its.
+# made GLOB WHO   a path no package lists, written by the build step WHO names; GLOB is
+#                 fnmatch's, from the root, and * crosses folders.
+# host DIR        a folder of the BSP for the USB host: no file of the image holds the
+#                 bytes of one of its tracked files.
+#
+# A package missing here is allowed: the list names what must never ship, so a new
+# package needs no edit. A file made by a new step needs a made line, or the release stops.
+
+# The dashboard stack: it runs on the USB host only. Grafana is AGPL-3.0.
+forbid grafana
+forbid prometheus
+forbid nginx
+
+# The developer tracers: make rootfs selects them with KL_DEVELOPER=1 only
+# (docs/developer/trace-kernel.md). pb2-kernel-tools builds rtla and perf.
+forbid pb2-kernel-tools
+forbid libtracefs
+forbid libtraceevent
+forbid linux-tools
+forbid trace-cmd
+forbid lttng-tools
+forbid lttng-modules
+forbid lttng-libust
+forbid bpftrace
+forbid bcc
+
+# The telemetry host kit: Prometheus, Grafana and their launcher, for the USB host.
+host host
+
+# Written after the packages, by Buildroot or by a post-build hook of the board.
+made etc/hostname board/bb-pocketbeagle2/post-build.sh
+made etc/bsp-version board/bb-pocketbeagle2/post-build.sh (tools/version.py stamp)
+made var/lib/milan board/bb-pocketbeagle2/post-build.sh
+made lib/modules/* board/common/install-kernel-modules.sh
+made usr/share/board/sk-am62b/* board/ti-sk-am62b/post-build.sh

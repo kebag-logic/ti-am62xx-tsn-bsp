@@ -7,7 +7,8 @@
 # 2. the BSP, Buildroot (buildroot.pin) and kernel (linux.pin) checkouts are clean, ignored files included;
 # 3. both boards' loaders are the ones res/sdcard/*-loaders.sha256 pin; the receipt reads them by name again;
 # 4. the Buildroot output folder is a new one this run makes (mktemp), recorded in the receipt;
-# 5. kernel, root file system, then the Buildroot tools packaging runs must be this run's (BR_OUT/host/bin);
+# 5. kernel, root file system, then what it holds by package (tools/release-packages.txt) and the Buildroot
+#    tools packaging runs must be this run's (BR_OUT/host/bin);
 # 6. bundle, both cards, receipt, then the upload (make publication): a release publishes the SK card too
 #    (docs/start-here.md), so it needs SK_LOADERS.
 
@@ -34,6 +35,7 @@ out=(BR_SRC="$BR_SRC" BR_OUT="$BR_OUT" BR_HOST="$BR_OUT/host")
 make --no-print-directory kernel
 python3 tools/release_guard.py kernel
 make --no-print-directory rootfs "${out[@]}" ${BR_JOBS:+BR_JOBS="$BR_JOBS"}
+python3 tools/release_packages.py "$BR_OUT"
 python3 tools/release_guard.py tools "$BR_OUT"
 make --no-print-directory bundle sd LOADERS="$LOADERS" "${out[@]}"
 make --no-print-directory sd-sk LOADERS="$SK_LOADERS" "${out[@]}"
