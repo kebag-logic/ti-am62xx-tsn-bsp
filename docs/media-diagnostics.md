@@ -2,7 +2,45 @@
 
 **Level: Developer**
 
-Enable qualification mode and reboot before collecting a trace. [Runtime diagnostics](runtime-diagnostics.md)
+This page finds where USB audio lost its continuity. Three sources tell more and more, and each costs more to turn on.
+
+```mermaid
+flowchart LR
+    Stock[Every image: missed USB requests] --> Diag[Diagnostics mode: MEDIA_DIAG rows, after a reboot]
+    Diag --> Dev[Developer kernel: USB completion errors]
+```
+
+*Start on the left. Go right only when the left side does not explain the gap.*
+
+## Missed USB packets, in every image
+
+The kernel counts the USB audio requests that missed their interval, since the gadget was bound.
+
+A request missed its interval when it completed with `-EXDEV`: the interval passed before its packet was sent or received.
+
+Either the board queued the request late, or the host did not service that interval. The count does not say which.
+
+`usb_in_missed`: requests to the host (the board's playback). While the playback runs, their frames do not reach the host.
+
+`usb_out_missed`: requests from the host (the board's capture). What such a request reports received is taken as usual, normally nothing.
+
+It is not a count of empty packets. An interval with no request queued completes nothing and is not counted.
+
+So a zero does not show that the audio was continuous. Compare with what the host recorded.
+
+Requests differ in size, and a missed one may carry no audio at all. No number of lost frames follows from the count.
+
+Read them in `milan-dp`, or in `/sys/class/sound/card*/usb_in_missed` and `usb_out_missed`.
+
+The kernel log says `isochronous request missed its interval` with the total, at most once every 10 s per direction.
+
+The kernel's rate limiter adds lines of its own, `callbacks suppressed`, so count the counters, not the log lines.
+
+They come from [UAC2 patch 0010](../res/tdm8-pb2/uac2-patches). A kernel without it prints no such line.
+
+## With diagnostics on
+
+Turn on the diagnostics mode and reboot before collecting a trace ([Runtime diagnostics](runtime-diagnostics.md)).
 
 Read `milan-dp` for `MEDIA_DIAG v=1` rows and `DIAG_CLOCK`.
 
@@ -53,25 +91,9 @@ faults.
 
 Frame tags are diagnostic only; audio never depends on them.
 
-## Missed USB packets, in every image
-
-The kernel counts the USB audio requests that missed their interval, since the gadget was bound.
-
-- A request missed its interval when it completed with `-EXDEV`: the interval passed before its packet was sent or received.
-- Either the board queued the request late, or the host did not service that interval. The count does not say which.
-- `usb_in_missed`: requests to the host (the board's playback). While the playback runs, their frames do not reach the host.
-- `usb_out_missed`: requests from the host (the board's capture). What such a request reports received is taken as usual, normally nothing.
-- It is not a count of empty packets. An interval with no request queued completes nothing and is not counted.
-- So a zero does not show that the audio was continuous. Compare with what the host recorded.
-- Requests differ in size, and a missed one may carry no audio at all. No number of lost frames follows from the count.
-- Read them in `milan-dp`, or in `/sys/class/sound/card*/usb_in_missed` and `usb_out_missed`.
-- The kernel log says `isochronous request missed its interval` with the total, at most once every 10 s per direction.
-- The kernel's rate limiter adds lines of its own, `callbacks suppressed`, so count the counters, not the log lines.
-- They come from [UAC2 patch 0010](../res/tdm8-pb2/uac2-patches). A kernel without it prints no such line.
-
 ## Completion errors, developer kernel
 
-Read `/sys/kernel/debug/uac2-card*/completions` on a [developer kernel](build/config-map.md#kernel-configuration) with debugfs mounted. A release kernel has no debugfs.
+Read `/sys/kernel/debug/uac2-card*/completions` on a [developer kernel](developer/trace-kernel.md) with debugfs mounted. A release kernel has no debugfs.
 
 It has an epoch start_ns, monotonic sample time and sparse error bins for USB IN, OUT
 and feedback.
@@ -106,3 +128,13 @@ concurrent snapshots.
 Host tests cannot qualify UAC2/DWC3 or physical USB.
 
 Each diagnostic COUNTER_SAMPLE includes the producer’s monotonic time in nanoseconds, stream identity, counter validity and generation.
+
+## Back to normal, and what to retest
+
+Turn the diagnostics mode off with `avb-diag off`, then reboot ([Runtime diagnostics](runtime-diagnostics.md)). A developer kernel goes back as in [Developer kernel](developer/trace-kernel.md#back-to-a-release-kernel).
+
+**Impact.** The counters cost little, but the diagnostics mode and the developer kernel are not what a release runs.
+
+Compare a gap seen with them on against the same load with them off.
+
+**Retest.** After a fix, the same load and the same reading, then [First sound](entry/first-sound.md) and a recording on the host.

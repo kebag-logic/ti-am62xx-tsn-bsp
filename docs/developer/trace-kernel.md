@@ -6,6 +6,14 @@ A developer build of the kernel with tracers, perf, debugfs and a panic log, for
 
 It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1`.
 
+```mermaid
+flowchart LR
+    Events[Kernel events] --> Trace[Trace buffer] --> Read[Read in /sys/kernel/tracing]
+    Panic[Panic or oops] --> RAM[Reserved RAM] --> Reset[Warm reset] --> Pstore[Read in /sys/fs/pstore]
+```
+
+*Two ways to see what the kernel did: a live trace, and the panic log kept over a warm reset.*
+
 ## Build it
 
 | Step | Command |
@@ -85,6 +93,16 @@ cp /sys/fs/pstore/* /data/
 
 - Read it in the first boot after the reset, in a slot that has this kernel: another image uses that RAM as ordinary memory.
 - Copy the files first. Deleting a `dmesg` file frees its record; with all records in use, the next panic overwrites one.
+
+## Back to a release kernel
+
+Try a developer kernel on the spare slot ([Try a kernel](deploy-kernel.md)), or as a bench card ([Build your own card](build-image.md)). Then the good slot keeps a release kernel.
+
+To return, boot the good slot and run `rollback-slot`. A bench card goes back with a release card ([Flash the card](../FLASH.md)).
+
+**Impact.** The tracers cost little while off, as above, but a running trace adds load to the CPU it watches. Compare skip and gap rates with tracing off first.
+
+**Retest after the return.** `uname -r` names the release kernel again, without `-dev`, and `/sys/kernel/tracing/available_tracers` is absent.
 
 ## References
 
