@@ -16,7 +16,7 @@ flowchart LR
     end
     subgraph P2["Proof 2: does one commit build the same bytes anywhere?"]
         C2["candidate commit"] --> R1["fresh clone, one path<br/>make release"]
-        C2 --> R2["fresh clone, longer path<br/>empty cache, main ahead<br/>make release"]
+        C2 --> R2["fresh clone, longer path<br/>empty cache, main ahead<br/>caller in another zone<br/>make release"]
     end
     S1 --> J1["compare.py proof1"]
     S2 --> J1
@@ -60,13 +60,13 @@ The base and the candidate may carry different versions. The fixture gives both 
 ## Proof 2: repeatability
 
 1. Build the candidate twice with the unmodified `make release`, its real stamps and its guards.
-2. Use two fresh clones in paths of different length. Give the second an empty download cache and a `main` that is ahead.
+2. Use two fresh clones in paths of different length. Give the second an empty download cache, a `main` that is ahead, and a caller in another time zone.
 3. Check the stamps of each build against the commit itself, never against a branch.
 4. Compare the same artifact list between the two runs.
 5. Replay the signing output of the first bundle on the payload of the second.
 6. Compare the two receipts field by field. Paths and signing digests are listed apart.
 
-The time zone is fixed, `TZ=UTC`, for both. The boot partition's file times are local time, so two zones give cards 10 bytes apart.
+The time zone is fixed, `TZ=UTC`, for both, whatever the caller's zone. The boot partition's file times are local time, so two zones give cards 10 bytes apart.
 
 ## The artifacts
 
