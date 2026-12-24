@@ -573,7 +573,7 @@ The scripts that stream at the board's rates check the host first: `run-netns-ta
 - The script then watches the host through its streams, a wake-up every 1 ms.
 - A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context. A stall can explain a timing check's failure, never another's.
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
-- `make check` runs these four last. A refusal stops make, so it no longer hides the scripts that need no host check.
+- `make check` runs these four last, together. A refusal stops make, so it hides no script that needs no host check.
 
 `run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
 
