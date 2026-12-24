@@ -29,6 +29,9 @@ Before publishing:
 - Check every claim against the tagged tree.
 - Check that the tag is on the release commit: `git show -s --format=%h v{{VERSION}}` is the SHA in the image's `BUILD_ID`.
 - State the board status honestly: a build-host check is not a board boot.
+
+After publishing:
+
 - Move [`tools/qemu-smoke/card.pin`](../tools/qemu-smoke/card.pin) to the published PocketBeagle 2 card, its sha256 and its URL, in a pull request whose signed local run passes ([QEMU smoke test](developer/qemu-smoke.md#how-to-modify-it)).
 
 ---

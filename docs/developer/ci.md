@@ -36,7 +36,9 @@ An outside contributor posts the result of both on the pull request. A maintaine
 
 No pull request is reviewed or merged without a signed local CI run at its current head.
 
-The maintainers' runner executes every step of every job of both workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
+The maintainers' runner executes every step of every job of the three workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
+
+It is started with `--env ACT=true`, which the [QEMU smoke test](qemu-smoke.md) needs, and its manifest records that value.
 
 Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
 
@@ -56,9 +58,11 @@ flowchart LR
     Job --> Tool[tools/go-toolchain.sh]
     Tool --> Cached[DIR/kl-bsp-go/go1.22.12.linux-ARCH]
     Tool -->|missing| Fetch[Fetched once, sha256 checked] --> Cached
+    Job --> Smoke[tools/qemu-smoke/smoke.py]
+    Smoke --> Card[DIR/kl-bsp-card/SHA256.img.xz]
 ```
 
-*Where a job finds Go.*
+*Where a job finds Go and the QEMU smoke test's card.*
 
 The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_TOOL_CACHE`, a folder that outlives its jobs, to each job.
 
@@ -66,7 +70,9 @@ Then Go is fetched once per runner. Without it, each job fetches it into its own
 
 Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go and without internet fails `make check`, saying why.
 
-To move to another folder, change the exported value. Impact: the next job fetches Go again; the old folder can be removed.
+`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. A candidate card is placed there by hand; without it the job fails.
+
+To move to another folder, change the exported value. Impact: the next job fetches Go again, and the card is placed again; the old folder can be removed.
 
 ### Replay a job with act
 
@@ -98,7 +104,7 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
 
-A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on every pull request in the signed local CI only. On a GitHub-hosted runner it skips.
+A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on every pull request in the signed local CI only. It asks for a runner label no GitHub-hosted runner has, so GitHub never runs it.
 
 | Job | When | What |
 |---|---|---|
@@ -108,7 +114,7 @@ A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on eve
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.
 
-Neither job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
+No job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
 No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it. `qemu-smoke` boots a pinned card instead.
 
