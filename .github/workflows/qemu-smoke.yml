@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# The QEMU smoke test of the release card (docs/developer/qemu-smoke.md), in
+# the signed local CI only. The owner's rule (2026-12-24): it must not run on
+# GitHub. tools/qemu-smoke/run.sh runs with ACT=true, which act and the signed
+# local runner set, skips on a GitHub-hosted runner without it, and fails
+# anywhere else, so the local run can never skip. The gate is in the step
+# because the local runner refuses if: conditions.
+name: qemu-smoke
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  qemu-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Boot the release card under QEMU, local CI only
+        run: tools/qemu-smoke/run.sh
