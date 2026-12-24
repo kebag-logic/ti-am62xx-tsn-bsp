@@ -4,7 +4,7 @@
 # SoC tree among them. It names no product.
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 
 ifneq ($(KL_COMMON_DEFINED),y)
 $(error KL_COMMON_END: KL_COMMON is not loaded: it defines what this tree applies)

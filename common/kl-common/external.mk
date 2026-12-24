@@ -6,7 +6,7 @@
 # of the trees loaded before it, and the SoC tree's recipes come after this one.
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 
 # ---------------------------------------------------------------------------
 # The order: KL_COMMON, KL_MILAN when the image has the daemon, one SoC tree,
