@@ -35,7 +35,9 @@ These run whole daemons in private network namespaces, with a simulated USB host
 
 ## What a pass means
 
-A unit target prints its checks and exits 0. A loop run ends with `RESULT: PASS` and `loop: PASS`; read the first `[FAIL]` line before the verdict.
+A unit target prints its checks and exits 0. `make sim` ends with `RESULT: PASS` from the ramp checker, then `loop: PASS`.
+
+The other two runs end with `4x4: PASS` and `clock: PASS`. On a failure, read the first `[FAIL]` line before the verdict.
 
 A host pass shows the logic, not the timing. Real-time behavior, USB enumeration, PHY timestamps and audio hardware need a board: repeat [First sound](../entry/first-sound.md) after the change.
 

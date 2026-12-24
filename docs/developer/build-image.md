@@ -83,6 +83,12 @@ That card then refuses release bundles. To go back to release updates, flash a r
 
 `git status` now shows the keyring as changed. Never commit it: put it back with `git checkout --` that path after the build.
 
+That change also matters to `make bundle`. It compares the tree with `origin/main`, and any change outside `docs/` needs a `VERSION` above main's. `make kernel` can add one too, as it rewrites the tracked device trees in `res/tdm8-pb2/`.
+
+Without a higher number, it stops with `Changes outside docs/ require VERSION above the base`. For a bench build, write one into `VERSION`, such as `4.1.1-rc0` when main is at `4.1.0`.
+
+A release candidate sorts before its release, so `4.1.0-rc1` is not enough. Never commit this change either.
+
 ## 4. Build
 
 From the repository root, in this order:
@@ -106,7 +112,9 @@ For the SK card, run `make sd-sk LOADERS=LOADER_DIR` with the SK loaders instead
 
 `make bundle` checks the new bundle with `RAUC_CERT` and removes it if that fails. Times are on [Prepare a build host](host.md#time-and-space).
 
-Prefix `make kernel`, `make rootfs` or a card step with `tools/in-container.sh` to run it in the container, with `LOADER_DIR` in `CONTAINER_MOUNTS`.
+`make bundle` also refuses to overwrite a bundle in `images/`. For a second bundle, move the first one away or set `IMAGES` to another folder.
+
+Prefix `make kernel`, `make rootfs` or a card step with `tools/in-container.sh` to run it in the container. The container takes only absolute paths: use an absolute `LOADER_DIR` for `LOADERS`, and list it in `CONTAINER_MOUNTS`.
 
 Run `make bundle` on the host: the container passes `RAUC_KEY` on, but not `RAUC_CERT`.
 
@@ -124,4 +132,4 @@ A card that refuses every update, from a keyring that does not match your key.
 
 **What to retest.** First boot and First sound. If you changed the keyring, install one of your bundles with [Update safely](../build/safe-update.md) and check that the board refuses a release bundle.
 
-**How to undo.** Flash a release card. In the checkout, `git checkout --` the keyring and remove the `images/` outputs. The bench key and certificate are outside the tree: delete them when done.
+**How to undo.** Flash a release card. In the checkout, `git checkout --` the keyring, `VERSION` and `res/tdm8-pb2/`, and remove the `images/` outputs. The bench key and certificate are outside the tree: delete them when done.

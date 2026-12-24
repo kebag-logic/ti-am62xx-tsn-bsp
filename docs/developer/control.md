@@ -46,7 +46,9 @@ The entity ID is made from `eth0`'s MAC address at start.
 
 ## How to change it
 
-Edit the profile, then regenerate for that board, from `milan-linux`:
+Edit the profile, then regenerate for that board from `milan-linux`.
+
+A change to the descriptors also needs a new model ID, as controllers cache a model by its ID. Set `entity_model_id` in that board's `entity.conf` first: the generator reads it there.
 
 ```sh
 (cd milan-linux && tools/gen-config.sh)
@@ -54,8 +56,6 @@ Edit the profile, then regenerate for that board, from `milan-linux`:
 ```
 
 The first line is the PB2's, the second the SK's. The generator needs the milan-fpga tree with its submodules and PyYAML ([Prepare once](offline-tests.md#prepare-once)).
-
-A change to the descriptors also needs a new model ID in `entity.conf`: controllers cache an entity's model by that ID.
 
 Logic changes belong in milan-fpga's firmware, upstream, or in the board's patches under `milan-linux/patches/milan-fpga/`. The soft fabric is `milan-linux/src/softfab.c`.
 

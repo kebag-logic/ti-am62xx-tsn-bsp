@@ -96,20 +96,21 @@ Background: [link policy](../link-policy.md#the-int-pin).
 
 It stops with an error, exit 1, if a read fails: the run counts only if it exits 0.
 
-`bench-intpoll-summary.py` reads that file. It rejects a record that is not a whole 60-minute run:
+`bench-intpoll-summary.py` reads that file. It rejects a record that is not a whole 60-minute run.
 
-- fewer than 61 samples, or less than 60 minutes;
-- a gap over 90 s, a missing column, or a counter going back.
+That is fewer than 61 samples or less than 60 minutes, a gap over 90 s, a missing column, or a counter going back.
 
 The kernel's fixed-link bus (`fixed-0`) has no real PHY and is never read: its column is printed, not checked.
 
-It fails on:
+It fails when any row below is not met.
 
-- `int_poll_state` other than 1 in a sample;
-- a counter that stays still on an idle link and rose: the MDIO faults, 0048 to 0050's counters, and seven of the pin's (`int_polls_event`, `int_polls_unconfirmed`, `int_missed_changes`, `int_full_runs`, `int_arm_failures`, `int_isr_invalid`, `int_mode_mismatch`);
-- more than 1900 MDIO reads an hour, or fewer than 5 for each safety poll;
-- fewer than 13500 or more than 14500 polls an hour, or fewer than 95 % of them skipped;
-- fewer than 300 or more than 400 safety polls an hour.
+| Checked | Pass |
+|---|---|
+| `int_poll_state` | 1 in every sample |
+| Counters that stay still on an idle link | none rose: the MDIO faults, 0048 to 0050's counters, and seven of the pin's (`int_polls_event`, `int_polls_unconfirmed`, `int_missed_changes`, `int_full_runs`, `int_arm_failures`, `int_isr_invalid`, `int_mode_mismatch`) |
+| MDIO reads | at most 1900 an hour, and at least 5 for each safety poll |
+| Polls | 13500 to 14500 an hour, at least 95 % of them skipped |
+| Safety polls | 300 to 400 an hour |
 
 `--baseline` reads an image without the pin. It checks the MDIO fault counters and that the bus counts, and prints the rates as recorded, not as a pass.
 
@@ -183,19 +184,23 @@ Two counters moved during the losses.
 
 `int_isr_invalid` rose by 3 over the 7 losses with the pin. It stayed still in the idle hour.
 
-- It counts the full polls whose ISR read has bit 7 or 9 set, both reserved bits. A misread of 0xffff counts too.
-- A poll with such a value cannot confirm the link.
-- All three came at polls that changed the link, or with the link down: `int_polls_unconfirmed` stayed 0. So they changed nothing.
-- Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
-- On an idle link the counter must stay still, and the summary checks that.
+It counts the full polls whose ISR read has bit 7 or 9 set, both reserved bits.
+
+A misread of 0xffff counts too. A poll with such a value cannot confirm the link.
+
+All three came at polls that changed the link, or with the link down: `int_polls_unconfirmed` stayed 0. So they changed nothing.
+
+Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
+
+On an idle link the counter must stay still, and the summary checks that.
 
 `mdio_read_ns_max` rose during the losses: about 8.6 ms without the pin and about 8.8 ms with it. On the idle link it was about 2.6 ms at most.
 
-- It is the time of the longest single PHYIDR2 check read (0052).
-- No `mdio_check_*` fault rose: the values read were right. A long read was slow, not wrong.
-- It happened in both runs, so it does not come from the pin.
-- Its cause is not known.
-- The bus is driven by software, so a read's time includes any wait in the middle of it, for the bus lock or of the reading thread.
+It is the time of the longest single PHYIDR2 check read (0052). No `mdio_check_*` fault rose: the values read were right. A long read was slow, not wrong.
+
+It happened in both runs, so it does not come from the pin. Its cause is not known.
+
+The bus is driven by software, so a read's time includes any wait in the middle of it, for the bus lock or of the reading thread.
 
 ## Using these results
 

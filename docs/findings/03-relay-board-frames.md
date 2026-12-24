@@ -53,7 +53,7 @@ None. The relay is local policy, not a protocol.
 
 | Source |
 |---|
-| [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L307) |
+| [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
 | [Control relay](../control-relay.md) |
 | [Changelog, 3.96.39](../../CHANGELOG.md#39639) |
 | [Findings index](README.md) |

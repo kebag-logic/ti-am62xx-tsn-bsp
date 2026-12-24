@@ -41,7 +41,7 @@ flowchart LR
 | Kernel and device tree | the cross compiler `aarch64-linux-gnu-gcc`, bc, cpio, kmod, libelf |
 | Root file system, one package | Buildroot's needs: wget, rsync, unzip, Python's setuptools and pyelftools |
 | Cards | mtools, e2fsprogs, dosfstools, squashfs-tools, fakeroot, xz |
-| The release build | Podman or Docker: the container brings all of the above |
+| The release build | Podman or Docker: the container brings the release build's tools |
 
 The full list is [`tools/Containerfile`](../../tools/Containerfile). It is the release host's package list, on Arch Linux.
 

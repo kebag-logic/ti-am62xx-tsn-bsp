@@ -57,9 +57,13 @@ make deploy-kernel BOARD=pb2 HOST=bosphorus
 
 On the board, [`dev-remote.sh`](../../tools/dev-remote.sh) finds the spare from the boot arguments and the mounted root, and refuses when they disagree. It refuses a spare that is mounted or empty.
 
-It saves the spare's old files to `.bsp-previous` on that slot. It checks every sent file against the build's checksums before it replaces any.
+It saves the spare's old files to `.bsp-previous` on that slot. For a kernel, it checks every sent file against the build's checksums before it replaces any.
+
+For a device tree alone, it checks only that the file is not empty.
 
 The kernel's module release must match a module folder already on the spare. Otherwise it refuses: use a spare with the same release.
+
+`KL_DEVELOPER=1` changes the module release (`-dev`), so the deploy refuses a [developer kernel](trace-kernel.md) on a release card. Put that kernel on a [bench card](build-image.md) instead.
 
 ## Boot the spare and test
 
@@ -87,7 +91,7 @@ From the good slot, put the spare's files back:
 make rollback-slot BOARD=pb2 HOST=bosphorus
 ```
 
-It prints `restored /dev/mmcblk1pN`. A new trial refuses to stage until this ran: `rollback-slot first`.
+It prints `restored mmcblk1pN`. A new trial refuses to stage until this ran: `rollback-slot first`.
 
 `rollback-slot` restores the saved files on the spare only. It never changes the boot order and cannot bring back an earlier release.
 

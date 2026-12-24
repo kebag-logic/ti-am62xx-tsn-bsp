@@ -19,7 +19,8 @@ flowchart LR
 | Step | Command |
 |---|---|
 | Kernel | `KL_DEVELOPER=1 make kernel` |
-| In the build container | `KL_DEVELOPER=1 tools/in-container.sh make kernel rootfs bundle` |
+| In the build container | `KL_DEVELOPER=1 tools/in-container.sh make kernel rootfs` |
+| Bundle and card | as in [Build your own card, step 4](build-image.md#4-build), signed with your bench pair on the host |
 
 `KL_DEVELOPER=1` merges [`developer.config`](../../res/kernel/developer.config) over the boards' configuration.
 
@@ -96,9 +97,11 @@ cp /sys/fs/pstore/* /data/
 
 ## Back to a release kernel
 
-Try a developer kernel on the spare slot ([Try a kernel](deploy-kernel.md)), or as a bench card ([Build your own card](build-image.md)). Then the good slot keeps a release kernel.
+Try a developer kernel on a bench card ([Build your own card](build-image.md)), never on the card of a working board.
 
-To return, boot the good slot and run `rollback-slot`. A bench card goes back with a release card ([Flash the card](../FLASH.md)).
+Its module release ends in `-dev`, so [Try a kernel](deploy-kernel.md) refuses it on a release card's spare slot.
+
+To return, flash a release card ([Flash the card](../FLASH.md)).
 
 **Impact.** The tracers cost little while off, as above, but a running trace adds load to the CPU it watches. Compare skip and gap rates with tracing off first.
 

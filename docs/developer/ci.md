@@ -34,21 +34,15 @@ An outside contributor posts the result of both on the pull request. A maintaine
 
 No pull request is reviewed or merged without a signed local CI run at its current head.
 
-The maintainers' runner executes every step of every job of both workflows, for the `push` and the `pull_request` event.
+The maintainers' runner executes every step of every job of both workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
 
-It runs on one of their own hosts, with no container and no act.
+Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
 
-Steps that only prepare a hosted runner, such as installing packages, are skipped. The run's log names each one.
+The manifest holds the head, the base, each workflow file's sha256 and each job's result. The pull request records the head, the manifest's sha256 and the result.
 
-The signing tool writes a manifest: the head, the base, each workflow file's sha256 and each job's result. Then it signs the manifest.
+A new push needs a new signed run: a run of an earlier head is not evidence for the current one. GitHub Actions runs are informational and never replace it.
 
-The pull request records the head, the manifest's sha256 and the result: every job `success`, or the jobs that failed.
-
-A new push needs a new signed run. A run of an earlier head is not evidence for the current one.
-
-Reviewers who hold the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
-
-GitHub Actions may still run the same workflows. Those runs are informational: nobody waits for them, and they never replace the signed local run.
+Reviewers with the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
 
 ### The runner's tool cache
 
@@ -98,7 +92,6 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 `make-check` needs more than Docker's default permissions, on any host: [its options](#replaying-make-check-with-act) give the job the host's devices and processes. Replay only code you have read that way.
 
-
 ## The workflows
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
@@ -113,6 +106,16 @@ An edit of a pull request's title or body runs the privacy scan again. It has a 
 Neither job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
 No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it.
+
+### Change a workflow
+
+Each workflow file's sha256 is in the manifest, so an edit of `checks.yml` or `privacy.yml` changes what the signed run executes.
+
+Such a pull request needs a new signed run at its head, like any other.
+
+**What can break.** A job that no longer runs a check, or fails on every host.
+
+**What to retest.** `make check` locally, then the signed run. **How to undo.** Revert the workflow commit.
 
 ## Replaying `make-check` with act
 

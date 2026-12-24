@@ -86,7 +86,9 @@ The first build in a new `BR_OUT` also builds the cross toolchain and the depend
 
 `deploy-milan` sends `milan-ctrld`, `milan-mediad` and `milan-dp`, then runs `/etc/init.d/S95avb restart`. The restart can take `eth0` down for a moment.
 
-So an SSH session over Ethernet can drop. Point `HOST` at the USB link's address for this step, or wait and log in again.
+So an SSH session over Ethernet can drop. For this step, set `HOST` to an SSH alias for the USB address ([A shortcut for later](../entry/first-boot.md#a-shortcut-for-later)), or wait and log in again.
+
+`HOST` takes an alias name only, not a raw address with `%`.
 
 Check it:
 
