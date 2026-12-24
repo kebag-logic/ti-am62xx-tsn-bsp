@@ -323,7 +323,7 @@ static long record(struct playout *p, unsigned row, unsigned path, int64_t f, co
 	}
 	struct routed w = routed(p, gen, row, path, f, routes, n_routes, n, samples, frames);
 	leave(p);
-	if (media_diagnostics) {
+	if (media_diagnostics && path < MILAN_MEDIA_MAX_AAF) {
 		media_diag_note(path, MEDIA_RX_LATE_DROP, w.late);
 		media_diag_note(path, MEDIA_RX_RING_OVER, w.over);
 	}

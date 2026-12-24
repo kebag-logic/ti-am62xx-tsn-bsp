@@ -34,6 +34,35 @@ int main(void)
 	assert(take(&p, p.cfg.snk, 50, 56, &rep));
 	assert(media_diag_read(1, MEDIA_RX_RING_UNDER).count == count);
 	assert(media_diag_read(1, MEDIA_RX_RING_OVER).last_ns > 0);
+	// The jack's writes note nothing on any path, CRF's included, even when
+	// they are trimmed (a repeat) or past the ring
+	struct playout j = {0};
+	j.cfg.channels = 2;
+	j.cfg.guard_frames = 1;
+	j.ring_frames = 1024;
+	if (playout_alloc(&j) != 0)
+		abort();
+	atomic_store(&j.running, true);
+	atomic_store(&j.gate, 1);
+	static const enum media_diag_kind kinds[] = {MEDIA_RX_LATE_DROP, MEDIA_RX_RING_OVER, MEDIA_RX_RING_UNDER};
+	uint64_t before[MILAN_MEDIA_DIAG_PATHS][3];
+	for (unsigned d = 0; d < MILAN_MEDIA_DIAG_PATHS; ++d)
+		for (unsigned k = 0; k < 3; ++k)
+			before[d][k] = media_diag_read(d, kinds[k]).count;
+	assert(playout_write_row(&j, 0, 20, &r0, 1, 1, samples, 6) == 6);
+	assert(playout_write_row(&j, 0, 20, &r0, 1, 1, samples, 6) == 0);
+	assert(playout_write_row(&j, 0, 1024, &r0, 1, 1, samples, 6) == 0);
+	for (unsigned d = 0; d < MILAN_MEDIA_DIAG_PATHS; ++d)
+		for (unsigned k = 0; k < 3; ++k)
+			if (media_diag_read(d, kinds[k]).count != before[d][k]) {
+				printf("playout real ring: FAIL, the jack's writes noted %llu on path %u, kind %u\n",
+				       (unsigned long long)(media_diag_read(d, kinds[k]).count - before[d][k]), d, k);
+				return 1;
+			}
+	// while the USB playout's input still counts its own
+	assert(playout_write_path(&p, 0, 50, &r0, 1, 1, samples, 6) == 0);
+	assert(media_diag_read(0, MEDIA_RX_LATE_DROP).count == 8);
+	playout_free(&j);
 	playout_free(&p);
-	puts("playout real ring: per-path gaps, late/early rejection, rebind, unchanged samples PASS");
+	puts("playout real ring: per-path gaps, late/early rejection, rebind, unchanged samples, no jack notes PASS");
 }
