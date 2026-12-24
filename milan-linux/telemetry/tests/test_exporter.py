@@ -770,23 +770,38 @@ class ExporterTest(unittest.TestCase):
     def test_requests_read_in_one_turn_are_answered_in_arrival_order(self):
         """Two requests that one turn reads together: the earlier connection's is answered first, whatever slots the
         two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot.
-        Each step waits until the daemon's sockets show it; each answer's tail numbers it among the answers."""
+        Each step waits until the daemon's sockets show it; each answer's tail numbers it among the answers.
+        The requests have 2 s from their accept: a setup that a stall stretches past one is done again, as its
+        requests could then be closed unread."""
         d = self.start()
-        wait_until(lambda: held(d) == {}, "the start's own probe gone: slot 0 free")
+        for _ in range(3):
+            early, late, since = self.taken_in_reversed_slots(d)
+            send_in_one_turn(d, (early, late))
+            if time.monotonic() - since < 1.0:
+                break
+            early.close()
+            late.close()
+        else:
+            self.fail("each of three setups stalled past a second")
+        bodies = [whole_answer(self, read_to_end(s)) for s in (early, late)]   # the late one starts after
+        early.close()
+        late.close()
+        numbers = [sample(body, "milan_exporter_scrapes_total") for body in bodies]
+        self.assertLess(numbers[0], numbers[1], "the later connection was answered first")
+
+    def taken_in_reversed_slots(self, d):
+        """Two connections, the early one in slot 1 and the late one in slot 0, and when the early one was made."""
+        wait_until(lambda: held(d) == {}, "no connection: slot 0 free")
         probe = socket.create_connection(("127.0.0.1", d.port), timeout=5)
         wait_until(lambda: set(held(d)) == {port_of(probe)}, "the probe taken, in slot 0")
+        since = time.monotonic()
         early = socket.create_connection(("127.0.0.1", d.port), timeout=5)
         wait_until(lambda: set(held(d)) == {port_of(probe), port_of(early)}, "the early one taken, in slot 1")
         probe.close()
         wait_until(lambda: set(held(d)) == {port_of(early)}, "the probe closed: slot 0 free again")
         late = socket.create_connection(("127.0.0.1", d.port), timeout=5)
         wait_until(lambda: set(held(d)) == {port_of(early), port_of(late)}, "the late one taken, in slot 0")
-        send_in_one_turn(d, (early, late))
-        bodies = [whole_answer(self, read_to_end(s)) for s in (early, late)]   # the late one starts after
-        early.close()
-        late.close()
-        numbers = [sample(body, "milan_exporter_scrapes_total") for body in bodies]
-        self.assertLess(numbers[0], numbers[1], "the later connection was answered first")
+        return early, late, since
 
     def test_the_cpu_budget_pauses_the_loop_then_lets_it_go(self):
         """In debt to its CPU budget (-C: a 404 counts 90 ms), the loop takes nothing until 2 % of the time has paid
