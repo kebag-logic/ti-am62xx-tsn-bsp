@@ -103,7 +103,7 @@ thread() {
 	[ -e "$d/comm" ] || echo "$2" > "$d/comm"
 	z="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
 	if [ "$pp" = "$1" ]; then
-		ln -s .. "$d/task/$1"
+		ln -sfn .. "$d/task/$1"
 		echo "0::/" > "$d/cgroup"
 	else
 		mkdir -p "$d/task/$1"
