@@ -61,12 +61,13 @@
 // outputs of each row that committed that very frame, and writes no cell: a
 // write held between two stores, or not yet committed, is silence. A frame is
 // committed at most once on a row and on an output in a generation (the first
-// commit wins; a later write of it is trimmed before any store, counted late),
-// and a slot is written again only for a frame at least a ring past the end of
-// what the writer has finished copying (done): a write further ahead counts
-// as past the ring. A stream placed back within what it wrote ahead (a media
-// clock restart, a step back) is silent until it passes it again: at most what
-// it may write ahead, ahead_ns.
+// commit wins: a later write is trimmed, before any store, to its frames past
+// the last one committed there, the rest counted late), and frame g's slot is
+// written again, for g + ring, only once the writer has finished copying g
+// (done > g): a frame h is written only if h < done + ring, and a write further
+// ahead counts as past the ring. A stream placed back within what it wrote
+// ahead (a media clock restart, a step back) is silent on each output until it
+// passes the last frame committed there, at most a ring past done.
 //
 // Contracts: one playout's writes (playout_write_span, playout_write_record and
 // playout_write_row alike) come from one thread at a time, each call returning
@@ -217,7 +218,8 @@ struct playout {
 	_Alignas(64) atomic_ullong gate;
 	_Alignas(64) atomic_uint busy;
 	// the end of the frames the writer has finished copying (a release, by
-	// the writer thread only): a slot is written again only a ring past it
+	// the writer thread only): frame g's slot is written again, for g + ring,
+	// only once done > g
 	_Alignas(64) atomic_llong done;
 	// the input's thread's own (the contract above): of the generation wl_gen,
 	// the last frame committed on each row and on each output
