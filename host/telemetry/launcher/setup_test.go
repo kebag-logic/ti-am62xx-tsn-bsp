@@ -11,12 +11,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // entry is one member of a test archive; a link when link is set.
@@ -50,18 +53,48 @@ func sum(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// offer serves data at /<name> and returns its URL.
-func offer(t *testing.T, name string, data []byte) string {
+// release is one version of both programs, as a kit pins and ships them:
+// the archives' bodies say which.
+type release struct {
+	version          string
+	prom, graf       []byte
+	promSum, grafSum string
+}
+
+func newRelease(t *testing.T, version, tag string) release {
+	prom := tarGz(t, entry{name: "prometheus-x/prometheus", body: "prometheus " + tag})
+	graf := tarGz(t, entry{name: "grafana-x/bin/grafana", body: "grafana " + tag})
+	return release{version: version, prom: prom, graf: graf, promSum: sum(prom), grafSum: sum(graf)}
+}
+
+// kit writes a versions.txt for this computer pinning r, and puts r's
+// archives in a folder for -from; it returns the kit and that folder.
+func kit(t *testing.T, r release) (string, string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/"+name {
-			http.NotFound(w, r)
-			return
-		}
-		w.Write(data)
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL + "/" + name
+	k, from := t.TempDir(), t.TempDir()
+	lines := fmt.Sprintf("prometheus %[1]s %[2]s %[3]s https://example.invalid/p-%[1]s.tar.gz %[4]s\n"+
+		"grafana %[1]s %[2]s %[3]s https://example.invalid/g-%[1]s.tar.gz %[5]s\n",
+		r.version, runtime.GOOS, runtime.GOARCH, r.promSum, r.grafSum)
+	os.WriteFile(filepath.Join(k, "versions.txt"), []byte(lines), 0o644)
+	os.WriteFile(filepath.Join(from, "p-"+r.version+".tar.gz"), r.prom, 0o644)
+	os.WriteFile(filepath.Join(from, "g-"+r.version+".tar.gz"), r.graf, 0o644)
+	return k, from
+}
+
+// noFetch fails the test on any download.
+func noFetch(t *testing.T) {
+	old := fetch
+	fetch = func(_ context.Context, url, _ string) error {
+		t.Errorf("downloaded %s", url)
+		return fmt.Errorf("no download in this test")
+	}
+	t.Cleanup(func() { fetch = old })
+}
+
+func installed(t *testing.T, data, name, version, file string) string {
+	t.Helper()
+	got, _ := os.ReadFile(filepath.Join(data, "opt", name+"-"+version, file))
+	return string(got)
 }
 
 func TestReadPinsTakesSixFieldsAndRefusesTheRest(t *testing.T) {
@@ -96,39 +129,162 @@ func TestTheKitsVersionsFilePinsEveryProgramOnce(t *testing.T) {
 	}
 }
 
-func TestInstallUnpacksWithoutTheTopFolder(t *testing.T) {
-	archive := tarGz(t, entry{name: "prometheus-1.0/"}, entry{name: "prometheus-1.0/prometheus", body: "bin"},
-		entry{name: "prometheus-1.0/conf/a.yml", body: "x: 1"})
-	p := pin{Name: "prometheus", Version: "1.0", URL: offer(t, "p.tar.gz", archive), SHA256: sum(archive)}
+// Round 1 had no way to install without the internet.
+func TestSetupFromAFolderNeverDownloads(t *testing.T) {
+	noFetch(t)
+	r := newRelease(t, "1.0", "one")
+	k, from := kit(t, r)
 	data := t.TempDir()
-	if err := install(context.Background(), p, data); err != nil {
+	if err := setup(context.Background(), k, data, from); err != nil {
 		t.Fatal(err)
 	}
-	dir := installDir(data, p)
-	if got, _ := os.ReadFile(filepath.Join(dir, "prometheus")); string(got) != "bin" {
-		t.Fatalf("prometheus = %q", got)
+	if installed(t, data, "prometheus", "1.0", "prometheus") != "prometheus one" ||
+		installed(t, data, "grafana", "1.0", "bin/grafana") != "grafana one" {
+		t.Fatal("not installed from the folder")
 	}
-	if info, _ := os.Stat(filepath.Join(dir, "prometheus")); info.Mode().Perm()&0o100 == 0 {
+	if info, err := os.Stat(filepath.Join(data, "opt", "prometheus-1.0", "prometheus")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Fatal("the program lost its execute bit")
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".installed")); err != nil {
-		t.Fatal("no .installed mark")
+	if strings.TrimSpace(installed(t, data, "prometheus", "1.0", ".installed")) != r.promSum {
+		t.Fatal("the marker does not hold the pin's hash")
 	}
-	if _, err := os.Stat(filepath.Join(data, "downloads", "p.tar.gz")); err == nil {
-		t.Fatal("the archive was kept")
+}
+
+func TestAnArchiveMissingFromTheFolderSaysWhereToGetIt(t *testing.T) {
+	noFetch(t)
+	k, from := kit(t, newRelease(t, "1.0", "one"))
+	os.Remove(filepath.Join(from, "g-1.0.tar.gz"))
+	err := setup(context.Background(), k, t.TempDir(), from)
+	if err == nil || !strings.Contains(err.Error(), "no g-1.0.tar.gz in") || !strings.Contains(err.Error(), "https://example.invalid/g-1.0.tar.gz") {
+		t.Fatalf("setup = %v", err)
 	}
 }
 
 func TestAWrongHashInstallsNothing(t *testing.T) {
-	archive := tarGz(t, entry{name: "g/bin/grafana", body: "bin"})
-	p := pin{Name: "grafana", Version: "1.0", URL: offer(t, "g.tar.gz", archive), SHA256: strings.Repeat("0", 64)}
+	noFetch(t)
+	k, from := kit(t, newRelease(t, "1.0", "one"))
+	os.WriteFile(filepath.Join(from, "g-1.0.tar.gz"), tarGz(t, entry{name: "g/bin/grafana", body: "evil"}), 0o644)
 	data := t.TempDir()
-	err := install(context.Background(), p, data)
+	err := setup(context.Background(), k, data, from)
 	if err == nil || !strings.Contains(err.Error(), "sha256") {
-		t.Fatalf("install = %v", err)
+		t.Fatalf("setup = %v", err)
 	}
-	if _, err := os.Stat(installDir(data, p)); err == nil {
-		t.Fatal("a folder was left for an archive with the wrong hash")
+	// prometheus was good, but nothing is put in place before everything is
+	opt, _ := os.ReadDir(filepath.Join(data, "opt"))
+	if len(opt) != 0 {
+		t.Fatalf("left in opt: %v", opt)
+	}
+}
+
+// Round 1 took any folder of the pinned version as installed: a pin
+// corrected at the same version was never installed.
+func TestARepinAtTheSameVersionIsInstalled(t *testing.T) {
+	noFetch(t)
+	data := t.TempDir()
+	k, from := kit(t, newRelease(t, "1.0", "one"))
+	if err := setup(context.Background(), k, data, from); err != nil {
+		t.Fatal(err)
+	}
+	k, from = kit(t, newRelease(t, "1.0", "two"))
+	if err := setup(context.Background(), k, data, from); err != nil {
+		t.Fatal(err)
+	}
+	if installed(t, data, "prometheus", "1.0", "prometheus") != "prometheus two" {
+		t.Fatal("the re-pinned archive was not installed")
+	}
+	if _, err := os.Stat(filepath.Join(data, "opt", "prometheus-1.0.old")); err == nil {
+		t.Fatal("the old folder was left")
+	}
+}
+
+func TestABadSecondArchiveLeavesTheInstallationAsItWas(t *testing.T) {
+	noFetch(t)
+	data := t.TempDir()
+	k, from := kit(t, newRelease(t, "1.0", "one"))
+	if err := setup(context.Background(), k, data, from); err != nil {
+		t.Fatal(err)
+	}
+	k, from = kit(t, newRelease(t, "1.0", "two"))
+	os.WriteFile(filepath.Join(from, "g-1.0.tar.gz"), []byte("not the pinned archive"), 0o644)
+	if err := setup(context.Background(), k, data, from); err == nil {
+		t.Fatal("setup took a bad archive")
+	}
+	if installed(t, data, "prometheus", "1.0", "prometheus") != "prometheus one" ||
+		installed(t, data, "grafana", "1.0", "bin/grafana") != "grafana one" {
+		t.Fatal("a failed setup changed the installation")
+	}
+	opt, _ := os.ReadDir(filepath.Join(data, "opt"))
+	for _, e := range opt {
+		if strings.HasPrefix(e.Name(), ".staging-") {
+			t.Fatalf("a staging folder was left: %s", e.Name())
+		}
+	}
+}
+
+func TestSetupDownloadsWhatItLacks(t *testing.T) {
+	r := newRelease(t, "1.0", "one")
+	k, _ := kit(t, r)
+	old := fetch
+	fetch = func(_ context.Context, url, path string) error {
+		body := r.prom
+		if strings.Contains(url, "/g-") {
+			body = r.graf
+		}
+		os.MkdirAll(filepath.Dir(path), 0o700)
+		return os.WriteFile(path, body, 0o600)
+	}
+	t.Cleanup(func() { fetch = old })
+	data := t.TempDir()
+	if err := setup(context.Background(), k, data, ""); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(data, "downloads")); len(left) != 0 {
+		t.Fatalf("archives kept: %v", left)
+	}
+}
+
+func TestAFailedDownloadLeavesNoFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cut":
+			// a length the body never reaches: the copy fails midway
+			w.Header().Set("Content-Length", "1000000")
+			w.Write([]byte("part"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	for _, name := range []string{"cut", "missing"} {
+		path := filepath.Join(dir, name)
+		if err := download(context.Background(), srv.URL+"/"+name, path); err == nil {
+			t.Errorf("%s: download succeeded", name)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s: a partial file was left", name)
+		}
+	}
+}
+
+func TestAStalledDownloadEnds(t *testing.T) {
+	old := downloadIdle
+	downloadIdle = 200 * time.Millisecond
+	t.Cleanup(func() { downloadIdle = old })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000000")
+		w.Write([]byte("part"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "stall")
+	err := download(context.Background(), srv.URL+"/stall", path)
+	if err == nil || !strings.Contains(err.Error(), "nothing received") {
+		t.Fatalf("download = %v", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("a partial file was left")
 	}
 }
 

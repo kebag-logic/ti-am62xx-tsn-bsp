@@ -19,11 +19,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // pin is one line of versions.txt: what to download for one OS and CPU.
@@ -78,8 +81,19 @@ func installDir(data string, p pin) string {
 	return filepath.Join(data, "opt", p.Name+"-"+p.Version)
 }
 
-// setup installs every pin this computer needs that is not installed yet.
-func setup(ctx context.Context, kit, data string) error {
+// installedIs says whether p is installed as versions.txt pins it: its
+// marker holds the pin's sha256, so a pin corrected at the same version
+// counts as not installed.
+func installedIs(data string, p pin) bool {
+	got, err := os.ReadFile(filepath.Join(installDir(data, p), ".installed"))
+	return err == nil && strings.TrimSpace(string(got)) == p.SHA256
+}
+
+// setup installs every pin this computer needs that is not installed as
+// pinned. Each archive comes from from, when given, else from its project.
+// Every one is fetched, checked and unpacked before any is put in place, so
+// a failure leaves the installation as it was.
+func setup(ctx context.Context, kit, data, from string) error {
 	all, err := readPins(filepath.Join(kit, "versions.txt"))
 	if err != nil {
 		return err
@@ -88,46 +102,123 @@ func setup(ctx context.Context, kit, data string) error {
 	if err != nil {
 		return err
 	}
+	var todo []pin
 	for _, p := range pins {
-		dir := installDir(data, p)
-		if _, err := os.Stat(filepath.Join(dir, ".installed")); err == nil {
+		if installedIs(data, p) {
 			fmt.Printf("%s %s: installed already\n", p.Name, p.Version)
 			continue
 		}
-		if err := install(ctx, p, data); err != nil {
+		todo = append(todo, p)
+	}
+	staged := map[string]string{}
+	defer func() {
+		for _, dir := range staged {
+			os.RemoveAll(dir)
+		}
+	}()
+	for _, p := range todo {
+		dir, err := stage(ctx, p, data, from)
+		if err != nil {
 			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
 		}
-		fmt.Printf("%s %s: installed in %s\n", p.Name, p.Version, dir)
+		staged[p.Name] = dir
+	}
+	for _, p := range todo {
+		if err := replace(staged[p.Name], installDir(data, p)); err != nil {
+			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
+		}
+		delete(staged, p.Name)
+		fmt.Printf("%s %s: installed in %s\n", p.Name, p.Version, installDir(data, p))
 	}
 	return nil
 }
 
-// install downloads one pin, checks its hash, then unpacks it. A failed
-// step leaves no folder behind that could pass for an installed one.
-func install(ctx context.Context, p pin, data string) error {
-	archive := filepath.Join(data, "downloads", filepath.Base(p.URL))
-	if err := download(ctx, p.URL, archive); err != nil {
-		return err
+// stage fetches p's archive, checks its hash and unpacks it into a new
+// folder beside its final place, marked with the hash.
+func stage(ctx context.Context, p pin, data, from string) (string, error) {
+	archive, done, err := obtain(ctx, p, data, from)
+	if err != nil {
+		return "", err
 	}
-	defer os.Remove(archive)
+	defer done()
 	if err := checkHash(archive, p.SHA256); err != nil {
-		return err
+		return "", err
 	}
-	dir := installDir(data, p)
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+	opt := filepath.Join(data, "opt")
+	if err := os.MkdirAll(opt, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(opt, ".staging-"+p.Name+"-")
+	if err != nil {
+		return "", err
 	}
 	if err := unpack(archive, dir); err != nil {
 		os.RemoveAll(dir)
-		return err
+		return "", err
 	}
-	return os.WriteFile(filepath.Join(dir, ".installed"), []byte(p.SHA256+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, ".installed"), []byte(p.SHA256+"\n"), 0o644); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }
 
-func download(ctx context.Context, url, path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// replace puts the staged folder at dst, the old one moved aside first.
+func replace(staged, dst string) error {
+	old := dst + ".old"
+	if err := os.RemoveAll(old); err != nil {
 		return err
 	}
+	if err := os.Rename(dst, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(staged, dst); err != nil {
+		os.Rename(old, dst)
+		return err
+	}
+	return os.RemoveAll(old)
+}
+
+// obtain gives the path of p's archive: in from, under the name its URL
+// ends with, or downloaded into the data folder. done removes a download.
+func obtain(ctx context.Context, p pin, data, from string) (path string, done func(), err error) {
+	name := filepath.Base(p.URL)
+	if from != "" {
+		path = filepath.Join(from, name)
+		if _, err := os.Stat(path); err != nil {
+			return "", nil, fmt.Errorf("no %s in %s: download it from %s", name, from, p.URL)
+		}
+		return path, func() {}, nil
+	}
+	path = filepath.Join(data, "downloads", name)
+	if err := fetch(ctx, p.URL, path); err != nil {
+		return "", nil, err
+	}
+	return path, func() { os.Remove(path) }, nil
+}
+
+// fetch is download; tests replace it.
+var fetch = download
+
+// downloadIdle ends a download that receives nothing for this long; tests
+// shorten it.
+var downloadIdle = 60 * time.Second
+
+// download saves url at path; a failed or stalled one leaves no file.
+func download(ctx context.Context, url, path string) (err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stalled atomic.Bool
+	idle := time.AfterFunc(downloadIdle, func() { stalled.Store(true); cancel() })
+	defer idle.Stop()
+	defer func() {
+		if err != nil && stalled.Load() {
+			err = fmt.Errorf("%s: nothing received for %s: %w", url, downloadIdle, err)
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -144,12 +235,26 @@ func download(ctx context.Context, url, path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		return err
+	defer func() {
+		if err != nil {
+			os.Remove(path)
+		}
+	}()
+	_, err = io.Copy(out, readFunc(func(b []byte) (int, error) {
+		n, err := resp.Body.Read(b)
+		idle.Reset(downloadIdle)
+		return n, err
+	}))
+	if cerr := out.Close(); err == nil {
+		err = cerr
 	}
-	return out.Close()
+	return err
 }
+
+// readFunc is an io.Reader made of a function.
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(b []byte) (int, error) { return f(b) }
 
 func checkHash(path, want string) error {
 	f, err := os.Open(path)

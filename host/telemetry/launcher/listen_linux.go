@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -83,7 +84,7 @@ func listening(table string, inodes map[string]bool) ([]netip.AddrPort, error) {
 }
 
 // procAddr parses "0100007F:2382": the address in the kernel's byte order,
-// 32-bit words in host order (little-endian here), then the port in hex.
+// 32-bit words in the host's byte order, then the port in hex.
 func procAddr(s string) (netip.AddrPort, error) {
 	hexAddr, hexPort, ok := strings.Cut(s, ":")
 	raw, err := hex.DecodeString(hexAddr)
@@ -94,8 +95,10 @@ func procAddr(s string) (netip.AddrPort, error) {
 	if err != nil {
 		return netip.AddrPort{}, fmt.Errorf("bad port %q", s)
 	}
+	// each 32-bit word was printed as the host's integer: read it back so,
+	// and lay it out in network order
 	for w := 0; w < len(raw); w += 4 {
-		raw[w], raw[w+1], raw[w+2], raw[w+3] = raw[w+3], raw[w+2], raw[w+1], raw[w]
+		binary.BigEndian.PutUint32(raw[w:], binary.NativeEndian.Uint32(raw[w:]))
 	}
 	addr, _ := netip.AddrFromSlice(raw)
 	return netip.AddrPortFrom(addr.Unmap(), uint16(port)), nil

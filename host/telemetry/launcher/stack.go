@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -73,7 +74,7 @@ func prometheusCommand(p paths, s settings) (*exec.Cmd, error) {
 		"--storage.tsdb.retention.time="+s.RetentionTime,
 		"--storage.tsdb.retention.size="+s.RetentionSize,
 		"--web.listen-address="+prometheusAddr)
-	cmd.Env = append(os.Environ(), "GOMEMLIMIT="+prometheusMemory)
+	cmd.Env = childEnv("GOMEMLIMIT=" + prometheusMemory)
 	return cmd, nil
 }
 
@@ -82,7 +83,7 @@ func prometheusCommand(p paths, s settings) (*exec.Cmd, error) {
 func grafanaCommand(p paths) *exec.Cmd {
 	cmd := exec.Command(filepath.Join(p.grafana, "bin", exe("grafana")), "server",
 		"--homepath", p.grafana, "--config", filepath.Join(p.kit, "grafana.ini"))
-	cmd.Env = append(os.Environ(),
+	cmd.Env = childEnv(
 		"GOMEMLIMIT="+grafanaMemory,
 		"GF_PATHS_DATA="+filepath.Join(p.data, "grafana"),
 		"GF_PATHS_LOGS="+filepath.Join(p.data, "logs"),
@@ -93,13 +94,26 @@ func grafanaCommand(p paths) *exec.Cmd {
 	return cmd
 }
 
-// startChild starts cmd with its output in the data folder's logs.
+// childEnv is the user's environment without what would override the kit's
+// configuration (GF_*, the memory limit), then ours.
+func childEnv(ours ...string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GF_") && !strings.HasPrefix(kv, "GOMEMLIMIT=") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, ours...)
+}
+
+// startChild starts cmd with its output in the data folder's logs, which
+// name the board's addresses: for this user only.
 func startChild(name string, cmd *exec.Cmd, data string) (*child, error) {
 	logs := filepath.Join(data, "logs")
-	if err := os.MkdirAll(logs, 0o755); err != nil {
+	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return nil, err
 	}
-	out, err := os.OpenFile(filepath.Join(logs, name+".log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	out, err := os.OpenFile(filepath.Join(logs, name+".log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}

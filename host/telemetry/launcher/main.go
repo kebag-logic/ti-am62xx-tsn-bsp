@@ -21,8 +21,9 @@ import (
 // version is set at build time: -ldflags "-X main.version=..."
 var version = "dev"
 
-const usage = `usage: milan-telemetry [-kit DIR] [-data DIR] [setup | run | version]
-  setup    download Prometheus and Grafana, check them against versions.txt
+const usage = `usage: milan-telemetry [-kit DIR] [-data DIR] [setup [-from DIR] | run | version]
+  setup    download Prometheus and Grafana, check them against versions.txt;
+           -from DIR takes the archives from DIR instead, with no internet
   run      find the boards and start the dashboards (the default)
   version  print the launcher's version
 `
@@ -53,18 +54,50 @@ func launch(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	switch cmd := flags.Arg(0); cmd {
+	cmd, rest := "run", flags.Args()
+	if len(rest) > 0 {
+		cmd, rest = rest[0], rest[1:]
+	}
+	switch cmd {
 	case "setup":
-		return setup(ctx, dirs.kit, dirs.data)
-	case "", "run":
+		return setupCommand(ctx, dirs, rest)
+	case "run":
+		if len(rest) > 0 {
+			return fmt.Errorf("run takes no arguments, not %q", rest)
+		}
 		return run(ctx, dirs.kit, dirs.data)
 	case "version":
+		if len(rest) > 0 {
+			return fmt.Errorf("version takes no arguments, not %q", rest)
+		}
 		fmt.Println("milan-telemetry", version)
 		return nil
 	default:
 		flags.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+// setupCommand parses setup's own option, then installs with the data
+// folder locked: never under a running launcher.
+func setupCommand(ctx context.Context, dirs paths, args []string) error {
+	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
+	from := flags.String("from", "", "a folder holding the archives versions.txt names")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("setup takes only -from DIR, not %q", flags.Args())
+	}
+	if err := makeDataFolder(dirs.data); err != nil {
+		return err
+	}
+	release, err := lockData(dirs.data)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return setup(ctx, dirs.kit, dirs.data, *from)
 }
 
 // folders resolves the kit and data folders. The kit is where versions.txt,

@@ -12,22 +12,44 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
 )
 
+// scanEvery is how often the boards are looked for; tests shorten it.
+var scanEvery = 5 * time.Second
+
 const (
-	scanEvery = 5 * time.Second
 	// the data disk's limit: Prometheus's own retention.size keeps it there
 	maxDiskPercent = 87
-	listenWait     = 60 * time.Second
+	// Grafana's first start prepares its database: 30 to 40 s on a fast disk
+	listenWait    = 180 * time.Second
+	listenPatient = 10 * time.Second
 )
 
-func run(ctx context.Context, kit, data string) error {
-	if err := os.MkdirAll(data, 0o755); err != nil {
+// makeDataFolder makes the data folder, for this user only: it holds MACs,
+// addresses and tokens.
+func makeDataFolder(data string) error {
+	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
 	}
+	return os.Chmod(data, 0o700)
+}
+
+func run(ctx context.Context, kit, data string) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("the launcher runs on Linux only in this version: Windows and macOS come with their adapter search")
+	}
+	if err := makeDataFolder(data); err != nil {
+		return err
+	}
+	release, err := lockData(data)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if used, err := diskUsedPercent(data); err != nil {
 		return err
 	} else if used > maxDiskPercent {
@@ -46,8 +68,8 @@ func run(ctx context.Context, kit, data string) error {
 		return err
 	}
 	for _, p := range pins {
-		if _, err := os.Stat(filepath.Join(installDir(data, p), ".installed")); err != nil {
-			return fmt.Errorf("%s %s is not installed: run setup first", p.Name, p.Version)
+		if !installedIs(data, p) {
+			return fmt.Errorf("%s %s is not installed as versions.txt pins it: run setup first", p.Name, p.Version)
 		}
 	}
 	al, err := loadAliases(filepath.Join(data, "aliases.json"))
@@ -69,25 +91,35 @@ func run(ctx context.Context, kit, data string) error {
 	return serve(ctx, t, children)
 }
 
-// startStack starts both programs, then waits until each listens, and only
-// on loopback. Anything else stops both.
+// namedCmd is a program to start, and the name its log takes.
+type namedCmd struct {
+	name string
+	cmd  *exec.Cmd
+}
+
+// startStack starts Prometheus and Grafana; see startChildren.
 func startStack(p paths, s settings) ([]*child, error) {
 	cmd, err := prometheusCommand(p, s)
 	if err != nil {
 		return nil, err
 	}
-	prom, err := startChild("prometheus", cmd, p.data)
-	if err != nil {
-		return nil, err
+	return startChildren([]namedCmd{{"prometheus", cmd}, {"grafana", grafanaCommand(p)}}, p.data, listenWait)
+}
+
+// startChildren starts each program, then waits until each listens, and
+// only on loopback. Anything else stops them all.
+func startChildren(cmds []namedCmd, data string, wait time.Duration) ([]*child, error) {
+	var children []*child
+	for _, nc := range cmds {
+		c, err := startChild(nc.name, nc.cmd, data)
+		if err != nil {
+			stopAll(children)
+			return nil, err
+		}
+		children = append(children, c)
 	}
-	graf, err := startChild("grafana", grafanaCommand(p), p.data)
-	if err != nil {
-		stopAll([]*child{prom})
-		return nil, err
-	}
-	children := []*child{prom, graf}
 	for _, c := range children {
-		if err := waitLoopback(c); err != nil {
+		if err := waitLoopback(c, wait); err != nil {
 			stopAll(children)
 			return nil, err
 		}
@@ -95,26 +127,45 @@ func startStack(p paths, s settings) ([]*child, error) {
 	return children, nil
 }
 
+// listenCheck is onlyLoopback; tests replace it.
+var listenCheck = onlyLoopback
+
 // waitLoopback waits until c listens, and fails as soon as it listens
 // anywhere but loopback, or exits.
-func waitLoopback(c *child) error {
-	deadline := time.Now().Add(listenWait)
-	for time.Now().Before(deadline) {
+func waitLoopback(c *child, wait time.Duration) error {
+	start := time.Now()
+	told := false
+	for time.Since(start) < wait {
 		select {
 		case <-c.done:
 			return fmt.Errorf("%s exited at start (%v): see logs/%s.log", c.name, c.err, c.name)
 		default:
 		}
-		ok, err := onlyLoopback(c.cmd.Process.Pid)
+		ok, err := listenCheck(c.cmd.Process.Pid)
 		if errors.Is(err, errNotLoopback) {
 			return fmt.Errorf("%s: %w", c.name, err)
 		}
 		if ok {
 			return nil
 		}
+		if !told && time.Since(start) > listenPatient {
+			log.Printf("%s is still starting (on a first run Grafana prepares its database)", c.name)
+			told = true
+		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return fmt.Errorf("%s does not listen after %s: see logs/%s.log", c.name, listenWait, c.name)
+	return fmt.Errorf("%s does not listen after %s: see logs/%s.log", c.name, wait, c.name)
+}
+
+// stillLoopback checks every child's listeners again: one opened after
+// start, anywhere but loopback, stops everything.
+func stillLoopback(children []*child) error {
+	for _, c := range children {
+		if _, err := listenCheck(c.cmd.Process.Pid); errors.Is(err, errNotLoopback) {
+			return fmt.Errorf("%s: %w: stopping everything", c.name, err)
+		}
+	}
+	return nil
 }
 
 // serve scans for boards every scanEvery until ctx ends or a child exits.
@@ -137,6 +188,9 @@ func serve(ctx context.Context, t *tracker, children []*child) error {
 		case c := <-exited:
 			return fmt.Errorf("%s exited (%v): see logs/%s.log", c.name, c.err, c.name)
 		case <-tick.C:
+			if err := stillLoopback(children); err != nil {
+				return err
+			}
 			t.scan(ctx)
 		}
 	}
