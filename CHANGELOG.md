@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.2.0-rc5
+
+Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
+
+### Tools
+
+- The shared host tools move to `common/tools`, beside the common Buildroot trees ([shared host tools](docs/developer/shared-tools.md)). Each keeps an entry point in `tools/` under its old name, which gives it this BSP's root.
+- The common tree dates the build with the common version tool, given `KL_BSP_ROOT`.
+- The privacy workflow takes the scanner, its word list and the product paths from where the base keeps them: `tools/` or `common/tools/`.
+- A base without one of them fails the job, and so does a head that drops a listed word.
+- The workflow runs the base's copy of `tools/privacy-base.sh`, never the head's. A base from before the script gives the three files from its `tools/`.
+
+### Build
+
+- `make fetch` clones the sources `fetch.sh` names. `make card` builds the PocketBeagle 2 factory card; `make sd` is the same target, under its earlier name.
+
 ## 4.2.0-rc4
 
 Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
