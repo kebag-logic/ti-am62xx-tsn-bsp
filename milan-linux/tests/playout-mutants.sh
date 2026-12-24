@@ -574,6 +574,11 @@ mutant 48 check-playout-publish 'race:span,(take|take_frame)' <<'M'
 	int64_t done = atomic_load_explicit(&p->done, memory_order_relaxed);
 	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
 M
+# 49: the span's horizons not advanced
+mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
+	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
+----
+M
 
 if $self_test; then
 	printf 'playout mutants, self-test: %s of %s counted as failed, %s killed\n' "$failed" "$count" "$killed"
