@@ -90,6 +90,13 @@ def zstd_bytes(data):
     return subprocess.run(['zstd', '-q', '-c'], input=data, capture_output=True, check=True).stdout
 
 
+def fat_head(size=4096):
+    """A FAT boot sector alone: what the probe takes for a FAT file system."""
+    boot = bytearray(size)
+    boot[0], boot[54:59], boot[510:512] = 0xEB, b'FAT16', b'\x55\xaa'
+    return bytes(boot)
+
+
 def fake_squashfs(inodes=4):
     """A squashfs superblock alone: enough for the stub unsquashfs tests."""
     return b'hsqs' + inodes.to_bytes(4, 'little') + b'\0' * 20 + b'\4\0' + b'\0' * 66
@@ -248,6 +255,43 @@ class StreamTests(Folder):
     def test_a_zip_behind_a_script_inside_a_tar(self):
         self.put('a.tar', tar_bytes({'setup.sh': b'#!/bin/sh\n' + zip_bytes({'x': b'1'})}))
         self.assertFails('a.tar', 'a zip after other data')
+
+    def test_zips_below_and_above_the_search_size(self):
+        # from 256 KiB a zip's own bytes are searched too: its own end record is no appended zip
+        noise = os.urandom(BIG)                 # incompressible: the zip stays over 256 KiB
+        for name, members, finding in (('small.zip', {'a': b'1'}, None), ('large.zip', {'a': noise}, None),
+                                       ('small-dirty.zip', {'nginx/conf': b'1'}, 'nginx: names nginx'),
+                                       ('large-dirty.zip', {'a': noise, 'lib/x': binary(GRAFANA)}, 'a grafana build')):
+            with self.subTest(name=name):
+                self.put(name, zip_bytes(members))
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+        self.put('large.tar', tar_bytes({'pkg.zip': zip_bytes({'a': noise})}))
+        self.assertPasses('large.tar')
+
+    def test_what_comes_before_a_zips_first_member_is_read(self):
+        # the zip's directory does not name it: a script passes, an archive or another zip in front is read
+        clean = zip_bytes({'a': b'1'})
+        for name, prefix, finding in (('script.zip', b'#!/bin/sh\nexit 0\n', None),
+                                      # read as a gzip with data after it: refused either way
+                                      ('tgz.zip', tar_bytes({'opt/nginx': b'x'}, 'w:gz'), 'not checked'),
+                                      ('two.zip', zip_bytes({'nginx/conf': b'1'}), 'before the zip)!nginx: names')):
+            with self.subTest(name=name):
+                self.put(name, prefix + clean)
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_a_zip_after_another_containers_bytes_still_fails(self):
+        # a card's, a bundle's or a file system's raw bytes ending in a zip: that zip is read by no one
+        path = self.put('appended.vfat', fat_head() + os.urandom(BIG) + zip_bytes({'x': b'1'}))
+        scan = check_image_files.Scan()
+        self.addCleanup(scan.close)
+        with self.assertRaisesRegex(check_image_files.Unchecked, 'a zip after other data'):
+            scan.signatures_in_region('appended.vfat', str(path), 0, path.stat().st_size)
 
     def test_a_zip_inside_gzip(self):
         self.put('blob.gz', gzip.compress(zip_bytes({'usr/share/grafana/x': b'1'})))

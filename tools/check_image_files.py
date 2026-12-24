@@ -170,9 +170,10 @@ def zip_end_in(tail):
 
 
 def has_zip_directory(path, size):
+    """Whether the file's first size bytes end with a zip's end record."""
     with open(path, 'rb') as stream:
         stream.seek(max(0, size - ZIP_END_SPAN))
-        return zip_end_in(stream.read())
+        return zip_end_in(stream.read(min(size, ZIP_END_SPAN)))
 
 
 # ---- streams ------------------------------------------------------------------------------------
@@ -412,7 +413,7 @@ class Scan:
         if kind is None and offset == 0 and has_zip_directory(path, size):
             kind = 'zip'
         if kind in ('zip', 'squashfs', 'mbr', 'fat', 'ext'):
-            self.signatures_in_region(where, path, offset, size)
+            self.signatures_in_region(where, path, offset, size, own_zip=kind == 'zip')
             self.container(where, kind, depth, path=path, offset=offset, size=size)
             return
         with open(path, 'rb') as raw:
@@ -428,7 +429,7 @@ class Scan:
             spooled = self.spool(stream)
             try:
                 size = os.path.getsize(spooled)
-                self.signatures_in_region(where, spooled, 0, size)
+                self.signatures_in_region(where, spooled, 0, size, own_zip=kind == 'zip')
                 self.container(where, kind, depth, path=spooled, offset=0, size=size)
             finally:
                 os.unlink(spooled)
@@ -446,7 +447,7 @@ class Scan:
         elif kind in ('gzip', 'xz', 'lzma', 'bzip2', 'zstd'):
             self.decoded(where, kind, stream, depth)
         elif kind == 'zip':
-            self.zip_members(where, path, size, depth)
+            self.zip_region(where, path, offset, size, depth)
         elif kind == 'squashfs':
             self.squashfs_members(where, path, depth)
         elif kind == 'mbr':
@@ -471,8 +472,9 @@ class Scan:
 
     # ---- signatures ----
 
-    def signatures_in_stream(self, where, stream):
-        """Search a stream to its end, across chunk borders; only a stream of SIGNATURE_MIN_BYTES is reported."""
+    def signatures_in_stream(self, where, stream, own_zip=False):
+        """Search a stream to its end, across chunk borders; only a stream of SIGNATURE_MIN_BYTES is reported. A
+        zip's end record at its end is a zip no reader opens, unless the stream is that zip's own bytes."""
         keep = max(len(s) for s in SIGNATURES) - 1
         seen, tail, end, total = set(), b'', b'', 0
         while data := stream.read(CHUNK):
@@ -481,18 +483,19 @@ class Scan:
             seen.update(s for s in SIGNATURES if s in window)
             tail = window[-keep:]
             end = (end + data)[-ZIP_END_SPAN:]
-        if zip_end_in(end):
+        if zip_end_in(end) and not own_zip:
             raise Unchecked('a zip after other data, which this check reads only as a file of its own')
         if total >= SIGNATURE_MIN_BYTES:
             for signature in sorted(seen):
                 self.found(where, f'holds {signature.decode()}, a {SIGNATURES[signature]} build')
 
-    def signatures_in_region(self, where, path, offset, size):
-        """A container's raw bytes too: what lies before, between or after its members."""
+    def signatures_in_region(self, where, path, offset, size, own_zip=False):
+        """A container's raw bytes too: what lies before, between or after its members. own_zip: the container is
+        a zip, whose own end record ends it."""
         if size >= SIGNATURE_MIN_BYTES:
             with open(path, 'rb') as raw:
                 raw.seek(offset)
-                self.signatures_in_stream(where, Counted(self, Bounded(raw, size)))
+                self.signatures_in_stream(where, Counted(self, Bounded(raw, size)), own_zip)
 
     # ---- containers ----
 
@@ -538,14 +541,35 @@ class Scan:
             return
         self.stream_content(where, Head(Counted(self, Decoded(stream, kind))), depth + 1)
 
+    def zip_region(self, where, path, offset, size, depth):
+        """A zip that is a part of its file (the part before another zip) is copied out: zipfile reads whole files."""
+        if offset == 0 and size == os.path.getsize(path):
+            self.zip_members(where, path, size, depth)
+            return
+        with open(path, 'rb') as raw:
+            raw.seek(offset)
+            spooled = self.spool(Bounded(raw, size))
+        try:
+            self.zip_members(where, spooled, size, depth)
+        finally:
+            os.unlink(spooled)
+
     def zip_members(self, where, path, size, depth):
         self.zip_directory_bounds(path, size)
         with zipfile.ZipFile(path) as archive:
+            self.zip_prefix(where, path, archive, depth)
             for info in archive.infolist():
                 self.member_name(where, info.filename)
                 if not info.is_dir():
                     with archive.open(info) as data:       # its CRC is checked at its end
                         self.stream_content(f'{where}!{info.filename}', Head(Counted(self, data)), depth + 1)
+
+    def zip_prefix(self, where, path, archive, depth):
+        """What comes before a zip's first member (a script, a program, another zip): its directory does not name
+        it, so it is read like a file of its own."""
+        start = min((info.header_offset for info in archive.infolist()), default=archive.start_dir)
+        if start > 0:
+            self.path_content(f'{where}!(before the zip)', path, 0, start, depth + 1)
 
     def zip_directory_bounds(self, path, size):
         """The end record's counts, before zipfile reads the directory into memory."""

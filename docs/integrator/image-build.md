@@ -40,7 +40,7 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 | a FAT file system | every name, every file | `mdir`, `mcopy` |
 | an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
 | a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
-| tar, zip | every member; after a tar's end, zeros only | Python |
+| tar, zip | every member; after a tar's end, zeros only; before a zip's first member, read as a file | Python |
 | gzip, xz, lzma, bzip2, zstd | every stream or frame, decoded, to the file's last byte | Python, `zstd` |
 | a format of none of these signatures | its bytes, for each program's build strings | Python |
 
