@@ -17,6 +17,7 @@ import lzma
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -85,6 +86,46 @@ def zip_bytes(members):
         for name, data in members.items():
             archive.writestr(name, data)
     return out.getvalue()
+
+
+def odd_lzma(data, dictionary=5 << 20):
+    """An lzma-alone stream whose dictionary field no encoder writes: lzmadec still decodes it."""
+    raw = bytearray(lzma.compress(data, format=lzma.FORMAT_ALONE))
+    raw[1:5] = dictionary.to_bytes(4, 'little')
+    return bytes(raw)
+
+
+def zip_with_bytes_at(zipped, at, extra):
+    """The zip with extra bytes put in at offset at, and every offset its records hold past it moved: zipfile
+    still reads it, as other readers do. The bytes belong to no record."""
+    end = zipped.rfind(b'PK\x05\x06')
+    entries, size, directory = struct.unpack('<HII', zipped[end + 10:end + 20])
+    out = bytearray(zipped[:at] + extra + zipped[at:])
+    moved = len(extra) if at <= directory else 0
+    record = directory + moved
+    for _ in range(entries):
+        offset = struct.unpack('<I', out[record + 42:record + 46])[0]
+        if offset >= at:
+            out[record + 42:record + 46] = struct.pack('<I', offset + len(extra))
+        lengths = struct.unpack('<HHH', out[record + 28:record + 34])
+        record += 46 + sum(lengths)
+    end += len(extra)
+    out[end + 16:end + 20] = struct.pack('<I', directory + moved)
+    return bytes(out)
+
+
+class Unseekable(io.RawIOBase):
+    """A stream zipfile cannot seek in: it then writes each member's sizes in a descriptor after its data."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.data += data
+        return len(data)
 
 
 def zstd_bytes(data):
@@ -294,6 +335,59 @@ class StreamTests(Folder):
         with self.assertRaisesRegex(check_image_files.Unchecked, 'a zip after other data'):
             scan.signatures_in_region('appended.vfat', str(path), 0, path.stat().st_size)
 
+    def test_bytes_no_zip_record_holds_fail(self):
+        # a gzip'd tar between the last member and the directory, small or over 256 KiB, once passed unread
+        clean = zip_bytes({'a': b'1', 'b': b'2'})
+        small = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        large = tar_bytes({'opt/support': os.urandom(3 << 20) + GRAFANA}, 'w:gz')
+        directory = struct.unpack('<I', clean[clean.rfind(b'PK\x05\x06') + 16:][:4])[0]
+        second = clean.find(b'PK\x03\x04', 4)
+        for name, data, finding in (
+                ('small-gap.zip', zip_with_bytes_at(clean, directory, small), 'between the last zip member'),
+                ('large-gap.zip', zip_with_bytes_at(clean, directory, large), 'between the last zip member'),
+                ('between.zip', zip_with_bytes_at(clean, second, small), 'between two zip members'),
+                ('after.zip', clean + small, 'after a zip\'s end record')):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    self.assertEqual(archive.read('a'), b'1')       # a reader still takes it for a clean zip
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_zip_comments_are_read(self):
+        # a comment may hold anything: an archive in it is read, text passes
+        listing = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        for name, comment, entry_comment, finding in (
+                ('commented.zip', b'built by the release script', b'', None),
+                ('archive-comment.zip', listing, b'', '(zip comment)!opt/nginx: names nginx'),
+                ('entry-comment.zip', b'', listing, 'a(comment)!opt/nginx: names nginx')):
+            with self.subTest(name=name):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    info = zipfile.ZipInfo('a')
+                    info.comment = entry_comment
+                    archive.writestr(info, b'1')
+                    archive.comment = comment
+                self.put(name, out.getvalue())
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_zips_with_descriptors_or_zip64_records_pass(self):
+        # every record a writer may add is accounted for: a member's descriptor, the zip64 extra and end records
+        streamed = Unseekable()
+        with zipfile.ZipFile(streamed, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for name in ('a', 'b'):
+                with archive.open(name, 'w') as member:
+                    member.write(b'1' * 1000)
+        with mock.patch.object(zipfile, 'ZIP64_LIMIT', 10):
+            big = zip_bytes({'a': b'1' * 100, 'b': b'2' * 100})
+        for name, data in (('streamed.zip', bytes(streamed.data)), ('zip64.zip', big)):
+            with self.subTest(name=name):
+                self.assertIn(b'PK\x07\x08' if name == 'streamed.zip' else b'PK\x06\x06', data)
+                self.put(name, data)
+                self.assertPasses(name)
+
     def test_a_zip_inside_gzip(self):
         self.put('blob.gz', gzip.compress(zip_bytes({'usr/share/grafana/x': b'1'})))
         self.assertFails('blob.gz', 'usr/share/grafana: names grafana')
@@ -410,6 +504,33 @@ class StreamTests(Folder):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
             build_receipt.dashboard_check(self.tmp / 'images', hashes, self.tmp)
         self.assertIn('no receipt written', str(stop.exception))
+
+    def test_lzma_with_an_odd_dictionary_and_a_long_start_of_zeros_is_read(self):
+        # zeros compress to almost nothing: a stream whose start decodes to more zeros than the trial takes was
+        # read as bytes, what follows the zeros unread
+        for name, data, finding in (
+                ('zeros-66.lzma', odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA)), 'a grafana build'),
+                ('zeros-70.lzma', odd_lzma(b'\0' * (70 << 20) + binary(b'nginx version: nginx/')), 'a nginx build'),
+                ('nested.tar.gz', tar_bytes({'support.lzma': odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA))}, 'w:gz'),
+                 'support.lzma: holds github.com/grafana/grafana'),
+                ('cut.lzma', odd_lzma(b'\0' * (66 << 20) + binary(GRAFANA))[:-64], 'not checked')):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_zero_filled_files_are_not_lzma(self):
+        # zero input decodes as lzma to a few MiB of zeros: it holds nothing, so it stays an ordinary file
+        header = bytes([0x5d]) + (5 << 20).to_bytes(4, 'little') + b'\xff' * 8
+        for name, data in (('zeros.bin', b'\0' * (2 << 20)), ('header-then-zeros.bin', header + b'\0' * (2 << 20))):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertNotIn('lzma', self.assertPasses(name).split('read ')[-1])
+
+    def test_the_lzma_trial_counts_against_the_read_bound(self):
+        head = odd_lzma(b'\0' * (66 << 20) + b'x')[:check_image_files.HEAD_BYTES]
+        counted = []
+        self.assertEqual(check_image_files.kind_of(head, counted.append), 'lzma')
+        self.assertGreater(sum(counted), check_image_files.LZMA_PROBE_ZEROS)
 
     def test_files_that_only_look_like_lzma_are_ordinary(self):
         # an executable's header parses as lzma properties; a zero-filled start is an empty lzma stream: neither

@@ -25,6 +25,7 @@ Exit status: 0 with no finding, 1 with one, 2 on a usage error.
 import bz2
 import collections
 import gzip
+import io
 import hashlib
 import json
 import lzma
@@ -121,12 +122,13 @@ LZMA_PROPERTIES = (4 * 5 + 4) * 9 + 8           # (pb * 5 + lp) * 9 + lc, with p
 # The memory an lzma or xz stream may take to decode: the largest dictionary an encoder writes, and some.
 LZMA_MEMORY = 1600 << 20
 # The trial decode of a header no encoder writes: the file's first HEAD_BYTES, with the dictionary taken down to
-# this, until a byte other than zero comes out. Output that is zeros only, up to LZMA_PROBE_ZEROS, carries nothing.
+# this. Zero input decodes to a few MiB of zeros at most (a valid header, then 64 KiB of zeros: about 2.6 MiB), so
+# more zeros than LZMA_PROBE_ZEROS are compression, and so are zeros from input that is not zeros.
 LZMA_PROBE_DICTIONARY = 64 << 20
 LZMA_PROBE_ZEROS = 64 << 20
 
 
-def is_lzma_alone(head):
+def is_lzma_alone(head, charge=None):
     """The old .lzma header: properties, a dictionary size, then the size or 'unknown'. Any valid properties: one
     the reader cannot decode (lc + lp over 4) is then a finding, not an ordinary file. A header no encoder writes
     is lzma too when it decodes."""
@@ -136,32 +138,41 @@ def is_lzma_alone(head):
     size = head[5:13]
     if dictionary in LZMA_DICTIONARIES and (size == b'\xff' * 8 or size[5:] == b'\0\0\0'):
         return True
-    return decodes_as_lzma(head)
+    return decodes_as_lzma(head, charge)
 
 
-def decodes_as_lzma(head):
-    """Whether head starts an lzma stream that decodes to something, whatever its dictionary and size fields say:
-    lzmadec takes any. An ordinary file fails within its first bytes. Zero bytes decode as lzma too, to zeros only:
-    a zero-filled start holds nothing to read."""
+def decodes_as_lzma(head, charge=None):
+    """Whether head starts an lzma stream, whatever its dictionary and size fields say: lzmadec takes any. An
+    ordinary file fails within its first bytes. A zero-filled file decodes to zeros and wants more: it holds
+    nothing. Zeros decoded from bytes that are not zeros, or more of them than zero input ever gives, are a
+    stream whose start compresses well: what follows may be anything, so it is read in full. charge(n) counts
+    the trial's output against the scan's bound."""
     trial = bytearray(head)
     trial[1:5] = min(int.from_bytes(head[1:5], 'little'), LZMA_PROBE_DICTIONARY).to_bytes(4, 'little')
     decoder, data, zeros = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE), bytes(trial), 0
     try:
-        while zeros <= LZMA_PROBE_ZEROS and not decoder.eof:
+        while not decoder.eof:
             out = decoder.decompress(data, CHUNK)
             data = b''
+            if charge is not None:
+                charge(len(out))
             if out.strip(b'\0'):
                 return True
-            if not out and decoder.needs_input:
-                return False                    # the whole head decoded to zeros
             zeros += len(out)
+            if zeros > LZMA_PROBE_ZEROS:
+                return True
+            if not out and decoder.needs_input:
+                # the head decoded to zeros: compression when more input follows and the head is not zeros
+                # itself; a file shorter than the head has decoded whole, to zeros, and holds nothing
+                return len(head) >= HEAD_BYTES and bool(head[13:].strip(b'\0'))
     except lzma.LZMAError:
         return False
-    return False
+    return False                                # a whole stream of zeros only
 
 
-def kind_of(head):
-    """What the first HEAD_BYTES of a file say it is, or None for an ordinary file."""
+def kind_of(head, charge=None):
+    """What the first HEAD_BYTES of a file say it is, or None for an ordinary file. charge(n): see
+    decodes_as_lzma."""
     checks = (
         ('gzip', head[:3] == b'\x1f\x8b\x08'),
         ('xz', head[:6] == b'\xfd7zXZ\x00'),
@@ -185,7 +196,7 @@ def kind_of(head):
         if match:
             return kind
     # last, and only then: lzma has no magic number, and its trial decode is the dearest probe
-    return 'lzma' if is_lzma_alone(head) else None
+    return 'lzma' if is_lzma_alone(head, charge) else None
 
 
 ZIP_END_SPAN = 22 + 0xFFFF             # the end record and its longest comment
@@ -208,6 +219,42 @@ def has_zip_directory(path, size):
     with open(path, 'rb') as stream:
         stream.seek(max(0, size - ZIP_END_SPAN))
         return zip_end_in(stream.read(min(size, ZIP_END_SPAN)))
+
+
+ZipEnd = collections.namedtuple('ZipEnd', 'directory records_at')
+ZIP64_EXTRA = 0x0001
+
+
+def zip_member_span(raw, info):
+    """(where a member's local header starts, the byte after its data and its descriptor). A
+    descriptor (flag bit 3) is 12 bytes, 16 with its signature, 8 more for zip64 sizes; its CRC is the member's."""
+    raw.seek(info.header_offset)
+    header = raw.read(30)
+    if len(header) < 30 or header[:4] != b'PK\x03\x04':
+        raise Unchecked(f'zip member {info.filename!r} has no local header')
+    name_length, extra_length = struct.unpack('<HH', header[26:30])
+    raw.seek(info.header_offset + 30 + name_length)
+    extra = raw.read(extra_length)
+    after = info.header_offset + 30 + name_length + extra_length + info.compress_size
+    if info.flag_bits & 0x08:
+        raw.seek(after)
+        descriptor = raw.read(24)
+        signed = 4 if descriptor[:4] == b'PK\x07\x08' else 0
+        if descriptor[signed:signed + 4] != info.CRC.to_bytes(4, 'little'):
+            raise Unchecked(f'zip member {info.filename!r} has a descriptor that is not its own')
+        after += signed + 4 + (16 if zip64_in(extra) else 8)
+    return info.header_offset, after
+
+
+def zip64_in(extra):
+    """Whether an extra field holds a zip64 record: the member's sizes are then 8 bytes each."""
+    at = 0
+    while at + 4 <= len(extra):
+        kind, length = struct.unpack('<HH', extra[at:at + 4])
+        if kind == ZIP64_EXTRA:
+            return True
+        at += 4 + length
+    return False
 
 
 # ---- streams ------------------------------------------------------------------------------------
@@ -444,7 +491,7 @@ class Scan:
         with open(path, 'rb') as stream:
             stream.seek(offset)
             head = stream.read(min(size, HEAD_BYTES))
-        kind = kind_of(head)
+        kind = kind_of(head, self.count_bytes)
         if kind is None and offset == 0 and has_zip_directory(path, size):
             kind = 'zip'
         if kind in ('zip', 'squashfs', 'mbr', 'fat', 'ext'):
@@ -457,7 +504,7 @@ class Scan:
 
     def stream_content(self, where, stream, depth):
         """What a stream holds (a member, a file, decoded data): opened if it is a container, searched if not."""
-        kind = kind_of(stream.head)
+        kind = kind_of(stream.head, self.count_bytes)
         if kind is None:
             self.signatures_in_stream(where, stream)
         elif kind in ('zip', 'squashfs', 'mbr', 'fat', 'ext'):
@@ -600,9 +647,10 @@ class Scan:
             os.unlink(spooled)
 
     def zip_members(self, where, path, size, depth):
-        self.zip_directory_bounds(path, size)
+        end = self.zip_end(path, size)
         with zipfile.ZipFile(path) as archive:
             self.zip_prefix(where, path, archive, depth)
+            self.zip_layout(where, path, archive, end, depth)
             for info in archive.infolist():
                 self.member_name(where, info.filename)
                 if not info.is_dir():
@@ -616,27 +664,64 @@ class Scan:
         if start > 0:
             self.path_content(f'{where}!(before the zip)', path, 0, start, depth + 1)
 
-    def zip_directory_bounds(self, path, size):
-        """The end record's counts, before zipfile reads the directory into memory."""
+    def zip_end(self, path, size):
+        """The end records, read before zipfile reads the directory into memory: the directory's size and entry
+        count, bounded, and where the end records start. The last end record must end the file, its comment
+        included: bytes after it belong to no record."""
+        tail_from = max(0, size - ZIP_END_SPAN)
         with open(path, 'rb') as stream:
-            stream.seek(max(0, size - 65558))
+            stream.seek(tail_from)
             tail = stream.read()
         at = tail.rfind(b'PK\x05\x06')
         if at < 0 or len(tail) < at + 22:
             raise Unchecked('a zip with no end record')
+        if at + 22 + int.from_bytes(tail[at + 20:at + 22], 'little') != len(tail):
+            raise Unchecked('bytes after a zip\'s end record and its comment')
         entries, directory = struct.unpack('<HI', tail[at + 10:at + 16])
-        locator = tail.rfind(b'PK\x06\x07', 0, at)
-        if locator >= 0 and len(tail) >= locator + 20:
+        records_at = tail_from + at
+        locator = at - 20
+        if locator >= 0 and tail[locator:locator + 4] == b'PK\x06\x07':
+            zip64_at = struct.unpack('<Q', tail[locator + 8:locator + 16])[0]
             with open(path, 'rb') as stream:
-                stream.seek(struct.unpack('<Q', tail[locator + 8:locator + 16])[0])
+                stream.seek(zip64_at)
                 record = stream.read(56)
-            if record[:4] != b'PK\x06\x06':
+            # 44: the record with no extensible data, which could hold anything
+            if record[:4] != b'PK\x06\x06' or struct.unpack('<Q', record[4:12])[0] != 44 \
+                    or zip64_at + 56 != tail_from + locator:
                 raise Unchecked('a zip64 end record that is not one')
             entries, directory = struct.unpack('<QQ', record[32:48])
+            records_at = zip64_at
         if directory > MAX_ZIP_DIRECTORY_BYTES:
             raise Unchecked(f'a zip directory over {MAX_ZIP_DIRECTORY_BYTES >> 20} MiB')
         if self.members + entries > MAX_MEMBERS:
             raise Unchecked(f'over {MAX_MEMBERS} names listed in all')
+        return ZipEnd(directory, records_at)
+
+    def zip_layout(self, where, path, archive, end, depth):
+        """Every byte of a zip after its prefix is a record's: each member's local header and data (and its
+        descriptor), then the directory, then the end records. A gap belongs to no record and no reader lists
+        it, so it fails, whatever its size. The comments are read as files of their own: they may hold anything.
+        Extra fields are their records' own data, 64 KiB at most each: their bytes are searched with the zip's."""
+        with open(path, 'rb') as raw:
+            at = None
+            for info in sorted(archive.infolist(), key=lambda info: info.header_offset):
+                start, after = zip_member_span(raw, info)
+                if at is not None and start != at:
+                    raise Unchecked(f'{start - at} bytes between two zip members' if start > at
+                                    else 'zip members that overlap')
+                at = after
+                self.zip_comment(f'{where}!{info.filename}(comment)', info.comment, depth)
+        if at is not None and at != archive.start_dir:
+            raise Unchecked(f'{archive.start_dir - at} bytes between the last zip member and the directory'
+                            if at < archive.start_dir else 'a zip member that runs into the directory')
+        if archive.start_dir + end.directory != end.records_at:
+            raise Unchecked('bytes between a zip\'s directory and its end records')
+        self.zip_comment(f'{where}!(zip comment)', archive.comment, depth)
+
+    def zip_comment(self, where, data, depth):
+        """A member's or the zip's comment, read like a file of its own."""
+        if data:
+            self.stream_content(where, Head(Counted(self, io.BytesIO(data))), depth + 1)
 
     SQUASHFS_ENTRY = re.compile(r'^(\S)\S{9} \S+\s+(?:\d+|\d+,\s*\d+) \d{4}-\d\d-\d\d \d\d:\d\d (.*)$')
 
@@ -694,7 +779,7 @@ class Scan:
         with open(path, 'rb') as stream:
             stream.seek(offset)
             head = stream.read(min(size, HEAD_BYTES))
-        kind = kind_of(head)
+        kind = kind_of(head, self.count_bytes)
         if kind in ('fat', 'ext'):
             self.container(where, kind, depth, path=path, offset=offset, size=size)
         elif kind is None and not head.strip(b'\0') and not self.has_data(path, offset, size):
