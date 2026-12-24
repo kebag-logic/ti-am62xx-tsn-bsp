@@ -27,7 +27,7 @@ Words in **bold** below are in the [glossary](glossary.md).
 | USB to the PC | a USB-C **data** cable to the board's USB-C port | a USB-C data cable to J13 |
 | Power | from the same USB-C cable | a separate USB-C PD supply, 5 V to 15 V and 3 A, on J11 |
 | Ethernet | a cable from the cap's RJ45 to the network | a cable from RJ45 J4 to the network |
-| Console, optional | a 3.3 V USB-serial adapter, wired as in [First boot](entry/first-boot.md#the-serial-adapter-optional) | a micro-USB cable to J15, the console port |
+| Console, optional; needed for a Windows PC with the peer cabled directly | a 3.3 V USB-serial adapter, wired as in [First boot](entry/first-boot.md#the-serial-adapter-optional) | a micro-USB cable to J15, the console port |
 | Peer | a Milan device with an audio output you can listen to | the same |
 | PC | Windows 11 or Linux | the same |
 | PC programs | an ssh client (on Windows, the "OpenSSH Client" feature), a controller such as Hive, and Npcap on Windows | the same |

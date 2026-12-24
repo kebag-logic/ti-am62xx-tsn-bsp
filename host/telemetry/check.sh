@@ -4,7 +4,8 @@
 
 # The host kit's checks. The launcher: gofmt, go vet, then go test with the
 # race detector where cgo is on. Go's caches go to WORKDIR (default: a new
-# temporary folder), and the local toolchain is used, never a downloaded one.
+# temporary folder). The Go is the pinned one, go.pin, that
+# tools/go-toolchain.sh finds or fetches: without it this fails, never skips.
 # The dashboards: the rules of dashboards/README.md (check_dashboards.py, and its
 # own tests), against the families a page of the merged exporter declares:
 # exporter_page.py builds it from milan-linux/telemetry with a C compiler.
@@ -22,21 +23,32 @@ else
 	# Go marks its module cache read-only; only this script's own folder goes
 	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 fi
+# before the cd: the helper's path is the caller's
+root=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
+go=$root/bin/go
 cd "$(dirname "$0")/launcher"
-export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOFLAGS=-mod=readonly
-unformatted=$(gofmt -l .)
+
+# The pinned tools run by path in an environment of their own, so no Go
+# setting of the caller's (GOROOT, GOTOOLCHAIN, GOFLAGS, CGO_*, or one saved by
+# go env -w) takes part: PATH stays for the C compiler that cgo runs.
+pinned() {
+	env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" GOROOT="$root" GOTOOLCHAIN=local GOENV=off \
+		GOFLAGS=-mod=readonly GOCACHE="$W/cache" GOPATH="$W/path" "$@"
+}
+
+unformatted=$(pinned "$root/bin/gofmt" -l .)
 if [ -n "$unformatted" ]; then
 	echo "telemetry launcher: not gofmt-formatted: $unformatted" >&2
 	exit 1
 fi
-go vet ./...
+pinned "$go" vet ./...
 for os in darwin windows; do
-	GOOS=$os go vet ./...
+	pinned GOOS=$os "$go" vet ./...
 done
 # the race detector needs cgo; without it the tests run plain
 race=
-[ "$(go env CGO_ENABLED)" != 1 ] || race=-race
-go test $race -count=1 ./...
+[ "$(pinned "$go" env CGO_ENABLED)" != 1 ] || race=-race
+pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
 python3 -I ../dashboards/test_check_dashboards.py
 python3 -I ../dashboards/exporter_page.py "$W/exporter-page.prom"

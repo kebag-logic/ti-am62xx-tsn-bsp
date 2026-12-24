@@ -9,7 +9,7 @@ flowchart LR
     USB[One USB cable] --> Sound[Sound card: playback and recording]
     USB --> NCM{Network adapter}
     NCM -->|Works| App[Controller program]
-    NCM -->|No driver on Windows 10| Access[Log in over Ethernet or serial]
+    NCM -->|No driver on Windows 10| Access[Log in over Ethernet, or an SK's console]
     Access --> RNDIS[Switch the board to RNDIS, reboot it]
     RNDIS --> Check[Find the Remote NDIS adapter] --> App
 ```
@@ -32,7 +32,9 @@ You should find a playback device and a recording device from the bridge. The bo
 
 Each device has 32 channels at 48 kHz, 32-bit. Applications reach it through **WASAPI**; there is no ASIO driver.
 
-Windows mixes sound for ordinary programs in "shared mode", which supports no more than 8 channels. For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
+Windows mixes sound for ordinary programs in "shared mode". Microsoft's [USB Audio 2.0 driver page](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/usb-2-0-audio-drivers) says it supports no more than 8 channels.
+
+For 32 channels, use a program that opens the device in WASAPI **exclusive mode**.
 
 The program needs WASAPI exclusive mode for playback and recording, at 32 channels and 48 kHz.
 
@@ -48,13 +50,21 @@ Adapter names can change. To be sure which entry is the board, open its **Proper
 
 Do not unplug the PB2 to find it: its USB cable is also its power. To compare the list without the board, shut it down first with `poweroff`.
 
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
+On a PB2 cabled directly to a peer, with only a serial login, first put its Ethernet back on a network with DHCP and log in over SSH.
+
 A device under **Other devices** without a driver may mean old cached descriptors: see [cached descriptors](#cached-descriptors). If Windows 10 has no UsbNcm driver at all, use RNDIS below.
 
 ### No NCM driver: switch to RNDIS
 
 RNDIS is an older USB network function that Windows 10 also has. You switch the board to it over a link that is not USB.
 
-First log in over Ethernet or the serial console ([First boot](entry/first-boot.md#3-log-in)). Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
+First log in over Ethernet, or on the SK's J15 console ([First boot](entry/first-boot.md#3-log-in)). On a PB2, use Ethernet: the switch reboots the board ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
+Then follow [USB network on Windows: RNDIS](integrator/usb-rndis.md#select-rndis) to select it and, later, to undo it.
 
 The switch reboots the board, which stops sound: stop playback first. After the reboot, find the new "Remote NDIS" adapter as above, and select it in the controller.
 
@@ -94,7 +104,7 @@ This is an advanced last resort: try the driver picked by hand, at the end of th
 
 | Step | Action |
 |---|---|
-| 1 | Shut the board down with `poweroff`, then disconnect it. |
+| 1 | Shut the board down with `poweroff` over SSH or the SK's J15 console, then disconnect it. On a PB2, take TX and any pulled-up RX off first, and keep ground on until power is off. |
 | 2 | In Device Manager, choose **View → Show hidden devices**, then uninstall the bridge's device; choose "delete the driver" if offered. |
 | 3 | Export the matching registry key, as a backup. |
 | 4 | As administrator, remove only `HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>`. |
