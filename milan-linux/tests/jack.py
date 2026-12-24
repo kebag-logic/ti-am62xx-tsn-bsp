@@ -205,7 +205,8 @@ def main() -> int:
     after = [i for i in range(min(mark_silent, n), n) if left[i] or right[i]]
     g.check("4 the jack silent again after REMOVE_AUDIO_MAPPINGS", mark_silent < n and not after,
             f"{n - mark_silent} frames from {mark_silent}, {len(after)} not silent")
-    print(f"jack: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")
+    # the wrapper's verdict is the run's (run-netns-jack.sh): this is its part's
+    print(f"jack.py: {'%d failed' % g.failed if g.failed else 'all passed'}")
     return 1 if g.failed else 0
 
 

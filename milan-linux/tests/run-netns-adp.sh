@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Two bridge daemons and a controller on a private switch. Isolate their SHM too.
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	for scenario in up late contested contested-late flap; do
 		unshare -rnm "$0" --inside "$scenario" "$(realpath "$1")" "$(realpath "$2")"
