@@ -4,7 +4,8 @@
 
 # The telemetry launcher's checks: gofmt, go vet, then go test with the race
 # detector where cgo is on. Go's caches go to WORKDIR (default: a new
-# temporary folder), and the local toolchain is used, never a downloaded one.
+# temporary folder). The Go is the pinned one, go.pin, that
+# tools/go-toolchain.sh finds or fetches: without it this fails, never skips.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -19,6 +20,9 @@ else
 	# Go marks its module cache read-only; only this script's own folder goes
 	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 fi
+# before the cd: the helper's path is the caller's
+gobin=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
+export PATH="$gobin:$PATH"
 cd "$(dirname "$0")/launcher"
 export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 unformatted=$(gofmt -l .)

@@ -68,7 +68,7 @@ Such a page can read the stored samples and Prometheus's status pages. The sampl
 You need:
 
 - Linux 5.7 or later, for a socket bound to an adapter without root.
-- Go 1.22 or later, to build the launcher.
+- Go 1.22 or later, to build the launcher. Its checks take the pinned release in `go.pin`: see [The Go toolchain](#the-go-toolchain).
 - The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
 - A board firmware with the telemetry service, BSP 4.1.0 or later, and its diagnostics switch on: see [the diagnostics switch](../../docs/developer/diag-switch.md).
 
@@ -106,8 +106,26 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 | `grafana.ini` | loopback only, requests must name 127.0.0.1, an anonymous viewer, nothing sent out |
 | `provisioning/` | the datasource and the dashboard folder; empty plugin and alerting files |
 | `dashboards/` | the dashboards, as Grafana JSON |
-| `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests |
+| `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests, with the pinned Go |
+| `go.pin` | the Go release the checks take, and the sha256 of its archives |
 | `test-netns.sh` | optional: the whole kit against the exporter on fixtures, in two network namespaces |
+
+## The Go toolchain
+
+`check.sh` runs with one Go release, pinned in `go.pin`: go.mod's 1.22 at its last patch. Local CI, hosted CI and developers all take it.
+
+```text
+ check.sh --> tools/go-toolchain.sh --> go on PATH, pinned version? --> use it
+                                    --> cache entry, pinned version? --> use it
+                                    --> go.dev archive --> sha256 = go.pin? --> unpack into the cache --> use it
+                                                                       no  --> fail, never skip
+```
+
+The cache is `KL_GO_CACHE`, else `kl-bsp/go` under `XDG_CACHE_HOME` or `~/.cache`. A host with no Go and no internet fails with a message that names the pin.
+
+To move to another Go release, change `GO_VERSION` and both sha256 lines from the go.dev download page. Then run `python3 tools/test_go_toolchain.py`.
+
+Impact: every check fetches the new archive once. A sha256 that does not match go.dev fails every check run.
 
 ## How Grafana is provisioned
 
