@@ -2,6 +2,8 @@
 """tools/check_privacy.py: the shapes, the hashed words, the product paths, the tracked-text scan, and what a
 finding prints."""
 import contextlib
+import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -200,6 +202,13 @@ class SourceTests(RepoCase):
         self.assertEqual(out.splitlines()[:2], [f"{out[:12]} message:3: listed word",
                                                 f"{out[:12]} message:4: listed word"])
 
+    def test_a_binary_file_is_read_for_its_text(self):
+        (self.dir / "blob.bin").write_bytes(b"\0" + fixture("see /ho|me/someone/x").encode())
+        self.git("add", "blob.bin")
+        self.git("commit", "-q", "-m", "add a binary file")
+        status, out = self.scan("--commits", "HEAD~1..HEAD")
+        self.assertEqual((status, out.splitlines()[0][13:]), (1, "path 1 bytes: home path"))
+
     def test_author_and_committer(self):
         self.commit("a.txt", "fine\n", "add a", author=(fixture("--author=x <x@|mail.org>"),))
         status, out = self.scan("--commits", "HEAD~1..HEAD")
@@ -297,23 +306,42 @@ class ProductPathTests(unittest.TestCase):
 
 
 class TreeTests(RepoCase):
-    """--tree reads a revision's tracked text and link targets; it counts binary files, never reads them."""
+    """--tree reads a revision's paths, text, link targets and binary files' readable text, and holds
+    its binary files and submodules to the asset list."""
+
+    def setUp(self):
+        super().setUp()
+        self.assets = self.dir / "assets"
+        self.assets.write_text("# none yet\n")
+
+    def tree(self):
+        return self.scan("--tree", "HEAD", "--assets", str(self.assets))
+
+    def add_bytes(self, name, data):
+        (self.dir / name).write_bytes(data)
+        self.git("add", name)
+        self.git("commit", "-q", "-m", f"add {name}")
+
+    @staticmethod
+    def summary(found, binaries=0, submodules=0):
+        return (f"check_privacy: {found} finding(s); {binaries} binary file(s) byte-scanned, "
+                f"{submodules} submodule(s)")
 
     def test_every_tracked_line_and_never_the_text(self):
         self.commit("a.txt", "fine\n" + fixture("see /ho|me/someone/x\n"), "add a")
         self.commit("b.txt", "bench7 here\n", "add b")
-        status, out = self.scan("--tree", "HEAD")
+        status, out = self.tree()
         lines = out.splitlines()
         self.assertEqual(status, 1)
         self.assertIn("path 1:2: home path", lines)
         self.assertIn("path 2:1: listed word", lines)
         self.assertNotIn("someone", out)
         self.assertNotIn("bench7", out)
-        self.assertEqual(lines[-1], "check_privacy: 2 finding(s), 0 binary file(s) not read")
+        self.assertEqual(lines[-1], self.summary(2))
 
     def test_a_name_is_read_and_never_printed(self):
         self.commit("bench7-notes.txt", "fine\n", "add notes")
-        status, out = self.scan("--tree", "HEAD")
+        status, out = self.tree()
         self.assertEqual((status, out.splitlines()[0]), (1, "path 1: listed word"))
         self.assertNotIn("bench7", out)
 
@@ -321,9 +349,9 @@ class TreeTests(RepoCase):
         self.commit("a.txt", "fine\n", "add a")
         self.commit("bench7-notes.txt", fixture("fine\nsee /ho|me/someone/x\n"), "add notes")
         self.commit("c\nbench7", "fine\n", "add a name with a newline in it")
-        status, out = self.scan("--tree", "HEAD")
+        status, out = self.tree()
         self.assertEqual(out.splitlines(), ["path 2: listed word", "path 3: listed word", "path 2:2: home path",
-                                            "check_privacy: 3 finding(s), 0 binary file(s) not read"])
+                                            self.summary(3)])
         self.assertNotIn("bench7", out)
         self.assertNotIn("notes", out)
 
@@ -331,7 +359,7 @@ class TreeTests(RepoCase):
         os.symlink(fixture("/ho|me/someone/build"), self.dir / "out")
         self.git("add", "out")
         self.git("commit", "-q", "-m", "add link")
-        status, out = self.scan("--tree", "HEAD")
+        status, out = self.tree()
         self.assertEqual(status, 1)
         self.assertIn("path 1:1: home path", out.splitlines())
 
@@ -341,30 +369,74 @@ class TreeTests(RepoCase):
         self.commit("b.patch", fixture("Signed-off-by: x <someone@|mail.org>\n"), "add a patch")
         self.git("add", "readme.patch")
         self.git("commit", "-q", "-m", "add link")
-        status, out = self.scan("--tree", "HEAD")
+        status, out = self.tree()
         self.assertEqual(out.splitlines()[:-1], ["path 2:1: e-mail address"])
 
-    def test_binary_is_counted_not_read(self):
-        blob = b"\x00" + fixture("/ho|me/someone/x").encode()
-        (self.dir / "blob.bin").write_bytes(blob)
-        self.git("add", "blob.bin")
-        self.git("commit", "-q", "-m", "add binary")
-        status, out = self.scan("--tree", "HEAD")
-        self.assertEqual(status, 0)
-        self.assertEqual(out.splitlines()[-1],
-                         "check_privacy: 0 finding(s), 1 binary file(s) not read")
+    def test_a_binary_file_is_read_for_its_text(self):
+        home = fixture("see /ho|me/someone/x")
+        self.add_bytes("a.bin", b"\0" + home.encode())
+        self.add_bytes("b.bin", home.encode("utf-16-le") + b"\0\0" + home.encode("utf-16-be"))
+        self.add_bytes("c.gz", gzip.compress(home.encode(), mtime=0))
+        self.add_bytes("d.bin", b"\0" + fixture("someone@|mail.org").encode())  # compiled upstream mail
+        status, out = self.tree()
+        self.assertEqual(out.splitlines(), ["path 1 bytes: home path", "path 2 bytes: home path",
+                                            "path 3 bytes: home path", "path 1: unlisted binary",
+                                            "path 2: unlisted binary", "path 3: unlisted binary",
+                                            "path 4: unlisted binary",
+                                            self.summary(7, binaries=4)])
+
+    def test_a_listed_binary_and_a_changed_one(self):
+        self.add_bytes("a.bin", b"\0first")
+        self.add_bytes("b.bin", b"\0first")
+        digest = hashlib.sha256(b"\0first").hexdigest()
+        self.assets.write_text(f"# reviewed\nbinary {digest} a.bin\nbinary {digest} c.bin\n")
+        self.assertEqual(self.tree()[1].splitlines()[0], "path 2: unlisted binary")
+        self.add_bytes("a.bin", b"\0second")
+        self.assertEqual(self.tree()[1].splitlines()[:2], ["path 1: unlisted binary", "path 2: unlisted binary"])
+
+    def test_a_gzip_file_that_does_not_inflate_is_a_finding(self):
+        whole = gzip.compress(b"fine text", mtime=0)
+        self.add_bytes("a.gz", whole[:-12] + b"\0")
+        self.assertEqual(self.tree()[1].splitlines()[0], "path 1: binary not read in full")
+
+    def test_a_submodule_is_named_and_listed(self):
+        pin = subprocess.run([*GIT, "-C", self.dir, "rev-parse", "HEAD"], capture_output=True,
+                             text=True).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{pin},bench7-sub")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{pin},lib")
+        self.git("commit", "-q", "-m", "add two submodules")
+        self.assets.write_text(f"submodule {pin} lib\nsubmodule {pin} other\nsubmodule {'0' * 40} bench7-sub\n")
+        status, out = self.tree()
+        self.assertEqual(out.splitlines(), ["path 1: listed word", "path 1: unlisted submodule",
+                                            self.summary(2, submodules=2)])
+
+    def test_a_missing_or_bad_asset_list_fails_closed(self):
+        self.assets.unlink()
+        with self.assertRaisesRegex(SystemExit, "no list of assets"):
+            self.tree()
+        for bad in ("binary 1234 a.bin", f"binary {'0' * 64}", f"blob {'0' * 64} a.bin",
+                    f"submodule {'0' * 64}x a"):
+            self.assets.write_text(bad + "\n")
+            with self.assertRaisesRegex(SystemExit, "assets:1: expected"):
+                self.tree()
+
+    def test_the_bsp_lists_its_assets_beside_the_scanner(self):
+        self.assertEqual(privacy.ASSETS, ROOT / "tools" / "privacy-assets")
+        kinds = sorted(kind for kind, _id, _path in privacy.load_assets())
+        self.assertEqual((kinds.count("binary"), kinds.count("submodule")), (18, 1))
 
     def test_the_revision_not_the_checkout(self):
         self.commit("a.txt", "fine\n", "add a")
         (self.dir / "a.txt").write_text(fixture("/ho|me/someone/x\n"))
-        self.assertEqual(self.scan("--tree", "HEAD")[0], 0)
+        self.assertEqual(self.tree()[0], 0)
         with self.assertRaises(SystemExit):
             self.scan("--tree", "nowhere")
 
     def test_declared_paths_reach_the_tree_scan(self):
         self.commit("c.txt", "/data/etc/avb/x\n", "add c")
         (self.dir / "paths").write_text("/data/etc/\n")
-        status, out = self.scan("--tree", "HEAD", "--product-paths", str(self.dir / "paths"))
+        status, out = self.scan("--tree", "HEAD", "--assets", str(self.assets),
+                                "--product-paths", str(self.dir / "paths"))
         self.assertEqual(status, 0)
 
 

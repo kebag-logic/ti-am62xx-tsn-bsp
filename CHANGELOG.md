@@ -6,7 +6,8 @@ Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both
 
 ### Privacy scan
 
-- `tools/check_privacy.py --tree REV` reads every line of every tracked text file at a commit, and each link's target. It counts the binary files it leaves out ([the privacy scan](docs/developer/ci.md#the-privacy-scan)).
+- `tools/check_privacy.py --tree REV` reads every path at a commit, every line of every file and each link's target ([the privacy scan](docs/developer/ci.md#the-privacy-scan)).
+- Both scans read a binary file's readable text: ASCII, UTF-16, and a gzip file inflated. The tree scan holds each binary file and submodule to `tools/privacy-assets`, a reviewed list.
 - The board's own `/data` folders are declared in `tools/privacy-product-paths`, beside the scanner. The same folders on another disk are now a finding, as any scratch path.
 - A declared folder excuses a path only while the path stays inside it: one with a `.` or `..` part is a finding. A declaration must be under `/data/`.
 - A listed word is found inside a longer name, such as a host's DNS name.

@@ -4,14 +4,17 @@
 
 Usage: tools/check_privacy.py --commits BASE..HEAD  each commit's added lines, message,
                                                     author and committer (git in this folder)
-       tools/check_privacy.py --tree REV            every path and every line of every tracked text
-                                                    file at REV, and each link's target
+       tools/check_privacy.py --tree REV            every path at REV, every line of every tracked
+                                                    file, each link's target, the readable text of
+                                                    each binary file, and each binary file and
+                                                    submodule against tools/privacy-assets
        tools/check_privacy.py --event FILE          a pull request's title, body and branch
                                                     (GitHub event JSON)
        tools/check_privacy.py --hash WORD [--kind word|exact|prefix|phrase]
                                                     the line that lists WORD, without WORD
        --words FILE                                 another word list
        --product-paths FILE                         another list of the board's own folders
+       --assets FILE                                another list of reviewed binary files and submodules
 
 Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the
 clock identities and IPv6 addresses made from them, USB serial paths and labelled serial
@@ -34,11 +37,19 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 WORDS = ROOT / "tools" / "privacy-words.sha256"
 # beside the scanner, so a copy of both, as CI takes them from the base, still finds it
 PRODUCT_PATHS = Path(__file__).resolve().with_name("privacy-product-paths")
+ASSETS = Path(__file__).resolve().with_name("privacy-assets")
+ASSET_IDS = {"binary": re.compile("[0-9a-f]{64}"), "submodule": re.compile("[0-9a-f]{40}|[0-9a-f]{64}")}
+# the readable text of a binary file: printable runs in ASCII and in UTF-16 either way round
+RUNS = ((re.compile(rb"[\t\x20-\x7e]{6,}"), "ascii"), (re.compile(rb"(?:[\t\x20-\x7e]\0){6,}"), "utf-16-le"),
+        (re.compile(rb"(?:\0[\t\x20-\x7e]){6,}"), "utf-16-be"))
+# a gzip file is read inflated, up to this size; the BSP's kernel image inflates to 40 MiB
+INFLATED_MAX = 256 << 20
 # a declaration is a folder of the board's one data partition, with no . or .. part
 PRODUCT_PATH = re.compile(r"/data(?:/(?!\.\.?/)[\w.-]+)+/")
 # the path a match starts: up to a space, a quote or what a shell or a list puts after a path
@@ -133,6 +144,25 @@ def load_product_paths(path=None):
     return tuple(folders)
 
 
+def load_assets(path=None):
+    """{(kind, id, path)} of the binary files and submodules a person has reviewed, from lines
+    "binary SHA256 PATH" and "submodule COMMIT PATH"; a line that starts with # is a comment."""
+    path = path or ASSETS
+    try:
+        text = path.read_text()
+    except OSError as error:
+        raise SystemExit(f"{path}: no list of assets: {error.strerror}")
+    assets = set()
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = tuple(line.split(" ", 2))  # the path is the rest of the line, spaces and all
+        if len(fields) != 3 or fields[0] not in ASSET_IDS or not ASSET_IDS[fields[0]].fullmatch(fields[1]):
+            raise SystemExit(f"{path}:{number}: expected binary SHA256 PATH or submodule COMMIT PATH")
+        assets.add(fields)
+    return assets
+
+
 def matchable(word, kind):
     """The text --hash lists for WORD, or an error when no line could ever match it."""
     if kind == "phrase":
@@ -176,11 +206,11 @@ def listed_word(line, listed):
     return False
 
 
-def excused(name, match, line, products, patch):
+def excused(name, match, line, products, patch, mail):
     """A match that is no finding: a public address, a scratch-shaped path the board declares,
     the tail of a longer hex identifier, or a serial label's word."""
     if name == "e-mail address":
-        return (MAIL_DOMAINS.search(match.group(1)) or MAIL_LINES.search(line)
+        return (not mail or MAIL_DOMAINS.search(match.group(1)) or MAIL_LINES.search(line)
                 or (patch and PATCH_MAIL.search(line)))
     if name == "scratch path":
         return in_product(PATH_TOKEN.match(line, match.start()).group(), products)
@@ -215,18 +245,20 @@ def other_shapes(text):
     return [name for name, pattern in SHAPES.items() if name != "scratch path" and pattern.search(text)]
 
 
-def shape(line, products=(), patch=False):
+def shape(line, products=(), patch=False, mail=True):
     """The name of the first shape the line has, or None. products are the board's declared
-    folders; patch says the line is a patch file's, where upstream's addresses are kept."""
+    folders; patch says the line is a patch file's, where upstream's addresses are kept;
+    mail=False leaves e-mail addresses out."""
     for name, pattern in SHAPES.items():
         for match in pattern.finditer(line):
-            if not excused(name, match, line, products, patch):
+            if not excused(name, match, line, products, patch, mail):
                 return name
     return None
 
 
 # One scanned line. place is all a finding prints; path, which can be the private part, only
-# decides which rules apply. kind is name, text, link (its target), message, person or event.
+# decides which rules apply. kind is name, text, link (its target), bytes (a binary file's
+# readable text), unread (a binary file that could not be read in full), message, person or event.
 Line = collections.namedtuple("Line", "place text path kind", defaults=(None, "text"))
 # One file, link or submodule of a tree or a commit, with its mode and object id.
 Entry = collections.namedtuple("Entry", "mode kind oid path")
@@ -237,11 +269,18 @@ def findings(lines, listed, products=()):
     name is read from its list and from each diff header line that names it."""
     seen = set()
     for line in lines:
-        patch = line.kind == "text" and line.path.endswith(PATCHES)
-        rule = shape(line.text, products, patch) or ("listed word" if listed_word(line.text, listed) else None)
+        rule = "binary not read in full" if line.kind == "unread" else line_rule(line, listed, products)
         if rule and (line.place, rule) not in seen:
             seen.add((line.place, rule))
             yield line.place, rule
+
+
+def line_rule(line, listed, products):
+    """The first rule the line breaks, or None. A binary file's text is not searched for
+    e-mail addresses: compiled upstream code carries its authors'."""
+    patch = line.kind == "text" and line.path.endswith(PATCHES)
+    found = shape(line.text, products, patch, mail=line.kind != "bytes")
+    return found or ("listed word" if listed_word(line.text, listed) else None)
 
 
 # NUL starts each record of the log: no message or file line can
@@ -257,7 +296,7 @@ def commit_lines(revisions):
     public branch shows each commit. A merge shows what it adds to git's own merge of its
     parents. A commit's path N is the Nth file of its diff.
 
-    Binary files are not read: their bytes match shapes by chance."""
+    A file git shows as binary is read for its readable text (byte_lines)."""
     changed = changed_files(revisions)
     run = subprocess.run(["git", "log", "-p", "--unified=0", *LOG_DIFF, f"--format={LOG_FORMAT}", revisions],
                          capture_output=True, text=True, errors="replace")
@@ -287,6 +326,8 @@ def commit_lines(revisions):
             section, number = "hunk", int(re.search(r"\+(\d+)", line).group(1)) - 1
         elif section == "header":  # the file's mode, quoted name or merge conflict
             yield Line(f"{commit[:12]} path {files}", line, entry.path, "name")
+            if line.startswith("Binary files ") and entry.kind == "blob" and entry.oid.strip("0"):
+                yield from byte_lines(f"{commit[:12]} path {files}", entry.path, next(blob_data([entry.oid])))
         elif section == "hunk" and line.startswith("+"):
             number += 1
             yield Line(f"{commit[:12]} path {files}:{number}", line[1:], entry.path, content_kind(entry))
@@ -347,21 +388,83 @@ def blob_data(oids):
         offset = header_end + 2 + size  # the content, then a newline
 
 
-def tree_lines(revision, binary):
-    """Every path, and every line of every tracked file, at the revision; path N is the Nth
-    entry of git ls-tree -r. A link's line is its target, which a clone writes as it is. A blob with a NUL byte is binary: its path goes to
-    binary, its bytes are not read."""
+def tree_contents(revision):
+    """The numbered entries of the tree at the revision, as git ls-tree -r lists them, and
+    {object id: content} of its files and links."""
     commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}").decode().strip()
     entries = list(enumerate(tree_entries(commit), 1))
+    oids = sorted({entry.oid for _, entry in entries if entry.kind == "blob"})
+    return entries, dict(zip(oids, blob_data(oids)))
+
+
+def is_binary(data):
+    return b"\0" in data
+
+
+def tree_lines(entries, blobs):
+    """Every path, every line of every file, and the readable text of every binary file. A
+    link's line is its target, which a clone writes as it is."""
     for number, entry in entries:
         yield Line(f"path {number}", entry.path, entry.path, "name")
-    blobs = [(number, entry) for number, entry in entries if entry.kind == "blob"]
-    for (number, entry), data in zip(blobs, blob_data([entry.oid for _, entry in blobs])):
-        if b"\0" in data:
-            binary.append(entry.path)
+    for number, entry in entries:
+        if entry.kind != "blob":
+            continue
+        data = blobs[entry.oid]
+        if is_binary(data):
+            yield from byte_lines(f"path {number}", entry.path, data)
             continue
         for line_number, line in enumerate(data.decode(errors="replace").splitlines(), 1):
             yield Line(f"path {number}:{line_number}", line, entry.path, content_kind(entry))
+
+
+def asset_findings(entries, blobs, assets):
+    """(place, rule) for each binary file and submodule the asset list does not name with its
+    content or commit: what no rule can read, a person has to."""
+    for number, entry in entries:
+        if entry.kind == "commit" and ("submodule", entry.oid, entry.path) not in assets:
+            yield f"path {number}", "unlisted submodule"
+        elif entry.kind == "blob" and is_binary(blobs[entry.oid]):
+            if ("binary", hashlib.sha256(blobs[entry.oid]).hexdigest(), entry.path) not in assets:
+                yield f"path {number}", "unlisted binary"
+
+
+def byte_lines(place, path, data):
+    """The readable text of a binary file, each run a line of the place's bytes."""
+    text = readable(data)
+    if text is None:
+        yield Line(place, "", path, "unread")
+        return
+    for run in text:
+        yield Line(f"{place} bytes", run, path, "bytes")
+
+
+def readable(data):
+    """Printable runs of 6 characters or more, in ASCII and UTF-16. A gzip file's are those of
+    what it inflates to: its own bytes hold no text, only runs that match words by chance.
+    None when a gzip file does not inflate in full."""
+    if data.startswith(b"\x1f\x8b"):
+        data = inflated(data)
+        if data is None:
+            return None
+    return [match.group().decode(codec) for pattern, codec in RUNS for match in pattern.finditer(data)]
+
+
+def inflated(data):
+    """What a gzip file inflates to, member after member, or None when it is damaged or inflates
+    past INFLATED_MAX: what it holds is then unread."""
+    out, size = [], 0
+    while data:
+        inflater = zlib.decompressobj(wbits=31)
+        try:
+            chunk = inflater.decompress(data, INFLATED_MAX - size + 1)
+        except zlib.error:
+            return None
+        size += len(chunk)
+        if size > INFLATED_MAX or not inflater.eof:
+            return None
+        out.append(chunk)
+        data = inflater.unused_data.rstrip(b"\0")  # some tools pad a gzip file with NULs
+    return b"".join(out)
 
 
 def event_lines(path):
@@ -382,21 +485,26 @@ def main(argv=None):
     parser.add_argument("--kind", choices=KINDS, default="word")
     parser.add_argument("--words", type=Path, metavar="FILE")
     parser.add_argument("--product-paths", type=Path, metavar="FILE")
+    parser.add_argument("--assets", type=Path, metavar="FILE")
     args = parser.parse_args(argv)
     if args.hash:
         print(args.kind, digest(matchable(args.hash, args.kind)))
         return 0
-    binary = []
+    words, products = load_words(args.words), load_product_paths(args.product_paths)
+    note = ""
     if args.tree:
-        lines = tree_lines(args.tree, binary)
+        entries, blobs = tree_contents(args.tree)
+        found = list(findings(tree_lines(entries, blobs), words, products))
+        found += asset_findings(entries, blobs, load_assets(args.assets))
+        binaries = sum(entry.kind == "blob" and is_binary(blobs[entry.oid]) for _, entry in entries)
+        submodules = sum(entry.kind == "commit" for _, entry in entries)
+        note = f"; {binaries} binary file(s) byte-scanned, {submodules} submodule(s)"
     else:
         lines = commit_lines(args.commits) if args.commits else event_lines(args.event)
-    found = list(findings(lines, load_words(args.words), load_product_paths(args.product_paths)))
+        found = list(findings(lines, words, products))
     for place, rule in found:
         print(f"{place}: {rule}")
-    # the binary files are counted, never named: a name can be what is private
-    unread = f", {len(binary)} binary file(s) not read" if args.tree else ""
-    print(f"check_privacy: {len(found)} finding(s){unread}")
+    print(f"check_privacy: {len(found)} finding(s){note}")
     return 1 if found else 0
 
 

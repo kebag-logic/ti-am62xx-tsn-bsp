@@ -137,20 +137,30 @@ The workflow runs the scanner and the lists of the pull request's base, so a pul
 
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
 
-The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path and every line of every tracked text file at a commit, and each link's target.
+The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path at a commit: files, links and submodules.
 
-It judges a tree as a clone shows it, whatever its history.
+It reads every line of every file, each link's target and the readable text of each binary file. It judges a tree as a clone shows it, whatever its history.
 
-It counts the binary files it does not read, and never names them. Another BSP gives its own folders with `--product-paths FILE`.
+A binary file's readable text is its printable runs of six characters or more, in ASCII and UTF-16. A gzip file's are read once it is inflated.
+
+E-mail addresses are not looked for there: compiled upstream code carries its authors'. The commit scan reads the binary files a commit changes the same way.
+
+No rule reads all of a binary file or a submodule, so a person reviews each.
+
+[`tools/privacy-assets`](../../tools/privacy-assets) lists them: a binary file by its sha256, a submodule by its commit, each with its path.
+
+The tree scan finds an unlisted one, or one whose content or commit changed. CI will take the list from the base, so a change cannot approve its own asset.
+
+Another BSP gives its own folders with `--product-paths FILE`, and its own assets with `--assets FILE`.
 
 What it cannot do:
 
 - A hash hides a word from a reader, not from a guess: anyone can hash a candidate and look for it in the list.
-- It does not read binary files; their bytes match shapes by chance.
+- In a binary file it reads text, not values: a MAC address stored as six bytes is the asset review's to find.
+- The asset list records a review; it does not prove one.
 - The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run. CI does not run it yet.
 - A pull request can change `privacy.yml` itself; review must catch that.
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
 - A serial number without its label is found only as a listed word.
 - An address on a copyright line, or in a patch's header or trailers, is taken as upstream's, even a private one.
 - A `10.x` address written right after a standard's name, like a section number, is excused.
-- Keys and vendor files need a reviewed list of assets, not this scan.
