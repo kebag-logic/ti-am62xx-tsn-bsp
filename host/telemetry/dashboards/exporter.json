@@ -112,15 +112,6 @@
           },
           "expr": "milan_exporter_scrape_duration_seconds{board=~\"$board\"}",
           "legendFormat": "{{board}} build"
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "milan-prometheus"
-          },
-          "expr": "scrape_duration_seconds{job=\"milan-board\", board=~\"$board\"}",
-          "legendFormat": "{{board}} scrape"
         }
       ]
     },
@@ -747,67 +738,6 @@
             "uid": "milan-prometheus"
           },
           "expr": "milan_exporter_snapshot_age_seconds{board=~\"$board\"}",
-          "legendFormat": "{{board}}"
-        }
-      ]
-    },
-    {
-      "id": 13,
-      "type": "timeseries",
-      "title": "Series per page",
-      "description": "Samples Prometheus took from one page. The red line is the exporter's cap of 2000 lines a page.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "milan-prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 32,
-        "w": 8,
-        "h": 6
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "min": 0,
-          "custom": {
-            "thresholdsStyle": {
-              "mode": "line"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 2000
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "milan-prometheus"
-          },
-          "expr": "scrape_samples_scraped{job=\"milan-board\", board=~\"$board\"}",
           "legendFormat": "{{board}}"
         }
       ]

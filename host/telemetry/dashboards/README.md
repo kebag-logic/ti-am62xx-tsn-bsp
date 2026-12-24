@@ -41,7 +41,9 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | thresholds drawn on the panels | there is no alerting in this version |
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
 
-A panel that shows a family the board does not publish yet says "needs the next firmware" in its description. Until then it shows "No data".
+Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`.
+
+Only Prometheus knows a scrape failed, so the Overview's reporting column reads `up`. Prometheus's other scrape series are not used.
 
 ## The check
 
@@ -49,9 +51,9 @@ A panel that shows a family the board does not publish yet says "needs the next 
 
 `exporter_page.py` makes that page. It builds the exporter's test daemon, serves the fixtures of the exporter's own tests on loopback, and saves `/metrics`.
 
-A family shown before the board publishes it goes in the `PLANNED` set. Its panels must say "needs the next firmware"; a panel saying so without one fails.
+It reads every selector whole. A family must be on the page, and each label a selector matches must be one its sample lines carry, or `board`, `instance` or `job`.
 
-A planned family that the page declares fails too: the board publishes it now.
+A label in `by`, `on`, `without` or `ignoring`, or in a legend, must be one of the query's families' labels, or one `label_replace` makes. A selector with no family name fails.
 
 `host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 
@@ -65,6 +67,6 @@ There, import the file, edit it, and export it as JSON with "Export for sharing 
 
 Then set `editable` back to false and run `sh host/telemetry/check.sh`.
 
-When the board starts to publish a planned family, remove it from `PLANNED` and the note from its panels. The check fails on a note left behind.
+A panel for a family the board does not publish yet waits for the exporter change that adds it: the check fails on it until then.
 
 Impact: a renamed `uid` breaks links to it. A renamed family on the board breaks every panel that queries it, and the check names each one.
