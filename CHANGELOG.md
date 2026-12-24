@@ -46,6 +46,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `milan-mediad` logs `placement deferred N ticks` when a placement waits for a write in progress, at most every 10 s.
 - A write near the end of the playout's ring no longer clears another frame's samples.
 - The jack's playout follows the same rules, on its own.
+- A frame is now played whole or silent. A write held between two samples could leave half a frame in the playout ([#151](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/151)).
+- The first write of a frame wins. A repeated or overlapping PDU, from the same input or another on the same outputs, is not written and counts as late.
+- A stream placed back within frames it wrote ahead is silent until it passes them: at most what it may write ahead (`-e`). It overwrote them before.
+- A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
+- On the jack's playout, each input also commits on its own row.
 
 ## 4.0.4
 
