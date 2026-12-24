@@ -229,6 +229,9 @@ config() {
 		CONFIG_ARM_TI_CPUFREQ CONFIG_CPU_FREQ_GOV_PERFORMANCE CONFIG_CPU_THERMAL CONFIG_K3_THERMAL
 	config_require y 'must be =y (RAUC, watchdog, MAC fuses)' CONFIG_BLK_DEV_LOOP CONFIG_SQUASHFS_ZLIB \
 		CONFIG_K3_RTI_WATCHDOG CONFIG_DEVMEM
+	# the nft tables the image loads (validation/pb2-tsn/test-nft-kernel.py)
+	config_require y 'must be =y (the control relay, the telemetry guard)' CONFIG_NETFILTER CONFIG_NF_TABLES \
+		CONFIG_NF_TABLES_INET CONFIG_NF_TABLES_BRIDGE CONFIG_NFT_LIMIT
 	# another preemption model, power steering, or a path beside the relay's own
 	config_refuse CONFIG_PREEMPT_LAZY CONFIG_CPU_IDLE CONFIG_SUSPEND CONFIG_CPU_FREQ_GOV_ONDEMAND \
 		CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_GOV_CONSERVATIVE CONFIG_CPU_FREQ_GOV_POWERSAVE \
