@@ -206,10 +206,10 @@ at 50 ms. The host receiver signals readiness before the hog starts.
 
 ```sh
 mkdir run
-validation/usb-ncm/paced/lifecycle.sh run ncm:1:5 ncm:-1:5 rndis:1:5 rndis:-1 ecm
+validation/usb-ncm/paced/lifecycle.sh run ecm ncm:1:5 ncm:-1:5 rndis:1:5 rndis:-1
 ```
 
-A case is `function:submit_cpu:bulk_mbps`. An empty `submit_cpu` leaves the attribute alone, for a kernel without it.
+A case is `function:submit_cpu:bulk_mbps`. An empty `submit_cpu` leaves the attribute alone, for a kernel without it. Put an uncapped case first (here `ecm`): the cap's floor is judged against it.
 
 Apply the test-only `paced/dummy-hcd-late-giveback.patch` to the guest kernel as well. At the host driver rebind, `dummy_hcd` then gives the queued requests back 10 ms after the function's disconnect returned, as dwc3 does when it delays an End Transfer. Without the patch, the run says so and they come back at once.
 
@@ -218,7 +218,8 @@ Each case checks:
 - the attribute: -1 at first, a CPU out of range refused, refused while linked, writable again once unlinked, and a link after the rewrite running on the new thread;
 - `u_ether/<cpu>` at SCHED_FIFO 1 on that CPU, running under traffic, and gone with the function;
 - verified TCP both ways with small UDP beside it, steady, after five interface downs and ups, a gadget unbind and bind, a host driver unbind and bind, an unplug (the root hub unbound and bound) and a host suspend attempt;
-- with a `bulk_mbps`, one transfer alone each way at 70 to 100 % of the cap: headers take about 5 %, and a late refill gets no credit.
+- without a `bulk_mbps`, one transfer alone each way uncapped, the reference for the cases after it;
+- with a `bulk_mbps`, one transfer alone each way at most at the cap, and at least 70 % of it when an uncapped case in this boot ran at twice the cap or more: headers take about 5 %, and a late refill gets no credit. A slower VM, as on a loaded host, gets "floor not judged" and its rate.
 
 After the last case, dmesg must hold no BUG, WARNING, lockdep or KASAN report, and kmemleak no object allocated through the gadget's network. The results are in `run/result.txt`; the exit status is 0 only when every check passed.
 

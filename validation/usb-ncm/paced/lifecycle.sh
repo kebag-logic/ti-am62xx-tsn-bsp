@@ -9,7 +9,9 @@
 # Usage: lifecycle.sh <output directory> <case>...
 # A case is function[:submit_cpu[:bulk_mbps]], for example ncm:1:5 rndis:-1
 # ecm. An empty submit_cpu leaves the attribute alone (a kernel without
-# it); a bulk_mbps adds one transfer alone each way at that cap.
+# it); a bulk_mbps adds one transfer alone each way at that cap. A case
+# without one measures one alone each way uncapped: put one first, so that
+# the cap's floor is judged against this boot's VM.
 #
 # Each case: steady traffic, the cap, five interface downs and ups under
 # traffic, a gadget unbind and bind, a host driver unbind and bind, an
@@ -125,25 +127,46 @@ traffic() { # <label> <bytes>
 	fi
 }
 
+# One TCP transfer alone one way: g gadget to host, h host to gadget. Prints
+# its goodput in Mbit/s, -1 if it failed.
+one_way() { # <g|h> <bytes> <label>
+	if [ "$1" = g ]; then run= to=10.9.0.2; else run="ip netns exec h" to=10.9.0.1; fi
+	$run python3 "$tool" client --connect $to --port 15001 --mode U --bytes "$2" \
+		--timeout 120 > "$out/$3-$1.json" 2>&1
+	cat "$out/$3-$1.json" >> "$log"
+	python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["mbps"] if d["ok"] else -1)' \
+		"$out/$3-$1.json" 2> /dev/null || echo -1
+}
+
+# An uncapped link's rate alone each way, the reference for the cap's floor
+# in the cases after it in this boot: a loaded host slows the VM below any
+# cap, and the floor would then blame the gate.
+uncapped_g= uncapped_h=
+uncapped() {
+	uncapped_g=$(one_way g 20000000 uncapped)
+	uncapped_h=$(one_way h 20000000 uncapped)
+	say "  --    uncapped alone: gadget to host $uncapped_g Mbit/s, host to gadget $uncapped_h Mbit/s"
+}
+
 # One TCP transfer alone each way, about 8 s at the cap: its goodput at most
 # the cap, and at least 70 % of it. The headers take about 5 %, and the gate
-# gives no credit for a refill that comes late.
+# gives no credit for a refill that comes late. The floor is judged only when
+# an uncapped link in this boot ran at twice the cap or more.
 cap() { # <mbps>
 	for side in g h; do
-		if [ $side = g ]; then
-			run= to=10.9.0.2 dir="gadget to host"
+		if [ $side = g ]; then dir="gadget to host" u=$uncapped_g; else dir="host to gadget" u=$uncapped_h; fi
+		r=$(one_way $side $(($1 * 1000000)) cap)
+		if awk -v r="$r" -v c="$1" 'BEGIN { exit !(r >= 0 && r <= c) }'; then
+			say "  ok    cap $dir: $r Mbit/s at bulk_mbps $1, at most the cap"
 		else
-			run="ip netns exec h" to=10.9.0.1 dir="host to gadget"
+			fail "cap $dir: $r Mbit/s at bulk_mbps $1, want at most $1"
 		fi
-		$run python3 "$tool" client --connect $to --port 15001 --mode U --bytes $(($1 * 1000000)) \
-			--timeout 60 > "$out/cap-$side.json" 2>&1
-		cat "$out/cap-$side.json" >> "$log"
-		r=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["mbps"] if d["ok"] else -1)' \
-			"$out/cap-$side.json" 2> /dev/null || echo -1)
-		if awk -v r="$r" -v c="$1" 'BEGIN { exit !(r <= c && r >= 0.7 * c) }'; then
-			say "  ok    cap $dir: $r Mbit/s at bulk_mbps $1"
+		if [ -z "$u" ] || awk -v u="$u" -v c="$1" 'BEGIN { exit !(u < 2 * c) }'; then
+			say "  --    cap $dir: floor not judged, uncapped ${u:-not measured in this boot} Mbit/s"
+		elif awk -v r="$r" -v c="$1" 'BEGIN { exit !(r >= 0.7 * c) }'; then
+			say "  ok    cap $dir: $r Mbit/s, at least 70 % (uncapped $u Mbit/s)"
 		else
-			fail "cap $dir: $r Mbit/s at bulk_mbps $1, want 70 to 100 %"
+			fail "cap $dir: $r Mbit/s at bulk_mbps $1 with $u Mbit/s uncapped, want at least 70 %"
 		fi
 	done
 }
@@ -283,7 +306,7 @@ one_case() { # <function> [<submit_cpu>] [<bulk_mbps>]
 		if [ "$n" -ge 100 ]; then say "  ok    u_ether/$cpu ran $n times under traffic"; else
 			fail "u_ether/$cpu ran $n times under traffic, want 100 or more"; fi
 	fi
-	[ -n "$mbps" ] && cap "$mbps"
+	if [ -n "$mbps" ]; then cap "$mbps"; else uncapped; fi
 
 	# the gadget's interface down and up five times under traffic
 	background 30 D
