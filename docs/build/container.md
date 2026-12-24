@@ -77,6 +77,8 @@ Two runs on one build give the same receipt. Two builds of one commit differ in 
 
 Attach the published receipt, `images/upload-X.Y.Z/receipt-X.Y.Z.json`, beside the images. `images/receipt-X.Y.Z.json` names the host's folders: it stays on the build host.
 
+The published receipt gives each tool as its name and version only. A version line that holds any other path stops it ([the upload](../integrator/image-build.md#no-dashboard-stack-in-an-image)).
+
 When two builds' images disagree, compare their receipts first: `host`, `inputs` and `tools` show what changed.
 
 ## Proved

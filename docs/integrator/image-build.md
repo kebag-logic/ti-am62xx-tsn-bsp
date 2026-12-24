@@ -20,11 +20,20 @@ Release builds run the top-level `Makefile`'s steps; `make help` lists them. [Re
 
 Grafana, Prometheus and nginx never enter an image. Grafana's AGPL-3.0 would oblige us to deliver its source with every image, bundle and release asset.
 
+**What the guard guarantees.** A release built from a reviewed tag holds no developer, tracer or host-only package, and no file the build cannot account for.
+
+That covers an accidental inclusion: a package selected by mistake, a host kit file copied into an overlay, a leftover file, a private path in the published receipt.
+
+**What it does not.** It does not stop a container built on purpose to hide bytes from a reader. Only someone with commit access can add one.
+
+Review of every change, and a release that rebuilds byte for byte from its tag, catch that case. The byte checks below fail closed only on the cases they know.
+
 The check that decides runs on the bytes that ship. Every producer ends with [`final-check.sh`](../../tools/final-check.sh) on the file it wrote, and the receipt checks every asset again:
 
 ```text
  make rootfs      resolved .config ---------------------- config   stops the build early
  Buildroot        target tree, last post-build hook ----- tree     stops the build early
+ make release     .config, file list, rootfs.tar.gz ----- packages stops the release before the bundle
  bundle, bootbundle, MYIR bundle   the signed .raucb ---- final  \
  abcard, spare cards, make sd, sd-sk   the card image --- final   >  a file that fails is removed
  make sd, sd-sk   each card's .img.xz ------------------- final  /
@@ -40,7 +49,7 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 | a FAT file system | every name, every file | `mdir`, `mcopy` |
 | an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
 | a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
-| tar, zip | every member; after a tar's end, zeros only; before a zip's first member, and each zip comment, read as a file | Python |
+| tar, zip | every member; after a tar's end, zeros only; a zip member decoded from its own data, to its end; before a zip's first member, and each zip comment, read as a file | Python |
 | gzip, xz, lzma, bzip2, zstd | every stream or frame, decoded, to the file's last byte | Python, `zstd` |
 | a format of none of these signatures | its bytes, for each program's build strings | Python |
 
@@ -49,6 +58,12 @@ Every name is checked, in any case. Files of 256 kB or more are searched for bui
 A container's raw bytes are searched too, from 256 kB. That covers data before, between or after its members.
 
 Every byte of a zip after its prefix must be a record's: a member's header, data and descriptor, the directory, the end records. Any other byte is a finding.
+
+A member's data is decoded from the span its directory gives it. Its stream must end at that span's last byte, with the member's size and CRC.
+
+Readers stop at a deflate stream's end, or at a stored member's size. Bytes after that point are read by no one, so they are a finding.
+
+An extra field must be a kind writers add: zip64, NTFS or Unix times, Unix ids, a Unicode name or comment, the jar marker. Each is 64 bytes at most.
 
 **Fail closed.** Each of these is a finding, with its path:
 
@@ -59,6 +74,9 @@ Every byte of a zip after its prefix must be a record's: a member's header, data
 - an lzma stream with settings the reader cannot decode, or a dictionary over 1.6 GiB;
 - a sparse tar member whose map goes past the member's size;
 - bytes of a zip that no record holds: between its members, before its directory, or after its end record;
+- a zip member whose stream ends before its data does, or is cut, or gives another size or CRC;
+- a zip folder entry that holds data, an encrypted member, a method other than stored, deflate or bzip2;
+- a zip extra field of another kind, over 64 bytes, or cut short;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
 
 A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
@@ -89,7 +107,9 @@ The build receipt names the host's folders, so it never ships. The published rec
 
 Every digest must be a sha256. The container is `null` or a `localhost/bsp-build:` tag of 12 hex digits. Tools and programs are only those the receipt records.
 
-Free text is one line with no folder. A tool that prints its own path publishes its name: `/usr/bin/gcc 14` becomes `gcc 14`.
+Free text is one line with no folder. A tool publishes its name and version only: `/usr/bin/gcc 14` becomes `gcc 14`.
+
+Any other path in a tool's version line stops the receipt: an option joined to it (`-I/srv/x`), a relative path, a home (`~user`). A date such as `2023/03/25` is no path.
 
 A release's loaders are exactly both boards' pin lists: none missing, none added, no other digest.
 
@@ -120,6 +140,32 @@ Add it to the download table in [Start here](../start-here.md) too.
 The telemetry kit for the USB host holds our own `prometheus.yml` and `grafana.ini`. It is never a release asset: if that changes, this check must not be weakened for the board's files.
 
 See [Versioning](../versioning.md) and [Buildroot external tree](../build/buildroot.md).
+
+## The package check
+
+`make release` runs [`release_packages.py`](../../tools/release_packages.py) after the root file system step. It reads what Buildroot recorded, not the bytes.
+
+```text
+ tools/release-packages.txt  forbid NAME, made GLOB WHO, host DIR
+        |
+ BR_OUT/.config ------------------- a forbidden package selected? -------------------\
+ BR_OUT/build/packages-file-list.txt  each file's package                              \
+ BR2_ROOTFS_OVERLAY folders --------- each overlay file                                 > refused, naming each file
+ BR_OUT/images/rootfs.tar.gz ------- each file and link: a package's, an overlay's,    /
+                                     or a made line's; no host kit file's bytes ------/
+```
+
+The list forbids the dashboard stack, the developer tracers and the host kit. A package it does not name is allowed, so a new package needs no edit.
+
+Every file and link of the tar must be a package's, an overlay's or a `made` line's. Folders, device nodes and fifos hold no bytes and are skipped.
+
+A file a forbidden package owns is refused whatever the configuration says. So is any file with the bytes of a tracked file under `host/`.
+
+**To modify it.** A post-build hook that writes a new file needs a `made` line naming the hook. Otherwise the next release stops on that file.
+
+A new developer-only package needs a `forbid` line. Run `make release` once on a full build: the check lists every file it refuses.
+
+**Impact.** It reads the tar once and hashes only files the size of a host kit file. It adds a few seconds to a release.
 
 ## Packages this tree adds
 
