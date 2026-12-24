@@ -260,7 +260,7 @@ class GoToolchainTest(unittest.TestCase):
                             if call.split()[0].endswith('/go') and not call.endswith(' env GOVERSION')]
                 self.assertTrue(go_calls)
                 # the pinned compiler, no switch, no saved settings, only the check's own flags and targets
-                clean = (re.escape(f' compiler={self.root()} GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=readonly ')
+                clean = (re.escape(f' compiler={self.root()} GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=vendor ')
                          + r'GOOS=(darwin|windows)? CGO_CFLAGS= ')
                 for call in go_calls:
                     self.assertRegex(call, clean)

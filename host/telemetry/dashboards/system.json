@@ -1,0 +1,727 @@
+{
+  "uid": "milan-system",
+  "title": "2. System",
+  "description": "The board's CPUs, loops, memory, heat, clock, interrupts, SD card and boot.",
+  "tags": [
+    "milan-board"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Dashboards",
+      "tags": [
+        "milan-board"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "milan-prometheus"
+        },
+        "query": {
+          "query": "label_values(milan_exporter_build_info, board)",
+          "refId": "board"
+        },
+        "definition": "label_values(milan_exporter_build_info, board)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "CPU 0 by mode, $board",
+      "description": "CPU 0's busy time by mode, stacked, one panel per board: the stack is one CPU. It runs the system, the logins, best-effort network work and the exporter. The orange line is 70 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "fillOpacity": 60,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"0\", mode!~\"idle|iowait\", board=~\"$board\"})",
+          "legendFormat": "{{mode}}"
+        }
+      ],
+      "repeat": "board",
+      "repeatDirection": "v"
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "CPU 1 by mode, $board",
+      "description": "CPU 1's busy time by mode, stacked, one panel per board: the stack is one CPU. It runs the USB playout and the USB controller's interrupt threads. The orange line is 70 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "fillOpacity": 60,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board, mode) (rate(board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"1\", mode!~\"idle|iowait\", board=~\"$board\"})",
+          "legendFormat": "{{mode}}"
+        }
+      ],
+      "repeat": "board",
+      "repeatDirection": "v"
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Loop preemptions per second",
+      "description": "How often a loop thread was switched out against its will. No limit: a trend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_loop_preemptions_total{board=~\"$board\"}[$__rate_interval]) and board_loop_preemptions_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{loop}} preempted"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Thread CPU, top 10",
+      "description": "The ten busiest threads of the Milan daemons and flexptpd, as a share of one CPU. No limit: a trend; CPU by mode draws the CPUs' guide.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "topk(10, (rate(board_thread_cpu_seconds_total{board=~\"$board\"}[$__rate_interval]) and board_thread_cpu_seconds_total{board=~\"$board\"}))",
+          "legendFormat": "{{board}} {{process}} {{thread}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Memory",
+      "description": "available is what new work can take without swapping out the page cache. No limit: a trend; available falling for good is a leak.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_memory_bytes{kind=~\"available|free|cached\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Memory per cgroup",
+      "description": "The memory each cgroup of avb-cgroup.sh holds. telemetry exists only while the exporter runs. No limit: the exporter's own caps are on the Exporter dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_cgroup_memory_bytes{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{group}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Temperatures",
+      "description": "Each thermal zone. Orange is the passive trip, 95 C, where the clock is lowered; red the critical trip, 105 C, where the board shuts down.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 24,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 95
+              },
+              {
+                "color": "red",
+                "value": 105
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_temperature_celsius{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{type}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "CPU clock",
+      "description": "The cores run at the fixed PB2_CPU_KHZ speed, 1.25 GHz by default. A max under it means the thermal trip throttles them. No limit: the speed is a setting.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "hertz",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_cpu_frequency_hertz{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "state-timeline",
+      "title": "Throttle state",
+      "description": "Each cooling device's state. Above 0, the clock is lowered.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_cpu_throttle_state{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{type}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Interrupts per second",
+      "description": "Interrupts of the Ethernet switch (cpsw), the USB controller and the SD card (mmc), all CPUs. No limit: a trend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board, class) (rate(board_irq_total{board=~\"$board\"}[$__rate_interval]) and board_irq_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{class}}"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "SD card writes",
+      "description": "Bytes written to the SD card. Logs go to RAM, so in service this stays near zero: a steady rate wears the card. No limit: any steady rate is one to look at.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_disk_written_bytes_total{board=~\"$board\"}[$__rate_interval]) and board_disk_written_bytes_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{device}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "bargauge",
+      "title": "Free space",
+      "description": "The free share of the root and data file systems. Red under 10 %, orange under 20 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.1
+              },
+              {
+                "color": "green",
+                "value": 0.2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_filesystem_avail_bytes{board=~\"$board\"} / board_filesystem_size_bytes{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{mount}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "bargauge",
+      "title": "Boot stages",
+      "description": "How long each init script took at the last boot. Recorded with the diagnostics switch on only. No limit: a stage's time depends on its script.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "board_boot_stage_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stage}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    }
+  ]
+}

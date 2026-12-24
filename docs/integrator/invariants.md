@@ -18,7 +18,7 @@ The table names the enforcing file and the check.
 | CBS on class A only | [`AVB_SHAPER=cbs`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L40), [`AVB_CLASS_B_MBIT=0`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L60), [CBS offload patch](../../res/tdm8-pb2/ethcap-patches/0011-am65-cpsw-cbs-offload.patch) | [`avb-shaper.sh verify`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L565), [`check-shaper.sh`](../../validation/pb2-tsn/check-shaper.sh) |
 | PAUSE and EEE off | [`eee-broken-*`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L307) in the device tree, [`avb-link.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-link.sh), [`avb-pause`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/if-pre-up.d/avb-pause) | [`check-ethcap-dtb.sh`](../../res/tdm8-pb2/check-ethcap-dtb.sh), `avb-link.sh check`, [Link policy](../link-policy.md) |
 | USB entity visible without an Ethernet link | [`usb_control.c`](../../milan-linux/src/usb_control.c) gives the entity a usb0 socket | [USB entity visibility](../usb-entity-visibility.md) tests |
-| usb0 at most 50 Mbit/s each way | [NCM patch `0004`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) caps `bulk_mbps` at 50, [`0005`](../../res/tdm8-pb2/ncm-patches/0005-usb-gadget-f_rndis-pace-bulk-requests.patch) for RNDIS; [`TDM8_NCM_BULK_MBPS=50`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L17) | read back by [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L582) |
+| usb0 at most 50 Mbit/s each way | [NCM patch `0004`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) caps `bulk_mbps` at 50, [`0005`](../../res/tdm8-pb2/ncm-patches/0005-usb-gadget-f_rndis-pace-bulk-requests.patch) for RNDIS; [`TDM8_NCM_BULK_MBPS=50`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L17) | read back by [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L586) |
 | Entity visible in under 20 s | early start by [`S07avb-early`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S07avb-early); ADP at link-up after the 0 to 4 s LINK_UP draw, then every 5 to 9 s (Milan v1.2 5.6.3.5.3, Table 5.50); at a start with the link up, a service restart too, after the 0 to 2 s startup draw (5.6.3.5.2) | measured, see the [release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest); the ADP timing by `make -C milan-linux check-adp-link-return` |
 | Diagnostics off by default | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag): a missing file means off | [Runtime diagnostics](../runtime-diagnostics.md) |
 
@@ -56,15 +56,15 @@ A refused admission never leaves the port open. `PENDING` is not a failed check:
 
 | CPU | Work | Source |
 |---|---|---|
-| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L175) |
-| 1 | playout to the gadget, USB capture, USB controller interrupt | [`AVB_PLAYOUT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L185) |
-| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L184) |
-| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L183) |
+| 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, interrupts, usb0 receive | [CPU placement comment](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L176) |
+| 1 | playout to the gadget, USB capture, USB controller interrupt, `u_ether/1` queueing usb0's bulk requests | [`AVB_PLAYOUT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L186), [`TDM8_NCM_SUBMIT_CPU=1`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L26) |
+| 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L186) |
+| 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L185) |
 
 ```mermaid
 flowchart LR
     SoC[AM62x, four A53 cores] --> C0[CPU 0: control, clock, NAPI, interrupts, usb0 receive; waits when idle]
-    SoC --> C1[CPU 1: playout, USB capture, USB interrupt; polls]
+    SoC --> C1[CPU 1: playout, USB capture, USB interrupt, usb0's submit thread; polls]
     SoC --> C2[CPU 2: listener loop; polls]
     SoC --> C3[CPU 3: talker loop; polls]
 ```

@@ -119,7 +119,7 @@ static struct {
 	.listener = true,
 	.crf = true,
 	.crf_out = true,
-	.in_flight_ns = 1000000,
+	.in_flight_ns = 500000,
 	.queue_ns = 500000,
 	.jack_port = -1,
 	.jack_queue_ns = 4000000,
@@ -280,7 +280,7 @@ static void usage(FILE *to)
 		"              (talker,listener,crf,crfout)\n"
 		"  -t LIST     channels of each AAF output, in order (-c: one output)\n"
 		"  -l LIST     channels of each AAF input, in order (-c: one input)\n"
-		"  -R NS       the USB IN requests already filled, for the playout (1000000: 8 x 125 us)\n"
+		"  -R NS       the USB IN requests already filled, for the playout (500000: 4 x 125 us)\n"
 		"  -Q NS       frames the playout keeps queued beyond them (500000)\n"
 		"  -J NS       no input writes a frame the playout takes within this (default one frame,\n"
 		"              20833: a frame that lands before its presentation time is played)\n"
@@ -513,6 +513,18 @@ static void loop_report(void)
 		    n.delay, (unsigned long long)n.level, (unsigned long long)n.level_min,
 		    (unsigned long long)n.silence, (unsigned long long)n.dropped);
 	}
+}
+
+// AVB_LOOP_STATS=1 with the loops, every 10 s: a playout's copy out of its ring (loop_prof.h prof_copy), if it has
+// the counts
+static void copy_report(const char *name, const struct playout *p)
+{
+	struct prof_copy *c = prof_copy_of(p);
+	if (c == NULL)
+		return;
+	char line[PROF_SAY];
+	prof_copy_say(c, name, line, sizeof line);
+	say(LOG_INFO, "%s", line);
 }
 
 // Emitted by the housekeeping thread on SIGUSR1 and at shutdown. A sampler
@@ -1398,6 +1410,10 @@ static int run(int argc, char **argv)
 		    LOOPBACK_DELAY_FRAMES);
 	}
 	if (opt.listener && (jack_snk != NULL || jc.snk.want)) {
+		// AVB_LOOP_STATS=1 with the loops: the playout's copy out of its ring (loop_prof.h prof_copy)
+		if (loops && prof_stats_requested()) {
+			(void)prof_copy_attach(&jack);
+		}
 		rc = playout_start(&jack, &jcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "the jack's playout: %s; running without the jack", strerror(rc));
@@ -1451,6 +1467,9 @@ static int run(int argc, char **argv)
 	}
 
 	if (opt.listener) {
+		if (loops && prof_stats_requested()) {
+			(void)prof_copy_attach(&po);
+		}
 		rc = playout_start(&po, &pcfg);
 		if (rc == 0) {
 			rc = listener_start(&ls, &lcfg);
@@ -1633,6 +1652,8 @@ static int run(int argc, char **argv)
 		}
 		if (tick % 100u == 99u) {
 			loop_report();
+			copy_report("playout", &po);
+			copy_report("jack", &jack);
 		}
 		// the codec, each direction tried again until it is attached (jack_retry.h)
 		if (jc.snk.want) {

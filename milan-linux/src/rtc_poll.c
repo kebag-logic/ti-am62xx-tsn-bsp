@@ -5,12 +5,14 @@
 
 #define _GNU_SOURCE
 #include "rtc_poll.h"
+#include "crc32.h"
 #include "loop.h"
 #include "xsk.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/ethtool.h>
 #include <linux/genetlink.h>
 #include <linux/io_uring.h>
@@ -24,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <syslog.h>
@@ -945,14 +948,14 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 	S.cfg.ifname = NULL;
 }
 
-static void prof_log(unsigned i);
+static void prof_log(unsigned i, bool stop);
 
 void rtc_poll_stop(void)
 {
 	if (S.on && S.sockets) {
 		// the slow passes since the last 10 s line
-		prof_log(0);
-		prof_log(1);
+		prof_log(0, true);
+		prof_log(1, true);
 	}
 	prof_file_close(&S.slow);
 	xsk_set_polled(false);
@@ -1249,9 +1252,122 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
+// with the loops' stats: this run's id, "<boot id>/<64 random bits>", on its settings line and each bank's line in
+// PROF_FILE, so that no bank or window of another run, or of another boot, passes for this one's (#179 R3); "" if
+// either cannot be read, said once, and the reader then refuses the run
+static const char *run_id(void)
+{
+	static char id[64];
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		char boot[40] = "";
+		uint64_t r = 0;
+		FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+		bool ok = f != NULL && fgets(boot, sizeof boot, f) != NULL && strlen(boot) == 37u && boot[36] == '\n';
+		if (f != NULL) {
+			fclose(f);
+		}
+		ok = ok && getrandom(&r, sizeof r, 0) == (ssize_t)sizeof r;
+		if (ok) {
+			boot[36] = '\0';
+			snprintf(id, sizeof id, "%s/%016" PRIx64, boot, r);
+		} else {
+			say(LOG_WARNING, "%s: no run id (boot id or random bits not read): its windows cannot be measured",
+			    S.slow.path);
+		}
+	}
+	return id;
+}
+
+// a loop's settings line to syslog, and to PROF_FILE whole; with its stats, the run's id after it there
+static void settings_write(const struct loop *l)
+{
+	char b[PROF_SAY], f[PROF_SAY + 128u];
+	prof_settings(&l->prof, l->name, b, sizeof b);
+	say(LOG_INFO, "%s", b);
+	size_t n = prof_settings(&l->prof, l->name, f, sizeof f);
+	if (prof_stats_of(&l->prof) != NULL && n < sizeof f) {
+		snprintf(f + n, sizeof f - n, "; run %s", run_id());
+	}
+	(void)prof_file_line(&S.slow, f);
+}
+
+// a bank's line as prof_bank_line writes it, then the run's id, the count of its bins over all three sets (the
+// total's, the ring's, the ring's over 30 us), and the CRC-32 of the line up to there, into line[BANK_LINE]: a bank
+// edited, cut, or taken from another run does not check (#179 R3)
+#define BANK_LINE (PROF_STATS_LINE + 128u)      // with room for those after the longest line
+static size_t bank_signed(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	size_t n = prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE);
+	uint64_t bins = 0;
+	for (unsigned s = 0; s < PROF_BIN_SETS; ++s) {
+		for (unsigned k = 0; k < PROF_BINS; ++k) {
+			bins += b->bins[s][k];
+		}
+	}
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; run %s; bins %" PRIu64, run_id(), bins);
+	uint32_t c = crc32((const uint8_t *)line, n);
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; crc32 %08" PRIx32, c);
+	return n;
+}
+
+// a bank's line to PROF_FILE whole, true if it is; if it cannot be, said here with its number, since the window is
+// then lost and a later line clears the file's error
+static bool bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	if (prof_file_text(&S.slow, line, bank_signed(l, st, b, line))) {
+		return true;
+	}
+	say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq, S.slow.path,
+	    strerror(S.slow.err));
+	return false;
+}
+
+// with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
+// requested (loop_prof.h struct prof_stats). At stop, the bank that this request closes too, once the loop has handed
+// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said. Once that
+// last bank is in the file, the run's end line follows it, "<loop> 10 s end: #N to pass P", N and P that bank's: a
+// copy of the file without it is not a whole run
+static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
+{
+	static struct prof_bank b;
+	static char line[BANK_LINE];
+	if (prof_bank_take(st, &b)) {
+		bank_write(l, st, &b, line);
+	}
+	uint64_t want = prof_bank_request(st);
+	if (!stop) {
+		return;
+	}
+	for (unsigned w = 0;; ++w) {
+		while (prof_bank_take(st, &b)) {
+			bool written = bank_write(l, st, &b, line);
+			if (b.seq >= want) {
+				snprintf(line, sizeof line, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64, l->name, b.seq,
+					 b.pass_end);
+				if (written && !prof_file_line(&S.slow, line)) {
+					say(LOG_WARNING, "%s: not written to %s (%s): the run reads as cut short", line,
+					    S.slow.path, strerror(S.slow.err));
+				}
+				return;
+			}
+		}
+		if (w == 20u) {
+			break;
+		}
+		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+	}
+	snprintf(line, sizeof line, "%s 10 s #%" PRIu64 ": the window at stop not handed over (no pass in 20 ms): it is lost",
+		 l->name, want);
+	say(LOG_WARNING, "%s", line);
+	(void)prof_file_line(&S.slow, line);
+}
+
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
-// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on
-static void prof_log(unsigned i)
+// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on; and with the stats, the passes in a
+// bank's line (bank_log)
+static void prof_log(unsigned i, bool stop)
 {
 	struct loop *l = S.cfg.loops[i];
 	struct loop_prof *p = &l->prof;
@@ -1265,16 +1381,35 @@ static void prof_log(unsigned i)
 		.pf_done = delta(atomic_load_explicit(&p->pf_done, memory_order_relaxed), &S.sl[i].pr.pf_done),
 		.pf_skipped = delta(atomic_load_explicit(&p->pf_skipped, memory_order_relaxed), &S.sl[i].pr.pf_skipped),
 		.syscalls = delta(atomic_load_explicit(&p->syscalls, memory_order_relaxed), &S.sl[i].pr.syscalls),
-		.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops),
 	};
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		s.over[k] = delta(atomic_load_explicit(&p->over[k], memory_order_relaxed), &S.sl[i].pr.over[k]);
 	}
+	// with stats: the bank first, so that at stop the slow passes of the last are in the stats' ring, with what each
+	// did; the loop thread empties its record's ring itself then (loop_prof.c prof_account_stats)
+	struct prof_stats *st = prof_stats_of(p);
+	if (st != NULL) {
+		bank_log(l, st, stop);
+	}
+	// the drops after the bank: at stop the loop's last pass may drop its slow record before it hands the bank over
+	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
 	char b[PROF_LINE];
-	while (prof_take(p, &r)) {
+	while (st == NULL && prof_take(p, &r)) {
 		prof_format(p, l->name, &r, b, sizeof b);
 		if (prof_file_line(&S.slow, b)) {
+			s.written++;
+		} else {
+			s.lost++;
+			s.file_err = S.slow.err;
+		}
+	}
+	struct prof_did_rec dr;
+	char db[PROF_DID_LINE + 1u];
+	while (st != NULL && prof_take_did(st, &dr)) {
+		size_t n = prof_format(p, l->name, &dr.r, db, PROF_DID_LINE);
+		n = prof_did_format(st, &dr, db, n, PROF_DID_LINE);
+		if (prof_file_text(&S.slow, db, n)) {
 			s.written++;
 		} else {
 			s.lost++;
@@ -1284,7 +1419,6 @@ static void prof_log(unsigned i)
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
-	const struct prof_stats *st = prof_stats_of(p);
 	if (st != NULL && p->pf_on) {
 		uint64_t lines, prefetches;
 		prof_cut_take(st, &S.cut_was[i], &lines, &prefetches);
@@ -1319,9 +1453,7 @@ static void tick_sockets(void)
 			prof_describe(&l->prof, l->name, b, sizeof b);
 			say(LOG_INFO, "%s", b);
 			(void)prof_file_line(&S.slow, b);
-			prof_settings(&l->prof, l->name, b, sizeof b);
-			say(LOG_INFO, "%s", b);
-			(void)prof_file_line(&S.slow, b);
+			settings_write(l);
 			S.sl[i].pr.said = true;
 		}
 	}
@@ -1353,7 +1485,7 @@ static void tick_sockets(void)
 		    "%llu preemptions; NAPI %u thread %d ran %llu times (fallback)",
 		    l->name, (unsigned long long)st.passes, st.p50_us, st.p999_us, (unsigned long long)st.max_ns,
 		    (unsigned long long)inv, S.sl[i].napi, (int)S.sl[i].napi_pid, (unsigned long long)vol);
-		prof_log(i);
+		prof_log(i, false);
 	}
 }
 
