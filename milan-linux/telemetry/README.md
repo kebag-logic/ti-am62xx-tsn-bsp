@@ -101,6 +101,10 @@ A request whole when the loop looks waits for the resume and is served, even aft
 
 Bytes after a whole request never undo it: the parse ends at the first request's end.
 
+Each turn looks at the budget first, then at every reading client, before any deadline or build. Outside a pause the look reads, so a whole request is taken however late the wake-up.
+
+A look decides by the clock after its peek or read. In a pause, what it saw whole stays so until the resume reads it.
+
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
 
 At most four connections are taken per turn, all listeners together, and the first listener changes each turn. Out of memory or files, `accept` rests 100 ms, counted in `milan_exporter_accept_pauses_total`.
