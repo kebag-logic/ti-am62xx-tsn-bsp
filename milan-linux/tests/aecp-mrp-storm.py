@@ -16,7 +16,11 @@ milan-ctrld runs with SRP on the DUT end of a veth pair. The peer, on the other 
   LeaveAll     every second an MSRP LeaveAll: the entity must declare its Domain again within JoinTime, at most
                240 ms (Milan v1.2 Table 4.3; IEEE 802.1Q-2018 10.7.11), plus T_ingress;
   Listener     a Listener Ready for each STREAM_OUTPUT in turn, added to the flood: its source must be licensed in
-               the datapath block within T_svc, 20 ms (the firmware's own service bound, FR_NFR.md 3.4.1);
+               the datapath block within T_svc, 20 ms (the firmware's own service bound, FR_NFR.md 3.4.1), from
+               the kernel's time of the first MSRPDU carrying it to milan-ctrld's of the licence it published (its
+               diagnostics' log), so neither this script's threads nor milan-dp's start are timed. That licence is
+               the first granted after the Ready; one granted before it, or withdrawn before the run ends, fails
+               (tests/licence.py);
   ACMP         after each LeaveAll a GET_TX_STATE or a GET_RX_STATE, in turn, over the five sources and sinks: each
                answered SUCCESS within its timeout, 200 ms (IEEE 1722.1-2021 Table 8-1).
 
@@ -30,6 +34,7 @@ bucket drops records, LeaveAlls among them, and the MRP checks fail whatever the
 is the order, so its load is one the bucket passes whole.
 """
 import argparse
+import errno
 import json
 import os
 import re
@@ -42,6 +47,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import licence as lic  # noqa: E402
 import peer  # noqa: E402
 import srp  # noqa: E402
 
@@ -142,7 +148,6 @@ class Bridge:
     def __init__(self, mrp, mac, rate):
         self.mrp, self.mac, self.period = mrp, mac, 1.0 / rate
         self.ready = 0                   # streams 0 .. ready - 1 declared Listener Ready
-        self.first_with = {}             # stream -> the monotonic time of the first MRPDU carrying its Ready
         self.sent = {srp.MSRP: 0, srp.MVRP: 0}
         self.leaveall = []               # (sent, answered or None)
         self.stop = False
@@ -168,11 +173,7 @@ class Bridge:
             nxt = max(nxt + self.period, now)      # late: no catch-up burst past the bucket
             with self.lock:
                 if k % 2 == 0:
-                    n = self.ready
                     self.mrp.send(srp.MSRP, self.msrpdu())
-                    t = time.monotonic()
-                    for s in range(n):
-                        self.first_with.setdefault(s, t)
                     self.sent[srp.MSRP] += 1
                 else:
                     self.mrp.send(srp.MVRP, srp.mvrpdu(srp.vector(struct.pack(">H", 2), [srp.JOIN_IN])))
@@ -209,6 +210,58 @@ def probe_acmp(wire, eid, k):
     return name, (r[0] - t) * 1e3, peer.parse_acmp(r[1][14:])["status"]
 
 
+SO_TIMESTAMPNS = getattr(socket, "SO_TIMESTAMPNS", 35)
+
+
+def realtime_offset_ns():
+    """CLOCK_REALTIME less CLOCK_MONOTONIC, from the tightest of 50 readings: a preempted one is wide."""
+    best = None
+    for _ in range(50):
+        a, r, b = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+        if best is None or b - a < best[0]:
+            best = (b - a, r - (a + b) // 2)
+    return best[1]
+
+
+class Readys:
+    """The first MSRPDU declaring each stream's Listener Ready, at the time the kernel took it onto the peer's end
+    (SO_TIMESTAMPNS on its copy of the frame sent), on CLOCK_MONOTONIC: when the Ready left for the DUT, whenever
+    the flood's thread or this one ran. The kernel copies a frame sent only to sockets of every protocol (ETH_P_ALL)."""
+
+    def __init__(self, ifname):
+        self.s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(peer.ETH_P_ALL))
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        self.s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+        self.s.bind((ifname, peer.ETH_P_ALL))
+        self.s.settimeout(0.1)
+        self.off_ns = realtime_offset_ns()
+        self.first = {}                  # stream ID -> monotonic s
+        self.stop = False
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while not self.stop:
+            try:
+                data, anc, _flags, addr = self.s.recvmsg(2048, socket.CMSG_SPACE(16))
+            except socket.timeout:
+                continue
+            except OSError as e:
+                # a socket bound to an interface is told once that it went down
+                if e.errno != errno.ENETDOWN:
+                    raise
+                continue
+            if addr[2] != socket.PACKET_OUTGOING or len(data) < 15 or data[12:14] != struct.pack(">H", srp.MSRP):
+                continue
+            ts = [d for lvl, ty, d in anc if lvl == socket.SOL_SOCKET and ty == SO_TIMESTAMPNS]
+            if not ts:
+                continue
+            sec, ns = struct.unpack("qq", ts[0][:16])
+            t = (sec * 1_000_000_000 + ns - self.off_ns) / 1e9
+            for v in srp.parse_msrp(data[14:]):
+                if v["attr"] == srp.LISTENER and v["decl"] == srp.READY:
+                    self.first.setdefault(v["stream_id"], t)
+
+
 def licensed(dp_bin, shm, n):
     return "licensed:1" in peer.milan_dp(dp_bin, shm).get(f"source{n}", "")
 
@@ -233,6 +286,7 @@ def main() -> int:
     ptp = peer.FakeFlexptpd(gptp_name, eid)  # noqa: F841 (kept alive for the run)
     wire = peer.Wire(a.peer, dut_mac)
     mrp = srp.Mrp(a.peer, dut_mac)
+    readys = Readys(a.peer)
     log_path = os.path.join(a.tmp, "ctrld-amstorm.log")
     log = open(log_path, "w")
     proc = subprocess.Popen([a.ctrld, "-i", a.dut, "-e", a.entity, "-g", gptp_name, "-d", shm,
@@ -268,7 +322,7 @@ def main() -> int:
         t_start = time.monotonic()
         for t in threads:
             t.start()
-        licence = {}
+        seen = {}                        # stream -> when milan-dp first showed its licence, or None
         acmp = []
         k = 0
         while time.monotonic() - t_start < a.seconds - 1.0:
@@ -278,18 +332,19 @@ def main() -> int:
             if k < 5 and time.monotonic() - t_start > 1.0 + 2.0 * k:
                 with br.lock:
                     br.ready = k + 1
-                until = time.monotonic() + 1.0
-                while time.monotonic() < until and not licensed(a.dp, shm, k):
+                until, seen[k] = time.monotonic() + 1.0, None
+                while time.monotonic() < until:
+                    if licensed(a.dp, shm, k):
+                        seen[k] = time.monotonic()
+                        break
                     time.sleep(0.001)
-                seen = time.monotonic()
-                first = br.first_with.get(k)
-                licence[k] = (seen - first) * 1e3 if first is not None and licensed(a.dp, shm, k) else None
                 k += 1
         threads[1].join(timeout=a.seconds + 5.0)
         br.stop = True
         threads[0].join(timeout=2.0)
         time.sleep(0.2)
     finally:
+        t_end = time.monotonic()         # every Ready still declared until now: a withdrawal after it is the stop's
         proc.send_signal(signal.SIGTERM)
         try:
             proc.wait(timeout=10)
@@ -298,15 +353,26 @@ def main() -> int:
         log.close()
         wire.stop = True
         mrp.stop = True
+        readys.stop = True
 
     recs = ctl.records
     lat = sorted(r["latency_ms"] for r in recs if "latency_ms" in r)
     retried = [r for r in recs if r["retries"]]
     missing = [r for r in recs if r["missing"]]
     q = lambda v, f: v[min(len(v) - 1, int(f * len(v)))] if v else None
+    rnd = lambda d: str({s: (round(v, 1) if v is not None else None) for s, v in d.items()})
     la = [((ans - t) * 1e3 if ans is not None else None) for t, ans in br.leaveall]
     la_ok = [x for x in la if x is not None]
     text = open(log_path).read()
+    # T_svc from the Ready on the wire to the licence that answers it in the block, both as they happened, so a
+    # late reader does not count; what milan-dp's reader saw is reported beside it
+    licence, licence_seen, why = {}, {}, {}
+    for n, t_seen in seen.items():
+        sent = readys.first.get((mac << 16) | n)
+        licence[n], why[n] = lic.delay(lic.events(text, n), sent, t_end)
+        if t_seen is None and why[n] is None:
+            why[n] = "milan-dp never showed it"
+        licence_seen[n] = (t_seen - sent) * 1e3 if t_seen is not None and sent is not None else None
     drops = re.findall(r"ingress rate drops: .* srp (\d+) \| rx drops: .* srp (\d+)", text)
     mrp_rx = re.findall(r"fabric rx (\d+) \(MRP (\d+)\)", text)
     summary = {"seconds": a.seconds, "mrp_rate": a.mrp_rate, "mrpdus_sent": br.sent,
@@ -314,7 +380,7 @@ def main() -> int:
                         "p50_ms": q(lat, .5), "p99_ms": q(lat, .99), "max_ms": lat[-1] if lat else None},
                "leaveall_ms": {"n": len(la), "answered": len(la_ok), "p50": q(sorted(la_ok), .5),
                                "max": max(la_ok) if la_ok else None},
-               "licence_ms": licence,
+               "licence_ms": licence, "licence_seen_ms": licence_seen,
                "acmp_ms": {"n": len(acmp), "answered": sum(1 for _n, ms, _s in acmp if ms is not None),
                            "max": max((ms for _n, ms, _s in acmp if ms is not None), default=None),
                            "status": sorted({s for _n, _ms, s in acmp if s is not None})},
@@ -332,9 +398,10 @@ def main() -> int:
     g.check(f"MRP: every LeaveAll answered by a Domain declaration within {LEAVEALL_MS:.0f} ms (JoinTime, Milan v1.2 "
             "Table 4.3)", la and len(la_ok) == len(la) and max(la_ok) <= LEAVEALL_MS, str([round(x, 1) if x else x
                                                                                        for x in la]))
+    bad = {n: w for n, w in why.items() if w is not None}
     g.check(f"MRP: every Listener Ready licenses its source within {LICENCE_MS:.0f} ms (T_svc)",
-            len(licence) == 5 and all(v is not None and v <= LICENCE_MS for v in licence.values()),
-            str({s: (round(v, 1) if v is not None else None) for s, v in licence.items()}))
+            len(licence) == 5 and not bad and all(0.0 <= v <= LICENCE_MS for v in licence.values()),
+            f"published {rnd(licence)}, seen by milan-dp {rnd(licence_seen)}" + (f"; not graded: {bad}" if bad else ""))
     late = [(n, ms, s) for n, ms, s in acmp if ms is None or ms > ACMP_MS or s != 0]
     g.check(f"ACMP under the storm: {len(acmp)} GET_TX_STATE/GET_RX_STATE, every one answered SUCCESS within "
             f"{ACMP_MS:.0f} ms (IEEE 1722.1-2021 Table 8-1)", acmp and not late,

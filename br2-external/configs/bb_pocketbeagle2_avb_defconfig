@@ -115,6 +115,9 @@ BR2_PACKAGE_NFTABLES=y
 # firmware and milan-obs, installed off; /data/etc/milan-obs.env MILAN_OBS=on
 # is the one switch.
 BR2_PACKAGE_MILAN_OBS=y
+# The board's telemetry exporter (milan-linux/telemetry/README.md), installed
+# off: S98telemetry starts it only with the diagnostics switch on.
+BR2_PACKAGE_MILAN_TELEMETRY=y
 # Host only, nothing on the target: mkimage with FIT support and dtc, so that
 # build-tdm8-uac2-pb2.sh bootdir makes the card's boot.scr from this tree.
 BR2_PACKAGE_HOST_UBOOT_TOOLS=y
@@ -128,6 +131,13 @@ BR2_PACKAGE_HOST_SQUASHFS=y
 BR2_PACKAGE_HOST_GENIMAGE=y
 BR2_PACKAGE_HOST_DOSFSTOOLS=y
 BR2_PACKAGE_HOST_MTOOLS=y
+# Host only: Buildroot's host Python runs the post-build hooks, and
+# check-image-files.sh reads bzip2 and xz streams (tools/check_image_files.py
+# imports bz2 and lzma). host-python3 has their C modules only with these;
+# make rootfs and local CI check them in the resolved .config.
+BR2_PACKAGE_HOST_PYTHON3=y
+BR2_PACKAGE_HOST_PYTHON3_BZIP2=y
+BR2_PACKAGE_HOST_PYTHON3_XZ=y
 # Every download is checked against its hash, a custom version's too. A wrong
 # archive in the download cache is rejected and downloaded again, and the build
 # stops if no copy matches. Every package that downloads has a .hash file

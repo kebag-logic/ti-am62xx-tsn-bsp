@@ -23,6 +23,9 @@
 #        (KEEP=DIR keeps the logs and the codec's recording there)
 
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 JPPM=${JPPM:-150}                       # the simulated codec's crystal against gPTP
 # the codec path's fixed latency past its PCM buffer: the SK-AM62B-P1's
@@ -32,6 +35,9 @@ JLAT=${JLAT:-1100}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack.sh <build dir>}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack || exit $?
 	exec timeout --kill-after=10s 180s unshare -rn sh "$0" --inside "$B"
 fi
 B=$2
@@ -40,13 +46,17 @@ DPA=/milan-dp-ja-$$; MDA=/milan-media-ja-$$
 DPB=/milan-dp-jb-$$; MDB=/milan-media-jb-$$
 PIDS=""
 cleanup() {
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch jack
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -111,5 +121,7 @@ if ! python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" 
 fi
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
+	report_watch jack
+	exit 1
 fi
-exit $fail
+echo "jack: PASS"

@@ -19,12 +19,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # flex and bison build the kernel's Kconfig, which test-nft-kernel.py runs on the patched tree
       - name: Host packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends make gcc libc6-dev python3 \
             python3-markdown-it device-tree-compiler bc patch openssh-client fdisk udev \
-            e2fsprogs iproute2 nftables zlib1g-dev curl
+            e2fsprogs iproute2 nftables zlib1g-dev curl flex bison
       - name: Unprivileged user namespaces, which the veth checks need
         # Ubuntu 24.04's AppArmor refuses them by default; the checks would skip.
         # The sysctl depends on the kernel: Ubuntu's has it, others (act on a non-Ubuntu
@@ -47,5 +48,12 @@ jobs:
           . br2-external/package/flexptp-gptp/flexptp.pin
           git clone -q "$FLEXPTP_REPO" "$RUNNER_TEMP/flexptp"
           git -C "$RUNNER_TEMP/flexptp" checkout -q "$FLEXPTP_REV"
+      # Only its Kconfig runs: make check resolves each defconfig, and checks the host Python options
+      - name: Buildroot at its pin, where make check reads it
+        run: |
+          . ./buildroot.pin
+          git init -q "$RUNNER_TEMP/buildroot"
+          git -C "$RUNNER_TEMP/buildroot" fetch -q --depth 1 "$BUILDROOT_REPO" "$BUILDROOT_REV"
+          git -C "$RUNNER_TEMP/buildroot" checkout -q FETCH_HEAD
       - name: make check
-        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp"
+        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"
