@@ -18,7 +18,8 @@
 //   are read (getsockopt) by the worker, not by the loop;
 // - the plant: the worker woken by each post (poll_ms 0): the trap sees the wakes.
 // With LOOP_STATS (test_loop_stats_1 and _2), the same threads as milan-mediad has them with AVB_LOOP_STATS=1: also
-// the line their first prefetch leaves out, counted once, in one prefetch.
+// the line their first prefetch leaves out, counted once, in one prefetch; and every pass in the loop's bank, the
+// listener's by its ring and its ring's PDUs.
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -200,6 +201,29 @@ static void stats_check(void)
 	CHECK(prefetches > 0u && first_cut == 1u && lines == 1u && made == 1u,
 	      "the stats: the first of %u prefetches left out %u line, counted as %llu lines in %llu prefetches", prefetches,
 	      first_cut, (unsigned long long)lines, (unsigned long long)made);
+	// every pass in the bank (none was requested), binned by its total; the listener's by its ring too, and sorted
+	// by the ring's AAF PDUs of its input: 0 or 1 a pass, as the fixture's ring gives them (the CRF PDUs are not)
+	const struct prof_stats *st = prof_stats_of(&lp.prof);
+	const struct prof_bank *b = &st->bank[st->cur];
+	uint64_t passes = atomic_load(&lp.prof.passes), total = 0, ring = 0, sorted = 0;
+	for (unsigned k = 0; k < PROF_BINS; ++k) {
+		total += b->bins[PROF_BIN_TOTAL][k];
+		ring += b->bins[PROF_BIN_PHASE][k];
+	}
+	for (unsigned k = 0; k < PROF_PDUS; ++k) {
+		sorted += b->n[k];
+	}
+	CHECK(passes > 0u && b->passes == passes && total == passes, "the bank: %llu passes of the loop's %llu, %llu binned",
+	      (unsigned long long)b->passes, (unsigned long long)passes, (unsigned long long)total);
+#if LOOP == 2
+	CHECK(st->ring_phase == LISTENER_RING_PHASE && ring == passes && sorted == passes && b->n[0] > 0u && b->n[1] > 0u &&
+	      sorted == b->n[0] + b->n[1], "the listener's bank by its ring: %llu binned, %llu passes with no PDU, %llu with "
+	      "1, %llu with more", (unsigned long long)ring, (unsigned long long)b->n[0], (unsigned long long)b->n[1],
+	      (unsigned long long)(sorted - b->n[0] - b->n[1]));
+#else
+	CHECK(st->ring_phase == 0u && ring == 0u && sorted == 0u, "the talker's bank: by its total only, %llu %llu",
+	      (unsigned long long)ring, (unsigned long long)sorted);
+#endif
 #endif
 }
 
@@ -429,11 +453,15 @@ void xsk_rx_poll(struct xsk *x)
 	(void)recvfrom(x->fd[0], NULL, 0, MSG_DONTWAIT, NULL, NULL);
 }
 
-// a slot's PDUs: the AAF input's, and every 16th the CRF input's, 2 ms apart on its grid
+// a slot's PDUs: the AAF input's, and every 16th the CRF input's, 2 ms apart on its grid. With `fan` inputs bound to
+// the AAF stream (LOOP_STATS): 3 or 8 of its PDUs a slot, in turn, and one of a stream no input is bound to; and the
+// ring phase made 20 us longer by each release of PDUs
 #define AAF_MAC 0x91e0f0000001ull
 #define CRF_MAC 0x91e0f0000002ull
-static uint8_t wire[2][FRAME_BYTES];
+#define FAN_SPIN_NS 20000
+static uint8_t wire[11][FRAME_BYTES];
 static bool served;
+static unsigned fan;
 unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsigned max)
 {
 	(void)x;
@@ -447,23 +475,48 @@ unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsign
 	static const int32_t samples[6 * 8];
 	struct aaf_params p = {.stream_id = 1, .dst = {0x91, 0xe0, 0xf0, 0, 0, 1}, .src = {2, 0, 0, 0, 0, 1}, .channels = 8,
 			       .frames = 6};
-	lens[0] = aaf_build(wire[0], sizeof wire[0], &p, (uint8_t)slot, true, (uint32_t)t, samples);
-	frames[0] = wire[0];
-	unsigned n = 1;
+	unsigned n = 0;
+	static uint8_t seq;
+	for (unsigned k = 0; k < (fan == 0u ? 1u : slot % 2u == 0u ? 3u : 8u); ++k) {
+		lens[n] = aaf_build(wire[n], sizeof wire[n], &p, seq++, true, (uint32_t)t, samples);
+		frames[n] = wire[n];
+		n++;
+	}
+	if (fan != 0u) {
+		struct aaf_params other = p;
+		other.stream_id = 9;
+		lens[n] = aaf_build(wire[n], sizeof wire[n], &other, (uint8_t)slot, true, (uint32_t)t, samples);
+		frames[n] = wire[n];
+		n++;
+	}
 	if (slot % 16u == 0u) {
 		struct crf_pdu c = {.sv = true, .seq = (uint8_t)(slot / 16u), .type = CRF_TYPE_AUDIO_SAMPLE, .stream_id = 2,
 				    .pull = CRF_MILAN_PULL, .base_frequency = CRF_MILAN_BASE_FREQUENCY, .data_len = 8,
 				    .timestamp_interval = CRF_MILAN_INTERVAL, .n_timestamps = 1, .timestamps = {(uint64_t)t}};
 		static const uint8_t dst[6] = {0x91, 0xe0, 0xf0, 0, 0, 2}, src[6] = {2, 0, 0, 0, 0, 1};
-		lens[1] = crf_build(wire[1], sizeof wire[1], dst, src, &c);
-		frames[1] = wire[1];
-		n = 2;
+		lens[n] = crf_build(wire[n], sizeof wire[n], dst, src, &c);
+		frames[n] = wire[n];
+		n++;
 	}
 	slot++;
 	return n;
 }
 
-void xsk_rx_release(struct xsk *x, unsigned n) { (void)x; (void)n; }
+static int64_t mono_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+void xsk_rx_release(struct xsk *x, unsigned n)
+{
+	(void)x;
+	if (fan != 0u && n > 0u) {
+		for (int64_t end = mono_ns() + FAN_SPIN_NS; mono_ns() < end;) {
+		}
+	}
+}
 
 uint64_t xsk_rx_drops(const struct xsk *x)
 {
@@ -483,38 +536,45 @@ void xsk_rx_lines(const struct xsk *x, unsigned n, size_t head, struct pf_set *s
 	(void)s;
 }
 
+// the AAF inputs, `inputs` of them, all bound to its stream; the CRF input after them
+static unsigned inputs = 1;
 static void bind_both(void)
 {
-	DP_WRITE(for (unsigned i = 0; i < 2u; ++i) {
-		dp.sinks[i] = (struct milan_dp_sink){.stream_id = 1u + i, .dest_mac = i == 0u ? AAF_MAC : CRF_MAC,
+	DP_WRITE(for (unsigned i = 0; i <= inputs; ++i) {
+		bool aaf = i < inputs;
+		dp.sinks[i] = (struct milan_dp_sink){.stream_id = aaf ? 1u : 2u, .dest_mac = aaf ? AAF_MAC : CRF_MAC,
 						     .listening = 1, .started = 1, .bound = 1, .binds = dp.sinks[i].binds + 1u};
 	});
 }
 
-static void run_listener(bool woken)
+static void fan_check(void);
+
+static void run_listener(bool woken, unsigned n_inputs)
 {
 	reset("listener");
+	inputs = n_inputs;
+	fan = n_inputs > 1u ? n_inputs : 0u;
 	atomic_store(&config_calls, 0);
 	atomic_store(&drops_reads, 0);
 	memset(&dp, 0, sizeof dp);
 	dp.magic = MILAN_DP_MAGIC;
 	dp.version = MILAN_DP_VERSION;
-	dp.n_sinks = 2;
+	dp.n_sinks = inputs + 1u;
 	bind_both();
 	static struct playout out;
 	memset(&out, 0, sizeof out);
-	out.cfg.channels = 8;
+	out.cfg.channels = 8u * inputs;
 	out.ring_frames = 1024;
-	out.ring = calloc(1024u * 8u, sizeof(int32_t));
+	out.ring = calloc(1024u * 8u * inputs, sizeof(int32_t));
 	assert(out.ring != NULL);
 	static struct crf_rx_others others;
 	memset(&others, 0, sizeof others);
 	static struct crf_rx crf;
-	struct crf_rx_cfg ccfg = {.ifname = "lo", .sink = 1, .early_ns = 10000000, .interrupt_ns = 100000000, .cpu = -1,
+	struct crf_rx_cfg ccfg = {.ifname = "lo", .sink = inputs, .early_ns = 10000000, .interrupt_ns = 100000000, .cpu = -1,
 				  .clk = &clk, .dp = &dp, .others = &others, .loop = true};
 	assert(crf_rx_start(&crf, &ccfg) == 0);
 	static struct listener ls;
-	struct listener_cfg cfg = {.ifname = "lo", .n_streams = 1, .channels = {8}, .pto_ns = 2000000, .early_ns = 10000000,
+	struct listener_cfg cfg = {.ifname = "lo", .n_streams = inputs, .channels = {8, 8, 8, 8}, .pto_ns = 2000000, .early_ns = 10000000,
 				   .interrupt_ns = 100000000, .cpu = -1, .xsk_queue = 0, .out = &out, .clk = &clk, .dp = &dp,
 				   .crf_others = &others, .loop = &lp, .crf = &crf};
 	assert(listener_start(&ls, &cfg) == 0);
@@ -534,7 +594,11 @@ static void run_listener(bool woken)
 	listener_report(&ls, l);
 	struct milan_media_crf c;
 	crf_rx_report(&crf, &c);
-	if (!woken) {
+	if (fan != 0u) {
+		CHECK(ran && l[0].frames_rx > 0u && l[inputs - 1u].frames_rx > 0u && c.pdus > 0u, "%u inputs bound to one "
+		      "stream receive it: %u passes, AAF PDUs %llu and %llu", inputs, atomic_load(&polls),
+		      (unsigned long long)l[0].frames_rx, (unsigned long long)l[inputs - 1u].frames_rx);
+	} else if (!woken) {
 		CHECK(ran && l[0].frames_rx > 0u && c.pdus > 0u, "the listener receives in busy mode: %u passes, AAF and CRF PDUs "
 		      "since the last binding %llu and %llu", atomic_load(&polls), (unsigned long long)l[0].frames_rx,
 		      (unsigned long long)c.pdus);
@@ -550,17 +614,70 @@ static void run_listener(bool woken)
 		      "the trap", kernel);
 	}
 	listener_stop(&ls);
-	stats_check();
+	if (fan != 0u) {
+		fan_check();
+	} else {
+		stats_check();
+	}
 	crf_rx_stop(&crf);
 	free(out.ring);
+	fan = 0;
+	inputs = 1;
+}
+
+// With the stats, inputs bound to one stream (#179 R4: the passes by their ring's PDUs): each of its PDUs counted
+// once, whatever the inputs it goes to; the other stream's, the CRF's and the slots with none not counted; 8 apart
+// from 9 or more; each count's sum and sum of squares of the ring's ticks; and the ring binned: the passes with PDUs
+// at FAN_SPIN_NS or more, and few others
+static void fan_check(void)
+{
+#if LOOP_STATS
+	const struct prof_stats *st = prof_stats_of(&lp.prof);
+	const struct prof_bank *b = &st->bank[st->cur];
+	uint64_t passes = atomic_load(&lp.prof.passes), others = 0, with = b->n[3] + b->n[8], long_ring = 0;
+	for (unsigned k = 0; k < PROF_PDUS; ++k) {
+		others += k != 0u && k != 3u && k != 8u ? b->n[k] : 0u;
+	}
+	CHECK(b->passes == passes && b->n[0] > 0u && b->n[3] > 0u && b->n[8] > 0u && others == 0u &&
+	      b->n[0] + with == passes, "%u inputs on one stream: passes by its PDUs, %llu with none, %llu with 3, %llu with "
+	      "8, %llu other, of %llu", inputs, (unsigned long long)b->n[0], (unsigned long long)b->n[3],
+	      (unsigned long long)b->n[8], (unsigned long long)others, (unsigned long long)passes);
+	bool sums = true;
+	for (unsigned k = 0; k < PROF_PDUS; ++k) {
+		// each count's ticks and squares: there with its passes, and the squares' sum at least the sum's square over n
+		sums = sums && (b->n[k] == 0u ? b->ticks[k] == 0u && b->sq[k] == 0u
+					      : b->ticks[k] > 0u && (double)b->sq[k] * (double)b->n[k] >=
+									    (double)b->ticks[k] * (double)b->ticks[k]);
+	}
+	uint64_t spun = (uint64_t)FAN_SPIN_NS * lp.prof.hz / 1000000000u;
+	CHECK(sums && b->ticks[3] >= b->n[3] * spun && b->ticks[8] >= b->n[8] * spun,
+	      "each count's ring ticks and squares, the PDUs' passes %llu ticks or more each", (unsigned long long)spun);
+	for (unsigned k = FAN_SPIN_NS / PROF_BIN_NS; k < PROF_BINS; ++k) {
+		long_ring += b->bins[PROF_BIN_PHASE][k];
+	}
+	static char line[PROF_STATS_LINE + 1u];
+	prof_bank_line(&lp.prof, st, lp.name, b, line, PROF_STATS_LINE);
+	// a pass without PDUs preempted in its ring for 20 us on a loaded host lands there too: a few more, never fewer
+	CHECK(long_ring >= with && long_ring - with <= with / 100u + 5u && strstr(line, "; ring us ") != NULL &&
+	      strstr(line, "; ring by pdus, ") != NULL,
+	      "the ring binned: %llu passes at %u us or more, the %llu with PDUs and at most 1 %% more; the line names it",
+	      (unsigned long long)long_ring, FAN_SPIN_NS / 1000u, (unsigned long long)with);
+	for (unsigned k = 0; k < PROF_OVER; ++k) {
+		CHECK(b->over[k] == atomic_load(&lp.prof.over[k]), "over %u: the bank's %llu, the loop's own %llu", k,
+		      (unsigned long long)b->over[k], (unsigned long long)atomic_load(&lp.prof.over[k]));
+	}
+#endif
 }
 
 int main(void)
 {
 	// the stats as they are measured: without the diagnostics
 	media_diagnostics = !LOOP_STATS;
-	run_listener(false);
-	run_listener(true);
+	run_listener(false, 1);
+	run_listener(true, 1);
+#if LOOP_STATS
+	run_listener(false, 4);
+#endif
 	printf("test_loop_syscalls listener: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;
 }

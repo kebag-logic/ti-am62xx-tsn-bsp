@@ -38,6 +38,7 @@ python3 tools/test_kernel_fetch.py
 python3 tools/test_qemu_smoke.py
 python3 tools/test_install_kernel_modules.py
 python3 validation/pb2-tsn/test-board-findings.py
+python3 validation/pb2-tsn/test-margin-gate.py
 python3 tools/test_boot_tree.py
 python3 tools/test_sk_rootfs_check.py
 python3 tools/test_makefile.py
