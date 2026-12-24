@@ -27,8 +27,9 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
  Buildroot        target tree, last post-build hook ----- tree     stops the build early
  bundle, bootbundle, MYIR bundle   the signed .raucb ---- final  \
  abcard, spare cards, make sd, sd-sk   the card image --- final   >  a file that fails is removed
- make sd          the card's .img.xz -------------------- final  /
+ make sd, sd-sk   each card's .img.xz ------------------- final  /
  make receipt     every asset of the version ------------ final, then sha256 of each, in the receipt
+ make publication the upload folder -------------------- shipped: the publication set, as the receipt checked it
 ```
 
 [`check_image_files.py final`](../../tools/check_image_files.py) reads each file by its content, whatever its name, to its last byte.
@@ -60,13 +61,21 @@ The producers take the readers from `BR_HOST/bin`, which the defconfig builds, t
 
 **The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
 
-Before publishing, run `check_image_files.py shipped receipt-VERSION.json FILE...`. It fails on any file the receipt does not name as checked.
+**The upload.** `make publication`, last in `make release`, stages `images/upload-VERSION/` with [`publication.py`](../../tools/publication.py). It holds the bundle and both cards' `.xz`, each with its `.sha256`, and the receipt.
+
+`check_image_files.py shipped RECEIPT DIR` then reads that folder whole. It fails on a missing, extra, renamed or changed file, a link, or an asset the receipt never checked.
+
+A folder that fails is removed. Upload that folder as it is, and nothing else.
 
 **To modify it.** Edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name can match a real file: run `final` on a built bundle and card first.
 
 A new output format needs a reader in `kind_of` and `container`. Until then it fails the check, which is the intent.
 
 A new producer must end with `final-check.sh` on what it writes. [`test_check_image_files.py`](../../tools/test_check_image_files.py) holds each producer to that order.
+
+A new release asset needs its published name and its path under `images/` in `PUBLICATION`, and a producer that checks it before the receipt.
+
+Add it to the download table in [Start here](../start-here.md) too.
 
 **Impact.** The final check reads a whole card. It takes about 25 s per 1.5 GiB root on a desktop, and adds to every card build.
 

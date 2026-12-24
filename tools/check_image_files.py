@@ -17,7 +17,7 @@ Every name is looked at, in any case. Anything else is a finding: a tool that fa
 a damaged or truncated stream, data after a tar's end, a format this check does not read, a bound reached.
 
 The "tree" check of a Buildroot target and the "config" check stop a build early; "shipped" tells a publisher
-whether each file is one the receipt names.
+whether an upload folder is the release's publication set, each file with the bytes the receipt checked.
 Exit status: 0 with no finding, 1 with one, 2 on a usage error.
 """
 
@@ -42,7 +42,7 @@ USAGE = """usage:
   check_image_files.py final [--tools DIR] FILE...      files as they ship: cards, bundles, archives, anything
   check_image_files.py tree TARGET_DIR                  a Buildroot target, before it is packed
   check_image_files.py config DEFCONFIG...              every BR2_PACKAGE_ option set in each defconfig or .config
-  check_image_files.py shipped RECEIPT FILE...          each file is one the receipt names, with its sha256"""
+  check_image_files.py shipped RECEIPT DIR              DIR is the publication set, whole and alone, as checked"""
 
 FORBIDDEN = ('grafana', 'prometheus', 'nginx')
 # What each program's build holds whatever its file is named: Go embeds its module path in every binary, nginx prints
@@ -708,14 +708,61 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def shipped_findings(receipt, files):
-    """Each file must be one the receipt names, with the bytes the dashboard check read."""
-    with open(receipt, encoding='utf-8') as stream:
-        named = json.load(stream).get('dashboard_check', {}).get('checked', {})
-    known = set(named.values())
-    for path in files:
-        if sha256(path) not in known:
-            yield f'{path}: not one the receipt names as checked'
+# What a release publishes (docs/start-here.md), by its published name, and where under the images folder the
+# build writes it. A published name is matched to its own source: the bytes of one checked asset under another
+# name, or under no published name, are never shipped.
+PUBLICATION = {'bosphorus-{v}.raucb': 'bosphorus-{v}.raucb',
+               'sdcard-{v}.img.xz': 'sd/sdcard-{v}.img.xz',
+               'sdcard-sk-am62b-p1-{v}.img.xz': 'sk/sdcard-sk-am62b-p1-{v}.img.xz'}
+
+
+def publication(version):
+    """{published name: its path under the images folder} for one version."""
+    return {name.format(v=version): source.format(v=version) for name, source in PUBLICATION.items()}
+
+
+def checksum_line(digest, name):
+    """The one line of an asset's .sha256, as sha256sum writes it, so that sha256sum -c checks the download."""
+    return f'{digest}  {name}\n'
+
+
+def upload_digests(version, checked, receipt_digest):
+    """{name: sha256} of every file the upload must hold: each asset as the receipt checked it, its .sha256, and the
+    receipt. None for an asset the receipt never checked."""
+    digests = {f'receipt-{version}.json': receipt_digest}
+    for name, source in publication(version).items():
+        digest = checked.get(source)
+        digests[name] = digest
+        digests[f'{name}.sha256'] = digest and hashlib.sha256(checksum_line(digest, name).encode()).hexdigest()
+    return digests
+
+
+def shipped_findings(receipt, folder):
+    """The upload folder must be the publication set, whole and alone: a missing, extra, renamed or changed file is
+    a finding, and so is an asset the receipt never checked."""
+    with open(receipt, 'rb') as stream:
+        raw = stream.read()
+    content = json.loads(raw)
+    version = content.get('bsp', {}).get('version')
+    if not version:
+        yield f'{receipt}: names no version'
+        return
+    checked = content.get('dashboard_check', {}).get('checked', {})
+    for name, source in publication(version).items():
+        if source not in checked:
+            yield f'{receipt}: checked no {source}, so {name} cannot be shipped'
+    wanted = upload_digests(version, checked, hashlib.sha256(raw).hexdigest())
+    present = {entry.name: entry for entry in os.scandir(folder)}
+    for name in sorted(present.keys() - wanted.keys()):
+        yield f'{name}: not in the publication set of {version}'
+    for name, digest in sorted(wanted.items()):
+        entry = present.get(name)
+        if entry is None:
+            yield f'{name}: missing: the publication set of {version} holds it'
+        elif not entry.is_file(follow_symlinks=False):
+            yield f'{name}: not a regular file'
+        elif digest is not None and sha256(entry.path) != digest:
+            yield f'{name}: not the bytes the receipt checked'
 
 
 def summary(scan):
@@ -765,8 +812,8 @@ def main(argv):
     elif mode == 'config' and args:
         findings = [f'{where}: {why}' for defconfig in args for where, why in config_findings(defconfig)]
         status = report(findings, 0, f'{len(args)} configurations')
-    elif mode == 'shipped' and len(args) >= 2 and all(os.path.isfile(a) for a in args):
-        status = report(list(shipped_findings(args[0], args[1:])), 0, f'{len(args) - 1} files to ship')
+    elif mode == 'shipped' and len(args) == 2 and os.path.isfile(args[0]) and os.path.isdir(args[1]):
+        status = report(list(shipped_findings(args[0], args[1])), 0, f'{len(os.listdir(args[1]))} files to ship')
     if status is None:
         print(USAGE, file=sys.stderr)
         return 2

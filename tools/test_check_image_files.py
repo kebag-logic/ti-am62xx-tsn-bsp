@@ -28,6 +28,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools/check_image_files.py'
 FINAL = ROOT / 'tools/final-check.sh'
+PUBLISH = ROOT / 'tools/publication.py'
 HOOK = 'board/common/check-image-files.sh'
 DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -608,15 +609,146 @@ class ReceiptTests(Folder):
         self.assertLess(body.index('dashboard_check('), body.index('return {'))
         self.assertIn('"dashboard_check": guard', body)
 
-    def test_shipped_names_only_what_the_receipt_checked(self):
-        asset = self.put('bosphorus-4.1.0.raucb', b'bundle')
-        other = self.put('extra-4.1.0.tar', b'other')
-        receipt = self.put('receipt.json', json.dumps(
-            {'dashboard_check': {'checked': {asset.name: hashlib.sha256(b'bundle').hexdigest()}}}).encode())
-        self.assertEqual(run('shipped', receipt, asset)[0], 0)
-        rc, out = run('shipped', receipt, asset, other)
+    def test_a_versioned_symlink_stops_the_receipt(self):
+        # a link names other bytes than its own: the receipt would record a card nobody checked under its name
+        card = self.put('images/sk/sdcard-sk-am62b-p1-4.1.0.img', b'card')
+        # a folder's link, versioned or not, hides its files from the walk
+        for link in ('images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz', 'images/sk-4.1.0', 'images/cards'):
+            with self.subTest(link=link):
+                (self.tmp / link).symlink_to(card if link.endswith('.xz') else card.parent)
+                with self.assertRaises(SystemExit) as stop:
+                    build_receipt.images(self.tmp / 'images', '4.1.0')
+                self.assertIn('is a symbolic link', str(stop.exception))
+                (self.tmp / link).unlink()
+
+    def test_the_receipt_leaves_out_the_upload_folder(self):
+        self.put('images/bosphorus-4.1.0.raucb', b'bundle')
+        self.put('images/upload-4.1.0/bosphorus-4.1.0.raucb', b'bundle')
+        self.assertEqual(list(build_receipt.images(self.tmp / 'images', '4.1.0')), ['bosphorus-4.1.0.raucb'])
+
+
+# ---- what may be uploaded: the publication set, whole and alone -----------------------------------
+
+# where the build writes each published asset, under the images folder
+SOURCES = {'bosphorus-4.1.0.raucb': 'bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz': 'sd/sdcard-4.1.0.img.xz',
+           'sdcard-sk-am62b-p1-4.1.0.img.xz': 'sk/sdcard-sk-am62b-p1-4.1.0.img.xz'}
+
+
+class PublicationTests(Folder):
+    def setUp(self):
+        super().setUp()
+        checked = {}
+        for name, source in SOURCES.items():
+            data = f'{name} as built'.encode()
+            self.put(f'images/{source}', data)
+            checked[source] = hashlib.sha256(data).hexdigest()
+        self.receipt = self.put('images/receipt-4.1.0.json', json.dumps(
+            {'bsp': {'version': '4.1.0'}, 'dashboard_check': {'checked': checked}}).encode())
+        self.upload = self.tmp / 'upload'
+
+    def stage(self):
+        """The upload as a publisher would make it by hand: each asset, its .sha256, the receipt."""
+        self.upload.mkdir()
+        for name, source in SOURCES.items():
+            data = (self.tmp / 'images' / source).read_bytes()
+            (self.upload / name).write_bytes(data)
+            (self.upload / f'{name}.sha256').write_text(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
+        shutil.copy(self.receipt, self.upload)
+
+    def assertRefused(self, *words):
+        rc, out = run('shipped', self.receipt, self.upload)
         self.assertEqual(rc, 1, out)
-        self.assertIn('extra-4.1.0.tar: not one the receipt names', out)
+        for word in words:
+            self.assertIn(word, out)
+
+    def test_the_whole_set_passes(self):
+        self.stage()
+        rc, out = run('shipped', self.receipt, self.upload)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('7 files to ship', out)
+
+    def test_a_missing_asset_fails(self):
+        self.stage()
+        for name in ('sdcard-sk-am62b-p1-4.1.0.img.xz', 'sdcard-4.1.0.img.xz.sha256', 'receipt-4.1.0.json'):
+            with self.subTest(name=name):
+                kept = (self.upload / name).read_bytes()
+                (self.upload / name).unlink()
+                self.assertRefused(f'{name}: missing')
+                (self.upload / name).write_bytes(kept)
+
+    def test_an_extra_file_fails(self):
+        self.stage()
+        (self.upload / 'notes.txt').write_bytes(b'x')
+        self.assertRefused('notes.txt: not in the publication set of 4.1.0')
+
+    def test_a_renamed_checked_asset_fails(self):
+        # the bytes the receipt checked, under a name it did not: digests alone would let it through
+        self.stage()
+        (self.upload / 'sdcard-4.1.0.img.xz').rename(self.upload / 'nginx-4.1.0.img')
+        self.assertRefused('nginx-4.1.0.img: not in the publication set', 'sdcard-4.1.0.img.xz: missing')
+
+    def test_a_checked_asset_under_another_published_name_fails(self):
+        self.stage()
+        shutil.copy(self.upload / 'sdcard-4.1.0.img.xz', self.upload / 'sdcard-sk-am62b-p1-4.1.0.img.xz')
+        self.assertRefused('sdcard-sk-am62b-p1-4.1.0.img.xz: not the bytes the receipt checked')
+
+    def test_a_changed_asset_fails(self):
+        self.stage()
+        for name in ('bosphorus-4.1.0.raucb', 'sdcard-4.1.0.img.xz.sha256', 'receipt-4.1.0.json'):
+            with self.subTest(name=name):
+                kept = (self.upload / name).read_bytes()
+                (self.upload / name).write_bytes(kept + b'\n')
+                self.assertRefused(f'{name}: not the bytes the receipt checked')
+                (self.upload / name).write_bytes(kept)
+
+    def test_a_link_or_folder_in_the_upload_fails(self):
+        self.stage()
+        target = self.upload / 'bosphorus-4.1.0.raucb'
+        kept = self.tmp / 'kept.raucb'
+        target.rename(kept)
+        target.symlink_to(kept)
+        self.assertRefused('bosphorus-4.1.0.raucb: not a regular file')
+        target.unlink()
+        target.mkdir()
+        self.assertRefused('bosphorus-4.1.0.raucb: not a regular file')
+
+    def test_an_asset_the_receipt_never_checked_fails(self):
+        # the SK card's .xz was made after the receipt: it names the raw card only
+        content = json.loads(self.receipt.read_text())
+        del content['dashboard_check']['checked']['sk/sdcard-sk-am62b-p1-4.1.0.img.xz']
+        self.receipt.write_text(json.dumps(content))
+        self.stage()
+        self.assertRefused('checked no sk/sdcard-sk-am62b-p1-4.1.0.img.xz')
+
+    def test_staging_makes_the_whole_set(self):
+        done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images', self.upload],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sorted(p.name for p in self.upload.iterdir()),
+                         sorted([*SOURCES, *(f'{n}.sha256' for n in SOURCES), 'receipt-4.1.0.json']))
+        checked = subprocess.run(['sha256sum', '-c', '--strict', *(f'{n}.sha256' for n in SOURCES)],
+                                 cwd=self.upload, capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_staging_without_a_checked_asset_leaves_no_upload(self):
+        for broken in ('missing', 'changed'):
+            with self.subTest(broken=broken):
+                card = self.tmp / 'images/sk/sdcard-sk-am62b-p1-4.1.0.img.xz'
+                kept = card.read_bytes()
+                card.unlink() if broken == 'missing' else card.write_bytes(kept + b'x')
+                done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images',
+                                       self.upload], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertFalse(self.upload.exists())
+                card.write_bytes(kept)
+
+    def test_staging_never_reuses_an_upload_folder(self):
+        self.upload.mkdir()
+        done = subprocess.run([sys.executable, str(PUBLISH), self.receipt, self.tmp / 'images', self.upload],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('already exists', done.stderr)
+        self.assertTrue(self.upload.is_dir())
 
 
 # ---- every producer checks what it wrote, last --------------------------------------------------
@@ -624,6 +756,11 @@ class ReceiptTests(Folder):
 def code(path):
     """A script's lines without its comments: an order test must not match a comment."""
     return '\n'.join(line for line in (ROOT / path).read_text().splitlines() if not line.lstrip().startswith('#'))
+
+
+def recipe(target):
+    """A Makefile target's recipe lines."""
+    return code('Makefile').split(f'\n{target}:\n', 1)[1].split('\n\n', 1)[0]
 
 
 SAYS = ('echo ', 'print(', 'sed -n', 'sfdisk -l', 'rm -rf "$w"', 'trap - EXIT', 'if __name__', 'main()')
@@ -671,7 +808,8 @@ class WiringTests(Folder):
                  (code('build-spare-sd-ab.sh'), 'sudo losetup -d "$LOOP"', 'final-check.sh" "$OUT"'),
                  (code('build-rauc-bundle.sh'), '"$RAUC" bundle', 'final-check.sh" "$OUT"'),
                  (code('res/sdcard/build-sdcard.py'), 'run(args.genimage', 'final_check(out / args.name'),
-                 (code('Makefile'), 'xz -T8 -2 -k $(IMAGES)/sd/sdcard', 'final-check.sh $(IMAGES)/sd/sdcard')]
+                 (recipe('sd'), 'xz -T8 -2 -k $(IMAGES)/sd/sdcard', 'final-check.sh $(IMAGES)/sd/sdcard'),
+                 (recipe('sd-sk'), 'xz -T8 -2 -k $(IMAGES)/sk/sdcard', 'final-check.sh $(IMAGES)/sk/sdcard')]
         for action, last in (('bundle', 'rauc bundle'), ('bootbundle', 'rauc bundle'), ('abcard', 'dd if="$w/$part"')):
             cases.append((pb2.split(f'\n{action}() {{', 1)[1].split('\n}\n', 1)[0], last, 'final-check.sh" "$out"'))
         for text, write, check in cases:
@@ -682,6 +820,23 @@ class WiringTests(Folder):
                 rest = '\n'.join(line for line in rest if not line.startswith(SAYS))
                 for writer in ('cp ', 'mv ', 'tar ', 'dd ', 'mcopy', 'rauc bundle', 'version.py stamp', 'write_'):
                     self.assertNotIn(writer, rest, writer)
+
+    def test_the_sk_card_is_compressed_and_checked_before_the_receipt(self):
+        # the SK download is the .xz (docs/start-here.md): the receipt must have read those bytes
+        sk = recipe('sd-sk')
+        self.assertIn('xz -T8 -2 -k $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img', sk)
+        self.assertIn('final-check.sh $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img.xz', sk)
+        release = code('tools/release.sh')
+        self.assertLess(release.index(' sd-sk '), release.index(' receipt '))
+
+    def test_a_release_makes_the_sk_card_and_stages_the_upload_last(self):
+        release = code('tools/release.sh')
+        self.assertIn('${SK_LOADERS:?', release)
+        self.assertNotIn('[ -z "${SK_LOADERS:-}" ] ||', release)
+        self.assertLess(release.index(' receipt '), release.index(' publication'))
+        self.assertTrue(release.rstrip().endswith('publication'), release.rstrip()[-80:])
+        self.assertIn('python3 tools/publication.py $(IMAGES)/receipt-$(BSP_VERSION).json $(IMAGES) '
+                      '$(IMAGES)/upload-$(BSP_VERSION)', recipe('publication'))
 
     def test_local_ci_checks_the_defconfigs_directly(self):
         self.assertIn('python3 tools/check_image_files.py config br2-external/configs/*_defconfig',

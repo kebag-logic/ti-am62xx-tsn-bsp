@@ -130,7 +130,8 @@ class ReleaseTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def release(self, *args, env=None):
-        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', f'BR_SRC={self.br}',
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', 'SK_LOADERS=/M',
+                              f'BR_SRC={self.br}',
                               f'KL_RELEASE_ROOT={self.root}', *args], cwd=self.bsp, text=True,
                              capture_output=True, env=env or caller_env())
         steps = self.log.read_text().splitlines() if self.log.exists() else []
@@ -162,6 +163,16 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(state[name]['index']['sparse_checkout'])
             self.assertGreater(state[name]['index']['entries'], 0)
         self.assertEqual((self.t / 'bundle-rauc').read_text().strip(), str(out / 'host/bin/rauc'))
+
+    def test_a_release_needs_the_sk_loaders(self):
+        # a release publishes the SK card (docs/start-here.md): without its loaders, nothing is built
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', f'BR_SRC={self.br}',
+                              f'KL_RELEASE_ROOT={self.root}'], cwd=self.bsp, text=True, capture_output=True,
+                             env=caller_env())
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('a release publishes the SK card', run.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(self.outputs(), [])
 
     # (a) the environment and the command line
     def test_the_callers_environment_reaches_no_step(self):

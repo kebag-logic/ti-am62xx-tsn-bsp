@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Write the build receipt next to the images: what went into them, and with which tools.
 
-Usage: make release LOADERS=DIR [SK_LOADERS=DIR], or make receipt LOADERS="DIR..."
+Usage: make release LOADERS=DIR SK_LOADERS=DIR, or make receipt LOADERS="DIR..."
        tools/build-receipt.py --version V --images DIR --br-src DIR --br-host DIR [--loaders DIR...]
 
 Writes IMAGES/receipt-V.json; docs/build/container.md#the-receipt lists what it holds.
@@ -115,13 +115,25 @@ def images(folder, version):
 
     for top, folders, files in os.walk(folder, onerror=unreadable):
         relative_top = Path(top).relative_to(folder)
-        folders[:] = sorted(f for f in folders if not f.startswith("work-"))
+        # work folders, and the upload that tools/publication.py stages from this receipt
+        folders[:] = sorted(f for f in folders if not f.startswith(("work-", "upload-")))
+        for name in folders:
+            refuse_link(Path(top) / name, relative_top / name)      # its files would be left out unread
         for name in sorted(files):
-            path = Path(top) / name
-            if (version in str(relative_top / name) and not name.startswith("receipt-")
-                    and path.is_file() and not path.is_symlink()):
-                found[str(relative_top / name)] = sha256(path)
+            path, relative = Path(top) / name, relative_top / name
+            if version in str(relative) and not name.startswith("receipt-"):
+                refuse_link(path, relative)
+                if path.is_file():
+                    found[str(relative)] = sha256(path)
     return dict(sorted(found.items()))
+
+
+def refuse_link(path, relative):
+    """A link stops the receipt: it would record, under the link's name, bytes that were checked, or not, under
+    another, or leave a folder's files out."""
+    if path.is_symlink():
+        sys.exit(f"build-receipt: {relative} is a symbolic link: the receipt names the files that ship, "
+                 "not links to them; replace it with what it points to")
 
 
 def loader_names(folders):

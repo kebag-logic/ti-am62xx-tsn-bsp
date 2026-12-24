@@ -73,10 +73,10 @@ Run in fresh clones, with [uppercase placeholders](../README.md#placeholders) re
 git clone -b vX.Y.Z https://github.com/kebag-logic/ti-sitara-am65x-bsp.git bsp && cd bsp
 git clone -b 2026.08.x https://gitlab.com/buildroot.org/buildroot.git ../buildroot
 git -C ../buildroot checkout --detach "$(sed -n 's/^BUILDROOT_REV=//p' buildroot.pin)"
-RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR
+RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR SK_LOADERS=SK_LOADER_DIR
 ```
 
-`make release` runs [`tools/release.sh`](../../tools/release.sh): kernel, root file system, bundle, card, receipt, in that order. Each step is the [`Makefile`](../../Makefile) target of that name.
+`make release` runs [`tools/release.sh`](../../tools/release.sh): kernel, root file system, bundle, both cards, receipt, upload, in that order. Each step is the [`Makefile`](../../Makefile) target of that name.
 
 ### What make release guarantees
 
@@ -89,9 +89,13 @@ RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR
 
 A second release needs fresh clones: the first leaves `images/` and a built `linux/`.
 
-The outputs go to `images/`: the bundle `bosphorus-X.Y.Z.raucb`, the card `sd/sdcard-X.Y.Z.img` with its `.xz`, and the [receipt](container.md#the-receipt) `receipt-X.Y.Z.json`.
+The outputs go to `images/`: the bundle `bosphorus-X.Y.Z.raucb`, and the [receipt](container.md#the-receipt) `receipt-X.Y.Z.json`.
 
-`SK_LOADERS=` with the SK's loaders adds the SK card, `sk/sdcard-sk-am62b-p1-X.Y.Z.img`.
+The cards go there too, each with its `.xz`: `sd/sdcard-X.Y.Z.img` for the PocketBeagle 2, `sk/sdcard-sk-am62b-p1-X.Y.Z.img` for the SK.
+
+A release publishes both cards, so it needs `SK_LOADERS`. Without it, `make release` stops before it builds anything.
+
+The upload is `images/upload-X.Y.Z/`: [what may be published](../integrator/image-build.md#no-dashboard-stack-in-an-image), staged by `make publication`.
 
 `LOADER_DIR` holds the release's `tiboot3.bin`, `tispl.bin` and `u-boot.img`. They are built outside this tree and pinned by hash only.
 
