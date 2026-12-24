@@ -1,5 +1,7 @@
 # Finding 7: harnesses that mix two clocks misjudge reply order
 
+**Level: Developer**
+
 > Test method finding. No product change. Observed in in-house qualification.
 
 ## Symptom

@@ -1,25 +1,64 @@
 # Continuous integration
 
+**Level: Developer**
+
+This page says which checks a change must pass, who runs each, and what they cannot catch.
+
+```mermaid
+flowchart LR
+    Change --> Local[Your checks: make check, privacy scan]
+    Local --> PR[Pull request]
+    PR --> Signed[Signed local CI at the head]
+    Signed --> Review[Review of that head]
+    Review --> Merge
+```
+
+*From a change to a merge. A new push starts again at the signed run.*
+
+## Before you push
+
+Run these on your [build host](host.md), from the repository root:
+
+```sh
+PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR make check
+python3 tools/check_privacy.py --commits origin/main..HEAD
+```
+
+`make check` runs `tools/local-ci.sh`: the version gate, the documentation checks and the suites that [Offline tests](offline-tests.md#the-suites) marks as in `make check`. Run the others by hand when your change touches them.
+
+The second line is [the privacy scan](#the-privacy-scan), a CI job of its own. Put the branch your pull request targets in place of `main`.
+
+For a change to the documentation only, the [quick checks](offline-tests.md#quick-checks) cover most of it. Run `make check` before the pull request anyway: it is what the signed run runs.
+
+An outside contributor posts the result of both on the pull request. A maintainer then makes the signed run.
+
 ## Local CI (mandatory)
 
 No pull request is reviewed or merged without a signed local CI run at its current head.
 
-- The maintainers' runner executes every step of every job of both workflows on one of their own hosts, for the `push` and the `pull_request` event. It uses no container and no act.
-- Steps that only prepare a hosted runner, such as installing packages, are skipped; the run's log names each one.
-- The maintainers' signing tool writes a manifest of the head, the base, each workflow file's sha256 and each job's result, then signs it.
-- The pull request records the head, the manifest's sha256 and the result: every job `success`, or the jobs that failed.
-- A new push needs a new signed run. A run of an earlier head is not evidence for the current one.
-- Reviewers who hold the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
-- GitHub Actions may still run the same workflows. Those runs are informational: nobody waits for them, and they never replace the signed local run.
+The maintainers' runner executes every step of every job of both workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
+
+Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
+
+The manifest holds the head, the base, each workflow file's sha256 and each job's result. The pull request records the head, the manifest's sha256 and the result.
+
+A new push needs a new signed run: a run of an earlier head is not evidence for the current one. GitHub Actions runs are informational and never replace it.
+
+Reviewers with the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
 
 ### The runner's tool cache
 
 `make check` needs the pinned Go of [`go.pin`](../../host/telemetry/go.pin). [`tools/go-toolchain.sh`](../../tools/go-toolchain.sh) takes it from a tool cache, else fetches it there from go.dev. It never takes a Go from `PATH`.
 
-```text
- runner --RUNNER_TOOL_CACHE=DIR--> each job --> tools/go-toolchain.sh --> DIR/kl-bsp-go/go1.22.12.linux-ARCH
-                                                                     '--> fetched once, sha256 checked
+```mermaid
+flowchart LR
+    Runner[Runner exports RUNNER_TOOL_CACHE=DIR] --> Job[Each job]
+    Job --> Tool[tools/go-toolchain.sh]
+    Tool --> Cached[DIR/kl-bsp-go/go1.22.12.linux-ARCH]
+    Tool -->|missing| Fetch[Fetched once, sha256 checked] --> Cached
 ```
+
+*Where a job finds Go.*
 
 The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_TOOL_CACHE`, a folder that outlives its jobs, to each job.
 
@@ -55,15 +94,13 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 `make-check` needs more than Docker's default permissions, on any host: [its options](#replaying-make-check-with-act) give the job the host's devices and processes. Replay only code you have read that way.
 
-An outside contributor can post the result of `privacy` and of `make check` run on their host. A maintainer then makes the signed run.
-
 ## The workflows
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
 
 | Job | When | What |
 |---|---|---|
-| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: every [offline test](offline-tests.md), the version gate and the documentation checks |
+| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.
@@ -71,6 +108,16 @@ An edit of a pull request's title or body runs the privacy scan again. It has a 
 Neither job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
 No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it.
+
+### Change a workflow
+
+Each workflow file's sha256 is in the manifest, so an edit of `checks.yml` or `privacy.yml` changes what the signed run executes.
+
+Such a pull request needs a new signed run at its head, like any other.
+
+**What can break.** A job that no longer runs a check, or fails on every host.
+
+**What to retest.** `make check` locally, then the signed run. **How to undo.** Revert the workflow commit.
 
 ## Replaying `make-check` with act
 
@@ -117,7 +164,7 @@ To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind pr
 
 The workflow runs the scanner and the list of the pull request's base, so a pull request cannot weaken them.
 
-Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
+Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main`.
 
 What it cannot do:
 

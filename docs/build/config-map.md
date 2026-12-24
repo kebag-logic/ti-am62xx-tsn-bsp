@@ -1,18 +1,34 @@
 # Configuration map
 
+**Level: Developer**
+
 This page covers the build: the knobs that change what the scripts build. It also covers the shape of the TDM8 gadget on a booted board.
 
 For each knob it gives the file that sets it, the code that reads it and when a change takes effect.
 
 There are three layers. Board facts live in `boards/<board>.conf`. Build scripts take environment variables. A board booted with a TDM8 label reads `/etc/tdm8/tdm8.env`.
 
-The shipped default boot label reads two other files instead, covered in [The default boot label](#the-default-boot-label-etcavb).
+The shipped A/B boot reads two other files instead, covered in [The shipped boot](#the-shipped-boot-etcavb).
+
+To change a setting on a running board instead, read [Settings files](../medium/settings.md).
+
+The TDM8 table below is an appendix.
+
+On the A/B cards, the boot script boots the Ethernet Cap tree on a PB2 and the USB tree on the SK, never a TDM8 one.
+
+Only the older extlinux menus that the scripts' `stage` phases write default to a `tdm8` label (`PB2_DEFAULT_LABEL`, `SK_DEFAULT_LABEL`).
 
 ## Board facts: boards/*.conf
 
 One file per board: [`pb2.conf`](../../boards/pb2.conf), [`sk.conf`](../../boards/sk.conf) and [`myir.conf`](../../boards/myir.conf). Each holds plain `NAME=VALUE` lines, with paths relative to the BSP.
 
 `boards/` holds what the build scripts need to know about a board. `br2-external/board/` holds what Buildroot puts into its root file system.
+
+### Three kinds of board name
+
+`./build.sh` takes an uppercase loader selector: `PB2`, `SK` (also `SK-AM62B` or `SK-AM62B-P1`) or `MYIR`. An unrecognized selector, an SSH alias too, builds the MYIR loaders after one warning line.
+
+The developer targets take a lowercase profile, `BOARD=pb2`, `sk` or `myir`, with the live board in `HOST`. The `build-tdm8-uac2*.sh` scripts read `BOARD` as the live board's SSH alias instead ([placeholders](../README.md#placeholders)).
 
 A script that sources no conf reads one value with [`tools/board-conf.sh`](../../tools/board-conf.sh) `BOARD NAME`. The value comes from the conf alone, never from the caller's environment.
 
@@ -138,7 +154,7 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 | `BR_JOBS` | the CPUs the build may use (`nproc`), at most 32 | the packages `rootfs` builds at once; their make and ninja jobs share these slots ([parallel build](buildroot.md#per-package-directories-and-parallel-build)) |
 | `BR2_JLEVEL` | 1; the CPUs with `BR_PER_PACKAGE=0` | the jobs of each tool that takes its own, such as a cmake build, for `rootfs` |
 | `BR_PER_PACKAGE` | 1 | 0 builds `rootfs` one package at a time, without per-package directories |
-| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`, with rtla and perf in `rootfs` ([developer kernel](../developer/trace-kernel.md)); `release` refuses it ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
+| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`, with rtla and perf in `rootfs` ([developer kernel](../developer/trace-kernel.md)); `release` refuses it on the command line and drops it from the environment ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
 | `KL_RELEASE_ROOT` | `../release` | where `release` makes its own new output folder, outside the checkouts |
 | `IMAGES` | `images` | where the bundle and the cards go |
 | `LOADERS` | none | the folder of pinned loaders `sd` and `sd-sk` require |
@@ -146,15 +162,15 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 | `FLEXPTP_TREE` | `../flexptp` | the flexPTP fork clone `check` patches and tests |
 | `BOARD` | `offline.invalid` for `kernel` and `kernel-myir` | the scripts' `BOARD`: for `kernel-myir`, a name that answers ssh gives the base configuration |
 
-## The default boot label: /etc/avb
+## The shipped boot: /etc/avb
 
-The PocketBeagle 2's and the SK's default label boots the Ethernet Cap or USB tree, with `eth0`. Then `S99usb_gadgets` builds the gadget from the profile `avb.env` names.
+On the PocketBeagle 2 and the SK, the A/B boot script's tree is the Ethernet Cap or USB tree, with `eth0`. Then `S99usb_gadgets` builds the gadget from the profile `avb.env` names.
 
 [`/etc/avb/avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) holds the Milan settings of the booted board. Its `AVB_GADGET_ENV` names the gadget profile, [`/etc/avb/uac2-milan.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env).
 
 Each file explains its settings. A change takes effect at the next boot. `check-tdm8-env.sh` does not read them.
 
-## TDM8 labels: /etc/tdm8/tdm8.env
+## Appendix: TDM8 labels, /etc/tdm8/tdm8.env
 
 `S99usb_gadgets` and `tdm8-uac2.sh` source it at boot. Each board has its own copy: the PocketBeagle 2's and MYIR's in their root file system overlays, the SK's in `board-data/`.
 
@@ -180,6 +196,18 @@ It is stricter than the shell: a value is one unquoted word, or `${NAME:-}`. A q
 | `TDM8_USB0_IP`, `TDM8_ECM_DEV_ADDR`, `TDM8_ECM_HOST_ADDR` | empty | the management link's address and MAC addresses, per device through `TDM8_IDENTITY_ENV` |
 
 A change takes effect at the next boot, or at `tdm8-uac2.sh gadget-down` then `gadget-up`. `tdm8-uac2.sh` reads more `TDM8_*` names than the files set; its header lists them.
+
+## Impact of a change
+
+**What can break.** A board conf value that no script reads, or one copied into a script, fails `tools/check_board_confs.py`.
+
+A kernel option that loses a dependency stops the `config` phase, with the line named.
+
+A wrong device tree name or folder builds a card that boots another tree, or none.
+
+**What to retest.** `python3 tools/check_board_confs.py`, then the build step the table names under "Takes effect". For a kernel option, the `config` phase, then [Try a kernel](../developer/deploy-kernel.md).
+
+**How to undo.** Revert the file with `git checkout --`, and rerun the same step. An output folder keeps old results: rebuild in a new `BR_OUT` after a defconfig change.
 
 ## References
 

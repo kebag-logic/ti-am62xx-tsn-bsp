@@ -1,5 +1,7 @@
 # Changelog
 
+**Level: Entry**
+
 ## 4.1.0 (unreleased)
 
 Hosts see USB device revision 41.00 (`0x4100`).

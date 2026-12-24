@@ -1,5 +1,7 @@
 # Rebuilding a release from its tag
 
+**Level: Developer**
+
 Since 3.96.42, one release commit gives the same bytes in any directory.
 
 This holds for the kernel, the root file system, the update bundle's payload and the factory card.
@@ -70,11 +72,15 @@ No two MYIR builds have been compared yet: the MYIR row says what is set, not wh
 Run in fresh clones, with [uppercase placeholders](../README.md#placeholders) replaced. Keep the loaders and the key outside the clones: `make release` refuses a checkout with any file git does not track.
 
 ```sh
-git clone -b vX.Y.Z https://github.com/kebag-logic/ti-sitara-am65x-bsp.git bsp && cd bsp
+git clone -b vX.Y.Z https://github.com/kebag-logic/ti-am62xx-tsn-bsp.git bsp && cd bsp
 git clone -b 2026.08.x https://gitlab.com/buildroot.org/buildroot.git ../buildroot
 git -C ../buildroot checkout --detach "$(sed -n 's/^BUILDROOT_REV=//p' buildroot.pin)"
 RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR
 ```
+
+`YOUR_KEY` must be the private key of the release certificate, [`res/rauc/rauc-dev.cert.pem`](../../res/rauc/rauc-dev.cert.pem). `make release` signs with that certificate and takes no other: it refuses `RAUC_CERT` on the command line and drops it from the environment.
+
+Without that key, build a bench card with a pair of your own instead ([Build your own card](../developer/build-image.md)).
 
 `make release` runs [`tools/release.sh`](../../tools/release.sh): kernel, root file system, bundle, card, receipt, in that order. Each step is the [`Makefile`](../../Makefile) target of that name.
 
@@ -113,28 +119,28 @@ The system `mke2fs` and `mtools` must come first on `PATH` for the card step.
 
 The two Buildroot clone lines do what [`fetch.sh`](../../fetch.sh) does for Buildroot.
 
-The [board guide](../audio/tdm8-pb2.md) explains each kernel phase.
+[Build your own card](../developer/build-image.md) explains each build step, and [Try a kernel](../developer/deploy-kernel.md) the kernel phases.
 
 ## Prove it is the release
 
-The release page lists four hashes. Compare yours:
+The release page lists four hashes. Compare yours.
+
+First find `N`, where the bundle's signature starts: the squashfs size, rounded up to 4 KiB.
+
+```sh
+N=$(python3 -c "import struct,sys;f=open(sys.argv[1],'rb');f.seek(40);print((struct.unpack('<Q',f.read(8))[0]+4095)//4096*4096)" images/bosphorus-X.Y.Z.raucb)
+```
 
 | File | Command |
 |---|---|
-| Bundle payload | `head -c N bosphorus-X.Y.Z.raucb \| sha256sum` |
+| Bundle payload | `head -c "$N" images/bosphorus-X.Y.Z.raucb \| sha256sum` |
 | Root archive | `sha256sum images/work-X.Y.Z/raucb/rootfs.tar.gz` |
 | Card image | `sha256sum images/sd/sdcard-X.Y.Z.img` |
 | Compressed card | `sha256sum images/sd/sdcard-X.Y.Z.img.xz` |
 
-`N` is where the signature starts: the squashfs size, rounded up to 4 KiB.
-
-```sh
-N=$(python3 -c "import struct,sys;f=open(sys.argv[1],'rb');f.seek(40);print((struct.unpack('<Q',f.read(8))[0]+4095)//4096*4096)" bosphorus-X.Y.Z.raucb)
-```
-
 The squashfs superblock stores `bytes_used` at offset 40 ([squashfs format](https://dr-emann.github.io/squashfs/squashfs.html#_the_superblock)).
 
-`rauc info` with the signing certificate as its keyring checks the signature of `bosphorus-X.Y.Z.raucb`. A different signing key changes only the bytes after `N`.
+`rauc info` with the signing certificate as its keyring checks the signature of `images/bosphorus-X.Y.Z.raucb`. A different signing key changes only the bytes after `N`.
 
 ## References
 
