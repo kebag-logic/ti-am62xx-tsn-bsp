@@ -12,6 +12,9 @@
 # usage: run-netns-wallclock.sh <milan-ctrld> <adjtimex_fail.so> <entity.conf>
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	exec unshare -rn sh "$0" --inside "$(realpath "$1")" "$(realpath "$2")" "$(realpath "$3")"
 fi

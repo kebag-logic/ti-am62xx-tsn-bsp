@@ -1,5 +1,7 @@
 # Finding 2: no announcement at link-up, and the late far side
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the discovery stack.
 >
 > 4.0.3 withdraws the link-up repeats and the service restart's own path: they did not conform to Milan v1.2.

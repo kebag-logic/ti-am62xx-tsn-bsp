@@ -9,6 +9,9 @@
 #
 # usage: run-netns-aecp-storm.sh <milan-ctrld> <entity.conf>
 set -u
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 CTRLD=$1
 CONF=$2
 HERE=$(cd "$(dirname "$0")" && pwd)

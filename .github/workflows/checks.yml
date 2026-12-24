@@ -48,5 +48,12 @@ jobs:
           . br2-external/package/flexptp-gptp/flexptp.pin
           git clone -q "$FLEXPTP_REPO" "$RUNNER_TEMP/flexptp"
           git -C "$RUNNER_TEMP/flexptp" checkout -q "$FLEXPTP_REV"
+      # Only its Kconfig runs: make check resolves each defconfig, and checks the host Python options
+      - name: Buildroot at its pin, where make check reads it
+        run: |
+          . ./buildroot.pin
+          git init -q "$RUNNER_TEMP/buildroot"
+          git -C "$RUNNER_TEMP/buildroot" fetch -q --depth 1 "$BUILDROOT_REPO" "$BUILDROOT_REV"
+          git -C "$RUNNER_TEMP/buildroot" checkout -q FETCH_HEAD
       - name: make check
-        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp"
+        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"
