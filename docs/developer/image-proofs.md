@@ -75,7 +75,7 @@ The time zone is fixed, `TZ=UTC`, for both. The boot partition's file times are 
 | root archive | Buildroot's `images/rootfs.tar.gz` |
 | slot archive | the bundle's `rootfs.tar.gz` |
 | kernel image, each device tree | the slot archive's `boot/` |
-| modules | the slot archive's `lib/modules`, every file and link hashed |
+| modules | the slot archive's `usr/lib/modules` or `lib/modules`, every file and link hashed; none fails the collection |
 | bundle payload | bytes `[0, N)` of the bundle |
 | PB2 card, SK card | the raw card images |
 | PB2 boot script, SK boot script | `boot.scr` from each card's boot partition |

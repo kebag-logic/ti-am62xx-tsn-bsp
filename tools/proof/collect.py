@@ -50,20 +50,28 @@ def bundle_parts(bundle):
             'suffix_sha256': sha256(data[n:]), 'sha256': sha256(data)}
 
 
+# A merged-/usr root keeps the modules in usr/lib/modules, its lib being a link to usr/lib; a split root in
+# lib/modules. A tar names each entry by one path only, so both are read.
+MODULE_FOLDERS = ('lib/modules/', 'usr/lib/modules/')
+
+
 def slot_members(archive):
     """The kernel, each device tree and the modules, as the slot archive ships them, and its two version files."""
     hashes, modules, texts = {}, [], {}
     with tarfile.open(archive) as tar:
         for m in sorted(tar.getmembers(), key=lambda m: m.name):
             name = m.name.removeprefix('./')
-            if name.startswith('lib/modules/'):
+            if name.startswith(MODULE_FOLDERS):
                 body = tar.extractfile(m).read() if m.isfile() else m.linkname.encode()
                 modules.append(f'{sha256(body)}  {m.type.decode()} {name}\n')
             elif m.isfile() and name.startswith('boot/'):
                 hashes[f'slot {name}'] = sha256(tar.extractfile(m).read())
             elif name in ('etc/os-release', 'etc/bsp-version'):
                 texts[name] = tar.extractfile(m).read().decode()
-    hashes['slot lib/modules'] = sha256(''.join(modules).encode())
+    if not modules:
+        # An empty list hashes alike in any two builds: the row would pass while comparing nothing.
+        raise SystemExit(f'collect: {archive}: no modules in {" or ".join(MODULE_FOLDERS)}')
+    hashes['slot modules'] = sha256(''.join(modules).encode())
     return hashes, texts
 
 

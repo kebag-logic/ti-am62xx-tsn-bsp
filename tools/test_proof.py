@@ -2,19 +2,21 @@
 """The proof harness judges what it must (tools/proof, docs/developer/image-proofs.md).
 
 The identity fixture gives its three answers and fails closed; make release refuses a fixture-patched tree; the
-fixture steps are make release's steps; a boot stamp is read from the command line, not a comment; the
-comparison fails on one planted byte, a differing artifact, a stale
+fixture steps are make release's steps; a boot stamp is read from the command line, not a comment; the modules
+are hashed where the slot keeps them; the comparison fails on one planted byte, a differing artifact, a stale
 stamp, another commit, a receipt field that may not differ, and a replay that does not rebuild the bundle.
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -146,6 +148,42 @@ class BootStampTests(unittest.TestCase):
     def test_two_values_are_no_stamp(self):
         self.assertIsNone(self.stamp('\nsetenv a "pb2.boot=1+a"\nsetenv b "pb2.boot=2+b"\n'))
         self.assertIsNone(self.stamp('\nsetenv a "panic=5"\n'))
+
+
+def slot(path, modules):
+    """A stand-in slot archive with a merged /usr, as the AM62x root has: lib is a link, the modules in usr/lib."""
+    def add(tar, name, body=b'', link=None):
+        info = tarfile.TarInfo(name)
+        if link:
+            info.type, info.linkname = tarfile.SYMTYPE, link
+        else:
+            info.size = len(body)
+        tar.addfile(info, None if link else io.BytesIO(body))
+    with tarfile.open(path, 'w:gz') as tar:
+        add(tar, './lib', link='usr/lib')
+        add(tar, './etc/os-release', b'VERSION_ID=9.9.99\n')
+        add(tar, './etc/bsp-version', b'9.9.99\n')
+        for name, body in modules.items():
+            add(tar, f'./usr/lib/modules/7.3.0/{name}', body)
+    return path
+
+
+class SlotModulesTests(unittest.TestCase):
+    """The modules row hashes the modules where the slot keeps them, and a slot without any fails the collection."""
+
+    def row(self, modules):
+        with tempfile.TemporaryDirectory() as tmp:
+            hashes, _ = collect.slot_members(slot(Path(tmp, 'slot.tar.gz'), modules))
+            return hashes['slot modules']
+
+    def test_one_changed_module_changes_the_row(self):
+        modules = {'kernel/a.ko': b'a', 'modules.dep': b'kernel/a.ko:\n'}
+        self.assertEqual(self.row(modules), self.row(dict(modules)))
+        self.assertNotEqual(self.row(modules), self.row({**modules, 'kernel/a.ko': b'b'}))
+
+    def test_a_slot_without_modules_fails(self):
+        with self.assertRaisesRegex(SystemExit, 'no modules in lib/modules/ or usr/lib/modules/'):
+            self.row({})
 
 
 def stand_in_payload():
