@@ -118,6 +118,8 @@ The check builds the daemon under the address and undefined-behaviour sanitizers
 
 A second build, `milan-telemetryd-short`, sends less than it is asked to (`tests/short_send.c`). It proves every answer arrives whole over a slow link.
 
+The same build can read the send queue late, as a busy CPU does. The client's last ACK and FIN then land during the drain check: a clean close must not count as `gone`.
+
 `tests/test_listen_netns.py` runs the board's listening path between two network namespaces. Where none can be made, the check says it skipped it.
 
 To see one page from the fixtures without the server:

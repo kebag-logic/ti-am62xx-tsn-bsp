@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // short_send.c - a kernel that takes less than it is given, linked into the
-// daemon with --wrap=send --wrap=sendmsg (milan-telemetryd-short, make check).
+// daemon with --wrap=send,sendmsg,ioctl (milan-telemetryd-short, make check).
 //
 // What a slow or busy link does to the daemon, on demand:
 //   TM_SHORT_SEND=N     each call takes N bytes at most
@@ -11,6 +11,9 @@
 //   TM_SHORT_EAGAIN=K   every Kth call takes nothing and says EAGAIN
 //   TM_SHORT_EPIPE=N    the Nth sendmsg fails with EPIPE, as for a client
 //                       gone in the middle of its answer
+//   TM_SHORT_OUTQ_MS=N  a send queue read that finds bytes returns N ms
+//                       late, as from a busy CPU: the client's last ACK
+//                       and FIN overtake it
 // The test then checks that every answer and refusal still arrives whole,
 // and that a failed answer does not hold up the next one.
 
@@ -20,6 +23,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <linux/sockios.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 
@@ -27,6 +33,8 @@ ssize_t __real_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+int __real_ioctl(int fd, unsigned long request, void *arg);
+int __wrap_ioctl(int fd, unsigned long request, void *arg);
 
 static unsigned long calls;
 static unsigned long sendmsg_calls;
@@ -97,4 +105,16 @@ ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 	cut.msg_iov = parts;
 	cut.msg_iovlen = n;
 	return __real_sendmsg(fd, &cut, flags);
+}
+
+// The daemon's ioctls take one pointer at most: SIOCOUTQ and FIONREAD.
+int __wrap_ioctl(int fd, unsigned long request, void *arg)
+{
+	int rc = __real_ioctl(fd, request, arg);
+	unsigned long late = env_number("TM_SHORT_OUTQ_MS");
+	if (rc == 0 && request == SIOCOUTQ && late != 0 && *(int *)arg > 0) {
+		struct timespec ts = {(time_t)(late / 1000), (long)(late % 1000) * 1000000L};
+		nanosleep(&ts, NULL);
+	}
+	return rc;
 }
