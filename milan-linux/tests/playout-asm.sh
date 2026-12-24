@@ -9,6 +9,8 @@
 # exclusive pair and no read-modify-write, and playout_main no exclusive pair.
 # A commit (#151) is its frame's release after its outputs, the take acquires
 # each commit, and skip() stores next and then done, with no fence or loop.
+# The writers acquire next and done before they copy, and the take releases
+# done after each copy: besides each claim's STLR and fence, STLRs remain.
 # Skipped where there is no aarch64-linux-gnu-gcc.
 # Usage: tests/playout-asm.sh <output directory>   (from milan-linux/)
 set -eu
@@ -51,6 +53,17 @@ want gate_open '^stlr $' "the open, a store"
 want commit '^stlr $' "the frame, a release after its outputs"
 want take_frame '^(ldar|ldapr) $' "each commit acquired"
 want skip '^stlr stlr $' "next, then done, two stores"
+want span '^(ldar|ldapr) (ldar|ldapr) ' "next and done acquired before the copy"
+want routed '^(ldar|ldapr) (ldar|ldapr) ' "next and done acquired before the copy"
+got=$(ops take)
+stlr=$(grep -o 'stlr' <<<"$got" | wc -l)
+dmb=$(grep -o 'dmb' <<<"$got" | wc -l)
+if [ "$stlr" -gt "$dmb" ] && [[ "$got" =~ ^stlr\ dmb\  ]]; then
+	echo "[PASS] take: each claim an STLR and a fence, and done an STLR after the copy ($got)"
+else
+	echo "[FAIL] take: each claim an STLR and a fence, and done an STLR after the copy; found: ${got:-nothing}"
+	fails=$((fails + 1))
+fi
 for fn in span routed record eligible committed playout_write_span playout_write_record playout_write_row take; do
 	want "$fn" '^((ldar|ldapr|stlr|dmb)[a-z]* )*$' "no exclusive pair and no read-modify-write"
 done
