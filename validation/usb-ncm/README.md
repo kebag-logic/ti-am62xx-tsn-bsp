@@ -42,6 +42,12 @@ Patch 0002 adds an NCM `if_ctrl_name` attribute: the control interface's string 
 
 Patch 0003 moves u_ether's network work out of the USB completions into a threaded NAPI poll. The completions only queue each transfer. The poll then unwraps and delivers what came in (through GRO), frees what went out and wakes the transmit queue. Before, all of it ran in the USB controller's interrupt thread, on the playout's CPU, ahead of the audio's isochronous requests. `avb-irq.sh usbnet` places the poll's thread (`napi/usb0-*`) on `AVB_USB_NET_CPU`. Only `u_ether.ko` changes.
 
+Patch 0007 keeps each paced request in a slot. Its completion takes no lock: it publishes the request, and the poll takes it under the link's own lock.
+
+Patches 0008 and 0009 add NCM's `submit_cpu`: a kernel thread on that CPU queues the paced requests. The profile sets 1 from `TDM8_NCM_SUBMIT_CPU`, the USB controller's interrupt CPU.
+
+The USB controller's lock is then taken for the network on CPU 1 only. A holder the audio's refill waits for runs at once there, by priority inheritance.
+
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
 The PocketBeagle build's `shim` step applies both.

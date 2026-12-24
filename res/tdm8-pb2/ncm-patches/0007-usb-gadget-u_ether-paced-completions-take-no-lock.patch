@@ -1,0 +1,548 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Thu, 24 Dec 2026 08:39:43 +0100
+Subject: [PATCH] usb: gadget: u_ether: paced completions take no lock
+
+A paced link (bulk_mbps) has one request in each direction. Its
+completions ran in the UDC's interrupt thread and took req_lock and the
+rx_done or tx_done queue lock. The transmit path and the NAPI poll hold
+the same locks on another CPU. On PREEMPT_RT those are sleeping locks:
+when their holder is preempted there, the UDC's thread waits for it, and
+so do the other endpoints it serves, isochronous audio among them.
+
+Keep each paced request in a slot of its own. The completion stamps the
+time, publishes the request with a release store and schedules the poll.
+The poll takes it with xchg() under dev->lock, charges the gate from the
+stamp, puts it back as idle and then handles its buffer. Everything else
+that touches a paced request already holds dev->lock, which the
+completions never take. Stop and disconnect reclaim the slots under it.
+
+Unpaced links are unchanged.
+---
+ drivers/usb/gadget/function/u_ether.c | 339 ++++++++++++++++++++++----
+ 1 file changed, 285 insertions(+), 54 deletions(-)
+
+diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
+index 2657d2947..b3d2351db 100644
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -53,13 +53,24 @@
+ #define GETHER_MAX_MTU_SIZE 15412
+ #define GETHER_MAX_ETH_FRAME_LEN (GETHER_MAX_MTU_SIZE + ETH_HLEN)
+ 
+-/* req_lock protects next. The timer only kicks the existing NAPI thread. */
++/* dev->lock protects next. The timer only kicks the existing NAPI thread. */
+ struct bulk_gate {
+ 	struct hrtimer timer;
+ 	struct napi_struct *napi;
+ 	ktime_t next;
+ };
+ 
++/* A paced link's one request in each direction, wherever it is. The
++ * completion runs beside the UDC's other endpoints, isochronous audio
++ * among them, so it takes no lock: it publishes the request in done, and
++ * the poll takes it from there. Everything else is under dev->lock.
++ */
++struct bulk_slot {
++	struct usb_request *idle;	/* free to fill */
++	struct usb_request *done;	/* completed, until the poll takes it */
++	ktime_t done_at;		/* written before done is published */
++};
++
+ struct eth_dev {
+ 	/* lock is held while accessing port_usb
+ 	 */
+@@ -73,6 +84,7 @@ struct eth_dev {
+ 	struct list_head	tx_reqs, rx_reqs;
+ 	atomic_t		tx_qlen;
+ 	struct bulk_gate	rx_gate, tx_gate;
++	struct bulk_slot	rx_slot, tx_slot;
+ 	unsigned int		bulk_mbps;
+ 	bool			opened;		/* under lock */
+ 
+@@ -186,7 +198,7 @@ static bool bulk_ready(struct bulk_gate *gate)
+  * Charge at least one packet for short or empty transfers.
+  */
+ static void bulk_charge(struct bulk_gate *gate, struct usb_request *req,
+-			struct usb_ep *ep, unsigned int mbps)
++			struct usb_ep *ep, unsigned int mbps, ktime_t done_at)
+ {
+ 	unsigned int bytes = req->actual;
+ 
+@@ -197,7 +209,40 @@ static void bulk_charge(struct bulk_gate *gate, struct usb_request *req,
+ 		bytes = req->length;
+ 
+ 	bytes = max_t(unsigned int, bytes, ep->maxpacket);
+-	gate->next = ktime_add_ns(ktime_get(), DIV_ROUND_UP_ULL(bytes * 8000ULL, mbps));
++	gate->next = ktime_add_ns(done_at, DIV_ROUND_UP_ULL(bytes * 8000ULL, mbps));
++}
++
++/* A paced request back from the UDC. No lock: the poll does the rest. */
++static void bulk_complete(struct eth_dev *dev, struct bulk_slot *slot,
++			  struct usb_request *req)
++{
++	slot->done_at = ktime_get();
++	/* pairs with the xchg() in bulk_take() */
++	smp_store_release(&slot->done, req);
++	napi_schedule(&dev->napi);
++}
++
++/* Under dev->lock: the completed request, idle again and charged to its
++ * gate. Its buffer goes to the caller, to be handled after the lock.
++ */
++static struct sk_buff *bulk_take(struct eth_dev *dev, struct bulk_slot *slot,
++				 struct bulk_gate *gate, struct usb_ep *ep,
++				 int *status, unsigned int *actual)
++{
++	struct usb_request *req = xchg(&slot->done, NULL);
++	struct sk_buff *skb;
++
++	if (!req)
++		return NULL;
++	skb = req->context;
++	req->context = NULL;
++	*status = req->status;
++	*actual = req->actual;
++	/* a link gone since, and its endpoints, owe nothing */
++	if (ep)
++		bulk_charge(gate, req, ep, dev->bulk_mbps, slot->done_at);
++	slot->idle = req;
++	return skb;
+ }
+ 
+ static void rx_complete(struct usb_ep *ep, struct usb_request *req);
+@@ -231,11 +276,10 @@ static size_t rx_size(struct eth_dev *dev, struct usb_ep *out)
+ 	return size;
+ }
+ 
+-static int rx_queue(struct eth_dev *dev, struct usb_ep *out,
+-		    struct usb_request *req, size_t size, gfp_t gfp_flags)
++static int rx_prepare(struct eth_dev *dev, struct usb_request *req,
++		      size_t size, gfp_t gfp_flags)
+ {
+ 	struct sk_buff *skb;
+-	int retval;
+ 
+ 	skb = __netdev_alloc_skb(dev->net, size + NET_IP_ALIGN, gfp_flags);
+ 	if (!skb)
+@@ -252,10 +296,19 @@ static int rx_queue(struct eth_dev *dev, struct usb_ep *out,
+ 	req->length = size;
+ 	req->complete = rx_complete;
+ 	req->context = skb;
++	return 0;
++}
+ 
++static int rx_queue(struct eth_dev *dev, struct usb_ep *out,
++		    struct usb_request *req, size_t size, gfp_t gfp_flags)
++{
++	int retval = rx_prepare(dev, req, size, gfp_flags);
++
++	if (retval)
++		return retval;
+ 	retval = usb_ep_queue(out, req, gfp_flags);
+ 	if (retval)
+-		dev_kfree_skb_any(skb);
++		dev_kfree_skb_any(req->context);
+ 	return retval;
+ }
+ 
+@@ -288,6 +341,11 @@ static void rx_complete(struct usb_ep *ep, struct usb_request *req)
+ 	int		status = req->status;
+ 	bool		poll = false;
+ 
++	if (dev->bulk_mbps) {
++		bulk_complete(dev, &dev->rx_slot, req);
++		return;
++	}
++
+ 	switch (status) {
+ 
+ 	/* normal completion: the poll unwraps and delivers it, unless it is
+@@ -297,7 +355,7 @@ static void rx_complete(struct usb_ep *ep, struct usb_request *req)
+ 		skb_put(skb, req->actual);
+ 		if (!netif_running(dev->net))
+ 			break;
+-		if (dev->bulk_mbps || skb_queue_len(&dev->rx_done) <
++		if (skb_queue_len(&dev->rx_done) <
+ 		    2 * qlen(dev->gadget, dev->qmult)) {
+ 			skb_queue_tail(&dev->rx_done, skb);
+ 			skb = NULL;
+@@ -316,8 +374,7 @@ static void rx_complete(struct usb_ep *ep, struct usb_request *req)
+ 	/* for hardware automagic (such as pxa) */
+ 	case -ECONNABORTED:		/* endpoint reset */
+ 		DBG(dev, "rx %s reset\n", ep->name);
+-		if (!dev->bulk_mbps)
+-			defer_kevent(dev, WORK_RX_MEMORY);
++		defer_kevent(dev, WORK_RX_MEMORY);
+ quiesce:
+ 		dev_kfree_skb_any(skb);
+ 		goto clean;
+@@ -335,13 +392,9 @@ static void rx_complete(struct usb_ep *ep, struct usb_request *req)
+ 
+ 	if (skb)
+ 		dev_kfree_skb_any(skb);
+-	if (dev->bulk_mbps || !netif_running(dev->net)) {
++	if (!netif_running(dev->net)) {
+ clean:
+ 		spin_lock(&dev->req_lock);
+-		if (dev->bulk_mbps) {
+-			bulk_charge(&dev->rx_gate, req, ep, dev->bulk_mbps);
+-			poll = true;
+-		}
+ 		list_add(&req->list, &dev->rx_reqs);
+ 		spin_unlock(&dev->req_lock);
+ 		req = NULL;
+@@ -450,6 +503,12 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
+ 	struct sk_buff	*skb = req->context;
+ 	struct eth_dev	*dev = ep->driver_data;
+ 
++	if (dev->bulk_mbps) {
++		atomic_dec(&dev->tx_qlen);
++		bulk_complete(dev, &dev->tx_slot, req);
++		return;
++	}
++
+ 	switch (req->status) {
+ 	default:
+ 		dev->net->stats.tx_errors++;
+@@ -467,8 +526,6 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
+ 	dev->net->stats.tx_packets++;
+ 
+ 	spin_lock(&dev->req_lock);
+-	if (dev->bulk_mbps)
+-		bulk_charge(&dev->tx_gate, req, ep, dev->bulk_mbps);
+ 	list_add(&req->list, &dev->tx_reqs);
+ 	spin_unlock(&dev->req_lock);
+ 
+@@ -524,32 +581,172 @@ static int eth_rx_transfer(struct eth_dev *dev, struct sk_buff *skb)
+ 	return frames;
+ }
+ 
+-/* dev->lock keeps the link alive through submission; completion takes only
+- * req_lock. Withholding this request backpressures bulk OUT at the UDC.
++/* Under dev->lock: a filled request the UDC did not take. Its buffer is
++ * dropped; the poll opens the transmit queue again, or posts the next
++ * receive buffer 1 ms later.
+  */
+-static void bulk_rx_refill(struct eth_dev *dev)
++static void bulk_unqueued(struct eth_dev *dev, struct bulk_slot *slot,
++			  struct usb_request *req)
+ {
+-	struct usb_ep *out = dev->port_usb->out_ep;
+-	struct usb_request *req;
++	dev_kfree_skb_any(req->context);
++	req->context = NULL;
++	slot->idle = req;
++	if (slot == &dev->tx_slot)
++		dev->net->stats.tx_dropped++;
++	else
++		dev->rx_gate.next = ktime_add_ms(ktime_get(), 1);
++	napi_schedule(&dev->napi);
++}
+ 
+-	spin_lock(&dev->req_lock);
+-	/* A returned request and an empty completion queue leave room for one NTB. */
+-	if (list_empty(&dev->rx_reqs) || !skb_queue_empty(&dev->rx_done) ||
+-	    !bulk_ready(&dev->rx_gate)) {
+-		spin_unlock(&dev->req_lock);
++/* Under dev->lock, which keeps the link alive through submission. */
++static void bulk_queue(struct eth_dev *dev, struct bulk_slot *slot,
++		       struct usb_ep *ep, struct usb_request *req)
++{
++	int ret = usb_ep_queue(ep, req, GFP_ATOMIC);
++
++	if (ret) {
++		DBG(dev, "%s queue err %d\n", ep->name, ret);
++		bulk_unqueued(dev, slot, req);
++	} else if (slot == &dev->tx_slot) {
++		netif_trans_update(dev->net);
++		atomic_inc(&dev->tx_qlen);
++	}
++}
++
++/* Under dev->lock, with the link up: a filled request on its way. */
++static void bulk_post(struct eth_dev *dev, struct bulk_slot *slot,
++		      struct usb_ep *ep, struct usb_request *req)
++{
++	bulk_queue(dev, slot, ep, req);
++}
++
++static void bulk_tx_done(struct eth_dev *dev, struct sk_buff *skb, int status)
++{
++	dev->net->stats.tx_packets++;
++	switch (status) {
++	case 0:
++		dev->net->stats.tx_bytes += skb->len;
++		dev_consume_skb_any(skb);
+ 		return;
++	default:
++		dev->net->stats.tx_errors++;
++		VDBG(dev, "tx err %d\n", status);
++		fallthrough;
++	case -ECONNRESET:		/* unlink */
++	case -ESHUTDOWN:		/* disconnect etc */
++		dev_kfree_skb_any(skb);
+ 	}
+-	req = list_first_entry(&dev->rx_reqs, struct usb_request, list);
+-	list_del_init(&req->list);
+-	spin_unlock(&dev->req_lock);
++}
+ 
+-	if (rx_queue(dev, out, req, rx_size(dev, out), GFP_ATOMIC)) {
+-		spin_lock(&dev->req_lock);
+-		list_add(&req->list, &dev->rx_reqs);
++/* Returns the number of frames the transfer held. */
++static int bulk_rx_done(struct eth_dev *dev, struct sk_buff *skb, int status,
++			unsigned int actual)
++{
++	switch (status) {
++	case 0:
++		skb_put(skb, actual);
++		if (netif_running(dev->net))
++			return eth_rx_transfer(dev, skb);
++		break;
++	case -ECONNRESET:		/* unlink */
++	case -ESHUTDOWN:		/* disconnect etc */
++	case -ECONNABORTED:		/* endpoint reset */
++		VDBG(dev, "rx shutdown, code %d\n", status);
++		break;
++	case -EOVERFLOW:		/* data overrun */
++		dev->net->stats.rx_over_errors++;
++		fallthrough;
++	default:
++		dev->net->stats.rx_errors++;
++		DBG(dev, "rx status %d\n", status);
++	}
++	dev_kfree_skb_any(skb);
++	return 0;
++}
++
++/* What the paced requests brought back: each request idle again under
++ * dev->lock, its transfer handled after. Returns the frames received.
++ */
++static int bulk_reap(struct eth_dev *dev, bool rx)
++{
++	struct usb_ep *in = NULL, *out = NULL;
++	struct sk_buff *tx_skb, *rx_skb = NULL;
++	unsigned int tx_actual, rx_actual = 0;
++	int tx_status = 0, rx_status = 0;
++	unsigned long flags;
++
++	spin_lock_irqsave(&dev->lock, flags);
++	if (dev->port_usb) {
++		in = dev->port_usb->in_ep;
++		out = dev->port_usb->out_ep;
++	}
++	tx_skb = bulk_take(dev, &dev->tx_slot, &dev->tx_gate, in, &tx_status, &tx_actual);
++	if (rx)
++		rx_skb = bulk_take(dev, &dev->rx_slot, &dev->rx_gate, out, &rx_status,
++				   &rx_actual);
++	spin_unlock_irqrestore(&dev->lock, flags);
++
++	if (tx_skb)
++		bulk_tx_done(dev, tx_skb, tx_status);
++	return rx_skb ? bulk_rx_done(dev, rx_skb, rx_status, rx_actual) : 0;
++}
++
++/* Under dev->lock, with the link up. The request is idle again only after
++ * the poll took its last transfer: withholding it backpressures bulk OUT
++ * at the UDC.
++ */
++static void bulk_rx_refill(struct eth_dev *dev)
++{
++	struct usb_ep *out = dev->port_usb->out_ep;
++	struct usb_request *req = dev->rx_slot.idle;
++
++	if (!req || !bulk_ready(&dev->rx_gate))
++		return;
++	if (rx_prepare(dev, req, rx_size(dev, out), GFP_ATOMIC)) {
+ 		dev->rx_gate.next = ktime_add_ms(ktime_get(), 1);
+ 		hrtimer_start(&dev->rx_gate.timer, dev->rx_gate.next, HRTIMER_MODE_ABS_HARD);
+-		spin_unlock(&dev->req_lock);
++		return;
+ 	}
++	dev->rx_slot.idle = NULL;
++	bulk_post(dev, &dev->rx_slot, out, req);
++}
++
++/* Under dev->lock: a completed request the poll will not take, idle again. */
++static void bulk_drop_done(struct bulk_slot *slot)
++{
++	struct usb_request *req = xchg(&slot->done, NULL);
++
++	if (!req)
++		return;
++	dev_kfree_skb_any(req->context);
++	req->context = NULL;
++	slot->idle = req;
++}
++
++/* Under dev->lock, with the link gone and the endpoint disabled: the
++ * slot's request, its buffer dropped, for the caller to free.
++ */
++static struct usb_request *bulk_empty(struct bulk_slot *slot)
++{
++	struct usb_request *req;
++
++	bulk_drop_done(slot);
++	req = slot->idle;
++	slot->idle = NULL;
++	return req;
++}
++
++/* Under dev->lock: a paced link keeps its one request each way in its slots. */
++static void bulk_fill(struct eth_dev *dev)
++{
++	struct usb_request *req;
++
++	req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
++	list_del(&req->list);
++	dev->tx_slot.idle = req;
++	req = list_first_entry(&dev->rx_reqs, struct usb_request, list);
++	list_del(&req->list);
++	dev->rx_slot.idle = req;
+ }
+ 
+ static int eth_poll(struct napi_struct *napi, int budget)
+@@ -567,14 +764,13 @@ static int eth_poll(struct napi_struct *napi, int budget)
+ 		work += eth_rx_transfer(dev, skb);
+ 
+ 	if (READ_ONCE(dev->bulk_mbps)) {
++		work += bulk_reap(dev, work < budget);
+ 		spin_lock_irqsave(&dev->lock, flags);
+ 		if (dev->opened && dev->port_usb && !dev->port_usb->is_suspend) {
+ 			bulk_rx_refill(dev);
+-			spin_lock(&dev->req_lock);
+-			waiting = !list_empty(&dev->tx_reqs) && bulk_ready(&dev->tx_gate);
++			waiting = dev->tx_slot.idle && bulk_ready(&dev->tx_gate);
+ 			if (waiting && netif_carrier_ok(dev->net))
+ 				netif_wake_queue(dev->net);
+-			spin_unlock(&dev->req_lock);
+ 		}
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 	} else {
+@@ -673,22 +869,32 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
+ 		/* ignores USB_CDC_PACKET_TYPE_DIRECTED */
+ 	}
+ 
+-	spin_lock(&dev->req_lock);
+-	if (list_empty(&dev->tx_reqs) ||
+-	    (dev->bulk_mbps && !bulk_ready(&dev->tx_gate))) {
++	if (dev->bulk_mbps) {
++		/* one request: the poll opens the queue again */
+ 		netif_stop_queue(net);
+-		spin_unlock(&dev->req_lock);
+-		spin_unlock_irqrestore(&dev->lock, flags);
+-		return NETDEV_TX_BUSY;
+-	}
++		req = dev->tx_slot.idle;
++		if (!req || !bulk_ready(&dev->tx_gate)) {
++			spin_unlock_irqrestore(&dev->lock, flags);
++			return NETDEV_TX_BUSY;
++		}
++		dev->tx_slot.idle = NULL;
++	} else {
++		spin_lock(&dev->req_lock);
++		if (list_empty(&dev->tx_reqs)) {
++			netif_stop_queue(net);
++			spin_unlock(&dev->req_lock);
++			spin_unlock_irqrestore(&dev->lock, flags);
++			return NETDEV_TX_BUSY;
++		}
+ 
+-	req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
+-	list_del(&req->list);
++		req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
++		list_del(&req->list);
+ 
+-	/* temporarily stop TX queue when the freelist empties */
+-	if (list_empty(&dev->tx_reqs))
+-		netif_stop_queue(net);
+-	spin_unlock(&dev->req_lock);
++		/* temporarily stop TX queue when the freelist empties */
++		if (list_empty(&dev->tx_reqs))
++			netif_stop_queue(net);
++		spin_unlock(&dev->req_lock);
++	}
+ 
+ 	/* no buffer copies needed, unless the network stack did it
+ 	 * or the hardware can't use skb buffers.
+@@ -728,6 +934,12 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
+ 
+ 	req->length = length;
+ 
++	if (dev->bulk_mbps) {
++		bulk_post(dev, &dev->tx_slot, in, req);
++		spin_unlock_irqrestore(&dev->lock, flags);
++		return NETDEV_TX_OK;
++	}
++
+ 	retval = usb_ep_queue(in, req, GFP_ATOMIC);
+ 	switch (retval) {
+ 	default:
+@@ -743,11 +955,16 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
+ drop:
+ 		dev->net->stats.tx_dropped++;
+ multiframe:
+-		spin_lock(&dev->req_lock);
+-		if (list_empty(&dev->tx_reqs))
++		if (dev->bulk_mbps) {
++			dev->tx_slot.idle = req;
+ 			netif_start_queue(net);
+-		list_add(&req->list, &dev->tx_reqs);
+-		spin_unlock(&dev->req_lock);
++		} else {
++			spin_lock(&dev->req_lock);
++			if (list_empty(&dev->tx_reqs))
++				netif_start_queue(net);
++			list_add(&req->list, &dev->tx_reqs);
++			spin_unlock(&dev->req_lock);
++		}
+ 	}
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 	return NETDEV_TX_OK;
+@@ -842,6 +1059,8 @@ static int eth_stop(struct net_device *net)
+ 			usb_ep_enable(link->out_ep);
+ 		}
+ 	}
++	bulk_drop_done(&dev->tx_slot);
++	bulk_drop_done(&dev->rx_slot);
+ 	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+ 	/* what completed while the poll was off */
+@@ -1372,6 +1591,8 @@ struct net_device *gether_connect(struct gether *link)
+ 
+ 		spin_lock(&dev->lock);
+ 		dev->bulk_mbps = link->bulk_mbps;
++		if (dev->bulk_mbps)
++			bulk_fill(dev);
+ 		dev->port_usb = link;
+ 		if (netif_running(dev->net)) {
+ 			if (link->open)
+@@ -1436,6 +1657,11 @@ void gether_disconnect(struct gether *link)
+ 	 * and forget about the endpoints.
+ 	 */
+ 	usb_ep_disable(link->in_ep);
++	spin_lock(&dev->lock);
++	req = bulk_empty(&dev->tx_slot);
++	spin_unlock(&dev->lock);
++	if (req)
++		usb_ep_free_request(link->in_ep, req);
+ 	spin_lock(&dev->req_lock);
+ 	while (!list_empty(&dev->tx_reqs)) {
+ 		req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
+@@ -1449,6 +1675,11 @@ void gether_disconnect(struct gether *link)
+ 	link->in_ep->desc = NULL;
+ 
+ 	usb_ep_disable(link->out_ep);
++	spin_lock(&dev->lock);
++	req = bulk_empty(&dev->rx_slot);
++	spin_unlock(&dev->lock);
++	if (req)
++		usb_ep_free_request(link->out_ep, req);
+ 	spin_lock(&dev->req_lock);
+ 	while (!list_empty(&dev->rx_reqs)) {
+ 		req = list_first_entry(&dev->rx_reqs, struct usb_request, list);
+-- 
+2.56.1
+

@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Thu, 24 Dec 2026 08:40:54 +0100
+Subject: [PATCH] usb: gadget: f_ncm: submit_cpu attribute
+
+The CPU whose u_ether thread queues the paced bulk requests, or -1, the
+default, to queue each where it is filled. Writable before linking the
+function, like bulk_mbps. The thread stops when the instance is freed.
+---
+ .../ABI/testing/configfs-usb-gadget-ncm       |  4 +++
+ drivers/usb/gadget/function/f_ncm.c           | 31 +++++++++++++++++++
+ drivers/usb/gadget/function/u_ncm.h           |  2 ++
+ 3 files changed, 37 insertions(+)
+
+diff --git a/Documentation/ABI/testing/configfs-usb-gadget-ncm b/Documentation/ABI/testing/configfs-usb-gadget-ncm
+index c1659a07a..5856ad860 100644
+--- a/Documentation/ABI/testing/configfs-usb-gadget-ncm
++++ b/Documentation/ABI/testing/configfs-usb-gadget-ncm
+@@ -10,6 +10,10 @@ Description:
+ 				1..50 decimal Mbit/s, default 50. Writable
+ 				before linking the function. At most one
+ 				negotiated NTB can be in flight each way.
++		submit_cpu	- CPU whose kernel thread (u_ether/<cpu>,
++				SCHED_FIFO 1) queues the paced bulk requests,
++				or -1 to queue each where it is filled, the
++				default. Writable before linking the function.
+ 		qmult		- queue length multiplier for high and
+ 				super speed
+ 		host_addr	- MAC address of host's end of this
+diff --git a/drivers/usb/gadget/function/f_ncm.c b/drivers/usb/gadget/function/f_ncm.c
+index 984061a64..516347f78 100644
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -1462,6 +1462,34 @@ static ssize_t ncm_opts_bulk_mbps_store(struct config_item *item,
+ }
+ CONFIGFS_ATTR(ncm_opts_, bulk_mbps);
+ 
++static ssize_t ncm_opts_submit_cpu_show(struct config_item *item, char *page)
++{
++	struct f_ncm_opts *opts = to_f_ncm_opts(item);
++
++	guard(mutex)(&opts->lock);
++	return sysfs_emit(page, "%d\n", opts->submit_cpu);
++}
++
++static ssize_t ncm_opts_submit_cpu_store(struct config_item *item,
++					 const char *page, size_t len)
++{
++	struct f_ncm_opts *opts = to_f_ncm_opts(item);
++	int cpu;
++	int ret = kstrtoint(page, 10, &cpu);
++
++	if (ret)
++		return ret;
++	guard(mutex)(&opts->lock);
++	if (opts->refcnt)
++		return -EBUSY;
++	ret = gether_set_submit_cpu(opts->net, cpu);
++	if (ret)
++		return ret;
++	opts->submit_cpu = cpu;
++	return len;
++}
++CONFIGFS_ATTR(ncm_opts_, submit_cpu);
++
+ static ssize_t ncm_opts_max_segment_size_show(struct config_item *item,
+ 					      char *page)
+ {
+@@ -1546,6 +1574,7 @@ CONFIGFS_ATTR(ncm_opts_, if_ctrl_name);
+ 
+ static struct configfs_attribute *ncm_attrs[] = {
+ 	&ncm_opts_attr_bulk_mbps,
++	&ncm_opts_attr_submit_cpu,
+ 	&ncm_opts_attr_dev_addr,
+ 	&ncm_opts_attr_host_addr,
+ 	&ncm_opts_attr_qmult,
+@@ -1566,6 +1595,7 @@ static void ncm_free_inst(struct usb_function_instance *f)
+ 	struct f_ncm_opts *opts;
+ 
+ 	opts = container_of(f, struct f_ncm_opts, func_inst);
++	gether_set_submit_cpu(opts->net, -1);
+ 	if (device_is_registered(&opts->net->dev))
+ 		gether_cleanup(netdev_priv(opts->net));
+ 	else
+@@ -1595,6 +1625,7 @@ static struct usb_function_instance *ncm_alloc_inst(void)
+ 		return ERR_CAST(net);
+ 	}
+ 	opts->bulk_mbps = NCM_MAX_BULK_MBPS;
++	opts->submit_cpu = -1;
+ 	opts->max_segment_size = ETH_FRAME_LEN;
+ 	strscpy(opts->if_ctrl_name, NCM_IF_CTRL_NAME);
+ 	INIT_LIST_HEAD(&opts->ncm_os_desc.ext_prop);
+diff --git a/drivers/usb/gadget/function/u_ncm.h b/drivers/usb/gadget/function/u_ncm.h
+index b044a6700..37570adf9 100644
+--- a/drivers/usb/gadget/function/u_ncm.h
++++ b/drivers/usb/gadget/function/u_ncm.h
+@@ -28,6 +28,7 @@
+  *        and create symlink/remove symlink operations.
+  * @refcnt: Reference counter for the function instance.
+  * @bulk_mbps: Per-direction bulk payload budget in decimal Mbit/s.
++ * @submit_cpu: CPU whose thread queues the bulk requests, or -1.
+  * @max_segment_size: Maximum segment size.
+  * @if_ctrl_name: String of the control interface (its iInterface).
+  */
+@@ -44,6 +45,7 @@ struct f_ncm_opts {
+ 	int				refcnt;
+ 
+ 	u32				bulk_mbps;
++	int				submit_cpu;
+ 	u16				max_segment_size;
+ 	char				if_ctrl_name[USB_MAX_STRING_LEN];
+ };
+-- 
+2.56.1
+

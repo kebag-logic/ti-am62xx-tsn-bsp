@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Thu, 24 Dec 2026 08:40:53 +0100
+Subject: [PATCH] usb: gadget: u_ether: queue paced requests from a thread of
+ their own
+
+A paced link fills its requests in the transmit path and the NAPI poll,
+and queues them there, under the UDC's lock. On a controller whose
+interrupt threads run on another CPU, as the bridge's do beside the USB
+audio, a holder preempted on its own CPU keeps those threads waiting:
+priority inheritance lends it their priority, but on its CPU it still
+runs behind everything above that.
+
+gether_set_submit_cpu() starts a kernel thread bound to a chosen CPU,
+at SCHED_FIFO 1. The filling paths then leave the request ready for it
+under dev->lock and queue its work. The thread queues the request from
+that CPU, under dev->lock as before, or puts it back as idle when the
+link closed or went in the meantime. Disconnect reclaims a ready
+request with the others. On the interrupt threads' own CPU, a holder
+they wait for runs at once by inheritance, and only for its own hold.
+
+Without a CPU, each request is queued where it is filled, as before.
+---
+ drivers/usb/gadget/function/u_ether.c | 97 ++++++++++++++++++++++++++-
+ drivers/usb/gadget/function/u_ether.h |  2 +
+ 2 files changed, 96 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
+index b3d2351db..dd9ea4adf 100644
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -18,6 +18,8 @@
+ #include <linux/ethtool.h>
+ #include <linux/hex.h>
+ #include <linux/if_vlan.h>
++#include <linux/kthread.h>
++#include <linux/sched.h>
+ #include <linux/string_helpers.h>
+ #include <linux/usb/composite.h>
+ 
+@@ -67,6 +69,7 @@ struct bulk_gate {
+  */
+ struct bulk_slot {
+ 	struct usb_request *idle;	/* free to fill */
++	struct usb_request *ready;	/* filled, for the submit thread */
+ 	struct usb_request *done;	/* completed, until the poll takes it */
+ 	ktime_t done_at;		/* written before done is published */
+ };
+@@ -85,6 +88,9 @@ struct eth_dev {
+ 	atomic_t		tx_qlen;
+ 	struct bulk_gate	rx_gate, tx_gate;
+ 	struct bulk_slot	rx_slot, tx_slot;
++	/* the paced requests' own thread (gether_set_submit_cpu), or NULL */
++	struct kthread_worker	*submitter;
++	struct kthread_work	submit_work;
+ 	unsigned int		bulk_mbps;
+ 	bool			opened;		/* under lock */
+ 
+@@ -613,11 +619,49 @@ static void bulk_queue(struct eth_dev *dev, struct bulk_slot *slot,
+ 	}
+ }
+ 
+-/* Under dev->lock, with the link up: a filled request on its way. */
++/* Under dev->lock, with the link up: a filled request on its way, from
++ * here or from the submit thread.
++ */
+ static void bulk_post(struct eth_dev *dev, struct bulk_slot *slot,
+ 		      struct usb_ep *ep, struct usb_request *req)
+ {
+-	bulk_queue(dev, slot, ep, req);
++	if (!dev->submitter) {
++		bulk_queue(dev, slot, ep, req);
++		return;
++	}
++	slot->ready = req;
++	kthread_queue_work(dev->submitter, &dev->submit_work);
++}
++
++/* The submit thread: the requests left ready, queued from its own CPU. A
++ * link closed or gone since keeps them idle instead.
++ */
++static void bulk_submit_work(struct kthread_work *work)
++{
++	struct eth_dev *dev = container_of(work, struct eth_dev, submit_work);
++	struct usb_request *tx, *rx;
++	unsigned long flags;
++
++	/* the poll is scheduled from softirq-safe context only */
++	local_bh_disable();
++	spin_lock_irqsave(&dev->lock, flags);
++	tx = dev->tx_slot.ready;
++	rx = dev->rx_slot.ready;
++	dev->tx_slot.ready = NULL;
++	dev->rx_slot.ready = NULL;
++	if (dev->opened && dev->port_usb) {
++		if (tx)
++			bulk_queue(dev, &dev->tx_slot, dev->port_usb->in_ep, tx);
++		if (rx)
++			bulk_queue(dev, &dev->rx_slot, dev->port_usb->out_ep, rx);
++	} else {
++		if (tx)
++			bulk_unqueued(dev, &dev->tx_slot, tx);
++		if (rx)
++			bulk_unqueued(dev, &dev->rx_slot, rx);
++	}
++	spin_unlock_irqrestore(&dev->lock, flags);
++	local_bh_enable();
+ }
+ 
+ static void bulk_tx_done(struct eth_dev *dev, struct sk_buff *skb, int status)
+@@ -728,8 +772,14 @@ static void bulk_drop_done(struct bulk_slot *slot)
+  */
+ static struct usb_request *bulk_empty(struct bulk_slot *slot)
+ {
+-	struct usb_request *req;
++	struct usb_request *req = slot->ready;
+ 
++	slot->ready = NULL;
++	if (req) {
++		dev_kfree_skb_any(req->context);
++		req->context = NULL;
++		return req;
++	}
+ 	bulk_drop_done(slot);
+ 	req = slot->idle;
+ 	slot->idle = NULL;
+@@ -1164,6 +1214,7 @@ struct eth_dev *gether_setup_name(struct usb_gadget *g,
+ 	netif_napi_add(net, &dev->napi, eth_poll);
+ 	bulk_gate_init(&dev->rx_gate, &dev->napi);
+ 	bulk_gate_init(&dev->tx_gate, &dev->napi);
++	kthread_init_work(&dev->submit_work, bulk_submit_work);
+ 
+ 	/* network device setup */
+ 	dev->net = net;
+@@ -1241,6 +1292,7 @@ struct net_device *gether_setup_name_default(const char *netname)
+ 	netif_napi_add(net, &dev->napi, eth_poll);
+ 	bulk_gate_init(&dev->rx_gate, &dev->napi);
+ 	bulk_gate_init(&dev->tx_gate, &dev->napi);
++	kthread_init_work(&dev->submit_work, bulk_submit_work);
+ 
+ 	/* network device setup */
+ 	dev->net = net;
+@@ -1475,6 +1527,45 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
+ }
+ EXPORT_SYMBOL_GPL(gether_set_ifname);
+ 
++/**
++ * gether_set_submit_cpu - queue a paced link's requests from one CPU
++ * @net: the link's network device, with no link connected
++ * @cpu: that CPU, or -1 to queue each request where it is filled
++ *
++ * A paced link (bulk_mbps) fills its requests in the transmit path and the
++ * NAPI poll, which hold the UDC's lock while they queue them. With @cpu,
++ * a kernel thread bound to it (u_ether/<cpu>, SCHED_FIFO 1) queues them
++ * instead. On the CPU of the UDC's interrupt threads, a holder they wait
++ * for then runs at once by priority inheritance, ahead of whatever that
++ * CPU runs below them, and no holder elsewhere can keep them waiting.
++ *
++ * Before the device is freed, the caller stops the thread with -1.
++ *
++ * Context: may sleep.
++ * Returns zero, or a negative errno: the setting is then unchanged.
++ */
++int gether_set_submit_cpu(struct net_device *net, int cpu)
++{
++	struct eth_dev *dev = netdev_priv(net);
++	struct kthread_worker *worker = NULL;
++
++	if (cpu >= 0) {
++		if (cpu >= nr_cpu_ids || !cpu_online(cpu))
++			return -EINVAL;
++		worker = kthread_run_worker_on_cpu(cpu, 0, "u_ether/%d");
++		if (IS_ERR(worker))
++			return PTR_ERR(worker);
++		sched_set_fifo_low(worker->task);
++	} else if (cpu != -1) {
++		return -EINVAL;
++	}
++	if (dev->submitter)
++		kthread_destroy_worker(dev->submitter);
++	dev->submitter = worker;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(gether_set_submit_cpu);
++
+ void gether_suspend(struct gether *link)
+ {
+ 	struct eth_dev *dev = link->ioport;
+diff --git a/drivers/usb/gadget/function/u_ether.h b/drivers/usb/gadget/function/u_ether.h
+index 44ce04d3c..2929b4ca7 100644
+--- a/drivers/usb/gadget/function/u_ether.h
++++ b/drivers/usb/gadget/function/u_ether.h
+@@ -128,6 +128,8 @@ struct net_device *gether_setup_name_default(const char *netname);
+  */
+ int gether_register_netdev(struct net_device *net);
+ 
++int gether_set_submit_cpu(struct net_device *net, int cpu);
++
+ /* gether_setup_default - initialize one ethernet-over-usb link
+  * Context: may sleep
+  *
+-- 
+2.56.1
+
