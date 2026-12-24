@@ -49,12 +49,10 @@ cleanup() {
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
-stop_watch() { [ -z "${WATCH:-}" ] || { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; }; }
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
-# the host through the run (tests/host_ready.py): a failure while it stalled
-# is refused after the run, with its measurement, rather than failed
-python3 -I "$HERE/host_ready.py" 4x4 --watch "$TMP/host" &
-WATCH=$!
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch 4x4
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -174,8 +172,7 @@ python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" ||
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	stop_watch
-	python3 -I "$HERE/host_ready.py" 4x4 --verdict "$TMP/host" || exit $?
+	report_watch 4x4
 	exit 1
 fi
 echo "4x4: PASS"

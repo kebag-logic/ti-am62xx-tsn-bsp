@@ -570,9 +570,9 @@ The scripts that stream at the board's rates check the host first: `run-netns-ta
 
 - Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
 - If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
-- The script then watches the host through its streams, a wake-up every 1 ms. A run that failed while the host stalled past the same limits is refused after it (exit 3). Its failures are printed above the measurement, which shows they are the host's.
-- A failure on a host that stayed on time is a FAIL (exit 1).
-- A locked-memory limit below 64 MiB is reported: `milan-mediad` then runs unlocked, after a `mlockall` warning in its log.
+- The script then watches the host through its streams, a wake-up every 1 ms.
+- A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context. A stall can explain a timing check's failure, never another's.
+- A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
 
 `tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
 

@@ -6,22 +6,22 @@
 The script's daemons run without SCHED_FIFO. Their 125 us ticks hold up only if the
 host wakes a thread on time. This wakes every 125 us for SECONDS, on the CPUs and
 at the niceness the script itself has, as its daemons will. It measures how late
-each wake-up is. Past the limits, the script is refused with this reason, before
-any daemon starts: a late failure of the stream checks would be the host's, not
-the code's. The defaults pass on an idle host and refuse a loaded one (p99 in
-milliseconds). The locked-memory limit is reported, not refused: below what
-milan-mediad's mlockall needs, it logs "mlockall: Cannot allocate memory" and runs
-unlocked, which these runs allow.
+each wake-up is. Past the limits, the script is refused with this reason (exit 3),
+before any daemon starts. A refusal is the only outcome the host decides.
 
 A short check cannot vouch for the whole run, so the script also watches the
-host through it (--watch, a wake-up every 1 ms). A run that failed while the
-host stalled is refused after it (--verdict, exit 3), with the measurement and
-the failures above it. On a host that stayed on time, a failure stays a FAIL.
+host through it (--watch, a wake-up every 1 ms). After a failed run, --report
+prints that measurement beside the failures, as context: the run is a FAIL
+(exit 1) whatever the host did, since only a timing check can fail for a stall,
+and a code defect can stall the host too.
+
+The locked-memory limit is reported, not refused: below what milan-mediad's
+mlockall needs, the daemon may run unlocked (its log says whether it did).
 
 usage: host_ready.py <script name> [seconds]   before the run: exit 0 ready, 3 refused
        host_ready.py <script name> --watch FILE    through it, until SIGTERM: FILE holds the measurement
-       host_ready.py <script name> --verdict FILE  after a failed run: exit 3 if the host stalled, else 1
-  NETNS_HOST_CHECK=off  measure and report, never refuse
+       host_ready.py <script name> --report FILE   after a failed run: the measurement, as context (exit 0)
+  NETNS_HOST_CHECK=off  measure and report before the run, never refuse
   NETNS_WAKEUP_P99_US   the limit on the 99th percentile (200)
   NETNS_WAKEUP_MAX_US   the limit on the latest wake-up (5000)
 """
@@ -89,37 +89,38 @@ def watch(path: str) -> int:
     return 0
 
 
-def verdict(name: str, path: str) -> int:
+def report(name: str, path: str) -> int:
     try:
         p99, worst, line = open(path).read().rstrip("\n").split(" ", 2)
     except (OSError, ValueError):
-        print(f"{name}: FAIL (the host was not watched through the run)")
-        return 1
+        print(f"[INFO] {name}: the host was not watched through the run")
+        return 0
     if stalled(int(p99), int(worst)):
-        print(f"{name}: REFUSED after the run: the host woke threads too late through it ({line}; {limits()}). "
-              "The failures above are the host's, not the code's: run it on an idle host or on idle CPUs (taskset)")
-        return 3
-    print(f"{name}: FAIL (the host stayed on time through the run: {line}; {limits()})")
-    return 1
+        print(f"[INFO] {name}: the host woke threads late through the run ({line}; {limits()}). Timing checks "
+              "above (rates, late frames, gaps, margins) may have failed while it stalled; any other failure is "
+              "the code's")
+    else:
+        print(f"[INFO] {name}: the host stayed on time through the run ({line}; {limits()})")
+    return 0
 
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: host_ready.py <script name> [seconds | --watch FILE | --verdict FILE]", file=sys.stderr)
+        print("usage: host_ready.py <script name> [seconds | --watch FILE | --report FILE]", file=sys.stderr)
         return 2
     name = sys.argv[1]
     if len(sys.argv) == 4 and sys.argv[2] == "--watch":
         return watch(sys.argv[3])
-    if len(sys.argv) == 4 and sys.argv[2] == "--verdict":
-        return verdict(name, sys.argv[3])
+    if len(sys.argv) == 4 and sys.argv[2] == "--report":
+        return report(name, sys.argv[3])
     seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 2.0
     p99, worst, line = summary(wakeups(seconds), PERIOD_NS)
     what = (f"{line} ({limits()}); {len(os.sched_getaffinity(0))} CPUs, load average {os.getloadavg()[0]:.1f}, "
             f"nice {os.nice(0)}")
     soft, _hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
     if soft != resource.RLIM_INFINITY and soft < MEMLOCK_WANT:
-        print(f"[INFO] {name}: locked-memory limit {soft >> 10} KiB: milan-mediad's mlockall fails and it runs "
-              "unlocked (its log's warning)")
+        print(f"[INFO] {name}: locked-memory limit {soft >> 10} KiB, under the {MEMLOCK_WANT >> 20} MiB "
+              "milan-mediad locks: its mlockall may fail and leave it unlocked (its log says so)")
     if not stalled(p99, worst):
         print(f"[INFO] {name}: host ready: {what}")
         return 0

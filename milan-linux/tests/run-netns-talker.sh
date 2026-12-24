@@ -42,12 +42,10 @@ cleanup() {
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
 	rm -rf "$TMP"
 }
-stop_watch() { [ -z "${WATCH:-}" ] || { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; }; }
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
-# the host through the run (tests/host_ready.py): a failure while it stalled
-# is refused after the run, with its measurement, rather than failed
-python3 -I "$HERE/host_ready.py" talker --watch "$TMP/host" &
-WATCH=$!
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch talker
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -209,8 +207,7 @@ if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/mediad.log"
 	echo "--- milan-mediad, for the pace ---"; cat "$TMP/mediad-p.log"
 	echo "--- milan-ctrld ---"; cat "$TMP/ctrld.log"
-	stop_watch
-	python3 -I "$HERE/host_ready.py" talker --verdict "$TMP/host" || exit $?
+	report_watch talker
 	exit 1
 fi
 echo "talker: PASS"
