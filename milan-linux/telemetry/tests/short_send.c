@@ -9,7 +9,10 @@
 //   TM_SHORT_SEND=iov   each sendmsg takes its first part only: every cut
 //                       falls on a boundary between head, body and tail
 //   TM_SHORT_EAGAIN=K   every Kth call takes nothing and says EAGAIN
-// The test then checks that every answer and refusal still arrives whole.
+//   TM_SHORT_EPIPE=N    the Nth sendmsg fails with EPIPE, as for a client
+//                       gone in the middle of its answer
+// The test then checks that every answer and refusal still arrives whole,
+// and that a failed answer does not hold up the next one.
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -26,6 +29,7 @@ ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
 
 static unsigned long calls;
+static unsigned long sendmsg_calls;
 
 static unsigned long env_number(const char *name)
 {
@@ -65,9 +69,20 @@ ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags)
 	return __real_send(fd, buf, by_part() ? len : cap(len), flags);
 }
 
+// True when this sendmsg is the one that fails as if the client had gone.
+static bool broken_now(void)
+{
+	unsigned long nth = env_number("TM_SHORT_EPIPE");
+	if (nth != 0 && ++sendmsg_calls == nth) {
+		errno = EPIPE;
+		return true;
+	}
+	return false;
+}
+
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
-	if (refused_now()) {
+	if (broken_now() || refused_now()) {
 		return -1;
 	}
 	struct iovec parts[8];

@@ -12,6 +12,7 @@
 //   no-media       no media block
 //   clean          remove all three
 //   future-media       the media report 10 s ahead: a clock it does not share
+//   far-future-media   the media report at 2^63 ns: no age may be computed from it
 //   diag-off           no media report (milan-mediad with DIAG off)
 //   media-wrong-writer the media block's writer PID is flexptpd's (4244)
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
@@ -49,6 +50,7 @@ enum fixture_mode {
 	MODE_NO_MEDIA,
 	MODE_CLEAN,
 	MODE_FUTURE_MEDIA,
+	MODE_FAR_FUTURE_MEDIA,
 	MODE_DIAG_OFF,
 	MODE_MEDIA_WRONG_WRITER,
 	MODE_DP_WRONG_WRITER,
@@ -136,6 +138,9 @@ static int write_media(const char *name, enum fixture_mode mode)
 		break;
 	case MODE_FUTURE_MEDIA:
 		m->diag_snapshot_ns = now + 10000000000ULL;
+		break;
+	case MODE_FAR_FUTURE_MEDIA:
+		m->diag_snapshot_ns = UINT64_C(1) << 63;
 		break;
 	case MODE_DIAG_OFF:
 		m->diag_snapshot_ns = 0;
@@ -411,6 +416,8 @@ int main(int argc, char **argv)
 		mode = MODE_CLEAN;
 	} else if (strcmp(argv[2], "future-media") == 0) {
 		mode = MODE_FUTURE_MEDIA;
+	} else if (strcmp(argv[2], "far-future-media") == 0) {
+		mode = MODE_FAR_FUTURE_MEDIA;
 	} else if (strcmp(argv[2], "diag-off") == 0) {
 		mode = MODE_DIAG_OFF;
 	} else if (strcmp(argv[2], "media-wrong-writer") == 0) {
