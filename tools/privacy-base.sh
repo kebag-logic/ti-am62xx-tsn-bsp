@@ -1,13 +1,13 @@
 #!/bin/bash
-# privacy-base.sh BASE DIR: put the privacy scanner, its word list and this
-# BSP's product paths of the commit BASE into DIR, for the privacy workflow
-# (docs/developer/ci.md#the-privacy-scan). Only the base's: a pull request
-# cannot weaken the scan of its own commits.
+# privacy-base.sh BASE DIR: put the privacy scanner, its word list and the
+# repository's product paths of the commit BASE into DIR.
+# The privacy workflow runs it (.github/workflows/privacy.yml). Only the
+# base's: a pull request cannot weaken the scan of its own commits.
 #
 # The base's layout says where they are. The scanner and its words sit in
 # tools/ in the original layout, or in common/tools/ beside the common trees.
-# The product paths are this BSP's, in tools/. A base without one of the three
-# fails: the head's copy is never taken.
+# The product paths are the repository's own, in tools/. A base without one of
+# the three fails: the head's copy is never taken.
 #
 # The head, the checkout this runs in, may add a listed word but not drop
 # one: the scan after the merge would be weaker.
