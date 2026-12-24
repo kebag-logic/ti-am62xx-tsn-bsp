@@ -36,7 +36,7 @@ func listAdapters() ([]adapter, error) {
 			continue
 		}
 		index, _ := strconv.Atoi(readAttr(filepath.Join(sysfsRoot, "class/net", name), "ifindex"))
-		found = append(found, adapter{Name: name, Zone: name, Index: index, MAC: mac})
+		found = append(found, adapter{Name: name, Zone: zone(name, index), Index: index, MAC: mac})
 	}
 	return found, nil
 }
@@ -66,4 +66,15 @@ func readAttr(dir, name string) string {
 	}
 	line, _, _ := strings.Cut(string(data), "\n")
 	return strings.TrimSpace(line)
+}
+
+// zone is the adapter's index as a scoped address's zone. Go resolves a
+// zone name through a cache it refreshes at most once a minute: after a
+// board's reboot remakes its adapter under the same name, the name would
+// still lead to the old index. The name serves only when sysfs gives no index.
+func zone(name string, index int) string {
+	if index > 0 {
+		return strconv.Itoa(index)
+	}
+	return name
 }

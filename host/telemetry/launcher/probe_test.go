@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -146,8 +149,22 @@ func TestEveryConnectionIsBoundToTheBoardsAdapter(t *testing.T) {
 	}
 	for _, name := range others {
 		b.Adapter = name
-		if _, err := probe(context.Background(), b); kindOf(err) != noAnswer {
+		if _, err := probe(context.Background(), b); kindOf(err) != noAnswer && kindOf(err) != adapterChanged {
 			t.Errorf("bound to %s: probe = %v, want no answer", name, err)
+		}
+	}
+}
+
+// Round 2 took a remade adapter's dial error for a board with DIAG off.
+func TestAnAdapterRemadeUnderTheProbeIsToldApart(t *testing.T) {
+	for errno, want := range map[syscall.Errno]failure{
+		syscall.EINVAL: adapterChanged, syscall.ENODEV: adapterChanged, syscall.ECONNREFUSED: noAnswer,
+	} {
+		// as the client returns it: the URL's error around the dial's
+		err := &url.Error{Op: "Get", URL: "http://[fe80::1%257]:9101/metrics",
+			Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}}
+		if got := dialFailure(err); got != want {
+			t.Errorf("%v: kind %d, want %d", errno, got, want)
 		}
 	}
 }

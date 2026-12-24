@@ -36,7 +36,8 @@ type settings struct {
 }
 
 // manualBoard is a board at an address the user gives, reached through the
-// adapter with this MAC only. An IPv6 address is link-local, on that adapter.
+// adapter with this MAC only, in place of the address computed for it. An
+// IPv6 address is link-local, on that adapter.
 type manualBoard struct {
 	Adapter string `json:"adapter"`
 	Address string `json:"address"`
@@ -107,11 +108,17 @@ func (s *settings) check() error {
 		tokens[m.String()] = token
 	}
 	s.Tokens = tokens
+	given := map[string]bool{}
 	for i, b := range s.Boards {
 		m, err := net.ParseMAC(b.Adapter)
 		if err != nil || len(m) != 6 {
 			return fmt.Errorf("boards: %q is not an adapter's MAC", b.Adapter)
 		}
+		// one adapter, one board: two addresses would make it two targets
+		if given[m.String()] {
+			return fmt.Errorf("boards: two addresses for the adapter %s: give it one", m)
+		}
+		given[m.String()] = true
 		addr, err := netip.ParseAddr(b.Address)
 		if err != nil {
 			return fmt.Errorf("boards: %q is not an address: %w", b.Address, err)

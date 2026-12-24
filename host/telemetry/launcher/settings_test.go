@@ -56,6 +56,8 @@ func TestSettingsRefuseWhatCouldSendATokenElsewhere(t *testing.T) {
 		"an unspecified board":   `{"boards": [{"adapter": "02:aa:bb:cc:dd:01", "address": "0.0.0.0"}]}`,
 		"a multicast board":      `{"boards": [{"adapter": "02:aa:bb:cc:dd:01", "address": "224.0.0.1"}]}`,
 		"a host name":            `{"boards": [{"adapter": "02:aa:bb:cc:dd:01", "address": "board.example"}]}`,
+		"two addresses, one adapter": `{"boards": [{"adapter": "02:aa:bb:cc:dd:01", "address": "192.0.2.7"},
+			{"adapter": "02-AA-BB-CC-DD-01", "address": "fe80::7"}]}`,
 	}
 	for name, text := range cases {
 		if _, err := loadText(t, text); err == nil {

@@ -23,11 +23,10 @@ const (
 	lastRelayPort  = 19164
 )
 
-// candidate is a place a board may answer: an adapter's computed address,
-// or a settings.json board behind its adapter.
+// candidate is the one place a board may answer behind an adapter: the
+// address computed from its MAC, or the address settings.json gives it.
 type candidate struct {
-	key   string // the alias table's key: the adapter's MAC, then the address for a settings board
-	mac   string // the adapter's MAC: the tokens' key
+	key   string // the adapter's MAC: the alias table's key, and the tokens'
 	where string // for the log
 	ident string // the adapter's name and index, and the address: a change is a replug
 	board boardAt
@@ -64,41 +63,41 @@ func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
-// candidates lists every adapter's board address and the settings' boards
-// whose adapter is there.
+// candidates gives each adapter its one candidate. A settings.json address
+// replaces the computed one: a board answering at both is still one board,
+// with one alias and one target.
 func (t *tracker) candidates() []candidate {
 	adapters, err := t.list()
 	if err != nil {
 		t.logf("adapter search: %v", err)
 	}
-	var found []candidate
-	byMAC := map[string]adapter{}
-	for _, a := range adapters {
-		byMAC[a.MAC.String()] = a
-		mac, err := boardMAC(a.MAC)
-		if err != nil {
-			continue
-		}
-		found = append(found, t.candidate(a.MAC.String(), a, netip.AddrPortFrom(linkLocal(mac, a.Zone), exporterPort)))
-	}
+	given := map[string]netip.Addr{}
 	for _, b := range t.settings.Boards {
-		a, ok := byMAC[b.Adapter]
-		if !ok {
-			continue // its adapter has gone: no board, and no route elsewhere
-		}
-		addr := netip.MustParseAddr(b.Address)
-		if addr.Is6() {
+		given[b.Adapter] = netip.MustParseAddr(b.Address)
+	}
+	var found []candidate
+	for _, a := range adapters {
+		addr, ok := given[a.MAC.String()]
+		switch {
+		case ok && addr.Is6():
 			addr = addr.WithZone(a.Zone)
+		case !ok:
+			mac, err := boardMAC(a.MAC)
+			if err != nil {
+				continue // an owner's own pair: only settings.json can name its address
+			}
+			addr = linkLocal(mac, a.Zone)
 		}
-		found = append(found, t.candidate(b.Adapter+" "+b.Address, a, netip.AddrPortFrom(addr, exporterPort)))
+		found = append(found, t.candidate(a, netip.AddrPortFrom(addr, exporterPort)))
 	}
 	return found
 }
 
-func (t *tracker) candidate(key string, a adapter, addr netip.AddrPort) candidate {
-	return candidate{key: key, mac: a.MAC.String(), where: "adapter " + a.Name,
+func (t *tracker) candidate(a adapter, addr netip.AddrPort) candidate {
+	mac := a.MAC.String()
+	return candidate{key: mac, where: "adapter " + a.Name,
 		ident: fmt.Sprintf("%s#%d %s", a.Name, a.Index, addr),
-		board: boardAt{Adapter: a.Name, Addr: addr, Token: t.settings.Tokens[a.MAC.String()]}}
+		board: boardAt{Adapter: a.Name, Addr: addr, Token: t.settings.Tokens[mac]}}
 }
 
 // scan brings the boards up to date; it reports whether the set changed.
@@ -182,7 +181,9 @@ func (t *tracker) tell(c candidate, err error) {
 		t.logf("%s: nothing answers on port %d; is the board's diagnostics switch on? (%v)", c.where, exporterPort, err)
 	case tokenRefused:
 		t.logf("%s: the board wants a token, or another one: in settings.json, \"tokens\": {%q: \"...\"}",
-			c.where, c.mac)
+			c.where, c.key)
+	case adapterChanged:
+		t.logf("%s: the adapter changed during the probe; trying again at the next scan (%v)", c.where, err)
 	case notABoard:
 		t.logf("%s: something answers on port %d, but not a board's exporter", c.where, exporterPort)
 	default:
