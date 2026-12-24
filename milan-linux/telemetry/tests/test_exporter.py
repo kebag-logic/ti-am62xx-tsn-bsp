@@ -638,6 +638,41 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         self.assertEqual(sample(page, "milan_exporter_rejected_total", reason="gone"), 1)
 
+    def test_requests_read_in_one_turn_are_answered_in_arrival_order(self):
+        """Two requests that one turn reads together: the earlier connection's is answered first, whatever slots the
+        two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot."""
+        d = self.start()
+        time.sleep(0.2)                                 # the start's own probe gone: slot 0 is free
+        probe = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        time.sleep(0.2)                                 # slot 0
+        early = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        time.sleep(0.2)                                 # slot 1
+        probe.close()
+        time.sleep(0.2)                                 # slot 0 free again: the later connection takes it
+        late = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        time.sleep(0.2)
+        os.kill(d.proc.pid, signal.SIGSTOP)             # both requests arrive before the daemon looks again
+        try:
+            early.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+            late.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+            time.sleep(0.1)
+        finally:
+            os.kill(d.proc.pid, signal.SIGCONT)
+        done = {}
+
+        def finish(name, s):
+            read_to_end(s)
+            done[name] = time.monotonic()
+
+        readers = [threading.Thread(target=finish, args=pair) for pair in (("early", early), ("late", late))]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(10)
+        early.close()
+        late.close()
+        self.assertLess(done["early"], done["late"], "the later connection was answered first")
+
     def test_the_cpu_budget_pauses_the_loop_then_lets_it_go(self):
         """In debt to its CPU budget (-C: a 404 counts 90 ms), the loop takes nothing until 2 % of the time has paid
         the debt back, then serves again. The pause is counted in the tail."""
