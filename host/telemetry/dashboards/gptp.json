@@ -140,7 +140,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Offset from the grandmaster",
-      "description": "flexptpd's time error: this board's clock against the grandmaster's.",
+      "description": "flexptpd's time error: this board's clock against the grandmaster's. The lines are -100 and 100 ns: between them is normal; hundreds of ns, steadily, is one for a developer.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -153,7 +153,29 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": -1e-07
+              },
+              {
+                "color": "orange",
+                "value": 1e-07
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
         },
         "overrides": []
       },
@@ -182,7 +204,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Path delay",
-      "description": "The mean link delay to the neighbour, from the Pdelay exchanges.",
+      "description": "The mean link delay to the neighbour, from the Pdelay exchanges. No limit: it depends on the cable and the neighbour; a jump means the link changed.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -225,7 +247,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Rate ratios",
-      "description": "neighbour: the neighbour's clock rate against this board's. grandmaster: the grandmaster's against this board's.",
+      "description": "neighbour: the neighbour's clock rate against this board's. grandmaster: the grandmaster's against this board's. No limit: a trend, close to 1.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -277,7 +299,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Tuning and PHC rate",
-      "description": "tuning: flexptpd's correction to the clock. PHC rate: the media clock model's view of the PHC's rate.",
+      "description": "tuning: flexptpd's correction to the clock. PHC rate: the media clock model's view of the PHC's rate. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -328,7 +350,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "PHC residual",
-      "description": "What the media clock model of the PHC leaves unexplained.",
+      "description": "What the media clock model of the PHC leaves unexplained. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -598,7 +620,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Messages lost per second",
-      "description": "Sync and Announce timeouts, Pdelay exchanges lost or answered more than once, and transmit timestamps the driver never gave.",
+      "description": "Sync and Announce timeouts, Pdelay exchanges lost or answered more than once, and transmit timestamps the driver never gave. Any rate above 0 is orange: on a sound link none is lost.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -612,7 +634,25 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix:/s",
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
         },
         "overrides": []
       },
@@ -749,7 +789,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Liveness, per second",
-      "description": "updates: flexptpd's status block was written. Sync and Announce: messages received. A gap means flexptpd stopped writing: after 15 s the exporter leaves gPTP out.",
+      "description": "updates: flexptpd's status block was written. Sync and Announce: messages received. A gap means flexptpd stopped writing: after 15 s the exporter leaves gPTP out. No limit: a gap, not a level, is the fault.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

@@ -49,6 +49,10 @@ UP_OVER_THE_RANGE = re.compile(r"max_over_time\(\s*up\s*\{[^}]*\}\s*\[\$__range\
 # Panels that show one value now: their queries are instant, so a board whose series ended shows nothing, not the
 # last value of the time range.
 CURRENT_VALUE = {"stat", "gauge", "bargauge"}
+# Panels of numbers: with no alerting in this version, a threshold drawn on them is the only warning. One with no
+# limit says why in its description; tables and state timelines colour their cells by value mappings.
+LIMITED = {"timeseries", "stat", "gauge", "bargauge"}
+NO_LIMIT = re.compile(r"(^|[.:]\s)No limit: \S")
 LEGEND_LABEL = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 WINDOW = re.compile(r"\[(\d+)([smhd])\]")
 SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -339,7 +343,24 @@ def check_panel(name, panel, families):
         findings.append(f"{where}: a current value from a range query, which keeps a gone board's last reading")
     if str(panel.get("fieldConfig", {}).get("defaults", {}).get("noValue", "")).strip() == "0":
         findings.append(f"{where}: noValue 0 shows a missing family as zero")
+    if panel.get("type") in LIMITED and not draws_a_limit(panel) and not NO_LIMIT.search(panel.get("description", "")):
+        findings.append(f"{where}: draws no threshold, and its description gives no 'No limit: <why>'")
     return findings
+
+
+def draws_a_limit(panel):
+    """Whether the panel shows a threshold step past its base: a time series only with its thresholds style on."""
+    config = panel.get("fieldConfig", {})
+    defaults = config.get("defaults", {})
+    steps = defaults.get("thresholds", {}).get("steps", [])[1:]
+    style = defaults.get("custom", {}).get("thresholdsStyle", {}).get("mode", "off")
+    for override in config.get("overrides", []):
+        for prop in override.get("properties", []):
+            if prop.get("id") == "thresholds":
+                steps += prop.get("value", {}).get("steps", [])[1:]
+            elif prop.get("id") == "custom.thresholdsStyle":
+                style = prop.get("value", {}).get("mode", style)
+    return bool(steps) and (panel.get("type") != "timeseries" or style != "off")
 
 
 def check_grid(name, dashboard):

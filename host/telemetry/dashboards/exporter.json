@@ -517,7 +517,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Read retries per second",
-      "description": "Copies of a shared-memory block taken again because its writer moved during the copy. A few are normal; a steady rate means a busy writer.",
+      "description": "Copies of a shared-memory block taken again because its writer moved during the copy. A few are normal; a steady rate means a busy writer. No limit: what counts is a steady rate, not a number.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -560,7 +560,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Rejected requests per second",
-      "description": "Requests answered with an error or dropped, by reason. limited and full: more scrapers than the exporter serves. gone: the client left first. Empty while nothing is rejected.",
+      "description": "Requests answered with an error or dropped, by reason. limited and full: more scrapers than the exporter serves. gone: the client left first. Empty while nothing is rejected. No limit: gone alone is a slow scraper; limited or full is one scraper too many.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -603,7 +603,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Answers and accept pauses per second",
-      "description": "answers: whole pages sent; one every 5 s per scraper. pauses: accept rested 100 ms, out of memory or files.",
+      "description": "answers: whole pages sent; one every 5 s per scraper. pauses: accept rested 100 ms, out of memory or files. No limit: a trend, one answer per scraper every 5 s.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -716,7 +716,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Page age when sent",
-      "description": "How old the page was when its answer began. A page is built at most once a second, so up to about 1 s.",
+      "description": "How old the page was when its answer began. A page is built at most once a second, so up to about 1 s. No limit: the once-a-second build bounds it.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

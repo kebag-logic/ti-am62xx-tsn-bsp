@@ -58,7 +58,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Traffic",
-      "description": "Bits per second on eth0 (the Milan network) and usb0 (the USB host), each way.",
+      "description": "Bits per second on eth0 (the Milan network) and usb0 (the USB host), each way. No limit: usb0 against its cap has its own panel.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -166,7 +166,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Packets per second",
-      "description": "Packets on eth0 and usb0, each way.",
+      "description": "Packets on eth0 and usb0, each way. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -209,7 +209,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Drops and errors per second",
-      "description": "The interfaces' own drop and error counts, each way.",
+      "description": "The interfaces' own drop and error counts, each way. Any rate above 0 is orange: see which counter and which way.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -223,7 +223,25 @@
       "fieldConfig": {
         "defaults": {
           "unit": "pps",
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
         },
         "overrides": []
       },
@@ -322,7 +340,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Class A idle slope",
-      "description": "The idle slope SRP set for class A (priority 7, the only shaped queue): the most it may send.",
+      "description": "The idle slope SRP set for class A (priority 7, the only shaped queue): the most it may send. No limit: a setting SRP makes, not a reading.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

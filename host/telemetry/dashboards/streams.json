@@ -58,7 +58,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Input counters per second",
-      "description": "The Milan counters of each STREAM_INPUT (GET_COUNTERS), FRAMES_RX aside. Only counters whose valid bit is set exist. They restart at each bind, which reads as a reset.",
+      "description": "The Milan counters of each STREAM_INPUT (GET_COUNTERS), FRAMES_RX aside. Only counters whose valid bit is set exist. They restart at each bind, which reads as a reset. No limit: a counter's normal rate depends on which counter it is.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -101,7 +101,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Output counters per second",
-      "description": "The Milan counters of each STREAM_OUTPUT, FRAMES_TX aside. MEDIA_RESET, TIMESTAMP_UNCERTAIN and FRAMES_TX restart when the talker starts.",
+      "description": "The Milan counters of each STREAM_OUTPUT, FRAMES_TX aside. MEDIA_RESET, TIMESTAMP_UNCERTAIN and FRAMES_TX restart when the talker starts. No limit: a counter's normal rate depends on which counter it is.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -144,7 +144,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Frames per second",
-      "description": "Frames each stream receives or sends. A class A stream carries 8000 a second.",
+      "description": "Frames each stream receives or sends. No limit: an AAF class A stream carries 8000 a second, a CRF stream 500.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -196,7 +196,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Binds",
-      "description": "How often each STREAM_INPUT was bound, or patched to another talker while bound. A step explains a reset of its counters.",
+      "description": "How often each STREAM_INPUT was bound, or patched to another talker while bound. A step explains a reset of its counters. No limit: a count; each step explains a reset.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -723,7 +723,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Listener alignment and margin",
-      "description": "align: when a frame reaches USB minus its presentation time; above 0 it is late. margin min: presentation time minus arrival, the least of the report interval; under 0 the frame came late.",
+      "description": "align: when a frame reaches USB minus its presentation time; above 0 it is late. margin min: presentation time minus arrival, the least of the report interval; under 0 the frame came late. The line is 0: align above it, or margin under it, is a late frame.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -736,7 +736,25 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
         },
         "overrides": []
       },
@@ -774,7 +792,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Talker FIFO level",
-      "description": "Frames waiting in each talker's FIFO: its target, and the least, most and mean over the last report interval.",
+      "description": "Frames waiting in each talker's FIFO: its target, and the least, most and mean over the last report interval. No limit: its target is drawn as a series of its own.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -817,7 +835,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Talker lateness",
-      "description": "The largest send delay after a slot. interval max: over the last report interval. worst: since the talker started.",
+      "description": "The largest send delay after a slot. interval max: over the last report interval. worst: since the talker started. No limit: a trend; late slots themselves count on Late, skipped and lost.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -860,7 +878,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Late, skipped and lost per second",
-      "description": "Talkers: late and skipped slots, underruns, overruns, send errors. Listeners: the gadget running dry, jumps to put a stream back on time, and frames the kernel could not put on the socket's ring.",
+      "description": "Talkers: late and skipped slots, underruns, overruns, send errors. Listeners: the gadget running dry, jumps to put a stream back on time, and frames the kernel could not put on the socket's ring. Any rate above 0 is orange: each is a gap in the audio or a stream put back on time.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -874,7 +892,25 @@
       "fieldConfig": {
         "defaults": {
           "unit": "suffix:/s",
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
         },
         "overrides": []
       },

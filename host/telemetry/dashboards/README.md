@@ -38,7 +38,7 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | no address, MAC, entity or stream ID in a title, query or link | the files are public; the board writes entity and stream IDs as short tokens unless started with `-I` |
 | a family missing on the board shows "No data", never zero | a stale source is left out by the exporter on purpose |
 | rates over `$__rate_interval`, or a window of 20 s or more | a shorter window holds under four 5 s scrapes |
-| thresholds drawn on the panels | there is no alerting in this version |
+| each time series, stat or gauge draws its threshold, or its description says "No limit:" and why | there is no alerting in this version: the line is the only warning |
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
 
 Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`.

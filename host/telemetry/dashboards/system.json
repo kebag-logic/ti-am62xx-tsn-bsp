@@ -196,7 +196,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Loop preemptions per second",
-      "description": "How often a loop thread was switched out against its will.",
+      "description": "How often a loop thread was switched out against its will. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -239,7 +239,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Thread CPU, top 10",
-      "description": "The ten busiest threads of the Milan daemons and flexptpd, as a share of one CPU.",
+      "description": "The ten busiest threads of the Milan daemons and flexptpd, as a share of one CPU. No limit: a trend; CPU by mode draws the CPUs' guide.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -282,7 +282,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Memory",
-      "description": "available is what new work can take without swapping out the page cache.",
+      "description": "available is what new work can take without swapping out the page cache. No limit: a trend; available falling for good is a leak.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -325,7 +325,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Memory per cgroup",
-      "description": "The memory each cgroup of avb-cgroup.sh holds. telemetry exists only while the exporter runs.",
+      "description": "The memory each cgroup of avb-cgroup.sh holds. telemetry exists only while the exporter runs. No limit: the exporter's own caps are on the Exporter dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -432,7 +432,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "CPU clock",
-      "description": "The cores run at a fixed 1.25 GHz. A max under it means the thermal trip throttles them.",
+      "description": "The cores run at the fixed PB2_CPU_KHZ speed, 1.25 GHz by default. A max under it means the thermal trip throttles them. No limit: the speed is a setting.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -527,7 +527,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Interrupts per second",
-      "description": "Interrupts of the Ethernet switch (cpsw), the USB controller and the SD card (mmc), all CPUs.",
+      "description": "Interrupts of the Ethernet switch (cpsw), the USB controller and the SD card (mmc), all CPUs. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -570,7 +570,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "SD card writes",
-      "description": "Bytes written to the SD card. Logs go to RAM, so in service this stays near zero: a steady rate wears the card.",
+      "description": "Bytes written to the SD card. Logs go to RAM, so in service this stays near zero: a steady rate wears the card. No limit: any steady rate is one to look at.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -679,7 +679,7 @@
       "id": 17,
       "type": "bargauge",
       "title": "Boot stages",
-      "description": "How long each init script took at the last boot. Recorded with the diagnostics switch on only.",
+      "description": "How long each init script took at the last boot. Recorded with the diagnostics switch on only. No limit: a stage's time depends on its script.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

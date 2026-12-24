@@ -209,6 +209,36 @@ class CurrentValueTest(unittest.TestCase):
         self.assertIn("a current value from a range query", findings(dashboard))
 
 
+class LimitTest(unittest.TestCase):
+    def panel(self):
+        dashboard = copy.deepcopy(TEMPLATE)
+        return dashboard, next(p for p in dashboard["panels"] if p["title"] == "Page size")
+
+    def test_a_panel_draws_its_limit(self):
+        # with no alerting in this version, the line on the panel is the only warning a reader gets
+        dashboard, panel = self.panel()
+        self.assertEqual(findings(dashboard), "")
+        panel["fieldConfig"]["defaults"]["thresholds"]["steps"] = [{"color": "green", "value": None}]
+        self.assertIn("draws no threshold", findings(dashboard))
+
+    def test_a_threshold_a_time_series_does_not_draw_is_none(self):
+        dashboard, panel = self.panel()
+        panel["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"]["mode"] = "off"
+        self.assertIn("draws no threshold", findings(dashboard))
+
+    def test_a_panel_with_no_limit_says_why(self):
+        dashboard, panel = self.panel()
+        panel["fieldConfig"]["defaults"].pop("thresholds")
+        for description, found in (("A trend.", "draws no threshold"), ("No limit:", "draws no threshold"),
+                                   ("Bytes. No limit: a trend, the cap is on Page size.", "")):
+            with self.subTest(description=description):
+                panel["description"] = description
+                if found:
+                    self.assertIn(found, findings(dashboard))
+                else:
+                    self.assertEqual(findings(dashboard), "")
+
+
 class StackTest(unittest.TestCase):
     def test_a_stack_is_one_boards(self):
         # two boards at 40 % each once drew 80 % on a one-CPU stack
