@@ -12,6 +12,23 @@ No pull request is reviewed or merged without a signed local CI run at its curre
 - Reviewers who hold the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
 - GitHub Actions may still run the same workflows. Those runs are informational: nobody waits for them, and they never replace the signed local run.
 
+### The runner's tool cache
+
+`make check` needs the pinned Go of [`go.pin`](../../host/telemetry/go.pin). [`tools/go-toolchain.sh`](../../tools/go-toolchain.sh) takes it from `PATH`, else from a tool cache, else fetches it from go.dev.
+
+```text
+ runner --RUNNER_TOOL_CACHE=DIR--> each job --> tools/go-toolchain.sh --> DIR/kl-bsp-go/go1.22.12.linux-ARCH
+                                                                     '--> fetched once, sha256 checked
+```
+
+The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_TOOL_CACHE`, a folder that outlives its jobs, to each job.
+
+Then Go is fetched once per runner. Without it, each job fetches it into its own `HOME`, about 2 s and 70 MB.
+
+Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go and without internet fails `make check`, saying why.
+
+To move to another folder, change the exported value. Impact: the next job fetches Go again; the old folder can be removed.
+
 ### Replay a job with act
 
 Anyone can replay the jobs with [act](https://github.com/nektos/act). You need act 0.2.89, Docker, `gh` and `jq`.
