@@ -108,7 +108,11 @@ A finding names the commit, the file and line, and the rule, never the text, so 
 
 To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind prefix`, `exact` or `phrase` if needed. Add the line it prints to the list, and nothing else. It refuses a word that no line could match.
 
-The workflow runs the scanner and the lists of the pull request's base, so a pull request cannot weaken them.
+The workflow runs the scanner and the lists of the pull request's base, so a pull request cannot weaken them. [`tools/privacy-base.sh`](../../tools/privacy-base.sh) takes them from where the base keeps them.
+
+That is `tools/` in a base from before the shared tools moved, `common/tools/` after it. The product paths are in `tools/` in both.
+
+A base without one of the three files fails the job: the head's copy is never taken. So does a head that drops a listed word.
 
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
 

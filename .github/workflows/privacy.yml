@@ -21,13 +21,9 @@ jobs:
       - name: The scanner and its lists from the base, which the pull request cannot weaken
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        # a base without one is older than it: the pull request brings it. The scanner
-        # reads the product paths beside itself.
-        run: |
-          for file in check_privacy.py privacy-words.sha256 privacy-product-paths; do
-            git show "$BASE:tools/$file" >"$RUNNER_TEMP/$file" 2>/dev/null ||
-              cp "tools/$file" "$RUNNER_TEMP/$file"
-          done
+        # from where the base keeps them, tools/ or common/tools/; never the head's.
+        # The scanner reads the product paths beside itself.
+        run: bash tools/privacy-base.sh "$BASE" "$RUNNER_TEMP"
       - name: Every commit of the pull request
         env:
           RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
