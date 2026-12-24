@@ -73,6 +73,7 @@ Use an NCM/UAC2-patched kernel source and a new receipt directory. Root fixtures
 ```sh
 PATCHED_KERNEL=/path/to/patched/linux \
 FLEXPTP_TREE=/path/to/flexptp \
+BR_SRC=/path/to/buildroot \
 CI_OUTPUT_DIR=/path/to/new-ci-results \
   tools/local-ci.sh origin/main
 ./build-tdm8-uac2-pb2.sh bundle

@@ -14,6 +14,9 @@
 #
 # usage: run-netns-identify.sh <milan-ctrld> <identify_evdev.so> [entity.conf]
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = --inside ]; then
 	ip link set lo up

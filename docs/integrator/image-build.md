@@ -93,6 +93,20 @@ The bounds are counted while reading: each name as its listing arrives, before a
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
+**The tree check runs under Buildroot's host Python.** Buildroot puts it first in `PATH` for every hook. It has `bz2` and `lzma` only with three options: `BR2_PACKAGE_HOST_PYTHON3`, `_BZIP2` and `_XZ`.
+
+Kconfig drops `_BZIP2` and `_XZ` when their parent `BR2_PACKAGE_HOST_PYTHON3` is unset. So each defconfig sets all three, once each, to a plain `y`.
+
+[`check-host-python.sh`](../../tools/check-host-python.sh) reads the `.config` Buildroot wrote, not the defconfig. Kconfig has already applied its rules there, so each option must read exactly `=y`.
+
+`make rootfs` runs it before any package is built, so a dropped option stops the build in its first minute.
+
+Local CI runs Kconfig on every defconfig into a scratch folder, then the same check ([`test-check-host-python.sh`](../../tools/test-check-host-python.sh)). It needs `BR_SRC`, a Buildroot checkout at `buildroot.pin`.
+
+The test also resolves three wrong defconfigs, each refused: the parent unset on a later line, `_XZ` unset, and `_BZIP2="y"`.
+
+**To modify it.** A hook that imports another optional module needs that option in each defconfig and in the check's `OPTIONS`. Every board is checked, whatever its hooks run.
+
 **The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list, or a link in `images/`, stops it.
 
 A work or `upload-` folder that is a link stops it too. Their files are not read: none of them ships, and the upload is checked whole later.
