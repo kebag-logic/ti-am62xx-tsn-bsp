@@ -47,7 +47,9 @@ Open these when you change that part.
 | [Media tests](../testing/media.md) | which host test covers which part of the daemons |
 | [Admission and CPU layout](../integrator/invariants.md) | when the stack may start, and which CPU runs what |
 | [Traffic priority](../traffic-priority.md) | the order of traffic at every queue |
+| [Packet filters](filters.md) | where each BPF filter comes from, and how to read it |
 | [Ethernet link policy](../link-policy.md) | why the link is kept or dropped, without PAUSE frames or EEE |
+| [PHY measurements](phy-measurements.md) | the scope readings and bench procedures behind the link policy |
 | [USB control bridge](../control-relay.md) | control traffic between the USB host and Ethernet |
 | [Local entity on USB](../usb-entity-visibility.md) | why the entity stays visible over USB |
 | [SK porting](../integrator/porting-sk-am62b.md) and [SK bring-up](../integrator/bring-up-sk-am62b.md) | what differs on the SK, and its checks |
