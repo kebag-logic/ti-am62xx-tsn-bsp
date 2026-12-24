@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -171,11 +172,31 @@ func TestRelayRefusesASecondScrapeInFlight(t *testing.T) {
 	}
 }
 
+// silentBoard takes each connection and closes it unanswered. It keeps its
+// port until the test ends: a fake board's port closed and left free can be
+// the next one the kernel gives the relay, which then scrapes itself and
+// answers 503, its own scrape in flight (#170).
+func silentBoard(t *testing.T) boardAt {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	return boardAt{Adapter: "lo", Addr: netip.MustParseAddrPort(ln.Addr().String())}
+}
+
 func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
-	_, srv := newFakeBoard(t, servePage)
-	b := onLoopback(t, srv, "")
-	srv.Close()
-	r := relayFor(t, b)
+	r := relayFor(t, silentBoard(t))
 	if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
 		t.Fatalf("status %d", got)
 	}
