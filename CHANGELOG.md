@@ -25,12 +25,14 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `dp83867.int_poll=0` at boot leaves the pin unused ([switching it off](docs/link-policy.md#switching-it-off)).
 - The cap's PHY refuses Wake-on-LAN: its interrupt register is the pin's.
 - `gpioget` can no longer read the cap's INT pin (P1.06): the PHY driver holds the line.
-- A polled link that came up between a poll's PHYSTS and BMCR reads was given to the MAC at 10 Mb/s half duplex.
-- It now gets the PHY's mode ([a link coming up](docs/link-policy.md#a-link-coming-up)).
+- A polled link that came up between a poll's PHYSTS and BMCR reads got the wrong mode at the MAC: 10 Mb/s half duplex, or the link's before.
+- It now gets the PHY's mode, with autonegotiation on or off ([a link coming up](docs/link-policy.md#a-link-coming-up)).
+- One misread PHYSTS value at that poll no longer sets a mode phylib does not agree with.
 - This holds on the cap and the SK, with the pin or without. A missed BMSR read no longer brings a link that is down up.
 - `dp83867.int_poll` can be written at run time: 0 masks and releases the pin at the next poll, 1 arms it again ([switching it off](docs/link-policy.md#switching-it-off)).
-- The pin is never made an input again, so a line held low cannot power the PHY down.
-- `int_link_down_flagged` and `int_link_down_unflagged` count losses by the poll that found them. 0050's wait stays with the pin.
+- A write of the same value sets the pin up again, so a failed arm can be retried.
+- Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
+- `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
 - A forced link on the cap now uses the pin too, as an autonegotiated one does. It was read in full every second ([a forced link](docs/link-policy.md#a-forced-link)).
 
 ### Media plane

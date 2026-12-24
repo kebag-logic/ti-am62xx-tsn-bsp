@@ -18,7 +18,7 @@ With the link down every poll is still full and a second apart.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
-@@ -1168,11 +1168,12 @@
+@@ -1208,11 +1208,12 @@
  /* kebag-logic,int-poll-gpios: a polled PHY whose INT/PWDN pin is wired to a
   * GPIO line that cannot interrupt on a level. config_init makes the pin an
   * output for the link events (DP83867_INT_POLL_MICR) and tests it
@@ -36,7 +36,7 @@ With the link down every poll is still full and a second apart.
   */
  #define DP83867_INT_POLL_MICR		(MII_DP83867_MICR_SPEED_CHNG_INT_EN | \
  					 MII_DP83867_MICR_DUP_MODE_CHNG_INT_EN | \
-@@ -1200,15 +1201,15 @@
+@@ -1260,15 +1261,15 @@
  	DP83867_INT_POLL_SAFETY,	/* the same, the next full poll due */
  };
  
@@ -56,7 +56,7 @@ With the link down every poll is still full and a second apart.
  }
  
  /* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
-@@ -1410,7 +1411,9 @@
+@@ -1473,7 +1474,9 @@
   *   reported down for this poll, and the next, phylib's second later, brings
   *   it up at the PHY's mode;
   * - otherwise the link is kept.
@@ -67,7 +67,7 @@ With the link down every poll is still full and a second apart.
   * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
   * safety polls running, polls are a second apart until one is skipped.
   *
-@@ -1459,8 +1462,7 @@
+@@ -1527,8 +1530,7 @@
  		dp83867->link_up_duplex = up_duplex;
  	}
  

@@ -1,58 +1,100 @@
 From: Kebag-Logic <noreply@kebag-logic.com>
 Subject: [PATCH] net: phy: dp83867: switch the INT/PWDN pin poll off and on at run time
 
-dp83867.int_poll was read at boot only. It is now writable (0644). A PHY
-that took its pin at probe sets the pin up as the switch is now, in
-config_init and at the first poll after a write: 1 arms it as before;
-0 masks and releases it, MICR 0 and CFG3 INT_OE with ROBUST_AUTO_MDIX,
-each read back, 3 tries, as after a failed arm. The PHY is then polled
-every second, every poll full, until the switch is 1 again. That poll
-is full too.
+dp83867.int_poll was read at boot only. It is now writable (0644), and
+its setter counts each write. A PHY that took its pin at probe sets the
+pin up as the switch is now, in config_init and at its first poll after
+a write: 1 arms it as before; 0 masks and releases it, MICR 0 and CFG3
+INT_OE with ROBUST_AUTO_MDIX, each read back, 3 tries, as after a
+failed arm. The PHY is then polled every second, every poll full, until
+the switch is 1 again. That poll is full too. A write of the same value
+sets the pin up again too, so a failed arm or release can be retried;
+writes between two polls count as one, at the last value.
 
 The pin is never made an input again: INT_OE stays set. A line held low
 by another device powers down a PHY whose INT/PWDN pin is an input
 (SNLS484J 7.5.6.1, CFG3 bit 7 in table 8-26); as an output the pin
 ignores it. With 0 at a PHY's probe, the GPIO is still not taken, and a
-later 1 does not take it.
+later 1 does not take it until the PHY is probed again.
 
-Losses are counted by how they were found: int_link_down_flagged at an
-event poll (the line asserted), int_link_down_unflagged at a safety
-poll (the line deasserted, the next full poll due). They change nothing.
+Each loss a poll reports is counted once, by the line read before any
+MDIO access of that poll: int_link_down_flagged (asserted, an event
+poll), int_link_down_unflagged (deasserted, a safety poll) or
+int_link_down_unsampled (not read: the pin not armed, or the poll not
+gated). At the first poll after a write, an armed pin's line is read
+before its set-up, so a loss the pin signalled before the write is
+still counted as flagged. The counters change nothing.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
-@@ -247,6 +247,7 @@
+@@ -249,7 +249,9 @@
+ 	/* kebag-logic,int-poll-gpios (dp83867_int_poll_read_status) */
  	struct gpio_desc *int_gpio;	/* the pin's line; NULL: not in use */
  	bool int_armed;			/* the last arm passed, no reset since */
- 	bool int_released;		/* a failed arm left MICR 0, CFG3 as in A2 */
+-	bool int_released;		/* a failed arm left MICR 0, CFG3 as in A2 */
++	bool int_released;		/* MICR 0, CFG3 as in A2, read back */
 +	bool int_off;			/* dp83867.int_poll 0 at the last set-up */
++	int int_writes;			/* dp83867_int_poll_writes then */
  	unsigned long int_next_full;	/* no poll skipped from this jiffy on */
  	unsigned int int_full_run;	/* event and safety polls running */
  	u64 int_polls_skipped;		/* polls with no MDIO */
-@@ -258,6 +259,8 @@
+@@ -261,6 +263,9 @@
  	u64 int_arm_failures;		/* arms that failed */
  	u64 int_isr_invalid;		/* ISR values with a reserved bit */
  	u64 int_mode_mismatch;		/* links taken down for the PHY's mode */
-+	u64 int_link_down_flagged;	/* losses at an event poll */
-+	u64 int_link_down_unflagged;	/* losses at a safety poll */
++	u64 int_link_down_flagged;	/* losses found, the line asserted */
++	u64 int_link_down_unflagged;	/* losses found, the line deasserted */
++	u64 int_link_down_unsampled;	/* losses found, the line not read */
  };
  
  /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
-@@ -1183,10 +1186,11 @@
+@@ -471,8 +476,9 @@
+ 	struct dp83867_private *dp83867 = phydev->priv;
+ 	int micr_status, err;
+ 
+-	/* phy_init_hw runs this right after config_init, which armed the
+-	 * INT/PWDN pin of kebag-logic,int-poll-gpios (dp83867_int_poll_arm)
++	/* phy_init_hw runs this right after config_init, which set up the
++	 * INT/PWDN pin of kebag-logic,int-poll-gpios (dp83867_int_poll_setup):
++	 * armed, it is left as it is
+ 	 */
+ 	if (dp83867->int_armed)
+ 		return 0;
+@@ -1220,10 +1226,31 @@
  /* event and safety polls running at DP83867_INT_TICK_MS, at most */
  #define DP83867_INT_RUN_MAX		8
  
-+/* Read at probe, and at each set-up and poll of a PHY that took the pin */
++/* Read at probe and at each set-up of a PHY that took the pin. Each write is
++ * counted: such a PHY sets the pin up again at its next poll, after a write
++ * of the same value too (a retry). Writes between two polls count as one,
++ * the last value.
++ */
  static bool int_poll = true;
 -module_param(int_poll, bool, 0444);
-+module_param(int_poll, bool, 0644);
++static atomic_t dp83867_int_poll_writes = ATOMIC_INIT(0);
++
++static int dp83867_int_poll_set(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	/* fully ordered: a poll that reads the new count reads the value */
++	if (!ret)
++		atomic_inc_return(&dp83867_int_poll_writes);
++	return ret;
++}
++
++static const struct kernel_param_ops dp83867_int_poll_ops = {
++	.set = dp83867_int_poll_set,
++	.get = param_get_bool,
++};
++module_param_cb(int_poll, &dp83867_int_poll_ops, &int_poll, 0644);
  MODULE_PARM_DESC(int_poll,
 -		 "A PHY with kebag-logic,int-poll-gpios: with the link up, read over MDIO when its INT/PWDN pin is asserted, and every 10 s; 0 at boot: every second, the pin not used");
-+		 "A PHY with kebag-logic,int-poll-gpios: with the link up, read over MDIO when its INT/PWDN pin is asserted, and every 10 s; 0 at its probe: every second, the pin not taken; 0 later: every second, the pin masked and released until 1");
++		 "A PHY with kebag-logic,int-poll-gpios: with the link up, read over MDIO when its INT/PWDN pin is asserted, and every 10 s; 0 at its probe: every second, the pin not taken; 0 later: every second, the pin masked and released until 1; each write sets the pin up again at the next poll");
  
  /* What a poll of a PHY in use does */
  enum dp83867_int_poll {
-@@ -1208,9 +1212,10 @@
+@@ -1245,9 +1272,10 @@
  }
  
  /* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
@@ -66,7 +108,17 @@ poll (the line deasserted, the next full poll due). They change nothing.
   */
  static u64 dp83867_int_poll_state(struct phy_device *phydev)
  {
-@@ -1323,6 +1328,33 @@
+@@ -1296,7 +1324,8 @@
+  * only compared with the one written. On a failure, MICR 0 and CFG3 as in 2,
+  * each read back (dp83867_int_poll_release): the pin a masked, released
+  * output, or a log line naming the register that did not read back. Either
+- * way not armed until the next config_init, every poll full, a second apart.
++ * way not armed until the next set-up (config_init, or a write of
++ * dp83867.int_poll), every poll full, a second apart.
+  */
+ static void dp83867_int_poll_arm(struct phy_device *phydev)
+ {
+@@ -1360,6 +1389,35 @@
  			    why);
  }
  
@@ -75,12 +127,14 @@ poll (the line deasserted, the next full poll due). They change nothing.
 + * (dp83867_int_poll_release), each register read back, as after a failed
 + * arm. The pin stays an output: INT_OE is never cleared, since a line held
 + * low powers down a PHY whose INT/PWDN pin is an input (SNLS484J 7.5.6.1).
++ * A write during a set-up may set the pin up once more at the next poll.
 + */
 +static void dp83867_int_poll_setup(struct phy_device *phydev)
 +{
 +	struct dp83867_private *dp83867 = phydev->priv;
 +	const char *held;
 +
++	dp83867->int_writes = atomic_read_acquire(&dp83867_int_poll_writes);
 +	dp83867->int_off = !READ_ONCE(int_poll);
 +	if (!dp83867->int_off) {
 +		dp83867_int_poll_arm(phydev);
@@ -100,64 +154,88 @@ poll (the line deasserted, the next full poll due). They change nothing.
  /* The kind of this poll of a PHY in use. A gated poll reads the line:
   * asserted, an event poll; deasserted, skipped until int_next_full, then a
   * safety poll. Any other poll is full.
-@@ -1381,6 +1413,10 @@
+@@ -1418,19 +1476,34 @@
   * The cache keeps the MAC's mode while the link stays up. Any poll that does
   * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
   * safety polls running, polls are a second apart until one is skipped.
 + *
 + * The first poll after a write of dp83867.int_poll sets the pin up again
-+ * (dp83867_int_poll_setup) and is full. A loss reported at an event poll is
-+ * counted as flagged by the pin, one at a safety poll as not.
++ * (dp83867_int_poll_setup) and is full; armed, it reads the line first. A
++ * loss this poll reports is counted by that line read: asserted (flagged),
++ * deasserted (unflagged), or not read (unsampled: not armed, not gated).
   */
  static int dp83867_int_poll_read_status(struct phy_device *phydev)
  {
-@@ -1393,7 +1429,13 @@
+ 	struct dp83867_private *dp83867 = phydev->priv;
+ 	int ret, isr, old_link, up_speed, up_duplex, speed, duplex;
+-	enum dp83867_int_poll kind;
++	enum dp83867_int_poll kind, found;
+ 	bool shown, confirmed = false;
+ 	u64 faults;
+ 
  	if (!dp83867->int_gpio)
  		return dp83867_read_status(phydev);
  
 -	kind = dp83867_int_poll_kind(phydev);
-+	if (dp83867->int_off == READ_ONCE(int_poll)) {
++	if (dp83867->int_writes != atomic_read(&dp83867_int_poll_writes)) {
 +		/* dp83867.int_poll written since the last set-up */
++		found = !dp83867_int_poll_gated(phydev) ? DP83867_INT_POLL_FULL :
++			gpiod_get_value_cansleep(dp83867->int_gpio) ?
++			DP83867_INT_POLL_EVENT : DP83867_INT_POLL_SAFETY;
 +		dp83867_int_poll_setup(phydev);
 +		kind = DP83867_INT_POLL_FULL;
 +	} else {
 +		kind = dp83867_int_poll_kind(phydev);
++		found = kind;
 +	}
  	if (kind == DP83867_INT_POLL_SKIP) {
  		dp83867->int_full_run = 0;
  		dp83867->int_polls_skipped++;
-@@ -1444,6 +1486,12 @@
+@@ -1481,6 +1554,14 @@
  
  	if (kind == DP83867_INT_POLL_SAFETY && phydev->link != old_link)
  		dp83867->int_missed_changes++;
 +	if (!ret && old_link && !phydev->link) {
-+		if (kind == DP83867_INT_POLL_EVENT)
++		if (found == DP83867_INT_POLL_EVENT)
 +			dp83867->int_link_down_flagged++;
-+		else if (kind == DP83867_INT_POLL_SAFETY)
++		else if (found == DP83867_INT_POLL_SAFETY)
 +			dp83867->int_link_down_unflagged++;
++		else
++			dp83867->int_link_down_unsampled++;
 +	}
  	dp83867->int_next_full = jiffies;
  	if (confirmed)
  		dp83867->int_next_full += DP83867_INT_SAFETY_S * HZ;
-@@ -1530,6 +1578,8 @@
- 	"int_mode_mismatch",
+@@ -1509,7 +1590,7 @@
+ 
+ /* kebag-logic,int-poll-gpios: the GPIO line the INT/PWDN pin is wired to.
+  * Taken for a PHY phylib polls (PHY_POLL) only, with dp83867.int_poll 1 at
+- * boot; ignored with an interrupt, a MAC's interrupt, or ti,int-pwdn-output:
++ * its probe; ignored with an interrupt, a MAC's interrupt, or ti,int-pwdn-output:
+  * a line other devices can hold low must never be armed. Only a GPIO
+  * controller not probed yet stops the probe (-EPROBE_DEFER). Any other
+  * failure leaves the PHY polled every second, as without the property: an
+@@ -1568,6 +1649,9 @@
  	"link_up_physts_again",
  	"link_up_held",
+ 	"link_up_unresolved",
 +	"int_link_down_flagged",
 +	"int_link_down_unflagged",
++	"int_link_down_unsampled",
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1574,6 +1624,8 @@
- 	data[21] = dp83867->int_mode_mismatch;
+@@ -1613,6 +1697,9 @@
  	data[22] = dp83867->link_up_physts_again;
  	data[23] = dp83867->link_up_held;
-+	data[24] = dp83867->int_link_down_flagged;
-+	data[25] = dp83867->int_link_down_unflagged;
+ 	data[24] = dp83867->link_up_unresolved;
++	data[25] = dp83867->int_link_down_flagged;
++	data[26] = dp83867->int_link_down_unflagged;
++	data[27] = dp83867->int_link_down_unsampled;
  }
  
  static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
-@@ -2088,7 +2140,7 @@
+@@ -2127,7 +2214,7 @@
  		if (ret)
  			return ret;
  	} else if (dp83867->int_gpio) {

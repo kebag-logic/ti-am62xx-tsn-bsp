@@ -209,32 +209,48 @@ A rising `link_down_vetoed_rx` while streams run cleanly confirms that the link-
 
 A poll reads PHYSTS first, then BMCR and BMSR.
 
-phylib gives the MAC the mode of the poll that brings the link up, and no other until the link goes down.
+phylib gives the MAC the mode of the poll that brings the link up. While the link stays up it gives no other.
 
-A link that comes up between those reads shows no link in PHYSTS. Its speed and duplex bits then read 10 Mb/s, half duplex (SNLS484J table 8-16).
+The one exception is PHY_UP with the link kept up (`ethtool -s` with no autonegotiation restart, a resume). Only the INT pin's mode check covers that case.
 
-The MAC would then stay at 10 half while the PHY runs at 100 or 1000 full.
+A link that comes up between those reads shows no link in PHYSTS (SNLS484J table 8-16).
 
-No fault is needed: a cable plugged in, or a partner's port brought up.
+Its speed and duplex bits then read 10 Mb/s half duplex, or the mode of the link before: 0xa802 is 1000 full with the link bit clear.
 
-So at the poll that brings a polled, autonegotiated link up, the driver checks that PHYSTS value (ethcap patch 0056):
+The MAC would then keep that mode while the PHY runs at another. No fault is needed: a cable plugged in, or a partner's port brought up.
 
-- It shows the link up and the mode resolved: the MAC gets that mode. This is the usual case, with no extra read.
-- Otherwise PHYSTS is read once more, and the mode taken from that value if it shows the link up and resolved.
-- If neither does, the link stays down for this poll. The next poll, a second later, reads it again.
-- A failed first PHYSTS read is an error, as before. A failed second read only holds the link down.
+One misread on this bus can also show a valid, wrong mode: read one bit late, 1000 full (0xaf02) is 0x5e05, 100 half.
 
-A value counts only if read, not 0xffff, not the reserved speed code 11, with the link and resolved bits set.
+So at the poll that brings a polled link up, autonegotiated or forced, the driver checks PHYSTS (ethcap patch 0056):
+
+- A value counts if it shows the link up and resolved, at phylib's mode or at the mode of the value read just before it.
+- phylib's mode comes from the partner's abilities, or from BMCR with autonegotiation off.
+- The PHY's mode can differ from phylib's: after a downshift, or with a partner found by parallel detection. Two values in a row then decide.
+- The poll's own value counts in the usual case, with no extra read. Otherwise PHYSTS is read up to twice more.
+- If none counts, the link stays down for this poll. The next poll, a second later, checks again.
+- After two such polls running, the link comes up at the mode of the last value read that is not 0xffff, as without the check.
+- The driver logs that, rate limited. A PHYSTS that never shows the mode resolved still gets a link, two seconds late.
+- A failed first PHYSTS read is an error, as before. A failed later read does not count.
+
+A value shows the link up and resolved if read, not 0xffff, not the reserved speed code 11, with the link and resolved bits set.
 
 0048 to 0050 and the INT pin use the same test.
 
-The check also holds down two link-ups 4.0.4 makes with the wire down: a missed BMSR read (0xffff) while the link is down. PHYSTS shows no link there.
+A missed BMSR read (0xffff) with the link down brought the link up in 4.0.4.
 
-### Reading `link_up_physts_again` and `link_up_held`
+PHYSTS shows no link there, so it is now held down. The next poll reads BMSR again.
 
-`ethtool --phy-statistics eth0` shows `link_up_physts_again`: the link-ups whose first PHYSTS value did not show the link resolved. `link_up_held` counts those held down for a poll.
+### Reading `link_up_physts_again`, `link_up_held` and `link_up_unresolved`
 
-Both stay still on a steady link, and rise at most once per link-up. Each `link_up_held` delays that link-up by a second.
+`ethtool --phy-statistics eth0` shows three counters. The first two count link-up polls, not link-ups:
+
+- `link_up_physts_again`: link-up polls whose first PHYSTS value did not count, so PHYSTS was read again.
+- `link_up_held`: those of them where no value counted, and the link was held down. Each delays the link by a second.
+- `link_up_unresolved`: links taken up after two held polls running, at a mode no second value confirmed.
+
+All three stay still on a steady link. One link-up adds at most 3, 2 and 1.
+
+A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
 ## MDIO timing at the pins
 
@@ -480,11 +496,7 @@ With 0058 a forced link uses the pin too. Polls are skipped, and the mode check 
 
 The check holds for a forced mode: PHYSTS's mode is resolved at once. Its bit 11 is 1 when autonegotiation has completed or is disabled (datasheet table 8-16).
 
-0056's second PHYSTS read acts with autonegotiation on only. A forced link up between a poll's PHYSTS and BMCR reads is still given to the MAC at 10 half.
-
-With the pin, the mode check at the next poll, 250 ms later, takes that link down. The poll a second later brings it up at the PHY's mode.
-
-Without the pin the MAC keeps 10 half until the link changes. The host model shows both cases (M41).
+A forced link coming up is checked by 0056, as with autonegotiation (M37). The host model shows a forced link with the pin: polls skipped, a loss read within a tick (M41).
 
 A diagnostic read of ISR (register 0x13), with `milan-phyreg` for one, takes the PHY's events.
 
@@ -515,6 +527,8 @@ The board's figures are in [Results on the board](#results-on-the-board).
 With the link up and nothing changed, a safety poll makes 5 reads: ISR, PHYSTS, BMCR, BMSR and PHYIDR2.
 
 A poll that keeps the link up makes 9 reads at most: one more PHYSTS read for the mode check, and 0048 to 0050's second reads.
+
+The first poll after a write of `int_poll` also makes its set-up's reads (below).
 
 The kernel's timer rounds the 250 ms up: about 256 ms at 1000 Hz. A real hour then has about 14062 polls, 13711 of them skipped and 351 safety polls.
 
@@ -577,9 +591,15 @@ The PHY is then polled every second, every poll full, as after a failed arm: `in
 
 `echo 1` arms the pin again at the next poll, with the same test as at set-up. A port taken down and up keeps the switch's value.
 
-With 0 at boot the GPIO is not taken, so a later 1 changes nothing until the next boot.
+Each write counts, the same value too. So `echo 1` retries a failed arm, and `echo 0` a release that did not read back (`int_poll_state` 3).
 
-With the pin in use, the driver holds the line. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
+Writes between two polls count as one, at the last value. Read `int_poll_state` a second later to see the outcome.
+
+With 0 at a PHY's probe the GPIO is not taken, so a later 1 changes nothing until the PHY is probed again: in practice, the next boot.
+
+A write while the PHY is being probed may come before or after the probe's read of it.
+
+With the pin in use, the driver holds the line, switched off at run time too. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
 
 ### Reading the counters
 
@@ -597,8 +617,11 @@ With the pin in use, the driver holds the line. `gpioget` can no longer read E19
 | `int_arm_failures` | arm tests that failed | still |
 | `int_isr_invalid` | ISR values read with a reserved bit set | still |
 | `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
-| `int_link_down_flagged` | losses reported at a poll the pin asked for | still |
-| `int_link_down_unflagged` | losses reported at a safety poll: the pin did not signal them | still |
+| `int_link_down_flagged` | losses found with the line read asserted: at an event poll, or at the first poll after a write | still |
+| `int_link_down_unflagged` | losses found with the line read deasserted: the pin had not signalled them by then | still |
+| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), or the poll not gated | still |
+
+Each loss a poll reports to phylib is in one of the three. A loss whose poll failed with an error, and a PHY without the pin, count in none.
 
 Missed changes that repeat, or runs of full polls, point at the pin's wiring, the pull-up or the PHY's set-up, not at the Ethernet link.
 
@@ -624,7 +647,7 @@ The pin says that an enabled event has latched. It does not say that this poll's
 
 Skipping the wait on ISR's link bit would trust one more MDIO read. During that test's 7 losses, 3 ISR reads were invalid.
 
-`int_link_down_flagged` and `int_link_down_unflagged` count the losses by the poll that found them, for the next bench (ethcap patch 0057).
+`int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss by the line read at the poll that found it, for the next bench (ethcap patch 0057).
 
 ## Impact of a change
 

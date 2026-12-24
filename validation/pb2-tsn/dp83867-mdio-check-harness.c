@@ -200,6 +200,11 @@ static enum { PIN_OK, PIN_STUCK_ASSERTED, PIN_STUCK_DEASSERTED, PIN_INVERTED, PI
 static bool pdown;
 static bool latched_down;               // BMSR's link bit latched low since its last read
 static int dead_physts = 0x0002;        // PHYSTS with no link
+static bool physts_unresolved;          // PHYSTS with the link up shows the mode not resolved (bit 11 clear)
+// phylib's mode from the abilities (phy_resolve_aneg_linkmode), not the PHY's (PHYSTS): a downshift, parallel
+// detection
+static bool aneg_own;
+static int aneg_speed, aneg_duplex;
 
 static void pdown_update(void)
 {
@@ -273,10 +278,17 @@ static int line_value(void)
 		return pin_low();
 	}
 }
+static bool poll_mdio;                  // this poll read or wrote over MDIO
+static bool line_sampled, sampled_asserted;     // this poll read the line before any MDIO access, and what
+static u64 count_bad;                   // polls whose loss counters (0057) are not as the oracle in poll_once
 static int gpiod_get_value_cansleep(struct gpio_desc *d)
 {
 	assert(d == &pin_line);
 	gpio_reads++;
+	if (!poll_mdio && !line_sampled) {
+		line_sampled = true;
+		sampled_asserted = line_value();
+	}
 	return line_value();
 }
 #define HZ 1000
@@ -478,6 +490,7 @@ static int phy_read_model(struct phy_device *p, u32 r)
 {
 	(void)p;
 	reads[r]++;
+	poll_mdio = true;
 	if (!poll_read) {
 		poll_read = true;
 		read_polls++;
@@ -542,7 +555,7 @@ static int phy_read_model(struct phy_device *p, u32 r)
 			return dead_physts;
 		}
 		return (wire_speed == SPEED_1000 ? 0x8000 : wire_speed == SPEED_100 ? 0x4000 : 0) |
-		       (wire_duplex == DUPLEX_FULL ? 0x2000 : 0) | 0x0f02;
+		       (wire_duplex == DUPLEX_FULL ? 0x2000 : 0) | (physts_unresolved ? 0x0702 : 0x0f02);
 	default:
 		return 0;
 	}
@@ -588,6 +601,7 @@ static int phy_write(struct phy_device *p, u32 r, u16 v)
 
 	(void)p;
 	writes[r]++;
+	poll_mdio = true;
 	if (r == MICR && v) {
 		micr_set++;
 	}
@@ -622,7 +636,11 @@ static int phy_write(struct phy_device *p, u32 r, u16 v)
 }
 
 static bool phy_polling_mode(struct phy_device *p) { return p->irq == PHY_POLL; }
-static void phy_resolve_aneg_linkmode(struct phy_device *p) { p->speed = wire_speed; p->duplex = wire_duplex; }
+static void phy_resolve_aneg_linkmode(struct phy_device *p)
+{
+	p->speed = aneg_own ? aneg_speed : wire_speed;
+	p->duplex = aneg_own ? aneg_duplex : wire_duplex;
+}
 #define mii_stat1000_mod_linkmode_lpa_t(adv, v) ((void)(adv), (void)(v))
 #define mii_lpa_mod_linkmode_lpa_t(adv, v) ((void)(adv), (void)(v))
 #define linkmode_zero(adv) ((void)(adv))
@@ -690,6 +708,23 @@ static const char *phy_speed_to_str(int speed) { return speed == SPEED_1000 ? "1
 static const char *phy_duplex_to_str(unsigned int duplex) { return duplex == DUPLEX_FULL ? "Full" : "Half"; }
 static bool int_poll __attribute__((unused)) = true;     // the module parameter, not the driver's: read at probe,
                                                          // and with 0057 at each set-up and poll (M39 writes it)
+// 0057's count of its writes, the driver's dp83867_int_poll_writes; a write goes through the driver's setter
+// (write_int_poll)
+typedef struct { int counter; } atomic_t;
+#define ATOMIC_INIT(i) {(i)}
+static int atomic_read(const atomic_t *v) { return v->counter; }
+#define atomic_read_acquire(v) atomic_read(v)
+static int atomic_inc_return(atomic_t *v) { return ++v->counter; }
+static atomic_t dp83867_int_poll_writes __attribute__((unused)) = ATOMIC_INIT(0);
+struct kernel_param { void *arg; };
+static int param_set_bool(const char *val, const struct kernel_param *kp)
+{
+	if (strcmp(val, "0") && strcmp(val, "1")) {
+		return -EINVAL;
+	}
+	*(bool *)kp->arg = val[0] == '1';
+	return 0;
+}
 static int dp83867_ack_interrupt(struct phy_device *p);
 // the probe's device tree and GPIO request (probe_cases): the property given, the request's result
 static bool probe_prop;
@@ -867,6 +902,7 @@ static void start(int irq, bool force, int speed)
 		assert(!strcmp(mode, "pin") || !strcmp(mode, "no pin") || !faults[k].first_full || faults[k].fired);
 	}
 	odd_writes = bmcr_writes = reset_ok = reset_bad = reset_lost = init_bmcr = i1_bad = errors = skip_bad = 0;
+	count_bad = 0;
 	after_reset = in_use = false;
 	last_log[0] = 0;
 	n_drops = 0;
@@ -905,6 +941,7 @@ static void start(int irq, bool force, int speed)
 	reg_cfg3 = BIT(9);      // config_init's ROBUST_AUTO_MDIX, as after the attach
 	pdown = false;
 	dead_physts = 0x0002;
+	physts_unresolved = aneg_own = false;
 	pin_mode = start_pin_mode;
 	drop_writes = start_drop_writes;
 	start_pin_mode = PIN_OK;
@@ -950,6 +987,18 @@ static void port_cycle(void)
 	phy_init_hw(&phy);
 	dp83867_resume(&phy);
 	phy.state = PHY_UP;
+}
+
+// a write of dp83867.int_poll (sysfs), through the driver's setter with 0057's count of writes
+static void write_int_poll(bool v)
+{
+#ifdef HAVE_INT_POLL_SET
+	static const struct kernel_param kp = {.arg = &int_poll};
+
+	assert(dp83867_int_poll_set(v ? "1" : "0", &kp) == 0);
+#else
+	int_poll = v;
+#endif
 }
 
 // phylib sets the PHY up between two polls (phy_init_hw, as at an attach), the first BMCR read in it replaced
@@ -1008,9 +1057,17 @@ static void poll_once(void)
 	may_skip = priv.int_armed && phy.state == PHY_RUNNING && phy.link && !line_value() &&
 		   time_before(jiffies, priv.int_next_full);
 #endif
-#ifdef HAVE_INT_POLL_SETUP
+#ifdef HAVE_INT_POLL_SET
+	// with 0057, and no write of dp83867.int_poll since the last set-up
+	may_skip = may_skip && priv.int_writes == atomic_read(&dp83867_int_poll_writes);
+#elif defined(HAVE_INT_POLL_SETUP)
 	// with 0057, and dp83867.int_poll as it was at the last set-up
 	may_skip = may_skip && priv.int_off == !int_poll;
+#endif
+	poll_mdio = line_sampled = false;
+#ifdef HAVE_LOSS_UNSAMPLED
+	int downs0 = downs, link0 = phy.link;
+	u64 f0 = priv.int_link_down_flagged, u0 = priv.int_link_down_unflagged, s0 = priv.int_link_down_unsampled;
 #endif
 	status_calls = 0;
 	if (rewedge_at && cur_poll == rewedge_at) {
@@ -1037,6 +1094,18 @@ static void poll_once(void)
 	for (unsigned r = 0; r < ARRAY_SIZE(reads); ++r) {
 		mdio += reads[r] + writes[r];
 	}
+#ifdef HAVE_LOSS_UNSAMPLED
+	// M40, at every poll: each loss phylib reports of a link up before the poll counted once, error work left out;
+	// by the line read before any MDIO access: asserted, flagged; deasserted, unflagged; not read, unsampled
+	if (in_use) {
+		u64 df = priv.int_link_down_flagged - f0, du = priv.int_link_down_unflagged - u0;
+		u64 ds = priv.int_link_down_unsampled - s0;
+
+		count_bad += (link0 && !retrigger && df + du + ds != (u64)(downs - downs0)) || (!link0 && df + du + ds) ||
+			     (df && !(line_sampled && sampled_asserted)) || (du && !(line_sampled && !sampled_asserted)) ||
+			     (ds && line_sampled);
+	}
+#endif
 #ifdef HAVE_INT_POLL
 	if (in_use && status_calls && !mdio != may_skip) {
 		skip_bad++;
@@ -1077,7 +1146,7 @@ static int setup_pending(void) { return 0; }
 static void step(const char *label)
 {
 	poll_once();
-	u64 st[26] = {0};
+	u64 st[32] = {0};
 	int n_reads = 0;
 	unsigned pending = 0;
 
@@ -1097,7 +1166,7 @@ static void step(const char *label)
 	       "|full_runs=%llu|arm_failures=%llu|isr_invalid=%llu|mismatch=%llu|next_ms=%lu|unfired=%llu|unread=%llu"
 	       "|micr=%d|cfg3=%d|pin_low=%d|wedge_polls=%d|setup_pending=%d|pdown=%d|run=%u|n_reads=%d|pending=%u"
 	       "|odd_writes=%llu|bmcr_writes=%llu|reset_ok=%llu|reset_bad=%llu|init_bmcr=%llu|i1_bad=%llu|aneg=%d"
-	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|wire_speed=%d|wire_duplex=%d|flagged=%llu|unflagged=%llu|log=%s\n",
+	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|up_unres=%llu|wire_speed=%d|wire_duplex=%d|flagged=%llu|unflagged=%llu|unsampled=%llu|count_bad=%llu|log=%s\n",
 	       VARIANT, mode, scenario, tag,
 	       label,
 	       phy.link, downs, ups, carrier,
@@ -1110,7 +1179,7 @@ static void step(const char *label)
 	       next_interval * 1000 / HZ, unfired, unread,
 	       reg_micr, reg_cfg3 & CFG3_WRITABLE, pin_low(), wedge_polls(), setup_pending(), pdown, full_run(), n_reads,
 	       pending, odd_writes, bmcr_writes, reset_ok, reset_bad, init_bmcr, i1_bad, phy.autoneg,
-	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], wire_speed, wire_duplex, st[24], st[25], last_log);
+	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], st[24], wire_speed, wire_duplex, st[25], st[26], st[27], count_bad, last_log);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -1256,6 +1325,9 @@ static void scenarios(void)
 	down_poll(); inject(MII_BMSR, 1, 0xffff); step("poll"); step("next poll");
 	LINK_UP("link down, second of the two BMSR reads missed");
 	down_poll(); inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
+	// the same, PHYSTS on the dead wire still at the link's mode before, but its link bit clear (M31)
+	LINK_UP("link down, second of the two BMSR reads missed, PHYSTS 0xa802");
+	down_poll(); dead_physts = 0xa802; inject(MII_BMSR, 2, 0xffff); step("poll"); step("next poll");
 	DEBOUNCED("drop over by the poll, same speed");
 	up(); wire_r(false, SPEED_1000); wire_r(true, SPEED_1000); step("poll"); step("next poll");
 	NEW_MODE("drop over by the poll, back at 100 Mb/s");
@@ -1927,16 +1999,75 @@ static void pin_scenarios(void)
 	wire(true, SPEED_100); inject_full(PHYSTS, 1, 0xffff);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
-	// the same race, PHYSTS read again at the link-up poll 0x0402 (link, not resolved, 10 half): held down there
+	// the same race, PHYSTS read again at the link-up poll 0x0402 (link, not resolved, 10 half), the third read right
 	PIN("M37 link up at 100 after the PHYSTS read of a poll, read again unresolved, from no link");
 	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
 	wire_at_full(MII_BMCR, 1, true, SPEED_100); inject_full(PHYSTS, 2, 0x0402);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
+	// a PHYSTS that never shows the mode resolved, 0x6702 (100 full, bit 11 clear): held, then up as before 0056
+	PIN("M37 link up at 100, PHYSTS never resolved (0x6702), from no link");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	physts_unresolved = true; wire(true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	// a 1000 full link lost, PHYSTS on the dead wire 0xa802 (the mode before, no link), back after the PHYSTS read
+	// of a poll: at 100 full; downshifted to 100 full, phylib's mode 1000 full; at 1000 full, the second PHYSTS read
+	// one bit late, 0x5e05 (a valid 100 half)
+	static const struct { const char *how; int speed, read2; bool downshift; } stale[] = {
+		{"back at 100", SPEED_100, 0, false},
+		{"back downshifted to 100 (phylib's mode 1000 full)", SPEED_100, 0, true},
+		{"back at 1000, PHYSTS read again as 0x5e05", SPEED_1000, 0x5e05, false},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(stale); ++k) {
+		snprintf(name, sizeof name, "M37 1000 full link lost, PHYSTS 0xa802, %s after the PHYSTS read of a poll",
+			 stale[k].how);
+		PIN(name);
+		up(); dead_physts = 0xa802; wire(false, SPEED_1000); until_ms(3000, "down");
+		if (stale[k].downshift) {
+			aneg_own = true; aneg_speed = SPEED_1000; aneg_duplex = DUPLEX_FULL;
+		}
+		wire_at_full(MII_BMCR, 1, true, stale[k].speed);
+		if (stale[k].read2) {
+			inject_full(PHYSTS, 2, stale[k].read2);
+		}
+		while (now_ms() < 20000) { step("poll"); }
+		until_ms(180000, "180 s");
+	}
+	// the link up between two polls: PHYSTS read one bit late at the link-up poll, 0x5e05 for 1000 full 0xaf02;
+	// downshifted to 100 full, phylib's mode 1000 full; at 100 half by parallel detection, phylib's mode unknown
+	PIN("M37 link up at 1000 between polls, PHYSTS read as 0x5e05 at the link-up poll, from no link");
+	up(); wire(false, SPEED_1000); until_ms(3000, "down");
+	wire(true, SPEED_1000); inject_full(PHYSTS, 1, 0x5e05);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	PIN("M37 link up between polls downshifted to 100 full (phylib's mode 1000 full), from no link");
+	up(); wire(false, SPEED_1000); until_ms(3000, "down");
+	aneg_own = true; aneg_speed = SPEED_1000; aneg_duplex = DUPLEX_FULL; wire(true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	PIN("M37 link up between polls at 100 half by parallel detection (phylib's mode unknown), from no link");
+	up(); wire(false, SPEED_1000); until_ms(3000, "down");
+	aneg_own = true; aneg_speed = SPEED_UNKNOWN; aneg_duplex = DUPLEX_UNKNOWN; wire_mode(true, SPEED_100, DUPLEX_HALF);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	// autonegotiation off here, 100 full: the race; the link down, the second of the two BMSR reads 0xffff, back
+	// at 20 s
+	PIN("M37 forced 100 full, link up after the PHYSTS read of a poll, from no link");
+	start(PHY_POLL, true, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	wire_at_full(MII_BMCR, 1, true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	PIN("M37 forced 100 full, link down, the second BMSR read 0xffff, back at 20 s");
+	start(PHY_POLL, true, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	inject_full(MII_BMSR, 2, 0xffff);
+	while (now_ms() < 20000) { step("poll"); }
+	wire(true, SPEED_100);
+	while (now_ms() < 25000) { step("back"); }
+	until_ms(180000, "180 s");
 
 	// M41: a forced 10 or 100 full link (autonegotiation off) with the pin armed: idle, a loss at 30.1 s, back at
-	// 40 s; and one up between the PHYSTS and BMCR reads of a poll (0056 acts with autonegotiation on only: the MAC
-	// given 10 half), from no link
+	// 40 s (a forced link up between the PHYSTS and BMCR reads of a poll is M37's)
 	PIN("M41 forced 10 full, a loss at 30.1 s, back at 40 s");
 	start(PHY_POLL, true, SPEED_10);
 	wire_at_ms(30100, false, SPEED_10, DUPLEX_FULL);
@@ -1947,37 +2078,71 @@ static void pin_scenarios(void)
 	wire_at_ms(30100, false, SPEED_100, DUPLEX_FULL);
 	wire_at_ms(40000, true, SPEED_100, DUPLEX_FULL);
 	while (now_ms() < 60000) { step("poll"); }
-	PIN("M41 forced 100 full, up after the PHYSTS read of a poll, from no link");
-	start(PHY_POLL, true, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
-	wire_at_full(MII_BMCR, 1, true, SPEED_100);
-	while (now_ms() < 20000) { step("poll"); }
-	until_ms(60000, "60 s");
 
 	// M39: dp83867.int_poll written at run time, the link up and the pin armed: 0 at 5 s, 1 at 20 s; the same with
 	// the line held low from the write on (another device on it); a loss and return while it is 0; a port cycle
 	// (config_init) while it is 0
 	PIN("M39 int_poll 0 at 5 s, 1 at 20 s");
-	up(); until_ms(5000, "armed"); int_poll = false;
+	up(); until_ms(5000, "armed"); write_int_poll(false);
 	while (now_ms() < 20000) { step("off"); }
-	int_poll = true;
+	write_int_poll(true);
 	while (now_ms() < 40000) { step("on"); }
 	PIN("M39 int_poll 0 at 5 s with the line held low, 1 at 20 s");
-	up(); until_ms(5000, "armed"); pin_mode = PIN_HELD_LOW; int_poll = false;
+	up(); until_ms(5000, "armed"); pin_mode = PIN_HELD_LOW; write_int_poll(false);
 	while (now_ms() < 20000) { step("off"); }
-	int_poll = true;
+	write_int_poll(true);
 	while (now_ms() < 40000) { step("on"); }
 	PIN("M39 int_poll 0 at 5 s, the link lost at 8 s and back at 12 s, 1 at 20 s");
-	up(); until_ms(5000, "armed"); int_poll = false;
+	up(); until_ms(5000, "armed"); write_int_poll(false);
 	wire_at_ms(8000, false, SPEED_1000, DUPLEX_FULL);
 	wire_at_ms(12000, true, SPEED_1000, DUPLEX_FULL);
 	while (now_ms() < 20000) { step("off"); }
-	int_poll = true;
+	write_int_poll(true);
 	while (now_ms() < 40000) { step("on"); }
 	PIN("M39 int_poll 0 at 5 s, the port down and up at 8 s, 1 at 20 s");
-	up(); until_ms(5000, "armed"); int_poll = false; until_ms(8000, "off"); port_cycle();
+	up(); until_ms(5000, "armed"); write_int_poll(false); until_ms(8000, "off"); port_cycle();
 	while (now_ms() < 20000) { step("cycled"); }
-	int_poll = true;
+	write_int_poll(true);
 	while (now_ms() < 40000) { step("on"); }
+	// written again: the line held low at the arm at 20 s (state 2), freed at 25 s, 1 written again at 30 s; the
+	// three MICR 0 writes of the release at 5 s lost (state 3), 0 written again at 10 s
+	PIN("M39 int_poll 0 at 5 s with the line held low, 1 at 20 s, freed at 25 s, 1 again at 30 s");
+	up(); until_ms(5000, "armed"); pin_mode = PIN_HELD_LOW; write_int_poll(false);
+	while (now_ms() < 20000) { step("off"); }
+	write_int_poll(true);
+	while (now_ms() < 25000) { step("held"); }
+	pin_mode = PIN_OK;
+	while (now_ms() < 30000) { step("freed"); }
+	write_int_poll(true);
+	while (now_ms() < 40000) { step("again"); }
+	PIN("M39 int_poll 0 at 5 s, its three MICR 0 writes lost, 0 again at 10 s");
+	up(); until_ms(5000, "armed"); drop_next(MICR, 0x0000, 0, 3); write_int_poll(false);
+	while (now_ms() < 10000) { step("off"); }
+	write_int_poll(false);
+	while (now_ms() < 20000) { step("again"); }
+	write_int_poll(true);   // as at boot for the next scenario's probe
+
+	// M40: a loss at the first poll after a write: armed, lost at 5.1 s, 0 written before the 5.25 s poll (the
+	// line asserted), back at 10 s; off from 5 s, lost at 10.3 s, 1 written before the next poll (the line not
+	// read: the pin not armed), back at 15 s; armed at 1000 full, lost (an event poll), 0 written for one poll,
+	// then 1: at that poll the link back after the PHYSTS read, PHYSTS 0xa802 on the dead wire, read again 0x5e05
+	PIN("M40 armed, lost at 5.1 s, int_poll 0 written before the next poll, back at 10 s");
+	up(); until_ms(5000, "armed"); i1_holds = false;
+	wire_at_ms(5100, false, SPEED_1000, DUPLEX_FULL); wire_at_ms(10000, true, SPEED_1000, DUPLEX_FULL);
+	write_int_poll(false);
+	while (now_ms() < 20000) { step("off"); }
+	write_int_poll(true);   // as at boot for the next scenario's probe
+	PIN("M40 off from 5 s, lost at 10.3 s, int_poll 1 written before the next poll, back at 15 s");
+	up(); until_ms(5000, "armed"); write_int_poll(false); until_ms(10000, "off"); i1_holds = false;
+	wire_at_ms(10300, false, SPEED_1000, DUPLEX_FULL); wire_at_ms(15000, true, SPEED_1000, DUPLEX_FULL);
+	write_int_poll(true);
+	while (now_ms() < 25000) { step("on"); }
+	PIN("M40 lost while armed, int_poll 0 for a poll, then 1: back at that poll, PHYSTS 0xa802, read again 0x5e05");
+	up(); dead_physts = 0xa802; until_ms(5000, "armed"); i1_holds = false;
+	wire(false, SPEED_1000); step("lost");
+	write_int_poll(false); step("off");
+	write_int_poll(true); wire_at_full(MII_BMCR, 1, true, SPEED_1000); inject_full(PHYSTS, 2, 0x5e05);
+	while (now_ms() < 30000) { step("on"); }
 }
 
 #ifdef HAVE_INT_POLL
