@@ -660,7 +660,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				pf_add(&ps, &crf, sizeof crf, true);
 			}
 			pf_touch(&ps);
-			prof_pf_end(pf, &pm, ps.lines);
+			prof_pf_end(pf, &pm, ps.lines, ps.cut);
 		}
 		struct gptp_reading last = wake;
 		wake = on ? gptp_spin_until(c->clk, t - c->lead_ns, &last)

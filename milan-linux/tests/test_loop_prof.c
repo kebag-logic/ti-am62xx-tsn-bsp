@@ -289,7 +289,7 @@ static void prefetch(void)
 	CHECK(prof_pf_due(&p, 20000), "20 us left: due");
 	struct prof_pf m;
 	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 42);
+	prof_pf_end(&p, &m, 42, 0);
 	CHECK(atomic_load(&p.pf_done) == 1u && p.pf == PROF_PF_DONE && p.pf_lines == 42u && !p.pf_cycles_ok,
 	      "made, 42 lines, no cycles on this host");
 	// as the board's user-space read leaves it: 0.5 us, 1234 cycles
@@ -304,7 +304,7 @@ static void prefetch(void)
 	CHECK(n > strlen(want) && strcmp(b + n - strlen(want), want) == 0, "%s", b);
 	p.pf_ticks = 100;
 	prof_pf_begin(&p, &m);
-	prof_pf_end(&p, &m, 7);
+	prof_pf_end(&p, &m, 7, 0);
 	pass(&p, 200000, 5, 0, ph, 5, NULL, NULL);
 	CHECK(prof_take(&p, &r) && r.pf == PROF_PF_DONE && !(r.have & 4u) && r.pf_cycles == 0u, "no cycles: none");
 	n = prof_format(&p, "talker", &r, b, sizeof b);
@@ -315,10 +315,24 @@ static void prefetch(void)
 	CHECK(prof_take(&p, &r) && r.pf == PROF_PF_OFF, "none");
 	prof_format(&p, "talker", &r, b, sizeof b);
 	CHECK(strstr(b, "prefetch") == NULL, "%s", b);
+	// the lines left out (pf_set.cut): counted only with diagnostics on (pf_diag), with the prefetches that cut
+	prof_pf_begin(&p, &m);
+	prof_pf_end(&p, &m, 64, 9);
+	CHECK(atomic_load(&p.pf_cut) == 0u && atomic_load(&p.pf_cut_made) == 0u, "diagnostics off: no cut counted");
+	p.pf_diag = true;
+	prof_pf_begin(&p, &m);
+	prof_pf_end(&p, &m, 64, 9);
+	prof_pf_begin(&p, &m);
+	prof_pf_end(&p, &m, 30, 0);
+	prof_pf_begin(&p, &m);
+	prof_pf_end(&p, &m, 64, 2);
+	CHECK(atomic_load(&p.pf_cut) == 11u && atomic_load(&p.pf_cut_made) == 2u && atomic_load(&p.pf_done) == 6u,
+	      "diagnostics on: 11 lines cut in 2 of the prefetches");
+	p.pf_diag = false;
 	// off (AVB_LOOP_PREFETCH=0): never due, nothing counted
 	p.pf_on = false;
 	CHECK(!prof_pf_due(&p, 100000) && !prof_pf_due(&p, 0) && atomic_load(&p.pf_skipped) == 1u &&
-	      atomic_load(&p.pf_done) == 2u, "off");
+	      atomic_load(&p.pf_done) == 6u, "off");
 }
 
 // the pairs' lower counters (loop_prof.h): 32 bits each, read as they are, so a pass or a spin may see them wrap; the
@@ -413,6 +427,15 @@ static void describe(void)
 	n = prof_summary(&p, "listener", &s, b, sizeof b);
 	CHECK(n == strlen(b) && n < sizeof b - 1u && strstr(b, "; other syscalls 160000; file +0 lost 80000 (No space left on "
 							       "device)") != NULL, "%zu: %s", n, b);
+	// with diagnostics on, the cut after the skips; without them, none (above)
+	p.pf_diag = true;
+	s = (struct prof_sum){.passes = 80000, .pf_done = 79990, .pf_skipped = 10, .pf_cut = 11, .pf_cut_made = 2};
+	prof_summary(&p, "listener", &s, b, sizeof b);
+	CHECK(strstr(b, "; prefetch 79990 skip 10 cut 11 lines in 2; other syscalls 0") != NULL, "%s", b);
+	s.pf_cut = s.pf_cut_made = 0;
+	prof_summary(&p, "listener", &s, b, sizeof b);
+	CHECK(strstr(b, "; prefetch 79990 skip 10 cut 0 lines in 0;") != NULL, "%s", b);
+	p.pf_diag = false;
 	// no counters, no prefetch: neither is mentioned
 	p.pf_on = false;
 	s = (struct prof_sum){.passes = 5};
@@ -552,6 +575,22 @@ static void open_here(void)
 		CHECK(q.pmu_on, "AVB_LOOP_PROF %s: on", on[i] ? on[i] : "unset");
 		prof_close(&q);
 	}
+	// AVB_DIAGNOSTICS=1, and only it, counts the prefetches' cut
+	const char *const diag[] = {"1", "0", "", NULL};
+	for (unsigned i = 0; i < 4u; ++i) {
+		static struct loop_prof q;
+		memset(&q, 0, sizeof q);
+		if (diag[i] != NULL) {
+			setenv("AVB_DIAGNOSTICS", diag[i], 1);
+		} else {
+			unsetenv("AVB_DIAGNOSTICS");
+		}
+		prof_open(&q);
+		CHECK(q.pf_diag == (i == 0u), "AVB_DIAGNOSTICS %s: cut %s", diag[i] ? diag[i] : "unset",
+		      i == 0u ? "counted" : "not counted");
+		prof_close(&q);
+	}
+	unsetenv("AVB_DIAGNOSTICS");
 	// not in busy mode: a no-op
 	prof_begin(NULL);
 	prof_when(NULL, 1, 2);

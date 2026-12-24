@@ -1189,7 +1189,7 @@ static void *listener_main(void *arg)
 					pf_reset(&ps);
 					prefetch_tick(ls, &st, xs, &ps);
 					pf_touch(&ps);
-					prof_pf_end(pq, &pm, ps.lines);
+					prof_pf_end(pq, &pm, ps.lines, ps.cut);
 				}
 				while (milan_mono_ns() < due) {
 				}
