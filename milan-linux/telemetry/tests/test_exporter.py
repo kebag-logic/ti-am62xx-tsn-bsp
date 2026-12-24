@@ -37,6 +37,10 @@ SHORT = BUILD / "milan-telemetryd-short"         # the same, with short sends (t
 BLOCKS = BUILD / "fixture-blocks"
 PREFIX = f"/tmtest{os.getpid()}-"
 LAST_LINE = "milan_exporter_snapshot_age_seconds"
+# The wait before the next build, in a build's CPU time: 1 here, not the board's 50, unless a test names its own
+# (-F). A slow host's builds cost more: at 50 times that, a page over a second old was refused with 429 between two
+# steps of tests that are not about the limiter.
+BUILD_WAIT_FACTOR = ["-F", "1"]
 SANITIZER = re.compile(r"AddressSanitizer|LeakSanitizer|runtime error:")
 
 
@@ -78,8 +82,9 @@ class Daemon:
     def __init__(self, root, *extra, address="127.0.0.1", binary=DAEMON, env=None, files=None):
         self.reservation = reserved_port()
         self.port = port_of(self.reservation)
+        factor = [] if "-F" in extra else BUILD_WAIT_FACTOR
         args = [str(binary), "-i", "lo", "-L", "-a", address, "-p", str(self.port), "-r", str(root),
-                "-s", PREFIX, *extra]
+                "-s", PREFIX, *factor, *extra]
         limit = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))) if files else None
         self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      env={**os.environ, **(env or {})}, preexec_fn=limit)
@@ -847,7 +852,7 @@ class ExporterTest(unittest.TestCase):
         """Clients that never stop: cached pages, 429s, a full table's 503s, connections closed at once. The process
         stays in its budget, pages still go out, and each silent client ends, closed at its deadline or refused.
         Its 2 s start when it is taken: before that it may wait in the backlog while the loop is paused."""
-        d = self.start()
+        d = self.start("-F", "50")                      # the board's limiter: its builds are in the budget too
         stop = threading.Event()
         statuses = collections.Counter()
 
