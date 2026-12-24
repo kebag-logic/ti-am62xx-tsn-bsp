@@ -98,16 +98,19 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
 
+A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on every pull request in the signed local CI only. On a GitHub-hosted runner it skips.
+
 | Job | When | What |
 |---|---|---|
 | `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
+| `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.
 
 Neither job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
-No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it.
+No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it. `qemu-smoke` boots a pinned card instead.
 
 ### Change a workflow
 
