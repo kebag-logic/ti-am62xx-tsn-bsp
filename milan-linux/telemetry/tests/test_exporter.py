@@ -104,8 +104,18 @@ class Daemon:
                 time.sleep(0.05)
         raise AssertionError("the daemon never listened")
 
+    def catches_sigterm(self):
+        """True once the daemon has its SIGTERM handler: SigCgt in /proc/PID/status, bit 15 counted from 1."""
+        for line in Path(f"/proc/{self.proc.pid}/status").read_text().splitlines():
+            if line.startswith("SigCgt:"):
+                return int(line.split()[1], 16) >> (signal.SIGTERM - 1) & 1 == 1
+        return False
+
     def stop(self):
-        """SIGTERM; the exit status and the sanitizers' verdict."""
+        """SIGTERM, once the daemon catches it: one stopped as it starts was killed instead, exit -15. The exit
+        status and the sanitizers' verdict."""
+        if self.proc.poll() is None:
+            wait_until(lambda: self.proc.poll() is not None or self.catches_sigterm(), "a SIGTERM handler")
         self.proc.send_signal(signal.SIGTERM)
         out, err = self.proc.communicate(timeout=10)
         self.reservation.close()
@@ -979,6 +989,13 @@ class ExporterTest(unittest.TestCase):
         with socket.socket() as other, self.assertRaises(OSError):     # at once: the daemon still starting
             other.bind(("127.0.0.1", d.port))
         d.wait_listening()
+
+    def test_a_daemon_stopped_as_it_starts_exits_cleanly(self):
+        """SIGTERM at once after the start: the test waits for the handler, so the exit is the daemon's own, 0."""
+        d = Daemon(self.root)
+        self.daemons.append(d)
+        rc, err = d.stop()
+        self.assertEqual(rc, 0, err)
 
     def test_only_the_given_address(self):
         d = self.start()
