@@ -1,8 +1,10 @@
 # TDM8 wiring on MYIR MYD-AM62x
 
+**Level: Developer**
+
 These connections apply to the TDM8 trees. The PB2 and SK release cards boot the USB to Milan bridge.
 
-See [configuration](../build/config-map.md), [kernel builds](../build/install-kernel.md) and [audio checks](../developer/audio-debug.md).
+See [configuration](../build/config-map.md), [kernel builds](../developer/deploy-kernel.md#myir-kernel) and [audio checks](../developer/audio-debug.md).
 
 ## McASP1 on J11
 

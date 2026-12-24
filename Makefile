@@ -1,6 +1,6 @@
 # One target per build step. The release build is `make release`: kernel,
-# rootfs, bundle, the cards and the receipt in a new output folder of its own,
-# run by tools/release.sh (docs/build/reproducible-build.md);
+# rootfs, bundle, the cards, the receipt and the upload, built in a new output
+# folder of its own, run by tools/release.sh (docs/build/reproducible-build.md);
 # tools/test_makefile.py holds each target to its command lines, and
 # tools/test_release_guard.py runs make release on stand-ins.
 #
@@ -78,7 +78,7 @@ KL_RELEASE_ENV = $(foreach v,BR_SRC KL_RELEASE_ROOT,$(v)=$(call quote,$(abspath 
 	$(if $(KL_CALLER_BR_JOBS),BR_JOBS=$(call quote,$(KL_CALLER_BR_JOBS)))
 
 .PHONY: help kernel kernel-myir loaders-pb2 loaders-sk loaders-myir \
-	build-pb2 build-sk build-myir rootfs bundle sd sd-sk receipt release check
+	build-pb2 build-sk build-myir rootfs bundle sd sd-sk receipt publication release check
 
 help:
 	@echo 'Development: make dev-config, dev-kernel, dev-dtb, dev-module, dev-pkg, dev-overlay BOARD=pb2|sk|myir'
@@ -90,11 +90,12 @@ help:
 	@echo '                         (BR_JOBS=N, BR2_JLEVEL=N, BR_PER_PACKAGE=0, KL_DEVELOPER=1: docs/build/buildroot.md)'
 	@echo '  make bundle            the signed bundle IMAGES/bosphorus-VERSION.raucb (RAUC_KEY=)'
 	@echo '  make sd LOADERS=DIR    the PocketBeagle 2 factory card, from the bundle'
-	@echo '  make sd-sk LOADERS=DIR the SK factory card, from the bundle'
+	@echo '  make sd-sk LOADERS=DIR the SK factory card, from the bundle, and its .xz'
 	@echo '    DIR holds the pinned loaders (res/sdcard/*-loaders.sha256)'
 	@echo '  make receipt LOADERS="DIR..."'
 	@echo '                         IMAGES/receipt-VERSION.json: inputs, host, tools, image hashes'
-	@echo 'make release LOADERS=DIR [SK_LOADERS=DIR]  all of these in one run, from clean'
+	@echo '  make publication        IMAGES/upload-VERSION: what may be uploaded, checked against the receipt'
+	@echo 'make release LOADERS=DIR SK_LOADERS=DIR  all of these in one run, from clean'
 	@echo '                  checkouts at their pins, in a new folder under KL_RELEASE_ROOT;'
 	@echo '                  it takes only $(KL_RELEASE_INPUTS)'
 	@echo 'The loaders, ./build.sh BOARD (the cards take the pinned ones):'
@@ -105,7 +106,8 @@ help:
 	@echo '                  the tree needs the vendor tree MYIR ships (BASE_DTB)'
 	@echo 'make check        the host checks, tools/local-ci.sh, on the kernel'
 	@echo '                  make kernel patched, or PATCHED_KERNEL=DIR,'
-	@echo '                  and a flexPTP fork clone, FLEXPTP_TREE=DIR'
+	@echo '                  a flexPTP fork clone, FLEXPTP_TREE=DIR, and'
+	@echo '                  Buildroot at buildroot.pin, BR_SRC=DIR'
 	@echo 'kernel-myir sets BOARD=offline.invalid unless BOARD is given: a BOARD that'
 	@echo 'answers ssh gives its own kernel configuration. make kernel takes res/kernel/.'
 	@echo 'Variables: BR_SRC BR_OUT BR_HOST BR_JOBS BR2_JLEVEL BR_PER_PACKAGE KL_DEVELOPER IMAGES KL_RELEASE_ROOT'
@@ -140,13 +142,16 @@ build-myir: loaders-myir kernel-myir
 # The defconfig names the bundle's and the cards' host tools too, so one make
 # builds them all into $(BR_HOST). Before the build, the configuration as
 # Buildroot resolved it (selects and --enable included) must name no
-# dashboard package (tools/check_image_files.py).
+# dashboard package (tools/check_image_files.py), and must keep the host
+# Python options the hooks need (tools/check-host-python.sh): read from
+# .config, so an option Kconfig drops is seen in the first minute.
 rootfs:
 	$(MAKE) -C $(BR_SRC) O=$(BR_OUT) BR2_EXTERNAL=$(CURDIR)/br2-external bb_pocketbeagle2_avb_defconfig
 	$(if $(filter 0,$(BR_PER_PACKAGE)),$(BR_CONFIG) --disable PER_PACKAGE_DIRECTORIES)
 	$(if $(filter 1,$(KL_DEVELOPER)),$(BR_CONFIG) --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS)
 	$(if $(filter 0,$(BR_PER_PACKAGE))$(filter 1,$(KL_DEVELOPER)),$(MAKE) -C $(BR_SRC) O=$(BR_OUT) olddefconfig)
 	python3 tools/check_image_files.py config $(BR_OUT)/.config
+	sh tools/check-host-python.sh $(BR_OUT)/.config
 	$(strip $(MAKE) -C $(BR_SRC) O=$(BR_OUT) $(BR_MAKE_JOBS) BR2_JLEVEL=$(BR2_JLEVEL))
 
 bundle:
@@ -169,11 +174,19 @@ sd:
 sd-sk:
 	@test -n "$(LOADERS)" || { echo 'usage: make sd-sk LOADERS=DIR' >&2; exit 1; }
 	./build-tdm8-uac2-sk.sh sdcard $(RAUCB) $(LOADERS) $(IMAGES)/sk
+	xz -T8 -2 -k $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img
+	BR_HOST=$(BR_HOST) sh tools/final-check.sh $(IMAGES)/sk/sdcard-sk-am62b-p1-$(BSP_VERSION).img.xz
 
 receipt:
 	python3 tools/build-receipt.py --version "$(BSP_VERSION)" --images $(IMAGES) \
 		--br-src $(BR_SRC) --br-host $(BR_HOST) --loaders $(LOADERS) \
 		$(if $(KL_RELEASE_OUT),--release-output $(KL_RELEASE_OUT))
+
+# What may be uploaded, staged from the receipt: the publication set under its
+# published names, each file with the bytes the receipt checked, nothing else
+# (tools/publication.py). A folder that fails is removed.
+publication:
+	python3 tools/publication.py $(IMAGES)/receipt-$(BSP_VERSION).json $(IMAGES) $(IMAGES)/upload-$(BSP_VERSION)
 
 # One run, so the receipt records the host and tools that built the images.
 # Its recipe is tools/release.sh, started with nothing of the caller's
@@ -181,11 +194,11 @@ receipt:
 # output folder of its own, this run's tools only. A reused tree kept a stale
 # package once.
 release:
-	@test -n "$(LOADERS)" || { echo 'usage: make release LOADERS=DIR [SK_LOADERS=DIR]' >&2; exit 1; }
+	@test -n "$(LOADERS)" || { echo 'usage: make release LOADERS=DIR SK_LOADERS=DIR' >&2; exit 1; }
 	exec /usr/bin/env -i $(strip $(KL_RELEASE_ENV)) /bin/bash tools/release.sh
 
 check:
-	PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) tools/local-ci.sh
+	PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) BR_SRC=$(BR_SRC) tools/local-ci.sh
 
 # Opt in explicitly. Only these targets use BOARD as a profile.
 pieces := kernel dtb module pkg milan flexptpd overlay

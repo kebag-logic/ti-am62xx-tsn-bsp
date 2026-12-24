@@ -232,6 +232,11 @@ CONFIG_CMDLINE_EXTEND=y
 #   usb-net-priority.sh  prio + bpf
 #   control-relay.sh     bridge, veth, vlan, nft bridge table with limit,
 #                        bpf/matchall/fw filters, police/mirred/gact/skbedit
+#   S98telemetry         the nft inet table telemetry.nft, DIAG on only: its
+#                        input hook exists only while that table is loaded,
+#                        and sees only what reaches the board's own IP stack,
+#                        never AF_XDP or the bridge's media frames
+# validation/pb2-tsn/test-nft-kernel.py holds every .nft file to these.
 CONFIG_NET_SCHED=y
 CONFIG_NET_SCH_PRIO=y
 CONFIG_NET_SCH_CBS=y
@@ -252,6 +257,7 @@ CONFIG_VLAN_8021Q=y
 CONFIG_VETH=y
 CONFIG_NETFILTER=y
 CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
 CONFIG_NFT_LIMIT=y
 CONFIG_NF_TABLES_BRIDGE=y
 CONFIG_NFT_BRIDGE_META=y

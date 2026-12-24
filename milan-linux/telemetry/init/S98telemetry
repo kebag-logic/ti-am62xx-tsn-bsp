@@ -1,0 +1,208 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+# Usage: S98telemetry {start|stop|restart|status}.
+# The board's telemetry exporter, milan-telemetryd (its README.md), with the
+# diagnostics switch on only. AVB_TELEMETRY=no in /data/etc/avb/local.env
+# keeps it off with DIAG on too. Like every DIAG consumer it reads the switch
+# at start: a change needs a reboot, or S98telemetry restart.
+#
+# start fails closed, in this order: both programs installed, what an earlier
+# run left removed, the telemetry cgroup (avb-cgroup.sh telemetry make), the
+# nft table telemetry (telemetry.nft: TCP to the port only from usb0), the
+# token, then the supervisor, launched in that cgroup on CPU 0 (telemetry
+# exec) as user telemetry, SCHED_OTHER at nice 19, and seen running there
+# within 2 s. Any failure undoes all of it.
+#
+# stop ends every task of the group (avb-cgroup.sh telemetry remove), the
+# supervisor's trap stopping the exporter first, and only then deletes the
+# table: while a task is left its table stays, and stop fails. It fails too
+# unless nft then lists the tables without it, so a restart with DIAG off
+# says "off" only once nothing of the guard is left.
+#
+# Nothing the exporter's user can write is trusted: the PID file is root's,
+# and so are the run folder and the token, which the group telemetry reads.
+
+AVB_ENV=${AVB_ENV:-/etc/avb/avb.env}
+[ ! -r "$AVB_ENV" ] || . "$AVB_ENV"
+# the tools and paths, which the host test replaces
+DIAG=${AVB_DIAG_BIN:-/usr/sbin/avb-diag}
+CGROUP=${AVB_CGROUP_HELPER:-/usr/sbin/avb-cgroup.sh}
+NFT=${TELEMETRY_NFT:-nft}
+RULES=${TELEMETRY_RULES:-/etc/avb/telemetry.nft}
+SUPERVISE=${TELEMETRY_SUPERVISE:-/usr/sbin/telemetry-supervise}
+EXPORTER=${TELEMETRY_EXPORTER:-/usr/sbin/milan-telemetryd}
+SSD=${TELEMETRY_SSD:-start-stop-daemon}
+CHRT=${TELEMETRY_CHRT:-chrt}
+CHOWN=${TELEMETRY_CHOWN:-chown}
+DD=${TELEMETRY_DD:-dd}
+RUN=${TELEMETRY_RUN:-/run/telemetry}
+PIDF=${TELEMETRY_PIDFILE:-/run/telemetry-supervise.pid}
+TOKEN=${TELEMETRY_TOKEN:-/data/etc/avb/telemetry.token}
+USER_NAME=telemetry
+PORT=${AVB_TELEMETRY_PORT:-9101}
+TOKEN_MAX=255           # bytes, its newline included: the exporter's own bound
+
+# the supervisor the root-owned PID file names, in the group
+running() {
+	"$CGROUP" telemetry running "$(cat "$PIDF" 2> /dev/null)"
+}
+
+valid_port() {
+	case "$PORT" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ]
+}
+
+guard_up() {
+	"$NFT" delete table inet telemetry 2> /dev/null
+	"$NFT" -D TELEMETRY_PORT="$PORT" -f "$RULES" &&
+		"$NFT" list table inet telemetry > /dev/null
+}
+
+# Gone only when nft lists the tables without it: a list that fails
+# proves nothing.
+guard_absent() {
+	tables=$("$NFT" list tables 2> /dev/null) || return 1
+	! printf '%s\n' "$tables" | grep -qx 'table inet telemetry'
+}
+
+# Whether the table was there or not, it must be gone after.
+guard_down() {
+	"$NFT" delete table inet telemetry 2> /dev/null
+	guard_absent && return 0
+	echo "telemetry: the nft table telemetry is still loaded, or nft cannot list the tables" >&2
+	return 1
+}
+
+run_dir() {
+	mkdir -p "$RUN" && "$CHOWN" "root:$USER_NAME" "$RUN" && chmod 0750 "$RUN"
+}
+
+# The token: a regular file of at most TOKEN_MAX bytes, copied whole, or
+# start fails. Only no entry at all means no token; one that is there but
+# unusable (a dangling link, a FIFO, a folder) fails too. It is read in one
+# block a byte over the bound, so a larger file is told from one at it, and
+# published only once whole.
+stage_token() {
+	rm -f "$RUN/token" "$RUN/token.new"
+	if [ ! -e "$TOKEN" ] && [ ! -L "$TOKEN" ]; then
+		return 0
+	fi
+	if [ ! -f "$TOKEN" ]; then
+		echo "telemetry: $TOKEN is not a regular file" >&2
+		return 1
+	fi
+	if ! "$DD" if="$TOKEN" of="$RUN/token.new" bs=$((TOKEN_MAX + 1)) count=1 2> /dev/null; then
+		echo "telemetry: $TOKEN could not be copied" >&2
+	elif [ "$(wc -c < "$RUN/token.new")" -gt "$TOKEN_MAX" ]; then
+		echo "telemetry: $TOKEN is over $TOKEN_MAX bytes" >&2
+	elif "$CHOWN" "root:$USER_NAME" "$RUN/token.new" && chmod 0440 "$RUN/token.new" &&
+		mv -f "$RUN/token.new" "$RUN/token"; then
+		return 0
+	fi
+	rm -f "$RUN/token.new"
+	return 1
+}
+
+# The exporter's options, built as words: no value is split or globbed. The
+# helper moves its own process into the group on CPU 0, or runs nothing;
+# chrt drops any real-time policy of the caller; start-stop-daemon forks,
+# writes the PID file as root, lowers the priority, becomes the user and
+# runs the supervisor.
+launch() {
+	set -- -p "$PORT"
+	[ "${AVB_TELEMETRY_IDENTITY:-0}" != 1 ] || set -- "$@" -I
+	[ ! -e "$RUN/token" ] || set -- "$@" -t "$RUN/token"
+	# usb0's provisioned IPv4 address (address/prefix), the second listener
+	ip=${TDM8_USB0_IP%%/*}
+	case "$ip" in
+	'') ;;
+	*[!0-9.]*) echo "telemetry: TDM8_USB0_IP '$TDM8_USB0_IP' is not IPv4, not listened on" >&2 ;;
+	*) set -- "$@" -a "$ip" ;;
+	esac
+	"$CGROUP" telemetry exec "$CHRT" -o 0 \
+		"$SSD" -S -b -m -p "$PIDF" -c "$USER_NAME" -N 19 -x "$SUPERVISE" -- "$@"
+}
+
+# start-stop-daemon -b returns before the supervisor runs, and returns 0
+# even when it never will: it counts as started once seen in the group.
+supervisor_seen() {
+	n=0
+	until running; do
+		n=$((n + 1))
+		[ "$n" -lt 20 ] || return 1
+		sleep 0.1
+	done
+}
+
+# a failed start: why, then all of this attempt undone
+abort() { # <why>
+	echo "telemetry: $1, not started" >&2
+	stop > /dev/null
+	return 1
+}
+
+start() {
+	if ! "$DIAG" enabled; then
+		echo "telemetry: diagnostics off"
+		return 0
+	fi
+	if [ "${AVB_TELEMETRY:-yes}" != yes ]; then
+		echo "telemetry: AVB_TELEMETRY=$AVB_TELEMETRY, off"
+		return 0
+	fi
+	if running; then
+		echo "telemetry: running already"
+		return 0
+	fi
+	valid_port || { echo "telemetry: AVB_TELEMETRY_PORT '$PORT' is not a port, not started" >&2; return 1; }
+	for f in "$SUPERVISE" "$EXPORTER"; do
+		[ -x "$f" ] || { echo "telemetry: $f is not installed, not started" >&2; return 1; }
+	done
+	# an exporter whose supervisor died still serves: it goes first
+	stop > /dev/null || { echo "telemetry: an earlier run's tasks are left, not started" >&2; return 1; }
+	umask 027
+	"$CGROUP" telemetry make || { abort "no telemetry cgroup"; return 1; }
+	guard_up || { abort "no nft table telemetry"; return 1; }
+	run_dir || { abort "cannot prepare $RUN"; return 1; }
+	stage_token || { abort "no usable token"; return 1; }
+	launch || { abort "the supervisor was not launched"; return 1; }
+	supervisor_seen || { abort "the supervisor did not run"; return 1; }
+	echo "telemetry: started on usb0, port $PORT"
+}
+
+stop() {
+	if ! "$CGROUP" telemetry remove; then
+		echo "telemetry: tasks are left in the telemetry group: its nft table stays" >&2
+		return 1
+	fi
+	rc=0
+	guard_down || rc=1
+	rm -f "$PIDF" "$RUN/token" "$RUN/token.new"
+	return "$rc"
+}
+
+status() {
+	if ! running; then
+		echo "telemetry: not running"
+		return 3
+	fi
+	if ! "$NFT" list table inet telemetry; then
+		echo "telemetry: running without its nft table" >&2
+		return 1
+	fi
+	echo "telemetry: running"
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop && start ;;
+status) status ;;
+*)
+	echo "usage: $0 {start|stop|restart|status}" >&2
+	exit 1
+	;;
+esac

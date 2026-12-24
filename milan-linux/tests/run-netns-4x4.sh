@@ -25,11 +25,17 @@
 # usage: run-netns-4x4.sh <build dir> [seconds]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-4x4.sh <build dir> [seconds]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" 4x4 || exit $?
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
@@ -37,12 +43,16 @@ TMP=$(mktemp -d)
 DPA=/milan-dp-4a-$$; MDA=/milan-media-4a-$$
 DPB=/milan-dp-4b-$$; MDB=/milan-media-4b-$$
 cleanup() {
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch 4x4
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -141,6 +151,8 @@ check "CRF input locked on the 2 ms grid" "$([ "$(fb crf_locked)" = 1 ]; echo $?
 check "playback pitch cancels the host's -50 ppm" "$([ "${p:-0}" -ge 1000000 ] && [ "${p:-0}" -le 1000100 ]; echo $?)" \
 	"window mean pitch $p (1000050 +/- 50 expected)"
 
+# the streams end here: the grading below is offline, the host's stalls do not matter to it
+stop_watch
 kill "$MEDIAD_B"
 wait "$MEDIAD_B" 2>/dev/null || true
 python3 -I - "$TMP/b.wav" "$TMP/tail.wav" "$((SECS - 1))" <<'PY'
@@ -160,7 +172,7 @@ python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" ||
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "4x4: FAIL"
+	report_watch 4x4
 	exit 1
 fi
 echo "4x4: PASS"

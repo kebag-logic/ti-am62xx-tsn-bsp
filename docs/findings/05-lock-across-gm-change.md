@@ -1,5 +1,7 @@
 # Finding 5: the gPTP lock carried over a grandmaster change
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the gPTP daemon.
 
 ## Symptom
@@ -36,7 +38,7 @@
 
 | Test | Proves | Command |
 |---|---|---|
-| `test_lock_gm_change` | no lock carried over; none before the error settles | `make -C tests/linux unit` in flexPTP |
+| Lock reacquisition | no lock carried over; none before the error settles | `make -C tests/linux unit` in flexPTP |
 
 A passing run prints the relock time for two flaps:
 

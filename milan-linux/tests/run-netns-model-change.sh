@@ -6,6 +6,9 @@
 # a fallback to it, and must find its settings.
 # usage: run-netns-model-change.sh <milan-ctrld> <entity.conf> [<previous milan-ctrld> <its entity.conf>]
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	old=; oldconf=
 	if [ $# -eq 4 ]; then old=$(realpath "$3"); oldconf=$(realpath "$4"); fi
