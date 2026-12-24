@@ -40,7 +40,8 @@ export KL_BSP_ROOT
 # Reproducible build (BR2_REPRODUCIBLE): KL_COMMON_END refuses any Buildroot
 # but the pinned one, unmodified, and dates the build by the BSP commit.
 KL_COMMON_BUILDROOT_REV = $(shell sed -n 's/^BUILDROOT_REV=//p' $(KL_BSP_ROOT)/buildroot.pin)
-KL_COMMON_EPOCH = $(shell python3 $(KL_BSP_ROOT)/tools/version.py epoch)
+# The date is read by the common version tool, beside this tree, on the BSP.
+KL_COMMON_EPOCH = $(shell python3 $(BR2_EXTERNAL_KL_COMMON_PATH)/../tools/version.py --root $(KL_BSP_ROOT) epoch)
 
 # No directory of the output tree in the RPATH libtool links into a target
 # binary: fix-rpath would blank it, but its length would stay in the binary

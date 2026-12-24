@@ -8,6 +8,7 @@ would miss them. tools/proof/hooks.py compares the same lists in the real Buildr
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -101,7 +102,11 @@ class Trees:
                              check=True).stdout.strip()
         (self.bsp / 'buildroot.pin').write_text(f'BUILDROOT_REV={rev}\n')
         (self.bsp / 'VERSION').write_text('1.0.0\n')
-        (self.bsp / 'tools/version.py').write_text('print(1234567890)\n')
+        # the common version tool dates the build by this commit
+        subprocess.run([*GIT, 'init', '-q', str(self.bsp)], check=True)
+        subprocess.run([*GIT, '-C', str(self.bsp), 'add', '-A'], check=True)
+        subprocess.run([*GIT, '-C', str(self.bsp), 'commit', '-qm', 'bsp'], check=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE='@1234567890 +0000'))
 
     def run(self, names=('KL_COMMON', 'KL_AM62X', 'KL_COMMON_END'),
             fixes='bash-pipesize rauc-no-pkcs11 stress-ng-libs util-linux-libs', root=None, extra=(), goal='show'):
