@@ -99,6 +99,8 @@
 #   0057  dp83867.int_poll writable at run time: the first poll after a write sets the pin up as it is, 0 masked
 #         and released (INT_OE kept, never the power-down input), 1 armed; losses counted by the poll that found
 #         them (int_link_down_flagged, int_link_down_unflagged)
+#   0058  the INT/PWDN pin with a forced link too: the gate and the link-up mode check no longer need
+#         autonegotiation (a forced link was read in full every second)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

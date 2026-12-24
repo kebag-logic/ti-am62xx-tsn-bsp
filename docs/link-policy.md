@@ -524,6 +524,20 @@ This check runs at every full poll, armed or not.
 
 A link that comes up between a poll's PHYSTS and BMCR reads is checked at that poll, pin or not: see [A link coming up](#a-link-coming-up).
 
+### A forced link
+
+Before ethcap patch 0058, the pin was used only with autonegotiation on. A forced speed and duplex, set with `ethtool`, was read in full every second.
+
+With 0058 a forced link uses the pin too. Polls are skipped, and the mode check runs, as with autonegotiation.
+
+The check holds for a forced mode: PHYSTS's mode is resolved at once. Its bit 11 is 1 when autonegotiation has completed or is disabled (datasheet table 8-16).
+
+0056's second PHYSTS read acts with autonegotiation on only. A forced link up between a poll's PHYSTS and BMCR reads is still given to the MAC at 10 half.
+
+With the pin, the mode check at the next poll, 250 ms later, takes that link down. The poll a second later brings it up at the PHY's mode.
+
+Without the pin the MAC keeps 10 half until the link changes. The host model shows both cases (M41).
+
 A diagnostic read of ISR (register 0x13), with `milan-phyreg` for one, takes the PHY's events.
 
 The next safety poll, up to 10 s later, finds only what they left: a link still down, or back at another mode.
@@ -544,7 +558,9 @@ From the host model (`validation/pb2-tsn/test-dp83867-mdio-check.py`), not measu
 | A link back reported after | up to 1 s | up to 1 s |
 | A PHY that stops answering, the link up, found after | 1 s | up to 10.25 s (the safety poll) |
 
-The pin column holds with autonegotiation on. A forced mode, or the pin not armed, is polled as without the pin.
+The pin column holds with autonegotiation on, and off since ethcap patch 0058. The pin not armed is polled as without the pin.
+
+With a forced mode, 0050's wait does not apply: a loss is reported within 250 ms.
 
 The board's figures are in [Results on the board](#results-on-the-board).
 

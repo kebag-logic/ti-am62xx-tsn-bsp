@@ -1003,6 +1003,11 @@ static void poll_once(void)
 	bool may_skip = priv.int_armed && phy.autoneg == AUTONEG_ENABLE && phy.state == PHY_RUNNING && phy.link &&
 			!line_value() && time_before(jiffies, priv.int_next_full);
 #endif
+#ifdef HAVE_INT_POLL_FORCED
+	// with 0058: autonegotiation on or off
+	may_skip = priv.int_armed && phy.state == PHY_RUNNING && phy.link && !line_value() &&
+		   time_before(jiffies, priv.int_next_full);
+#endif
 #ifdef HAVE_INT_POLL_SETUP
 	// with 0057, and dp83867.int_poll as it was at the last set-up
 	may_skip = may_skip && priv.int_off == !int_poll;
@@ -1928,6 +1933,25 @@ static void pin_scenarios(void)
 	wire_at_full(MII_BMCR, 1, true, SPEED_100); inject_full(PHYSTS, 2, 0x0402);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
+
+	// M41: a forced 10 or 100 full link (autonegotiation off) with the pin armed: idle, a loss at 30.1 s, back at
+	// 40 s; and one up between the PHYSTS and BMCR reads of a poll (0056 acts with autonegotiation on only: the MAC
+	// given 10 half), from no link
+	PIN("M41 forced 10 full, a loss at 30.1 s, back at 40 s");
+	start(PHY_POLL, true, SPEED_10);
+	wire_at_ms(30100, false, SPEED_10, DUPLEX_FULL);
+	wire_at_ms(40000, true, SPEED_10, DUPLEX_FULL);
+	while (now_ms() < 60000) { step("poll"); }
+	PIN("M41 forced 100 full, a loss at 30.1 s, back at 40 s");
+	start(PHY_POLL, true, SPEED_100);
+	wire_at_ms(30100, false, SPEED_100, DUPLEX_FULL);
+	wire_at_ms(40000, true, SPEED_100, DUPLEX_FULL);
+	while (now_ms() < 60000) { step("poll"); }
+	PIN("M41 forced 100 full, up after the PHYSTS read of a poll, from no link");
+	start(PHY_POLL, true, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	wire_at_full(MII_BMCR, 1, true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(60000, "60 s");
 
 	// M39: dp83867.int_poll written at run time, the link up and the pin armed: 0 at 5 s, 1 at 20 s; the same with
 	// the line held low from the write on (another device on it); a loss and return while it is 0; a port cycle
