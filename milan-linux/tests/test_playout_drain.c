@@ -164,12 +164,12 @@ static int scenario(unsigned phase_frames, int64_t start_ns, unsigned late)
 				  .pitch_min = 1000000,
 				  .pitch_max = 1000000};
 	struct gptp_time clk = {.phc_fd = -1};
-	// the board's playout: 0.5 ms queued and 1 ms in flight (8 IN
+	// the board's playout: 0.5 ms queued and 0.5 ms in flight (4 IN
 	// requests), one frame's guard
 	struct playout p = {.cfg = {.channels = 1,
 				    .queue_ns = 500000,
-				    .in_flight_ns = 1000000,
-				    .post_ns = 1500000,
+				    .in_flight_ns = 500000,
+				    .post_ns = 1000000,
 				    .guard_frames = 1,
 				    .clk = &clk,
 				    .snk = &sink},
