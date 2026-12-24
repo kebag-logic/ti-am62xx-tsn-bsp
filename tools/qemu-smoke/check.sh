@@ -229,22 +229,27 @@ net_up() {
 		ip link set eth0 up
 }
 
+# The exporter runs at nice 19 on CPU 0, which emulates every other task too:
+# on a loaded host one answer can take more than a try's 20 s.
 answers_on_usb0() {
-	local usb n=0 rc
+	local usb n=0 try rc
 	usb=$(link_local "" usb0) || { MSG="usb0 has no link-local address"; return 1; }
+	link_local "$HOST_NS" eth2 > /dev/null || { MSG="eth2 in $HOST_NS has no link-local address"; return 1; }
 	listeners
 	until [ -n "$LISTENERS" ] || [ "$n" -ge 40 ]; do
 		sleep 0.5
 		listeners
 		n=$((n + 1))
 	done
-	ip netns exec "$HOST_NS" wget -S -q -T 5 -O "$TMP/page" "http://[$usb%eth2]:$PORT/metrics" 2> "$TMP/err"
-	rc=$?
-	if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' "$TMP/err" && grep -q '^milan_exporter_build_info' "$TMP/page"; then
-		MSG="GET /metrics over usb0: HTTP 200, milan_exporter_build_info"
-		return 0
-	fi
-	MSG="GET /metrics over usb0: wget exit $rc: $(head -c 200 "$TMP/err")"
+	for try in 1 2; do
+		ip netns exec "$HOST_NS" wget -S -q -T 20 -O "$TMP/page" "http://[$usb%eth2]:$PORT/metrics" 2> "$TMP/err"
+		rc=$?
+		if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' "$TMP/err" && grep -q '^milan_exporter_build_info' "$TMP/page"; then
+			MSG="GET /metrics over usb0: HTTP 200, milan_exporter_build_info, try $try"
+			return 0
+		fi
+	done
+	MSG="GET /metrics over usb0, 2 tries: wget exit $rc: $(head -c 200 "$TMP/err")"
 	return 1
 }
 

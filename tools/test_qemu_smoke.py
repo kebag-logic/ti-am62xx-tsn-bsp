@@ -413,8 +413,15 @@ STUBS = {
         "netns add" | "netns delete") exit 0 ;;
         "netns exec") ns=$3; shift 3; QS_NS=$ns exec "$@" ;;
         esac
-        [ "$*" = "-6 -o addr show dev usb0 scope link -tentative" ] &&
-        	echo "3: usb0    inet6 fe80::a/64 scope link \\\\       valid_lft forever"'''),
+        case "$*" in
+        "-6 -o addr show dev usb0 scope link -tentative" | "-n host -6 -o addr show dev eth2 scope link -tentative")
+        	echo "3: if0    inet6 fe80::a/64 scope link \\\\       valid_lft forever" ;;
+        esac'''),
+    'wget': textwrap.dedent('''\
+        n=$(( $(cat "$QS_ROOT/stub/wget-n" 2> /dev/null || echo 0) + 1 )); echo $n > "$QS_ROOT/stub/wget-n"
+        [ "$n" -ge "${STUB_WGET_OK_AT:-1}" ] || { echo "wget: download timed out" >&2; exit 1; }
+        while [ $# -gt 0 ]; do [ "$1" = -O ] && out=$2; shift; done
+        echo "  HTTP/1.1 200 OK" >&2; echo 'milan_exporter_build_info{version="t"} 1' > "$out"'''),
     'start-stop-daemon': textwrap.dedent('''\
         p=; while [ $# -gt 0 ]; do [ "$1" = -p ] && p=$2; [ "$1" = -- ] && break; shift; done
         if [ -e "$p" ]; then rm -rf "$QS_ROOT/proc/$(cat "$p")"; exit 0; fi
@@ -535,11 +542,18 @@ class CheckSh(unittest.TestCase):
                 self.write('stub/ss', mine + other)
                 self.assertEqual(self.b('usb0_listeners'), 1)
 
-    def b(self, probe):
+    def test_b3_one_slow_answer_is_tried_again(self):
+        self.write('stub/ss', 'LISTEN 0 8 [fe80::a]%usb0:9101 [::]:* users:(("milan-telemetry",pid=301,fd=4))\n')
+        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='2'), 0)
+        (self.root / 'stub/wget-n').unlink()
+        self.assertEqual(self.b('answers_on_usb0', STUB_WGET_OK_AT='3'), 1)
+
+    def b(self, probe, **env):
         """One probe of check.sh, sourced with its case statement cut off."""
         body = CHECK.read_text().split('\ncase "$1" in', 1)[0]
         script = f'{body}\n{probe}; rc=$?; echo "$MSG" >&2; exit $rc\n'
-        r = subprocess.run(['bash', '-c', script], env=self.env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(['bash', '-c', script], env={**self.env, **env}, capture_output=True, text=True,
+                           timeout=60)
         return r.returncode
 
 

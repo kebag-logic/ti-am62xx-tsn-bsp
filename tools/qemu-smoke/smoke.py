@@ -42,7 +42,8 @@ BOOTS = (('off', ('rcs', 'off', 'bite-off', 'bite-listen', 'diag-on')),
          ('on', ('rcs', 'on', 'bite-on', 'bite-rule')))
 # the agreed bound (design, 12-24). Seen: 19 to 23 s on the local runner's CPUs, up to 146 s on a loaded host
 LOGIN_BOUND_S = 180
-COMMAND_S = 120
+# a mode's bound: on waits up to 20 s for the listener and 40 s for two answers
+COMMAND_S = 180
 POWEROFF_S = 120
 QEMU_START_S = 30
 # the whole of both boots, below the job's timeout-minutes with the kernel's build
