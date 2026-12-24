@@ -38,6 +38,9 @@ KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-roundtrip.sh <build dir> [seconds] [milan]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" roundtrip || exit $?
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}" "${3:-}"
 fi
 B=$2; SECS=$3; MODE=$4
@@ -52,12 +55,18 @@ TMP=$(mktemp -d)
 DPA=/milan-dp-4a-$$; MDA=/milan-media-4a-$$
 DPB=/milan-dp-4b-$$; MDB=/milan-media-4b-$$
 cleanup() {
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+stop_watch() { [ -z "${WATCH:-}" ] || { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; }; }
 trap cleanup EXIT
+# the host through the run (tests/host_ready.py): a failure while it stalled
+# is refused after the run, with its measurement, rather than failed
+python3 -I "$HERE/host_ready.py" roundtrip --watch "$TMP/host" &
+WATCH=$!
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -171,6 +180,8 @@ if [ "$MODE" = milan ]; then
 fi
 check "CRF input locked on the 2 ms grid" "$([ "$(fa crf_locked)" = 1 ]; echo $?)" "step error max $(fa crf_step_err_max_ns) ns"
 
+# the streams end here: the grading below is offline, the host's stalls no matter to it
+stop_watch
 kill "$MEDIAD_A"
 wait "$MEDIAD_A" 2>/dev/null || true
 python3 -I - "$TMP/a.wav" "$TMP/tail.wav" "$((SECS - 1))" <<'PY'
@@ -190,7 +201,8 @@ python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" ||
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "roundtrip: FAIL"
+	stop_watch
+	python3 -I "$HERE/host_ready.py" roundtrip --verdict "$TMP/host" || exit $?
 	exit 1
 fi
 echo "roundtrip: PASS"

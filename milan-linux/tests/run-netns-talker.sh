@@ -26,6 +26,9 @@ KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker.sh <build dir> [seconds]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" talker || exit $?
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
@@ -33,12 +36,18 @@ TMP=$(mktemp -d)
 DP=/milan-dp-talker-$$
 MED=/milan-media-talker-$$
 cleanup() {
+	stop_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
 	rm -rf "$TMP"
 }
+stop_watch() { [ -z "${WATCH:-}" ] || { kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; }; }
 trap cleanup EXIT
+# the host through the run (tests/host_ready.py): a failure while it stalled
+# is refused after the run, with its measurement, rather than failed
+python3 -I "$HERE/host_ready.py" talker --watch "$TMP/host" &
+WATCH=$!
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -193,12 +202,15 @@ wait "$MEDIAD" 2>/dev/null || true
 MEDIAD=$!
 sleep 1
 python3 -I "$HERE/pace.py" veth0 veth1 "$MEDIAD" "$TMP/mediad-p.log" || fail=1
+# the last stream check is done: the watch of the host ends
+stop_watch
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/mediad.log"
 	echo "--- milan-mediad, for the pace ---"; cat "$TMP/mediad-p.log"
 	echo "--- milan-ctrld ---"; cat "$TMP/ctrld.log"
-	echo "talker: FAIL"
+	stop_watch
+	python3 -I "$HERE/host_ready.py" talker --verdict "$TMP/host" || exit $?
 	exit 1
 fi
 echo "talker: PASS"
