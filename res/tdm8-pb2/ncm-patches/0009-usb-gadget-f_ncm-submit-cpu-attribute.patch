@@ -8,9 +8,9 @@ default, to queue each where it is filled. Writable before linking the
 function, like bulk_mbps. The thread stops when the instance is freed.
 ---
  .../ABI/testing/configfs-usb-gadget-ncm       |  4 +++
- drivers/usb/gadget/function/f_ncm.c           | 31 +++++++++++++++++++
+ drivers/usb/gadget/function/f_ncm.c           | 36 +++++++++++++++++--
  drivers/usb/gadget/function/u_ncm.h           |  2 ++
- 3 files changed, 37 insertions(+)
+ 3 files changed, 40 insertions(+), 2 deletions(-)
 
 diff --git a/Documentation/ABI/testing/configfs-usb-gadget-ncm b/Documentation/ABI/testing/configfs-usb-gadget-ncm
 index c1659a07a..5856ad860 100644
@@ -28,7 +28,7 @@ index c1659a07a..5856ad860 100644
  				super speed
  		host_addr	- MAC address of host's end of this
 diff --git a/drivers/usb/gadget/function/f_ncm.c b/drivers/usb/gadget/function/f_ncm.c
-index 984061a64..516347f78 100644
+index 984061a64..0e3b96426 100644
 --- a/drivers/usb/gadget/function/f_ncm.c
 +++ b/drivers/usb/gadget/function/f_ncm.c
 @@ -1462,6 +1462,34 @@ static ssize_t ncm_opts_bulk_mbps_store(struct config_item *item,
@@ -74,15 +74,22 @@ index 984061a64..516347f78 100644
  	&ncm_opts_attr_dev_addr,
  	&ncm_opts_attr_host_addr,
  	&ncm_opts_attr_qmult,
-@@ -1566,6 +1595,7 @@ static void ncm_free_inst(struct usb_function_instance *f)
+@@ -1566,10 +1595,12 @@ static void ncm_free_inst(struct usb_function_instance *f)
  	struct f_ncm_opts *opts;
  
  	opts = container_of(f, struct f_ncm_opts, func_inst);
-+	gether_set_submit_cpu(opts->net, -1);
- 	if (device_is_registered(&opts->net->dev))
+-	if (device_is_registered(&opts->net->dev))
++	if (device_is_registered(&opts->net->dev)) {
  		gether_cleanup(netdev_priv(opts->net));
- 	else
-@@ -1595,6 +1625,7 @@ static struct usb_function_instance *ncm_alloc_inst(void)
+-	else
++	} else {
++		gether_set_submit_cpu(opts->net, -1);
+ 		free_netdev(opts->net);
++	}
+ 	kfree(opts->ncm_interf_group);
+ 	kfree(opts);
+ }
+@@ -1595,6 +1626,7 @@ static struct usb_function_instance *ncm_alloc_inst(void)
  		return ERR_CAST(net);
  	}
  	opts->bulk_mbps = NCM_MAX_BULK_MBPS;

@@ -15,18 +15,23 @@ gether_set_submit_cpu() starts a kernel thread bound to a chosen CPU,
 at SCHED_FIFO 1. The filling paths then leave the request ready for it
 under dev->lock and queue its work. The thread queues the request from
 that CPU, under dev->lock as before, or puts it back as idle when the
-link closed or went in the meantime. Disconnect reclaims a ready
-request with the others. On the interrupt threads' own CPU, a holder
-they wait for runs at once by inheritance, and only for its own hold.
+link closed, was suspended or went in the meantime. Disconnect reclaims
+a ready request with the others, and gether_cleanup() stops the thread.
+On the interrupt threads' own CPU, a holder they wait for runs at once
+by inheritance, and only for its own hold. On PREEMPT_RT this needs
+PREEMPT_RT_NEEDS_BH_LOCK off: with it, the thread's BH-off section would
+serialise against those threads.
+
+The CPU is set only while no link is connected.
 
 Without a CPU, each request is queued where it is filled, as before.
 ---
- drivers/usb/gadget/function/u_ether.c | 97 ++++++++++++++++++++++++++-
- drivers/usb/gadget/function/u_ether.h |  2 +
- 2 files changed, 96 insertions(+), 3 deletions(-)
+ drivers/usb/gadget/function/u_ether.c | 118 +++++++++++++++++++++++++-
+ drivers/usb/gadget/function/u_ether.h |   2 +
+ 2 files changed, 116 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
-index b3d2351db..dd9ea4adf 100644
+index 2a61d8e64..7289ec670 100644
 --- a/drivers/usb/gadget/function/u_ether.c
 +++ b/drivers/usb/gadget/function/u_ether.c
 @@ -18,6 +18,8 @@
@@ -38,7 +43,7 @@ index b3d2351db..dd9ea4adf 100644
  #include <linux/string_helpers.h>
  #include <linux/usb/composite.h>
  
-@@ -67,6 +69,7 @@ struct bulk_gate {
+@@ -70,6 +72,7 @@ struct bulk_gate {
   */
  struct bulk_slot {
  	struct usb_request *idle;	/* free to fill */
@@ -46,17 +51,20 @@ index b3d2351db..dd9ea4adf 100644
  	struct usb_request *done;	/* completed, until the poll takes it */
  	ktime_t done_at;		/* written before done is published */
  };
-@@ -85,6 +88,9 @@ struct eth_dev {
+@@ -88,6 +91,12 @@ struct eth_dev {
  	atomic_t		tx_qlen;
  	struct bulk_gate	rx_gate, tx_gate;
  	struct bulk_slot	rx_slot, tx_slot;
-+	/* the paced requests' own thread (gether_set_submit_cpu), or NULL */
++	/* the paced requests' own thread (gether_set_submit_cpu), or NULL.
++	 * Set only while no link is connected: the functions refuse a new
++	 * CPU once linked, so the readers under lock see it constant.
++	 */
 +	struct kthread_worker	*submitter;
 +	struct kthread_work	submit_work;
  	unsigned int		bulk_mbps;
  	bool			opened;		/* under lock */
  
-@@ -613,11 +619,49 @@ static void bulk_queue(struct eth_dev *dev, struct bulk_slot *slot,
+@@ -636,11 +645,55 @@ static void bulk_queue(struct eth_dev *dev, struct bulk_slot *slot,
  	}
  }
  
@@ -77,7 +85,8 @@ index b3d2351db..dd9ea4adf 100644
 +}
 +
 +/* The submit thread: the requests left ready, queued from its own CPU. A
-+ * link closed or gone since keeps them idle instead.
++ * link closed, suspended or gone since gets them back idle instead; the
++ * open, the resume or the next connect schedules the poll that refills.
 + */
 +static void bulk_submit_work(struct kthread_work *work)
 +{
@@ -85,14 +94,19 @@ index b3d2351db..dd9ea4adf 100644
 +	struct usb_request *tx, *rx;
 +	unsigned long flags;
 +
-+	/* the poll is scheduled from softirq-safe context only */
++	/* bulk_unqueued() may schedule the poll: with BH off, its softirq
++	 * runs at local_bh_enable() rather than waiting for the next one.
++	 * On PREEMPT_RT this relies on PREEMPT_RT_NEEDS_BH_LOCK being off;
++	 * with it, this section would serialise against the UDC's interrupt
++	 * thread, which also disables BH, and wait for dev->lock under it.
++	 */
 +	local_bh_disable();
 +	spin_lock_irqsave(&dev->lock, flags);
 +	tx = dev->tx_slot.ready;
 +	rx = dev->rx_slot.ready;
 +	dev->tx_slot.ready = NULL;
 +	dev->rx_slot.ready = NULL;
-+	if (dev->opened && dev->port_usb) {
++	if (dev->opened && dev->port_usb && !dev->port_usb->is_suspend) {
 +		if (tx)
 +			bulk_queue(dev, &dev->tx_slot, dev->port_usb->in_ep, tx);
 +		if (rx)
@@ -108,23 +122,32 @@ index b3d2351db..dd9ea4adf 100644
  }
  
  static void bulk_tx_done(struct eth_dev *dev, struct sk_buff *skb, int status)
-@@ -728,8 +772,14 @@ static void bulk_drop_done(struct bulk_slot *slot)
-  */
- static struct usb_request *bulk_empty(struct bulk_slot *slot)
- {
--	struct usb_request *req;
-+	struct usb_request *req = slot->ready;
+@@ -764,6 +817,13 @@ static void bulk_empty(struct eth_dev *dev, struct bulk_slot *slot)
+ 	struct usb_request *req;
  
+ 	bulk_drop_done(dev, slot);
++	req = slot->ready;
 +	slot->ready = NULL;
 +	if (req) {
 +		dev_kfree_skb_any(req->context);
 +		req->context = NULL;
-+		return req;
++		bulk_idle(dev, slot, req);
 +	}
- 	bulk_drop_done(slot);
  	req = slot->idle;
  	slot->idle = NULL;
-@@ -1164,6 +1214,7 @@ struct eth_dev *gether_setup_name(struct usb_gadget *g,
+ 	if (req)
+@@ -775,8 +835,8 @@ static void bulk_fill(struct eth_dev *dev)
+ {
+ 	struct usb_request *req;
+ 
+-	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.done);
+-	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.done);
++	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.ready || dev->tx_slot.done);
++	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.ready || dev->rx_slot.done);
+ 	req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
+ 	list_del(&req->list);
+ 	dev->tx_slot.idle = req;
+@@ -1200,6 +1260,7 @@ struct eth_dev *gether_setup_name(struct usb_gadget *g,
  	netif_napi_add(net, &dev->napi, eth_poll);
  	bulk_gate_init(&dev->rx_gate, &dev->napi);
  	bulk_gate_init(&dev->tx_gate, &dev->napi);
@@ -132,7 +155,7 @@ index b3d2351db..dd9ea4adf 100644
  
  	/* network device setup */
  	dev->net = net;
-@@ -1241,6 +1292,7 @@ struct net_device *gether_setup_name_default(const char *netname)
+@@ -1277,6 +1338,7 @@ struct net_device *gether_setup_name_default(const char *netname)
  	netif_napi_add(net, &dev->napi, eth_poll);
  	bulk_gate_init(&dev->rx_gate, &dev->napi);
  	bulk_gate_init(&dev->tx_gate, &dev->napi);
@@ -140,7 +163,7 @@ index b3d2351db..dd9ea4adf 100644
  
  	/* network device setup */
  	dev->net = net;
-@@ -1475,6 +1527,45 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
+@@ -1511,6 +1573,52 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
  }
  EXPORT_SYMBOL_GPL(gether_set_ifname);
  
@@ -156,7 +179,9 @@ index b3d2351db..dd9ea4adf 100644
 + * for then runs at once by priority inheritance, ahead of whatever that
 + * CPU runs below them, and no holder elsewhere can keep them waiting.
 + *
-+ * Before the device is freed, the caller stops the thread with -1.
++ * gether_cleanup() stops the thread; a caller that frees a device it never
++ * registered stops it first with -1. The thread stays bound to @cpu: if
++ * that CPU goes offline, the scheduler moves it and nothing moves it back.
 + *
 + * Context: may sleep.
 + * Returns zero, or a negative errno: the setting is then unchanged.
@@ -166,10 +191,15 @@ index b3d2351db..dd9ea4adf 100644
 +	struct eth_dev *dev = netdev_priv(net);
 +	struct kthread_worker *worker = NULL;
 +
++	/* the functions refuse a CPU once linked: a racy read only to catch
++	 * a caller that does not
++	 */
++	if (WARN_ON_ONCE(data_race(dev->port_usb)))
++		return -EBUSY;
 +	if (cpu >= 0) {
 +		if (cpu >= nr_cpu_ids || !cpu_online(cpu))
 +			return -EINVAL;
-+		worker = kthread_run_worker_on_cpu(cpu, 0, "u_ether/%d");
++		worker = kthread_run_worker_on_cpu(cpu, 0, "u_ether/%u");
 +		if (IS_ERR(worker))
 +			return PTR_ERR(worker);
 +		sched_set_fifo_low(worker->task);
@@ -186,6 +216,15 @@ index b3d2351db..dd9ea4adf 100644
  void gether_suspend(struct gether *link)
  {
  	struct eth_dev *dev = link->ioport;
+@@ -1563,6 +1671,8 @@ void gether_cleanup(struct eth_dev *dev)
+ 		return;
+ 
+ 	unregister_netdev(dev->net);
++	if (dev->submitter)
++		kthread_destroy_worker(dev->submitter);
+ 	hrtimer_cancel(&dev->rx_gate.timer);
+ 	hrtimer_cancel(&dev->tx_gate.timer);
+ 	flush_work(&dev->work);
 diff --git a/drivers/usb/gadget/function/u_ether.h b/drivers/usb/gadget/function/u_ether.h
 index 44ce04d3c..2929b4ca7 100644
 --- a/drivers/usb/gadget/function/u_ether.h
