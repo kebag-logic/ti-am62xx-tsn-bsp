@@ -4,20 +4,21 @@
 #
 # The QEMU smoke test's job (.github/workflows/qemu-smoke.yml,
 # docs/developer/qemu-smoke.md): the gate, the pinned QEMU, the kernel, the
-# pinned card and the check disk, then smoke.py's two boots.
+# check disk, then smoke.py's two boots of the pinned card.
 #
 # The gate. The owner's rule (2026-12-24): this job runs in the signed local
-# CI and never on GitHub. ACT=true (set by act, and by the signed local
-# runner with --env ACT=true): it runs. RUNNER_ENVIRONMENT=github-hosted
-# without ACT: it says so and exits 0. Anything else fails, so the local run
-# can never skip. It is here, not in an if: of the workflow, because the
-# local runner refuses if: conditions.
+# CI and never on GitHub. The workflow asks for a self-hosted runner labelled
+# kl-local-ci-only, which no GitHub-hosted runner is. Here, ACT=true must be
+# set (act sets it; the signed local runner is given --env ACT=true), and a
+# GitHub-hosted runner fails even with it. Nothing skips: a run without ACT
+# fails. The gate is in this script because the local runner refuses if:.
 #
 # usage: tools/qemu-smoke/run.sh, from the repository root
 #   RUNNER_TOOL_CACHE  holds kl-bsp-card/<sha256>.img.xz, the pinned card
-#   RUNNER_TEMP        the kernel's build, the card's copy, the boots' logs
+#   RUNNER_TEMP        the kernel's configuration parts, the boots' logs
 #   JOBS               the kernel's make -j (nproc)
-# Exit 0 = every check passed (or a GitHub-hosted runner), 1 = anything else.
+# It configures and builds ./linux in place, as the release build does.
+# Exit 0 = every check passed, 1 = anything else.
 set -euo pipefail
 
 say() { echo "qemu-smoke: $*"; }
@@ -26,14 +27,11 @@ die() {
 	exit 1
 }
 
-if [ "${ACT:-}" = true ]; then
-	say "running: ACT=true"
-elif [ -z "${ACT:-}" ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-	say "skipped: GitHub-hosted runner, the job runs in the signed local CI only"
-	exit 0
-else
-	die "neither act (ACT='${ACT:-}') nor a GitHub-hosted runner (RUNNER_ENVIRONMENT='${RUNNER_ENVIRONMENT:-}'): not skipped"
-fi
+[ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] ||
+	die "a GitHub-hosted runner: this job runs in the signed local CI only (docs/developer/qemu-smoke.md)"
+[ "${ACT:-}" = true ] ||
+	die "ACT='${ACT:-}', not true: run it with act, or the signed local runner with --env ACT=true"
+say "running: ACT=true, RUNNER_ENVIRONMENT='${RUNNER_ENVIRONMENT:-}'"
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -74,7 +72,14 @@ M() { make -s -C "$KSRC" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" "$@"; }
 # shellcheck source=../../scripts/lib/board-build.sh
 . "$ROOT/scripts/lib/board-build.sh"
 FRAG=$HERE/qemu-virt.config
-PARTS=(res/kernel/bosphorus_am62x_defconfig res/kernel/board-pb2-sk.config)
+# the release's parts, refused and required symbols, read from its config();
+# smoke.py fails here when the fragment sets a symbol it may not
+python3 -I "$HERE/smoke.py" kernel-rules --release-script "$ROOT/build-tdm8-uac2-pb2.sh" \
+	--fragment "$FRAG" > "$WORK/rules" || die "qemu-virt.config sets what it may not"
+read -ra PARTS <<< "$(sed -n 's/^PARTS //p' "$WORK/rules")"
+read -ra REFUSE <<< "$(sed -n 's/^REFUSE //p' "$WORK/rules")"
+read -ra REQUIRE <<< "$(sed -n 's/^REQUIRE //p' "$WORK/rules")"
+[ ${#PARTS[@]} -gt 0 ] && [ ${#REFUSE[@]} -gt 0 ] && [ ${#REQUIRE[@]} -gt 0 ] || die "no release rules"
 : > "$KSRC/.config"
 config_merge "${PARTS[@]/#/$ROOT/}" "$FRAG" > "$WORK/config.log"
 M olddefconfig
@@ -88,6 +93,9 @@ for part in "${PARTS[@]}"; do
 		  if (!(s in set)) print }' "$FRAG" "$part" > "$WORK/${part##*/}"
 done
 config_holds "${HOLDS[@]}" "$FRAG"
+# the release's own refusals, and its real-time bridge: the kernel under test is the release's
+config_refuse "${REFUSE[@]}"
+config_require y 'must be =y (real-time bridge)' "${REQUIRE[@]}"
 say "kernel: $(M -s kernelrelease), the release configuration and patches with qemu-virt.config"
 M -j"${JOBS:-$(nproc)}" Image > "$WORK/kernel.log" 2>&1 || {
 	tail -n 30 "$WORK/kernel.log" >&2
@@ -95,32 +103,13 @@ M -j"${JOBS:-$(nproc)}" Image > "$WORK/kernel.log" 2>&1 || {
 }
 say "kernel built in $((SECONDS - start)) s"
 
-# ---- the card, at its pin, from the runner's tool cache
-CPIN=$HERE/card.pin
-name=$(pinned CARD_NAME "$CPIN")
-sum=$(pinned CARD_SHA256 "$CPIN")
-url=$(pinned CARD_URL "$CPIN")
-[ -n "$name" ] && [ ${#sum} = 64 ] || die "card.pin names no CARD_NAME and CARD_SHA256"
-cache=$RUNNER_TOOL_CACHE/kl-bsp-card
-card_xz=$cache/$sum.img.xz
-if [ ! -e "$card_xz" ]; then
-	[ -n "$url" ] || die "$card_xz is not in the tool cache, and card.pin has no CARD_URL: the candidate card goes there by hand (docs/developer/qemu-smoke.md)"
-	mkdir -p "$cache"
-	curl -fsSL --retry 3 -o "$card_xz.part" "$url" || die "cannot fetch $url"
-	mv "$card_xz.part" "$card_xz"
-fi
-have=$(sha256sum "$card_xz" | cut -d' ' -f1)
-[ "$have" = "$sum" ] || die "$card_xz has sha256 $have, not card.pin's $sum"
-# sparse: the card is mostly empty partitions
-xz -T0 -dc "$card_xz" | dd of="$WORK/card.img" bs=1M iflag=fullblock conv=sparse status=none
-say "card $name $(pinned CARD_VERSION "$CPIN"), sha256 $sum"
-
 # ---- the check disk: check.sh alone, read-only in the guest
 mkdir -p "$WORK/qs"
 cp "$HERE/check.sh" "$WORK/qs/check.sh"
 mke2fs -q -t ext4 -L qemu-smoke -d "$WORK/qs" "$WORK/qs.ext4" 8M
 
-python3 -I "$HERE/smoke.py" --kernel "$KSRC/arch/arm64/boot/Image" --card "$WORK/card.img" \
-	--check-disk "$WORK/qs.ext4" --release-script "$ROOT/build-tdm8-uac2-pb2.sh" --work "$WORK" \
-	--qemu "$qemu" --qemu-img "$qimg"
+# the card: smoke.py takes it from the tool cache at card.pin's sha256
+python3 -I "$HERE/smoke.py" boot --kernel "$KSRC/arch/arm64/boot/Image" --card-pin "$HERE/card.pin" \
+	--cache "$RUNNER_TOOL_CACHE" --check-disk "$WORK/qs.ext4" --release-script "$ROOT/build-tdm8-uac2-pb2.sh" \
+	--work "$WORK" --qemu "$qemu" --qemu-img "$qimg"
 say "done in $((SECONDS - start)) s"
