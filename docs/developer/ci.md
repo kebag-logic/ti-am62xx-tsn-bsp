@@ -82,30 +82,90 @@ Of a merge, it reads what the merge adds to git's own merge of its parents. Of a
 
 It knows two kinds of rule.
 
-Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the clock identities and IPv6 addresses made from them, USB serial paths, e-mail addresses outside the project's domains.
+Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the clock identities and IPv6 addresses made from them, e-mail addresses outside the project's domains.
+
+Also USB serial paths, and a serial number after the label lsusb, udev, sysfs or configfs writes, such as `iSerial` or `ID_SERIAL`.
+
+IEEE section numbers can have a `10.x` address's shape. One is excused only after its standard's name, as in `802.1AS-2020 10.3.9.23`: cite a section that way.
+
+A label before a shape hides nothing: `mac:` and `ip:` are read through. Only root's own home folder is excused, not one whose name starts with root.
 
 So a commit's author and committer need an address of those domains or GitHub's noreply one.
 
 The script lists the exceptions, each with its reason.
 
+Upstream's addresses are kept where upstream puts them: a copyright line, and in a patch the mail header, the trailers and the lines the patch keeps or removes.
+
+A link's target is never a patch's text, whatever the link's name.
+
+Product paths: the board's own folders, such as `/data/etc/`, have a scratch path's shape. [`tools/privacy-product-paths`](../../tools/privacy-product-paths) declares them, one per line.
+
+A path under a declared folder is no finding, when it stays there.
+
+A near one still is: a folder whose name only starts like a declared one, or the same folder on another disk.
+
+So is a path with a `.` or `..` part, which can lead out of the folder.
+
+Each declared folder is under `/data/`, the board's data partition, and ends in `/`. It has no `.` or `..` part and no other private shape.
+
+So no line can excuse all of `/data` or another disk. The list sits beside the scanner, which fails without it.
+
+A test holds the BSP's list to its three folders: a new folder takes a reviewed change to the test too.
+
 Words: [`tools/privacy-words.sha256`](../../tools/privacy-words.sha256) holds the sha256 of each word kept out of the tree, such as the names of hosts and labs. It never holds the word.
 
 A token matches when its hash is listed: a word in any case or exactly as written, the start of a word, or two or three words in a row.
 
-So does each part of a token split at `.`, `-`, `_` or a camelCase join.
+So does each run of a token's parts, split at `.`, `-`, `_` or a camelCase join. A listed `lab-box` matches `lab-box.local`.
 
-A finding names the commit, the file and line, and the rule, never the text, so the job's public log does not publish what it found.
+A finding names the place and the rule, never the text, so the job's public log does not publish what it found.
+
+It names a file by its number, never its path, which can be the private part.
+
+In `path 3:12`, 3 is the file and 12 its line; `path 3` is the file's name. The commit scan puts the commit first.
+
+To see the file on your own machine:
+
+```sh
+git log -1 --no-renames --diff-merges=remerge --format= --name-only COMMIT | sed -n 3p  # path 3 of a commit
+git ls-tree -r --full-tree --name-only COMMIT | sed -n 3p                              # path 3 of the tree
+```
 
 To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind prefix`, `exact` or `phrase` if needed. Add the line it prints to the list, and nothing else. It refuses a word that no line could match.
 
-The workflow runs the scanner and the list of the pull request's base, so a pull request cannot weaken them.
+The workflow runs the scanner and the lists of the pull request's base, so a pull request cannot weaken them.
+
+Nothing comes from the pull request. A base without the scanner or its word list fails the job.
+
+A list the base lacks is left out: that base's scanner predates it. A scanner that reads a list beside itself fails without it.
 
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
+
+The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path at a commit: files, links and submodules.
+
+It reads every line of every file, each link's target and the readable text of each binary file. It judges a tree as a clone shows it, whatever its history.
+
+A binary file's readable text is its printable runs of six characters or more, in ASCII and UTF-16. A gzip file's are read once it is inflated.
+
+E-mail addresses are not looked for there: compiled upstream code carries its authors'. The commit scan reads the binary files a commit changes the same way.
+
+No rule reads all of a binary file or a submodule, so a person reviews each.
+
+[`tools/privacy-assets`](../../tools/privacy-assets) lists them: a binary file by its sha256, a submodule by its commit, each with its path.
+
+The tree scan finds an unlisted one, or one whose content or commit changed. CI will take the list from the base, so a change cannot approve its own asset.
+
+Another BSP gives its own folders with `--product-paths FILE`, and its own assets with `--assets FILE`.
 
 What it cannot do:
 
 - A hash hides a word from a reader, not from a guess: anyone can hash a candidate and look for it in the list.
-- It does not read binary files; their bytes match shapes by chance.
-- It does not judge what is already on `main`.
+- In a binary file it reads text, not values: a MAC address stored as six bytes is the asset review's to find.
+- The asset list records a review; it does not prove one.
+- The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run.
+- CI does not run the tracked-text scan yet. A follow-up change rewrites the lines it finds today, then turns it on at 0 findings.
 - A pull request can change `privacy.yml` itself; review must catch that.
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
+- A serial number without its label is found only as a listed word.
+- An address on a copyright line, or in a patch's header or trailers, is taken as upstream's, even a private one.
+- A `10.x` address written right after a standard's name, like a section number, is excused.

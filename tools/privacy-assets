@@ -1,0 +1,29 @@
+# The binary files and submodules a person has reviewed: no text rule can read all of them.
+# tools/check_privacy.py --tree finds any other, or one whose content or commit changed.
+# One per line: binary SHA256 PATH or submodule COMMIT PATH; the path is the rest of the line.
+# CI takes this list from the base, so a change cannot approve its own asset.
+#
+# Reviewed for 4.2.0-rc2: each binary file's readable text, ASCII, UTF-16 and the kernel inflated,
+# has no private shape or listed word. The captures' frames carry a locally administered source
+# and group destinations; the device trees' mac-address properties are zero.
+binary 466f33369503429e80c313eb0a420182835effeb4f9ed59abef6f3147465949c res/bootprocess.png
+binary 662b388d9defbbc0759c285fd3fa375227e741c4db75b6a6e6a8ad76f8704516 res/ethernetgadget.pdf
+binary f4474bb8fc43ec4214393d38c25028fba8f6bb8db72a4cd73b1a350bf43e08ed res/spare-sd-pb2/boot/Image-7.1.0-tdm8-pb2-rt.gz
+binary e7847a7a77b29cc66670bd8e21dc9ecbacf7fd1a97e197c1506965275976ee62 res/spare-sd-pb2/boot/ti/k3-am62-pocketbeagle2-ethcap.dtb
+binary 935e406dc44132465829d8f7def308f834cfec635b98d433954447b7a78e6fb6 res/spare-sd-pb2/boot/ti/k3-am62-pocketbeagle2-tdm8-async.dtb
+binary 4b0d2dc4e28cbd68e2e06b6ff9f486e214d7824e7a89cad74fb7efaff8243c8a res/spare-sd-pb2/boot/ti/k3-am62-pocketbeagle2-tdm8.dtb
+binary 480252ecf8042afe37da08b02aa2e5d5612a295be64b0d72ab5a86bff5039dd1 res/spare-sd-pb2/boot/ti/k3-am62-pocketbeagle2.dtb
+binary b3a75b1a5c8d691750ded004a4acf9e4e8412f91ad84eb798d560900b4606090 res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dtb
+binary 935e406dc44132465829d8f7def308f834cfec635b98d433954447b7a78e6fb6 res/tdm8-pb2/k3-am62-pocketbeagle2-tdm8-async.dtb
+binary 4b0d2dc4e28cbd68e2e06b6ff9f486e214d7824e7a89cad74fb7efaff8243c8a res/tdm8-pb2/k3-am62-pocketbeagle2-tdm8.dtb
+binary 480252ecf8042afe37da08b02aa2e5d5612a295be64b0d72ab5a86bff5039dd1 res/tdm8-pb2/k3-am62-pocketbeagle2.dtb
+binary 244f97407c2700617b61c59afac95357a95b7fef713dff61dbe8316603a6e169 sram_layout_R5.png
+binary 7a0651719316439624de4808a83ee1dafa25a076ea51defdc4e2c905424a2eab validation/pb2-tsn/samples/aaf-fail.pcap
+binary f3897cfcca9b5097b188625f7971e7ac8510f7d3e7c294d6680ae7952b2b3bbf validation/pb2-tsn/samples/aaf-pass.pcap
+binary eddd7cd130349fd96c6d6f834412d5b43405bd31ab40e635e25f347680f2542c validation/pb2-tsn/samples/latency-fail.pcap
+binary 668873f5817ab8a630088301a0c9bc214269462d8a9ce022c6b6e85e056a0d8a validation/pb2-tsn/samples/latency-pass.pcap
+binary 138958de74cbb4b79f4b7c1847d0115664f319fed4052dc1f2b7702dccf091f3 validation/pb2-tsn/samples/ramp-fail.wav
+binary b2976e3fc7998478540e7f572351c9960c2102411d727ff1b33f4b9ea604a1d2 validation/pb2-tsn/samples/ramp-pass.wav
+#
+# linux: the upstream release v7.3, public.
+submodule c03c1a14507dfaf8b856c2608f9ac216021fc222 linux

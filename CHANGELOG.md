@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.2.0-rc2
+
+Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
+
+### Privacy scan
+
+- `tools/check_privacy.py --tree REV` reads every path at a commit, every line of every file and each link's target ([the privacy scan](docs/developer/ci.md#the-privacy-scan)).
+- Both scans read a binary file's readable text: ASCII, UTF-16, and a gzip file inflated. The tree scan holds each binary file and submodule to `tools/privacy-assets`, a reviewed list.
+- The board's own `/data` folders are declared in `tools/privacy-product-paths`, beside the scanner. The same folders on another disk are now a finding, as any scratch path.
+- A declared folder excuses a path only while the path stays inside it: one with a `.` or `..` part is a finding. A declaration must be under `/data/`.
+- A listed word is found inside a longer name, such as a host's DNS name.
+- A labelled MAC or IPv6 address, a home other than root's own and a labelled USB serial number are findings.
+- In a patch, an address is excused only on the mail header, the trailers and the kept or removed lines. A link's target never is.
+- `10.x` addresses are findings. A section number of that shape is excused after its standard's name, such as `802.1AS-2020 10.3.9.23`.
+- Another BSP gives its own folders with `--product-paths FILE`. CI takes the list from the base, as it takes the scanner.
+- CI takes nothing from the pull request: a base without the scanner or its words fails the job. A list the base lacks is left out.
+- A finding names a file by its number, never its path, in both scans: a name can be what is private. The guide shows how to look a number up.
+
 ## 4.2.0-rc0
 
 Integration baseline for 4.2.0, not qualified, not released.
