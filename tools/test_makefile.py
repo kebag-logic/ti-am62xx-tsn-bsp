@@ -108,7 +108,8 @@ class DryRunTests(unittest.TestCase):
             f'fakeroot python3 res/sdcard/build-sdcard.py --genimage {host}/bin/genimage '
             f'--rootfs-tar {work}/raucb/rootfs.tar.gz --boot-dir {work}/boot '
             f'--work-dir {work}/card --output-dir {self.img}/sd',
-            f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img'])
+            f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img',
+            f'BR_HOST={host} sh tools/final-check.sh {self.img}/sd/sdcard-{VERSION}.img.xz'])
         self.assertEqual(self.lines('sd-sk', 'LOADERS=/L')[1:], [
             f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk'])
         for target in ('sd', 'sd-sk'):

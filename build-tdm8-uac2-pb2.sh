@@ -718,7 +718,6 @@ abcard() {
 	fakeroot -- bash -c '
 		set -e
 		ab_slot_tree "$1/slot" "$2" "$3"
-		# the overlay, then the dashboard check of the slot as the card holds it
 		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$5"
 		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
 		mke2fs -q -t ext4 -L rootfs.A -d "$1/slot" "$1/rootfs.A.ext4" "${4}M"
@@ -749,6 +748,8 @@ SF
 
 	rm -rf "$w"
 	trap - EXIT
+	# the card as written: no dashboard stack; a card that fails is removed
+	BR_HOST="${BR_HOST:-}" sh "$HERE/tools/final-check.sh" "$out"
 
 	echo "built $out ($(du -h --apparent-size "$out" | cut -f1), $(du -h "$out" | cut -f1) on disk)"
 	sfdisk -l "$out" | sed -n '/^Device/,$p'
@@ -799,6 +800,8 @@ MF
 	rauc bundle --cert="$RAUC_CERT" --key="$RAUC_KEY" "$w/content" "$out"
 	# a bundle rauc cannot verify with the key ring is not kept
 	bundle_info "$out" "$w" rauc >"$w/info.txt" || { rm -f "$out"; exit 1; }
+	# the bundle as signed: no dashboard stack; one that fails is removed
+	BR_HOST="$BR_HOST" sh "$HERE/tools/final-check.sh" "$out"
 	sed -n '1,12p' "$w/info.txt"
 
 	rm -rf "$w"
@@ -841,7 +844,6 @@ bundle() {
 	fakeroot -- bash -c '
 		set -e -o pipefail
 		ab_slot_tree "$1/slot" "$2" "$3"
-		# the overlay, then the dashboard check of the slot as the bundle carries it
 		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$4"
 		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
 		python3 "$HERE/tools/version.py" stamp --target "$1/slot"
@@ -895,6 +897,8 @@ HOOK
 	rauc bundle --cert="$RAUC_CERT" --key="$RAUC_KEY" "$w/content" "$out"
 	# a bundle rauc cannot verify with the key ring is not kept
 	bundle_info "$out" "$w" rauc >"$w/info.txt" || { rm -f "$out"; exit 1; }
+	# the bundle as signed: no dashboard stack; one that fails is removed
+	BR_HOST="$BR_HOST" sh "$HERE/tools/final-check.sh" "$out"
 	sed -n '1,12p' "$w/info.txt"
 
 	rm -rf "$w"

@@ -164,6 +164,7 @@ sd:
 		--rootfs-tar $(SD_WORK)/raucb/rootfs.tar.gz --boot-dir $(SD_WORK)/boot \
 		--work-dir $(SD_WORK)/card --output-dir $(IMAGES)/sd
 	xz -T8 -2 -k $(IMAGES)/sd/sdcard-$(BSP_VERSION).img
+	BR_HOST=$(BR_HOST) sh tools/final-check.sh $(IMAGES)/sd/sdcard-$(BSP_VERSION).img.xz
 
 sd-sk:
 	@test -n "$(LOADERS)" || { echo 'usage: make sd-sk LOADERS=DIR' >&2; exit 1; }

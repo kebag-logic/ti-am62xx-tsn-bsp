@@ -7,8 +7,8 @@
 # Usage: check-image-files.sh TARGET_DIR (called by Buildroot).
 #
 # No dashboard stack in an image: Grafana (AGPL-3.0), Prometheus and nginx
-# run on the USB host only. The stages after Buildroot (a slot, a bundle, a
-# card, the receipt) check again what they add (tools/check_image_files.py).
+# run on the USB host only. This check stops a build early; the one that
+# decides reads each bundle and card as written (tools/final-check.sh).
 set -e
 BSP=$(cd "$(dirname "$0")/../../.." && pwd)
 exec python3 "$BSP/tools/check_image_files.py" tree "$1"

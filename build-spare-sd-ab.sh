@@ -95,10 +95,10 @@ for m in "$MA" "$MBp"; do
 	sudo mkdir -p "$m/boot"
 	sudo cp "$KIMG" "$m/boot/Image"; sudo cp "$DTB" "$m/boot/$DTB_NAME"
 	[ -d "$MODDIR" ] && [ -n "$KREL" ] && sudo mkdir -p "$m/lib/modules/$KREL" && sudo cp -a "$MODDIR"/*/. "$m/lib/modules/$KREL/"
-	# the slot as written: no dashboard stack (tools/check_image_files.py)
-	sudo python3 "$HERE/tools/check_image_files.py" tree "$m"
 done
 sudo sync; sudo umount "$MA" "$MBp"; rmdir "$MA" "$MBp"
 sudo losetup -d "$LOOP"; trap - EXIT
+# the card as written: no dashboard stack; a card that fails is removed
+sh "$HERE/tools/final-check.sh" "$OUT"
 
 echo "built $OUT ($(du -h "$OUT"|cut -f1)); flash: sudo dd if=$OUT of=/dev/sdX bs=4M conv=fsync status=progress"
