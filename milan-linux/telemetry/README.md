@@ -126,7 +126,7 @@ It can also give each socket a small send buffer (`TM_SHORT_SNDBUF`). An answer 
 
 The tests wait on the daemon's own sockets, as the kernel holds them: one `sock_diag` lookup per connection, by its four numbers, whatever else the host holds.
 
-A setup that a stalled host stretches past its deadline is done again with new connections, rather than failing its test.
+A setup that queues requests for one turn has one deadline, from its first connection. A host stall past it fails the test with `HARNESS TIMEOUT`: the daemon is not judged, and nothing is tried again.
 
 `tests/test_listen_netns.py` runs the board's listening path between two network namespaces. Where none can be made, the check says it skipped it.
 

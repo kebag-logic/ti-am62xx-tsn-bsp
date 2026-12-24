@@ -220,7 +220,10 @@ def tcp_side(local, remote):
         nl.sendto(message, (0, 0))
         answer = nl.recv(65536)
     if struct.unpack_from("=H", answer, 4)[0] == NLMSG_ERROR:
-        return None
+        error = -struct.unpack_from("=i", answer, 16)[0]     # the kernel's negative errno, after the header
+        if error == errno.ENOENT:                           # no such connection
+            return None
+        raise OSError(error, f"sock_diag lookup of 127.0.0.1:{local} to :{remote}: {os.strerror(error)}")
     state = answer[16 + 1]                              # after the netlink header and the family
     if state == TCP_LISTEN:
         return None
@@ -251,23 +254,42 @@ def unread(d, client):
     return -1 if s is None else s.unread
 
 
-class Stalled(Exception):
-    """A barrier of a test's setup not reached by its deadline: the host stalled the test, which sets up again."""
+# A setup that queues requests for one turn of the daemon must end well before the daemon's 2 s for them run out.
+# The longest of these setups took SETUP_WORST s in 100 runs under load: 48 busy loops on 48 CPUs, then 64 with
+# 25,000 TIME_WAIT sockets on lo. The deadline is three times that.
+SETUP_WORST = 0.064
+SETUP_SECONDS = 3 * SETUP_WORST
+
+
+class HarnessTimeout(AssertionError):
+    """A setup barrier not reached by the setup's deadline. The host stalled the test, so the daemon is not
+    judged: the test fails with this message, never passes, and is never set up again."""
+
+
+def setup_deadline():
+    """The deadline of a setup that starts now, before its first connection."""
+    return time.monotonic() + SETUP_SECONDS
+
+
+def in_time(deadline, what):
+    """HarnessTimeout if the setup is past its deadline at what."""
+    if time.monotonic() > deadline:
+        raise HarnessTimeout(f"HARNESS TIMEOUT: {what}, past the setup's {SETUP_SECONDS:.2f} s; the host "
+                             "stalled the test, and the daemon is not judged")
 
 
 def wait_until(condition, what, seconds=5.0, deadline=None):
-    """Until condition holds: a failure after seconds. With deadline (a time.monotonic(), the setup's own): Stalled
-    once past it, and when the condition holds only past it too, as a stall before the look can leave it."""
+    """Until condition holds: a failure after seconds. With deadline (a setup_deadline()): HarnessTimeout once past
+    it, and when the condition holds only past it too, as a stall before the look can leave it."""
     end = time.monotonic() + seconds
     while not condition():
-        now = time.monotonic()
-        if deadline is not None and now > deadline:
-            raise Stalled(what)
-        if now > end:
+        if deadline is not None:
+            in_time(deadline, what)
+        if time.monotonic() > end:
             raise AssertionError(f"not within {seconds} s: {what}")
         time.sleep(0.01)
-    if deadline is not None and time.monotonic() > deadline:
-        raise Stalled(what)
+    if deadline is not None:
+        in_time(deadline, what)
 
 
 def stopped(pid):
@@ -277,8 +299,9 @@ def stopped(pid):
 
 def send_in_one_turn(d, clients, text=REQUEST, deadline=None):
     """Each client's request in the daemon's socket before it looks again: the daemon stopped, the requests sent,
-    each seen queued whole on the daemon's side, then the daemon let go, stalled or not. Its next turn reads them
-    all."""
+    each seen queued whole on the daemon's side, then the daemon let go, whatever failed. Its next turn reads them
+    all. The deadline is looked at once more after the daemon goes on, as a stall before then spends the
+    requests' time too."""
     os.kill(d.proc.pid, signal.SIGSTOP)
     try:
         wait_until(lambda: stopped(d.proc.pid), "the daemon stopped", deadline=deadline)
@@ -288,6 +311,8 @@ def send_in_one_turn(d, clients, text=REQUEST, deadline=None):
                    deadline=deadline)
     finally:
         os.kill(d.proc.pid, signal.SIGCONT)
+    if deadline is not None:
+        in_time(deadline, "the daemon let go with the requests queued")
 
 
 def whole_answer(test, data):
@@ -806,62 +831,40 @@ class ExporterTest(unittest.TestCase):
     def test_a_failed_send_does_not_hold_up_the_next_answer(self):
         """An answer whose client goes in the middle of its paced sending frees the slot for the next request at
         once: no other connection, and no 5 s look at usb0, is needed to wake the daemon."""
-        for _ in range(3):
-            # a daemon of its own each time: its third sendmsg, the first answer's second paced piece, fails once
-            d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})
-            first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-            second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-            try:
-                self.both_queued_in_one_turn(d, first, second)
-                break
-            except Stalled:
-                first.close()
-                second.close()
-        else:
-            self.fail("each of three setups stalled past a second")
+        d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})  # the first answer's second paced piece fails
+        first, second = self.both_queued_in_one_turn(d)
         t0 = time.monotonic()
         whole, cut = read_to_end(second), read_to_end(first)
         elapsed = time.monotonic() - t0
         first.close()
         second.close()
-        head, _, body = whole.partition(b"\r\n\r\n")
-        length = int(re.search(rb"Content-Length: (\d+)", head).group(1))
-        self.assertEqual((head.split()[1], len(body)), (b"200", length))
-        self.assertLess(len(cut), len(whole), "the first answer is cut where its send failed")
+        whole_answer(self, whole)
+        head, _, body = cut.partition(b"\r\n\r\n")
+        self.assertEqual(head.split()[1:2], [b"200"], "the first answer begins before its send fails")
+        self.assertLess(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)),
+                        "the first answer is cut where its send failed")
         # without its wake-up, the queued request waits for the 5 s look at usb0
         self.assertLess(elapsed, 3.0, "the queued request waited for something else to wake the daemon")
         _, _, page = get(d.port)
         self.assertEqual(sample(page, "milan_exporter_rejected_total", reason="gone"), 1)
 
     @staticmethod
-    def both_queued_in_one_turn(d, first, second):
-        """Both taken, then their requests queued for one turn, within a second of the connects: the requests then
-        have a second of their 2 s left, whatever stalled the test. Stalled past it."""
-        deadline = time.monotonic() + 1.0
+    def both_queued_in_one_turn(d):
+        """Two connections, both taken, then their requests queued for one turn, by the setup's deadline from the
+        first connect: the second waits before the first fails."""
+        deadline = setup_deadline()
+        first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
         wait_until(lambda: taken(d, first) and taken(d, second), "both taken", deadline=deadline)
-        send_in_one_turn(d, (first, second), deadline=deadline)     # the second waits before the first fails
+        send_in_one_turn(d, (first, second), deadline=deadline)
+        return first, second
 
     def test_requests_read_in_one_turn_are_answered_in_arrival_order(self):
         """Two requests that one turn reads together: the earlier connection's is answered first, whatever slots the
         two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot.
-        Each step waits until the daemon's sockets show it; each answer's tail numbers it among the answers.
-        The requests have 2 s from their accept: a setup that a stall stretches past one is done again, as its
-        requests could then be closed unread."""
+        Each step waits until the daemon's sockets show it; each answer's tail numbers it among the answers."""
         d = self.start()
-        left = []                                       # a stalled attempt's connections, with their ports
-        for _ in range(3):
-            for s, _ in left:
-                s.close()
-            wait_until(lambda: all(released(d, port) for _, port in left), "an attempt's connections closed",
-                       seconds=10)
-            left.clear()
-            try:
-                early, late = self.queued_in_reversed_slots(d, left)
-                break
-            except Stalled:
-                continue
-        else:
-            self.fail("each of three setups stalled past a second")
+        early, late = self.queued_in_reversed_slots(d)
         bodies = [whole_answer(self, read_to_end(s)) for s in (early, late)]   # the late one starts after
         early.close()
         late.close()
@@ -869,17 +872,13 @@ class ExporterTest(unittest.TestCase):
         self.assertLess(numbers[0], numbers[1], "the later connection was answered first")
 
     @staticmethod
-    def queued_in_reversed_slots(d, made):
+    def queued_in_reversed_slots(d):
         """Two connections, the early one in slot 1 and the late one in slot 0, their requests queued for one turn,
-        each step seen on the daemon's sides. All within a second of the first connect: the requests have 2 s from
-        their accept, and a later setup could see them closed unread. Stalled past it; made lists each connection
-        with its port."""
+        each step seen on the daemon's sides, by the setup's deadline from the first connect."""
         def connect():
-            s = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-            made.append((s, port_of(s)))
-            return s
+            return socket.create_connection(("127.0.0.1", d.port), timeout=5)
 
-        deadline = time.monotonic() + 1.0
+        deadline = setup_deadline()
         probe = connect()
         wait_until(lambda: taken(d, probe), "the probe taken, in slot 0", deadline=deadline)
         early = connect()
