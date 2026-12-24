@@ -180,7 +180,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Exporter CPU",
-      "description": "The exporter's share of one CPU. The red line is its budget, 4 % of CPU 0: over it, the exporter pauses.",
+      "description": "The exporter's share of one CPU, and the share of time it spent paused. The red line is its budget, 2 % of CPU 0, held over time; a 50 ms burst may pass it for a moment. Over the budget the exporter pauses until the time has paid it back.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -209,7 +209,7 @@
               },
               {
                 "color": "red",
-                "value": 0.04
+                "value": 0.02
               }
             ]
           }
@@ -234,6 +234,15 @@
           },
           "expr": "rate(milan_exporter_cpu_seconds_total{board=~\"$board\"}[$__rate_interval])",
           "legendFormat": "{{board}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "rate(milan_exporter_cpu_paused_seconds_total{board=~\"$board\"}[$__rate_interval])",
+          "legendFormat": "{{board}} paused"
         }
       ]
     },

@@ -9,6 +9,7 @@ Exit 0 = pass, 1 = fail.
 
 import copy
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -22,7 +23,8 @@ TEMPLATE = json.loads((HERE / "exporter.json").read_text())
 # the families exporter.json shows, with the labels the merged exporter's page gives them
 LABELS = {
     "milan_exporter_scrape_duration_seconds": (), "milan_exporter_scrape_bytes": (),
-    "milan_exporter_cpu_seconds_total": (), "board_cgroup_memory_bytes": ("group",),
+    "milan_exporter_cpu_seconds_total": (), "milan_exporter_cpu_paused_seconds_total": (),
+    "board_cgroup_memory_bytes": ("group",),
     "milan_exporter_resident_bytes": (), "milan_exporter_restarts_total": (),
     "milan_exporter_source_up": ("source",), "milan_exporter_source_age_seconds": ("source",),
     "milan_exporter_read_retries_total": ("source",), "milan_exporter_rejected_total": ("reason",),
@@ -174,6 +176,17 @@ class QueryTest(unittest.TestCase):
     def test_a_family_the_page_does_not_declare_is_never_exempt(self):
         self.assertIn("milan_media_mode_info is not a family",
                       findings(with_expr('milan_media_mode_info{board=~"$board"}', "It needs the next firmware.")))
+
+
+class BudgetTest(unittest.TestCase):
+    def test_the_cpu_line_is_the_exporters_budget(self):
+        # the red line of Exporter CPU is the budget the exporter enforces, TM_CPU_NS_PER_S of each second
+        header = (HERE.parents[2] / "milan-linux/telemetry/tm_server.h").read_text()
+        budget = int(re.search(r"#define TM_CPU_NS_PER_S (\d+)u", header).group(1)) / 1e9
+        panel = next(p for p in TEMPLATE["panels"] if p["title"] == "Exporter CPU")
+        steps = panel["fieldConfig"]["defaults"]["thresholds"]["steps"]
+        self.assertEqual([s["value"] for s in steps if s["color"] == "red"], [budget])
+        self.assertIn(f"{budget * 100:g} % of CPU 0", panel["description"])
 
 
 class LabelTest(unittest.TestCase):
