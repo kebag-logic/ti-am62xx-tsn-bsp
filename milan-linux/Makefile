@@ -326,6 +326,14 @@ check: check-prof-log
 check-prof-log: $(O)/test_prof_log
 	$(O)/test_prof_log
 
+# a whole run through that logger, read whole by the gate's reader (../validation/pb2-tsn/margin-gate.py), and refused
+# without its last bank, cut short or without its end line
+check: check-prof-log-run
+.PHONY: check-prof-log-run
+check-prof-log-run: $(O)/test_prof_log
+	$(O)/test_prof_log run $(O)/prof-log-run.log
+	python3 ../validation/pb2-tsn/test-margin-gate.py $(O)/prof-log-run.log
+
 # the banks' handoff as an ARMv8.3 core orders it (tests/loop-prof-asm.sh)
 .PHONY: check-loop-prof-asm
 check-loop-prof-asm:

@@ -8,7 +8,12 @@
   requests, a bank lost, a bank not whole, passes lost between banks, the diagnostics on, no stats, two runs, the window
   at stop not handed over, the subset off its count, no end line (the last bank lost, the copy cut short or taken before
   the stop), two end lines, an end line naming another bank, a bank after the end line, a bank line cut short;
-- the gate's input: exactly 6 pairs, never 5 or 7, no file twice by its path or its bytes;
+- each bank's sections: the C test's line read whole in a run; a total of 30.00 us out of the subset and 30.10 in; the
+  tail's subset missing, twice, short of the total's passes over 30 us or over them, a bin over its ring bin; each
+  max off its top bin; the total, the ring or the table missing or twice; a bin or a count twice; the six pairs of a
+  reviewer's, FIX's tail missing, twice or short in bank 2, refused by the gate and the freeze;
+- the gate's input: exactly 6 pairs, never 5 or 7, no file twice by its path or its bytes, no pair twice, a pair a
+  whole number;
 - the rate over 100 us (R2): unequal exposures, equal rates, both zero, zero at BASE against one, a significance that
   cannot change the verdict, an exposure of zero, integers where floats compare equal; the passes at 97.5 us or more
   reported, from 97.5 us and not 97.25;
@@ -21,7 +26,13 @@
   inconclusive across the budget; stress sizes reported, never fitted; a size of K missing inconclusive; a fit that
   leaves a size out, or a difference off the anchors', invalid, and so are both steps off their anchors with their
   difference on it; fewer than 10 pairs, pairs without the same variants, no combined arm, a frozen K without its fit
-  refused.
+  refused; FIX_overlap, the arms' own FIX: missing refused, off its anchor invalid, at 4.9 against the disjoint 5.2
+  what the arm recovers and (b) needed; the combined arm named as a FIX or BASE refused; a size twice (as "07", or the
+  same member twice), a size not whole, without one of its numbers or with one more, NaN, a pair twice, one pair ten
+  times, FIX copied as FIX_overlap: refused; the t quantile for any count, against the table and at 31 degrees of
+  freedom; 32 pairs inconclusive on their own interval, not 1.96's;
+- each run given as an argument, as the logger wrote it (milan-linux: make check-prof-log-run): read whole; without
+  its end line, without its last bank or cut short in it: refused.
 """
 import importlib.util
 import json
@@ -253,6 +264,91 @@ bad = R.manifest([('BASE', 1, 'bad.log'), ('FIX', 1, R.window(good))] +
                  [(v, p, R.window(good)) for p in range(2, 7) for v in ('BASE', 'FIX')])
 rc, out = cli('gate', bad)
 check(rc == 3 and 'nothing decided' in out, f'the gate refuses an invalid window: rc {rc}, {out.strip()[-90:]}')
+rc, out = cli('gate', R.manifest(e + [('BASE', 1, R.window(gw))]))
+check(rc == 3 and 'two windows of BASE in pair 1' in out, f'two windows of BASE in pair 1: refused, rc {rc}')
+rc, out = cli('gate', R.manifest(e[:-1] + [('FIX', '6', e[-1][2])]))
+check(rc == 3 and 'pair' in out and 'a whole number' in out, f'a pair given as "6": refused, rc {rc}')
+
+
+# ---- each bank's sections, each once and each against the others -------------------------------------------------
+def refusal(text):
+    path = os.path.join(R.dir, 'bad.log')
+    open(path, 'w').write(text)
+    try:
+        mg.window(path, 'listener')
+        return ''
+    except mg.Bad as e:
+        return str(e)
+    except Exception as e:
+        return f'not refused: {type(e).__name__} {e}'
+
+
+check(refusal(f'{SETTINGS}\n{C_LINE}\nlistener 10 s end: #1 to pass 4\n') == '',
+      'the C test\'s bank line, in a run with its end line: read whole')
+# the passes with a total of exactly 30 us are in the 30.00 bin and not over 30 us, those of 30.1 us in both
+edge = [[(5000, 20000, 0, 100), (20000, 30000, 1, 5), (21000, 30100, 1, 7)]]
+check(refusal(window_text(edge)) == '' and mg.window(os.path.join(R.dir, 'bad.log'), 'listener')['subset'][84] == 7,
+      'totals of 30.00 and 30.10 us, one bin: 7 over 30 us, read')
+two = window_text([[(5000, 20000, 0, 100), (40000, 55000, 1, 980)], [(5000, 20000, 0, 100), (50000, 55000, 1, 20)]])
+bank2 = [l for l in two.splitlines() if l.startswith('listener 10 s #2:')][0]
+# a reviewer's edits of bank 2's tail histogram, its 20 passes at 50 us of ring: missing, twice, short of them
+tail_edits = {'missing': (lambda l: l.replace('; ring over 30 us, us 50.00:20', ''),
+                          'the tail histogram (ring over 30 us) missing'),
+              'extra': (lambda l: l + '; ring over 30 us, us 40.00:20', 'the tail histogram (ring over 30 us) twice'),
+              'lostbin': (lambda l: l.replace('us, us 50.00:20', 'us, us 50.00:1'),
+                          '1 by the ring over 30 us, 20 to 20 by their total')}
+in2 = lambda f: two.replace(bank2, f(bank2))
+edits = {
+    'its tail histogram missing': (in2(tail_edits['missing'][0]), tail_edits['missing'][1]),
+    'its tail histogram twice': (in2(tail_edits['extra'][0]), tail_edits['extra'][1]),
+    'its tail histogram short': (in2(tail_edits['lostbin'][0]), tail_edits['lostbin'][1]),
+    'its tail histogram long': (in2(lambda l: l.replace('us, us 50.00:20', 'us, us 40.00:1 50.00:20')),
+                                '21 by the ring over 30 us, 20 to 20 by their total'),
+    'a tail bin over its ring bin': (in2(lambda l: l.replace('us, us 50.00:20', 'us, us 50.25:20')),
+                                     'over 30 us at 50.25 us: 20, by the ring 0'),
+    'the tail\'s max off its top bin': (in2(lambda l: l.replace('over 30 us 50000 ns', 'over 30 us 60000 ns')),
+                                        'the ring over 30 us\'s max 60000 ns, its top bin 50.00 us'),
+    'the ring\'s max off its top bin': (in2(lambda l: l.replace(', ring 50000 ns,', ', ring 49000 ns,')),
+                                        'the ring\'s max 49000 ns, its top bin 50.00 us'),
+    'the total\'s max off its top bin': (in2(lambda l: l.replace('max total 55000 ns', 'max total 80000 ns')),
+                                         'the total\'s max 80000 ns, its top bin 55.00 us'),
+    'the total histogram twice': (in2(lambda l: l.replace('; ring us', '; total us 5.00:1; ring us')),
+                                  'the total histogram twice'),
+    'the ring histogram missing': (in2(lambda l: l.replace(' ring us 5.00:100 50.00:20;', '')),
+                                   'the ring histogram missing'),
+    'the table twice': (in2(lambda l: l + '; ring by pdus, ticks at 1000000000 Hz: 0 n 1 sum 1 sq 1'),
+                        'the table by PDUs twice'),
+    'a bin twice': (in2(lambda l: l.replace('ring us 5.00:100', 'ring us 5.00:50 5.00:50')), 'bin 5.00 twice'),
+    'a count twice in the table': (in2(lambda l: l.replace(' 1 n 20 ', ' 1 n 10 sum 500000 sq 25000000000 1 n 10 ')),
+                                   'count 1 twice'),
+}
+for why, (text, reason) in edits.items():
+    got = refusal(text)
+    check(text != two and reason in got, f'refused, {why}: {got}')
+check(refusal(two) == '', 'the same run unedited: read')
+got = refusal(window_text([[(5000, 20000, 0, 100)]]).replace('ring over 30 us 0 ns', 'ring over 30 us 5000 ns'))
+check('the ring over 30 us\'s max 5000 ns, its top bin none' in got, f'refused, a max with no pass in its set: {got}')
+# the reviewer's six pairs: FIX's tail at 50 us in bank 2 fails it; each edit of that bank refused by the gate and the
+# freeze, never a pass
+tail2 = lambda p, r: [linear(10, 2.6 + 0.01 * p, [1, 3, 5, 7], other=[(40000, 55000, 1, 980 + p)]),
+                      [(5000, 20000, 0, 100), (r, 55000, 1, 20)]]
+for why, (edit, reason) in [('intact', (None, None))] + list(tail_edits.items()):
+    e6 = []
+    for p in range(1, 7):
+        e6.append(('BASE', p, R.window(tail2(p, 40000))))
+        name = R.window(tail2(p, 50000))
+        if edit is not None:
+            path = os.path.join(R.dir, name)
+            t_ = open(path).read()
+            b2 = [l for l in t_.splitlines() if l.startswith('listener 10 s #2:')][0]
+            open(path, 'w').write(t_.replace(b2, edit(b2)))
+        e6.append(('FIX', p, name))
+    m6 = R.manifest(e6)
+    rc_g, out_g = cli('gate', m6)
+    rc_f, out_f = cli('freeze', m6, os.path.join(R.dir, f'k-{why}.json'))
+    want = (1, 0) if edit is None else (3, 3)
+    check((rc_g, rc_f) == want and (edit is None or reason in out_g and reason in out_f),
+          f'six pairs, FIX\'s bank 2 {why}: gate rc {rc_g}, freeze rc {rc_f}, want {want}: {out_g.strip()[-70:]}')
 
 
 # ---- the rate over 100 us (R2) -------------------------------------------------------------------------------------------
@@ -430,12 +526,15 @@ check(rc == 0 and fz['K'] == [1, 3, 5, 7] and fz['weights'] == 'equal' and fz['i
       f'frozen: K {fz.get("K")}, the anchors\' difference {fz.get("difference_us")}')
 
 
-def results(pairs, combined='ALL'):
-    """M0's paired results: each pair {variant: {k: mean us}}, 1000 replays a size, no spread within"""
+def results(pairs, combined='ALL', distinct=True, edit=None):
+    """M0's paired results: each pair {variant: {k: mean us}}, 1000 replays a size, no spread within; distinct: each
+    pair its own block, its sums 1 ns a pair apart (each slope as given); edit: the JSON's text, changed by it"""
     path = os.path.join(R.dir, f'r{len(os.listdir(R.dir))}.json')
-    to = lambda d: {str(k): {'n': 1000, 'sum_ns': round(v * 1000 * 1000), 'sq_ns2': round(1000 * (v * 1000) ** 2)}
-                    for k, v in d.items()}
-    json.dump({'combined': combined, 'pairs': [{v: to(d) for v, d in p.items()} for p in pairs]}, open(path, 'w'))
+    one = lambda t: {'n': 1000, 'sum_ns': t, 'sq_ns2': -(-t * t // 1000)}
+    to = lambda d, at: {str(k): one(round((v + at) * 1000 * 1000)) for k, v in d.items()}
+    text = json.dumps({'combined': combined, 'pairs': [{v: to(d, 1e-6 * i if distinct else 0) for v, d in p.items()}
+                                                       for i, p in enumerate(pairs)]})
+    open(path, 'w').write(edit(text) if edit else text)
     return path
 
 
@@ -444,8 +543,10 @@ K4 = [1, 3, 5, 7]
 # 10 pairs; the combined arm at 2.75 us a PDU, 2.70 to 2.80 over the pairs: residual 0.15, recovered about 0.94 of
 # 2.6, the budget (2.6 - 0.31) / 2.6 = 0.881
 spread = [-0.05, 0.05, -0.03, 0.03, 0.0, -0.01, 0.01, 0.02, -0.02, 0.0]
-ten = lambda arm, base=2.6, fix=5.2: [{'BASE': lin(3, base, K4), 'FIX': lin(3, fix, K4), 'F1': lin(3, 4.0, K4),
-                                       'ALL': lin(3, arm + d, K4)} for d in spread]
+ten = lambda arm, base=2.6, fix=5.2, overlap=None: [{'BASE': lin(3, base, K4), 'FIX': lin(3, fix, K4),
+                                                     'FIX_overlap': lin(3.01, fix if overlap is None else overlap, K4),
+                                                     'F1': lin(3.02, 4.0, K4), 'ALL': lin(3, arm + d, K4)}
+                                                    for d in spread]
 rc, out = cli('replay', frozen, results(ten(2.75)), '--json', os.path.join(R.dir, 'rp.json'))
 rp = strict(open(os.path.join(R.dir, 'rp.json')).read()) if rc == 0 else {}
 a_ = rp.get('arms', {}).get('ALL', {})
@@ -457,13 +558,15 @@ check(rc == 0 and rp['verdict'] == '(b) not needed' and abs(rp['budget_fraction'
       f'{rp.get("budget_fraction")}: (b) not needed, rc {rc}')
 rc, out = cli('replay', frozen, results(ten(4.0)))
 check(rc == 0 and '(b) needed' in out and 'not needed' not in out, f'the combined arm at 4.0: (b) needed, rc {rc}')
-wide = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'ALL': lin(3, 2.91 + 3 * d, K4)} for d in spread]
+wide = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'FIX_overlap': lin(3.01, 5.2, K4),
+         'ALL': lin(3, 2.91 + 3 * d, K4)} for d in spread]
 rc, out = cli('replay', frozen, results(wide))
 check(rc == 2 and 'inconclusive' in out and 'spans the budget' in out, f'the interval across the budget: rc {rc} '
       f'{out.strip()}')
 # a fit that leaves out a size of K: FIX's at 7 3 us longer, its slope 5.65, within 15 % of 5.2, its difference 3.05
 # from 2.60 not
-odd = [{'BASE': lin(3, 2.6, K4), 'FIX': {**lin(3, 5.2, K4), 7: 3 + 5.2 * 7 + 3}, 'ALL': lin(3, 2.75, K4)}] * 10
+odd = [{'BASE': lin(3, 2.6, K4), 'FIX': {**lin(3, 5.2, K4), 7: 3 + 5.2 * 7 + 3}, 'FIX_overlap': lin(3.01, 5.2, K4),
+        'ALL': lin(3, 2.75, K4)}] * 10
 rc, out = cli('replay', frozen, results(odd), '--json', os.path.join(R.dir, 'odd.json'))
 od = strict(open(os.path.join(R.dir, 'odd.json')).read())
 check(rc == 1 and od['verdict'] == 'invalid' and abs(od['slope_us']['BASE'] - 2.6) < 1e-6 and
@@ -492,11 +595,12 @@ dd = strict(open(os.path.join(R.dir, 'd.json')).read()) if rc in (0, 2) else {}
 check(rc in (0, 2) and abs(dd['difference_us'] - 2.4) < 1e-6 and
       abs(dd['arms']['ALL']['recovered_fraction'] - 2.25 / 2.6) < 1e-6,
       f'FIX 5.0: recovered {dd.get("arms", {}).get("ALL", {}).get("recovered_fraction")}, (5.0 - 2.75) / 2.6, rc {rc}')
-# both steps off their anchors by 0.9, their difference still 2.6: invalid
-rc, out = cli('replay', frozen, results(ten(2.75, base=3.5, fix=6.1)))
-check(rc == 1 and 'invalid' in out, f'BASE 3.5 and FIX 6.1 against 2.6 and 5.2, the difference 2.6: rc {rc}')
-rc, out = cli('replay', frozen, results(ten(2.75, fix=6.0)))
-check(rc == 1 and 'invalid' in out, f'FIX\'s step 6.0 against the anchors\' 5.2: rc {rc}')
+# both steps off their anchors by 0.9, their difference still 2.6, FIX_overlap on its anchor: invalid
+rc, out = cli('replay', frozen, results(ten(2.75, base=3.5, fix=6.1, overlap=5.2)))
+check(rc == 1 and 'invalid' in out and 'the control' in out, f'BASE 3.5 and FIX 6.1 against 2.6 and 5.2, the '
+      f'difference 2.6: rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75, fix=6.0, overlap=5.2)))
+check(rc == 1 and 'invalid' in out and 'the control' in out, f'FIX\'s step 6.0 against the anchors\' 5.2: rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75)[:9]))
 check(rc == 3 and '9 pairs: M0 takes 10 or more' in out, f'9 pairs: refused, rc {rc}')
 uneven_ = ten(2.75)
@@ -505,6 +609,90 @@ rc, out = cli('replay', frozen, results(uneven_))
 check(rc == 3 and 'the same variants' in out, f'a pair without one arm: refused, rc {rc}')
 rc, out = cli('replay', frozen, results(ten(2.75), combined='F1+F2'))
 check(rc == 3 and 'the combined arm' in out, f'no combined arm: refused, rc {rc}')
+# two FIX series, each its own: FIX, disjoint from the arms, the control with BASE; FIX_overlap, overlapping them as the
+# arms do, what they recover from
+no_ov = [{v: d for v, d in p.items() if v != 'FIX_overlap'} for p in ten(2.75)]
+rc, out = cli('replay', frozen, results(no_ov))
+check(rc == 3 and 'FIX_overlap' in out, f'no overlapping FIX: refused, rc {rc} {out.strip()[-80:]}')
+rc, out = cli('replay', frozen, results(ten(2.75, overlap=6.1)), '--json', os.path.join(R.dir, 'ov61.json'))
+ov = strict(open(os.path.join(R.dir, 'ov61.json')).read()) if rc == 1 else {}
+check(rc == 1 and ov['verdict'] == 'invalid' and 'FIX_overlap' in ov['why'] and 'arms' not in ov and
+      abs(ov['overlap_shift_us'] - 0.9) < 1e-6, f'FIX_overlap at 6.1, the disjoint FIX at 5.2: invalid, rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75, overlap=4.9)), '--json', os.path.join(R.dir, 'ov49.json'))
+ov = strict(open(os.path.join(R.dir, 'ov49.json')).read()) if rc == 0 else {}
+check(rc == 0 and ov['verdict'] == '(b) needed' and abs(ov['overlap_shift_us'] + 0.3) < 1e-6 and
+      sorted(ov['arms']) == ['ALL', 'F1'] and
+      abs(ov['arms']['ALL']['recovered_fraction'] - 2.15 / 2.6) < 1e-6,
+      f'FIX_overlap at 4.9: the arm recovers (4.9 - 2.75) / 2.6 = 0.827 of the loss, (b) needed, rc {rc} '
+      f'{ov.get("arms", {}).get("ALL", {}).get("recovered_interval")}')
+for combined in ('FIX', 'FIX_overlap', 'BASE'):
+    rc, out = cli('replay', frozen, results(ten(2.75), combined=combined))
+    check(rc == 3 and 'the combined arm' in out, f'the combined arm named {combined}: refused, rc {rc}')
+
+
+# each size once, each whole; each pair its own block
+def add07(text):
+    """each FIX block's size 7 again as "07", unchanged by the 3 us that makes the replay invalid"""
+    r = json.loads(text)
+    for i, p in enumerate(r['pairs']):
+        v = 3 + 5.2 * 7 + 1e-6 * i
+        p['FIX']['07'] = {'n': 1000, 'sum_ns': round(v * 1e6), 'sq_ns2': -(-round(v * 1e6) ** 2 // 1000)}
+    return json.dumps(r)
+
+
+def edited(f):
+    def edit(text):
+        r = json.loads(text)
+        f(r)
+        return json.dumps(r)
+    return edit
+
+
+rc, out = cli('replay', frozen, results(odd, edit=add07))
+check(rc == 3 and '"07"' in out, f'size 7 again as "07" in each FIX block: refused, rc {rc} {out.strip()[-80:]}')
+rc, out = cli('replay', frozen, results(odd, edit=lambda t: add07(t).replace('"07"', '"7"')))
+check(rc == 3 and '"7" twice' in out, f'size 7 twice in each FIX block: refused, rc {rc} {out.strip()[-80:]}')
+for why, f, reason in (
+        ('a size without sq_ns2', lambda r: r['pairs'][0]['BASE']['1'].pop('sq_ns2'), 'n, sum_ns and sq_ns2'),
+        ('a size without sum_ns', lambda r: r['pairs'][3]['ALL']['5'].pop('sum_ns'), 'n, sum_ns and sq_ns2'),
+        ('a size with a field more', lambda r: r['pairs'][0]['FIX']['3'].update(x=1), 'n, sum_ns and sq_ns2'),
+        ('a size\'s n not whole', lambda r: r['pairs'][0]['FIX']['3'].update(n=1000.0), 'whole numbers'),
+        ('a size of no replay', lambda r: r['pairs'][0]['FIX']['3'].update(n=0, sum_ns=0, sq_ns2=0), 'whole numbers'),
+        ('a size\'s sq_ns2 below sum_ns squared over n', lambda r: r['pairs'][0]['FIX']['3'].update(sq_ns2=0), 'below'),
+        ('a pair twice among ten', lambda r: r['pairs'].__setitem__(9, r['pairs'][0]),
+         'ALL in pair 10 is ALL in pair 1 again'),
+        ('a pair not an object', lambda r: r['pairs'].__setitem__(9, []), 'pair 10')):
+    rc, out = cli('replay', frozen, results(ten(2.75), edit=edited(f)))
+    check(rc == 3 and reason in out, f'{why}: refused, rc {rc} {out.strip()[-90:]}')
+nan = lambda t: re.sub(r'"sq_ns2": \d+', '"sq_ns2": NaN', t, count=1)
+rc, out = cli('replay', frozen, results(ten(2.75), edit=nan))
+check(rc == 3 and 'NaN' in out, f'a size\'s sq_ns2 NaN: refused, rc {rc}')
+rc, out = cli('replay', frozen, results([ten(2.80)[0]] * 10, distinct=False))
+check(rc == 3 and 'ALL in pair 2 is ALL in pair 1 again' in out, f'one pair ten times: refused, rc {rc}')
+copied = [dict(p, FIX_overlap=p['FIX']) for p in ten(2.75)]
+rc, out = cli('replay', frozen, results(copied))
+check(rc == 3 and 'FIX_overlap in pair 1 is FIX in pair 1 again' in out, f'FIX copied as FIX_overlap: refused, rc {rc}')
+rc, out = cli('replay', frozen, results(ten(2.75)), '--json')
+check(rc == 3, f'--json without its file: refused, rc {rc}')
+
+# the t interval's width from the pairs' own count: 32 pairs, the combined arm at 2.53 and 3.09 in turn, its recovered
+# fraction 0.919 +- 2.0395 x 0.0193 (31 degrees of freedom, not 1.96): across the budget 0.8808
+T_REF = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+         2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+t95 = getattr(mg, 't95', lambda df: mg.T95[df] if df < len(mg.T95) else 1.96)     # the table's, before
+t_off = max(abs(t95(df) - t_) for df, t_ in enumerate(T_REF, 1))
+check(t_off < 6e-4 and abs(t95(31) - 2.039513) < 1e-6 and abs(t95(120) - 1.979930) < 1e-6 and
+      abs(t95(10 ** 6) - 1.959966) < 1e-5,
+      f'the two-sided 95 % t quantile: the table\'s df 1 to 30 within {t_off:.5f}, df 31 {t95(31):.6f}, 120 '
+      f'{t95(120):.6f}')
+large = [{'BASE': lin(3, 2.6, K4), 'FIX': lin(3, 5.2, K4), 'FIX_overlap': lin(3.01, 5.2, K4),
+          'ALL': lin(3, 2.53 if i % 2 == 0 else 3.09, K4)} for i in range(32)]
+rc, out = cli('replay', frozen, results(large), '--json', os.path.join(R.dir, 'lg.json'))
+lg = strict(open(os.path.join(R.dir, 'lg.json')).read()) if rc == 2 else {}
+iv = lg.get('arms', {}).get('ALL', {}).get('recovered_interval', [0, 0])
+check(rc == 2 and lg['verdict'] == 'inconclusive' and abs(iv[0] - 0.879782) < 2e-6 and abs(iv[1] - 0.958679) < 2e-6,
+      f'32 pairs: recovered {iv}, the budget {lg.get("budget_fraction")}: inconclusive, rc {rc}')
+
 fz2 = dict(fz, weights='by passes')
 json.dump(fz2, open(os.path.join(R.dir, 'k2.json'), 'w'))
 rc, out = cli('replay', os.path.join(R.dir, 'k2.json'), results(ten(2.75)))
@@ -512,6 +700,24 @@ check(rc == 3, f'a frozen K weighted by passes: refused, rc {rc}')
 rc, out = cli('freeze', R.pairs([[linear(10, 2.6, [1, 2])]] * 2, [[linear(10, 5.2, [1, 2])]] * 2),
               os.path.join(R.dir, 'k3.json'))
 check(rc == 2 and not os.path.exists(os.path.join(R.dir, 'k3.json')), f'K of 2 counts: not frozen, rc {rc}')
+
+# ---- whole runs from the logger itself, each given (milan-linux: make check-prof-log-run) ----------------------------
+for run_ in sys.argv[1:]:
+    lines_ = open(run_, encoding='utf-8').read().splitlines()
+    banks_at = [i for i, l in enumerate(lines_) if re.match(r'listener 10 s #\d+: \d+ passes', l)]
+    ends_at = [i for i, l in enumerate(lines_) if mg.END.fullmatch(l)]
+    whole_ = refusal('\n'.join(lines_) + '\n')
+    check(whole_ == '' and len(banks_at) >= 2 and len(ends_at) == 1,
+          f'{run_}, a run as the logger wrote it: read whole, {len(banks_at)} banks: {whole_}')
+    last = banks_at[-1] if banks_at else -1
+    for why, kept, reason in (('without its end line', [l for i, l in enumerate(lines_) if i not in ends_at],
+                               '0 end lines'),
+                              ('without its last bank', [l for i, l in enumerate(lines_) if i != last],
+                               'the end line names #'),
+                              ('cut short in its last bank', lines_[:last] + [lines_[last][:100]] if banks_at else [],
+                               'does not parse (cut short?)')):
+        got = refusal('\n'.join(kept) + '\n')
+        check(reason in got, f'{run_} {why}: refused, {got}')
 
 subprocess.run(['rm', '-rf', R.dir])
 print(f'test-margin-gate: {"OK" if failures == 0 else f"{failures} FAILED"}')
