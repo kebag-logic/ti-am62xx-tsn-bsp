@@ -23,7 +23,7 @@ This page tells you what the tag fixes, what your build host still supplies, and
 | Kernel | [`linux.pin`](../../linux.pin): the `v7.3` tag that the `fetch` phase clones into an empty `linux/`, and its commit, the `linux` gitlink's too. `make release` refuses any other; the build scripts do too, unless `KVER` names another tag | [`linux.pin`](../../linux.pin), [`KVER`](../../build-tdm8-uac2-pb2.sh#L73), [the check](../../scripts/lib/board-build.sh) |
 | Every build date | `SOURCE_DATE_EPOCH` = the release commit's committer date, from `tools/version.py epoch`; the kernel's version string gives it in UTC | [`version.py`](../../tools/version.py), [`build-date.sh`](../../res/build-date.sh), [`external.mk`](../../br2-external/external.mk#L61) |
 | Build ID | `VERSION` + the commit's 12-digit SHA | [`version.py`](../../tools/version.py#L44) |
-| Card loaders | `tiboot3.bin`, `tispl.bin` and `u-boot.img` by sha256 only: they are built outside this tree | [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256) |
+| Card loaders | `tiboot3.bin`, `tispl.bin` and `u-boot.img` of each board, by sha256 only: they are built outside the release clone | [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256), [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) |
 
 ## What makes the bytes repeat
 
@@ -100,17 +100,27 @@ The upload is `images/upload-X.Y.Z/`: [what may be published](../integrator/imag
 
 `LOADER_DIR` holds the release's `tiboot3.bin`, `tispl.bin` and `u-boot.img`. They are built outside this tree and pinned by hash only.
 
+Take them from the boot partition of a released PocketBeagle 2 card, `sdcard-X.Y.Z.img.xz`, then check them as below.
+
+The list is unchanged since 4.0.1, and `bootdir` puts only its files on that partition.
+
 `bootdir` copies them only if they match [`pb2-loaders.sha256`](../../res/sdcard/pb2-loaders.sha256). It adds `boot.scr`, made from the tree.
 
 [`build.sh`](../../build.sh) `PB2` does not rebuild those loaders. It builds TF-A at the `v2.16.0` that [`fetch.sh`](../../fetch.sh) pins, without `EARLY_CONSOLE`; the pinned loaders predate both. `bootdir` refuses what it builds.
 
 Two builds of one commit give the same three loaders, for `PB2` and for `SK`, in any directory.
 
-`SK_LOADER_DIR` holds the SK's three, which [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) pins. `./build-tdm8-uac2-sk.sh loaders SK_LOADER_DIR` builds them, at the commits of [`loaders.pin`](../../res/uboot/loaders.pin).
+`SK_LOADER_DIR` holds the SK's three, which [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) pins. Build them in a clone of their own, never the release clone, which must stay clean:
+
+1. `./fetch.sh`, which puts the loader trees at the commits of [`loaders.pin`](../../res/uboot/loaders.pin);
+2. `SK_AB_ENV=on ./build.sh SK`, which builds them;
+3. `./build-tdm8-uac2-sk.sh loaders SK_LOADER_DIR`, which copies them into that new folder under their card names, then prints their sha256.
+
+Then check the folder as below. A different sha256 means another source or toolchain: `make release` refuses it.
 
 `make release` checks both folders against their lists before it builds anything. A missing or different file stops it.
 
-The receipt records each loader's sha256 under `inputs.loaders`. To check a folder yourself, from the BSP checkout:
+The receipt records each loader's sha256 under `inputs.loaders`, as `pb2/NAME` or `sk/NAME`. To check a folder yourself, from the BSP checkout:
 
 ```sh
 (cd LOADER_DIR && sha256sum --check --strict "$OLDPWD/res/sdcard/pb2-loaders.sha256")

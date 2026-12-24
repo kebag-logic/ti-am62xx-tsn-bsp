@@ -46,7 +46,9 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 
 Every name is checked, in any case. Files of 256 kB or more are searched for build strings, so a renamed binary is found.
 
-A container's raw bytes are searched too. That covers data before, between or after its members.
+A container's raw bytes are searched too, from 256 kB. That covers data before, between or after its members.
+
+Bytes of a zip that no member, directory or end record covers are searched that way only.
 
 **Fail closed.** Each of these is a finding, with its path:
 
@@ -55,6 +57,7 @@ A container's raw bytes are searched too. That covers data before, between or af
 - data after a compressed stream that is neither another stream nor xz padding;
 - a format whose signature the check knows but does not read: lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition;
 - an lzma stream with settings the reader cannot decode, or a dictionary over 1.6 GiB;
+- a sparse tar member whose map goes past the member's size;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
 
 A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
@@ -65,13 +68,25 @@ The bounds are counted while reading: each name as its listing arrives, before a
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
-**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
+**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list, or a link anywhere in `images/`, stops it.
 
-**The upload.** `make publication`, last in `make release`, stages `images/upload-VERSION/` with [`publication.py`](../../tools/publication.py). It holds the bundle and both cards' `.xz`, each with its `.sha256`, and the receipt.
+**The upload.** `make publication`, last in `make release`, stages `images/upload-VERSION/` with [`publication.py`](../../tools/publication.py). It holds the bundle and both cards' `.xz`, each with its `.sha256`, and the published receipt.
 
-`check_image_files.py shipped RECEIPT DIR` then reads that folder whole. It fails on a missing, extra, renamed or changed file, a link, or an asset the receipt never checked.
+```text
+ images/receipt-VERSION.json (build receipt, stays on the build host)
+   |-- dashboard_check.checked: each asset's sha256 ----> the assets, their .sha256
+   '-- public_receipt.py: allowlist, types, sha256s, check_privacy.py ----> upload's receipt-VERSION.json
+```
 
-A folder that fails is removed. Upload that folder as it is, and nothing else.
+The build receipt names the host's folders, so it never ships. The published receipt holds only the facts [`public_receipt.py`](../../tools/public_receipt.py) lists, the same bytes each time.
+
+Every digest must be a sha256, and the published text must pass [`check_privacy.py`](../../tools/check_privacy.py). Otherwise nothing is staged.
+
+`check_image_files.py shipped RECEIPT DIR` then reads that folder whole. `RECEIPT` is the build receipt: the check derives the published one again and compares.
+
+It fails on a missing, extra, renamed or changed file, a link, an asset the receipt never checked, or a receipt it cannot publish.
+
+A folder that fails, for any reason, is removed. Upload that folder as it is, and nothing else.
 
 **To modify it.** Edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name can match a real file: run `final` on a built bundle and card first.
 
@@ -81,7 +96,9 @@ Until the reader exists, list the signature as not read: the check then fails on
 
 A new producer must end with `final-check.sh` on what it writes. [`test_check_image_files.py`](../../tools/test_check_image_files.py) holds each producer to that order.
 
-A new release asset needs its published name and its path under `images/` in `PUBLICATION`, and a producer that checks it before the receipt.
+A new release asset needs its published name and its path under `images/` in `PUBLICATION` (`public_receipt.py`), and a producer that checks it before the receipt.
+
+A new fact in the published receipt needs its line in `facts`, with its type checked. Every download then carries it: make sure it names nothing of the build host.
 
 Add it to the download table in [Start here](../start-here.md) too.
 
