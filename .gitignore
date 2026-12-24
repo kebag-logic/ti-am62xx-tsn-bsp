@@ -48,3 +48,7 @@ __pycache__/
 
 # make bundle, sd and sd-sk write here (Makefile IMAGES)
 /images/
+
+# the USB host's telemetry launcher, built from host/telemetry/launcher
+/host/telemetry/milan-telemetry
+/host/telemetry/milan-telemetry.exe

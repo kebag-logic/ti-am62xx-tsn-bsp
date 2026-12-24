@@ -424,13 +424,15 @@ class CommandLine(unittest.TestCase):
         self.root = Path(self.temp.name)
         (self.root / "docs" / "nested").mkdir(parents=True)
         (self.root / "other").mkdir()
+        (self.root / "host" / "kit").mkdir(parents=True)
+        (self.root / "host" / "kit" / "README.md").write_text("# Kit\n")
         (self.root / "README.md").write_text("# Root\n\n[Guide](docs/nested/guide.md)\n")
         (self.root / "docs" / "nested" / "guide.md").write_text("# Guide\n")
         (self.root / "other" / "notes.md").write_text("[x](absent.md) " + "word " * 40 + "\n")
 
     def test_documents_scope(self):
         found = [path.relative_to(self.root).as_posix() for path in documents(self.root)]
-        self.assertEqual(found, ["README.md", "docs/nested/guide.md"])
+        self.assertEqual(found, ["README.md", "docs/nested/guide.md", "host/kit/README.md"])
 
     def test_exit_status(self):
         for module in (check_doc_links, check_doc_style):
