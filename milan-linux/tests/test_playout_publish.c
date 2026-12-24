@@ -11,11 +11,11 @@
 //   T3 a repeat of committed frames.
 //   T4 far: a write a ring ahead while the take is paused at its read of the
 //      slot it would reuse.
-//   T5 the same write once the take is done: only the take's release of done
-//      orders its read of the slot before the write's store.
-//   T6 the same for a span: a span on time, the take of its frames, and a span
-//      a ring past them.
 //   S  a write paused before its load of `after` across a skip of its frames.
+//   T5 a write on time, the take of its frames, and a write a ring past them:
+//      only the take's release of done orders its read of the slots before
+//      the second write's stores.
+//   T6 the same for a span.
 //
 // `test_playout_publish control`: the take loads each commit relaxed, so its
 // copy is ordered after no write. ThreadSanitizer must report it: the harness
@@ -288,18 +288,6 @@ int main(int argc, char **argv)
 	take_wait();
 	step("T4 a write a ring ahead while the take reads the slot", w == 6 && far == 0, far);
 
-	write_start(2, N0 + 40 + RING);
-	w = write_wait();
-	step("T5 a write a ring past frames the take finished, ordered by done alone", w == 6, w);
-
-	write_start(-1, N0 + 50);
-	w = write_wait();
-	take_start(N0 + 56, false);
-	take_wait();
-	write_start(-1, N0 + 50 + RING);
-	far = write_wait();
-	step("T6 a span a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
-
 	SET(arm_after, 1);
 	write_start(3, N0 + 60);
 	wait_parked(AT_AFTER);
@@ -308,6 +296,22 @@ int main(int argc, char **argv)
 	resume();
 	w = write_wait();
 	step("S a write paused before `after` across a skip of its frames", w == 0, w);
+
+	write_start(2, N0 + 80);
+	w = write_wait();
+	take_start(N0 + 86, false);
+	take_wait();
+	write_start(2, N0 + 80 + RING);
+	far = write_wait();
+	step("T5 a write a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
+
+	write_start(-1, N0 + 90);
+	w = write_wait();
+	take_start(N0 + 96, false);
+	take_wait();
+	write_start(-1, N0 + 90 + RING);
+	far = write_wait();
+	step("T6 a span a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
 
 	SET(w_cmd, -1);
 	SET(t_cmd, -1);
