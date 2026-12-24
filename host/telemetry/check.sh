@@ -28,12 +28,16 @@ cd "$(dirname "$0")/launcher"
 # The pinned tools run by path in an environment of their own, so no Go
 # setting of the caller's (GOROOT, GOTOOLCHAIN, GOFLAGS, CGO_*, or one saved by
 # go env -w) takes part: PATH stays for the C compiler that cgo runs.
+# The one dependency, x/crypto's bcrypt, is in vendor/: -mod=vendor builds
+# from it and checks it against go.mod, and GOPROXY=off keeps the network out.
 pinned() {
 	env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" GOROOT="$root" GOTOOLCHAIN=local GOENV=off \
-		GOFLAGS=-mod=readonly GOCACHE="$W/cache" GOPATH="$W/path" "$@"
+		GOFLAGS=-mod=vendor GOPROXY=off GOCACHE="$W/cache" GOPATH="$W/path" "$@"
 }
 
-unformatted=$(pinned "$root/bin/gofmt" -l .)
+# vendor/ is x/crypto's code as published: only the launcher's own is checked
+# (the launcher's file names hold no spaces)
+unformatted=$(pinned "$root/bin/gofmt" -l $(find . -path ./vendor -prune -o -name '*.go' -print))
 if [ -n "$unformatted" ]; then
 	echo "telemetry launcher: not gofmt-formatted: $unformatted" >&2
 	exit 1
