@@ -242,7 +242,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
 | `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
-| `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do. A refusal at the next scan, or after any answer, gives the diagnostics hint |
+| `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do. Each new adapter gets this once. A refusal at the next scan on the same adapter, or after any answer, gives the diagnostics hint |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
 | `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |
@@ -276,13 +276,20 @@ Review the diff of `vendor/`: it must hold only `bcrypt`, `blowfish`, `LICENSE` 
 
 Impact: `check.sh` builds from `vendor/` with `-mod=vendor` and no network. A `vendor/modules.txt` that does not match `go.mod` fails it.
 
-That check reads only the module list, not the code: an edited file in `vendor/` passes it. So whoever reviews a change of `vendor/` regenerates it online and compares:
+That check reads only the module list, not the code: an edited file in `vendor/` passes it.
+
+So whoever reviews a change of `vendor/` regenerates it online, beside the committed one, from a clean checkout, and compares:
 
 ```sh
-go mod download && go mod verify && go mod vendor && git diff --exit-code -- vendor
+fresh=$(mktemp -d)
+go mod download && go mod verify && go mod vendor -o "$fresh/vendor" && diff -ru vendor "$fresh/vendor"
 ```
 
-`go mod verify` checks the downloaded module against `go.sum`. The diff, `vendor/modules.txt` included, must be empty.
+`go mod download` checks each module it fetches against `go.sum`, and Go's checksum database. `go mod verify` then checks that the module cache still holds what was downloaded.
+
+`diff -ru` must print nothing. It compares every file both ways, `vendor/modules.txt` included, so it shows an edited file, an added one and a removed one.
+
+A regeneration in place with `git diff` would miss a removed file: it comes back untracked, and `git diff` does not show it.
 
 Run the launcher's checks after any change:
 
@@ -301,14 +308,14 @@ host/telemetry/test-netns.sh /tmp/tm ~/.local/share/milan-telemetry
 
 It writes only in a temporary folder. It checks, in order:
 
-- its own checks: canned answers of Prometheus, and the freshness query on a fixed clock in the pinned `promtool`;
+- its own checks: canned answers of Prometheus, a cut answer refused, and the freshness query `fresh_up` sends, on a fixed clock in the pinned `promtool`;
 - the token hint, and a token file others may read refused;
 - a late start, the relay's refusals, Prometheus's password, a scrape through Grafana;
 - the exporter stopped: `up` 0 and its series gone;
 - replugs, each with a scrape newer than a cutoff taken to the nanosecond;
 - a settings address, and Grafana at the new start's password;
 - an exporter of before 4.1.0: alias `board-1`, then its model's alias;
-- the stop, and no password in a `curl`'s or an `nsenter`'s arguments, nor in a log.
+- the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included.
 
 Impact to check before merging:
 
