@@ -7,6 +7,10 @@
 # give LDAR, which is why this builds for +rcpc. Built without inlining, so that
 # each step of the gate is its own function. The writers and the gate have no
 # exclusive pair and no read-modify-write, and playout_main no exclusive pair.
+# A commit (#151) is its frame's release after its outputs, the take acquires
+# each commit, and skip() stores next and then done, with no fence or loop.
+# The writers acquire next and done before they copy, and the take releases
+# done after each copy: besides each claim's STLR and fence, STLRs remain.
 # Skipped where there is no aarch64-linux-gnu-gcc.
 # Usage: tests/playout-asm.sh <output directory>   (from milan-linux/)
 set -eu
@@ -21,9 +25,10 @@ mkdir -p "$out"
 "$cc" -std=gnu11 -O2 -march=armv8.3-a+rcpc -fno-inline -Isrc -Iconfig -c src/playout.c -o "$out/playout-rcpc.o"
 "$od" -d --no-show-raw-insn "$out/playout-rcpc.o" >"$out/playout-rcpc.dis"
 
-# A function's ordered and atomic instructions, in program order
+# A function's ordered and atomic instructions, in program order (its body,
+# or the compiler's one clone of it, such as commit.isra.0)
 ops() {
-	awk -v f="<$1>:" '$2 == f { on = 1; next } /^[0-9a-f]+ </ { on = 0 }
+	awk -v n="$1" '$2 == "<" n ">:" || $2 ~ "^<" n "\\.[a-z]+\\.[0-9]+>:$" { on = 1; next } /^[0-9a-f]+ </ { on = 0 }
 		on && $2 ~ /^(ldar|ldapr|stlr|ld[a]?xr|st[l]?xr|cas|swp|ldadd|ldclr|ldset|dmb)/ { printf "%s ", $2 }' \
 		"$out/playout-rcpc.dis"
 }
@@ -45,7 +50,21 @@ want leave '^stlr $' "busy = 0, a release"
 want gate_quiet '^ldar $' "the quiet load as LDAR"
 want gate_close '^stlr $' "the close, a store"
 want gate_open '^stlr $' "the open, a store"
-for fn in span routed playout_write_span playout_write_record; do
+want commit '^stlr $' "the frame, a release after its outputs"
+want take_frame '^(ldar|ldapr) $' "each commit acquired"
+want skip '^stlr stlr $' "next, then done, two stores"
+want span '^(ldar|ldapr) (ldar|ldapr) ' "next and done acquired before the copy"
+want routed '^(ldar|ldapr) (ldar|ldapr) ' "next and done acquired before the copy"
+got=$(ops take)
+stlr=$(grep -o 'stlr' <<<"$got" | wc -l)
+dmb=$(grep -o 'dmb' <<<"$got" | wc -l)
+if [ "$stlr" -gt "$dmb" ] && [[ "$got" =~ ^stlr\ dmb\  ]]; then
+	echo "[PASS] take: each claim an STLR and a fence, and done an STLR after the copy ($got)"
+else
+	echo "[FAIL] take: each claim an STLR and a fence, and done an STLR after the copy; found: ${got:-nothing}"
+	fails=$((fails + 1))
+fi
+for fn in span routed record eligible committed playout_write_span playout_write_record playout_write_row take; do
 	want "$fn" '^((ldar|ldapr|stlr|dmb)[a-z]* )*$' "no exclusive pair and no read-modify-write"
 done
 want playout_main '^(((ldar|ldapr|stlr|dmb|cas|swp|ldadd|ldclr|ldset)[a-z]*) )*$' "no exclusive pair"

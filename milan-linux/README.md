@@ -346,6 +346,10 @@ A displacement exceeding one frame causes fresh placement, counted as STREAM_INT
 
 PDUs lost on the way leave their frames silent and the stream on the clock.
 
+Each frame is played whole or silent. An input commits each frame it writes after its samples, and the playout thread copies only the outputs a committed write stored. A write held between two samples leaves its frame silent, never half played.
+
+The first write of a frame wins. A later PDU's frames already written on the same outputs, by its own input or another, are not written and count as late; its frames past them are written. A stream placed back within frames it wrote ahead, after a media clock restart for example, is silent on each output until it passes the last frame written there, at most a ring past what the playout has copied.
+
 One playout thread writes the ring to the gadget's playback PCM, and its servo steers the gadget's IN rate.
 
 The rest of this section describes that servo, which the single-stream listener used to run.
