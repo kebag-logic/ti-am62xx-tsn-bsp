@@ -1,0 +1,91 @@
+# Media path
+
+**Level: Developer**
+
+The media path carries the audio: from USB to the network as a *talker*, and from the network to USB as a *listener*. On the board it is one program, `milan-mediad`.
+
+The full design is in the [milan-linux README: the talker](../../milan-linux/README.md#the-talker-usb-to-milan-10-11) and [the listener](../../milan-linux/README.md#the-listener-milan-to-usb-12).
+
+## How it works
+
+```mermaid
+flowchart LR
+    Host[USB host playback] --> Gadget[UAC2 gadget]
+    Gadget --> Talker[Talker: one PDU per stream per slot]
+    Clock[Media clock] --> Talker
+    Talker --> Eth[eth0]
+    Eth --> Listener[Listener]
+    Listener --> Playout[Playout ring]
+    Clock --> Playout
+    Playout --> Capture[USB host capture]
+    Talker --> Servo[Servo: USB feedback]
+    Servo --> Host
+```
+
+*Both directions run on one media clock. The servo keeps the USB host at its pace.*
+
+The *media clock* is the board's timeline of 48 kHz frames, on gPTP time. Every six frames is a *slot*: 125 µs.
+
+At each slot the talker reads six frames of each USB channel.
+
+Each running output stream sends one AAF packet with its run of channels, stamped with the slot's time plus the *presentation time offset* (PTO).
+
+Every 96th frame it also sends one CRF packet, the clock reference stream.
+
+The default layout is four AAF streams of eight channels each way, with the CRF stream after them, index 4.
+
+The USB host's clock is not the media clock.
+
+A *servo* watches the talker's buffer level and steers the host's rate through the gadget's feedback. No sample is resampled, dropped or repeated.
+
+The listener writes each packet's frames into the *playout*, one ring of the USB capture channels. Each frame lands at the media clock frame its presentation time names.
+
+A packet more than one frame from where the stream should continue places the stream again. That counts as `STREAM_INTERRUPTED`.
+
+The maps decide which USB channel goes in which stream channel ([Channel routing](../medium/routing.md)). The talker reads them every 10 ms and takes a new map from the next slot.
+
+## The clock source
+
+| Clock source | The media clock follows |
+|---|---|
+| 0, internal | gPTP time itself: frame *f* at *f* × 1e9 / 48 000 ns |
+| 1, the CRF input | the timestamps of the clock reference stream it receives |
+| 2 + *k*, AAF input *k* | the timestamps of that input's talker |
+
+When the source's input is lost, the timeline holds at the last period, unlocked.
+
+A new source, or a new run of the input, restarts the media clock: each stream marks it with the `mr` bit.
+
+`milan-dp` reports the state as `clock_source`, `clock_locked`, `clock_rate_ppb` and `clock_restarts` ([Live numbers](../manager/live-numbers.md)).
+
+## How to change it
+
+| Setting | Default | What it is |
+|---|---|---|
+| `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
+| `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
+| `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
+
+These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
+
+[Latency](../medium/latency.md) changes the USB side's buffer depth, the Medium way. A code change is in [`milan-linux/src`](../../milan-linux/src): `talker.c`, `listener.c`, `playout.c`, `servo.c` and `media_clock.h`.
+
+## Impact
+
+**What can break.** Silence, from a stream that never starts or a wrong map.
+
+Late packets, from a PTO or level too small for the network. Drift or clicks, from a servo or clock change.
+
+**What to retest.** On the host, the loop and the clock change:
+
+```sh
+make sim
+milan-linux/tests/run-netns-clock.sh milan-linux/build
+make -C milan-linux check
+```
+
+`make sim` checks a 32-channel ramp bit for bit. The [media tests](../testing/media.md) say which target covers which part.
+
+On a board: [First sound](../entry/first-sound.md), then compare `milan-dp` before and after under the same load. Listen too: a host test cannot show real-time timing on a board.
+
+**How to undo.** Revert the setting in `local.env` and reboot, or revert the code and redeploy the [three programs](build-one-piece.md#example-2-daemon-code).
