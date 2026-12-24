@@ -896,6 +896,12 @@ $(O)/test_playout_stress: tests/test_playout_stress.c src/playout.c src/media_cl
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stress.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# A frame whole or silent (#151): the take at exact points inside a write, and
+# a write inside the take, on one thread
+$(O)/test_playout_torn: tests/test_playout_torn.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_torn.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # The gate under ThreadSanitizer, ordered by nothing else; its positive control
 # must be reported (exit 66)
 $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -903,8 +909,11 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
+.PHONY: check-playout-torn
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
+check-playout-torn: $(O)/test_playout_torn
+	$(O)/test_playout_torn
 check-playout-gate: $(O)/test_playout_gate
 	$(O)/test_playout_gate
 check-playout-stress: $(O)/test_playout_stress
@@ -942,6 +951,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
+check: check-playout-torn
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
