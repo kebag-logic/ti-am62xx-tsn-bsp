@@ -114,6 +114,7 @@ TELEMETRY_PIDS=8
 TELEMETRY_COMMS='milan-telemetry telemetry-super sleep'
 TELEMETRY_SUPERVISOR=telemetry-super
 TELEMETRY_USER=telemetry
+PASSWD=${AVB_PASSWD:-/etc/passwd}
 RMDIR=${AVB_RMDIR:-rmdir}
 KILL=${AVB_KILL:-kill}
 # never moved out of the root cgroup, by comm (shell patterns)
@@ -141,6 +142,14 @@ ppid_of() { # <pid>
 	{ while read -r k v; do
 		[ "$k" = PPid: ] && { echo "$v"; return 0; }
 	done < "$PROC/$1/status"; } 2>/dev/null
+}
+
+uid_of() { # <pid>: its real user ID
+	sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$PROC/$1/status" 2>/dev/null
+}
+
+user_uid() { # <user name>
+	awk -F: -v u="$1" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null
 }
 
 cpus_of() { # <pid>
@@ -455,11 +464,30 @@ telemetry_exec() {
 	exec "$@"
 }
 
+# within check's walk: a task of the telemetry group, or the exporter
+# anywhere. It must be one of the group's own, in it, on its CPU, as its
+# user; a Milan daemon there, or the exporter outside it, fails.
+telemetry_member() { # <pid> <comm> <group>
+	case " $TELEMETRY_COMMS " in
+	*" $2 "*) ;;
+	*) bad "$1 $2 in /telemetry: only the exporter and its supervisor belong there"; return ;;
+	esac
+	if [ "$3" != /telemetry ]; then
+		bad "$1 $2 in $3, not the telemetry group"
+	elif [ "$(cpus_of "$1")" != "$TELEMETRY_CPUS" ]; then
+		bad "$1 $2 may run on CPU $(cpus_of "$1"), not $TELEMETRY_CPUS"
+	elif [ "$(uid_of "$1")" != "$(user_uid "$TELEMETRY_USER")" ]; then
+		bad "$1 $2 runs as uid $(uid_of "$1"), not $TELEMETRY_USER's"
+	else
+		telemetry_tasks=$((telemetry_tasks + 1))
+	fi
+}
+
 # within check: the telemetry group, when the exporter runs (DIAG on)
 check_telemetry() {
 	t=$CG/telemetry
 	if [ ! -d "$t" ]; then
-		echo "  info  no telemetry group: the exporter is off"
+		echo "  info  no telemetry group (DIAG off): no exporter may run"
 		return
 	fi
 	got="$(cat "$t/cpuset.cpus.effective" "$t/cpu.weight" "$t/memory.high" "$t/memory.max" "$t/pids.max" 2>/dev/null | tr '\n' ' ')"
@@ -520,9 +548,14 @@ check() {
 	logins=0
 	strays=0
 	kept_ok=0
+	telemetry_tasks=0
 	workers=0
 	worker_cpus=
 	while read -r kind p _ _ g c; do
+		if [ "$g" = /telemetry ] || [ "$c" = milan-telemetry ]; then
+			telemetry_member "$p" "$c" "$g"
+			continue
+		fi
 		if [ "$kind" = login ]; then
 			cpus=$(cpus_of "$p")
 			# listed, then gone before its CPUs were read: it exited (from a
@@ -546,9 +579,7 @@ check() {
 				strays=$((strays + 1))
 			fi
 		fi
-		# the telemetry exporter (milan-telemetryd) matches milan-*, and
-		# belongs in its own group
-		if kept "$c" && [ "$g" != /telemetry ]; then
+		if kept "$c"; then
 			if [ "$g" = / ]; then
 				kept_ok=$((kept_ok + 1))
 			else
@@ -565,7 +596,8 @@ check() {
 		strays=$((strays + 1))
 	fi
 	[ "$strays" -eq 0 ] && ok "$logins processes of logins, all in sessions on CPU $SESSION_CPUS but $workers bulk workers on CPU ${bulk_cpus:-none}"
-	echo "  info  this shell: $(group_of "$SELF"), CPU $(cpus_of "$SELF"); $kept_ok Milan daemons in the root cgroup"
+	echo "  info  this shell: $(group_of "$SELF"), CPU $(cpus_of "$SELF"); $kept_ok Milan daemons in the root cgroup," \
+	     "$telemetry_tasks telemetry tasks in theirs"
 	[ "$fails" -eq 0 ]
 }
 
