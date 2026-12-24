@@ -54,10 +54,25 @@
 // Neither side waits for the other: the writer looks once a tick, and a write
 // adds two atomic loads and two stores (playout.c, enter).
 //
-// Contracts: one playout's writes (playout_write_span and playout_write_record
-// alike) come from one thread at a time, each call returning before the next
-// starts (the listener; the jack is a playout of its own). playout_want is
-// called from one thread. Every writer has stopped before playout_stop.
+// A frame is played whole or silent, never in part (#151). Each input writes
+// its own row of commit records, one a ring slot: a frame's cells, then the
+// outputs it stored, then the frame's number, a release that the writer's
+// acquire of it orders the copy after. The writer copies, of each frame, the
+// outputs of each row that committed that very frame, and writes no cell: a
+// write held between two stores, or not yet committed, is silence. A frame is
+// committed at most once on a row and on an output in a generation (the first
+// commit wins; a later write of it is trimmed before any store, counted late),
+// and a slot is written again only for a frame at least a ring past the end of
+// what the writer has finished copying (done): a write further ahead counts
+// as past the ring. A stream placed back within what it wrote ahead (a media
+// clock restart, a step back) is silent until it passes it again: at most what
+// it may write ahead, ahead_ns.
+//
+// Contracts: one playout's writes (playout_write_span, playout_write_record and
+// playout_write_row alike) come from one thread at a time, each call returning
+// before the next starts (the listener; the jack is a playout of its own).
+// playout_want is called from one thread. Every writer has stopped before
+// playout_stop.
 
 #ifndef MILAN_PLAYOUT_H
 #define MILAN_PLAYOUT_H
@@ -81,6 +96,10 @@
 // played. -J sets more (playout_cfg.guard_frames)
 #define PLAYOUT_GUARD 1u
 #define PLAYOUT_GUARD_MIN 1u
+// rows of commit records: one an input (its path, or for the jack its index),
+// and one for playout_write_span and playout_write_routed
+#define PLAYOUT_ROWS (MILAN_MEDIA_MAX_AAF + 1u)
+#define PLAYOUT_ROW_UNTAGGED MILAN_MEDIA_MAX_AAF
 
 struct playout_cfg {
 	unsigned channels;              // the gadget's playback channels
@@ -157,6 +176,15 @@ struct playout_live {
 };
 
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "the playout's gate is a lock-free 64-bit atomic");
+_Static_assert(PLAYOUT_MAX_CHANNELS <= 64, "a commit's outputs are one 64-bit word");
+
+// One input's write of one frame into one ring slot: the outputs it stored,
+// then the frame, a release (INT64_MIN: none). Written by the input's thread
+// only, and reset by the writer's placement with the gate quiet.
+struct playout_commit {
+	atomic_llong tag;
+	uint64_t mask;
+};
 
 struct playout {
 	struct playout_cfg cfg;
@@ -176,6 +204,7 @@ struct playout {
 	atomic_ullong latency_n;        // and the measurements so far (one a placement)
 	int32_t *ring;                  // ring frames x channels
 	unsigned ring_frames;           // a power of two: ahead_ns and the queue, and room
+	struct playout_commit *commits; // PLAYOUT_ROWS x ring_frames
 					// Diagnostic frame tags only: never consulted to decide audio output.
 	atomic_llong *diag_tags;
 	atomic_llong diag_first[MILAN_MEDIA_MAX_AAF];
@@ -187,10 +216,23 @@ struct playout {
 	// while a write that found the gate open is in progress.
 	_Alignas(64) atomic_ullong gate;
 	_Alignas(64) atomic_uint busy;
+	// the end of the frames the writer has finished copying (a release, by
+	// the writer thread only): a slot is written again only a ring past it
+	_Alignas(64) atomic_llong done;
+	// the input's thread's own (the contract above): of the generation wl_gen,
+	// the last frame committed on each row and on each output
+	_Alignas(64) uint64_t wl_gen;
+	int64_t wl_row[PLAYOUT_ROWS];
+	int64_t wl_out[PLAYOUT_MAX_CHANNELS];
 };
 
 int playout_start(struct playout *p, const struct playout_cfg *cfg);
 void playout_stop(struct playout *p);
+// The ring and its records for p->ring_frames frames of p->cfg.channels, and
+// the diagnostic tags with media_diagnostics: 0 or ENOMEM (playout_start; a
+// test's playout). playout_free releases them.
+int playout_alloc(struct playout *p);
+void playout_free(struct playout *p);
 void playout_report(const struct playout *p, struct milan_media_playout *out);
 
 // Hand `snk` to a playout started with none, from any one thread but its
@@ -214,8 +256,8 @@ void playout_drained(struct playout *p, int64_t t);
 
 // Write `frames` frames from frame f on: of each frame of `stride` samples,
 // the first n into channels off..off+n-1. Returns the frames written: those the writer has taken, or
-// will take within PLAYOUT_GUARD frames, are not, nor any past the ring
-// (ahead_ns and more); -1
+// will take within PLAYOUT_GUARD frames, are not, nor any committed already on
+// the row or on one of its outputs, nor any past the ring (ahead_ns and more); -1
 // while the writer is not placed, or when it closed or placed again during
 // the call (nothing written). At most ring_frames frames a call.
 long playout_write(struct playout *p, int64_t f, unsigned off, unsigned n, unsigned stride, const int32_t *samples,
@@ -235,12 +277,17 @@ struct playout_route {
 // stay silent.
 long playout_write_routed(struct playout *p, int64_t f, const struct playout_route *routes, unsigned n_routes,
 			  unsigned n, const int32_t *samples, unsigned frames);
+// The same, on input `row`'s own row of records (< MILAN_MEDIA_MAX_AAF), with
+// no diagnostics: the jack's, each input on its row, as for the USB host
+long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct playout_route *routes,
+		       unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames);
 
 void playout_diag_bind(struct playout *p, unsigned path);
 struct pf_set;
-// The listener, the prefetch (loop_prefetch.h): the ring's rows of frames [f, f + frames), which its next writes
-// fill, and the writer's position it reads. Nothing while the writer is not placed (not running).
-void playout_lines(const struct playout *p, int64_t f, unsigned frames, struct pf_set *s);
+// The listener, the prefetch (loop_prefetch.h): the ring's rows of frames [f, f + frames) and input row's
+// records of them, which its next writes fill, and the writer's position and done, which it reads. Nothing
+// while the writer is not placed (not running).
+void playout_lines(const struct playout *p, unsigned row, int64_t f, unsigned frames, struct pf_set *s);
 long playout_write_path(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
 			unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames);
 long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,

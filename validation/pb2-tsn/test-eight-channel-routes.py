@@ -20,7 +20,8 @@ post=r'''
 int main(void){
     int32_t usb[6*32], samples[6*8], dst[32*32], want[32*32];
     for(unsigned i=0;i<6*32;i++) usb[i]=(int32_t)0xabc00000+i;
-    struct playout p={0}; p.cfg.channels=32;p.ring_frames=32;p.ring=dst;p.running=true;p.gate=1;
+    static struct playout_commit commits[32*PLAYOUT_ROWS];
+    struct playout p={0}; p.cfg.channels=32;p.ring_frames=32;p.ring=dst;p.commits=commits;p.running=true;p.gate=1;
     for(unsigned channels=1;channels<=8;channels++) for(unsigned mode=0;mode<5;mode++) for(unsigned offset=0;offset<=24;offset++){
         int8_t tx[8]; struct playout_route rx[8];
         for(unsigned j=0;j<channels;j++){
@@ -34,7 +35,8 @@ int main(void){
         for(unsigned f=0;f<6;f++) for(unsigned j=0;j<channels;j++)
             assert(samples[f*channels+j]==(tx[j]==UNMAPPED?0:usb[f*32+tx[j]]));
         memset(want,0x55,sizeof want);memcpy(dst,want,sizeof dst);
-        atomic_store(&p.next,9);
+        atomic_store(&p.next,9); atomic_store(&p.done,9);
+        p.wl_gen=0; // each pair writes the same frames: on fresh horizons
         int64_t first=30;
         for(unsigned f=0;f<6;f++) for(unsigned j=0;j<channels;j++)
             if(rx[j].out<32 && rx[j].channel<channels)

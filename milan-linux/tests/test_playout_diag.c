@@ -9,13 +9,8 @@ int main(void)
 	p.cfg.channels = 2;
 	p.cfg.guard_frames = 12; // the lateness and overrun counts below assume a 12-frame guard
 	p.ring_frames = 32;
-	p.ring = calloc(64, sizeof *p.ring);
-	p.diag_tags = calloc(32 * MILAN_MEDIA_MAX_AAF, sizeof *p.diag_tags);
-	assert(p.ring && p.diag_tags);
-	for (unsigned i = 0; i < 32 * MILAN_MEDIA_MAX_AAF; ++i)
-		atomic_init(&p.diag_tags[i], INT64_MIN);
-	for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
-		playout_diag_bind(&p, i);
+	if (playout_alloc(&p) != 0)
+		abort();
 	atomic_store(&p.running, true);
 	atomic_store(&p.gate, 1); // placed: writes admitted
 	int32_t samples[] = {10, 20, 30, 40, 50, 60};
@@ -39,7 +34,6 @@ int main(void)
 	assert(take(&p, p.cfg.snk, 50, 56, &rep));
 	assert(media_diag_read(1, MEDIA_RX_RING_UNDER).count == count);
 	assert(media_diag_read(1, MEDIA_RX_RING_OVER).last_ns > 0);
-	free(p.diag_tags);
-	free(p.ring);
+	playout_free(&p);
 	puts("playout real ring: per-path gaps, late/early rejection, rebind, unchanged samples PASS");
 }

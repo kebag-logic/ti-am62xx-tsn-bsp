@@ -126,7 +126,7 @@ static int64_t wresume;                 // idle until then
 // inputs with these runs of USB channels, as listener_main sets them up
 static void setup(unsigned n, const unsigned *runs)
 {
-	free(pob.ring);
+	playout_free(&pob);
 	memset(&ls, 0, sizeof ls);
 	memset(&st, 0, sizeof st);
 	memset(&dpb, 0, sizeof dpb);
@@ -138,7 +138,8 @@ static void setup(unsigned n, const unsigned *runs)
 	}
 	pob.cfg.channels = USB_CH;
 	pob.ring_frames = RING_FRAMES;
-	pob.ring = calloc((size_t)RING_FRAMES * USB_CH, sizeof(int32_t));
+	if (playout_alloc(&pob) != 0)
+		abort();
 	// the USB host settled: the playout's servo holds
 	shmblk_begin(&pob.live);
 	pob.live.p.active = 1;
@@ -348,6 +349,7 @@ static void writer(int64_t now)
 		memset(pob.ring, 0, sizeof(int32_t) * RING_FRAMES * USB_CH);
 		wpos = media_clock_frame_at(&ls.clock, now) + 1;
 		atomic_store(&pob.next, wpos);
+		atomic_store(&pob.done, wpos);
 		atomic_store(&pob.gate, atomic_load(&pob.gate) + 1); // open, the next generation
 		atomic_store(&pob.running, true);
 		wrun = true;
@@ -363,6 +365,7 @@ static void writer(int64_t now)
 		take_cell(cell);
 		memset(cell, 0, sizeof(int32_t) * USB_CH);
 		atomic_store(&pob.next, wpos + 1);
+		atomic_store(&pob.done, wpos + 1);
 	}
 }
 
@@ -743,6 +746,7 @@ static void test_late(void)
 	pres = pres_of(&tk[0], tk[0].s);
 	f = media_clock_frame_at(&ls.clock, pres);
 	atomic_store(&pob.next, f + 6);
+	atomic_store(&pob.done, f + 6);
 	talker_pdu(&tk[0], pres + 30000);
 	milan_obs_close(&in->obs, &in->rep.milan, -1);
 	snprintf(d, sizeof d, "LATE_TIMESTAMP %u -> %u (raw %llu -> %llu), underruns %llu -> %llu", late0,
@@ -1428,7 +1432,7 @@ int main(void)
 	test_loop_moved();
 	test_loop_cut();
 	test_loop_agree();
-	free(pob.ring);
+	playout_free(&pob);
 	printf("test_listener_rx: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;
 }

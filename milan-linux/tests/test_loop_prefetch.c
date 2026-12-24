@@ -260,21 +260,26 @@ static void playout_rows(void)
 {
 	static struct playout p;
 	static int32_t ring[64 * 8];
+	static struct playout_commit commits[64 * PLAYOUT_ROWS];
 	memset(&p, 0, sizeof p);
 	p.cfg.channels = 8;
 	p.ring = ring;
+	p.commits = commits;
 	p.ring_frames = 64;
 	static struct pf_set s;
 	pf_reset(&s);
-	playout_lines(&p, 62, 6, &s);
+	playout_lines(&p, 1, 62, 6, &s);
 	CHECK(s.n == 0, "the writer not placed: nothing");
 	atomic_store(&p.running, true);
-	playout_lines(&p, 62, 6, &s);
-	CHECK(s.n == 3 && has(&s, &p.next, sizeof p.next, false) && has(&s, ring + 62 * 8, 2 * 32, true) &&
-	      has(&s, ring, 4 * 32, true), "rows 62, 63, then 0..3, to write");
+	playout_lines(&p, 1, 62, 6, &s);
+	const size_t rec = sizeof commits[0];
+	CHECK(s.n == 6 && has(&s, &p.next, sizeof p.next, false) && has(&s, &p.done, sizeof p.done, false) &&
+	      has(&s, ring + 62 * 8, 2 * 32, true) && has(&s, ring, 4 * 32, true) &&
+	      has(&s, commits + 64 + 62, 2 * rec, true) && has(&s, commits + 64, 4 * rec, true),
+	      "rows 62, 63, then 0..3, and input 1's records of them, to write");
 	pf_reset(&s);
-	playout_lines(&p, -2, 6, &s);
-	CHECK(has(&s, ring + 62 * 8, 2 * 32, true), "frame -2 is row 62");
+	playout_lines(&p, 1, -2, 6, &s);
+	CHECK(has(&s, ring + 62 * 8, 2 * 32, true) && has(&s, commits + 64 + 62, 2 * rec, true), "frame -2 is row 62");
 }
 
 int main(void)

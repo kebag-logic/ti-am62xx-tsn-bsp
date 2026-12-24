@@ -4,8 +4,8 @@
 // write (EPIPE), steps gPTP time (a jump) or stops and starts (a demand blip);
 // one EPIPE comes at half time in any case. Each call is checked against its
 // own loads: refused (-1, *from = f) exactly when the gate read closed or
-// changed; admitted, the credit from its two loads of the writer's position
-// (#125). Every frame the sink takes must be silent or the tag of a write
+// changed; admitted, the credit from its two loads of the writer's position,
+// its load of done and its horizon (#125, #151). Every frame the sink takes must be silent or the tag of a write
 // admitted in the generation it is taken in.
 // Not under ThreadSanitizer: the steady state's claim protocol rests on fences,
 // which it does not model. STRESS_SECONDS (default 2) sets the length.
@@ -72,12 +72,12 @@ static int stepped_clock_gettime(clockid_t id, struct timespec *ts)
 	return r;
 }
 
-// The input's loads in its current write: the gate (L0, V), and the
-// writer's position before (N) and after (A) its copy
+// The input's loads in its current write: the gate (L0, V), the writer's
+// position before (N) and after (A) its copy, and the end of what it copied (D)
 static _Thread_local bool input;
 static _Thread_local unsigned gate_loads, next_loads;
 static _Thread_local uint64_t l0, v0;
-static _Thread_local int64_t N, A;
+static _Thread_local int64_t N, A, D;
 static _Thread_local unsigned id_now;
 static atomic_ullong admitted[1024];    // the generation each write id was admitted in
 
@@ -98,6 +98,8 @@ static void hook(const volatile void *x, char op, uint64_t v)
 		N = (int64_t)v;
 	else if (x == &P.next)
 		A = (int64_t)v;
+	else if (x == &P.done)
+		D = (int64_t)v;
 }
 
 static atomic_bool epipe;
@@ -190,12 +192,30 @@ static struct audio_sink sink = {.delay = k_delay, .write = k_write, .start = k_
 static const struct playout_route adjacent[8] = {{0, 8}, {1, 9}, {2, 10}, {3, 11}, {4, 12}, {5, 13}, {6, 14}, {7, 15}};
 static const struct playout_route scattered[8] = {{0, 3}, {1, 17}, {2, 5}, {3, 30}, {4, 0}, {5, 12}, {6, 21}, {7, 9}};
 
-// One write, checked against §6 with its own N and A
+// The last frame this thread committed on the untagged row or on an output
+// of `mask`, in generation gen: INT64_MIN for none (playout.c, eligible)
+static int64_t horizon(uint64_t gen, uint64_t mask)
+{
+	if (gen != P.wl_gen)
+		return INT64_MIN;
+	int64_t h = P.wl_row[PLAYOUT_ROW_UNTAGGED];
+	for (unsigned c = 0; c < 64; ++c)
+		if (mask >> c & 1u && P.wl_out[c] > h)
+			h = P.wl_out[c];
+	return h;
+}
+
+// One write, checked against §6 with its own N, A, D and horizon
 static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 {
 	static int32_t samples[64 * 8];
 	for (unsigned j = 0; j < frames * 8; ++j)
 		samples[j] = TAG(id, f + j / 8);
+	uint64_t mask = 0;
+	for (unsigned r = 0; r < 8; ++r)
+		mask |= 1ull << (route == 2 ? scattered[r].out : 8 + r);
+	const uint64_t gen_before = P.wl_gen;
+	const int64_t h_before = horizon(gen_before, mask);
 	atomic_store_explicit(&admitted[id], 0, memory_order_relaxed);
 	gate_loads = next_loads = 0;
 	l0 = v0 = 0;
@@ -214,12 +234,14 @@ static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 		atomic_fetch_add_explicit(&refused, 1, memory_order_relaxed);
 		return;
 	}
-	const int64_t guard = playout_guard(&P.cfg), ring = P.ring_frames;
-	int64_t lo = f > N + guard ? f : N + guard, end = f + frames < N + ring ? f + frames : N + ring;
-	int64_t eligible = end > lo ? end - lo : 0;
-	int64_t wiped = eligible ? (A < lo ? 0 : A > end ? eligible : A - lo) : 0;
-	int64_t K = eligible - wiped;
-	if (w != K || (route == 0 && from != (K > 0 ? end - K : end)))
+	const int64_t guard = playout_guard(&P.cfg), ring = P.ring_frames, end = f + frames;
+	const int64_t h = l0 == gen_before ? h_before : INT64_MIN;
+	int64_t lo = N + guard > h ? N + guard : h + 1;
+	lo = f > lo ? f : lo < end ? lo : end;
+	int64_t hi = end < D + ring ? end : D + ring > lo ? D + ring : lo;
+	int64_t first = A > lo ? A : lo;
+	int64_t K = hi > first ? hi - first : 0;
+	if (w != K || (route == 0 && from != (K > 0 ? first : hi)))
 		atomic_fetch_add_explicit(&bad_credit, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&credited, (unsigned long long)w, memory_order_relaxed);
 }

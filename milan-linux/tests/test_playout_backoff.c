@@ -57,14 +57,15 @@ static int exercise(void)
 	struct gptp_time clk = {.phc_fd = -1};
 	struct playout p = {.cfg = {.channels = 1, .queue_ns = 20000000, .clk = &clk, .snk = sink},
 			    .ring_frames = 8192};
-	p.ring = calloc(p.ring_frames, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	current = &p;
 	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
 	printf("sampling plant=%d: placements=%llu jumps=%llu frames=%llu\n", scenario, (unsigned long long)rep.placements,
 	       (unsigned long long)rep.jumps, (unsigned long long)rep.frames);
-	free(p.ring);
+	playout_free(&p);
 	printf("scenario=%d pitch=%u underruns=%llu err=%d starts=%u\n", scenario,rep.pitch,(unsigned long long)rep.underruns,rep.err_avg_ns,starts);
 	printf("pitch min=%u max=%u avg=%llu\n",minpitch,maxpitch,(unsigned long long)(pitches/samples));
 	sink->close(sink);

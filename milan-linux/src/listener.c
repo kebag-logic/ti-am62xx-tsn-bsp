@@ -845,8 +845,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
 	long w = playout_write_record(c->out, in->diag_path, f, in->routes, in->n_routes, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
 	if (c->jack != NULL && in->n_jack > 0) {
-		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's
-		(void)playout_write_routed(c->jack, f, in->jack_routes, in->n_jack, ch, samples, (unsigned)frames);
+		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's.
+		// Each input commits on its own row there too
+		(void)playout_write_row(c->jack, in->diag_path, f, in->jack_routes, in->n_jack, ch, samples, (unsigned)frames);
 	}
 	if (c->loopback != NULL && in->n_loop > 0 && rep->locked) {
 		loop_write(ls, in->owner, in, f, samples, ch, (unsigned)frames);
@@ -1044,9 +1045,9 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		}
 		pf_add(ps, in, sizeof *in, true);
 		if (in->state == L_RUNNING) {
-			playout_lines(c->out, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			playout_lines(c->out, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
 			if (c->jack != NULL && in->n_jack > 0u) {
-				playout_lines(c->jack, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+				playout_lines(c->jack, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
 			}
 		}
 	}

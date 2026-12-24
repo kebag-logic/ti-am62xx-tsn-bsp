@@ -5,7 +5,7 @@
 // p->gate, p->busy and p->next, and on the copies into the ring, stop a write
 // between its load of the gate and busy = 1 (P1), after busy = 1 (P2),
 // after it (P3), after k of its frames (P4), before its load of `after` (P5),
-// before busy = 0 (P6), and at the span's first wipe (P7); and the playout at
+// and before busy = 0 (P6); and the playout at
 // each tick, after its load of busy, before its clear, in its sink's start.
 // Every frame the sink takes is checked: silent, or the tag of a write the
 // gate admitted in the generation it is taken in.
@@ -116,8 +116,8 @@ static int fake_clock_gettime(clockid_t id, struct timespec *ts)
 
 // --- actors: each runs until the script's next point, and parks there ---
 
-enum point { NONE, ANY, IDLE, TICK, P1, P2, P3, P4, P5, P6, P7, QUIET, CLEAR, START };
-static const char *const points[] = {"none", "any", "idle", "tick", "P1", "P2", "P3", "P4", "P5", "P6", "P7",
+enum point { NONE, ANY, IDLE, TICK, P1, P2, P3, P4, P5, P6, QUIET, CLEAR, START };
+static const char *const points[] = {"none", "any", "idle", "tick", "P1", "P2", "P3", "P4", "P5", "P6",
 				     "quiet", "clear", "start"};
 
 enum role { WRITER, PLAYOUT };
@@ -307,8 +307,6 @@ static void *h_memset(void *d, int c, size_t n)
 	if (!a || a->in_hook)
 		return __builtin_memset(d, c, n);
 	a->in_hook = true;
-	if (a->role == WRITER && (a->ws == 5 || a->ws == 6) && in_ring(d, hp))
-		maybe_park(a, P7);
 	__builtin_memset(d, c, n);
 	// CLEAR: the placement's clear of the whole ring is stored
 	if (a->role == PLAYOUT && d == a->pl->ring && n == sizeof(int32_t) * a->pl->ring_frames * a->pl->cfg.channels)
@@ -440,15 +438,9 @@ static void rig_start(struct rig *r, int64_t in_flight, bool diag)
 	r->p.cfg.post_ns = in_flight + QUEUE;
 	r->p.cfg.guard_frames = playout_guard(&r->p.cfg);
 	r->p.ring_frames = RING;
-	r->p.ring = calloc((size_t)RING * CH, sizeof(int32_t));
 	media_diagnostics = diag;
-	if (diag) {
-		r->p.diag_tags = calloc((size_t)RING * MILAN_MEDIA_MAX_AAF, sizeof *r->p.diag_tags);
-		for (unsigned i = 0; i < RING * MILAN_MEDIA_MAX_AAF; ++i)
-			atomic_init(&r->p.diag_tags[i], INT64_MIN);
-		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
-			WR(r->p.diag_first[i], INT64_MAX);
-	}
+	if (playout_alloc(&r->p) != 0)
+		abort();
 	r->a = (struct actor){.role = PLAYOUT, .pl = &r->p};
 	playout_want(&r->p, 1);
 	pthread_create(&r->t, NULL, playout_thread, r);
@@ -477,10 +469,7 @@ static void rig_stop(struct rig *r)
 	WR(r->p.stop, true);
 	release(&r->a);
 	pthread_join(r->t, NULL);
-	free(r->p.ring);
-	free(r->p.diag_tags);
-	r->p.ring = NULL;
-	r->p.diag_tags = NULL;
+	playout_free(&r->p);
 }
 
 // --- the writer ---
@@ -766,40 +755,6 @@ static void b1(enum point pt, enum route route, enum failure how, int64_t in_fli
 	verdict(NULL);
 }
 
-// B1b: busy = 0 after the wipe. The span writer, a claim forced at P5 so that
-// its wipe has frames to clear, paused at the wipe's first store (P7)
-static void b1b(enum failure how)
-{
-	begin("B1b the span write paused at its wipe (P7), a claim forced at P5, across %s", failure_names[how]);
-	rig_start(&U, 750000, false);
-	steady(&U);
-	arm(&W, P5, 0);
-	int64_t f = RD(U.p.next) + 300;
-	enum point at = write_start(&U, SPAN, 1, f, 6);
-	expect(at == P5, "the write parked at %s", points[at]);
-	WR(U.p.next, f + 3);            // the playout claimed three of its frames meanwhile
-	arm(&W, P7, 0);
-	release(&W);
-	at = wait_parked(&W, ANY);
-	expect(at == P7, "the write parked at %s", points[at]);
-	fail(&U, how);
-	struct counts c0 = counts(&U);
-	at = hold_end(&U, false);
-	ticks(&U, 20);
-	struct counts c = counts(&U);
-	expect(at == TICK && c.deferred == c0.deferred + 21 && c.starts == c0.starts,
-	       "placed while the write wipes: deferred %u, placements %u", c.deferred - c0.deferred,
-	       c.starts - c0.starts);
-	long w = write_finish();
-	expect(w == 3 && cmd.from == f + 3, "the write returned %ld from %lld", w, (long long)(cmd.from - f));
-	tick(&U);
-	expect(U.starts == c0.starts + 1, "not placed at the first tick after the write's end");
-	lands(&U, SPAN, 2, f);
-	no_violations(&U);
-	rig_stop(&U);
-	verdict("deferred 21 ticks, credit 3 of 6");
-}
-
 // B2: the old request. (a) paused at P1 through a whole reset; (b) at P2
 // across the close, V resumed while closed; (c) L0 before the close, busy = 1
 // after a quiet that passed, V after the open. Each is refused and touches
@@ -897,9 +852,11 @@ static void b3(enum route route, enum point pt)
 	verdict(NULL);
 }
 
-// B4: the credit (#125). N is the writer's position at the write's
-// first load, A at its second (a claim forced at P5). Eligible E = [f, f +
-// frames) within [N + guard, N + ring); wiped E below A; credit K the rest
+// B4: the credit (#125, #151). N is the writer's position at the write's
+// first load, A at its second (a claim forced at P5), and D = N the end of
+// what it copied. Eligible E = [f, f + frames) within [N + guard, D + ring),
+// all stored; those below A late; credit K the rest. Each case on fresh
+// horizons: they reuse the frames of the case before
 static void b4(enum route route)
 {
 	static const struct {
@@ -912,6 +869,7 @@ static void b4(enum route route)
 	steady(&U);
 	const int64_t guard = playout_guard(&U.p.cfg);
 	const int64_t N = RD(U.p.next);
+	expect(RD(U.p.done) == N, "done N%+lld, not N", (long long)(RD(U.p.done) - N));
 	static int32_t want[RING * CH];
 	unsigned outs[8];
 	for (unsigned j = 0; j < 8; ++j)
@@ -922,6 +880,7 @@ static void b4(enum route route)
 		unsigned frames = credit[i].frames;
 		for (size_t k = 0; k < (size_t)RING * CH; ++k)
 			U.p.ring[k] = want[k] = 0x77777777;
+		U.p.wl_gen = 0;
 		long w;
 		if (A != N) {
 			arm(&W, P5, 0);
@@ -935,10 +894,10 @@ static void b4(enum route route)
 		WR(U.p.next, N);
 		int64_t lo = f > N + guard ? f : N + guard, end = f + frames < N + RING ? f + frames : N + RING;
 		int64_t eligible = end > lo ? end - lo : 0;
-		int64_t wiped = eligible ? (A < lo ? 0 : A > end ? eligible : A - lo) : 0;
-		int64_t K = eligible - wiped;
+		int64_t claimed = eligible ? (A < lo ? 0 : A > end ? eligible : A - lo) : 0;
+		int64_t K = eligible - claimed;
 		int64_t before = (f + frames < N + guard ? f + frames : N + guard) - f;
-		int64_t late = (before > 0 ? before : 0) + wiped;
+		int64_t late = (before > 0 ? before : 0) + claimed;
 		int64_t over = f + frames > N + RING ? f + frames - (f > N + RING ? f : N + RING) : 0;
 		expect(w == K, "case %u (f = N%+lld, A = N%+lld): %ld frames, not %lld", i, (long long)(f - N),
 		       (long long)(A - N), w, (long long)K);
@@ -955,7 +914,7 @@ static void b4(enum route route)
 			       (unsigned long long)cmd.trace.word[11], (long long)K, (long long)late, (long long)over);
 		for (int64_t x = lo; x < end; ++x)
 			for (unsigned j = 0; j < 8; ++j)
-				want[((uint64_t)x & (RING - 1)) * CH + outs[j]] = x < A ? 0 : TAG(10 + i, x);
+				want[((uint64_t)x & (RING - 1)) * CH + outs[j]] = TAG(10 + i, x);
 		size_t differ = 0;
 		for (size_t k = 0; k < (size_t)RING * CH; ++k)
 			differ += U.p.ring[k] != want[k];
@@ -1056,8 +1015,6 @@ int main(void)
 						b1(paused[i], r, x, in, catchup);
 	group("B1 a write paused at P2-P6 across a failure defers the placement (route x exit x 6/8 IN x "
 	      "normal/catch-up tick)");
-	b1b(EPIPE_EXIT);
-	b1b(JUMP_EXIT);
 	group(NULL);
 	for (char c = 'a'; c <= 'c'; ++c)
 		for (enum route r = SPAN; r <= SCATTERED; ++r)
