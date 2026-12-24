@@ -64,8 +64,9 @@ def port_of(s):
 
 def reserved_port():
     """A port held for one daemon: bound with SO_REUSEADDR and never listening. The daemon, which binds with
-    SO_REUSEADDR too, still takes it; no other bind or connect does, so no other process can take it, nor answer
-    the probe meant for this daemon. Close it when the daemon has stopped."""
+    SO_REUSEADDR too, still takes it. An ordinary bind or connect does not: a run alongside, which takes its own
+    ports so, cannot take this one, nor answer the probe meant for this daemon. A socket that also asks for
+    SO_REUSEADDR could still bind it; none of the suite's does. Close it when the daemon has stopped."""
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", 0))
@@ -95,14 +96,25 @@ class Daemon:
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
     def wait_listening(self, seconds=5.0):
+        """Once the daemon has taken a probe and closed it. The probe says nothing and shuts its side; the daemon's
+        close (its EOF here) shows it took the probe and let its slot go. A probe only connected could still be in
+        the accept backlog, and take a slot later beside a test's own connections."""
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
-                return
+                probe = socket.create_connection(("127.0.0.1", self.port), timeout=0.2)
             except OSError:
                 time.sleep(0.05)
-        raise AssertionError("the daemon never listened")
+                continue
+            with probe:
+                probe.shutdown(socket.SHUT_WR)
+                probe.settimeout(max(end - time.monotonic(), 0.1))
+                try:
+                    read_to_end(probe)
+                except socket.timeout:
+                    break
+                return
+        raise AssertionError("the daemon never took and closed a probe")
 
     def catches_sigterm(self):
         """True once the daemon has its SIGTERM handler: SigCgt in /proc/PID/status, bit 15 counted from 1."""
@@ -184,34 +196,78 @@ def abandon(port):
 
 
 REQUEST = b"GET /metrics HTTP/1.1\r\n\r\n"
-Held = collections.namedtuple("Held", "state unread")     # /proc/net/tcp's state, in hex, and rx_queue
+# One side of a TCP connection on lo, as the kernel holds it: its state (TCP_*), the bytes received and not read, the
+# bytes sent and not yet acknowledged, and its inode: 0 until a process has accepted it, and again once closed.
+Side = collections.namedtuple("Side", "state unread queued inode")
+TCP_ESTABLISHED, TCP_FIN_WAIT1, TCP_FIN_WAIT2, TCP_LISTEN = 1, 4, 5, 10
+NETLINK_SOCK_DIAG, SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST, NLMSG_ERROR = 4, 20, 1, 2
+LOOPBACK = socket.inet_aton("127.0.0.1") + bytes(12)     # an inet_diag address: IPv4 in the first of four words
+LO = socket.if_nametoindex("lo")
+NO_COOKIE = 0xFFFFFFFF
 
 
-def held(d):
-    """{client port: Held} of each connection the daemon holds on its port: what its file table and the kernel
-    show, not a guess from the time gone by."""
-    inodes = set()
-    for fd in Path(f"/proc/{d.proc.pid}/fd").iterdir():
-        try:
-            link = os.readlink(fd)
-        except FileNotFoundError:
-            continue                                    # closed while listed
-        if link.startswith("socket:["):
-            inodes.add(link[len("socket:["):-1])
-    found = {}
-    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
-        _, local, remote, state, queues, *_, inode = line.split()[:10]
-        if inode in inodes and int(local.split(":")[1], 16) == d.port and state != "0A":     # 0A: listening
-            found[int(remote.split(":")[1], 16)] = Held(state, int(queues.split(":")[1], 16))
-    return found
+def tcp_side(local, remote):
+    """The side of the 127.0.0.1 connection from port local to port remote: a Side, or None when there is none.
+
+    One SOCK_DIAG_BY_FAMILY request for the four numbers: the kernel looks them up in its hash table, so the cost
+    is the same whatever else the host holds. With no such connection the lookup falls back to a listener on
+    local, which is read as none too. The lookup names lo: the daemon's sockets are bound to it (SO_BINDTODEVICE),
+    and the kernel matches those only for their own device."""
+    sockid = struct.pack("!HH", local, remote) + LOOPBACK + LOOPBACK + struct.pack("=III", LO, NO_COOKIE, NO_COOKIE)
+    request = struct.pack("=BBBBI", socket.AF_INET, socket.IPPROTO_TCP, 0, 0, 0xFFFFFFFF) + sockid   # every state
+    message = struct.pack("=IHHII", 16 + len(request), SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST, 1, 0) + request
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_SOCK_DIAG) as nl:
+        nl.sendto(message, (0, 0))
+        answer = nl.recv(65536)
+    if struct.unpack_from("=H", answer, 4)[0] == NLMSG_ERROR:
+        return None
+    state = answer[16 + 1]                              # after the netlink header and the family
+    if state == TCP_LISTEN:
+        return None
+    _, unread, queued, _, inode = struct.unpack_from("=IIIII", answer, 16 + 4 + 48)    # after the socket's id
+    return Side(state, unread, queued, inode)
 
 
-def wait_until(condition, what, seconds=5.0):
+def side(d, client):
+    """The daemon's side of client's connection, or None. client is the socket, or its port once closed."""
+    return tcp_side(d.port, client if isinstance(client, int) else port_of(client))
+
+
+def taken(d, client):
+    """The daemon has accepted client's connection: it has a file for it."""
+    s = side(d, client)
+    return s is not None and s.inode != 0
+
+
+def released(d, client):
+    """The daemon has closed client's connection, once taken: no file for it any more."""
+    s = side(d, client)
+    return s is None or s.inode == 0
+
+
+def unread(d, client):
+    """The bytes from client the daemon's side holds unread, or -1 with no connection."""
+    s = side(d, client)
+    return -1 if s is None else s.unread
+
+
+class Stalled(Exception):
+    """A barrier of a test's setup not reached by its deadline: the host stalled the test, which sets up again."""
+
+
+def wait_until(condition, what, seconds=5.0, deadline=None):
+    """Until condition holds: a failure after seconds. With deadline (a time.monotonic(), the setup's own): Stalled
+    once past it, and when the condition holds only past it too, as a stall before the look can leave it."""
     end = time.monotonic() + seconds
     while not condition():
-        if time.monotonic() > end:
+        now = time.monotonic()
+        if deadline is not None and now > deadline:
+            raise Stalled(what)
+        if now > end:
             raise AssertionError(f"not within {seconds} s: {what}")
         time.sleep(0.01)
+    if deadline is not None and time.monotonic() > deadline:
+        raise Stalled(what)
 
 
 def stopped(pid):
@@ -219,16 +275,17 @@ def stopped(pid):
     return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "T"
 
 
-def send_in_one_turn(d, clients, text=REQUEST):
+def send_in_one_turn(d, clients, text=REQUEST, deadline=None):
     """Each client's request in the daemon's socket before it looks again: the daemon stopped, the requests sent,
-    each seen queued whole, then the daemon let go. Its next turn reads them all."""
+    each seen queued whole on the daemon's side, then the daemon let go, stalled or not. Its next turn reads them
+    all."""
     os.kill(d.proc.pid, signal.SIGSTOP)
     try:
-        wait_until(lambda: stopped(d.proc.pid), "the daemon stopped")
+        wait_until(lambda: stopped(d.proc.pid), "the daemon stopped", deadline=deadline)
         for s in clients:
             s.sendall(text)
-        wait_until(lambda: all(held(d).get(port_of(s), Held("", 0)).unread == len(text) for s in clients),
-                   "each request queued whole")
+        wait_until(lambda: all(unread(d, s) == len(text) for s in clients), "each request queued whole",
+                   deadline=deadline)
     finally:
         os.kill(d.proc.pid, signal.SIGCONT)
 
@@ -675,8 +732,9 @@ class ExporterTest(unittest.TestCase):
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         slow.connect(("127.0.0.1", d.port))
         slow.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
-        # draining: the daemon has shut its side, FIN_WAIT1 (04) or FIN_WAIT2 (05)
-        wait_until(lambda: held(d).get(port_of(slow), Held("", 0)).state in ("04", "05"), "the answer draining")
+        # draining: the daemon has shut its side
+        wait_until(lambda: getattr(side(d, slow), "state", None) in (TCP_FIN_WAIT1, TCP_FIN_WAIT2),
+                   "the answer draining")
         slow.close()                                    # unread data: an RST
         t0 = time.monotonic()
         self.assertEqual(get(d.port)[0], 200)
@@ -748,11 +806,19 @@ class ExporterTest(unittest.TestCase):
     def test_a_failed_send_does_not_hold_up_the_next_answer(self):
         """An answer whose client goes in the middle of its paced sending frees the slot for the next request at
         once: no other connection, and no 5 s look at usb0, is needed to wake the daemon."""
-        d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})     # the first answer's second paced piece
-        first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        wait_until(lambda: set(held(d)) == {port_of(first), port_of(second)}, "both taken")
-        send_in_one_turn(d, (first, second))            # the second waits before the first fails
+        for _ in range(3):
+            # a daemon of its own each time: its third sendmsg, the first answer's second paced piece, fails once
+            d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})
+            first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+            second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+            try:
+                self.both_queued_in_one_turn(d, first, second)
+                break
+            except Stalled:
+                first.close()
+                second.close()
+        else:
+            self.fail("each of three setups stalled past a second")
         t0 = time.monotonic()
         whole, cut = read_to_end(second), read_to_end(first)
         elapsed = time.monotonic() - t0
@@ -767,6 +833,14 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         self.assertEqual(sample(page, "milan_exporter_rejected_total", reason="gone"), 1)
 
+    @staticmethod
+    def both_queued_in_one_turn(d, first, second):
+        """Both taken, then their requests queued for one turn, within a second of the connects: the requests then
+        have a second of their 2 s left, whatever stalled the test. Stalled past it."""
+        deadline = time.monotonic() + 1.0
+        wait_until(lambda: taken(d, first) and taken(d, second), "both taken", deadline=deadline)
+        send_in_one_turn(d, (first, second), deadline=deadline)     # the second waits before the first fails
+
     def test_requests_read_in_one_turn_are_answered_in_arrival_order(self):
         """Two requests that one turn reads together: the earlier connection's is answered first, whatever slots the
         two took. A slot freed between their arrivals once went to the later one, and the tie to the lower slot.
@@ -774,13 +848,18 @@ class ExporterTest(unittest.TestCase):
         The requests have 2 s from their accept: a setup that a stall stretches past one is done again, as its
         requests could then be closed unread."""
         d = self.start()
+        left = []                                       # a stalled attempt's connections, with their ports
         for _ in range(3):
-            early, late, since = self.taken_in_reversed_slots(d)
-            send_in_one_turn(d, (early, late))
-            if time.monotonic() - since < 1.0:
+            for s, _ in left:
+                s.close()
+            wait_until(lambda: all(released(d, port) for _, port in left), "an attempt's connections closed",
+                       seconds=10)
+            left.clear()
+            try:
+                early, late = self.queued_in_reversed_slots(d, left)
                 break
-            early.close()
-            late.close()
+            except Stalled:
+                continue
         else:
             self.fail("each of three setups stalled past a second")
         bodies = [whole_answer(self, read_to_end(s)) for s in (early, late)]   # the late one starts after
@@ -789,19 +868,29 @@ class ExporterTest(unittest.TestCase):
         numbers = [sample(body, "milan_exporter_scrapes_total") for body in bodies]
         self.assertLess(numbers[0], numbers[1], "the later connection was answered first")
 
-    def taken_in_reversed_slots(self, d):
-        """Two connections, the early one in slot 1 and the late one in slot 0, and when the early one was made."""
-        wait_until(lambda: held(d) == {}, "no connection: slot 0 free")
-        probe = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        wait_until(lambda: set(held(d)) == {port_of(probe)}, "the probe taken, in slot 0")
-        since = time.monotonic()
-        early = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        wait_until(lambda: set(held(d)) == {port_of(probe), port_of(early)}, "the early one taken, in slot 1")
+    @staticmethod
+    def queued_in_reversed_slots(d, made):
+        """Two connections, the early one in slot 1 and the late one in slot 0, their requests queued for one turn,
+        each step seen on the daemon's sides. All within a second of the first connect: the requests have 2 s from
+        their accept, and a later setup could see them closed unread. Stalled past it; made lists each connection
+        with its port."""
+        def connect():
+            s = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+            made.append((s, port_of(s)))
+            return s
+
+        deadline = time.monotonic() + 1.0
+        probe = connect()
+        wait_until(lambda: taken(d, probe), "the probe taken, in slot 0", deadline=deadline)
+        early = connect()
+        wait_until(lambda: taken(d, early), "the early one taken, in slot 1", deadline=deadline)
+        probe_port = port_of(probe)
         probe.close()
-        wait_until(lambda: set(held(d)) == {port_of(early)}, "the probe closed: slot 0 free again")
-        late = socket.create_connection(("127.0.0.1", d.port), timeout=5)
-        wait_until(lambda: set(held(d)) == {port_of(early), port_of(late)}, "the late one taken, in slot 0")
-        return early, late, since
+        wait_until(lambda: released(d, probe_port), "the probe closed: slot 0 free again", deadline=deadline)
+        late = connect()
+        wait_until(lambda: taken(d, late), "the late one taken, in slot 0", deadline=deadline)
+        send_in_one_turn(d, (early, late), deadline=deadline)
+        return early, late
 
     @staticmethod
     def paid_back(cpu_seconds, share=0.02):
@@ -863,19 +952,23 @@ class ExporterTest(unittest.TestCase):
     def test_a_cpu_pause_costs_the_waiting_clients_no_time(self):
         """Deadlines that wait on the exporter move by its pause: an answer in the middle of its paced sending, and a
         request sent during the pause, are both served whole once it ends."""
-        d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
+        # 100 ms over the burst: a pause of about 5 s. Small send buffers keep an answer in the middle of its sending
+        # while its client reads nothing: never all queued, so never shut before the pause.
+        d = self.start("-C", "150", binary=SHORT, env={"TM_SHORT_SNDBUF": "1024"})
         reading = socket.create_connection(("127.0.0.1", d.port), timeout=10)
-        wait_until(lambda: port_of(reading) in held(d), "taken, its 2 s running")
+        wait_until(lambda: taken(d, reading), "taken, its 2 s running")
         sending = socket.socket()
-        sending.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)       # all of it only once read
+        sending.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         sending.settimeout(10)
         sending.connect(("127.0.0.1", d.port))
         sending.sendall(REQUEST)
-        sending.recv(1, socket.MSG_PEEK)                # its answer begun
+        # its answer begun: bytes in the client's receive queue, and more held back at the daemon
+        wait_until(lambda: getattr(tcp_side(port_of(sending), d.port), "unread", 0) > 0 and
+                   getattr(side(d, sending), "queued", 0) > 0, "its answer begun, the rest held back")
         t0 = time.monotonic()
         self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
-        # still sending: the daemon has not shut its side (01, ESTABLISHED)
-        self.assertEqual(held(d)[port_of(sending)].state, "01", "the answer ended before the pause")
+        # still sending: the daemon has not shut its side
+        self.assertEqual(side(d, sending).state, TCP_ESTABLISHED, "the answer ended before the pause")
         reading.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
         answers = [read_to_end(sending), read_to_end(reading)]
         elapsed = time.monotonic() - t0
@@ -1013,6 +1106,9 @@ class ExporterTest(unittest.TestCase):
     def test_a_daemons_port_is_its_own_before_it_binds(self):
         """Between the test's choice of a port and the daemon's bind, no other process takes it: a port once chosen
         and let go could be, by a run alongside, and its probe could reach that run's daemon."""
+        held = reserved_port()                          # before any daemon: the reservation alone holds it
+        with held, socket.socket() as other, self.assertRaises(OSError):
+            other.bind(("127.0.0.1", port_of(held)))
         d = Daemon(self.root)
         self.daemons.append(d)
         with socket.socket() as other, self.assertRaises(OSError):     # at once: the daemon still starting

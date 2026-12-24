@@ -122,6 +122,12 @@ The same build can script what a drain's reads find, read by read. A race betwee
 
 One such test lands a client's last ACK and FIN between the drain's two reads: a clean close must not count as `gone`.
 
+It can also give each socket a small send buffer (`TM_SHORT_SNDBUF`). An answer then stays in the middle of its sending while its client reads nothing.
+
+The tests wait on the daemon's own sockets, as the kernel holds them: one `sock_diag` lookup per connection, by its four numbers, whatever else the host holds.
+
+A setup that a stalled host stretches past its deadline is done again with new connections, rather than failing its test.
+
 `tests/test_listen_netns.py` runs the board's listening path between two network namespaces. Where none can be made, the check says it skipped it.
 
 To see one page from the fixtures without the server:
