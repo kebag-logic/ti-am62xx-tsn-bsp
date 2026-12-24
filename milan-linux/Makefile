@@ -189,6 +189,10 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
 	$(O)/test_listener_rx
+	tests/test_loop_mark.sh
+	tests/test_record_bracket.sh
+	python3 -I tests/test_licence.py
+	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
 	tests/run-netns.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-aecp.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 # a new entity model beside the previous one's journal: defaults, saved, the old file untouched,
@@ -209,7 +213,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
-	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
 	tests/run-netns-talker-ring.sh $(O)
 	tests/run-netns-listener.sh $(O)
@@ -219,7 +222,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
@@ -227,11 +229,17 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
 	tests/run-netns-loopback-map.sh $(O) pb2 2 race
-	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-inventory.sh $(O)
-	$(MAKE) check-sk-jack
+	$(MAKE) check-sk
+# last, the scripts the host may refuse (exit 3, tests/host_ready.py), together:
+# a refusal stops make, so it hides no script that needs no host check
+# (tests/test_check_order.py)
+	tests/run-netns-talker.sh $(O)
+	tests/run-netns-4x4.sh $(O)
+	tests/run-netns-roundtrip.sh $(O)
+	tests/run-netns-jack.sh $(O)/sk
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
@@ -402,10 +410,11 @@ $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) CFG=config/sk-am62b O=build/sk build/sk/milan-ctrld
 check: $(PREVIOUS)/build/milan-ctrld
 
-.PHONY: check-sk-jack
-check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
+# the SK-AM62B-P1's build and its scripts that need no host check; check-sk-jack
+# adds the one the host may refuse, last
+.PHONY: check-sk check-sk-jack
+check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	tests/run-netns-jack.sh $(O)/sk
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
@@ -416,6 +425,8 @@ check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
+check-sk-jack: check-sk
+	tests/run-netns-jack.sh $(O)/sk
 
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it

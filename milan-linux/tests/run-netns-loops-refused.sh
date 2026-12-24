@@ -15,6 +15,9 @@
 # usage: run-netns-loops-refused.sh <build dir>
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loops-refused.sh <build dir>}")
 	exec timeout --kill-after=5s 60s unshare -rn sh "$0" --inside "$B"
