@@ -656,6 +656,32 @@ class BoundTests(Folder):
         with mock.patch.object(check_image_files, 'MAX_READ_BYTES', 1 << 20):
             self.assertIn('over 0 GiB read in all', '\n'.join(self.scan('sparse.tar').findings))
 
+    @needs('tar')
+    def test_a_sparse_map_past_its_members_size_is_not_read(self):
+        # tarfile takes a sparse member's size from its header, unchecked against its map: a map over that size
+        # once made the charge negative, a credit later members could spend past the read bound
+        folder = self.tmp / 'sparse'
+        folder.mkdir()
+        with open(folder / 'disk.img', 'wb') as out:
+            out.write(b'x' * 4096)
+            out.seek((4 << 20) - 4096)
+            out.write(b'y' * 4096)
+        subprocess.run(['tar', '--sparse', '--format=gnu', '-cf', str(self.tmp / 'sparse.tar'), '-C', str(folder),
+                        'disk.img'], check=True)
+        good = (self.tmp / 'sparse.tar').read_bytes()
+        self.assertEqual(good[156:157], b'S')
+        # the map: 4 KiB at 0 and 4 KiB at 4 MiB - 4 KiB; a size of 0 is under its total, 8 KiB under its end
+        for size in (0, 8192):
+            with self.subTest(size=size):
+                header = bytearray(good[:512])
+                header[483:495] = b'%011o\0' % size
+                header[148:156] = b' ' * 8
+                header[148:156] = b'%06o\0 ' % sum(header)
+                self.put('bad.tar', bytes(header) + good[512:])
+                scan = self.scan('bad.tar')
+                self.assertIn('a sparse map past its member', '\n'.join(scan.findings))
+                self.assertGreaterEqual(scan.read_bytes, 0)
+
     def endless_listing(self, reader, line):
         """A stand-in reader whose listing runs long, then marks that it was read to its end."""
         return self.stub(reader, 'i=0\nwhile [ $i -lt 50000 ]; do echo "' + line + '"; i=$((i + 1)); done\n'

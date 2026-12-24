@@ -538,8 +538,7 @@ class Scan:
             for member in tar:
                 self.member_name(where, member.name)
                 if member.issparse():
-                    # its holes are read back as zeros but never pass through the archive's count: charge them first
-                    self.count_bytes(member.size - sum(length for _, length in member.sparse))
+                    self.count_bytes(self.sparse_holes(member))
                 if member.isreg():
                     with tar.extractfile(member) as data:
                         self.stream_content(f'{where}!{member.name}', Head(data), depth + 1)
@@ -548,6 +547,17 @@ class Scan:
         rest = counted.since(end)
         if len(rest) + self.zeros_to_end(counted) < SECTOR or rest.strip(b'\0'):
             raise Unchecked(f'no clean end of the tar at byte {end}')
+
+    @staticmethod
+    def sparse_holes(member):
+        """The bytes of a sparse member's holes: read back as zeros, they never pass through the archive's count, so
+        they are charged first. tarfile takes the size from the header, unchecked against the map: a map past it
+        would make the charge a credit."""
+        stored = sum(length for _, length in member.sparse)
+        if stored > member.size or any(offset < 0 or length < 0 or offset + length > member.size
+                                       for offset, length in member.sparse):
+            raise Unchecked(f"a sparse map past its member's size, {member.size} bytes")
+        return member.size - stored
 
     def zeros_to_end(self, stream):
         n = 0
