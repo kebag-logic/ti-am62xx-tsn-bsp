@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/privacy-base.sh: the privacy workflow takes the scanner and its lists from the base, in either layout,
-never from the head, and fails a head that drops a listed word."""
+never from the head, and fails a head that drops a listed word. The workflow runs the base's copy of the script."""
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
 
@@ -42,7 +42,7 @@ def commit(repo):
     ).stdout.strip()
 
 
-class PrivacyBaseTests(unittest.TestCase):
+class RepoTestCase(unittest.TestCase):
     """Each test has one repository and an uncommitted working-tree head."""
 
     def setUp(self):
@@ -62,13 +62,16 @@ class PrivacyBaseTests(unittest.TestCase):
         # The script reads this commit, while later edits form the uncommitted head.
         return commit(self.repo)
 
-    def run_script(self, base_sha=None):
-        args = [] if base_sha is None else [base_sha, str(self.out)]
-        return subprocess.run(['bash', str(SCRIPT), *args], cwd=self.repo, capture_output=True, text=True)
-
     def assert_files(self, files):
         for name, text in files.items():
             self.assertEqual((self.out / name).read_text(), text)
+
+
+class PrivacyBaseTests(RepoTestCase):
+
+    def run_script(self, base_sha=None):
+        args = [] if base_sha is None else [base_sha, str(self.out)]
+        return subprocess.run(['bash', str(SCRIPT), *args], cwd=self.repo, capture_output=True, text=True)
 
     def test_the_original_layout(self):
         base_sha = self.base(ORIGINAL)
@@ -158,6 +161,58 @@ class PrivacyBaseTests(unittest.TestCase):
     def test_usage(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 2)
+
+
+WORKFLOW = ROOT / '.github/workflows/privacy.yml'
+STEP = 'The scanner and its lists from the base'
+STAND_IN = '#!/bin/bash\necho "{} script"\n'
+
+
+def step_script(name=STEP):
+    """The run block of the privacy workflow's step whose name starts with NAME, as a runner writes it."""
+    lines = WORKFLOW.read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip().startswith(f'- name: {name}'))
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == 'run: |')
+    indent = len(lines[run + 1]) - len(lines[run + 1].lstrip())
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:])
+    return '\n'.join(body) + '\n'
+
+
+class WorkflowStepTests(RepoTestCase):
+    """The workflow runs the base's privacy-base.sh, never the head's, and a base from before the script gives
+    the three files from its tools/, with no fallback to the head."""
+
+    def run_step(self, base_sha):
+        # the runners' shell: bash --noprofile --norc -eo pipefail
+        return subprocess.run(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step_script()],
+                              cwd=self.repo, capture_output=True, text=True,
+                              env={'PATH': '/usr/bin:/bin', 'BASE': base_sha, 'RUNNER_TEMP': str(self.out)})
+
+    def test_the_base_script_runs(self):
+        base_sha = self.base({**ORIGINAL, 'tools/privacy-base.sh': STAND_IN.format('base')})
+        write(self.repo, {'tools/privacy-base.sh': STAND_IN.format('head')})
+        result = self.run_step(base_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'base script\n')
+
+    def test_a_base_from_before_the_script(self):
+        base_sha = self.base(ORIGINAL)
+        write(self.repo, {'tools/privacy-base.sh': STAND_IN.format('head'),
+                          'tools/check_privacy.py': 'weaker head scanner\n'})
+        result = self.run_step(base_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('head script', result.stdout)
+        self.assert_files({'check_privacy.py': SCANNER, 'privacy-words.sha256': WORDS,
+                           'privacy-product-paths': PRODUCT_PATHS})
+
+    def test_a_base_from_before_the_script_without_a_file_fails(self):
+        base_sha = self.base({n: t for n, t in ORIGINAL.items() if n != 'tools/privacy-product-paths'})
+        write(self.repo, ORIGINAL)
+        self.assertNotEqual(self.run_step(base_sha).returncode, 0)
 
 
 if __name__ == '__main__':

@@ -22,8 +22,18 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         # from where the base keeps them, tools/ or common/tools/; never the head's.
+        # The script that finds them is the base's too: the head's could fetch its own
+        # scanner. A base from before the script holds the three files in tools/.
         # The scanner reads the product paths beside itself.
-        run: bash tools/privacy-base.sh "$BASE" "$RUNNER_TEMP"
+        run: |
+          if git cat-file -e "$BASE:tools/privacy-base.sh" 2>/dev/null; then
+            git show "$BASE:tools/privacy-base.sh" > "$RUNNER_TEMP/privacy-base.sh"
+            bash "$RUNNER_TEMP/privacy-base.sh" "$BASE" "$RUNNER_TEMP"
+          else
+            for file in check_privacy.py privacy-words.sha256 privacy-product-paths; do
+              git show "$BASE:tools/$file" > "$RUNNER_TEMP/$file"
+            done
+          fi
       - name: Every commit of the pull request
         env:
           RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}

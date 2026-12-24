@@ -114,6 +114,10 @@ That is `tools/` in a base from before the shared tools moved, `common/tools/` a
 
 A base without one of the three files fails the job: the head's copy is never taken. So does a head that drops a listed word.
 
+The script itself is the base's too. A head's copy could fetch the head's own scanner, and the signed manifest's workflow hash would not show it.
+
+A base from before the script gives the three files from its `tools/`.
+
 Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
 
 The tracked-text scan, `python3 tools/check_privacy.py --tree HEAD`, reads every path and every line of every tracked text file at a commit, and each link's target.
