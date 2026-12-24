@@ -61,7 +61,7 @@ The receipt is written to a new file, then moved into place. A link at its path 
 | `inputs` | the commits the Buildroot and kernel trees are at, the kernel's tag, the sha256 of each loader |
 | `release` | `make release` only: its output folder, the checkouts and the loader folders, as its checks found them before the build |
 | `tools` | the version line of each host tool and Buildroot host tool the recipe runs, or `not found`, or `exit N` |
-| `images` | the sha256 of each output of this version under `images/`, the work folders and the `upload-` folder aside; a link anywhere in `images/` stops the receipt |
+| `images` | the sha256 of each output of this version under `images/`, the work folders and the `upload-` folder aside, their files unread; a link in `images/` stops the receipt, those folders included |
 | `dashboard_check` | the sha256 of each asset as the check read it; the upload must hold those bytes |
 | `raucb_payloads` | the sha256 of each bundle without its signature |
 
@@ -75,7 +75,9 @@ The script stops when git cannot give the commit or the changes, rather than wri
 
 Two runs on one build give the same receipt. Two builds of one commit differ in the bundle's hash, which carries the signing time: compare `raucb_payloads`.
 
-Attach the receipt to the release beside the images. When two builds' images disagree, compare their receipts first: `host`, `inputs` and `tools` show what changed.
+Attach the published receipt, `images/upload-X.Y.Z/receipt-X.Y.Z.json`, beside the images. `images/receipt-X.Y.Z.json` names the host's folders: it stays on the build host.
+
+When two builds' images disagree, compare their receipts first: `host`, `inputs` and `tools` show what changed.
 
 ## Proved
 

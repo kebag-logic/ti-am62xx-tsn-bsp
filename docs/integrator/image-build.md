@@ -73,7 +73,9 @@ The bounds are counted while reading: each name as its listing arrives, before a
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
-**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list, or a link anywhere in `images/`, stops it.
+**The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list, or a link in `images/`, stops it.
+
+A work or `upload-` folder that is a link stops it too. Their files are not read: none of them ships, and the upload is checked whole later.
 
 **The upload.** `make publication`, last in `make release`, stages `images/upload-VERSION/` with [`publication.py`](../../tools/publication.py). It holds the bundle and both cards' `.xz`, each with its `.sha256`, and the published receipt.
 
@@ -85,7 +87,13 @@ The producers take the readers from `BR_HOST/bin`, which the defconfig builds, t
 
 The build receipt names the host's folders, so it never ships. The published receipt holds only the facts [`public_receipt.py`](../../tools/public_receipt.py) lists, the same bytes each time.
 
-Every digest must be a sha256, and the published text must pass [`check_privacy.py`](../../tools/check_privacy.py). Otherwise nothing is staged.
+Every digest must be a sha256. The container is `null` or a `localhost/bsp-build:` tag of 12 hex digits. Tools and programs are only those the receipt records.
+
+Free text is one line with no folder. A tool that prints its own path publishes its name: `/usr/bin/gcc 14` becomes `gcc 14`.
+
+A release's loaders are exactly both boards' pin lists: none missing, none added, no other digest.
+
+Each string must pass [`check_privacy.py`](../../tools/check_privacy.py) as decoded, then the whole text as written. Otherwise nothing is staged.
 
 `check_image_files.py shipped RECEIPT DIR` then reads that folder whole. `RECEIPT` is the build receipt: the check derives the published one again and compares.
 
