@@ -970,7 +970,11 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		if (on) {
 			loop_work(c->loop, milan_mono_ns() - work0);
 		}
+#if LOOP_STATS
+		prof_end_stats(pf, cnt); // "count"
+#else
 		prof_end(pf);   // "count"
+#endif
 
 		// how long after the slot's time its PDUs went to the interface
 		if (media_diagnostics) {

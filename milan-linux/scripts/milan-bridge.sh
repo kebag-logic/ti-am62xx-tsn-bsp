@@ -41,7 +41,9 @@
 # (src/loop_prefetch.h), when AVB_LOOP_PREFETCH_MIN_US (empty: 20) or more of
 # the spin is left; AVB_LOOP_PREFETCH=0 turns that off (empty: on).
 # AVB_LOOP_STATS=1 (empty: off) adds the loops' counts for a measurement: a
-# second "prof:" line a loop every 10 s (src/loop_prof.h prof_stats).
+# second "prof:" line a loop every 10 s, a bank of every pass's times in the
+# slow file, and each playout's copy time (src/loop_prof.h prof_stats,
+# prof_copy).
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
 # that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
 # kernel with CONFIG_IO_URING, which the boards' kernels leave out.
