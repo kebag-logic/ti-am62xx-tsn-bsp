@@ -66,6 +66,7 @@ struct conn {
 	bool hung_up;                   // DRAINING: POLLHUP seen; out of the poll set, or it would spin
 	int64_t deadline_ns;            // the end of the state (none for WAITING)
 	int64_t ready_ns;               // WAITING: when its request came whole; answers go in that order
+	uint64_t arrival;               // the order connections were taken in: a tie of ready_ns goes to the earlier
 	int64_t check_ns;               // DRAINING: when to look at the send queue again
 	size_t req_len;
 	char req[TM_REQUEST_MAX];
@@ -101,6 +102,7 @@ struct server {
 	int64_t listen_paused_until_ns;
 	unsigned accepts_left;          // of TM_ACCEPTS_PER_TURN, for all listeners together
 	unsigned listen_first;          // the listener polled first, in turn, so none waits behind another
+	uint64_t arrivals;              // connections taken so far: the next one's arrival
 	int64_t pause_started_ns;       // a CPU pause in progress since then; 0: none
 	int64_t pause_end_ns;           // and when it ends, set when it began
 #ifdef TM_HOST_TEST
@@ -269,7 +271,8 @@ static void take_conn(int fd, int64_t now)
 	unsigned rate = TM_PACE_BYTES_PER_S;
 	(void)setsockopt(fd, SOL_SOCKET, SO_MAX_PACING_RATE, &rate, sizeof rate);
 	unsigned gen = c->gen + 1u;
-	*c = (struct conn){.state = CONN_READING, .fd = fd, .gen = gen, .deadline_ns = now + TM_REQUEST_NS};
+	*c = (struct conn){.state = CONN_READING, .fd = fd, .gen = gen, .deadline_ns = now + TM_REQUEST_NS,
+	                   .arrival = S.arrivals++};
 	if (conns_in() > TM_CONN_SLOTS) {
 		refuse(c, 503, TM_REJ_FULL, now);       // a ninth connection: refused from a spare slot
 	}
@@ -473,12 +476,21 @@ static void begin_answer(struct conn *c, int64_t now)
 	push_answer(now);
 }
 
+// True when a waits ahead of b. The requests one turn reads share its time,
+// and the turn reads them in slot order, not in the order they came: a slot
+// freed between two arrivals goes to the later one. So a tie goes to the
+// connection taken first.
+static bool ahead_of(const struct conn *a, const struct conn *b)
+{
+	return a->ready_ns != b->ready_ns ? a->ready_ns < b->ready_ns : a->arrival < b->arrival;
+}
+
 static struct conn *oldest_waiting(void)
 {
 	struct conn *best = NULL;
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
-		if (c->state == CONN_WAITING && (best == NULL || c->ready_ns < best->ready_ns)) {
+		if (c->state == CONN_WAITING && (best == NULL || ahead_of(c, best))) {
 			best = c;
 		}
 	}
@@ -516,26 +528,29 @@ static void start_answers(int64_t now)
 enum drain { DRAIN_PENDING, DRAIN_DONE, DRAIN_GONE };
 
 // The kernel's send queue holds the bytes not yet acknowledged, FIN
-// included. It never empties for a client that has gone, so two looks say
-// so: SO_ERROR holds the RST's error until something reads it, and once
-// read (by an earlier look, or by a failed call) the TCP state CLOSE remains.
+// included. It never empties for a client that has gone: its reset, or the
+// kernel's retries given up, leave the TCP state CLOSE with bytes queued.
+// SO_ERROR decides nothing: it also holds soft errors, ICMP ones that the
+// connection retries past.
+// The socket is read before its queue: CLOSE is final, so a queue read
+// after it is final too. The other way round, a clean client's last ACK and
+// FIN can land between the two reads: a full queue, then CLOSE, a clean
+// close counted as gone.
+static bool socket_closed(int fd)
+{
+	struct tcp_info ti;
+	socklen_t len = sizeof ti;
+	return getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 && ti.tcpi_state == TCP_CLOSE;
+}
+
 static enum drain drain_state(const struct conn *c, int *queued)
 {
-	int err = 0;
-	socklen_t len = sizeof err;
-	struct tcp_info ti;
-	socklen_t ti_len = sizeof ti;
+	bool closed = socket_closed(c->fd);
 	*queued = 0;
 	if (ioctl(c->fd, SIOCOUTQ, queued) == 0 && *queued == 0) {
 		return DRAIN_DONE;
 	}
-	if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err != 0) {
-		return DRAIN_GONE;
-	}
-	if (getsockopt(c->fd, IPPROTO_TCP, TCP_INFO, &ti, &ti_len) == 0 && ti.tcpi_state == TCP_CLOSE) {
-		return DRAIN_GONE;
-	}
-	return DRAIN_PENDING;
+	return closed ? DRAIN_GONE : DRAIN_PENDING;
 }
 
 // Look at a draining answer, then again after the time its queue takes at
@@ -567,11 +582,13 @@ static bool waits_on_exporter(const struct conn *c)
 
 // Ends each connection whose time is up. During a CPU pause, those whose
 // deadline waits on the exporter are kept: their time moves by the pause.
+// A draining answer is looked at at its deadline too, even with its next
+// look later: a queue emptied since the last look is done, not reset.
 static void expire(int64_t now, bool paused)
 {
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		struct conn *c = &S.conns[k];
-		if (c->state == CONN_DRAINING && now >= c->check_ns) {
+		if (c->state == CONN_DRAINING && (now >= c->check_ns || now >= c->deadline_ns)) {
 			check_drain(c, now);
 		}
 		if (c->state == CONN_FREE || c->state == CONN_WAITING || now < c->deadline_ns) {
