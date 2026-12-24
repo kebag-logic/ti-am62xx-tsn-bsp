@@ -159,9 +159,11 @@ The list forbids the dashboard stack, the developer tracers and the host kit. A 
 
 Every file and link of the tar must be a package's, an overlay's or a `made` line's. Folders, device nodes and fifos hold no bytes and are skipped.
 
+Buildroot takes each package's file list as the package installs. Its target-finalize step and the board hooks write later, so their files have `made` lines.
+
 A file a forbidden package owns is refused whatever the configuration says. So is any file with the bytes of a tracked file under `host/`.
 
-**To modify it.** A post-build hook that writes a new file needs a `made` line naming the hook. Otherwise the next release stops on that file.
+**To modify it.** A new file from a post-build hook, or from a new package's finalize hook, needs a `made` line naming its writer. Else the release stops there.
 
 A new developer-only package needs a `forbid` line. Run `make release` once on a full build: the check lists every file it refuses.
 

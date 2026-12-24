@@ -141,6 +141,15 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(release_packages.selected_forbidden(values, policy.forbidden), [])
         self.assertTrue(release_packages.overlay_folders(values))
 
+    def test_the_real_list_names_what_buildroot_writes_after_the_package_lists(self):
+        # target-finalize and the finalize hooks of the packages the release selects (Buildroot 2026.08.x) write
+        # these after each package's file list is taken: no package lists them, so the list must
+        made = release_packages.read_policy().made
+        for path in ('usr/lib/os-release', 'etc/os-release', 'etc/issue', 'etc/hostname', 'etc/shells',
+                     'usr/lib/udev/hwdb.bin', 'usr/share/glib-2.0/schemas/gschemas.compiled'):
+            with self.subTest(path):
+                self.assertTrue(release_packages.made(path, release_packages.Policy(set(), made, [])))
+
     def test_make_release_runs_it_after_the_root_file_system(self):
         steps = (ROOT / 'tools/release.sh').read_text().splitlines()
         at = steps.index('python3 tools/release_packages.py "$BR_OUT"')

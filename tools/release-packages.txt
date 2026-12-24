@@ -33,8 +33,17 @@ forbid bcc
 # The telemetry host kit: Prometheus, Grafana and their launcher, for the USB host.
 host host
 
-# Written after the packages, by Buildroot or by a post-build hook of the board.
-made etc/hostname board/bb-pocketbeagle2/post-build.sh
+# Written by Buildroot's target-finalize after each package's file list is taken: by
+# target-finalize itself, or by a finalize hook of a package the release selects.
+made usr/lib/os-release Buildroot target-finalize; tools/version.py stamp adds the BSP version
+made etc/os-release Buildroot target-finalize, the link to usr/lib/os-release
+made etc/issue Buildroot skeleton-init-common (BR2_TARGET_GENERIC_ISSUE)
+made etc/shells Buildroot bash and busybox, each adding its shell
+made usr/lib/udev/hwdb.bin Buildroot host-eudev (udevadm hwdb --update)
+made usr/share/glib-2.0/schemas/gschemas.compiled Buildroot libglib2 (glib-compile-schemas)
+
+# Written by a post-build hook of the board.
+made etc/hostname board/bb-pocketbeagle2/post-build.sh, after skeleton-init-common
 made etc/bsp-version board/bb-pocketbeagle2/post-build.sh (tools/version.py stamp)
 made var/lib/milan board/bb-pocketbeagle2/post-build.sh
 made lib/modules/* board/common/install-kernel-modules.sh
