@@ -58,6 +58,12 @@ The bounds are counted while reading, before any directory is loaded.
 
 The producers take the readers from `BR_HOST/bin`, which the defconfig builds, then from `PATH`.
 
+**The tree check runs under Buildroot's host Python.** Buildroot puts it first in `PATH` for every hook. It has the `bz2` and `lzma` modules only with `BR2_PACKAGE_HOST_PYTHON3_BZIP2` and `_XZ`, so each defconfig sets them.
+
+[`check_host_python.py`](../../tools/check_host_python.py) imports every module each hook's script names, with the C modules that defconfig's host Python lacks taken away. Local CI runs it on every defconfig.
+
+**To modify it.** A hook script that imports another optional module needs its option in each defconfig. The check names the option.
+
 **The receipt.** `make receipt` checks every asset of the version and records each sha256 under `dashboard_check`. A folder it cannot list stops it.
 
 Before publishing, run `check_image_files.py shipped receipt-VERSION.json FILE...`. It fails on any file the receipt does not name as checked.
