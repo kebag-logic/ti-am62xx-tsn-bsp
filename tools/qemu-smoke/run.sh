@@ -103,9 +103,9 @@ M -j"${JOBS:-$(nproc)}" Image > "$WORK/kernel.log" 2>&1 || {
 }
 say "kernel built in $((SECONDS - start)) s"
 
-# ---- the check disk: check.sh alone, read-only in the guest
+# ---- the check disk, read-only in the guest: check.sh and b2's expected table
 mkdir -p "$WORK/qs"
-cp "$HERE/check.sh" "$WORK/qs/check.sh"
+cp "$HERE/check.sh" "$HERE/telemetry-expected.nft" "$WORK/qs/"
 mke2fs -q -t ext4 -L qemu-smoke -d "$WORK/qs" "$WORK/qs.ext4" 8M
 
 # the card: smoke.py takes it from the tool cache at card.pin's sha256
