@@ -335,6 +335,23 @@ one_case() { # <function> [<submit_cpu>] [<bulk_mbps>]
 		check sh -c "echo -1 > $f/submit_cpu"
 		check sh -c "echo $cpu > $f/submit_cpu"
 	fi
+	# linked again: the requests go through the new thread, which a work
+	# still naming the old one trips (kthread's sanity WARN, the dmesg check)
+	if [ -n "$thread" ]; then
+		mkdir configs/c.1
+		ln -s "$g/$f" configs/c.1/
+		echo dummy_udc.0 > UDC
+		if link_up && servers; then
+			pid=$(submit_pid "$cpu") && before=$(switches "$pid")
+			traffic "on a new thread" "${bytes:-10000000}"
+			n=$(($(switches "$pid") - before))
+			if [ "$n" -ge 100 ]; then say "  ok    the new u_ether/$cpu ran $n times under traffic"; else
+				fail "the new u_ether/$cpu ran $n times under traffic, want 100 or more"; fi
+		fi
+		echo "" > UDC
+		rm "configs/c.1/$fn.paced"
+		rmdir configs/c.1
+	fi
 	rmdir "$f"
 	cd /
 	rmdir "$g"

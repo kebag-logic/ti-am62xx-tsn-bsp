@@ -26,12 +26,12 @@ The CPU is set only while no link is connected.
 
 Without a CPU, each request is queued where it is filled, as before.
 ---
- drivers/usb/gadget/function/u_ether.c | 118 +++++++++++++++++++++++++-
+ drivers/usb/gadget/function/u_ether.c | 123 +++++++++++++++++++++++++-
  drivers/usb/gadget/function/u_ether.h |   2 +
- 2 files changed, 116 insertions(+), 4 deletions(-)
+ 2 files changed, 121 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
-index 2a61d8e64..7289ec670 100644
+index d547d44e1..6fba012bb 100644
 --- a/drivers/usb/gadget/function/u_ether.c
 +++ b/drivers/usb/gadget/function/u_ether.c
 @@ -18,6 +18,8 @@
@@ -140,10 +140,10 @@ index 2a61d8e64..7289ec670 100644
  {
  	struct usb_request *req;
  
--	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.done);
--	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.done);
-+	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.ready || dev->tx_slot.done);
-+	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.ready || dev->rx_slot.done);
+-	WARN_ON_ONCE(dev->tx_slot.idle || READ_ONCE(dev->tx_slot.done));
+-	WARN_ON_ONCE(dev->rx_slot.idle || READ_ONCE(dev->rx_slot.done));
++	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.ready || READ_ONCE(dev->tx_slot.done));
++	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.ready || READ_ONCE(dev->rx_slot.done));
  	req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
  	list_del(&req->list);
  	dev->tx_slot.idle = req;
@@ -163,7 +163,7 @@ index 2a61d8e64..7289ec670 100644
  
  	/* network device setup */
  	dev->net = net;
-@@ -1511,6 +1573,52 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
+@@ -1511,6 +1573,57 @@ int gether_set_ifname(struct net_device *net, const char *name, int len)
  }
  EXPORT_SYMBOL_GPL(gether_set_ifname);
  
@@ -206,8 +206,13 @@ index 2a61d8e64..7289ec670 100644
 +	} else if (cpu != -1) {
 +		return -EINVAL;
 +	}
-+	if (dev->submitter)
++	if (dev->submitter) {
 +		kthread_destroy_worker(dev->submitter);
++		/* the work still names the worker it last ran on, and
++		 * kthread_queue_work() refuses it on another one
++		 */
++		kthread_init_work(&dev->submit_work, bulk_submit_work);
++	}
 +	dev->submitter = worker;
 +	return 0;
 +}
@@ -216,7 +221,7 @@ index 2a61d8e64..7289ec670 100644
  void gether_suspend(struct gether *link)
  {
  	struct eth_dev *dev = link->ioport;
-@@ -1563,6 +1671,8 @@ void gether_cleanup(struct eth_dev *dev)
+@@ -1563,6 +1676,8 @@ void gether_cleanup(struct eth_dev *dev)
  		return;
  
  	unregister_netdev(dev->net);

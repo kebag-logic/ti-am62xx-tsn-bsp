@@ -11,15 +11,14 @@ when their holder is preempted there, the UDC's thread waits for it, and
 so do the other endpoints it serves, isochronous audio among them.
 
 Keep each paced request in a slot of its own. The completion stamps the
-time, publishes the request with a release store and schedules the poll.
+time, publishes the request with xchg_release() and schedules the poll.
 The poll takes it with xchg() under dev->lock, charges the gate from the
 stamp, puts it back as idle and then handles its buffer. Everything else
 that touches a paced request already holds dev->lock, which the
-completions never take.
-A completion that the poll will not take, at close, is still charged.
-bulk_post() only queues for now; the next change hands the request on
-from there.
+completions never take. bulk_post() only queues for now; the next change
+hands the request on from there.
 
+At close, a completion that the poll will not take is still charged.
 Once the link is gone, a request that comes back goes to its free list
 instead of its slot. The UDC may give one back after usb_ep_disable()
 returned, when it delays an End Transfer during a control transfer;
@@ -32,7 +31,7 @@ Unpaced links are unchanged.
  1 file changed, 325 insertions(+), 54 deletions(-)
 
 diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
-index 2657d2947..2a61d8e64 100644
+index 2657d2947..d547d44e1 100644
 --- a/drivers/usb/gadget/function/u_ether.c
 +++ b/drivers/usb/gadget/function/u_ether.c
 @@ -53,13 +53,27 @@
@@ -438,8 +437,8 @@ index 2657d2947..2a61d8e64 100644
 +{
 +	struct usb_request *req;
 +
-+	WARN_ON_ONCE(dev->tx_slot.idle || dev->tx_slot.done);
-+	WARN_ON_ONCE(dev->rx_slot.idle || dev->rx_slot.done);
++	WARN_ON_ONCE(dev->tx_slot.idle || READ_ONCE(dev->tx_slot.done));
++	WARN_ON_ONCE(dev->rx_slot.idle || READ_ONCE(dev->rx_slot.done));
 +	req = list_first_entry(&dev->tx_reqs, struct usb_request, list);
 +	list_del(&req->list);
 +	dev->tx_slot.idle = req;
