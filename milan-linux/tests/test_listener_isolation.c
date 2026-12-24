@@ -67,8 +67,8 @@ static void exercise(bool xdp, unsigned changed, bool fanout)
 	struct playout out = {0};
 	const unsigned channels[] = {8,8,8,8};
 	out.cfg.channels=32; out.ring_frames=1024;
-	out.ring=calloc(1024*32, sizeof(int32_t)); assert(out.ring);
-	atomic_store(&out.running,true); atomic_store(&out.gate,1); atomic_store(&out.next,47950);
+	if (playout_alloc(&out) != 0) abort();
+	atomic_store(&out.running,true); atomic_store(&out.gate,1); atomic_store(&out.next,47950); atomic_store(&out.done,47950);
 	ls.cfg=(struct listener_cfg){.n_streams=4,.out=&out,.dp=&dp,.pto_ns=2000000,
 		.interrupt_ns=10000000};
 	media_clock_init(&ls.clock);
@@ -126,7 +126,7 @@ static void exercise(bool xdp, unsigned changed, bool fanout)
 	assert(media_diag_read(target, MEDIA_RX_SEQ_GAP).last_ns > 0);
 	assert(media_diag_read(3, MEDIA_RX_SEQ_GAP).count == other_before);
 	if(xdp) assert(tail==head);
-	close(pair[0]); close(pair[1]); free(out.ring);
+	close(pair[0]); close(pair[1]); playout_free(&out);
 }
 int main(void)
 {

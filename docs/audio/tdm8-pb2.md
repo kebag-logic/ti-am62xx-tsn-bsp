@@ -1,8 +1,10 @@
 # TDM8 wiring on PocketBeagle 2 without the Ethernet Cap
 
+**Level: Developer**
+
 These connections apply to the TDM8 trees. The PB2 and SK release cards boot the USB to Milan bridge.
 
-See [configuration](../build/config-map.md), [kernel builds](../build/install-kernel.md) and [audio checks](../developer/audio-debug.md).
+See [configuration](../build/config-map.md), [kernel builds](../developer/build-image.md) and [audio checks](../developer/audio-debug.md).
 
 **Never drive a PB2 I/O pin while the board is unpowered.** Match 3.3 V I/O levels and connect ground first.
 
