@@ -22,9 +22,7 @@ The table names the enforcing file and the check.
 | Entity visible in under 20 s | early start by [`S07avb-early`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S07avb-early); ADP at link-up after the 0 to 4 s LINK_UP draw, then every 5 to 9 s (Milan v1.2 5.6.3.5.3, Table 5.50); at a start with the link up, a service restart too, after the 0 to 2 s startup draw (5.6.3.5.2) | measured, see the [release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest); the ADP timing by `make check-adp-link-return` |
 | Diagnostics off by default | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag): a missing file means off | [Runtime diagnostics](../runtime-diagnostics.md) |
 
-The 20 s rule is measured, not gated.
-
-The release page reports a median of 10.6 s.
+The 20 s rule is measured, not gated. Each release page gives its own measurement, for its build; a figure from one build says nothing about another.
 
 ## Admission: the gate behind the rules
 
@@ -40,6 +38,18 @@ The kernel holds the port closed after every open.
 | Arm the port for this open | `avb-shaper.sh admit <open id>` | [`admit_port`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L173) |
 | On failure | the port goes down | [`port_failed`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L104) |
 
+```mermaid
+flowchart LR
+    Open[New open of the port] --> Place[Place NAPI threads]
+    Place --> Check{Queue, shaper and PHY checks}
+    Check -->|fail| Down[Port down]
+    Check -->|pass| Admit[Admit this open]
+    Check -->|PHY not attached yet| Later[Admit, verify the PHY later]
+    Later -->|violation| Down
+```
+
+*Admission at each open of the port.*
+
 A refused admission never leaves the port open. `PENDING` is not a failed check: a later violation found by the verifier takes the port down too.
 
 ## CPU plan
@@ -51,9 +61,33 @@ A refused admission never leaves the port open. `PENDING` is not a failed check:
 | 2 | listener loop, with the CRF input | [`AVB_RX_CPU=2`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L184) |
 | 3 | talker loop, with the CRF output | [`AVB_RT_CPU=3`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L183) |
 
+```mermaid
+flowchart LR
+    SoC[AM62x, four A53 cores] --> C0[CPU 0: control, clock, NAPI, interrupts, usb0 receive; waits when idle]
+    SoC --> C1[CPU 1: playout, USB capture, USB interrupt; polls]
+    SoC --> C2[CPU 2: listener loop; polls]
+    SoC --> C3[CPU 3: talker loop; polls]
+```
+
+*Which CPU runs what, with the loops on, the default.*
+
+If a loop's start-up check fails, `milan-mediad` runs with threads instead, on the same CPUs ([Media mode](media-mode.md)).
+
 The kernel command line isolates CPUs 1 to 3. They poll while they are idle; CPU 0 waits in WFI ([the two loops](../traffic-priority.md#the-two-loops)).
 
 See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
+
+## Impact of a change
+
+**What can break.** A rule broken in a script or patch: a port that is refused at every open, or one admitted without its checks.
+
+A changed CPU or priority can starve the playout: [Traffic priority](../traffic-priority.md) records gaps of about 100 ms of silence from one such change.
+
+**What to retest.** On the host, `sh validation/pb2-tsn/selftest.sh --skip-v13` covers admission, the shaper, the link check and IRQ placement ([Offline tests](../developer/offline-tests.md)).
+
+On a board, `/etc/init.d/S95avb status` shows each part. Then [First sound](../entry/first-sound.md), and a cable pull and reconnect: the port must be admitted again.
+
+**How to undo.** Revert the change and rebuild. A CPU setting in `local.env` is undone with `env_undo` and a reboot ([Settings files](../medium/settings.md)).
 
 ## References
 

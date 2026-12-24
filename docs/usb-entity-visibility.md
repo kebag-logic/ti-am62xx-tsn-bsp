@@ -28,6 +28,26 @@ Existing mailbox rate limits and the [traffic priority order](traffic-priority.m
 
 Previously, `softfab.c:tx_flush` sent every entity frame through Ethernet. Ethernet carrier also governed local ADP advertisements. Relay mirroring could not provide an independent USB advertisement lifetime.
 
+```mermaid
+flowchart LR
+    Ctrl[milan-ctrld: one entity] --> EthSock[eth0 socket]
+    Ctrl --> UsbSock[usb0 socket: ADP, AECP, ACMP only]
+    EthSock --> EthAdv[Advertised while eth0 has carrier]
+    UsbSock --> UsbAdv[Advertised while usb0 has carrier]
+```
+
+*One entity, two carriers. Pulling the Ethernet cable leaves the USB advertisement running.*
+
+## Impact of a change
+
+**What can break.** The entity can vanish from a USB controller when the Ethernet cable is out, or appear twice when the relay's duplicate suppression fails.
+
+**What to retest.** `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` for duplicate suppression, and `make -C milan-linux check` for the daemon.
+
+On a board: discover the entity over USB with the Ethernet cable out, plug it in, and check that the entity appears once.
+
+**How to undo.** Revert the change to `milan-linux/src/usb_control.c` and redeploy the [three programs](developer/build-one-piece.md#example-2-daemon-code), or reboot after a temporary deploy.
+
 ## Protocol references
 
 IEEE 1722.1-2021 sections 6.2.2.5 and 6.2.2.15 define advertisement lifetime and available index. Section 6.2.4 and Figure 6-2 define entity advertisement.
