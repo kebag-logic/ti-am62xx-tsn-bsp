@@ -28,7 +28,7 @@ The normal counters run in both modes: protocol counters, presentation times, cl
 
 ## Commands
 
-On the **board**. The `on` and `off` commands print nothing when they work. Both reboot the board. Run it over SSH, or on the SK's J15 console.
+On the **board**. The `on` and `off` commands print nothing when they work. Each example runs `reboot` after the setting is saved. Run it over SSH, or on the SK's J15 console.
 
 On a PB2, disconnect TX and any pulled-up RX before you apply or undo the change. Keep ground on until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
 
@@ -76,7 +76,9 @@ Retest after turning it off: `avb-diag enabled` fails, and [Live numbers](manage
 
 ## Undo
 
-Put back the setting you noted, then reboot, as in [Commands](#commands). For the usual case, on the **board**:
+Put back the setting you noted, then reboot, as in [Commands](#commands): over SSH or the SK's J15 console, with no TX or pulled-up RX on a PB2's header.
+
+For the usual case, on the **board**:
 
 ```sh
 avb-diag off && reboot

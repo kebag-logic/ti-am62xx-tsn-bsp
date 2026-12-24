@@ -135,6 +135,10 @@ host/linux/check.sh --ping
 
 To take the board away, run `poweroff` on the board first and wait a few seconds before you unplug it.
 
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
 Several boards: the generic name fits one board; a second board keeps its kernel name. Each `--board` line takes that board's own serial, which `check.sh` prints:
 
 ```sh

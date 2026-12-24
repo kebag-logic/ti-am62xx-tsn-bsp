@@ -82,7 +82,11 @@ It must list `rndis.usb0` and `uac2.0`, and no `ncm.usb0`. On the PC, the networ
 
 To keep RNDIS once Windows and the sound pass, run `net_keep`.
 
-Back to NCM, the default, after a new login: paste the [Settings commands](../medium/settings.md#change-one-value) and the block above again, then:
+Back to NCM, the default, after a new login: paste the [Settings commands](../medium/settings.md#change-one-value) and the block above again.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before applying or undoing the change.
+
+Keep ground connected until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)). Then:
 
 ```sh
 net_undo && reboot

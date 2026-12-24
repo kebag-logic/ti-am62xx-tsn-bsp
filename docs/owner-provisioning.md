@@ -68,7 +68,11 @@ A name of the form `journal-`, hex digits, `.bin` takes the model's own journal 
 
 A new path starts from defaults; a path to an existing journal loads that journal's settings.
 
-Undo: in a new login, over SSH or on the SK's J15 console, paste the [Settings commands](medium/settings.md#change-one-value) again, then `env_undo && reboot`. Run the same checks after the reboot.
+Undo: in a new login, paste the [Settings commands](medium/settings.md#change-one-value) again, then `env_undo && reboot`.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before applying or undoing the change.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)). Run the same checks after the reboot.
 
 If `/data` cannot be written, the board still runs with the derived identity, and its SSH host keys last until the next boot only.
 
@@ -154,7 +158,11 @@ file_save /data/etc/hostname /etc/hostname &&
 
 `file_save` makes the folder when it is missing. With no file of yours yet, it saves the slot's file in use, so the undo brings that back.
 
-Reboot over SSH only after `SET OK`. To go back to the image's defaults, run both steps with the text above unchanged and `bosphorus` as the name.
+Reboot only after `SET OK`.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before applying or undoing the change.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)). To go back to the image's defaults, run both steps with the text above unchanged and `bosphorus` as the name.
 
 ### What can break
 
@@ -175,7 +183,9 @@ file_undo /data/etc/network/interfaces.d/local && echo "UNDO OK: network"
 file_undo /data/etc/hostname && echo "UNDO OK: hostname"
 ```
 
-Check the file before you reboot over SSH, such as `cat /data/etc/hostname`. After the reboot, check `hostname` and the Ethernet address as above, and log in again in a new terminal.
+Check the file before you reboot, such as `cat /data/etc/hostname`. Reboot as for the change.
+
+After the reboot, check `hostname` and the Ethernet address as above, and log in again in a new terminal.
 
 If no login works, use the [card repair](medium/settings.md#fix-a-file-from-another-pc) on a Linux PC. After `data_mount`, run `data_undo etc/network/interfaces.d/local` or `data_undo etc/hostname`.
 

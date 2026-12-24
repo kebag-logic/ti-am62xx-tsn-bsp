@@ -81,7 +81,13 @@ Before you start:
 
 Power: a PB2's USB cable is also its power. Plug it into the laptop from the start, and keep it in through every reboot below.
 
-To take it out, run `poweroff` on the board first and wait a few seconds, as [Windows PC](../windows-hosts.md#cached-descriptors) does. An SK keeps its own supply on J11.
+To take it out, run `poweroff` on the board first and wait a few seconds, as [Windows PC](../windows-hosts.md#cached-descriptors) does.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff` and every reboot below.
+
+Keep ground connected until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
+An SK keeps its own supply on J11.
 
 Have an SK's J15 console or the card repair ready: a gadget that fails at boot also keeps Ethernet down ([Select RNDIS](../integrator/usb-rndis.md#select-rndis)). A PB2 has only the card ([why](../medium/settings.md#no-network-left)).
 
@@ -138,7 +144,9 @@ Have an SK's J15 console or the card repair ready: a gadget that fails at boot a
 
    A laptop that saw the board with NCM may keep the old binding: a warning sign, Code 10, or the adapter under Other devices.
 
-   Then, once: choose View, Devices by connection, show hidden devices. Uninstall the board's USB Composite Device, run `poweroff` on the board, wait, unplug, plug again. Record it.
+   Then, once: choose View, Devices by connection, show hidden devices.
+
+   Uninstall the board's USB Composite Device, run `poweroff` on the board over ssh, wait, unplug, plug again; no TX or pulled-up RX on a PB2's header. Record it.
 
    Still no driver after that is a failure: save the Compatible Ids and stop.
 
@@ -294,7 +302,7 @@ Have an SK's J15 console or the card repair ready: a gadget that fails at boot a
 
    Between the two reads, the sent packets of `qdisc pfifo 511:`, the ATDECC band, must grow, with `dropped 0`. Those of `qdisc pfifo 512:`, the bulk band, must grow too. Stop the server with Ctrl+C afterwards.
 
-10. Back to NCM, on the board, in a new ssh login: paste the commands of [Select RNDIS](../integrator/usb-rndis.md#select-rndis) again, then:
+10. Back to NCM, on the board, in a new ssh login, with no TX or pulled-up RX on a PB2's header: paste the commands of [Select RNDIS](../integrator/usb-rndis.md#select-rndis) again, then:
 
     ```sh
     net_undo && reboot

@@ -50,6 +50,12 @@ Adapter names can change. To be sure which entry is the board, open its **Proper
 
 Do not unplug the PB2 to find it: its USB cable is also its power. To compare the list without the board, shut it down first with `poweroff`.
 
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
+On a PB2 cabled directly to a peer, with only a serial login, first put its Ethernet back on a network with DHCP and log in over SSH.
+
 A device under **Other devices** without a driver may mean old cached descriptors: see [cached descriptors](#cached-descriptors). If Windows 10 has no UsbNcm driver at all, use RNDIS below.
 
 ### No NCM driver: switch to RNDIS
@@ -98,7 +104,7 @@ This is an advanced last resort: try the driver picked by hand, at the end of th
 
 | Step | Action |
 |---|---|
-| 1 | Shut the board down with `poweroff`, then disconnect it. |
+| 1 | Shut the board down with `poweroff` over SSH or the SK's J15 console, then disconnect it. On a PB2, take TX and any pulled-up RX off first, and keep ground on until power is off. |
 | 2 | In Device Manager, choose **View → Show hidden devices**, then uninstall the bridge's device; choose "delete the driver" if offered. |
 | 3 | Export the matching registry key, as a backup. |
 | 4 | As administrator, remove only `HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>`. |

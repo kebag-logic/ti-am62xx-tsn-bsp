@@ -77,7 +77,11 @@ backup_card() {  # backup_card CARD FILE: copy the whole card into a new FILE, w
 }
 ```
 
-Shut the board down with `poweroff` on the **board**, wait a few seconds, and unplug its power. Put the card in the PC's reader and find its name as for flashing.
+Shut the board down with `poweroff` on the **board**, wait a few seconds, and unplug its power.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)). Put the card in the PC's reader and find its name as for flashing.
 
 ```bash
 backup_card /dev/sdX card-backup-1.img

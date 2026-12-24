@@ -12,6 +12,10 @@ make dev-overlay BOARD=sk FILE=usr/sbin/sk-jack-mixer.sh
 
 Only `deploy-*` and `rollback-slot` contact a board. Supply `HOST` as a root SSH alias. Check the alias and arrange independent console access before interrupting audio.
 
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before a deploy, a rollback or any reboot.
+
+Keep ground connected until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
+
 ## Which file do I edit?
 
 | Change | PB2 with Ethernet Cap | SK-AM62B-P1 | MYIR MYD-AM62x |
@@ -78,7 +82,9 @@ Edit the extracted clock source under `build/flexptp-gptp-*/linux` for a quick e
 
 ## What changes on a live board?
 
-**User space and single modules** use temporary bind mounts over existing regular files. Reboot for rollback. A second deployment adds another mount. No persistent image is written.
+**User space and single modules** use temporary bind mounts over existing regular files. Reboot for rollback.
+
+Reboot with no driven PB2 leads, as above. A second deployment adds another mount. No persistent image is written.
 
 - Milan replaces both daemons and `milan-dp`. Clock deployment replaces the daemon and status tool. Both run `/etc/init.d/S95avb restart`. Ethernet access can drop. Use independent management.
 - A generic package deploys one installed file. Overlay scripts take effect on their next invocation. Restart only their owning service when appropriate. Avoid restarting the gadget over USB management.

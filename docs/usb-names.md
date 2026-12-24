@@ -45,6 +45,10 @@ The gadget is never rebuilt while the bridge runs. Rebuilding it would drop the 
 
 Wait a few seconds after a rename before rebooting. A name saved only by the store's last write at shutdown is kept, but reaches USB one boot later.
 
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before rebooting.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
+
 ## Computers and cached names
 
 The descriptors keep the vendor and product. A rename changes strings only.
@@ -68,7 +72,9 @@ cat -n "$(milan-bridge.sh cluster-names-path)"
 
 Line n holds cluster n - 1. No file means every channel still has its default name, from [the table below](#the-avdecc-side).
 
-To undo, rename the channel back to the name you noted with `SET_NAME`, and wait a few seconds. Then reboot the bridge.
+To undo, rename the channel back to the name you noted with `SET_NAME`, and wait a few seconds.
+
+Then reboot the bridge as for the rename: over SSH or the SK's J15 console, with no TX or pulled-up RX on a PB2's header.
 
 Retest: the controller shows the default name at once. After the reboot, check the board with the commands in [Check on a board](#check-on-a-board), then the PC's view.
 

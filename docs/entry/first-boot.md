@@ -50,7 +50,7 @@ Use a 3.3 V adapter, never a 5 V one.
 
 Until a boot is marked good, the board can restart on its own. The watchdog restarts a boot that fails its checks, even while USB and the console work ([Recover](recover.md#unhealthy-boot)).
 
-So connect TX or a pulled-up RX only after one of these: a passive RX shows this boot's `healthy: marked good` line, or `cat /run/bootgood` prints `good` over SSH.
+So connect TX or a pulled-up RX only after one of these: a passive RX shows this boot's `bootgood: ... healthy` line, or `cat /run/bootgood` prints `good` over SSH.
 
 Without either, log in over Ethernet instead, on a network with DHCP for that time. You see the console from the moment you connect RX, not the early boot log.
 
@@ -59,6 +59,44 @@ Take TX and a pulled-up RX off before any change that can restart the board: `re
 Give that command over SSH, not on the console. Keep ground on until the board is off.
 
 > **To be verified on hardware:** P1.15 and P1.16 with the cap seated, and adapters with a passive RX ([#139](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/139)).
+
+### SK
+
+The SK boots from the card only when its boot switches SW1 and SW2 select microSD. Set them first, as TI's [user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf#page=15) shows in figures 2-9 and 2-10.
+
+| Connector | Job |
+|---|---|
+| J11, USB-C | power only, from a USB-C supply of 5 V to 15 V |
+| J13, USB-C | data to the PC: sound card and network link. It can also power the board |
+| J15, micro-USB | the serial console, through an on-board USB-serial chip (FT4232HL) |
+| J16, micro-USB | the debug probe (XDS110), not needed here |
+| J7, USB Type-A | a host port for USB devices, not used here |
+| J4, RJ45 | the bridge's Ethernet: CPSW port 2, PHY at address 1 |
+| J6, RJ45 | CPSW port 1, switched off in this image |
+
+```mermaid
+flowchart LR
+    Switch[SW1 and SW2 set to microSD] --> SK
+    Card[microSD card] --> SK
+    Console[PC: micro-USB cable to J15] --- SK
+    Power[USB-C supply on J11] --> SK
+    PC <-->|USB-C data cable on J13| SK
+    SK -->|Ethernet cable on J4| Net[Switch or peer]
+```
+
+*SK connections. Only J4 carries the bridge's Ethernet.*
+
+Set the boot switches and insert the card first. Then connect Ethernet to J4 and the console to J15. Plug in the supply on J11, then the PC on J13.
+
+Either USB-C connector can power the board. With both plugged in, the port with the higher power contract does.
+
+The J15 console chip is powered by the PC, so the console stays open while the board is off.
+
+> **To be verified on hardware:** the SW1 and SW2 positions on your board revision, the J4 link light, whether a PC port alone powers the board, and the LEDs.
+
+The connector names come from TI's [SK-AM62B-P1 design files](https://www.ti.com/lit/zip/sprm860), schematic and netlist, and the [SK device tree](../../res/tdm8-sk/k3-am625-sk-usb.dts).
+
+TI's [user's guide](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) covers power in section 2.1.6.15.1 and the console in 2.1.6.9.
 
 ## 2. What the first boot does
 

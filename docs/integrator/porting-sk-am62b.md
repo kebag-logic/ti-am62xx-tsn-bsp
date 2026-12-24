@@ -132,7 +132,7 @@ The SK boots exactly as the PocketBeagle 2 does: [boot path and A/B slots](image
 | U-Boot environment | redundant, mmc 1 at 0x80000 and 0xC0000 | the same ([`pb2-ab-env.sh`](../../res/uboot/pb2-ab-env.sh) `sk`) |
 | Factory environment | [`factory-env.txt`](../../res/sdcard/factory-env.txt) | [`sk-factory-env.txt`](../../res/sdcard/sk-factory-env.txt) |
 | Autoboot | `bootdelay=0`: no wait | the same. Cards made before 4.0.4 have `bootdelay=2`; `S99bootgood` sets it to 0 once a slot is marked good (`UBOOT_ENV_MIGRATE`, SK board data). Only an exact 2 is changed: any other value stays, but a 2 set by hand cannot be told from the factory's and becomes 0 too (set 3 to keep a wait). A failed read, or an empty one (not stored), is logged and nothing is written; a write counts as done only when it reads back 0, else it is logged as unconfirmed; both are tried again at the next good boot |
-| Into the U-Boot prompt | a SPACE waiting on the console at reset (`AUTOBOOT_KEYED`) | any key waiting on the J15 console at reset: hold one, or send it repeatedly, while the board resets |
+| Into the U-Boot prompt | loader behaviour only: a SPACE waiting on the console at reset (`AUTOBOOT_KEYED`). Never drive the PB2 header through a reset to send it ([why](../entry/first-boot.md#the-serial-adapter-optional)) | SK J15 console only: any key waiting there at reset; hold one, or send it repeatedly, while the board resets |
 | `bootmeths` | `script extlinux efi pxe` | the same |
 | `boot.scr` | FIT, [`pb2-mkscr.sh`](../../res/ab/pb2-mkscr.sh) | the same wrapper |
 | Bootchooser | `BOOT_ORDER="A B"`, three attempts each | the same |
@@ -146,13 +146,15 @@ The SK's U-Boot gets `kernel_comp_addr_r` and `kernel_comp_size` from [`fix-pb2-
 
 Every path through the script ends in `booti` or `reset`. A power-up runs one `bootflow scan`.
 
-The crash of a second `bootflow scan` that the owner saw came from mainline v2026.04. The one-stack card runs the PocketBeagle 2's U-Boot instead.
+A crash of a second `bootflow scan` came from mainline v2026.04. The one-stack card runs the PocketBeagle 2's U-Boot instead.
 
 To boot another of the slot's trees: `fw_setenv sk_dtb k3-am625-sk-tdm8.dtb`.
 
-With `bootdelay=0` U-Boot boots at once, but first reads its console once. A key waiting there stops it at the prompt: the recovery path.
+With `bootdelay=0` U-Boot boots at once, but first reads its console once. A key waiting there stops it at the prompt: the recovery path, on the SK's J15 console only.
 
-The console's receive FIFO is reset when U-Boot probes it, so a single key typed before reset is lost: hold one, or send it repeatedly, from reset.
+On a PB2, sending that key needs a driven TX through reset, which the header forbids ([why](../entry/first-boot.md#the-serial-adapter-optional)). Use the `bootdelay` setting below or a recovery card instead.
+
+On the SK, the console's receive FIFO is reset when U-Boot probes it, so a single key typed before reset is lost: hold one, or send it repeatedly, from reset.
 
 Without the prompt, `fw_setenv bootdelay 3` from Linux gives a 3 s countdown that stays. A 2 lasts one boot: the next good boot sets it back to 0.
 

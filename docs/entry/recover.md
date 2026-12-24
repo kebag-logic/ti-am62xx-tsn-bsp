@@ -68,9 +68,9 @@ Keep those files for a [problem report](help.md#report-a-problem). Do not instal
 
 If the other slot has no attempts left, the board stays up on the failing slot instead of restarting, even if that slot still has attempts.
 
-Log in and read `/run/bootgood.why`: over SSH, or on an SK's console.
+Read `/run/bootgood.why` over SSH, or on the SK's J15 console.
 
-On a PB2, connect RX and TX only once the board shows that it runs, as [First boot](first-boot.md#the-serial-adapter-optional) says. Take them off before any restart.
+On a PB2, connect no TX and no pulled-up RX: this slot is unhealthy and is never marked good. Only a confirmed passive RX may watch its console ([why](first-boot.md#the-serial-adapter-optional)).
 
 ## Uncommitted boot
 
