@@ -68,7 +68,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.
 - usb0 carried about 25 Mbit/s to the board and 18 Mbit/s from it then, not its 50 Mbit/s cap.
 - Both versions lost a single frame now and then: 2 and 1 in 37 minutes.
-- Each time, a stream packet reached the board after its presentation time. The cause lies before the USB path and is not yet known.
+- Each time, the board took a stream packet after its presentation time. Where that packet was delayed is not yet known ([#191](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/191)).
 
 ## 4.0.4
 
