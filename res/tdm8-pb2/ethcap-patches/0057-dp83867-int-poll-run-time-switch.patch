@@ -60,7 +60,7 @@ still counted as flagged. The counters change nothing.
  	 */
  	if (dp83867->int_armed)
  		return 0;
-@@ -1220,10 +1226,31 @@
+@@ -1252,10 +1258,31 @@
  /* event and safety polls running at DP83867_INT_TICK_MS, at most */
  #define DP83867_INT_RUN_MAX		8
  
@@ -94,7 +94,7 @@ still counted as flagged. The counters change nothing.
  
  /* What a poll of a PHY in use does */
  enum dp83867_int_poll {
-@@ -1245,9 +1272,10 @@
+@@ -1277,9 +1304,10 @@
  }
  
  /* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
@@ -108,7 +108,7 @@ still counted as flagged. The counters change nothing.
   */
  static u64 dp83867_int_poll_state(struct phy_device *phydev)
  {
-@@ -1296,7 +1324,8 @@
+@@ -1328,7 +1356,8 @@
   * only compared with the one written. On a failure, MICR 0 and CFG3 as in 2,
   * each read back (dp83867_int_poll_release): the pin a masked, released
   * output, or a log line naming the register that did not read back. Either
@@ -118,7 +118,7 @@ still counted as flagged. The counters change nothing.
   */
  static void dp83867_int_poll_arm(struct phy_device *phydev)
  {
-@@ -1360,6 +1389,35 @@
+@@ -1392,6 +1421,35 @@
  			    why);
  }
  
@@ -154,7 +154,7 @@ still counted as flagged. The counters change nothing.
  /* The kind of this poll of a PHY in use. A gated poll reads the line:
   * asserted, an event poll; deasserted, skipped until int_next_full, then a
   * safety poll. Any other poll is full.
-@@ -1418,19 +1476,34 @@
+@@ -1450,19 +1508,34 @@
   * The cache keeps the MAC's mode while the link stays up. Any poll that does
   * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
   * safety polls running, polls are a second apart until one is skipped.
@@ -191,7 +191,7 @@ still counted as flagged. The counters change nothing.
  	if (kind == DP83867_INT_POLL_SKIP) {
  		dp83867->int_full_run = 0;
  		dp83867->int_polls_skipped++;
-@@ -1481,6 +1554,14 @@
+@@ -1513,6 +1586,14 @@
  
  	if (kind == DP83867_INT_POLL_SAFETY && phydev->link != old_link)
  		dp83867->int_missed_changes++;
@@ -206,7 +206,7 @@ still counted as flagged. The counters change nothing.
  	dp83867->int_next_full = jiffies;
  	if (confirmed)
  		dp83867->int_next_full += DP83867_INT_SAFETY_S * HZ;
-@@ -1509,7 +1590,7 @@
+@@ -1541,7 +1622,7 @@
  
  /* kebag-logic,int-poll-gpios: the GPIO line the INT/PWDN pin is wired to.
   * Taken for a PHY phylib polls (PHY_POLL) only, with dp83867.int_poll 1 at
@@ -215,7 +215,7 @@ still counted as flagged. The counters change nothing.
   * a line other devices can hold low must never be armed. Only a GPIO
   * controller not probed yet stops the probe (-EPROBE_DEFER). Any other
   * failure leaves the PHY polled every second, as without the property: an
-@@ -1568,6 +1649,9 @@
+@@ -1600,6 +1681,9 @@
  	"link_up_physts_again",
  	"link_up_held",
  	"link_up_unresolved",
@@ -225,7 +225,7 @@ still counted as flagged. The counters change nothing.
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1613,6 +1697,9 @@
+@@ -1645,6 +1729,9 @@
  	data[22] = dp83867->link_up_physts_again;
  	data[23] = dp83867->link_up_held;
  	data[24] = dp83867->link_up_unresolved;
@@ -235,7 +235,7 @@ still counted as flagged. The counters change nothing.
  }
  
  static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
-@@ -2127,7 +2214,7 @@
+@@ -2159,7 +2246,7 @@
  		if (ret)
  			return ret;
  	} else if (dp83867->int_gpio) {

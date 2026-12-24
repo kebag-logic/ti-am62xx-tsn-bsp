@@ -62,12 +62,13 @@ read again, checked against that PHYSTS. Checks:
   driver's probe takes the pin in one combination only (P1). Each of the mutants X1 to X25 fails its named case.
 - 0056, at a poll that brings a polled link up: a PHYSTS value counts if it shows the link up and resolved at
   phylib's mode or at the mode of the value read just before it; this poll's, else up to two more reads. If none
-  counts, the link is held down for the poll, and after two such polls running it comes up at the last value's
-  mode. In the scenarios tagged "link-up", where 4.0.4 leaves the MAC off the wire's link or mode (a link up
-  between the PHYSTS and BMCR reads, a missed BMSR read with the link down, PHYSTS 0xffff), the patched driver
-  differs from 4.0.4 only to reach the wire's; M1 holds for every other scenario. M37 shows the race, misread
-  and stale PHYSTS values, a downshift, parallel detection, a PHYSTS never resolved and a forced link, with and
-  without the pin, and fails on the driver without 0056, as do the mutants X26, X27 and X33 to X37.
+  counts, the link is held down for the poll; after two such polls running, two of a poll's values showing the
+  link at one valid mode, bit 11 clear allowed, take it up at that mode. In the scenarios tagged "link-up", where
+  4.0.4 leaves the MAC off the wire's link or mode (a link up between the PHYSTS and BMCR reads, a missed BMSR
+  read with the link down, PHYSTS 0xffff), the patched driver differs from 4.0.4 only to reach the wire's; M1
+  holds for every other scenario. M37 shows the race, misread and stale PHYSTS values, a downshift, parallel
+  detection, a PHYSTS never resolved and a forced link, with and without the pin, and fails on the driver without
+  0056, as do the mutants X26, X27, X33 to X37 and X49 to X52.
 - 0057: dp83867.int_poll writable at run time. The first poll after a write sets the pin up as the switch is: 0
   masks and releases it (MICR 0, INT_OE kept: never the power-down input), every poll full and a second apart; 1
   arms it again (M39, with the line held low too); a write of the same value sets it up again (a retry). Each loss
@@ -193,7 +194,8 @@ removed, added, diff = changes(body(drv_0055, head), body(drv_0056, head))
 assert removed == ['\tint ret, id;'], removed
 assert added == ['\tint ret, id, old_link = phydev->link;', '',
                  '\t/* phylib also gives the MAC the mode at PHY_UP with the link kept up',
-                 '\t * (phy_check_link_status): not checked here, only by the INT pin\'s', '\t */',
+                 '\t * (phy_check_link_status): not checked here, only by the INT pin\'s mode',
+                 '\t * check (0055)', '\t */',
                  '\tif (!phydev->link) {', '\t\tdp83867->link_up_holds = 0;',
                  '\t} else if (phy_polling_mode(phydev) && !old_link) {',
                  '\t\tstatus = dp83867_link_up_mode(phydev, status);', '\t\tdp83867->physts = status;', '\t}'], added
@@ -243,7 +245,9 @@ own_heads = ('static bool dp83867_int_output_polled(', 'static int dp83867_int_o
              'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static bool dp83867_id_answers(', 'static bool dp83867_bit_slip(',
              'static void dp83867_mdio_check(', 'static int dp83867_mdio_check(',
-             'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(', 'static int dp83867_link_up_mode(',
+             'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(',
+             'static bool dp83867_physts_linked(', 'static int dp83867_physts_agree(',
+             'static int dp83867_link_up_mode(',
              'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static bool dp83867_int_poll_gated(', 'static u64 dp83867_int_poll_state(',
              'static const char *dp83867_int_poll_release(', 'static int dp83867_int_poll_probe(',
@@ -1515,16 +1519,30 @@ def m36(pin):
 # link_up_unresolved there
 RACE = 'M37 link up at %d after the PHYSTS read of a poll%s, from no link'
 STALE = 'M37 1000 full link lost, PHYSTS 0xa802, %s after the PHYSTS read of a poll'
+UNRESOLVED = 'M37 link up at 100, PHYSTS never resolved (0x6702), %s, from no link'
+# the wire down while BMSR reads it up: at the hold limit, or a missed read at polls running; back at 20 s
+M37_LOSSES = (
+    "M37 link up at 100, PHYSTS never resolved (0x6702), lost before the third poll's second read, back at 20 s",
+    'M37 link up at 100, PHYSTS never resolved (0x6702), lost after two held polls, a BMSR read missed, back at 20 s',
+    'M37 link down, the second BMSR read 0xffff at three polls running, back at 20 s',
+)
 M37_ROWS = (
     (RACE % (100, ''), 100, 1, 1, 0, 0), (RACE % (1000, ''), 1000, 1, 1, 0, 0),
     ('M37 link up at 100, PHYSTS 0xffff at the link-up poll, from no link', 100, 1, 1, 0, 0),
     (RACE % (100, ', read again unresolved'), 100, 1, 1, 0, 0),
     ('M37 link up at 100, PHYSTS never resolved (0x6702), from no link', 100, 1, 3, 2, 1),
+    (UNRESOLVED % "the third poll's last read 0x4e05", 100, 1, 3, 2, 1),
+    (UNRESOLVED % "the third poll's last read 0xce05", 100, 1, 3, 2, 1),
+    (UNRESOLVED % "the third poll's reads 0xffff", 100, 1, 4, 3, 1),
+    ('M37 link up at 100, PHYSTS 0xffff at every read of three polls, from no link', 100, 1, 3, 3, 0),
     (STALE % 'back at 100', 100, 1, 1, 0, 0),
     (STALE % "back downshifted to 100 (phylib's mode 1000 full)", 100, 1, 1, 0, 0),
     (STALE % 'back at 1000, PHYSTS read again as 0x5e05', 1000, 1, 1, 0, 0),
     ('M37 link up at 1000 between polls, PHYSTS read as 0x5e05 at the link-up poll, from no link', 1000, 1, 1, 0, 0),
     ("M37 link up between polls downshifted to 100 full (phylib's mode 1000 full), from no link", 100, 1, 1, 0, 0),
+    ("M37 link up at 100 half after the PHYSTS read of a poll (phylib's mode 1000 full), from no link",
+     100, 0, 1, 0, 0),
+    ('M37 link up at 1000 between polls, PHYSTS read as 0x9e05 at the link-up poll, from no link', 1000, 1, 1, 0, 0),
     ("M37 link up between polls at 100 half by parallel detection (phylib's mode unknown), from no link",
      100, 0, 1, 0, 0),
     ('M37 forced 100 full, link up after the PHYSTS read of a poll, from no link', 100, 1, 1, 0, 0),
@@ -1552,6 +1570,15 @@ def m37(pin):
             assert (end['t_ms'] // 1000, end['carrier'], end['mac'], end['mac_duplex'], end['downs'], end['ups'],
                     end['mismatch'], end['up_again'], end['up_held'], end['up_unres']) == \
                 (180, 1, speed, duplex, 1, 1, 0, again, held, unres), (name, mode, end)
+    # no link-up while the wire is down, however many polls BMSR misreads it; one at the return, at 100 full
+    for name in M37_LOSSES:
+        for mode in ('pin', 'no pin'):
+            polls = pin.polls(name, mode)
+            early = [p for _, p in polls if p['ups'] and p['t_ms'] < 20000]
+            up, end = first(polls, 'ups', 1), polls[-1][1]
+            assert not early and (up['mac'], up['mac_duplex']) == (100, 1), (name, mode, early[:1], up)
+            assert (end['carrier'], end['mac'], end['mac_duplex'], end['downs'], end['ups']) == (1, 100, 1, 1, 1), \
+                (name, mode, end)
     # forced: a missed BMSR read with the link down holds it down for that poll; back at 20 s, up at the next poll
     name = 'M37 forced 100 full, link down, the second BMSR read 0xffff, back at 20 s'
     for mode in ('pin', 'no pin'):
@@ -1566,8 +1593,10 @@ def m37(pin):
             'before, 0xa802), at a poll whose PHYSTS reads 0xffff or one bit late (0x5e05), first or second read, '
             'downshifted, by parallel detection, or forced: the MAC given the PHY\'s mode at the link-up poll, a '
             'value counting at phylib\'s mode or two in a row, with and without the pin; PHYSTS never resolved: '
-            'held two polls, a second apart, then up at its mode (link_up_unresolved 1); forced with a missed BMSR '
-            'read: held, no link-up; no down, held to 180 s')
+            'held two polls, a second apart, then up at the mode two of the third poll\'s values agree on '
+            '(link_up_unresolved 1), its last read 0x4e05 or 0xce05 not taken, all three 0xffff: held once more; '
+            'phylib at 1000 full, the PHY at 100 half, or a slip to 1000 half: the PHY\'s mode; the wire down while '
+            'BMSR misreads it up, at the limit or three polls running, or forced: no link-up; no down, held to 180 s')
 
 
 def phase(polls, label):
@@ -1717,8 +1746,8 @@ print('PASS dp83867: the driver without 0057 fails M39 and M40 only: int_poll 0 
       'and no loss is counted by how it was found')
 
 
-# X1 to X25 (0055), X26, X27 and X33 to X37 (0056) and X28 to X30 and X38 to X41 (0057): a driver without one of
-# the rules fails the named cases
+# X1 to X25 (0055), X26, X27, X33 to X37 and X49 to X52 (0056) and X28 to X30 and X38 to X41
+# (0057): a driver without one of the rules fails the named cases
 # (config_init's call of dp83867_int_poll_setup is checked against the harness's above: the harness stands for it)
 def failing(name, text):
     """The cases this driver fails: the harness, M1, or the labels of pin_checks."""
@@ -1800,12 +1829,13 @@ MUTANTS = (
     ('X25', 'the arm writes another register', ('M33',),
      [('\twhy = "ISR not read";\n', '\tphy_write(phydev, MII_CTRL1000, 0x1e00);\n\twhy = "ISR not read";\n')]),
     ('X26', 'a link coming up not read again', ('M37',),
-     [('\tfor (tries = 0; tries < 3; tries++) {\n\t\tif (tries) {\n\t\t\tphysts = phy_read(',
-       '\tfor (tries = 0; tries < 1; tries++) {\n\t\tif (tries) {\n\t\t\tphysts = phy_read(')]),
+     [('\t\tif (tries)\n\t\t\tphysts = phy_read(phydev, MII_DP83867_PHYSTS);\n\t\tvalues[tries] = physts;\n',
+       '\t\tvalues[tries] = physts;\n')]),
     ('X27', 'a link coming up not held when no value counts', ('M37',),
-     [('\t\tdp83867->link_up_held++;\n\t\tphydev->link = 0;\n', '\t\tdp83867->link_up_held++;\n')]),
+     [('\tdp83867->link_up_held++;\n\tphydev->link = 0;\n', '\tdp83867->link_up_held++;\n')]),
     ('X33', 'no bound on the held polls', ('M37',),
-     [('\tif (++dp83867->link_up_holds <= DP83867_LINK_UP_HOLDS) {\n', '\tif (++dp83867->link_up_holds) {\n')]),
+     [('\tif (++dp83867->link_up_holds > DP83867_LINK_UP_HOLDS) {\n',
+       '\tif (false && ++dp83867->link_up_holds > DP83867_LINK_UP_HOLDS) {\n')]),
     ('X34', 'the decoder without the link bit', ('M37',),
      [('\t    !(physts & DP83867_PHYSTS_LINK) ||\n', '')]),
     ('X35', 'one valid PHYSTS value trusted at a link-up', ('M37',),
@@ -1841,11 +1871,30 @@ MUTANTS = (
      [('\t\telse\n\t\t\tdp83867->int_link_down_unsampled++;\n', '')]),
     ('X41', 'a flagged loss counted only with ISR read', ('M40',),
      [('\t\t\tdp83867->int_link_down_flagged++;\n', '\t\t\tdp83867->int_link_down_flagged += isr != 0xffff;\n')]),
+    # the hold limit (0056 round 3): the duplex phylib's, phylib's duplex not compared, the last value taken, the
+    # link bit not needed
+    ('X49', 'a value counted with phylib\'s duplex', ('M37',),
+     [('\t\t\t\tdp83867->link_up_holds = 0;\n\t\t\t\treturn physts;\n',
+       '\t\t\t\tdp83867->link_up_holds = 0;\n\t\t\t\treturn phydev->speed > 0 ?\n'
+       '\t\t\t\t       (physts & ~DP83867_PHYSTS_DUPLEX) |\n'
+       '\t\t\t\t       (phydev->duplex == DUPLEX_FULL ? DP83867_PHYSTS_DUPLEX : 0) : physts;\n')]),
+    ('X50', 'a value counted at phylib\'s speed alone', ('M37',),
+     [('\t\t\tif ((speed == phydev->speed && duplex == phydev->duplex) ||\n',
+       '\t\t\tif (speed == phydev->speed ||\n')]),
+    ('X51', 'the last value read taken at the hold limit', ('M37',),
+     [('\t\ti = dp83867_physts_agree(values);\n',
+       '\t\ti = values[2] != 0xffff ? 2 : values[1] != 0xffff ? 1 : 0;\n')]),
+    ('X52', 'a value with no link taken at the hold limit', ('M37',),
+     [('\t       dp83867_physts_up(physts | DP83867_PHYSTS_RESOLVED, speed, duplex);\n',
+       '\t       dp83867_physts_up(physts | DP83867_PHYSTS_RESOLVED | DP83867_PHYSTS_LINK,\n'
+       '\t\t\t\t speed, duplex);\n')]),
     ('X15', '0053 off with the pin', ('M14',),
      [('\tunsigned int holdoff;\n\n\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n',
        '\tunsigned int holdoff;\n\n\tif (dp83867->int_gpio)\n\t\treturn;\n'
        '\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n')]),
 )
+X_0056 = ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37', 'X49', 'X50', 'X51', 'X52')
+X_0057 = ('X28', 'X29', 'X30', 'X38', 'X39', 'X40', 'X41')
 for x, what, named, edits in MUTANTS:
     text = drv
     for old, new in edits:
@@ -1853,7 +1902,6 @@ for x, what, named, edits in MUTANTS:
         text = text.replace(old, new)
     failed = failing(x, text)
     assert set(named) <= failed, f'0055 with {x} ({what}) fails {sorted(failed)}, not {named}'
-    owner = ('0056' if x in ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37') else
-             '0057' if x in ('X28', 'X29', 'X30', 'X38', 'X39', 'X40', 'X41') else '0055')
+    owner = '0056' if x in X_0056 else '0057' if x in X_0057 else '0055'
     print(f'PASS dp83867: {owner} with {x}, {what}, fails {", ".join(named)}'
           + (f' (and {", ".join(sorted(failed - set(named)))})' if failed - set(named) else ''))

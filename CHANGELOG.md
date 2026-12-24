@@ -28,7 +28,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A polled link that came up between a poll's PHYSTS and BMCR reads got the wrong mode at the MAC: 10 Mb/s half duplex, or the link's before.
 - It now gets the PHY's mode, with autonegotiation on or off ([a link coming up](docs/link-policy.md#a-link-coming-up)).
 - One misread PHYSTS value at that poll no longer sets a mode phylib does not agree with.
-- This holds on the cap and the SK, with the pin or without. A missed BMSR read no longer brings a link that is down up.
+- This holds on the cap and the SK, with the pin or without.
+- A missed BMSR read no longer brings a link that is down up, however many polls running miss it.
+- A PHYSTS whose resolved bit stays clear still gets a link, two seconds late, at the mode two values agree on.
 - `dp83867.int_poll` can be written at run time: 0 masks and releases the pin at the next poll, 1 arms it again ([switching it off](docs/link-policy.md#switching-it-off)).
 - A write of the same value sets the pin up again, so a failed arm can be retried.
 - Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
