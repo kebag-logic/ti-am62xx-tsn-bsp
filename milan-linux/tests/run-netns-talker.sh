@@ -72,9 +72,15 @@ field() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null | sed -n "s/^$1=//p"; }
 i=0
 while [ "$i" -lt 20 ] && [ "$(field talker_locked)" != 1 ]; do sleep 1; i=$((i + 1)); done
 echo "[INFO] servo $([ "$(field talker_locked)" = 1 ] && echo locked || echo "not locked (host jitter)") after ${i} s, pitch $(field talker_pitch)"
+# the counters at the record's own start (capture.py --started), not at its
+# interpreter's: on a loaded host that is seconds earlier, and the talker's
+# overruns in between are outside the recording that the checks below grade
+python3 -I "$HERE/capture.py" veth1 "$TMP/talker.pcap" "$SECS" --started "$TMP/started" &
+CAPTURE=$!
+i=0
+while [ "$i" -lt 1000 ] && [ ! -e "$TMP/started" ] && kill -0 "$CAPTURE" 2>/dev/null; do sleep 0.01; i=$((i + 1)); done
 u0=$(field talker_underruns); o0=$(field talker_overruns)
-
-python3 -I "$HERE/capture.py" veth1 "$TMP/talker.pcap" "$SECS"
+wait "$CAPTURE"
 
 u1=$(field talker_underruns); o1=$(field talker_overruns)
 check "every PDU sent" "$([ "$(field talker_send_errors)" = 0 ]; echo $?)" "send errors $(field talker_send_errors)"

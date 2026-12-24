@@ -8,7 +8,10 @@ time base the bridge stamps AVTP with when it has no PTP clock, so the
 validation kit's latency-peer.py reads them as it reads an I210's. A VLAN tag the
 device took off the frame (PACKET_AUXDATA) is put back, as tcpdump does.
 
-usage: capture.py IFACE OUT.pcap SECONDS [ETHERTYPE]
+usage: capture.py IFACE OUT.pcap SECONDS [ETHERTYPE] [--started FILE]
+  --started FILE: FILE is created as the record begins, after the warm-up, so
+  that a caller reads its counters at the record's start, not at this
+  interpreter's (seconds earlier on a loaded host)
 """
 
 import ctypes
@@ -43,8 +46,14 @@ def tai_offset() -> int:
 
 
 def main() -> int:
-    ifname, out, seconds = sys.argv[1], sys.argv[2], float(sys.argv[3])
-    ethertype = int(sys.argv[4], 0) if len(sys.argv) > 4 else 0x22F0
+    args = sys.argv[1:]
+    started = None
+    if "--started" in args:
+        i = args.index("--started")
+        started = args[i + 1]
+        del args[i:i + 2]
+    ifname, out, seconds = args[0], args[1], float(args[2])
+    ethertype = int(args[3], 0) if len(args) > 3 else 0x22F0
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
     s.bind((ifname, 3))
     s.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
@@ -63,6 +72,9 @@ def main() -> int:
     end = start + seconds
     n = 0
     while time.monotonic() < end:
+        if started is not None and time.monotonic() >= start:
+            open(started, "w").close()
+            started = None
         try:
             data, anc, _flags, addr = s.recvmsg(2048, 1024)
         except socket.timeout:
