@@ -12,6 +12,10 @@
 //   TM_SHORT_EAGAIN=K   every Kth call takes nothing and says EAGAIN
 //   TM_SHORT_EPIPE=N    the Nth sendmsg fails with EPIPE, as for a client
 //                       gone in the middle of its answer
+//   TM_SHORT_SNDBUF=B   each socket sent on asks for a send buffer of B
+//                       bytes first (SO_SNDBUF): with a client that does
+//                       not read, an answer then stays in the middle of its
+//                       sending, never all queued and shut
 //   TM_SOCKET_TIMELINE=M,M,...
 //                       what a draining answer's looks find, moment by
 //                       moment: each read of the TCP state or of the send
@@ -34,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/sockios.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
@@ -83,8 +88,19 @@ static size_t cap(size_t len)
 	return most != 0 && most < len ? most : len;
 }
 
+// TM_SHORT_SNDBUF: the send buffer asked for before each send. The kernel
+// takes it as a bound: a buffer of its own minimum at the least.
+static void small_buffer(int fd)
+{
+	int bytes = (int)env_number("TM_SHORT_SNDBUF");
+	if (bytes != 0) {
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+	}
+}
+
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags)
 {
+	small_buffer(fd);
 	if (refused_now()) {
 		return -1;
 	}
@@ -104,6 +120,7 @@ static bool broken_now(void)
 
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
+	small_buffer(fd);
 	if (broken_now() || refused_now()) {
 		return -1;
 	}
@@ -179,19 +196,31 @@ static const struct moment *next_moment(void)
 	return moment_at < moments ? &timeline[moment_at] : NULL;
 }
 
-// Every ioctl of the daemon takes one pointer: SIOCOUTQ, FIONREAD and
-// SIOCGIFADDR. Only the send queue is scripted.
+// The daemon's ioctls, each with its argument's own type, as the caller
+// passed it: SIOCGIFADDR a struct ifreq *, SIOCOUTQ and FIONREAD an int *.
+// Only the send queue is scripted. Any other request is a new call this
+// wrapper does not know the argument of: it stops the daemon.
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
 	va_list args;
 	va_start(args, request);
-	void *arg = va_arg(args, void *);
+	if (request == SIOCGIFADDR) {
+		struct ifreq *ifr = va_arg(args, struct ifreq *);
+		va_end(args);
+		return __real_ioctl(fd, request, ifr);
+	}
+	if (request != SIOCOUTQ && request != FIONREAD) {
+		va_end(args);
+		fprintf(stderr, "short_send: ioctl request %#lx: its argument's type is not known here\n", request);
+		abort();
+	}
+	int *count = va_arg(args, int *);
 	va_end(args);
 	const struct moment *m = request == SIOCOUTQ ? next_moment() : NULL;
 	if (m == NULL) {
-		return __real_ioctl(fd, request, arg);
+		return __real_ioctl(fd, request, count);
 	}
-	*(int *)arg = m->queued;
+	*count = m->queued;
 	++moment_at;
 	return 0;
 }
