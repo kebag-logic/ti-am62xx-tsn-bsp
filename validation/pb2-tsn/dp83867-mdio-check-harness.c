@@ -688,7 +688,8 @@ static int _phy_start_aneg(struct phy_device *p)
 #define phy_interrupt_is_valid(p) ((p)->irq > 0)
 static const char *phy_speed_to_str(int speed) { return speed == SPEED_1000 ? "1Gbps" : speed == SPEED_100 ? "100Mbps" : "10Mbps"; }
 static const char *phy_duplex_to_str(unsigned int duplex) { return duplex == DUPLEX_FULL ? "Full" : "Half"; }
-static bool int_poll __attribute__((unused)) = true;     // the module parameter, read at boot; not the driver's
+static bool int_poll __attribute__((unused)) = true;     // the module parameter, not the driver's: read at probe,
+                                                         // and with 0057 at each set-up and poll (M39 writes it)
 static int dp83867_ack_interrupt(struct phy_device *p);
 // the probe's device tree and GPIO request (probe_cases): the property given, the request's result
 static bool probe_prop;
@@ -798,7 +799,11 @@ static int phy_init_hw(struct phy_device *p)
 	priv.wedge_polls = 0;
 	priv.wedge_setup_pending = false;
 #endif
-#ifdef HAVE_INT_POLL
+#ifdef HAVE_INT_POLL_SETUP
+	if (priv.int_gpio) {
+		dp83867_int_poll_setup(p);
+	} else
+#elif defined(HAVE_INT_POLL)
 	if (priv.int_gpio) {
 		dp83867_int_poll_arm(p);
 	} else
@@ -998,6 +1003,10 @@ static void poll_once(void)
 	bool may_skip = priv.int_armed && phy.autoneg == AUTONEG_ENABLE && phy.state == PHY_RUNNING && phy.link &&
 			!line_value() && time_before(jiffies, priv.int_next_full);
 #endif
+#ifdef HAVE_INT_POLL_SETUP
+	// with 0057, and dp83867.int_poll as it was at the last set-up
+	may_skip = may_skip && priv.int_off == !int_poll;
+#endif
 	status_calls = 0;
 	if (rewedge_at && cur_poll == rewedge_at) {
 		wedged = true;
@@ -1063,7 +1072,7 @@ static int setup_pending(void) { return 0; }
 static void step(const char *label)
 {
 	poll_once();
-	u64 st[24] = {0};
+	u64 st[26] = {0};
 	int n_reads = 0;
 	unsigned pending = 0;
 
@@ -1083,7 +1092,7 @@ static void step(const char *label)
 	       "|full_runs=%llu|arm_failures=%llu|isr_invalid=%llu|mismatch=%llu|next_ms=%lu|unfired=%llu|unread=%llu"
 	       "|micr=%d|cfg3=%d|pin_low=%d|wedge_polls=%d|setup_pending=%d|pdown=%d|run=%u|n_reads=%d|pending=%u"
 	       "|odd_writes=%llu|bmcr_writes=%llu|reset_ok=%llu|reset_bad=%llu|init_bmcr=%llu|i1_bad=%llu|aneg=%d"
-	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|wire_speed=%d|wire_duplex=%d|log=%s\n",
+	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|wire_speed=%d|wire_duplex=%d|flagged=%llu|unflagged=%llu|log=%s\n",
 	       VARIANT, mode, scenario, tag,
 	       label,
 	       phy.link, downs, ups, carrier,
@@ -1096,7 +1105,7 @@ static void step(const char *label)
 	       next_interval * 1000 / HZ, unfired, unread,
 	       reg_micr, reg_cfg3 & CFG3_WRITABLE, pin_low(), wedge_polls(), setup_pending(), pdown, full_run(), n_reads,
 	       pending, odd_writes, bmcr_writes, reset_ok, reset_bad, init_bmcr, i1_bad, phy.autoneg,
-	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], wire_speed, wire_duplex, last_log);
+	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], wire_speed, wire_duplex, st[24], st[25], last_log);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -1919,6 +1928,32 @@ static void pin_scenarios(void)
 	wire_at_full(MII_BMCR, 1, true, SPEED_100); inject_full(PHYSTS, 2, 0x0402);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
+
+	// M39: dp83867.int_poll written at run time, the link up and the pin armed: 0 at 5 s, 1 at 20 s; the same with
+	// the line held low from the write on (another device on it); a loss and return while it is 0; a port cycle
+	// (config_init) while it is 0
+	PIN("M39 int_poll 0 at 5 s, 1 at 20 s");
+	up(); until_ms(5000, "armed"); int_poll = false;
+	while (now_ms() < 20000) { step("off"); }
+	int_poll = true;
+	while (now_ms() < 40000) { step("on"); }
+	PIN("M39 int_poll 0 at 5 s with the line held low, 1 at 20 s");
+	up(); until_ms(5000, "armed"); pin_mode = PIN_HELD_LOW; int_poll = false;
+	while (now_ms() < 20000) { step("off"); }
+	int_poll = true;
+	while (now_ms() < 40000) { step("on"); }
+	PIN("M39 int_poll 0 at 5 s, the link lost at 8 s and back at 12 s, 1 at 20 s");
+	up(); until_ms(5000, "armed"); int_poll = false;
+	wire_at_ms(8000, false, SPEED_1000, DUPLEX_FULL);
+	wire_at_ms(12000, true, SPEED_1000, DUPLEX_FULL);
+	while (now_ms() < 20000) { step("off"); }
+	int_poll = true;
+	while (now_ms() < 40000) { step("on"); }
+	PIN("M39 int_poll 0 at 5 s, the port down and up at 8 s, 1 at 20 s");
+	up(); until_ms(5000, "armed"); int_poll = false; until_ms(8000, "off"); port_cycle();
+	while (now_ms() < 20000) { step("cycled"); }
+	int_poll = true;
+	while (now_ms() < 40000) { step("on"); }
 }
 
 #ifdef HAVE_INT_POLL

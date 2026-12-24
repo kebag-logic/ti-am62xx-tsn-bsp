@@ -603,9 +603,17 @@ Wake-on-LAN is refused on a PHY using the pin: MICR is the pin's, and a wake eve
 
 ### Switching it off
 
-`dp83867.int_poll=0` on the kernel command line switches the pin off: the driver does not take the GPIO, and each poll is as without 0055, every second.
+`dp83867.int_poll=0` on the kernel command line switches the pin off at boot: the driver does not take the GPIO, and each poll is as without 0055, every second.
 
-The driver is built into the kernel. The parameter is read at boot only: `/sys/module/dp83867/parameters/int_poll` is read-only.
+At run time, `echo 0 > /sys/module/dp83867/parameters/int_poll` switches it off (ethcap patch 0057). The next poll masks and releases the pin, each register read back.
+
+The pin stays an output: INT_OE is never cleared. As an input, a line held low by another device would power the PHY down (SNLS484J 7.5.6.1).
+
+The PHY is then polled every second, every poll full, as after a failed arm: `int_poll_state` 2.
+
+`echo 1` arms the pin again at the next poll, with the same test as at set-up. A port taken down and up keeps the switch's value.
+
+With 0 at boot the GPIO is not taken, so a later 1 changes nothing until the next boot.
 
 With the pin in use, the driver holds the line. `gpioget` can no longer read E19; `gpioinfo` shows it in use.
 
@@ -615,7 +623,7 @@ With the pin in use, the driver holds the line. `gpioget` can no longer read E19
 
 | Counter | Counts | On an idle link |
 |---|---|---|
-| `int_poll_state` | 0: no pin, or `int_poll` 0 at boot; 1: the pin armed; 2: not armed, the pin masked and released; 3: not armed, the pin's state not known (Faults). 2 and 3: the PHY polled every second | 1 |
+| `int_poll_state` | 0: no pin, or `int_poll` 0 at boot; 1: the pin armed; 2: not armed, the pin masked and released (a failed arm, or `int_poll` 0); 3: not armed, the pin's state not known (Faults). 2 and 3: the PHY polled every second | 1 |
 | `int_polls_skipped` | polls that read nothing over MDIO | about 13711 an hour |
 | `int_polls_event` | full polls the pin asked for | still |
 | `int_polls_safety` | full polls with the pin released, the next full poll due | about 351 an hour |
@@ -625,6 +633,8 @@ With the pin in use, the driver holds the line. `gpioget` can no longer read E19
 | `int_arm_failures` | arm tests that failed | still |
 | `int_isr_invalid` | ISR values read with a reserved bit set | still |
 | `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
+| `int_link_down_flagged` | losses reported at a poll the pin asked for | still |
+| `int_link_down_unflagged` | losses reported at a safety poll: the pin did not signal them | still |
 
 Missed changes that repeat, or runs of full polls, point at the pin's wiring, the pull-up or the PHY's set-up, not at the Ethernet link.
 
@@ -720,6 +730,16 @@ No loss is reported in under a second, with or without the pin. The records do n
 The pin removes only the poll's share.
 
 Cable pulls are not in these figures: they need a person at the bench.
+
+### 0050's wait with the pin
+
+0050's 250 ms wait stays with the pin. It adds 250 ms to each real loss, and the loss test above passed with it.
+
+The pin says that an enabled event has latched. It does not say that this poll's BMSR read is right, and the wait guards that read.
+
+Skipping the wait on ISR's link bit would trust one more MDIO read. During the 7 losses above, 3 ISR reads were invalid.
+
+`int_link_down_flagged` and `int_link_down_unflagged` count the losses by the poll that found them, for the next bench (ethcap patch 0057).
 
 Two counters moved during the losses.
 

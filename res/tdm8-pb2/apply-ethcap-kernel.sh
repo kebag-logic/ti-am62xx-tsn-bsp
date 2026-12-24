@@ -96,6 +96,9 @@
 #         the link up and resolved is read again and the mode taken from that; neither: held down for the poll
 #         (a link up between the PHYSTS and BMCR reads was given to the MAC at 10 half; link_up_physts_again,
 #         link_up_held)
+#   0057  dp83867.int_poll writable at run time: the first poll after a write sets the pin up as it is, 0 masked
+#         and released (INT_OE kept, never the power-down input), 1 armed; losses counted by the poll that found
+#         them (int_link_down_flagged, int_link_down_unflagged)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
