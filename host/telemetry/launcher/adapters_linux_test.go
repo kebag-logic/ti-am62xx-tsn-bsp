@@ -47,3 +47,18 @@ func TestListAdaptersKeepsTheBoardsUSBIDsOnly(t *testing.T) {
 		t.Fatalf("listAdapters = %+v", found)
 	}
 }
+
+// Round 2 named the zone by the adapter's name, which Go resolves through
+// a cache: a board's reboot remakes its adapter under the same name.
+func TestTheZoneIsTheAdaptersIndex(t *testing.T) {
+	root := t.TempDir()
+	fakeNet(t, root, "usb1", "1d6b", "0104", "02:12:34:56:78:01")
+	os.WriteFile(filepath.Join(root, "class/net/usb1/ifindex"), []byte("17\n"), 0o644)
+	old := sysfsRoot
+	sysfsRoot = root
+	defer func() { sysfsRoot = old }()
+	found, _ := listAdapters()
+	if len(found) != 1 || found[0].Index != 17 || found[0].Zone != "17" {
+		t.Fatalf("listAdapters = %+v", found)
+	}
+}

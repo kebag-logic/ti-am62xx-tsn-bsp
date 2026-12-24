@@ -157,14 +157,34 @@ func TestAFastReplugGetsANewRelayOnTheNewAdapter(t *testing.T) {
 }
 
 func TestTheSameNameWithAnotherIndexIsAReplugToo(t *testing.T) {
-	w := newWorld(usbAdapter("usb1", 4, mac1))
-	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	// as on Linux: the zone is the index
+	indexed := func(index int) adapter {
+		a := usbAdapter("usb1", index, mac1)
+		a.Zone = strconv.Itoa(index)
+		return a
+	}
+	w := newWorld(indexed(4))
+	w.board(at(mac1, "4"), "pocketbeagle2")
+	w.board(at(mac1, "11"), "pocketbeagle2")
 	tr := fakeTracker(t, w)
 	tr.scan(context.Background())
 	first := tr.boards[mac1].relay
-	w.plugged = []adapter{usbAdapter("usb1", 11, mac1)}
+	w.plugged = []adapter{indexed(11)}
 	if !tr.scan(context.Background()) || tr.boards[mac1].relay == first {
 		t.Fatal("the relay of the renumbered adapter was kept")
+	}
+	if zone := tr.boards[mac1].relay.Board().Addr.Addr().Zone(); zone != "11" {
+		t.Fatalf("the new relay dials zone %q", zone)
+	}
+}
+
+func TestARemadeAdapterIsNotADiagHint(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.answers[at(mac1, "usb1")] = &probeError{adapterChanged, "connect: invalid argument"}
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	if w.said("the adapter changed") != 1 || w.said("diagnostics switch") != 0 {
+		t.Fatalf("logs %q", w.logs)
 	}
 }
 
@@ -188,14 +208,18 @@ func TestEachTokenGoesToItsAdaptersBoardOnly(t *testing.T) {
 }
 
 func TestASettingsBoardNeedsItsAdapter(t *testing.T) {
-	w := newWorld()
+	// another adapter with the board's IDs is there, not this board's
+	w := newWorld(usbAdapter("usb2", 5, mac2))
 	w.board("192.0.2.7:9101", "sk-am62b")
 	tr := fakeTracker(t, w)
 	tr.settings.Boards = []manualBoard{{Adapter: mac1, Address: "192.0.2.7"}}
 	tr.scan(context.Background())
-	if len(w.probed) != 0 {
-		t.Fatalf("probed without its adapter: %+v", w.probed)
+	for _, b := range w.probed {
+		if b.Addr.String() == "192.0.2.7:9101" {
+			t.Fatalf("probed without its adapter: %+v", w.probed)
+		}
 	}
+	w.probed = nil
 	w.plugged = []adapter{usbAdapter("usb1", 4, mac1)}
 	tr.scan(context.Background())
 	if _, ok := tr.ports()["sk-am62b-1"]; !ok {
@@ -315,5 +339,60 @@ func TestNoAdapterIsToldOnceUntilOneComes(t *testing.T) {
 	tr.scan(context.Background())
 	if n := w.said("no adapter with the board's USB IDs"); n != 2 {
 		t.Fatalf("told %d times: %q", n, w.logs)
+	}
+}
+
+// Round 2 kept the computed address and the settings one as two places: a
+// board answering at both was two targets, with two aliases.
+func TestADualStackBoardIsOneTarget(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	w.board("192.0.2.7:9101", "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.aliases[mac1] = "desk-left"
+	tr.settings.Boards = []manualBoard{{Adapter: mac1, Address: "192.0.2.7"}}
+	tr.scan(context.Background())
+	tr.scan(context.Background())
+	if ports := tr.ports(); len(ports) != 1 || ports["desk-left"] == 0 {
+		t.Fatalf("ports %v", ports)
+	}
+	for _, b := range w.probed {
+		if b.Addr.String() != "192.0.2.7:9101" {
+			t.Fatalf("probed the computed address too: %+v", w.probed)
+		}
+	}
+	data, _ := os.ReadFile(tr.targetsPath)
+	if strings.Count(string(data), `"targets"`) != 1 {
+		t.Fatalf("targets file %s", data)
+	}
+}
+
+func TestAnIPv4OnlyBoardGetsNoDiagHint(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board("192.0.2.7:9101", "sk-am62b")
+	tr := fakeTracker(t, w)
+	tr.settings.Boards = []manualBoard{{Adapter: mac1, Address: "192.0.2.7"}}
+	tr.scan(context.Background())
+	if len(tr.ports()) != 1 || w.said("nothing answers") != 0 {
+		t.Fatalf("ports %v, logs %q", tr.ports(), w.logs)
+	}
+	w.plugged = nil
+	tr.scan(context.Background())
+	if data, _ := os.ReadFile(tr.targetsPath); string(data) != "[]\n" {
+		t.Fatalf("after unplug, targets %s", data)
+	}
+}
+
+// Where the zone is the adapter's name (macOS), only the index tells a
+// remade adapter from the old one.
+func TestTheSameNameAndZoneWithAnotherIndexIsAReplug(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	first := tr.boards[mac1].relay
+	w.plugged = []adapter{usbAdapter("usb1", 11, mac1)}
+	if !tr.scan(context.Background()) || tr.boards[mac1].relay == first {
+		t.Fatal("the relay of the renumbered adapter was kept")
 	}
 }
