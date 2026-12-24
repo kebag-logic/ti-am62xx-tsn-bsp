@@ -211,7 +211,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
-	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
 	tests/run-netns-talker-ring.sh $(O)
 	tests/run-netns-listener.sh $(O)
@@ -221,7 +220,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
@@ -229,10 +227,14 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
 	tests/run-netns-loopback-map.sh $(O) pb2 2 race
-	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-inventory.sh $(O)
+# last, the scripts the host may refuse (exit 3, tests/host_ready.py): a refusal
+# stops make, so it no longer hides the scripts that need no host check
+	tests/run-netns-talker.sh $(O)
+	tests/run-netns-4x4.sh $(O)
+	tests/run-netns-roundtrip.sh $(O)
 	$(MAKE) check-sk-jack
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
@@ -407,7 +409,6 @@ check: $(PREVIOUS)/build/milan-ctrld
 .PHONY: check-sk-jack
 check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	tests/run-netns-jack.sh $(O)/sk
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
@@ -418,6 +419,8 @@ check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
+# last, as in check: the host may refuse it (tests/host_ready.py)
+	tests/run-netns-jack.sh $(O)/sk
 
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it
