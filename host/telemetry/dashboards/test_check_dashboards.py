@@ -178,6 +178,18 @@ class QueryTest(unittest.TestCase):
                       findings(with_expr('milan_media_mode_info{board=~"$board"}', "It needs the next firmware.")))
 
 
+class CurrentValueTest(unittest.TestCase):
+    def test_a_current_value_comes_from_an_instant_query(self):
+        # a range query reduced to its last value keeps a gone board's reading for the whole time range
+        dashboard = copy.deepcopy(TEMPLATE)
+        panel = next(p for p in dashboard["panels"] if p["type"] == "stat")
+        self.assertEqual(findings(dashboard), "")
+        for target in panel["targets"]:
+            target.pop("instant")
+            target.pop("range")
+        self.assertIn("a current value from a range query", findings(dashboard))
+
+
 class BudgetTest(unittest.TestCase):
     def test_the_cpu_line_is_the_exporters_budget(self):
         # the red line of Exporter CPU is the budget the exporter enforces, TM_CPU_NS_PER_S of each second

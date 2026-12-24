@@ -312,7 +312,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "increase(board_net_carrier_changes_total{board=~\"$board\"}[1h])",
-          "legendFormat": "{{board}} {{dev}} {{direction}}"
+          "legendFormat": "{{board}} {{dev}} {{direction}}",
+          "instant": true,
+          "range": false
         }
       ]
     },

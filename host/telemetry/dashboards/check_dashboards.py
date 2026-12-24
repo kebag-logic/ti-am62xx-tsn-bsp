@@ -11,7 +11,8 @@ Each file must have:
   - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), and up;
     every selector read whole, each of its labels one its family carries on that page or the scrape adds,
     each label a query groups by or a legend names one of its families carries;
-  - nothing that turns a missing family into zero; no rate window shorter than four scrapes;
+  - nothing that turns a missing family into zero; no rate window shorter than four scrapes; a stat, gauge or bar
+    gauge read by instant queries only;
   - no address, MAC or host path; links to dashboards that exist; panels inside the 24-column grid,
     none on top of another.
 
@@ -42,6 +43,9 @@ TAG = "milan-board"
 # knows a scrape failed, so the Overview's reporting column needs it; every other query reads the page.
 PROMETHEUS = {"up"}
 PROMETHEUS_LABELS = {"board", "instance", "job"}
+# Panels that show one value now: their queries are instant, so a board whose series ended shows nothing, not the
+# last value of the time range.
+CURRENT_VALUE = {"stat", "gauge", "bargauge"}
 LEGEND_LABEL = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 WINDOW = re.compile(r"\[(\d+)([smhd])\]")
 SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -321,6 +325,9 @@ def check_panel(name, panel, families):
         for label in sorted(set(LEGEND_LABEL.findall(target.get("legendFormat", ""))) - labels):
             if labels:
                 findings.append(f"{where} {target.get('refId')}: its legend names {label}, which its series lack")
+    if panel.get("type") in CURRENT_VALUE and any(t.get("instant") is not True or t.get("range") is not False
+                                                  for t in targets):
+        findings.append(f"{where}: a current value from a range query, which keeps a gone board's last reading")
     if str(panel.get("fieldConfig", {}).get("defaults", {}).get("noValue", "")).strip() == "0":
         findings.append(f"{where}: noValue 0 shows a missing family as zero")
     return findings

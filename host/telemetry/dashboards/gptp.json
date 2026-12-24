@@ -728,7 +728,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "increase(milan_gptp_phc_steps_total{board=~\"$board\"}[1h])",
-          "legendFormat": "{{board}} PHC steps"
+          "legendFormat": "{{board}} PHC steps",
+          "instant": true,
+          "range": false
         },
         {
           "refId": "B",
@@ -737,7 +739,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "increase(milan_gptp_gm_changes_total{board=~\"$board\"}[1h])",
-          "legendFormat": "{{board}} grandmaster changes"
+          "legendFormat": "{{board}} grandmaster changes",
+          "instant": true,
+          "range": false
         }
       ]
     },

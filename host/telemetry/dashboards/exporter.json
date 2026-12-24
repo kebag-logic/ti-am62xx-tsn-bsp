@@ -375,7 +375,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "milan_exporter_restarts_total{board=~\"$board\"}",
-          "legendFormat": "{{board}}"
+          "legendFormat": "{{board}}",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -704,7 +706,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "increase(milan_exporter_read_overflows_total{board=~\"$board\"}[1h])",
-          "legendFormat": "{{board}}"
+          "legendFormat": "{{board}}",
+          "instant": true,
+          "range": false
         }
       ]
     },

@@ -665,7 +665,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "board_filesystem_avail_bytes{board=~\"$board\"} / board_filesystem_size_bytes{board=~\"$board\"}",
-          "legendFormat": "{{board}} {{mount}}"
+          "legendFormat": "{{board}} {{mount}}",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -711,7 +713,9 @@
             "uid": "milan-prometheus"
           },
           "expr": "board_boot_stage_seconds{board=~\"$board\"}",
-          "legendFormat": "{{board}} {{stage}}"
+          "legendFormat": "{{board}} {{stage}}",
+          "instant": true,
+          "range": false
         }
       ]
     }
