@@ -192,17 +192,37 @@ static struct audio_sink sink = {.delay = k_delay, .write = k_write, .start = k_
 static const struct playout_route adjacent[8] = {{0, 8}, {1, 9}, {2, 10}, {3, 11}, {4, 12}, {5, 13}, {6, 14}, {7, 15}};
 static const struct playout_route scattered[8] = {{0, 3}, {1, 17}, {2, 5}, {3, 30}, {4, 0}, {5, 12}, {6, 21}, {7, 9}};
 
-// The last frame this thread committed on the untagged row or on an output
-// of `mask`, in generation gen: INT64_MIN for none (playout.c, eligible)
+// The model's own horizons, not the playout's: of generation m_gen, the last
+// frame this thread's writes stored on the untagged row and on each output
+static uint64_t m_gen;
+static int64_t m_row, m_out[64];
+
+// The last frame stored on the untagged row or on an output of `mask`, in
+// generation gen: INT64_MIN for none (playout.c, eligible)
 static int64_t horizon(uint64_t gen, uint64_t mask)
 {
-	if (gen != P.wl_gen)
-		return INT64_MIN;
-	int64_t h = P.wl_row[PLAYOUT_ROW_UNTAGGED];
+	if (gen != m_gen) {
+		m_gen = gen;
+		m_row = INT64_MIN;
+		for (unsigned c = 0; c < 64; ++c)
+			m_out[c] = INT64_MIN;
+	}
+	int64_t h = m_row;
 	for (unsigned c = 0; c < 64; ++c)
-		if (mask >> c & 1u && P.wl_out[c] > h)
-			h = P.wl_out[c];
+		if (mask >> c & 1u && m_out[c] > h)
+			h = m_out[c];
 	return h;
+}
+
+// Frames [lo, hi) stored: their last is the row's and the outputs' horizon
+static void stored(uint64_t mask, int64_t lo, int64_t hi)
+{
+	if (hi == lo)
+		return;
+	m_row = hi - 1;
+	for (unsigned c = 0; c < 64; ++c)
+		if (mask >> c & 1u)
+			m_out[c] = hi - 1;
 }
 
 // One write, checked against §6 with its own N, A, D and horizon
@@ -214,8 +234,6 @@ static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 	uint64_t mask = 0;
 	for (unsigned r = 0; r < 8; ++r)
 		mask |= 1ull << (route == 2 ? scattered[r].out : 8 + r);
-	const uint64_t gen_before = P.wl_gen;
-	const int64_t h_before = horizon(gen_before, mask);
 	atomic_store_explicit(&admitted[id], 0, memory_order_relaxed);
 	gate_loads = next_loads = 0;
 	l0 = v0 = 0;
@@ -235,12 +253,13 @@ static void write_one(unsigned id, int64_t f, unsigned frames, int route)
 		return;
 	}
 	const int64_t guard = playout_guard(&P.cfg), ring = P.ring_frames, end = f + frames;
-	const int64_t h = l0 == gen_before ? h_before : INT64_MIN;
+	const int64_t h = horizon(l0, mask);
 	int64_t lo = N + guard > h ? N + guard : h + 1;
 	lo = f > lo ? f : lo < end ? lo : end;
 	int64_t hi = end < D + ring ? end : D + ring > lo ? D + ring : lo;
 	int64_t first = A > lo ? A : lo;
 	int64_t K = hi > first ? hi - first : 0;
+	stored(mask, lo, hi);
 	if (w != K || (route == 0 && from != (K > 0 ? first : hi)))
 		atomic_fetch_add_explicit(&bad_credit, 1, memory_order_relaxed);
 	atomic_fetch_add_explicit(&credited, (unsigned long long)w, memory_order_relaxed);
