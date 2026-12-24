@@ -10,6 +10,8 @@ global:
 
 scrape_configs:
   - job_name: milan-board
+    # the relay answers itself; a redirect would lead the scrape elsewhere
+    follow_redirects: false
     file_sd_configs:
       - files: [targets.json]
         refresh_interval: 5s

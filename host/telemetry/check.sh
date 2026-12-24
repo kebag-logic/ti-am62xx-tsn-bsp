@@ -10,9 +10,16 @@
 # Exit 0 = pass, 1 = fail.
 
 set -eu
+if [ -n "${1:-}" ]; then
+	# the caller's folder, as the caller named it: resolved before the cd below
+	mkdir -p "$1"
+	W=$(cd "$1" && pwd)
+else
+	W=$(mktemp -d "${TMPDIR:-/tmp}/telemetry-launcher.XXXXXX")
+	# Go marks its module cache read-only; only this script's own folder goes
+	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
+fi
 cd "$(dirname "$0")/launcher"
-W=${1:-$(mktemp -d "${TMPDIR:-/tmp}/telemetry-launcher.XXXXXX")}
-mkdir -p "$W"
 export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
