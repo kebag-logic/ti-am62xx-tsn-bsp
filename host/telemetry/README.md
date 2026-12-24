@@ -33,13 +33,17 @@ The launcher checks where both programs listen, at start and every 5 s. It stops
 
 ## What reaches the board
 
-Each relay accepts one request: a `GET /metrics` with no body, no query and no upgrade. Anything else is refused at the relay, with a 4xx status.
+Each relay accepts one request: a `GET /metrics` with no body, no query and no upgrade, naming the host `127.0.0.1:<its port>`.
+
+Anything else is refused at the relay, with a 4xx status.
 
 The relay never forwards the client's request. It sends a new one, with only the board's token added, and copies back the status, type and page.
 
 Every connection to a board is bound to that board's USB adapter (`SO_BINDTODEVICE`). No route, proxy or redirect can carry it, or the token, anywhere else.
 
-A page over 4 MiB is cut, so Prometheus fails to parse it. A second scrape while one is in flight gets 503 at once.
+A page over 4 MiB, or one cut short, gets 502: Prometheus counts a failed scrape, never half a page.
+
+A second scrape while one is in flight gets 503 at once.
 
 ## Why the relay holds the token
 
@@ -52,6 +56,12 @@ The cost: a local program that reaches the relay port gets the board's page.
 It could read that same page from Prometheus or Grafana anyway: neither has a login on 127.0.0.1.
 
 What it cannot do: send the board anything but `GET /metrics`, or learn the token.
+
+A web page in the user's browser can reach 127.0.0.1 by DNS rebinding: a name of its own that resolves there. Its requests then name that host.
+
+Grafana and the relays refuse such a request. Prometheus's own API has no such check.
+
+Such a page can read the stored samples and Prometheus's status pages. The samples carry identities as short tokens by default, never the bearer token.
 
 ## Start on Linux
 
@@ -97,6 +107,7 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 | `provisioning/` | the datasource and the dashboard folder; empty plugin and alerting files |
 | `dashboards/` | the dashboards, as Grafana JSON |
 | `check.sh` | gofmt, vet on Linux, macOS and Windows, then the tests |
+| `test-netns.sh` | optional: the whole kit against the exporter on fixtures, in two network namespaces |
 
 ## How Grafana is provisioned
 
@@ -147,6 +158,8 @@ A file with `tokens` must be mode 0600 (`chmod 600 settings.json`). The launcher
 
 A `boards` entry is for a board whose owner set other MACs, or for usb0's provisioned IPv4 address. Its adapter must be plugged in and carry the board's USB IDs.
 
+The entry replaces the address computed for its adapter: a board answering at both stays one target, with one alias. One entry per adapter.
+
 An IPv6 `boards` address is link-local, written without a zone: the adapter gives it. A host name, a loopback or a multicast address is refused.
 
 The launcher refuses to start when the data folder's disk is over 87 % full.
@@ -161,6 +174,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch on (`/data/etc/avb/diag.env`), or check the cable |
 | `the board wants a token, or another one` | add that adapter's token to `tokens`, as the message shows |
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
+| `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
@@ -174,7 +188,9 @@ Each board is its own USB adapter, so each gets its own scope, relay port and al
 
 The launcher looks again every 5 s. A board plugged in later appears; an unplugged one goes stale and its relay closes.
 
-A board first seen without a model is `board-1`. It takes its model's alias once its exporter names one. An alias you chose is never changed.
+A board first seen without a model is `board-1`. It takes its model's alias when it is found again and its exporter names one.
+
+Names of the form `board-` and a number are the launcher's own. Give yours any other form: it is never changed.
 
 ## How to modify
 
@@ -187,6 +203,17 @@ Run the launcher's checks after any change:
 ```sh
 host/telemetry/check.sh
 ```
+
+After a change to discovery, the relay or the configuration, run the kit end to end too.
+
+It needs user namespaces, the exporter's host build and a data folder where `setup` ran:
+
+```sh
+make -C milan-linux/telemetry O=/tmp/tm /tmp/tm/milan-telemetryd-test /tmp/tm/fixture-blocks
+host/telemetry/test-netns.sh /tmp/tm ~/.local/share/milan-telemetry
+```
+
+It checks the token hint, the refusals, a scrape through the relay and Grafana, replugs, a settings address and the stop. It writes only in a temporary folder.
 
 Impact to check before merging:
 
