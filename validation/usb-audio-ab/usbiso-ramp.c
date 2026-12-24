@@ -16,14 +16,23 @@
 //
 // Output in --out DIR (all bounded):
 //   events.jsonl   start; every ramp discontinuity in the USB payload (expected and received ramp counters,
-//                  the packet and its URB's packet lengths); every packet of the IN endpoint that is empty or
-//                  not a whole number of frames, or not 5-7 frames; every packet or URB error; every start
-//                  frame that does not follow the previous URB's; every completion that leaves the host with no
-//                  URB queued ("ringlow"); completion gaps > --cgap-ms; usbmon drops;
-//                  off-ramp frames and silent runs inside the ramp; end
-//   sec.jsonl      per second: the IN endpoint's URBs, packets, frames, 5/6/7-frame and empty packets,
-//                  discontinuities, ramp frames checked, max completion gap, URBs in flight, usbmon drops;
-//                  and per device on the bus: iso / bulk / interrupt bytes in and out, iso packets in error
+//                  the packet and its URB's packet lengths, and the host's evidence at that position: "host",
+//                  "empty" below); every packet of the IN endpoint that is in error ("pkterr"), empty with
+//                  status 0 ("zlp", the device's empty answer), or not 5-7 whole frames ("oddpkt"); every URB
+//                  error; every start frame that does not follow the previous URB's; every completion that
+//                  leaves the host with no URB queued ("ringlow"); completion gaps > --cgap-ms; usbmon drops;
+//                  off-ramp frames; a silent run inside the ramp at its first frame ("silent_start") and at its
+//                  end ("silent", start and end times), or at the end of the capture ("silent_tail"); end
+//   sec.jsonl      per second: the IN endpoint's URBs, packets, frames, 5/6/7-frame, empty, odd and error
+//                  packets, URB errors, discontinuities, off-ramp, silent and checked ramp frames, max
+//                  completion gap, URBs in flight, event lines suppressed, usbmon drops; the device's iso error
+//                  packets on its other endpoints; per device on the bus: iso / bulk / interrupt bytes in and
+//                  out, iso packets in error (each URB's error_count), URB errors
+//   A record "t": T covers the second [T - 1, T); it is written once the first later usbmon event arrives.
+//   A discontinuity's "host" is a bit set of what the host reported at that position: 1 a packet error before
+//   it in its URB or in the previous URB, 2 the previous URB in error, 4 its URB's start frame did not follow,
+//   8 its URB was the first to complete after the host's ring ran dry. Its "empty" counts the status-0 empty
+//   packets before it in its URB and in the previous URB.
 //   evidence.pcap  the device's URBs (all its endpoints) from --window events before to --window after each
 //                  anomaly, as LINKTYPE 220 pcap (wireshark / tshark / this tool read it), <= --evidence-mb
 //
@@ -106,6 +115,9 @@ static struct {
 	uint32_t expect;             // the next ramp counter
 	uint64_t checked, disc, offramp, silent_run, silent_frames;
 	double silent_t;
+	// the host's evidence at the current packet: this URB so far, and the whole previous URB
+	unsigned u_err, u_empty, u_flags, p_err, p_empty, p_flags;
+	int dry_next;                // the host's ring ran dry: the next completion is the first after it
 	double last_c;               // last completion time
 	int have_sf; int32_t last_sf; uint32_t last_ndesc;
 	int sf_step;                 // the start-frame step seen most (learned from the first URBs)
@@ -113,7 +125,7 @@ static struct {
 	uint32_t prev_lens[64]; uint32_t prev_n;
 	uint64_t urbs, c_urbs;
 	// this second
-	uint64_t s_pk, s_fr, s_p5, s_p6, s_p7, s_zlp, s_odd, s_disc, s_chk, s_urbs, s_off;
+	uint64_t s_pk, s_fr, s_p5, s_p6, s_p7, s_zlp, s_odd, s_errpk, s_urberr, s_disc, s_chk, s_urbs, s_off, s_sil, s_other_err;
 	uint64_t s_lines, s_supp;    // event lines written / suppressed this second (EV_LINES_PER_S)
 	double s_maxgap;
 	int64_t inflight, s_inflight_max, s_inflight_min;
@@ -122,7 +134,7 @@ static struct {
 } E;
 
 // at most EV_LINES_PER_S event lines a second (a stopped stream can make every packet an anomaly); the rest
-// are counted in sec.jsonl "suppressed", and slipclass treats such a second as incomplete
+// are counted in sec.jsonl "suppressed": the per-second counts stay exact, only their times are lost
 #define EV_LINES_PER_S 200
 static int ev_must(void) { E.s_lines++; return 1; }   // slips and schedule anomalies are never suppressed
 static int ev_ok(void)
@@ -176,11 +188,12 @@ static void flush_second(double t)
 	}
 	fprintf(fsec, "{\"t\":%.0f,\"in\":{\"urbs\":%" PRIu64 ",\"pkts\":%" PRIu64 ",\"frames\":%" PRIu64
 		",\"p5\":%" PRIu64 ",\"p6\":%" PRIu64 ",\"p7\":%" PRIu64 ",\"zlp\":%" PRIu64 ",\"odd\":%" PRIu64
-		",\"disc\":%" PRIu64 ",\"offramp\":%" PRIu64 ",\"checked\":%" PRIu64 ",\"maxgap_ms\":%.3f,\"inflight_max\":%" PRId64
-		",\"inflight_min\":%" PRId64 ",\"suppressed\":%" PRIu64 "},"
-		"\"usbmon_dropped\":%u,\"devs\":{",
-		t, E.s_urbs, E.s_pk, E.s_fr, E.s_p5, E.s_p6, E.s_p7, E.s_zlp, E.s_odd, E.s_disc, E.s_off, E.s_chk,
-		E.s_maxgap * 1e3, E.s_inflight_max, E.s_inflight_min == INT64_MAX ? -1 : E.s_inflight_min, E.s_supp, st.dropped);
+		",\"errpk\":%" PRIu64 ",\"urberr\":%" PRIu64 ",\"disc\":%" PRIu64 ",\"offramp\":%" PRIu64 ",\"silent\":%" PRIu64
+		",\"checked\":%" PRIu64 ",\"maxgap_ms\":%.3f,\"inflight_max\":%" PRId64 ",\"inflight_min\":%" PRId64
+		",\"suppressed\":%" PRIu64 "},\"other_errpk\":%" PRIu64 ",\"usbmon_dropped\":%u,\"devs\":{",
+		t, E.s_urbs, E.s_pk, E.s_fr, E.s_p5, E.s_p6, E.s_p7, E.s_zlp, E.s_odd, E.s_errpk, E.s_urberr, E.s_disc, E.s_off,
+		E.s_sil, E.s_chk, E.s_maxgap * 1e3, E.s_inflight_max, E.s_inflight_min == INT64_MAX ? -1 : E.s_inflight_min, E.s_supp,
+		E.s_other_err, st.dropped);
 	int first = 1;
 	for (int d = 0; d < 128; d++) {
 		struct devsec *x = &dsec[d];
@@ -191,7 +204,8 @@ static void flush_second(double t)
 	}
 	fputs("}}\n", fsec);
 	memset(dsec, 0, sizeof dsec);
-	E.s_urbs = E.s_pk = E.s_fr = E.s_p5 = E.s_p6 = E.s_p7 = E.s_zlp = E.s_odd = E.s_disc = E.s_chk = E.s_off = 0;
+	E.s_urbs = E.s_pk = E.s_fr = E.s_p5 = E.s_p6 = E.s_p7 = E.s_zlp = E.s_odd = E.s_errpk = E.s_urberr = 0;
+	E.s_disc = E.s_chk = E.s_off = E.s_sil = E.s_other_err = 0;
 	E.s_maxgap = 0; E.s_inflight_max = E.inflight; E.s_inflight_min = INT64_MAX; E.s_lines = E.s_supp = 0;
 }
 
@@ -212,12 +226,19 @@ static void ramp_packet(const struct mon_hdr *h, const uint8_t *p, uint32_t len,
 			if (v != v0 + (uint32_t)c) ok = 0;
 		}
 		if (!any) {                                   // silence: before the ramp, or a hole inside it
-			if (E.started) { if (!E.silent_run) E.silent_t = t; E.silent_run++; }
+			if (!E.started) continue;
+			if (!E.silent_run) {
+				E.silent_t = t;
+				if (ev_must()) fprintf(fev, "{\"ev\":\"silent_start\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"pkt\":%u,\"frame\":%u}\n",
+					t, h->id, pk, f);
+				evid_mark();
+			}
+			E.silent_run++; E.s_sil++;        // the counter is not advanced: the frames after it show the hole as a slip
 			continue;
 		}
 		if (E.silent_run) {
-			if (ev_must()) fprintf(fev, "{\"ev\":\"silent\",\"t\":%.6f,\"frames\":%" PRIu64 ",\"urb\":%" PRIu64 ",\"pkt\":%u}\n",
-				E.silent_t, E.silent_run, h->id, pk);
+			if (ev_must()) fprintf(fev, "{\"ev\":\"silent\",\"t\":%.6f,\"t_end\":%.6f,\"frames\":%" PRIu64 ",\"urb\":%" PRIu64
+				",\"pkt\":%u}\n", E.silent_t, t, E.silent_run, h->id, pk);
 			E.silent_frames += E.silent_run; E.silent_run = 0; evid_mark();
 		}
 		if (!ok) {
@@ -238,8 +259,10 @@ static void ramp_packet(const struct mon_hdr *h, const uint8_t *p, uint32_t len,
 			int32_t step = (int32_t)(((k - E.expect + RAMP_WRAP / 2) % RAMP_WRAP)) - (int32_t)(RAMP_WRAP / 2);
 			E.disc++; E.s_disc++;
 			if (ev_must()) {
+			unsigned host = (E.u_err || E.p_err ? 1 : 0) | E.p_flags | E.u_flags;
 			fprintf(fev, "{\"ev\":\"disc\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"sf\":%d,\"pkt\":%u,\"frame\":%u,\"expect\":%u,\"got\":%u,"
-				"\"step\":%d,\"lens\":", t, h->id, h->start_frame, pk, f, E.expect, k, step);
+				"\"step\":%d,\"host\":%u,\"empty\":%u,\"lens\":", t, h->id, h->start_frame, pk, f, E.expect, k, step, host,
+				E.u_empty + E.p_empty);
 			jstr_lens(fev, lens, nd); fputs(",\"prev_lens\":", fev); jstr_lens(fev, E.prev_lens, E.prev_n); fputs("}\n", fev);
 			}
 			evid_mark();
@@ -298,7 +321,10 @@ static void in_complete(const struct mon_hdr *h, const uint8_t *data, uint32_t d
 			if (g > 0.005) busctx_dump(t, E.last_c - 0.010); }
 	}
 	E.last_c = t;
+	E.u_err = E.u_empty = E.u_flags = 0;
+	if (E.dry_next) { E.u_flags |= 8; E.dry_next = 0; }
 	if (h->status != 0) {
+		E.s_urberr++;
 		if (ev_must()) fprintf(fev, "{\"ev\":\"urberr\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"status\":%d,\"error_count\":%d,\"ndesc\":%u}\n",
 			t, h->id, h->status, h->s.iso.error_count, nd);
 		anomaly = 1;
@@ -317,6 +343,7 @@ static void in_complete(const struct mon_hdr *h, const uint8_t *data, uint32_t d
 		if (E.sf_step && ((step - E.sf_step) & 0x7ff) && ((step - E.sf_step) & 0x3fff)) {
 			if (ev_must()) fprintf(fev, "{\"ev\":\"sfgap\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"sf\":%d,\"prev_sf\":%d,\"step\":%d,\"expected\":%d}\n",
 				t, h->id, h->start_frame, E.last_sf, step, E.sf_step);
+			E.u_flags |= 4;
 			anomaly = 1;
 		}
 	}
@@ -327,21 +354,21 @@ static void in_complete(const struct mon_hdr *h, const uint8_t *data, uint32_t d
 	for (uint32_t i = 0; i < nd; i++) {
 		E.s_pk++;
 		uint32_t L = d[i].length, fr = L / fsz;
-		if (d[i].status != 0) {
-			dsec[h->devnum & 127].iso_errpk++;
+		if (h->status != 0)                       // a URB in error: its packets are counted, not classified
+			;
+		else if (d[i].status != 0) {              // the host's report: the packet was not received
+			E.s_errpk++; E.u_err++;
 			if (ev_ok()) fprintf(fev, "{\"ev\":\"pkterr\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"sf\":%d,\"pkt\":%u,\"status\":%d,\"len\":%u}\n",
 				t, h->id, h->start_frame, i, d[i].status, L);
 			anomaly = 1;
-		}
-		if (L == 0) E.s_zlp++;
-		if (L % fsz || fr < 5 || fr > 7) {
-			if (L) E.s_odd++;
-			if (h->status == 0 && ev_ok()) {
+		} else if (L % fsz || fr < 5 || fr > 7) { // received: empty (the device had nothing to send) or odd
+			if (L) E.s_odd++; else { E.s_zlp++; E.u_empty++; }
+			if (ev_ok()) {
 				fprintf(fev, "{\"ev\":\"%s\",\"t\":%.6f,\"urb\":%" PRIu64 ",\"sf\":%d,\"pkt\":%u,\"len\":%u,\"lens\":",
 					L ? "oddpkt" : "zlp", t, h->id, h->start_frame, i, L);
 				jstr_lens(fev, lens, n); fputs("}\n", fev);
-				anomaly = 1;
 			}
+			anomaly = 1;
 		}
 		if (fr == 5) E.s_p5++; else if (fr == 6) E.s_p6++; else if (fr == 7) E.s_p7++;
 		E.s_fr += fr;
@@ -349,6 +376,7 @@ static void in_complete(const struct mon_hdr *h, const uint8_t *data, uint32_t d
 			ramp_packet(h, data + d[i].offset, L - L % fsz, i, lens, n);
 	}
 	memcpy(E.prev_lens, lens, n * sizeof *lens); E.prev_n = n;
+	E.p_err = E.u_err; E.p_empty = E.u_empty; E.p_flags = (E.u_flags & 8) | (h->status != 0 ? 2 : 0);
 	if (anomaly) evid_mark();
 }
 
@@ -370,7 +398,11 @@ static void event(const uint8_t *b, uint32_t avail)
 		if (h->status) x->urb_err++;
 		uint64_t n = h->len_urb;
 		switch (h->xfer_type) {
-		case 0: if (in) x->iso_in += n; else x->iso_out += n; x->iso_errpk += (uint32_t)(h->s.iso.error_count > 0 ? h->s.iso.error_count : 0); break;
+		case 0:
+			if (in) x->iso_in += n; else x->iso_out += n;
+			x->iso_errpk += (uint32_t)(h->s.iso.error_count > 0 ? h->s.iso.error_count : 0);
+			if (h->devnum == o_dev && h->epnum != o_ep && h->s.iso.error_count > 0) E.s_other_err += (uint64_t)h->s.iso.error_count;
+			break;
 		case 1: if (in) x->int_in += n; else x->int_out += n; break;
 		case 3: if (in) x->bulk_in += n; else x->bulk_out += n; break;
 		}
@@ -385,7 +417,7 @@ static void event(const uint8_t *b, uint32_t avail)
 		if (E.dry_since > 0) {                   // the ring was dry from that completion until this submission
 			if (ev_must()) fprintf(fev, "{\"ev\":\"ringlow\",\"t\":%.6f,\"dry_ms\":%.3f,\"urb\":%" PRIu64 "}\n",
 					     E.dry_since, (now_t(h) - E.dry_since) * 1e3, h->id);
-			E.dry_since = 0; evid_mark();
+			E.dry_since = 0; E.dry_next = 1; evid_mark();
 		}
 		return;
 	}
@@ -502,8 +534,8 @@ int main(int argc, char **argv)
 		"\"ch_first\":%d,\"ch_n\":%d}\n", w.tv_sec + w.tv_nsec / 1e9, o_pcap ? o_pcap : "live", o_bus, o_dev, o_ep, o_chans,
 		o_ssize, o_chf, o_chn);
 	int rc = o_pcap ? run_pcap() : run_live();
-	if (E.silent_run)
-		fprintf(fev, "{\"ev\":\"silent_tail\",\"frames\":%" PRIu64 "}\n", E.silent_run);
+	if (E.silent_run)                             // still silent when the capture ended: the run has no end
+		fprintf(fev, "{\"ev\":\"silent_tail\",\"t\":%.6f,\"frames\":%" PRIu64 "}\n", E.silent_t, E.silent_run);
 	clock_gettime(CLOCK_REALTIME, &w);
 	fprintf(fev, "{\"ev\":\"end\",\"t\":%.6f,\"rc\":%d,\"in_urbs\":%" PRIu64 ",\"ramp_checked\":%" PRIu64 ",\"disc\":%" PRIu64
 		",\"offramp\":%" PRIu64 ",\"silent_frames\":%" PRIu64 ",\"usbmon_dropped\":%u,\"evidence_bytes\":%" PRIu64 "}\n",

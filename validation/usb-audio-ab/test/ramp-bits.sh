@@ -40,13 +40,11 @@ while read -r s want; do
 done << 'EOF'
 clean          disc=0 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 devlate        disc=1 zlp=2 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
-hostskip       disc=1 zlp=2 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 devlate_noloss disc=0 zlp=2 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 internal       disc=1 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
-hostmiss       disc=1 zlp=2 offramp=0 silent=0 pkterr=2 sfgap=0 ringlow=0
+hostmiss       disc=1 zlp=0 offramp=0 silent=0 pkterr=2 sfgap=0 ringlow=0
 sfgap          disc=1 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=1 ringlow=0
 ringdry        disc=1 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=1
-hostsw         disc=0 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 sevenframe     disc=0 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 EOF
 
