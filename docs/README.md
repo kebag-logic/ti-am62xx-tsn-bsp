@@ -59,16 +59,20 @@ You change a setting on a working board and can undo it. Start at [Change one se
 
 ## Developer: modify and rebuild
 
-You change the software, rebuild a piece or a card, and test it.
+You change the software, rebuild a piece or a card, and test it. Start at the [Developer guide](developer/README.md).
 
-| Page | Task |
-|---|---|
-| [Developer guide](developer/README.md) | simulate, build one piece, deploy, test |
-| [Integrator guide](integrator/README.md) | build, pin, sign and port an image |
-| [Debug audio](developer/audio-debug.md) | follow a signal that does not arrive |
-| [Findings](findings/README.md) | past failures, explained |
-| [Related projects](related-projects.md) | the outside projects this one uses |
-| [Diagram sources](diagrams/render.sh) | regenerate the figures |
+| Order | Page | You end with |
+|---|---|---|
+| 1 | [Prepare a build host](developer/host.md) | a checkout and a checked build host |
+| 2 | [Run the bridge without a board](developer/simulation.md) | a passing loop on the PC |
+| 3 | [Build and deploy one piece](developer/build-one-piece.md) | one change on a running board, undone by a reboot |
+| 4 | [Try a kernel or device tree](developer/deploy-kernel.md) | a kernel on the spare slot, and the way back |
+| 5 | [Build your own card](developer/build-image.md) | a bench card with your own signing pair |
+| 6 | [Offline tests](developer/offline-tests.md) and [CI](developer/ci.md) | the checks a pull request must pass |
+
+The [Developer guide](developer/README.md) also lists the component references, the debugging pages and the [findings](findings/README.md).
+
+The [Integrator guide](integrator/README.md) covers porting and image composition; [Related projects](related-projects.md) the outside projects; the [diagram sources](diagrams/render.sh) regenerate the figures.
 
 ## Placeholders
 
