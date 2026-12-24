@@ -64,6 +64,8 @@
 //      report) and before any other PDU, has nothing of the old source, and
 //      Loopback In 02 plays on. A new source on the other input is written
 //      from its first PDU.
+//  11. Two inputs on one stream, each into its own channel of the jack: both
+//      write the same frames there, each committed on its input's own row.
 
 #include "../src/listener.c"
 
@@ -1410,9 +1412,72 @@ static void test_routes(void)
 	dpb.n_ports = 0;
 }
 
+// Two inputs on one stream, each into its own jack channel: both play the
+// same frames there, each on its own row (#151), while the USB host plays on
+static void test_jack_rows(void)
+{
+	const unsigned runs[2] = {4, 4};
+	static struct playout jackp;
+	char d[256];
+	setup(2, runs);
+	reset_talkers();
+	memset(&jackp, 0, sizeof jackp);
+	jackp.cfg.channels = 2;
+	jackp.ring_frames = RING_FRAMES;
+	if (playout_alloc(&jackp) != 0)
+		abort();
+	atomic_store(&jackp.gate, 1);
+	atomic_store(&jackp.running, true);
+	ls.cfg.jack = &jackp;
+	ls.cfg.jack_port = MILAN_DP_LAST_PORT;
+	ls.cfg.jack_channels = 2;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	*m = (struct milan_dp_map){.clusters = 34, .usb_first = 0, .usb_run = 32, .count = 6};
+	for (unsigned k = 0; k < 2; ++k) {
+		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)k, 0};
+		m->rows[2 + k] = (struct milan_dp_mapping){1, (uint16_t)k, (uint16_t)(4u + k), 0};
+	}
+	m->rows[4] = (struct milan_dp_mapping){0, 0, 32, 0}; // input 0's channel 0 into the jack's 0
+	m->rows[5] = (struct milan_dp_mapping){1, 1, 33, 0}; // input 1's channel 1 into the jack's 1
+	for (unsigned k = 0; k < 2; ++k) {
+		sink_set(k, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
+		expect_usb(st.in[k].offset, 2, 1);
+	}
+	talker_start(&tk[0], 1, REFERENCE_SID, REFERENCE_DMAC, 4, 0.0);
+	// the jack's playout taken as the USB host's is
+	for (unsigned ms = 0; ms < 1000; ++ms) {
+		run_ms(1);
+		atomic_store(&jackp.next, wpos);
+		atomic_store(&jackp.done, wpos);
+	}
+	unsigned both = 0, frames = 0;
+	for (int64_t g = wpos + 1; g < wpos + 25; ++g, ++frames) {
+		const size_t i = (size_t)((uint64_t)g & (RING_FRAMES - 1u));
+		const int32_t *cell = &jackp.ring[i * 2];
+		const struct playout_commit *r0 = &jackp.commits[i], *r1 = &jackp.commits[RING_FRAMES + i];
+		const uint32_t a = (uint32_t)cell[0], b = (uint32_t)cell[1];
+		both += atomic_load(&r0->tag) == g && r0->mask == 0x1u && atomic_load(&r1->tag) == g && r1->mask == 0x2u &&
+			a != 0u && (a & 0xFFu) == 0x10u && (b & 0xFFu) == 0x11u && a >> 8 == b >> 8;
+	}
+	snprintf(d, sizeof d, "%u of %u frames ahead committed on rows 0 and 1, each its own channel, the same sample; "
+		 "USB 0 and 4: %llu and %llu frames, %llu slips, %llu holes, %llu wrong", both, frames,
+		 (unsigned long long)usb[0].frames, (unsigned long long)usb[4].frames,
+		 (unsigned long long)(usb[0].slips + usb[4].slips), (unsigned long long)(usb[0].holes + usb[4].holes),
+		 (unsigned long long)(usb[0].wrong + usb[4].wrong));
+	check("two inputs on the jack's two channels, the same frames: each written on its own row",
+	      both == frames && usb[0].frames > 47000u && usb[4].frames > 47000u && usb[0].slips + usb[4].slips == 0u &&
+		      usb[0].holes + usb[4].holes == 0u && usb[0].wrong + usb[4].wrong == 0u,
+	      d);
+	ls.cfg.jack = NULL;
+	dpb.n_ports = 0;
+	playout_free(&jackp);
+}
+
 int main(void)
 {
 	test_routes();
+	test_jack_rows();
 	test_fanout();
 	reference_run(1, MEDIA_CLOCK_INTERNAL, 60,
 		  "the REFERENCE's stream on CLOCK_SOURCE INTERNAL: it slips, one STREAM_INTERRUPTED each, 13 to 22 a minute",
