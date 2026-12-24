@@ -49,7 +49,7 @@ The job builds a kernel for QEMU alone from the release's tree: [`linux.pin`](..
 
 It configures and builds `./linux` in place, as the release build does. A release build afterwards configures it again.
 
-`smoke.py kernel-rules` reads the configuration parts, refused and required symbols from the release script's `config()`. It fails when the fragment sets a symbol outside its list of QEMU devices.
+`smoke.py kernel-rules` reads the configuration parts from the release script's `config_parts()`, and the refused and required symbols from its `config()`. It fails when the fragment sets a symbol outside its list of QEMU devices.
 
 `run.sh` then checks that every other release line survives, and applies the release's refusals and its real-time requirements. Netfilter, cgroups, PREEMPT_RT and the isolation stay the board's.
 
