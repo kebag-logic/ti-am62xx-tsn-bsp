@@ -59,8 +59,8 @@ func newPaths(kit, data string, pins []pin) paths {
 }
 
 // prometheusCommand runs Prometheus on a copy of the kit's prometheus.yml in
-// the data folder, beside the targets file it names.
-func prometheusCommand(p paths, s settings) (*exec.Cmd, error) {
+// the data folder, beside the targets file it names, behind a's password.
+func prometheusCommand(p paths, s settings, a webAuth) (*exec.Cmd, error) {
 	conf, err := os.ReadFile(filepath.Join(p.kit, "prometheus.yml"))
 	if err != nil {
 		return nil, err
@@ -73,14 +73,16 @@ func prometheusCommand(p paths, s settings) (*exec.Cmd, error) {
 		"--storage.tsdb.path="+filepath.Join(p.data, "tsdb"),
 		"--storage.tsdb.retention.time="+s.RetentionTime,
 		"--storage.tsdb.retention.size="+s.RetentionSize,
-		"--web.listen-address="+prometheusAddr)
+		"--web.listen-address="+prometheusAddr,
+		"--web.config.file="+a.configPath)
 	cmd.Env = childEnv("GOMEMLIMIT=" + prometheusMemory)
 	return cmd, nil
 }
 
 // grafanaCommand runs Grafana on the kit's grafana.ini. The variables give it
-// its folders: the provisioning and the dashboards stay in the kit, read-only.
-func grafanaCommand(p paths) *exec.Cmd {
+// its folders, the provisioning and the dashboards staying in the kit,
+// read-only, and the datasource its password.
+func grafanaCommand(p paths, a webAuth) *exec.Cmd {
 	cmd := exec.Command(filepath.Join(p.grafana, "bin", exe("grafana")), "server",
 		"--homepath", p.grafana, "--config", filepath.Join(p.kit, "grafana.ini"))
 	cmd.Env = childEnv(
@@ -90,7 +92,8 @@ func grafanaCommand(p paths) *exec.Cmd {
 		"GF_PATHS_PLUGINS="+filepath.Join(p.data, "grafana", "plugins"),
 		"GF_PATHS_PROVISIONING="+filepath.Join(p.kit, "provisioning"),
 		"MILAN_DASHBOARDS="+filepath.Join(p.kit, "dashboards"),
-		"MILAN_PROMETHEUS_URL=http://"+prometheusAddr)
+		"MILAN_PROMETHEUS_URL=http://"+prometheusAddr,
+		"MILAN_PROMETHEUS_PASSWORD="+a.password)
 	return cmd
 }
 
