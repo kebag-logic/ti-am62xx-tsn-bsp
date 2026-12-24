@@ -6,16 +6,17 @@ reads the build that made it, from Buildroot's own records, and catches any pack
 
 - no package that tools/release-packages.txt forbids is selected in BR_OUT/.config, or owns a file;
 - every file and link of BR_OUT/images/rootfs.tar.gz (what the bundle and both cards take) is a package's
-  (BR_OUT/build/packages-file-list.txt), an overlay's (BR2_ROOTFS_OVERLAY), or one a "made" line names;
+  (BR_OUT/build/packages-file-list.txt), an overlay's (BR2_ROOTFS_OVERLAY), one a "made" line names exactly, or a
+  kernel module the "modules" line's staged kernel holds;
 - no file of it holds the bytes of a tracked file of a "host" folder: the USB host's side, never the board's.
 
-Folders, device nodes and fifos hold no bytes and are not checked. Usage: release_packages.py BR_OUT, or through
+A path is compared as written, spaces included: "etc/hostname " is not etc/hostname. Folders, device nodes and
+fifos hold no bytes and are not checked. Usage: release_packages.py BR_OUT, or through
 release_guard.py packages BR_OUT. Exit status: 0 when the image passes, 1 when it does not, 2 on a usage error.
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
 import collections
-import fnmatch
 import hashlib
 import os
 from pathlib import Path
@@ -31,7 +32,11 @@ POLICY = ROOT / 'tools/release-packages.txt'
 EXTERNAL = '$(BR2_EXTERNAL_KL_AM62X_PATH)'
 SHOWN = 10                              # problems listed in full; the rest are counted
 
-Policy = collections.namedtuple('Policy', 'forbidden made host')
+Policy = collections.namedtuple('Policy', 'forbidden made host modules')
+# a made line names one path: a pattern would give every file below a folder to a hook that writes a few
+PATTERN = re.compile(r'[*?\[]')
+# what install-kernel-modules.sh removes from each release it copies: links into the build computer's kernel tree
+NOT_COPIED = {'build', 'source'}
 
 
 class Refused(Exception):
@@ -39,21 +44,25 @@ class Refused(Exception):
 
 
 def read_policy(path=POLICY):
-    """The forbidden packages, the made globs and the host folders of the list; a line of another shape is refused."""
-    forbidden, made, host = set(), [], []
+    """The forbidden packages, the made paths, the host folders and the staged kernels of the list; a line of
+    another shape is refused."""
+    forbidden, made, host, modules = set(), set(), [], []
     for number, line in enumerate(Path(path).read_text().splitlines(), 1):
         words = line.split()
         if not words or words[0].startswith('#'):
             continue
+        relative = len(words) >= 3 and not words[1].startswith('/')
         if words[0] == 'forbid' and len(words) == 2:
             forbidden.add(words[1])
-        elif words[0] == 'made' and len(words) >= 3 and not words[1].startswith('/'):
-            made.append(words[1])
+        elif words[0] == 'made' and relative and not PATTERN.search(words[1]):
+            made.add(words[1])
+        elif words[0] == 'modules' and relative:
+            modules.append(words[1])
         elif words[0] == 'host' and len(words) == 2:
             host.append(words[1])
         else:
-            raise Refused(f'{path}:{number}: not a forbid, made or host line: {line.strip()}')
-    return Policy(forbidden, made, host)
+            raise Refused(f'{path}:{number}: not a forbid, made, modules or host line: {line.strip()}')
+    return Policy(forbidden, made, host, modules)
 
 
 def option(package):
@@ -79,7 +88,8 @@ def selected_forbidden(values, forbidden):
 def owners(file_list):
     """{path: {package}} of packages-file-list.txt, paths from the root without ./ (a file may have two owners)."""
     owned = collections.defaultdict(set)
-    for line in Path(file_list).read_text().splitlines():
+    # one record a line: splitlines() would also cut a name at a form feed or a vertical tab
+    for line in Path(file_list).read_text().split('\n'):
         package, sep, path = line.partition(',')
         if sep:
             owned[normal(path)].add(package)
@@ -87,11 +97,11 @@ def owners(file_list):
 
 
 def normal(path):
-    """A path from the root of the image, as the tar and the file list write it: no ./ and no leading /."""
-    path = path.strip()
+    """A path from the root of the image, as the tar and the file list write it: no ./ and no leading /. Nothing
+    else is taken off: a trailing space makes another name, which must be accounted for on its own."""
     while path.startswith('./'):
         path = path[2:]
-    return path.strip('/')
+    return path.lstrip('/')
 
 
 def overlay_folders(values, external=ROOT / 'br2-external'):
@@ -111,9 +121,7 @@ def overlay_files(folders):
     for folder in folders:
         if not folder.is_dir():
             raise Refused(f'the overlay {folder} is not a folder')
-        for top, dirs, names in os.walk(folder):
-            for name in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
-                files.add(os.path.relpath(os.path.join(top, name), folder).replace(os.sep, '/'))
+        files |= tree_files(folder)
     return files
 
 
@@ -137,11 +145,33 @@ def member_digest(tar, member):
     return digest.hexdigest()
 
 
-def made(path, policy):
-    return any(fnmatch.fnmatchcase(path, glob) for glob in policy.made)
+def tree_files(folder):
+    """Every file and link below a folder, as a path from it; a link to a folder is not followed."""
+    files = set()
+    for top, dirs, names in os.walk(folder):
+        for name in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+            files.add(os.path.relpath(os.path.join(top, name), folder).replace(os.sep, '/'))
+    return files
 
 
-def rootfs_problems(rootfs, owned, overlay, policy, host):
+def module_files(values, stages, root=ROOT):
+    """The files and links install-kernel-modules.sh writes: each kernel release the stage holds in lib/modules,
+    without its build and source links, under lib/modules of the image, which merged usr makes usr/lib/modules."""
+    prefix = 'usr/lib/modules' if values.get('BR2_ROOTFS_MERGED_USR') == 'y' else 'lib/modules'
+    files = set()
+    for stage in stages:
+        staged = root / stage / 'lib/modules'
+        # the installer copies every folder there, once one of them has a modules.order
+        releases = sorted(p for p in staged.iterdir() if p.is_dir()) if staged.is_dir() else []
+        if not any((p / 'modules.order').is_file() for p in releases):
+            raise Refused(f'no staged kernel modules in {stage}/lib/modules: make kernel first')
+        for release in releases:
+            files |= {f'{prefix}/{release.name}/{name}' for name in tree_files(release)
+                      if name.split('/', 1)[0] not in NOT_COPIED}
+    return files
+
+
+def rootfs_problems(rootfs, owned, known, policy, host):
     """What is wrong with each file and link of the root file system tar."""
     problems = []
     with tarfile.open(rootfs) as tar:
@@ -153,7 +183,7 @@ def rootfs_problems(rootfs, owned, overlay, policy, host):
             if packages & policy.forbidden:
                 problems.append(f'/{path}: a file of {", ".join(sorted(packages & policy.forbidden))}, '
                                 'which a release does not select')
-            elif not packages and path not in overlay and not made(path, policy):
+            elif not packages and path not in known and path not in policy.made:
                 problems.append(f'/{path}: no package lists it, no overlay holds it, no made line names it')
             if member.isfile() and member.size in host:
                 tracked = host[member.size].get(member_digest(tar, member))
@@ -171,14 +201,15 @@ def check(br_out, policy_path=POLICY, root=ROOT):
                 for name in selected_forbidden(values, policy.forbidden)]
     owned = owners(out / 'build/packages-file-list.txt')
     overlay = overlay_files(overlay_folders(values, root / 'br2-external'))
-    problems += rootfs_problems(out / 'images/rootfs.tar.gz', owned, overlay, policy,
+    modules = module_files(values, policy.modules, root)
+    problems += rootfs_problems(out / 'images/rootfs.tar.gz', owned, overlay | modules, policy,
                                 host_digests(policy.host, root))
     if problems:
         more = f' and {len(problems) - SHOWN} more' if len(problems) > SHOWN else ''
         raise Refused(f'the root file system holds what a release may not ({Path(policy_path).name}): '
                       + '; '.join(problems[:SHOWN]) + more)
-    print(f'release packages: OK ({len(owned)} listed files, {len(overlay)} overlay files, '
-          f'{len(policy.forbidden)} forbidden packages)')
+    print(f'release packages: OK ({len(owned)} listed files, {len(overlay)} overlay files, {len(modules)} module '
+          f'files, {len(policy.made)} made paths, {len(policy.forbidden)} forbidden packages)')
 
 
 def main(argv):

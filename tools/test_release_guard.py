@@ -29,7 +29,8 @@ COPIED = ('Makefile', 'VERSION', '.gitignore', 'tools/version.py', 'tools/releas
           'tools/release_packages.py', 'tools/release-packages.txt')
 
 # The kernel and bundle steps: log the step and the environment; config clones the stand-in kernel into an
-# empty linux/ (at T/kernel-rev when that exists); bundle logs the rauc it would run, and ends the run.
+# empty linux/ (at T/kernel-rev when that exists); build stages its modules, where the package check reads them;
+# bundle logs the rauc it would run, and ends the run.
 SCRIPT = r'''#!/bin/bash
 T=$(cd "$(dirname "$0")/.." && pwd)
 echo "$1" >> "$T/log"
@@ -38,6 +39,8 @@ printf %s "${MAKEOVERRIDES-}" > "$T/overrides-$1"
 case $1 in
 config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 	[ ! -e "$T/kernel-rev" ] || git -C linux checkout -q "$(cat "$T/kernel-rev")" ;;
+build) mkdir -p "$T/bsp/.kstage-tdm8-pb2/lib/modules/7.1.0"
+	: > "$T/bsp/.kstage-tdm8-pb2/lib/modules/7.1.0/modules.order" ;;
 bundle) PATH="$BR_HOST/bin:$PATH" command -v rauc > "$T/bundle-rauc"; exit 3 ;;
 esac
 '''
@@ -264,6 +267,8 @@ class ReleaseTests(unittest.TestCase):
         (self.root / 'buildroot-used/build/flexptp-gptp-old').mkdir(parents=True)
         self.release()
         self.log.unlink()
+        # a release takes a clean checkout: the first one's staged kernel goes, as git clean -xdf would take it
+        shutil.rmtree(self.bsp / '.kstage-tdm8-pb2')
         self.release()
         outputs = [p for p in self.outputs() if p.name != 'buildroot-used']
         self.assertEqual(len(outputs), 2)

@@ -4,8 +4,11 @@
 #
 # forbid NAME     a Buildroot package no release selects: its option BR2_PACKAGE_NAME
 #                 (upper case, - as _) is unset, and no file of the image is its.
-# made GLOB WHO   a path no package lists, written by the build step WHO names; GLOB is
-#                 fnmatch's, from the root, and * crosses folders.
+# made PATH WHO   one path no package lists, from the root, written by the build step WHO
+#                 names. No pattern: a hook that writes a few files owns only those.
+# modules STAGE WHO  the kernel modules install-kernel-modules.sh copies from STAGE/lib/modules
+#                 (each release there, without its build and source links), under lib/modules,
+#                 or usr/lib/modules with BR2_ROOTFS_MERGED_USR.
 # host DIR        a folder of the BSP for the USB host: no file of the image holds the
 #                 bytes of one of its tracked files.
 #
@@ -46,5 +49,11 @@ made usr/share/glib-2.0/schemas/gschemas.compiled Buildroot libglib2 (glib-compi
 made etc/hostname board/bb-pocketbeagle2/post-build.sh, after skeleton-init-common
 made etc/bsp-version board/bb-pocketbeagle2/post-build.sh (tools/version.py stamp)
 made var/lib/milan board/bb-pocketbeagle2/post-build.sh
-made lib/modules/* board/common/install-kernel-modules.sh
-made usr/share/board/sk-am62b/* board/ti-sk-am62b/post-build.sh
+modules .kstage-tdm8-pb2 board/common/install-kernel-modules.sh, from tools/board-conf.sh pb2 STAGE_DIR
+
+# The SK's board profile: the files board/ti-sk-am62b/post-build.sh writes there. The rest of
+# it is the milan-bridge package's, which lists it.
+made usr/share/board/sk-am62b/etc/avb/avb.env board/ti-sk-am62b/post-build.sh
+made usr/share/board/sk-am62b/etc/avb/uac2-milan.env board/ti-sk-am62b/post-build.sh
+made usr/share/board/sk-am62b/etc/tdm8/tdm8.env board/ti-sk-am62b/post-build.sh
+made usr/share/board/sk-am62b/etc/inittab board/ti-sk-am62b/post-build.sh
