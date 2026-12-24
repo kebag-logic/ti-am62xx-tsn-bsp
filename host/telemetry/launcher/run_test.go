@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -17,36 +18,58 @@ import (
 )
 
 // TestHelperChild is not a test: run with MILAN_HELPER set, the test binary
-// plays a child program that listens as the variable says.
+// plays a child program that listens as the variable says. Its listeners
+// stay open until it exits: one the collector closed would not be seen.
 func TestHelperChild(t *testing.T) {
+	var held []net.Listener
 	switch os.Getenv("MILAN_HELPER") {
 	case "":
 		return
 	case "loopback":
-		net.Listen("tcp", "127.0.0.1:0")
+		held = append(held, listen("127.0.0.1:0"))
 	case "wide":
-		net.Listen("tcp", "0.0.0.0:0")
+		held = append(held, listen("0.0.0.0:0"))
 	case "late-wide":
 		// starts well, then opens a listener beyond loopback once the test
 		// creates the file MILAN_HELPER_WIDEN names: after the start, however
-		// long the start's check takes
-		net.Listen("tcp", "127.0.0.1:0")
-		waitForFile(os.Getenv("MILAN_HELPER_WIDEN"), time.Minute)
-		net.Listen("tcp", "0.0.0.0:0")
+		// long the start's check takes. With no file, it says so and exits
+		// instead: a wide listener the test did not ask for would let it pass.
+		held = append(held, listen("127.0.0.1:0"))
+		widen := os.Getenv("MILAN_HELPER_WIDEN")
+		if !waitForFile(widen, widenWait) {
+			fmt.Fprintf(os.Stderr, "late-wide: no %s within %s: the wait timed out, no wide listener\n", widen, widenWait)
+			os.Exit(4)
+		}
+		held = append(held, listen("0.0.0.0:0"))
 	case "exit":
 		os.Exit(3)
 	}
 	time.Sleep(time.Minute)
+	runtime.KeepAlive(held)
 	os.Exit(0)
 }
 
-// waitForFile waits until path exists, or for at most limit.
-func waitForFile(path string, limit time.Duration) {
+// listen opens a listener for the helper, or ends it: a bind that failed
+// would leave nothing for the check to see.
+func listen(addr string) net.Listener {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		os.Exit(5)
+	}
+	return l
+}
+
+// widenWait is how long the late-wide helper waits for the test's file.
+const widenWait = time.Minute
+
+// waitForFile reports whether path came to exist within limit.
+func waitForFile(path string, limit time.Duration) bool {
 	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func helper(mode string) namedCmd {
@@ -63,11 +86,18 @@ func linuxOnly(t *testing.T) {
 
 func startHelpers(t *testing.T, modes ...string) ([]*child, error) {
 	t.Helper()
+	return startHelpersIn(t, t.TempDir(), modes...)
+}
+
+// startHelpersIn starts the helpers with data as their data folder: each
+// one's output is in logs/MODE.log there.
+func startHelpersIn(t *testing.T, data string, modes ...string) ([]*child, error) {
+	t.Helper()
 	var cmds []namedCmd
 	for _, m := range modes {
 		cmds = append(cmds, helper(m))
 	}
-	children, err := startChildren(cmds, t.TempDir(), 10*time.Second)
+	children, err := startChildren(cmds, data, 10*time.Second)
 	t.Cleanup(func() { stopAll(children) })
 	return children, err
 }
@@ -103,9 +133,10 @@ func TestServeStopsOnALaterListenerBeyondLoopback(t *testing.T) {
 	old := scanEvery
 	scanEvery = 50 * time.Millisecond
 	t.Cleanup(func() { scanEvery = old })
-	widen := filepath.Join(t.TempDir(), "widen")
+	data := t.TempDir()
+	widen := filepath.Join(data, "widen")
 	t.Setenv("MILAN_HELPER_WIDEN", widen)
-	children, err := startHelpers(t, "late-wide")
+	children, err := startHelpersIn(t, data, "late-wide")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +147,8 @@ func TestServeStopsOnALaterListenerBeyondLoopback(t *testing.T) {
 	defer cancel()
 	err = serve(ctx, fakeTracker(t, newWorld()), children)
 	if !errors.Is(err, errNotLoopback) {
-		t.Fatalf("serve = %v", err)
+		said, _ := os.ReadFile(filepath.Join(data, "logs", "late-wide.log"))
+		t.Fatalf("serve = %v; the helper said: %q", err, said)
 	}
 }
 
