@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.2.0-rc3
+
+Not qualified, not released. The image's bytes are those of 4.2.0-rc0, when both are stamped alike.
+
+### Kernel configuration
+
+- The PocketBeagle 2 and the SK name one kernel defconfig, `res/kernel/bosphorus_am62x_defconfig` (`KERNEL_DEFCONFIG`). The boards' part is its last section; `board-pb2-sk.config` is gone.
+- The expanded configuration is byte for byte the one before, for a release and for a developer build. `savedefconfig` returns the file's lines.
+- A release merges that file alone; a developer build adds `developer.config`. The SK script refuses a board file that names another kernel.
+- Each board's loader stages are listed with their configurations and pins ([loader sources](docs/build/uboot.md#each-boards-stages)). The MYIR board is developer only.
+
 ## 4.2.0-rc0
 
 Integration baseline for 4.2.0, not qualified, not released.

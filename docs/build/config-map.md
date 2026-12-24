@@ -30,6 +30,7 @@ A script that sources no conf reads one value with [`tools/board-conf.sh`](../..
 | `BOOT_DIR` | the staged boot directory for the card builders | the three `build-tdm8-uac2*.sh` scripts, `build-spare-sd.sh`, `build-spare-sd-ab.sh`, `build-rauc-bundle.sh`, `res/tdm8/mk-tdm8-dtb.py`, `tools/test_boot_tree.py` | next `image` or `stage` phase |
 | `SSH_HOST` | the default of `BOARD`, the ssh name of a live board | the three `build-tdm8-uac2*.sh` scripts; for MYIR also `flash-uboot-sd.sh`, `build-am62-kernel.sh`, `validate-ab.sh` | next `deploy` or `config` |
 | `KERNEL_DTBS` | PB2 and SK: every device tree the kernel's `dtb` phase builds, in order | the PB2 script, which builds the SK's too; the SK script; `validation/pb2-tsn/test-built-dtb.py` | next `dtb` phase |
+| `KERNEL_DEFCONFIG` | PB2 and SK: the one kernel defconfig, the same file for both; the MYIR names none | the PB2 script's `config`; the SK script, which refuses another file; `tools/test_configs.py` | next `config` phase |
 | `DTB_*_NAME`, `DTB_STOCK` | the board's device trees, one name per tree | the board's `build-tdm8-uac2*.sh` script; the PocketBeagle 2's Ethernet Cap tree is also `res/sdcard/build-sdcard.py`'s default | next `dtb` phase |
 | `DTB_BASE_NAME` | MYIR: the vendor tree the TDM8 tree is made from | `build-tdm8-uac2.sh`, `res/tdm8/mk-tdm8-dtb.py`, `build-am62-kernel.sh` | next `dtb` phase |
 | `DTB_SLOT_NAME` | MYIR: the vendor tree an A/B slot boots | `build-spare-sd-ab.sh`, `build-rauc-bundle.sh` | next A/B card or bundle |
@@ -107,12 +108,11 @@ The Buildroot defconfig, `br2-external/configs/bb_pocketbeagle2_avb_defconfig`, 
 
 ## Kernel configuration
 
-One kernel runs on the PocketBeagle 2 and the SK. `build-tdm8-uac2-pb2.sh config` builds its configuration from these files alone:
+One kernel runs on the PocketBeagle 2 and the SK. Both boards name its one defconfig, `KERNEL_DEFCONFIG`. `build-tdm8-uac2-pb2.sh config` builds the configuration from these files alone:
 
 | File | What it holds |
 |---|---|
-| [`bosphorus_am62x_defconfig`](../../res/kernel/bosphorus_am62x_defconfig) | what every AM62x board needs, with the user of each group |
-| [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config) | what these two boards add: PHY, expander, codec, power button, USB-C controller |
+| [`bosphorus_am62x_defconfig`](../../res/kernel/bosphorus_am62x_defconfig) | the release's kernel, with the user of each group; its last section is what only these boards need: PHY, expander, codec, power button, USB-C controller |
 | [`developer.config`](../../res/kernel/developer.config) | tracers, perf, debugfs and the panic log, only with `KL_DEVELOPER=1`; never in a release |
 
 A board's drivers are built in. Only the M4F's and the PRUs' drivers, the SK's USB-C controller and USB host network adapters are modules.
@@ -121,7 +121,7 @@ USB mass storage, USB serial adapters and TUN devices have no driver: nothing in
 
 To add an option:
 
-1. Put it in the shared file when every board needs it, else in the board's part, with a comment that names its user.
+1. Put it in the defconfig's group for its function, or in the boards' section when only one board needs it. Add a comment that names its user.
 2. Write `=y`. Use `=m` only for what must not load at boot by itself.
 3. Run `./build-tdm8-uac2-pb2.sh config`. It stops and names each line that did not survive: a dependency is missing.
 

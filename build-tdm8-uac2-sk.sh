@@ -484,11 +484,21 @@ card() {
 	(cd "$out" && sha256sum "bosphorus-$v.raucb" "sdcard-sk-am62b-p1-$v.img")
 }
 
+# The SK runs the PocketBeagle 2's kernel: both boards name its one defconfig,
+# or the SK's configuration would be a board override (tools/test_configs.py).
+one_kernel() {
+	local pb2
+	pb2=$(sh "$HERE/tools/board-conf.sh" pb2 KERNEL_DEFCONFIG)
+	[ "$KERNEL_DEFCONFIG" = "$pb2" ] ||
+		{ echo "boards/sk.conf names $KERNEL_DEFCONFIG, the one kernel's is $pb2" >&2; exit 1; }
+}
+
 # the one kernel and every tree: build-tdm8-uac2-pb2.sh's steps
-kernel() { "$PB2" config && "$PB2" dtb && "$PB2" build; }
+kernel() { one_kernel && "$PB2" config && "$PB2" dtb && "$PB2" build; }
 
 case "${1:-all}" in
-fetch|shim|dts|config|dtb|build) "$PB2" "$1" ;;
+fetch|shim|dts|dtb|build) "$PB2" "$1" ;;
+config) one_kernel; "$PB2" config ;;
 stage)  stage ;;
 deploy) deploy ;;
 all)    kernel; deploy ;;
