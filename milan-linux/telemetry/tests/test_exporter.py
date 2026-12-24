@@ -11,6 +11,7 @@ the token, stale sources left out, and no identity on the page by default.
 """
 
 import collections
+import errno
 import os
 import re
 import resource
@@ -624,6 +625,16 @@ class ExporterTest(unittest.TestCase):
                     _, _, body = get(d.port)            # answered once the first drain has ended
                 self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), gone)
                 self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), reset)
+
+    def test_a_soft_error_does_not_end_a_drain(self):
+        """SO_ERROR holds a soft error too, an ICMP one that a connection retries past. A drain that finds one with
+        bytes queued and the socket open is still owed; its client then takes the rest: done. It was once gone."""
+        unreachable = f"open/4096/{errno.EHOSTUNREACH}"
+        d = self.start(binary=SHORT, env={"TM_SOCKET_TIMELINE": f"{unreachable},{unreachable}"})
+        self.assertEqual(get(d.port)[0], 200)
+        _, _, body = get(d.port)                        # answered once the first drain has ended
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 0)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
 
     def test_short_sends_still_whole(self):
         """Short writes and EAGAIN, at any byte and at each part's boundary: every answer arrives whole."""

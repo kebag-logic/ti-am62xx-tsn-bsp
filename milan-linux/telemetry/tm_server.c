@@ -528,23 +528,19 @@ static void start_answers(int64_t now)
 enum drain { DRAIN_PENDING, DRAIN_DONE, DRAIN_GONE };
 
 // The kernel's send queue holds the bytes not yet acknowledged, FIN
-// included. It never empties for a client that has gone, so two looks say
-// so: SO_ERROR holds the RST's error until something reads it, and once
-// read (by an earlier look, or by a failed call) the TCP state CLOSE remains.
+// included. It never empties for a client that has gone: its reset, or the
+// kernel's retries given up, leave the TCP state CLOSE with bytes queued.
+// SO_ERROR decides nothing: it also holds soft errors, ICMP ones that the
+// connection retries past.
 // The socket is read before its queue: CLOSE is final, so a queue read
 // after it is final too. The other way round, a clean client's last ACK and
 // FIN can land between the two reads: a full queue, then CLOSE, a clean
 // close counted as gone.
 static bool socket_closed(int fd)
 {
-	int err = 0;
-	socklen_t len = sizeof err;
 	struct tcp_info ti;
-	socklen_t ti_len = sizeof ti;
-	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err != 0) {
-		return true;
-	}
-	return getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &ti_len) == 0 && ti.tcpi_state == TCP_CLOSE;
+	socklen_t len = sizeof ti;
+	return getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 && ti.tcpi_state == TCP_CLOSE;
 }
 
 static enum drain drain_state(const struct conn *c, int *queued)
