@@ -1,7 +1,7 @@
 {
   "uid": "milan-overview",
   "title": "1. Overview",
-  "description": "Every board at a glance: is it up, is it in time, do its streams run, is anything near a limit.",
+  "description": "Every board at a glance: is it reporting, is it in time, does its audio run, is a reading missing. How to read it: docs/manager/live-numbers.md, \"In Grafana: the Overview\".",
   "tags": [
     "milan-board"
   ],
@@ -25,6 +25,13 @@
       "asDropdown": false,
       "includeVars": true,
       "keepTime": true
+    },
+    {
+      "type": "link",
+      "title": "How to read this",
+      "url": "https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/release-4.1.0/docs/manager/live-numbers.md#in-grafana-the-overview",
+      "targetBlank": true,
+      "icon": "info"
     }
   ],
   "templating": {
@@ -58,7 +65,7 @@
       "id": 1,
       "type": "table",
       "title": "Boards",
-      "description": "One row per board. underruns: talker, listener and playout, in the last hour. usb0: the busier direction against the gadget's cap. sources down: shared-memory or system sources the exporter cannot read; see Sources down.",
+      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: the board follows the network clock. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. Each cell is green when normal.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -75,7 +82,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "exporter"
+              "options": "reporting"
             },
             "properties": [
               {
@@ -85,11 +92,11 @@
                     "type": "value",
                     "options": {
                       "0": {
-                        "text": "down",
+                        "text": "down or gone",
                         "color": "red"
                       },
                       "1": {
-                        "text": "up",
+                        "text": "reporting",
                         "color": "green"
                       }
                     }
@@ -107,19 +114,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "uptime"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "dtdurations"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "gPTP locked"
+              "options": "in time"
             },
             "properties": [
               {
@@ -151,19 +146,60 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "gPTP offset"
+              "options": "time error"
             },
             "properties": [
               {
                 "id": "unit",
                 "value": "s"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": -1e-07,
+                      "to": 1e-07,
+                      "result": {
+                        "color": "green"
+                      }
+                    }
+                  },
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": -1000000000.0,
+                      "to": -1e-07,
+                      "result": {
+                        "color": "orange"
+                      }
+                    }
+                  },
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": 1e-07,
+                      "to": 1000000000.0,
+                      "result": {
+                        "color": "orange"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "underruns 1 h"
+              "options": "audio interruptions 1 h"
             },
             "properties": [
               {
@@ -303,7 +339,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "usb0 of cap"
+              "options": "USB link of its cap"
             },
             "properties": [
               {
@@ -341,7 +377,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "sources down"
+              "options": "missing readings"
             },
             "properties": [
               {
@@ -388,18 +424,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) (up{job=\"milan-board\", board=~\"$board\"})",
-          "format": "table",
-          "instant": true,
-          "range": false
-        },
-        {
-          "refId": "B",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "milan-prometheus"
-          },
-          "expr": "max by (board) (time() - board_boot_time_seconds{board=~\"$board\"})",
+          "expr": "max by (board) (up{job=\"milan-board\", board=~\"$board\"}) or max by (board) (0 * max_over_time(up{job=\"milan-board\", board=~\"$board\"}[$__range]))",
           "format": "table",
           "instant": true,
           "range": false
@@ -539,35 +564,33 @@
               "Value #C": true
             },
             "renameByName": {
-              "Value #A": "exporter",
-              "Value #B": "uptime",
-              "version": "firmware",
-              "Value #D": "gPTP locked",
-              "Value #E": "gPTP offset",
-              "Value #F": "inputs bound",
-              "Value #G": "inputs locked",
-              "Value #H": "underruns 1 h",
-              "Value #I": "hottest zone",
+              "Value #A": "reporting",
+              "Value #D": "in time",
+              "Value #E": "time error",
+              "Value #F": "audio inputs connected",
+              "Value #G": "audio inputs locked",
+              "Value #H": "audio interruptions 1 h",
+              "Value #M": "missing readings",
               "Value #J": "CPU 0 busy",
               "Value #K": "CPU 1 busy",
-              "Value #L": "usb0 of cap",
-              "Value #M": "sources down"
+              "Value #L": "USB link of its cap",
+              "Value #I": "hottest zone",
+              "version": "firmware"
             },
             "indexByName": {
               "board": 0,
               "Value #A": 1,
-              "Value #B": 2,
-              "version": 3,
-              "Value #D": 4,
-              "Value #E": 5,
-              "Value #F": 6,
-              "Value #G": 7,
-              "Value #H": 8,
-              "Value #I": 9,
-              "Value #J": 10,
-              "Value #K": 11,
-              "Value #L": 12,
-              "Value #M": 13
+              "Value #D": 2,
+              "Value #E": 3,
+              "Value #F": 4,
+              "Value #G": 5,
+              "Value #H": 6,
+              "Value #M": 7,
+              "Value #J": 8,
+              "Value #K": 9,
+              "Value #L": 10,
+              "Value #I": 11,
+              "version": 12
             }
           }
         }
@@ -576,8 +599,8 @@
     {
       "id": 2,
       "type": "table",
-      "title": "Sources down",
-      "description": "Each source the exporter cannot read now. Its families are left out, so their panels show a gap. Empty when every source is up.",
+      "title": "Missing readings",
+      "description": "Each part of the board the computer cannot read now. Its panels show a gap, never a made-up value. Empty when every reading is there.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -639,8 +662,8 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "gPTP offset",
-      "description": "Each board's offset from the grandmaster, as flexptpd measures it.",
+      "title": "Time error",
+      "description": "How far each board is from the network clock. Normal is between -100 and 100 ns, the orange lines; hundreds, steadily, is for a developer.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -653,7 +676,29 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": -1e-07
+              },
+              {
+                "color": "orange",
+                "value": 1e-07
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -682,7 +727,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "CPU 0 and CPU 1 busy",
-      "description": "Busy share of the two system CPUs. The orange line is 70 %. CPUs 2 and 3 run the media loops, which spin by design: see the System dashboard.",
+      "description": "How busy the two system cores are. Normal stays under the orange line, 70 %. The other two cores carry the audio and are busy by design: see the System dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

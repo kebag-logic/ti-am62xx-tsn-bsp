@@ -19,7 +19,7 @@ The launcher's file gives each board its alias as the `board` label. Every query
 
 | File | uid | Shows |
 |---|---|---|
-| `overview.json` | `milan-overview` | one row per board: up, uptime, firmware, gPTP, inputs, underruns, heat, CPU 0 and 1, usb0, sources down; the media mode |
+| `overview.json` | `milan-overview` | one row per board: reporting, in time, time error, audio inputs, interruptions, missing readings, CPU 0 and 1, usb0, heat, firmware |
 | `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups, heat, clock, throttling, interrupts, SD writes, free space, boot stages |
 | `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
 | `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs |
@@ -44,6 +44,8 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`.
 
 Only Prometheus knows a scrape failed, so the Overview's reporting column reads `up`. Prometheus's other scrape series are not used.
+
+`up` ends with the target of a board gone from the network. So the query also reads `max_over_time(up[$__range])`, and the gone board keeps its row as "down or gone".
 
 ## The check
 

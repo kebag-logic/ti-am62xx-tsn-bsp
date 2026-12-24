@@ -38,6 +38,26 @@ gPTP is the network time ([glossary](../glossary.md#audio-over-the-network)). Th
 
 Sources: [latest release](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest), [milan-dp source](../../milan-linux/src/milan_dp.c), [usb0 cap](../integrator/invariants.md).
 
+## In Grafana: the Overview
+
+The telemetry kit on the USB computer shows these numbers for every board at once ([the kit](../../host/telemetry/README.md)). Its first dashboard, "Overview", has one row per board.
+
+Each cell is green when normal. Read a row from the left: the first columns say whether the board works, the last ones whether it is near a limit.
+
+| Column | One-line meaning | Normal | Bad means | Call |
+|---|---|---|---|---|
+| reporting | the computer still reads the board | `reporting` | `down or gone`: the board stopped answering, or was unplugged | integrator |
+| in time | the board follows the network clock | `yes` | `no` for minutes: no usable grandmaster | network administrator |
+| time error | distance to the network clock | between -100 and 100 ns | hundreds, steadily | developer |
+| audio inputs connected, locked | inputs bound to a talker, and those whose clock holds | equal counts | locked below connected: a stream without its clock | integrator |
+| audio interruptions 1 h | sound lost or late in the last hour | 0 | any count | developer |
+| missing readings | parts of the board the computer cannot read now | 0 | a count: the panel below lists them | developer |
+| CPU 0, CPU 1 busy | how busy the two system cores are | under 70 % | over 70 % for minutes | developer |
+| USB link of its cap | traffic on the USB link against its limit | far below 100 % | near 100 %: bulk data on the control link | integrator |
+| hottest zone | the warmest temperature sensor | under 95 °C | 95 °C or more | integrator |
+
+A board that was never seen in the chosen time range has no row. Widen the time range, or check the cable and the kit's log.
+
 ## gPTP: worked example
 
 Run `milan-dp -g`.
