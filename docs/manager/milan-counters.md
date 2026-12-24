@@ -4,14 +4,18 @@
 
 Every Milan device keeps standard counters.
 
-A controller app reads them with the GET_COUNTERS command.
+A controller app reads them with the GET_COUNTERS command. They only count up, so one reading says little: compare two, taken in the same session.
+
+Read them before and after a change. An input's counters restart at each new connection, and some output counters at each start. Compare within one connection or one run.
+
+[Live numbers](live-numbers.md#how-the-clocks-fit) shows how the clocks fit.
 
 ## Where to read them
 
 | Counters | Controller app | On the board |
 |---|---|---|
 | Network interface: link and grandmaster | yes | no |
-| Clock domain: lock | yes | `milan-dp`, field `clock_locked` |
+| Clock domain: lock counts | yes | no: `milan-dp` field `clock_locked` is only the state now, `1` or `0` |
 | Stream inputs and outputs | yes | `milan-dp`, `milan_stream_input<k>` and `milan_stream_output<k>` lines |
 
 Sources: [AECP status](../../milan-linux/AECP-STATUS.md), [milan-dp source](../../milan-linux/src/milan_dp.c#L270).
@@ -34,7 +38,11 @@ With the internal clock source the domain is always locked, the device making th
 
 Switching to a stream's clock that is already locked adds nothing. Switching to one not yet locked adds one `UNLOCKED`, then one `LOCKED` when it locks.
 
-An AAF clock-source stream that is disconnected for less than 5 s adds nothing: the clock holds over. Longer, it adds one `UNLOCKED`, and one `LOCKED` when it is back.
+A lost AAF clock-source stream keeps the domain locked for 5.5 s after the loss is seen: a 5 s holdover plus 0.5 s to follow it again.
+
+A shorter loss adds nothing.
+
+Longer, it adds one `UNLOCKED`, and one `LOCKED` when the stream is back.
 
 A CRF clock source has no such holdover: the host test reads it unlocked 0.7 s after the loss. The audio inputs' lock counts can stay unchanged.
 
@@ -66,6 +74,8 @@ Positions 6 and 7 are not used.
 | 2 | `MEDIA_RESET` | the media restarted | still |
 | 3 | `TIMESTAMP_UNCERTAIN` | time was unsure when sending | still |
 | 4 | `FRAMES_TX` | packets sent | grows steadily |
+
+Positions 2 to 4 go back to `0` each time the output starts. Compare them within one run, between a start and the next stop.
 
 ## Worked example
 

@@ -47,7 +47,7 @@ Plan how you will reach the board's console before you move a cable. An Ethernet
 |---|---|
 | Linux PC | the USB link ([Linux PC](../linux-hosts.md#log-in-over-usb)) |
 | Windows PC; bridge and peer on an AVB switch set up for Milan, with a DHCP server on that network | Ethernet, as before |
-| Windows PC; peer cabled directly to the bridge | the serial console: wire it before you move the cable |
+| Windows PC; peer cabled directly to the bridge | the serial console: wire it before you move the cable; on a PB2 only once its boot is good ([why](first-boot.md#the-serial-adapter-optional)) |
 
 Connect the bridge's Ethernet to the peer, directly or through an AVB switch set up for Milan. If the bridge is already on such a network, leave it connected.
 

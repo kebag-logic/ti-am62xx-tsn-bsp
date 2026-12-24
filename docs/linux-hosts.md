@@ -41,7 +41,11 @@ ip -br link
 
 The USB link has no IPv4 address. The board answers on its IPv6 link-local address, which `check.sh` from this repository finds without installing anything.
 
-Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it. In its folder, on the **PC**:
+Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it.
+
+`check.sh` may say to replug the board. Ignore that on a PB2: its USB cable is also its power. [Restart, do not unplug](#restart-do-not-unplug) gives the safe way.
+
+In the unpacked folder, on the **PC**:
 
 ```sh
 sh host/linux/check.sh --ping
@@ -115,7 +119,9 @@ Then restart the board as below. The interface comes back as `bosphorus`.
 
 ### Restart, do not unplug
 
-Stop playback first: the restart stops sound. On the **board**, then on the **PC**:
+Stop playback first: the restart stops sound.
+
+On the **board**, over SSH or on the SK's J15 console, then on the **PC**. On a PB2, no TX or pulled-up RX may be on the header ([why](entry/first-boot.md#the-serial-adapter-optional)):
 
 ```sh
 reboot
@@ -128,6 +134,10 @@ host/linux/check.sh --ping
 `check.sh` prints the new interface name and the board's address. Put that name after the `%` in your ssh alias, as `%%bosphorus`, then log in again.
 
 To take the board away, run `poweroff` on the board first and wait a few seconds before you unplug it.
+
+Use SSH or the SK's J15 console. On a PB2, disconnect TX and any pulled-up RX before `poweroff`.
+
+Keep ground connected until power is off ([why](entry/first-boot.md#the-serial-adapter-optional)).
 
 Several boards: the generic name fits one board; a second board keeps its kernel name. Each `--board` line takes that board's own serial, which `check.sh` prints:
 
