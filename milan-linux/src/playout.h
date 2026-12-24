@@ -42,12 +42,17 @@
 // the playout again at its next tick when the failure came at least 1 s after
 // the last placement (an isolated miss: the silence is about the stall and the
 // stream's PTO), else 100 ms later (a host that does not take the frames).
+// The last input to stop listening (playout_want) ends the 100 ms wait.
 // Each placement clears the ring, and no write may straddle it: the writer
-// closes a gate at the failure, places only on a tick at which no write that
-// found the gate open is still in progress, and opens it again with a new
-// generation. A write's call either lands whole in one placement or is
-// refused (-1). Neither side waits for the other: the writer looks once a tick,
-// and a write adds two atomic loads and two stores (playout.c, enter).
+// closes a gate at the failure, places only at the first due tick at which no
+// write that found the gate open is still in progress, and opens it again with
+// a new generation. Admission is per call: a call that read the gate open, and
+// at the same generation again after announcing itself, lands whole in that
+// generation, even if it ends after the gate closed (the placement waits for
+// it); any other call is refused (-1) and writes nothing. A PDU received before
+// a failure whose call starts after the next placement lands whole in it.
+// Neither side waits for the other: the writer looks once a tick, and a write
+// adds two atomic loads and two stores (playout.c, enter).
 //
 // Contracts: one playout's writes (playout_write_span and playout_write_record
 // alike) come from one thread at a time, each call returning before the next

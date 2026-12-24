@@ -34,13 +34,17 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Audio and streams
 
-- The USB playout fails on a presentation error past 1 ms, or an underrun ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
-- A failure 1 s or more after the last placement is placed again at the next 125 us tick, not 100 ms later.
-- A failure sooner than that still waits 100 ms, on the monotonic clock. A stream's stop ends the wait.
+- A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
+- A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
+- The wait ends when the last input stops listening.
 - A stall that has ended when it is detected is now silent for about the stall plus the stream's presentation time offset. It was the stall plus 100 ms.
 - A host or controller that stops taking frames gets one immediate retry, then a placement every 100 ms as before.
-- The frames received before a failure are never played after it: a write in progress holds the placement off until it ends, and one that comes later is refused.
+- No write lands half before and half after a placement. A write call that started before the failure holds the placement off to the first tick after it ends.
+- A write call that starts while the playout waits to be placed is refused. A PDU received before a failure but written after the next placement lands whole in it.
 - A stop and a start of the stream between two playout ticks now places the playout again.
+- The live report's underrun count now includes an xrun that the PCM's stop itself finds.
+- `milan-mediad` logs `placement deferred N ticks` when a placement waits for a write in progress, at most every 10 s.
+- A write near the end of the playout's ring no longer clears another frame's samples.
 - The jack's playout follows the same rules, on its own.
 
 ## 4.0.4

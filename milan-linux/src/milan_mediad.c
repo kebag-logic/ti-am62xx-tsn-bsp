@@ -1641,10 +1641,10 @@ static int run(int argc, char **argv)
 			deferred_report("USB playout", &po, &usb, tick);
 		}
 		if (lcfg.jack != NULL && playout_has_sink(&jack)) {
-			static struct deferred_report deferred;
+			static struct deferred_report jack_deferred;
 			jack_report(&jack, tick % 100u == 99u);
 			jack_latency_report(&jack, tick);
-			deferred_report("jack", &jack, &deferred, tick);
+			deferred_report("jack", &jack, &jack_deferred, tick);
 		}
 		if (mic != NULL && jack_in_attached(mic)) {
 			mic_report(mic, tick % 100u == 99u);
