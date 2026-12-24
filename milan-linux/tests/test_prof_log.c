@@ -8,6 +8,7 @@
 // loop handed over since the line before, whole, then the next requested; the slow passes from the stats' ring with
 // what each did; at stop the window since the last request, once the loop has handed it over, or that it did not.
 // With "run PATH": a whole run of the listener's to PATH, for the gate's reader (validation/pb2-tsn/margin-gate.py).
+// With "norun": no random bits for the run's id (the link's --wrap=getrandom), so no id, said.
 
 #define _GNU_SOURCE
 #include <inttypes.h>
@@ -149,6 +150,18 @@ bool __real_prof_file_line(struct prof_file *f, const char *line);
 bool __wrap_prof_file_line(struct prof_file *f, const char *line)
 {
 	return !refuse(f, line) && __real_prof_file_line(f, line);
+}
+
+// the run id's random bits (the link's --wrap=getrandom), none with "norun"
+static bool no_random;
+ssize_t __real_getrandom(void *buf, size_t len, unsigned flags);
+ssize_t __wrap_getrandom(void *buf, size_t len, unsigned flags)
+{
+	if (no_random) {
+		errno = ENOSYS;
+		return -1;
+	}
+	return __real_getrandom(buf, len, flags);
 }
 
 static uint64_t around_t;
@@ -379,8 +392,15 @@ static void file_lines(struct loop *listener)
 	tick(1, passes++, 0, 0);
 	const char *f = file_now();
 	CHECK(strstr(f, "listener 10 s #1: 2 passes, 2 binned; over 60 us 0, 100 us 0, 150 us 0; handoffs missed 0; ") != NULL &&
-	      strstr(f, "ring by pdus, ticks at 1000000000 Hz: 1 n 1 sum 100 sq 10000 2 n 1 sum 100 sq 10000\n") != NULL,
+	      strstr(f, "ring by pdus, ticks at 1000000000 Hz: 1 n 1 sum 100 sq 10000 2 n 1 sum 100 sq 10000; run ") != NULL,
 	      "the first bank, whole: %s", f);
+	// signed: the run's id, its 4 bins (2 by total, 2 by ring, none over 30 us), the CRC-32 of the line up to there
+	char b1[1024], want[128];
+	const char *crc_at = strstr(bank_of(f, 1, b1, sizeof b1), "; crc32 ");
+	snprintf(want, sizeof want, "; run %s; bins 4; crc32 ", run_id());
+	CHECK(strlen(run_id()) == 53u && run_id()[36] == '/' && crc_at != NULL && strstr(b1, want) != NULL &&
+	      strtoul(crc_at + 8, NULL, 16) == crc32((const uint8_t *)b1, (size_t)(crc_at - b1)) && strlen(crc_at) == 16u,
+	      "the first bank signed, %s: %s", want, b1);
 	CHECK(strstr(f, "listener slow pass 9002 at gPTP 0.000000000: 80.0 us") != NULL && strstr(f, "; did pdus 4\n") != NULL,
 	      "the slow pass, with what it did: %s", f);
 	CHECK(atomic_load(&st->req) == 2u, "the next requested");
@@ -442,9 +462,10 @@ static void whole_run(struct loop *listener, const char *path)
 	st->ring_phase = 3;
 	st->did_names = did;
 	st->pdu_key = 0;
-	char b[PROF_SAY];
-	prof_settings(&listener->prof, listener->name, b, sizeof b);
-	CHECK(prof_file_line(&S.slow, b), "the settings line written");
+	settings_write(listener);
+	char run[128];
+	snprintf(run, sizeof run, "diagnostics off (AVB_DIAGNOSTICS not 1); run %s\n", run_id());
+	CHECK(strstr(file_now(), run) != NULL, "the settings line whole, with the run's id: %s", file_text);
 	uint64_t t = 1000000u;
 	for (unsigned k = 0; k < 4u; ++k) {
 		n_said = 0;
@@ -478,6 +499,14 @@ int main(int argc, char **argv)
 	S.cfg.log = log_line;
 	(void)prof_stats_attach(&talker.prof);
 	(void)prof_stats_attach(&listener.prof);
+	if (argc == 2 && strcmp(argv[1], "norun") == 0) {
+		no_random = true;
+		n_said = 0;
+		CHECK(run_id()[0] == '\0' && said_has("no run id (boot id or random bits not read)"), "no random bits: no run id, "
+		      "said: %s", said[0]);
+		printf("test_prof_log norun: %s\n", failures == 0 ? "OK" : "FAILED");
+		return failures != 0;
+	}
 	if (argc == 3 && strcmp(argv[1], "run") == 0) {
 		whole_run(&listener, argv[2]);
 		printf("test_prof_log run: %s\n", failures == 0 ? "OK" : "FAILED");

@@ -11,10 +11,12 @@ MANIFEST, JSON: {"loop": "listener", "windows": [{"variant": "BASE", "pair": 1, 
 in an object, each window those three and nothing else, a pair a whole number from 1. Two variants, BASE and one other
 (the candidate; FIX for freeze), each in the same pairs, one window each a pair: the gate takes exactly 6 pairs, the
 freeze 2 or more. PATH is a window's copy of /run/avb/loop-slow.log, relative to the manifest: one run of milan-mediad,
-its settings line first. No file serves twice, by its path or by its bytes.
+its settings line first. No file serves twice, by its path, its bytes or its run.
 
-A window is valid only if (R1, R3): its settings line says the loop's stats on and the diagnostics off; its banks
-("<loop> 10 s #N: ...") are numbered 1, 2, ... with none missing, each whole line parsed; none missed a handoff or
+A window is valid only if (R1, R3): its settings line says the loop's stats on and the diagnostics off, and ends with
+the run's id (<boot id>/<64 random bits>); its banks ("<loop> 10 s #N: ...") are numbered 1, 2, ... with none missing,
+each whole line parsed and signed as the logger signs it: "; run <the run's id>; bins <its bins in all three sets>;
+crc32 <the CRC-32 of the line up to there>", the run the window's, the bins those it holds; none missed a handoff or
 spans more than one request; each bank has each of its sections once (the total, the ring, the tail's subset, the
 passes over 30 us in total, even when it holds none, and the table by PDUs), no bin or count twice; each bank's passes
 are all binned, by their total, by their ring and in the table by PDUs, and are the passes since the bank before ("to
@@ -42,21 +44,22 @@ The zero counters (underruns, placements, jumps, USB misses, late talker frames)
 
 freeze writes K, the anchors' slopes and their difference D, the fit (equal weights, a fitted intercept) and each
 anchor's sha256. replay takes M0's paired results (DESIGN-151-margin.md section 4), JSON: {"combined": ARM, "pairs":
-[{"BASE": {"k": {"n": N, "sum_ns": S, "sq_ns2": Q}, ...}, "FIX": {...}, "FIX_overlap": {...}, ARM: {...}, ...}, ...]},
-10 pairs or more, each with the same variants: BASE; FIX twice, as two separate series: FIX, run disjoint from the arms,
-the control, and FIX_overlap, run overlapping them as the arms do, what they recover from; and the candidate arms, ARM
-the one of F1 + F2 + A' + H together. Refused: a member twice in an object; a size not written plainly ("07"); a size
-not exactly its whole n (1 or more), sum_ns and sq_ns2, or with sq_ns2 below sum_ns squared over n; any variant's block
-the same as another's, in its pair or another (one block counted twice). In each pair and variant it fits exactly the
-frozen K the same way (R4); sizes outside K are stress cases, reported, never fitted; a size of K missing anywhere:
-inconclusive. The replay is the board's (valid) when the control is, the mean FIX - BASE difference within 15 % of D
-and each mean step within 15 % of its anchor's, and FIX_overlap's mean step lies within 15 % of the anchors' FIX;
-otherwise invalid, and nothing is decided. FIX_overlap's mean shift from FIX is reported. Then for each arm, over the
-pairs, with its two-sided 95 % Student t interval on the pairs less one degrees of freedom: the residual (the arm's
-slope minus BASE's) and the fraction of the loss it recovers in its own block, (FIX_overlap's slope - the arm's) / D.
-The budget is the fraction that leaves the gate's 0.31 us a PDU: (D - 0.31) / D. For the combined arm: (b) not needed
-when the interval's low end reaches the budget, (b) needed when its high end is below it, inconclusive when the
-interval spans it.
+[{"BASE": {"run": RUN, "banks": [FIRST, LAST], "sizes": {"k": {"n": N, "sum_ns": S, "sq_ns2": Q}, ...}}, "FIX": {...},
+"FIX_overlap": {...}, ARM: {...}, ...}, ...]}, each block with the run it was measured in as its logger names it (<boot
+id>/<64 bits in hex>) and the banks it pools, 10 pairs or more, each with the same variants: BASE; FIX twice, as two
+separate series: FIX, run disjoint from the arms, the control, and FIX_overlap, run overlapping them as the arms do,
+what they recover from; and the candidate arms, ARM the one of F1 + F2 + A' + H together. Refused: a member twice in an
+object; a size not written plainly ("07"); a size not exactly its whole n (1 or more), sum_ns and sq_ns2, or with sq_ns2
+below sum_ns squared over n; two blocks of one run, in a pair or across them; a block whose replays of K are another's,
+whatever its other sizes. In each pair and variant it fits exactly the frozen K the same way (R4); sizes outside K are
+stress cases, reported, never fitted; a size of K missing anywhere: inconclusive. The replay is the board's (valid) when
+the control is, the mean FIX - BASE difference within 15 % of D and each mean step within 15 % of its anchor's, and
+FIX_overlap's mean step lies within 15 % of the anchors' FIX; otherwise invalid, and nothing is decided. FIX_overlap's
+mean shift from FIX is reported. Then for each arm, over the pairs, with its two-sided 95 % Student t interval on the
+pairs less one degrees of freedom: the residual (the arm's slope minus BASE's) and the fraction of the loss it recovers
+in its own block, (FIX_overlap's slope - the arm's) / D. The budget is the fraction that leaves the gate's 0.31 us a
+PDU: (D - 0.31) / D. For the combined arm: (b) not needed when the interval's low end reaches the budget, (b) needed
+when its high end is below it, inconclusive when the interval spans it.
 
 --json writes the result; an unbounded value (a bin's open end, a ratio over a zero at BASE) is the string
 "unbounded".
@@ -70,6 +73,7 @@ import math
 import os
 import re
 import sys
+import zlib
 
 BIN_NS = 250
 BINS = 1024
@@ -97,10 +101,15 @@ BANK = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): (?P<passes>\d+) passes, (?
                   r'(?P<o0>\d+), 100 us (?P<o1>\d+), 150 us (?P<o2>\d+); handoffs missed (?P<missed>\d+)(?: \([^)]*\))?; '
                   r'requests (?P<requests>\d+)(?: \([^)]*\))?; to pass (?P<pass_end>\d+); max total (?P<max_total>\d+) ns'
                   r'(?:, (?P<phase>\S+) (?P<max_phase>\d+) ns, (?P=phase) over 30 us (?P<max_subset>\d+) ns)?; (?P<rest>.*)')
+# a bank's line as the logger signs it (rtc_poll.c bank_signed): the line, the run's id, the count of its bins in all
+# three sets, and the CRC-32 of all that
+SIGNED = re.compile(r'(?P<body>(?P<bank>.*); run (?P<run>\S*); bins (?P<bins>\d+)); crc32 (?P<crc>[0-9a-f]{8})')
+RUN_ID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{16}'     # boot id / 64 random bits
 STOP_LOST = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): the window at stop not handed over')
 END = re.compile(r'(?P<loop>\S+) 10 s end: #(?P<seq>\d+) to pass (?P<pass_end>\d+)')
 SETTINGS = re.compile(r'(?P<loop>\S+) loop: passes over \d+ us go to ')
 STATS_ON = re.compile(r'; stats on \(AVB_LOOP_STATS=1\), diagnostics (?P<diag>on|off)\b')
+SETTINGS_RUN = re.compile(rf'; run (?P<run>{RUN_ID})')
 
 
 def bins_of(text):
@@ -176,11 +185,13 @@ def window(path, loop):
         lines = open(path, encoding='utf-8').read().splitlines()
     except OSError as e:
         raise Bad(f'{path}: {e.strerror}')
-    settings, banks, ends = [], [], []
+    settings, banks, ends, run = [], [], [], None
     for line in lines:
         s = SETTINGS.match(line)
         if s and s.group('loop') == loop:
             settings.append(STATS_ON.search(line))
+            r = SETTINGS_RUN.search(line)
+            run = r.group('run') if r and r.end() == len(line) else None
             continue
         if not line.startswith(f'{loop} 10 s '):
             continue
@@ -191,16 +202,23 @@ def window(path, loop):
         if e:
             ends.append((len(banks), int(e.group('seq')), int(e.group('pass_end'))))
             continue
-        m = BANK.fullmatch(line)
+        sig = SIGNED.fullmatch(line)
+        m = BANK.fullmatch(sig.group('bank')) if sig else None
         if not m:
             raise Bad(f'{path}: a line of the {loop}\'s banks that does not parse (cut short?): {line[:80]!r}')
-        banks.append(parse_bank(m))
+        crc = zlib.crc32(sig.group('body').encode())
+        if crc != int(sig.group('crc'), 16):
+            raise Bad(f'{path}: bank #{m.group("seq")}: its crc32 {sig.group("crc")} is not its contents\' '
+                      f'({crc:08x}): edited, or not as the logger wrote it')
+        banks.append(dict(parse_bank(m), run=sig.group('run'), bins=int(sig.group('bins'))))
     if len(settings) != 1:
         raise Bad(f'{path}: {len(settings)} settings lines of the {loop} (one run a window)')
     if settings[0] is None:
         raise Bad(f'{path}: the {loop}\'s stats not on')
     if settings[0].group('diag') != 'off':
         raise Bad(f'{path}: the diagnostics on (every window runs without them, R1)')
+    if run is None:
+        raise Bad(f'{path}: the {loop}\'s settings line ends without its run id (an older logger\'s, or none was read)')
     if not banks:
         raise Bad(f'{path}: no bank of the {loop}')
     if len(ends) != 1:
@@ -210,9 +228,9 @@ def window(path, loop):
     if after != len(banks) or end_seq != banks[-1]['seq'] or end_pass != banks[-1]['pass_end']:
         raise Bad(f'{path}: the end line names #{end_seq} to pass {end_pass}, the last bank is #{banks[-1]["seq"]} to '
                   f'pass {banks[-1]["pass_end"]}{" and a bank follows it" if after != len(banks) else ""}')
-    w = {'path': path, 'banks': len(banks), 'passes': 0, 'over': [0, 0, 0], 'ring': [0] * BINS, 'subset': [0] * BINS,
-         'total': [0] * BINS, 'n': [0] * PDUS, 'ticks': [0] * PDUS, 'sq': [0] * PDUS, 'max_ring_ns': 0,
-         'max_total_ns': 0, 'hz': banks[0]['hz'], 'slow_us': banks[0]['slow']}
+    w = {'path': path, 'run': run, 'banks': len(banks), 'passes': 0, 'over': [0, 0, 0], 'ring': [0] * BINS,
+         'subset': [0] * BINS, 'total': [0] * BINS, 'n': [0] * PDUS, 'ticks': [0] * PDUS, 'sq': [0] * PDUS,
+         'max_ring_ns': 0, 'max_total_ns': 0, 'hz': banks[0]['hz'], 'slow_us': banks[0]['slow']}
     pass_was = 0
     for i, b in enumerate(banks):
         where = f'{path}: bank #{b["seq"]}'
@@ -247,6 +265,12 @@ def window(path, loop):
             if (mx != 0) if top is None else min(mx // BIN_NS, BINS - 1) != top:
                 raise Bad(f'{where}: {name}\'s max {mx} ns, its top bin '
                           f'{"none" if top is None else bin_us(top) + " us"}')
+        # its provenance: this run's bank, with all its bins
+        if b['run'] != run:
+            raise Bad(f'{where}: of run {b["run"] or "none"}, not the window\'s {run}')
+        n_bins = sum(b['total'].values()) + sum(b['ring'].values()) + sum(b['subset'].values())
+        if b['bins'] != n_bins:
+            raise Bad(f'{where}: {b["bins"]} bins said, {n_bins} in its three sets')
         if b['hz'] != w['hz'] or b['slow'] != w['slow_us']:
             raise Bad(f'{where}: the counter\'s rate or the threshold changed within the window')
         w['passes'] += b['passes']
@@ -305,10 +329,11 @@ def load(manifest):
         path = os.path.join(here, e['log'])
         by[key] = window(path, loop)
         by[key]['sha256'] = hashlib.sha256(open(path, 'rb').read()).hexdigest()
-        for what in (os.path.realpath(path), by[key]['sha256']):
+        for what, how in ((os.path.realpath(path), 'path'), (by[key]['sha256'], 'bytes'),
+                          ('run ' + by[key]['run'], 'run id')):
             if what in seen:
-                raise Bad(f'{manifest}: {e["log"]} is the window of {seen[what]} again (by its '
-                          f'{"path" if what.startswith("/") else "bytes"}): one run a window')
+                raise Bad(f'{manifest}: {e["log"]} is the window of {seen[what]} again (by its {how}): one run a '
+                          f'window')
             seen[what] = f'{e["variant"]} in pair {e["pair"]}'
     variants = sorted({v for v, _ in by})
     if len(variants) != 2 or 'BASE' not in variants:
@@ -608,6 +633,20 @@ def sizes_of(results, where, block):
     return out
 
 
+def block_of(results, where, block):
+    """a variant's block in a pair, {"run": RUN, "banks": [FIRST, LAST], "sizes": {...}}: the run it was measured in,
+    as its logger names it, the banks it pools, and its sizes"""
+    if not isinstance(block, dict) or set(block) != {'run', 'banks', 'sizes'}:
+        raise Bad(f'{results}: {where}: not {{"run", "banks", "sizes"}}')
+    run, banks = block['run'], block['banks']
+    if not isinstance(run, str) or not re.fullmatch(RUN_ID, run):
+        raise Bad(f'{results}: {where}: the run {run!r}: a run id as the logger writes it, <boot id>/<64 bits in hex>')
+    if not isinstance(banks, list) or len(banks) != 2 or not all(whole(x) for x in banks) or \
+            not 1 <= banks[0] <= banks[1]:
+        raise Bad(f'{results}: {where}: the banks {banks!r}: [FIRST, LAST], 1 <= FIRST <= LAST')
+    return run, banks, sizes_of(results, where, block['sizes'])
+
+
 def replay(frozen, results):
     fz, rs = strict_json(frozen), strict_json(results)
     if not isinstance(fz, dict) or fz.get('weights') != 'equal' or fz.get('intercept') != 'fitted' or \
@@ -630,17 +669,24 @@ def replay(frozen, results):
     if any(sorted(p) != variants for p in pairs) or not {*SERIES, arm} <= set(variants):
         raise Bad(f'{results}: every pair needs the same variants: BASE, FIX (disjoint from the arms), FIX_overlap '
                   f'(overlapping them as the arms do) and the combined arm {arm!r}')
-    # each block its own replay: no block's contents twice, in a pair or across them
-    data, seen = [], {}
+    # each block its own run, in a pair and across them: by the run it names (so no two blocks' banks overlap), and by
+    # its replays of K, whatever its stress sizes
+    data, runs, fitted = [], {}, {}
     for i, p in enumerate(pairs):
         data.append({})
         for v in variants:
-            data[i][v] = sizes_of(results, f'{v} in pair {i + 1}', p[v])
-            h = hashlib.sha256(json.dumps(sorted(data[i][v].items())).encode()).hexdigest()
-            if h in seen:
-                raise Bad(f'{results}: {v} in pair {i + 1} is {seen[h]} again (the same contents): each block its own '
-                          f'replay')
-            seen[h] = f'{v} in pair {i + 1}'
+            where = f'{v} in pair {i + 1}'
+            run, banks, data[i][v] = block_of(results, where, p[v])
+            if run in runs:
+                raise Bad(f'{results}: {where}, banks {banks[0]} to {banks[1]}, is of run {run} as {runs[run]} is: one '
+                          f'run a block')
+            runs[run] = f'{where}, banks {banks[0]} to {banks[1]},'
+            if all(k in data[i][v] for k in K):
+                h = hashlib.sha256(json.dumps([data[i][v][k] for k in K]).encode()).hexdigest()
+                if h in fitted:
+                    raise Bad(f'{results}: {where} is {fitted[h]} again on K (the same replays of each size of K, '
+                              f'whatever its others): each block its own replay')
+                fitted[h] = where
     arms = [v for v in variants if v not in SERIES]
     out = {'K': K, 'pairs': len(pairs), 'combined': arm, 'stress': {}}
     slopes = {v: [] for v in variants}
