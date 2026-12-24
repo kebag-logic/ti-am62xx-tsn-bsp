@@ -363,9 +363,9 @@ gadget's hands.
 
 The gadget holds it for a fixed time before the host sees it: the IN
 requests already filled (`-R`, `TDM8_REQ_NUMBER` × 125 us, normally
-1 ms with 8 requests, 750 us with 6) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
+500 us with 4 requests, 750 us with 6, 1 ms with 8) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
 normally 500 us). So a frame with presentation time *T* reaches the
-host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
+host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1 ms.
 
 ### The fixed USB latency (for integrators)
 
@@ -373,10 +373,10 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   IEEE 1722-2016 4.3.3 puts the media interface's conversion outside the
   listener's buffer; the USB leg is that conversion.
 * While the playout runs, a frame is due in the host's USB IN packet a
-  configured time after its presentation time: `-R` + `-Q`, 1500 us
+  configured time after its presentation time: `-R` + `-Q`, 1000 us
   with the defaults. `milan-dp` shows it as `playout_usb_latency_ns`.
 * It is a steady-state target at the USB, without the host's own
-  buffering. 8 IN requests add 500 us over the earlier four, 6 add 250 us.
+  buffering. 6 IN requests add 250 us over the four shipped, 8 add 500 us.
 * Each start, relock and media clock restart places the playout at the
   same target. The host model measured it constant within half a USB
   microframe (±62.5 us), the phase of the 125 us IN packets.
@@ -390,10 +390,10 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   silence of a stall that has ended when it is detected is about the
   stall plus the stream's presentation time offset.
 * The USB port is therefore not sample-aligned with other listeners of
-  the same stream: it is 1.5 ms later. A host that needs alignment
+  the same stream: it is 1 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
 * This is why the presentation time offset can go down to the protocol's
-  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1.5 ms of the gadget is
+  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1 ms of the gadget is
   no longer taken from it.
 * The talker side and the CRF input are unchanged.
 
