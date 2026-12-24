@@ -191,7 +191,15 @@ class ReceiptTests(unittest.TestCase):
                                       for name, digest in receipt.release_guard.pinned(f"res/sdcard/{board}-loaders.sha256").items()}
         published = json.loads(public_receipt.derive(content))
         self.assertEqual(published["bsp"]["commit"], content["bsp"]["commit"])
-        self.assertEqual(published["tools"], content["tools"])
+        # each tool by its name and the version its real line printed on this host, or why it has none
+        for part, lines in content["tools"].items():
+            for name, line in lines.items():
+                shown = published["tools"][part][name]
+                if line == "not found" or line.startswith("exit "):
+                    self.assertEqual(shown, line)
+                else:
+                    self.assertEqual(shown.split(" ")[0], name)
+                    self.assertIn(shown.split(" ", 1)[1], line)
         self.assertFalse(published["bsp"]["clean"])
 
     def test_tool_version_tells_missing_from_failing(self):
