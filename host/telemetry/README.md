@@ -60,6 +60,11 @@ You need:
 - Linux 5.7 or later, for a socket bound to an adapter without root.
 - Go 1.22 or later, to build the launcher.
 - The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
+- A board firmware with the telemetry service, BSP 4.1.0 or later, and its diagnostics switch on: see [the diagnostics switch](../../docs/developer/diag-switch.md).
+
+The host kit's `sudo host/linux/install.sh` is the one step that needs root. It enrols the boards plugged in; restart each board after it.
+
+Everything below runs as your own user, never with sudo.
 
 Build the launcher, download the two programs, then start:
 
@@ -152,6 +157,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 
 | Message | What to do |
 |---|---|
+| `no adapter with the board's USB IDs 1d6b:0104 yet` | plug the board in and wait for it to boot |
 | `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch on (`/data/etc/avb/diag.env`), or check the cable |
 | `the board wants a token, or another one` | add that adapter's token to `tokens`, as the message shows |
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |

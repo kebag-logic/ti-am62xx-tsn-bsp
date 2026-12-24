@@ -20,7 +20,9 @@ A panel that needs a metric the firmware does not publish yet says "needs the ne
 
 ## How to change one
 
-Edit it in Grafana, export it as JSON with "Export for sharing externally" off, and replace its file here. Keep its `uid`: links between dashboards use it.
+The kit's Grafana only shows dashboards: its anonymous viewer cannot save one. Edit the JSON file here, or use a Grafana of your own where you can edit.
+
+There, import the file, edit it, and export it as JSON with "Export for sharing externally" off. Replace its file here. Keep its `uid`: links between dashboards use it.
 
 Then check the file holds no address or identity, and that every query names a family the exporter publishes (`milan-linux/telemetry/README.md`).
 
