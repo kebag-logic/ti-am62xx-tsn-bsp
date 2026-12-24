@@ -455,13 +455,15 @@ void xsk_rx_poll(struct xsk *x)
 
 // a slot's PDUs: the AAF input's, and every 16th the CRF input's, 2 ms apart on its grid. With `fan` inputs bound to
 // the AAF stream (LOOP_STATS): 3 or 8 of its PDUs a slot, in turn, and one of a stream no input is bound to; and the
-// ring phase made 20 us longer by each release of PDUs
+// ring phase made 20 us longer by each release of PDUs. With `late_every`, that slot's AAF PDU is stamped 11 ms in the
+// past, until `late_off`: the playout idle, a PDU late (listener.c)
 #define AAF_MAC 0x91e0f0000001ull
 #define CRF_MAC 0x91e0f0000002ull
 #define FAN_SPIN_NS 20000
 static uint8_t wire[11][FRAME_BYTES];
 static bool served;
-static unsigned fan;
+static unsigned fan, late_every;
+static atomic_bool late_off;
 unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsigned max)
 {
 	(void)x;
@@ -477,8 +479,9 @@ unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsign
 			       .frames = 6};
 	unsigned n = 0;
 	static uint8_t seq;
+	int64_t t_aaf = late_every != 0u && !atomic_load(&late_off) && slot % late_every == late_every - 1u ? t - 12000000 : t;
 	for (unsigned k = 0; k < (fan == 0u ? 1u : slot % 2u == 0u ? 3u : 8u); ++k) {
-		lens[n] = aaf_build(wire[n], sizeof wire[n], &p, seq++, true, (uint32_t)t, samples);
+		lens[n] = aaf_build(wire[n], sizeof wire[n], &p, seq++, true, (uint32_t)t_aaf, samples);
 		frames[n] = wire[n];
 		n++;
 	}
@@ -536,8 +539,9 @@ void xsk_rx_lines(const struct xsk *x, unsigned n, size_t head, struct pf_set *s
 	(void)s;
 }
 
-// the AAF inputs, `inputs` of them, all bound to its stream; the CRF input after them
-static unsigned inputs = 1;
+// the AAF inputs, `inputs` of them, all bound to its stream; the CRF input after them; bound again `rebinds` times
+// while it runs
+static unsigned inputs = 1, rebinds = 5;
 static void bind_both(void)
 {
 	DP_WRITE(for (unsigned i = 0; i <= inputs; ++i) {
@@ -548,6 +552,7 @@ static void bind_both(void)
 }
 
 static void fan_check(void);
+static void late_check(struct listener *ls);
 
 static void run_listener(bool woken, unsigned n_inputs)
 {
@@ -583,11 +588,16 @@ static void run_listener(bool woken, unsigned n_inputs)
 	}
 	loop_start();
 	bool ran = passes(2000);
-	for (unsigned i = 0; i < 5u; ++i) {
+	for (unsigned i = 0; i < rebinds; ++i) {
 		bind_both();
 		sleep_ms(100);
 	}
 	ran = passes(800) && ran;
+	if (late_every != 0u) {
+		// no more late PDUs, and the report published since (every 50 ms: listener.c REPORT_NS)
+		atomic_store(&late_off, true);
+		sleep_ms(150);
+	}
 	unsigned kernel = atomic_load(&kernel_calls), code = atomic_load(&code_calls);
 	struct milan_media_listener l[MILAN_MEDIA_MAX_AAF];
 	memset(l, 0, sizeof l);
@@ -598,6 +608,9 @@ static void run_listener(bool woken, unsigned n_inputs)
 		CHECK(ran && l[0].frames_rx > 0u && l[inputs - 1u].frames_rx > 0u && c.pdus > 0u, "%u inputs bound to one "
 		      "stream receive it: %u passes, AAF PDUs %llu and %llu", inputs, atomic_load(&polls),
 		      (unsigned long long)l[0].frames_rx, (unsigned long long)l[inputs - 1u].frames_rx);
+	} else if (late_every != 0u) {
+		CHECK(ran && l[0].frames_rx > 0u, "the listener receives PDUs stamped in the past: %u passes, %llu AAF PDUs",
+		      atomic_load(&polls), (unsigned long long)l[0].frames_rx);
 	} else if (!woken) {
 		CHECK(ran && l[0].frames_rx > 0u && c.pdus > 0u, "the listener receives in busy mode: %u passes, AAF and CRF PDUs "
 		      "since the last binding %llu and %llu", atomic_load(&polls), (unsigned long long)l[0].frames_rx,
@@ -616,11 +629,14 @@ static void run_listener(bool woken, unsigned n_inputs)
 	listener_stop(&ls);
 	if (fan != 0u) {
 		fan_check();
+	} else if (late_every != 0u) {
+		late_check(&ls);
 	} else {
 		stats_check();
 	}
 	crf_rx_stop(&crf);
 	free(out.ring);
+	atomic_store(&late_off, false);
 	fan = 0;
 	inputs = 1;
 }
@@ -669,6 +685,36 @@ static void fan_check(void)
 #endif
 }
 
+// With the stats, one AAF PDU a slot, every 32nd stamped in the past, bound once (the report's counts are since
+// the binding; #179: the late PDUs' passes): each late PDU counted LATE_TIMESTAMP and in what its pass did, and
+// every pass with one kept in the stats' ring whatever its time, the others only if slow
+static void late_check(struct listener *ls)
+{
+#if LOOP_STATS
+	struct milan_media_listener l[MILAN_MEDIA_MAX_AAF];
+	memset(l, 0, sizeof l);
+	listener_report(ls, l);
+	struct prof_stats *st = prof_stats_of(&lp.prof);
+	struct prof_did_rec d;
+	uint64_t late = 0, with = 0, kept = 0, kept_without = 0, slow_with = 0;
+	while (prof_take_did(st, &d)) {
+		late += d.did[DID_LATE];
+		with += d.did[DID_LATE] != 0u;
+		kept += (d.r.have & 8u) != 0u;
+		kept_without += (d.r.have & 8u) != 0u && d.did[DID_LATE] == 0u;
+		slow_with += (d.r.have & 8u) == 0u && d.did[DID_LATE] != 0u;
+	}
+	CHECK(st->keep_key == DID_LATE && strcmp(st->did_names[DID_LATE], "late") == 0 && l[0].late_timestamp > 0u &&
+	      late == l[0].late_timestamp && with == late && kept + slow_with == with && kept_without == 0u &&
+	      atomic_load(&lp.prof.drops) == 0u, "PDUs stamped 11 ms past: %llu late, %llu in the ring's passes, %llu of "
+	      "them kept, %llu slow; %llu kept without one; %llu dropped", (unsigned long long)l[0].late_timestamp,
+	      (unsigned long long)late, (unsigned long long)kept, (unsigned long long)slow_with,
+	      (unsigned long long)kept_without, (unsigned long long)atomic_load(&lp.prof.drops));
+#else
+	(void)ls;
+#endif
+}
+
 int main(void)
 {
 	// the stats as they are measured: without the diagnostics
@@ -677,6 +723,11 @@ int main(void)
 	run_listener(true, 1);
 #if LOOP_STATS
 	run_listener(false, 4);
+	late_every = 32;
+	rebinds = 0;
+	run_listener(false, 1);
+	late_every = 0;
+	rebinds = 5;
 #endif
 	printf("test_loop_syscalls listener: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

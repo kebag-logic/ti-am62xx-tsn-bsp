@@ -44,12 +44,13 @@ void *listener_main_stats(void *arg);
 // the thread's stats, NULL for none; and what a pass did (loop_prof.h prof_did), in each slow pass's record: from the
 // AF_XDP ring, the AAF PDUs of an input's stream, each once whatever the inputs it went to, and its other frames; the
 // packet socket's frames; the USB playout's writes, those that wrote fewer frames than their PDU had (refused ones
-// too), the frames they wrote, and those whose routes are not 8 adjacent outputs (playout.c's copy by route); and
-// the jack playout's writes. The passes are binned by the ring's time, and sorted by its PDUs
+// too), the frames they wrote, and those whose routes are not 8 adjacent outputs (playout.c's copy by route); the
+// jack playout's writes; and the PDUs counted LATE_TIMESTAMP. The passes are binned by the ring's time, and sorted by
+// its PDUs; a pass with a late PDU is kept whatever its time, so that the late PDUs' passes show
 static struct prof_stats *loop_st;
-enum { DID_PDUS, DID_OTHER, DID_SOCK, DID_WRITES, DID_SHORT, DID_FRAMES, DID_SCATTERED, DID_JACK };
+enum { DID_PDUS, DID_OTHER, DID_SOCK, DID_WRITES, DID_SHORT, DID_FRAMES, DID_SCATTERED, DID_JACK, DID_LATE };
 static const char *const LISTENER_DID[PROF_DID] = {"pdus", "other", "sock", "writes", "short", "frames", "scattered",
-						   "jack"};
+						   "jack", "late"};
 #define LISTENER_RING_PHASE 3u          // LISTENER_PHASES' "ring"
 #else
 void *listener_main_stats(void *arg) __attribute__((weak));
@@ -922,6 +923,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// once for the PDU, however it was found late
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
+#if LOOP_STATS
+		prof_did(loop_st, DID_LATE, 1u);
+#endif
 	}
 }
 
@@ -1133,6 +1137,7 @@ static void *listener_main(void *arg)
 		loop_st->ring_phase = LISTENER_RING_PHASE;
 		loop_st->did_names = LISTENER_DID;
 		loop_st->pdu_key = DID_PDUS;
+		loop_st->keep_key = DID_LATE;
 	}
 #endif
 	static struct state st;
