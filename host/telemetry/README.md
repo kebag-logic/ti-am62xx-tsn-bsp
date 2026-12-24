@@ -165,7 +165,7 @@ The dashboards themselves come with their own change. Until then, the folder "Mi
 ## Prometheus's password
 
 ```text
- launcher, at each start --> 32 random bytes --> prometheus.password (0600, data folder) --> you: curl -u
+ launcher, at each start --> 32 random bytes --> prometheus.password (0600, data folder) --> you: curl -K -
                          --> its bcrypt hash --> prometheus-web.yml (0600) --> Prometheus --web.config.file
                          --> MILAN_PROMETHEUS_PASSWORD --> Grafana --> datasource milan-prometheus, user milan
 ```
@@ -174,13 +174,18 @@ Prometheus checks no `Host` header, so a web page using DNS rebinding could read
 
 Each start of the launcher draws a new one: 32 random bytes, in base64url. Prometheus holds only its bcrypt hash.
 
-Grafana gets the password in its environment, and its provisioned datasource sends it. Grafana keeps it encrypted and never shows it.
+Grafana gets the password in its environment, and its provisioned datasource sends it. Grafana never shows it.
+
+Grafana stores it in `grafana/grafana.db` under its default secret key, which is public. So the data folder's mode 0700 protects it, as it protects `prometheus.password`.
 
 To query Prometheus yourself, take the password from the data folder. It changes at each start:
 
 ```sh
-curl -u "milan:$(cat ~/.local/share/milan-telemetry/prometheus.password)" 'http://127.0.0.1:9090/api/v1/query?query=up'
+printf 'user = "milan:%s"\n' "$(cat ~/.local/share/milan-telemetry/prometheus.password)" |
+	curl -K - 'http://127.0.0.1:9090/api/v1/query?query=up'
 ```
+
+curl reads its user from its input. `printf` is the shell's own command, so the password appears in no command line, which any user of the computer can read.
 
 The hash comes from `golang.org/x/crypto/bcrypt`, vendored in `launcher/vendor/` with its BSD-3-Clause license. The build needs no network.
 
@@ -269,7 +274,15 @@ go get "golang.org/x/crypto@$VERSION" && go mod tidy && go mod vendor
 
 Review the diff of `vendor/`: it must hold only `bcrypt`, `blowfish`, `LICENSE` and `PATENTS`. Then run `check.sh`.
 
-Impact: `check.sh` builds from `vendor/` with `-mod=vendor` and no network. A `vendor/` that does not match `go.mod` fails it.
+Impact: `check.sh` builds from `vendor/` with `-mod=vendor` and no network. A `vendor/modules.txt` that does not match `go.mod` fails it.
+
+That check reads only the module list, not the code: an edited file in `vendor/` passes it. So whoever reviews a change of `vendor/` regenerates it online and compares:
+
+```sh
+go mod download && go mod verify && go mod vendor && git diff --exit-code -- vendor
+```
+
+`go mod verify` checks the downloaded module against `go.sum`. The diff, `vendor/modules.txt` included, must be empty.
 
 Run the launcher's checks after any change:
 
@@ -279,7 +292,7 @@ host/telemetry/check.sh
 
 After a change to discovery, the relay or the configuration, run the kit end to end too.
 
-It needs user namespaces, `curl`, `python3`, the exporter's host build and a data folder where `setup` ran:
+It needs user namespaces, `curl`, GNU `date`, `python3`, the exporter's host build and a data folder where `setup` ran:
 
 ```sh
 make -C milan-linux/telemetry O=/tmp/tm /tmp/tm/milan-telemetryd-test /tmp/tm/fixture-blocks
@@ -288,13 +301,14 @@ host/telemetry/test-netns.sh /tmp/tm ~/.local/share/milan-telemetry
 
 It writes only in a temporary folder. It checks, in order:
 
+- its own checks: canned answers of Prometheus, and the freshness query on a fixed clock in the pinned `promtool`;
 - the token hint, and a token file others may read refused;
 - a late start, the relay's refusals, Prometheus's password, a scrape through Grafana;
 - the exporter stopped: `up` 0 and its series gone;
-- replugs, each with a scrape newer than a numeric cutoff;
+- replugs, each with a scrape newer than a cutoff taken to the nanosecond;
 - a settings address, and Grafana at the new start's password;
 - an exporter of before 4.1.0: alias `board-1`, then its model's alias;
-- the stop.
+- the stop, and no password in a `curl`'s or an `nsenter`'s arguments, nor in a log.
 
 Impact to check before merging:
 

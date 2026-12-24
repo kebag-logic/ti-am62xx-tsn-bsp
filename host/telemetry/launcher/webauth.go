@@ -8,7 +8,8 @@ package main
 // checks no Host header. So each start draws a new password. Prometheus holds
 // only its bcrypt hash (--web.config.file); Grafana's datasource gets the
 // password through Grafana's environment; the user finds it in the data
-// folder, for curl -u.
+// folder, for curl -K - to read on its input (on its command line, any user
+// of the computer could read it).
 
 import (
 	"crypto/rand"
