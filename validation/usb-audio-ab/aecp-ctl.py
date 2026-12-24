@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """aecp-ctl.py: one AECP or ACMP operation from a Linux host to Milan entities.
 
-usage: aecp-ctl.py IF OUT OP [args]   (needs CAP_NET_RAW: raw AF_PACKET on IF)
+usage: aecp-ctl.py [--controller ID] IF OUT OP [args]   (needs CAP_NET_RAW: raw AF_PACKET on IF)
   getfmt E in|out IDX         GET_STREAM_FORMAT
   setfmt E in|out IDX FMT     SET_STREAM_FORMAT, then GET_STREAM_FORMAT (read back)
   cnt E in|out IDX            GET_COUNTERS on a stream descriptor
@@ -11,15 +11,17 @@ usage: aecp-ctl.py IF OUT OP [args]   (needs CAP_NET_RAW: raw AF_PACKET on IF)
   unbind TE TU LE LU          UNBIND_RX
   rx LE LU                    GET_RX_STATE
 
-E, TE and LE are 16-hex-digit entity IDs whose MAC is EUI-64 derived. Every frame
-is logged to OUT/frames.jsonl, every operation to OUT/events.jsonl. Each operation
-prints one JSON object; the exit status is 0 when its status was SUCCESS and a
-read back matched.
+E, TE and LE are 16-hex-digit entity IDs whose MAC is EUI-64 derived. ID is the
+controller's entity ID, 16 hex digits; without it each call makes a fresh, locally
+administered one. A response counts only when it answers this controller's
+command: its sequence ID, its command or message type, and its target (AECP) or
+listener and input (ACMP). Every frame is logged to OUT/frames.jsonl, every
+operation to OUT/events.jsonl. Each operation prints one JSON object; the exit
+status is 0 when its status was SUCCESS and a read back matched.
 """
 import json, os, select, socket, struct, sys, time
 
 MC = bytes.fromhex("91e0f0010000")
-CONTROLLER = 0x0200C0FFEE0012B1
 DT = {"in": 5, "out": 6}
 ACMP = {6: "BIND_RX", 7: "BIND_RX_RSP", 8: "UNBIND_RX", 9: "UNBIND_RX_RSP", 10: "GET_RX_STATE", 11: "GET_RX_STATE_RSP"}
 TIMEOUT = {6: 4.5, 8: 0.5, 10: 0.5}
@@ -35,8 +37,16 @@ def mac_of(eid_hex):
     return eid[:3] + eid[5:8]
 
 
+def fresh_controller():
+    """A random unicast, locally administered EUI-64."""
+    b = bytearray(os.urandom(8))
+    b[0] = (b[0] & 0xFC) | 0x02
+    return int.from_bytes(b, "big")
+
+
 class Ctl:
-    def __init__(self, ifname, out):
+    def __init__(self, ifname, out, controller):
+        self.controller = controller
         os.makedirs(out, exist_ok=True)
         self.s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x22F0))
         self.s.bind((ifname, 0x22F0))
@@ -44,7 +54,7 @@ class Ctl:
         self.mac = self.s.getsockname()[4]
         self.flog = open(os.path.join(out, "frames.jsonl"), "a", buffering=1)
         self.elog = open(os.path.join(out, "events.jsonl"), "a", buffering=1)
-        self.resp = {}
+        self.resp = []
         self.seq = (int(time.time() * 1000) ^ os.getpid()) & 0xFFFF
 
     def ev(self, **k):
@@ -64,22 +74,24 @@ class Ctl:
             cnt, seq, fl = struct.unpack_from(">HHH", d, 60)
             rec.update(k="acmp", m=ACMP.get(mt, mt), st=st, sid=f"{sid:016x}", ctl=f"{ctl:016x}", tk=f"{tk:016x}",
                        ls=f"{ls:016x}", tu=tu, lu=lu, cnt=cnt, seq=seq, fl=fl)
-            if not out and mt in (7, 9, 11) and ctl == CONTROLLER:
-                self.resp.setdefault(("acmp", mt, seq), []).append((t, st, rec))
+            if not out and mt in (7, 9, 11) and ctl == self.controller:
+                self.resp.append((t, st, rec))
         elif sub == 0xFB and len(d) >= 38:
             tgt, ctl = struct.unpack_from(">QQ", d, 18)
             seq, ct = struct.unpack_from(">HH", d, 34)
             rec.update(k="aecp", mt=mt, st=st, tgt=f"{tgt:016x}", ctl=f"{ctl:016x}", seq=seq, ct=ct & 0x7FFF)
-            if not out and mt == 1 and ctl == CONTROLLER:
-                self.resp.setdefault(("aecp", seq), []).append((t, st, d[38:]))
+            if not out and mt == 1 and ctl == self.controller:
+                self.resp.append((t, st, dict(rec, payload=d[38:])))
         else:
             return
         self.flog.write(json.dumps(rec) + "\n")
 
-    def pump(self, until, key=None):
+    def pump(self, until, want):
+        """The first response WANT accepts, or None at UNTIL."""
         while True:
-            if key is not None and key in self.resp:
-                return self.resp[key][0]
+            hit = [r for r in self.resp if want(r[2])]
+            if hit:
+                return hit[0]
             now = time.monotonic()
             if now >= until:
                 return None
@@ -101,12 +113,13 @@ class Ctl:
         eid, mac = int(eid, 16), mac_of(eid)
         for n in range(tries):
             seq = self.nseq()
-            pdu = struct.pack(">BBHQQHH", 0xFB, 0x00, (12 + len(pl)) & 0x7FF, eid, CONTROLLER, seq, cmd) + pl
+            pdu = struct.pack(">BBHQQHH", 0xFB, 0x00, (12 + len(pl)) & 0x7FF, eid, self.controller, seq, cmd) + pl
             f = mac + self.mac + b"\x22\xf0" + pdu
             self.s.send(f + b"\0" * max(0, 60 - len(f)))
-            r = self.pump(time.monotonic() + 0.4, ("aecp", seq))
+            want = lambda r: r["k"] == "aecp" and r["seq"] == seq and r["tgt"] == f"{eid:016x}" and r["ct"] == cmd
+            r = self.pump(time.monotonic() + 0.4, want)
             if r is not None:
-                return r[1], r[2]
+                return r[1], r[2]["payload"]
         return None, b""
 
     def getfmt(self, e, dt, idx):
@@ -133,14 +146,16 @@ class Ctl:
         talker = int(te, 16)
         listener = int(le, 16)
         seq = self.nseq()
-        pdu = (struct.pack(">BBHQQQQHH", 0xFC, msg, 44, 0, CONTROLLER, talker, listener, tu, lu)
+        pdu = (struct.pack(">BBHQQQQHH", 0xFC, msg, 44, 0, self.controller, talker, listener, tu, lu)
                + b"\0" * 6 + struct.pack(">HHHHH", 0, seq, 0, 0, 0))
         f = MC + self.mac + b"\x22\xf0" + pdu
         f += b"\0" * max(0, 60 - len(f))
         t0 = time.time()
         for attempt in range(2):
             self.s.send(f)
-            r = self.pump(time.monotonic() + TIMEOUT[msg], ("acmp", msg + 1, seq))
+            want = lambda r: (r["k"] == "acmp" and r["m"] == ACMP[msg + 1] and r["seq"] == seq
+                              and r["ls"] == f"{listener:016x}" and r["lu"] == lu)
+            r = self.pump(time.monotonic() + TIMEOUT[msg], want)
             if r is not None:
                 return {"st": r[1], "ms": round((r[0] - t0) * 1000, 2), "tries": attempt + 1,
                         "tk": r[2]["tk"], "tu": r[2]["tu"], "sid": r[2]["sid"], "fl": r[2]["fl"]}
@@ -148,13 +163,18 @@ class Ctl:
 
 
 def main():
+    argv = sys.argv[1:]
+    controller = fresh_controller()
+    if argv[:1] == ["--controller"] and len(argv) > 1:
+        controller = int(argv[1], 16)
+        argv = argv[2:]
     try:
-        ifname, out, op = sys.argv[1:4]
+        ifname, out, op = argv[:3]
     except ValueError:
         print(__doc__, file=sys.stderr)
         return 2
-    a = sys.argv[4:]
-    c = Ctl(ifname, out)
+    a = argv[3:]
+    c = Ctl(ifname, out, controller)
     if op == "getfmt":
         r = c.getfmt(a[0], a[1], int(a[2])); ok = r["st"] == 0
     elif op == "setfmt":
@@ -169,6 +189,7 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     r["op"] = " ".join([op] + a)
+    r["ctl"] = f"{controller:016x}"
     c.ev(**r)
     print(json.dumps(r), flush=True)
     return 0 if ok else 1
