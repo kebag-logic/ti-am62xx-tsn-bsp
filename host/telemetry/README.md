@@ -16,7 +16,7 @@ The board's side is `milan-telemetryd`, which runs only with the diagnostics swi
             | a new GET /metrics per scrape, with the board's token,
             | on a socket bound to the board's own USB adapter
             |
- computer:  relay 127.0.0.1:19101 (one per board) <-- Prometheus 127.0.0.1:9090 <-- Grafana 127.0.0.1:3000 <-- browser
+ computer:  relay 127.0.0.1:19101 (one per board) <-- Prometheus 127.0.0.1:9090 <-(password)- Grafana 127.0.0.1:3000 <-- browser
             ^
             | every 5 s: adapters with USB IDs 1d6b:0104, probe, alias, targets.json
             |
@@ -53,15 +53,13 @@ So the relay adds each board's token: the one given for that board's adapter. A 
 
 The cost: a local program that reaches the relay port gets the board's page.
 
-It could read that same page from Prometheus or Grafana anyway: neither has a login on 127.0.0.1.
+It could read the same samples from Grafana anyway: its viewer on 127.0.0.1 is anonymous.
 
 What it cannot do: send the board anything but `GET /metrics`, or learn the token.
 
 A web page in the user's browser can reach 127.0.0.1 by DNS rebinding: a name of its own that resolves there. Its requests then name that host.
 
-Grafana and the relays refuse such a request. Prometheus's own API has no such check.
-
-Such a page can read the stored samples and Prometheus's status pages. The samples carry identities as short tokens by default, never the bearer token.
+Grafana and the relays refuse such a request. Prometheus has no such check, so it asks for a password: see [Prometheus's password](#prometheuss-password).
 
 ## Start on Linux
 
@@ -100,7 +98,7 @@ The launcher runs on Linux only in this version. Windows and macOS need their ow
 
 | File | What it holds |
 |---|---|
-| `launcher/` | the launcher's source, Go's standard library only |
+| `launcher/` | the launcher's source; its one dependency, x/crypto's bcrypt, in `launcher/vendor/` |
 | `versions.txt` | the two programs' versions, URLs and sha256 per OS and CPU |
 | `prometheus.yml` | one job, 5 s interval, 4 s timeout, no redirects, targets from `targets.json` |
 | `grafana.ini` | loopback only, requests must name 127.0.0.1, an anonymous viewer, nothing sent out |
@@ -152,7 +150,7 @@ To pass another setting to Go, add it to `pinned()` in `check.sh`. Impact: it ap
 
 ```text
  kit (read-only)                              Grafana
- provisioning/datasources/milan.yaml  ---->  datasource milan-prometheus -> http://127.0.0.1:9090
+ provisioning/datasources/milan.yaml  ---->  datasource milan-prometheus -> http://127.0.0.1:9090, as milan
  provisioning/dashboards/milan.yaml   ---->  folder "Milan board" <---- dashboards/*.json, every 30 s
  provisioning/plugins/milan.yaml      ---->  no plugin app
  provisioning/alerting/milan.yaml     ---->  no alert rule
@@ -163,6 +161,33 @@ The launcher gives Grafana these folders through `GF_PATHS_PROVISIONING` and `MI
 The plugin and alerting files provision nothing. They exist so that Grafana logs no error at each start, which would hide a real one.
 
 The dashboards themselves come with their own change. Until then, the folder "Milan board" is empty.
+
+## Prometheus's password
+
+```text
+ launcher, at each start --> 32 random bytes --> prometheus.password (0600, data folder) --> you: curl -K -
+                         --> its bcrypt hash --> prometheus-web.yml (0600) --> Prometheus --web.config.file
+                         --> MILAN_PROMETHEUS_PASSWORD --> Grafana --> datasource milan-prometheus, user milan
+```
+
+Prometheus checks no `Host` header, so a web page using DNS rebinding could read its API. It asks for a password instead.
+
+Each start of the launcher draws a new one: 32 random bytes, in base64url. Prometheus holds only its bcrypt hash.
+
+Grafana gets the password in its environment, and its provisioned datasource sends it. Grafana never shows it.
+
+Grafana stores it in `grafana/grafana.db` under its default secret key, which is public. So the data folder's mode 0700 protects it, as it protects `prometheus.password`.
+
+To query Prometheus yourself, take the password from the data folder. It changes at each start:
+
+```sh
+printf 'user = "milan:%s"\n' "$(cat ~/.local/share/milan-telemetry/prometheus.password)" |
+	curl -K - 'http://127.0.0.1:9090/api/v1/query?query=up'
+```
+
+curl reads its user from its input. `printf` is the shell's own command, so the password appears in no command line, which any user of the computer can read.
+
+The hash comes from `golang.org/x/crypto/bcrypt`, vendored in `launcher/vendor/` with its BSD-3-Clause license. The build needs no network.
 
 ## The data folder
 
@@ -177,6 +202,8 @@ The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Ke
 | `logs/` | `prometheus.log`, `grafana.log` and Grafana's own |
 | `aliases.json` | each board's alias by adapter MAC; edit it to rename a board |
 | `targets.json` | the boards Prometheus scrapes, rewritten by the launcher |
+| `prometheus.password` | Prometheus's password, new at each start, mode 0600 |
+| `prometheus-web.yml` | its bcrypt hash, Prometheus's `--web.config.file`, mode 0600 |
 | `settings.json` | optional, below |
 | `.lock` | held while a launcher or a `setup` runs |
 
@@ -215,6 +242,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
 | `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
+| `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do. Each new adapter gets this once. A refusal at the next scan on the same adapter, or after any answer, gives the diagnostics hint |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
 | `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |
@@ -237,6 +265,34 @@ To move to a newer Prometheus or Grafana, change its lines in `versions.txt`. Ta
 
 Check `grafana.ini` against the new version's `conf/defaults.ini`. Grafana ignores a key it does not know, so a renamed key silently turns a setting back on.
 
+To move x/crypto to a newer version, run in `host/telemetry/launcher`, online:
+
+```sh
+VERSION=v0.34.0   # the version to take
+go get "golang.org/x/crypto@$VERSION" && go mod tidy && go mod vendor
+```
+
+Review the diff of `vendor/`: it must hold only `bcrypt`, `blowfish`, `LICENSE` and `PATENTS`. Then run `check.sh`.
+
+Impact: `check.sh` builds from `vendor/` with `-mod=vendor` and no network. A `vendor/modules.txt` that does not match `go.mod` fails it.
+
+That check reads only the module list, not the code: an edited file in `vendor/` passes it.
+
+So whoever reviews a change of `vendor/` regenerates it online, beside the committed one, from a clean checkout, and compares:
+
+```sh
+fresh=$(mktemp -d)
+go mod download && go mod verify && go mod vendor -o "$fresh/vendor" && diff -ru vendor "$fresh/vendor"
+```
+
+`go mod download` checks each module it fetches against the hash `go.sum` records.
+
+`go mod verify` then checks that the module cache still holds what was downloaded.
+
+`diff -ru` must print nothing. It compares every file both ways, `vendor/modules.txt` included, so it shows an edited file, an added one and a removed one.
+
+A regeneration in place with `git diff` would miss a removed file: it comes back untracked, and `git diff` does not show it.
+
 Run the launcher's checks after any change:
 
 ```sh
@@ -245,18 +301,29 @@ host/telemetry/check.sh
 
 After a change to discovery, the relay or the configuration, run the kit end to end too.
 
-It needs user namespaces, the exporter's host build and a data folder where `setup` ran:
+It needs user namespaces, `curl`, GNU `date`, `python3`, the exporter's host build and a data folder where `setup` ran:
 
 ```sh
 make -C milan-linux/telemetry O=/tmp/tm /tmp/tm/milan-telemetryd-test /tmp/tm/fixture-blocks
 host/telemetry/test-netns.sh /tmp/tm ~/.local/share/milan-telemetry
 ```
 
-It checks the token hint, the refusals, a scrape through the relay and Grafana, replugs, a settings address and the stop. It writes only in a temporary folder.
+It writes only in a temporary folder. It checks, in order:
+
+- its own checks: canned answers of Prometheus, a cut answer refused, and the freshness query `fresh_up` sends, on a fixed clock in the pinned `promtool`;
+- the token hint, and a token file others may read refused;
+- a late start, the relay's refusals, Prometheus's password, a scrape through Grafana;
+- the exporter stopped: `up` 0 and its series gone;
+- replugs, each with a scrape newer than a cutoff taken to the nanosecond;
+- a settings address, and Grafana at the new start's password;
+- an exporter of before 4.1.0: alias `board-1`, then its model's alias;
+- the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included;
+- at the end of each start that ran, no password in the environment of a process under the launcher, but its Grafana server's.
 
 Impact to check before merging:
 
 - A listener off loopback exposes the computer to the Milan Ethernet. Keep every address `127.0.0.1`.
+- Prometheus without `--web.config.file` serves its API to any web page through DNS rebinding.
 - A relay that forwards more than a bodyless `GET /metrics` lets a local program act on the board with its token.
 - A connection not bound to the board's adapter can carry the token to another network.
 - A new download must have a pinned sha256 in `versions.txt`. The launcher installs nothing else.
