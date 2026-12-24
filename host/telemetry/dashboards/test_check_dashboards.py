@@ -224,17 +224,46 @@ class GridTest(unittest.TestCase):
 
 
 class FamiliesTest(unittest.TestCase):
-    def test_names_are_read_from_the_c_sources(self):
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "tm_x.c").write_text('tm_family(b, "milan_one_total", "counter");\n'
-                                              '/* board_two_bytes in a comment is no family */\n'
-                                              'tm_family(b, "board_three_bytes", "gauge");\n')
-            Path(folder, "tm_x.h").write_text('"milan_header_only"\n')
-            self.assertEqual(cd.exporter_families(folder), {"milan_one_total", "board_three_bytes"})
+    """The families are those a page of the merged exporter declares: what it serves, not what its sources mention."""
 
-    def test_no_sources_is_a_usage_error(self):
+    def page(self, text):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".prom", delete=False)
+        self.addCleanup(Path(handle.name).unlink)
+        with handle:
+            handle.write(text)
+        return handle.name
+
+    def test_names_are_the_pages_type_lines(self):
+        page = ("# HELP milan_one_total One.\n# TYPE milan_one_total counter\nmilan_one_total 1\n"
+                "# HELP board_two_bytes only helped, never typed\nboard_two_bytes 2\n"
+                "# TYPE board_three_bytes gauge\nboard_three_bytes{x=\"milan_four\"} 3\n")
+        self.assertEqual(cd.page_families(page), {"milan_one_total", "board_three_bytes"})
+
+    def test_a_family_the_page_lacks_fails(self):
+        # every family exporter.json shows but one: its panel is named
+        served = sorted(FAMILIES - {"milan_exporter_scrapes_total"})
+        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in served))
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(cd.main(["--exporter", folder, str(HERE)]), 2)
+            Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
+            self.assertEqual(cd.main(["--page", page, folder]), 1)
+
+    def test_the_whole_page_passes(self):
+        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in sorted(FAMILIES)))
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
+            self.assertEqual(cd.main(["--page", page, folder]), 0)
+
+    def test_a_planned_family_the_page_serves_fails(self):
+        # the board publishes it now: PLANNED and the panels' note must go
+        served = sorted(FAMILIES | {"milan_media_mode_info"})
+        page = self.page("".join(f"# TYPE {name} gauge\n{name} 0\n" for name in served))
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "exporter.json").write_text(json.dumps(TEMPLATE))
+            self.assertEqual(cd.main(["--page", page, folder]), 1)
+        self.assertIn("milan_media_mode_info", cd.planned_but_served(set(served))[0])
+
+    def test_a_page_with_no_family_is_a_usage_error(self):
+        self.assertEqual(cd.main(["--page", self.page("not a page\n"), str(HERE)]), 2)
 
 
 if __name__ == "__main__":

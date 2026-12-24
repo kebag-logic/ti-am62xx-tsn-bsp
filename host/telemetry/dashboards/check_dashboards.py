@@ -8,8 +8,8 @@ Each file must have:
   - the $board variable from label_values(milan_exporter_build_info, board);
   - the datasource milan-prometheus on every panel and query;
   - board=~"$board" in every selector, so no board or instance is fixed;
-  - only families the exporter publishes (read from its C sources), or a planned family on a panel
-    whose description says "needs the next firmware";
+  - only families the merged exporter serves (the # TYPE lines of its page, from exporter_page.py), or a
+    planned family on a panel whose description says "needs the next firmware";
   - nothing that turns a missing family into zero; no rate window shorter than four scrapes;
   - no address, MAC or host path; links to dashboards that exist; panels inside the 24-column grid,
     none on top of another.
@@ -17,7 +17,8 @@ Each file must have:
 With --prometheus URL, every query also runs on that Prometheus ($board as .*). A query error fails;
 an empty answer is listed, since some panels are empty on a healthy board.
 
-usage: check_dashboards.py [--exporter DIR] [--prometheus URL] [FOLDER]
+usage: check_dashboards.py --page FILE [--prometheus URL] [FOLDER]
+       FILE: a page of the exporter, as exporter_page.py writes it (host/telemetry/check.sh does both)
 Exit 0 = pass, 1 = findings, 2 = usage.
 """
 
@@ -30,7 +31,6 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EXPORTER = HERE.parents[2] / "milan-linux" / "telemetry"
 DATASOURCE = "milan-prometheus"
 BOARD_QUERY = "label_values(milan_exporter_build_info, board)"
 BOARD_MATCH = 'board=~"$board"'
@@ -65,12 +65,10 @@ IPV6 = re.compile(r"\b[0-9a-fA-F]{1,4}::[0-9a-fA-F:]*|\b[0-9a-fA-F]{1,4}(:[0-9a-
 LINK_UID = re.compile(r"/d/([A-Za-z0-9_-]+)")
 
 
-def exporter_families(folder):
-    """The family names in the exporter's C sources: each one is written out whole there."""
-    names = set()
-    for source in sorted(Path(folder).glob("*.c")):
-        names |= set(re.findall(r'"((?:milan|board)_[a-z0-9_]+)', source.read_text()))
-    return names
+def page_families(page):
+    """The families a page of the exporter declares: each has its # TYPE line, so a name in a help text, a
+    label or a source comment is none."""
+    return set(re.findall(r"^# TYPE ((?:milan|board)_[a-z0-9_]+) ", page, re.M))
 
 
 def all_panels(dashboard):
@@ -161,6 +159,12 @@ def check_family(where, name, text, families, planned):
     elif name not in families and name not in PROMETHEUS:
         findings.append(f"{where}: {name} is not a family the exporter publishes")
     return findings
+
+
+def planned_but_served(families):
+    """A planned family the exporter serves now: PLANNED and its panels' note are stale."""
+    return [f"PLANNED: the exporter serves {name} now; remove it there and the note from its panels"
+            for name in sorted(PLANNED & families)]
 
 
 def check_board_variable(name, dashboard):
@@ -312,14 +316,19 @@ def run_live(url, read):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("folder", nargs="?", default=str(HERE))
-    parser.add_argument("--exporter", default=str(EXPORTER), help="milan-linux/telemetry, for the family names")
+    parser.add_argument("--page", required=True, help="a page the exporter served (exporter_page.py)")
     parser.add_argument("--prometheus", help="also run every query on this Prometheus, e.g. a loopback URL")
     args = parser.parse_args(argv)
-    families = exporter_families(args.exporter)
+    try:
+        families = page_families(Path(args.page).read_text())
+    except OSError as error:
+        print(f"check_dashboards: {error}", file=sys.stderr)
+        return 2
     if not families:
-        print(f"check_dashboards: no exporter sources in {args.exporter}", file=sys.stderr)
+        print(f"check_dashboards: {args.page} declares no family: not a page of the exporter", file=sys.stderr)
         return 2
     findings, read = check_folder(args.folder, families)
+    findings += planned_but_served(families)
     if args.prometheus:
         errors, empty = run_live(args.prometheus.rstrip("/"), read)
         findings += errors

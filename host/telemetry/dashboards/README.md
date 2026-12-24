@@ -45,11 +45,15 @@ A panel that shows a family the board does not publish yet says "needs the next 
 
 ## The check
 
-`check_dashboards.py` checks each rule on every file of this folder. It reads the family names from the exporter's C sources, where each one is written out whole.
+`check_dashboards.py` checks each rule on every file of this folder. Its families are those a page of the merged exporter declares, one `# TYPE` line each.
+
+`exporter_page.py` makes that page. It builds the exporter's test daemon, serves the fixtures of the exporter's own tests on loopback, and saves `/metrics`.
 
 A family shown before the board publishes it goes in the `PLANNED` set. Its panels must say "needs the next firmware"; a panel saying so without one fails.
 
-`host/telemetry/check.sh` runs the check and `test_check_dashboards.py`, its own tests; `tools/local-ci.sh` runs `check.sh`.
+A planned family that the page declares fails too: the board publishes it now.
+
+`host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 
 With `--prometheus URL` it also runs every query on that Prometheus. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
 

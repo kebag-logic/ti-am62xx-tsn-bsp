@@ -5,8 +5,9 @@
 # The host kit's checks. The launcher: gofmt, go vet, then go test with the
 # race detector where cgo is on. Go's caches go to WORKDIR (default: a new
 # temporary folder), and the local toolchain is used, never a downloaded one.
-# The dashboards: the rules of dashboards/README.md, against the families the
-# exporter's sources name (dashboards/check_dashboards.py), and its own tests.
+# The dashboards: the rules of dashboards/README.md (check_dashboards.py, and its
+# own tests), against the families a page of the merged exporter declares:
+# exporter_page.py builds it from milan-linux/telemetry with a C compiler.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -38,4 +39,5 @@ race=
 go test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
 python3 -I ../dashboards/test_check_dashboards.py
-python3 -I ../dashboards/check_dashboards.py
+python3 -I ../dashboards/exporter_page.py "$W/exporter-page.prom"
+python3 -I ../dashboards/check_dashboards.py --page "$W/exporter-page.prom"
