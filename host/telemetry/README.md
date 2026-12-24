@@ -285,7 +285,9 @@ fresh=$(mktemp -d)
 go mod download && go mod verify && go mod vendor -o "$fresh/vendor" && diff -ru vendor "$fresh/vendor"
 ```
 
-`go mod download` checks each module it fetches against `go.sum`, and Go's checksum database. `go mod verify` then checks that the module cache still holds what was downloaded.
+`go mod download` checks each module it fetches against the hash `go.sum` records.
+
+`go mod verify` then checks that the module cache still holds what was downloaded.
 
 `diff -ru` must print nothing. It compares every file both ways, `vendor/modules.txt` included, so it shows an edited file, an added one and a removed one.
 
@@ -315,7 +317,8 @@ It writes only in a temporary folder. It checks, in order:
 - replugs, each with a scrape newer than a cutoff taken to the nanosecond;
 - a settings address, and Grafana at the new start's password;
 - an exporter of before 4.1.0: alias `board-1`, then its model's alias;
-- the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included.
+- the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included;
+- while the stack runs, no password in the environment of a process the launcher starts, but Grafana's own.
 
 Impact to check before merging:
 

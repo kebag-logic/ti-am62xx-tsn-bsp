@@ -33,7 +33,10 @@ if [ "${TELEMETRY_NETNS_INSIDE:-}" != 1 ]; then
 	trap 'chmod -R u+w "$W" 2> /dev/null; rm -rf "$W"' EXIT
 	go build -C "$HERE/launcher" -o "$W/milan-telemetry" .
 	mkdir -m 0700 "$W/state" && ln -s "$OPT" "$W/state/opt"
-	TELEMETRY_NETNS_INSIDE=1 BUILD=$BUILD W=$W unshare -rnm --propagation private sh "$0"
+	# pw and old exported, as a caller's shell may have them: a variable of
+	# the test that took a password would then hand it to every child, and
+	# no_password's look at a child's environment shows it
+	pw=caller old=caller TELEMETRY_NETNS_INSIDE=1 BUILD=$BUILD W=$W unshare -rnm --propagation private sh "$0"
 	exit $?
 fi
 
@@ -132,6 +135,7 @@ stop_exporter() {
 start_launcher() {
 	if [ -e "$W/state/prometheus.password" ]; then
 		no_password "$(password)"
+		cat "$W/state/prometheus.password" >> "$W/passwords"
 	fi
 	: > "$LOG"
 	entry=$(sysfs_entry "$1")
@@ -232,17 +236,49 @@ fresh_up() {
 }
 
 # no_password PASSWORD: in no argument of a curl or an nsenter, nor in any
-# log: the launcher's, the exporter's, and every file in the stack's logs
-# folder, which each start appends to and Grafana may rotate
+# log (the launcher's, the exporter's, and every file in the stack's logs
+# folder, which each start appends to and Grafana may rotate), nor in the
+# environment a child gets. The password stays in $1: a variable of ours
+# may be one the caller exported, and every later child would inherit it.
 no_password() {
 	[ -n "$1" ] || fail "no password to look for"
-	pw=$1
 	for f in prometheus grafana; do [ -r "$W/state/logs/$f.log" ] || fail "no $f.log in $W/state/logs"; done
-	set -- "$ARGS" "$LOG" "$W/exporter.log" "$W"/state/logs/*
-	for f; do [ -r "$f" ] || fail "no $f to read"; done
-	if printf '%s\n' "$pw" | grep -qFf - "$@"; then
-		fail "a password reached a command's arguments or a log"
+	for f in "$ARGS" "$LOG" "$W/exporter.log" "$W"/state/logs/*; do [ -r "$f" ] || fail "no $f to read"; done
+	env > "$W/env"
+	if printf '%s\n' "$1" | grep -qFf - "$ARGS" "$LOG" "$W/exporter.log" "$W"/state/logs/* "$W/env"; then
+		fail "a password reached a command's arguments, a log or a child's environment"
 	fi
+}
+
+# descendants PID: PID and every process under it
+descendants() {
+	echo "$1"
+	for child in $(pgrep -P "$1"); do descendants "$child"; done
+}
+
+# no_password_in_children: no password of any start so far in the
+# environment of the launcher or of any process it started, but Grafana's
+# own: its datasource takes the password from there (stack.go)
+no_password_in_children() {
+	cat "$W/state/prometheus.password" >> "$W/passwords"
+	grafana=$(readlink -f "$W"/state/opt/grafana-*/bin/grafana)   # as /proc/PID/exe names it
+	prometheus=$(readlink -f "$W"/state/opt/prometheus-*/prometheus)
+	saw=
+	for pid in $(descendants "$LAUNCHER"); do
+		exe=$(readlink "/proc/$pid/exe") || continue
+		saw="$saw $exe"
+		[ "$exe" = "$grafana" ] && continue
+		rc=0
+		grep -qaFf "$W/passwords" "/proc/$pid/environ" 2> /dev/null || rc=$?
+		case $rc in
+		0) fail "a password in the environment of $(basename "$exe") (pid $pid)" ;;
+		1) ;;
+		*) [ ! -e "/proc/$pid" ] || fail "cannot read the environment of $(basename "$exe") (pid $pid)" ;;
+		esac
+	done
+	# a look that found neither proves nothing
+	case "$saw " in *" $grafana "*) ;; *) fail "no Grafana under the launcher:$saw" ;; esac
+	case "$saw " in *" $prometheus "*) ;; *) fail "no Prometheus under the launcher:$saw" ;; esac
 }
 
 # answer_case pass|fail MODE ALIAS TEXT WHAT: answer's verdict on TEXT
@@ -385,6 +421,7 @@ api='http://127.0.0.1:9090/api/v1/query?query=up'
 [ "$(as_milan "$(password)" | code -K - $api)" = 200 ] || fail "Prometheus refused its password"
 grep -q -- '-K -' "$ARGS" || fail "the argument log saw no curl with its config on its input"
 no_password "$(password)"
+no_password_in_children
 say "ok  a late start, scraped with the token, refusals at the relay, Grafana on 127.0.0.1 only, Prometheus behind its password"
 
 # 4. the exporter stopped, then back: up 0 and the board's series gone, then
@@ -423,13 +460,14 @@ fresh_up 30
 query 'count(up)' | grep -q '"value":\[[0-9.]*,"1"\]' || { query up; fail "not one target"; }
 host curl -s 'http://127.0.0.1:3000/api/datasources/proxy/uid/milan-prometheus/api/v1/query?query=up' |
 	grep -q '"pocketbeagle2-1"' || fail "Grafana's datasource lost Prometheus at the new start's password"
+no_password_in_children
 say "ok  a settings address replaces the computed one: one target, one alias; Grafana has the new password"
 
 # 7. an exporter of before 4.1.0, on a board never seen: its page's "board"
 # label is no model, so the alias is board-1, and Prometheus keeps the page's
 # label as exported_board; today's exporter then gives the model's alias
 stop_launcher
-old=$(password)
+cp "$W/state/prometheus.password" "$W/old.password"   # a file, not a variable: see no_password
 stop_exporter
 rm "$W/state/aliases.json"
 printf '{"tokens": {"%s": "netnsToken-1"}}\n' $HOST_MAC > "$W/state/settings.json"
@@ -439,20 +477,21 @@ wait_log "board board-1: found on" 60
 fresh_up 30 board-1
 query board_build_info | grep '"board":"board-1"' | grep -q '"exported_board":"sk-am62b"' ||
 	{ query board_build_info; fail "the old page's board label was not kept apart"; }
-[ "$(as_milan "$old" | code -K - $api)" = 401 ] || fail "the previous start's password still opens Prometheus"
+[ "$(as_milan "$(cat "$W/old.password")" | code -K - $api)" = 401 ] || fail "the previous start's password still opens Prometheus"
 stop_launcher
 stop_exporter
 start_exporter
 start_launcher usbh2
 wait_log "board pocketbeagle2-1: found on" 60
 fresh_up 30
+no_password_in_children
 say "ok  an old exporter's page: alias board-1, its label as exported_board; today's exporter: its model's alias"
 
 # 8. SIGTERM leaves nothing running
 stop_launcher
 sleep 1
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"
-no_password "$old"
+no_password "$(cat "$W/old.password")"
 no_password "$(password)"
 say "ok  SIGTERM stops everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log"
 say PASS
