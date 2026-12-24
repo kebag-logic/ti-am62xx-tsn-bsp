@@ -27,6 +27,9 @@ OVERLAY = '$(BR2_EXTERNAL_KL_AM62X_PATH)/board/x/rootfs-overlay'
 KIT = b'global:\n  scrape_interval: 5s\n'           # a host kit file's bytes
 LISTED = {'busybox': ['bin/busybox', 'bin/sh'], 'skeleton-init-sysv': ['etc/inittab']}
 INSTALLER = ROOT / 'br2-external/board/common/install-kernel-modules.sh'
+# the PB2's stage, where make kernel puts the modules the installer copies
+STAGE = subprocess.run(['sh', str(ROOT / 'tools/board-conf.sh'), 'pb2', 'STAGE_DIR'], capture_output=True, text=True,
+                       check=True).stdout.strip()
 
 
 class PackageTests(unittest.TestCase):
@@ -178,7 +181,7 @@ class PackageTests(unittest.TestCase):
         # the PB2 sets BR2_ROOTFS_MERGED_USR: lib is a link to usr/lib, and the installer writes through it.
         # The real installer, the real list; the tar as Buildroot packs the target folder.
         self.policy.write_text(release_packages.POLICY.read_text())
-        moddir = self.stage('.kstage-tdm8-pb2', '7.3.0-tdm8-pb2-rt')
+        moddir = self.stage(STAGE, '7.3.0-tdm8-pb2-rt')
         target = self.t / 'target'
         (target / 'usr/lib').mkdir(parents=True)
         (target / 'lib').symlink_to('usr/lib')
@@ -205,7 +208,7 @@ class PackageTests(unittest.TestCase):
         # the real list: the four files the SK hook writes pass; another file or a link below the profile, which
         # the board detector would bind over the image's, is refused
         self.policy.write_text(release_packages.POLICY.read_text().replace(
-            'modules .kstage-tdm8-pb2', 'modules .kstage'))
+            f'modules {STAGE}', 'modules .kstage'))
         board = 'usr/share/board/sk-am62b/'
         for name in ('etc/avb/avb.env', 'etc/avb/uac2-milan.env', 'etc/tdm8/tdm8.env', 'etc/inittab'):
             self.files[board + name] = b'x\n'
@@ -224,9 +227,7 @@ class PackageTests(unittest.TestCase):
         self.assertLessEqual({'grafana', 'prometheus', 'nginx', 'pb2-kernel-tools'}, policy.forbidden)
         self.assertEqual(policy.host, ['host'])
         # the stage the PB2's post-build hook gives the module installer
-        stage = subprocess.run(['sh', str(ROOT / 'tools/board-conf.sh'), 'pb2', 'STAGE_DIR'], capture_output=True,
-                               text=True, check=True).stdout.strip()
-        self.assertEqual(policy.modules, [stage])
+        self.assertEqual(policy.modules, [STAGE])
         values = release_packages.config_values(ROOT / 'br2-external/configs/bb_pocketbeagle2_avb_defconfig')
         self.assertEqual(release_packages.selected_forbidden(values, policy.forbidden), [])
         self.assertTrue(release_packages.overlay_folders(values))

@@ -39,8 +39,8 @@ printf %s "${MAKEOVERRIDES-}" > "$T/overrides-$1"
 case $1 in
 config) [ -n "$(ls -A linux 2>/dev/null)" ] || git clone -q "$T/kernel" linux
 	[ ! -e "$T/kernel-rev" ] || git -C linux checkout -q "$(cat "$T/kernel-rev")" ;;
-build) mkdir -p "$T/bsp/.kstage-tdm8-pb2/lib/modules/7.1.0"
-	: > "$T/bsp/.kstage-tdm8-pb2/lib/modules/7.1.0/modules.order" ;;
+build) mkdir -p "$T/bsp/@STAGE@/lib/modules/7.1.0"
+	: > "$T/bsp/@STAGE@/lib/modules/7.1.0/modules.order" ;;
 bundle) PATH="$BR_HOST/bin:$PATH" command -v rauc > "$T/bundle-rauc"; exit 3 ;;
 esac
 '''
@@ -67,6 +67,10 @@ all:
 	@mkdir -p $(O)
 	@{ echo BR2_PACKAGE_BUSYBOX=y; cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
 '''
+# the PB2's stage, where the stand-in kernel build puts its modules for the package check
+STAGE = subprocess.run(['sh', str(ROOT / 'tools/board-conf.sh'), 'pb2', 'STAGE_DIR'], capture_output=True, text=True,
+                       check=True).stdout.strip()
+SCRIPT = SCRIPT.replace('@STAGE@', STAGE)
 KERNEL_STEPS = ['config', 'dtb', 'build']
 LOADER_FILES = ('tiboot3.bin', 'tispl.bin', 'u-boot.img')
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
@@ -268,7 +272,7 @@ class ReleaseTests(unittest.TestCase):
         self.release()
         self.log.unlink()
         # a release takes a clean checkout: the first one's staged kernel goes, as git clean -xdf would take it
-        shutil.rmtree(self.bsp / '.kstage-tdm8-pb2')
+        shutil.rmtree(self.bsp / STAGE)
         self.release()
         outputs = [p for p in self.outputs() if p.name != 'buildroot-used']
         self.assertEqual(len(outputs), 2)
