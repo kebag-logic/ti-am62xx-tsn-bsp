@@ -37,7 +37,9 @@ Then it runs [`smoke.py`](../../tools/qemu-smoke/smoke.py), which takes the card
 
 To stop it showing as queued, the owner can disable the workflow on GitHub with `gh workflow disable qemu-smoke.yml`. The signed local runner plans it regardless.
 
-`run.sh` runs only with `ACT=true`. act sets it; the signed local runner is given `--env ACT=true`, and its manifest records it.
+`run.sh` runs only with `ACT=true`. The signed local runner is given `--env ACT=true`, and its manifest records it. It is the one supported way to run the job.
+
+act sets `ACT=true` too, but a replay needs a `-P` mapping for the label and is not tested.
 
 Without `ACT=true`, or on a GitHub-hosted runner, `run.sh` fails. Nothing skips. The gate is in the step because the local runner refuses `if:` conditions.
 
@@ -77,14 +79,14 @@ It moves `eth0`'s peer `eth3` into a namespace `lan`. BusyBox `wget` then reache
 
 Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 26 lines` or a `FAIL` summary and exit 1.
 
-A probe that cannot look, such as a failing `nft` or `ss`, fails its check. An absence is only reported when it was seen.
+A probe that cannot look, such as a failing `nft` or `ss`, prints `QS ERROR` and fails its check. An absence, and a fault, are only reported when they were seen.
 
 | Id | Boot | Passes when |
 |---|---|---|
-| `c0` | each | `login:` within 180 s, and no panic, Oops or BUG on the console |
+| `c0` | each | `login:` within 180 s, and no panic, Oops or BUG on the console; see a boot with no login, below |
 | `c1` | each | `/run/rcS.failures` names exactly the steps of [`expected-failures`](../../tools/qemu-smoke/expected-failures), each once |
 | `c2` | each | `dmesg` before the poweroff holds no panic, Oops, BUG or WARNING |
-| `c3` | each | `poweroff` ends QEMU with exit 0 within 120 s |
+| `c3` | each | after `poweroff`, the kernel's `reboot: Power down`, the console closes, and QEMU exits 0, all within 120 s; a reset fails |
 | `a0` | 1 | no `diag.env` on the data partition, and `avb-diag enabled` exits 1 |
 | `a1` | 1 | no `milan-telemetryd` and no `telemetry-supervise` process |
 | `a2` | 1 | no TCP listener on the telemetry port |
@@ -92,15 +94,25 @@ A probe that cannot look, such as a failing `nft` or `ss`, fails its check. An a
 | `a4` | 1 | `S98telemetry start` exits 0, says `telemetry: diagnostics off`, prints nothing on stderr |
 | `a5` | 1 | after `a4`, `a1` to `a3` hold still |
 | `d1` | 1 | `avb-diag on` takes |
-| `b1` | 2 | one `telemetry-supervise` and its one exporter run as `telemetry` |
-| `b2` | 2 | the table is exactly the shipped `telemetry.nft`, compared with it loaded in a namespace of its own |
+| `b1` | 2 | one `telemetry-supervise` and its one exporter run as `telemetry`, every UID of both |
+| `b2` | 2 | the table is exactly [`telemetry-expected.nft`](../../tools/qemu-smoke/telemetry-expected.nft), loaded in a namespace of its own: never the image's own file |
 | `b3` | 2 | `GET /metrics` over `usb0` answers 200 with `milan_exporter_build_info` |
 | `b4` | 2 | over `eth0` nothing answers in 3 s, and the drop counter rises |
 | `b5` | 2 | both PIDs are in the `telemetry` cgroup, on CPU 0, and `avb-cgroup.sh check` exits 0 |
 | `b6` | 2 | every listener on the port is the exporter's, on `usb0`'s address, never a wildcard |
 | `c4` | end | the card's sha256 is the one it had before the boots |
 
-`c1` sees the failures `rcS` reports: a step that exits non-zero. A step that hangs keeps `login:` away and fails `c0`.
+**A boot with no login.** One boot in 18 of a review stopped before `login:` under QEMU, its console silent.
+
+340 more boots, from the card and from boot 1's state, all logged in.
+
+Then `smoke.py` saves QEMU's view of the guest's CPUs as `qemu-N-hang.txt`, and its console as `console-N-hung.log`. The CPUs' PCs go into the job's log too.
+
+It repeats that boot once, from the overlay as the boot started, and prints `qemu-smoke: RETRY boot N gave no login within 180 s`. The summary line names the retry, so a passing run says it had one.
+
+A second boot with no login, in the same run, fails `c0`. No other failure is retried.
+
+`c1` sees the failures `rcS` reports: a step that exits non-zero. A step that hangs keeps `login:` away, as above.
 
 A script that exits 0 after a partial failure needs a check of its own.
 
@@ -110,7 +122,9 @@ A script that exits 0 after a partial failure needs a check of its own.
 
 Each bite runs its check, plants a fault, runs the check again, puts the fault back and runs the check a third time.
 
-A bite passes only when its check passed, failed, then passed.
+A bite passes only when its check passed, failed on the planted fault, then passed.
+
+The middle line must show that fault. A probe that could not look, or another failure, never counts.
 
 | Bite | Boot | The fault | The check |
 |---|---|---|---|
@@ -129,6 +143,8 @@ The bites run in every job, so each run shows that its checks still fail when th
 
 **A step that fails under QEMU.** Add it to `expected-failures` with the hardware it needs, after reading why it fails in the boot's console.
 
+**The telemetry rule.** A change to the image's `telemetry.nft` changes `telemetry-expected.nft` in the same pull request, so a reviewer sees both.
+
 **A QEMU device.** Add its symbol to `qemu-virt.config` and to `FRAGMENT_ALLOWED` in `smoke.py`. A symbol the release decides never goes there.
 
 **QEMU.** [`qemu.pin`](../../tools/qemu-smoke/qemu.pin) holds the host package's version and the sha256 of `qemu-system-aarch64` and `qemu-img`. Moving it is a reviewed change, with a signed run on the new QEMU.
@@ -141,7 +157,7 @@ A change to the image is tested once the pin names a card that holds it. The pul
 
 ## Impact
 
-One run takes 5 to 8 minutes: the kernel 1 to 3, each boot about 2. `smoke.py` stops both boots after 15 minutes; the job's limit is 30.
+One run takes 5 to 8 minutes: the kernel 1 to 3, each boot about 2. `smoke.py` stops after 15 minutes, its setup and both boots; the job's limit is 30.
 
 Disk: the kernel's tree and build take about 3 GB in the checkout.
 
