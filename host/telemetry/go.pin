@@ -1,0 +1,6 @@
+# The Go toolchain that builds and checks the telemetry launcher (tools/go-toolchain.sh): go.mod's 1.22, at its
+# last patch release. The sha256 of each official archive, https://go.dev/dl/go<version>.linux-<arch>.tar.gz,
+# as go.dev lists them. Local CI, the hosted CI and a developer's check.sh all take this one.
+GO_VERSION=1.22.12
+GO_SHA256_AMD64=4fa4f869b0f7fc6bb1eb2660e74657fbf04cdd290b5aef905585c86051b34d43
+GO_SHA256_ARM64=fd017e647ec28525e86ae8203236e0653242722a7436929b1f775744e26278e7

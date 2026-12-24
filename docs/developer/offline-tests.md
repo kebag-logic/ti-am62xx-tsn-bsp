@@ -2,6 +2,10 @@
 
 Every test here runs on a build host. None needs a board or a network.
 
+One step fetches once: the telemetry launcher's checks need the pinned Go. Without it in the tool cache, they fetch it from go.dev, and say so first.
+
+To stay offline, run `sh tools/go-toolchain.sh` once while online. A Go on `PATH` is never taken. With `KL_GO_FETCH=0`, a missing Go fails instead: [the Go toolchain](../../host/telemetry/README.md#the-go-toolchain).
+
 ## The suites
 
 | Suite | Command | Covers | Source |

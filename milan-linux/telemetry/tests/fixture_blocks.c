@@ -1,0 +1,474 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+// SPDX-License-Identifier: Apache-2.0
+//
+// fixture_blocks.c - the three shared-memory blocks of the exporter's host
+// test, with fixed values (test_exporter.py predicts every sample from them).
+//
+// usage: fixture-blocks PREFIX MODE
+//   PREFIX     prepended to the names: "/t1-" gives /t1-milan-media and so on
+//   fresh      the media, datapath and gPTP blocks, all current
+//   stale-media    the media report 5 s old: the media source must go down
+//   busy-media     the media block left in the middle of an update (odd seq)
+//   no-media       no media block
+//   clean          remove all three
+//   future-media       the media report 10 s ahead: a clock it does not share
+//   far-future-media   the media report at 2^63 ns: no age may be computed from it
+//   diag-off           no media report (milan-mediad with DIAG off)
+//   media-wrong-writer the media block's writer PID is flexptpd's (4244)
+//   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
+//   media-old-version  the media block of the version before this one
+//   partial-valid      FRAMES_TX of talker 0 and FRAMES_RX of listener 1 not valid
+//   gptp-moved         flexptpd's update counter moved by one
+//   media-short        a media block that ends before its talkers
+// The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
+// of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
+// 2's counters belong to its previous binding (media binds 3, datapath 4) and
+// must read zero.
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "datapath.h"
+#include "gptp_shm.h"
+#include "media.h"
+#include "shmblk.h"
+
+enum fixture_mode {
+	MODE_FRESH,
+	MODE_STALE_MEDIA,
+	MODE_BUSY_MEDIA,
+	MODE_NO_MEDIA,
+	MODE_CLEAN,
+	MODE_FUTURE_MEDIA,
+	MODE_FAR_FUTURE_MEDIA,
+	MODE_DIAG_OFF,
+	MODE_MEDIA_WRONG_WRITER,
+	MODE_DP_WRONG_WRITER,
+	MODE_MEDIA_OLD_VERSION,
+	MODE_PARTIAL_VALID,
+	MODE_GPTP_MOVED,
+	MODE_MEDIA_SHORT
+};
+
+static void usage(void)
+{
+	fprintf(stderr, "Usage: fixture-blocks PREFIX MODE\n");
+}
+
+static int make_name(char *out, size_t size, const char *prefix, const char *suffix)
+{
+	int len = snprintf(out, size, "%s%s", prefix, suffix);
+	if (len < 0 || (size_t)len >= size) {
+		fprintf(stderr, "fixture-blocks: cannot build shared-memory name\n");
+		return -1;
+	}
+	return 0;
+}
+
+static int monotonic_now(uint64_t *out)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return -1;
+	}
+	*out = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+	return 0;
+}
+
+static int unlink_name(const char *name)
+{
+	// ENOENT is expected when cleaning a fixture that was never created.
+	if (shm_unlink(name) != 0 && errno != ENOENT) {
+		fprintf(stderr, "fixture-blocks: shm_unlink(%s): %s\n", name, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static int write_media(const char *name, enum fixture_mode mode)
+{
+	uint64_t now;
+	if (monotonic_now(&now) != 0) {
+		fprintf(stderr, "fixture-blocks: clock_gettime: %s\n", strerror(errno));
+		return -1;
+	}
+	struct milan_media *m;
+	size_t media_size = sizeof *m;
+	uint32_t media_version = MILAN_MEDIA_VERSION;
+	switch (mode) {
+	case MODE_MEDIA_OLD_VERSION:
+		media_version = MILAN_MEDIA_VERSION - 1u;
+		break;
+	case MODE_MEDIA_SHORT:
+		media_size = offsetof(struct milan_media, talker);
+		break;
+	default:
+		break;
+	}
+	m = shmblk_create(name, media_size, MILAN_MEDIA_MAGIC, media_version);
+	if (m == NULL) {
+		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
+		return -1;
+	}
+	if (mode == MODE_MEDIA_SHORT) {
+		// only the fields before the talkers are inside the mapping
+		shmblk_begin(m);
+		m->writer_pid = 4242;
+		m->diag_snapshot_ns = now;
+		shmblk_end(m);
+		return 0;
+	}
+	shmblk_begin(m);
+	m->writer_pid = 4242;
+	m->diag_start_ns = now - 60000000000ULL;
+	m->diag_snapshot_ns = now;
+	switch (mode) {
+	case MODE_STALE_MEDIA:
+		m->diag_snapshot_ns = now - 5000000000ULL;
+		break;
+	case MODE_FUTURE_MEDIA:
+		m->diag_snapshot_ns = now + 10000000000ULL;
+		break;
+	case MODE_FAR_FUTURE_MEDIA:
+		m->diag_snapshot_ns = UINT64_C(1) << 63;
+		break;
+	case MODE_DIAG_OFF:
+		m->diag_snapshot_ns = 0;
+		break;
+	case MODE_MEDIA_WRONG_WRITER:
+		m->writer_pid = 4244;
+		break;
+	default:
+		break;
+	}
+	for (unsigned p = 0; p < MILAN_MEDIA_DIAG_PATHS; ++p) {
+		for (unsigned k = 0; k < (unsigned)MEDIA_DIAG_KINDS; ++k) {
+			m->diag[p][k].count = 1000 * p + k;
+			m->diag[p][k].last_ns = now;
+		}
+	}
+	m->gptp_rate_ppb = -1234;
+	m->gptp_residual_ns = 56;
+	m->gptp_calibrated = 1;
+	m->n_talkers = 4;
+	m->n_listeners = 4;
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		t->active = 1;
+		t->locked = (k == 3) ? 0 : 1;
+		t->transport = 1;
+		t->pitch = 1000000 + 10 * k;
+		t->stream_id = 0x0200000000000000ULL + k;
+		t->dest_mac = 0x91e0f0000e00ULL + k;
+		t->frames_tx = 8000000 + k;
+		t->underruns = 100 + k;
+		t->overruns = 200 + k;
+		t->late = 300 + k;
+		t->send_errors = 400 + k;
+		t->skipped = 500 + k;
+		t->level_target = 96;
+		t->level_min = 90 + k;
+		t->level_max = 110 + k;
+		t->level_avg_milli = 100500 + k;
+		t->late_max_ns = 20000 + k;
+		t->late_worst_ns = 40000 + k;
+		t->pto_ns = 2000000;
+		t->milan.valid = MILAN_SO_VALID;
+		t->milan.binds = 0;
+		for (unsigned q = 0; q < 5; ++q) {
+			t->milan.value[q] = 10 * k + q;
+		}
+	}
+	if (mode == MODE_PARTIAL_VALID) {
+		m->talker[0].milan.valid &= ~(1u << MILAN_SO_FRAMES_TX);
+	}
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_listener *l = &m->listener[k];
+		l->active = 1;
+		l->locked = 1;
+		l->pitch = 999990 - (int32_t)k;
+		l->stream_id = 0x0200000000000100ULL + k;
+		l->frames_rx = 9000000 + k;
+		l->jumps = 600 + k;
+		l->underruns = 700 + k;
+		l->xsk_drops = 800 + k;
+		l->align_min_ns = -1000 - (int32_t)k;
+		l->align_max_ns = 1000 + (int32_t)k;
+		l->align_avg_ns = (int32_t)k;
+		l->margin_min_ns = 500000 + (int32_t)k;
+		l->milan.valid = MILAN_SI_VALID;
+		l->milan.binds = k + 1;
+		for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
+			l->milan.value[q] = 100 * k + q;
+		}
+	}
+	if (mode == MODE_PARTIAL_VALID) {
+		m->listener[1].milan.valid &= ~(1u << MILAN_SI_FRAMES_RX);
+	}
+	m->crf.active = 1;
+	m->crf.locked = 1;
+	m->crf.stream_id = 0x0200000000000200ULL;
+	m->crf.grid_breaks = 7;
+	m->crf.rate_ppb = 33;
+	m->crf.milan.valid = MILAN_SI_VALID;
+	m->crf.milan.binds = 9;
+	for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
+		m->crf.milan.value[q] = 1000 + q;
+	}
+	m->crf_tx.active = 1;
+	m->crf_tx.stream_id = 0x0200000000000300ULL;
+	m->crf_tx.milan.valid = MILAN_SO_VALID;
+	for (unsigned q = 0; q < 5; ++q) {
+		m->crf_tx.milan.value[q] = 2000 + q;
+	}
+	m->clock.source = 1;
+	m->clock.locked = 1;
+	m->clock.rate_ppb = -77;
+	m->clock.restarts = 3;
+	m->playout.active = 1;
+	m->playout.locked = 1;
+	m->playout.pitch = 1000020;
+	m->playout.frames = 123456789;
+	m->playout.underruns = 11;
+	m->playout.placements = 12;
+	m->playout.jumps = 13;
+	m->playout.err_min_ns = -250;
+	m->playout.err_max_ns = 250;
+	m->playout.err_avg_ns = 5;
+	m->playout.queue_frames = 192;
+	m->crf_tx_pto_ns = 2500000;
+	// busy-media deliberately remains inside the update and leaves seq odd.
+	if (mode != MODE_BUSY_MEDIA) {
+		shmblk_end(m);
+	}
+	return 0;
+}
+
+static int write_datapath(const char *name, enum fixture_mode mode)
+{
+	struct milan_dp *dp = shmblk_create(name, sizeof *dp, MILAN_DP_MAGIC, MILAN_DP_VERSION);
+	if (dp == NULL) {
+		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
+		return -1;
+	}
+	shmblk_begin(dp);
+	dp->writer_pid = mode == MODE_DP_WRONG_WRITER ? 4242 : 4243;
+	dp->entity_id = 0x0200000000000001ULL;
+	dp->mac = 0x020000000001ULL;
+	dp->gm_id = 0x0200000000000002ULL;
+	dp->link_up = 1;
+	dp->maap_valid = 1;
+	dp->srp = 1;
+	dp->maap_count = 8;
+	dp->maap_base = 0x91e0f0000e00ULL;
+	dp->n_sources = 5;
+	dp->n_sinks = 5;
+	for (unsigned k = 0; k < 5; ++k) {
+		struct milan_dp_source *s = &dp->sources[k];
+		s->stream_id = 0x0200000000000000ULL + k;
+		s->dest_mac = 0x91e0f0000e00ULL + k;
+		s->vlan_id = 2;
+		s->dest_mac_valid = 1;
+		s->licensed = (k % 2 == 0);
+		s->declared = 1;
+		s->pto_ns = 2000000;
+		s->pto_set = 0;
+	}
+	for (unsigned k = 0; k < 5; ++k) {
+		struct milan_dp_sink *s = &dp->sinks[k];
+		s->stream_id = 0x0200000000000400ULL + k;
+		s->dest_mac = 0x91e0f0000f00ULL + k;
+		s->vlan_id = 2;
+		s->listening = (k == 3) ? 0 : 1;
+		s->bound = (k == 3) ? 0 : 1;
+		if (k == 2) {
+			s->binds = 4;
+		} else if (k == 4) {
+			s->binds = 9;
+		} else {
+			s->binds = k + 1;
+		}
+		s->format = 0x0205022000806000ULL + k;
+		s->started = (k == 3) ? 0 : 1;
+	}
+	dp->clock_source = 1;
+	dp->clock_changes = 5;
+	dp->idle_slope_bps = 12345678;
+	dp->sr_vid = 2;
+	dp->sr_priority = 3;
+	dp->sr_adopted = 0;
+	dp->n_ports = 1;
+	dp->map_seq = 17;
+	shmblk_end(dp);
+	return 0;
+}
+
+static int write_gptp(const char *name, enum fixture_mode mode)
+{
+	int fd = shm_open(name, O_RDWR | O_CREAT, 0644);
+	if (fd < 0) {
+		fprintf(stderr, "fixture-blocks: shm_open(%s): %s\n", name, strerror(errno));
+		return -1;
+	}
+	if (ftruncate(fd, (off_t)sizeof(struct gptp_shm_block)) != 0) {
+		int saved_errno = errno;
+		close(fd);
+		fprintf(stderr, "fixture-blocks: ftruncate(%s): %s\n", name, strerror(saved_errno));
+		return -1;
+	}
+	void *mapping = mmap(NULL, sizeof(struct gptp_shm_block), PROT_READ | PROT_WRITE,
+	                     MAP_SHARED, fd, 0);
+	if (mapping == MAP_FAILED) {
+		int saved_errno = errno;
+		close(fd);
+		fprintf(stderr, "fixture-blocks: mmap(%s): %s\n", name, strerror(saved_errno));
+		return -1;
+	}
+	if (close(fd) != 0) {
+		int saved_errno = errno;
+		munmap(mapping, sizeof(struct gptp_shm_block));
+		fprintf(stderr, "fixture-blocks: close(%s): %s\n", name, strerror(saved_errno));
+		return -1;
+	}
+	struct gptp_shm_block *block = mapping;
+	// Zero first so every unspecified gPTP field remains zero.
+	memset(block, 0, sizeof *block);
+	memcpy(block->magic, GPTP_SHM_MAGIC, sizeof GPTP_SHM_MAGIC);
+	block->layout = GPTP_SHM_LAYOUT;
+	block->size = (uint32_t)sizeof(struct gptp_status);
+	block->steps = 4;
+	struct gptp_status *s = &block->status;
+	s->version = 3;
+	s->updates = mode == MODE_GPTP_MOVED ? 1001 : 1000;
+	s->port_state = GPTP_PORT_SLAVE;
+	s->link_up = 1;
+	s->as_capable = 1;
+	s->gm_present = 1;
+	s->locked = 1;
+	s->domain = 0;
+	s->own_identity = 0x0200000000000001ULL;
+	s->gm_identity = 0x0200000000000002ULL;
+	s->steps_removed = 1;
+	s->gm_changes = 2;
+	s->mean_link_delay_ns = 512;
+	s->neighbor_rate_ratio = 1.0000001;
+	s->rate_ratio = 0.9999998;
+	s->time_error_ns = -12;
+	s->tuning_ppb = 3.5;
+	s->sync_rx = 80000;
+	s->sync_timeouts = 1;
+	s->announce_rx = 10000;
+	s->announce_timeouts = 2;
+	s->pdelay_lost = 3;
+	s->pdelay_multiple = 4;
+	s->signaling_rx = 0;
+	s->tx_timestamps_lost = 5;
+	s->path_trace_n = 2;
+	s->path_trace[0] = 0x0200000000000002ULL;
+	s->path_trace[1] = 0x0200000000000001ULL;
+	// Publish seq last with release ordering so readers never see partial status.
+	atomic_store_explicit((_Atomic uint32_t *)&block->seq, 2u, memory_order_release);
+	if (munmap(block, sizeof *block) != 0) {
+		fprintf(stderr, "fixture-blocks: munmap(%s): %s\n", name, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static int clean(const char *media_name, const char *datapath_name, const char *gptp_name)
+{
+	const char *names[3] = { media_name, datapath_name, gptp_name };
+	int result = 0;
+	for (size_t i = 0; i < 3; ++i) {
+		if (unlink_name(names[i]) != 0) {
+			result = -1;
+		}
+	}
+	return result;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc != 3) {
+		usage();
+		return 2;
+	}
+	enum fixture_mode mode;
+	if (strcmp(argv[2], "fresh") == 0) {
+		mode = MODE_FRESH;
+	} else if (strcmp(argv[2], "stale-media") == 0) {
+		mode = MODE_STALE_MEDIA;
+	} else if (strcmp(argv[2], "busy-media") == 0) {
+		mode = MODE_BUSY_MEDIA;
+	} else if (strcmp(argv[2], "no-media") == 0) {
+		mode = MODE_NO_MEDIA;
+	} else if (strcmp(argv[2], "clean") == 0) {
+		mode = MODE_CLEAN;
+	} else if (strcmp(argv[2], "future-media") == 0) {
+		mode = MODE_FUTURE_MEDIA;
+	} else if (strcmp(argv[2], "far-future-media") == 0) {
+		mode = MODE_FAR_FUTURE_MEDIA;
+	} else if (strcmp(argv[2], "diag-off") == 0) {
+		mode = MODE_DIAG_OFF;
+	} else if (strcmp(argv[2], "media-wrong-writer") == 0) {
+		mode = MODE_MEDIA_WRONG_WRITER;
+	} else if (strcmp(argv[2], "dp-wrong-writer") == 0) {
+		mode = MODE_DP_WRONG_WRITER;
+	} else if (strcmp(argv[2], "media-old-version") == 0) {
+		mode = MODE_MEDIA_OLD_VERSION;
+	} else if (strcmp(argv[2], "partial-valid") == 0) {
+		mode = MODE_PARTIAL_VALID;
+	} else if (strcmp(argv[2], "gptp-moved") == 0) {
+		mode = MODE_GPTP_MOVED;
+	} else if (strcmp(argv[2], "media-short") == 0) {
+		mode = MODE_MEDIA_SHORT;
+	} else {
+		usage();
+		return 2;
+	}
+	if (argv[1][0] != '/') {
+		usage();
+		return 2;
+	}
+	char media_name[256];
+	char datapath_name[256];
+	char gptp_name[256];
+	if (make_name(media_name, sizeof media_name, argv[1], "milan-media") != 0 ||
+	    make_name(datapath_name, sizeof datapath_name, argv[1], "milan-datapath") != 0 ||
+	    make_name(gptp_name, sizeof gptp_name, argv[1], "flexptpd.eth0") != 0) {
+		usage();
+		return 2;
+	}
+	if (mode == MODE_CLEAN) {
+		if (clean(media_name, datapath_name, gptp_name) != 0) {
+			return 1;
+		}
+		return 0;
+	}
+	if (mode == MODE_NO_MEDIA) {
+		if (unlink_name(media_name) != 0) {
+			return 1;
+		}
+	} else {
+		if (write_media(media_name, mode) != 0) {
+			return 1;
+		}
+	}
+	if (write_datapath(datapath_name, mode) != 0) {
+		return 1;
+	}
+	if (write_gptp(gptp_name, mode) != 0) {
+		return 1;
+	}
+	return 0;
+}
