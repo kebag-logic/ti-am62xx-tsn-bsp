@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # The QEMU smoke test of the release card (docs/developer/qemu-smoke.md), in
 # the signed local CI only. The owner's rule (2026-12-24): it must not run on
-# GitHub. tools/qemu-smoke/run.sh runs with ACT=true, which act and the signed
-# local runner set, skips on a GitHub-hosted runner without it, and fails
-# anywhere else, so the local run can never skip. The gate is in the step
-# because the local runner refuses if: conditions.
+# GitHub. The job asks for a self-hosted runner labelled kl-local-ci-only:
+# no GitHub-hosted runner carries that label and none is registered under it,
+# so on GitHub the job waits and never runs. The signed local runner plans it
+# regardless of the label. tools/qemu-smoke/run.sh also fails without
+# ACT=true, or on a GitHub-hosted runner: nothing skips. The gate is in the
+# script because the local runner refuses if: conditions.
 name: qemu-smoke
 on:
   pull_request:
@@ -12,8 +14,9 @@ permissions:
   contents: read
 jobs:
   qemu-smoke:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: [self-hosted, kl-local-ci-only]
+    # the kernel's build, then smoke.py's own 15 min bound on both boots
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
