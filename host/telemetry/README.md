@@ -215,6 +215,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
 | `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
+| `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do; a refusal at the next scan gives the diagnostics hint |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
 | `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |

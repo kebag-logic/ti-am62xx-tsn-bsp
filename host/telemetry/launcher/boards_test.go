@@ -178,6 +178,46 @@ func TestTheSameNameWithAnotherIndexIsAReplugToo(t *testing.T) {
 	}
 }
 
+// A board back on a new adapter is refused for a few seconds while its
+// exporter binds to it: once, that is not a reason to name the diagnostics
+// switch. A refusal at the next scan is.
+func TestABoardBackOnANewAdapterGetsOneScanBeforeTheDiagHint(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		answers  bool // the exporter listens by the scan after the replug
+		hints    int
+		retrying int
+	}{{"listening by the next scan", true, 0, 1}, {"still refusing at the next scan", false, 1, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(usbAdapter("usb1", 4, mac1))
+			w.board(at(mac1, "usb1"), "pocketbeagle2")
+			tr := fakeTracker(t, w)
+			tr.scan(context.Background())
+			w.plugged = []adapter{usbAdapter("usb7", 9, mac1)} // usb7 refuses: not yet bound there
+			tr.scan(context.Background())
+			if c.answers {
+				w.board(at(mac1, "usb7"), "pocketbeagle2")
+			}
+			tr.scan(context.Background())
+			if w.said("diagnostics switch") != c.hints || w.said("not listening yet") != c.retrying {
+				t.Fatalf("logs %q", w.logs)
+			}
+			if found := tr.boards[mac1] != nil; found != c.answers {
+				t.Fatalf("board tracked: %v", found)
+			}
+		})
+	}
+}
+
+func TestABoardNeverSeenGetsTheDiagHintAtOnce(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	if w.said("diagnostics switch") != 1 || w.said("not listening yet") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
 func TestARemadeAdapterIsNotADiagHint(t *testing.T) {
 	w := newWorld(usbAdapter("usb1", 4, mac1))
 	w.answers[at(mac1, "usb1")] = &probeError{adapterChanged, "connect: invalid argument"}

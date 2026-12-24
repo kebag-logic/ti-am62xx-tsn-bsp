@@ -7,7 +7,8 @@ package main
 // adapters with the board's USB IDs, probes each new one, gives a board an
 // alias and a relay, replaces the relay of an adapter that came back under
 // another name, and drops the boards whose adapter has gone. Why a place
-// holds no board is told once, and again only when the reason changes.
+// holds no board is told once, and again only when the reason changes. A
+// board back after a replug gets one scan before the diagnostics hint.
 
 import (
 	"context"
@@ -48,6 +49,9 @@ type tracker struct {
 	boards      map[string]*tracked
 	told        map[string]failure // the last reason told for each candidate
 	toldNone    bool               // "no adapter" was told, and none came since
+	// boards dropped, their adapter gone or renamed: on its return, the
+	// exporter binds to the new adapter a few seconds after the host sees it
+	returning map[string]bool
 	// the targets file failed to be written: the next scan tries again
 	targetsStale bool
 	// listAdapters, probe, startRelay and log.Printf; tests replace them
@@ -59,7 +63,7 @@ type tracker struct {
 
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
-		boards: map[string]*tracked{}, told: map[string]failure{},
+		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{},
 		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
@@ -149,6 +153,7 @@ func (t *tracker) add(ctx context.Context, c candidate) bool {
 		return false
 	}
 	delete(t.told, c.key)
+	delete(t.returning, c.key)
 	alias, isNew := t.aliases.aliasFor(c.key, found.Model)
 	if isNew {
 		if err := t.aliases.save(t.aliasPath); err != nil {
@@ -173,6 +178,13 @@ func (t *tracker) tell(c candidate, err error) {
 		kind = p.kind
 	}
 	if last, ok := t.told[c.key]; ok && last == kind {
+		return
+	}
+	if kind == noAnswer && t.returning[c.key] {
+		// one scan's grace, not recorded as told: a refusal at the next scan
+		// names the diagnostics switch
+		delete(t.returning, c.key)
+		t.logf("%s: the board is back, its exporter not listening yet; trying again at the next scan", c.where)
 		return
 	}
 	t.told[c.key] = kind
@@ -204,6 +216,7 @@ func (t *tracker) drop(key, why string) {
 	b := t.boards[key]
 	b.relay.Close()
 	delete(t.boards, key)
+	t.returning[key] = true
 	t.logf("board %s: %s", b.alias, why)
 }
 
