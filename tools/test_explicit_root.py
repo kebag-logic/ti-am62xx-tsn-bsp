@@ -27,8 +27,26 @@ def run(tool, *args, python=sys.executable, cwd=None, env=None) -> subprocess.Co
     )
 
 
-def repo(path, files):
+def lists(product):
+    """A stand-in BSP's own lists (tools/bsp-lists.toml), naming PRODUCT: a tool that read another root's fails."""
+    return f'''[version]
+artifacts = ["{product}-{{version}}.img"]
+[release]
+inputs = ["{product.upper()}_INPUT"]
+packaging_tools = []
+[receipt]
+recorded_programs = []
+[receipt.host_tools]
+[receipt.buildroot_tools]
+[docs]
+literals = ["{product.upper()}"]
+'''
+
+
+def repo(path, files, product=None):
+    """A BSP checkout of FILES, with the lists of PRODUCT (its folder's name by default), committed."""
     path.mkdir(parents=True)
+    files = {'tools/bsp-lists.toml': lists(product or path.name), **files}
     for name, text in files.items():
         target = path / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -98,8 +116,27 @@ class VersionTests(TwoRoots):
         self.assertEqual(b.stdout.strip(), expected)
 
 
+    def test_an_artifact_is_named_by_its_roots_list(self):
+        alpha, beta = self.t / 'alpha', self.t / 'beta'
+        repo(alpha, {'VERSION': '1.2.3\n'})
+        repo(beta, {'VERSION': '1.2.3\n'})
+        own = run('version.py', 'artifact', '--artifact', 'alpha-1.2.3.img', '--root', str(alpha), cwd=self.elsewhere)
+        other = run('version.py', 'artifact', '--artifact', 'alpha-1.2.3.img', '--root', str(beta), cwd=self.elsewhere)
+        self.assertEqual(own.returncode, 0, own.stderr)
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn('Artifact filename disagrees with VERSION', other.stderr)
+
+    def test_a_root_without_lists_stops_the_tool(self):
+        c = self.t / 'c'
+        repo(c, {'VERSION': '1.2.3\n'})
+        (c / 'tools/bsp-lists.toml').unlink()
+        result = run('version.py', 'version', '--root', str(c), cwd=self.elsewhere)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'{c}/tools/bsp-lists.toml: missing', result.stderr)
+
+
 class ReleaseGuardTests(TwoRoots):
-    """The release guard checks the kernel checkout in its own root."""
+    """The release guard checks the kernel checkout in its own root, and takes its inputs from that root."""
 
     def test_kernel_rev_must_match_the_root_checkout(self):
         roots = (self.t / 'a', self.t / 'b')
@@ -112,6 +149,17 @@ class ReleaseGuardTests(TwoRoots):
         self.assertEqual(a.returncode, 1, a.stderr)
         self.assertIn(str(roots[0] / 'linux'), a.stderr)
         self.assertEqual(b.returncode, 0, b.stderr)
+
+    def test_an_input_is_one_its_root_lists(self):
+        for name in ('a', 'b'):
+            repo(self.t / name, {'f': 'x\n'})
+        env = {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin', 'LANG': 'C',
+               'CCACHE_DISABLE': '1', 'A_INPUT': '1'}
+        a = run('release_guard.py', '--root', str(self.t / 'a'), 'env', cwd=self.elsewhere, env=env)
+        b = run('release_guard.py', '--root', str(self.t / 'b'), 'env', cwd=self.elsewhere, env=env)
+        self.assertEqual(a.returncode, 0, a.stderr)
+        self.assertEqual(b.returncode, 1, b.stderr)
+        self.assertIn('not a release input: A_INPUT', b.stderr)
 
 
 class ReceiptTests(TwoRoots):
@@ -150,6 +198,9 @@ class ReceiptTests(TwoRoots):
         data = json.loads((images[1] / 'receipt-1.json').read_text())
         self.assertEqual(data['bsp']['commit'], shas[1])
         self.assertEqual(set(data['images']), {'BOOT.BIN', 'card.img'})
+        # the stand-in lists name no tool and no program: none of this BSP's is recorded
+        self.assertEqual(data['tools'], {'host': {}, 'buildroot': {}})
+        self.assertEqual(data['host']['programs'], {})
 
 
 @unittest.skipUnless(
@@ -200,6 +251,19 @@ class DocTests(TwoRoots):
         self.assert_fault_is_root_local(
             'check_doc_placeholders.py', self.clean_files['docs/use.md'].replace('make BOARD', 'make OTHER')
         )
+
+    def test_a_literal_is_one_its_root_lists(self):
+        # beta lists BETA: the same document fails in alpha only
+        use = self.clean_files['docs/use.md'].replace('make BOARD', 'make BOARD BETA')
+        files = {**self.clean_files, 'docs/use.md': use}
+        alpha, beta = self.t / 'alpha', self.t / 'beta'
+        repo(alpha, files)
+        repo(beta, files)
+        a_result = self.check('check_doc_placeholders.py', alpha)
+        b_result = self.check('check_doc_placeholders.py', beta)
+        self.assertEqual(a_result.returncode, 1, a_result.stdout + a_result.stderr)
+        self.assertIn('docs/use.md:6: BETA is not in the placeholders table', a_result.stdout)
+        self.assertEqual(b_result.returncode, 0, b_result.stdout + b_result.stderr)
 
 
 class PackageHashTests(TwoRoots):
