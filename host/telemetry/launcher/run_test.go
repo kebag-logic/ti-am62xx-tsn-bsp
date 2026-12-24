@@ -134,6 +134,14 @@ func TestServeStopsOnALaterListenerBeyondLoopback(t *testing.T) {
 	scanEvery = 50 * time.Millisecond
 	t.Cleanup(func() { scanEvery = old })
 	data := t.TempDir()
+	// added after TempDir's, so it runs before the folder goes: any failure,
+	// at the start or in serve, shows what the helper said
+	t.Cleanup(func() {
+		if t.Failed() {
+			said, _ := os.ReadFile(filepath.Join(data, "logs", "late-wide.log"))
+			t.Logf("the helper said: %q", said)
+		}
+	})
 	widen := filepath.Join(data, "widen")
 	t.Setenv("MILAN_HELPER_WIDEN", widen)
 	children, err := startHelpersIn(t, data, "late-wide")
@@ -147,8 +155,7 @@ func TestServeStopsOnALaterListenerBeyondLoopback(t *testing.T) {
 	defer cancel()
 	err = serve(ctx, fakeTracker(t, newWorld()), children)
 	if !errors.Is(err, errNotLoopback) {
-		said, _ := os.ReadFile(filepath.Join(data, "logs", "late-wide.log"))
-		t.Fatalf("serve = %v; the helper said: %q", err, said)
+		t.Fatalf("serve = %v", err)
 	}
 }
 
