@@ -86,6 +86,7 @@ mkdir "$CI_OUTPUT_DIR/milan-linux"
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-sampling check-playout-drain \
     check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
     check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress
+python3 validation/pb2-tsn/test-eight-channel-routes.py
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"

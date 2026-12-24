@@ -3,8 +3,9 @@
 from pathlib import Path
 import tempfile,subprocess
 b=Path(__file__).resolve().parents[2]; src=b/'milan-linux/src'
-s=(src/'talker.c').read_text(); start=s.index('static void route_samples(')
-route=s[start:s.index('\n}',start)+2]
+s=(src/'talker.c').read_text(); start=s.index('static int32_t sample_of(')
+end=s.index('static void route_samples(',start)
+route=s[start:s.index('\n}',end)+2]
 pre='''
 #include "playout.h"
 #include <assert.h>
@@ -29,7 +30,7 @@ int main(void){
             if(mode==3 && j==0) rx[j].out=200;
             if(mode==4 && j==0) rx[j].channel=200;
         }
-        route_samples(samples,usb,6,32,tx,channels);
+        route_samples(samples,usb,NULL,6,32,0,tx,channels);
         for(unsigned f=0;f<6;f++) for(unsigned j=0;j<channels;j++)
             assert(samples[f*channels+j]==(tx[j]==UNMAPPED?0:usb[f*32+tx[j]]));
         memset(want,0x55,sizeof want);memcpy(dst,want,sizeof dst);
