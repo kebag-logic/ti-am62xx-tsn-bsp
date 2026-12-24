@@ -35,6 +35,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write of the same value sets the pin up again, so a failed arm can be retried.
 - Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
 - `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
+- A failed read of the pin's line is never taken for a level: that poll reads the PHY, and a loss it finds counts as unsampled.
 
 ### Media plane
 

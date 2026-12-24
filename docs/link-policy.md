@@ -534,18 +534,21 @@ So `mdio_check_*` counters rise about ten times slower for the same bus. Compare
 
 ### Faults
 
-There is no fault state: the pin stays armed until the next `config_init`, and each fault only changes what the next poll does.
+There is no fault state: the pin stays armed until the next set-up (`config_init`, or a write of `int_poll`), and each fault only changes what the next poll does.
 
 - 8 full polls running, 2 s, with the line asserted at each: stuck low, an ISR that cannot be read, or a partner flapping faster than the poll.
 - Or 8 full polls running with the line released, none confirming the link: a PHYSTS never resolved, or a counter of 0048 to 0052 moving at each poll.
 - Then polls are a second apart until one is skipped, and `int_full_runs` counts the run once.
-- A safety poll finds a link change the pin missed: counted in `int_missed_changes`, nothing else.
+- A safety poll finds a link change the pin missed: counted in `int_missed_changes`, and a loss in `int_link_down_unflagged`. Nothing else changes.
+- A read of the line fails: the GPIO returns an error, not a level. That poll is full and counts in the run of 8.
+- Such a poll counts in neither `int_polls_event` nor `int_polls_safety`, and a loss it finds in `int_link_down_unsampled`.
 
 When the arm test fails, the driver writes MICR 0 and CFG3 0x0280 (`INT_OE` set, `FORCE_INTERRUPT` clear) and reads each back, 3 tries:
 
 - Both read back: the pin is a masked, released output. `int_poll_state` 2, a warning.
 - One or both did not: `int_poll_state` 3, an error naming them. The pin may be an input, held asserted, or unmasked.
-- Either way, every poll is full and a second apart, as without the pin, until the next `config_init`.
+- Either way, every poll is full and a second apart, as without the pin, until the next set-up: `config_init`, or a write of `int_poll`.
+- A read of the line that fails during the test fails the arm, logged as "line not read".
 
 On a bus that loses every write, no driver can set the pin. The second-apart polls still hold.
 
@@ -587,9 +590,13 @@ The PHY is then polled every second, every poll full, as after a failed arm: `in
 
 Each write counts, the same value too. So `echo 1` retries a failed arm, and `echo 0` a release that did not read back (`int_poll_state` 3).
 
-Writes between two polls count as one, at the last value. Read `int_poll_state` a second later to see the outcome.
+Writes between two polls count as one, at the last value. A write during a poll sets the pin up once, at that poll or the next.
+
+Read `int_poll_state` after the next poll to see the outcome. That poll is 250 ms or a second away, plus scheduling delay: a second is typical, not a bound.
 
 With 0 at a PHY's probe the GPIO is not taken, so a later 1 changes nothing until the PHY is probed again: in practice, the next boot.
+
+A bare `dp83867.int_poll` on the kernel command line sets it to 1, as for any bool parameter.
 
 A write while the PHY is being probed may come before or after the probe's read of it.
 
@@ -601,7 +608,7 @@ With the pin in use, the driver holds the line, switched off at run time too. `g
 
 | Counter | Counts | On an idle link |
 |---|---|---|
-| `int_poll_state` | 0: no pin, or `int_poll` 0 at boot; 1: the pin armed; 2: not armed, the pin masked and released (a failed arm, or `int_poll` 0); 3: not armed, the pin's state not known (Faults). 2 and 3: the PHY polled every second | 1 |
+| `int_poll_state` | 0: no pin, or `int_poll` 0 at the PHY's probe (the GPIO not taken); 1: the pin armed; 2: not armed, the pin masked and released (a failed arm, or `int_poll` 0); 3: not armed, the pin's state not known (Faults). 2 and 3: the PHY polled every second | 1 |
 | `int_polls_skipped` | polls that read nothing over MDIO | about 13711 an hour |
 | `int_polls_event` | full polls the pin asked for | still |
 | `int_polls_safety` | full polls with the pin released, the next full poll due | about 351 an hour |
@@ -613,9 +620,11 @@ With the pin in use, the driver holds the line, switched off at run time too. `g
 | `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
 | `int_link_down_flagged` | losses found with the line read asserted: at an event poll, or at the first poll after a write | still |
 | `int_link_down_unflagged` | losses found with the line read deasserted: the pin had not signalled them by then | still |
-| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), or the poll not gated | still |
+| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), the poll not gated, or the read failed | still |
 
 Each loss a poll reports to phylib is in one of the three. A loss whose poll failed with an error, and a PHY without the pin, count in none.
+
+At the first poll after a write of `int_poll`, an unflagged loss is not in `int_missed_changes`, which counts safety polls only.
 
 Missed changes that repeat, or runs of full polls, point at the pin's wiring, the pull-up or the PHY's set-up, not at the Ethernet link.
 
