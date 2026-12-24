@@ -64,16 +64,18 @@ class DryRunTests(unittest.TestCase):
         base = f'make -C {self.br} O={self.out}'
         defconfig = f'{base} BR2_EXTERNAL={ROOT}/br2-external bb_pocketbeagle2_avb_defconfig'
         config = f'{self.br}/utils/config --file {self.out}/.config'
+        # the resolved configuration, checked for a dashboard package before the build
+        guard = f'python3 tools/check_image_files.py config {self.out}/.config'
         # per-package directories: CPUS packages at once, and BR_JOBS x BR2_JLEVEL = CPUS
-        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, f'{base} -j6 BR2_JLEVEL=1'])
+        self.assertEqual(self.lines('rootfs', 'CPUS=6'), [defconfig, guard, f'{base} -j6 BR2_JLEVEL=1'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=3', 'BR2_JLEVEL=2'),
-                         [defconfig, f'{base} -j3 BR2_JLEVEL=2'])
+                         [defconfig, guard, f'{base} -j3 BR2_JLEVEL=2'])
         # as before them: one package at a time, CPUS jobs each
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_PER_PACKAGE=0'), [
-            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig',
+            defconfig, f'{config} --disable PER_PACKAGE_DIRECTORIES', f'{base} olddefconfig', guard,
             f'{base} BR2_JLEVEL=6'])
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'KL_DEVELOPER=1'), [
-            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig',
+            defconfig, f'{config} --enable CCACHE --enable PACKAGE_PB2_KERNEL_TOOLS', f'{base} olddefconfig', guard,
             f'{base} -j6 BR2_JLEVEL=1'])
         # an empty BR_JOBS takes the default: a bare -j would start every job at once
         self.assertEqual(self.lines('rootfs', 'CPUS=6', 'BR_JOBS=')[-1], f'{base} -j6 BR2_JLEVEL=1')
@@ -106,7 +108,8 @@ class DryRunTests(unittest.TestCase):
             f'fakeroot python3 res/sdcard/build-sdcard.py --genimage {host}/bin/genimage '
             f'--rootfs-tar {work}/raucb/rootfs.tar.gz --boot-dir {work}/boot '
             f'--work-dir {work}/card --output-dir {self.img}/sd',
-            f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img'])
+            f'xz -T8 -2 -k {self.img}/sd/sdcard-{VERSION}.img',
+            f'BR_HOST={host} sh tools/final-check.sh {self.img}/sd/sdcard-{VERSION}.img.xz'])
         self.assertEqual(self.lines('sd-sk', 'LOADERS=/L')[1:], [
             f'./build-tdm8-uac2-sk.sh sdcard {raucb} /L {self.img}/sk'])
         for target in ('sd', 'sd-sk'):

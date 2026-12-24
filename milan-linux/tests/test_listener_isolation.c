@@ -68,7 +68,7 @@ static void exercise(bool xdp, unsigned changed, bool fanout)
 	const unsigned channels[] = {8,8,8,8};
 	out.cfg.channels=32; out.ring_frames=1024;
 	out.ring=calloc(1024*32, sizeof(int32_t)); assert(out.ring);
-	atomic_store(&out.running,true); atomic_store(&out.next,47950);
+	atomic_store(&out.running,true); atomic_store(&out.gate,1); atomic_store(&out.next,47950);
 	ls.cfg=(struct listener_cfg){.n_streams=4,.out=&out,.dp=&dp,.pto_ns=2000000,
 		.interrupt_ns=10000000};
 	media_clock_init(&ls.clock);
@@ -93,7 +93,7 @@ static void exercise(bool xdp, unsigned changed, bool fanout)
 	// cannot preserve isolation. All channels already have a running ramp.
 	dp.sinks[changed].binds++;
 	unsigned mask=follow(&ls,&st);
-	assert(mask==(1u<<changed)); assert(atomic_load(&out.want)==4);
+	assert(mask==(1u<<changed)); assert(playout_listening(&out)==4);
 	head=tail=0;
 	for(unsigned seq=1;seq<=2;seq++) for(unsigned i=0;i<4;i++) {
 		if (fanout && i==1) continue;

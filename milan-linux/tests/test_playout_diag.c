@@ -17,6 +17,7 @@ int main(void)
 	for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i)
 		playout_diag_bind(&p, i);
 	atomic_store(&p.running, true);
+	atomic_store(&p.gate, 1); // placed: writes admitted
 	int32_t samples[] = {10, 20, 30, 40, 50, 60};
 	struct playout_route r0 = {0, 0}, r1 = {0, 1};
 	assert(playout_write_path(&p, 0, 12, &r0, 1, 1, samples, 6) == 6);
