@@ -149,7 +149,8 @@ int main(void)
 	static struct playout p = {.cfg = {.channels = 2, .queue_ns = 4000000, .post_ns = 4000000, .clk = &clk,
 					   .mc = &mclock, .snk = NULL},
 				   .ring_frames = 1024};
-	p.ring = calloc(p.ring_frames * 2u, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	atomic_init(&p.attach, NULL);
 	current = &p;
 	playout_want(&p, 1);
@@ -166,7 +167,7 @@ int main(void)
 		 reported, played);
 	check(marks_written >= 2 && reported > 0 && played == reported,
 	      "every frame reported written reaches the sink", d);
-	free(p.ring);
+	playout_free(&p);
 	sink->close(sink);
 	printf("test_playout_attach: %s\n", failures ? "FAIL" : "all passed");
 	return failures ? 1 : 0;

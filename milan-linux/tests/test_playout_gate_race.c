@@ -11,7 +11,7 @@
 // Order (a): the write ends before the failure closes the gate. Order (b): the
 // failure closes it while the write is paused before its load of `after` (P5)
 // and then before its busy = 0 (P6), each across a due tick that defers; with
-// a claim forced at P5, so that the write's wipe stores run.
+// a claim forced at P5, so that the write counts frames late.
 //
 // `test_playout_gate_race control`: the input stores to a cell of its write
 // after its busy = 0, which nothing orders before the clear. ThreadSanitizer
@@ -274,7 +274,8 @@ static void scenario(enum route route, char order, bool claim, bool jump)
 	P.cfg.post_ns = P.cfg.in_flight_ns + P.cfg.queue_ns;
 	P.cfg.guard_frames = playout_guard(&P.cfg);
 	P.ring_frames = RING;
-	P.ring = calloc((size_t)RING * CH, sizeof(int32_t));
+	if (playout_alloc(&P) != 0)
+		exit(68);
 	playout_want(&P, 1);
 	SET(waiting, 0);
 	SET(granted, 0);
@@ -334,8 +335,7 @@ static void scenario(enum route route, char order, bool claim, bool jump)
 	       ok ? "PASS" : "FAIL", order, claim ? " with a claim forced at P5" : "", routes[route],
 	       jump ? "a jump" : "EPIPE", placed == 2 ? "once" : "not once", w, deferred);
 	fails += !ok;
-	free(P.ring);
-	P.ring = NULL;
+	playout_free(&P);
 }
 
 int main(int argc, char **argv)
