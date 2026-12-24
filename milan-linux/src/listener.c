@@ -45,9 +45,13 @@ void *listener_main_stats(void *arg);
 // AF_XDP ring, the AAF PDUs of an input's stream, each once whatever the inputs it went to, and its other frames; the
 // packet socket's frames; the USB playout's writes, those that wrote fewer frames than their PDU had (refused ones
 // too), the frames they wrote, and those whose routes are not 8 adjacent outputs (playout.c's copy by route); the
-// jack playout's writes; and the PDUs counted LATE_TIMESTAMP. The passes are binned by the ring's time, and sorted by
-// its PDUs; a pass with a late PDU is kept whatever its time, so that the late PDUs' passes show
+// jack playout's writes; and the PDUs counted LATE_TIMESTAMP, each once whatever the inputs it was late for. The
+// passes are binned by the ring's time, and sorted by its PDUs. Each input's late PDUs are counted where its report
+// counts them (prof_key), and every pass or work outside a pass that has any is recorded, or counted dropped: so that
+// the late PDUs' passes show, and the report's count is the records' (loop_prof.h prof_stats)
 static struct prof_stats *loop_st;
+static bool pdu_late;                   // the PDU being dispatched was late for an input
+_Static_assert(MILAN_MEDIA_MAX_AAF <= PROF_IN, "an input's late PDUs counted apart");
 enum { DID_PDUS, DID_OTHER, DID_SOCK, DID_WRITES, DID_SHORT, DID_FRAMES, DID_SCATTERED, DID_JACK, DID_LATE };
 static const char *const LISTENER_DID[PROF_DID] = {"pdus", "other", "sock", "writes", "short", "frames", "scattered",
 						   "jack", "late"};
@@ -924,7 +928,8 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
 #if LOOP_STATS
-		prof_did(loop_st, DID_LATE, 1u);
+		prof_key(loop_st, (unsigned)(in - in->owner->in));
+		pdu_late = true;
 #endif
 	}
 }
@@ -1011,6 +1016,7 @@ static void dispatch_kept(struct listener *ls, struct state *st, const uint8_t *
 		uint64_t dest = frame_dest(frame);
 #if LOOP_STATS
 		bool matched = false;
+		pdu_late = false;
 #endif
 		for (unsigned i = 0; i < ls->cfg.n_streams; ++i) {
 			struct input *in = &st->in[i];
@@ -1023,6 +1029,7 @@ static void dispatch_kept(struct listener *ls, struct state *st, const uint8_t *
 		}
 #if LOOP_STATS
 		prof_did(loop_st, !from_xsk ? DID_SOCK : matched ? DID_PDUS : DID_OTHER, 1u);
+		prof_did(loop_st, DID_LATE, pdu_late ? 1u : 0u);
 #endif
 
 		return;
@@ -1215,7 +1222,15 @@ static void *listener_main(void *arg)
 			unsigned changed = follow(ls, &st);
 			if (changed) {
 				filter_post(ls, &st);
+#if LOOP_STATS
+				prof_did_clear(loop_st);
+#endif
 				binding_backlog(ls, &st, fd, xs, now, changed);
+#if LOOP_STATS
+				if (loop_st != NULL) {
+					prof_key_close(&c->loop->prof, loop_st, PROF_REC_REBIND, now);
+				}
+#endif
 				live_update(ls, &st);
 			}
 		}
@@ -1322,6 +1337,10 @@ static void *listener_main(void *arg)
 			}
 #if LOOP_STATS
 			prof_end_stats(pf, loop_st); // "drain"
+			if (pf == NULL && loop_st != NULL) {
+				// a pass not timed: its late PDUs, if any, in a record of their own
+				prof_key_close(&c->loop->prof, loop_st, PROF_REC_UNTIMED, drain);
+			}
 #else
 			prof_end(pf);   // "drain"
 #endif
@@ -1349,9 +1368,17 @@ static void *listener_main(void *arg)
 			}
 			continue;
 		}
+#if LOOP_STATS
+		prof_did_clear(loop_st);
+#endif
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
 		}
+#if LOOP_STATS
+		if (loop_st != NULL) {
+			prof_key_close(&c->loop->prof, loop_st, PROF_REC_UNTIMED, now);
+		}
+#endif
 		crf_inline_step(c);
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
