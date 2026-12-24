@@ -80,7 +80,7 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -103,6 +103,10 @@ $(O)/%.o: src/%.c src/*.h $(GEN) | $(CTRL)/mbx/mbx.c
 
 $(O)/milan-ctrld: $(CTRLD_OBJS) $(FW_OBJS) $(LWSRP_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -lrt
+
+# the loops' threads with AVB_LOOP_STATS's counts: talker.c and listener.c again (loop_prof.h prof_stats)
+$(O)/talker_stats.o: src/talker.c
+$(O)/listener_stats.o: src/listener.c
 
 $(O)/milan-mediad: $(MEDIAD_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lasound -lpthread -lm -lrt
@@ -298,6 +302,16 @@ check: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
+# milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS)
+$(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
+		src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c
+check: check-prof-log
+.PHONY: check-prof-log
+check-prof-log: $(O)/test_prof_log
+	$(O)/test_prof_log
+
 # the pitch writer's thread takes no signal (alsa_port.c)
 $(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
 	@mkdir -p $(O)
@@ -308,9 +322,9 @@ check-alsa-pitch: $(O)/test_alsa_pitch
 	$(O)/test_alsa_pitch
 
 # milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
-$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
+$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h src/loop_prefetch.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
+	$(CC) $(OWN_CFLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 check: check-loop-prof
 .PHONY: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
@@ -328,11 +342,19 @@ $(O)/test_loop_syscalls_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/t
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -DLOOP=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) \
 		$(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
+# the same threads with LOOP_STATS (talker_stats.c, listener_stats.c): the lines a prefetch left out, counted
+$(O)/test_loop_stats_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/talker.c src/listener.c \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_1) $(LOOP_SYSCALLS_SRCS_2) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DLOOP=$* -DLOOP_STATS=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
 check: check-loop-syscalls
 .PHONY: check-loop-syscalls
-check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2
 	$(O)/test_loop_syscalls_1
 	$(O)/test_loop_syscalls_2
+	$(O)/test_loop_stats_1
+	$(O)/test_loop_stats_2
 
 # milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
 $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
