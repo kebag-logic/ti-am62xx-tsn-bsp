@@ -53,8 +53,11 @@ PANIC = re.compile(r'Kernel panic|Oops|BUG:|Unable to handle kernel')
 DMESG_BAD = re.compile(r'Kernel panic|Oops|BUG:|Unable to handle kernel|WARNING:')
 # rcS: "<uptime> rcS: <step> exited <code>"
 RCS_LINE = re.compile(r'^\S+ rcS: (?P<step>.+) exited (?P<code>\d+)$')
-GUEST_LINE = re.compile(r'^QS (?P<kind>PASS|FAIL|STEP|RCS|END)\b ?(?P<rest>.*)$')
+GUEST_LINE = re.compile(r'^QS (?P<kind>PASS|FAIL|ERROR|STEP|RCS|END)\b ?(?P<rest>.*)$')
 TRAILER = re.compile(r'QS-DONE-(\d+)')
+# the kernel's last line on a poweroff, and on a reset
+POWER_DOWN = b'reboot: Power down'
+RESET = b'reboot: Restarting system'
 # a 4 GiB SD card: QEMU wants a power of two, and the card is 3.84 GiB
 OVERLAY_SIZE = '4G'
 # The symbols qemu-virt.config may set: QEMU's devices. Of these, the release parts set only LOCALVERSION,
@@ -70,6 +73,16 @@ SYMBOL = re.compile(r'^(?:CONFIG_(\w+)=|# CONFIG_(\w+) is not set$)')
 
 def say(line: str) -> None:
     print(f'qemu-smoke: {line}', flush=True)
+
+
+def left(deadline: float | None) -> float | None:
+    """The seconds left before the run's deadline; past it, TimeoutError."""
+    if deadline is None:
+        return None
+    s = deadline - time.monotonic()
+    if s <= 0:
+        raise TimeoutError(f'the run\'s {RUN_S // 60} min deadline passed')
+    return s
 
 
 # ------------------------------------------------------------------------------------------------- judging
@@ -104,22 +117,41 @@ def judge_checks(mode: str, text: str) -> list[tuple[bool, str]]:
         if kind == 'END' or (kind == 'RCS' and mode == 'rcs'):
             continue
         cid = rest.split(' ', 1)[0]
-        if kind not in ('PASS', 'FAIL') or cid not in CHECKS[mode]:
+        if kind not in ('PASS', 'FAIL', 'ERROR') or cid not in CHECKS[mode]:
             out.append((False, f'{mode}: unexpected line: QS {kind} {rest}'))
             continue
         if cid in seen:
             out.append((False, f'{cid} printed twice'))
         seen.add(cid)
-        out.append((kind == 'PASS', rest))
+        out.append((kind == 'PASS', rest if kind != 'ERROR' else f'{cid} the probe could not look: {rest[len(cid):].strip()}'))
     for cid in CHECKS[mode]:
         if cid not in seen:
             out.append((False, f'{cid} not reported'))
     return out
 
 
+def planted(mode: str, plant: str, seen: str) -> str | None:
+    """What is wrong with the middle check's line: it must show the fault the plant made, not any failure."""
+    if mode in ('bite-off', 'bite-listen'):
+        pid = re.search(r'PID (\d+)$', plant)
+        if not pid:
+            return f'the plant names no PID: {plant}'
+        shown = re.search(r"milan-telemetryd '([^']*)'", seen) if mode == 'bite-off' else None
+        if mode == 'bite-off' and not (shown and pid[1] in shown[1].split()):
+            return f'the planted exporter, PID {pid[1]}, is not the one seen'
+        if mode == 'bite-listen' and f'pid={pid[1]},' not in seen:
+            return f'the planted listener, PID {pid[1]}, is not the one seen'
+    elif mode == 'bite-on' and not seen.startswith('b2 nft table inet telemetry is absent:'):
+        return 'the table is not seen absent'
+    elif mode == 'bite-rule' and not (seen.startswith('b2 nft table inet telemetry is not the expected one:')
+                                      and 'meta nfproto ipv4 accept' in seen):
+        return 'the inserted rule is not seen in the table'
+    return None
+
+
 def judge_bite(mode: str, text: str) -> tuple[bool, str]:
-    """A bite counts only when its check passed, the plant took, the check failed, the restore took and the
-    check passed again."""
+    """A bite counts only when its check passed, the plant took, the check failed on the planted fault, the restore
+    took and the check passed again. A probe that could not look never counts as the fault."""
     cid = BITES[mode]
     name = f'{mode} {PLANTED[mode]}'
     bad = framing(mode, text)
@@ -128,22 +160,27 @@ def judge_bite(mode: str, text: str) -> tuple[bool, str]:
     seq = [(kind, rest) for kind, rest in guest_lines(text) if kind != 'END']
     shape_ok = len(seq) == 5 and all(
         (kind == 'STEP' and rest.split(' ', 1)[0] == ('plant' if i == 1 else 'restore')) if i in (1, 3)
-        else (kind in ('PASS', 'FAIL') and rest.split(' ', 1)[0] == cid)
+        else (kind in ('PASS', 'FAIL', 'ERROR') and rest.split(' ', 1)[0] == cid)
         for i, (kind, rest) in enumerate(seq))
     if not shape_ok:
         return False, f'{name}: unexpected lines: {seq}'
     (k0, r0), (_, plant), (k2, r2), (_, restore), (k4, r4) = seq
     if k0 != 'PASS':
-        return False, f'{name}: not exercised, {cid} failed before the plant: {r0}'
+        return False, f'{name}: not exercised, {cid} did not pass before the plant: {r0}'
     if not plant.startswith('plant ok'):
         return False, f'{name}: not exercised, the plant failed: {plant}'
+    if k2 == 'ERROR':
+        return False, f'{name}: the probe could not look once planted: {r2}'
     if k2 != 'FAIL':
         return False, f'{name}: {cid} still passes, the check does not bite: {r2}'
+    wrong = planted(mode, plant, r2)
+    if wrong:
+        return False, f'{name}: {cid} failed, but {wrong}: {r2}'
     if not restore.startswith('restore ok'):
         return False, f'{name}: the restore failed: {restore}'
     if k4 != 'PASS':
-        return False, f'{name}: {cid} fails after the restore: {r4}'
-    return True, f'{name}: {cid} passes, fails once planted, passes again once restored'
+        return False, f'{name}: {cid} does not pass after the restore: {r4}'
+    return True, f'{name}: {cid} passes, fails on the planted fault, passes again once restored'
 
 
 def read_expected(path: Path = EXPECTED) -> dict[str, collections.Counter]:
@@ -305,7 +342,7 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def take_card(pin: Path, cache: Path) -> tuple[Path, dict[str, str]]:
+def take_card(pin: Path, cache: Path, deadline: float | None = None) -> tuple[Path, dict[str, str]]:
     """The pinned card from the tool cache, fetched there once from CARD_URL; checked before it is kept."""
     values = pinned(pin)
     want = values.get('CARD_SHA256', '')
@@ -321,8 +358,10 @@ def take_card(pin: Path, cache: Path) -> tuple[Path, dict[str, str]]:
         part = card.with_name(card.name + '.part')
         try:
             with urllib.request.urlopen(url, timeout=60) as r, part.open('wb') as f:
-                shutil.copyfileobj(r, f, 1 << 20)
-        except OSError as e:
+                while chunk := r.read(1 << 20):
+                    left(deadline)
+                    f.write(chunk)
+        except (OSError, TimeoutError) as e:
             part.unlink(missing_ok=True)
             raise CardError(f'cannot fetch {url}: {e}') from None
         have = sha256_of(part)
@@ -336,12 +375,13 @@ def take_card(pin: Path, cache: Path) -> tuple[Path, dict[str, str]]:
     return card, values
 
 
-def decompress_sparse(xz: Path, out: Path) -> str:
+def decompress_sparse(xz: Path, out: Path, deadline: float | None = None) -> str:
     """The card, sparse (it is mostly empty partitions), read-only; the sha256 of its bytes."""
     h = hashlib.sha256()
     zero = bytes(1 << 20)
     with lzma.open(xz) as src, out.open('wb') as dst:
         while chunk := src.read(1 << 20):
+            left(deadline)
             h.update(chunk)
             if chunk == zero[:len(chunk)]:
                 dst.seek(len(chunk), os.SEEK_CUR)
@@ -359,6 +399,8 @@ def machine(args, overlay: Path, sock: Path | None, boot: int) -> list[str]:
     opens read-only."""
     console = f'socket,id=s3,path={sock},server=on,wait=on' if sock else 'null,id=s3'
     early = f'file:{args.work / f"pl011-{boot}.log"}' if sock else 'null'
+    # the monitor, read only when a boot gives no login: where its CPUs are
+    monitor = ['-monitor', f'unix:{args.work / f"qemu-{boot}.mon"},server=on,wait=off'] if sock else []
     return [
         args.qemu, '-M', 'virt,gic-version=3', '-cpu', 'cortex-a53', '-smp', '4', '-m', '512M',
         '-display', 'none', '-no-reboot', '-nodefaults',
@@ -376,17 +418,43 @@ def machine(args, overlay: Path, sock: Path | None, boot: int) -> list[str]:
         '-netdev', 'hubport,id=n1,hubid=1', '-device', 'virtio-net-pci,netdev=n1,addr=0x9',
         '-netdev', 'hubport,id=n2,hubid=1', '-device', 'virtio-net-pci,netdev=n2,addr=0xa',
         '-netdev', 'hubport,id=n3,hubid=0', '-device', 'virtio-net-pci,netdev=n3,addr=0xb',
-    ]
+    ] + monitor
 
 
-def make_dtb(args, overlay: Path) -> Path:
+def make_dtb(args, overlay: Path, deadline: float | None = None) -> Path:
     """QEMU's own device tree, with an mmc0 alias, so the SD card's host is mmc1 and the card mmcblk1."""
     dtb = args.work / 'virt.dtb'
     subprocess.run(machine(args, overlay, None, 0) + ['-machine', f'dumpdtb={dtb}'], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(['fdtput', '-c', str(dtb), '/aliases'], check=False, stderr=subprocess.DEVNULL)
-    subprocess.run(['fdtput', '-t', 's', str(dtb), '/aliases', 'mmc0', '/chosen'], check=True)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=left(deadline))
+    subprocess.run(['fdtput', '-c', str(dtb), '/aliases'], check=False, stderr=subprocess.DEVNULL,
+                   timeout=left(deadline))
+    subprocess.run(['fdtput', '-t', 's', str(dtb), '/aliases', 'mmc0', '/chosen'], check=True, timeout=left(deadline))
     return dtb
+
+
+def monitor(path: Path, command: str) -> str:
+    """One command of QEMU's human monitor, and what it printed; what went wrong if it could not."""
+    out = b''
+    try:
+        with socket.socket(socket.AF_UNIX) as m:
+            m.settimeout(5)
+            m.connect(str(path))
+            m.sendall(command.encode() + b'\n')
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                try:
+                    data = m.recv(65536)
+                except socket.timeout:
+                    break
+                if not data:
+                    break
+                out += data
+    except OSError as e:
+        return f'(the monitor did not answer: {e})'
+    # the monitor echoes its line editing: what is left is the answer
+    text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', out.decode(errors='replace')).replace('\r', '')
+    return '\n'.join(line for line in text.splitlines() if not line.startswith(('QEMU ', '(qemu)'))) + '\n'
+
 
 
 class Guest:
@@ -401,6 +469,8 @@ class Guest:
         self.seen = b''
         self.sock = args.work / f'ttyS3-{boot}.sock'
         self.sock.unlink(missing_ok=True)
+        self.mon = args.work / f'qemu-{boot}.mon'
+        self.mon.unlink(missing_ok=True)
         self.log = (args.work / f'console-{boot}.log').open('wb')
         try:
             # QEMU's own messages (the hubs' "not connected to host network" among them) go to qemu-N.log
@@ -458,9 +528,12 @@ class Guest:
         return got
 
     def login(self) -> float | None:
+        """The seconds to the login prompt, logged in; None when no prompt came within LOGIN_BOUND_S."""
         try:
             self.until(b'login: ', LOGIN_BOUND_S)
         except TimeoutError:
+            if time.monotonic() >= self.deadline:
+                raise
             return None
         took = time.monotonic() - self.started
         self.conn.sendall(b'root\r')
@@ -480,20 +553,35 @@ class Guest:
         return text.decode(errors='replace').replace('\r', '')
 
     def poweroff(self) -> tuple[bool, str]:
-        """c3: poweroff, the console read to its end, QEMU's exit 0 within POWEROFF_S."""
+        """c3: poweroff, the kernel's power-down line, the console read to its end, QEMU's exit 0, all within
+        POWEROFF_S. A reset is no poweroff: with -no-reboot it ends QEMU with exit 0 too."""
         self.conn.sendall(b'poweroff\r')
         end = time.monotonic() + self.remaining(POWEROFF_S)
+        after = b''
+        closed = False
         while time.monotonic() < end:
             data = self.receive(end)
             if data == b'':
+                closed = True
                 break
+            after += data or b''
+        if RESET in after:
+            return False, f'the guest reset instead of powering off: {RESET.decode()!r}'
+        if not closed:
+            return False, f'the console did not close within {POWEROFF_S} s of poweroff'
+        if POWER_DOWN not in after:
+            return False, f'no power-down line {POWER_DOWN.decode()!r} after poweroff'
         try:
             rc = self.qemu.wait(max(0.1, end - time.monotonic()))
         except subprocess.TimeoutExpired:
             return False, f'QEMU still runs {POWEROFF_S} s after poweroff'
         if rc != 0:
             return False, f'QEMU exited {rc} after poweroff'
-        return True, 'powered off: the console read to its end, QEMU exit 0'
+        return True, f'powered off: {POWER_DOWN.decode()!r}, the console read to its end, QEMU exit 0'
+
+    def state(self) -> str:
+        """QEMU's view of the guest's CPUs: whether a silent guest runs, and where."""
+        return ''.join(f'== {command}\n{monitor(self.mon, command)}\n' for command in ('info cpus', 'info registers -a'))
 
     def close(self) -> None:
         if self.qemu is not None and self.qemu.poll() is None:
@@ -504,16 +592,22 @@ class Guest:
         self.log.close()
 
 
-def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, report, deadline) -> bool:
-    """One boot: log in, run its modes, read dmesg, power off. True when it powered off cleanly."""
+def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, report, deadline,
+         may_retry: bool = False) -> str:
+    """One boot: log in, run its modes, read dmesg, power off. 'clean' when it powered off cleanly; 'hung' when no
+    login came, QEMU's CPU state is saved, and may_retry lets the caller repeat it, c0 then left to the repeat;
+    'failed' otherwise."""
     guest = None
     took = None
-    clean = False
+    outcome = 'failed'
     try:
         guest = Guest(args, overlay, dtb, n, deadline)
         took = guest.login()
         if took is None:
-            return False
+            (args.work / f'qemu-{n}-hang.txt').write_text(guest.state())
+            if may_retry:
+                outcome = 'hung'
+            return outcome
         for mode in modes:
             text = guest.run(f'bash /run/qs/check.sh {mode}')
             if mode == 'rcs':
@@ -526,13 +620,23 @@ def boot(args, overlay: Path, dtb: Path, n: int, diag: str, modes, expected, rep
         report(*judge_dmesg(n, guest.run('dmesg')))
         clean, line = guest.poweroff()
         report(clean, f'c3 boot {n}: {line}')
+        outcome = 'clean' if clean else 'failed'
     except (TimeoutError, RuntimeError, OSError) as e:
         report(False, f'boot {n}: {e}')
     finally:
         if guest is not None:
             guest.close()
-        report(*judge_console(n, guest.seen.decode(errors='replace') if guest else '', took))
-    return clean
+        if outcome != 'hung':
+            report(*judge_console(n, guest.seen.decode(errors='replace') if guest else '', took))
+    return outcome
+
+
+def set_aside(work: Path, n: int) -> None:
+    """A hung boot's logs, kept as *-hung.log beside the repeat's."""
+    for name in (f'console-{n}', f'pl011-{n}', f'qemu-{n}'):
+        log = work / f'{name}.log'
+        if log.exists():
+            log.rename(work / f'{name}-hung.log')
 
 
 def run_boots(args) -> int:
@@ -548,30 +652,47 @@ def run_boots(args) -> int:
 
     raw = args.work / 'card.img'
     overlay = args.work / 'card.qcow2'
+    retries: list[str] = []
     try:
-        xz, values = take_card(args.card_pin, args.cache)
+        xz, values = take_card(args.card_pin, args.cache, deadline)
         if raw.exists():
             raw.chmod(0o644)
             raw.unlink()
-        before = decompress_sparse(xz, raw)
+        before = decompress_sparse(xz, raw, deadline)
         say(f'card {values["CARD_NAME"]} {values.get("CARD_VERSION", "")}, sha256 {values["CARD_SHA256"]}, '
             'read-only')
         overlay.unlink(missing_ok=True)
         subprocess.run([args.qemu_img, 'create', '-q', '-f', 'qcow2', '-b', str(raw.resolve()), '-F', 'raw',
-                        str(overlay), OVERLAY_SIZE], check=True)
-        dtb = make_dtb(args, overlay)
+                        str(overlay), OVERLAY_SIZE], check=True, timeout=left(deadline))
+        dtb = make_dtb(args, overlay, deadline)
         for n, (diag, modes) in enumerate(BOOTS, 1):
-            if not boot(args, overlay, dtb, n, diag, modes, expected, report, deadline):
+            # the overlay as boot n starts, for its one repeat
+            start = args.work / f'card-{n}.qcow2'
+            shutil.copyfile(overlay, start)
+            outcome = boot(args, overlay, dtb, n, diag, modes, expected, report, deadline, may_retry=not retries)
+            if outcome == 'hung':
+                set_aside(args.work, n)
+                retries.append(f'boot {n} gave no login within {LOGIN_BOUND_S} s')
+                say(f'RETRY {retries[-1]}: it is repeated once, from the overlay it started with; '
+                    f'console-{n}-hung.log, and QEMU\'s CPU state in qemu-{n}-hang.txt:')
+                for line in (args.work / f'qemu-{n}-hang.txt').read_text().splitlines():
+                    if 'CPU #' in line or re.search(r'\bPC=', line):
+                        print(f'  | {line.rstrip()}')
+                shutil.copyfile(start, overlay)
+                outcome = boot(args, overlay, dtb, n, diag, modes, expected, report, deadline)
+            start.unlink()
+            if outcome != 'clean':
                 if n < len(BOOTS):
                     report(False, f'boot {n + 1} not started: boot {n} did not power off cleanly')
                 break
         after = sha256_of(raw)
         report(after == before, f'c4 the card is unchanged after the boots: sha256 {after[:16]}'
                + ('' if after == before else f', was {before[:16]}'))
-    except (CardError, subprocess.CalledProcessError, OSError) as e:
+    except (CardError, subprocess.SubprocessError, OSError, TimeoutError) as e:
         report(False, f'setup: {e}')
     finally:
-        overlay.unlink(missing_ok=True)
+        for qcow2 in args.work.glob('card*.qcow2'):
+            qcow2.unlink()
         if raw.exists():
             raw.chmod(0o644)
             raw.unlink()
@@ -579,15 +700,16 @@ def run_boots(args) -> int:
     want = expected_lines()
     if counts['fail'] or counts['pass'] != want:
         for n in (1, 2):
-            for name, last in ((f'qemu-{n}.log', 10), (f'console-{n}.log', 60)):
+            for name, last in ((f'qemu-{n}.log', 10), (f'console-{n}-hung.log', 30), (f'console-{n}.log', 60)):
                 log = args.work / name
                 if log.exists():
                     say(f'{name}, its last {last} lines:')
                     for line in log.read_bytes().decode(errors='replace').splitlines()[-last:]:
                         print(f'  | {line.rstrip()}')
-        say(f'FAIL {counts["fail"]} lines failed, {counts["pass"]} of the {want} required passed, {took:.0f} s')
+        say(f'FAIL {counts["fail"]} lines failed, {counts["pass"]} of the {want} required passed, {took:.0f} s'
+            + ''.join(f'; retried: {r}' for r in retries))
         return 1
-    say(f'PASS 2 boots, {want} lines, {took:.0f} s')
+    say(f'PASS 2 boots, {want} lines, {took:.0f} s' + ''.join(f', 1 retry: {r}' for r in retries))
     return 0
 
 
