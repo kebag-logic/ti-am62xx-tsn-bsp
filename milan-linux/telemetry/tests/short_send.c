@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // short_send.c - a kernel that takes less than it is given, linked into the
-// daemon with --wrap=send,sendmsg,ioctl (milan-telemetryd-short, make check).
+// daemon with --wrap=send,sendmsg,ioctl,getsockopt (milan-telemetryd-short,
+// make check).
 //
 // What a slow or busy link does to the daemon, on demand:
 //   TM_SHORT_SEND=N     each call takes N bytes at most
@@ -11,20 +12,30 @@
 //   TM_SHORT_EAGAIN=K   every Kth call takes nothing and says EAGAIN
 //   TM_SHORT_EPIPE=N    the Nth sendmsg fails with EPIPE, as for a client
 //                       gone in the middle of its answer
-//   TM_SHORT_OUTQ_MS=N  a send queue read that finds bytes returns N ms
-//                       late, as from a busy CPU: the client's last ACK
-//                       and FIN overtake it
+//   TM_SOCKET_TIMELINE=M,M,...
+//                       what a draining answer's looks find, moment by
+//                       moment: each read of the TCP state or of the send
+//                       queue takes the next moment, a read of SO_ERROR the
+//                       one the next of those will take. Past the last, the
+//                       real socket. A moment is open/QUEUE or closed/QUEUE,
+//                       then /ERRNO for an error the socket holds. One
+//                       draining answer at a time: the moments are shared.
 // The test then checks that every answer and refusal still arrives whole,
-// and that a failed answer does not hold up the next one.
+// that a failed answer does not hold up the next one, and that a drain ends
+// as its moments say: the order of two reads, a race on a real socket, is
+// then the same each run.
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <linux/sockios.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -33,8 +44,11 @@ ssize_t __real_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
-int __real_ioctl(int fd, unsigned long request, void *arg);
-int __wrap_ioctl(int fd, unsigned long request, void *arg);
+// as libc declares them: ioctl takes its argument as a variadic one
+int __real_ioctl(int fd, unsigned long request, ...);
+int __wrap_ioctl(int fd, unsigned long request, ...);
+int __real_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
+int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
 
 static unsigned long calls;
 static unsigned long sendmsg_calls;
@@ -107,14 +121,96 @@ ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 	return __real_sendmsg(fd, &cut, flags);
 }
 
-// The daemon's ioctls take one pointer at most: SIOCOUTQ and FIONREAD.
-int __wrap_ioctl(int fd, unsigned long request, void *arg)
+// ---- the socket timeline (TM_SOCKET_TIMELINE) ----------------------------------------------
+
+#define MOMENTS_MAX 16
+
+struct moment {
+	bool closed;            // TCP_CLOSE, or else FIN_WAIT1: an answer's socket after its shutdown
+	int queued;             // the bytes SIOCOUTQ finds
+	int error;              // what SO_ERROR reads: 0, or an errno
+};
+
+static struct moment timeline[MOMENTS_MAX];
+static int moments = -1;        // -1: the variable not read yet
+static int moment_at;
+
+// One moment, "open/QUEUE" or "closed/QUEUE", then "/ERRNO" or nothing: its
+// length, or 0 when it is none of these.
+static int read_moment(const char *text, struct moment *m)
 {
-	int rc = __real_ioctl(fd, request, arg);
-	unsigned long late = env_number("TM_SHORT_OUTQ_MS");
-	if (rc == 0 && request == SIOCOUTQ && late != 0 && *(int *)arg > 0) {
-		struct timespec ts = {(time_t)(late / 1000), (long)(late % 1000) * 1000000L};
-		nanosleep(&ts, NULL);
+	char state[8];
+	int used = 0;
+	*m = (struct moment){0};
+	if (sscanf(text, "%7[a-z]/%d%n", state, &m->queued, &used) != 2 || used == 0) {
+		return 0;
+	}
+	int more = 0;
+	if (text[used] == '/' && sscanf(text + used, "/%d%n", &m->error, &more) != 1) {
+		return 0;
+	}
+	m->closed = strcmp(state, "closed") == 0;
+	return strcmp(state, "open") == 0 || m->closed ? used + more : 0;
+}
+
+// A timeline the test got wrong ends the daemon at once: a test that read
+// the real socket instead would pass or fail for another reason.
+static void read_timeline(void)
+{
+	const char *text = getenv("TM_SOCKET_TIMELINE");
+	moments = 0;
+	while (text != NULL && *text != '\0') {
+		int used = moments < MOMENTS_MAX ? read_moment(text, &timeline[moments]) : 0;
+		if (used == 0 || (text[used] != ',' && text[used] != '\0')) {
+			fprintf(stderr, "short_send: TM_SOCKET_TIMELINE: bad moment at \"%s\"\n", text);
+			abort();
+		}
+		++moments;
+		text += used + (text[used] == ',');
+	}
+}
+
+// The moment the next read takes, or NULL past the last: the real socket.
+static const struct moment *next_moment(void)
+{
+	if (moments < 0) {
+		read_timeline();
+	}
+	return moment_at < moments ? &timeline[moment_at] : NULL;
+}
+
+// Every ioctl of the daemon takes one pointer: SIOCOUTQ, FIONREAD and
+// SIOCGIFADDR. Only the send queue is scripted.
+int __wrap_ioctl(int fd, unsigned long request, ...)
+{
+	va_list args;
+	va_start(args, request);
+	void *arg = va_arg(args, void *);
+	va_end(args);
+	const struct moment *m = request == SIOCOUTQ ? next_moment() : NULL;
+	if (m == NULL) {
+		return __real_ioctl(fd, request, arg);
+	}
+	*(int *)arg = m->queued;
+	++moment_at;
+	return 0;
+}
+
+// SO_ERROR and the TCP state are scripted; the rest of TCP_INFO, and every
+// other option, is the real socket's.
+int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len)
+{
+	const struct moment *m = next_moment();
+	if (m != NULL && level == SOL_SOCKET && name == SO_ERROR) {
+		*(int *)value = m->error;
+		*len = sizeof(int);
+		return 0;
+	}
+	int rc = __real_getsockopt(fd, level, name, value, len);
+	if (m != NULL && level == IPPROTO_TCP && name == TCP_INFO) {
+		((struct tcp_info *)value)->tcpi_state = m->closed ? TCP_CLOSE : TCP_FIN_WAIT1;
+		++moment_at;
+		return 0;
 	}
 	return rc;
 }

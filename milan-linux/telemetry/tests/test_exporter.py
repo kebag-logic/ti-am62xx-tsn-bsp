@@ -596,17 +596,19 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 1)
         self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
 
-    def test_a_clean_close_that_overtakes_the_drain_check_is_not_gone(self):
+    def test_a_clean_close_that_lands_between_the_drain_reads_is_not_gone(self):
         """A client that takes its whole answer and closes while the daemon reads its socket: done, not gone.
         The queue once was read before the socket: the client's last ACK and FIN landed between the two, a full
         queue next to CLOSE, and a clean close counted as gone (each time on some kernels, once in a while on
-        others). Here each read that finds bytes returns late, so the client always lands in between."""
-        d = self.start(binary=SHORT, env={"TM_SHORT_OUTQ_MS": "300"})
-        self.assertEqual(get(d.port)[0], 200)
-        time.sleep(0.4)                                 # past the late read; the page is still the cached one
-        _, _, body = get(d.port)
-        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 0)
-        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
+        others). Here the first read finds the socket open with bytes queued, the next closed and empty. A client
+        reset with bytes queued is the control: gone, so the drain did read the timeline."""
+        for timeline, gone in (("open/4096,closed/0", 0), ("closed/4096,closed/4096", 1)):
+            with self.subTest(timeline=timeline):
+                d = self.start(binary=SHORT, env={"TM_SOCKET_TIMELINE": timeline})
+                self.assertEqual(get(d.port)[0], 200)
+                _, _, body = get(d.port)                # answered once the first drain has ended
+                self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), gone)
+                self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
 
     def test_short_sends_still_whole(self):
         """Short writes and EAGAIN, at any byte and at each part's boundary: every answer arrives whole."""
