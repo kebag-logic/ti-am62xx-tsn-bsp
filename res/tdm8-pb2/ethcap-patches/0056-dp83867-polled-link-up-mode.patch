@@ -22,10 +22,15 @@ parallel detection the PHY's differs, and two values in a row decide.
 This poll's value counts in the usual case, with no extra read; else
 PHYSTS is read up to twice more. If none counts, the link is held down
 for the poll, and the next one, phylib's second later, checks again.
-After two held polls running the link comes up at the mode of the last
-value read that is not 0xffff, as before this check, with a rate
-limited warning: a PHYSTS that never shows the mode resolved still gets
-a link. A read error of the first value is returned as before.
+After two held polls running, two of a poll's three values that show
+the link at one valid mode, bit 11 clear allowed, take the link up at
+that mode, with a rate limited warning: a PHYSTS that never shows the
+mode resolved still gets a link. With no two such values the next poll
+decides again. A value that shows no link, reads 0xffff or has the
+reserved speed code never takes the link up, so a dead wire whose BMSR
+read was missed stays down however long it lasts, and one misread
+value never sets the mode. A read error of the first value is returned
+as before.
 
 ethtool --phy-statistics counts the link-up polls whose first value did
 not count (link_up_physts_again), the polls held down (link_up_held),
@@ -33,7 +38,8 @@ and the links taken up unconfirmed (link_up_unresolved). Every poll but
 a link-up one reads nothing more.
 
 A missed BMSR read (0xffff) with the link down no longer brings the
-link up: PHYSTS shows no link at that poll, so it is held down.
+link up: PHYSTS shows no link at that poll, so it is held down, at any
+number of such polls running.
 
 With the INT pin, this replaces the down and up at the next full poll
 that the pin's own check made in this case: the MAC is given the
@@ -139,41 +145,69 @@ and refused the speed code 11, which 0xffff has.
  		return false;
  
  	dp83867->link_down_vetoed_rx++;
-@@ -1054,11 +1071,71 @@
+@@ -1054,11 +1071,102 @@
  		dp83867_wedge_setup(phydev);
  }
  
-+/* held link-up polls running before the link is taken up unresolved */
++/* held link-up polls running before the link may come up unresolved */
 +#define DP83867_LINK_UP_HOLDS		2
 +
++/* The same as dp83867_physts_up, bit 11 (resolved) not needed */
++static bool dp83867_physts_linked(int physts, int *speed, int *duplex)
++{
++	return physts >= 0 &&
++	       dp83867_physts_up(physts | DP83867_PHYSTS_RESOLVED, speed, duplex);
++}
++
++/* Of three PHYSTS values, the first that shows the link at the same valid
++ * mode as a later one, bit 11 clear allowed: its index, or -1
++ */
++static int dp83867_physts_agree(const int *values)
++{
++	int i, j, speed, duplex, again_speed, again_duplex;
++
++	for (i = 0; i < 2; i++) {
++		if (!dp83867_physts_linked(values[i], &speed, &duplex))
++			continue;
++		for (j = i + 1; j < 3; j++)
++			if (dp83867_physts_linked(values[j], &again_speed,
++						  &again_duplex) &&
++			    again_speed == speed && again_duplex == duplex)
++				return i;
++	}
++	return -1;
++}
++
 +/* A polled link coming up at this poll: phylib gives the MAC the mode
-+ * read_status sets. PHYSTS was read before BMCR and BMSR, so a link that came
-+ * up between those reads shows no link there, its mode bits 10 half or the
-+ * mode of the link before (SNLS484J table 8-16); and one misread on this
-+ * bit-banged bus can show a valid, wrong mode. A value counts if it shows the
-+ * link up and resolved at phylib's mode (the partner's abilities, or BMCR's
-+ * forced mode) or at the mode of the value read just before it, as after a
-+ * downshift. This poll's value, else up to two more reads. If none counts,
-+ * the link is held down; after DP83867_LINK_UP_HOLDS held polls running it
-+ * comes up at the last value read that is not 0xffff, as before this check.
-+ * A read error of this poll's value is returned as before. Returns the PHYSTS
-+ * value to take the mode from.
++ * read_status sets. PHYSTS was read before BMCR and BMSR, so it may show the
++ * link before this one (no link, 10 half or the old mode: SNLS484J table
++ * 8-16), or be misread. A value counts if it shows the link up and resolved
++ * at phylib's mode, or at the mode of the value read just before it, as after
++ * a downshift. With autonegotiation off, phylib's mode is BMCR's and bit 11 is
++ * set too (table 8-16). This poll's value, then up to two more reads.
++ *
++ * If none counts, the link is held down for this poll. After
++ * DP83867_LINK_UP_HOLDS held polls running, two of the three values showing
++ * the link at one valid mode, bit 11 clear allowed, take it up at that mode;
++ * no two such, and the next poll decides again. A value showing no link, read
++ * as 0xffff or at the reserved speed never takes the link up.
++ *
++ * Returns the PHYSTS value to take the mode from: this poll's own while held,
++ * and a read error of it as before.
 + */
 +static int dp83867_link_up_mode(struct phy_device *phydev, int physts)
 +{
 +	struct dp83867_private *dp83867 = phydev->priv;
-+	int speed, duplex, prev_speed = 0, prev_duplex = -1, last = physts;
-+	int tries;
++	int speed, duplex, prev_speed = 0, prev_duplex = -1;
++	int values[3], tries, i;
 +
 +	if (physts < 0)
 +		return physts;
 +
 +	for (tries = 0; tries < 3; tries++) {
-+		if (tries) {
++		if (tries)
 +			physts = phy_read(phydev, MII_DP83867_PHYSTS);
-+			if (physts >= 0 && physts != 0xffff)
-+				last = physts;
-+		}
++		values[tries] = physts;
 +		if (dp83867_physts_up(physts, &speed, &duplex)) {
 +			if ((speed == phydev->speed && duplex == phydev->duplex) ||
 +			    (speed == prev_speed && duplex == prev_duplex)) {
@@ -189,18 +223,21 @@ and refused the speed code 11, which 0xffff has.
 +			dp83867->link_up_physts_again++;
 +	}
 +
-+	if (++dp83867->link_up_holds <= DP83867_LINK_UP_HOLDS) {
-+		dp83867->link_up_held++;
-+		phydev->link = 0;
-+		return last;
++	if (++dp83867->link_up_holds > DP83867_LINK_UP_HOLDS) {
++		dp83867->link_up_holds = DP83867_LINK_UP_HOLDS;
++		i = dp83867_physts_agree(values);
++		if (i >= 0) {
++			dp83867->link_up_holds = 0;
++			dp83867->link_up_unresolved++;
++			dev_warn_ratelimited(&phydev->mdio.dev,
++					     "link up after %u held polls, PHYSTS 0x%04x twice, not confirmed\n",
++					     DP83867_LINK_UP_HOLDS, values[i]);
++			return values[i];
++		}
 +	}
-+
-+	dp83867->link_up_holds = 0;
-+	dp83867->link_up_unresolved++;
-+	dev_warn_ratelimited(&phydev->mdio.dev,
-+			     "link up after %u held polls, PHYSTS 0x%04x not resolved\n",
-+			     DP83867_LINK_UP_HOLDS, last);
-+	return last;
++	dp83867->link_up_held++;
++	phydev->link = 0;
++	return values[0];
 +}
 +
  static int dp83867_read_status(struct phy_device *phydev)
@@ -212,12 +249,13 @@ and refused the speed code 11, which 0xffff has.
  
  	dp83867->physts = status;
  	ret = phy_polling_mode(phydev) ?
-@@ -1067,6 +1144,16 @@
+@@ -1067,6 +1175,17 @@
  	if (ret)
  		return ret;
  
 +	/* phylib also gives the MAC the mode at PHY_UP with the link kept up
-+	 * (phy_check_link_status): not checked here, only by the INT pin's
++	 * (phy_check_link_status): not checked here, only by the INT pin's mode
++	 * check (0055)
 +	 */
 +	if (!phydev->link) {
 +		dp83867->link_up_holds = 0;
@@ -229,7 +267,7 @@ and refused the speed code 11, which 0xffff has.
  	if (status < 0)
  		return status;
  
-@@ -1290,28 +1377,6 @@
+@@ -1290,28 +1409,6 @@
  	return DP83867_INT_POLL_SAFETY;
  }
  
@@ -258,7 +296,7 @@ and refused the speed code 11, which 0xffff has.
  /* 0048 to 0052's counters of a reading they could not use as it was read */
  static u64 dp83867_int_poll_faults(struct dp83867_private *dp83867)
  {
-@@ -1500,6 +1565,9 @@
+@@ -1500,6 +1597,9 @@
  	"int_arm_failures",
  	"int_isr_invalid",
  	"int_mode_mismatch",
@@ -268,7 +306,7 @@ and refused the speed code 11, which 0xffff has.
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1542,6 +1610,9 @@
+@@ -1542,6 +1642,9 @@
  	data[19] = dp83867->int_arm_failures;
  	data[20] = dp83867->int_isr_invalid;
  	data[21] = dp83867->int_mode_mismatch;

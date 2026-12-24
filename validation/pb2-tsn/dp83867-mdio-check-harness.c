@@ -1938,6 +1938,65 @@ static void pin_scenarios(void)
 	physts_unresolved = true; wire(true, SPEED_100);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
+	// the same, at the third link-up poll (the hold limit): its last read one bit off, 0x4e05 (100 half, resolved)
+	// or 0xce05 (the reserved speed code); all three reads 0xffff
+	static const struct { const char *how; int read3; } limit[] = {
+		{"the third poll's last read 0x4e05", 0x4e05},
+		{"the third poll's last read 0xce05", 0xce05},
+		{"the third poll's reads 0xffff", 0xffff},
+	};
+	for (unsigned k = 0; k < ARRAY_SIZE(limit); ++k) {
+		snprintf(name, sizeof name, "M37 link up at 100, PHYSTS never resolved (0x6702), %s, from no link",
+			 limit[k].how);
+		PIN(name);
+		start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+		physts_unresolved = true; wire(true, SPEED_100);
+		for (int nth = limit[k].read3 == 0xffff ? 1 : 3; nth <= 3; ++nth) {
+			inject_kth(3, PHYSTS, nth, limit[k].read3);
+		}
+		while (now_ms() < 20000) { step("poll"); }
+		until_ms(180000, "180 s");
+	}
+	// the same, the link lost at the third link-up poll: before its second PHYSTS read; or after the second held
+	// poll, the next poll's second BMSR read 0xffff. Back at 20 s
+	PIN("M37 link up at 100, PHYSTS never resolved (0x6702), lost before the third poll's second read, back at 20 s");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	physts_unresolved = true; wire(true, SPEED_100); step("held"); step("held");
+	wire_at(PHYSTS, 2, false, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	wire(true, SPEED_100);
+	while (now_ms() < 30000) { step("back"); }
+	until_ms(180000, "180 s");
+	PIN("M37 link up at 100, PHYSTS never resolved (0x6702), lost after two held polls, a BMSR read missed, back "
+	    "at 20 s");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	physts_unresolved = true; wire(true, SPEED_100); step("held"); step("held");
+	wire(false, SPEED_100); inject_full(MII_BMSR, 2, 0xffff);
+	while (now_ms() < 20000) { step("poll"); }
+	wire(true, SPEED_100);
+	while (now_ms() < 30000) { step("back"); }
+	until_ms(180000, "180 s");
+	// a link down, the second BMSR read 0xffff at three polls running; back at 20 s
+	PIN("M37 link down, the second BMSR read 0xffff at three polls running, back at 20 s");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	for (int k = 1; k <= 3; ++k) {
+		inject_kth(k, MII_BMSR, 2, 0xffff);
+	}
+	while (now_ms() < 20000) { step("poll"); }
+	wire(true, SPEED_100);
+	while (now_ms() < 30000) { step("back"); }
+	until_ms(180000, "180 s");
+	// a link up at 100 (resolved) whose PHYSTS reads 0xffff at every read of three polls
+	PIN("M37 link up at 100, PHYSTS 0xffff at every read of three polls, from no link");
+	start(PHY_POLL, false, SPEED_100); wire(false, SPEED_100); until_ms(3000, "down");
+	wire(true, SPEED_100);
+	for (int k = 1; k <= 3; ++k) {
+		for (int nth = 1; nth <= 3; ++nth) {
+			inject_kth(k, PHYSTS, nth, 0xffff);
+		}
+	}
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
 	// a 1000 full link lost, PHYSTS on the dead wire 0xa802 (the mode before, no link), back after the PHYSTS read
 	// of a poll: at 100 full; downshifted to 100 full, phylib's mode 1000 full; at 1000 full, the second PHYSTS read
 	// one bit late, 0x5e05 (a valid 100 half)
@@ -1971,6 +2030,19 @@ static void pin_scenarios(void)
 	PIN("M37 link up between polls downshifted to 100 full (phylib's mode 1000 full), from no link");
 	up(); wire(false, SPEED_1000); until_ms(3000, "down");
 	aneg_own = true; aneg_speed = SPEED_1000; aneg_duplex = DUPLEX_FULL; wire(true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	// phylib's mode 1000 full, the PHY at 100 half, up after the PHYSTS read of a poll: two values in a row at 100
+	// half decide; and at 1000 full between polls, PHYSTS read late as 0x9e05 (1000 half, resolved)
+	PIN("M37 link up at 100 half after the PHYSTS read of a poll (phylib's mode 1000 full), from no link");
+	up(); wire(false, SPEED_1000); until_ms(3000, "down");
+	aneg_own = true; aneg_speed = SPEED_1000; aneg_duplex = DUPLEX_FULL; wire_duplex = DUPLEX_HALF;
+	wire_at_full(MII_BMCR, 1, true, SPEED_100);
+	while (now_ms() < 20000) { step("poll"); }
+	until_ms(180000, "180 s");
+	PIN("M37 link up at 1000 between polls, PHYSTS read as 0x9e05 at the link-up poll, from no link");
+	up(); wire(false, SPEED_1000); until_ms(3000, "down");
+	wire(true, SPEED_1000); inject_full(PHYSTS, 1, 0x9e05);
 	while (now_ms() < 20000) { step("poll"); }
 	until_ms(180000, "180 s");
 	PIN("M37 link up between polls at 100 half by parallel detection (phylib's mode unknown), from no link");

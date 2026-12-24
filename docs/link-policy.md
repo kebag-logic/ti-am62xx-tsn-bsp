@@ -210,12 +210,14 @@ One misread on this bus can also show a valid, wrong mode: read one bit late, 10
 So at the poll that brings a polled link up, autonegotiated or forced, the driver checks PHYSTS (ethcap patch 0056):
 
 - A value counts if it shows the link up and resolved, at phylib's mode or at the mode of the value read just before it.
-- phylib's mode comes from the partner's abilities, or from BMCR with autonegotiation off.
+- phylib's mode comes from the partner's abilities, or from BMCR with autonegotiation off. PHYSTS's bit 11 is then set too (datasheet table 8-16).
 - The PHY's mode can differ from phylib's: after a downshift, or with a partner found by parallel detection. Two values in a row then decide.
 - The poll's own value counts in the usual case, with no extra read. Otherwise PHYSTS is read up to twice more.
 - If none counts, the link stays down for this poll. The next poll, a second later, checks again.
-- After two such polls running, the link comes up at the mode of the last value read that is not 0xffff, as without the check.
+- After two such polls running, two of a poll's three values at one mode, link bit set, take the link up at that mode. Bit 11 may be clear.
 - The driver logs that, rate limited. A PHYSTS that never shows the mode resolved still gets a link, two seconds late.
+- With no two such values, the link stays down and the next poll decides again.
+- A value showing no link, read as 0xffff or at the reserved speed code never takes the link up. One misread value never sets the mode.
 - A failed first PHYSTS read is an error, as before. A failed later read does not count.
 
 A value shows the link up and resolved if read, not 0xffff, not the reserved speed code 11, with the link and resolved bits set.
@@ -224,7 +226,9 @@ A value shows the link up and resolved if read, not 0xffff, not the reserved spe
 
 A missed BMSR read (0xffff) with the link down brought the link up in 4.0.4.
 
-PHYSTS shows no link there, so it is now held down. The next poll reads BMSR again.
+PHYSTS shows no link there, so it is now held down, however many polls running miss that read. The next poll reads BMSR again.
+
+A link coming up is given to the MAC up to a second after it is up, at the first poll. Each held poll adds a second.
 
 ### Reading `link_up_physts_again`, `link_up_held` and `link_up_unresolved`
 
@@ -234,7 +238,9 @@ PHYSTS shows no link there, so it is now held down. The next poll reads BMSR aga
 - `link_up_held`: those of them where no value counted, and the link was held down. Each delays the link by a second.
 - `link_up_unresolved`: links taken up after two held polls running, at a mode no second value confirmed.
 
-All three stay still on a steady link. One link-up adds at most 3, 2 and 1.
+All three stay still on a steady link. A link-up whose values agree by the hold limit adds at most 3, 2 and 1.
+
+More held polls follow while no two values agree. A poll that reads the link down in between starts the count again.
 
 A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
