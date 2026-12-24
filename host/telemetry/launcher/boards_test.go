@@ -246,6 +246,27 @@ func TestEachReturnOfABoardGetsItsOwnGrace(t *testing.T) {
 	}
 }
 
+// The grace is per adapter too: a board back, refusing, whose adapter is
+// remade by the next scan, with no scan in between that misses it, gets it
+// again on the new one. Its next refusal there is the hint.
+func TestEachAdapterOfABoardBackGetsItsOwnGrace(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 9, mac1)} // refusing: not yet bound there
+	tr.scan(context.Background())
+	w.plugged = []adapter{usbAdapter("usb7", 11, mac1)} // remade, still refusing
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 0 {
+		t.Fatalf("logs %q", w.logs)
+	}
+	tr.scan(context.Background())
+	if w.said("not listening yet") != 2 || w.said("diagnostics switch") != 1 {
+		t.Fatalf("logs %q", w.logs)
+	}
+}
+
 func TestABoardNeverSeenGetsTheDiagHintAtOnce(t *testing.T) {
 	w := newWorld(usbAdapter("usb1", 4, mac1))
 	tr := fakeTracker(t, w)

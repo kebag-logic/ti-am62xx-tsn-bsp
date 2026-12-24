@@ -54,9 +54,10 @@ type tracker struct {
 	// told the diagnostics hint: on its return, the exporter binds to the new
 	// adapter a few seconds after the host sees it
 	returning map[string]bool
-	// the returning boards probed since their adapter appeared: the first
-	// probe of each appearance spends its grace, whatever it gets
-	probedBack map[string]bool
+	// the returning boards probed since their adapter appeared, and on which
+	// adapter (its ident): the first probe on each adapter spends its grace,
+	// whatever it gets. An adapter remade by the next scan is another one.
+	probedBack map[string]string
 	// the targets file failed to be written: the next scan tries again
 	targetsStale bool
 	// listAdapters, probe, startRelay and log.Printf; tests replace them
@@ -68,7 +69,7 @@ type tracker struct {
 
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
-		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{}, probedBack: map[string]bool{},
+		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{}, probedBack: map[string]string{},
 		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
@@ -189,7 +190,7 @@ func (t *tracker) tell(c candidate, err error) {
 	if errors.As(err, &p) {
 		kind = p.kind
 	}
-	if t.graced(c.key, kind) {
+	if t.graced(c, kind) {
 		t.logf("%s: the board is back, its exporter not listening yet; trying again at the next scan", c.where)
 		return
 	}
@@ -213,15 +214,15 @@ func (t *tracker) tell(c candidate, err error) {
 	}
 }
 
-// graced reports whether a refusal of the board behind key is its grace: the
-// first probe since a returning board's adapter appeared, refused. The grace
-// is not told, so a refusal at the next scan names the diagnostics switch. An
-// answer of any kind spends it too: the exporter was listening.
-func (t *tracker) graced(key string, kind failure) bool {
-	if !t.returning[key] || t.probedBack[key] {
+// graced reports whether a refusal at c is its grace: the first probe of a
+// returning board on this adapter, refused. The grace is not told, so a
+// refusal at the next scan on the same adapter names the diagnostics switch.
+// An answer of any kind spends it too: the exporter was listening.
+func (t *tracker) graced(c candidate, kind failure) bool {
+	if !t.returning[c.key] || t.probedBack[c.key] == c.ident {
 		return false
 	}
-	t.probedBack[key] = true
+	t.probedBack[c.key] = c.ident
 	return kind == noAnswer
 }
 
