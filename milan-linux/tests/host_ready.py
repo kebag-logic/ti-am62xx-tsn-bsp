@@ -97,7 +97,7 @@ def report(name: str, path: str) -> int:
         return 0
     if stalled(int(p99), int(worst)):
         print(f"[INFO] {name}: the host woke threads late through the run ({line}; {limits()}). Timing checks "
-              "above (rates, late frames, gaps, margins) may have failed while it stalled; any other failure is "
+              "above (rates, late frames, gaps, margins, time bounds) may have failed while it stalled; any other failure is "
               "the code's")
     else:
         print(f"[INFO] {name}: the host stayed on time through the run ({line}; {limits()})")

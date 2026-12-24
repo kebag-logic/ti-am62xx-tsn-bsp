@@ -574,6 +574,8 @@ The scripts that stream at the board's rates check the host first: `run-netns-ta
 - A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context. A stall can explain a timing check's failure, never another's.
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
 
+`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it. Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence published. A slow reader of the datapath block does not count.
+
 `tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
 
 `tests/run-netns-talker.sh` streams a simulated USB host running 80 ppm fast and records the far end.
