@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of check_image_files.py, and that every stage of the build runs it: Buildroot's last post-build hook, the
-PocketBeagle 2 slot before a bundle or a card, the cards made from a bundle, the other producers and the receipt."""
+"""Tests of check_image_files.py, and that every producer runs its final check on what it wrote.
+
+The final check reads real file systems with real tools: a test that needs one this host lacks (mtools, mke2fs,
+sfdisk, mksquashfs, zstd) says SKIPPED with its name. The release container has them all."""
 from pathlib import Path
+import bz2
 import contextlib
+import gzip
+import hashlib
 import importlib.util
 import io
+import json
+import lzma
 import os
 import re
 import shutil
@@ -20,6 +27,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools/check_image_files.py'
+FINAL = ROOT / 'tools/final-check.sh'
 HOOK = 'board/common/check-image-files.sh'
 DEFCONFIGS = sorted((ROOT / 'br2-external/configs').glob('*_defconfig'))
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -29,28 +37,28 @@ SPEC = importlib.util.spec_from_file_location('build_receipt', ROOT / 'tools/bui
 build_receipt = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build_receipt)
 
-BIG = 300 * 1024        # over the 256 kB from which a file's content is searched
+BIG = 300 * 1024        # over the 256 kB from which content is searched
+GRAFANA = b'github.com/grafana/grafana'
 
 
-def run(*args):
+def needs(*tools):
+    missing = [t for t in tools if shutil.which(t) is None]
+    return unittest.skipIf(missing, f'SKIPPED: no {", ".join(missing)} here')
+
+
+def run(*args, env=None):
     """Run the tool; return (exit status, output)."""
-    done = subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True, env=env)
     return done.returncode, done.stdout + done.stderr
 
 
-def make_tree(root, names):
-    """Make each name under root: a folder when it ends with '/', else an empty file."""
-    for name in names:
-        path = root / name
-        if name.endswith('/'):
-            path.mkdir(parents=True, exist_ok=True)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('')
+def binary(signature=b''):
+    """A file over 256 kB, the signature in its middle: a stand-in for a program's build."""
+    return b'\x7fELF' + b'\1' * (BIG // 2) + signature + b'\1' * (BIG // 2)
 
 
-def tar_bytes(members, mode='w:gz'):
-    """A tar archive in memory: {member name: bytes}, without folder entries."""
+def tar_bytes(members, mode='w'):
+    """A tar in memory: {member name: bytes}, without folder entries."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode=mode) as tar:
         for name, data in members.items():
@@ -60,27 +68,38 @@ def tar_bytes(members, mode='w:gz'):
     return out.getvalue()
 
 
+def v7_tar(name, data):
+    """An old-style tar: no 'ustar' magic, which Python cannot write."""
+    raw = bytearray(tar_bytes({name: data}, mode='w'))
+    raw[257:265] = b'\0' * 8
+    raw[148:156] = b' ' * 8
+    raw[148:156] = b'%06o\0 ' % sum(raw[:512])
+    return bytes(raw)
+
+
 def zip_bytes(members):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, 'w') as archive:
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, data in members.items():
             archive.writestr(name, data)
     return out.getvalue()
 
 
-def binary(signature=b''):
-    """A file over 256 kB, the signature in its middle: a stand-in for a program's build."""
-    return b'\x7fELF' + b'\0' * (BIG // 2) + signature + b'\0' * (BIG // 2)
+def zstd_bytes(data):
+    return subprocess.run(['zstd', '-q', '-c'], input=data, capture_output=True, check=True).stdout
+
+
+def fake_squashfs(inodes=4):
+    """A squashfs superblock alone: enough for the stub unsquashfs tests."""
+    return b'hsqs' + inodes.to_bytes(4, 'little') + b'\0' * 20 + b'\4\0' + b'\0' * 66
 
 
 class Folder(unittest.TestCase):
-    """A temporary folder per test, and the tool run on it."""
+    """A temporary folder per test."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def put(self, name, data):
         path = self.tmp / name
@@ -88,224 +107,393 @@ class Folder(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def tree(self, names, top='root'):
+        """Make each name under top: a folder when it ends with '/', else a file of its value."""
+        root = self.tmp / top
+        for name, data in names.items():
+            path = root / name
+            if name.endswith('/'):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        root.mkdir(exist_ok=True)
+        return root
+
+    def final(self, *names, env=None):
+        return run('final', *[self.tmp / n for n in names], env=env)
+
+    def assertFails(self, name, *words):
+        rc, out = self.final(name)
+        self.assertEqual(rc, 1, out)
+        for word in words:
+            self.assertIn(word, out)
+        return out
+
+    def assertPasses(self, name):
+        rc, out = self.final(name)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def stub(self, name, script):
+        """A stand-in for a reader, in a tools folder of its own."""
+        tools = self.tmp / 'stub-tools'
+        tools.mkdir(exist_ok=True)
+        path = tools / name
+        path.write_text('#!/bin/sh\nLINE="-rw-r--r-- root/root 9 2026-01-01 00:00 /rootfs.tar.gz"\n' + script)
+        path.chmod(0o755)
+        return tools
+
+    # ---- real file systems ----
+
+    def ext4(self, name, root, size_mb=8):
+        image = self.tmp / name
+        subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-d', str(root), str(image), f'{size_mb}M'],
+                       check=True, capture_output=True)
+        return image
+
+    def fat(self, name, files, size_kb=4096):
+        image = self.tmp / name
+        subprocess.run(['mkfs.vfat', '-C', str(image), str(size_kb)], check=True, capture_output=True)
+        env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
+        for member, data in files.items():
+            source = self.put(f'fat-src/{member}', data)
+            folder = os.path.dirname(member)
+            if folder:
+                subprocess.run(['mmd', '-D', 's', '-i', str(image), f'::/{folder}'], capture_output=True, env=env)
+            subprocess.run(['mcopy', '-i', str(image), str(source), f'::/{member}'], check=True, env=env)
+        return image
+
+    def card(self, name, boot, root, gap=b'', after=b''):
+        """An MBR card as the factory card is laid out: p1 FAT, p2 ext4, p3 never formatted; gap is written
+        between p1 and p2, after past p3."""
+        image = self.tmp / name
+        with open(image, 'wb') as out:
+            out.truncate(32 << 20)
+        subprocess.run(['sfdisk', '-q', str(image)], input=(
+            'label: dos\nstart=2048, size=8192, type=c, bootable\nstart=12288, size=16384, type=83\n'
+            'start=30720, size=8192, type=83\n'), text=True, check=True)
+        with open(image, 'r+b') as out:
+            out.seek(2048 * 512)
+            out.write(boot.read_bytes())
+            out.seek(12288 * 512)
+            out.write(root.read_bytes())
+            if gap:
+                out.seek(10240 * 512)
+                out.write(gap)
+            if after:
+                out.seek(38912 * 512)
+                out.write(after)
+        return image
+
+
+# ---- what passes ---------------------------------------------------------------------------------
+
+class CleanTests(Folder):
+    def test_clean_files_and_archives_pass(self):
+        files = {'blob': binary(), 'text': b'milan\n', 'root.tar': tar_bytes({'usr/bin/x': binary()}),
+                 'root.tar.gz': tar_bytes({'usr/bin/x': binary()}, 'w:gz'),
+                 'root.tar.xz': tar_bytes({'usr/bin/x': binary()}, 'w:xz'),
+                 'root.tar.bz2': tar_bytes({'usr/bin/x': binary()}, 'w:bz2'),
+                 'Image.gz': gzip.compress(binary()), 'mod.ko.xz': lzma.compress(binary()),
+                 'old.lzma': lzma.compress(tar_bytes({'a': b'1'}), format=lzma.FORMAT_ALONE),
+                 'web.zip': zip_bytes({'index.html': b'<p>'}),
+                 'outer.tar.gz': tar_bytes({'inner.tar.gz': tar_bytes({'etc/x': b'1'}, 'w:gz')}, 'w:gz')}
+        for name, data in files.items():
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertPasses(name)
+
+    @needs('zstd')
+    def test_a_clean_zstd_tar_passes(self):
+        self.put('root.tar.zst', zstd_bytes(tar_bytes({'usr/bin/x': binary()})))
+        self.assertIn('1 zstd', self.assertPasses('root.tar.zst'))
+
+    def test_a_mention_of_prometheus_is_no_finding(self):
+        self.put('README', b'scraped by Prometheus, see ' + b'github.com/prometheus/prometheus\n')
+        self.assertPasses('README')
+
+    @needs('mke2fs', 'debugfs', 'sfdisk', 'mkfs.vfat', 'mcopy', 'mdir')
+    def test_a_clean_card_passes_and_every_partition_is_read(self):
+        boot = self.fat('boot.vfat', {'tiboot3.bin': b'r5', 'dtb/x.dtb': b'd'})
+        root = self.ext4('root.ext4', self.tree({'usr/sbin/milan-ctrld': binary(), 'etc/hostname': b'pb2'}))
+        self.card('card.img', boot, root)
+        out = self.assertPasses('card.img')
+        self.assertIn('1 ext', out)
+        self.assertIn('1 fat', out)
+        self.assertIn('1 mbr', out)
+
+
+# ---- what the reviewers smuggled through round 2 ---------------------------------------------------
+
+class StreamTests(Folder):
+    def test_a_tar_cut_into_two_gzip_members(self):
+        tar = tar_bytes({'opt/nginx': b'x'})
+        self.put('opt-data', gzip.compress(tar[:256]) + gzip.compress(tar[256:]))
+        self.assertFails('opt-data', 'opt/nginx: names nginx')
+
+    def test_an_old_style_tar(self):
+        self.put('old.tar', v7_tar('nginx', b'x'))
+        self.assertFails('old.tar', 'nginx: names nginx')
+
+    def test_a_zip_behind_a_script(self):
+        self.put('setup.sh', b'#!/bin/sh\nexit 0\n' + zip_bytes({'nginx/conf': b'x'}))
+        self.assertFails('setup.sh', 'nginx: names nginx')
+
+    def test_a_zip_behind_a_script_inside_a_tar(self):
+        self.put('a.tar', tar_bytes({'setup.sh': b'#!/bin/sh\n' + zip_bytes({'x': b'1'})}))
+        self.assertFails('a.tar', 'a zip after other data')
+
+    def test_a_zip_inside_gzip(self):
+        self.put('blob.gz', gzip.compress(zip_bytes({'usr/share/grafana/x': b'1'})))
+        self.assertFails('blob.gz', 'usr/share/grafana: names grafana')
+
+    @needs('zstd')
+    def test_a_zstd_tar_behind_a_skippable_frame(self):
+        skippable = b'\x50\x2a\x4d\x18' + (4).to_bytes(4, 'little') + b'skip'
+        self.put('root.zst', skippable + zstd_bytes(tar_bytes({'usr/sbin/nginx': b'x'})))
+        self.assertFails('root.zst', 'usr/sbin/nginx: names nginx')
+
+    def test_a_renamed_build_inside_each_compressor(self):
+        build = binary(GRAFANA)
+        for name, data in (('a.gz', gzip.compress(build)), ('a.xz', lzma.compress(build)),
+                           ('a.bz2', bz2.compress(build)),
+                           ('a.lzma', lzma.compress(build, format=lzma.FORMAT_ALONE)),
+                           ('twice.gz', gzip.compress(gzip.compress(build))),
+                           ('member.tar', tar_bytes({'usr/lib/blob': gzip.compress(build)}))):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, 'a grafana build')
+
+    @needs('zstd')
+    def test_a_renamed_build_inside_zstd(self):
+        self.put('a.zst', zstd_bytes(binary(GRAFANA)))
+        self.assertFails('a.zst', 'a grafana build')
+
+    def test_a_compressed_tar_compressed_again(self):
+        self.put('x.gz', gzip.compress(tar_bytes({'usr/share/grafana/conf': b'1'}, 'w:gz')))
+        self.assertFails('x.gz', 'names grafana')
+
+    def test_magic_bytes_in_front_of_a_build(self):
+        for name, magic in (('gz-magic', b'\x1f\x8b\x08'), ('gz-two', b'\x1f\x8b'), ('zstd-magic', b'\x28\xb5\x2f\xfd'),
+                            ('xz-magic', b'\xfd7zXZ\x00')):
+            with self.subTest(name=name):
+                self.put(name, magic + binary(GRAFANA))
+                rc, out = self.final(name)
+                self.assertEqual(rc, 1, out)
+
+    def test_cut_and_truncated_streams(self):
+        tar, noise = tar_bytes({'usr/bin/x': binary()}), os.urandom(BIG)    # noise: a stream long enough to cut
+        for name, data in (('cut.tar.gz', gzip.compress(tar)[:40]), ('cut.tar.xz', lzma.compress(tar)[:30]),
+                           ('short.gz', gzip.compress(noise)[:-100]), ('short.xz', lzma.compress(noise)[:-100]),
+                           ('short.bz2', bz2.compress(noise)[:-100])):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, 'not checked')
+
+    @needs('zstd')
+    def test_a_truncated_zstd(self):
+        self.put('short.zst', zstd_bytes(os.urandom(BIG))[:-100])
+        self.assertFails('short.zst', 'not checked', 'zstd exit')
+
+    def test_a_tar_with_a_damaged_second_header(self):
+        tar = bytearray(tar_bytes({'a': b'1', 'b': b'2'}))
+        tar[1024 + 148:1024 + 156] = b'garbage!'
+        self.put('damaged.tar', bytes(tar))
+        self.assertFails('damaged.tar', 'no clean end of the tar')
+
+    def test_a_tar_cut_at_a_member_end(self):
+        self.put('cut.tar', tar_bytes({'a': b'1' * 512})[:1024])
+        self.assertFails('cut.tar', 'no clean end of the tar')
+
+    def test_data_after_a_tar(self):
+        self.put('tail.tar', tar_bytes({'a': b'1'}) + b'nginx')
+        self.assertFails('tail.tar', 'not checked')
+
+    def test_formats_this_check_does_not_read(self):
+        for name, data in (('a.lz4', b'\x04\x22\x4d\x18' + b'\0' * 64), ('a.cpio', b'070701' + b'0' * 200),
+                           ('a.lzo', b'\x89LZO\x00\r\n\x1a\n' + b'\0' * 64), ('a.lz', b'LZIP\x01' + b'\0' * 64)):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, 'which this check does not read')
+
+
+class SquashfsTests(Folder):
+    @needs('mksquashfs', 'unsquashfs')
+    def test_a_real_bundle_like_squashfs(self):
+        content = self.tree({'manifest.raucm': b'[update]\n', 'hook.sh': b'#!/bin/sh\n'}, top='content')
+        (content / 'rootfs.tar.gz').write_bytes(tar_bytes({'usr/sbin/milan-ctrld': binary()}, 'w:gz'))
+        clean = self.tmp / 'clean.raucb'
+        subprocess.run(['mksquashfs', str(content), str(clean), '-quiet', '-no-progress'], check=True)
+        self.assertIn('1 squashfs', self.assertPasses('clean.raucb'))
+        (content / 'rootfs.tar.gz').write_bytes(tar_bytes({'usr/share/grafana/x': b'1'}, 'w:gz'))
+        (content / 'grafana-empty').mkdir()
+        dirty = self.tmp / 'dirty.raucb'
+        subprocess.run(['mksquashfs', str(content), str(dirty), '-quiet', '-no-progress'], check=True)
+        out = self.assertFails('dirty.raucb', 'rootfs.tar.gz!usr/share/grafana: names grafana')
+        self.assertIn('dirty.raucb!grafana-empty: names grafana', out)
+
+    @needs('mksquashfs', 'unsquashfs')
+    def test_a_squashfs_inside_a_tar_and_a_build_as_a_bundle_member(self):
+        content = self.tree({'usr/sbin/nginx': b'x', 'blob': binary(GRAFANA)}, top='content')
+        image = self.tmp / 'fs.squashfs'
+        subprocess.run(['mksquashfs', str(content), str(image), '-quiet', '-no-progress'], check=True)
+        self.put('a.tar', tar_bytes({'fs.img': image.read_bytes()}))
+        out = self.assertFails('a.tar', 'usr/sbin/nginx: names nginx')
+        self.assertIn('a grafana build', out)
+
+    def test_an_unsquashfs_that_fails_on_cat(self):
+        tools = self.stub('unsquashfs', 'case "$*" in *-cat*) exit 1;; *) echo "$LINE";; esac\n')
+        self.put('b.raucb', fake_squashfs())
+        rc, out = run('final', '--tools', tools, self.tmp / 'b.raucb')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('unsquashfs exit 1', out)
+
+    def test_an_unsquashfs_that_complains_but_exits_zero(self):
+        tools = self.stub('unsquashfs', 'echo "$LINE"; echo "read error" >&2; exit 0\n')
+        self.put('b.raucb', fake_squashfs())
+        rc, out = run('final', '--tools', tools, self.tmp / 'b.raucb')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('read error', out)
+
+
+class CardTests(Folder):
+    def setUp(self):
+        super().setUp()
+        for tool in ('mke2fs', 'debugfs', 'sfdisk', 'mkfs.vfat', 'mcopy', 'mdir'):
+            if shutil.which(tool) is None:
+                self.skipTest(f'SKIPPED: no {tool} here')
+        self.boot = self.fat('boot.vfat', {'tiboot3.bin': b'r5'})
+        self.root = self.ext4('root.ext4', self.tree({'usr/sbin/milan-ctrld': b'x'}))
+
+    def test_a_file_added_to_the_boot_partition(self):
+        boot = self.fat('dirty.vfat', {'tiboot3.bin': b'r5', 'nginx': b'x'})
+        self.card('card.img', boot, self.root)
+        self.assertFails('card.img', 'card.img!p1!nginx: names nginx')
+
+    def test_a_renamed_build_as_boot_scr(self):
+        boot = self.fat('dirty.vfat', {'boot.scr': binary(GRAFANA)})
+        self.card('card.img', boot, self.root)
+        self.assertFails('card.img', 'p1!boot.scr: holds github.com/grafana/grafana')
+
+    def test_a_name_in_the_root_partition_even_a_fifo(self):
+        root = self.tree({'etc/x': b'1'}, top='dirty')
+        os.mkfifo(root / 'etc/nginx.fifo')
+        self.card('card.img', self.boot, self.ext4('dirty.ext4', root))
+        self.assertFails('card.img', 'card.img!p2!etc/nginx.fifo: names nginx')
+
+    def test_a_compressed_card(self):
+        root = self.ext4('dirty.ext4', self.tree({'usr/share/grafana/x': b'1'}, top='dirty'))
+        card = self.card('card.img', self.boot, root)
+        self.put('card.img.xz', lzma.compress(card.read_bytes(), preset=0))
+        self.assertFails('card.img.xz', 'usr/share/grafana: names grafana')
+
+    def test_data_outside_the_partitions(self):
+        self.card('gap.img', self.boot, self.root, gap=b'hidden')
+        self.assertFails('gap.img', 'data outside the partitions')
+        self.card('end.img', self.boot, self.root, after=binary(GRAFANA))
+        out = self.assertFails('end.img', 'a grafana build')
+        self.assertIn('data outside the partitions', out)
+
+    def test_a_gpt_card_and_an_extended_partition(self):
+        for word, table in (('GPT', 'label: gpt\nstart=2048, size=4096\n'),
+                            ('extended', 'label: dos\nstart=2048, size=8192, type=5\n')):
+            with self.subTest(word=word):
+                image = self.tmp / f'{word}.img'
+                with open(image, 'wb') as out:
+                    out.truncate(16 << 20)
+                subprocess.run(['sfdisk', '-q', str(image)], input=table, text=True, check=True)
+                self.assertFails(image.name, word)
+
+    def test_a_debugfs_that_is_missing(self):
+        self.card('card.img', self.boot, self.root)
+        empty = self.tmp / 'empty-path'
+        empty.mkdir()
+        for tool in ('mdir', 'mcopy'):
+            (empty / tool).symlink_to(shutil.which(tool))
+        rc, out = run('final', '--tools', empty, self.tmp / 'card.img', env=dict(os.environ, PATH=str(empty)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('no debugfs', out)
+
+
+class BoundTests(Folder):
+    """The bounds are counted while reading, for every reader: reaching one fails."""
+
+    def scan(self, name, tools=None):
+        scan = check_image_files.Scan(tools=tools)
+        self.addCleanup(scan.close)
+        scan.final(str(self.tmp / name), name)
+        return scan
+
+    def test_bytes_count_while_reading(self):
+        self.put('big.gz', gzip.compress(b'\1' * (2 << 20)))
+        self.assertGreaterEqual(self.scan('big.gz').read_bytes, 2 << 20)
+        self.put('a.zip', zip_bytes({'member': binary()}))
+        with mock.patch.object(check_image_files, 'MAX_READ_BYTES', 1024):
+            self.assertIn('over 0 GiB read in all', '\n'.join(self.scan('a.zip').findings))
+
+    def test_depth(self):
+        self.put('two.tar.gz', tar_bytes({'inner.tar': tar_bytes({'x': b'1'})}, 'w:gz'))
+        with mock.patch.object(check_image_files, 'MAX_DEPTH', 2):
+            self.assertIn('nested deeper than 2', '\n'.join(self.scan('two.tar.gz').findings))
+
+    def test_a_zip_directory_is_bounded_before_it_is_read(self):
+        self.put('many.zip', zip_bytes({f'f{i}': b'' for i in range(50)}))
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10), \
+                mock.patch.object(zipfile.ZipFile, '__init__', side_effect=AssertionError('read')):
+            self.assertIn('over 10 names', '\n'.join(self.scan('many.zip').findings))
+
+    def test_a_squashfs_is_bounded_before_it_is_listed(self):
+        tools = self.stub('unsquashfs', 'echo listed >&2; exit 1\n')
+        self.put('b.raucb', fake_squashfs(inodes=50))
+        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 10):
+            findings = '\n'.join(self.scan('b.raucb', tools=str(tools)).findings)
+        self.assertIn('over 10 names', findings)
+
+    def test_a_squashfs_member_counts(self):
+        tools = self.stub('unsquashfs', 'case "$*" in *-cat*) head -c 2097152 /dev/zero;; *) echo "$LINE";; esac\n')
+        self.put('b.raucb', fake_squashfs())
+        scan = self.scan('b.raucb', tools=str(tools))
+        self.assertEqual(scan.findings, [])
+        self.assertGreaterEqual(scan.read_bytes, 2 << 20)
+
+
+# ---- the early checks: Buildroot's target, its configuration -------------------------------------
 
 class TreeTests(Folder):
     def test_a_board_tree_passes(self):
-        make_tree(self.tmp, ['usr/sbin/milan-telemetryd', 'etc/init.d/S98telemetry', 'etc/avb/telemetry.nft'])
-        rc, out = run('tree', self.tmp)
+        root = self.tree({'usr/sbin/milan-ctrld': binary(), 'etc/init.d/S98telemetry': b'#!/bin/sh\n'})
+        rc, out = run('tree', root)
         self.assertEqual(rc, 0, out)
-        self.assertIn('image files: OK', out)
 
     def test_each_forbidden_name_fails_in_any_case_and_place(self):
-        for name in ('usr/share/grafana/', 'usr/bin/Prometheus', 'etc/nginx/nginx.conf', 'opt/grafana-12.3.tar.gz'):
+        for name in ('usr/share/grafana/', 'usr/bin/Prometheus', 'etc/NGINX.conf', 'lib/x/nginx-mod.so'):
             with self.subTest(name=name):
-                tree = self.tmp / name.split('/')[0] / 'case'
-                make_tree(tree, ['usr/sbin/ok', name])
-                rc, out = run('tree', tree)
+                root = self.tree({name: b''}, top=name.replace('/', '_'))
+                rc, out = run('tree', root)
                 self.assertEqual(rc, 1, out)
-                self.assertIn('names', out)
 
-    def test_a_folder_and_its_files_are_each_a_finding(self):
-        make_tree(self.tmp, ['etc/nginx/nginx.conf'])
-        rc, out = run('tree', self.tmp)
-        self.assertEqual(rc, 1)
-        self.assertIn('etc/nginx: names nginx', out)
-        self.assertIn('etc/nginx/nginx.conf: names nginx', out)
+    def test_a_renamed_build_and_an_archive_in_a_tree(self):
+        root = self.tree({'usr/lib/libx.so': binary(GRAFANA), 'opt/data': tar_bytes({'nginx': b''}, 'w:gz')})
+        rc, out = run('tree', root)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('usr/lib/libx.so: holds', out)
+        self.assertIn('opt/data!nginx: names nginx', out)
 
-    def test_a_missing_tree_is_a_usage_error(self):
-        rc, _ = run('tree', ROOT / 'no-such-folder')
-        self.assertEqual(rc, 2)
-
-    def test_a_renamed_build_is_found_by_its_content(self):
-        for signature, word in check_image_files.SIGNATURES.items():
-            with self.subTest(word=word):
-                folder = self.tmp / word
-                path = folder / 'usr/bin/gf'
-                path.parent.mkdir(parents=True)
-                path.write_bytes(binary(signature))
-                rc, out = run('tree', folder)
-                self.assertEqual(rc, 1, out)
-                self.assertIn(f'usr/bin/gf: holds {signature.decode()}', out)
-
-    def test_a_mention_of_prometheus_is_no_finding(self):
-        # the exporter's own binary and text name the format it serves, never a module path or a banner
-        self.put('usr/sbin/milan-telemetryd', binary(b'Prometheus text format 0.0.4; prometheus scrapes it'))
-        rc, out = run('tree', self.tmp)
+    def test_a_link_is_not_followed(self):
+        root = self.tree({'etc/x': b'1'})
+        (root / 'etc/y').symlink_to('/usr/share/grafana/conf/defaults.ini')
+        rc, out = run('tree', root)
         self.assertEqual(rc, 0, out)
 
-    def test_a_folder_it_cannot_list_fails_even_as_root(self):
-        make_tree(self.tmp, ['usr/bin/ok', 'var/lock/x/'])
-        real = os.scandir
-        locked = str(self.tmp / 'var/lock/x')
-
-        def scandir(path):
-            if os.path.normpath(path) == locked:
-                raise PermissionError(13, 'Permission denied', path)
-            return real(path)
-
-        scan = check_image_files.Scan()
-        with mock.patch.object(check_image_files.os, 'scandir', scandir):
-            scan.tree(str(self.tmp))
-        self.assertEqual(scan.findings, ['var/lock/x: not checked: Permission denied'])
-        with contextlib.redirect_stdout(io.StringIO()) as printed:
-            self.assertEqual(check_image_files.report(scan.findings, scan.unchecked, 'x'), 1)
-        self.assertIn('image files: FAIL', printed.getvalue())
-
-    @unittest.skipIf(os.geteuid() == 0, 'root reads a mode-000 folder')
+    @unittest.skipIf(os.geteuid() == 0, 'SKIPPED: root reads a mode-000 folder')
     def test_a_mode_000_folder_fails(self):
-        make_tree(self.tmp, ['usr/bin/nginx'])
-        (self.tmp / 'usr/bin').chmod(0)
-        try:
-            rc, out = run('tree', self.tmp)
-        finally:
-            (self.tmp / 'usr/bin').chmod(0o755)
+        root = self.tree({'etc/secret/x': b'1'})
+        (root / 'etc/secret').chmod(0)
+        self.addCleanup((root / 'etc/secret').chmod, 0o755)
+        rc, out = run('tree', root)
         self.assertEqual(rc, 1, out)
-        self.assertIn('usr/bin: not checked', out)
-        self.assertNotIn('image files: OK', out)
-
-
-class ArchiveTests(Folder):
-    PLANTED = {'usr/bin/grafana': b'x'}
-    CLEAN = {'usr/sbin/milan-telemetryd': b'x', 'etc/init.d/S98telemetry': b'x'}
-
-    def check(self, name, data):
-        rc, out = run('tree', self.put(name, data).parent)
-        return rc, out
-
-    def test_a_clean_archive_passes(self):
-        rc, out = self.check('opt/tools.tar.gz', tar_bytes(self.CLEAN))
-        self.assertEqual(rc, 0, out)
-
-    def test_an_archive_is_looked_into_whatever_its_name(self):
-        for name, data in (('opt/tools.tar.gz', tar_bytes(self.PLANTED)), ('opt/payload', tar_bytes(self.PLANTED)),
-                           ('opt/tools.tar', tar_bytes(self.PLANTED, 'w')),
-                           ('opt/tools.tar.xz', tar_bytes(self.PLANTED, 'w:xz')),
-                           ('opt/tools.tbz', tar_bytes(self.PLANTED, 'w:bz2')),
-                           ('opt/tools.zip', zip_bytes(self.PLANTED)),
-                           ('opt/outer.zip', zip_bytes({'inner.tar.gz': tar_bytes(self.PLANTED)}))):
-            with self.subTest(name=name):
-                rc, out = self.check(name, data)
-                self.assertEqual(rc, 1, out)
-                self.assertIn('usr/bin/grafana: names grafana', out)
-                (self.tmp / name).unlink()
-
-    def test_a_member_listed_without_its_folders_is_found_once(self):
-        rc, out = self.check('opt/dash.tar.gz', tar_bytes({'usr/share/grafana/conf/defaults.ini': b'x',
-                                                            'usr/share/grafana/conf/other.ini': b'x'}))
-        self.assertEqual(rc, 1, out)
-        self.assertEqual(out.count('names grafana'), 1, out)
-        self.assertIn('dash.tar.gz!usr/share/grafana: names grafana', out)
-
-    def test_a_renamed_build_inside_an_archive(self):
-        rc, out = self.check('opt/tools.tar.gz', tar_bytes({'usr/bin/gf': binary(b'github.com/grafana/grafana')}))
-        self.assertEqual(rc, 1, out)
-        self.assertIn('usr/bin/gf: holds github.com/grafana/grafana', out)
-
-    def test_a_compressed_file_that_is_no_archive_passes(self):
-        import gzip
-        rc, out = self.check('usr/share/man/man1/ls.1.gz', gzip.compress(b'.TH LS 1\n' * 100))
-        self.assertEqual(rc, 0, out)
-
-    def test_archives_nested_too_deep_are_not_checked(self):
-        data = tar_bytes(self.CLEAN)
-        for depth in range(check_image_files.MAX_DEPTH + 1):
-            data = tar_bytes({f'level{depth}.tar.gz': data})
-        rc, out = self.check('opt/deep.tar.gz', data)
-        self.assertEqual(rc, 1, out)
-        self.assertIn(f'not checked: archives nested deeper than {check_image_files.MAX_DEPTH}', out)
-
-    def test_a_damaged_archive_is_not_checked(self):
-        rc, out = self.check('opt/broken.zip', zip_bytes(self.CLEAN)[:60])
-        self.assertEqual(rc, 1, out)
-        self.assertIn('not checked: damaged archive', out)
-
-    def test_an_archive_over_its_bounds_is_not_checked(self):
-        with mock.patch.object(check_image_files, 'MAX_MEMBERS', 1):
-            scan = check_image_files.Scan()
-            path = self.put('opt/two.tar.gz', tar_bytes(self.CLEAN))
-            scan.file(str(path), 'opt/two.tar.gz', path.stat().st_size)
-        self.assertEqual(scan.unchecked, 1, scan.findings)
-        self.assertIn('over 1 archive members', scan.findings[0])
-
-    @unittest.skipIf(shutil.which('zstd') is None, 'no zstd program here')
-    def test_a_zstd_tar(self):
-        plain = self.put('t.tar', tar_bytes(self.PLANTED, 'w'))
-        (self.tmp / 'opt').mkdir()
-        subprocess.run(['zstd', '-q', str(plain), '-o', str(self.tmp / 'opt/tools.tar.zst')], check=True)
-        plain.unlink()
-        rc, out = run('tree', self.tmp / 'opt')
-        self.assertEqual(rc, 1, out)
-        self.assertIn('usr/bin/grafana: names grafana', out)
-
-    def test_the_archive_mode(self):
-        clean, dirty = self.put('clean.tar.gz', tar_bytes(self.CLEAN)), self.put('dirty.tar.gz', tar_bytes(self.PLANTED))
-        self.assertEqual(run('archive', clean)[0], 0)
-        rc, out = run('archive', clean, dirty)
-        self.assertEqual(rc, 1, out)
-
-
-# A stand-in unsquashfs: '-lc -d "" FILE' lists the bundle's files, '-cat FILE NAME' writes one of them. The bundle
-# is a file starting with squashfs's magic, then a tar holding what the listing names.
-UNSQUASHFS = '''#!/usr/bin/env python3
-import io, sys, tarfile
-args = sys.argv[1:]
-data = open(args[-1] if args[0] == '-lc' else args[1], 'rb').read()[4:]
-tar = tarfile.open(fileobj=io.BytesIO(data))
-if args[0] == '-lc':
-    print('\\n'.join('/' + m.name for m in tar.getmembers()))
-else:
-    sys.stdout.buffer.write(tar.extractfile(args[2]).read())
-'''
-
-
-class AssetTests(Folder):
-    def bundle(self, rootfs_members):
-        content = tar_bytes({'manifest.raucm': b'[update]\n', 'rootfs.tar.gz': tar_bytes(rootfs_members)}, 'w')
-        return b'hsqs' + content
-
-    def unsquashfs(self):
-        path = self.put('bin/unsquashfs', UNSQUASHFS.encode())
-        path.chmod(0o755)
-        return path
-
-    def test_a_release_folder_with_a_clean_bundle_passes(self):
-        tool = self.unsquashfs()
-        self.put('images/bosphorus-4.1.0.raucb', self.bundle({'usr/sbin/milan-ctrld': b'x'}))
-        rc, out = run('assets', self.tmp / 'images', '--unsquashfs', tool)
-        self.assertEqual(rc, 0, out)
-
-    def test_a_bundle_whose_slot_holds_grafana_fails(self):
-        tool = self.unsquashfs()
-        self.put('images/bosphorus-4.1.0.raucb', self.bundle({'usr/share/grafana/conf/defaults.ini': b'x'}))
-        rc, out = run('assets', self.tmp / 'images', '--unsquashfs', tool)
-        self.assertEqual(rc, 1, out)
-        self.assertIn('rootfs.tar.gz!usr/share/grafana: names grafana', out)
-
-    def test_a_bundle_with_no_unsquashfs_is_not_checked(self):
-        self.put('images/bosphorus-4.1.0.raucb', self.bundle({'usr/sbin/milan-ctrld': b'x'}))
-        scan = check_image_files.Scan(unsquashfs=None)
-        scan.tree(str(self.tmp / 'images'))
-        self.assertEqual(scan.unchecked, 1, scan.findings)
-
-    def test_an_extra_release_asset(self):
-        self.put('images/nginx-4.1.0.zip', zip_bytes({'opt/nginx': b'x'}))
-        rc, out = run('assets', self.tmp / 'images')
-        self.assertEqual(rc, 1, out)
-        self.assertIn('nginx-4.1.0.zip: names nginx', out)
-        self.assertIn('nginx-4.1.0.zip!opt/nginx: names nginx', out)
-
-    def test_the_receipt_is_not_written_for_such_a_release(self):
-        self.put('images/sd/sdcard-4.1.0.img', b'\0' * 1024)
-        self.put('images/nginx-4.1.0.zip', zip_bytes({'opt/nginx': b'x'}))
-        with self.assertRaises(SystemExit) as stop:
-            build_receipt.dashboard_check(self.tmp / 'images', ['sd/sdcard-4.1.0.img', 'nginx-4.1.0.zip'], self.tmp)
-        self.assertIn('no receipt written', str(stop.exception))
-        build_receipt.dashboard_check(self.tmp / 'images', ['sd/sdcard-4.1.0.img'], self.tmp)   # a clean one is
-
-    def test_the_receipt_runs_the_check_before_writing(self):
-        source = (ROOT / 'tools/build-receipt.py').read_text()
-        body = source.split('def receipt(', 1)[1]
-        self.assertLess(body.index('dashboard_check('), body.index('return {'))
+        self.assertIn('etc/secret: not checked', out)
 
 
 class ConfigTests(Folder):
@@ -319,7 +507,8 @@ class ConfigTests(Folder):
                 self.assertEqual(rc, 1, out)
 
     def test_unset_and_other_options_pass(self):
-        rc, out = self.check('# BR2_PACKAGE_NGINX is not set\nBR2_PACKAGE_NGINX=n\nBR2_TARGET_GENERIC_HOSTNAME="nginx"\n')
+        rc, out = self.check('# BR2_PACKAGE_NGINX is not set\nBR2_PACKAGE_NGINX=n\n'
+                             'BR2_TARGET_GENERIC_HOSTNAME="nginx"\n')
         self.assertEqual(rc, 0, out)
 
     def test_the_tree_defconfigs_pass(self):
@@ -331,6 +520,58 @@ class ConfigTests(Folder):
         check = recipe.index('tools/check_image_files.py config $(BR_OUT)/.config')
         self.assertLess(recipe.index('olddefconfig'), check)
         self.assertLess(check, recipe.index('BR2_JLEVEL'))
+
+
+# ---- the receipt, and what may be shipped ---------------------------------------------------------
+
+class ReceiptTests(Folder):
+    def test_the_receipt_is_not_written_for_a_dirty_release(self):
+        self.put('images/sd/sdcard-4.1.0.img', b'card')
+        self.put('images/nginx-4.1.0.zip', zip_bytes({'x': b'1'}))
+        hashes = build_receipt.images(self.tmp / 'images', '4.1.0')
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            build_receipt.dashboard_check(self.tmp / 'images', hashes, self.tmp)
+        self.assertIn('no receipt written', str(stop.exception))
+
+    def test_the_receipt_records_each_asset_as_checked(self):
+        self.put('images/bosphorus-4.1.0.raucb.txt', b'clean')
+        hashes = build_receipt.images(self.tmp / 'images', '4.1.0')
+        guard = build_receipt.dashboard_check(self.tmp / 'images', hashes, self.tmp)
+        self.assertEqual(guard['checked'], {'bosphorus-4.1.0.raucb.txt': hashlib.sha256(b'clean').hexdigest()})
+
+    @unittest.skipIf(os.geteuid() == 0, 'SKIPPED: root reads a mode-000 folder')
+    def test_a_folder_the_receipt_cannot_read_stops_it(self):
+        self.put('images/sd/nginx-4.1.0.zip', b'x')
+        (self.tmp / 'images/sd').chmod(0)
+        self.addCleanup((self.tmp / 'images/sd').chmod, 0o755)
+        with self.assertRaises(SystemExit) as stop:
+            build_receipt.images(self.tmp / 'images', '4.1.0')
+        self.assertIn('must be read in full', str(stop.exception))
+
+    def test_the_receipt_runs_the_check_before_writing(self):
+        body = (ROOT / 'tools/build-receipt.py').read_text().split('def receipt(', 1)[1]
+        self.assertLess(body.index('dashboard_check('), body.index('return {'))
+        self.assertIn('"dashboard_check": guard', body)
+
+    def test_shipped_names_only_what_the_receipt_checked(self):
+        asset = self.put('bosphorus-4.1.0.raucb', b'bundle')
+        other = self.put('extra-4.1.0.tar', b'other')
+        receipt = self.put('receipt.json', json.dumps(
+            {'dashboard_check': {'checked': {asset.name: hashlib.sha256(b'bundle').hexdigest()}}}).encode())
+        self.assertEqual(run('shipped', receipt, asset)[0], 0)
+        rc, out = run('shipped', receipt, asset, other)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('extra-4.1.0.tar: not one the receipt names', out)
+
+
+# ---- every producer checks what it wrote, last --------------------------------------------------
+
+def code(path):
+    """A script's lines without its comments: an order test must not match a comment."""
+    return '\n'.join(line for line in (ROOT / path).read_text().splitlines() if not line.lstrip().startswith('#'))
+
+
+SAYS = ('echo ', 'print(', 'sed -n', 'sfdisk -l', 'rm -rf "$w"', 'trap - EXIT', 'if __name__', 'main()')
 
 
 def post_build_scripts(defconfig):
@@ -349,48 +590,43 @@ class WiringTests(Folder):
 
     def test_the_hook_stops_the_build_on_a_finding(self):
         hook = ROOT / 'br2-external' / HOOK
-        make_tree(self.tmp, ['usr/sbin/milan-ctrld'])
-        clean = subprocess.run(['sh', str(hook), str(self.tmp)], capture_output=True, text=True)
-        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        make_tree(self.tmp, ['usr/share/grafana/conf/defaults.ini'])
-        dirty = subprocess.run(['sh', str(hook), str(self.tmp)], capture_output=True, text=True)
+        clean = subprocess.run(['sh', str(hook), str(self.tree({'usr/sbin/milan-ctrld': b''}))], capture_output=True)
+        self.assertEqual(clean.returncode, 0, clean.stdout)
+        dirty = subprocess.run(['sh', str(hook), str(self.tree({'usr/share/grafana/x': b''}, top='d'))],
+                               capture_output=True, text=True)
         self.assertEqual(dirty.returncode, 1)
         self.assertIn('usr/share/grafana: names grafana', dirty.stdout)
 
-    @unittest.skipIf(shutil.which('fakeroot') is None, 'no fakeroot here')
-    def test_a_late_overlay_on_the_slot_stops_the_bundle_and_the_card(self):
-        """tools/slot-finish.sh, the step bundle and abcard take after every addition to the slot."""
-        make_tree(self.tmp / 'slot', ['usr/sbin/milan-ctrld', 'boot/Image.gz'])
-        make_tree(self.tmp / 'clean', ['etc/hostname'])
-        make_tree(self.tmp / 'dirty', ['usr/share/grafana/conf/defaults.ini'])
-        finish = ['fakeroot', '--', 'sh', str(ROOT / 'tools/slot-finish.sh'), str(self.tmp / 'slot')]
-        clean = subprocess.run([*finish, str(self.tmp / 'clean')], capture_output=True, text=True)
-        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
-        self.assertTrue((self.tmp / 'slot/etc/hostname').is_file())
-        dirty = subprocess.run([*finish, str(self.tmp / 'dirty')], capture_output=True, text=True)
-        self.assertEqual(dirty.returncode, 1, dirty.stdout + dirty.stderr)
-        self.assertIn('usr/share/grafana: names grafana', dirty.stdout)
+    def test_final_check_keeps_a_clean_file_and_removes_a_dirty_one(self):
+        clean = self.put('clean.raucb.txt', b'x')
+        dirty = self.put('dirty.tar', tar_bytes({'usr/sbin/nginx': b''}))
+        unread = self.put('unread.lz4', b'\x04\x22\x4d\x18' + b'\0' * 64)
+        env = {k: v for k, v in os.environ.items() if k != 'BR_HOST'}
+        self.assertEqual(subprocess.run(['sh', str(FINAL), str(clean)], capture_output=True, env=env).returncode, 0)
+        self.assertTrue(clean.exists())
+        for path in (dirty, unread):
+            with self.subTest(path=path.name):
+                done = subprocess.run(['sh', str(FINAL), str(path)], capture_output=True, env=env)
+                self.assertEqual(done.returncode, 1)
+                self.assertFalse(path.exists())
 
-    def test_bundle_and_abcard_finish_their_slot_after_every_addition(self):
-        source = (ROOT / 'build-tdm8-uac2-pb2.sh').read_text()
-        for action, pack in (('bundle', 'tar -C "$1/slot"'), ('abcard', 'mke2fs -q -t ext4 -L rootfs.A')):
-            with self.subTest(action=action):
-                body = source.split(f'\n{action}() {{', 1)[1].split("fakeroot -- bash -c '", 1)[1].split("\n\t' _", 1)[0]
-                self.assertLess(body.index('ab_slot_tree'), body.index('tools/slot-finish.sh'))
-                self.assertLess(body.index('tools/slot-finish.sh'), body.index(pack))
-                self.assertNotIn('cp -a', body)         # no overlay laid after the check
-
-    def test_every_other_producer_checks_its_slot_before_it_ships(self):
-        for script, after, before in (
-                ('res/sdcard/build-sdcard.py', '"-xzf", args.rootfs_tar', 'layout = json.loads'),
-                ('build-rauc-bundle.sh', 'sudo cp -a "$MODDIR"', 'sudo tar -C "$SLOT" -czf'),
-                ('build-spare-sd.sh', 'sudo tar -C "$MR" -xzf', 'sudo sync; sudo umount "$MR"; rmdir "$MR"'),
-                ('build-spare-sd-ab.sh', 'sudo cp -a "$MODDIR"', 'sudo umount "$MA" "$MBp"')):
-            with self.subTest(script=script):
-                text = (ROOT / script).read_text()
-                check = text.index('tools/check_image_files.py')
-                self.assertLess(text.index(after), check)
-                self.assertLess(check, text.index(before))
+    def test_every_producer_checks_its_output_after_its_last_write(self):
+        pb2 = code('build-tdm8-uac2-pb2.sh')
+        cases = [(code('build-spare-sd.sh'), 'sudo losetup -d "$LOOP"', 'final-check.sh" "$OUT"'),
+                 (code('build-spare-sd-ab.sh'), 'sudo losetup -d "$LOOP"', 'final-check.sh" "$OUT"'),
+                 (code('build-rauc-bundle.sh'), '"$RAUC" bundle', 'final-check.sh" "$OUT"'),
+                 (code('res/sdcard/build-sdcard.py'), 'run(args.genimage', 'final_check(out / args.name'),
+                 (code('Makefile'), 'xz -T8 -2 -k $(IMAGES)/sd/sdcard', 'final-check.sh $(IMAGES)/sd/sdcard')]
+        for action, last in (('bundle', 'rauc bundle'), ('bootbundle', 'rauc bundle'), ('abcard', 'dd if="$w/$part"')):
+            cases.append((pb2.split(f'\n{action}() {{', 1)[1].split('\n}\n', 1)[0], last, 'final-check.sh" "$out"'))
+        for text, write, check in cases:
+            with self.subTest(write=write):
+                self.assertLess(text.index(write), text.index(check))
+                # what follows the check: messages and clean-up only
+                rest = [line.strip() for line in text[text.index(check):].splitlines()[1:]]
+                rest = '\n'.join(line for line in rest if not line.startswith(SAYS))
+                for writer in ('cp ', 'mv ', 'tar ', 'dd ', 'mcopy', 'rauc bundle', 'version.py stamp', 'write_'):
+                    self.assertNotIn(writer, rest, writer)
 
     def test_local_ci_checks_the_defconfigs_directly(self):
         self.assertIn('python3 tools/check_image_files.py config br2-external/configs/*_defconfig',
