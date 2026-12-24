@@ -717,7 +717,7 @@
       "id": 10,
       "type": "stat",
       "title": "In the last hour",
-      "description": "PHC steps: the clock was set, not slewed. A refused step can be taken back, which reads as one less. grandmaster changes: a new grandmaster was chosen.",
+      "description": "PHC steps: the clock was set, not slewed. Only a step that took counts: one the driver refused is never counted. grandmaster changes: a new grandmaster was chosen.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

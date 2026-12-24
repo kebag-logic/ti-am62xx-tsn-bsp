@@ -1,7 +1,7 @@
 {
   "uid": "milan-overview",
   "title": "1. Overview",
-  "description": "Every board at a glance: is it reporting, is it in time, does its audio run, is a reading missing. How to read it: docs/manager/live-numbers.md, \"In Grafana: the Overview\".",
+  "description": "Every board at a glance: is it reporting, is it in time, does its audio run, is a reading missing. How to read it: docs/manager/live-numbers.md, \"In Grafana: the Overview\". Dashboards 5 and 6, USB audio and the control plane, come with the daemons' publications they need.",
   "tags": [
     "milan-board"
   ],

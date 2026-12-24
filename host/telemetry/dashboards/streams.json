@@ -1002,7 +1002,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Presentation time offset",
-      "description": "Each STREAM_OUTPUT's presentation time offset. The orange line is 2 ms: under it, threads mode warns.",
+      "description": "Each STREAM_OUTPUT's presentation time offset. The line is 2 ms: under it, threads mode warns.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

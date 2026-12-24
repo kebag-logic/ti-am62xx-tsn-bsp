@@ -162,7 +162,7 @@ The launcher gives Grafana these folders through `GF_PATHS_PROVISIONING` and `MI
 
 The plugin and alerting files provision nothing. They exist so that Grafana logs no error at each start, which would hide a real one.
 
-The dashboards themselves come with their own change. Until then, the folder "Milan board" is empty.
+The folder "Milan board" holds the six dashboards of [dashboards/README.md](dashboards/README.md), which also gives their rules and their check.
 
 ## The data folder
 
