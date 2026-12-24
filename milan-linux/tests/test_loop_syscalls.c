@@ -428,6 +428,8 @@ static int fixture_setsockopt(int fd, int level, int name, const void *value, so
 	return 0;
 }
 
+static int pkt_peer = -1;               // the packet socket's other end: the packet run's PDUs
+static bool packet;                     // the packet run: no AF_XDP socket, the listener's packet socket batches
 int rxsock_open(struct rxsock_state *s, const char *ifname, int (*filter)(int fd, uint64_t mac), int *ifindex)
 {
 	(void)ifname;
@@ -436,6 +438,7 @@ int rxsock_open(struct rxsock_state *s, const char *ifname, int (*filter)(int fd
 	assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, fd) == 0);
 	*ifindex = 1;
 	atomic_store(&s->result, 1);
+	pkt_peer = fd[1];
 	return fd[0];
 }
 
@@ -444,44 +447,70 @@ struct xsk *xsk_rx_open(const char *ifname, unsigned qid, const char **step)
 	(void)ifname;
 	(void)qid;
 	(void)step;
+	if (packet) {
+		return NULL;
+	}
 	return sock_open();
 }
 
+static atomic_uint since_poll;           // the ring's peeks since the last poll: 2 or more, a rebind's backlog
 void xsk_rx_poll(struct xsk *x)
 {
+	atomic_store(&since_poll, 0);
 	pass();
 	(void)recvfrom(x->fd[0], NULL, 0, MSG_DONTWAIT, NULL, NULL);
 }
 
 // a slot's PDUs: the AAF input's, and every 16th the CRF input's, 2 ms apart on its grid. With `fan` inputs bound to
 // the AAF stream (LOOP_STATS): 3 or 8 of its PDUs a slot, in turn, and one of a stream no input is bound to; and the
-// ring phase made 20 us longer by each release of PDUs. With `late_every`, that slot's AAF PDU is stamped 11 ms in the
-// past, until `late_off`: the playout idle, a PDU late (listener.c)
+// ring phase made 20 us longer by each release of PDUs. With `late_every`, that slot's AAF PDUs are stamped 11 ms in
+// the past, until `late_off`: the playout idle, a PDU late (listener.c); with `late_two` (one input), two of them;
+// with `late_pre_ms`, every slot's before busy mode, `pre_late` of them.
+// With `drain_late` set, the first peek of a rebind's backlog (a second since the poll) gets one AAF PDU so stamped,
+// and with `rebind_one` each pass up to it its slot's PDUs, late: the pass before the rebind has some
 #define AAF_MAC 0x91e0f0000001ull
 #define CRF_MAC 0x91e0f0000002ull
 #define FAN_SPIN_NS 20000
 static uint8_t wire[11][FRAME_BYTES];
 static bool served;
 static unsigned fan, late_every;
-static atomic_bool late_off;
+static bool late_two;
+static unsigned late_pre_ms;            // the late run: ms before busy mode, the passes not timed
+static atomic_uint pre_late;
+static atomic_bool late_off, drain_late;
+static bool rebind_one;                 // input 1 alone bound again 3 times, each with a late PDU in its backlog
+static const int32_t samples[6 * 8];
+static const struct aaf_params aaf_p = {.stream_id = 1, .dst = {0x91, 0xe0, 0xf0, 0, 0, 1}, .src = {2, 0, 0, 0, 0, 1},
+				       .channels = 8, .frames = 6};
+static uint8_t aaf_seq;
 unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsigned max)
 {
 	(void)x;
 	(void)max;
 	static uint64_t slot;
-	served = !served;
+	if (atomic_fetch_add(&since_poll, 1u) >= 1u && atomic_exchange(&drain_late, false)) {
+		lens[0] = aaf_build(wire[0], sizeof wire[0], &aaf_p, aaf_seq++, true, (uint32_t)(gptp_now(&clk) - 11000000),
+				    samples);
+		frames[0] = wire[0];
+		return 1;
+	}
+	bool before_drain = rebind_one && atomic_load(&drain_late);
+	served = !served || before_drain;
 	if (!served) {
 		return 0;
 	}
 	int64_t t = gptp_now(&clk) + 1000000;
-	static const int32_t samples[6 * 8];
-	struct aaf_params p = {.stream_id = 1, .dst = {0x91, 0xe0, 0xf0, 0, 0, 1}, .src = {2, 0, 0, 0, 0, 1}, .channels = 8,
-			       .frames = 6};
+	struct aaf_params p = aaf_p;
 	unsigned n = 0;
-	static uint8_t seq;
-	int64_t t_aaf = late_every != 0u && !atomic_load(&late_off) && slot % late_every == late_every - 1u ? t - 12000000 : t;
-	for (unsigned k = 0; k < (fan == 0u ? 1u : slot % 2u == 0u ? 3u : 8u); ++k) {
-		lens[n] = aaf_build(wire[n], sizeof wire[n], &p, seq++, true, (uint32_t)t_aaf, samples);
+	bool pre = late_pre_ms != 0u && atomic_load(&lp.busy) != LOOP_BUSY_YES;
+	bool late = (late_every != 0u && !atomic_load(&late_off) && (pre || slot % late_every == late_every - 1u)) ||
+		    before_drain;
+	if (late && pre) {
+		atomic_fetch_add(&pre_late, 1u);
+	}
+	int64_t t_aaf = late ? t - 12000000 : t;
+	for (unsigned k = 0; k < (fan != 0u ? slot % 2u == 0u ? 3u : 8u : late && late_two ? 2u : 1u); ++k) {
+		lens[n] = aaf_build(wire[n], sizeof wire[n], &p, aaf_seq++, true, (uint32_t)t_aaf, samples);
 		frames[n] = wire[n];
 		n++;
 	}
@@ -551,8 +580,33 @@ static void bind_both(void)
 	});
 }
 
+// input i bound again, the others as they were
+static void bind_one(unsigned i)
+{
+	DP_WRITE(dp.sinks[i].binds++;);
+}
+
 static void fan_check(void);
 static void late_check(struct listener *ls);
+
+// the packet run: n slots' PDUs, as the ring would have them, into the packet socket 125 us apart
+static bool send_slots(unsigned n)
+{
+	unsigned sent = 0;
+	for (unsigned k = 0; k < n;) {
+		const uint8_t *f[64];
+		size_t len[64];
+		unsigned got = xsk_rx_peek(NULL, f, len, 64);
+		for (unsigned j = 0; j < got; ++j) {
+			sent += send(pkt_peer, f[j], len[j], 0) == (ssize_t)len[j];
+		}
+		if (got != 0u) {
+			k++;
+			nanosleep(&(struct timespec){0, 125000}, NULL);
+		}
+	}
+	return sent > 0u;
+}
 
 static void run_listener(bool woken, unsigned n_inputs)
 {
@@ -586,13 +640,28 @@ static void run_listener(bool woken, unsigned n_inputs)
 	if (woken) {
 		ls.filter->poll_ms = 0;         // before the loop's first pass in busy mode
 	}
-	loop_start();
-	bool ran = passes(2000);
+	bool ran;
+	if (packet) {
+		ran = send_slots(2000);
+	} else {
+		atomic_store(&pre_late, 0);
+		sleep_ms(late_pre_ms);
+		for (unsigned w = 0; late_pre_ms != 0u && atomic_load(&pre_late) < 3u && w < 2000u; ++w) {
+			sleep_ms(1);    // 3 late PDUs or more before busy mode, however slow the start
+		}
+		loop_start();
+		ran = passes(2000);
+	}
 	for (unsigned i = 0; i < rebinds; ++i) {
 		bind_both();
 		sleep_ms(100);
 	}
-	ran = passes(800) && ran;
+	for (unsigned i = 0; rebind_one && i < 3u; ++i) {
+		atomic_store(&drain_late, true);
+		bind_one(1);
+		sleep_ms(100);
+	}
+	ran = (packet || passes(800)) && ran;
 	if (late_every != 0u) {
 		// no more late PDUs, and the report published since (every 50 ms: listener.c REPORT_NS)
 		atomic_store(&late_off, true);
@@ -608,9 +677,15 @@ static void run_listener(bool woken, unsigned n_inputs)
 		CHECK(ran && l[0].frames_rx > 0u && l[inputs - 1u].frames_rx > 0u && c.pdus > 0u, "%u inputs bound to one "
 		      "stream receive it: %u passes, AAF PDUs %llu and %llu", inputs, atomic_load(&polls),
 		      (unsigned long long)l[0].frames_rx, (unsigned long long)l[inputs - 1u].frames_rx);
+	} else if (packet) {
+		CHECK(ran && l[0].frames_rx > 0u, "the packet socket's batches: %llu AAF PDUs",
+		      (unsigned long long)l[0].frames_rx);
 	} else if (late_every != 0u) {
 		CHECK(ran && l[0].frames_rx > 0u, "the listener receives PDUs stamped in the past: %u passes, %llu AAF PDUs",
 		      atomic_load(&polls), (unsigned long long)l[0].frames_rx);
+		// passes, with their late PDUs kept, since busy mode, and after the last of them
+		CHECK(kernel == 0u && code == 0u, "keeping the late PDUs' passes: %u system calls but recvfrom (the last %d), "
+		      "%u counted in the code", kernel, atomic_load(&kernel_last), code);
 	} else if (!woken) {
 		CHECK(ran && l[0].frames_rx > 0u && c.pdus > 0u, "the listener receives in busy mode: %u passes, AAF and CRF PDUs "
 		      "since the last binding %llu and %llu", atomic_load(&polls), (unsigned long long)l[0].frames_rx,
@@ -629,9 +704,10 @@ static void run_listener(bool woken, unsigned n_inputs)
 	listener_stop(&ls);
 	if (fan != 0u) {
 		fan_check();
-	} else if (late_every != 0u) {
+	}
+	if (late_every != 0u || rebind_one) {
 		late_check(&ls);
-	} else {
+	} else if (fan == 0u) {
 		stats_check();
 	}
 	crf_rx_stop(&crf);
@@ -685,9 +761,13 @@ static void fan_check(void)
 #endif
 }
 
-// With the stats, one AAF PDU a slot, every 32nd stamped in the past, bound once (the report's counts are since
-// the binding; #179: the late PDUs' passes): each late PDU counted LATE_TIMESTAMP and in what its pass did, and
-// every pass with one kept in the stats' ring whatever its time, the others only if slow
+// With the stats, AAF PDUs stamped in the past (#179: the late PDUs' passes), the inputs bound once (the report's
+// counts are since the binding): each input's late PDUs, as its report counts them, are those of the records and
+// of the records dropped, exactly; every record has some, but a slow pass's; a kept pass is not slow, a slow pass not
+// kept; the pass-wide count is the PDUs, each once whatever the inputs it was late for. By the run: late PDUs before
+// busy mode in untimed records; two in a pass counted 2; one for every input of a fan-out; one in each rebind's
+// backlog, for the input not bound again, in a rebind record, the passes before it with theirs; the packet socket's
+// batches' in untimed records
 static void late_check(struct listener *ls)
 {
 #if LOOP_STATS
@@ -695,21 +775,75 @@ static void late_check(struct listener *ls)
 	memset(l, 0, sizeof l);
 	listener_report(ls, l);
 	struct prof_stats *st = prof_stats_of(&lp.prof);
+	const struct prof_bank *b = &st->bank[st->cur];
 	struct prof_did_rec d;
-	uint64_t late = 0, with = 0, kept = 0, kept_without = 0, slow_with = 0;
-	while (prof_take_did(st, &d)) {
-		late += d.did[DID_LATE];
-		with += d.did[DID_LATE] != 0u;
-		kept += (d.r.have & 8u) != 0u;
-		kept_without += (d.r.have & 8u) != 0u && d.did[DID_LATE] == 0u;
-		slow_with += (d.r.have & 8u) == 0u && d.did[DID_LATE] != 0u;
+	uint32_t n;
+	uint64_t in_recs[PROF_IN] = {0}, kinds[PROF_RECS] = {0}, bad = 0, two = 0, fanned = 0, late_recs = 0, rebind_ok = 0;
+	for (unsigned ring = PROF_RING_SLOW; ring <= PROF_RING_KEPT; ++ring) {
+		while (prof_take_did(st, ring, &d, &n)) {
+			uint64_t sum = 0;
+			bool same = true;
+			for (unsigned i = 0; i < PROF_IN; ++i) {
+				in_recs[i] += d.key_in[i];
+				sum += d.key_in[i];
+				same = same && (i >= inputs || d.key_in[i] == d.key_in[0]);
+			}
+			kinds[d.kind < PROF_RECS ? d.kind : 0]++;
+			bool kept = (d.r.have & PROF_HAVE_KEPT) != 0u, timed = d.kind == PROF_REC_SLOW || d.kind == PROF_REC_KEPT;
+			bad += d.kind >= PROF_RECS || (ring == PROF_RING_SLOW) != (d.kind == PROF_REC_SLOW) ||
+			       kept != (d.kind == PROF_REC_KEPT) || (d.kind != PROF_REC_SLOW && sum == 0u) ||
+			       (d.did[DID_LATE] == 0u) != (sum == 0u) || d.did[DID_LATE] > sum ||
+			       (timed && d.did[DID_LATE] > d.did[DID_PDUS]);
+			two += d.did[DID_LATE] == 2u && d.key_in[0] == 2u;
+			late_recs += sum != 0u;
+			fanned += sum != 0u && same && d.key_in[0] == d.did[DID_LATE];
+			rebind_ok += d.kind == PROF_REC_REBIND && d.key_in[0] == 1u && d.key_in[1] == 0u && d.did[DID_LATE] == 1u;
+		}
+	}
+	uint64_t recs = 0, dropped = 0, with = 0;
+	for (unsigned k = 0; k < PROF_RECS; ++k) {
+		recs += b->recs[k];
+		dropped += b->dropped[k];
+		with += kinds[k];
+	}
+	bool exact = recs == with && dropped == 0u;
+	for (unsigned i = 0; i < PROF_IN; ++i) {
+		uint64_t rep = i < inputs ? l[i].late_timestamp : 0u;
+		exact = exact && b->key_said[i] == rep && b->key_recorded[i] == in_recs[i] && b->key_dropped[i] == 0u &&
+			b->key_said[i] == b->key_recorded[i] + b->key_dropped[i];
 	}
 	CHECK(st->keep_key == DID_LATE && strcmp(st->did_names[DID_LATE], "late") == 0 && l[0].late_timestamp > 0u &&
-	      late == l[0].late_timestamp && with == late && kept > 0u && kept + slow_with == with && kept_without == 0u &&
-	      atomic_load(&lp.prof.drops) == 0u, "PDUs stamped 11 ms past: %llu late, %llu in the ring's passes, %llu of "
-	      "them kept, %llu slow; %llu kept without one; %llu dropped", (unsigned long long)l[0].late_timestamp,
-	      (unsigned long long)late, (unsigned long long)kept, (unsigned long long)slow_with,
-	      (unsigned long long)kept_without, (unsigned long long)atomic_load(&lp.prof.drops));
+	      exact && bad == 0u, "%u input%s, late PDUs: %llu in the report (input 0), %llu in records, %llu dropped; "
+	      "records %llu slow, %llu kept, %llu rebind, %llu untimed; %llu not as their kind", inputs,
+	      inputs > 1u ? "s" : "", (unsigned long long)l[0].late_timestamp, (unsigned long long)in_recs[0],
+	      (unsigned long long)b->key_dropped[0],
+	      (unsigned long long)kinds[PROF_REC_SLOW], (unsigned long long)kinds[PROF_REC_KEPT],
+	      (unsigned long long)kinds[PROF_REC_REBIND], (unsigned long long)kinds[PROF_REC_UNTIMED],
+	      (unsigned long long)bad);
+	if (late_pre_ms != 0u) {
+		CHECK(kinds[PROF_REC_UNTIMED] > 0u && kinds[PROF_REC_KEPT] > 0u, "late PDUs before busy mode, %u ms: %llu "
+		      "untimed records; %llu kept passes after", late_pre_ms, (unsigned long long)kinds[PROF_REC_UNTIMED],
+		      (unsigned long long)kinds[PROF_REC_KEPT]);
+	}
+	if (late_two) {
+		CHECK(two > 0u, "two late PDUs in a pass: late 2, by input 2, in %llu records", (unsigned long long)two);
+	}
+	if (fan != 0u && late_every != 0u) {
+		CHECK(fanned == late_recs && fanned > 0u, "%u inputs on one stream: each late PDU once in the pass, once for "
+		      "each input, in %llu of the %llu records with any", inputs, (unsigned long long)fanned,
+		      (unsigned long long)late_recs);
+	}
+	if (packet) {
+		CHECK(kinds[PROF_REC_UNTIMED] > 0u && kinds[PROF_REC_UNTIMED] == late_recs &&
+		      kinds[PROF_REC_UNTIMED] == kinds[0] + kinds[1] + kinds[2] + kinds[3],
+		      "the packet socket's batches: every record untimed, %llu, each with its late PDUs",
+		      (unsigned long long)kinds[PROF_REC_UNTIMED]);
+	}
+	if (rebind_one) {
+		CHECK(rebind_ok == 3u && kinds[PROF_REC_REBIND] == 3u, "input 1 bound again 3 times, a late PDU in each "
+		      "backlog: %llu rebind records with input 0's, of %llu", (unsigned long long)rebind_ok,
+		      (unsigned long long)kinds[PROF_REC_REBIND]);
+	}
 #else
 	(void)ls;
 #endif
@@ -723,10 +857,21 @@ int main(void)
 	run_listener(true, 1);
 #if LOOP_STATS
 	run_listener(false, 4);
-	late_every = 32;
 	rebinds = 0;
+	late_every = 32;
+	late_two = true;
+	late_pre_ms = 20;
 	run_listener(false, 1);
+	late_two = false;
+	late_pre_ms = 0;
+	run_listener(false, 4);
+	packet = true;
+	run_listener(false, 1);
+	packet = false;
 	late_every = 0;
+	rebind_one = true;
+	run_listener(false, 2);
+	rebind_one = false;
 	rebinds = 5;
 #endif
 	printf("test_loop_syscalls listener: %s\n", failures ? "FAIL" : "OK");
