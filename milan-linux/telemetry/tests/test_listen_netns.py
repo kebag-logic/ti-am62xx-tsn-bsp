@@ -126,8 +126,10 @@ def main():
         sys.exit("test_listen_netns: run it under unshare -rn")
     ip("link", "set", "lo", "up")
     keeper = subprocess.Popen(["unshare", "-n", "sleep", "120"])     # holds the host's namespace
-    time.sleep(0.2)
-    try:
+    try:                                                # whatever fails from here, the keeper goes too
+        ours = os.readlink("/proc/self/ns/net")
+        wait_for(lambda: os.readlink(f"/proc/{keeper.pid}/ns/net") != ours, 5,
+                 "the keeper in a namespace of its own")
         add_usb(keeper.pid)
         add_eth(keeper.pid)
         with tempfile.TemporaryDirectory(prefix="tm-netns-") as tmp:

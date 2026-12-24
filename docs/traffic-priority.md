@@ -77,14 +77,18 @@ CPU service priorities:
 - The media application uses 70/69.
 - The USB device controller's interrupt threads use 68 and 67 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
   - They are outside the traffic classes above. The threaded half completes every USB request at one priority: the audio IN refill, the audio OUT, and NCM's best-effort transfers.
-  - The gadget's network transmit takes the controller's lock from CPU 0. Priority inheritance lends that holder the waiting thread's priority until it releases the lock.
-  - The threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
+  - usb0's bulk requests take the controller's lock when they are queued. `u_ether/1`, a kernel thread at SCHED_FIFO 1 on CPU 1, queues them for NCM and RNDIS (`TDM8_NCM_SUBMIT_CPU`).
+  - When an interrupt thread waits for that lock, priority inheritance lends the holder the waiter's priority until it releases the lock. On CPU 1 the holder then runs at once.
+  - SCHED_FIFO 1 is enough because nothing else on CPU 1 runs between 2 and 66.
+  - Real-time work there in that range holds every usb0 request back for as long as it runs, relayed ATDECC and ssh included. usb0 stalls; the audio does not.
+  - With `TDM8_NCM_SUBMIT_CPU=-1`, and for ECM, the requests are queued on CPU 0 instead, as in 4.0.4.
+  - There the threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
   - That is above `flexptpd` (60, gPTP's daemon), MRP's threads and gPTP's NAPI threads (64, 66), and under class A (68).
-  - So best-effort work on CPU 0 can run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
+  - So best-effort work on CPU 0 can then run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
   - At 62 and 61, as 4.0.3 ships them, a real-time task at 65 on CPU 1 held the threads off on the board.
   - In bursts of 0.3 ms and longer, IN packets then went out empty.
   - The lock is released around each completion callback and taken again to queue the next request.
-  - How long a CPU 0 holder keeps it is not measured, and no bound is claimed.
+  - How long a holder keeps it is not measured, and no bound is claimed.
   - NCM sends at most one transfer each way at a time, within 50 Mbit/s each way.
   - That limits the transfers per second, not the CPU time or the lock wait.
 - `avb-irq.sh usbprio` accepts a threaded half at most the primary, and a primary below the playout.
@@ -109,7 +113,7 @@ CPU service priorities:
 | CPU | Work | Idle |
 |---|---|---|
 | 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, usb0's receive | waits (WFI) |
-| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt | polls |
+| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt, `u_ether/1` | polls |
 | 2 | the listener loop, with the CRF input | polls |
 | 3 | the talker loop, with the CRF output | polls |
 
@@ -136,6 +140,7 @@ How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 - It checks the layout first: the queue counts, each role's queue, and the order above (`AVB_NAPI_RX_QUEUES`, `AVB_NAPI_TX_QUEUES` and the role variables).
 - `avb.env` gives the strict layout: eight RX flows, four TX channels, and class A, gPTP, MRP and ATDECC on TX channels 3, 2, 1 and 0.
 - The order holds over RX and TX together, with the usb0 relay (`AVB_RELAY_PRIO`) between ATDECC and interactive.
+- The relay's requests then reach the controller through `u_ether/1` on CPU 1, at SCHED_FIFO 1.
 - When the layout fails or a thread cannot be named, it changes no thread.
 - Each thread is read back once placed.
 - When the kernel refuses a thread its place, or the thread reads back elsewhere, napi puts back every thread it changed and reads each one back.

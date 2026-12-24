@@ -110,8 +110,8 @@ done
 [ -n "$GADGET_IN_NS" ] || GADGET_IN_NS=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] &&
 	. "$AVB_GADGET_ENV" && in_ns "${TDM8_REQ_NUMBER:-}" "${TDM8_HS_BINT:-}"; } 2> /dev/null | tail -n 1)
 # milan-mediad -R: AVB_USB_IN_FLIGHT_NS, or the gadget's own when it is empty
-# (8 x 125 us without a profile, as uac2-milan.env ships)
-INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-1000000}}
+# (4 x 125 us without a profile, as uac2-milan.env ships)
+INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-500000}}
 SRP=${AVB_SRP_DOMAIN:-msrp}
 VERSION_FILE=${AVB_VERSION_FILE:-/etc/bsp-version}
 SERIAL=${TDM8_SERIAL:-}
