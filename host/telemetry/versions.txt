@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# What "milan-telemetry setup" downloads, from each project's own release
+# server, and the sha256 each archive must have. We never ship either
+# program: Grafana OSS is AGPL-3.0, Prometheus Apache-2.0.
+#
+# Prometheus 3.13 is its long-term support line; Grafana 13.4 its newest.
+# The hashes are the projects' published ones (Prometheus's sha256sums.txt,
+# grafana.com's package list), checked against the downloaded archives.
+# Windows comes with its adapter search.
+#
+# name       version os     arch  url sha256
+prometheus 3.13.7 linux amd64 https://github.com/prometheus/prometheus/releases/download/v3.13.7/prometheus-3.13.7.linux-amd64.tar.gz 69b8fa6c5edd912da5f5ad1d8a89520c325cd859a0838b30bf98621e593dac89
+prometheus 3.13.7 linux arm64 https://github.com/prometheus/prometheus/releases/download/v3.13.7/prometheus-3.13.7.linux-arm64.tar.gz ae7a89897e666e98ccf7ebd92fad605a62d49123529d18ac1106fcdc326bbe92
+prometheus 3.13.7 darwin amd64 https://github.com/prometheus/prometheus/releases/download/v3.13.7/prometheus-3.13.7.darwin-amd64.tar.gz 0283b1f2dd714c576eedd07fb2aa00f78bfa9aa4978660a04612d6bddf5924b6
+prometheus 3.13.7 darwin arm64 https://github.com/prometheus/prometheus/releases/download/v3.13.7/prometheus-3.13.7.darwin-arm64.tar.gz 733f8142149191836043aad5b4c8a20f12f912b1d101cf9fe108c87b5843ef26
+grafana 13.4.1 linux amd64 https://dl.grafana.com/grafana/release/13.4.1/grafana_13.4.1_50820429376_linux_amd64.tar.gz b5b19a018c5cd20bb94b6fdbe248a1572a04a51b060e9cf4ee16275ccc8f32ba
+grafana 13.4.1 linux arm64 https://dl.grafana.com/grafana/release/13.4.1/grafana_13.4.1_50820429376_linux_arm64.tar.gz 74eeb121a4b5a69802a7d497c0e931d3ba2bc79aa01f91f57863c2d500946e16
+grafana 13.4.1 darwin amd64 https://dl.grafana.com/grafana/release/13.4.1/grafana_13.4.1_50820429376_darwin_amd64.tar.gz 1a15fa335e506537ee0a88bafc38accedc84939705bbb7a04b713dd06980ea0a
+grafana 13.4.1 darwin arm64 https://dl.grafana.com/grafana/release/13.4.1/grafana_13.4.1_50820429376_darwin_arm64.tar.gz 7aeb4f697196144776e235a91f0dfd9d77ee5573c2f63e6af508d563a29203a1

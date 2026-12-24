@@ -84,7 +84,7 @@ static struct milan_media_playout exercise(unsigned latency, bool measured)
 			    .ring_frames = 8192};
 	p.ring = calloc(p.ring_frames * 2u, sizeof(int32_t));
 	current = &p;
-	atomic_store(&p.want, 1);
+	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
 	measured_n = atomic_load(&p.latency_n);

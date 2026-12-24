@@ -1,0 +1,846 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+"""The exporter as a client meets it: the daemon on the loopback device, reading fixture blocks and a fixture tree.
+
+Usage: python3 tests/test_exporter.py BUILD_DIR      (make check runs it)
+
+BUILD_DIR holds milan-telemetryd-test (the daemon under the address and UB sanitizers) and fixture-blocks. Each test
+starts its own daemon on 127.0.0.1 of "lo", bound as on the board (one address, SO_BINDTODEVICE), and checks what
+design 3.1 promises a client: a whole page or a clean refusal, the connection table and its deadlines, the limiter,
+the token, stale sources left out, and no identity on the page by default.
+"""
+
+import collections
+import os
+import re
+import resource
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import promtext  # noqa: E402
+
+BUILD = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "build").resolve()
+DAEMON = BUILD / "milan-telemetryd-test"
+SHORT = BUILD / "milan-telemetryd-short"         # the same, with short sends (tests/short_send.c)
+BLOCKS = BUILD / "fixture-blocks"
+PREFIX = f"/tmtest{os.getpid()}-"
+LAST_LINE = "milan_exporter_snapshot_age_seconds"
+SANITIZER = re.compile(r"AddressSanitizer|LeakSanitizer|runtime error:")
+
+
+def crc16(data):
+    """CRC-16/CCITT-FALSE, as tm_token.c: the token of an identity."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def token_of(identity):
+    return f"{crc16(struct.pack('>Q', identity)):04x}"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def blocks(mode):
+    subprocess.run([str(BLOCKS), PREFIX, mode], check=True)
+
+
+class Daemon:
+    """One milan-telemetryd on 127.0.0.1 of lo, on a port of its own."""
+
+    def __init__(self, root, *extra, address="127.0.0.1", binary=DAEMON, env=None, files=None):
+        self.port = free_port()
+        args = [str(binary), "-i", "lo", "-L", "-a", address, "-p", str(self.port), "-r", str(root),
+                "-s", PREFIX, *extra]
+        limit = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))) if files else None
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     env={**os.environ, **(env or {})}, preexec_fn=limit)
+
+    def cpu_seconds(self):
+        """The daemon's user and system time so far."""
+        fields = Path(f"/proc/{self.proc.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    def wait_listening(self, seconds=5.0):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        raise AssertionError("the daemon never listened")
+
+    def stop(self):
+        """SIGTERM; the exit status and the sanitizers' verdict."""
+        self.proc.send_signal(signal.SIGTERM)
+        out, err = self.proc.communicate(timeout=10)
+        return self.proc.returncode, err
+
+
+def request(port, text, timeout=5.0):
+    """Send text, read to the end: (status, headers, body), the body as received.
+
+    A refusal's connection may end in a reset once its answer is in (a ninth connection's request reaches a closed
+    socket); what came before the reset is the answer.
+    """
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+        s.sendall(text.encode())
+        data = b""
+        try:
+            while chunk := s.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            if not data:
+                raise
+    head, _, body = data.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    status = int(lines[0].split()[1])
+    headers = dict(line.split(": ", 1) for line in lines[1:])
+    return status, headers, body.decode()
+
+
+def raw(port, text, timeout=5.0):
+    """Send text, read to the end: every byte the daemon sent, a reset after them included."""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+        s.sendall(text.encode())
+        data = b""
+        try:
+            while chunk := s.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            pass
+    return data
+
+
+def read_to_end(s):
+    """Every byte until the daemon closes, a reset after them included."""
+    data = b""
+    try:
+        while chunk := s.recv(65536):
+            data += chunk
+    except ConnectionResetError:
+        pass
+    return data
+
+
+def silent_end(s):
+    """How a connection that never asks ends: "closed" with nothing said, or a "503" for a full table."""
+    data = read_to_end(s)
+    if data == b"":
+        return "closed"
+    return "503" if data.startswith(b"HTTP/1.0 503") else repr(data[:40])
+
+
+def abandon(port):
+    """A request, and the client gone at once: what a timed-out scraper leaves behind."""
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+    s.close()
+
+
+def get(port, path="/metrics", extra=""):
+    return request(port, f"GET {path} HTTP/1.1\r\nHost: board\r\n{extra}\r\n")
+
+
+def sample(page, name, **labels):
+    return promtext.parse(page)[(name, tuple(sorted(labels.items())))]
+
+
+class ExporterTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="tm-test-"))
+        cls.root = cls.tmp / "root"
+        subprocess.run(["sh", str(HERE / "make-fixture-root.sh"), str(cls.root)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        blocks("clean")
+        shutil.rmtree(cls.tmp)
+
+    def setUp(self):
+        blocks("fresh")
+        self.daemons = []
+
+    def tearDown(self):
+        for d in self.daemons:
+            if d.proc.poll() is None:
+                rc, err = d.stop()
+                self.assertEqual(rc, 0, err)
+            else:
+                err = d.proc.communicate()[1]       # one that exited by itself: its verdict is the test's
+            self.assertIsNone(SANITIZER.search(err), err)
+
+    def assert_whole_refusal(self, data, code):
+        """Headers ending in the empty line, Content-Length 0, Connection close, and no body."""
+        head, sep, body = data.partition(b"\r\n\r\n")
+        self.assertEqual((sep, body), (b"\r\n\r\n", b""), data)
+        lines = head.decode().split("\r\n")
+        self.assertEqual(lines[0].split()[:2], ["HTTP/1.0", str(code)], data)
+        headers = dict(line.split(": ", 1) for line in lines[1:])
+        self.assertEqual((headers["Content-Length"], headers["Connection"]), ("0", "close"), data)
+
+    def start(self, *extra, **kw):
+        d = Daemon(self.root, *extra, **kw)
+        self.daemons.append(d)
+        d.wait_listening()
+        return d
+
+    def page(self, *extra):
+        """One page printed with -P: the collectors without the server."""
+        run = subprocess.run([str(DAEMON), "-P", "-r", str(self.root), "-s", PREFIX, *extra],
+                             capture_output=True, text=True, check=True)
+        self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
+        self.assertEqual(promtext.check(run.stdout), [])
+        return run.stdout
+
+    # ---- the page --------------------------------------------------------------------
+
+    def test_whole_page(self):
+        d = self.start()
+        status, headers, body = get(d.port)
+        self.assertEqual(status, 200)
+        self.assertEqual(int(headers["Content-Length"]), len(body.encode()))
+        self.assertEqual(headers["Connection"], "close")
+        self.assertTrue(headers["Content-Type"].startswith("text/plain; version=0.0.4"))
+        self.assertEqual(promtext.check(body), [])
+        self.assertTrue(body.splitlines()[-1].startswith(LAST_LINE + " "), "the page must end with its age")
+        for source in ("gptp", "media", "datapath", "system", "net"):
+            self.assertEqual(sample(body, "milan_exporter_source_up", source=source), 1, source)
+
+    def test_system_values(self):
+        p = self.page()
+        self.assertEqual(sample(p, "board_cpu_seconds_total", cpu="0", mode="user"), 10.0)
+        self.assertEqual(sample(p, "board_cpu_seconds_total", cpu="3", mode="steal"), 0.73)
+        self.assertEqual(sample(p, "board_boot_time_seconds"), 1700000000)
+        self.assertEqual(sample(p, "board_memory_bytes", kind="available"), 300000 * 1024)
+        self.assertEqual(sample(p, "board_memory_bytes", kind="cached"), 50000 * 1024)    # not SwapCached
+        self.assertEqual(sample(p, "board_memory_bytes", kind="huge_free"), 3 * 2048 * 1024)
+        self.assertEqual(sample(p, "board_temperature_celsius", zone="0", type="main0_thermal"), 45.123)
+        self.assertEqual(sample(p, "board_irq_total", **{"class": "usb", "cpu": "3"}), 41)  # dwc3 + xhci
+        self.assertEqual(sample(p, "board_irq_total", **{"class": "mmc", "cpu": "0"}), 14)  # mmc0 + mmc1
+        self.assertEqual(sample(p, "board_disk_written_bytes_total", device="mmcblk1"), 777 * 512)
+        self.assertEqual(sample(p, "board_boot_stage_seconds", stage="S95avb"), 2.25)
+        self.assertNotIn('stage="S99bootgood"', p)      # begun, not ended
+        self.assertEqual(sample(p, "board_usb_net_cap_bits_per_second"), 50e6)
+        self.assertEqual(sample(p, "board_net_carrier_changes_total", dev="eth0", direction="down"), 4)
+        # the model, never "board": that label is the USB host's alias for the board
+        self.assertEqual(sample(p, "milan_exporter_build_info", version="test", model="pocketbeagle2"), 1)
+        self.assertIn('model="pocketbeagle2"', re.search(r"^board_build_info\{.*$", p, re.M).group(0))
+        self.assertNotIn('board="', p)
+
+    def variant_page(self, **files):
+        """One page from a copy of the fixture tree with these files replaced (name: text, '/' as '__')."""
+        root = self.tmp / "variant"
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.copytree(self.root, root, symlinks=True)
+        for name, text in files.items():
+            (root / name.replace("__", "/")).write_text(text)
+        run = subprocess.run([str(DAEMON), "-P", "-r", str(root), "-s", PREFIX],
+                             capture_output=True, text=True, check=True)
+        self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
+        self.assertEqual(promtext.check(run.stdout), [])
+        return run.stdout
+
+    def test_cpu_total_line_is_no_cpu(self):
+        """A total line whose first field is a small number must not read as that CPU's row."""
+        stat = (self.root / "proc/stat").read_text().replace("cpu  4006 ", "cpu  2 ")
+        p = self.variant_page(proc__stat=stat)
+        self.assertEqual(sample(p, "board_cpu_seconds_total", cpu="2", mode="user"), 10.02)
+        cpus = set(re.findall(r'^board_cpu_seconds_total\{cpu="(\d+)"', p, re.M))
+        self.assertEqual(cpus, {"0", "1", "2", "3"})
+
+    def test_file_over_its_buffer_is_counted(self):
+        rows = "".join(f"{n:4}: {'0 ' * 4} GICv3 {n} Level  dev{n}\n" for n in range(1000))    # about 40 kB
+        p = self.variant_page(proc__interrupts="           CPU0       CPU1       CPU2       CPU3\n" + rows)
+        self.assertNotIn("board_irq_total", p)
+        self.assertEqual(sample(p, "milan_exporter_read_overflows_total"), 1)
+        self.assertEqual(sample(self.page(), "milan_exporter_read_overflows_total"), 0)
+
+    def test_daemon_threads(self):
+        p = self.page()
+        self.assertEqual(sample(p, "board_thread_cpu_seconds_total", process="milan-mediad", thread="milan-rx"), 0.88)
+        self.assertEqual(sample(p, "board_thread_cpu_seconds_total", process="milan-mediad", thread="milan-rx-2"),
+                         0.99)
+        self.assertIn('thread="bad_name__"', p)          # the quote and backslash never reach the page
+        self.assertNotIn("sshd", p)
+        self.assertEqual(sample(p, "board_loop_preemptions_total", loop="listener"), 22)
+        self.assertEqual(sample(p, "board_process_resident_bytes", process="flexptpd"), 300 * os.sysconf("SC_PAGE_SIZE"))
+
+    def test_milan_counters(self):
+        p = self.page()
+        self.assertEqual(sample(p, "milan_stream_input_counter_total", index="1", counter="FRAMES_RX"), 111)
+        # STREAM_INPUT 2's counters belong to its previous binding: zero, as GET_COUNTERS reads them
+        for counter in ("MEDIA_LOCKED", "FRAMES_RX", "LATE_TIMESTAMP"):
+            self.assertEqual(sample(p, "milan_stream_input_counter_total", index="2", counter=counter), 0)
+        self.assertEqual(sample(p, "milan_stream_input_counter_total", index="4", counter="FRAMES_RX"), 1011)
+        self.assertNotIn('counter="6"', p)               # unused quadlets are never shown
+        self.assertEqual(sample(p, "milan_stream_output_counter_total", index="4", counter="FRAMES_TX"), 2004)
+        self.assertEqual(sample(p, "milan_stream_input_binds_total", index="2"), 4)
+        self.assertEqual(sample(p, "milan_stream_output_pto_seconds", index="4"), 0.0025)
+        self.assertEqual(sample(p, "milan_usb_rate_ratio", path="playout", index="0"), 1.00002)
+        self.assertEqual(sample(p, "milan_gptp_offset_seconds"), -12e-9)
+        self.assertEqual(sample(p, "milan_gptp_phc_steps_total"), 2)
+
+    # ---- privacy (design 7.3) ---------------------------------------------------------
+
+    def test_tokens_not_identities(self):
+        p = self.page()
+        self.assertEqual(sample(p, "milan_gptp_gm_info", gm=token_of(0x0200000000000002)), 1)
+        self.assertEqual(sample(p, "milan_stream_input_talker_info", index="0",
+                                talker=token_of(0x0200000000000400)), 1)
+        for identity in ("0200000000000002", "0200000000000001", "0200000000000400", "020000000001"):
+            self.assertNotIn(identity, p)
+
+    def test_identity_mode(self):
+        p = self.page("-I")
+        self.assertEqual(sample(p, "milan_gptp_gm_info", gm="0200000000000002"), 1)
+        self.assertEqual(sample(p, "milan_stream_input_talker_info", index="0", talker="0200000000000400"), 1)
+
+    # ---- stale and absent sources (design 3.6) ---------------------------------------
+
+    def test_stale_media_left_out(self):
+        blocks("stale-media")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 0)
+        self.assertGreater(sample(p, "milan_exporter_source_age_seconds", source="media"), 2)
+        for family in ("milan_talker_", "milan_listener_", "milan_stream_input_counter_total", "milan_gptp_phc_rate"):
+            self.assertNotIn(family, p)
+        self.assertIn("milan_stream_input_bound", p)    # the datapath block is still current
+        self.assertIn("milan_gptp_locked", p)
+
+    def test_busy_media_retried_then_down(self):
+        blocks("busy-media")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 0)
+        self.assertEqual(sample(p, "milan_exporter_read_retries_total", source="media"), 3)
+
+    def test_absent_media(self):
+        blocks("no-media")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 0)
+        self.assertEqual(sample(p, "milan_exporter_read_retries_total", source="media"), 0)  # absent: no retry
+
+    # ---- refusals and the table (design 3.1) -----------------------------------------
+
+    def test_refusals_have_no_body(self):
+        d = self.start()
+        cases = [("POST /metrics HTTP/1.1\r\n\r\n", 405), ("GET /other HTTP/1.1\r\n\r\n", 404),
+                 ("nonsense\r\n\r\n", 400)]
+        for text, code in cases:
+            status, headers, body = request(d.port, text)
+            self.assertEqual((status, body, headers["Content-Length"]), (code, "", "0"), text)
+        status, headers, _ = request(d.port, "PUT /metrics HTTP/1.1\r\n\r\n")
+        self.assertEqual(headers.get("Allow"), "GET")
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="method"), 2)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="not_found"), 1)
+
+    def test_cached_page_states_its_age(self):
+        d = self.start()
+        _, _, first = get(d.port)
+        time.sleep(0.3)
+        _, _, second = get(d.port)
+        strip = lambda page: page.split("# TYPE milan_exporter_scrapes_total")[0]  # noqa: E731
+        self.assertEqual(strip(first), strip(second), "within a second the same body is served")
+        self.assertGreaterEqual(sample(second, LAST_LINE), 0.3)
+        self.assertEqual(sample(second, "milan_exporter_scrapes_total"), 2)
+
+    def test_limiter_refuses_with_429(self):
+        d = self.start("-F", "100000")                  # a build's CPU time x 100000: seconds of wait
+        self.assertEqual(get(d.port)[0], 200)
+        time.sleep(1.1)
+        status, headers, body = get(d.port)
+        self.assertEqual((status, body, headers["Content-Length"]), (429, "", "0"))
+
+    def test_ninth_connection_gets_503(self):
+        d = self.start()
+        time.sleep(0.2)                                 # the start probe's slot is free again
+        silent = [socket.create_connection(("127.0.0.1", d.port)) for _ in range(8)]
+        time.sleep(0.2)
+        status, _, body = get(d.port)
+        self.assertEqual((status, body), (503, ""))
+        for s in silent:
+            s.close()
+        time.sleep(0.2)
+        self.assertEqual(get(d.port)[0], 200)
+
+    def test_silent_client_closed_after_2_s(self):
+        d = self.start()
+        with socket.create_connection(("127.0.0.1", d.port), timeout=5) as s:
+            t0 = time.monotonic()
+            self.assertEqual(s.recv(100), b"")
+            self.assertGreater(time.monotonic() - t0, 1.5)
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_request_over_1k_closed(self):
+        d = self.start()
+        status, _, _ = request(d.port, "GET /metrics HTTP/1.1\r\nX: " + "a" * 1100 + "\r\n\r\n")
+        self.assertEqual(status, 400)
+
+    def test_slow_reader_reset_and_others_served(self):
+        d = self.start()
+        slow = socket.socket()
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        slow.connect(("127.0.0.1", d.port))
+        slow.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        t0 = time.monotonic()
+        # a second client waits behind the slow one and still gets a whole page in time
+        status, headers, body = get(d.port)
+        self.assertEqual(status, 200)
+        self.assertEqual(int(headers["Content-Length"]), len(body.encode()))
+        self.assertLess(time.monotonic() - t0, 4.0)
+        data = b""
+        try:
+            while chunk := slow.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            pass
+        slow.close()
+        head, _, got = data.partition(b"\r\n\r\n")
+        length = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        self.assertLess(len(got), length, "a cut answer must look cut")
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 1)
+
+    def test_wrong_writers_and_dead_reports(self):
+        """A block whose writer is not its daemon, or whose report is off, late or ahead, is down."""
+        for mode, source in (("media-wrong-writer", "media"), ("dp-wrong-writer", "datapath"),
+                             ("diag-off", "media"), ("future-media", "media"), ("far-future-media", "media"),
+                             ("media-old-version", "media"), ("media-short", "media")):
+            blocks(mode)
+            p = self.page()
+            self.assertEqual(sample(p, "milan_exporter_source_up", source=source), 0, mode)
+            other = "datapath" if source == "media" else "media"
+            self.assertEqual(sample(p, "milan_exporter_source_up", source=other), 1, mode)
+            if source == "media":
+                self.assertNotIn("milan_talker_", p, mode)
+                self.assertNotIn('source_age_seconds{source="media"} -', p, mode)
+                if "future" in mode:
+                    self.assertNotIn('source_age_seconds{source="media"}', p, mode)     # no age from it at all
+            else:
+                self.assertNotIn("milan_stream_input_bound", p, mode)
+        blocks("diag-off")
+        self.assertNotIn('source_age_seconds{source="media"}', self.page())
+
+    def test_counters_shown_only_when_valid(self):
+        blocks("partial-valid")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_stream_input_counter_total", index="0", counter="FRAMES_RX"), 11)
+        self.assertNotIn('milan_stream_input_counter_total{index="1",counter="FRAMES_RX"}', p)
+        self.assertEqual(sample(p, "milan_stream_input_counter_total", index="1", counter="MEDIA_LOCKED"), 100)
+        self.assertNotIn('milan_stream_output_counter_total{index="0",counter="FRAMES_TX"}', p)
+        self.assertEqual(sample(p, "milan_stream_output_counter_total", index="1", counter="FRAMES_TX"), 14)
+
+    def test_gptp_stale_without_movement(self):
+        d = self.start("-G", "500")                     # stale after 0.5 s instead of 15 s
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="gptp"), 1)
+        time.sleep(1.1)                                 # past the limiter's second: a new build
+        _, _, p = get(d.port)
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="gptp"), 0)
+        self.assertNotIn("milan_gptp_offset_seconds", p)
+        blocks("gptp-moved")
+        time.sleep(1.1)
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="gptp"), 1)
+
+    def test_block_replaced_under_a_running_reader(self):
+        d = self.start()
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 1)
+        blocks("no-media")
+        time.sleep(1.1)
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 0)
+        blocks("fresh")
+        time.sleep(1.1)
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_source_up", source="media"), 1)
+
+    # ---- the page's caps (design 3.1) ------------------------------------------------
+
+    def test_line_cap_both_sides(self):
+        lines = len(self.page().splitlines())
+        ok = subprocess.run([str(DAEMON), "-P", "-r", str(self.root), "-s", PREFIX, "-M", str(lines)],
+                            capture_output=True, text=True)
+        cut = subprocess.run([str(DAEMON), "-P", "-r", str(self.root), "-s", PREFIX, "-M", str(lines - 1)],
+                             capture_output=True, text=True)
+        self.assertEqual((ok.returncode, cut.returncode, cut.stdout), (0, 1, ""))
+
+    def test_failed_build_503_then_recovery(self):
+        blocks("no-media")
+        small = len(self.page().splitlines())
+        blocks("fresh")
+        d = self.start("-M", str(small + 5))           # the full page no longer fits; one without media does
+        self.assert_whole_refusal(raw(d.port, "GET /metrics HTTP/1.1\r\n\r\n"), 503)
+        blocks("no-media")
+        time.sleep(1.1)                                 # a failed build waits its second too
+        status, headers, body = get(d.port)
+        self.assertEqual(status, 200)
+        self.assertEqual(promtext.check(body), [])
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="build"), 1)
+
+    def test_scrape_bytes_counts_the_whole_answer(self):
+        d = self.start()
+        _, headers, _ = get(d.port)
+        time.sleep(1.1)
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_scrape_bytes"), int(headers["Content-Length"]))
+
+    # ---- pacing, deadlines and the CPU budget (design 3.1, 3.5) ---------------------
+
+    def test_pacing_holds_across_answers(self):
+        """Back-to-back answers together stay under 2 Mbit/s: a new connection earns no burst of its own."""
+        d = self.start()
+        get(d.port)
+        t0, sent = time.monotonic(), 0
+        for _ in range(20):
+            sent += len(raw(d.port, "GET /metrics HTTP/1.1\r\n\r\n"))
+        elapsed = time.monotonic() - t0
+        self.assertGreater(sent, 200000)
+        self.assertGreaterEqual(elapsed, sent / 250000)
+
+    def test_refusals_paced_too(self):
+        d = self.start()
+        t0, sent = time.monotonic(), 0
+        for _ in range(60):
+            data = raw(d.port, "GET /other HTTP/1.1\r\n\r\n")
+            self.assert_whole_refusal(data, 404)
+            sent += len(data)
+        self.assertGreaterEqual(time.monotonic() - t0, (sent - 1000) / 25000)
+
+    def test_late_wakeup_keeps_the_deadline(self):
+        """A request completed after its 2 s, while the daemon slept, is closed, not answered."""
+        d = self.start()
+        with socket.create_connection(("127.0.0.1", d.port), timeout=5) as s:
+            s.sendall(b"GET /metrics HTTP/1.1\r\n")
+            time.sleep(0.2)
+            d.proc.send_signal(signal.SIGSTOP)
+            time.sleep(2.2)
+            s.sendall(b"\r\n")
+            d.proc.send_signal(signal.SIGCONT)
+            try:
+                self.assertEqual(s.recv(100), b"")
+            except ConnectionResetError:
+                pass
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_slow_build_keeps_its_time(self):
+        """An answer's time starts when its page is ready, and the page states the build's time as its age."""
+        d = self.start("-D", "1500")
+        status, headers, body = get(d.port)
+        self.assertEqual(status, 200)
+        self.assertEqual(int(headers["Content-Length"]), len(body.encode()))
+        self.assertGreaterEqual(sample(body, LAST_LINE), 1.4)
+
+    def test_abandoned_request_frees_the_slot(self):
+        d = self.start()
+        get(d.port)
+        abandon(d.port)
+        t0 = time.monotonic()
+        self.assertEqual(get(d.port)[0], 200)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        time.sleep(1.1)
+        self.assertGreaterEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="gone"), 1)
+
+    def test_abandoned_behind_a_slow_reader(self):
+        d = self.start()
+        get(d.port)
+        slow = socket.socket()
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        slow.connect(("127.0.0.1", d.port))
+        slow.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        time.sleep(0.1)
+        for _ in range(3):
+            abandon(d.port)
+        t0 = time.monotonic()
+        self.assertEqual(get(d.port)[0], 200)
+        self.assertLess(time.monotonic() - t0, 3.0)
+        slow.close()
+        # the three left while they waited: dropped then, never answered
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_scrapes_total"), 4)       # warm-up, slow, next, this
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 3)
+
+    def test_abandoned_after_the_last_byte(self):
+        """A client gone once its whole answer is with the kernel: its reset ends the drain at once."""
+        blocks("no-media")                              # a page the socket's buffer takes whole
+        d = self.start()
+        get(d.port)
+        slow = socket.socket()
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        slow.connect(("127.0.0.1", d.port))
+        slow.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        time.sleep(0.5)                                 # past its paced time: draining
+        slow.close()                                    # unread data: an RST
+        t0 = time.monotonic()
+        self.assertEqual(get(d.port)[0], 200)
+        self.assertLess(time.monotonic() - t0, 0.3)
+        _, _, body = get(d.port)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="gone"), 1)
+        self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 0)
+
+    def test_short_sends_still_whole(self):
+        """Short writes and EAGAIN, at any byte and at each part's boundary: every answer arrives whole."""
+        for cut, again in (("1", "0"), ("23", "0"), ("iov", "3"), ("251", "4")):
+            env = {"TM_SHORT_SEND": cut, "TM_SHORT_EAGAIN": again}
+            d = self.start(binary=SHORT, env=env)
+            for text, code in (("GET /other HTTP/1.1\r\n\r\n", 404), ("POST /metrics HTTP/1.1\r\n\r\n", 405),
+                               ("nonsense\r\n\r\n", 400)):
+                self.assert_whole_refusal(raw(d.port, text), code)
+            if cut != "1":                              # a byte a call: refusals only, a page would take minutes
+                status, headers, body = get(d.port)
+                self.assertEqual((status, int(headers["Content-Length"])), (200, len(body.encode())), env)
+                self.assertEqual(promtext.check(body), [], env)
+            time.sleep(0.2)
+            silent = [socket.create_connection(("127.0.0.1", d.port)) for _ in range(8)]
+            time.sleep(0.2)
+            self.assert_whole_refusal(raw(d.port, "GET /metrics HTTP/1.1\r\n\r\n"), 503)
+            for s in silent:
+                s.close()
+            rc, err = d.stop()
+            self.assertEqual(rc, 0, err)
+
+    def test_a_failed_send_does_not_hold_up_the_next_answer(self):
+        """An answer whose client goes in the middle of its paced sending frees the slot for the next request at
+        once: no other connection, and no 5 s look at usb0, is needed to wake the daemon."""
+        d = self.start(binary=SHORT, env={"TM_SHORT_EPIPE": "3"})     # the first answer's second paced piece
+        first = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        second = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        t0 = time.monotonic()
+        first.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        second.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        whole, cut = read_to_end(second), read_to_end(first)
+        elapsed = time.monotonic() - t0
+        first.close()
+        second.close()
+        head, _, body = whole.partition(b"\r\n\r\n")
+        length = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        self.assertEqual((head.split()[1], len(body)), (b"200", length))
+        self.assertLess(len(cut), len(whole), "the first answer is cut where its send failed")
+        self.assertLess(elapsed, 1.5, "the queued request waited for something else to wake the daemon")
+        _, _, page = get(d.port)
+        self.assertEqual(sample(page, "milan_exporter_rejected_total", reason="gone"), 1)
+
+    def test_the_cpu_budget_pauses_the_loop_then_lets_it_go(self):
+        """In debt to its CPU budget (-C: a 404 counts 90 ms), the loop takes nothing until 2 % of the time has paid
+        the debt back, then serves again. The pause is counted in the tail."""
+        d = self.start("-C", "90")
+        time.sleep(3.0)                                 # the budget's 50 ms burst full again after the start
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        t0 = time.monotonic()
+        self.assertEqual(get(d.port)[0], 200)
+        waited = time.monotonic() - t0
+        t1 = time.monotonic()
+        status, _, page = get(d.port)
+        again = time.monotonic() - t1
+        # 40 ms over the 50 ms burst, paid back at 20 ms a second: 2 s (1 s at 4 %, nothing without a pause)
+        self.assertGreater(waited, 1.6)
+        self.assertLess(waited, 4.0)
+        self.assertEqual(status, 200)
+        self.assertLess(again, 1.2, "served again once the debt is paid")
+        self.assertGreaterEqual(sample(page, "milan_exporter_cpu_pauses_total"), 1)
+        self.assertGreater(sample(page, "milan_exporter_cpu_paused_seconds_total"), 1.5)
+
+    def test_a_silent_client_is_closed_on_time_during_a_cpu_pause(self):
+        """A CPU pause stops reading and sending, not the deadlines: a silent client taken before it is closed 2 s
+        after its connect, while a request that comes during the pause waits in the backlog."""
+        d = self.start("-C", "500")                     # 450 ms over the burst: a pause of about 22 s
+        silent = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        opened = time.monotonic()
+        self.assertEqual(get(d.port)[0], 200)           # taken after the silent one, so the silent one is taken
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        late = socket.create_connection(("127.0.0.1", d.port), timeout=5)
+        late.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        self.assertEqual(silent.recv(100), b"", "closed with nothing said")
+        closed = time.monotonic() - opened
+        cpu0 = d.cpu_seconds()
+        late.settimeout(3.0)
+        with self.assertRaises(socket.timeout):
+            late.recv(100)                              # not taken during the pause
+        cpu = d.cpu_seconds() - cpu0
+        late.close()
+        silent.close()
+        self.assertGreater(closed, 1.8)
+        self.assertLess(closed, 2.6)
+        # a pause costs nothing: one that looked at the budget on each wake-up spent what each sleep earned
+        self.assertLess(cpu, 0.03, f"{cpu:.3f} s of CPU in 3 s of a pause")
+        rc, err = d.stop()                              # SIGTERM ends a pause at once
+        self.assertEqual(rc, 0, err)
+
+    def test_a_cpu_pause_costs_the_waiting_clients_no_time(self):
+        """Deadlines that wait on the exporter move by its pause: an answer in the middle of its paced sending, and a
+        request sent during the pause, are both served whole once it ends."""
+        d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
+        reading = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+        time.sleep(0.2)                                 # taken, its 2 s running
+        sending = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+        sending.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        time.sleep(0.02)                                # its answer is paced over about 130 ms
+        t0 = time.monotonic()
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        reading.sendall(b"GET /metrics HTTP/1.1\r\n\r\n")
+        answers = [read_to_end(sending), read_to_end(reading)]
+        elapsed = time.monotonic() - t0
+        sending.close()
+        reading.close()
+        for data in answers:
+            head, _, body = data.partition(b"\r\n\r\n")
+            self.assertEqual(head.split()[1:2], [b"200"], data[:80])
+            self.assertEqual(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)))
+        self.assertGreater(elapsed, 3.0, "the pause happened")
+
+    def test_cpu_budget_under_continuous_polling(self):
+        """Clients that never stop: cached pages, 429s, a full table's 503s, connections closed at once. The process
+        stays in its budget, pages still go out, and each silent client ends, closed at its deadline or refused.
+        Its 2 s start when it is taken: before that it may wait in the backlog while the loop is paused."""
+        d = self.start()
+        stop = threading.Event()
+        statuses = collections.Counter()
+
+        def scrape_forever():
+            while not stop.is_set():
+                try:
+                    statuses[request(d.port, "GET /metrics HTTP/1.1\r\n\r\n", timeout=2)[0]] += 1
+                except (OSError, ValueError, IndexError):
+                    statuses["cut or refused"] += 1
+
+        def connect_forever():
+            while not stop.is_set():
+                try:
+                    socket.create_connection(("127.0.0.1", d.port), timeout=2).close()
+                except OSError:
+                    pass
+
+        threads = [threading.Thread(target=f, daemon=True) for f in [scrape_forever] * 4 + [connect_forever] * 4]
+        _, _, page = get(d.port)
+        paused0 = sample(page, "milan_exporter_cpu_paused_seconds_total")
+        cpu0, t0 = d.cpu_seconds(), time.monotonic()
+        ends = []
+        try:
+            for t in threads:
+                t.start()
+            time.sleep(2.0)
+            silent = [socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(8)]
+            opened = time.monotonic()
+            for s in silent:
+                ends.append((silent_end(s), time.monotonic() - opened))
+                s.close()
+            time.sleep(max(0.0, 4.0 - (time.monotonic() - t0)))
+        finally:
+            stop.set()
+            for t in threads:
+                t.join(timeout=10)
+        cpu, wall = d.cpu_seconds() - cpu0, time.monotonic() - t0
+        _, _, page = get(d.port)
+        paused = sample(page, "milan_exporter_cpu_paused_seconds_total") - paused0
+        self.assertGreater(statuses[200], 0, statuses)
+        # 2 % of the time, the 50 ms burst, and a clock tick each side
+        self.assertLess(cpu, 0.02 * wall + 0.05 + 0.03, f"{cpu:.3f} s of CPU in {wall:.1f} s")
+        for end, after in ends:
+            self.assertIn(end, ("closed", "503"))
+            # its 2 s, the time the loop was paused (the backlog's wait), and a second of slack
+            self.assertLess(after, 2.0 + paused + 1.0, f"{end} after {after:.2f} s, {paused:.2f} s paused")
+
+    def test_out_of_files_pauses_the_listener(self):
+        """accept() out of files: the listener rests 100 ms at a time instead of spinning on CPU 0."""
+        d = Daemon(self.root, files=10)
+        self.daemons.append(d)
+        d.wait_listening()
+        held = [socket.create_connection(("127.0.0.1", d.port)) for _ in range(10)]
+        time.sleep(0.1)
+        cpu0 = d.cpu_seconds()
+        time.sleep(2.0)
+        self.assertLess(d.cpu_seconds() - cpu0, 0.03)  # a spin would take its whole 2 % budget
+        for s in held:
+            s.close()
+        time.sleep(2.5)                                 # the held ones time out
+        _, _, body = get(d.port)
+        self.assertGreaterEqual(sample(body, "milan_exporter_accept_pauses_total"), 1)
+
+    # ---- token and exposure (design 3.5) -----------------------------------------------
+
+    def test_bearer_token(self):
+        token = self.tmp / "telemetry.token"
+        token.write_text("Zm9v-YmFy.token\n")
+        d = self.start("-t", str(token))
+        status, headers, body = get(d.port)
+        self.assertEqual((status, body, headers.get("WWW-Authenticate")), (401, "", "Bearer"))
+        self.assertEqual(get(d.port, extra="Authorization: Bearer Zm9v-YmFy.token\r\n")[0], 200)
+
+    def token_file_starts(self, content):
+        """Whether the daemon starts with a token file of these bytes: it listens, or exits 1 at once."""
+        token = self.tmp / "case.token"
+        token.write_bytes(content)
+        d = Daemon(self.root, "-t", str(token))
+        self.daemons.append(d)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and d.proc.poll() is None:
+            try:
+                socket.create_connection(("127.0.0.1", d.port), timeout=0.2).close()
+                return True
+            except OSError:
+                time.sleep(0.05)
+        self.assertEqual(d.proc.returncode, 1, content)
+        return False
+
+    def test_token_file_contract(self):
+        """One token68 word and at most one newline; the file at most 255 bytes, its newline included."""
+        accepted = [b"a" * 254 + b"\n", b"a" * 255, b"Zm9v+/~._-", b"Zm9v==\n", b"Zm9v="]
+        refused = [b"", b"\n", b"a" * 255 + b"\n", b"a" * 256, b"a" * 4000,      # empty, then over 255 bytes
+                   b"first\nsecond\n", b"tok\n\n", b"tok\r\n", b"tok en\n",     # more than one word or line
+                   b"tok\0", b"to\0ken\n",                                          # a NUL
+                   b"=", b"ab=c", b"ab=\n=", b"tok*"]                                # padding inside, or not token68
+        for content in accepted:
+            self.assertTrue(self.token_file_starts(content), content)
+        for content in refused:
+            self.assertFalse(self.token_file_starts(content), content)
+
+    def test_refuses_root(self):
+        """As root (uid 0 in a user namespace) the daemon does not start unless the test's -r is given."""
+        if shutil.which("unshare") is None or subprocess.run(["unshare", "-r", "true"]).returncode != 0:
+            self.skipTest("no user namespaces here")
+        run = subprocess.run(["unshare", "-r", str(DAEMON), "-i", "lo", "-L", "-a", "127.0.0.1",
+                              "-p", str(free_port())], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("refusing to run as root", run.stderr)
+
+    def test_bad_numbers_refused(self):
+        for option in (["-p", "70000"], ["-p", "0"], ["-p", "9101x"], ["-p", "-1"], ["-n", "x"],
+                       ["-F", "x"], ["-F", "0"]):
+            run = subprocess.run([str(DAEMON), "-P", "-r", str(self.root), "-s", PREFIX, *option],
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 2, option)
+
+    def test_only_the_given_address(self):
+        d = self.start()
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.2", d.port), timeout=1).close()
+
+    def test_address_the_device_lacks_is_never_bound(self):
+        d = Daemon(self.root, address="192.0.2.1")      # TEST-NET-1: not on lo
+        self.daemons.append(d)
+        time.sleep(0.5)
+        self.assertIsNone(d.proc.poll(), "the daemon keeps running, without a listener")
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(("127.0.0.1", d.port), timeout=1).close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

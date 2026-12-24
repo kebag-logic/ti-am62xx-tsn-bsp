@@ -286,6 +286,12 @@ grep control-relay /var/log/messages
 
 After the board's `usb0` dropped or was made again, expect a line `usb0 back (...): the relay attached to it again`. Without such a drop there is none.
 
+## Board telemetry
+
+With the board's diagnostics switch on, its telemetry shows in Grafana on this PC. See [Board telemetry on the USB host](../host/telemetry/README.md).
+
+The launcher needs the host kit above, and Linux 5.7 or later.
+
 ## Other computers
 
 Windows 10 and 11: see [Windows PC](windows-hosts.md).

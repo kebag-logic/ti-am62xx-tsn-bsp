@@ -80,9 +80,9 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o shmblk.o gptp_shm.o usb_missed.o)
+DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -207,6 +207,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
+	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
@@ -278,6 +279,15 @@ check: check-loops
 .PHONY: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
+
+# how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
+$(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_mode.c src/media_mode.c
+check: check-media-mode
+.PHONY: check-media-mode
+check-media-mode: $(O)/test_media_mode
+	$(O)/test_media_mode
 
 # milan-mediad -Z killed: the next start puts back what it changed (rtc_poll.h RTC_POLL_UNDO_FILE)
 $(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c
@@ -843,7 +853,7 @@ TSAN_OK = $(shell printf 'int main(void){return 0;}' | $(CC) -fsanitize=thread -
 TSAN_FLAGS = -O1 -g -fsanitize=thread $(shell printf 'int x;' | $(CC) -Werror -Wno-tsan -x c -c -o /dev/null - 2>/dev/null && echo -Wno-tsan)
 $(O)/test_playout_attach_race: tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_attach_race.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_attach_race.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 # A capture that loses its device, handed back from the talker's thread to the
 # housekeeping thread (jack_in.h), on real threads: no race, nothing freed
@@ -859,13 +869,79 @@ check-playout-attach-race: $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_jack_in_loss_race
 else
+# REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
 check-playout-attach-race:
+	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-playout-attach-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
 check-jack-in-loss-race:
 	@echo "check-jack-in-loss-race: SKIP, $(CC) has no ThreadSanitizer"
 endif
 
 check: check-playout-attach-race check-jack-in-loss-race
+
+# The retry after a failure on a virtual clock: the gap on the host's own
+# timeline, the failure clock, the demand's stops, and the calls of each tick
+$(O)/test_playout_retry: tests/test_playout_retry.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_retry.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# The reset's gate at each step of a write and of the placement, scripted on
+# two threads
+$(O)/test_playout_gate: tests/test_playout_gate.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_gate.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# Real threads and the real clock, failures injected at random
+$(O)/test_playout_stress: tests/test_playout_stress.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stress.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# The gate under ThreadSanitizer, ordered by nothing else; its positive control
+# must be reported (exit 66)
+$(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+.PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
+check-playout-retry: $(O)/test_playout_retry
+	$(O)/test_playout_retry
+check-playout-gate: $(O)/test_playout_gate
+	$(O)/test_playout_gate
+check-playout-stress: $(O)/test_playout_stress
+	$(O)/test_playout_stress
+ifeq ($(TSAN_OK),1)
+check-playout-gate-race: $(O)/test_playout_gate_race
+	$(O)/test_playout_gate_race
+	@$(O)/test_playout_gate_race control 2>$(O)/test_playout_gate_race.control; rc=$$?; \
+	if [ $$rc -ne 66 ]; then cat $(O)/test_playout_gate_race.control >&2; \
+	echo "check-playout-gate-race: FAIL, the positive control exited $$rc, not 66" >&2; exit 1; fi; \
+	awk '/WARNING: ThreadSanitizer: data race/ { on = 1 } on && /^$$/ && ++blank == 2 { exit } on' \
+	$(O)/test_playout_gate_race.control >$(O)/test_playout_gate_race.stacks; \
+	if ! grep -qE '^    #[0-9]+ playout_main ' $(O)/test_playout_gate_race.stacks || \
+	! grep -qE '^    #[0-9]+ input_thread ' $(O)/test_playout_gate_race.stacks; then \
+	cat $(O)/test_playout_gate_race.control >&2; \
+	echo "check-playout-gate-race: FAIL, the positive control's race is not its store against the clear" >&2; exit 1; fi; \
+	echo "check-playout-gate-race: the positive control reported its store against the clear (exit 66)"
+else
+# Not skipped where there is no ThreadSanitizer, unless PLAYOUT_GATE_RACE=skip
+check-playout-gate-race:
+	@if [ "$(PLAYOUT_GATE_RACE)" != skip ]; then echo "check-playout-gate-race: FAIL, $(CC) has no ThreadSanitizer (PLAYOUT_GATE_RACE=skip to skip)" >&2; exit 1; fi
+	@echo "check-playout-gate-race: SKIP, $(CC) has no ThreadSanitizer"
+endif
+# Each mutant of src/playout.c in tests/playout-mutants.sh must fail its test
+# with its own evidence; the runner first shows it counts its own bad mutants
+# (one that does not build, crashes, fails elsewhere or survives) as failed
+check-playout-mutants:
+	tests/playout-mutants.sh --self-test
+	tests/playout-mutants.sh
+
+# The gate's instructions on an ARMv8.3 core: V and the quiet load as LDAR, no
+# exclusive pair (skipped without aarch64-linux-gnu-gcc)
+.PHONY: check-playout-asm
+check-playout-asm:
+	tests/playout-asm.sh $(O)/playout-asm
+
+check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c

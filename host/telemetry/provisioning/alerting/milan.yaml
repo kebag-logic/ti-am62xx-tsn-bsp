@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# Nothing to provision: the file is here so that Grafana finds the folder
+# and logs no error at each start, which would hide a real one.
+apiVersion: 1

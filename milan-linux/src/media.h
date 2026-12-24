@@ -312,7 +312,13 @@ struct milan_media {
 	// The CRF output's presentation time offset in use (talker[k].pto_ns for
 	// the AAF outputs; Milan v1.2 5.3.7.6)
 	uint32_t crf_tx_pto_ns;
-	uint32_t pad_end;
+	// How the streams run (media_mode.h): enum media_mode, 0 from a writer that predates it; enum media_mode_why;
+	// 1 while the threads run with an output's presentation time offset under MEDIA_MODE_PTO_MIN_NS. They take the
+	// bytes that were the end's padding: the block keeps its size and version.
+	uint8_t mode;
+	uint8_t mode_why;
+	uint8_t pto_short;
+	uint8_t pad_end;
 };
 
 struct milan_media *milan_media_create(const char *name);

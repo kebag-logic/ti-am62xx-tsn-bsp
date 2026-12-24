@@ -1,0 +1,487 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# The mutants of src/playout.c that #125's tests must kill. Each one replaces
+# fragments of a scratch copy of src/playout.c. It is killed only if its test
+# builds, then fails with the evidence named with it: the [FAIL] line of the
+# case that must catch it (exit 1), or a ThreadSanitizer data race between the
+# two functions named (exit 66). A mutant that does not build, or whose test
+# passes, crashes, runs past TIMEOUT seconds or fails without that evidence,
+# fails this script. The tests pass on the unchanged copy first.
+# Usage: tests/playout-mutants.sh [--self-test] [mutant ...]   (from milan-linux/; all by default)
+#   --self-test: the runner's own mutants instead, each of which it must count as failed
+set -eu
+
+self_test=false
+if [ "${1:-}" = --self-test ]; then
+	self_test=true
+	shift
+fi
+ids="$*"
+timeout=${TIMEOUT:-300}
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/playout-mutants.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+cp -r src tests config Makefile "$scratch"/
+killed=0
+failed=0
+count=0
+
+# The tests that kill them, unchanged first (the race test with its positive control)
+for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race; do
+	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
+		tail -20 "$scratch/base.log"
+		echo "playout mutants: $target fails on the unchanged source" >&2
+		exit 1
+	fi
+done
+
+# mutant ID TARGET EVIDENCE <<'M'
+#   old fragment, a line "----", the new one; more pairs after a line "===="
+#   EVIDENCE: line:REGEX (a line of the log, exit 1) or race:FUNCTION,FUNCTION
+mutant() {
+	local id="$1" target="$2" evidence="$3"
+	local self=false
+	case "$id" in x-*) self=true ;; esac
+	if [ "$self" != "$self_test" ]; then
+		cat >/dev/null
+		return 0
+	fi
+	if [ -n "$ids" ]; then
+		case " $ids " in
+		*" $id "*) ;;
+		*) cat >/dev/null; return 0 ;;
+		esac
+	fi
+	count=$((count + 1))
+	local bin="test_${target#check-}"
+	bin="${bin//-/_}"
+	local build="$scratch/build-$id" log="$scratch/$id.log"
+	cp src/playout.c "$scratch/src/playout.c"
+	if ! python3 -c '
+import sys
+from pathlib import Path
+path, ident = Path(sys.argv[1]), sys.argv[2]
+source = path.read_text()
+for pair in sys.stdin.read().split("\n====\n"):
+    old, new = pair.split("\n----\n")
+    new = new.removesuffix("\n")
+    if source.count(old) != 1:
+        sys.exit(f"mutant {ident}: fragment not found exactly once: {old.splitlines()[0]!r}")
+    source = source.replace(old, new, 1)
+path.write_text(source)
+' "$scratch/src/playout.c" "$id"; then
+		failed=$((failed + 1))
+		return 0
+	fi
+	if ! make -C "$scratch" O="$build" "$build/$bin" >"$log" 2>&1; then
+		printf 'mutant %s: FAILED, does not build: %s\n' "$id" "$(grep -m1 -E ': error:|undefined reference' "$log" || tail -1 "$log")"
+		failed=$((failed + 1))
+		return 0
+	fi
+	local rc=0
+	{ timeout "$timeout" "$build/$bin" >"$log" 2>&1 || rc=$?; } 2>/dev/null
+	local why="" line=""
+	case "$rc" in
+	0) why="SURVIVED $target" ;;
+	124) why="FAILED, $bin ran past ${timeout} s" ;;
+	*)
+		if [ "$rc" -ge 128 ]; then
+			why="FAILED, $bin died of signal $((rc - 128))"
+		fi
+		;;
+	esac
+	if [ -z "$why" ]; then
+		case "$evidence" in
+		line:*)
+			line=$(grep -m1 -E "${evidence#line:}" "$log" || :)
+			if [ "$rc" -ne 1 ] || [ -z "$line" ]; then
+				why="FAILED without its evidence (exit $rc, no line matching ${evidence#line:})"
+			fi
+			;;
+		race:*)
+			local a="${evidence#race:}"
+			local b="${a#*,}"
+			a="${a%,*}"
+			line=$(grep -m1 'WARNING: ThreadSanitizer: data race' "$log" || :)
+			# the report's two accesses: its stacks up to the second blank line
+			local stacks
+			stacks=$(awk '/WARNING: ThreadSanitizer: data race/ { on = 1 } on && /^$/ && ++blank == 2 { exit } on' "$log")
+			if [ "$rc" -ne 66 ] || [ -z "$line" ] || ! grep -qE "^    #[0-9]+ $a " <<<"$stacks" ||
+				! grep -qE "^    #[0-9]+ $b " <<<"$stacks"; then
+				why="FAILED without its evidence (exit $rc, no data race between $a and $b)"
+			else
+				line="$line, $a against $b"
+			fi
+			;;
+		esac
+	fi
+	if [ -n "$why" ]; then
+		printf 'mutant %s: %s\n' "$id" "$why"
+		grep -m2 -E '^FAIL|\[FAIL\]|ThreadSanitizer' "$log" | sed 's/^/    /' || :
+		failed=$((failed + 1))
+	else
+		killed=$((killed + 1))
+		printf 'mutant %s: killed by %s: %s\n' "$id" "$target" "$line"
+	fi
+}
+
+# --- the runner's own (--self-test): each must count as failed ---
+# a link error
+mutant x-link check-playout-gate 'line:^\[FAIL\] B1 ' <<'M'
+static void leave(struct playout *p)
+{
+----
+void playout_no_such_function(void);
+static void leave(struct playout *p)
+{
+	playout_no_such_function();
+M
+# a crash, not an assertion
+mutant x-crash check-playout-retry 'line:^\[FAIL\] S2 ' <<'M'
+	struct playout *p = arg;
+	const struct playout_cfg *c = &p->cfg;
+----
+	struct playout *p = arg;
+	const struct playout_cfg *c = &p->cfg;
+	abort();
+M
+# a real mutant (1), failing a case other than the one named
+mutant x-wrong check-playout-gate 'line:^\[FAIL\] S99 ' <<'M'
+		if (!running && !gate_quiet(p)) {
+----
+		if (!running && 0 && !gate_quiet(p)) {
+M
+# a real race (1t), between functions other than those named
+mutant x-race check-playout-gate-race 'race:skip,take' <<'M'
+		if (!running && !gate_quiet(p)) {
+----
+		if (!running && 0 && !gate_quiet(p)) {
+M
+# no change to what runs
+mutant x-same check-playout-gate 'line:^\[FAIL\] B1 ' <<'M'
+#define CHUNK 64u                       // frames written to the PCM at once
+----
+#define CHUNK 64u                       // frames written to the PCM at once (unchanged)
+M
+
+# --- the mutants (#125), each with the case that must catch it ---
+# 1: the placement without the quiet check
+mutant 1 check-playout-gate 'line:^\[FAIL\] B1 ' <<'M'
+		if (!running && !gate_quiet(p)) {
+----
+		if (!running && 0 && !gate_quiet(p)) {
+M
+# 1t: the same, under ThreadSanitizer: a write's cells against the clear
+mutant 1t check-playout-gate-race 'race:(span|routed),playout_main' <<'M'
+		if (!running && !gate_quiet(p)) {
+----
+		if (!running && 0 && !gate_quiet(p)) {
+M
+# 2: no V
+mutant 2 check-playout-gate 'line:^\[FAIL\] B1 .* paused at P2 ' <<'M'
+	if (atomic_load_explicit(&p->gate, memory_order_seq_cst) != g) {
+----
+	if (false) {
+M
+# 3: V checks the open bit only
+mutant 3 check-playout-gate 'line:^\[FAIL\] B2\((a|c)\) ' <<'M'
+	if (atomic_load_explicit(&p->gate, memory_order_seq_cst) != g) {
+----
+	if ((atomic_load_explicit(&p->gate, memory_order_seq_cst) & 1u) != (g & 1u)) {
+M
+# 4: busy = 0 moved before the span's wipe
+mutant 4 check-playout-gate 'line:^\[FAIL\] B1b ' <<'M'
+	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
+	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
+	     g < after && g < end; ++g) {
+----
+	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
+	atomic_store_explicit(&p->busy, 0, memory_order_release);
+	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
+	     g < after && g < end; ++g) {
+====
+	long written = span(p, f, off, n, stride, samples, frames, from);
+	leave(p);
+----
+	long written = span(p, f, off, n, stride, samples, frames, from);
+M
+# 4t: busy = 0 moved before the routed wipe: the wipe against the clear
+mutant 4t check-playout-gate-race 'race:routed,playout_main' <<'M'
+	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
+	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
+	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
+----
+	int64_t after = atomic_load_explicit(&p->next, memory_order_seq_cst);
+	atomic_store_explicit(&p->busy, 0, memory_order_release);
+	for (int64_t g = f > next + (int64_t)playout_guard(&p->cfg) ? f : next + (int64_t)playout_guard(&p->cfg);
+	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
+====
+	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
+	leave(p);
+----
+	struct routed w = routed(p, path, f, routes, n_routes, n, samples, frames);
+M
+# 5: busy = 0 relaxed
+mutant 5 check-playout-gate-race 'race:(span|routed),playout_main' <<'M'
+static void leave(struct playout *p)
+{
+	atomic_store_explicit(&p->busy, 0, memory_order_release);
+----
+static void leave(struct playout *p)
+{
+	atomic_store_explicit(&p->busy, 0, memory_order_relaxed);
+M
+# 6: the quiet load relaxed
+mutant 6 check-playout-gate-race 'race:(span|routed),playout_main' <<'M'
+	return atomic_load_explicit(&p->busy, memory_order_seq_cst) == 0;
+----
+	return atomic_load_explicit(&p->busy, memory_order_relaxed) == 0;
+M
+# 7: the gate opened before the prime, just after the position
+mutant 7 check-playout-gate 'line:^\[FAIL\] B3 ' <<'M'
+			atomic_store_explicit(&p->next, w, memory_order_release);
+----
+			atomic_store_explicit(&p->next, w, memory_order_release);
+			gate_open(p, &gen);
+====
+			pitch_owed = true;
+			gate_open(p, &gen);
+----
+			pitch_owed = true;
+M
+# 8: the stop clears the ring
+mutant 8 check-playout-retry 'line:^\[FAIL\] B5 ' <<'M'
+				running = false;
+				halt(snk, &rep, &halted);
+			}
+----
+				running = false;
+				halt(snk, &rep, &halted);
+				memset(p->ring, 0, sizeof(int32_t) * p->ring_frames * c->channels);
+			}
+M
+# 9: no count of the stops in demand
+mutant 9 check-playout-retry 'line:^\[FAIL\] B2 a rebind ' <<'M'
+	uint64_t stops = (d >> 32) + (n <= 0);
+----
+	uint64_t stops = (d >> 32);
+M
+# 10: the count and the stops from two loads
+mutant 10 check-playout-gate 'line:^\[FAIL\] B2 the demand read once a tick' <<'M'
+		const bool listening = (int32_t)(uint32_t)demand > 0;
+
+----
+		const bool listening = (int32_t)(uint32_t)demand > 0;
+		demand = atomic_load_explicit(&p->demand, memory_order_acquire);
+
+M
+# 11: the hold kept across a stop
+mutant 11 check-playout-retry 'line:^\[FAIL\] S3 ' <<'M'
+			hold_until = 0;
+
+----
+
+M
+# 12: > for >= at 1 s
+mutant 12 check-playout-retry 'line:^\[FAIL\] S2 a failure 1000 ms ' <<'M'
+mono - placed_at >= ISOLATED_NS
+----
+mono - placed_at > ISOLATED_NS
+M
+# 13: the retry always at the next tick
+mutant 13 check-playout-retry 'line:^\[FAIL\] S1b ' <<'M'
+? mono : mono + BACKOFF_NS;
+----
+? mono : mono;
+M
+# 13d: the isolated retry due a little later: still the next tick, so only
+# the direct call sees it
+mutant 13d check-playout-retry 'line:^\[FAIL\] S0 ' <<'M'
+? mono : mono + BACKOFF_NS;
+----
+? mono + 100000 : mono + BACKOFF_NS;
+M
+# 14: the failure clock on gPTP time (the tick grid stays monotonic)
+mutant 14 check-playout-retry 'line:^\[FAIL\] S6 ' <<'M'
+		if (!running && mono < hold_until) {
+----
+		if (!running && gptp_now(c->clk) < hold_until) {
+====
+			failed(p, snk, &gen, &rep, &halted, true, mono, placed_at, &hold_until);
+----
+			failed(p, snk, &gen, &rep, &halted, true, gptp_now(c->clk), placed_at, &hold_until);
+====
+				failed(p, snk, &gen, &rep, &halted, false, mono, placed_at, &hold_until);
+----
+				failed(p, snk, &gen, &rep, &halted, false, gptp_now(c->clk), placed_at, &hold_until);
+====
+			placed_at = mono;
+----
+			placed_at = gptp_now(c->clk);
+M
+# 15: no close on the jump exit
+mutant 15 check-playout-gate 'line:^\[FAIL\] B8 .*a jump' <<'M'
+	gate_close(p, gen);
+	atomic_store_explicit(&p->running, false, memory_order_release);
+	if (jump) {
+----
+	if (!jump)
+		gate_close(p, gen);
+	atomic_store_explicit(&p->running, false, memory_order_release);
+	if (jump) {
+M
+# 16: no close on the underrun exit
+mutant 16 check-playout-gate 'line:^\[FAIL\] B8 .*EPIPE' <<'M'
+	gate_close(p, gen);
+	atomic_store_explicit(&p->running, false, memory_order_release);
+	if (jump) {
+----
+	if (jump)
+		gate_close(p, gen);
+	atomic_store_explicit(&p->running, false, memory_order_release);
+	if (jump) {
+M
+# 17: no close on the stop
+mutant 17 check-playout-gate 'line:^\[FAIL\] B8 .*a demand stop' <<'M'
+			if (running) {
+				gate_close(p, &gen);
+
+----
+			if (running) {
+
+M
+# 18: placed_at not set at a placement after a stop (only the first of a
+# session sets it)
+mutant 18 check-playout-retry 'line:^\[FAIL\] S4 ' <<'M'
+			placed_at = mono;
+----
+			if (rep.placements == 0 || hold_until != 0)
+				placed_at = mono;
+M
+# 19: the stops seen not kept
+mutant 19 check-playout-retry 'line:^\[FAIL\] S3 ' <<'M'
+		stops = (uint32_t)(demand >> 32);
+
+----
+
+M
+# 20: the placement stops the sink again
+mutant 20 check-playout-retry 'line:^\[FAIL\] S1 ' <<'M'
+			if (!halted) {
+----
+			if (!halted || true) {
+M
+# 21: the span's wipe not capped at the ring
+mutant 21 check-playout-gate 'line:^\[FAIL\] B4 the span ' <<'M'
+	     g < after && g < end; ++g) {
+----
+	     g < after && g < f + (int64_t)frames; ++g) {
+M
+# 21r: the routed wipe not capped at the ring
+mutant 21r check-playout-gate 'line:^\[FAIL\] B4 the (adjacent|scattered)' <<'M'
+	     g < after && g < f + (int64_t)frames && g < next + (int64_t)p->ring_frames; ++g) {
+----
+	     g < after && g < f + (int64_t)frames; ++g) {
+M
+# 22: diag_tags not reset at the placement
+mutant 22 check-playout-retry 'line:^\[FAIL\] B6 ' <<'M'
+			if (p->diag_tags) {
+				// the frames cleared
+----
+			if (false) {
+				// the frames cleared
+M
+# 23: no publication on a failure
+mutant 23 check-playout-retry 'line:^\[FAIL\] S0 ' <<'M'
+	rep->locked = 0;
+	live_update(p, rep);
+----
+	rep->locked = 0;
+M
+# 24: no demand: continue only on the stop's tick
+mutant 24 check-playout-retry 'line:^\[FAIL\] S12 ' <<'M'
+			live_update(p, &rep);
+		}
+		stops = (uint32_t)(demand >> 32);
+		idle = !listening;
+		if (idle) {
+			continue;
+		}
+----
+			live_update(p, &rep);
+			if (!listening) {
+				stops = (uint32_t)(demand >> 32);
+				idle = true;
+				continue;
+			}
+		}
+		stops = (uint32_t)(demand >> 32);
+		idle = !listening;
+M
+# 25: the pitch posted on a failure exit
+mutant 25 check-playout-retry 'line:^\[FAIL\] S1 ' <<'M'
+	halt(snk, rep, halted);
+	*hold_until
+----
+	halt(snk, rep, halted);
+	snk->set_pitch(snk, 1000000);
+	*hold_until
+M
+# 26: the sink's count not taken after a stop
+mutant 26 check-playout-retry 'line:^\[FAIL\] S13 ' <<'M'
+	snk->stop(snk);
+	rep->underruns = snk->underruns;
+----
+	snk->stop(snk);
+	(void)rep;
+M
+# 27: a refused span's position not f
+mutant 27 check-playout-gate 'line:^FAIL .*refused: from f' <<'M'
+	if (!enter(p)) {
+		return -1;
+	}
+	long written = span(
+----
+	if (!enter(p)) {
+		*from = f + 1;
+		return -1;
+	}
+	long written = span(
+M
+# 28: a refused routed write returns another negative
+mutant 28 check-playout-gate 'line:^FAIL .*refused \(L0' <<'M'
+			media_trace_note(path, trace);
+		}
+		return -1;
+	}
+----
+			media_trace_note(path, trace);
+		}
+		return -4;
+	}
+M
+# 29: an admitted span write on odd frames reports a refusal
+mutant 29 check-playout-stress 'line:^test_playout_stress: FAIL.* [1-9][0-9]* calls off their gate loads' <<'M'
+	long written = span(p, f, off, n, stride, samples, frames, from);
+	leave(p);
+	return written;
+----
+	long written = span(p, f, off, n, stride, samples, frames, from);
+	leave(p);
+	return f & 1 ? -1 : written;
+M
+
+# 30: every placement 17 frames (354 us) ahead of the frame it should take:
+# the audio right, its time wrong
+mutant 30 check-playout-retry 'line:^FAIL .* heard -?[0-9]+ us after its presentation time' <<'M'
+			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 1;
+----
+			w = media_clock_frame_at(&clock, now + c->in_flight_ns - c->post_ns) + 17;
+M
+
+if $self_test; then
+	printf 'playout mutants, self-test: %s of %s counted as failed, %s killed\n' "$failed" "$count" "$killed"
+	[ "$failed" -eq "$count" ] && [ "$killed" -eq 0 ]
+else
+	printf 'playout mutants: %s killed, %s failed\n' "$killed" "$failed"
+	[ "$failed" -eq 0 ]
+fi
