@@ -182,20 +182,44 @@ func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
 }
 
 // Round 2 cut an oversized page at the limit: a cut on a line's end still
-// parses, and Prometheus took half a page for a whole one.
-func TestAnOversizedPageFailsTheScrape(t *testing.T) {
-	// complete samples, without and with a length: the cut would parse
-	lines := strings.Repeat("milan_x 1\n", relayMaxBytes/10+100)
-	for name, withLength := range map[string]bool{"streamed": false, "with its length": true} {
-		_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
-			if withLength {
-				w.Header().Set("Content-Length", strconv.Itoa(len(lines)))
+// parses, and Prometheus took half a page for a whole one. So the limit is
+// tested on its byte: a valid page of exactly relayMaxBytes passes whole, and
+// one byte more fails, as does one more whole sample, without and with a
+// declared length.
+func TestAPageOverTheLimitFailsTheScrapeOnItsByte(t *testing.T) {
+	sample := "milan_x 1\n"
+	full := sample + strings.Repeat("\n", relayMaxBytes-len(sample)) // blank lines parse as nothing
+	for _, c := range []struct {
+		name string
+		page string
+		want int
+	}{
+		{"at the limit", full, http.StatusOK},
+		{"one byte over it", full + "\n", http.StatusBadGateway},
+		{"one sample over it", full + "milan_y 1\n", http.StatusBadGateway},
+	} {
+		for name, withLength := range map[string]bool{"streamed": false, "with its length": true} {
+			_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
+				if withLength {
+					w.Header().Set("Content-Length", strconv.Itoa(len(c.page)))
+				}
+				w.Write([]byte(c.page))
+			})
+			r := relayFor(t, onLoopback(t, srv, ""))
+			resp, err := http.Get(relayURL(r, "/metrics"))
+			if err != nil {
+				t.Fatal(err)
 			}
-			w.Write([]byte(lines))
-		})
-		r := relayFor(t, onLoopback(t, srv, ""))
-		if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
-			t.Errorf("%s: status %d", name, got)
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case err != nil:
+				t.Fatalf("%s, %s: %v", c.name, name, err)
+			case resp.StatusCode != c.want:
+				t.Errorf("%s, %s: status %d, not %d", c.name, name, resp.StatusCode, c.want)
+			case c.want == http.StatusOK && string(body) != c.page:
+				t.Errorf("%s, %s: %d bytes relayed of %d", c.name, name, len(body), len(c.page))
+			}
 		}
 	}
 }
