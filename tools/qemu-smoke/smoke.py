@@ -283,20 +283,22 @@ def release_cmdline(script: str) -> str:
     return ' '.join(words)
 
 
-def config_function(script: str) -> str:
-    m = re.search(r'^config\(\) \{\n(.*?)^\}', script, re.M | re.S)
+def shell_function(script: str, name: str) -> str:
+    m = re.search(rf'^{name}\(\) \{{\n(.*?)^\}}', script, re.M | re.S)
     if not m:
-        raise ValueError('no config() in the build script')
+        raise ValueError(f'no {name}() in the build script')
     return m[1].replace('\\\n', ' ')
 
 
 def release_rules(script: str) -> tuple[list[str], list[str], list[str]]:
-    """config()'s parts, every symbol it refuses, and those it requires for the real-time bridge."""
-    body = config_function(script)
-    parts = re.search(r'local parts=\(([^)]*)\)', body)
-    if not parts:
-        raise ValueError('no "local parts=(...)" in config()')
-    paths = [p.strip('"').replace('$HERE/', '') for p in parts[1].split()]
+    """config()'s parts, every symbol it refuses, and those it requires for the real-time bridge.
+
+    The parts are the lines config_parts() echoes without a condition: a part behind a condition, such as
+    developer.config, is not in the release."""
+    body = shell_function(script, 'config')
+    if '< <(config_parts)' not in body:
+        raise ValueError('config() does not take its parts from config_parts()')
+    paths = re.findall(r'^\s*echo "\$HERE/([^"]+)"$', shell_function(script, 'config_parts'), re.M)
     refuse = [s for line in re.findall(r'config_refuse ([^\n]*)', body) for s in line.split()]
     require = [s for line in re.findall(r"config_require y 'must be =y \(real-time bridge\)' ([^\n]*)", body)
                for s in line.split()]

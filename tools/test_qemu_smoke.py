@@ -253,6 +253,15 @@ class KernelRules(unittest.TestCase):
         self.assertIn('CONFIG_PREEMPT_RT', require)
         self.assertIn('CONFIG_NO_HZ_FULL', require)
 
+    def test_a_part_behind_a_condition_is_not_the_release(self):
+        script = self.script.replace('\techo "$HERE/res/kernel/board-pb2-sk.config"',
+                                     '\t[ -n "$X" ] && echo "$HERE/res/kernel/board-pb2-sk.config"')
+        self.assertEqual(smoke.release_rules(script)[0], ['res/kernel/bosphorus_am62x_defconfig'])
+
+    def test_config_not_taking_config_parts(self):
+        with self.assertRaises(ValueError):
+            smoke.release_rules(self.script.replace('< <(config_parts)', '< <(other_parts)'))
+
     def test_the_shipped_fragment(self):
         self.assertEqual(smoke.fragment_problems(self.fragment, self.parts()), [])
 
