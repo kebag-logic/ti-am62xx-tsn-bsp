@@ -8,6 +8,7 @@
 # Two network namespaces joined by a veth pair: the board's runs the
 # exporter's host build on fixtures, with a token, on usbx; the computer's
 # runs the launcher on a fake sysfs that gives its end the board's USB IDs.
+# It needs ip, unshare, nsenter, curl and python3 (an older exporter's page).
 #
 # usage: host/telemetry/test-netns.sh EXPORTER_BUILD DATA
 #   EXPORTER_BUILD  holds milan-telemetryd-test and fixture-blocks:
@@ -83,6 +84,36 @@ start_exporter() {
 	EXPORTER=$!
 }
 
+# start_legacy: an exporter of before 4.1.0 on port 9101, as a page. Its build
+# line names no model; its board_build_info calls the model "board", the label
+# that holds the launcher's alias. It checks no token.
+start_legacy() {
+	python3 -c '
+import http.server, socket
+page = (b"# TYPE board_build_info gauge\n"
+        b"board_build_info{version=\"4.0.0\",build=\"0\",board=\"sk-am62b\",kernel=\"7.3.0\"} 1\n"
+        b"# TYPE milan_exporter_build_info gauge\nmilan_exporter_build_info{version=\"4.0.0\"} 1\n")
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
+    def log_message(self, *args):
+        pass
+class Server(http.server.HTTPServer):
+    address_family = socket.AF_INET6
+Server(("::", 9101), Page).serve_forever()
+' 2>> "$W/exporter.log" &
+	EXPORTER=$!
+}
+
+stop_exporter() {
+	kill "$EXPORTER"
+	wait "$EXPORTER" || true
+}
+
 # start_launcher: in the computer's namespace and a mount namespace of its
 # own; nsenter, unshare and sh exec, so $! is the launcher itself
 start_launcher() {
@@ -116,18 +147,28 @@ wait_log() {
 	done
 }
 
-query() { host curl -s "http://127.0.0.1:9090/api/v1/query?query=$1"; }
+# query PROMQL: through Prometheus's API, with this start's password
+password() { cat "$W/state/prometheus.password"; }
+query() {
+	host curl -s -u "milan:$(password)" -G --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query
+}
 code() { host curl -s -o /dev/null -w '%{http_code}' "$@"; }
+results() { grep -o '"metric"' | wc -l; }
 
-# fresh_up SECONDS: a scrape with up 1, newer than now
+# fresh_up SECONDS [ALIAS]: one scrape of the board, up 1, taken after now.
+# The cutoff is a number and the time the sample's own: timestamp() of a
+# comparison is the query's time, so timestamp(up == 1) passed on an old sample.
 fresh_up() {
 	since=$(date +%s)
+	alias=${2:-pocketbeagle2-1}
 	i=0
-	until [ "$(query 'timestamp(up%3D%3D1)' | sed -n 's/.*"value":\[\([0-9]*\).*/\1/p')" -gt "$since" ] 2> /dev/null; do
+	until [ "$(query "(timestamp(up) > $since) and (up == 1)" | results)" = 1 ]; do
 		i=$((i + 1))
 		[ $i -le "$1" ] || { query up; fail "no fresh scrape within $1 s"; }
 		sleep 1
 	done
+	query "(timestamp(up) > $since) and (up == 1)" | grep "\"board\":\"$alias\"" |
+		grep -q "\"instance\":\"$alias\"" || { query up; fail "the fresh scrape is not $alias's"; }
 }
 
 sh "$ROOT/milan-linux/telemetry/tests/make-fixture-root.sh" "$W/root" > /dev/null
@@ -153,9 +194,13 @@ grep -q "chmod 600" "$LOG" || fail "no chmod hint"
 say "ok  a 0644 token file is refused"
 chmod 600 "$W/state/settings.json"
 
-# 3. scraped through the relay, read through Grafana
+# 3. a late start: the launcher first, the exporter later; then scraped
+# through the relay, read through Grafana
+stop_exporter
 start_launcher usbh
-wait_log "served on 127.0.0.1" 240
+wait_log "is the board's diagnostics switch on" 240
+start_exporter
+wait_log "served on 127.0.0.1" 30
 fresh_up 30
 query milan_exporter_build_info | grep -q '"board":"pocketbeagle2-1"' || fail "no build info with the alias"
 port=$(sed -n 's/.*served on 127.0.0.1:\([0-9]*\).*/\1/p' "$LOG" | tail -1)
@@ -167,18 +212,22 @@ relay=http://127.0.0.1:$port
 host curl -s 'http://127.0.0.1:3000/api/datasources/proxy/uid/milan-prometheus/api/v1/query?query=up' |
 	grep -q '"pocketbeagle2-1"' || fail "Grafana's datasource does not see the board"
 [ "$(code -H 'Host: rebind.example:3000' http://127.0.0.1:3000/api/search)" = 301 ] || fail "Grafana took another host"
-say "ok  scraped with the token, refusals at the relay, Grafana on 127.0.0.1 only"
+api='http://127.0.0.1:9090/api/v1/query?query=up'
+[ "$(code $api)" = 401 ] || fail "Prometheus answered without its password"
+[ "$(code -u milan:wrong $api)" = 401 ] || fail "Prometheus took a wrong password"
+say "ok  a late start, scraped with the token, refusals at the relay, Grafana on 127.0.0.1 only, Prometheus behind its password"
 
-# 4. the exporter stopped, then back: the samples go stale, then return
-kill "$EXPORTER"
-wait "$EXPORTER" || true
+# 4. the exporter stopped, then back: up 0 and the board's series gone, then
+# a fresh scrape
+stop_exporter
 i=0
-until query 'up%3D%3D0' | grep -q pocketbeagle2-1; do
+until query 'up == 0' | grep -q pocketbeagle2-1; do
 	i=$((i + 1)); [ $i -le 20 ] || fail "up did not fall to 0"; sleep 1
 done
+[ "$(query milan_exporter_build_info | results)" = 0 ] || fail "the build series outlived the failed scrape"
 start_exporter
 fresh_up 30
-say "ok  the exporter stopped: up 0; back: up 1"
+say "ok  the exporter stopped: up 0, its series gone; back: up 1"
 
 # 5. a fast replug under a new name, then under the same name (a board's
 # reboot): each seen, then found again on the new adapter, and scraped
@@ -202,9 +251,34 @@ wait_log "served on 127.0.0.1" 60
 fresh_up 30
 [ "$(grep -c 'served on' "$LOG")" = 1 ] || fail "two relays for one board"
 query 'count(up)' | grep -q '"value":\[[0-9.]*,"1"\]' || { query up; fail "not one target"; }
-say "ok  a settings address replaces the computed one: one target, one alias"
+host curl -s 'http://127.0.0.1:3000/api/datasources/proxy/uid/milan-prometheus/api/v1/query?query=up' |
+	grep -q '"pocketbeagle2-1"' || fail "Grafana's datasource lost Prometheus at the new start's password"
+say "ok  a settings address replaces the computed one: one target, one alias; Grafana has the new password"
 
-# 7. SIGTERM leaves nothing running
+# 7. an exporter of before 4.1.0, on a board never seen: its page's "board"
+# label is no model, so the alias is board-1, and Prometheus keeps the page's
+# label as exported_board; today's exporter then gives the model's alias
+stop_launcher
+old=$(password)
+stop_exporter
+rm "$W/state/aliases.json"
+printf '{"tokens": {"%s": "netnsToken-1"}}\n' $HOST_MAC > "$W/state/settings.json"
+start_legacy
+start_launcher usbh2
+wait_log "board board-1: found on" 60
+fresh_up 30 board-1
+query board_build_info | grep '"board":"board-1"' | grep -q '"exported_board":"sk-am62b"' ||
+	{ query board_build_info; fail "the old page's board label was not kept apart"; }
+[ "$(code -u "milan:$old" $api)" = 401 ] || fail "the previous start's password still opens Prometheus"
+stop_launcher
+stop_exporter
+start_exporter
+start_launcher usbh2
+wait_log "board pocketbeagle2-1: found on" 60
+fresh_up 30
+say "ok  an old exporter's page: alias board-1, its label as exported_board; today's exporter: its model's alias"
+
+# 8. SIGTERM leaves nothing running
 stop_launcher
 sleep 1
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"

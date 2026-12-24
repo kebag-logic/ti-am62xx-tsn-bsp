@@ -279,14 +279,22 @@ host/telemetry/check.sh
 
 After a change to discovery, the relay or the configuration, run the kit end to end too.
 
-It needs user namespaces, the exporter's host build and a data folder where `setup` ran:
+It needs user namespaces, `curl`, `python3`, the exporter's host build and a data folder where `setup` ran:
 
 ```sh
 make -C milan-linux/telemetry O=/tmp/tm /tmp/tm/milan-telemetryd-test /tmp/tm/fixture-blocks
 host/telemetry/test-netns.sh /tmp/tm ~/.local/share/milan-telemetry
 ```
 
-It checks the token hint, the refusals, a scrape through the relay and Grafana, replugs, a settings address and the stop. It writes only in a temporary folder.
+It writes only in a temporary folder. It checks, in order:
+
+- the token hint, and a token file others may read refused;
+- a late start, the relay's refusals, Prometheus's password, a scrape through Grafana;
+- the exporter stopped: `up` 0 and its series gone;
+- replugs, each with a scrape newer than a numeric cutoff;
+- a settings address, and Grafana at the new start's password;
+- an exporter of before 4.1.0: alias `board-1`, then its model's alias;
+- the stop.
 
 Impact to check before merging:
 
