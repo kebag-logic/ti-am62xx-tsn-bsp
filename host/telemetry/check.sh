@@ -6,8 +6,8 @@
 # detector where cgo is on. Go's caches go to WORKDIR (default: a new
 # temporary folder). The Go is the pinned one, go.pin, that
 # tools/go-toolchain.sh finds or fetches: without it this fails, never skips.
-# Its go and gofmt are run by their absolute paths, with GOTOOLCHAIN=local and
-# no inherited GOROOT, so no other release's tools take part.
+# Its go and gofmt are run by their absolute paths, with GOTOOLCHAIN=local, no
+# inherited GOROOT and GOENV=off, so no other release's tools take part.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -27,7 +27,7 @@ gobin=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
 go=$gobin/go
 cd "$(dirname "$0")/launcher"
 unset GOROOT
-export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+export GOCACHE="$W/cache" GOPATH="$W/path" GOTOOLCHAIN=local GOENV=off GOFLAGS=-mod=readonly
 unformatted=$("$gobin/gofmt" -l .)
 if [ -n "$unformatted" ]; then
 	echo "telemetry launcher: not gofmt-formatted: $unformatted" >&2

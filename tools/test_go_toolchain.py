@@ -36,15 +36,20 @@ def go_script(version, switches_to=None):
     reported = (f'if [ "${{GOTOOLCHAIN:-auto}}" != local ]; then echo go{switches_to}; else echo go{version}; fi'
                 if switches_to else f'echo go{version}')
     return ('#!/bin/sh\n'
-            '[ -z "${GO_LOG:-}" ] || echo "$0 GOTOOLCHAIN=${GOTOOLCHAIN:-} GOROOT=${GOROOT:-} $*" >> "$GO_LOG"\n'
+            '[ -z "${GO_LOG:-}" ] || echo "$0 GOTOOLCHAIN=${GOTOOLCHAIN:-} GOROOT=${GOROOT:-} GOENV=${GOENV:-} $*" >> "$GO_LOG"\n'
+            # go env -w writes GOROOT to the env file, which every later go reads unless GOENV=off
+            'saved=$( [ "${GOENV:-}" = off ] || sed -n "s/^GOROOT=//p" "${XDG_CONFIG_HOME:-$HOME/.config}/go/env" 2>/dev/null)\n'
             'case "$1 ${2:-}" in\n'
             f'"env GOVERSION") {reported} ;;\n'
-            '"env GOROOT") if [ -n "${GOROOT:-}" ]; then echo "$GOROOT"; '
+            '"env GOROOT") if [ -n "${GOROOT:-$saved}" ]; then echo "${GOROOT:-$saved}"; '
             'else cd "$(dirname "$(readlink -f "$0")")/.." && pwd; fi ;;\n'
             '"env CGO_ENABLED") echo 0 ;;\n'
             'esac\n')
 
 
+# A stand-in curl's first lines: OUT is what -o names, URL the last argument, whatever options come first.
+CURL = ('#!/bin/sh\nfor a; do url=$a; done\nwhile [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done\n'
+        'echo "$url" >> "$CURL_LOG"\n')
 GOFMT = '#!/bin/sh\n[ -z "${GO_LOG:-}" ] || echo "$0 $*" >> "$GO_LOG"\n'
 
 
@@ -69,8 +74,8 @@ class GoToolchainTest(unittest.TestCase):
         self.bin = self.tmp / 'bin'
         self.bin.mkdir()
         # curl -fsSL --retry 3 -o OUT URL: copies the stand-in archive, logs the URL; offline when told so
-        self.tool('curl', '#!/bin/sh\necho "$6" >> "$CURL_LOG"\n[ -z "${OFFLINE:-}" ] || exit 6\n'
-                          'cp "$ARCHIVE" "$5"\n')
+        self.tool('curl', CURL + '[ -z "${OFFLINE:-}" ] || exit 6\n'
+                          'cp "$ARCHIVE" "$out"\n')
         self.cache = self.tmp / 'cache'
         self.log = self.tmp / 'curl.log'
 
@@ -161,6 +166,16 @@ class GoToolchainTest(unittest.TestCase):
         run = self.run_helper(PATH=f'{other}:{self.bin}:/usr/bin:/bin', GOROOT=str(wrong.parent))
         self.assertEqual((run.returncode, run.stdout.strip()), (0, str(other)), run.stderr)
 
+    def test_a_goroot_saved_in_gos_own_settings_is_not_taken(self):
+        # go env -w GOROOT=... outlives the environment: every go would take that release's compiler
+        pinned = self.toolchain('pinned', VERSION)
+        wrong = self.toolchain('wrong', '1.0.0')
+        config = self.tmp / 'config'
+        (config / 'go').mkdir(parents=True)
+        (config / 'go/env').write_text(f'GOROOT={wrong.parent}\n')
+        run = self.run_helper(PATH=f'{pinned}:{self.bin}:/usr/bin:/bin', XDG_CONFIG_HOME=str(config))
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(pinned)), run.stderr)
+
     def test_a_go_on_path_is_taken_with_its_own_gofmt(self):
         # a folder of links that holds a go but no gofmt: a later gofmt on PATH would be another release's
         pinned = self.toolchain('pinned', VERSION)
@@ -202,7 +217,8 @@ class GoToolchainTest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (1, ''))
         self.assertIn('does not match its sha256', run.stderr)
         self.assertIn(f'need Go {VERSION}', run.stderr)
-        self.assertEqual([p.name for p in self.cache.iterdir()], ['.lock'], 'something was left in the cache')
+        self.assertEqual(self.entries(), [], 'an entry was left in the cache')
+        self.assertEqual(list((self.cache / '.kl-bsp-go-staging').iterdir()), [], 'a stage was left')
 
     def test_an_offline_host_fails_and_says_why(self):
         run = self.run_helper(OFFLINE='1')
@@ -238,14 +254,14 @@ class GoToolchainTest(unittest.TestCase):
         self.assertTrue(any(' vet ' in call for call in calls) and any(' test ' in call for call in calls), calls)
         # neither the caller's GOROOT nor a switch of toolchain reaches a go the check runs
         go_calls = [call for call in calls if call.split()[0].endswith('/go')]
-        self.assertTrue(all(' GOTOOLCHAIN=local GOROOT= ' in call for call in go_calls), go_calls)
+        self.assertTrue(all(' GOTOOLCHAIN=local GOROOT= GOENV=off ' in call for call in go_calls), go_calls)
 
     def test_two_repairs_at_once_keep_a_usable_toolchain(self):
         # a broken entry, repaired by several jobs at once: one fetch, and no job removes another's toolchain
         self.assertEqual(self.run_helper().returncode, 0)
         [entry] = self.entries()
         (entry / 'go/bin/go').write_text(go_script('0.0.1'))
-        self.tool('curl', '#!/bin/sh\necho "$6" >> "$CURL_LOG"\nsleep 0.3\ncp "$ARCHIVE" "$5"\n')
+        self.tool('curl', CURL + 'sleep 0.3\ncp "$ARCHIVE" "$out"\n')
         jobs = [subprocess.Popen(['sh', str(HELPER)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  env=self.env()) for _ in range(6)]
         results = [job.communicate() + (job.returncode,) for job in jobs]
@@ -259,7 +275,7 @@ class GoToolchainTest(unittest.TestCase):
 
     def test_a_fetch_says_so_before_it_starts(self):
         # curl copies what the helper had written to stderr when it ran
-        self.tool('curl', '#!/bin/sh\necho "$6" >> "$CURL_LOG"\ncp "$STDERR_FILE" "$CURL_SAW"\ncp "$ARCHIVE" "$5"\n')
+        self.tool('curl', CURL + 'cp "$STDERR_FILE" "$CURL_SAW"\ncp "$ARCHIVE" "$out"\n')
         stderr, saw = self.tmp / 'stderr', self.tmp / 'saw'
         with open(stderr, 'w') as err:
             run = subprocess.run(['sh', str(HELPER)], stdout=subprocess.PIPE, stderr=err, text=True,
@@ -281,21 +297,95 @@ class GoToolchainTest(unittest.TestCase):
         warm = self.run_helper(KL_GO_FETCH='0')
         self.assertEqual(warm.returncode, 0, warm.stderr)
 
-    def test_an_interrupted_fetch_leaves_no_work_folder(self):
-        self.cache.mkdir()
-        stale = self.cache / '.fetch.old'
-        (stale / 'entry').mkdir(parents=True)
-        two_hours_ago = time.time() - 7200
-        os.utime(stale, (two_hours_ago, two_hours_ago))
-        self.tool('curl', '#!/bin/sh\necho "$6" >> "$CURL_LOG"\nsleep 1\ncp "$ARCHIVE" "$5"\n')
-        job = subprocess.Popen(['sh', str(HELPER)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env())
-        while not self.fetches():
-            time.sleep(0.05)
-        self.assertFalse(stale.exists(), 'a stale work folder was kept')
-        job.send_signal(signal.SIGTERM)
+    def start_helper(self, **extra):
+        """The helper in the background, reaped when the test ends."""
+        job = subprocess.Popen(['sh', str(HELPER)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env=self.env(**extra), start_new_session=True)
+        self.addCleanup(self.reap, job)
+        return job
+
+    @staticmethod
+    def reap(job):
+        """The helper and all it started: a curl that outlived it holds its pipes."""
+        try:
+            os.killpg(job.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         job.communicate()
+
+    def wait_for_fetch(self, job, seconds=10):
+        """Until curl has been called; a helper that ends first fails the test with what it said."""
+        end = time.monotonic() + seconds
+        while not self.fetches():
+            if job.poll() is not None:
+                self.fail(f'the helper ended before fetching: {job.communicate()[1]}')
+            if time.monotonic() > end:
+                self.fail('the helper never fetched')
+            time.sleep(0.05)
+
+    def stalled_curl(self):
+        """A curl whose transfer never ends: it logs, then waits."""
+        self.tool('curl', CURL + 'exec sleep 60\n')
+
+    def test_an_interrupted_fetch_leaves_no_work_folder(self):
+        self.stalled_curl()
+        job = self.start_helper()
+        self.wait_for_fetch(job)
+        job.send_signal(signal.SIGTERM)
+        job.communicate(timeout=10)
         self.assertNotEqual(job.returncode, 0)
-        self.assertEqual([p.name for p in self.cache.iterdir() if p.name.startswith('.fetch')], [])
+        self.assertEqual(self.entries(), [])
+        self.assertEqual([p.name for p in self.cache.rglob('*') if 'stag' in p.name or p.name.startswith('.fetch')
+                          if p.is_dir() and any(p.iterdir())], [])
+
+    def test_a_cancelled_or_killed_fetch_frees_the_cache_for_the_next(self):
+        # a stalled transfer once kept the lock: curl had it open, and outlived the helper
+        for how in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=how.name):
+                self.stalled_curl()
+                job = self.start_helper()
+                self.wait_for_fetch(job)
+                os.kill(job.pid, how)                   # the helper alone, not its group
+                job.wait(timeout=10)                    # a killed helper's curl may still hold its stderr
+                self.assertEqual(job.stdout.read(), '', "the caller's stdout is held by what the helper started")
+                self.tool('curl', CURL + 'cp "$ARCHIVE" "$out"\n')
+                started = time.monotonic()
+                run = subprocess.run(['sh', str(HELPER)], capture_output=True, text=True, env=self.env(),
+                                     timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertLess(time.monotonic() - started, 5, 'the next job waited for the stalled one')
+                shutil.rmtree(self.cache)
+                self.log.unlink()
+
+    def test_a_transfer_is_bounded_below_the_lock_wait(self):
+        # each try, and all the tries, end before another job stops waiting for the lock
+        text = HELPER.read_text()
+        call = re.search(r'^curl .*$', text, re.M).group(0)
+        tries = 1 + int(re.search(r'--retry (\d+)', call).group(1))
+        each = int(re.search(r'--max-time (\d+)', call).group(1))
+        wait = int(re.search(r'flock -w (\d+)', text).group(1))
+        self.assertLess(tries * each, wait, call)
+
+    def test_old_stages_are_swept_and_nothing_else(self):
+        # a caller's cache may hold other tools' files: only this helper's own stages go
+        self.cache.mkdir()
+        (self.cache / '.fetch.notes').write_text('not ours')
+        (self.cache / '.fetch.other-tool').mkdir()
+        (self.cache / '.fetch.other-tool/kept').write_text('not ours')
+        (self.cache / 'other-tool').mkdir()
+        self.stalled_curl()
+        job = self.start_helper()
+        self.wait_for_fetch(job)
+        os.killpg(job.pid, signal.SIGKILL)              # a stage left behind, as a host crash leaves one
+        job.communicate(timeout=10)
+        self.tool('curl', CURL + 'cp "$ARCHIVE" "$out"\n')
+        run = self.run_helper()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((self.cache / '.fetch.notes').read_text(), 'not ours')
+        self.assertEqual((self.cache / '.fetch.other-tool/kept').read_text(), 'not ours')
+        self.assertTrue((self.cache / 'other-tool').is_dir())
+        stages = [p for p in self.cache.rglob('*') if p.is_dir() and p.parent.name.endswith('staging')]
+        self.assertEqual(stages, [], 'a stage was left')
 
     def test_the_pin_is_data_never_run(self):
         for line in (ROOT / 'host/telemetry/go.pin').read_text().splitlines():

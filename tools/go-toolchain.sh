@@ -9,9 +9,10 @@
 # into the cache once, checked against its pinned sha256 and unpacked there.
 # Without either, it fails and says why: a check never runs without Go.
 #
-# Every go it runs runs with GOTOOLCHAIN=local and no inherited GOROOT: a go
-# of another release would otherwise switch to, or download, the one asked
-# for and report it, and take another release's compiler.
+# Every go it runs runs with GOTOOLCHAIN=local, no inherited GOROOT and
+# GOENV=off: a go of another release would otherwise switch to, or download,
+# the one asked for and report it, and a GOROOT from the caller or saved by
+# go env -w would take another release's compiler.
 #
 # usage: tools/go-toolchain.sh
 #   KL_GO_CACHE  the tool cache; by default $RUNNER_TOOL_CACHE/kl-bsp-go on a
@@ -22,7 +23,7 @@
 # Exit 0 = the folder printed, 1 = no pinned Go.
 
 set -eu
-export GOTOOLCHAIN=local
+export GOTOOLCHAIN=local GOENV=off
 unset GOROOT
 pin=${KL_GO_PIN:-$(cd "$(dirname "$0")/.." && pwd)/host/telemetry/go.pin}
 
@@ -87,26 +88,37 @@ command -v flock >/dev/null || fail "flock (util-linux) is needed to fill the to
 mkdir -p "$cache" || fail "cannot make the tool cache $cache"
 
 # One fetch at a time per cache: the others wait, then find the entry made.
-# The lock is a file of its own, never inside an entry that may be replaced.
-exec 9>>"$cache/.lock" || fail "cannot write in the tool cache $cache"
+# The lock is a file of its own, never inside an entry that may be replaced;
+# only this shell holds it (9>&- for every command it starts), so it goes
+# when the shell goes, even if a command lives on.
+exec 9>>"$cache/.kl-bsp-go.lock" || fail "cannot write in the tool cache $cache"
 flock -w 900 9 || fail "the tool cache $cache stayed locked for 15 minutes"
-if pinned_in "$dir/go/bin"; then
+if pinned_in "$dir/go/bin" 9>&-; then
 	echo "$dir/go/bin"
 	exit 0
 fi
-# what a fetch that was killed left behind: under the lock, no other is running
-rm -rf "$cache"/.fetch.*
-
-work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot write in the tool cache $cache"
+# The stages are this helper's alone, in a folder of their own: what a fetch
+# that was killed left there goes, and nothing else of the cache. Under the
+# lock no other fetch is running.
+stages=$cache/.kl-bsp-go-staging
+rm -rf "$stages"
+mkdir "$stages" && work=$(mktemp -d "$stages/XXXXXX") || fail "cannot write in the tool cache $cache"
+fetching=
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT TERM
+trap '[ -z "$fetching" ] || kill "$fetching" 2>/dev/null; exit 1' HUP INT TERM
 echo "go-toolchain: fetching Go $GO_VERSION from $url into $cache (sha256 pinned in host/telemetry/go.pin;" \
 	"KL_GO_FETCH=0 forbids it)" >&2
-curl -fsSL --retry 3 -o "$work/go.tar.gz" "$url" || fail "cannot fetch $url"
+# In the background, so a signal ends the wait at once and the trap ends curl;
+# each try is bounded, and all of them end before another job stops waiting.
+# Not on the caller's stdout: a curl that outlived this shell would hold it.
+curl -fsSL --connect-timeout 30 --max-time 240 --retry 2 -o "$work/go.tar.gz" "$url" >/dev/null 9>&- &
+fetching=$!
+wait "$fetching" || fail "cannot fetch $url"
+fetching=
 echo "$sum  $work/go.tar.gz" | sha256sum -c --status - || fail "$url does not match its sha256 in $pin"
 mkdir "$work/entry"
-tar -C "$work/entry" -xzf "$work/go.tar.gz" || fail "cannot unpack $url"
-pinned_in "$work/entry/go/bin" || fail "$url holds no go $GO_VERSION with its gofmt"
+tar -C "$work/entry" -xzf "$work/go.tar.gz" 9>&- || fail "cannot unpack $url"
+pinned_in "$work/entry/go/bin" 9>&- || fail "$url holds no go $GO_VERSION with its gofmt"
 # a broken entry is set aside, removed with the work folder, and the new one
 # renamed in: under the lock no other job places one, and no job runs from an
 # entry that was not the pinned release
