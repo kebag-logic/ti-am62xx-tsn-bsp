@@ -11,10 +11,11 @@ is read by its content, whatever its name, down to its last byte:
 - a card image: its partition table, each partition's file system (FAT through mtools, ext2/3/4 through debugfs),
   and every byte outside the partitions;
 - a squashfs (a RAUC bundle): its listing and each file (unsquashfs);
-- tar, zip, gzip, xz, lzma, bzip2 and zstd, nested to MAX_DEPTH: every member, every decoded byte;
+- tar, zip, gzip, xz, lzma, bzip2 and zstd, nested to MAX_DEPTH: every member, every stream to the input's end;
 - every file, member and decoded stream of 256 kB or more: the strings each program's build carries.
 Every name is looked at, in any case. Anything else is a finding: a tool that fails or says more than it should,
-a damaged or truncated stream, data after a tar's end, a format this check does not read, a bound reached.
+a damaged or truncated stream, data after a tar's end or a stream's, a format kind_of knows but this check does
+not read, a bound reached. A format kind_of does not know is searched as bytes only, for the build strings.
 
 The "tree" check of a Buildroot target and the "config" check stop a build early; "shipped" tells a publisher
 whether an upload folder is the release's publication set, each file with the bytes the receipt checked.
@@ -109,13 +110,20 @@ def is_mbr(head):
     return bool(used) and all(e[0] in (0, 0x80) for e in entries)
 
 
+# The dictionary sizes the lzma encoders write: xz rounds any size up to 2^n or 2^n + 2^(n-1), the LZMA SDK takes
+# 2^n. Other sizes are legal but no encoder writes them, and allowing them would take executables for lzma.
+LZMA_DICTIONARIES = {1 << n for n in range(12, 31)} | {3 << n for n in range(11, 30)}     # 4 KiB to 1.5 GiB
+LZMA_PROPERTIES = (4 * 5 + 4) * 9 + 8           # (pb * 5 + lp) * 9 + lc, with pb and lp to 4, lc to 8
+
+
 def is_lzma_alone(head):
-    """The old .lzma header: properties, a dictionary size, then the size or 'unknown'."""
-    if len(head) < 13 or head[0] != 0x5D:          # the properties every lzma encoder writes by default
+    """The old .lzma header: properties, a dictionary size, then the size or 'unknown'. Any valid properties: one
+    the reader cannot decode (lc + lp over 4) is then a finding, not an ordinary file."""
+    if len(head) < 13 or head[0] > LZMA_PROPERTIES:
         return False
     dictionary = int.from_bytes(head[1:5], 'little')
     size = head[5:13]
-    return dictionary in {1 << n for n in range(12, 31)} and (size == b'\xff' * 8 or size[5:] == b'\0\0\0')
+    return dictionary in LZMA_DICTIONARIES and (size == b'\xff' * 8 or size[5:] == b'\0\0\0')
 
 
 def kind_of(head):
@@ -262,6 +270,60 @@ class Head:
             data, self.pending = self.pending[:size], self.pending[size:]
             return data
         return self.stream.read(size)
+
+
+class Decoded:
+    """Every stream of an xz, lzma or bzip2 input, decoded in turn to the input's last byte. Python's file readers
+    stop quietly at data after a stream that does not start another: here that data is a finding, since nothing
+    else would read it. Only xz allows padding: zero bytes, in fours."""
+
+    DECOMPRESSORS = {'xz': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_XZ),
+                     'lzma': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_ALONE),
+                     'bzip2': bz2.BZ2Decompressor}
+
+    def __init__(self, source, kind):
+        self.source, self.kind = source, kind
+        self.decompressor, self.input, self.ended = self.DECOMPRESSORS[kind](), b'', False
+
+    def read(self, size=CHUNK):
+        size = CHUNK if size is None or size < 0 else size
+        while not self.ended:
+            if self.decompressor.eof:
+                self.next_stream(self.decompressor.unused_data)
+                continue
+            if self.decompressor.needs_input and not self.input:
+                self.input = self.source.read(CHUNK)
+                if not self.input:
+                    raise Unchecked(f'a {self.kind} stream cut short')
+            # at most size bytes out per call: a small input may decode to gigabytes
+            data = self.decompressor.decompress(self.input, size)
+            self.input = b''
+            if data:
+                return data
+        return b''
+
+    def next_stream(self, rest):
+        """After a stream's end: the input's end, xz's padding, or another stream, which decodes or fails."""
+        padding = 0
+        while True:
+            if not rest:
+                rest = self.source.read(CHUNK)
+                if not rest:
+                    if padding % 4:
+                        raise Unchecked(f'{padding} bytes of padding after an xz stream, not a multiple of 4')
+                    self.ended = True
+                    return
+            if self.kind == 'xz':
+                kept = rest.lstrip(b'\0')
+                padding, rest = padding + len(rest) - len(kept), kept
+                if not rest:
+                    continue
+            if padding % 4:
+                raise Unchecked(f'{padding} bytes of padding before an xz stream, not a multiple of 4')
+            if self.kind == 'lzma':
+                raise Unchecked('data after the end of the lzma stream')    # an .lzma file holds one stream
+            self.decompressor, self.input = self.DECOMPRESSORS[self.kind](), rest
+            return
 
 
 # ---- the scan -----------------------------------------------------------------------------------
@@ -457,7 +519,7 @@ class Scan:
         return n
 
     def decoded(self, where, kind, stream, depth):
-        """A compressed stream, every frame, decoded to its end: a damaged or cut one is a finding."""
+        """A compressed stream, every frame, decoded to its end: a damaged or cut one, or data after it, fails."""
         if kind == 'zstd':
             spooled = self.spool(stream)        # the zstd program reads a file; it decodes every frame
             try:
@@ -466,10 +528,12 @@ class Scan:
             finally:
                 os.unlink(spooled)
             return
-        opener = {'gzip': lambda s: gzip.GzipFile(fileobj=s), 'xz': lambda s: lzma.LZMAFile(s, format=lzma.FORMAT_XZ),
-                  'lzma': lambda s: lzma.LZMAFile(s, format=lzma.FORMAT_ALONE), 'bzip2': bz2.BZ2File}[kind]
-        with opener(stream) as data:
-            self.stream_content(where, Head(Counted(self, data)), depth + 1)
+        if kind == 'gzip':
+            # GzipFile reads every member and fails on data after the last that is not one; zeros are padding
+            with gzip.GzipFile(fileobj=stream) as data:
+                self.stream_content(where, Head(Counted(self, data)), depth + 1)
+            return
+        self.stream_content(where, Head(Counted(self, Decoded(stream, kind))), depth + 1)
 
     def zip_members(self, where, path, size, depth):
         self.zip_directory_bounds(path, size)

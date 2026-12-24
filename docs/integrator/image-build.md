@@ -41,8 +41,8 @@ The check that decides runs on the bytes that ship. Every producer ends with [`f
 | an ext2/3/4 file system | every directory by inode, every file, its length compared | `debugfs` |
 | a squashfs, a RAUC bundle | its long listing, every file | `unsquashfs -lls`, `-cat` |
 | tar, zip | every member; after a tar's end, zeros only | Python |
-| gzip, xz, lzma, bzip2, zstd | every frame, decoded to its end | Python, `zstd` |
-| anything else | its bytes, for each program's build strings | Python |
+| gzip, xz, lzma, bzip2, zstd | every stream or frame, decoded, to the file's last byte | Python, `zstd` |
+| a format of none of these signatures | its bytes, for each program's build strings | Python |
 
 Every name is checked, in any case. Files of 256 kB or more are searched for build strings, so a renamed binary is found.
 
@@ -52,8 +52,12 @@ A container's raw bytes are searched too. That covers data before, between or af
 
 - a tool that is missing, exits non-zero, or prints anything on stderr but its banner;
 - a damaged or cut stream;
-- a format the check does not read (lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition);
+- data after a compressed stream that is neither another stream nor xz padding;
+- a format whose signature the check knows but does not read: lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition;
+- an lzma stream with settings the reader cannot decode;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
+
+A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
 
 The bounds are counted while reading, before any directory is loaded.
 

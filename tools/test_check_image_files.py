@@ -322,6 +322,56 @@ class StreamTests(Folder):
                 self.put(name, data)
                 self.assertFails(name, 'which this check does not read')
 
+    # ---- every encoder setting, every stream to the input's end ----
+
+    def test_lzma_with_other_properties_is_read(self):
+        # lc 2, a 3 MiB dictionary: what xz --format=lzma --lzma1=lc=2,dict=3MiB writes
+        for settings in ({'lc': 2, 'dict_size': 3 << 20}, {'lc': 0, 'lp': 2, 'pb': 0}, {'pb': 4, 'dict_size': 1 << 16}):
+            with self.subTest(settings=settings):
+                data = lzma.compress(tar_bytes({'opt/nginx': b'x'}), format=lzma.FORMAT_ALONE,
+                                     filters=[{'id': lzma.FILTER_LZMA1, **settings}])
+                self.put('root.lzma', data)
+                self.assertFails('root.lzma', 'opt/nginx: names nginx')
+                self.put('root.tar.gz', tar_bytes({'rootfs.lzma': data}, 'w:gz'))
+                self.assertFails('root.tar.gz', 'rootfs.lzma!opt/nginx: names nginx')
+
+    def test_lzma_with_properties_the_reader_lacks_fails(self):
+        # lc 8: a valid header that liblzma does not decode (lc + lp over 4): a finding, never an ordinary file
+        header = bytes([(2 * 5 + 0) * 9 + 8]) + (1 << 23).to_bytes(4, 'little') + b'\xff' * 8
+        self.put('odd.lzma', header + os.urandom(64))
+        self.assertFails('odd.lzma', 'not checked')
+
+    def test_data_after_the_last_stream_fails(self):
+        clean = tar_bytes({'opt/clean': b'x'})
+        streams = [('gz', gzip.compress), ('xz', lzma.compress), ('bz2', bz2.compress),
+                   ('lzma', lambda d: lzma.compress(d, format=lzma.FORMAT_ALONE))]
+        if shutil.which('zstd'):
+            streams.append(('zst', zstd_bytes))
+        for suffix, compress in streams:
+            for tail in (b'garbage!', binary(GRAFANA)):
+                with self.subTest(suffix=suffix, tail=len(tail)):
+                    self.put(f'tail.{suffix}', compress(clean) + tail)
+                    self.assertFails(f'tail.{suffix}', 'not checked')
+
+    def test_concatenated_streams_are_each_read(self):
+        clean, dirty = tar_bytes({'opt/clean': b'x'}), tar_bytes({'opt/nginx': b'x'})
+        streams = [('gz', gzip.compress), ('xz', lzma.compress), ('bz2', bz2.compress)]
+        if shutil.which('zstd'):
+            streams.append(('zst', zstd_bytes))
+        for suffix, compress in streams:
+            with self.subTest(suffix=suffix):
+                # two streams of one tar pass; a second stream with its own tar is read too
+                tar = tar_bytes({'opt/a': b'1' * 600, 'opt/b': b'2'})
+                self.put(f'two.{suffix}', compress(tar[:1024]) + compress(tar[1024:]))
+                self.assertPasses(f'two.{suffix}')
+                # the first stream a clean member, the second the forbidden one and the tar's end
+                self.put(f'dirty.{suffix}', compress(clean[:1024]) + compress(dirty))
+                self.assertFails(f'dirty.{suffix}', 'names nginx')
+
+    def test_xz_stream_padding_passes(self):
+        self.put('padded.xz', lzma.compress(tar_bytes({'opt/clean': b'x'})) + b'\0' * 8)
+        self.assertPasses('padded.xz')
+
 
 class SquashfsTests(Folder):
     @needs('mksquashfs', 'unsquashfs')
