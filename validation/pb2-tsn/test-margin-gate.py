@@ -205,9 +205,11 @@ try:
 except mg.Bad:
     refused = True
 check(refused, 'an exposure of zero: nothing decided')
-# the rule exact in integers, at a scale where a float would round
-r = rate(((1, 0), (2 ** 53 + 1, 2 ** 53 + 1)), ((1, 0), (2 ** 53, 2 ** 53)))
-check(r['verdict'] == 'fail', 'the rule in integers: 1 in 2^54 against 1 in 2^54 + 2 fails')
+# the rule exact in integers, at a scale where the two rates as floats compare equal
+nb, nc = 10148866858725372, 6627831417943100
+check(32 / nc <= 49 / nb and 32 * nb > 49 * nc, 'the case: as floats the rates compare equal, in integers they do not')
+r = rate(((49, 0), (nb // 2, nb - nb // 2)), ((32, 0), (nc // 2, nc - nc // 2)))
+check(r['verdict'] == 'fail', f'the rule in integers: 32 in {nc} against 49 in {nb} fails')
 
 # ---- K and the per-PDU step ----------------------------------------------------------------------------------------------
 # K from counts not consecutive: 1, 3, 5, 7 everywhere, 2 at 199 in one window and 200 elsewhere, 4 at exactly 200
@@ -216,6 +218,12 @@ base_w = lambda n2: [linear(10, 2.6, [1, 3, 5, 7]) + [(int((10 + 2.6 * 2) * 1000
 m = R.pairs([base_w(200), base_w(199), base_w(200)], [base_w(200), base_w(200), base_w(200)])
 cand, pairs, by = mg.load(m)
 check(mg.common_k(list(by.values())) == [1, 3, 4, 5, 7], f'K: {mg.common_k(list(by.values()))}, 2 out for its 199')
+m = R.pairs([base_w(200)] * 3, [base_w(200), base_w(200), base_w(199)])
+cand, pairs, by = mg.load(m)
+k = mg.step_leg(cand, pairs, by)['K']
+check(k == [1, 3, 4, 5, 7], f'the step leg\'s K: {k}, 2 out for its 199 at {cand}')
+k = mg.freeze(m)[0]['K']
+check(k == [1, 3, 4, 5, 7], f'the frozen K: {k}, 2 out for its 199 at {cand}')
 # the fit: an intercept fitted, each count weighted the same whatever its passes
 s, c = mg.ols_slope([1, 3, 5, 7], [12.0, 20.0, 22.0, 30.0])
 check(abs(s - 2.8) < 1e-12 and abs(c - 9.8) < 1e-12, f'the fit with its intercept: slope {s} (through 0 it would be '
