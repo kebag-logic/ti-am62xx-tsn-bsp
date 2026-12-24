@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 import check_dashboards as cd  # noqa: E402
 
 TEMPLATE = json.loads((HERE / "exporter.json").read_text())
+OVERVIEW = json.loads((HERE / "overview.json").read_text())
 # the families exporter.json shows, with the labels the merged exporter's page gives them
 LABELS = {
     "milan_exporter_scrape_duration_seconds": (), "milan_exporter_scrape_bytes": (),
@@ -31,7 +32,13 @@ LABELS = {
     "milan_exporter_scrapes_total": (), "milan_exporter_accept_pauses_total": (),
     "milan_exporter_read_overflows_total": (), "milan_exporter_snapshot_age_seconds": (),
     "milan_talker_underruns_total": ("index",), "milan_listener_underruns_total": ("index",),
-    "board_cpu_seconds_total": ("cpu", "mode"),
+    "board_cpu_seconds_total": ("cpu", "mode"), "milan_exporter_build_info": ("model", "version"),
+    # and those the Overview reads
+    "board_build_info": ("build", "kernel", "model", "version"), "board_net_bytes_total": ("dev", "direction"),
+    "board_temperature_celsius": ("type", "zone"), "board_usb_net_cap_bits_per_second": (),
+    "milan_gptp_gm_is_self": (), "milan_gptp_locked": (), "milan_gptp_offset_seconds": (),
+    "milan_media_locked": ("descriptor", "index"), "milan_playout_underruns_total": (),
+    "milan_stream_input_bound": ("index",),
 }
 FAMILIES = {name: set(labels) | cd.TARGET_LABELS for name, labels in LABELS.items()}
 
@@ -51,6 +58,35 @@ def findings(*dashboards, families=FAMILIES):
         for k, dashboard in enumerate(dashboards):
             Path(folder, f"d{k}.json").write_text(json.dumps(dashboard, indent=2))
         return "\n".join(cd.check_folder(folder, families)[0])
+
+
+def boards(overview):
+    return next(panel for panel in overview["panels"] if panel.get("title") == "Boards")
+
+
+def column(table, name):
+    """The properties of a table's column."""
+    override = next(o for o in table["fieldConfig"]["overrides"] if o["matcher"] == {"id": "byName", "options": name})
+    return override["properties"]
+
+
+def cell(properties, value):
+    """(text, colour) of a table cell, as Grafana draws it: the first value mapping that matches, else the
+    threshold step the value reaches, the base step for none."""
+    mappings = next((p["value"] for p in properties if p["id"] == "mappings"), [])
+    for mapping in mappings:
+        options = mapping["options"]
+        if mapping["type"] == "special" and options["match"] == "null+nan" and (value is None or value != value):
+            return options["result"].get("text"), options["result"].get("color")
+        if value is None:
+            continue
+        if mapping["type"] == "value" and f"{value:g}" in options:
+            return options[f"{value:g}"].get("text"), options[f"{value:g}"].get("color")
+        if mapping["type"] == "range" and options["from"] <= value <= options["to"]:
+            return options["result"].get("text"), options["result"].get("color")
+    steps = next((p["value"]["steps"] for p in properties if p["id"] == "thresholds"), [{"color": "green"}])
+    reached = [s for s in steps if s.get("value") is None or (value is not None and value >= s["value"])]
+    return None, reached[-1]["color"]
 
 
 def with_expr(expr, description=None):
@@ -140,26 +176,18 @@ class QueryTest(unittest.TestCase):
         self.assertIn("milan_exporter_typo is not a family",
                       findings(with_expr('milan_exporter_typo{board=~"$board"}')))
 
-    def test_names_in_a_name_match_are_checked_too(self):
-        expr = 'sum({__name__=~"milan_(talker|listener|tipo)_underruns_total", board=~"$board"})'
-        text = findings(with_expr(expr))
-        self.assertIn("milan_tipo_underruns_total is not a family", text)
-        self.assertNotIn("milan_talker_underruns_total is not", text)
-        self.assertIn("without board", findings(with_expr('{__name__=~"milan_talker_underruns_total"}')))
-
-    def test_several_names_in_one_selector(self):
-        # their label sets collide once a function drops the name; one selector per family reads the same
-        for expr in ('sum(increase({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"}[1h]))',
-                     'sum by (board) ({__name__=~"milan_(talker|listener)_underruns_total", board=~"$board"})'):
+    def test_a_selector_names_one_family_by_one_equality(self):
+        # A's round-2 cases: a negation read four scrape_* families; a second name hid behind a real one
+        for expr in ('{__name__!="milan_exporter_scrape_bytes",job="milan-board",board=~"$board"}',
+                     '{__name__=~"milan_exporter_scrape_bytes",board=~"$board"}',
+                     '{__name__="milan_exporter_scrape_bytes",__name__="nonexistent_metric",board=~"$board"}'):
             with self.subTest(expr=expr):
-                self.assertIn("reads several families in one selector", findings(with_expr(expr)))
-        expr = 'sum by (board) ({__name__="milan_talker_underruns_total", board=~"$board"})'
-        self.assertEqual(findings(with_expr(expr)), "")
-
-    def test_a_name_match_beyond_names_and_groups(self):
-        expr = 'sum({__name__=~"milan_.*_underruns_total", board=~"$board"})'
-        self.assertIn("is more than names, groups and |", findings(with_expr(expr)))
-        self.assertEqual(cd.expand("a_(b|c)_d|e"), {"a_b_d", "a_c_d", "e"})
+                self.assertIn("is not one family: __name__ takes one = and one name", findings(with_expr(expr)))
+        self.assertIn("named twice", findings(with_expr(
+            'milan_exporter_scrape_bytes{__name__="nonexistent_metric",board=~"$board"}')))
+        self.assertEqual(findings(with_expr('{__name__="milan_exporter_scrape_bytes",board=~"$board"}')), "")
+        self.assertIn("milan_tipo_underruns_total is not a family",
+                      findings(with_expr('{__name__="milan_tipo_underruns_total",board=~"$board"}')))
 
     def test_label_lists_and_label_values_are_not_families(self):
         expr = ('sum by (board, mode) (rate(board_cpu_seconds_total{mode="milan_mode", board=~"$board"}'
@@ -167,35 +195,132 @@ class QueryTest(unittest.TestCase):
                 '{board=~"$board"}')
         self.assertEqual(findings(with_expr(expr)), "")
 
-    def test_up_is_the_one_series_of_prometheus_a_query_may_read(self):
-        up = 'up{job="milan-board", board=~"$board"}'
-        self.assertEqual(findings(with_expr(f"{up} or 0 * max_over_time({up}[$__range])")), "")
+    def test_up_is_read_by_the_overviews_reporting_query_only(self):
+        reporting = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "A")
+        self.assertEqual(findings(OVERVIEW), "")
+        # A's round-2 cases, in the Exporter dashboard: each passed
+        for expr in (reporting, '{__name__="up",board=~"$board"}'):
+            with self.subTest(expr=expr):
+                self.assertIn("up is not a family the exporter publishes (up only in the Overview's reporting",
+                              findings(with_expr(expr)))
+        overview = copy.deepcopy(OVERVIEW)
+        next(t for t in boards(overview)["targets"] if t["refId"] == "C")["expr"] = reporting
+        self.assertIn("'Boards' C: up is not a family", findings(overview))
         for name in ("scrape_samples_scraped", "scrape_duration_seconds"):
             with self.subTest(name=name):
                 self.assertIn(f"{name} is not a family", findings(with_expr(f'{name}{{board=~"$board"}}')))
 
     def test_up_keeps_the_boards_that_stopped_answering(self):
         # up of a board gone from the network ends with its target; over the time range it is still there, as 0
-        bare = 'max by (board) (up{job="milan-board", board=~"$board"})'
-        kept = bare + ' or max by (board) (0 * max_over_time(up{job="milan-board", board=~"$board"}[$__range]))'
-        self.assertIn("a board that stops answering loses its row", findings(with_expr(bare)))
-        self.assertEqual(findings(with_expr(kept)), "")
+        overview = copy.deepcopy(OVERVIEW)
+        next(t for t in boards(overview)["targets"] if t["refId"] == "A")["expr"] = \
+            'max by (board) (up{job="milan-board", board=~"$board"})'
+        self.assertIn("a board that stops answering loses its row", findings(overview))
 
     def test_the_overview_shows_a_gone_board_as_down(self):
-        dashboard = json.loads((HERE / "overview.json").read_text())
-        boards = next(panel for panel in dashboard["panels"] if panel.get("title") == "Boards")
-        reporting = [target["expr"] for target in boards["targets"] if re.search(r"\bup\{", target["expr"])]
-        self.assertEqual(len(reporting), 1)
-        self.assertEqual(findings(with_expr(reporting[0])), "")
-        column = next(override for override in boards["fieldConfig"]["overrides"]
-                      if override["matcher"] == {"id": "byName", "options": "reporting"})
-        mappings = next(prop["value"] for prop in column["properties"] if prop["id"] == "mappings")
-        by_value = next(mapping for mapping in mappings if mapping["type"] == "value")
-        self.assertEqual(by_value["options"]["0"], {"text": "down or gone", "color": "red"})
+        self.assertEqual(cell(column(boards(OVERVIEW), "reporting"), 0), ("down or gone", "red"))
 
     def test_a_family_the_page_does_not_declare_is_never_exempt(self):
         self.assertIn("milan_media_mode_info is not a family",
                       findings(with_expr('milan_media_mode_info{board=~"$board"}', "It needs the next firmware.")))
+
+
+class VariableAndAnnotationTest(unittest.TestCase):
+    """Queries outside the panels: A's round-2 cases each passed."""
+    BAD = 'nonexistent_metric{board=~"$board",nonsense="x"}'
+
+    def test_the_board_picker_reads_a_family_of_the_page(self):
+        families = {name: labels for name, labels in FAMILIES.items() if name != "milan_exporter_build_info"}
+        self.assertIn("$board lists milan_exporter_build_info, which the page does not declare",
+                      findings(TEMPLATE, families=families))
+        families["milan_exporter_build_info"] = {"version"}
+        self.assertIn("$board lists the board label, which milan_exporter_build_info lacks",
+                      findings(TEMPLATE, families=families))
+
+    def test_every_variable_query_is_checked(self):
+        dashboard = copy.deepcopy(TEMPLATE)
+        variables = dashboard["templating"]["list"]
+        variables.append({"name": "other", "type": "query", "datasource": {"uid": "milan-prometheus"},
+                          "query": {"query": f"query_result({self.BAD})"}})
+        self.assertIn("variable $other: nonexistent_metric is not a family", findings(dashboard))
+        variables[-1]["query"] = {"query": 'label_values(milan_exporter_source_up{board=~"$board"}, nonsense)'}
+        self.assertIn("lists nonsense", findings(dashboard))
+        variables[-1]["query"] = {"query": 'label_values(milan_exporter_source_up{board=~"$board"}, source)'}
+        self.assertEqual(findings(dashboard), "")
+        variables[-1]["query"] = {"query": "metrics(milan_.*)"}
+        self.assertIn("is not label_values(query, label) or query_result(query)", findings(dashboard))
+        variables[-1] = {"name": "filters", "type": "adhoc", "datasource": {"uid": "milan-prometheus"}}
+        self.assertIn("of type 'adhoc', which this check cannot read", findings(dashboard))
+
+    def test_every_annotation_query_is_checked(self):
+        dashboard = copy.deepcopy(TEMPLATE)
+        annotations = dashboard.setdefault("annotations", {}).setdefault("list", [])
+        annotations.append({"builtIn": 1, "name": "Annotations & Alerts", "enable": True,
+                            "datasource": {"type": "grafana", "uid": "-- Grafana --"}})
+        self.assertEqual(findings(dashboard), "")
+        annotations.append({"name": "restarts", "enable": True, "datasource": {"uid": "milan-prometheus"},
+                            "expr": f"changes({self.BAD}[5m])"})
+        self.assertIn("annotation 'restarts': nonexistent_metric is not a family", findings(dashboard))
+        annotations[-1]["enable"] = False                   # a reader can turn it on
+        self.assertIn("annotation 'restarts': nonexistent_metric is not a family", findings(dashboard))
+        annotations[-1]["expr"] = 'changes(milan_exporter_restarts_total{board=~"$board"}[5m]) > 0'
+        self.assertEqual(findings(dashboard), "")
+
+
+class OverviewTest(unittest.TestCase):
+    """What the Overview's cells show a manager, read from its own file."""
+
+    def test_a_missing_reading_is_unknown_not_normal(self):
+        # A's round-2 case: a missing source and a failed scrape left solid green blank cells
+        table = boards(OVERVIEW)
+        coloured = cd.coloured_columns(table)
+        self.assertEqual(len(coloured), 9)
+        for override in coloured:
+            with self.subTest(column=override["matcher"]["options"]):
+                self.assertEqual(cell(override["properties"], None), ("unknown", "transparent"))
+                self.assertEqual(cell(override["properties"], float("nan")), ("unknown", "transparent"))
+        overview = copy.deepcopy(OVERVIEW)
+        column(boards(overview), "time error").remove(next(p for p in column(boards(overview), "time error")
+                                                           if p["id"] == "mappings"))
+        self.assertIn("column 'time error' colours a missing reading", findings(overview))
+
+    def test_in_time_says_a_grandmaster_provides_time(self):
+        # A and B's round-2 case: a grandmaster's own lock stays 0, and was shown as a red no
+        query = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "D")
+        self.assertEqual(re.sub(r"\s+", " ", query), 'max by (board) (milan_gptp_locked{board=~"$board"} + 2 * '
+                                                      'milan_gptp_gm_is_self{board=~"$board"})')
+        in_time = column(boards(OVERVIEW), "in time")
+        for locked, gm_is_self, shown in ((0, 1, ("provides time", "green")), (1, 0, ("yes", "green")),
+                                          (0, 0, ("no", "red")), (None, None, ("unknown", "transparent"))):
+            with self.subTest(locked=locked, gm_is_self=gm_is_self):
+                value = None if locked is None else locked + 2 * gm_is_self
+                self.assertEqual(cell(in_time, value), shown)
+
+    def test_the_audio_counts_read_audio_inputs_only(self):
+        # A's round-2 case: the clock stream counted, and an unbound input counted as locked
+        targets = {t["refId"]: re.sub(r"\s+", " ", t["expr"]) for t in boards(OVERVIEW)["targets"]}
+        audio = 'and on (board, index) milan_listener_underruns_total{board=~"$board"}'
+        self.assertTrue(targets["F"].endswith(audio + ")"), targets["F"])
+        self.assertIn('milan_media_locked{descriptor="STREAM_INPUT", board=~"$board"} * on (board, index) '
+                      f'milan_stream_input_bound{{board=~"$board"}} {audio}', targets["G"])
+
+
+class AnyRateTest(unittest.TestCase):
+    def test_any_rate_above_zero_is_orange(self):
+        # A's round-2 case: one loss in five minutes, 0.0033 a second, stayed green under a 0.01 step
+        one_a_day = 1 / 86400
+        said = 0
+        for path in sorted(HERE.glob("*.json")):
+            for panel in cd.all_panels(json.loads(path.read_text())):
+                if "Any rate above 0 is orange" not in panel.get("description", ""):
+                    continue
+                said += 1
+                steps = panel["fieldConfig"]["defaults"]["thresholds"]["steps"]
+                with self.subTest(panel=panel["title"]):
+                    self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], one_a_day)[1],
+                                     "orange")
+                    self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], 0)[1], "green")
+        self.assertEqual(said, 3)
 
 
 class CurrentValueTest(unittest.TestCase):
@@ -286,7 +411,33 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(findings(with_expr(expr)), "")
         expr = ('sum by (kind) (label_replace(milan_exporter_source_up{board=~"$board"}, '
                 '"kind", "$1", "nonsense", "(.*)"))')
-        self.assertIn("reads by nonsense", findings(with_expr(expr)))
+        self.assertIn("label_replace reads nonsense", findings(with_expr(expr)))
+
+    def test_a_label_function_reads_a_label_its_input_has(self):
+        # A's round-2 case: the label the function writes once vouched for the one it reads
+        expr = ('label_replace(milan_exporter_scrape_bytes{board=~"$board"}, "nonsense", "fixed", "nonsense", '
+                '"x")')
+        self.assertIn("label_replace reads nonsense", findings(with_expr(expr)))
+        expr = ('sum by (what) (label_replace(label_replace(milan_exporter_source_up{board=~"$board"}, "kind", '
+                '"$1", "source", "(.*)"), "what", "$1", "kind", "(.*)"))')
+        self.assertEqual(findings(with_expr(expr)), "")
+
+    def test_labels_belong_to_their_own_operand(self):
+        # source is milan_exporter_source_up's; once, any family of the query vouched for every label in it
+        expr = ('sum by (board, source) (milan_exporter_scrape_bytes{board=~"$board"}) + on (board) group_left () '
+                'max by (board) (milan_exporter_source_up{board=~"$board"})')
+        self.assertIn("sum groups by source", findings(with_expr(expr)))
+        expr = ('sum by (board) (milan_exporter_scrape_bytes{board=~"$board"}) + on (board) group_left (source) '
+                'milan_exporter_source_up{board=~"$board"}')
+        self.assertEqual(findings(with_expr(expr)), "")
+
+    def test_a_legend_names_a_label_the_result_keeps(self):
+        # B's round-2 case: the aggregation drops cpu, so Grafana shows it empty
+        dashboard = with_expr('sum by (board) (board_cpu_seconds_total{board=~"$board"})')
+        dashboard["panels"][0]["targets"][0]["legendFormat"] = "{{board}} {{cpu}}"
+        self.assertIn("its legend names cpu", findings(dashboard))
+        dashboard["panels"][0]["targets"][0]["expr"] = 'sum by (board, cpu) (board_cpu_seconds_total{board=~"$board"})'
+        self.assertEqual(findings(dashboard), "")
 
     def test_a_legend_naming_a_label_the_series_lack(self):
         dashboard = with_expr('milan_exporter_source_up{board=~"$board"}')

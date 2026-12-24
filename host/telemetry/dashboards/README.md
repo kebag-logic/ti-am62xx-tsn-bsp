@@ -23,8 +23,8 @@ The launcher's file gives each board its alias as the `board` label. Every query
 | `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups, heat, clock, throttling, interrupts, SD writes, free space, boot stages |
 | `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
 | `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs |
-| `network.json` | `milan-network` | eth0 and usb0 traffic, drops, carrier, usb0 against its cap, class A against its idle slope, the queues |
-| `exporter.json` | `milan-exporter` | the exporter itself: build and scrape time, page size, CPU and memory against its caps, sources, rejections |
+| `network.json` | `milan-network` | eth0 and usb0 traffic, packets, drops and errors, carrier, usb0 against its cap, the class A idle slope |
+| `exporter.json` | `milan-exporter` | the exporter itself: page build time, page size, CPU and memory against its caps, sources, rejections |
 
 The USB audio and control-plane dashboards come with the daemons' publications they need.
 
@@ -40,8 +40,9 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | rates over `$__rate_interval`, or a window of 20 s or more | a shorter window holds under four 5 s scrapes |
 | each time series, stat or gauge draws its threshold, or its description says "No limit:" and why | there is no alerting in this version: the line is the only warning |
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
+| a coloured table cell with no reading shows `unknown`, in no colour | a missing reading must not look normal |
 
-Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`.
+Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`, in the Overview's reporting query only.
 
 Only Prometheus knows a scrape failed, so the Overview's reporting column reads `up`. Prometheus's other scrape series are not used.
 
@@ -53,9 +54,13 @@ Only Prometheus knows a scrape failed, so the Overview's reporting column reads 
 
 `exporter_page.py` makes that page. It builds the exporter's test daemon, serves the fixtures of the exporter's own tests on loopback, and saves `/metrics`.
 
-It reads every selector whole. A family must be on the page, and each label a selector matches must be one its sample lines carry, or `board`, `instance` or `job`.
+It reads each query as Prometheus evaluates it, operand by operand. Each selector names one family on the page: by its name, or by one `__name__="..."`.
 
-A label in `by`, `on`, `without` or `ignoring`, or in a legend, must be one of the query's families' labels, or one `label_replace` makes. A selector with no family name fails.
+A label must be one its operand carries: in a selector, `by`, `without`, `on`, `ignoring`, `group_left` or a `label_replace` source. A legend names only labels the result keeps.
+
+The sample lines give a family's labels; the scrape adds `board`, `instance` and `job`. A selector with no family name, or a pattern or negation on `__name__`, fails.
+
+Variables and annotations are read as panel queries are. `$board` must list a family and label the page has.
 
 `host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 
@@ -68,6 +73,8 @@ The kit's Grafana only shows dashboards: its anonymous viewer cannot save one. E
 There, import the file, edit it, and export it as JSON with "Export for sharing externally" off. Replace its file here. Keep its `uid`: links between dashboards use it.
 
 Then set `editable` back to false and run `sh host/telemetry/check.sh`.
+
+The Overview's "How to read this" link names the release branch. Change it with each new release branch, or it keeps pointing at the old release's page.
 
 A panel for a family the board does not publish yet waits for the exporter change that adds it: the check fails on it until then.
 
