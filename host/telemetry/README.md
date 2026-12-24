@@ -318,7 +318,7 @@ It writes only in a temporary folder. It checks, in order:
 - a settings address, and Grafana at the new start's password;
 - an exporter of before 4.1.0: alias `board-1`, then its model's alias;
 - the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included;
-- while the stack runs, no password in the environment of a process the launcher starts, but Grafana's own.
+- at the end of each start that ran, no password in the environment of a process under the launcher, but its Grafana server's.
 
 Impact to check before merging:
 

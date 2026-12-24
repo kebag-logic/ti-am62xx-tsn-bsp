@@ -152,7 +152,9 @@ replug() {
 	nsenter --mount=/proc/$LAUNCHER/ns/mnt sh -c "$(sysfs_entry "$1")"
 }
 
+# stop_launcher: every start that ran is checked first, while its stack runs
 stop_launcher() {
+	no_password_in_children
 	kill -TERM "$LAUNCHER"
 	wait "$LAUNCHER" || true
 }
@@ -257,28 +259,37 @@ descendants() {
 }
 
 # no_password_in_children: no password of any start so far in the
-# environment of the launcher or of any process it started, but Grafana's
-# own: its datasource takes the password from there (stack.go)
+# environment of the launcher or of any process under it, but its one
+# Grafana server's: its datasource takes the password from there (stack.go).
+# Each look is counted in $W/checked: one that read none fails.
 no_password_in_children() {
 	cat "$W/state/prometheus.password" >> "$W/passwords"
 	grafana=$(readlink -f "$W"/state/opt/grafana-*/bin/grafana)   # as /proc/PID/exe names it
 	prometheus=$(readlink -f "$W"/state/opt/prometheus-*/prometheus)
-	saw=
+	server=
+	for pid in $(pgrep -P "$LAUNCHER"); do
+		if [ "$(readlink "/proc/$pid/exe")" = "$grafana" ]; then server="$server $pid"; fi
+	done
+	set -- $server
+	[ $# -eq 1 ] || fail "not one Grafana server under the launcher:$server"
+	server=$1 checked=0 saw=
 	for pid in $(descendants "$LAUNCHER"); do
-		exe=$(readlink "/proc/$pid/exe") || continue
-		saw="$saw $exe"
-		[ "$exe" = "$grafana" ] && continue
+		[ "$pid" != "$server" ] || continue
+		if ! exe=$(readlink "/proc/$pid/exe"); then
+			[ ! -e "/proc/$pid" ] || fail "cannot read the executable of pid $pid"
+			continue                            # gone since the list
+		fi
 		rc=0
 		grep -qaFf "$W/passwords" "/proc/$pid/environ" 2> /dev/null || rc=$?
 		case $rc in
 		0) fail "a password in the environment of $(basename "$exe") (pid $pid)" ;;
-		1) ;;
+		1) checked=$((checked + 1)) saw="$saw $exe" ;;
 		*) [ ! -e "/proc/$pid" ] || fail "cannot read the environment of $(basename "$exe") (pid $pid)" ;;
 		esac
 	done
-	# a look that found neither proves nothing
-	case "$saw " in *" $grafana "*) ;; *) fail "no Grafana under the launcher:$saw" ;; esac
-	case "$saw " in *" $prometheus "*) ;; *) fail "no Prometheus under the launcher:$saw" ;; esac
+	[ "$checked" -gt 0 ] || fail "no environment read under the launcher"
+	case "$saw " in *" $prometheus "*) ;; *) fail "no Prometheus read under the launcher:$saw" ;; esac
+	echo "$checked" >> "$W/checked"
 }
 
 # answer_case pass|fail MODE ALIAS TEXT WHAT: answer's verdict on TEXT
@@ -421,7 +432,6 @@ api='http://127.0.0.1:9090/api/v1/query?query=up'
 [ "$(as_milan "$(password)" | code -K - $api)" = 200 ] || fail "Prometheus refused its password"
 grep -q -- '-K -' "$ARGS" || fail "the argument log saw no curl with its config on its input"
 no_password "$(password)"
-no_password_in_children
 say "ok  a late start, scraped with the token, refusals at the relay, Grafana on 127.0.0.1 only, Prometheus behind its password"
 
 # 4. the exporter stopped, then back: up 0 and the board's series gone, then
@@ -460,7 +470,6 @@ fresh_up 30
 query 'count(up)' | grep -q '"value":\[[0-9.]*,"1"\]' || { query up; fail "not one target"; }
 host curl -s 'http://127.0.0.1:3000/api/datasources/proxy/uid/milan-prometheus/api/v1/query?query=up' |
 	grep -q '"pocketbeagle2-1"' || fail "Grafana's datasource lost Prometheus at the new start's password"
-no_password_in_children
 say "ok  a settings address replaces the computed one: one target, one alias; Grafana has the new password"
 
 # 7. an exporter of before 4.1.0, on a board never seen: its page's "board"
@@ -484,7 +493,6 @@ start_exporter
 start_launcher usbh2
 wait_log "board pocketbeagle2-1: found on" 60
 fresh_up 30
-no_password_in_children
 say "ok  an old exporter's page: alias board-1, its label as exported_board; today's exporter: its model's alias"
 
 # 8. SIGTERM leaves nothing running
@@ -493,5 +501,8 @@ sleep 1
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"
 no_password "$(cat "$W/old.password")"
 no_password "$(password)"
-say "ok  SIGTERM stops everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log"
+set -- $(cat "$W/checked")
+[ $# -eq 5 ] || fail "not the 5 starts that ran checked:$*"
+say "    environments read under each start's launcher: $*"
+say "ok  SIGTERM stops everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log, nor in the environment of a process under its launcher but its Grafana server"
 say PASS
