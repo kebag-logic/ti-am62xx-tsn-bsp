@@ -21,7 +21,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
-@@ -247,6 +247,7 @@
+@@ -250,6 +250,7 @@
  	struct gpio_desc *int_gpio;	/* the pin's line; NULL: not in use */
  	bool int_armed;			/* the last arm passed, no reset since */
  	bool int_released;		/* a failed arm left MICR 0, CFG3 as in A2 */
@@ -29,7 +29,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
  	unsigned long int_next_full;	/* no poll skipped from this jiffy on */
  	unsigned int int_full_run;	/* event and safety polls running */
  	u64 int_polls_skipped;		/* polls with no MDIO */
-@@ -258,6 +259,8 @@
+@@ -261,6 +262,8 @@
  	u64 int_arm_failures;		/* arms that failed */
  	u64 int_isr_invalid;		/* ISR values with a reserved bit */
  	u64 int_mode_mismatch;		/* links taken down for the PHY's mode */
@@ -38,7 +38,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
  };
  
  /* A polled PHY whose INT/PWDN pin shares a line (ti,int-pwdn-output) */
-@@ -1183,10 +1186,11 @@
+@@ -1220,10 +1223,11 @@
  /* event and safety polls running at DP83867_INT_TICK_MS, at most */
  #define DP83867_INT_RUN_MAX		8
  
@@ -52,7 +52,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
  
  /* What a poll of a PHY in use does */
  enum dp83867_int_poll {
-@@ -1208,9 +1212,10 @@
+@@ -1245,9 +1249,10 @@
  }
  
  /* ethtool --phy-statistics int_poll_state: 0 not in use, 1 armed, 2 not
@@ -66,7 +66,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
   */
  static u64 dp83867_int_poll_state(struct phy_device *phydev)
  {
-@@ -1323,6 +1328,33 @@
+@@ -1360,6 +1365,33 @@
  			    why);
  }
  
@@ -100,7 +100,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
  /* The kind of this poll of a PHY in use. A gated poll reads the line:
   * asserted, an event poll; deasserted, skipped until int_next_full, then a
   * safety poll. Any other poll is full.
-@@ -1381,6 +1413,10 @@
+@@ -1418,6 +1450,10 @@
   * The cache keeps the MAC's mode while the link stays up. Any poll that does
   * not confirm makes the next one full. After DP83867_INT_RUN_MAX event and
   * safety polls running, polls are a second apart until one is skipped.
@@ -111,7 +111,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
   */
  static int dp83867_int_poll_read_status(struct phy_device *phydev)
  {
-@@ -1393,7 +1429,13 @@
+@@ -1430,7 +1466,13 @@
  	if (!dp83867->int_gpio)
  		return dp83867_read_status(phydev);
  
@@ -126,7 +126,7 @@ poll (the line deasserted, the next full poll due). They change nothing.
  	if (kind == DP83867_INT_POLL_SKIP) {
  		dp83867->int_full_run = 0;
  		dp83867->int_polls_skipped++;
-@@ -1444,6 +1486,12 @@
+@@ -1481,6 +1523,12 @@
  
  	if (kind == DP83867_INT_POLL_SAFETY && phydev->link != old_link)
  		dp83867->int_missed_changes++;
@@ -139,25 +139,25 @@ poll (the line deasserted, the next full poll due). They change nothing.
  	dp83867->int_next_full = jiffies;
  	if (confirmed)
  		dp83867->int_next_full += DP83867_INT_SAFETY_S * HZ;
-@@ -1530,6 +1578,8 @@
- 	"int_mode_mismatch",
+@@ -1568,6 +1616,8 @@
  	"link_up_physts_again",
  	"link_up_held",
+ 	"link_up_unresolved",
 +	"int_link_down_flagged",
 +	"int_link_down_unflagged",
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1574,6 +1624,8 @@
- 	data[21] = dp83867->int_mode_mismatch;
+@@ -1613,6 +1663,8 @@
  	data[22] = dp83867->link_up_physts_again;
  	data[23] = dp83867->link_up_held;
-+	data[24] = dp83867->int_link_down_flagged;
-+	data[25] = dp83867->int_link_down_unflagged;
+ 	data[24] = dp83867->link_up_unresolved;
++	data[25] = dp83867->int_link_down_flagged;
++	data[26] = dp83867->int_link_down_unflagged;
  }
  
  static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
-@@ -2088,7 +2140,7 @@
+@@ -2127,7 +2179,7 @@
  		if (ret)
  			return ret;
  	} else if (dp83867->int_gpio) {
