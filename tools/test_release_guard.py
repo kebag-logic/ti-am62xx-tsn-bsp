@@ -8,6 +8,7 @@ own; (c) clean checkouts at their pins; (d) packaging takes this run's Buildroot
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,7 @@ all:
 	@{ echo BR2_PACKAGE_BUSYBOX=y; cat $(T)/dot-config 2>/dev/null || :; } > $(O)/.config
 '''
 KERNEL_STEPS = ['config', 'dtb', 'build']
+LOADER_FILES = ('tiboot3.bin', 'tispl.bin', 'u-boot.img')
 CLEAN = KERNEL_STEPS + ['defconfig', 'buildroot', 'bundle']
 # What the build steps may see besides the release's inputs: make's and the shell's own, the kernel
 # recipe's BOARD, and what release.sh and the rootfs recipe give make on its command line.
@@ -119,6 +121,17 @@ class ReleaseTests(unittest.TestCase):
             (self.bsp / name).write_text(SCRIPT)
             (self.bsp / name).chmod(0o755)
         (self.bsp / 'buildroot.pin').write_text(f'BUILDROOT_REV={self.br_rev}\n')
+        # each board's stand-in loaders, outside the checkouts, and the BSP's lists that pin them
+        self.pb2_loaders, self.sk_loaders = t / 'loaders-pb2', t / 'loaders-sk'
+        for board, folder in (('pb2', self.pb2_loaders), ('sk', self.sk_loaders)):
+            folder.mkdir()
+            sums = []
+            for name in LOADER_FILES:
+                data = f'{board} {name}'.encode()
+                (folder / name).write_bytes(data)
+                sums.append(f'{hashlib.sha256(data).hexdigest()}  {name}\n')
+            (self.bsp / 'res/sdcard').mkdir(parents=True, exist_ok=True)
+            (self.bsp / f'res/sdcard/{board}-loaders.sha256').write_text(''.join(sums))
         (self.bsp / 'linux.pin').write_text(f'KERNEL_TAG=v7.1\nKERNEL_REV={self.kernel_rev}\n')
         commit(self.bsp)
         git(self.bsp, 'update-index', '--add', '--cacheinfo', f'160000,{self.kernel_old},linux')
@@ -130,8 +143,8 @@ class ReleaseTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def release(self, *args, env=None):
-        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', 'SK_LOADERS=/M',
-                              f'BR_SRC={self.br}',
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', f'LOADERS={self.pb2_loaders}',
+                              f'SK_LOADERS={self.sk_loaders}', f'BR_SRC={self.br}',
                               f'KL_RELEASE_ROOT={self.root}', *args], cwd=self.bsp, text=True,
                              capture_output=True, env=env or caller_env())
         steps = self.log.read_text().splitlines() if self.log.exists() else []
@@ -166,12 +179,27 @@ class ReleaseTests(unittest.TestCase):
 
     def test_a_release_needs_the_sk_loaders(self):
         # a release publishes the SK card (docs/start-here.md): without its loaders, nothing is built
-        run = subprocess.run([MAKE, '--no-print-directory', 'release', 'LOADERS=/L', f'BR_SRC={self.br}',
-                              f'KL_RELEASE_ROOT={self.root}'], cwd=self.bsp, text=True, capture_output=True,
-                             env=caller_env())
+        run = subprocess.run([MAKE, '--no-print-directory', 'release', f'LOADERS={self.pb2_loaders}',
+                              f'BR_SRC={self.br}', f'KL_RELEASE_ROOT={self.root}'], cwd=self.bsp, text=True,
+                             capture_output=True, env=caller_env())
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('a release publishes the SK card', run.stderr)
         self.assertFalse(self.log.exists())
+        self.assertEqual(self.outputs(), [])
+
+    def test_each_boards_loaders_are_the_pinned_ones_before_the_build(self):
+        # a card step an hour in would refuse them: the release stops before it builds anything
+        for board, folder in (('LOADERS', self.pb2_loaders), ('SK_LOADERS', self.sk_loaders)):
+            listing = 'pb2' if board == 'LOADERS' else 'sk'
+            with self.subTest(board=board, broken='changed'):
+                kept = (folder / 'tispl.bin').read_bytes()
+                (folder / 'tispl.bin').write_bytes(kept + b'x')
+                self.refused(f'{board}: tispl.bin is not the one res/sdcard/{listing}-loaders.sha256 pins', 0)
+                (folder / 'tispl.bin').write_bytes(kept)
+            with self.subTest(board=board, broken='missing'):
+                (folder / 'u-boot.img').rename(self.t / 'kept')
+                self.refused(f'{board}: no file u-boot.img in {folder}', 0)
+                (self.t / 'kept').rename(folder / 'u-boot.img')
         self.assertEqual(self.outputs(), [])
 
     # (a) the environment and the command line

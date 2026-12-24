@@ -5,9 +5,10 @@
 #
 # 1. the environment holds nothing else, and PATH is the fixed one below;
 # 2. the BSP, Buildroot (buildroot.pin) and kernel (linux.pin) checkouts are clean, ignored files included;
-# 3. the Buildroot output folder is a new one this run makes (mktemp), recorded in the receipt;
-# 4. kernel, root file system, then the Buildroot tools packaging runs must be this run's (BR_OUT/host/bin);
-# 5. bundle, both cards, receipt, then the upload (make publication): a release publishes the SK card too
+# 3. both boards' loaders are the ones res/sdcard/*-loaders.sha256 pin;
+# 4. the Buildroot output folder is a new one this run makes (mktemp), recorded in the receipt;
+# 5. kernel, root file system, then the Buildroot tools packaging runs must be this run's (BR_OUT/host/bin);
+# 6. bundle, both cards, receipt, then the upload (make publication): a release publishes the SK card too
 #    (docs/start-here.md), so it needs SK_LOADERS.
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
@@ -20,6 +21,7 @@ python3 tools/release_guard.py env
 : "${LOADERS:?}" "${SK_LOADERS:?a release publishes the SK card: make release LOADERS=DIR SK_LOADERS=DIR}"
 : "${BR_SRC:?}" "${KL_RELEASE_ROOT:?}"
 state=$(python3 tools/release_guard.py pristine "$BR_SRC" "$KL_RELEASE_ROOT")
+python3 tools/release_guard.py loaders "$LOADERS" "$SK_LOADERS"
 mkdir -p "$KL_RELEASE_ROOT"
 # its path as Buildroot sees it (realpath), symbolic links followed, for every step and the receipt
 BR_OUT=$(realpath -e "$(mktemp -d "$KL_RELEASE_ROOT/buildroot-XXXXXXXX")")

@@ -83,6 +83,7 @@ RAUC_KEY=YOUR_KEY make release LOADERS=LOADER_DIR SK_LOADERS=SK_LOADER_DIR
 | Guarantee | How | Refused |
 | --- | --- | --- |
 | Only its inputs | It starts `release.sh` under `env -i` with `PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin`, `LANG=C`, `CCACHE_DISABLE=1`, `HOME`, and the inputs `LOADERS`, `SK_LOADERS`, `RAUC_KEY`, `BR_SRC`, `BR2_DL_DIR`, `BR_JOBS`, `KL_RELEASE_ROOT`, `TZ` (and `BUILD_CONTAINER` in the container). Nothing else of the environment reaches a step: `HOSTCC`, `BR2_` symbols, `*_OVERRIDE_SRCDIR`, `KSRC`, `KL_MODDIR` are dropped. | Any other variable on the command line or in `MAKEFLAGS`; `release` with another target; `release.sh` started with anything else in its environment. |
+| The pinned loaders | Before anything is built, every file that `pb2-loaders.sha256` and `sk-loaders.sha256` list, in `LOADERS` and `SK_LOADERS`, with its sha256. The receipt records them (`inputs.loaders`). | A missing `SK_LOADERS`; a missing or different loader. |
 | Its own output folder | `mktemp -d KL_RELEASE_ROOT/buildroot-XXXXXXXX` (by default `../release`), printed and recorded in the receipt (`release.output_dir`). Every package builds there from its pinned source, each download checked against its hash (`BR2_DOWNLOAD_FORCE_CHECK_HASHES`); the defconfig enables no ccache. | A `KL_RELEASE_ROOT` inside the BSP or Buildroot checkout. |
 | Clean checkouts at their pins | Before anything builds, `git status --porcelain --ignored` and `git ls-files -v` of the BSP, `BR_SRC` and `linux/`, and their HEADs, recorded in the receipt (`release.checkouts`). | Any changed, untracked or ignored file but `__pycache__` and Buildroot's `dl/`; a tracked file hidden from `git status`: a sparse checkout, an index entry marked skip-worktree or assume-unchanged; a Buildroot HEAD other than `buildroot.pin`; a `linux/` HEAD other than `linux.pin`, before and after the kernel step. `linux/` may be empty: the kernel step clones it. |
 | This run's tools | After the root file system, `rauc`, `mksquashfs`, `unsquashfs`, `mkimage`, `dtc` and `genimage` must resolve to the run's `host/bin`. | A missing one. |
@@ -104,6 +105,19 @@ The upload is `images/upload-X.Y.Z/`: [what may be published](../integrator/imag
 [`build.sh`](../../build.sh) `PB2` does not rebuild those loaders. It builds TF-A at the `v2.16.0` that [`fetch.sh`](../../fetch.sh) pins, without `EARLY_CONSOLE`; the pinned loaders predate both. `bootdir` refuses what it builds.
 
 Two builds of one commit give the same three loaders, for `PB2` and for `SK`, in any directory.
+
+`SK_LOADER_DIR` holds the SK's three, which [`sk-loaders.sha256`](../../res/sdcard/sk-loaders.sha256) pins. `./build-tdm8-uac2-sk.sh loaders SK_LOADER_DIR` builds them, at the commits of [`loaders.pin`](../../res/uboot/loaders.pin).
+
+`make release` checks both folders against their lists before it builds anything. A missing or different file stops it.
+
+The receipt records each loader's sha256 under `inputs.loaders`. To check a folder yourself, from the BSP checkout:
+
+```sh
+(cd LOADER_DIR && sha256sum --check --strict "$OLDPWD/res/sdcard/pb2-loaders.sha256")
+(cd SK_LOADER_DIR && sha256sum --check --strict "$OLDPWD/res/sdcard/sk-loaders.sha256")
+```
+
+A developer build needs no SK loaders: only `make release` asks for both boards. `make sd-sk` and each card step check just the loaders they take.
 
 Start from fresh source trees: TF-A and OP-TEE keep the date of a tree's first build, and OP-TEE counts its builds. `build.sh` notes a reused tree at its end.
 
