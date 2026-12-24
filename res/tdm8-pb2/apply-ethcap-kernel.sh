@@ -92,10 +92,10 @@
 #         only with the pin asserted, after a poll that did not confirm the link, and every 10 s; with the link
 #         down, or a pin that failed its test, polled every second as before (dp83867.int_poll=0 at boot: the pin
 #         not used; int_poll_state, int_*; docs/link-policy.md)
-#   0056  DP83867 polled, autonegotiated, at the poll that brings the link up: a PHYSTS value that does not show
-#         the link up and resolved is read again and the mode taken from that; neither: held down for the poll
-#         (a link up between the PHYSTS and BMCR reads was given to the MAC at 10 half; link_up_physts_again,
-#         link_up_held)
+#   0056  DP83867 polled, autonegotiated or forced, at the poll that brings the link up: a PHYSTS value counts
+#         if up and resolved at phylib's mode or at the value's before; up to two more reads; none: held down for
+#         the poll, up after two held polls (a link up between the PHYSTS and BMCR reads was given to the MAC at
+#         10 half or the link's mode before; link_up_physts_again, link_up_held, link_up_unresolved)
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
