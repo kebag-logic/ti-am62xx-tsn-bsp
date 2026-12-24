@@ -73,8 +73,9 @@ func (r *relay) Close() {
 	<-r.done
 }
 
-// scrape answers a bodyless GET /metrics, with no query, with the board's
-// page; anything else is refused here and never reaches the board.
+// scrape answers a bodyless GET /metrics, with no query, sent to
+// 127.0.0.1:<its port>, with the board's page; anything else is refused
+// here and never reaches the board.
 func (r *relay) scrape(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.URL.Path != "/metrics":
@@ -86,6 +87,10 @@ func (r *relay) scrape(w http.ResponseWriter, req *http.Request) {
 		return
 	case req.ContentLength != 0 || len(req.TransferEncoding) > 0:
 		http.Error(w, "no body", http.StatusBadRequest)
+		return
+	case req.Host != r.listener.Addr().String():
+		// a web page reaching here by DNS rebinding names its own host
+		http.Error(w, "this relay answers 127.0.0.1 only", http.StatusMisdirectedRequest)
 		return
 	case req.URL.RawQuery != "" || req.Header.Get("Upgrade") != "":
 		// the exporter takes neither: refused, not quietly dropped
@@ -114,15 +119,27 @@ func (r *relay) scrape(w http.ResponseWriter, req *http.Request) {
 	copyAnswer(w, resp)
 }
 
-// copyAnswer gives Prometheus the board's status, page and content type. A
-// page over relayMaxBytes is cut, so it fails to parse rather than passing.
+// copyAnswer gives Prometheus the board's status, page and content type.
+// The page is read whole first: one over relayMaxBytes, or cut short, is a
+// 502, which Prometheus counts as a failed scrape. A cut page could parse.
 func copyAnswer(w http.ResponseWriter, resp *http.Response) {
+	if resp.ContentLength > relayMaxBytes {
+		http.Error(w, "the board's page is over the relay's limit", http.StatusBadGateway)
+		return
+	}
+	page, err := io.ReadAll(io.LimitReader(resp.Body, relayMaxBytes+1))
+	switch {
+	case err != nil:
+		http.Error(w, "the board's page was cut short", http.StatusBadGateway)
+		return
+	case len(page) > relayMaxBytes:
+		http.Error(w, "the board's page is over the relay's limit", http.StatusBadGateway)
+		return
+	}
 	if v := resp.Header.Get("Content-Type"); v != "" {
 		w.Header().Set("Content-Type", v)
 	}
-	if resp.ContentLength >= 0 && resp.ContentLength <= relayMaxBytes {
-		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, io.LimitReader(resp.Body, relayMaxBytes))
+	w.Write(page)
 }
