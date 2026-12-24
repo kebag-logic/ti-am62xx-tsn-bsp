@@ -379,6 +379,46 @@ class StreamTests(Folder):
                 self.put('root.tar.gz', tar_bytes({'rootfs.lzma': data}, 'w:gz'))
                 self.assertFails('root.tar.gz', 'rootfs.lzma!opt/nginx: names nginx')
 
+    def test_lzma_with_a_dictionary_no_encoder_writes_is_read(self):
+        # lzmadec decodes any dictionary size: 5 MiB, 4097 bytes, none at all; with the size unknown or given
+        tar = tar_bytes({'opt/nginx': b'x'})
+        for dictionary in (5 << 20, 4097, 0, 0x30001000):
+            for unknown_size in (True, False):
+                with self.subTest(dictionary=dictionary, unknown_size=unknown_size):
+                    data = bytearray(lzma.compress(tar, format=lzma.FORMAT_ALONE))
+                    data[1:5] = dictionary.to_bytes(4, 'little')
+                    if not unknown_size:
+                        data[5:13] = len(tar).to_bytes(8, 'little')
+                    self.put('support.lzma', bytes(data))
+                    self.assertFails('support.lzma', 'opt/nginx: names nginx')
+                    self.put('boot.tar.gz', tar_bytes({'support.lzma': bytes(data)}, 'w:gz'))
+                    self.assertFails('boot.tar.gz', 'support.lzma!opt/nginx: names nginx')
+
+    def test_lzma_with_a_dictionary_over_the_bound_fails(self):
+        # a 3 GiB dictionary: decodable by a decoder given the memory, never left unread
+        data = bytearray(lzma.compress(tar_bytes({'opt/clean': b'x'}), format=lzma.FORMAT_ALONE))
+        data[1:5] = (3 << 30).to_bytes(4, 'little')
+        self.put('huge.lzma', bytes(data))
+        self.assertFails('huge.lzma', 'not checked')
+
+    def test_no_receipt_for_lzma_with_an_odd_dictionary(self):
+        data = bytearray(lzma.compress(tar_bytes({'opt/nginx': b'x'}), format=lzma.FORMAT_ALONE))
+        data[1:5] = (5 << 20).to_bytes(4, 'little')
+        self.put('images/sd/sdcard-4.1.0.img.xz', lzma.compress(tar_bytes({'support.lzma': bytes(data)})))
+        hashes = build_receipt.images(self.tmp / 'images', '4.1.0')
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            build_receipt.dashboard_check(self.tmp / 'images', hashes, self.tmp)
+        self.assertIn('no receipt written', str(stop.exception))
+
+    def test_files_that_only_look_like_lzma_are_ordinary(self):
+        # an executable's header parses as lzma properties; a zero-filled start is an empty lzma stream: neither
+        # decodes to anything, so each is searched as bytes and passes
+        for name, data in (('prog', binary()), ('bios.bin', b'\0' * 4096 + os.urandom(4096)),
+                           ('text.h', b'// <forward_list> -*- C++ -*-\n' * 100)):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertPasses(name)
+
     def test_lzma_with_properties_the_reader_lacks_fails(self):
         # lc 8: a valid header that liblzma does not decode (lc + lp over 4): a finding, never an ordinary file
         header = bytes([(2 * 5 + 0) * 9 + 8]) + (1 << 23).to_bytes(4, 'little') + b'\xff' * 8

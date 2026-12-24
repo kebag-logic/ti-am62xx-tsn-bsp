@@ -116,14 +116,46 @@ LZMA_DICTIONARIES = {1 << n for n in range(12, 31)} | {3 << n for n in range(11,
 LZMA_PROPERTIES = (4 * 5 + 4) * 9 + 8           # (pb * 5 + lp) * 9 + lc, with pb and lp to 4, lc to 8
 
 
+# The memory an lzma or xz stream may take to decode: the largest dictionary an encoder writes, and some.
+LZMA_MEMORY = 1600 << 20
+# The trial decode of a header no encoder writes: the file's first HEAD_BYTES, with the dictionary taken down to
+# this, until a byte other than zero comes out. Output that is zeros only, up to LZMA_PROBE_ZEROS, carries nothing.
+LZMA_PROBE_DICTIONARY = 64 << 20
+LZMA_PROBE_ZEROS = 64 << 20
+
+
 def is_lzma_alone(head):
     """The old .lzma header: properties, a dictionary size, then the size or 'unknown'. Any valid properties: one
-    the reader cannot decode (lc + lp over 4) is then a finding, not an ordinary file."""
+    the reader cannot decode (lc + lp over 4) is then a finding, not an ordinary file. A header no encoder writes
+    is lzma too when it decodes."""
     if len(head) < 13 or head[0] > LZMA_PROPERTIES:
         return False
     dictionary = int.from_bytes(head[1:5], 'little')
     size = head[5:13]
-    return dictionary in LZMA_DICTIONARIES and (size == b'\xff' * 8 or size[5:] == b'\0\0\0')
+    if dictionary in LZMA_DICTIONARIES and (size == b'\xff' * 8 or size[5:] == b'\0\0\0'):
+        return True
+    return decodes_as_lzma(head)
+
+
+def decodes_as_lzma(head):
+    """Whether head starts an lzma stream that decodes to something, whatever its dictionary and size fields say:
+    lzmadec takes any. An ordinary file fails within its first bytes. Zero bytes decode as lzma too, to zeros only:
+    a zero-filled start holds nothing to read."""
+    trial = bytearray(head)
+    trial[1:5] = min(int.from_bytes(head[1:5], 'little'), LZMA_PROBE_DICTIONARY).to_bytes(4, 'little')
+    decoder, data, zeros = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE), bytes(trial), 0
+    try:
+        while zeros <= LZMA_PROBE_ZEROS and not decoder.eof:
+            out = decoder.decompress(data, CHUNK)
+            data = b''
+            if out.strip(b'\0'):
+                return True
+            if not out and decoder.needs_input:
+                return False                    # the whole head decoded to zeros
+            zeros += len(out)
+    except lzma.LZMAError:
+        return False
+    return False
 
 
 def kind_of(head):
@@ -139,7 +171,6 @@ def kind_of(head):
         ('fat', is_fat(head)),
         ('ext', is_ext(head)),
         ('mbr', is_mbr(head)),
-        ('lzma', is_lzma_alone(head)),
         # what a build could emit that this check does not read: a finding, never an ordinary file
         ('lz4 (not read)', head[:4] in (b'\x04\x22\x4d\x18', b'\x02\x21\x4c\x18')),
         ('lzop (not read)', head[:9] == b'\x89LZO\x00\r\n\x1a\n'),
@@ -151,7 +182,8 @@ def kind_of(head):
     for kind, match in checks:
         if match:
             return kind
-    return None
+    # last, and only then: lzma has no magic number, and its trial decode is the dearest probe
+    return 'lzma' if is_lzma_alone(head) else None
 
 
 ZIP_END_SPAN = 22 + 0xFFFF             # the end record and its longest comment
@@ -278,8 +310,9 @@ class Decoded:
     stop quietly at data after a stream that does not start another: here that data is a finding, since nothing
     else would read it. Only xz allows padding: zero bytes, in fours."""
 
-    DECOMPRESSORS = {'xz': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_XZ),
-                     'lzma': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_ALONE),
+    # a dictionary over LZMA_MEMORY fails rather than take the host's memory
+    DECOMPRESSORS = {'xz': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=LZMA_MEMORY),
+                     'lzma': lambda: lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=LZMA_MEMORY),
                      'bzip2': bz2.BZ2Decompressor}
 
     def __init__(self, source, kind):

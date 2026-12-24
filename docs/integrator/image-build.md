@@ -54,10 +54,12 @@ A container's raw bytes are searched too. That covers data before, between or af
 - a damaged or cut stream;
 - data after a compressed stream that is neither another stream nor xz padding;
 - a format whose signature the check knows but does not read: lz4, lzop, lzip, cpio, 7z, rar, GPT, an extended partition;
-- an lzma stream with settings the reader cannot decode;
+- an lzma stream with settings the reader cannot decode, or a dictionary over 1.6 GiB;
 - a bound reached: 8 containers deep, a million names, 64 GiB read.
 
 A format whose signature the check does not know is no finding. Its bytes are searched for the build strings only.
+
+lzma has no signature. A header any encoder writes is lzma. Any other header is lzma when its first bytes decode to something other than zeros, as `lzmadec` would decode them.
 
 The bounds are counted while reading: each name as its listing arrives, before any directory is loaded. A sparse tar member's holes count as bytes read.
 
@@ -73,7 +75,9 @@ A folder that fails is removed. Upload that folder as it is, and nothing else.
 
 **To modify it.** Edit `FORBIDDEN` and `SIGNATURES` in the tool. A new name can match a real file: run `final` on a built bundle and card first.
 
-A new output format needs a reader in `kind_of` and `container`. Until then it fails the check, which is the intent.
+A new output format needs its signature in `kind_of`, a test that recognises it, and a reader in `container`.
+
+Until the reader exists, list the signature as not read: the check then fails on it. A format with no signature at all is searched as bytes only.
 
 A new producer must end with `final-check.sh` on what it writes. [`test_check_image_files.py`](../../tools/test_check_image_files.py) holds each producer to that order.
 
