@@ -50,7 +50,9 @@ Use a 3.3 V adapter, never a 5 V one.
 
 Until a boot is marked good, the board can restart on its own. The watchdog restarts a boot that fails its checks, even while USB and the console work ([Recover](recover.md#unhealthy-boot)).
 
-So connect TX or a pulled-up RX only after one of these: a passive RX shows this boot's `bootgood: ... healthy` line, or `cat /run/bootgood` prints `good` over SSH.
+So connect TX or a pulled-up RX only after one of these: a passive RX shows this boot's `bootgood: slot A healthy:` or `bootgood: slot B healthy:` line, or `cat /run/bootgood` prints `good` over SSH.
+
+A line with `not healthy` means: leave TX and any pulled-up RX off.
 
 Without either, log in over Ethernet instead, on a network with DHCP for that time. You see the console from the moment you connect RX, not the early boot log.
 
