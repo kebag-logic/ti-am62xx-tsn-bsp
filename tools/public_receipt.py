@@ -9,7 +9,8 @@ each time, so tools/check_image_files.py shipped derives it again and compares.
 
 Each fact is checked for its type and each digest for its form: a receipt of another shape, or with a null
 digest, is refused, never read around. Free text is one line with no folder in it, and a tool or program is
-one the build receipt records. Each key and value, then the text, is checked by tools/check_privacy.py: a
+one the build receipt records. A tool is published as its name and version only, and a version line that holds
+a path besides the tool's own is refused. Each key and value, then the text, is checked by tools/check_privacy.py: a
 receipt that would publish a home or scratch path, an address or a listed word is never staged. A release's
 loaders are exactly the pinned ones.
 """
@@ -65,8 +66,13 @@ CONTAINER = re.compile(r'localhost/bsp-build:[0-9a-f]{12}')     # tools/in-conta
 # A folder in free text: a slash at the start or after a space or punctuation, then a name. A date's slashes
 # (2023/03/25) follow a digit, not this.
 FOLDER = re.compile(r"""(?:^|[\s:;=(\[{,"'])/[^\s/]""")
-# A path a tool prints in its version line (its own, mostly): its folders go, its name stays.
-FOLDERS_OF = re.compile(r"""(?<![\w.~-])/(?:[^\s/:'"]+/)+(?=[^\s/:'"])""")
+# A date a version line may hold (mksquashfs: 2023/03/25): its slashes are no folder's.
+DATE = re.compile(r'(?<![\w/])\d{1,4}/\d{1,2}/\d{1,4}(?![\w/])')
+# A version, as a whole word: digits and dots, and a suffix (1.47.2, 2024.10, 14.2.1+r1). The tool's name is
+# not taken for one: aarch64 is no word on its own.
+VERSION = re.compile(r'(?<![\w./~-])\d+(?:\.\d+)*(?:[-+~][0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?(?![\w./-])')
+# What build-receipt.py records for a tool it could not run: published as it is.
+NO_VERSION = re.compile(r'not found|exit \d+')
 # tools/release.sh's fixed PATH: under make release, the programs the receipt records are found there or nowhere.
 RELEASE_PATH = tuple(release_guard.PATH.split(':'))
 PATTERN_NAMES = {SHA256: 'sha256', COMMIT: 'commit', UTC_OFFSET: 'UTC offset', LOADER: 'board/file loader name',
@@ -157,16 +163,34 @@ def programs(receipt):
     return found
 
 
+def tool_version(name, line, where):
+    """'name version' of a tool's version line. A tool may print its own path first (/usr/bin/xz: ...): that
+    goes. Any other path, joined to an option (-I/srv/x) or not, relative or under a home (~user), is a fact of
+    the host and refuses the receipt: the line is never published, so nothing of it can leak by a shape this
+    check did not foresee."""
+    if not isinstance(line, str):
+        raise Malformed(f'{where}: {type(line).__name__}, not str')
+    line = line.strip()
+    if '\n' in line:
+        raise Malformed(f'{where}: not one line')
+    if NO_VERSION.fullmatch(line):
+        return line
+    rest = DATE.sub('', re.sub(rf'^\S*/{re.escape(name)}:?(?=\s|$)', '', line))
+    if '/' in rest or re.search(r'(?:^|\s)~', rest):
+        raise Malformed(f'{where}: a path in its version line')
+    version = VERSION.search(rest)
+    if not version:
+        raise Malformed(f'{where}: no version in its version line')
+    return f'{name} {version.group()}'
+
+
 def versions(receipt, part, known):
-    """{tool: its version line}, each tool one of known. A path in a line (a tool that prints its own) keeps
-    its name only; a line that still holds a folder is refused."""
+    """{tool: 'name version'}, each tool one of known (tool_version)."""
     found = {}
     for name, line in take(receipt, f'tools.{part}', dict).items():
         if name not in known:
             raise Malformed(f'tools.{part}.{name}: not a tool the receipt records')
-        if not isinstance(line, str):
-            raise Malformed(f'tools.{part}.{name}: {type(line).__name__}, not str')
-        found[name] = text(FOLDERS_OF.sub('', line.strip()), f'tools.{part}.{name}')
+        found[name] = tool_version(name, line, f'tools.{part}.{name}')
     return found
 
 

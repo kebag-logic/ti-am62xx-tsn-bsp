@@ -1270,7 +1270,7 @@ class PublicationTests(Folder):
                  lambda c: c['inputs'].__setitem__('kernel_tag', '/mnt/kernels/v7.3'),
                  'dashboard_check.read: not one line without a folder':
                  lambda c: c['dashboard_check'].__setitem__('read', 'read 2 xz from /opt/release'),
-                 'tools.buildroot.rauc: not one line without a folder':
+                 'tools.buildroot.rauc: a path in its version line':
                  lambda c: c['tools']['buildroot'].__setitem__('rauc', 'rauc 1.13 prefix=/usr'),
                  'tools.host.gcc: not one line':
                  lambda c: c['tools']['host'].__setitem__('gcc', 'gcc 14\nbuilt elsewhere'),
@@ -1293,10 +1293,41 @@ class PublicationTests(Folder):
         self.stage()
         text = (self.upload / 'receipt-4.1.0.json').read_text()
         published = json.loads(text)
-        self.assertEqual(published['tools']['buildroot']['rauc'], 'rauc: rauc 1.13')
+        self.assertEqual(published['tools']['buildroot']['rauc'], 'rauc 1.13')
         self.assertEqual(published['tools']['host']['gcc'], 'gcc 14')
         self.assertNotIn(HOST_FOLDER.split('/')[2], text)
         self.assertIsNone(published['host']['container'])
+
+    def test_each_tool_publishes_its_name_and_version_only(self):
+        # the lines the pinned tools print, the tool's own folder in front, a date, the receipt's own words
+        lines = {'aarch64-linux-gnu-gcc': ('aarch64-linux-gnu-gcc (GCC) 14.2.0', 'aarch64-linux-gnu-gcc 14.2.0'),
+                 'openssl': ('OpenSSL 3.4.0 22 Oct 2024 (Library: OpenSSL 3.4.0 22 Oct 2024)', 'openssl 3.4.0'),
+                 'depmod': ('kmod version 33', 'depmod 33'),
+                 'mke2fs': ('mke2fs 1.47.2 (1-Jan-2025)', 'mke2fs 1.47.2'),
+                 'xz': ('/usr/bin/xz: xz (XZ Utils) 5.6.3', 'xz 5.6.3'),
+                 'tar': ('not found', 'not found'),
+                 'gzip': ('exit 2', 'exit 2')}
+        mksquashfs = ('mksquashfs version 4.6.1 (2023/03/25)', 'mksquashfs 4.6.1')
+        for name, (line, _) in lines.items():
+            self.rewrite(lambda c, name=name, line=line: c['tools']['host'].__setitem__(name, line))
+        self.rewrite(lambda c: c['tools']['buildroot'].__setitem__('mksquashfs', mksquashfs[0]))
+        self.stage()
+        published = json.loads((self.upload / 'receipt-4.1.0.json').read_text())['tools']
+        self.assertEqual({name: published['host'][name] for name in lines},
+                         {name: out for name, (_, out) in lines.items()})
+        self.assertEqual(published['buildroot']['mksquashfs'], mksquashfs[1])
+
+    def test_a_path_left_in_a_tool_line_stops_the_receipt(self):
+        # options joined to their path, a folder name after the last slash, a relative or home path
+        for line in ('rauc 1.2 -I/srv/private/builds/test', 'rauc 1.2 -L/var/lib/ci/runner/output/lib',
+                     'rauc 1.12 built in /srv/someone/ today', 'rauc 1.12 ../someone-private/build',
+                     'rauc 1.12 ~someone/build', 'rauc 1.12 ~someone', 'rauc (no version)'):
+            with self.subTest(line=line):
+                kept = self.receipt.read_text()
+                self.rewrite(lambda c, line=line: c['tools']['buildroot'].__setitem__('rauc', line))
+                self.assertNotStaged('cannot stage it', 'tools.buildroot.rauc: ')
+                self.receipt.write_text(kept)
+                shutil.rmtree(self.upload, ignore_errors=True)      # a line that staged would hide the next
 
     def test_a_release_publishes_exactly_the_pinned_loaders(self):
         # a receipt that dropped the SK's loaders, or held others, once published as a release
