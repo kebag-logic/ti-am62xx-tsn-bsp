@@ -38,7 +38,7 @@
 
 | Test | Proves | Command |
 |---|---|---|
-| `test_lock_gm_change` | no lock carried over; none before the error settles | `make -C tests/linux unit` in flexPTP |
+| Lock reacquisition | no lock carried over; none before the error settles | `make -C tests/linux unit` in flexPTP |
 
 A passing run prints the relock time for two flaps:
 

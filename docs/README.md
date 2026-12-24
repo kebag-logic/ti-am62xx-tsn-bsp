@@ -80,7 +80,7 @@ Uppercase names in commands stand for values of your own setup; replace them bef
 
 | Placeholder | Stands for |
 |---|---|
-| `BOARD` | an ssh host alias that reaches the board; `BOARD` is the variable the `build-tdm8-uac2*.sh` scripts read for their live-board phases (default `pb2`, `sk` or, for the MYIR board, `board`) |
+| `BOARD` | an ssh host alias that reaches the board; `BOARD` is the variable the `build-tdm8-uac2*.sh` scripts read for their live-board phases (default `pb2`, `sk` or, for the MYIR board, `board`). Two other meanings: `./build.sh` takes an uppercase loader selector, the developer targets a lowercase profile ([three kinds of board name](build/config-map.md#three-kinds-of-board-name)) |
 | `TARGET` | another ssh host alias for the board, in a command that names it directly |
 | `ETH0_ADDRESS` | the board's address on Ethernet, as your router's DHCP list shows it |
 | `USB0_ADDRESS` | the board's address on the USB gadget network link usb0 |

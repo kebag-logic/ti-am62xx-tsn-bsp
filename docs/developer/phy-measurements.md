@@ -20,11 +20,13 @@ A slow or fast arm wrote the MDC pad register by hand after boot and set it back
 | Slow, three | 0x00090000 | 0 in 540000 | 0 |
 | Fast, one (another image, own baseline 1028) | 0x00110000 | 257 in 180000 | 1428 |
 
-At nominal drive, the wrong reads were of three kinds:
+At nominal drive, the wrong reads were of three kinds.
 
-- one bit late: the PHY one MDC edge ahead;
-- 0xffff: the frame not taken;
-- another register's value: mostly BMSR one bit late, read for PHYIDR2. Registers 1 and 3 are one address bit apart.
+| Wrong read | What it means |
+|---|---|
+| one bit late | the PHY one MDC edge ahead |
+| 0xffff | the frame not taken |
+| another register's value | mostly BMSR one bit late, read for PHYIDR2: registers 1 and 3 are one address bit apart |
 
 Slow drive removed all three kinds.
 
@@ -67,15 +69,23 @@ Background: [link policy](../link-policy.md#a-phy-that-stops-answering).
 
 > **To be verified on hardware:** this test has not been run on a board yet. What it should show is below, not a result.
 
-A wedge can be made without a PHY register write: hold MDC low at the SoC pad for 10 s, with the port up.
+The test stands in for a wedge, a PHY that stops answering, without a PHY register write.
 
-On the **board**, first save the MDC pad register (MDIO0_MDC, `0x000f4160`):
+It holds MDC low at the SoC pad with the port up, so every read should return 0xffff.
+
+Choose the hold first. Without the INT pin, 10 s is enough.
+
+With the INT pin armed and the link up, hold 16 s. A poll then reads the PHY only every 10 s.
+
+The hold must also cover the two silent polls a second apart before the reset.
+
+On the **board**, save the MDC pad register (MDIO0_MDC, `0x000f4160`). Go on only if it printed a value:
 
 ```sh
 kept=$(devmem 0x000f4160 32); echo "kept: $kept"
 ```
 
-Go on only if it printed a value. Then set the restore first, and hold MDC.
+Then set the restore first, and hold MDC, here for 10 s.
 
 The trap writes the value back when the shell exits (0), is interrupted (2) or is told to stop (15):
 
@@ -84,13 +94,11 @@ trap 'devmem 0x000f4160 32 "$kept"' 0 2 15
 devmem 0x000f4160 32 0x00000007; sleep 10; devmem 0x000f4160 32 "$kept"
 ```
 
-`0x00000007` is GPIO mode, pull-down on, receiver off. MDC stays low, so the PHY sees no edge and every read returns 0xffff.
-
-With the INT pin armed and the link up, hold MDC 16 s instead (`sleep 16`). A poll then reads the PHY only every 10 s.
-
-The hold must also cover the two silent polls a second apart before the reset. A 10 s hold can end before the first silent poll, and no reset follows.
+`0x00000007` is GPIO mode, pull-down on, receiver off. MDC should then stay low, so the PHY should see no edge.
 
 If the reset path works, the log should show `Link is Down` at the first silent poll, the reset line at the third, and the link back a few seconds after MDC returns.
+
+A 10 s hold with the pin armed can end before the first silent poll, and then no reset follows.
 
 The PHY would then have been reset while MDC was held, so it should be set up at the first poll it answers.
 
@@ -143,10 +151,11 @@ Measured on 2026-12-23 on a PocketBeagle 2 with the Ethernet Cap rev B, linked a
 
 The 4.1.0 image with the pin was compared with 4.0.4 final, without it.
 
-One hour each, both records whole, the link up throughout. The two hours did not carry the same traffic:
+One hour each, both records whole, the link up throughout. The two hours did not carry the same traffic.
 
-- During the 4.0.4 hour, the board received a stream from the partner, about 8000 frames a second.
-- The stream stopped with the reboot into 4.1.0, so the hour with the pin was idle.
+During the 4.0.4 hour, the board received a stream from the partner, about 8000 frames a second.
+
+The stream stopped with the reboot into 4.1.0, so the hour with the pin was idle.
 
 | Per hour | Without the pin (with the stream) | With the pin (idle) |
 |---|---|---|
@@ -156,68 +165,68 @@ One hour each, both records whole, the link up throughout. The two hours did not
 
 The reads fall to an eighth, as the host model expects.
 
-The received stream should not change the read count. This is from the drivers, not measured:
+The received stream should not change the read count. This is from the drivers, not measured.
 
-- In both images the polls come from a timer, and each makes a fixed set of reads while the link stays up.
-- Received frames are looked at only after a reading of the link down (0050).
-- No such reading came in either hour: `link_down_debounced` and `link_down_vetoed_rx` stayed 0.
+In both images the polls come from a timer, and each makes a fixed set of reads while the link stays up.
+
+Received frames are looked at only after a reading of the link down (0050). No such reading came in either hour: `link_down_debounced` and `link_down_vetoed_rx` stayed 0.
 
 Seven link losses each: the partner's port set down for 10 s, then up. Both boards' link events were stamped on one host clock.
 
-- A loss is timed from the partner's own link-down line to this board's.
-- A return is timed from the partner's port-up line to this board's link-up line.
-- A return includes the autonegotiation: 2.7 to 2.9 s pass before the partner itself has the link.
+A loss is timed from the partner's own link-down line to this board's. A return is timed from the partner's port-up line to this board's link-up line.
+
+A return includes the autonegotiation: 2.7 to 2.9 s pass before the partner itself has the link.
 
 | | Without the pin | With the pin |
 |---|---|---|
 | Loss reported, mean (min to max) | 1.756 s (1.351 to 2.288) | 1.380 s (1.085 to 1.464) |
 | Link back, mean (max) | 6.119 s (6.511) | 6.046 s (6.556) |
 
-With the pin, over the 7 losses:
+With the pin, over the 7 losses, `int_polls_event` rose by 7: each loss was read through the pin. `int_missed_changes`, `int_polls_unconfirmed` and `int_full_runs` stayed 0.
 
-- `int_polls_event` rose by 7: each loss was read through the pin.
-- `int_missed_changes`, `int_polls_unconfirmed` and `int_full_runs` stayed 0: no safety poll found a loss, and no run of full polls started.
+So no safety poll found a loss, and no run of full polls started. The test compares the two columns:
 
-The test compares the two columns:
+| Check | Rule | Measured |
+|---|---|---|
+| Losses | with the pin, reported at least 0.3 s sooner on average | 0.376 s sooner |
+| Returns | with the pin, within the largest without it plus 0.1 s | met |
 
-- **Losses:** with the pin they are reported at least 0.3 s sooner on average. Measured: 0.376 s.
-- **Returns:** with the pin they come within the largest without it plus 0.1 s. Both are met.
+Why the difference is about 0.375 s: without the pin, a loss waits for the next poll, up to 1 s and 0.5 s on average.
 
-Why the difference is about 0.375 s:
+With the pin, it waits for the next 250 ms tick, 0.125 s on average.
 
-- Without the pin, a loss waits for the next poll: up to 1 s, 0.5 s on average.
-- With the pin, it waits for the next 250 ms tick: 0.125 s on average.
-- The spread of the times shrinks the same way.
+The spread of the times shrinks the same way. No loss is reported in under a second, with or without the pin. The records do not split that time.
 
-No loss is reported in under a second, with or without the pin. The records do not split that time. The likely parts, the same in both columns:
-
-- the partner's PHY keeping the link up for a while after its port is set down;
-- this PHY declaring a 1000BASE-T link lost only once the partner's signal has stayed away;
-- 0050's 250 ms wait before a reading of the link down is used.
-
-The pin removes only the poll's share.
+| Likely part of that second, the same in both columns | Removed by the pin |
+|---|---|
+| the partner's PHY keeping the link up for a while after its port is set down | no |
+| this PHY declaring a 1000BASE-T link lost only once the partner's signal has stayed away | no |
+| 0050's 250 ms wait before a reading of the link down is used | no |
+| the wait for the next poll | yes |
 
 Cable pulls are not in these figures: they need a person at the bench.
 
-Two counters moved during the losses.
+### Two counters that moved during the losses
 
-`int_isr_invalid` rose by 3 over the 7 losses with the pin. It stayed still in the idle hour.
+`int_isr_invalid` rose by 3 over the 7 losses with the pin, and stayed still in the idle hour.
 
 It counts the full polls whose ISR read has bit 7 or 9 set, both reserved bits.
 
-A misread of 0xffff counts too. A poll with such a value cannot confirm the link.
+A misread of 0xffff counts too, and a poll with such a value cannot confirm the link.
 
-All three came at polls that changed the link, or with the link down: `int_polls_unconfirmed` stayed 0. So they changed nothing.
+All three came at polls that changed the link, or with the link down.
 
-Whether these were reads that went wrong while the link changed, or values the PHY really gave, is not known.
+`int_polls_unconfirmed` stayed 0, so they changed nothing. Whether these were reads that went wrong or values the PHY really gave is not known.
 
-On an idle link the counter must stay still, and the summary checks that.
+On an idle link the counter must stay still; the summary checks that.
 
-`mdio_read_ns_max` rose during the losses: about 8.6 ms without the pin and about 8.8 ms with it. On the idle link it was about 2.6 ms at most.
+`mdio_read_ns_max` rose during the losses: about 8.6 ms without the pin and 8.8 ms with it. On the idle link it was about 2.6 ms at most.
 
-It is the time of the longest single PHYIDR2 check read (0052). No `mdio_check_*` fault rose: the values read were right. A long read was slow, not wrong.
+It is the time of the longest single PHYIDR2 check read (0052).
 
-It happened in both runs, so it does not come from the pin. Its cause is not known.
+No `mdio_check_*` fault rose, so a long read was slow, not wrong. It happened in both runs, so it does not come from the pin.
+
+Its cause is not known.
 
 The bus is driven by software, so a read's time includes any wait in the middle of it, for the bus lock or of the reading thread.
 

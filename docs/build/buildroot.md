@@ -23,15 +23,21 @@ Give each change of `BR_PER_PACKAGE` or `KL_DEVELOPER` its own output folder (`B
 
 ### How it works
 
-- The PocketBeagle 2 defconfig (also the SK's image) sets `BR2_PER_PACKAGE_DIRECTORIES=y`.
-- Each package builds in its own host and target folders, under `BR_OUT/per-package/PACKAGE/`. Buildroot fills them from the package's declared dependencies only.
-- So a package sees only what it declares. Without this, it also sees whatever happened to build before it, and a different build order could give a different image.
-- It also lets Buildroot build independent packages at once: `make -jN` at the top.
-- `BR_OUT/host` and `BR_OUT/target` are filled only at the end of the build (`host-finalize` and `target-finalize`). The post-build scripts run after that, on the finished target folder, as before.
-- The bundle's and the cards' host tools (`host-rauc`, `host-squashfs`, `host-genimage`, `host-dosfstools`, `host-mtools`) are in the defconfig.
-- A lone `make host-rauc` would build into its per-package folder only, not into `BR_OUT/host`.
-- Where two packages install one file, the old build kept the later install. The merge keeps the package later in name order.
-- That differs once: util-linux and util-linux-libs both install libblkid, libfdisk, libmount, libsmartcols and libuuid. `external.mk` keeps util-linux's copies, as before.
+The PocketBeagle 2 defconfig, also the SK's image, sets `BR2_PER_PACKAGE_DIRECTORIES=y`. Each package then builds in its own host and target folders, under `BR_OUT/per-package/PACKAGE/`.
+
+Buildroot fills them from the package's declared dependencies only, so a package sees only what it declares.
+
+Without this, it also sees whatever built before it, and another build order could give another image.
+
+It also lets Buildroot build independent packages at once: `make -jN` at the top.
+
+`BR_OUT/host` and `BR_OUT/target` are filled only at the end of the build (`host-finalize` and `target-finalize`). The post-build scripts run after that, on the finished target folder, as before.
+
+The bundle's and the cards' host tools (`host-rauc`, `host-squashfs`, `host-genimage`, `host-dosfstools`, `host-mtools`) are in the defconfig. A lone `make host-rauc` would build into its per-package folder only, not into `BR_OUT/host`.
+
+Where two packages install one file, the old build kept the later install, and the merge keeps the package later in name order. That differs once.
+
+util-linux and util-linux-libs both install libblkid, libfdisk, libmount, libsmartcols and libuuid. `external.mk` keeps util-linux's copies, as before.
 
 ### The numbers
 
@@ -72,12 +78,17 @@ The image is the same: both cards and the bundle's payload are byte-identical be
 
 ### Developer builds: ccache
 
-- `KL_DEVELOPER=1 make rootfs` turns on Buildroot's ccache (`BR2_CCACHE`) after the defconfig.
-- The cache is `BR2_CCACHE_DIR`, by default `$HOME/.buildroot-ccache`. In the container `HOME` is `/tmp`, so set `BR2_CCACHE_DIR` to an absolute folder: `tools/in-container.sh` mounts it.
-- `make release` takes none of this: it runs under `env -i` with its inputs only, in a new output folder of its own, from clean checkouts at their pins: see [reproducible build](reproducible-build.md#what-make-release-guarantees).
-- A reused output folder once shipped a stale package.
-- Changing `KL_DEVELOPER` needs another `BR_OUT`: an output folder keeps the compiler wrapper it built with ccache.
-- The first developer build in an output folder waits for host-ccache. It needs host-cmake, whose bootstrap runs with `BR2_JLEVEL`, one job.
+`KL_DEVELOPER=1 make rootfs` turns on Buildroot's ccache (`BR2_CCACHE`) after the defconfig. The cache is `BR2_CCACHE_DIR`, by default `$HOME/.buildroot-ccache`.
+
+In the container `HOME` is `/tmp`, so set `BR2_CCACHE_DIR` to an absolute folder: `tools/in-container.sh` mounts it.
+
+`make release` takes none of this. It runs under `env -i` with its inputs only, in a new output folder of its own, from clean checkouts at their pins ([reproducible build](reproducible-build.md#what-make-release-guarantees)).
+
+A reused output folder once shipped a stale package.
+
+Changing `KL_DEVELOPER` needs another `BR_OUT`: an output folder keeps the compiler wrapper it built with ccache.
+
+The first developer build in an output folder waits for host-ccache. It needs host-cmake, whose bootstrap runs with `BR2_JLEVEL`, one job.
 
 ### A per-package dependency error
 

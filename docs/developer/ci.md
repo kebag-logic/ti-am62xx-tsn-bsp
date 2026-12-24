@@ -164,7 +164,7 @@ To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind pr
 
 The workflow runs the scanner and the list of the pull request's base, so a pull request cannot weaken them.
 
-Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
+Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main`.
 
 What it cannot do:
 

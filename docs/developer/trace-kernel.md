@@ -4,7 +4,7 @@
 
 A developer build of the kernel with tracers, perf, debugfs and a panic log, for finding what holds a CPU of the media plane.
 
-It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1`.
+It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1` on its command line and drops an exported one.
 
 ```mermaid
 flowchart LR
@@ -32,9 +32,15 @@ Both slots of that card hold the developer build.
 
 `tools/in-container.sh` passes `KL_DEVELOPER` on, so `make kernel` and `make rootfs` can run in the container too.
 
+The two exports stay in that shell. Before an ordinary build, run `unset KL_DEVELOPER BR_OUT` or open a new shell.
+
 ### A later kernel on that card
 
-Its spare slot already has the `-dev` modules, so [Try a kernel](deploy-kernel.md) works there. Build with the same flag: `KL_DEVELOPER=1 make dev-config BOARD=pb2`, then `KL_DEVELOPER=1 make dev-kernel BOARD=pb2`.
+Its spare slot already has the `-dev` modules, so the module check of [Try a kernel](deploy-kernel.md) passes there.
+
+Selecting that slot is still to be verified on hardware, as that page notes.
+
+Build with the same flag: `KL_DEVELOPER=1 make dev-config BOARD=pb2`, then `KL_DEVELOPER=1 make dev-kernel BOARD=pb2`.
 
 `KL_DEVELOPER=1` merges [`developer.config`](../../res/kernel/developer.config) over the boards' configuration.
 

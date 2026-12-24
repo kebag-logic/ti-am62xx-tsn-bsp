@@ -8,7 +8,7 @@ For each knob it gives the file that sets it, the code that reads it and when a 
 
 There are three layers. Board facts live in `boards/<board>.conf`. Build scripts take environment variables. A board booted with a TDM8 label reads `/etc/tdm8/tdm8.env`.
 
-The shipped default boot label reads two other files instead, covered in [The default boot label](#the-default-boot-label-etcavb).
+The shipped A/B boot reads two other files instead, covered in [The shipped boot](#the-shipped-boot-etcavb).
 
 To change a setting on a running board instead, read [Settings files](../medium/settings.md).
 
@@ -26,7 +26,7 @@ One file per board: [`pb2.conf`](../../boards/pb2.conf), [`sk.conf`](../../board
 
 ### Three kinds of board name
 
-`./build.sh` takes an uppercase loader selector: `PB2`, `SK` or `MYIR`. Any other word, an SSH alias too, builds the MYIR loaders after one warning line.
+`./build.sh` takes an uppercase loader selector: `PB2`, `SK` (also `SK-AM62B` or `SK-AM62B-P1`) or `MYIR`. An unrecognized selector, an SSH alias too, builds the MYIR loaders after one warning line.
 
 The developer targets take a lowercase profile, `BOARD=pb2`, `sk` or `myir`, with the live board in `HOST`. The `build-tdm8-uac2*.sh` scripts read `BOARD` as the live board's SSH alias instead ([placeholders](../README.md#placeholders)).
 
@@ -154,7 +154,7 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 | `BR_JOBS` | the CPUs the build may use (`nproc`), at most 32 | the packages `rootfs` builds at once; their make and ninja jobs share these slots ([parallel build](buildroot.md#per-package-directories-and-parallel-build)) |
 | `BR2_JLEVEL` | 1; the CPUs with `BR_PER_PACKAGE=0` | the jobs of each tool that takes its own, such as a cmake build, for `rootfs` |
 | `BR_PER_PACKAGE` | 1 | 0 builds `rootfs` one package at a time, without per-package directories |
-| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`, with rtla and perf in `rootfs` ([developer kernel](../developer/trace-kernel.md)); `release` refuses it ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
+| `KL_DEVELOPER` | 0 | 1 adds ccache to `rootfs`, in `BR2_CCACHE_DIR`, and [`developer.config`](../../res/kernel/developer.config) to `kernel`, with rtla and perf in `rootfs` ([developer kernel](../developer/trace-kernel.md)); `release` refuses it on the command line and drops it from the environment ([what make release guarantees](reproducible-build.md#what-make-release-guarantees)) |
 | `KL_RELEASE_ROOT` | `../release` | where `release` makes its own new output folder, outside the checkouts |
 | `IMAGES` | `images` | where the bundle and the cards go |
 | `LOADERS` | none | the folder of pinned loaders `sd` and `sd-sk` require |
@@ -162,9 +162,9 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 | `FLEXPTP_TREE` | `../flexptp` | the flexPTP fork clone `check` patches and tests |
 | `BOARD` | `offline.invalid` for `kernel` and `kernel-myir` | the scripts' `BOARD`: for `kernel-myir`, a name that answers ssh gives the base configuration |
 
-## The default boot label: /etc/avb
+## The shipped boot: /etc/avb
 
-The PocketBeagle 2's and the SK's default label boots the Ethernet Cap or USB tree, with `eth0`. Then `S99usb_gadgets` builds the gadget from the profile `avb.env` names.
+On the PocketBeagle 2 and the SK, the A/B boot script's tree is the Ethernet Cap or USB tree, with `eth0`. Then `S99usb_gadgets` builds the gadget from the profile `avb.env` names.
 
 [`/etc/avb/avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) holds the Milan settings of the booted board. Its `AVB_GADGET_ENV` names the gadget profile, [`/etc/avb/uac2-milan.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env).
 

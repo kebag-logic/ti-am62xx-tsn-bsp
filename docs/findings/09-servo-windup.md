@@ -190,7 +190,7 @@ Issue [#83](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/83) records 
 
 ## Regression test
 
-The test is `test_servo_windup`.
+The test is the servo anti-windup case of the patched flexPTP's unit tests.
 
 In flexPTP with the patches, the command is `make -C tests/linux unit`.
 
