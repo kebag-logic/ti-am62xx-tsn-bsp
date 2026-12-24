@@ -82,9 +82,9 @@ def v7_tar(name, data):
     return bytes(raw)
 
 
-def zip_bytes(members):
+def zip_bytes(members, method=zipfile.ZIP_DEFLATED):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(out, 'w', method) as archive:
         for name, data in members.items():
             archive.writestr(name, data)
     return out.getvalue()
@@ -114,6 +114,25 @@ def zip_with_bytes_at(zipped, at, extra):
     end += len(extra)
     out[end + 16:end + 20] = struct.pack('<I', directory + moved)
     return bytes(out)
+
+
+def zip_with_member_data(zipped, change):
+    """A zip of one member whose data is change(data), its compressed size and the directory's place moved to
+    match in every record: the records still tile the file."""
+    names, extras, size = struct.unpack('<HH', zipped[26:30]) + struct.unpack('<I', zipped[18:22])
+    start = 30 + names + extras
+    data = change(zipped[start:start + size])
+    out = bytearray(zipped[:start] + data + zipped[start + size:])
+    central, end = out.find(b'PK\x01\x02'), out.rfind(b'PK\x05\x06')
+    out[18:22] = out[central + 20:central + 24] = struct.pack('<I', len(data))
+    out[end + 16:end + 20] = struct.pack('<I', central)
+    return bytes(out)
+
+
+def zip_with_member_data_after(zipped, extra):
+    """extra after the member's stream, counted in its data: zipfile reads the member and checks its CRC
+    without reaching extra."""
+    return zip_with_member_data(zipped, lambda data: data + extra)
 
 
 class Unseekable(io.RawIOBase):
@@ -389,6 +408,64 @@ class StreamTests(Folder):
                 self.assertIn(b'PK\x07\x08' if name == 'streamed.zip' else b'PK\x06\x06', data)
                 self.put(name, data)
                 self.assertPasses(name)
+
+    def test_bytes_in_a_members_data_its_stream_never_takes_fail(self):
+        # its directory counts them in the member's data, so the records tile the file, yet no reader takes them:
+        # after a deflate stream's end, past a stored member's size, in a folder entry
+        small = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        large = tar_bytes({'opt/support': os.urandom(3 << 20) + GRAFANA}, 'w:gz')
+        deflated, stored = zip_bytes({'a': b'1'}), zip_bytes({'a': b'1'}, zipfile.ZIP_STORED)
+        for name, data, finding in (
+                ('after-deflate.zip', zip_with_member_data_after(deflated, small), 'bytes in its data after'),
+                ('after-deflate-large.zip', zip_with_member_data_after(deflated, large), 'bytes in its data after'),
+                ('past-stored.zip', zip_with_member_data_after(stored, small), 'a stored member whose data is'),
+                ('folder.zip', zip_bytes({'files/': large}), 'a folder entry that holds data')):
+            with self.subTest(name=name):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    archive.testzip()               # a reader still takes it for a clean zip, its CRCs right
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_a_members_stream_must_end_its_data_with_its_size_and_crc(self):
+        deflated = zip_bytes({'a': b'1' * 1000})
+        at = deflated.find(b'PK\x01\x02')
+        cut = zip_with_member_data(deflated, lambda data: data[:-1])
+        wrong_crc = bytearray(deflated)
+        wrong_crc[at + 16:at + 20] = b'\0\0\0\0'
+        for name, data, finding in (('cut.zip', cut, 'its stream does not end in its data'),
+                                    ('crc.zip', bytes(wrong_crc), 'not the CRC'),
+                                    ('lzma.zip', zip_bytes({'a': b'1'}, zipfile.ZIP_LZMA), 'zip method 14')):
+            with self.subTest(name=name):
+                self.put(name, data)
+                self.assertFails(name, finding)
+
+    def test_extra_fields_of_a_kind_no_writer_puts_in_fail(self):
+        # no reader lists an extra field, so its bytes may hold anything: only the kinds writers add, small
+        payload = tar_bytes({'opt/nginx': b'x'}, 'w:gz')
+        unix_times = struct.pack('<HHBI', 0x5455, 5, 1, 1767225600)
+        for name, extra, finding in (
+                ('times.zip', unix_times, None),
+                ('unknown.zip', struct.pack('<HH', 0x7777, len(payload)) + payload, 'of kind 0x7777'),
+                ('large.zip', struct.pack('<HH', 0x000a, 100) + bytes(100), 'over 64 bytes'),
+                ('partial.zip', unix_times + b'\x55\x54\x01', '3 bytes in its extra that are no field')):
+            with self.subTest(name=name):
+                out = io.BytesIO()
+                with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+                    info = zipfile.ZipInfo('a')
+                    info.extra = extra
+                    archive.writestr(info, b'1')
+                self.put(name, out.getvalue())
+                if finding:
+                    self.assertFails(name, finding)
+                else:
+                    self.assertPasses(name)
+
+    def test_empty_members_and_folders_pass(self):
+        # a deflated empty stream is two bytes: decoded, it is empty, as its directory says
+        self.put('empty.zip', zip_bytes({'d/': b'', 'e': b'', 'f': b'1'}))
+        self.put('stored-empty.zip', zip_bytes({'d/': b'', 'e': b''}, zipfile.ZIP_STORED))
+        self.assertPasses('empty.zip')
+        self.assertPasses('stored-empty.zip')
 
     def test_a_zip_inside_gzip(self):
         self.put('blob.gz', gzip.compress(zip_bytes({'usr/share/grafana/x': b'1'})))

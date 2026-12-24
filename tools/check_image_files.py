@@ -12,6 +12,7 @@ is read by its content, whatever its name, down to its last byte:
   and every byte outside the partitions;
 - a squashfs (a RAUC bundle): its listing and each file (unsquashfs);
 - tar, zip, gzip, xz, lzma, bzip2 and zstd, nested to MAX_DEPTH: every member, every stream to the input's end;
+  a zip member's stream must end where its data does, and its extra fields be the small kinds writers add;
 - every file, member and decoded stream of 256 kB or more: the strings each program's build carries.
 Every name is looked at, in any case. Anything else is a finding: a tool that fails or says more than it should,
 a damaged or truncated stream, data after a tar's end or a stream's, a format kind_of knows but this check does
@@ -39,6 +40,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 # public_receipt is beside this file: found under python3 -I too, the way to run a reader over downloaded files
@@ -228,9 +230,13 @@ ZipEnd = collections.namedtuple('ZipEnd', 'directory records_at')
 ZIP64_EXTRA = 0x0001
 
 
+ZipSpan = collections.namedtuple('ZipSpan', 'start data after')
+
+
 def zip_member_span(raw, info):
-    """(where a member's local header starts, the byte after its data and its descriptor). A
-    descriptor (flag bit 3) is 12 bytes, 16 with its signature, 8 more for zip64 sizes; its CRC is the member's."""
+    """Where a member's local header starts, where its data starts, and the byte after its data and its
+    descriptor. A descriptor (flag bit 3) is 12 bytes, 16 with its signature, 8 more for zip64 sizes; its CRC is
+    the member's. Both its extra fields, the local and the directory's, are checked."""
     raw.seek(info.header_offset)
     header = raw.read(30)
     if len(header) < 30 or header[:4] != b'PK\x03\x04':
@@ -238,7 +244,10 @@ def zip_member_span(raw, info):
     name_length, extra_length = struct.unpack('<HH', header[26:30])
     raw.seek(info.header_offset + 30 + name_length)
     extra = raw.read(extra_length)
-    after = info.header_offset + 30 + name_length + extra_length + info.compress_size
+    zip_extra_fields(info.filename, extra)
+    zip_extra_fields(info.filename, info.extra)
+    data = info.header_offset + 30 + name_length + extra_length
+    after = data + info.compress_size
     if info.flag_bits & 0x08:
         raw.seek(after)
         descriptor = raw.read(24)
@@ -246,7 +255,32 @@ def zip_member_span(raw, info):
         if descriptor[signed:signed + 4] != info.CRC.to_bytes(4, 'little'):
             raise Unchecked(f'zip member {info.filename!r} has a descriptor that is not its own')
         after += signed + 4 + (16 if zip64_in(extra) else 8)
-    return info.header_offset, after
+    return ZipSpan(info.header_offset, data, after)
+
+
+# The extra fields writers add: zip64 sizes, NTFS and Unix times, Unix ids, Info-ZIP's Unicode name and comment,
+# and the jar marker. No reader lists an extra field, so any other kind, a longer one, or bytes that are no whole
+# field are refused: they could hold anything. The longest a writer adds is the zip64 record's 28 bytes, or a
+# Unicode name, which ZIP_EXTRA_MAX limits to 59 bytes.
+ZIP_EXTRAS = {ZIP64_EXTRA: 'zip64', 0x000a: 'NTFS times', 0x5455: 'Unix times', 0x7875: 'Unix ids',
+              0x7075: 'Unicode name', 0x6375: 'Unicode comment', 0xcafe: 'jar marker'}
+ZIP_EXTRA_MAX = 64
+
+
+def zip_extra_fields(name, extra):
+    """A member's extra field: whole fields of the kinds in ZIP_EXTRAS, each ZIP_EXTRA_MAX bytes at most."""
+    at = 0
+    while at < len(extra):
+        if at + 4 > len(extra):
+            raise Unchecked(f'zip member {name!r}: {len(extra) - at} bytes in its extra that are no field')
+        kind, length = struct.unpack('<HH', extra[at:at + 4])
+        if kind not in ZIP_EXTRAS:
+            raise Unchecked(f'zip member {name!r}: an extra field of kind 0x{kind:04x}, which no writer adds')
+        if length > ZIP_EXTRA_MAX:
+            raise Unchecked(f'zip member {name!r}: a {ZIP_EXTRAS[kind]} extra field over {ZIP_EXTRA_MAX} bytes')
+        if at + 4 + length > len(extra):
+            raise Unchecked(f'zip member {name!r}: a {ZIP_EXTRAS[kind]} extra field cut short')
+        at += 4 + length
 
 
 def zip64_in(extra):
@@ -653,12 +687,14 @@ class Scan:
         end = self.zip_end(path, size)
         with zipfile.ZipFile(path) as archive:
             self.zip_prefix(where, path, archive, depth)
-            self.zip_layout(where, path, archive, end, depth)
-            for info in archive.infolist():
-                self.member_name(where, info.filename)
-                if not info.is_dir():
-                    with archive.open(info) as data:       # its CRC is checked at its end
+            starts = self.zip_layout(where, path, archive, end, depth)
+            with open(path, 'rb') as raw:
+                for info in archive.infolist():
+                    self.member_name(where, info.filename)
+                    data = ZipData(raw, info, starts[info.header_offset])
+                    if not info.is_dir():
                         self.stream_content(f'{where}!{info.filename}', Head(Counted(self, data)), depth + 1)
+                    data.check()
 
     def zip_prefix(self, where, path, archive, depth):
         """What comes before a zip's first member (a script, a program, another zip): its directory does not name
@@ -704,15 +740,17 @@ class Scan:
         """Every byte of a zip after its prefix is a record's: each member's local header and data (and its
         descriptor), then the directory, then the end records. A gap belongs to no record and no reader lists
         it, so it fails, whatever its size. The comments are read as files of their own: they may hold anything.
-        Extra fields are their records' own data, 64 KiB at most each: their bytes are searched with the zip's."""
+        Extra fields are the small kinds writers add (zip_extra_fields). Returns {header offset: data start} for
+        each member, so its data is read from where its own record puts it."""
+        starts = {}
         with open(path, 'rb') as raw:
             at = None
             for info in sorted(archive.infolist(), key=lambda info: info.header_offset):
-                start, after = zip_member_span(raw, info)
-                if at is not None and start != at:
-                    raise Unchecked(f'{start - at} bytes between two zip members' if start > at
+                span = zip_member_span(raw, info)
+                if at is not None and span.start != at:
+                    raise Unchecked(f'{span.start - at} bytes between two zip members' if span.start > at
                                     else 'zip members that overlap')
-                at = after
+                at, starts[span.start] = span.after, span.data
                 self.zip_comment(f'{where}!{info.filename}(comment)', info.comment, depth)
         if at is not None and at != archive.start_dir:
             raise Unchecked(f'{archive.start_dir - at} bytes between the last zip member and the directory'
@@ -720,6 +758,7 @@ class Scan:
         if archive.start_dir + end.directory != end.records_at:
             raise Unchecked('bytes between a zip\'s directory and its end records')
         self.zip_comment(f'{where}!(zip comment)', archive.comment, depth)
+        return starts
 
     def zip_comment(self, where, data, depth):
         """A member's or the zip's comment, read like a file of its own."""
@@ -920,6 +959,89 @@ class Sized:
             pass
         if self.seen != self.length:
             raise Unchecked(f'{self.seen} bytes read of {self.length}')
+
+
+class Inflate:
+    """zlib's raw deflate decoder, with bz2's: needs_input, eof, unused_data."""
+
+    def __init__(self):
+        self.decoder = zlib.decompressobj(-15)
+
+    def decompress(self, data, size):
+        return self.decoder.decompress(self.decoder.unconsumed_tail + data, size)
+
+    @property
+    def needs_input(self):
+        return not self.decoder.unconsumed_tail
+
+    @property
+    def eof(self):
+        return self.decoder.eof
+
+    @property
+    def unused_data(self):
+        return self.decoder.unused_data
+
+
+class ZipData:
+    """A zip member's data, decoded from the span its directory gives it, not up to where a reader stops: its
+    stream must end at the span's last byte, give the member's size and match its CRC. Readers stop at a deflate
+    stream's end or at a stored member's size, so bytes past it are read by none: only a method whose stream
+    marks its own end can be held to this. check() reads what is left and says what is wrong."""
+
+    DECODERS = {zipfile.ZIP_DEFLATED: Inflate, zipfile.ZIP_BZIP2: bz2.BZ2Decompressor}
+
+    def __init__(self, raw, info, start):
+        self.info, self.size, self.crc = info, 0, 0
+        if info.flag_bits & 0x01:
+            raise Unchecked(f'zip member {info.filename!r} is encrypted')
+        if info.is_dir() and info.file_size:
+            raise Unchecked(f'zip member {info.filename!r}: a folder entry that holds data')
+        if info.compress_type == zipfile.ZIP_STORED:
+            if info.compress_size != info.file_size:
+                raise Unchecked(f'zip member {info.filename!r}: a stored member whose data is '
+                                f'{info.compress_size} bytes, its size {info.file_size}')
+            self.decoder = None
+        elif info.compress_type in self.DECODERS:
+            self.decoder = self.DECODERS[info.compress_type]()
+        else:
+            raise Unchecked(f'zip member {info.filename!r}: zip method {info.compress_type}, whose stream end '
+                            'this check cannot hold to its data')
+        raw.seek(start)
+        self.source = Bounded(raw, info.compress_size)
+
+    def read(self, size=CHUNK):
+        size = CHUNK if size is None or size < 0 else size
+        data = self.source.read(size) if self.decoder is None else self.decoded(size)
+        self.size += len(data)
+        self.crc = zlib.crc32(data, self.crc)
+        return data
+
+    def decoded(self, size):
+        """At most size bytes out: a small member may decode to gigabytes."""
+        data = b''
+        while not data and not self.decoder.eof:
+            more = b''
+            if self.decoder.needs_input:
+                more = self.source.read(CHUNK)
+                if not more:
+                    break                   # the data ends before the stream: check() says so
+            data = self.decoder.decompress(more, size)
+        return data
+
+    def check(self):
+        while self.read(CHUNK):
+            pass
+        name = self.info.filename
+        if self.decoder is not None:
+            if not self.decoder.eof:
+                raise Unchecked(f'zip member {name!r}: its stream does not end in its data')
+            if self.decoder.unused_data or self.source.left:
+                raise Unchecked(f'zip member {name!r}: bytes in its data after its stream')
+        if self.size != self.info.file_size:
+            raise Unchecked(f'zip member {name!r}: {self.size} bytes decoded, its size {self.info.file_size}')
+        if self.crc != self.info.CRC:
+            raise Unchecked(f'zip member {name!r}: its data is not the CRC its directory gives')
 
 
 # ---- the other modes ----------------------------------------------------------------------------
