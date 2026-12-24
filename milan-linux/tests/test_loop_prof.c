@@ -1042,29 +1042,42 @@ static void bank_threads(void)
 
 // the slow ring shared: a loop thread with only slow passes and a main thread slower than it, so that the ring fills
 // and the loop writes each slot as soon as it is taken: every record taken whole, as its pass made it, or counted
-// dropped (ThreadSanitizer, test_loop_prof_race: the slot's copy before the tail's release)
+// dropped (ThreadSanitizer, test_loop_prof_race: the slot's copy before the tail's release). With `kept`, every other
+// pass is a fast one kept for what it did (late_kept)
 #define RING_PASSES (3u * PROF_STATS_RING)
+static void late_pass(struct loop_prof *p, struct prof_stats *st, uint64_t *t, const uint32_t *ph, uint32_t late_pdus);
+static const char *const LATE_DID[PROF_DID];
+static const uint32_t FAST[PROF_PHASES] = {200, 300, 0, 0, 0, 100};      // 3 us
 static struct loop_prof ring_loop;
 static struct prof_stats *ring_st;
-static atomic_bool ring_done;
+static atomic_bool ring_done, ring_kept;
 static void *ring_producer(void *arg)
 {
 	(void)arg;
 	uint64_t t = 1000000u;
 	for (unsigned i = 0; i < RING_PASSES; ++i) {
-		quick(&ring_loop, ring_st, &t, BANK_SLOW_RING + i % 64u, 0, i % 11u);
+		if (atomic_load(&ring_kept) && i % 2u == 1u) {
+			late_pass(&ring_loop, ring_st, &t, FAST, 1);
+		} else {
+			quick(&ring_loop, ring_st, &t, BANK_SLOW_RING + i % 64u, 0, i % 11u);
+		}
 	}
 	atomic_store(&ring_done, true);
 	return NULL;
 }
 
-static void slow_ring_threads(void)
+static void slow_ring_threads(bool kept)
 {
 	ring_st = stats_for(&ring_loop);
 	CHECK(ring_st != NULL, "stats");
 	if (ring_st == NULL) {
 		return;
 	}
+	if (kept) {
+		ring_st->did_names = LATE_DID;
+		ring_st->keep_key = 2;
+	}
+	atomic_store(&ring_kept, kept);
 	atomic_store(&ring_done, false);
 	pthread_t th;
 	CHECK(pthread_create(&th, NULL, ring_producer, NULL) == 0, "thread");
@@ -1074,7 +1087,10 @@ static void slow_ring_threads(void)
 		bool done = atomic_load(&ring_done);
 		if (prof_take_did(ring_st, &d)) {
 			taken++;
-			bad += d.r.phase[1] != BANK_SLOW_RING + (d.r.pass - 1u) % 64u || d.did[0] != (d.r.pass - 1u) % 11u;
+			bad += kept && d.r.pass % 2u == 0u
+				       ? !(d.r.have & 8u) || d.r.phase[1] != FAST[1] || d.did[0] != 3u || d.did[2] != 1u
+				       : (d.r.have & 8u) || d.r.phase[1] != BANK_SLOW_RING + (d.r.pass - 1u) % 64u ||
+						 d.did[0] != (d.r.pass - 1u) % 11u;
 			nanosleep(&(struct timespec){.tv_nsec = 2000}, NULL);
 		} else if (done) {
 			break;
@@ -1082,8 +1098,9 @@ static void slow_ring_threads(void)
 	}
 	pthread_join(th, NULL);
 	uint64_t dropped = atomic_load(&ring_loop.drops);
-	CHECK(taken + dropped == RING_PASSES && bad == 0u && dropped > 0u, "the slow ring shared: %" PRIu64 " taken, %" PRIu64
-	      " dropped of %u, %" PRIu64 " not as their pass made them", taken, dropped, RING_PASSES, bad);
+	CHECK(taken + dropped == RING_PASSES && bad == 0u && dropped > 0u, "the slow ring shared%s: %" PRIu64 " taken, %"
+	      PRIu64 " dropped of %u, %" PRIu64 " not as their pass made them", kept ? ", every other pass kept" : "", taken,
+	      dropped, RING_PASSES, bad);
 	prof_stats_detach(&ring_loop);
 }
 
@@ -1143,6 +1160,83 @@ static void did_ring(void)
 	setup(&p);
 	pass_st(&p, NULL, t, 0, slow, 1);
 	CHECK(prof_take(&p, &r) && r.phase[1] == 7000u && atomic_load(&p.passes) == 1u, "without stats: the record's ring");
+}
+
+// With stats, a pass that did any of keep_key (the listener's late PDUs) goes into the stats' ring whatever its time,
+// once, its line a kept pass; none by default; held to PROF_STATS_RING, the drops counted; without stats, only the
+// slow passes, as prof_account
+static const char *const LATE_DID[PROF_DID] = {"pdus", "other", "late", NULL};
+static void late_pass(struct loop_prof *p, struct prof_stats *st, uint64_t *t, const uint32_t *ph, uint32_t late_pdus)
+{
+	p->t0 = *t;
+	p->c0_ok = false;
+	p->late_ns = 0;
+	uint64_t at = *t;
+	p->np = 0;
+	for (unsigned i = 0; i < 5u; ++i) {
+		at += ph[i];
+		p->stamp[p->np++] = at;
+	}
+	prof_did_clear(st);
+	prof_did(st, 0, 3u);
+	prof_did(st, 2, late_pdus);
+	prof_account_stats(p, st, at + ph[5], NULL, false);
+	*t += 100000u;
+}
+
+static void late_kept(void)
+{
+	static struct loop_prof p;
+	struct prof_stats *st = stats_for(&p);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	st->did_names = LATE_DID;
+	const uint32_t *fast = FAST;
+	const uint32_t slow[PROF_PHASES] = {200, 7000, 0, 0, 0, 10000};   // 86 us
+	uint64_t t = 1000000u;
+	struct prof_did_rec d;
+	CHECK(st->keep_key == PROF_DID, "attached: no key keeps a pass (%u)", st->keep_key);
+	late_pass(&p, st, &t, fast, 1);
+	CHECK(!prof_take_did(st, &d), "no key: a fast pass with a late PDU not kept");
+	st->keep_key = 2;
+	late_pass(&p, st, &t, fast, 0);
+	late_pass(&p, st, &t, fast, 2);
+	late_pass(&p, st, &t, slow, 1);
+	late_pass(&p, st, &t, slow, 0);
+	CHECK(prof_take_did(st, &d) && d.r.pass == 3u && d.did[2] == 2u && d.r.phase[1] == 300u,
+	      "the fast pass with 2 late PDUs kept: pass %" PRIu64 ", late %u", d.r.pass, d.did[2]);
+	char line[PROF_DID_LINE + 1u];
+	size_t n = prof_did_format(st, &d, line, prof_format(&p, "listener", &d.r, line, PROF_DID_LINE), PROF_DID_LINE);
+	CHECK(n == strlen(line) && strncmp(line, "listener kept pass 3 at gPTP ", 29) == 0 &&
+	      strstr(line, "; did pdus 3, other 0, late 2") != NULL, "its line, a kept pass: %s", line);
+	CHECK(prof_take_did(st, &d) && d.r.pass == 4u && d.did[2] == 1u, "the slow pass with a late PDU, once: pass %" PRIu64,
+	      d.r.pass);
+	n = prof_did_format(st, &d, line, prof_format(&p, "listener", &d.r, line, PROF_DID_LINE), PROF_DID_LINE);
+	CHECK(strncmp(line, "listener slow pass 4 at gPTP ", 29) == 0, "its line, a slow pass: %s", line);
+	CHECK(prof_take_did(st, &d) && d.r.pass == 5u && d.did[2] == 0u, "the slow pass without");
+	CHECK(!prof_take_did(st, &d) && atomic_load(&p.drops) == 0u, "no more, none dropped");
+	struct prof_bank out;
+	prof_bank_request(st);
+	late_pass(&p, st, &t, fast, 0);
+	CHECK(prof_bank_take(st, &out) && out.passes == 6u && out.over[0] == 2u,
+	      "the bank's counts by time only: %" PRIu64 " passes, %" PRIu64 " over", out.passes, out.over[0]);
+	for (unsigned i = 0; i < PROF_STATS_RING + 3u; ++i) {
+		late_pass(&p, st, &t, fast, 1);
+	}
+	unsigned got = 0;
+	while (prof_take_did(st, &d)) {
+		got++;
+	}
+	CHECK(got == PROF_STATS_RING && atomic_load(&p.drops) == 3u, "kept passes: %u held, %" PRIu64 " dropped", got,
+	      (uint64_t)atomic_load(&p.drops));
+	prof_stats_detach(&p);
+	// no stats: prof_account's, the slow passes only
+	setup(&p);
+	late_pass(&p, NULL, &t, fast, 1);
+	struct prof_rec r;
+	CHECK(!prof_take(&p, &r) && atomic_load(&p.passes) == 1u, "without stats: a fast pass not recorded");
 }
 
 // a line longer than PROF_LINE, written whole
@@ -1220,8 +1314,10 @@ int main(void)
 	banks();
 	edges();
 	bank_threads();
-	slow_ring_threads();
+	slow_ring_threads(false);
+	slow_ring_threads(true);
 	did_ring();
+	late_kept();
 	file_text();
 	copies();
 	open_here();

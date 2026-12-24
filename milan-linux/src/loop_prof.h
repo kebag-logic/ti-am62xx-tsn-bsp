@@ -92,7 +92,8 @@ struct prof_rec {
 	int64_t late_ns;                // its spin's end after the time the spin waited for
 	uint32_t phase[PROF_PHASES];    // each phase's ticks
 	uint32_t spin_ticks;            // from the previous pass's end to this one's start
-	uint8_t have;                   // bit 0: `work` holds counts, bit 1: `spin` does, bit 2: `pf_cycles` does
+	uint8_t have;                   // bit 0: `work` holds counts, bit 1: `spin` does, bit 2: `pf_cycles` does;
+					// bit 3: not slow, kept for what it did (prof_stats keep_key)
 	uint8_t pf;                     // the prefetch in the spin before it: PROF_PF_*
 	uint16_t pf_lines;              // the lines it issued
 	uint32_t pf_ticks;              // what it took
@@ -246,7 +247,8 @@ static inline void prof_idle(struct loop_prof *p)
 
 // The main thread: the oldest slow pass not yet taken, false when none.
 bool prof_take(struct loop_prof *p, struct prof_rec *r);
-// The main thread: one line for a slow pass ("<loop> slow pass ...") into buf; its length.
+// The main thread: one line for a slow pass ("<loop> slow pass ...", "<loop> kept pass ..." for one kept for what it
+// did) into buf; its length.
 size_t prof_format(const struct loop_prof *p, const char *loop, const struct prof_rec *r, char *buf, size_t len);
 // The main thread: how the counters were opened ("<loop> loop PMU: ..."), and what is recorded and done in the spin
 // ("<loop> loop: ..."), each one line of syslog.
@@ -285,7 +287,7 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 #define PROF_BINS 1024u         // to 255.75 us, the last bin for that and more
 #define PROF_SUBSET_NS 30000    // with stats: the passes over this in total are binned by their phase apart too
 #define PROF_PDUS 10u           // with stats: the passes by their count of pdu_key, 0 to 8, and 9 or more
-#define PROF_DID 8u             // with stats: what a pass did, as its loop counts it (prof_did)
+#define PROF_DID 9u             // with stats: what a pass did, as its loop counts it (prof_did)
 #define PROF_STATS_LINE 65536u  // with stats: a bank's line in PROF_FILE (prof_bank_line), its buffer: every bin fits
 #define PROF_DID_LINE (PROF_LINE + 192u) // with stats: a slow pass's line with what it did (prof_did_format)
 enum { PROF_BIN_PHASE, PROF_BIN_TOTAL, PROF_BIN_SUBSET, PROF_BIN_SETS };
@@ -317,11 +319,13 @@ struct prof_stats {
 	_Atomic uint64_t pf_cut;
 
 	// set by the loop thread before its first pass (listener.c): the phase binned (0, the counter read: none), the
-	// names of what a pass did, PROF_DID of them (NULL: none counted; a NULL name ends them), and the one that sorts
-	// the passes by count (PROF_DID: none). The main thread reads them with a bank or a slow pass it acquired
+	// names of what a pass did, PROF_DID of them (NULL: none counted; a NULL name ends them), the one that sorts the
+	// passes by count, and the one that keeps a pass that did any of it in the ring whatever its time (PROF_DID:
+	// none). The main thread reads them with a bank or a slow pass it acquired
 	unsigned ring_phase;
 	const char *const *did_names;
 	unsigned pdu_key;
+	unsigned keep_key;
 
 	// the loop thread's only
 	uint32_t did[PROF_DID];         // this pass's (prof_did), cleared at its start (prof_did_clear)
