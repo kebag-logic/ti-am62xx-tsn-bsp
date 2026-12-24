@@ -14,11 +14,11 @@ Usage: tools/check_privacy.py --commits BASE..HEAD  each commit's added lines, m
        --product-paths FILE                         another list of the board's own folders
 
 Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the
-clock identities and IPv6 addresses made from them, USB serial paths, e-mail addresses
-outside the project's domains. Words: tools/privacy-words.sha256 lists the sha256 of each
-word kept out of the tree, never the word (docs/developer/ci.md#the-privacy-scan).
-tools/privacy-product-paths declares the board's own folders, which have a scratch path's
-shape but are the product's.
+clock identities and IPv6 addresses made from them, USB serial paths and labelled serial
+numbers, e-mail addresses outside the project's domains. Words: tools/privacy-words.sha256
+lists the sha256 of each word kept out of the tree, never the word
+(docs/developer/ci.md#the-privacy-scan). tools/privacy-product-paths declares the board's own
+folders, which have a scratch path's shape but are the product's.
 
 A finding names the place and the rule, never the text, so a CI log does not publish it. A file
 is named by its number, never its path, which can be what is private: path N is the Nth line of
@@ -45,10 +45,14 @@ PRODUCT_PATH = re.compile(r"/data(?:/(?!\.\.?/)[\w.-]+)+/")
 PATH_TOKEN = re.compile(r"[^\s'\"`<>|;,(){}\[\]]+")
 DOT_PART = re.compile(r"/\.\.?(?:/|$)")
 HEX = "[0-9A-Fa-f]"
-# 90:e0:f0 is the IEEE 1722 block the standards' and this tree's examples use
-EDGE, END = r"(?<![\w:-])(?!90[:-]?[eE]0[:-]?[fF]0)", r"(?![\w:-])"
+# 90:e0:f0 is the IEEE 1722 block the standards' and this tree's examples use. A colon may
+# come before, as in mac:...; a longer identifier is told apart by LONGER.
+EDGE, END = r"(?<![\w-])(?!90[:-]?[eE]0[:-]?[fF]0)", r"(?![\w:-])"
+# the hex group and separator before a match that is the tail of a longer identifier
+LONGER = re.compile(r"(?<!\w)[0-9A-Fa-f]{1,4}[:-]$")
 SHAPES = {
-    "home path": re.compile(r"/home/(?!root\b)[A-Za-z_][\w.-]*|/Users/\w+"),
+    # root's own home on the board is excused, exactly: root-user is someone's
+    "home path": re.compile(r"/home/(?!root(?![\w.-]))[\w.-]+|/Users/\w+"),
     # the board's own /data folders are declared: see PRODUCT_PATHS
     "scratch path": re.compile(r"/data(?:-\d+)?/[\w.-]+/"),
     # 10.x is left out: IEEE 802.1AS clause numbers have its shape
@@ -58,21 +62,30 @@ SHAPES = {
     "MAC address": re.compile(rf"{EDGE}(?!00[:-]00[:-]00[:-]00[:-]00[:-]00)"
                               rf"{HEX}[048cC](?P<sep>[:-]){HEX}{{2}}(?:(?P=sep){HEX}{{2}}){{4}}{END}"),
     "MAC address, dotted": re.compile(
-        rf"(?<![\w.:-])(?!90[eE]0\.[fF]0){HEX}[048cC]{HEX}{{2}}(?:\.{HEX}{{4}}){{2}}(?![\w:-]|\.\w)"),
+        rf"(?<![\w.-])(?!90[eE]0\.[fF]0){HEX}[048cC]{HEX}{{2}}(?:\.{HEX}{{4}}){{2}}(?![\w:-]|\.\w)"),
     "clock identity from a MAC": re.compile(
         rf"{EDGE}{HEX}[048cC](?:[:-]?{HEX}{{2}}){{2}}[:-]?[fF]{{2}}[:-]?[fF][eE](?:[:-]?{HEX}{{2}}){{3}}{END}"),
     # an interface identifier with ff:fe in its middle is a MAC (RFC 4291 appendix A)
     "IPv6 address from a MAC": re.compile(
-        rf"(?<![\w:])(?:{HEX}{{0,4}}:){{2,5}}{HEX}{{0,2}}[fF]{{2}}:[fF][eE]{HEX}{{2}}:{HEX}{{1,4}}(?![\w:])"),
+        rf"(?<!\w)(?:{HEX}{{0,4}}:){{2,5}}{HEX}{{0,2}}[fF]{{2}}:[fF][eE]{HEX}{{2}}:{HEX}{{1,4}}(?![\w:])"),
     "USB serial path": re.compile(r"serial/by-id/usb-\w"),
+    # the value after a label lsusb, udev, sysfs, configfs or a Mac writes for a device's
+    # serial; the value needs a digit. A test's own serial key is not such a label.
+    "serial number": re.compile(r"(?i)(?:\biSerial|\bID_SERIAL(?:_SHORT)?|\bATTRS?\{serial\}|\bserialnumber"
+                                r"|\bserial number(?=\s*[:=]))(?![\w-])[\s\"'}\]]*[:=]{0,2}[\s\"']*(?:\d{1,3}\s+)?"
+                                r"(?P<value>[a-z0-9][\w-]{7,})(?![\w-])"),
     "e-mail address": re.compile(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)"),
 }
 # github.com: the addresses GitHub writes into commits it makes and its users' noreply ones
 MAIL_DOMAINS = re.compile(r"(?:^|\.)(?:kebag-logic\.com|example\.(?:com|org|net)|invalid|"
                           r"ti\.com|github\.com)$", re.I)
-# copyright notices carry their authors' addresses, and so does upstream code in patches
+# copyright notices carry their authors' addresses
 MAIL_LINES = re.compile(r"^[\s#/*;%-]*(?:Copyright\b|SPDX-FileCopyrightText:)", re.I)
 PATCHES = (".patch", ".diff")
+# In a patch, upstream's addresses sit in its mail header and trailers, and in the context and
+# removed lines, which must match upstream's text for the patch to apply.
+PATCH_MAIL = re.compile(r"^(?:[ -]|\+?\s*(?:From|To|Cc|Contact|Link|Message-Id|In-Reply-To|References"
+                        r"|[A-Za-z-]+-by):)", re.I)
 TOKEN = re.compile(r"\w+(?:[.-]\w+)*")
 PARTS = re.compile(r"[._-]|(?<=[a-z0-9])(?=[A-Z])")
 KINDS = ("word", "exact", "prefix", "phrase")
@@ -127,21 +140,28 @@ def matchable(word, kind):
 
 
 def candidates(line):
-    """Each token of the line, and its parts split at . - _ and where camelCase joins words."""
+    """Each run of parts of each token, as written: a token splits at . - _ and where camelCase
+    joins words, so lab-box.local gives lab, lab-box, box, box.local and so on.
+
+    A run that goes on to the token's end comes first of its start: its prefixes are those of
+    every shorter run from there."""
     for token in TOKEN.findall(line):
-        yield token
-        parts = [part for part in PARTS.split(token) if part]
-        if len(parts) > 1:
-            yield from parts
+        starts = [0] + [cut.end() for cut in PARTS.finditer(token)]
+        ends = [cut.start() for cut in PARTS.finditer(token)] + [len(token)]
+        for start in starts:
+            yield True, token[start:]
+            for end in ends:
+                if start < end < len(token):
+                    yield False, token[start:end]
 
 
 def listed_word(line, listed):
     """True when a token, a prefix of one, or two or three words in a row are listed."""
-    for word in candidates(line):
+    for to_end, word in candidates(line):
         folded = word.casefold()
         if digest(folded) in listed["word"] or digest(word) in listed["exact"]:
             return True
-        if any(digest(folded[:end]) in listed["prefix"] for end in range(3, len(folded) + 1)):
+        if to_end and any(digest(folded[:end]) in listed["prefix"] for end in range(3, len(folded) + 1)):
             return True
     words = TOKEN.findall(line)
     for size in (2, 3):
@@ -151,12 +171,18 @@ def listed_word(line, listed):
     return False
 
 
-def excused(name, match, line, mail, products):
-    """A match that is no finding: a public address, or a scratch-shaped path the board declares."""
+def excused(name, match, line, products, patch):
+    """A match that is no finding: a public address, a scratch-shaped path the board declares,
+    the tail of a longer hex identifier, or a serial label's word."""
     if name == "e-mail address":
-        return not mail or MAIL_DOMAINS.search(match.group(1)) or MAIL_LINES.search(line)
+        return (MAIL_DOMAINS.search(match.group(1)) or MAIL_LINES.search(line)
+                or (patch and PATCH_MAIL.search(line)))
     if name == "scratch path":
         return in_product(PATH_TOKEN.match(line, match.start()).group(), products)
+    if name in ("MAC address", "clock identity from a MAC"):
+        return bool(LONGER.search(line[:match.start()]))
+    if name == "serial number":
+        return not re.search(r"\d", match.group("value"))
     return False
 
 
@@ -171,19 +197,21 @@ def other_shapes(text):
     return [name for name, pattern in SHAPES.items() if name != "scratch path" and pattern.search(text)]
 
 
-def shape(line, mail=True, products=()):
-    """The name of the first shape the line has, or None; mail=False skips e-mail addresses,
-    products are the declared folders of the board."""
+def shape(line, products=(), patch=False):
+    """The name of the first shape the line has, or None. products are the board's declared
+    folders; patch says the line is a patch file's, where upstream's addresses are kept."""
     for name, pattern in SHAPES.items():
         for match in pattern.finditer(line):
-            if not excused(name, match, line, mail, products):
+            if not excused(name, match, line, products, patch):
                 return name
     return None
 
 
 # One scanned line. place is all a finding prints; path, which can be the private part, only
-# decides which rules apply. kind is name, text, message, person or event.
+# decides which rules apply. kind is name, text, link (its target), message, person or event.
 Line = collections.namedtuple("Line", "place text path kind", defaults=(None, "text"))
+# One file, link or submodule of a tree or a commit, with its mode and object id.
+Entry = collections.namedtuple("Entry", "mode kind oid path")
 
 
 def findings(lines, listed, products=()):
@@ -191,8 +219,8 @@ def findings(lines, listed, products=()):
     name is read from its list and from each diff header line that names it."""
     seen = set()
     for line in lines:
-        mail = not (line.kind == "text" and line.path.endswith(PATCHES))
-        rule = shape(line.text, mail, products) or ("listed word" if listed_word(line.text, listed) else None)
+        patch = line.kind == "text" and line.path.endswith(PATCHES)
+        rule = shape(line.text, products, patch) or ("listed word" if listed_word(line.text, listed) else None)
         if rule and (line.place, rule) not in seen:
             seen.add((line.place, rule))
             yield line.place, rule
@@ -217,7 +245,7 @@ def commit_lines(revisions):
                          capture_output=True, text=True, errors="replace")
     if run.returncode:
         raise SystemExit(f"git log {revisions}: {run.stderr.strip()}")
-    commit = section = path = None
+    commit = section = entry = None
     number = files = 0
     for line in run.stdout.splitlines():
         if line.startswith("\0commit "):
@@ -235,31 +263,38 @@ def commit_lines(revisions):
             files += 1
             if files > len(changed[commit]):
                 raise SystemExit(f"git log {revisions}: {commit[:12]} shows a file it does not list")
-            section, path = "header", changed[commit][files - 1]
-            yield Line(f"{commit[:12]} path {files}", line, path, "name")
+            section, entry = "header", changed[commit][files - 1]
+            yield Line(f"{commit[:12]} path {files}", line, entry.path, "name")
         elif line.startswith("@@") and section in ("header", "hunk"):
             section, number = "hunk", int(re.search(r"\+(\d+)", line).group(1)) - 1
         elif section == "header":  # the file's mode, quoted name or merge conflict
-            yield Line(f"{commit[:12]} path {files}", line, path, "name")
+            yield Line(f"{commit[:12]} path {files}", line, entry.path, "name")
         elif section == "hunk" and line.startswith("+"):
             number += 1
-            yield Line(f"{commit[:12]} path {files}:{number}", line[1:], path)
+            yield Line(f"{commit[:12]} path {files}:{number}", line[1:], entry.path, content_kind(entry))
 
 
-def name_lines(commit, paths):
-    for number, path in enumerate(paths, 1):
-        yield Line(f"{commit[:12]} path {number}", path, path, "name")
+def name_lines(commit, entries):
+    for number, entry in enumerate(entries, 1):
+        yield Line(f"{commit[:12]} path {number}", entry.path, entry.path, "name")
+
+
+def content_kind(entry):
+    """A link's content is its target, which no patch rule excuses."""
+    return "link" if entry.mode == "120000" else "text"
 
 
 def changed_files(revisions):
-    """{commit: [path]}, each commit's files as its diff lists them. -z gives every name as it
-    is, where a diff header quotes a name with a newline or a quote in it."""
+    """{commit: [Entry]}, each commit's files as its diff lists them, with their new mode and
+    object. -z gives every name as it is, where a diff header quotes a name with a newline in it."""
     tokens = git("log", "--raw", "-z", *LOG_DIFF, "--format=%x00%H", revisions).split(b"\0")
     changed, commit, index = {}, None, 0
     while index < len(tokens):
         token = tokens[index]
         if token.startswith((b":", b"\n:")):  # :modes object-ids status, then the path
-            changed[commit].append(tokens[index + 1].decode(errors="replace"))
+            _old_mode, mode, _old_oid, oid, _status = token.decode().lstrip("\n:").split()
+            kind = "commit" if mode == "160000" else "blob"
+            changed[commit].append(Entry(mode, kind, oid, tokens[index + 1].decode(errors="replace")))
             index += 1
         elif token:
             commit = token.decode()
@@ -274,9 +309,6 @@ def git(*args, stdin=None):
     if run.returncode:
         raise SystemExit(f"git {' '.join(args)}: {run.stderr.decode(errors='replace').strip()}")
     return run.stdout
-
-
-Entry = collections.namedtuple("Entry", "mode kind oid path")
 
 
 def tree_entries(commit):
@@ -311,7 +343,7 @@ def tree_lines(revision, binary):
             binary.append(entry.path)
             continue
         for line_number, line in enumerate(data.decode(errors="replace").splitlines(), 1):
-            yield Line(f"path {number}:{line_number}", line, entry.path)
+            yield Line(f"path {number}:{line_number}", line, entry.path, content_kind(entry))
 
 
 def event_lines(path):

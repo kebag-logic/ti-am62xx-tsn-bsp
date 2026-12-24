@@ -82,11 +82,19 @@ Of a merge, it reads what the merge adds to git's own merge of its parents. Of a
 
 It knows two kinds of rule.
 
-Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the clock identities and IPv6 addresses made from them, USB serial paths, e-mail addresses outside the project's domains.
+Shapes: home and scratch paths, private IPv4 addresses, unicast MAC addresses and the clock identities and IPv6 addresses made from them, e-mail addresses outside the project's domains.
+
+Also USB serial paths, and a serial number after the label lsusb, udev, sysfs or configfs writes, such as `iSerial` or `ID_SERIAL`.
+
+A label before a shape hides nothing: `mac:` and `ip:` are read through. Only root's own home folder is excused, not one whose name starts with root.
 
 So a commit's author and committer need an address of those domains or GitHub's noreply one.
 
 The script lists the exceptions, each with its reason.
+
+Upstream's addresses are kept where upstream puts them: a copyright line, and in a patch the mail header, the trailers and the lines the patch keeps or removes.
+
+A link's target is never a patch's text, whatever the link's name.
 
 Product paths: the board's own folders, such as `/data/etc/`, have a scratch path's shape. [`tools/privacy-product-paths`](../../tools/privacy-product-paths) declares them, one per line.
 
@@ -106,7 +114,7 @@ Words: [`tools/privacy-words.sha256`](../../tools/privacy-words.sha256) holds th
 
 A token matches when its hash is listed: a word in any case or exactly as written, the start of a word, or two or three words in a row.
 
-So does each part of a token split at `.`, `-`, `_` or a camelCase join.
+So does each run of a token's parts, split at `.`, `-`, `_` or a camelCase join. A listed `lab-box` matches `lab-box.local`.
 
 A finding names the place and the rule, never the text, so the job's public log does not publish what it found.
 
@@ -140,4 +148,6 @@ What it cannot do:
 - The commit scan does not judge what is already on `main`; the tracked-text scan does, when it is run. CI does not run it yet.
 - A pull request can change `privacy.yml` itself; review must catch that.
 - It knows the words in its list and the shapes above. Reading the change in review stays the real check.
+- A serial number without its label is found only as a listed word.
+- An address on a copyright line, or in a patch's header or trailers, is taken as upstream's, even a private one.
 - It leaves out the `10.x` range, whose shape IEEE 802.1AS clause numbers share. Keys and vendor files need a reviewed list of assets, not this scan.

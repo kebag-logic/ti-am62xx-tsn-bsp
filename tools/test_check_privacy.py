@@ -45,6 +45,18 @@ class ShapeTests(unittest.TestCase):
         self.assertShape("/dev/serial/by-|id/usb-FTDI_X", "USB serial path")
         self.assertShape("mail someone@|mail.org", "e-mail address")
 
+    def test_what_a_label_or_a_suffix_hid(self):
+        self.assertShape("see /ho|me/root-user/x", "home path")
+        self.assertShape("see /ho|me/1user/x", "home path")
+        self.assertShape("mac:00:1b:|21:3a:4b:5c", "MAC address")
+        self.assertShape("mac:001b.|213a.4b5c", "MAC address, dotted")
+        self.assertShape("id:001b21|fffe3a4b5c", "clock identity from a MAC")
+        self.assertShape("ip:fe80::21b:|21ff:fe3a:4b5c", "IPv6 address from a MAC")
+        for line in ("iSer|ial                 3 A1B2C3D4E5F6", "E: ID_SER|IAL_SHORT=0123456789",
+                     'ATTRS{ser|ial}=="ABC12345"', "strings/0x409/serial|number = 'X1234567'",
+                     "      Serial Num|ber: C02XG0FDH7JY"):
+            self.assertShape(line, "serial number")
+
     def test_public_shapes(self):
         for line in ("/ho|me/root/.profile", "/data/etc/avb/local.env", "/data/log/failed-boot",
                      "/data/pocketbeagle2-am62x-boot.raucb", "IEEE 802.1AS-2011 10.2.4.1; 10.6.2.2.3",
@@ -54,9 +66,21 @@ class ShapeTests(unittest.TestCase):
                      "# Copyright 2026 Someone <someone@|mail.org>",
                      " * SPDX-FileCopyrightText: 2026 Someone <someone@|mail.org>",
                      "Co-authored-by: x <1+x@users.noreply.github.com>", "GitHub <noreply@github.com>",
-                     "release 1.2.3.4", "stream 90e0.f000.0001", "ping fe80::1"):
+                     "release 1.2.3.4", "stream 90e0.f000.0001", "ping fe80::1",
+                     "/ho|me/root", "/ho|me/root/", "eui ac:00:1b:21:3a:4b:5c", "addr 2001:db8:00:1b:21:3a:4b:5c",
+                     'serial: "MODEL-0123456789ab"', "the serial number, as printed", "iSerial 3 abcdefghij",
+                     "strings/0x409/serialnumber = <provisioned>"):
             # the board's /data folders are public because the BSP declares them
             self.assertIsNone(privacy.shape(fixture(line), products=privacy.load_product_paths()), line)
+
+    def test_a_patch_keeps_upstream_addresses_only(self):
+        empty = {kind: set() for kind in privacy.KINDS}
+        kept = ["From: Someone <someone@|mail.org>", "Signed-off-by: Someone <someone@|mail.org>",
+                "Link: https://lore.kernel.org/x/2026-1-someone@|mail.org/", " *  Someone (someone@|mail.org)",
+                "-\tSomeone <someone@|mail.org>", "+Contact:\tsomeone@|mail.org"]
+        flagged = ["ask someone@|mail.org about it", "+\tmail(\"someone@|mail.org\");"]
+        lines = [privacy.Line(f"path 1:{n}", fixture(text), "a.patch") for n, text in enumerate(kept + flagged, 1)]
+        self.assertEqual([place for place, _ in privacy.findings(lines, empty)], ["path 1:7", "path 1:8"])
 
     def test_patches_keep_their_authors_addresses(self):
         line = fixture("Signed-off-by: Someone <someone@|mail.org>")
@@ -64,8 +88,10 @@ class ShapeTests(unittest.TestCase):
         lines = [privacy.Line("path 1:3", line, "a.patch"), privacy.Line("path 2:3", line, "a.md"),
                  privacy.Line("path 3", fixture("someone@|mail.org.patch"), fixture("someone@|mail.org.patch"),
                               "name")]
+        lines.append(privacy.Line("path 4:1", line, "readme.patch", "link"))
         self.assertEqual(list(privacy.findings(lines, empty)),
-                         [("path 2:3", "e-mail address"), ("path 3", "e-mail address")])
+                         [("path 2:3", "e-mail address"), ("path 3", "e-mail address"),
+                          ("path 4:1", "e-mail address")])
 
 
 class WordTests(unittest.TestCase):
@@ -84,6 +110,13 @@ class WordTests(unittest.TestCase):
         for line in ("BENCH7_HOST=1", "my_bench7", "bench7Host", "theLabhost2 up"):
             self.assertTrue(privacy.listed_word(line, listed), line)
         for line in ("bench70", "the xq lab", "labhos", "secret plan test", "bench70Host"):
+            self.assertFalse(privacy.listed_word(line, listed), line)
+
+    def test_a_listed_name_inside_a_longer_one(self):
+        listed = self.listed(("word", "lab-box"), ("prefix", "rack-7"))
+        for line in ("ssh lab-box.local", "lab-box", "x.lab-box_y", "LAB-BOX.lan", "a.rack-7b.lan"):
+            self.assertTrue(privacy.listed_word(line, listed), line)
+        for line in ("lab-boxer", "labbox", "lab box", "lab.box", "rack-6"):
             self.assertFalse(privacy.listed_word(line, listed), line)
 
     def test_hash_refuses_what_could_never_match(self):
@@ -186,6 +219,14 @@ class SourceTests(RepoCase):
         self.assertNotIn("bench7", out)
         self.assertNotIn("notes", out)
 
+    def test_a_link_target_is_never_patch_text(self):
+        # a trailer's shape, which a patch's own text may keep
+        os.symlink(fixture("Cc: someone@|mail.org"), self.dir / "readme.patch")
+        self.git("add", "readme.patch")
+        self.git("commit", "-q", "-m", "add link")
+        status, out = self.scan("--commits", "HEAD~1..HEAD")
+        self.assertEqual((status, out.splitlines()[0][13:]), (1, "path 1:1: e-mail address"))
+
     def test_pull_request_title_body_and_branch(self):
         event = self.dir / "event.json"
         event.write_text(json.dumps({"pull_request": {"title": "Fix", "body": "ok\nseen on Bench7",
@@ -286,6 +327,15 @@ class TreeTests(RepoCase):
         status, out = self.scan("--tree", "HEAD")
         self.assertEqual(status, 1)
         self.assertIn("path 1:1: home path", out.splitlines())
+
+    def test_a_link_target_is_never_patch_text(self):
+        # a trailer's shape, which a patch's own text may keep
+        os.symlink(fixture("Cc: someone@|mail.org"), self.dir / "readme.patch")
+        self.commit("b.patch", fixture("Signed-off-by: x <someone@|mail.org>\n"), "add a patch")
+        self.git("add", "readme.patch")
+        self.git("commit", "-q", "-m", "add link")
+        status, out = self.scan("--tree", "HEAD")
+        self.assertEqual(out.splitlines()[:-1], ["path 2:1: e-mail address"])
 
     def test_binary_is_counted_not_read(self):
         blob = b"\x00" + fixture("/ho|me/someone/x").encode()
