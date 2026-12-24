@@ -398,8 +398,7 @@ static void bin(struct prof_bank *b, unsigned set, int64_t ns)
 	}
 }
 
-// with stats: the pass that ends at t_end, `total` in all, into the loop's bank; then the bank handed over if one was
-// requested and the spare is back (struct prof_stats)
+// with stats: the pass that ends at t_end, `total` in all, into the loop's bank
 static void bank_pass(const struct loop_prof *p, struct prof_stats *st, uint64_t t_end, int64_t total)
 {
 	struct prof_bank *b = &st->bank[st->cur];
@@ -427,18 +426,34 @@ static void bank_pass(const struct loop_prof *p, struct prof_stats *st, uint64_t
 			b->sq[k] += t * t;
 		}
 	}
+}
+
+// with stats, after the pass is in the bank and its slow record in the ring: the bank handed over if one was requested
+// and the spare is back; if it is not, the handoff counted missed and made at the first pass that finds it back
+// (struct prof_stats)
+static void bank_handoff(const struct loop_prof *p, struct prof_stats *st)
+{
+	struct prof_bank *b = &st->bank[st->cur];
 	uint64_t rq = atomic_load_explicit(&st->req, memory_order_relaxed);
 	if (rq != st->served) {
+		// the request's release: a spare handed back before it is seen back
+		atomic_thread_fence(memory_order_acquire);
+		b->requests += rq - st->served;
 		st->served = rq;
-		if (atomic_load_explicit(&st->spare_back, memory_order_acquire)) {
-			atomic_store_explicit(&st->spare_back, false, memory_order_relaxed);
-			b->seq = rq;
-			atomic_store_explicit(&st->done, rq << 1 | st->cur, memory_order_release);
-			st->cur ^= 1u;
-		} else {
+		st->pending = true;
+		if (!atomic_load_explicit(&st->spare_back, memory_order_acquire)) {
 			b->missed++;
+			return;
 		}
+	} else if (!st->pending || !atomic_load_explicit(&st->spare_back, memory_order_acquire)) {
+		return;
 	}
+	st->pending = false;
+	atomic_store_explicit(&st->spare_back, false, memory_order_relaxed);
+	b->seq = rq;
+	b->pass_end = atomic_load_explicit(&p->passes, memory_order_relaxed);
+	atomic_store_explicit(&st->done, rq << 1 | st->cur, memory_order_release);
+	st->cur ^= 1u;
 }
 
 void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok)
@@ -452,23 +467,24 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 	bank_pass(p, st, t_end, total);
 	// The record's own accounting, its slow pass in its ring. With stats the main thread does not read that ring
 	// (rtc_poll.c), so this thread takes the pass back off it at once, into the stats' ring with what it did: the
-	// record's ring holds one at most, and the stats' ring counts the drops.
+	// record's ring holds one at most, and the stats' ring counts the drops. Then the handoff, so that a bank the
+	// main thread takes has its slow passes in the ring, or their drops counted.
 	uint32_t h = atomic_load_explicit(&p->head, memory_order_relaxed);
 	prof_account(p, t_end, c, c_ok);
-	if (atomic_load_explicit(&p->head, memory_order_relaxed) == h) {
-		return;
+	if (atomic_load_explicit(&p->head, memory_order_relaxed) != h) {
+		atomic_store_explicit(&p->tail, h + 1u, memory_order_relaxed);
+		uint32_t sh = atomic_load_explicit(&st->head, memory_order_relaxed);
+		uint32_t tl = atomic_load_explicit(&st->tail, memory_order_acquire);
+		if (sh - tl >= PROF_STATS_RING) {
+			bump(&p->drops, 1u);
+		} else {
+			struct prof_did_rec *r = &st->ring[sh % PROF_STATS_RING];
+			r->r = p->ring[h % PROF_RING];
+			memcpy(r->did, st->did, sizeof r->did);
+			atomic_store_explicit(&st->head, sh + 1u, memory_order_release);
+		}
 	}
-	atomic_store_explicit(&p->tail, h + 1u, memory_order_relaxed);
-	uint32_t sh = atomic_load_explicit(&st->head, memory_order_relaxed);
-	uint32_t tl = atomic_load_explicit(&st->tail, memory_order_acquire);
-	if (sh - tl >= PROF_STATS_RING) {
-		bump(&p->drops, 1u);
-		return;
-	}
-	struct prof_did_rec *r = &st->ring[sh % PROF_STATS_RING];
-	r->r = p->ring[h % PROF_RING];
-	memcpy(r->did, st->did, sizeof r->did);
-	atomic_store_explicit(&st->head, sh + 1u, memory_order_release);
+	bank_handoff(p, st);
 }
 
 void prof_end_stats(struct loop_prof *p, struct prof_stats *st)
@@ -506,9 +522,11 @@ bool prof_take_did(struct prof_stats *st, struct prof_did_rec *r)
 	return true;
 }
 
-void prof_bank_request(struct prof_stats *st)
+uint64_t prof_bank_request(struct prof_stats *st)
 {
-	atomic_store_explicit(&st->req, atomic_load_explicit(&st->req, memory_order_relaxed) + 1u, memory_order_relaxed);
+	uint64_t rq = atomic_load_explicit(&st->req, memory_order_relaxed) + 1u;
+	atomic_store_explicit(&st->req, rq, memory_order_release);
+	return rq;
 }
 
 bool prof_bank_take(struct prof_stats *st, struct prof_bank *out)
@@ -613,6 +631,13 @@ size_t prof_describe(const struct loop_prof *p, const char *loop, char *buf, siz
 	}
 }
 
+// the environment variable is "1"
+static bool env_is_1(const char *name)
+{
+	const char *e = getenv(name);
+	return e != NULL && strcmp(e, "1") == 0;
+}
+
 size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, size_t len)
 {
 	if (len == 0u) {
@@ -623,7 +648,9 @@ size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, siz
 				     "left", p->pf_min_us), len - o)
 		      : cut(snprintf(buf + o, len - o, "; prefetch off (AVB_LOOP_PREFETCH=0)"), len - o);
 	if (prof_stats_of(p) != NULL) {
-		o += cut(snprintf(buf + o, len - o, "; stats on (AVB_LOOP_STATS=1)"), len - o);
+		// a measured window says the diagnostics' setting in its own file (#179 R1)
+		o += cut(snprintf(buf + o, len - o, "; stats on (AVB_LOOP_STATS=1), diagnostics %s",
+				  env_is_1("AVB_DIAGNOSTICS") ? "on (AVB_DIAGNOSTICS=1)" : "off (AVB_DIAGNOSTICS not 1)"), len - o);
 	}
 	return o;
 }
@@ -662,8 +689,7 @@ static struct {
 
 bool prof_stats_requested(void)
 {
-	const char *e = getenv("AVB_LOOP_STATS");
-	return e != NULL && strcmp(e, "1") == 0;
+	return env_is_1("AVB_LOOP_STATS");
 }
 
 static void *zeroed(size_t n)
@@ -752,9 +778,10 @@ size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, co
 		binned += b->bins[PROF_BIN_TOTAL][k];
 	}
 	size_t o = cut(snprintf(buf, len, "%s 10 s #%" PRIu64 ": %" PRIu64 " passes, %" PRIu64 " binned; over %u us %" PRIu64
-				", 100 us %" PRIu64 ", 150 us %" PRIu64 "; handoffs missed %" PRIu64 "%s", loop, b->seq,
-				b->passes, binned, p->slow_us, b->over[0], b->over[1], b->over[2], b->missed,
-				b->missed != 0u ? " (the window is invalid)" : ""), len);
+				", 100 us %" PRIu64 ", 150 us %" PRIu64 "; handoffs missed %" PRIu64 "%s; requests %" PRIu64
+				"%s; to pass %" PRIu64, loop, b->seq, b->passes, binned, p->slow_us, b->over[0], b->over[1],
+				b->over[2], b->missed, b->missed != 0u ? " (the window is invalid)" : "", b->requests,
+				b->requests > 1u ? " (no pass between them: the window is longer)" : "", b->pass_end), len);
 	const bool phase = st->ring_phase > 0u && st->ring_phase < PROF_PHASES;
 	const char *name = !phase ? "" : p->names != NULL ? p->names[st->ring_phase] : "phase";
 	o += cut(snprintf(buf + o, len - o, "; max total %" PRIu64 " ns", b->max_ns[PROF_BIN_TOTAL]), len - o);

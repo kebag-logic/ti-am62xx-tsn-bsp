@@ -277,8 +277,9 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 // bank and release-publishes the one it completed, numbered by the request. Housekeeping acquires it, exports it,
 // clears it and hands it back (prof_bank_take). So a bank holds whole passes, and every pass is in exactly one bank.
 // The loop thread never waits and never clears: if the spare is not back when a request comes, it keeps counting into
-// its bank and counts the handoff missed there; that bank spans more than its window, which is then invalid.
-// Requests the loop thread did not see (no pass between them: it was idle) close one bank, numbered by the last.
+// its bank and counts the handoff missed there; it hands that bank over after the first pass that finds the spare
+// back. That bank spans more than its window, which is then invalid. Requests the loop thread did not see (no pass
+// between them: it was idle) close one bank, numbered by the last, which counts them.
 #define PROF_STATS_RING 2048u   // with stats: the slow passes the loop's ring holds, instead of the record's PROF_RING
 #define PROF_BIN_NS 250u        // with stats: the bins' width,
 #define PROF_BINS 1024u         // to 255.75 us, the last bin for that and more
@@ -291,6 +292,8 @@ enum { PROF_BIN_PHASE, PROF_BIN_TOTAL, PROF_BIN_SUBSET, PROF_BIN_SETS };
 
 struct prof_bank {
 	uint64_t seq;                   // the request that closed it (prof_bank_request's count); 0 while it is open
+	uint64_t requests;              // the requests it closed: more than 1, requests came with no pass between them
+	uint64_t pass_end;              // the loop's count of passes (loop_prof passes) after its last pass
 	uint64_t passes;                // the passes in it,
 	uint64_t over[PROF_OVER];       // and those over each of loop_prof's over_ns
 	uint64_t missed;                // the requests that came while it was the loop's and the spare was not back
@@ -324,9 +327,10 @@ struct prof_stats {
 	uint32_t did[PROF_DID];         // this pass's (prof_did), cleared at its start (prof_did_clear)
 	unsigned cur;                   // the bank it counts into
 	uint64_t served;                // the last request it saw
+	bool pending;                   // a request it saw while the spare was not back, not yet served
 
 	// the handoff
-	_Atomic uint64_t req;           // housekeeping: the requests made
+	_Atomic uint64_t req;           // housekeeping: the requests made (release: the spare's return before it)
 	_Atomic uint64_t done;          // the loop thread: the last bank it completed, its seq << 1 | its index (release)
 	_Atomic bool spare_back;        // housekeeping: the bank not the loop's is clear and the loop's to take (release)
 	uint64_t taken;                 // housekeeping's only: `done` as it last took a bank
@@ -366,9 +370,10 @@ static inline void prof_did(struct prof_stats *st, unsigned k, uint32_t n)
 void prof_end_stats(struct loop_prof *p, struct prof_stats *st);
 // prof_end_stats's bookkeeping, apart for the tests, as prof_account.
 void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok);
-// Housekeeping: a bank requested, and the bank completed since the last take, if any: copied into out, cleared and
-// handed back to the loop thread. False when none is (yet).
-void prof_bank_request(struct prof_stats *st);
+// Housekeeping: a bank requested, its number (the bank that it closes has it as seq, or a later one); and the bank
+// completed since the last take, if any: copied into out, cleared and handed back to the loop thread. False when none
+// is (yet). Take before requesting: a request while the last bank is still out is a missed handoff.
+uint64_t prof_bank_request(struct prof_stats *st);
 bool prof_bank_take(struct prof_stats *st, struct prof_bank *out);
 // The line of a bank in PROF_FILE ("<loop> 10 s #N: ..."): its number, its passes and those binned (the same), the
 // counts over the thresholds, the handoffs missed, the maxima, every bin that holds any and the table by count, the

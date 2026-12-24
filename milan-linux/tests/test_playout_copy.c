@@ -35,27 +35,36 @@ static int fake_clock_gettime(clockid_t id, struct timespec *ts);
 static int fake_clock_nanosleep(clockid_t id, int flags, const struct timespec *t, struct timespec *rem);
 #define clock_gettime fake_clock_gettime
 #define clock_nanosleep fake_clock_nanosleep
+// the counter the copy is timed by, the test's on any host (on the board's CPU prof_ticks reads it directly)
+#include "../src/loop_prof.h"
+static uint64_t fake_ticks(void);
+#define prof_ticks fake_ticks
 #define PLAYOUT_STATS 1 // as playout_stats.c builds it
 #include "../src/playout.c"
 #undef clock_gettime
 #undef clock_nanosleep
+#undef prof_ticks
+// the plain unit's (playout.c without PLAYOUT_STATS), which this test does not link
+_Thread_local int32_t playout_take_buf[CHUNK * PLAYOUT_MAX_CHANNELS];
 
-// the playout's clock, which the writer's sleeps move; and the counter the copy is timed by (prof_ticks: the raw
-// clock on a host), 700 ns a read
+// the playout's clock, which the writer's sleeps move; and the counter the copy is timed by, 700 ticks a read, at 1 ns
+// a tick
 static int64_t instant, started, written, raw;
 static unsigned ticks, writes;
 static uint64_t wrote;          // every frame the sink was given
 static struct playout *current;
 static int fake_clock_gettime(clockid_t id, struct timespec *ts)
 {
+	(void)id;
 	int64_t t = instant;
-	if (id == CLOCK_MONOTONIC_RAW) {
-		raw += 700;
-		t = raw;
-	}
 	ts->tv_sec = t / 1000000000;
 	ts->tv_nsec = t % 1000000000;
 	return 0;
+}
+static uint64_t fake_ticks(void)
+{
+	raw += 700;
+	return (uint64_t)raw;
 }
 static int fake_clock_nanosleep(clockid_t id, int flags, const struct timespec *t, struct timespec *rem)
 {
@@ -120,9 +129,10 @@ int main(void)
 		abort();
 	current = &p;
 	struct prof_copy *c = prof_copy_attach(&p);
-	CHECK(c != NULL && c->ns_q32 == 1ull << 32, "the counts, 1 ns a tick");
+	CHECK(c != NULL, "the counts");
 	if (c == NULL)
 		return 1;
+	c->ns_q32 = 1ull << 32;         // the test's counter: 1 ns a tick, whatever the host's is
 	playout_want(&p, 1);
 	playout_main_stats(&p);
 	struct milan_media_playout rep = p.live.p;

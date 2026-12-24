@@ -43,6 +43,13 @@ struct prof_copy *prof_copy_of(const void *owner) __attribute__((weak));
 // have the playout placed afresh every tick
 #define BACKOFF_NS 100000000
 #define CHUNK 64u                       // frames written to the PCM at once
+// take()'s chunk, one per writer thread: milan-mediad runs a second playout for the jack. Defined once, by this unit,
+// for its writer thread and the stats unit's (PLAYOUT_STATS), so that each thread carries one
+#if PLAYOUT_STATS
+extern _Thread_local int32_t playout_take_buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+#else
+_Thread_local int32_t playout_take_buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+#endif
 
 static void live_update(struct playout *p, const struct milan_media_playout *r)
 {
@@ -430,8 +437,7 @@ static void take_frame(const struct playout *p, int32_t *out, int64_t frame)
 static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_t to, struct milan_media_playout *rep)
 {
 	const unsigned ch = p->cfg.channels;
-	// one per writer thread: milan-mediad runs a second playout for the jack
-	static _Thread_local int32_t buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+	int32_t *const buf = playout_take_buf;
 	bool ok = true;
 #if PLAYOUT_STATS
 	// the copy's ticks, each chunk's from its claim to its done

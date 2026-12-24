@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/ethtool.h>
 #include <linux/genetlink.h>
 #include <linux/io_uring.h>
@@ -1249,30 +1250,46 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
+// a bank's line to PROF_FILE whole; if it cannot be, said here with its number, since the window is then lost and a
+// later line clears the file's error
+static void bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	if (!prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE))) {
+		say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq,
+		    S.slow.path, strerror(S.slow.err));
+	}
+}
+
 // with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
-// requested (loop_prof.h struct prof_stats). At stop, the window since that request too, once the loop has handed it
-// over after its next pass: waited for up to 20 ms
+// requested (loop_prof.h struct prof_stats). At stop, the bank that this request closes too, once the loop has handed
+// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said
 static void bank_log(const struct loop *l, struct prof_stats *st, bool stop)
 {
 	static struct prof_bank b;
 	static char line[PROF_STATS_LINE + 1u];
 	if (prof_bank_take(st, &b)) {
-		(void)prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, &b, line, PROF_STATS_LINE));
+		bank_write(l, st, &b, line);
 	}
-	prof_bank_request(st);
+	uint64_t want = prof_bank_request(st);
 	if (!stop) {
 		return;
 	}
-	bool got = false;
-	for (unsigned w = 0; w < 20u && !(got = prof_bank_take(st, &b)); ++w) {
+	for (unsigned w = 0;; ++w) {
+		while (prof_bank_take(st, &b)) {
+			bank_write(l, st, &b, line);
+			if (b.seq >= want) {
+				return;
+			}
+		}
+		if (w == 20u) {
+			break;
+		}
 		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
 	}
-	if (got) {
-		(void)prof_file_text(&S.slow, line, prof_bank_line(&l->prof, st, l->name, &b, line, PROF_STATS_LINE));
-	} else {
-		snprintf(line, sizeof line, "%s 10 s: the window at stop not handed over (no pass in 20 ms)", l->name);
-		(void)prof_file_line(&S.slow, line);
-	}
+	snprintf(line, sizeof line, "%s 10 s #%" PRIu64 ": the window at stop not handed over (no pass in 20 ms): it is lost",
+		 l->name, want);
+	say(LOG_WARNING, "%s", line);
+	(void)prof_file_line(&S.slow, line);
 }
 
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short

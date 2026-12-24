@@ -9,6 +9,7 @@
 // what each did; at stop the window since the last request, once the loop has handed it over, or that it did not.
 
 #define _GNU_SOURCE
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -112,6 +113,158 @@ static void *stop_pass(void *arg)
 	return NULL;
 }
 
+// the loop's passes around housekeeping's request (the link's --wrap=prof_bank_request): `around` before and after
+uint64_t __real_prof_bank_request(struct prof_stats *st);
+static void (*around)(bool after);
+uint64_t __wrap_prof_bank_request(struct prof_stats *st)
+{
+	if (around != NULL) {
+		around(false);
+	}
+	uint64_t rq = __real_prof_bank_request(st);
+	if (around != NULL) {
+		around(true);
+	}
+	return rq;
+}
+
+static uint64_t around_t;
+static pthread_t spare_th;
+static bool spare_started;
+
+// the loop's next pass once its spare is back (housekeeping took the bank out)
+static void *spare_pass(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&stop_st->spare_back)) {
+	}
+	pass(stop_loop, stop_st, &around_t, 1000, 1);
+	return NULL;
+}
+
+// at stop, as a reviewer ordered it: the loop serves the periodic request between housekeeping's take and its
+// request, so that bank is out when the loop sees the request at stop, after a pass of 111 us; then its next pass
+// once the spare is back
+static void stop_around(bool after)
+{
+	if (!after) {
+		pass(stop_loop, stop_st, &around_t, 1000, 1);
+		return;
+	}
+	pass(stop_loop, stop_st, &around_t, 111000, 1);
+	spare_started = pthread_create(&spare_th, NULL, spare_pass, NULL) == 0;
+}
+
+// every 10 s: the loop serves the request at once, between housekeeping's take and its next tick
+static void serve_after(bool after)
+{
+	if (after) {
+		pass(stop_loop, stop_st, &around_t, 1000, 1);
+	}
+}
+
+static bool said_has(const char *s)
+{
+	for (unsigned k = 0; k < n_said && k < 4u; ++k) {
+		if (strstr(said[k], s) != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// the bank's line for request `seq` in the file, from its number to its newline
+static const char *bank_of(const char *f, uint64_t seq, char *buf, size_t len)
+{
+	char key[64];
+	snprintf(key, sizeof key, "listener 10 s #%" PRIu64 ": ", seq);
+	const char *l = strstr(f, key);
+	const char *nl = l != NULL ? strchr(l, '\n') : NULL;
+	size_t n = nl != NULL && (size_t)(nl - l) < len ? (size_t)(nl - l) : 0u;
+	memcpy(buf, l != NULL ? l : "", n);
+	buf[n] = '\0';
+	return buf;
+}
+
+// The handoff's boundary as housekeeping keeps it (#179 R3): at stop the bank that its request closes, not an older
+// one; a bank that the loop hands over between the take and the request, whole; a bank that cannot be written, said
+static void handoffs(struct loop *listener, const char *path)
+{
+	struct prof_stats *st = prof_stats_of(&listener->prof);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	char b[2048];
+	stop_loop = listener;
+	stop_st = st;
+	around_t = 100000000u;
+	uint64_t passes = 10000;
+
+	// every 10 s, the loop serving the request between the take and the next tick: no handoff missed
+	unlink(path);
+	prof_file_close(&S.slow);
+	pass(listener, st, &around_t, 1000, 1);   // the last request served: its bank out
+	around = serve_after;
+	uint64_t k = atomic_load(&st->req) + 1u;
+	tick(1, passes++, 0, 0);
+	around = NULL;
+	tick(1, passes++, 0, 0);
+	const char *f = file_now();
+	CHECK(strstr(bank_of(f, k, b, sizeof b), " 1 passes, 1 binned; ") != NULL &&
+	      strstr(b, "; handoffs missed 0; requests 1; ") != NULL, "request %" PRIu64 "'s bank, served at once: %s", k, f);
+
+	// at stop: the older bank, then the one the stop's request closes, marked as the loop missed it
+	unlink(path);
+	prof_file_close(&S.slow);
+	k = atomic_load(&st->req);
+	around = stop_around;
+	spare_started = false;
+	n_said = 0;
+	prof_log(1, true);
+	around = NULL;
+	if (spare_started) {
+		pthread_join(spare_th, NULL);
+	}
+	f = file_now();
+	CHECK(strstr(bank_of(f, k, b, sizeof b), " 1 passes, 1 binned; ") != NULL, "request %" PRIu64 "'s bank: %s", k, f);
+	CHECK(strstr(bank_of(f, k + 1u, b, sizeof b), " 2 passes, 2 binned; over 60 us 1, 100 us 1, 150 us 0; handoffs "
+		     "missed 1 (the window is invalid); ") != NULL && strstr(f, "not handed over") == NULL,
+	      "the stop's, request %" PRIu64 ", with the 111 us pass, invalid: %s", k + 1u, f);
+
+	// a bank that cannot be written: said, with its number, and the next written
+	unlink(path);
+	prof_file_close(&S.slow);
+	tick(1, passes++, 0, 0);
+	pass(listener, st, &around_t, 1000, 1);
+	S.slow.path = "/nonexistent/test_prof_log";
+	k = atomic_load(&st->req);
+	tick(1, passes++, 0, 0);
+	snprintf(b, sizeof b, "listener 10 s #%" PRIu64 ": not written to /nonexistent/test_prof_log (No such file or "
+		 "directory): that window is lost", k);
+	CHECK(said_has(b), "the lost bank said: %s | %s | %s", said[0], said[1], said[2]);
+	prof_file_close(&S.slow);
+	S.slow.path = path;
+	pass(listener, st, &around_t, 1000, 1);
+	tick(1, passes++, 0, 0);
+	CHECK(strstr(bank_of(file_now(), k + 1u, b, sizeof b), " 1 passes, ") != NULL, "the next written: %s", file_text);
+	// the last, at stop: said too, and the stop's window that did not come
+	pass(listener, st, &around_t, 1000, 1);
+	prof_file_close(&S.slow);
+	S.slow.path = "/nonexistent/test_prof_log";
+	k = atomic_load(&st->req);
+	n_said = 0;
+	prof_log(1, true);
+	snprintf(b, sizeof b, "listener 10 s #%" PRIu64 ": not written to /nonexistent/test_prof_log", k);
+	CHECK(said_has(b), "the last bank lost at stop, said: %s | %s | %s", said[0], said[1], said[2]);
+	snprintf(b, sizeof b, "listener 10 s #%" PRIu64 ": the window at stop not handed over (no pass in 20 ms): it is lost",
+		 k + 1u);
+	CHECK(said_has(b), "the stop's window, said: %s | %s | %s", said[0], said[1], said[2]);
+	prof_file_close(&S.slow);
+	S.slow.path = path;
+	unlink(path);
+}
+
 static void file_lines(struct loop *listener)
 {
 	static const char *const did[PROF_DID] = {"pdus", NULL};
@@ -151,8 +304,8 @@ static void file_lines(struct loop *listener)
 	unlink(path);
 	prof_file_close(&S.slow);
 	prof_log(1, true);
-	CHECK(strstr(file_now(), "10 s #") == NULL &&
-	      strstr(file_text, "listener 10 s: the window at stop not handed over (no pass in 20 ms)\n") != NULL,
+	CHECK(strstr(file_now(), " passes, ") == NULL &&
+	      strstr(file_text, "listener 10 s #3: the window at stop not handed over (no pass in 20 ms): it is lost\n") != NULL,
 	      "at stop, no pass: %s", file_text);
 	// at stop, a pass after the request: its window too
 	unlink(path);
@@ -181,6 +334,7 @@ static void file_lines(struct loop *listener)
 	const char *nl = l5 != NULL ? strchr(l5, '\n') : NULL;
 	CHECK(l5 != NULL && nl != NULL && nl - l5 > (long)PROF_LINE && strstr(l5, " 25.75:1; ring us") != NULL,
 	      "a line of %ld bytes, whole: %s", l5 != NULL && nl != NULL ? (long)(nl - l5) : -1L, f);
+	handoffs(listener, path);
 	prof_file_close(&S.slow);
 	unlink(path);
 }
