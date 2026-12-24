@@ -59,7 +59,9 @@ A media report with no time (DIAG off in milan-mediad), or one dated after the b
 
 Every page ends with `milan_exporter_snapshot_age_seconds`. A body shorter than its `Content-Length`, or one that does not end with that line, is not whole.
 
-A client that shuts its sending side before its answer counts as gone. HTTP/1.x scrapers keep it open; a test with `nc -N` would not get its page.
+A client that shuts its sending side while its request waits its turn counts as gone. Once its answer has started, it is served to the end.
+
+HTTP/1.x scrapers keep their side open. A test client that half-closes, as `nc -N` does, gets its page only when no other answer is in flight.
 
 Each refusal is held in its connection's slot until the kernel has all of it. Four spare slots hold the refusals of a full table.
 
@@ -75,9 +77,21 @@ Every byte that leaves goes through a pacer, the HTTP head included. A new conne
 
 After a build that cost c seconds of CPU, the next build waits 50 x c. Builds alone thus stay under 2 % of CPU 0.
 
-The whole process has its own budget: 4 % of CPU 0, accepts, refusals and cached pages included. Over it, the loop sleeps until it has earned its way back.
+The whole process has its own budget: 2 % of CPU 0, the design's ceiling, with 50 ms of CPU at once. Accepts, refusals, cached pages and builds all count.
 
-At most four connections are taken per turn. Out of memory or files, `accept` rests 100 ms, counted in `milan_exporter_accept_pauses_total`, instead of spinning.
+Over it, the loop pauses until it has earned 1 ms of CPU back. The pause's end is set when it starts: a wake-up cannot push it further.
+
+```text
+ in a pause:   accept  read  build  send        stopped
+               a silent client's 2 s            kept: closed on time
+               a draining answer                kept: the kernel sends it
+               unread request, answer, refusal  their deadlines move by the pause
+               new connections                  wait in the kernel's backlog; their 2 s start when taken
+```
+
+`milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
+
+At most four connections are taken per turn, all listeners together, and the first listener changes each turn. Out of memory or files, `accept` rests 100 ms, counted in `milan_exporter_accept_pauses_total`.
 
 ## Files
 
@@ -114,7 +128,7 @@ milan-linux/telemetry/build/fixture-blocks /tm- fresh
 milan-linux/telemetry/build/milan-telemetryd-test -P -r /tmp/tm-root -s /tm-
 ```
 
-`-i`, `-r`, `-s`, `-F`, `-G`, `-M` and `-D` exist only in the host test build. The board's binary lacks them: it reads `/`, listens on usb0 and refuses root.
+`-i`, `-r`, `-s`, `-F`, `-G`, `-M`, `-D` and `-C` exist only in the host test build. The board's binary lacks them: it reads `/`, listens on usb0 and refuses root.
 
 ## How to add a family
 
@@ -140,6 +154,6 @@ Never read a Milan daemon's `maps`, `smaps`, `cmdline` or `environ`: they take i
 | request | 2 s, 1 kB | `TM_REQUEST_NS`, `TM_REQUEST_MAX` |
 | pacing | 2 Mbit/s in all, 4 % of usb0's cap | `TM_PACE_*` |
 | builds | one a second, then 50 x their CPU cost: 2 % | `tm_limit.h` |
-| process CPU | 4 % of CPU 0, 50 ms at once | `TM_CPU_*` |
+| process CPU | 2 % of CPU 0, 50 ms at once | `TM_CPU_*` |
 | page | 256 kB, 2000 lines, body and tail | `tm_page.h` |
 | log | one line a minute, the last dropped one kept | `tm_log.c` |
