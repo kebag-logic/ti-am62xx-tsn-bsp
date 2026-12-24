@@ -38,6 +38,9 @@
 #        (RETRY_AFTER=S, 3 by default; KEEP=DIR keeps the logs there)
 
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 RETRY_AFTER=${RETRY_AFTER:-3}
 

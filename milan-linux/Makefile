@@ -80,7 +80,7 @@ CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_con
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
-	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c
+	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -103,6 +103,10 @@ $(O)/%.o: src/%.c src/*.h $(GEN) | $(CTRL)/mbx/mbx.c
 
 $(O)/milan-ctrld: $(CTRLD_OBJS) $(FW_OBJS) $(LWSRP_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lpthread -lrt
+
+# the loops' threads with AVB_LOOP_STATS's counts: talker.c and listener.c again (loop_prof.h prof_stats)
+$(O)/talker_stats.o: src/talker.c
+$(O)/listener_stats.o: src/listener.c
 
 $(O)/milan-mediad: $(MEDIAD_OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ -lasound -lpthread -lm -lrt
@@ -189,6 +193,10 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
 	$(O)/test_listener_rx
+	tests/test_loop_mark.sh
+	tests/test_record_bracket.sh
+	python3 -I tests/test_licence.py
+	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
 	tests/run-netns.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-aecp.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 # a new entity model beside the previous one's journal: defaults, saved, the old file untouched,
@@ -209,7 +217,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
-	tests/run-netns-talker.sh $(O)
 	tests/run-netns-talker-stop.sh $(O)
 	tests/run-netns-talker-ring.sh $(O)
 	tests/run-netns-listener.sh $(O)
@@ -219,7 +226,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
@@ -227,11 +233,17 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
 	tests/run-netns-loopback-map.sh $(O) pb2 2 race
-	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-inventory.sh $(O)
-	$(MAKE) check-sk-jack
+	$(MAKE) check-sk
+# last, the scripts the host may refuse (exit 3, tests/host_ready.py), together:
+# a refusal stops make, so it hides no script that needs no host check
+# (tests/test_check_order.py)
+	tests/run-netns-talker.sh $(O)
+	tests/run-netns-4x4.sh $(O)
+	tests/run-netns-roundtrip.sh $(O)
+	tests/run-netns-jack.sh $(O)/sk
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
@@ -298,6 +310,16 @@ check: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
+# milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS)
+$(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
+		src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c
+check: check-prof-log
+.PHONY: check-prof-log
+check-prof-log: $(O)/test_prof_log
+	$(O)/test_prof_log
+
 # the pitch writer's thread takes no signal (alsa_port.c)
 $(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
 	@mkdir -p $(O)
@@ -308,9 +330,9 @@ check-alsa-pitch: $(O)/test_alsa_pitch
 	$(O)/test_alsa_pitch
 
 # milan-mediad -Z's per-pass record (loop_prof.h): the counts, the ring between two threads, the log line
-$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
+$(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h src/loop_prefetch.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
+	$(CC) $(OWN_CFLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 check: check-loop-prof
 .PHONY: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
@@ -328,11 +350,19 @@ $(O)/test_loop_syscalls_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/t
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -DLOOP=$* -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) \
 		$(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
+# the same threads with LOOP_STATS (talker_stats.c, listener_stats.c): the lines a prefetch left out, counted
+$(O)/test_loop_stats_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/talker.c src/listener.c \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_1) $(LOOP_SYSCALLS_SRCS_2) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DLOOP=$* -DLOOP_STATS=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< \
+		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
 check: check-loop-syscalls
 .PHONY: check-loop-syscalls
-check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2
 	$(O)/test_loop_syscalls_1
 	$(O)/test_loop_syscalls_2
+	$(O)/test_loop_stats_1
+	$(O)/test_loop_stats_2
 
 # milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
 $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
@@ -402,10 +432,11 @@ $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) CFG=config/sk-am62b O=build/sk build/sk/milan-ctrld
 check: $(PREVIOUS)/build/milan-ctrld
 
-.PHONY: check-sk-jack
-check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
+# the SK-AM62B-P1's build and its scripts that need no host check; check-sk-jack
+# adds the one the host may refuse, last
+.PHONY: check-sk check-sk-jack
+check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	tests/run-netns-jack.sh $(O)/sk
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
@@ -416,6 +447,8 @@ check-sk-jack: $(PREVIOUS)/build/sk/milan-ctrld
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
+check-sk-jack: check-sk
+	tests/run-netns-jack.sh $(O)/sk
 
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it

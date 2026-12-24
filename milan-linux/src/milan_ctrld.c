@@ -1189,7 +1189,14 @@ static void srp_licence(void *ctx, unsigned interface, unsigned source, bool act
 	milan_dp_begin(dp);
 	dp->sources[source].licensed = active;
 	milan_dp_end(dp);
-	say(LOG_INFO, "source %u: %s", source, active ? "licensed (a Listener registered, reserved)" : "licence withdrawn");
+	const char *what = active ? "licensed (a Listener registered, reserved)" : "licence withdrawn";
+	if (diagnostics) {
+		// when the block showed it, on CLOCK_MONOTONIC: T_svc, timed by the
+		// daemon and not by whoever reads the block (tests/aecp-mrp-storm.py)
+		say(LOG_INFO, "source %u: %s, published at %lld us", source, what, (long long)mono_us());
+	} else {
+		say(LOG_INFO, "source %u: %s", source, what);
+	}
 }
 
 // Read the negotiated rate once per link transition. A delayed or unplugged

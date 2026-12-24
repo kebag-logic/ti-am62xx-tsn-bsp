@@ -149,7 +149,7 @@ The top-level [`Makefile`](../../Makefile) passes these to its targets. A script
 
 | Variable | Default | What it changes |
 |---|---|---|
-| `BR_SRC`, `BR_OUT` | `../buildroot`, `../buildroot-pb2` | the Buildroot tree and its output directory, for `rootfs`, `bundle`, `sd` and `sd-sk` |
+| `BR_SRC`, `BR_OUT` | `../buildroot`, `../buildroot-pb2` | the Buildroot tree and its output directory, for `rootfs`, `bundle`, `sd` and `sd-sk`; `check` reads `BR_SRC`'s Kconfig |
 | `BR_HOST` | `BR_OUT/host` | the Buildroot host tools; the scripts' own default is the same, `../buildroot-pb2/host` |
 | `BR_JOBS` | the CPUs the build may use (`nproc`), at most 32 | the packages `rootfs` builds at once; their make and ninja jobs share these slots ([parallel build](buildroot.md#per-package-directories-and-parallel-build)) |
 | `BR2_JLEVEL` | 1; the CPUs with `BR_PER_PACKAGE=0` | the jobs of each tool that takes its own, such as a cmake build, for `rootfs` |

@@ -25,6 +25,9 @@
 # usage: run-netns-compat.sh <build dir> <milan-compat> [entity.conf] [settle seconds] [streams]
 
 set -e
+# as make check runs the network scripts (Makefile): the daemons log and count
+# their diagnostics (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then

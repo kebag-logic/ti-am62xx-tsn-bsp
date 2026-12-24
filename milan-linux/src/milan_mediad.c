@@ -1210,6 +1210,11 @@ static int run(int argc, char **argv)
 			then = START_WITHOUT_LOOPS;
 			return 1;
 		}
+		// AVB_LOOP_STATS=1: each loop's stats (loop_prof.h prof_stats), before its thread starts
+		if (prof_stats_requested()) {
+			(void)prof_stats_attach(&lp[0].prof);
+			(void)prof_stats_attach(&lp[1].prof);
+		}
 	}
 	// the USB capture through the ring the playout thread fills (audio_ring.h), the ring owning the PCM's handle
 	bool src_ring = false;
