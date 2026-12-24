@@ -54,10 +54,18 @@ def token_of(identity):
     return f"{crc16(struct.pack('>Q', identity)):04x}"
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def port_of(s):
+    return s.getsockname()[1]
+
+
+def reserved_port():
+    """A port held for one daemon: bound with SO_REUSEADDR and never listening. The daemon, which binds with
+    SO_REUSEADDR too, still takes it; no other bind or connect does, so no other process can take it, nor answer
+    the probe meant for this daemon. Close it when the daemon has stopped."""
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 0))
+    return s
 
 
 def blocks(mode):
@@ -68,7 +76,8 @@ class Daemon:
     """One milan-telemetryd on 127.0.0.1 of lo, on a port of its own."""
 
     def __init__(self, root, *extra, address="127.0.0.1", binary=DAEMON, env=None, files=None):
-        self.port = free_port()
+        self.reservation = reserved_port()
+        self.port = port_of(self.reservation)
         args = [str(binary), "-i", "lo", "-L", "-a", address, "-p", str(self.port), "-r", str(root),
                 "-s", PREFIX, *extra]
         limit = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))) if files else None
@@ -94,6 +103,7 @@ class Daemon:
         """SIGTERM; the exit status and the sanitizers' verdict."""
         self.proc.send_signal(signal.SIGTERM)
         out, err = self.proc.communicate(timeout=10)
+        self.reservation.close()
         return self.proc.returncode, err
 
 
@@ -181,10 +191,6 @@ def held(d):
     return found
 
 
-def port_of(s):
-    return s.getsockname()[1]
-
-
 def wait_until(condition, what, seconds=5.0):
     end = time.monotonic() + seconds
     while not condition():
@@ -251,6 +257,7 @@ class ExporterTest(unittest.TestCase):
                 self.assertEqual(rc, 0, err)
             else:
                 err = d.proc.communicate()[1]       # one that exited by itself: its verdict is the test's
+                d.reservation.close()
             self.assertIsNone(SANITIZER.search(err), err)
 
     def assert_whole_refusal(self, data, code):
@@ -886,14 +893,14 @@ class ExporterTest(unittest.TestCase):
         d = Daemon(self.root, files=10)
         self.daemons.append(d)
         d.wait_listening()
-        held = [socket.create_connection(("127.0.0.1", d.port)) for _ in range(10)]
+        taken = [socket.create_connection(("127.0.0.1", d.port)) for _ in range(10)]
         time.sleep(0.1)
         cpu0 = d.cpu_seconds()
         time.sleep(2.0)
         self.assertLess(d.cpu_seconds() - cpu0, 0.03)  # a spin would take its whole 2 % budget
-        for s in held:
+        for s in taken:
             s.close()
-        time.sleep(2.5)                                 # the held ones time out
+        time.sleep(2.5)                                 # the taken ones time out
         _, _, body = get(d.port)
         self.assertGreaterEqual(sample(body, "milan_exporter_accept_pauses_total"), 1)
 
@@ -939,8 +946,9 @@ class ExporterTest(unittest.TestCase):
         """As root (uid 0 in a user namespace) the daemon does not start unless the test's -r is given."""
         if shutil.which("unshare") is None or subprocess.run(["unshare", "-r", "true"]).returncode != 0:
             self.skipTest("no user namespaces here")
-        run = subprocess.run(["unshare", "-r", str(DAEMON), "-i", "lo", "-L", "-a", "127.0.0.1",
-                              "-p", str(free_port())], capture_output=True, text=True, timeout=10)
+        with reserved_port() as port:
+            run = subprocess.run(["unshare", "-r", str(DAEMON), "-i", "lo", "-L", "-a", "127.0.0.1",
+                                  "-p", str(port_of(port))], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("refusing to run as root", run.stderr)
 
@@ -950,6 +958,15 @@ class ExporterTest(unittest.TestCase):
             run = subprocess.run([str(DAEMON), "-P", "-r", str(self.root), "-s", PREFIX, *option],
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 2, option)
+
+    def test_a_daemons_port_is_its_own_before_it_binds(self):
+        """Between the test's choice of a port and the daemon's bind, no other process takes it: a port once chosen
+        and let go could be, by a run alongside, and its probe could reach that run's daemon."""
+        d = Daemon(self.root)
+        self.daemons.append(d)
+        with socket.socket() as other, self.assertRaises(OSError):     # at once: the daemon still starting
+            other.bind(("127.0.0.1", d.port))
+        d.wait_listening()
 
     def test_only_the_given_address(self):
         d = self.start()
