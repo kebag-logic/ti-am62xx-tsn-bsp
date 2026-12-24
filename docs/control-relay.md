@@ -45,7 +45,7 @@ The board's own stack still ignores frames for other MACs. Promiscuous mode lets
 | File | Path |
 |---|---|
 | Filters | `br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/control-relay-avdecc.bpf`, and `control-relay.bpf` and `control-relay.nft` beside it |
-| Filter source | `validation/pb2-tsn/prio_bpf.py`, programs `MIRROR_AVDECC` and `MIRROR_SHARED`: see [Packet filters](developer/filters.md) |
+| Filter source | `validation/pb2-tsn/prio_bpf.py`, programs `MIRROR_AVDECC` and `MIRROR_SHARED`: see [reading and debugging the filters](traffic-priority.md#reading-and-debugging-the-filters) |
 | Startup script | `br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/control-relay.sh` |
 | Host tests | `validation/control-relay/` |
 
