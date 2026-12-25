@@ -10,9 +10,11 @@
 # check that rendering it changes exactly the board's lines, and nothing of
 # the slot choice, the retry, saveenv, the watchdog or booti.
 #
-#   S1  of the PocketBeagle 2's commands, only its four LED lines, its device
-#       tree default and load, and its pb2.boot= tag differ
-#   S2  in their place the SK has sk_dtb, k3-am625-sk-usb.dtb and sk.boot=,
+#   S0  the block that looks for an Ethernet Cap is gone, all of it: the
+#       script without it is what the rest is compared with
+#   S1  of the PocketBeagle 2's other commands, only its four LED lines, its
+#       device tree's setting and default, and its pb2. tags differ
+#   S2  in their place the SK has sk_dtb, k3-am625-sk-usb.dtb and its sk. tags,
 #       and no other command
 #   S3  the SK script keeps the PocketBeagle 2's @APPEND@ and @BOOTVER@, the
 #       environment copies (mmc 1, sectors 0x400/0x600, 0xf8 each), the
@@ -38,7 +40,8 @@ check() { # <id> <what> <ok: 0 = yes>
 
 sed -f "$SED" "$PB2" > "$T/sk.cmd" || { echo "FAIL render"; exit 1; }
 cmds() { sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$1"; }
-cmds "$PB2" > "$T/pb2.cmds"
+sed '/^# cap: begin/,/^# cap: end/d' "$PB2" > "$T/pb2.nocap"
+cmds "$T/pb2.nocap" > "$T/pb2.cmds"
 cmds "$T/sk.cmd" > "$T/sk.cmds"
 
 # what only one side has, in order
@@ -50,20 +53,24 @@ led led-1 on
 led led-2 on
 led led-3 on
 led led-4 on
-test -n "${pb2_dtb}" || setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
 setenv cargs "@APPEND@ panic=5 pb2.boot=@BOOTVER@"
-ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/${pb2_dtb}
+setenv bc_dtb_default k3-am62-pocketbeagle2-ethcap.dtb
+setenv bc_dtb ${pb2_dtb}
+setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot} pb2.dtb_by=${bc_dtb_by}"
 EOF
 cat > "$T/sk.want" << 'EOF'
-test -n "${sk_dtb}" || setenv sk_dtb k3-am625-sk-usb.dtb
 setenv cargs "@APPEND@ panic=5 sk.boot=@BOOTVER@"
-ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/${sk_dtb}
+setenv bc_dtb_default k3-am625-sk-usb.dtb
+setenv bc_dtb ${sk_dtb}
+setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot} sk.dtb_by=${bc_dtb_by}"
 EOF
 
+grep -q mdio "$PB2" && ! grep -Eq 'mdio|cap_|mw\.l|# cap:' "$T/sk.cmd" "$T/pb2.nocap"
+check S0 "no command of the Ethernet Cap block left" $?
 cmp -s "$T/pb2.only" "$T/pb2.want"
-check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 7: four LEDs, device tree x2, pb2.boot=)" $?
+check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 8: four LEDs, device tree x2, pb2. tags x2)" $?
 cmp -s "$T/sk.only" "$T/sk.want"
-check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 3: sk_dtb x2, sk.boot=)" $?
+check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 4: device tree x2, sk. tags x2)" $?
 
 ok=0
 for want in '@APPEND@' '@BOOTVER@' \

@@ -204,6 +204,7 @@ expect 0 "avb-irq.sh's napi, napi-verify and check steps, on procfs and sysfs tr
 expect 0 "S95avb failing closed on an A/B card: not marked good, the deadline's reboot (the evidence saved to /data first), the chooser's other slot" sh "$HERE/test-boot-chain.sh"
 expect 0 "the same on the SK-AM62B-P1's card: its chooser, pb2-boot.cmd.in through res/ab/sk-boot.sed" env BOOT_BOARD=sk sh "$HERE/test-boot-chain.sh"
 expect 0 "the SK's boot script differs from the PocketBeagle 2's only in its LEDs, device tree and boot tag" sh "$HERE/../../res/ab/test-sk-boot-cmd.sh"
+expect 0 "the boot script's device tree: the user's, the fitted Ethernet Cap's by its PHY's ID, or the default, on a model of the MDIO bus" bash "$HERE/../../res/ab/test-cap-choice.sh"
 expect 0 "board-detect.sh: the SK's board data from the device tree, nothing on a PocketBeagle 2" sh "$HERE/test-board-detect.sh"
 expect 0 "avb-management.sh over avb-irq.sh and avb-cgroup.sh: CPU 0 policy by queue, fail closed" $PY "$HERE/test-management.py"
 if unshare -rnm true 2>/dev/null && command -v cc > /dev/null; then
