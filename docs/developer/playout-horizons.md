@@ -37,7 +37,7 @@ With 8 outputs, the check and the update take 41 instructions a write on the sho
 
 These are counts of arm64 code in an emulator, not times from a board.
 
-Two inputs mapped to one output never take the short path. Each of their writes costs a little more than before.
+An input whose output another input also writes may lose the short path. A write that loses it costs a little more than before.
 
 ## The rules
 

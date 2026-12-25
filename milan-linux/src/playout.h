@@ -81,6 +81,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "audio_src.h"
@@ -233,6 +234,8 @@ struct playout {
 	// wl_own and wl_last of a row: theirs is the row's (playout.c, settle)
 	int64_t wl_out[PLAYOUT_MAX_CHANNELS];
 };
+_Static_assert(offsetof(struct playout, wl_out) - offsetof(struct playout, wl_gen) <= 2 * 64,
+	       "a repeated write reads two cache lines of horizons");
 
 int playout_start(struct playout *p, const struct playout_cfg *cfg);
 void playout_stop(struct playout *p);
