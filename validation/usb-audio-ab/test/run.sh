@@ -4,7 +4,8 @@
 # (README.md#desk-tests): the reader on synthetic defects, the grader's
 # mutation closure, the reader's closure on damaged captures, the slip
 # attribution table, the earlier graders' counterexamples, the live stop rule,
-# and the runner's fault matrix on a fake bench, with the runner's mutants.
+# board.sh's process probes and aecp-ctl.py's resends, and the runner's fault
+# matrix on a fake bench, with the runner's mutants.
 # The mutation closure runs on the fixture's run and on a run with no playback.
 # usage: test/run.sh NEW_WORK_DIRECTORY      exit 0: all as expected
 set -uo pipefail
@@ -27,6 +28,8 @@ echo '[{"name": "none", "secs": 2, "play": "none", "load": "full", "bursts": 0, 
 	> "$W/none.json"
 { python3 -I "$H/test/fixture.py" "$W/none" "$W/none.json" &&
 	python3 -I "$H/test/mutate.py" "$W/none" "$W/mutate-none" --pairs 0 | tail -4; } || fail+=(mutate-none)
+sh "$H/test/board-test.sh" "$W/board-test" | tail -1 || fail+=(board-test)
+python3 -I "$H/test/aecp-ctl-test.py" | tail -1 || fail+=(aecp-ctl-test)
 python3 -I "$H/test/faults.py" "$W/faults" | grep -v '^ok' || fail+=(faults)
 python3 -I "$H/test/runner-mutants.py" "$W/runner-mutants" | grep -v '^ok' || fail+=(runner-mutants)
 if [ ${#fail[@]} = 0 ]; then echo "usb-audio-ab desk tests: all as expected ($W)"
