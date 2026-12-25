@@ -1,0 +1,254 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: realtek: RTL8211F: check the chip's ID, power saving off
+
+Untested on hardware: no board of this repository has an RTL8211F. A
+register model checks the driver's part (validation/pb2-tsn/
+test-rtl8211f.py).
+
+One kernel image runs on boards with different PHYs, and each board's
+device tree names its PHY's ID. With an ID in the tree phylib binds this
+driver without asking the chip. With the wrong tree it would write to a
+DP83867, whose reset register is this driver's page select.
+
+Before its first write the driver now reads PHYIDR1 and PHYIDR2, up to
+three times, at probe and, until one read was right, again at each attach.
+One right read is enough. Without one it writes nothing: probe logs a
+warning and stays bound, config_intr and suspend return early, and
+config_init, phylib's first call at an attach, returns -ENODEV. If two
+reads running gave the same other ID, the error line names both IDs, and
+phy_id takes the chip's.
+
+The DP83867 driver goes on without an ID, as it has a reset of a silent
+PHY that an attach must start (dp83867_mdio_wedge). This one has none.
+
+For an audio port, the chip must not save power by itself. At each
+set-up, after mainline's:
+
+- Clear the chip's autonomous EEE (PHYCR2 bit 5). phylib does it only for
+  a MAC that calls phy_support_eee(), which phylink does not do for
+  am65-cpsw. The device tree's eee-broken-* properties clear the
+  advertisement only.
+- Clear the three ALDPS bits (PHYCR1), which mainline leaves as it finds
+  them, unless the device tree has realtek,aldps-enable.
+- Read both registers back: a bit-banged write reports no error. A bit
+  left set fails the attach.
+
+No public source says whether the EEE bit needs a soft reset, or whether
+one restores it. So the driver makes one after a change, then clears the
+bit again. To be confirmed with the vendor's data sheet.
+
+Only the RTL8211F's entry (001cc916) changes. No training at probe, no
+interrupt pin and no guard against bad reads of a polled PHY.
+---
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -338,6 +338,7 @@ struct rtl821x_priv {
+ 	struct clk *clk;
+ 	/* rtl8211f */
+ 	u16 iner;
++	bool id_right;		/* the chip gave an RTL8211F's ID */
+ };
+ 
+ struct rtl8261x_priv {
+@@ -738,18 +739,95 @@ static int rtl821x_probe(struct phy_device *phydev)
+ 	return 0;
+ }
+ 
++/* A device tree that names the PHY's ID binds this driver to whatever chip is
++ * there. On another chip its writes hit other registers: the page select is
++ * the reset register of a DP83867. So the chip's own ID is read before the
++ * first write, at probe and, until it is right, at each attach: this many
++ * times. Unlike the DP83867's driver, this one writes to no other chip and to
++ * no silent one: it has no reset that an attach would have to start.
++ */
++#define RTL8211F_ID_READS	3
++
++/* The chip's ID, 0 for no answer: a read nobody answers is all ones. */
++static u32 rtl8211f_read_id(struct phy_device *phydev)
++{
++	int high = phy_read(phydev, MII_PHYSID1);
++	int low = phy_read(phydev, MII_PHYSID2);
++
++	if (high < 0 || low < 0 || high == 0xffff || low == 0xffff)
++		return 0;
++	return (u32)high << 16 | low;
++}
++
++/* One right read, at any time, is enough: id_right. Else the other ID that two
++ * reads running gave, 0 for none.
++ */
++static u32 rtl8211f_check_id(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	u32 id, last = 0, other = 0;
++	int i;
++
++	for (i = 0; i < RTL8211F_ID_READS; i++) {
++		id = rtl8211f_read_id(phydev);
++		if (id == phydev->drv->phy_id) {
++			priv->id_right = true;
++			/* another one's after a refusal */
++			phydev->phy_id = id;
++			return 0;
++		}
++		if (id == last)
++			other = id;
++		last = id;
++	}
++	return other;
++}
++
++/* The port does not open. phy_id, and so sysfs, takes the chip's ID, for user
++ * space to compare with the device tree's.
++ */
++static int rtl8211f_refuse(struct phy_device *phydev, u32 other)
++{
++	if (!other) {
++		phydev_err(phydev, "no PHY ID in %d reads: the port stays closed\n",
++			   RTL8211F_ID_READS);
++	} else if (phydev->phy_id != other) {
++		phydev_err(phydev, "wrong device tree: it names PHY ID 0x%08x, the chip has 0x%08x: the port stays closed\n",
++			   phydev->drv->phy_id, other);
++		phydev->phy_id = other;
++	}
++	return -ENODEV;
++}
++
++static int rtl8211f_disable_pme(struct phy_device *phydev)
++{
++	return phy_write_paged(phydev, RTL8211F_WOL_PAGE,
++			       RTL8211F_WOL_SETTINGS_EVENTS, 0);
++}
++
+ static int rtl8211f_probe(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
++	struct rtl821x_priv *priv;
+ 	int ret;
+ 
+ 	ret = rtl821x_probe(phydev);
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* Not refused yet: the attach asks again. The driver stays bound to
++	 * another chip, or the attach takes the Generic PHY, which writes.
++	 */
++	rtl8211f_check_id(phydev);
++	priv = phydev->priv;
++	if (!priv->id_right) {
++		phydev_warn(phydev, "PHY ID 0x%08x not read at probe: nothing written before the port opens\n",
++			    phydev->phy_id);
++		return 0;
++	}
++
+ 	/* Disable all PME events */
+-	ret = phy_write_paged(phydev, RTL8211F_WOL_PAGE,
+-			      RTL8211F_WOL_SETTINGS_EVENTS, 0);
++	ret = rtl8211f_disable_pme(phydev);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -869,6 +947,10 @@ static int rtl8211f_config_intr(struct phy_device *phydev)
+ 	u16 val;
+ 	int err;
+ 
++	/* phylib runs this after the probe of any chip (rtl8211f_check_id) */
++	if (!priv->id_right)
++		return 0;
++
+ 	if (phydev->interrupts == PHY_INTERRUPT_ENABLED) {
+ 		err = rtl8211f_ack_interrupt(phydev);
+ 		if (err)
+@@ -1315,11 +1397,83 @@ static int rtl821x_suspend(struct phy_device *phydev)
+ 	return ret;
+ }
+ 
++/* The chip's own power saving off, for an audio port: its autonomous EEE, and
++ * ALDPS unless the device tree asks for it. No public source says whether the
++ * EEE bit needs a soft reset, or whether a soft reset restores it: so reset
++ * after a change, then clear it again. Both registers are read back, as a
++ * bit-banged write reports no error.
++ */
++static int rtl8211f_power_saving_off(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	u16 aldps = RTL8211F_ALDPS_PLL_OFF | RTL8211F_ALDPS_ENABLE |
++		    RTL8211F_ALDPS_XTAL_OFF;
++	int ret;
++
++	ret = phy_modify_changed(phydev, RTL8211F_PHYCR2,
++				 RTL8211F_PHYCR2_PHY_EEE_ENABLE, 0);
++	if (ret > 0)
++		ret = genphy_soft_reset(phydev);
++	if (ret < 0)
++		return ret;
++
++	ret = rtl8211f_disable_autonomous_eee(phydev);
++	if (ret < 0)
++		return ret;
++	ret = phy_read(phydev, RTL8211F_PHYCR2);
++	if (ret < 0)
++		return ret;
++	if (ret & RTL8211F_PHYCR2_PHY_EEE_ENABLE)
++		return -EIO;
++
++	if (priv->enable_aldps)
++		return 0;
++	ret = phy_modify(phydev, RTL8211F_PHYCR1, aldps, 0);
++	if (ret < 0)
++		return ret;
++	ret = phy_read(phydev, RTL8211F_PHYCR1);
++	if (ret < 0)
++		return ret;
++	return ret & aldps ? -EIO : 0;
++}
++
++/* The RTL8211F's config_init, phylib's first call at an attach. */
++static int rtl8211f_checked_config_init(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	u32 other;
++	int ret;
++
++	if (!priv->id_right) {
++		other = rtl8211f_check_id(phydev);
++		if (!priv->id_right)
++			return rtl8211f_refuse(phydev, other);
++		/* what the probe left out */
++		ret = rtl8211f_disable_pme(phydev);
++		if (ret < 0)
++			return ret;
++	}
++
++	ret = rtl8211f_config_init(phydev);
++	if (ret)
++		return ret;
++
++	ret = rtl8211f_power_saving_off(phydev);
++	if (ret)
++		phydev_err(phydev, "EEE mode or ALDPS not off: %pe\n", ERR_PTR(ret));
++	return ret;
++}
++
+ static int rtl8211f_suspend(struct phy_device *phydev)
+ {
++	struct rtl821x_priv *priv = phydev->priv;
+ 	u16 wol_rst;
+ 	int ret;
+ 
++	/* a refused attach ends here too (rtl8211f_check_id) */
++	if (!priv->id_right)
++		return 0;
++
+ 	ret = rtl821x_suspend(phydev);
+ 	if (ret < 0)
+ 		return ret;
+@@ -3160,7 +3314,7 @@ static struct phy_driver realtek_drvs[] = {
+ 		PHY_ID_MATCH_EXACT(0x001cc916),
+ 		.name		= "RTL8211F Gigabit Ethernet",
+ 		.probe		= rtl8211f_probe,
+-		.config_init	= &rtl8211f_config_init,
++		.config_init	= &rtl8211f_checked_config_init,
+ 		.read_status	= rtlgen_read_status,
+ 		.config_intr	= &rtl8211f_config_intr,
+ 		.handle_interrupt = rtl8211f_handle_interrupt,
