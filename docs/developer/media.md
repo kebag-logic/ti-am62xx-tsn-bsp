@@ -68,7 +68,7 @@ It takes four samples at a time, then the rest one by one. It is plain C: the co
 
 A compiler that stops doing so gives the same sound, but the listener loses time in every slot.
 
-So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if the vector code is not there.
+So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if its loop does not decode four samples at a time.
 
 **How to modify.** Keep the block a fixed size. Then run `check-aaf-decode`, `check-aaf-decode-arm64` and `check-aaf-decode-mutants`.
 
