@@ -24,7 +24,7 @@ T0 = 1797913000                  # synth-usbmon.py's URB 0: the first phase star
 PRE = 1600                       # IN URBs before it: the reader's lead record and the 0.5 s before that
 UPTIME = 1000.0                  # the bridge's uptime at T0
 BOOT = "6d1e2c3a-0000-4000-8000-0123456789ab"
-STATES = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
+STATES = ("READY", "CAPTURE")
 
 
 def phase(name, secs, load="full", bursts=0, dose_us=0):
@@ -62,8 +62,8 @@ def journal(p):
         recs.append({"seq": len(recs), **r})
 
     def go(frm, to, second):
-        add({"rec": "intent", "from": frm, "to": to, "at": second, "time": second + 0.05, "undo": f"undo {to}"})
-        add({"rec": "result", "to": to, "guard": "yes", "readback": "yes"})
+        add({"rec": "intent", "from": frm, "to": to, "at": second, "time": second + 0.05})
+        add({"rec": "result", "to": to, "readback": "yes"})
 
     def anchor(host):
         add({"rec": "anchor", "host_before": host - 0.05, "uptime": host - T0 + UPTIME, "host_after": host + 0.05,
@@ -83,7 +83,7 @@ def journal(p):
             add({"rec": "dose", "phase": prev, "bursts": x["bursts"], "dose_us": x["dose_us"]})
     go(prev, "END", at[-1])
     anchor(at[-1] + 0.5)
-    go("END", "RESTORED", at[-1] + 3)
+    go("END", "SAVED", at[-1] + 3)
     return recs
 
 
@@ -93,7 +93,8 @@ def board(p):
     n = starts(p)[-1] - T0 + 2
     return [{"seq": i, "uptime": round(UPTIME - 0.7 + i, 3), "boot_id": BOOT, **dict.fromkeys(
         ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
-         "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked"), 0)} for i in range(n)]
+         "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked",
+         "listener1_late_timestamp", "listener1_underruns"), 0)} for i in range(n)]
 
 
 def evidence(d, p):

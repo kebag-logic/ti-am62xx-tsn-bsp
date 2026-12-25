@@ -12,6 +12,7 @@ PLAN. Needs usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP.
 """
 import json
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -118,6 +119,7 @@ def main():
             edit(fs)
         for f, recs in fs.items():
             fixture.write(f"{d}/{f}", recs)
+        shutil.copy(f"{w}/full/events.jsonl", d)
         if edit == "partial":
             with open(f"{d}/sec.jsonl", "a") as f:
                 f.write('{"rec":"sec","t":')
