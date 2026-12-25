@@ -34,7 +34,7 @@ are systemctl.show, systemctl.stop and systemctl.kill:
 - an op's own wrong answer: short (burst-result one burst short), unlocked (listener), other-format (getfmt),
   setfail (setfmt: exit 1, ok false, no read back), incomplete (rx without its talker; state without its boot),
   boot (state in another boot), left (stop: 7 processes left), bad-hash (put), partial (uptimes: half a line),
-  late (iperf3-rate: no interval yet), lost (systemd-run: the unit starts and ends at once), deactivating
+  late (iperf3-log: no interval), lost (systemd-run: the unit starts and ends at once), deactivating
   (systemctl stop: the unit stays deactivating, its process alive).
 """
 import fcntl
@@ -57,7 +57,7 @@ PARTNER_ARGS = "-i eth0 -c /etc/avb/media.conf"
 COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
             "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked")
 BOARD_OPS = ("state", "uptime", "stage", "stack", "media", "gptp", "listener", "start-load", "load-check",
-             "iperf3-server", "iperf3-rate", "burst", "burst-state", "burst-result", "stop", "unstage", "sample",
+             "iperf3-server", "iperf3-log", "burst", "burst-state", "burst-result", "stop", "unstage", "sample",
              "uptimes", "mediad-args", "mediad-halt", "mediad-start")
 TOOLS = ("ssh", "aecp-ctl.py", "usbiso-ramp", "sudo", "chrt", "taskset", "systemd-run", "systemctl", "aplay",
          "arecord", "iperf3", "ip", "lock-check", "sleep", "date")
@@ -73,6 +73,7 @@ OUT_KEYS = IN_KEYS[:16]
 CMD_SECS = (0.25, 0.02)            # a command's time on the clock: one to a board (ssh, its start included), a host's
 STOP_K = 4                         # the OUT URBs in flight when the playback closes
 RELAY_FIRST = 0.5                  # the relay's first interval, after its client starts (the server's -i 0.5)
+RELAY_LOADED = 3.5                 # the same when the bridge is loaded already: seen on the bench, 3 s to connect
 
 W = None                           # the bench's directory: FAKE_W, which the test sets
 
@@ -305,18 +306,16 @@ def board(who, args, kind):
             locked = int(i["tk"] == PARTNER_EID and bool(sim_on(st)) and kind != "unlocked")
             return 0, f"listener{a[0]}_locked={locked}\nlistener{a[0]}_frames_rx=1000\n"
         if op == "start-load":
-            b["load_until"] = t + int(a[1])
-            return 0, ""
+            b["load_until"], b["loaded_at"] = t + int(a[1]), t
+            if a[2:] != ["-1"]:
+                return 0, ""
+            b["server"] = {"at": t, "one_off": True}
+            return 0, "iperf3 -s running\n"
         if op == "load-check":
             return 0, f"load {7 if b['load_until'] > t else 0}/7 iperf3 {int(server_up(b, t))}/1\n"
         if op == "iperf3-server":
             b["server"] = {"at": t, "one_off": a[1:] == ["-1"]}
             return 0, "iperf3 -s running\n"
-        if op == "iperf3-rate":
-            started = unit_started("-iperf-relay")
-            fresh = (server_up(b, t) and unit_alive("-iperf-relay") and started is not None
-                     and t >= started + RELAY_FIRST and kind != "late")
-            return 0, "0 5.00 Mbits/sec\n" if fresh else "0 \n"
         if op == "burst":
             b["bursts"][a[1]] = {"at": t, "n": int(a[3]), "us": round(float(a[2]) * 1000)}
             return 0, ""
@@ -352,7 +351,8 @@ def board(who, args, kind):
 
 
 def serve(who, op, kind):
-    """The long-running parts: sample prints a line in each second of uptime, uptimes one per line read."""
+    """The long-running parts: sample prints a line in each second of uptime, uptimes one per line read,
+    iperf3-log one each half second while the relay's client is connected."""
     st = peek()[who]
     if op == "uptimes":
         for _ in sys.stdin:
@@ -361,6 +361,15 @@ def serve(who, op, kind):
                 time.sleep(3600)
             print(f"{now() - st['boot_at']:.2f} {st['boot_id']}", flush=True)
         return 0
+    if op == "iperf3-log":
+        clock_entry("inf", os.getppid())       # its unit's shell only reads what this prints
+    while op == "iperf3-log":
+        started, loaded = unit_started("-iperf-relay"), peek()["bridge"].get("loaded_at")
+        first = RELAY_LOADED if started and loaded and loaded <= started else RELAY_FIRST
+        if (kind != "late" and server_up(peek()[who], now()) and unit_alive("-iperf-relay") and started is not None
+                and now() >= started + first):
+            print("[  5]   0.00-0.50   sec   293 KBytes  4.80 Mbits/sec  0.040 ms  0/250 (0%)", flush=True)
+        wait_until(now() + 0.5)
     while True:
         up = now() - st["boot_at"]
         print(f"{up:.2f} {st['boot_id']} " + " ".join(f"{c}=0" for c in COUNTERS), flush=True)
@@ -402,7 +411,7 @@ def ssh(argv):
         faulted(kind)
     if kind == "slow":
         after_restore()
-    if args[0] in ("sample", "uptimes"):
+    if args[0] in ("sample", "uptimes", "iperf3-log"):
         log("ssh", argv, host=host, op=args)
         return serve(who, args[0], kind)
     r = board(who, args, kind)
@@ -561,6 +570,11 @@ def systemctl(argv):
         print(out, end="")
         return 0
     if verb == "stop":
+        if gone := [x for x in a[1:] if not alive(pid_of(x.removesuffix(".service")))]:
+            # as systemd does: one unit that is not loaded, such as one that ended, and none of the others is stopped
+            print(f"Failed to enqueue jobs: Unit {gone[0]} not loaded.", file=sys.stderr)
+            log("systemctl", argv, op=["stop-refused", *a[1:]])
+            return 5
         for name in a[1:]:
             base = name.removesuffix(".service")
             if kind == "deactivating" and alive(pid_of(base)):

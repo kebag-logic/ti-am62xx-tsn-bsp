@@ -61,6 +61,19 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
     "the playback stopped with the reader": (
         'answers += [self.unit_stop("cap"), self.unit_stop(*RUN_UNITS)]',
         "answers += [self.unit_stop(*RUN_UNITS)]", "the reader gone before the playback"),
+    "the units stopped in one call": (
+        """        for n in names:
+            self.cmd(["systemctl", "--user", "stop", self.unit_name(n) + ".service"])
+""", """        self.cmd(["systemctl", "--user", "stop", *(self.unit_name(n) + ".service" for n in names)])
+""", "clean none"),
+    "the relay's rate read by a command to the partner": (
+        "        try:\n            with open(self.relay_log()", "        self.line(\"partner\", \"uptime\")\n"
+        "        try:\n            with open(self.relay_log()", "clean held"),
+    "the relay's client after the load": (
+        """        if start_ncm:
+            self.change(f"the bridge: iperf3 -s -1""", """        if start_ncm:
+            self.board("bridge", "start-load", self.pt, "1")
+            self.change(f"the bridge: iperf3 -s -1""", "clean held"),
     "probe 0 allowed past 5 s": (
         "slots = [(at, min(at + PROBE_EVERY, end))]", "slots = [(at, end)]", "probe 0 not before 5 s"),
     "no reservation check before a board.sh command": (

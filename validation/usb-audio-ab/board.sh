@@ -12,11 +12,13 @@
 #   media                the running milan-mediad: its command line, refused loops, its last loop line
 #   gptp                 flexptpd's port state and lock
 #   listener N           listener N's lock and frames received
-#   start-load DIR SECONDS  DIR/board.sh load in the background, its log in DIR/load.log
+#   start-load DIR SECONDS [-1]  DIR/board.sh load in the background, its log in DIR/load.log; with -1 then
+#                        iperf3-server DIR -1
 #   load DIR SECONDS     the board half of the load for SECONDS (README), in the bulk cgroup
 #   load-check DIR       "load N/7 iperf3 N/1": the load's workers and the iperf3 server alive
-#   iperf3-server DIR [-1]  an iperf3 server in the bulk cgroup, its PID in DIR/iperf3.pid, its log DIR/iperf3.log
-#   iperf3-rate DIR      "AGE RATE UNIT": how many seconds ago the server logged its last interval, and its rate
+#   iperf3-server DIR [-1]  an iperf3 server in the bulk cgroup, its PID in DIR/iperf3.pid, its log DIR/iperf3.log;
+#                        "iperf3 -s running" once it listens, within 2 s
+#   iperf3-log DIR       the server's log as it grows, until the login ends
 #   burst DIR NAME MS SECONDS  fifo-burst on CPU 1 at SCHED_FIFO 65, in the bulk cgroup
 #   burst-state DIR NAME   "running", "ended" (its end line written) or "none"
 #   burst-result DIR NAME  "BURSTS DOSE_US": the bursts done and their length, from fifo-burst's own lines
@@ -60,6 +62,20 @@ run_pids() {
 			echo "$p"
 		fi
 	done
+}
+# serve DIR [-1]: the iperf3 server. Port 5201 (0x1451) listening (state 0A) in PROC/net/tcp or tcp6: it is up.
+serve() {
+	bulk
+	iperf3 -s ${2:-} -i 0.5 -D -I "$1/iperf3.pid" --logfile "$1/iperf3.log" --forceflush
+	i=0
+	while [ $i -lt 20 ]; do
+		own "$1" "$(cat "$1/iperf3.pid" 2> /dev/null)" &&
+			cat "$PROC/net/tcp" "$PROC/net/tcp6" 2> /dev/null | grep -q ':1451 [0-9A-F]*:0000 0A ' &&
+			echo "iperf3 -s running" && return
+		sleep 0.1
+		i=$((i + 1))
+	done
+	return 1
 }
 # kill_known SIGNAL PIDS: the listed processes but the unknown ones.
 kill_known() {
@@ -121,6 +137,7 @@ listener)
 	;;
 start-load)
 	setsid sh "$2/board.sh" load "$2" "$3" > "$2/load.log" 2>&1 < /dev/null &
+	[ -z "${4:-}" ] || serve "$2" "$4"
 	;;
 load)
 	# four SCHED_OTHER spinners, not pinned (isolcpus keeps them on CPU 0, where the product puts user work),
@@ -157,15 +174,10 @@ load-check)
 	echo "load $n/7 iperf3 $i/1"
 	;;
 iperf3-server)
-	bulk
-	iperf3 -s ${3:-} -i 0.5 -D -I "$2/iperf3.pid" --logfile "$2/iperf3.log" --forceflush
-	sleep 1
-	own "$2" "$(cat "$2/iperf3.pid" 2> /dev/null)" && echo "iperf3 -s running"
+	serve "$2" ${3:-}
 	;;
-iperf3-rate)
-	f=$2/iperf3.log
-	r=$(grep 'bits/sec' "$f" 2> /dev/null | tail -1 | grep -oE '[0-9.]+ [KMG]?bits/sec' | tail -1)
-	echo "$(($(date +%s) - $(stat -c %Y "$f" 2> /dev/null || echo 0))) $r"
+iperf3-log)
+	exec tail -n +1 -f "$2/iperf3.log"
 	;;
 burst-state)
 	if grep -q '^fifo-burst: end, ' "$2/burst-$3.txt" 2> /dev/null; then echo ended
@@ -243,7 +255,7 @@ mediad-start)
 *)
 	echo "usage: board.sh state | uptime | stage DIR | stack [ENV] | media | gptp | listener N" \
 		"| start-load DIR SECONDS | load DIR SECONDS" \
-		"| load-check DIR | iperf3-server DIR [-1] | iperf3-rate DIR | burst DIR NAME MS SECONDS" \
+		"| load-check DIR | iperf3-server DIR [-1] | iperf3-log DIR | burst DIR NAME MS SECONDS" \
 		"| burst-state DIR NAME | burst-result DIR NAME | stop DIR | unstage DIR | sample | uptimes" \
 		"| mediad-args | mediad-halt | mediad-start ARGS" >&2
 	exit 2

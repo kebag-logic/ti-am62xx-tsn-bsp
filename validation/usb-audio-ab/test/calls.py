@@ -11,7 +11,7 @@ import sys
 
 BOARD_OPS = frozenset({
     "state", "uptime", "stage", "stack", "media", "gptp", "listener",
-    "start-load", "load-check", "iperf3-server", "iperf3-rate", "burst",
+    "start-load", "load-check", "iperf3-server", "iperf3-log", "burst",
     "burst-state", "burst-result", "stop", "unstage", "sample", "uptimes",
     "mediad-args", "mediad-halt", "mediad-start", "put", "loadavg",
 })

@@ -45,7 +45,7 @@ COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_
 LOADS = ("none", "full", "quiet")
 BRIDGE_INPUT = 1                   # the bridge's input the partner feeds; its counters are listener1's
 U = "usb-audio-ab"                 # host units: U-RUN-NAME; the guard U-guard-RUN; the run's scope U-scope-RUN
-RUN_UNITS = ("cap", "arecord", "aplay", "sampler", "sshcycle", "aecp", "iperf-ncm", "iperf-relay")
+RUN_UNITS = ("cap", "arecord", "aplay", "sampler", "sshcycle", "aecp", "iperf-ncm", "iperf-relay", "relay-log")
 PROBE_EVERY = 5                    # probe 0 of a phase before a + 5, probe n >= 1 in its second a + 5 n (V11)
 ENTRY = 4.0                        # a phase's load, playback and bursts read back within this much of its start
 POLLERS = {"sshcycle": (10, 25), "aecp": (2, 10)}   # each load poller's period and the age its last call may have
@@ -564,8 +564,10 @@ class Runner:
         return accept(*(YES if s == "gone" else NO if s == "active" else UNKNOWN for s in st))
 
     def unit_stop(self, *names):
-        """Stop the units NAMES: yes once each is gone (a unit never started is gone; its stop fails)."""
-        self.cmd(["systemctl", "--user", "stop", *(self.unit_name(n) + ".service" for n in names)])
+        """Stop the units NAMES: yes once each is gone (a unit never started is gone; its stop fails). One call
+        each: with one unit of a call not loaded, such as one that ended, systemctl stops none of them."""
+        for n in names:
+            self.cmd(["systemctl", "--user", "stop", self.unit_name(n) + ".service"])
         return self.units_gone(names)
 
     # ---- transitions ----
@@ -734,7 +736,9 @@ class Runner:
             self.clock.sleep(2)
         return NO
 
-    # ---- SIM: the partner's milan-mediad as found plus -S 0, a counting ramp locked to gPTP ----
+    # ---- SIM: the partner's milan-mediad as found plus -S 0, a counting ramp locked to gPTP; its iperf3 server ----
+    # All the partner needs comes here, before the lead, and one open session brings its server's log. No command goes
+    # to it from then until END: a login beside its talker can make the ramp's packets late (README).
     def sim(self):
         halted = self.line("partner", "mediad-halt")
         if halted != "stopped":
@@ -742,14 +746,28 @@ class Runner:
         rc, _ = self.board("partner", "mediad-start", *self.found["partner_args"], "-S", "0")
         if rc != 0:
             return UNKNOWN if rc is None else NO
+        self.change(f"the partner: {self.pt} with a transient iperf3 -s")
+        staged = self.line("partner", "stage", self.pt)
+        if staged != "1":
+            return UNKNOWN if staged is None else NO
+        if self.line("partner", "iperf3-server", self.pt) != "iperf3 -s running":
+            return UNKNOWN
+        self.gate()
+        ssh = shlex.join([self.b["SSH"], "-T", self.b["PARTNER_SSH"], "sh", f"{self.pt}/board.sh", "iperf3-log", self.pt])
+        self.unit("relay-log", self.b["CPUS_GEN"], ["bash", "-c", f"{ssh} < /dev/null | while read -r line; do echo "
+                                                    f"\"$(date +%s) $line\"; done > {shlex.quote(self.relay_log())}"])
         self.clock.sleep(int(self.b["SIM_SECS"]))
         return YES
+
+    def relay_log(self):
+        return os.path.join(self.o, "relay-log.txt")
 
     def sim_on(self):
         args = self.line("partner", "mediad-args")
         if args is None:
             return UNKNOWN
-        return YES if shlex.split(args) == self.found["partner_args"] + ["-S", "0"] else NO
+        return accept(self.active("relay-log"),
+                      YES if shlex.split(args) == self.found["partner_args"] + ["-S", "0"] else NO)
 
     # ---- FORMAT, BOUND: the stream format set and read back, then each bind right after a set and a read ----
     def set_format(self):
@@ -961,33 +979,38 @@ class Runner:
         self.end_at = at
 
     def enter(self, p):
-        """The phase's changes; yes when each command answered as it should."""
+        """The phase's changes; yes when each command answered as it should. The relay's client comes first: once the
+        bridge is loaded, it took 3 s to connect."""
         b, got = self.b, []
+        ip = [b["IPERF3"], "-t", str(self.unit_max), "-i", "10", "--timestamps=%s", "--forceflush"]
+        served = "iperf3 -s running"
+        start_ncm = p["load"] == "full" and not self.ncm
+        if start_ncm:
+            self.change(f"the bridge: iperf3 -s -1; the host: iperf3 {b['NCM_MBPS']} Mb/s TCP each way over usb0, "
+                        f"{b['RELAY_MBPS']} Mb/s UDP to the partner through the bridge's relay")
+            self.unit("iperf-relay", b["CPUS_GEN"], [*ip, "-c", f"{b['PARTNER_LL']}%{b['HOST_IF']}", "-u", "-b",
+                                                     f"{b['RELAY_MBPS']}M", "-l", "1200", "--logfile",
+                                                     os.path.join(self.o, "iperf-relay.txt")])
         if p["load"] != "none" and self.load == "none":
             secs = str(self.unit_max)
-            self.change(f"the bridge: load for <= {secs} s in the bulk cgroup (README); iperf3 -s; the partner: "
-                        f"{self.pt} with a transient iperf3 -s; the host: ssh every 10 s, AECP reads every 2 s")
-            got.append(YES if self.board("bridge", "start-load", self.pt, secs)[0] == 0 else UNKNOWN)
-            got.append(YES if self.line("partner", "stage", self.pt) == "1" else UNKNOWN)
-            got.append(YES if self.line("partner", "iperf3-server", self.pt) == "iperf3 -s running" else UNKNOWN)
+            self.change(f"the bridge: load for <= {secs} s in the bulk cgroup (README); the host: ssh every 10 s, "
+                        "AECP reads every 2 s")
+            if start_ncm:                          # one login for the load and the server
+                got.append(YES if self.line("bridge", "start-load", self.pt, secs, "-1") == served else UNKNOWN)
+            else:
+                got.append(YES if self.board("bridge", "start-load", self.pt, secs)[0] == 0 else UNKNOWN)
             ssh = shlex.join(["timeout", "30", b["SSH"], "-n", "-T", b["BRIDGE_SSH"], "cat", "/proc/loadavg"])
             aecp = shlex.join(["sudo", "-n", "timeout", "10", "python3", "-I", os.path.join(H, "aecp-ctl.py"),
                                "--controller", self.cid, b["HOST_IF"], os.path.join(self.o, "aecp-poll")])
             q = f"{b['BRIDGE_EID']} in {BRIDGE_INPUT}"
             self.poller("sshcycle", ssh)
             self.poller("aecp", f"{aecp} getfmt {q} && {aecp} cnt {q}")
-            self.load = "quiet"
-        if p["load"] == "full" and not self.ncm:
-            self.change(f"the bridge: iperf3 -s -1; the host: iperf3 {b['NCM_MBPS']} Mb/s TCP each way over usb0, "
-                        f"{b['RELAY_MBPS']} Mb/s UDP to the partner through the bridge's relay")
-            got.append(YES if self.line("bridge", "iperf3-server", self.pt, "-1") == "iperf3 -s running" else UNKNOWN)
-            ip = [b["IPERF3"], "-t", str(self.unit_max), "-i", "10", "--timestamps=%s", "--forceflush"]
+        elif start_ncm:
+            got.append(YES if self.line("bridge", "iperf3-server", self.pt, "-1") == served else UNKNOWN)
+        if start_ncm:
             self.unit("iperf-ncm", b["CPUS_GEN"], [*ip, "-c", f"{b['BRIDGE_LL']}%{b['HOST_IF']}", "--bidir", "-b",
                                                    f"{b['NCM_MBPS']}M", "--logfile",
                                                    os.path.join(self.o, "iperf-ncm.txt")])
-            self.unit("iperf-relay", b["CPUS_GEN"], [*ip, "-c", f"{b['PARTNER_LL']}%{b['HOST_IF']}", "-u", "-b",
-                                                     f"{b['RELAY_MBPS']}M", "-l", "1200", "--logfile",
-                                                     os.path.join(self.o, "iperf-relay.txt")])
             self.ncm = True
         if p["load"] != "full" and self.ncm:
             self.change("host: the iperf3 clients stopped (usb0's traffic and the relay's)")
@@ -1066,16 +1089,20 @@ class Runner:
         return NO
 
     def relay_rate(self):
-        """yes when the partner's iperf3 server logged an interval in the last 5 s at >= 1 Mb/s and < 25 s
-        old; no when it answered without one yet or with a lower rate; else unknown."""
-        r = (self.line("partner", "iperf3-rate", self.pt) or "").split()
-        if len(r) == 1 and r[0].isdigit():
-            return NO                              # no interval logged yet
-        if len(r) != 3 or not r[0].isdigit() or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", r[1]) or r[2] not in (
-                "bits/sec", "Kbits/sec", "Mbits/sec", "Gbits/sec"):
+        """yes when the partner's iperf3 server logged an interval in the last 5 s at >= 1 Mb/s, by its log as the
+        open session brings it; no without one yet, with an older one or a lower rate; else unknown."""
+        try:
+            with open(self.relay_log(), encoding="utf-8", errors="replace") as f:
+                lines = [x for x in f.read().split("\n")[:-1] if "bits/sec" in x]
+        except OSError:
             return UNKNOWN
-        mbps = float(r[1]) * {"b": 1e-6, "K": 1e-3, "M": 1, "G": 1e3}[r[2][0]]
-        return YES if int(r[0]) < 5 and mbps >= 1 else NO
+        if not lines:
+            return NO                              # no interval logged yet
+        m = re.fullmatch(r"(\d+) .*?(\d+(?:\.\d+)?) ([KMG]?)bits/sec.*", lines[-1])
+        if not m:
+            return UNKNOWN
+        mbps = float(m.group(2)) * {"": 1e-6, "K": 1e-3, "M": 1, "G": 1e3}[m.group(3)]
+        return YES if self.clock.now() - int(m.group(1)) < 5 and mbps >= 1 else NO
 
     def hold(self, p, at, end):
         """The phase from AT to END: probe 0 at once, before AT + 5 and END, probe n >= 1 in the second AT + 5 n;
@@ -1178,11 +1205,8 @@ class Runner:
                 "stack": self.undo_stack, "unstage": self.undo_unstage}
 
     def undo_load(self):
-        """The load's processes on both boards stopped, then the partner's directory removed."""
-        bridge, partner = self.left("bridge"), self.left("partner")
-        if partner != YES:
-            return accept(bridge, partner)
-        return accept(bridge, YES if self.line("partner", "unstage", self.pt) == "unstaged" else UNKNOWN)
+        """The load's processes on the bridge stopped."""
+        return self.left("bridge")
 
     def undo_unbind(self, i):
         rc, r = self.ctl("unbind", self.b["PARTNER_EID"], 0, self.b["BRIDGE_EID"], int(i))
@@ -1193,7 +1217,13 @@ class Runner:
         return UNKNOWN if r is None else YES if rc == 0 and r.get("ok") is True and r.get("readback") == fmt else NO
 
     def undo_sim(self, *args):
-        """The partner's milan-mediad back on its found arguments."""
+        """The partner's iperf3 server stopped and its directory removed, its milan-mediad back on its found
+        arguments."""
+        left = self.left("partner")
+        if left != YES:
+            return left
+        if self.line("partner", "unstage", self.pt) != "unstaged":
+            return UNKNOWN
         halted = self.line("partner", "mediad-halt")
         if halted != "stopped":
             return UNKNOWN if halted is None else NO

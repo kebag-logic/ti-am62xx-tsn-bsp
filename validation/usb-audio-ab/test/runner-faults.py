@@ -375,12 +375,27 @@ def only_state_calls(b):
 def reader_first(b):
     """The playback stopped once the reader was gone: a record never holds its stopped URBs."""
     ops = [(c.get("op") or [""], c.get("out") or "") for c in b.calls()
-           if c["tool"] == "systemctl" and c["state"] == "restore"]
+           if c["tool"] == "systemctl"]
     stop = next((n for n, (op, _) in enumerate(ops) if op[0] == "stop" and any("-aplay" in x for x in op)), None)
     if stop is None:
         return ["the playback was never stopped"]
     gone = any(op[0] == "show" and "-cap" in op[1] and "ActiveState=inactive" in out for op, out in ops[:stop])
     return [] if gone else ["the playback stopped with the reader not read as gone"]
+
+
+def partner_quiet(b):
+    """From CAPTURE's intent until the restore no command goes to the partner: a login there can disturb its talker."""
+    since = next(c["vt"] for c in b.calls() if c["state"] == "CAPTURE")
+    ops = [c.get("op") for c in b.calls() if c["tool"] == "ssh" and c.get("host") == "partner" and c["vt"] >= since
+           and c["state"] != "restore"]
+    return [f"commands to the partner in the run: {ops}"] if ops else []
+
+
+def relay_first(b):
+    """The relay's client starts before the bridge's load, which would hold up its connection."""
+    ops = [(c.get("op") or [c.get("unit", "")])[0] for c in b.calls() if c["tool"] in ("ssh", "systemd-run")]
+    relay = next((n for n, x in enumerate(ops) if x.endswith("-iperf-relay")), None)
+    return [] if relay is not None and relay < ops.index("start-load") else ["the relay's client not before the load"]
 
 
 def unreserved_first(work):
@@ -533,7 +548,8 @@ def plan_edit(change):
 
 def cases(work):
     """Every case: (name, function)."""
-    c = [("clean held", lambda: clean_case(work, "clean-held", check=reader_first)),
+    c = [("clean held", lambda: clean_case(
+             work, "clean-held", check=lambda b: reader_first(b) + partner_quiet(b) + relay_first(b))),
          ("clean none", lambda: clean_case(work, "clean-none", NONE)),
          ("load-start TERM: the reader gone before the playback stops", lambda: stopped_case(
              work, "reader-first", "load-start load-check term", "load-start", check=reader_first)),
@@ -541,7 +557,7 @@ def cases(work):
          ("control: a lapse in its read back, before the reservation's check", lambda: lapsed_in_readback(
              work, "control")),
          ("board commands 0.6 s: probe 0 late, before 5 s", lambda: late_probe_case(work, "late-probe", 0.6, True)),
-         ("board commands 0.9 s: probe 0 not before 5 s", lambda: late_probe_case(work, "past-probe", 0.9, False)),
+         ("board commands 2.6 s: probe 0 not before 5 s", lambda: late_probe_case(work, "past-probe", 2.6, False)),
          ("BOUND unlocked once: bound again after a SET and GET, CLEAN",
           lambda: clean_case(work, "bound-unlocked", fault="BOUND listener unlocked 1")),
          ("a partial anchor answer: the session abandoned, a new one, CLEAN",
@@ -576,7 +592,7 @@ def cases(work):
           ("load-start: the ssh poller never succeeds", lambda: stopped_case(
               work, "poller-fails", "unit loadavg fails", "load-start")),
           ("load-start: no relay interval within the entry", lambda: stopped_case(
-              work, "relay-late", "load-start iperf3-rate late", "load-start",
+              work, "relay-late", "unit iperf3-log late", "load-start",
               check=lambda b: within_entry(b, "load-start"))),
           ("B0.3: the load probe in the phase finds no load, after its entry did", lambda: stopped_case(
               work, "probe-load", "B0.3 load-check garbage 2+", "B0.3", check=lambda b: [] if (
