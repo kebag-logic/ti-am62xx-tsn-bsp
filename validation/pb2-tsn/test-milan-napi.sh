@@ -174,7 +174,18 @@ fi
 # usbnet's put-back on a real kernel: a stand-in for the backlog thread (a
 # process named backlog_napi/0; the host's kernel may have none); rps_cpus
 # refuses (an unprivileged namespace), and taskset would refuse every poll
-# thread its CPU
+# thread its CPU. The stand-in lives as long as usb.sh, however long the reads
+# of /proc take on a loaded host: usb.sh ends it, or the kernel does when usb.sh
+# dies (PR_SET_PDEATHSIG; getppid: usb.sh was still there when it was set)
+cat > "$T/stand-in.py" << 'INSIDE'
+import ctypes, os, signal, sys
+PR_SET_PDEATHSIG, PR_SET_NAME = 1, 15
+prctl = ctypes.CDLL(None).prctl
+prctl(PR_SET_NAME, b"backlog_napi/0", 0, 0, 0)
+prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+if os.getppid() == int(sys.argv[1]):
+    signal.pause()
+INSIDE
 cat > "$T/usb.sh" << INSIDE
 set -e
 mount -t sysfs sysfs /sys
@@ -185,10 +196,11 @@ python3 -I "$T/gro.py" $VU
 echo 0 > /sys/class/net/$VU/threaded
 polls() { n=0; for d in /proc/[0-9]*; do case "\$(cat "\$d/comm" 2>/dev/null)" in napi/$VU-*) n=\$((n + 1)) ;; esac; done; echo \$n; }
 rps() { cat /sys/class/net/$VU/queues/rx-*/rps_cpus | tr '\n' ' '; }
-python3 -I -c 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"backlog_napi/0", 0, 0, 0); time.sleep(60)' &
+python3 -I "$T/stand-in.py" \$\$ &
 bl=\$!
-echo \$bl > "$T/backlog.pid"
-sleep 0.3
+. "$HERE/await-event.sh"
+named() { [ "\$(cat /proc/\$bl/comm)" = backlog_napi/0 ]; }
+await named || { echo "the stand-in never took its name"; exit 1; }
 echo "before threaded=\$(cat /sys/class/net/$VU/threaded) polls=\$(polls) rps=\$(rps)" > "$T/usb.state"
 rc=0
 AVB_ENV=/dev/null AVB_USB_NET=$VU AVB_TASKSET=/bin/false AVB_CHRT=/bin/true AVB_RENICE=/bin/true \
@@ -200,7 +212,6 @@ kill \$bl
 INSIDE
 if ! unshare -rnm sh "$T/usb.sh" > "$T/usb.ns" 2>&1; then
 	bad "avb-irq.sh usbnet on a veth: the namespace failed: $(tr '\n' ' ' < "$T/usb.ns")"
-	[ -s "$T/backlog.pid" ] && kill "$(cat "$T/backlog.pid")" 2>/dev/null
 else
 	b=$(sed -n 's/^before threaded=0 polls=0 rps=//p' "$T/usb.state")
 	if [ -n "$b" ] && grep -qx "after threaded=0 polls=0 rps=${b} rc=1" "$T/usb.state" &&

@@ -46,6 +46,10 @@ A packet more than one frame from where the stream should continue places the st
 
 The maps decide which USB channel goes in which stream channel ([Channel routing](../medium/routing.md)). The talker reads them every 10 ms and takes a new map from the next slot.
 
+The listener works out an input's outputs once a change, not at every packet.
+
+**The rule.** Code that changes an input's routes or channels calls `prepare_maps()` after it. Without that, the old outputs play on. `check-listener-rx` tests it.
+
 ## The clock source
 
 | Clock source | The media clock follows |
@@ -59,6 +63,22 @@ When the source's input is lost, the timeline holds at the last period, unlocked
 A new source, or a new run of the input, restarts the media clock: each stream marks it with the `mr` bit.
 
 `milan-dp` reports the state as `clock_source`, `clock_locked`, `clock_rate_ppb` and `clock_restarts` ([Live numbers](../manager/live-numbers.md)).
+
+## The sample decode
+
+A packet carries each sample high byte first. The listener swaps the bytes in `aaf_samples_to_host()` ([`aaf.c`](../../milan-linux/src/aaf.c)), once for each input the packet plays on.
+
+It takes four samples at a time, then the rest one by one. It is plain C: the compiler turns each block into one vector load, swap and store.
+
+A compiler that stops doing so gives the same sound, but the listener loses time in every slot.
+
+So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if its loop does not decode four samples at a time.
+
+**How to modify.** Keep the block a fixed size. Then run `check-aaf-decode`, `check-aaf-decode-arm64` and `check-aaf-decode-mutants`.
+
+**Impact.** A mistake here is wrong samples on every input.
+
+The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
 
 ## How to change it
 
