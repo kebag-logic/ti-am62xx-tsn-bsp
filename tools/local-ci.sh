@@ -89,6 +89,8 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
     milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
 "$CI_OUTPUT_DIR/test_usb_missed"
+# the loops' profile and its settings line, with diagnostics on and off
+make -C milan-linux O="$CI_OUTPUT_DIR/loop-prof" check-loop-prof
 make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
 # the received samples' decode: its values, its bounds, and vectorized on arm64
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64

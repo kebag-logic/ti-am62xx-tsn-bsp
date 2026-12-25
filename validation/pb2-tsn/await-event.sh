@@ -6,9 +6,10 @@
 # await <command...>: returns 0 as soon as the command succeeds, 1 if it has
 # not within EVENT_LIMIT_S. The limit is only for an event that never comes: a
 # full host may be ten times slower than an idle one, and is not a failure.
-# After a first miss the test has failed: the later waits are short, so that
-# a broken script does not hold the suite for the limit at every step.
-EVENT_LIMIT_S=${EVENT_LIMIT_S:-120}
+# A miss is: each caller reports it (await ... || bad ...). The waits after a
+# first one are short, so that a broken script does not hold the suite for the
+# limit at every step. TEST_EVENT_LIMIT_S sets another limit by hand.
+EVENT_LIMIT_S=${TEST_EVENT_LIMIT_S:-120}
 EVENT_LIMIT_AFTER_MISS_S=5
 
 await() {

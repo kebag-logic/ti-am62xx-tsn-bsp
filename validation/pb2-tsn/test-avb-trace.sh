@@ -79,9 +79,11 @@ echo 202 > "$T/run/milan-ctrld.pid"
 echo 303 > "$T/run/milan-mediad.pid"
 
 # flexptpd-status: the port in gptp.txt, its Syncs and updates counting 8 a
-# second from the clock unless gptp.pause holds them; none without gptp.txt
+# second from the clock unless gptp.pause holds them; none without gptp.txt.
+# The trace asks once a round: rounds has a line for each
 cat > "$T/bin/flexptpd-status" <<EOF
 #!/bin/sh
+echo round >> "$T/rounds"
 [ "\$1" = flexptpd.eth0 ] && [ -r "$T/gptp.txt" ] || exit 1
 n=\$((\$(date +%s) * 8))
 [ -r "$T/gptp.pause" ] && n=\$(cat "$T/gptp.pause")
@@ -130,7 +132,8 @@ export AVB_ENV=/dev/null AVB_INTERFACE=eth0 AVB_TRACE_DIR="$KEEP" AVB_TRACE_RUN=
 	MILAN_OBS_RUN="$T/obsrun"
 
 start_runner() {
-	sh "$TRACE" run > "$T/runner.out" 2>&1 &
+	# ended by the kernel if this test is killed
+	setpriv --pdeathsig TERM sh "$TRACE" run > "$T/runner.out" 2>&1 &
 	RUNNER=$!
 }
 runner_gone() { ! kill -0 "$RUNNER" 2>/dev/null; }
@@ -195,8 +198,14 @@ thread 111 111 flexptpd S 0 53 0
 echo 111 > "$T/run/flexptpd.pid"
 expect "flexptpd restarted under another pid" " daemon flexptpd pid 101 -> 111"
 
+# on the microSD within a flush: counted in the trace's own rounds, which a slow
+# host makes longer, not more
+before=$(wc -l < "$T/rounds")
 echo "Dec  3 05:01:00 bridge milan-ctrld[202]: grandmaster 3cc0c6fffe0b0002" >> "$T/messages"
 expect "a syslog line as it comes" " log syslog Dec  3 05:01:00 bridge milan-ctrld\[202\]: grandmaster"
+rounds=$(($(wc -l < "$T/rounds") - before))
+[ "$rounds" -le 3 ] && ok "in the record within 3 of the trace's rounds, a flush each" ||
+	bad "in the record after $rounds of the trace's rounds, not within 3, a flush each"
 expect "the wall clock with each flush" " clock 20[0-9-]*T[0-9:]*Z"
 
 [ -s "$T/obs.calls" ] && bad "milan-obs asked while it was not running" ||
@@ -233,7 +242,7 @@ n=$(grep -c "bridge kernel: booting" "$KEEP/trace.log")
 echo "--- a SIGTERM writes what is pending ---"
 sleep 1.2
 echo "Dec  3 05:03:00 bridge kernel: the last line" >> "$T/messages"
-await read_in "bridge kernel: the last line"
+await read_in "bridge kernel: the last line" || bad "the last line before the SIGTERM never read"
 stop_runner
 grep -q " log syslog Dec  3 05:03:00 bridge kernel: the last line" "$KEEP/trace.log" &&
 	grep -q " stop avb-trace " "$KEEP/trace.log" &&
@@ -243,10 +252,10 @@ echo "--- two files of MAX_KB at most ---"
 i=0
 while [ "$i" -lt 200 ]; do echo "Dec  3 05:04:00 bridge filler line $i of the syslog, to fill the record"; i=$((i + 1)); done >> "$T/messages"
 AVB_TRACE_MAX_KB=4 start_runner
-await moved_aside "05:04:00 bridge filler line 199 "
+await moved_aside "05:04:00 bridge filler line 199 " || bad "the first 200 lines never moved aside"
 i=0
 while [ "$i" -lt 200 ]; do echo "Dec  3 05:05:00 bridge filler line $i of the syslog, to fill the record"; i=$((i + 1)); done >> "$T/messages"
-await moved_aside "05:05:00 bridge filler line 199 "
+await moved_aside "05:05:00 bridge filler line 199 " || bad "the next 200 lines never moved aside"
 stop_runner
 a=$(wc -c < "$KEEP/trace.log"); b=$(wc -c < "$KEEP/trace.log.1" 2>/dev/null || echo 0)
 # a file is moved aside past 4 KB: each holds at most 4 KB and the last flush
