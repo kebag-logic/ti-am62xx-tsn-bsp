@@ -4,7 +4,7 @@
 
 Nobody has run this kit on a Windows or macOS computer with a board yet. You can be the first, in about 10 minutes.
 
-You start one program, look at three things and send back one file. Nothing is installed: you delete two folders at the end.
+You start one program twice, look at three things and send back two files. Nothing is installed: you delete two folders at the end.
 
 ## What you need
 
@@ -104,20 +104,24 @@ If the board is not found after 3 minutes, press Ctrl-C and go on with step 4.
 
 Do not pull the board's cable while it runs: it also powers some boards.
 
-## 4. Send one file
+## 4. Send two files
 
-The program's last line names the file: `The trial's report, the one file to send: ...`. Send that file and no other, with your three answers.
+Each start wrote one report, `trial-report-DATE-TIME.txt`. Send both reports of today and no other file, with your three answers.
 
-**If the last line says that there is no report,** send us the text in the window, or a photo of it.
+The first one holds the download, the first start and the closed window. The second one is named in the program's last line: `The trial's report, the one file to send: ...`.
 
-The file is in this folder:
+If you started the program only once, there is one report: send that.
+
+**If the last line says that there is no report,** send us the text in the window too, or a photo of it.
+
+The reports are in this folder:
 
 | System | How to open it |
 |---|---|
 | Windows | type `%LOCALAPPDATA%\MilanTelemetryTrial` in a folder's address bar |
 | macOS | in Finder, **Go**, **Go to Folder**, `~/Library/Application Support/MilanTelemetryTrial` |
 
-It is plain text: read it first. It holds these things and nothing else:
+They are plain text: read them first. They hold these things and nothing else:
 
 - the date, the program's version, the system and its version, the kind of processor and how many;
 - the USB vendor and product number of each USB network adapter, as adapter 1, 2, 3;
@@ -141,7 +145,7 @@ If the program said that it had not made the `MilanTelemetryTrial` folder, leave
                  |            |          |           |         |
                  no           +----------+-----+-----+---------+
                  |                             |
-              refused          numbers and outcomes only --> trial-report.txt
+              refused          numbers and outcomes only --> trial-report-DATE-TIME.txt
  log lines, names, error texts --> the window and logs/, on that computer only
 ```
 
