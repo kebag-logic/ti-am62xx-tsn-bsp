@@ -76,7 +76,7 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 | Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR BR_SRC=BUILDROOT_DIR tools/local-ci.sh` | it is `make check` | every row marked yes below, with the version gate and the board configuration checks | [`local-ci.sh`](../../tools/local-ci.sh) |
 | Board scripts | `sh validation/pb2-tsn/selftest.sh` | yes | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
 | Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | no, a part of the above | the same, without the check of a generated 10-minute ramp | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
-| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L64) |
+| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L90) |
 | Port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` | no: the image build runs it | the driver's open, replay, admission and link-up code | [validation README](../../validation/pb2-tsn/README.md#samples) |
 | Packet filters | `python3 validation/pb2-tsn/test-prio-bpf.py` | yes | each shipped BPF string and `.bpf` file is the `prio_bpf.py` program it names | [reading the filters](../traffic-priority.md#reading-and-debugging-the-filters) |
 | Control relay | `sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR` | yes | relay rules on veth pairs, including board frames | [`test_netns.py`](../../validation/control-relay/test_netns.py#L4) |
@@ -127,7 +127,7 @@ Pick the suite that owns the changed file. Then follow its row.
 | Changed area | Add | Wire it in |
 |---|---|---|
 | A board script | a `test-*.sh` beside `selftest.sh`, faking tools | one `expect 0 "what it proves" ...` line |
-| A kernel patch | a `test-*.py` reading the patched tree | one line in `tools/local-ci.sh` |
+| A kernel patch | a `test-*.py` reading the patched tree | one line in `part_kernel` of `tools/local-ci.sh` |
 | The control relay | a `check_*` function | call it from `test_netns.py` |
 | `milan-linux` | a `tests/test_*.c` program | a build rule and a `check-*` target added to `check` |
 | flexPTP | a `tests/linux/test_*.c` program | add it to the `unit` target, in the same patch; `tools/test_flexptp.py` runs it on the patched source |
