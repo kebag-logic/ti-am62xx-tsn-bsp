@@ -39,7 +39,7 @@ Anything else is refused at the relay, with a 4xx status.
 
 The relay never forwards the client's request. It sends a new one, with only the board's token added, and copies back the status, type and page.
 
-Every connection to a board is bound to that board's USB adapter (`SO_BINDTODEVICE`). No route, proxy or redirect can carry it, or the token, anywhere else.
+Every connection to a board is bound to that board's USB adapter: see [the table of systems](#windows-and-macos). No route, proxy or redirect can carry it, or the token, anywhere else.
 
 A page over 4 MiB, or one cut short, gets 502: Prometheus counts a failed scrape, never half a page.
 
@@ -92,13 +92,46 @@ A computer with no internet takes them from a folder instead: `setup -from DIR`.
 
 We never ship either program. Grafana OSS is AGPL-3.0; its download by the user keeps it out of every image, bundle and release asset of ours.
 
-The launcher runs on Linux only in this version. Windows and macOS need their own adapter search first.
+## Windows and macOS
+
+Both are on trial: the kit builds for them and its parsers are tested, but nobody has run it there with a board.
+
+The launcher refuses to start on them and says why. `-trial` starts it all the same: [the trial sheet](TRIAL.md) takes a user through it in 10 minutes.
+
+```text
+ per system: usbAdapters  dialAdapter  listeners  tieToParent  lockData  diskUsedPercent
+                  |            |           |           |          |            |
+ common:     boards.go     relay.go      run.go     stack.go    main.go      run.go
+```
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| State | supported | trial | trial |
+| Adapters and their USB IDs | sysfs | the registry's `PnpInstanceID` | `ioreg` |
+| A connection bound to its adapter | `SO_BINDTODEVICE` | `IP_UNICAST_IF`, `IPV6_UNICAST_IF` | `IP_BOUND_IF`, `IPV6_BOUND_IF` |
+| Where a program listens | `/proc` | `GetExtendedTcpTable` | `lsof` |
+| Launcher killed | the kernel stops both programs | a job object stops them | both go on: end them by hand |
+| Data folder | `~/.local/share/milan-telemetry` | `%LOCALAPPDATA%\MilanTelemetry` | `~/Library/Application Support/MilanTelemetry` |
+
+What a system prints or returns is parsed in files with no system in their name: `tcptable.go`, `pnp.go`, `lsof.go`, `ioreg.go`. Their tests run on Linux.
+
+A trial also runs `setup`, and adds each run to `trial-report.txt` in the data folder. `redact.go` keeps MACs, addresses, names and folders out of that file.
+
+To make archives for computers without Go, run `pack.sh`. It adds the kit's files and our licences, never Prometheus or Grafana:
+
+```sh
+host/telemetry/pack.sh 4.1.0 /tmp/kits windows/amd64 darwin/arm64
+```
+
+To support a system, run the trial on a real computer first. Then add it to `supported` in `trial.go`, and change its state above.
 
 ## Files
 
 | File | What it holds |
 |---|---|
 | `launcher/` | the launcher's source; its one dependency, x/crypto's bcrypt, in `launcher/vendor/` |
+| `TRIAL.md` | the sheet for a first run on Windows or macOS |
+| `pack.sh` | one archive per system and CPU, for computers without Go |
 | `versions.txt` | the two programs' versions, URLs and sha256 per OS and CPU |
 | `prometheus.yml` | one job, 5 s interval, 4 s timeout, no redirects, targets from `targets.json` |
 | `grafana.ini` | loopback only, requests must name 127.0.0.1, an anonymous viewer, nothing sent out |
@@ -191,7 +224,7 @@ The hash comes from `golang.org/x/crypto/bcrypt`, vendored in `launcher/vendor/`
 
 ## The data folder
 
-Everything the launcher writes goes to `~/.local/share/milan-telemetry` on Linux (`-data` changes it). Nothing goes to the kit or the repository.
+Everything the launcher writes goes to one folder, [per system](#windows-and-macos); `-data` changes it. Nothing goes to the kit or the repository.
 
 The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Keep them out of tickets and screenshots.
 
@@ -204,6 +237,7 @@ The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Ke
 | `targets.json` | the boards Prometheus scrapes, rewritten by the launcher |
 | `prometheus.password` | Prometheus's password, new at each start, mode 0600 |
 | `prometheus-web.yml` | its bcrypt hash, Prometheus's `--web.config.file`, mode 0600 |
+| `trial-report.txt` | a trial's log, without private data: the one file to send |
 | `settings.json` | optional, below |
 | `.lock` | held while a launcher or a `setup` runs |
 
@@ -243,6 +277,8 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
 | `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do. Each new adapter gets this once. A refusal at the next scan on the same adapter, or after any answer, gives the diagnostics hint |
+| `board ...: ... pages served, ... scrapes failed` | the count since the board was found, told when it goes or at the stop: nothing to do |
+| `... is on trial: ...` | this system has had no real run yet: see [Windows and macOS](#windows-and-macos) |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |
 | `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |
@@ -317,6 +353,7 @@ It writes only in a temporary folder. It checks, in order:
 - replugs, each with a scrape newer than a cutoff taken to the nanosecond;
 - a settings address, and Grafana at the new start's password;
 - an exporter of before 4.1.0: alias `board-1`, then its model's alias;
+- the last start as a trial: what its report must tell, and what it must not;
 - the stop. At the end of each start, no password in a `curl`'s or an `nsenter`'s arguments, nor in any log, Prometheus's and Grafana's included;
 - at the end of each start that ran, no password in the environment of a process under the launcher, but its Grafana server's.
 
@@ -333,7 +370,7 @@ Impact to check before merging:
 
 | Limit | Value |
 |---|---|
-| systems | Linux 5.7 or later; Windows and macOS need their adapter search |
+| systems | Linux 5.7 or later; Windows and macOS on trial |
 | scrape | every 5 s, 4 s timeout, one at a time per board |
 | relay | loopback ports 19101 to 19164, 5 s and 4 MiB per scrape |
 | memory | Go soft limits of 48 MiB for Prometheus and 96 MiB for Grafana |

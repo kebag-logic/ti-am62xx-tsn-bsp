@@ -132,6 +132,7 @@ stop_exporter() {
 # start_launcher: in the computer's namespace and a mount namespace of its
 # own; nsenter, unshare and sh exec, so $! is the launcher itself. The last
 # start's password is looked for first, before its log is emptied.
+# start_launcher ADAPTER [-trial]
 start_launcher() {
 	if [ -e "$W/state/prometheus.password" ]; then
 		no_password "$(password)"
@@ -140,7 +141,7 @@ start_launcher() {
 	: > "$LOG"
 	entry=$(sysfs_entry "$1")
 	nsenter --net=/proc/$KEEP/ns/net unshare -m --propagation private sh -c \
-		"mount -t tmpfs none /sys/class/net && $entry && exec $W/milan-telemetry -kit $KIT -data $W/state" \
+		"mount -t tmpfs none /sys/class/net && $entry && exec $W/milan-telemetry -kit $KIT -data $W/state ${2:-}" \
 		>> "$LOG" 2>&1 &
 	LAUNCHER=$!
 }
@@ -490,14 +491,24 @@ query board_build_info | grep '"board":"board-1"' | grep -q '"exported_board":"s
 stop_launcher
 stop_exporter
 start_exporter
-start_launcher usbh2
+start_launcher usbh2 -trial
 wait_log "board pocketbeagle2-1: found on" 60
 fresh_up 30
 say "ok  an old exporter's page: alias board-1, its label as exported_board; today's exporter: its model's alias"
 
-# 8. SIGTERM leaves nothing running
+# 8. SIGTERM leaves nothing running. That last start was a trial: its report
+# tells the whole run, and names no adapter, address, folder or computer
 stop_launcher
 sleep 1
+report=$W/state/trial-report.txt
+for want in "USB network adapters: 1 1d6b:0104" "board pocketbeagle2-1: found on" "pocketbeagle2-1: [1-9][0-9]* pages served" "stopped as asked"; do
+	grep -q "$want" "$report" || { cat "$report"; fail "the trial's report lacks '$want'"; }
+done
+for private in "$HOST_MAC" "$BOARD_MAC" "$BOARD_V4" "fe80" "$W" "$KIT" "$(uname -n)"; do
+	grep -qiF -- "$private" "$report" && { cat "$report"; fail "the trial's report names '$private'"; }
+done
+grep -qF -f "$W/state/prometheus.password" "$report" && fail "the trial's report holds the password"
+say "ok  a trial's report: the board, its pages and the end, no MAC, address, folder, computer or password"
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"
 no_password "$(cat "$W/old.password")"
 no_password "$(password)"

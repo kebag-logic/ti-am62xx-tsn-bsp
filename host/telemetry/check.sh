@@ -9,6 +9,7 @@
 # The dashboards: the rules of dashboards/README.md (check_dashboards.py, and its
 # own tests), against the families a page of the merged exporter declares:
 # exporter_page.py builds it from milan-linux/telemetry with a C compiler.
+# The archives of pack.sh: what is in them, and what must not be.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -54,6 +55,22 @@ race=
 [ "$(pinned "$go" env CGO_ENABLED)" != 1 ] || race=-race
 pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
+# the archives for a trial: the launcher and the kit's files, and never
+# Prometheus or Grafana, which only the user's own download may bring
+sh ../pack.sh check "$W/kits" windows/amd64 darwin/arm64 >/dev/null
+for kit in "$W"/kits/*.zip; do
+	python3 -I - "$kit" <<'EOF'
+import re, sys, zipfile
+names = [n.split("/", 1)[1] for n in zipfile.ZipFile(sys.argv[1]).namelist()]
+missing = {"TRIAL.md", "LICENSE", "LICENSE.x-crypto", "versions.txt", "grafana.ini", "prometheus.yml",
+           "dashboards/overview.json", "provisioning/datasources/milan.yaml"} - set(names)
+programs = [n for n in names if re.fullmatch(r"(.*/)?(prometheus|promtool|grafana|grafana-server)(\.exe)?", n)]
+launchers = [n for n in names if n in ("milan-telemetry", "milan-telemetry.exe")]
+if missing or programs or len(launchers) != 1:
+    sys.exit(f"{sys.argv[1]}: missing {sorted(missing)}, programs of others {programs}, launchers {launchers}")
+EOF
+done
+echo "telemetry kits: a launcher and the kit's files, neither Prometheus nor Grafana"
 python3 -I ../dashboards/test_check_dashboards.py
 python3 -I ../dashboards/exporter_page.py "$W/exporter-page.prom"
 python3 -I ../dashboards/check_dashboards.py --page "$W/exporter-page.prom"
