@@ -24,6 +24,7 @@ bool tm_page_build(struct tm_body *b, struct tm_state *st, const struct tm_confi
 	tm_collect_gptp(b, &snap, cfg);
 	tm_collect_streams(b, &snap, cfg);
 	tm_collect_media(b, &snap);
+	tm_collect_timing(b, &snap, cfg);
 	tm_collect_net(b, &snap);
 	// last: it reports the up flags the collectors above set
 	tm_collect_self(b, &snap, st, cfg);

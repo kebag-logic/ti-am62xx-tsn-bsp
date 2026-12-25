@@ -10,10 +10,13 @@ On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/e
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
+The talker's timing windows are measured by `milan-mediad` itself, with DIAG on only: [The timing windows](#the-timing-windows).
+
 ## The data path
 
 ```text
  milan-mediad main thread --> /dev/shm/milan-media    --+
+              the same    --> /dev/shm/milan-media-tm --+
  milan-ctrld              --> /dev/shm/milan-datapath --+  copied, checked,
  flexptpd                 --> /dev/shm/flexptpd.eth0  --+  closed at each build
                                                          |
@@ -35,6 +38,7 @@ A writer never waits for the exporter. A copy that meets an update is tried agai
 |---|---|---|
 | `gptp` | flexptpd's update counter moved in the last 15 s | every `milan_gptp_*` family but the PHC model |
 | `media` | its writer is milan-mediad and its report is under 2 s old | counters, talkers, listeners, playout, events, PHC model |
+| `timing` | as `media`, for the block of the timing windows | every `milan_timing_*` and `milan_fault_*` family, the windows |
 | `datapath` | its writer is milan-ctrld | binding, format, SRP, MAAP, clock source |
 | `system` | `/proc/stat` reads | nothing: each file is optional |
 | `net` | one interface statistic reads | nothing |
@@ -43,6 +47,8 @@ A stale source's families are absent, never zero. Prometheus then marks them sta
 
 A media report with no time (DIAG off in milan-mediad), or one dated after the build, is stale too.
 
+A run without the timing block is not one with a source down: `milan_exporter_source_up` then has no `timing` line, so no dashboard reports it missing.
+
 `milan_gptp_phc_steps_total` is half the block's step counter. flexptpd can take a refused step back, so it may fall by one: Prometheus reads that as a counter reset.
 
 ## Readings to leave out
@@ -50,6 +56,47 @@ A media report with no time (DIAG off in milan-mediad), or one dated after the b
 A media thread starts the minimum of each report interval, 50 or 100 ms, at `INT32_MAX`. One still there had no sample, so the exporter leaves out that minimum, maximum and average.
 
 The intervals are short and a scrape comes every 5 s. A minimum or maximum on the page is one interval's: it can miss a rare event. The counters miss none.
+
+## The timing windows
+
+`milan-mediad` measures its talker, slot by slot, and closes a bucket of 50 ms. The newest whole buckets that cover 1 s and 5 s are its windows.
+
+```text
+ slot 125 us     bucket 50 ms          window 1 s and 5 s           page
+ slack, wake --> min, max, sum --ring--> min, max, avg, samples --> {window="1s",stat="min"}
+ talker thread, its own memory          main thread, CPU 0          this exporter
+```
+
+A 5 s window and a 5 s scrape see nearly every slot. A scrape that comes late can still miss a window's extreme; the counters miss none.
+
+| Family | Says |
+|---|---|
+| `milan_talker_slack_seconds` | time left when a slot's packets were handed over and counted; negative is late |
+| `milan_talker_wake_late_seconds` | how late the thread woke for a slot |
+| `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays |
+| `milan_media_clock_error_seconds` | how far each 100 ms step moved the clock while it follows a stream |
+| `milan_loop_work_seconds`, `milan_loop_passes_over_total` | a pass's own work; passes over a threshold of lateness and work together (loops only) |
+| `milan_timing_window_seconds`, `_window_samples`, `milan_timing_age_seconds` | a window's true length, its samples, and its source's age |
+| `milan_timing_samples_left_out_total` | samples that lay across a clock step |
+| `milan_timing_buckets_missed_total` | buckets lost because the main thread was over a second late |
+
+Slack ends after the send call and its accounting. It is not the time on the wire.
+
+Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
+
+A window is absent when its source just started, stood still for 2 s, crossed a clock step or a missed bucket, or held no sample.
+
+**The first and last faults.** A slot sent late, slots skipped and a refused packet each leave a record. Every slot is counted in `milan_talker_fault_slots_total`.
+
+A run of late slots leaves one record, its first: a talker catching up sends many. The page keeps the first four and the last four, `rank` `first_1` to `last_4`.
+
+`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: over four in 50 ms.
+
+A record names its packet: stream token, sequence number, and presentation time in seconds and nanoseconds. A skip's record names the first packet after the gap.
+
+Two boards' records show the same packet only if all of these match, `sent` is 1, and `time_sure` is 1.
+
+`AVB_MEDIA_TELEMETRY=0` in `local.env` turns the measuring off with DIAG on. The media thread is then a release's own: [Media path](../../docs/developer/media.md#the-thread-that-measures-itself).
 
 ## Where a packet was late or lost
 
@@ -262,6 +309,7 @@ Host cases C5 to C15 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a s
 | `tm_snap.c` | the shared-memory snapshot and the freshness rules |
 | `tm_sys.c`, `tm_boot.c`, `tm_daemons.c` | the board's system families |
 | `tm_gptp.c`, `tm_streams.c`, `tm_media.c`, `tm_net.c` | the Milan and network families |
+| `tm_timing.c` | the timing windows and the fault records |
 | `tm_ethtool.c` | eth0's driver counters, by name |
 | `tm_self.c`, `tm_page.c` | the exporter's own families and the per-answer tail |
 | `tm_body.c`, `tm_token.c`, `tm_read.c` | the page writer, identity tokens, file reads |
@@ -308,14 +356,14 @@ Then extend `tests/make-fixture-root.sh` or `tests/fixture_blocks.c` with a know
 
 Impact to check before merging:
 
-- The page cap is 256 kB and 2000 lines, the tail's share kept free. Today's page is about 33 kB and 650 lines.
+- The page cap is 256 kB and 2000 lines, the tail's share kept free. Today's page is about 41 kB and 760 lines.
 - A page over its cap is a 503, never a cut page.
 - Each file read costs CPU 0 time at every build. The limiter absorbs it, but the scrape rate it allows falls.
 - A media thread's minimum needs the `sampled()` test of `tm_media.c`, or the page shows 2.147 s for "no sample".
 - A new label must hold no identity. Use `tm_identity_text()`: a token by default, the full value only with `-I`.
 - A dashboard query names the family. Renaming one breaks the USB host's dashboards.
 
-Never read a Milan daemon's `maps`, `smaps`, `cmdline` or `environ`: they take its memory-map lock. Never add code to a media thread for a metric.
+Never read a Milan daemon's `maps`, `smaps`, `cmdline` or `environ`: they take its memory-map lock. Never add code to a media thread for a metric: its measuring build has a budget and tests of its own.
 
 ## Limits
 

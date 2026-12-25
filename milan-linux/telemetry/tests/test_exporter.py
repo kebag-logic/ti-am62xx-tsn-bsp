@@ -430,7 +430,7 @@ class ExporterTest(unittest.TestCase):
         self.assertTrue(headers["Content-Type"].startswith("text/plain; version=0.0.4"))
         self.assertEqual(promtext.check(body), [])
         self.assertTrue(body.splitlines()[-1].startswith(LAST_LINE + " "), "the page must end with its age")
-        for source in ("gptp", "media", "datapath", "system", "net"):
+        for source in ("gptp", "media", "timing", "datapath", "system", "net"):
             self.assertEqual(sample(body, "milan_exporter_source_up", source=source), 1, source)
 
     def test_system_values(self):
@@ -546,6 +546,87 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_listener_align_seconds", index="2", stat="avg"), 2e-9)
         self.assertEqual(sample(p, "milan_talker_fifo_frames", index="1", stat="avg"), 100.501)
 
+    # ---- the timing block (src/media_tm.h) --------------------------------------------
+
+    def test_timing_windows(self):
+        p = self.page()
+        slack = lambda window, stat: sample(p, "milan_talker_slack_seconds", window=window, stat=stat)  # noqa: E731
+        self.assertEqual((slack("1s", "min"), slack("1s", "max"), slack("1s", "avg")), (-1000e-9, 3000e-9, -7e-9))
+        self.assertEqual((slack("5s", "min"), slack("5s", "max"), slack("5s", "avg")), (-1001e-9, 3001e-9, 1000e-9))
+        self.assertEqual(sample(p, "milan_talker_wake_late_seconds", window="5s", stat="max"), 6001e-9)
+        self.assertEqual(sample(p, "milan_talker_fifo_window_frames", window="1s", stat="min"), -3000)
+        self.assertEqual(sample(p, "milan_talker_fifo_window_frames", window="1s", stat="avg"), 3000.5)  # frames: decimals
+        self.assertEqual(sample(p, "milan_loop_work_seconds", loop="talker", window="1s", stat="max"), 12000e-9)
+        self.assertEqual(sample(p, "milan_media_clock_error_seconds", window="1s", stat="avg"), 5000e-9)
+        self.assertEqual(sample(p, "milan_timing_window_seconds", source="talker_wake", window="5s"), 5.0005)
+        self.assertEqual(sample(p, "milan_timing_window_samples", source="media_clock", window="5s"), 40000)
+        self.assertTrue(0.04 <= sample(p, "milan_timing_age_seconds", source="talker_slack") < 2)
+        self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_fifo"), 1000002)
+        self.assertEqual(sample(p, "milan_timing_samples_left_out_total", source="talker_wake"), 21)
+        self.assertEqual(sample(p, "milan_timing_buckets_missed_total", source="talker_work"), 33)
+        self.assertEqual(sample(p, "milan_loop_passes_total", loop="talker"), 70000)
+        self.assertEqual(sample(p, "milan_loop_passes_over_total", loop="talker", threshold_us="60"), 69)
+        self.assertEqual(sample(p, "milan_talker_lead_seconds"), 0.003)
+        self.assertEqual(sample(p, "milan_talker_late_limit_seconds"), 50e-6)
+
+    def test_timing_faults(self):
+        p = self.page()
+        at = lambda name, rank: sample(p, "milan_fault_" + name, side="talker", rank=rank)  # noqa: E731
+        # 11 records: the first four and the last four, oldest first, by the values the fixture gave each
+        for rank, k in (("first_1", 0), ("first_4", 3), ("last_1", 7), ("last_4", 10)):
+            self.assertEqual(at("slack_seconds", rank), -(2000000 + k) / 1e9, rank)
+            self.assertEqual(at("wake_late_seconds", rank), (1900000 + k) / 1e9, rank)
+            self.assertEqual(at("sequence", rank), 240 + k, rank)
+            self.assertEqual(at("skipped_slots", rank), 10 + k if k % 2 else 0, rank)
+            self.assertEqual(at("presentation_seconds", rank), 1700000000, rank)
+            self.assertEqual(at("presentation_nanoseconds", rank), 123456789 + k, rank)
+            self.assertAlmostEqual(at("age_seconds", rank), 100 - k, delta=2)
+            self.assertEqual(sample(p, "milan_fault_pdu_info", side="talker", rank=rank, index=str(k % 4),
+                                    stream=token_of(0x0200000000000000 + k % 4), sent="1", time_sure="1"), 1)
+        self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="skipped"), 1)
+        self.assertNotIn('rank="first_1",kind="skipped"', p)
+        self.assertEqual(sample(p, "milan_talker_fault_slots_total", kind="send_error"), 502)
+        for state, n in (("kept", 8), ("left_out", 3), ("not_delivered", 6)):
+            self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state=state), n)
+        self.assertIn('stream="0200000000000003"', self.page("-I"))
+
+    def test_quiet_timing_sources_left_out(self):
+        """A source that stands still, one with no whole window, one with no sample, and a run without the loops."""
+        blocks("timing-quiet")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 1)
+        for gone in ("milan_talker_slack_seconds", "milan_talker_wake_late_seconds", "milan_talker_fifo_window_frames",
+                     "milan_loop_work_seconds", "milan_loop_passes", "milan_media_clock_error_seconds", "9223372036",
+                     'source="talker_work"', 'source="media_clock"', 'rank="first_3"', 'rank="last_', 'rank="first_2",index'):
+            self.assertNotIn(gone, p)
+        self.assertGreater(sample(p, "milan_timing_age_seconds", source="talker_slack"), 3)     # why it is not there
+        self.assertNotIn('milan_timing_window_seconds{source="talker_slack"', p)
+        self.assertEqual(sample(p, "milan_timing_window_samples", source="talker_fifo", window="1s"), 0)
+        self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_slack"), 1000000)
+        # the second record has no PDU and no slack, only its wake
+        self.assertEqual(sample(p, "milan_fault_wake_late_seconds", side="talker", rank="first_2"), 1900001e-9)
+        self.assertNotIn('milan_fault_slack_seconds{side="talker",rank="first_2"}', p)
+        self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="send_error"), 1)
+        self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state="left_out"), 0)
+
+    def test_timing_off_is_not_down(self):
+        """A run without the block has no up flag for it, or every board with it off would read as missing one."""
+        blocks("no-timing")
+        p = self.page()
+        self.assertNotRegex(p, r'milan_exporter_source_\w+\{source="timing"')
+        self.assertNotRegex(p, r"\nmilan_(timing|fault|talker_slack)_")
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
+
+    def test_dead_timing_left_out(self):
+        for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short"):
+            blocks(mode)
+            p = self.page()
+            self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 0, mode)
+            self.assertNotRegex(p, r"\nmilan_(timing|fault|talker_slack)_", mode)
+            self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1, mode)
+        blocks("stale-timing")
+        self.assertGreater(sample(self.page(), "milan_exporter_source_age_seconds", source="timing"), 4)
+
     # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
 
     def switch_page(self, counters):
@@ -599,7 +680,7 @@ class ExporterTest(unittest.TestCase):
         p = self.page()
         self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 0)
         self.assertGreater(sample(p, "milan_exporter_source_age_seconds", source="media"), 2)
-        for family in ("milan_talker_", "milan_listener_", "milan_stream_input_counter_total", "milan_gptp_phc_rate"):
+        for family in ("milan_talker_late_total", "milan_listener_", "milan_stream_input_counter_total", "milan_gptp_phc_rate"):
             self.assertNotIn(family, p)
         self.assertIn("milan_stream_input_bound", p)    # the datapath block is still current
         self.assertIn("milan_gptp_locked", p)
@@ -710,7 +791,7 @@ class ExporterTest(unittest.TestCase):
             other = "datapath" if source == "media" else "media"
             self.assertEqual(sample(p, "milan_exporter_source_up", source=other), 1, mode)
             if source == "media":
-                self.assertNotIn("milan_talker_", p, mode)
+                self.assertNotIn("milan_talker_late_total", p, mode)
                 self.assertNotIn('source_age_seconds{source="media"} -', p, mode)
                 if "future" in mode:
                     self.assertNotIn('source_age_seconds{source="media"}', p, mode)     # no age from it at all

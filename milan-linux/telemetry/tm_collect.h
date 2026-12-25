@@ -12,7 +12,8 @@
 //
 //   /dev/shm/flexptpd.eth0  --+
 //   /dev/shm/milan-media    --+--> tm_snap --> collectors --> tm_body --> page
-//   /dev/shm/milan-datapath --+                  ^
+//   /dev/shm/milan-media-tm --+                  ^
+//   /dev/shm/milan-datapath --+                  |
 //   /proc, /sys, /run  ----------------------------+
 
 #ifndef MILAN_TM_COLLECT_H
@@ -24,12 +25,14 @@
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
+#include "media_tm.h"
 #include "tm_body.h"
 
 // The sources the page is made of, each with its own up flag.
 enum tm_source {
 	TM_SRC_GPTP,                    // flexptpd's status block
 	TM_SRC_MEDIA,                   // milan-mediad's media block
+	TM_SRC_TIMING,                  // and its timing block, which a run may go without
 	TM_SRC_DATAPATH,                // milan-ctrld's datapath block
 	TM_SRC_SYSTEM,                  // /proc and /sys of the board
 	TM_SRC_NET,                     // the interfaces' statistics in /sys/class/net
@@ -37,7 +40,7 @@ enum tm_source {
 };
 extern const char *const tm_source_names[TM_SOURCES];
 
-// Freshness limits (design 3.6): the media block is rewritten every 50 to
+// Freshness limits (design 3.6): the media and timing blocks are rewritten every 50 to
 // 100 ms, so 2 s without a report means its writer has stopped; flexptpd
 // counts an update at least every Sync interval, so 15 s of no movement
 // means it has stopped.
@@ -72,8 +75,10 @@ struct tm_state {
 struct tm_snap {
 	int64_t now_ns;                 // CLOCK_MONOTONIC when the build started
 	bool up[TM_SOURCES];
+	bool off[TM_SOURCES];           // this run is without the source: it is not down, it has no up flag
 	int64_t age_ns[TM_SOURCES];     // -1: the source has no age
 	struct milan_media media;
+	struct media_tm timing;
 	struct milan_dp dp;             // only the part before the maps is read (tm_snap.c)
 	struct gptp_status gptp;
 	uint32_t gptp_steps;            // the block header's PHC step counter
@@ -93,6 +98,7 @@ void tm_collect_daemons(struct tm_body *b);
 void tm_collect_gptp(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
 void tm_collect_streams(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
 void tm_collect_media(struct tm_body *b, const struct tm_snap *s);
+void tm_collect_timing(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
 void tm_collect_net(struct tm_body *b, struct tm_snap *s);
 void tm_collect_self(struct tm_body *b, const struct tm_snap *s, const struct tm_state *st,
 		     const struct tm_config *cfg);

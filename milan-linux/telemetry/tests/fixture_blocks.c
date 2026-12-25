@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// fixture_blocks.c - the three shared-memory blocks of the exporter's host
+// fixture_blocks.c - the four shared-memory blocks of the exporter's host
 // test, with fixed values (test_exporter.py predicts every sample from them).
 //
 // usage: fixture-blocks PREFIX MODE
 //   PREFIX     prepended to the names: "/t1-" gives /t1-milan-media and so on
-//   fresh      the media, datapath and gPTP blocks, all current
+//   fresh      the media, timing, datapath and gPTP blocks, all current
 //   stale-media    the media report 5 s old: the media source must go down
 //   busy-media     the media block left in the middle of an update (odd seq)
 //   no-media       no media block
-//   clean          remove all three
+//   clean          remove all four
 //   future-media       the media report 10 s ahead: a clock it does not share
 //   far-future-media   the media report at 2^63 ns: no age may be computed from it
 //   diag-off           no media report (milan-mediad with DIAG off)
@@ -23,6 +23,11 @@
 //                      no media mode, as from an older milan-mediad
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
+//   no-timing          no timing block (AVB_MEDIA_TELEMETRY=0): the source is off, not down
+//   stale-timing, timing-future, timing-wrong-writer, timing-old-version, timing-short
+//                      as the media block's
+//   timing-quiet       no loops; the talker's slack stands still, its wake has no
+//                      whole window, its FIFO an empty one; two faults, one of no PDU
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -45,6 +50,7 @@
 #include "gptp_shm.h"
 #include "media.h"
 #include "media_mode.h"
+#include "media_tm.h"
 #include "shmblk.h"
 
 enum fixture_mode {
@@ -62,7 +68,22 @@ enum fixture_mode {
 	MODE_PARTIAL_VALID,
 	MODE_NO_SAMPLES,
 	MODE_GPTP_MOVED,
-	MODE_MEDIA_SHORT
+	MODE_MEDIA_SHORT,
+	MODE_NO_TIMING,
+	MODE_STALE_TIMING,
+	MODE_TIMING_FUTURE,
+	MODE_TIMING_WRONG_WRITER,
+	MODE_TIMING_OLD_VERSION,
+	MODE_TIMING_SHORT,
+	MODE_TIMING_QUIET,
+	MODES
+};
+
+static const char *const mode_names[MODES] = {
+	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
+	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "gptp-moved",
+	"media-short", "no-timing", "stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version",
+	"timing-short", "timing-quiet",
 };
 
 static void usage(void)
@@ -287,6 +308,110 @@ static int write_media(const char *name, enum fixture_mode mode)
 	return 0;
 }
 
+// Fault k: its values tell it from the others
+static struct mtm_fault timing_fault(unsigned k, int64_t now)
+{
+	return (struct mtm_fault){
+		.taken_ns = now - 1000000000LL * (int64_t)(100 - k),
+		.presentation_ns = 1700000000123456789LL + k,
+		.stream_id = 0x0200000000000000ULL + k % 4u,
+		.slack_ns = -2000000 - (int64_t)k,
+		.wake_late_ns = 1900000 + (int64_t)k,
+		.stamp = (uint32_t)(1700000000123456789LL + k),
+		.slots = k % 2u != 0u ? 10u + k : 0u,
+		.kinds = (uint8_t)(1u << MTM_LATE_SEND | (k % 2u != 0u ? 1u << MTM_SKIPPED : 0u)),
+		.have = MTM_HAVE_PDU | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT | MTM_TIME_SURE,
+		.index = (uint8_t)(k % 4u),
+		.seq = (uint8_t)(240u + k),
+	};
+}
+
+static void timing_quiet(struct media_tm *m, int64_t now)
+{
+	m->loops = 0;
+	m->stat[MTM_TALKER_SLACK].end_ns = now - 3000000000LL;
+	memset(m->stat[MTM_TALKER_WAKE].window, 0, sizeof m->stat[MTM_TALKER_WAKE].window);
+	for (unsigned w = 0; w < MTM_WINDOWS; ++w) {
+		m->stat[MTM_TALKER_FIFO].window[w].samples = 0;
+		m->stat[MTM_TALKER_FIFO].window[w].min = INT64_MAX;
+		m->stat[MTM_TALKER_FIFO].window[w].max = INT64_MIN;
+	}
+	m->stat[MTM_CLOCK_ERROR].end_ns = 0;    // no bucket yet
+	m->talker.delivered = 2;
+	m->talker.not_delivered = 0;
+	m->talker.first[1].have = MTM_HAVE_WAKE;
+	m->talker.first[1].kinds = 1u << MTM_SEND_ERROR;
+}
+
+static int write_timing(const char *name, enum fixture_mode mode)
+{
+	uint64_t clock;
+	if (monotonic_now(&clock) != 0) {
+		fprintf(stderr, "fixture-blocks: clock_gettime: %s\n", strerror(errno));
+		return -1;
+	}
+	int64_t now = (int64_t)clock;
+	// a shorter block is another inode: an old one of the whole size would stay as long as it is
+	if (unlink_name(name) != 0) {
+		return -1;
+	}
+	size_t size = mode == MODE_TIMING_SHORT ? offsetof(struct media_tm, stat) : sizeof(struct media_tm);
+	struct media_tm *m = shmblk_create(name, size, MEDIA_TM_MAGIC,
+					   mode == MODE_TIMING_OLD_VERSION ? MEDIA_TM_VERSION - 1u : MEDIA_TM_VERSION);
+	if (m == NULL) {
+		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
+		return -1;
+	}
+	shmblk_begin(m);
+	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
+	m->size = (uint32_t)size;
+	m->loops = 1;
+	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
+	m->lead_ns = 3000000;
+	m->fixed_delay_ns = 125000;
+	m->late_ns = 50000;
+	m->passes = 70000;
+	for (unsigned k = 0; k < MTM_OVER; ++k) {
+		m->over_ns[k] = 30000 * (int64_t)(k + 1u);
+		m->passes_over[k] = 70 - k;
+	}
+	if (mode == MODE_TIMING_SHORT) {
+		shmblk_end(m);
+		return 0;
+	}
+	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
+		struct mtm_stat *s = &m->stat[k];
+		s->end_ns = now - 40000000;
+		s->samples = 1000000 + k;
+		s->left_out = 20 + k;
+		s->missed = 30 + k;
+		s->generation = 2;
+		for (unsigned w = 0; w < MTM_WINDOWS; ++w) {
+			// the mean is 1000 (k + 1) + 1/2, less for the talker's slack
+			uint32_t samples = 8000u * (w == MTM_1S ? 1u : 5u);
+			int64_t mean = 1000 * (int64_t)(k + 1u);
+			s->window[w] = (struct mtm_window){.min = -mean - w, .max = 3 * mean + w, .samples = samples,
+							   .sum = mean * samples + samples / 2u,
+							   .length_us = w == MTM_1S ? 1000100u : 5000500u};
+		}
+	}
+	m->stat[MTM_TALKER_SLACK].window[MTM_1S].sum = -7 * 8000;
+	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
+		m->talker.by_kind[k] = 500 + k;
+	}
+	m->talker.delivered = 11;
+	m->talker.not_delivered = 6;
+	for (unsigned k = 0; k < MTM_KEPT; ++k) {
+		m->talker.first[k] = timing_fault(k, now);
+		m->talker.last[k] = timing_fault(7u + k, now);
+	}
+	if (mode == MODE_TIMING_QUIET) {
+		timing_quiet(m, now);
+	}
+	shmblk_end(m);
+	return 0;
+}
+
 static int write_datapath(const char *name, enum fixture_mode mode)
 {
 	struct milan_dp *dp = shmblk_create(name, sizeof *dp, MILAN_DP_MAGIC, MILAN_DP_VERSION);
@@ -418,11 +543,11 @@ static int write_gptp(const char *name, enum fixture_mode mode)
 	return 0;
 }
 
-static int clean(const char *media_name, const char *datapath_name, const char *gptp_name)
+static int clean(const char *media_name, const char *timing_name, const char *datapath_name, const char *gptp_name)
 {
-	const char *names[3] = { media_name, datapath_name, gptp_name };
+	const char *names[4] = { media_name, timing_name, datapath_name, gptp_name };
 	int result = 0;
-	for (size_t i = 0; i < 3; ++i) {
+	for (size_t i = 0; i < 4; ++i) {
 		if (unlink_name(names[i]) != 0) {
 			result = -1;
 		}
@@ -436,38 +561,11 @@ int main(int argc, char **argv)
 		usage();
 		return 2;
 	}
-	enum fixture_mode mode;
-	if (strcmp(argv[2], "fresh") == 0) {
-		mode = MODE_FRESH;
-	} else if (strcmp(argv[2], "stale-media") == 0) {
-		mode = MODE_STALE_MEDIA;
-	} else if (strcmp(argv[2], "busy-media") == 0) {
-		mode = MODE_BUSY_MEDIA;
-	} else if (strcmp(argv[2], "no-media") == 0) {
-		mode = MODE_NO_MEDIA;
-	} else if (strcmp(argv[2], "clean") == 0) {
-		mode = MODE_CLEAN;
-	} else if (strcmp(argv[2], "future-media") == 0) {
-		mode = MODE_FUTURE_MEDIA;
-	} else if (strcmp(argv[2], "far-future-media") == 0) {
-		mode = MODE_FAR_FUTURE_MEDIA;
-	} else if (strcmp(argv[2], "diag-off") == 0) {
-		mode = MODE_DIAG_OFF;
-	} else if (strcmp(argv[2], "media-wrong-writer") == 0) {
-		mode = MODE_MEDIA_WRONG_WRITER;
-	} else if (strcmp(argv[2], "dp-wrong-writer") == 0) {
-		mode = MODE_DP_WRONG_WRITER;
-	} else if (strcmp(argv[2], "media-old-version") == 0) {
-		mode = MODE_MEDIA_OLD_VERSION;
-	} else if (strcmp(argv[2], "partial-valid") == 0) {
-		mode = MODE_PARTIAL_VALID;
-	} else if (strcmp(argv[2], "no-samples") == 0) {
-		mode = MODE_NO_SAMPLES;
-	} else if (strcmp(argv[2], "gptp-moved") == 0) {
-		mode = MODE_GPTP_MOVED;
-	} else if (strcmp(argv[2], "media-short") == 0) {
-		mode = MODE_MEDIA_SHORT;
-	} else {
+	enum fixture_mode mode = MODE_FRESH;
+	while (mode < MODES && strcmp(argv[2], mode_names[mode]) != 0) {
+		++mode;
+	}
+	if (mode == MODES) {
 		usage();
 		return 2;
 	}
@@ -476,16 +574,18 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	char media_name[256];
+	char timing_name[256];
 	char datapath_name[256];
 	char gptp_name[256];
 	if (make_name(media_name, sizeof media_name, argv[1], "milan-media") != 0 ||
+	    make_name(timing_name, sizeof timing_name, argv[1], "milan-media" MEDIA_TM_SUFFIX) != 0 ||
 	    make_name(datapath_name, sizeof datapath_name, argv[1], "milan-datapath") != 0 ||
 	    make_name(gptp_name, sizeof gptp_name, argv[1], "flexptpd.eth0") != 0) {
 		usage();
 		return 2;
 	}
 	if (mode == MODE_CLEAN) {
-		if (clean(media_name, datapath_name, gptp_name) != 0) {
+		if (clean(media_name, timing_name, datapath_name, gptp_name) != 0) {
 			return 1;
 		}
 		return 0;
@@ -498,6 +598,9 @@ int main(int argc, char **argv)
 		if (write_media(media_name, mode) != 0) {
 			return 1;
 		}
+	}
+	if (mode == MODE_NO_TIMING ? unlink_name(timing_name) != 0 : write_timing(timing_name, mode) != 0) {
+		return 1;
 	}
 	if (write_datapath(datapath_name, mode) != 0) {
 		return 1;

@@ -80,6 +80,47 @@ So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/chec
 
 The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
 
+## The thread that measures itself
+
+With DIAG on, the talker runs a second build of its thread. It keeps timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+
+```text
+ talker.c --+--> talker.o     the release's thread: none of the measuring code
+            +--> talker_tm.o  the same source with MEDIA_TM 1, started with DIAG on
+                      |
+                      v  each slot: slack, wake, FIFO, work     no lock, no system call
+                 open bucket --50 ms--> ring of 128 --> main thread, CPU 0, every 100 ms
+                                                            |
+                                      /dev/shm/milan-media-tm: windows, faults
+```
+
+`milan-mediad` says once which thread it runs: `media telemetry on` or `media telemetry off`, with the reason.
+
+A release has DIAG off, so it runs `talker.o`. `talker.c` keeps every added line inside `#if MEDIA_TM`, and the compiler gives the same object as without them.
+
+Samples go into the thread's own memory. A full ring loses a bucket, never time: the totals go on, and the bucket's number shows the gap.
+
+| File in `milan-linux/src` | What it holds |
+|---|---|
+| `media_tm.h` | the block's layout, which the exporter reads |
+| `media_tm_thread.h` | the media thread's side: samples, buckets, the ring |
+| `media_tm.c` | the main thread's side: windows, faults, the block |
+| `talker_tm.c`, `talker_tm_stats.c` | the second builds, without and with `AVB_LOOP_STATS=1` |
+
+**How to modify.** Add a source to `enum mtm_source`, sample it in `talker.c` inside `#if MEDIA_TM`, and give it a name in `tm_timing.c`.
+
+A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
+
+Then run the tests below. The first also takes the loop's thread through a filter that catches every system call:
+
+```sh
+make -C milan-linux check-media-tm check-loop-syscalls
+milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+make -C milan-linux/telemetry check
+```
+
+**Impact.** Each line runs 8000 times a second on the talker's core, with DIAG on. A change also needs `talker.o` compared with the one before it: they must be equal.
+
 ## How to change it
 
 | Setting | Default | What it is |
@@ -87,6 +128,7 @@ The real-time threads see no change: they already use the vector registers to co
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
+| `AVB_MEDIA_TELEMETRY` | on with DIAG | `0` keeps the release's talker thread with DIAG on |
 
 These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 
