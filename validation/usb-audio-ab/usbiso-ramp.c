@@ -139,7 +139,7 @@ struct rec {                                      // one record [t - 1, t)
 	int64_t t;
 	struct dir in, out;
 	struct ramp rp;
-	uint64_t other, other_stall, other_stopped, dropped;
+	uint64_t other, other_stall, stalls, other_stopped, dropped;
 	int stats_read;
 	double out_first, out_last;                   // its OUT URBs' earliest and latest submission or end, 0: none
 	char *slips; size_t slen, scap;               // its lines of slips.jsonl
@@ -347,8 +347,9 @@ static void put_counts(FILE *f, const struct rec *r)
 		",\"slips\":%" PRIu64 ",\"sf_skip\":%" PRIu64 "},", r->rp.checked, r->rp.silent, r->rp.offramp, r->rp.unread,
 		r->rp.slips, r->rp.sf_skip);
 	fputs("\"out\":{", f); put_dir(f, &r->out);
-	fprintf(f, "},\"other_ep_err\":%" PRIu64 ",\"other_ep_stall\":%" PRIu64 ",\"other_ep_stopped\":%" PRIu64
-		",\"usbmon_dropped\":%" PRIu64, r->other, r->other_stall, r->other_stopped, r->dropped);
+	fprintf(f, "},\"other_ep_err\":%" PRIu64 ",\"other_ep_stall\":%" PRIu64 ",\"host_stalls\":%" PRIu64
+		",\"other_ep_stopped\":%" PRIu64 ",\"usbmon_dropped\":%" PRIu64, r->other, r->other_stall, r->stalls,
+		r->other_stopped, r->dropped);
 }
 static void add_rec(struct rec *a, const struct rec *b)
 {
@@ -358,7 +359,8 @@ static void add_rec(struct rec *a, const struct rec *b)
 	for (size_t i = 0; i < sizeof a->out / sizeof *x; i++) x[i] += y[i];
 	x = (uint64_t *)&a->rp; y = (const uint64_t *)&b->rp;
 	for (size_t i = 0; i < sizeof a->rp / sizeof *x; i++) x[i] += y[i];
-	a->other += b->other; a->other_stall += b->other_stall; a->other_stopped += b->other_stopped; a->dropped += b->dropped;
+	a->other += b->other; a->other_stall += b->other_stall; a->stalls += b->stalls;
+	a->other_stopped += b->other_stopped; a->dropped += b->dropped;
 }
 
 // a record is written once the next one closed (or as the tail, once settled): its slips, then its line
@@ -737,29 +739,38 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 		packets(h, NULL, 0, d, nd, npk, &cur.out, 0);
 }
 
-// A host stall: IN, OUT and feedback were all completing, then none of them did for more than STALL seconds. A
-// silent device does not do that: the host controller still ends its URBs, in error. The host keeps 4 feedback URBs
-// of 1 ms queued (SYNC_URBS, sound/usb/card.h): a longer stall runs that queue dry, and the host itself misses the
-// next feedback packets.
-#define STALL 0.004
+// A host stall: IN, OUT and feedback were all completing, then none of them did for more than STALL_US. A silent
+// device does not do that: the host controller still ends its URBs, in error. The host keeps 4 feedback URBs of 1 ms
+// queued (SYNC_URBS, sound/usb/card.h): a longer stall runs that queue dry, and the host itself misses the next
+// feedback packets. In whole microseconds, as usbmon gives them: a double of the epoch is off by up to 0.2 us.
+#define STALL_US 4000
 enum { S_IN, S_OUT, S_FEEDBACK, S_N };
-static struct { double last[S_N], newest, ended; unsigned back; } stall;
-static void stall_note(int k, double t)            // a URB of endpoint K completed at T
+#define S_AUDIO (1u << S_IN | 1u << S_OUT)
+static struct {
+	int64_t last[S_N], newest;                    // each endpoint's last completion, and the newest of all
+	int64_t ended;                                // the first completion after the stall
+	unsigned seen, back;                          // endpoints that completed at all; since the stall
+	int over, counted;                            // it excuses nothing (more); it is in a record's host_stalls
+} stall = { .over = 1 };
+static int64_t usec(const struct mon_hdr *h) { return h->ts_sec * 1000000 + h->ts_usec; }
+static void stall_note(int k, int64_t t)           // a URB of endpoint K completed at T
 {
-	if (t - stall.newest > STALL) {
-		int all = 1;
-		for (int i = 0; i < S_N; i++) all &= stall.last[i] > 0 && stall.newest - stall.last[i] < STALL;
-		stall.ended = all ? t : 0; stall.back = 0;
+	if (stall.seen && t < stall.newest) {         // the clock went back: the stall's times prove nothing
+		stall.over = 1;
+	} else if (stall.seen && t - stall.newest > STALL_US) {
+		int all = stall.seen == (1u << S_N) - 1;
+		for (int i = 0; i < S_N; i++) all &= stall.newest - stall.last[i] < STALL_US;
+		stall.over = !all; stall.ended = t; stall.back = 0; stall.counted = 0;
 	}
-	stall.back |= 1u << k;
+	if (!stall.seen || t > stall.newest) stall.newest = t;
 	stall.last[k] = t;
-	if (t > stall.newest) stall.newest = t;
+	stall.seen |= 1u << k;
+	stall.back |= 1u << k;
 }
-// a stall ended less than STALL before T, and both audio endpoints complete again
-static int after_stall(double t)
+// a stall ended less than STALL_US before T, and both audio endpoints complete again
+static int after_stall(int64_t t)
 {
-	unsigned audio = 1u << S_IN | 1u << S_OUT;
-	return stall.ended > 0 && t - stall.ended < STALL && (stall.back & audio) == audio;
+	return !stall.over && t - stall.ended < STALL_US && (stall.back & S_AUDIO) == S_AUDIO;
 }
 
 // a URB of another iso endpoint of the device (feedback) ends: stopped, or its failures. The host controller can end
@@ -777,8 +788,10 @@ static void other_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap)
 		nerr += d[i].status != 0 || d[i].length != FEEDBACK_LEN;
 		missed += (d[i].status == 0 || d[i].status == -EXDEV) && d[i].length == 0;
 	}
-	if (nerr && nerr == missed && h->status == 0 && h->s.iso.error_count <= (int64_t)nerr && after_stall(now_t(h))) {
+	if (nerr && nerr == missed && h->status == 0 && h->s.iso.error_count <= (int64_t)nerr && after_stall(usec(h))) {
 		cur.other_stall += nerr;
+		cur.stalls += !stall.counted;             // in the record of its first missed packet
+		stall.counted = 1;
 		return;
 	}
 	if (h->s.iso.error_count > (int64_t)nerr) nerr = (uint64_t)h->s.iso.error_count;
@@ -810,7 +823,10 @@ static void event(const uint8_t *b, uint32_t avail)
 	if (h->type == '@' || done) return;
 	if (o_bus >= 0 && h->busnum != o_bus) return;
 	int mine = h->devnum == o_dev;
-	if (h->ts_sec < 0 || h->ts_usec < 0 || h->ts_usec >= 1000000) { if (mine) malformed("a time out of range", 0); return; }
+	if (h->ts_sec < 0 || h->ts_sec > INT32_MAX * 1000LL || h->ts_usec < 0 || h->ts_usec >= 1000000) {
+		if (mine) malformed("a time out of range", 0);
+		return;
+	}
 	double t = now_t(h);
 	if (mine) { events++; pcap_rec(b, avail); }
 	if (t0 < 0) {                                 // the device's first event: the records start after it
@@ -844,7 +860,7 @@ static void event(const uint8_t *b, uint32_t avail)
 	}
 	if (!mine || h->xfer_type != 0) return;
 	int ep_in = h->epnum == o_ep, ep_out = h->epnum == o_ep_out;
-	if (h->type == 'C') stall_note(ep_in ? S_IN : ep_out ? S_OUT : S_FEEDBACK, t);
+	if (h->type == 'C') stall_note(ep_in ? S_IN : ep_out ? S_OUT : S_FEEDBACK, usec(h));
 	if (!ep_in && !ep_out) {
 		if (h->type != 'S') other_end(h, b, cap);
 		return;
