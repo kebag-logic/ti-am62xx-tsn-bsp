@@ -86,6 +86,10 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - On the jack's playout, each input also commits on its own row.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
 
+### Building and developing
+
+- `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
+
 ### Known issues
 
 - On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.

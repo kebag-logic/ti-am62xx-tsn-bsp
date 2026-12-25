@@ -320,14 +320,15 @@ NO_SLIP = {"BRIDGE": 0, "HOST": 0, "UNRESOLVED": 0}
 
 
 def case(tag, name, want, check, opts=(), damage=None, edit=None, plan=None, files=None, reader=None,
-         reader_opts=(), integrity=None):
+         reader_opts=(), integrity=None, counts=None):
     """TAG: the review that found it; WANT the verdict, CHECK a text its line holds or the slips' classes.
     PLAN: the plan instead of fixture.HELD. FILES: a change to the case's files themselves; READER: the replay's
     reader, "another" (built from the same source with another hash), "exit 2" (the reader, then exit 2) or "killed";
-    READER_OPTS: more options of the first read; INTEGRITY: the V3 checks to make, if not those of the edit."""
+    READER_OPTS: more options of the first read; INTEGRITY: the V3 checks to make, if not those of the edit;
+    COUNTS: the footer's values by key."""
     return dict(tag=tag, name=name, want=want, check=check, opts=list(opts), damage=damage, edit=edit,
                 plan=plan or fixture.HELD, files=files, reader=reader, reader_opts=list(reader_opts),
-                integrity=integrity)
+                integrity=integrity, counts=counts or {})
 
 
 CASES = [
@@ -603,12 +604,14 @@ def graded(w, c, by_name):
         r = grade.Run(d, grade.read_plan(f"{d}/plan.json"), integrity=c["integrity"] or integrity)
         v, why = grade.verdict(r)
         got = grade.classes(r, r.slips) if isinstance(c["check"], dict) and r.valid else why
+        off = {k: r.footer[k] for k, n in c["counts"].items() if r.footer[k] != n}
     except Exception as e:                         # a grader exception is INCOMPLETE
-        v, why, got = "INCOMPLETE", repr(e), repr(e)
+        v, why, got, off = "INCOMPLETE", repr(e), repr(e), {}
     os.environ["USBISO_RAMP"] = by_name[None]
-    ok = v == c["want"] and (got == c["check"] if isinstance(c["check"], dict) else c["check"] in why)
+    ok = v == c["want"] and (got == c["check"] if isinstance(c["check"], dict) else c["check"] in why) and not off
     return ok, (f"{'ok  ' if ok else 'FAIL'} {c['name']} ({c['tag']}): {v}"
-                + ("" if ok else f", want {c['want']} with {c['check']}: {why[:300]} {got if got != why else ''}"))
+                + ("" if ok else f", want {c['want']} with {c['check']}: {why[:300]} "
+                                 f"{got if got != why else ''} {off or ''}"))
 
 
 JOB = {}       # main()'s work, for its forked workers: a case's functions cannot be sent to them, a number can
