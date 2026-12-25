@@ -37,6 +37,7 @@ expect() { # <want rc> <label> <cmd...>
 	w=$1; l=$2; shift 2
 	"$@" > "$T/out" 2>&1; r=$?
 	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; sed 's/^/        /' "$T/out" | tail -5; fi
+	grep 'SKIPPED' "$T/out" # what a test that passed did not run
 }
 
 # the board scripts: plain sh, or BusyBox applets first in PATH
