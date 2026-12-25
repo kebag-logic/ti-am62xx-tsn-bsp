@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
 )
 
 // version is set at build time: -ldflags "-X main.version=..."
@@ -51,15 +50,18 @@ func launch(args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	dirs, err := folders(*kit, *data)
+	dirs, err := folders(*kit, *data, *trial)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	cmd, rest := "run", flags.Args()
 	if len(rest) > 0 {
 		cmd, rest = rest[0], rest[1:]
+	}
+	if *trial && cmd != "run" {
+		return fmt.Errorf("-trial goes with run, not with %s: a trial installs the programs itself", cmd)
 	}
 	switch cmd {
 	case "setup":
@@ -106,7 +108,7 @@ func setupCommand(ctx context.Context, dirs paths, args []string) error {
 // folders resolves the kit and data folders. The kit is where versions.txt,
 // the configurations and the dashboards are: by default, beside the
 // launcher's program file.
-func folders(kit, data string) (paths, error) {
+func folders(kit, data string, trial bool) (paths, error) {
 	var err error
 	if kit == "" {
 		var self string
@@ -119,7 +121,7 @@ func folders(kit, data string) (paths, error) {
 		return paths{}, fmt.Errorf("no versions.txt in %s: give the kit's folder with -kit", kit)
 	}
 	if data == "" {
-		if data, err = dataFolder(); err != nil {
+		if data, err = dataFolder(trial); err != nil {
 			return paths{}, err
 		}
 	}

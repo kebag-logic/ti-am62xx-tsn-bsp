@@ -97,7 +97,7 @@ func startHelpersIn(t *testing.T, data string, modes ...string) ([]*child, error
 	for _, m := range modes {
 		cmds = append(cmds, helper(m))
 	}
-	children, err := startChildren(cmds, data, 10*time.Second)
+	children, err := startChildren(context.Background(), cmds, data, 10*time.Second)
 	t.Cleanup(func() { stopAll(children) })
 	return children, err
 }
@@ -226,6 +226,9 @@ func TestRunNeedsThePinnedInstallation(t *testing.T) {
 }
 
 func TestTheDataFolderIsTheUsersAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no such mode: the profile's own rights hold there")
+	}
 	data := filepath.Join(t.TempDir(), "data")
 	os.Mkdir(data, 0o755)
 	if err := makeDataFolder(data); err != nil {
@@ -269,7 +272,7 @@ func TestAListenerCheckThatFailsStopsTheStart(t *testing.T) {
 	old := listenCheck
 	listenCheck = func(int) (bool, error) { return false, errors.New("no lsof here") }
 	t.Cleanup(func() { listenCheck = old })
-	children, err := startChildren([]namedCmd{helper("loopback")}, t.TempDir(), 500*time.Millisecond)
+	children, err := startChildren(context.Background(), []namedCmd{helper("loopback")}, t.TempDir(), 500*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "cannot be checked: no lsof here") || children != nil {
 		t.Fatalf("startChildren = %v, %v", children, err)
 	}
@@ -292,5 +295,69 @@ func TestAChildEndedByTheStopIsNoFailure(t *testing.T) {
 		if err := serve(ctx, tr, []*child{c}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A check that stopped working is no check: the kit must not go on for days
+// with a listener that nobody looks at.
+func TestAListenerCheckThatGoesBlindStopsTheKit(t *testing.T) {
+	ok, blind, silent := func() (bool, error) { return true, nil }, func() (bool, error) { return false, errors.New("no table") },
+		func() (bool, error) { return false, nil }
+	old := listenCheck
+	t.Cleanup(func() { listenCheck = old })
+	for name, c := range map[string]struct {
+		checks []func() (bool, error)
+		stops  bool
+	}{
+		"three in a row":               {[]func() (bool, error){ok, blind, blind, blind}, true},
+		"no listener at all":           {[]func() (bool, error){silent, silent, silent}, true},
+		"two, one that tells, and two": {[]func() (bool, error){blind, blind, ok, blind, blind}, false},
+	} {
+		w := &listenerWatch{children: []*child{{name: "grafana", cmd: &exec.Cmd{Process: &os.Process{Pid: 1}}}}, blind: map[*child]int{}}
+		var err error
+		for n, check := range c.checks {
+			if err != nil {
+				t.Errorf("%s: stopped before check %d: %v", name, n, err)
+			}
+			listenCheck = func(int) (bool, error) { return check() }
+			err = w.check()
+		}
+		if c.stops && (err == nil || describe(err) != "listeners-unknown" || !strings.Contains(err.Error(), "may be open to the network")) {
+			t.Errorf("%s: check = %v", name, err)
+		}
+		if !c.stops && err != nil {
+			t.Errorf("%s: check = %v", name, err)
+		}
+	}
+}
+
+// A stop that comes while the kit starts: no program may start after it.
+func TestAStopBeforeTheStartStartsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	data := t.TempDir()
+	children, err := startChildren(ctx, []namedCmd{helper("loopback")}, data, time.Minute)
+	if children != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("startChildren = %v, %v", children, err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "logs")); err == nil {
+		t.Fatal("a program was started after the stop")
+	}
+}
+
+// Nor may the wait for a program that does not listen yet hold the stop up.
+func TestAStopDuringTheStartEndsTheWait(t *testing.T) {
+	old := listenCheck
+	t.Cleanup(func() { listenCheck = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	listenCheck = func(int) (bool, error) { cancel(); return false, nil }
+	started := helper("loopback")
+	start := time.Now()
+	_, err := startChildren(ctx, []namedCmd{started}, t.TempDir(), time.Minute)
+	if !errors.Is(err, context.Canceled) || time.Since(start) > 30*time.Second {
+		t.Fatalf("startChildren = %v after %s", err, time.Since(start))
+	}
+	if started.cmd.ProcessState == nil {
+		t.Fatal("the program was left running")
 	}
 }

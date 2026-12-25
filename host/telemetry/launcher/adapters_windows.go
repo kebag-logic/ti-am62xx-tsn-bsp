@@ -8,6 +8,7 @@ package main
 // can read it.
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"syscall"
@@ -31,13 +32,17 @@ func usbAdapters() ([]adapter, error) {
 		return nil, err
 	}
 	var found []adapter
+	var lookup error // why an adapter's USB device could not be read
 	for _, i := range all {
 		if len(i.HardwareAddr) == 0 {
 			continue // loopback and tunnels
 		}
-		// one without a GUID or an instance is no USB adapter
 		instance, err := instanceID(i.Index)
+		if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) || errors.Is(err, syscall.ERROR_PATH_NOT_FOUND) {
+			continue // no instance: no USB adapter
+		}
 		if err != nil {
+			lookup = err // it may be the board's: told, not taken for no adapter
 			continue
 		}
 		usb, ok := instanceUSB(instance)
@@ -46,7 +51,7 @@ func usbAdapters() ([]adapter, error) {
 		}
 		found = append(found, adapter{Name: i.Name, USB: usb, Zone: zone(i.Name, i.Index), Index: i.Index, MAC: i.HardwareAddr})
 	}
-	return found, nil
+	return found, lookup
 }
 
 // instanceID returns the Plug and Play instance of the adapter with this index.

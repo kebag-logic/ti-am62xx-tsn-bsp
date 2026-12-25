@@ -4,7 +4,9 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
+	"os/exec"
 	"slices"
 	"testing"
 )
@@ -63,5 +65,24 @@ func TestLsofAddrs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only lsof's own way to say "none" may read as no listener. A run that was
+// killed or could not start tells nothing.
+func TestLsofResultTellsNoneFromAFailure(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh to play lsof")
+	}
+	for script, none := range map[string]bool{
+		"exit 1": true, "exit 2": false, "kill -9 $$": false, "echo denied >&2; exit 1": false, "echo n127.0.0.1:1; exit 1": false,
+	} {
+		list, err := lsofResult(exec.Command("sh", "-c", script).Output())
+		if (err == nil) != none || len(list) != 0 {
+			t.Errorf("%q: lsofResult = %v, %v", script, list, err)
+		}
+	}
+	if _, err := lsofResult(nil, errors.New("no such program")); err == nil {
+		t.Error("a program that is missing reads as no listener")
 	}
 }

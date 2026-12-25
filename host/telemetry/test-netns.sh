@@ -153,10 +153,11 @@ replug() {
 	nsenter --mount=/proc/$LAUNCHER/ns/mnt sh -c "$(sysfs_entry "$1")"
 }
 
-# stop_launcher: every start that ran is checked first, while its stack runs
+# stop_launcher [SIGNAL]: every start that ran is checked first, while its
+# stack runs
 stop_launcher() {
 	no_password_in_children
-	kill -TERM "$LAUNCHER"
+	kill "-${1:-TERM}" "$LAUNCHER"
 	wait "$LAUNCHER" || true
 }
 
@@ -491,29 +492,31 @@ query board_build_info | grep '"board":"board-1"' | grep -q '"exported_board":"s
 stop_launcher
 stop_exporter
 start_exporter
+: > "$W/state/made-by-the-trial"   # a trial takes its own folder only: this one is now
 start_launcher usbh2 -trial
 wait_log "board pocketbeagle2-1: found on" 60
 fresh_up 30
 say "ok  an old exporter's page: alias board-1, its label as exported_board; today's exporter: its model's alias"
 
-# 8. SIGTERM leaves nothing running. That last start was a trial: its report
-# tells the whole run, and names no adapter, address, folder or computer
-stop_launcher
+# 8. the end leaves nothing running, here by SIGHUP, as when a terminal's
+# window is closed. That last start was a trial: its report tells the whole
+# run, and names no adapter, address, folder or computer
+stop_launcher HUP
 sleep 1
 report=$W/state/trial-report.txt
-for want in "USB network adapters: 1 1d6b:0104" "board pocketbeagle2-1: found on" "pocketbeagle2-1: [1-9][0-9]* pages served" "stopped as asked"; do
+for want in "programs: installed" "programs: running" "adapter 1: USB 1d6b:0104" "board 1: found on adapter 1" "board 1: left, [1-9][0-9]* pages served" "end: stopped as asked"; do
 	grep -q "$want" "$report" || { cat "$report"; fail "the trial's report lacks '$want'"; }
 done
-for private in "$HOST_MAC" "$BOARD_MAC" "$BOARD_V4" "fe80" "$W" "$KIT" "$(uname -n)"; do
+for private in "$HOST_MAC" "$BOARD_MAC" "$BOARD_V4" "fe80" "$W" "$KIT" "$(uname -n)" usbh2 pocketbeagle2; do
 	grep -qiF -- "$private" "$report" && { cat "$report"; fail "the trial's report names '$private'"; }
 done
 grep -qF -f "$W/state/prometheus.password" "$report" && fail "the trial's report holds the password"
-say "ok  a trial's report: the board, its pages and the end, no MAC, address, folder, computer or password"
+say "ok  a trial's report: the board, its pages and the end, no MAC, address, folder, computer, adapter or model name, nor the password"
 pgrep -f "$W/state/opt/" > /dev/null && fail "a child outlived the launcher"
 no_password "$(cat "$W/old.password")"
 no_password "$(password)"
 set -- $(cat "$W/checked")
 [ $# -eq 5 ] || fail "not the 5 starts that ran checked:$*"
 say "    environments read under each start's launcher: $*"
-say "ok  SIGTERM stops everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log, nor in the environment of a process under its launcher but its Grafana server"
+say "ok  SIGTERM and SIGHUP stop everything; at each start's end no password in a curl's or an nsenter's arguments, nor in any log, nor in the environment of a process under its launcher but its Grafana server"
 say PASS

@@ -96,11 +96,11 @@ func installedIs(data string, p pin) bool {
 func setup(ctx context.Context, kit, data, from string) error {
 	all, err := readPins(filepath.Join(kit, "versions.txt"))
 	if err != nil {
-		return err
+		return coded(kitBroken, err)
 	}
 	pins, err := pinsFor(all, runtime.GOOS, runtime.GOARCH, "prometheus", "grafana")
 	if err != nil {
-		return err
+		return coded(kitBroken, err)
 	}
 	var todo []pin
 	for _, p := range pins {
@@ -125,7 +125,7 @@ func setup(ctx context.Context, kit, data, from string) error {
 	}
 	for _, p := range todo {
 		if err := replace(staged[p.Name], installDir(data, p)); err != nil {
-			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
+			return coded(installFailed, fmt.Errorf("%s %s: %w", p.Name, p.Version, err))
 		}
 		delete(staged, p.Name)
 		fmt.Printf("%s %s: installed in %s\n", p.Name, p.Version, installDir(data, p))
@@ -138,34 +138,43 @@ func setup(ctx context.Context, kit, data, from string) error {
 func stage(ctx context.Context, p pin, data, from string) (string, error) {
 	archive, done, err := obtain(ctx, p, data, from)
 	if err != nil {
-		return "", err
+		return "", coded(downloadFailed, err)
 	}
 	defer done()
 	if err := checkHash(archive, p.SHA256); err != nil {
-		return "", err
+		return "", coded(archiveWrong, err)
 	}
 	opt := filepath.Join(data, "opt")
 	if err := os.MkdirAll(opt, 0o700); err != nil {
-		return "", err
+		return "", coded(dataFolderFailed, err)
 	}
 	dir, err := os.MkdirTemp(opt, ".staging-"+p.Name+"-")
 	if err != nil {
-		return "", err
+		return "", coded(dataFolderFailed, err)
 	}
-	if err := unpack(archive, dir); err != nil {
+	if err := unpack(ctx, archive, dir); err != nil {
 		os.RemoveAll(dir)
-		return "", err
+		return "", coded(unpackFailed, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".installed"), []byte(p.SHA256+"\n"), 0o644); err != nil {
 		os.RemoveAll(dir)
-		return "", err
+		return "", coded(dataFolderFailed, err)
 	}
 	return dir, nil
 }
 
-// replace puts the staged folder at dst, the old one moved aside first.
+// replace puts the staged folder at dst, the old one moved aside first. It
+// removes only folders that setup made, which hold its marker.
 func replace(staged, dst string) error {
 	old := dst + ".old"
+	for _, dir := range []string{dst, old} {
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".installed")); err != nil {
+			return fmt.Errorf("%s is there already, and setup did not make it: move it away first", dir)
+		}
+	}
 	if err := os.RemoveAll(old); err != nil {
 		return err
 	}
@@ -273,10 +282,11 @@ func checkHash(path, want string) error {
 }
 
 // unpack extracts a .tar.gz or .zip into dir, without the archive's top
-// folder. It refuses an entry that would land outside dir, and links.
-func unpack(archive, dir string) error {
+// folder, until ctx ends. It refuses an entry that would land outside dir, and
+// links.
+func unpack(ctx context.Context, archive, dir string) error {
 	if strings.HasSuffix(archive, ".zip") {
-		return unzip(archive, dir)
+		return unzip(ctx, archive, dir)
 	}
 	f, err := os.Open(archive)
 	if err != nil {
@@ -289,6 +299,9 @@ func unpack(archive, dir string) error {
 	}
 	entries := tar.NewReader(gz)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		h, err := entries.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -317,13 +330,16 @@ func unpack(archive, dir string) error {
 	}
 }
 
-func unzip(archive, dir string) error {
+func unzip(ctx context.Context, archive, dir string) error {
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer z.Close()
 	for _, e := range z.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path, skip, err := entryPath(dir, e.Name)
 		if err != nil {
 			return err

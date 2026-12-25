@@ -59,11 +59,16 @@ func TestUSBInterfaces(t *testing.T) {
 		ioregDevice(3034, 33107, ioregNested(ioregNetwork("en5"))),
 	)
 
+	// names and numbers that a device writes itself, and that no XML or int64 holds
+	odd := `<dict><key>USB Serial Number</key><string>` + "\x01\xff" + `</string><key>locationID</key>` +
+		`<integer>18446744073709551615</integer></dict>`
+
 	tests := []struct {
 		name string
 		tree string
 		want map[string]string
 	}{
+		{name: "an odd device beside the board", tree: ioregPlist(odd, boardEn7), want: map[string]string{"en7": "1d6b:0104"}},
 		{name: "empty input", tree: ``, want: nil},
 		{name: "white space only", tree: " \t\r\n", want: nil},
 		{name: "one board", tree: ioregPlist(boardEn7), want: map[string]string{"en7": "1d6b:0104"}},
@@ -111,6 +116,11 @@ func TestUSBInterfacesRejectsInvalidPlists(t *testing.T) {
 		{name: "cut property list", tree: oneBoard[:len(oneBoard)/2]},
 		{name: "value without key", tree: `<plist><dict><integer>1</integer></dict></plist>`},
 		{name: "not XML", tree: `no such class`},
+		{name: "list never closed", tree: `<plist><array/>`},
+		{name: "key without value", tree: `<plist><array><dict><key>idVendor</key></dict></array></plist>`},
+		{name: "two keys in a row", tree: `<plist><array><dict><key>a</key><key>b</key><true/></dict></array></plist>`},
+		{name: "two lists", tree: `<plist><array/><array/></plist>`},
+		{name: "no list", tree: `<plist><string>none</string></plist>`},
 		{name: "200 nested arrays", tree: ioregPlist(ioregDeep(200))},
 	}
 

@@ -9,7 +9,8 @@
 #
 # usage: host/telemetry/pack.sh VERSION OUTDIR SYSTEM/CPU...
 #        host/telemetry/pack.sh 4.1.0 /tmp/kits windows/amd64 darwin/arm64
-# The archives: OUTDIR/milan-telemetry-VERSION-SYSTEM-CPU.zip
+# The archives: OUTDIR/milan-telemetry-VERSION-SYSTEM-CPU.zip. It prints the
+# sha256 of each, to send with the link: the reader compares it (TRIAL.md).
 
 set -eu
 if [ $# -lt 3 ]; then
@@ -52,5 +53,5 @@ for target in "$@"; do
 	cp "$here/launcher/vendor/golang.org/x/crypto/LICENSE" "$kit/LICENSE.x-crypto"
 	rm -f "$out/$name.zip"
 	(cd "$work" && python3 -I -m zipfile -c "$out/$name.zip" "$name")
-	echo "$out/$name.zip"
+	(cd "$out" && sha256sum "$name.zip")
 done

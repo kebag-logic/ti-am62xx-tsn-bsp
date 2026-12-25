@@ -110,18 +110,28 @@ The launcher refuses to start on them and says why. `-trial` starts it all the s
 | Adapters and their USB IDs | sysfs | the registry's `PnpInstanceID` | `ioreg` |
 | A connection bound to its adapter | `SO_BINDTODEVICE` | `IP_UNICAST_IF`, `IPV6_UNICAST_IF` | `IP_BOUND_IF`, `IPV6_BOUND_IF` |
 | Where a program listens | `/proc` | `GetExtendedTcpTable` | `lsof` |
+| Window closed | both programs stop | both programs stop | both programs stop |
 | Launcher killed | the kernel stops both programs | a job object stops them | both go on: end them by hand |
-| Data folder | `~/.local/share/milan-telemetry` | `%LOCALAPPDATA%\MilanTelemetry` | `~/Library/Application Support/MilanTelemetry` |
+| Data folder, the user's own by | mode 0700 | the profile's rights | mode 0700 |
+| Its place | `~/.local/share/milan-telemetry` | `%LOCALAPPDATA%\MilanTelemetry` | `~/Library/Application Support/MilanTelemetry` |
 
 What a system prints or returns is parsed in files with no system in their name: `tcptable.go`, `pnp.go`, `lsof.go`, `ioreg.go`. Their tests run on Linux.
 
-A trial also runs `setup`, and adds each run to `trial-report.txt` in the data folder. `redact.go` keeps MACs, addresses, names and folders out of that file.
+A trial also runs `setup`, in a folder of its own: `MilanTelemetryTrial`, beside the usual one. It refuses a folder that no trial made, since its user deletes it afterwards.
+
+It adds each run to `trial-report.txt` there, the one file that is sent.
+
+The report takes numbers, USB IDs and the words of `trial.go`'s list, never a log line, a name or an error's text.
 
 To make archives for computers without Go, run `pack.sh`. It adds the kit's files and our licences, never Prometheus or Grafana:
 
 ```sh
 host/telemetry/pack.sh 4.1.0 /tmp/kits windows/amd64 darwin/arm64
 ```
+
+Where a program listens is checked at each scan.
+
+After three checks in a row that cannot tell, the launcher stops everything: a listener open to the network could go unseen.
 
 To support a system, run the trial on a real computer first. Then add it to `supported` in `trial.go`, and change its state above.
 
@@ -237,7 +247,7 @@ The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Ke
 | `targets.json` | the boards Prometheus scrapes, rewritten by the launcher |
 | `prometheus.password` | Prometheus's password, new at each start, mode 0600 |
 | `prometheus-web.yml` | its bcrypt hash, Prometheus's `--web.config.file`, mode 0600 |
-| `trial-report.txt` | a trial's log, without private data: the one file to send |
+| `trial-report.txt` | in a trial's own folder: its steps, in numbers and fixed words; the one file to send |
 | `settings.json` | optional, below |
 | `.lock` | held while a launcher or a `setup` runs |
 
@@ -278,6 +288,8 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
 | `the board is back, its exporter not listening yet` | after a replug the exporter binds to the new adapter within seconds: nothing to do. Each new adapter gets this once. A refusal at the next scan on the same adapter, or after any answer, gives the diagnostics hint |
 | `board ...: ... pages served, ... scrapes failed` | the count since the board was found, told when it goes or at the stop: nothing to do |
+| `... no trial made it: ...` | the trial's folder holds something else: give a new one with `-data` |
+| `where ... listens cannot be checked, 1 of 3` | the system did not tell it; after the third the kit stops |
 | `... is on trial: ...` | this system has had no real run yet: see [Windows and macOS](#windows-and-macos) |
 | `another milan-telemetry uses ...: stop it first` | one launcher per data folder |
 | `... is not installed as versions.txt pins it: run setup first` | run `setup` again, after a change of `versions.txt` |

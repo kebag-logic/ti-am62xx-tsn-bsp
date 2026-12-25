@@ -22,14 +22,7 @@ type adapter struct {
 	MAC   net.HardwareAddr
 }
 
-// listAdapters returns every network adapter whose USB device has the
-// board's IDs. The IDs are a generic gadget's: the probe of /metrics, not
-// this list, says whether a board answers there.
-func listAdapters() ([]adapter, error) {
-	all, err := usbAdapters()
-	return boardsOf(all), err
-}
-
+// boardsOf keeps the adapters with the board's USB IDs.
 func boardsOf(all []adapter) []adapter {
 	var found []adapter
 	for _, a := range all {

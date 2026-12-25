@@ -9,13 +9,12 @@ package main
 
 import (
 	"net"
-	"os/exec"
 	"sort"
 )
 
 // usbAdapters returns every network adapter on a USB device.
 func usbAdapters() ([]adapter, error) {
-	tree, err := exec.Command("/usr/sbin/ioreg", "-a", "-l", "-r", "-c", "IOUSBHostDevice").Output()
+	tree, err := ask("/usr/sbin/ioreg", "-a", "-l", "-r", "-c", "IOUSBHostDevice")
 	if err != nil {
 		return nil, err
 	}

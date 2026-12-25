@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -122,7 +123,8 @@ func TestTheKitsVersionsFilePinsEveryProgramOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}} {
+	for _, target := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"},
+		{"windows", "amd64"}, {"windows", "arm64"}} {
 		if _, err := pinsFor(pins, target[0], target[1], "prometheus", "grafana"); err != nil {
 			t.Error(err)
 		}
@@ -296,7 +298,7 @@ func TestUnpackRefusesEscapesAndLinks(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "a.tar.gz")
 		os.WriteFile(path, archive, 0o644)
-		if err := unpack(path, filepath.Join(dir, "out")); err == nil {
+		if err := unpack(context.Background(), path, filepath.Join(dir, "out")); err == nil {
 			t.Errorf("%s: unpack took it", name)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "evil")); err == nil {
@@ -314,10 +316,40 @@ func TestUnzipUnpacksWithoutTheTopFolder(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.zip")
 	os.WriteFile(path, buf.Bytes(), 0o644)
-	if err := unpack(path, filepath.Join(dir, "out")); err != nil {
+	if err := unpack(context.Background(), path, filepath.Join(dir, "out")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "out", "prometheus.exe")); string(got) != "bin" {
 		t.Fatalf("prometheus.exe = %q", got)
+	}
+}
+
+func TestAStopEndsTheUnpacking(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.tar.gz")
+	os.WriteFile(path, tarGz(t, entry{name: "top/file", body: "x"}), 0o644)
+	if err := unpack(ctx, path, filepath.Join(dir, "out")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unpack = %v", err)
+	}
+}
+
+// Setup removes the version it replaces. A folder with the same name that it
+// did not make can hold anything.
+func TestSetupRemovesOnlyWhatItMade(t *testing.T) {
+	for _, name := range []string{"grafana-1.0", "grafana-1.0.old"} {
+		opt := t.TempDir()
+		theirs := filepath.Join(opt, name)
+		os.Mkdir(theirs, 0o700)
+		os.WriteFile(filepath.Join(theirs, "note"), []byte("mine"), 0o600)
+		staged := filepath.Join(opt, ".staging")
+		os.Mkdir(staged, 0o700)
+		if err := replace(staged, filepath.Join(opt, "grafana-1.0")); err == nil || !strings.Contains(err.Error(), "did not make it") {
+			t.Errorf("%s: replace = %v", name, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(theirs, "note")); string(got) != "mine" {
+			t.Errorf("%s: the note is gone", name)
+		}
 	}
 }

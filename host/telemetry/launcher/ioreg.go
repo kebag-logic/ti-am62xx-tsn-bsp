@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 )
 
@@ -23,9 +24,12 @@ func usbInterfaces(tree []byte) (map[string]string, error) {
 	if len(bytes.TrimSpace(tree)) == 0 {
 		return nil, nil
 	}
-	root, err := parsePlist(tree)
+	root, err := parsePlist(printable(tree))
 	if err != nil {
 		return nil, fmt.Errorf("ioreg: %w", err)
+	}
+	if _, ok := root.([]any); !ok {
+		return nil, errors.New("ioreg: no list of devices")
 	}
 	found := map[string]string{}
 	walkRegistry(root, "", found)
@@ -42,8 +46,8 @@ func walkRegistry(node any, usb string, found map[string]string) {
 			walkRegistry(child, usb, found)
 		}
 	case map[string]any:
-		if vendor, ok := v["idVendor"].(int64); ok {
-			product, _ := v["idProduct"].(int64)
+		if vendor, ok := integer(v["idVendor"]); ok {
+			product, _ := integer(v["idProduct"])
 			usb = usbID(vendor, product)
 		}
 		if name, ok := v["BSD Name"].(string); ok && usb != "" {
@@ -53,8 +57,27 @@ func walkRegistry(node any, usb string, found map[string]string) {
 	}
 }
 
-// parsePlist reads an XML property list: a dictionary is a map, an array a
-// slice, an integer an int64, anything else its text.
+// printable drops what XML cannot hold. A device writes its own name and
+// serial number, and one odd device must not hide the others.
+func printable(tree []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if r < ' ' && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, bytes.ToValidUTF8(tree, nil))
+}
+
+// integer reads a value that has to be a number; the tree holds others that no
+// int64 can.
+func integer(v any) (int64, bool) {
+	text, _ := v.(string)
+	n, err := strconv.ParseInt(text, 0, 64)
+	return n, err == nil
+}
+
+// parsePlist reads an XML property list to its end: a dictionary is a map, an
+// array a slice, anything else its text.
 func parsePlist(data []byte) (any, error) {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	for {
@@ -63,7 +86,28 @@ func parsePlist(data []byte) (any, error) {
 			return nil, err
 		}
 		if start, ok := t.(xml.StartElement); ok && start.Name.Local != "plist" {
-			return plistValue(d, start, 0)
+			root, err := plistValue(d, start, 0)
+			if err != nil {
+				return nil, err
+			}
+			return root, plistEnd(d)
+		}
+	}
+}
+
+// plistEnd wants nothing but the end after the root value; the decoder itself
+// refuses an end with an element still open.
+func plistEnd(d *xml.Decoder) error {
+	for {
+		t, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, ok := t.(xml.StartElement); ok {
+			return errors.New("a property list with two roots")
 		}
 	}
 }
@@ -88,9 +132,6 @@ func plistValue(d *xml.Decoder, start xml.StartElement, depth int) (any, error) 
 	if err := d.DecodeElement(&text, &start); err != nil {
 		return nil, err
 	}
-	if start.Name.Local == "integer" {
-		return strconv.ParseInt(text, 0, 64)
-	}
 	return text, nil
 }
 
@@ -99,6 +140,9 @@ func plistDict(d *xml.Decoder, depth int) (any, error) {
 	key, haveKey := "", false
 	err := eachElement(d, func(e xml.StartElement) error {
 		if e.Name.Local == "key" {
+			if haveKey {
+				return errors.New("a property list key without its value")
+			}
 			haveKey = true
 			return d.DecodeElement(&key, &e)
 		}
@@ -110,6 +154,9 @@ func plistDict(d *xml.Decoder, depth int) (any, error) {
 		dict[key] = v
 		return err
 	})
+	if err == nil && haveKey {
+		err = errors.New("a property list key without its value")
+	}
 	return dict, err
 }
 

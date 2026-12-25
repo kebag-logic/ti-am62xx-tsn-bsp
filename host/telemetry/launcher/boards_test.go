@@ -74,7 +74,7 @@ func newWorld(plugged ...adapter) *world {
 
 func usbAdapter(name string, index int, mac string) adapter {
 	m, _ := net.ParseMAC(mac)
-	return adapter{Name: name, Zone: name, Index: index, MAC: m}
+	return adapter{Name: name, USB: boardUSB, Zone: name, Index: index, MAC: m}
 }
 
 // at is the exporter's address behind an adapter with the computer's MAC

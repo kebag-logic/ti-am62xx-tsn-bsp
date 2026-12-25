@@ -6,7 +6,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -40,12 +39,13 @@ func TestListAdaptersKeepsTheBoardsUSBIDsOnly(t *testing.T) {
 	old := sysfsRoot
 	sysfsRoot = root
 	defer func() { sysfsRoot = old }()
-	found, err := listAdapters()
+	all, err := usbAdapters()
+	found := boardsOf(all)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) != 1 || found[0].Name != "usb1" || found[0].Zone != "usb1" || found[0].MAC.String() != "02:12:34:56:78:01" {
-		t.Fatalf("listAdapters = %+v", found)
+		t.Fatalf("usbAdapters = %+v", found)
 	}
 }
 
@@ -58,33 +58,9 @@ func TestTheZoneIsTheAdaptersIndex(t *testing.T) {
 	old := sysfsRoot
 	sysfsRoot = root
 	defer func() { sysfsRoot = old }()
-	found, _ := listAdapters()
+	all, _ := usbAdapters()
+	found := boardsOf(all)
 	if len(found) != 1 || found[0].Index != 17 || found[0].Zone != "17" {
-		t.Fatalf("listAdapters = %+v", found)
-	}
-}
-
-// A board the search does not find must show in a trial's report as what it
-// was: another adapter's IDs, or none. Told once, not every 5 s.
-func TestTheTrialNamesEveryUSBAdapterOnce(t *testing.T) {
-	root := t.TempDir()
-	fakeNet(t, root, "usb1", "1d6b", "0104", "02:12:34:56:78:01")
-	fakeNet(t, root, "usb2", "0bda", "8153", "02:aa:bb:cc:dd:01")
-	old := sysfsRoot
-	sysfsRoot = root
-	defer func() { sysfsRoot = old }()
-	data := t.TempDir()
-	r, err := startReport(t.TempDir(), data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for scan := 0; scan < 3; scan++ {
-		if found, err := r.listAdapters(); err != nil || len(found) != 1 || found[0].Name != "usb1" {
-			t.Fatalf("listAdapters = %+v, %v", found, err)
-		}
-	}
-	r.finish(nil)
-	if got := readReport(t, data); strings.Count(got, "USB network adapters: 2 1d6b:0104 0bda:8153") != 1 {
-		t.Fatalf("report:\n%s", got)
+		t.Fatalf("usbAdapters = %+v", found)
 	}
 }

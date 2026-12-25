@@ -26,6 +26,7 @@ func TestCommandsRefuseWhatTheyDoNotTake(t *testing.T) {
 		{[]string{"version", "x"}, "version takes no arguments"},
 		{[]string{"setup", "-from", t.TempDir(), "extra"}, "setup takes only -from DIR"},
 		{[]string{"setup", "-bogus"}, "-bogus"},
+		{[]string{"-trial", "setup"}, "-trial goes with run"},
 		{[]string{"start"}, `unknown command "start"`},
 	} {
 		err := launch(append([]string{"-kit", k, "-data", data}, c.args...))

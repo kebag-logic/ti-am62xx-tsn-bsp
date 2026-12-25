@@ -57,7 +57,8 @@ pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
 # the archives for a trial: the launcher and the kit's files, and never
 # Prometheus or Grafana, which only the user's own download may bring
-sh ../pack.sh check "$W/kits" windows/amd64 darwin/arm64 >/dev/null
+sh ../pack.sh check "$W/kits" windows/amd64 darwin/arm64 > "$W/kits.sums"
+(cd "$W/kits" && sha256sum --quiet -c "$W/kits.sums")
 for kit in "$W"/kits/*.zip; do
 	python3 -I - "$kit" <<'EOF'
 import re, sys, zipfile

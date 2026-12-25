@@ -129,7 +129,7 @@ func probe(ctx context.Context, b boardAt) (probeResult, error) {
 // dialFailure tells an adapter remade under the probe (its old index or
 // name no longer leads to it) from a board that does not answer.
 func dialFailure(err error) failure {
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO) {
+	if errors.Is(err, errNoAdapter) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO) {
 		return adapterChanged
 	}
 	return noAnswer
