@@ -21,6 +21,8 @@
 // With LOOP_STATS (test_loop_stats_1 and _2), the same threads as milan-mediad has them with AVB_LOOP_STATS=1: also
 // the line their first prefetch leaves out, counted once, in one prefetch; and every pass in the loop's bank, the
 // listener's by its ring and its ring's PDUs.
+// With MEDIA_TM (test_loop_tm_1, test_loop_tm_stats_1), the talker as talker_tm.c builds it: the same checks, so its
+// telemetry makes no system call, and what it measured is in the block (media_tm.h).
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -62,6 +64,9 @@ static void one_cut(struct pf_set *s)
 #undef bind
 #include "../src/audio_ring.h"
 #include <alsa/asoundlib.h>
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 #elif LOOP == 2
 static int fixture_setsockopt(int fd, int level, int name, const void *value, socklen_t len);
 #define setsockopt fixture_setsockopt
@@ -344,6 +349,50 @@ static void *filler(void *arg)
 	return NULL;
 }
 
+#if MEDIA_TM
+static char media_name[64];
+static void say(int level, const char *fmt, ...) { (void)level; (void)fmt; }
+
+static void tm_start(const struct talker_cfg *c)
+{
+	struct mtm_settings set = {.lead_ns = c->lead_ns, .fixed_delay_ns = c->fixed_delay_ns, .late_ns = c->late_ns,
+				   .loops = true};
+	snprintf(media_name, sizeof media_name, "/milan-loop-tm-%d", (int)getpid());
+	assert(media_tm_start(media_name, &set, say));
+}
+
+static void tm_roll(void)
+{
+	media_tm_roll(&lp.prof, milan_mono_ns(), gptp_now(&clk));
+}
+
+// after the thread stopped: every slot it sent is in the block, and each of its six runs is a generation
+static void tm_check(void)
+{
+	char name[96];
+	struct media_tm b;
+	tm_roll();
+	snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media_name);
+	const struct media_tm *shm = shmblk_open(name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION);
+	assert(shm != NULL && shmblk_snapshot(shm, &b, sizeof b));
+	media_tm_remove(media_name);
+	const struct mtm_stat *slack = &b.stat[MTM_TALKER_SLACK], *wake = &b.stat[MTM_TALKER_WAKE];
+	const struct mtm_stat *work = &b.stat[MTM_TALKER_WORK], *fifo = &b.stat[MTM_TALKER_FIFO];
+	// each slot sends the AAF PDU, and the CRF one every 16th
+	unsigned pdus = atomic_load(&frames_sent);
+	CHECK(slack->samples > 0u && slack->samples + slack->left_out >= pdus * 16u / 17u - 6u &&
+	      slack->samples + slack->left_out <= pdus && wake->samples >= slack->samples,
+	      "the telemetry: %llu slots' slack and %llu wakes, of %u PDUs", (unsigned long long)slack->samples,
+	      (unsigned long long)wake->samples, pdus);
+	CHECK(work->samples > 0u && work->samples <= b.passes && fifo->samples > 0u, "and the work of %llu of %llu passes, "
+	      "%llu readings of the FIFO", (unsigned long long)work->samples, (unsigned long long)b.passes,
+	      (unsigned long long)fifo->samples);
+	CHECK(work->generation == 6u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
+	      "its 6 runs of slots: %u generations, %llu buckets missed", work->generation,
+	      (unsigned long long)work->missed);
+}
+#endif
+
 static void run_talker(unsigned pitch_poll_ms)
 {
 	reset("talker");
@@ -370,6 +419,9 @@ static void run_talker(unsigned pitch_poll_ms)
 	pthread_t fill;
 	atomic_store(&fill_stop, false);
 	assert(pthread_create(&fill, NULL, filler, NULL) == 0);
+#if MEDIA_TM
+	tm_start(&cfg);
+#endif
 	assert(talker_start(&tk, &cfg) == 0);
 	loop_start();
 
@@ -392,6 +444,9 @@ static void run_talker(unsigned pitch_poll_ms)
 		sleep_ms(60);
 		outputs(true);
 		ran = passes(800) && ran;
+#if MEDIA_TM
+		tm_roll();
+#endif
 	}
 	unsigned idle = atomic_load(&kernel_calls), idle_code = atomic_load(&code_calls);
 	if (pitch_poll_ms != 0u) {
@@ -409,6 +464,11 @@ static void run_talker(unsigned pitch_poll_ms)
 stop:
 	talker_stop(&tk);
 	stats_check();
+#if MEDIA_TM
+	if (ran) {
+		tm_check();
+	}
+#endif
 	atomic_store(&fill_stop, true);
 	pthread_join(fill, NULL);
 	ring->close(ring);
@@ -417,7 +477,11 @@ stop:
 int main(void)
 {
 	// the stats as they are measured: without the diagnostics
+#if MEDIA_TM
+	media_diagnostics = true;       // there is no telemetry without them
+#else
 	media_diagnostics = !LOOP_STATS;
+#endif
 	run_talker(LOOP_PITCH_POLL_MS);
 	run_talker(0);
 	printf("test_loop_syscalls talker: %s\n", failures ? "FAIL" : "OK");

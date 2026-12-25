@@ -59,6 +59,7 @@
 #include "media.h"
 #include "media_clock.h"
 #include "media_mode.h"
+#include "media_tm_roll.h"
 #include "listener.h"
 #include "loop.h"
 #include "loopback.h"
@@ -1021,6 +1022,28 @@ static int start_again(char **argv)
 	return 1;
 }
 
+// The media telemetry (media_tm.h): with it, the talker's thread is its second build. Said once, since the two are not
+// the same code. Without a talker there is nothing to measure yet.
+static bool media_telemetry_start(const struct talker_cfg *c, bool loops, bool talker)
+{
+	struct mtm_settings set = {.lead_ns = c->lead_ns, .fixed_delay_ns = c->fixed_delay_ns, .late_ns = c->late_ns,
+				   .loops = loops};
+	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY=0"
+			  : !talker ? "no talker" : NULL;
+	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
+		say(LOG_INFO, "media telemetry on: the talker's thread is the build that measures itself, its figures in %s"
+		    MEDIA_TM_SUFFIX, opt.media_name);
+		return true;
+	}
+	if (off == NULL) {
+		say(LOG_WARNING, "media telemetry off: its block: %s", strerror(errno));
+	} else {
+		say(LOG_INFO, "media telemetry off (%s): the plain media threads", off);
+	}
+	media_tm_remove(opt.media_name);
+	return false;
+}
+
 static int run(int argc, char **argv)
 {
 	if (parse(argc, argv) != 0) {
@@ -1457,6 +1480,7 @@ static int run(int argc, char **argv)
 	if (loops && opt.crf) {
 		lcfg.crf = &crf;
 	}
+	bool telemetry = media_telemetry_start(&tcfg, loops, need_src);
 	if (opt.crf) {
 		rc = crf_rx_start(&crf, &ccfg);
 		if (rc != 0) {
@@ -1494,7 +1518,7 @@ static int run(int argc, char **argv)
 			// (rtc_poll_socket_prepare)
 			loops_wait_n(&lp[1], 1u, loop_published);
 		}
-		rc = talker_start(&tk, &tcfg);
+		rc = (telemetry ? talker_start_tm : talker_start)(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
 			return 1;
@@ -1609,7 +1633,13 @@ static int run(int argc, char **argv)
 		m.gptp_rate_ppb = (int64_t)((gptp_time_rate(&clk) - 1.0) * 1e9);
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
+		struct media_clock clock_was = mclock;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
+		if (telemetry) {
+			int64_t mono = milan_mono_ns();
+			media_tm_clock(&clock_was, &mclock, mono);
+			media_tm_roll(loops ? &lp[0].prof : NULL, mono, gptp_now(&clk));
+		}
 		m.clock.source = mclock.source;
 		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
 		// locked while the timeline holds over for it (MEDIA_CLOCK_HOLDOVER_NS),
@@ -1690,6 +1720,9 @@ static int run(int argc, char **argv)
 	if (need_src) {
 		talker_stop(&tk);
 		talker_report(&tk, &m);
+		if (telemetry) {
+			media_tm_roll(loops ? &lp[0].prof : NULL, milan_mono_ns(), gptp_now(&clk));
+		}
 	}
 	if (opt.listener) {
 		listener_stop(&ls);

@@ -32,7 +32,7 @@ MED=/milan-media-talker-stop-$$
 cleanup() {
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
-	rm -f "/dev/shm$DP" "/dev/shm$MED"
+	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$MED-tm"
 	rm -rf "$TMP"
 }
 trap cleanup EXIT

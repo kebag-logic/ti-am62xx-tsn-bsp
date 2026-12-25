@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+// SPDX-License-Identifier: Apache-2.0
+//
+// media_tm.c - milan-mediad's main thread's side of media_tm.h: it empties the
+// media threads' rings, rolls the windows and writes the block. All of it runs
+// on the housekeeping CPU, every 100 ms.
+
+#define _GNU_SOURCE
+#include "media_tm_roll.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <syslog.h>
+
+#include "media.h"
+#include "shmblk.h"
+
+#define HISTORY 128u                    // buckets kept of a source: 6.4 s of 50 ms ones
+#define LOG_FAULTS 8u                   // lines in LOG_SPAN_NS at most
+#define LOG_SPAN_NS 10000000000LL
+
+struct mtm_thread mtm_talker;
+static struct mtm_thread own;           // the main thread's own source: the media clock's error
+
+// A source's newest buckets, oldest overwritten
+struct history {
+	struct mtm_closed b[HISTORY];
+	uint64_t n;
+	uint64_t missed;
+};
+
+static struct history history[MTM_SOURCES];
+static struct media_tm report;
+static struct media_tm *block;
+static void (*say)(int level, const char *fmt, ...);
+static int64_t log_from_ns;
+static unsigned logged;
+static uint64_t unlogged;
+
+static const int64_t window_ns[MTM_WINDOWS] = {[MTM_1S] = 1000000000, [MTM_5S] = 5000000000};
+
+bool media_tm_requested(void)
+{
+	const char *v = getenv("AVB_MEDIA_TELEMETRY");
+	return media_diagnostics && (v == NULL || strcmp(v, "0") != 0);
+}
+
+static void block_name(char *out, size_t len, const char *media_name)
+{
+	snprintf(out, len, "%s" MEDIA_TM_SUFFIX, media_name);
+}
+
+// The sources of thread t, series 0 on, and its memory touched here, before
+// the thread runs
+static void thread_init(struct mtm_thread *t, enum mtm_source first, unsigned n)
+{
+	memset(t, 0, sizeof *t);
+	t->n_series = n;
+	for (unsigned k = 0; k < n; ++k) {
+		t->series[k].closed.source = first + k;
+		mtm_open(&t->series[k], 0);
+	}
+}
+
+bool media_tm_start(const char *media_name, const struct mtm_settings *set, void (*log)(int, const char *, ...))
+{
+	char name[96];
+	block_name(name, sizeof name, media_name);
+	say = log;
+	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_CLOCK_ERROR - MTM_TALKER_SLACK);
+	thread_init(&own, MTM_CLOCK_ERROR, 1);
+	mtm_begin(&own, milan_mono_ns());
+	memset(history, 0, sizeof history);
+	memset(&report, 0, sizeof report);
+	report.size = sizeof report;
+	report.lead_ns = set->lead_ns;
+	report.fixed_delay_ns = set->fixed_delay_ns;
+	report.late_ns = set->late_ns;
+	report.loops = set->loops;
+	block = shmblk_create(name, sizeof *block, MEDIA_TM_MAGIC, MEDIA_TM_VERSION);
+	return block != NULL;
+}
+
+void media_tm_remove(const char *media_name)
+{
+	char name[96];
+	block_name(name, sizeof name, media_name);
+	(void)shm_unlink(name);
+}
+
+static void take_closed(const struct mtm_closed *c)
+{
+	struct history *h = &history[c->source];
+	if (h->n > 0u) {
+		h->missed += c->serial - h->b[(h->n - 1u) % HISTORY].serial - 1u;
+	} else {
+		h->missed += c->serial - 1u;
+	}
+	h->b[h->n++ % HISTORY] = *c;
+}
+
+static void log_fault(const struct mtm_fault *f)
+{
+	if (f->taken_ns - log_from_ns >= LOG_SPAN_NS) {
+		if (unlogged > 0u) {
+			say(LOG_WARNING, "media telemetry: %llu more faults, not logged one by one",
+			    (unsigned long long)unlogged);
+		}
+		log_from_ns = f->taken_ns;
+		logged = 0;
+		unlogged = 0;
+	}
+	if (logged == LOG_FAULTS) {
+		unlogged++;
+		return;
+	}
+	logged++;
+	char skipped[32] = "", pdu[64] = "";
+	if ((f->kinds & 1u << MTM_SKIPPED) != 0u) {
+		snprintf(skipped, sizeof skipped, " skipped %u slots,", f->slots);
+	}
+	if ((f->have & MTM_HAVE_PDU) != 0u) {
+		snprintf(pdu, sizeof pdu, "; output %u sequence %u", f->index, f->seq);
+	}
+	say(LOG_WARNING, "talker:%s%s%s woke %lld us late, done %lld us after the slot's time%s",
+	    (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late," : "", skipped,
+	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken," : "",
+	    (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000, pdu);
+}
+
+static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t now)
+{
+	struct mtm_fault *to = NULL;
+	if (side->delivered < MTM_KEPT) {
+		to = &side->first[side->delivered];
+	} else if (side->delivered < 2u * MTM_KEPT) {
+		to = &side->last[side->delivered - MTM_KEPT];
+	} else {
+		memmove(&side->last[0], &side->last[1], sizeof side->last - sizeof side->last[0]);
+		to = &side->last[MTM_KEPT - 1u];
+	}
+	*to = *f;
+	to->taken_ns = now;
+	side->delivered++;
+	log_fault(to);
+}
+
+static void empty_ring(struct mtm_thread *t, int64_t now)
+{
+	uint32_t head = atomic_load_explicit(&t->head, memory_order_acquire);
+	uint32_t tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
+	for (; tail != head; ++tail) {
+		const struct mtm_entry *e = &t->ring[tail % MTM_RING];
+		if (e->is_fault) {
+			take_fault(&report.talker, &e->fault, now);
+		} else {
+			take_closed(&e->closed);
+		}
+	}
+	// the places are the thread's again
+	atomic_store_explicit(&t->tail, tail, memory_order_release);
+}
+
+// The windows end at the newest bucket and grow back while the buckets are of
+// its generation and follow one another
+static void roll_windows(const struct history *h, struct mtm_window *w)
+{
+	const struct mtm_closed *newest = &h->b[(h->n - 1u) % HISTORY];
+	struct mtm_window sum = {.min = INT64_MAX, .max = INT64_MIN};
+	unsigned at = 0;
+	for (uint64_t back = 0; back < h->n && back < HISTORY && at < MTM_WINDOWS; ++back) {
+		const struct mtm_closed *c = &h->b[(h->n - 1u - back) % HISTORY];
+		if (c->generation != newest->generation || c->serial != newest->serial - (uint32_t)back) {
+			return;
+		}
+		sum.sum += c->sum;
+		sum.samples += c->samples;
+		sum.min = c->min < sum.min ? c->min : sum.min;
+		sum.max = c->max > sum.max ? c->max : sum.max;
+		int64_t length = newest->end_ns - c->start_ns;
+		for (; at < MTM_WINDOWS && length >= window_ns[at]; ++at) {
+			w[at] = sum;
+			w[at].length_us = (uint32_t)(length / 1000);
+		}
+	}
+}
+
+static void roll_source(const struct history *h, struct mtm_stat *s)
+{
+	if (h->n == 0u) {
+		return;
+	}
+	const struct mtm_closed *newest = &h->b[(h->n - 1u) % HISTORY];
+	memset(s, 0, sizeof *s);
+	s->end_ns = newest->end_ns;
+	s->samples = newest->total_samples;
+	s->sum = newest->total_sum;
+	s->left_out = newest->total_left_out;
+	s->missed = h->missed;
+	s->generation = newest->generation;
+	roll_windows(h, s->window);
+}
+
+void media_tm_clock(const struct media_clock *was, const struct media_clock *is, int64_t now)
+{
+	if (is->following != was->following || is->ref_source != was->ref_source || is->run != was->run ||
+	    is->epoch != was->epoch) {
+		mtm_restart(&own, 0, now);
+	} else if (is->following && is->anchor_p != was->anchor_p) {
+		mtm_sample(&own.series[0], is->anchor_ts - media_clock_time_of(was, is->anchor_f));
+	}
+}
+
+static void take_loop(const struct loop_prof *p)
+{
+	if (p == NULL || !atomic_load_explicit(&p->ready, memory_order_acquire)) {
+		return;
+	}
+	report.passes = atomic_load_explicit(&p->passes, memory_order_relaxed);
+	for (unsigned k = 0; k < MTM_OVER; ++k) {
+		report.over_ns[k] = p->over_ns[k];
+		report.passes_over[k] = atomic_load_explicit(&p->over[k], memory_order_relaxed);
+	}
+}
+
+void media_tm_roll(const struct loop_prof *talker_loop, int64_t now, int64_t gptp_now)
+{
+	own.report_ns = now;
+	mtm_end(&own);
+	empty_ring(&own, now);
+	empty_ring(&mtm_talker, now);
+	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
+		report.talker.by_kind[k] = atomic_load_explicit(&mtm_talker.by_kind[k], memory_order_relaxed);
+	}
+	report.talker.not_delivered = atomic_load_explicit(&mtm_talker.not_delivered, memory_order_relaxed);
+	for (unsigned s = 0; s < MTM_SOURCES; ++s) {
+		roll_source(&history[s], &report.stat[s]);
+	}
+	take_loop(talker_loop);
+	report.published_ns = now;
+	report.published_gptp_ns = gptp_now;
+	shmblk_begin(block);
+	memcpy((char *)block + sizeof(struct shmblk_hdr), (const char *)&report + sizeof(struct shmblk_hdr),
+	       sizeof report - sizeof(struct shmblk_hdr));
+	shmblk_end(block);
+}

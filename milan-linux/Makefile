@@ -81,7 +81,7 @@ CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
 	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c \
-	src/playout_stats.c src/crc32.c
+	src/playout_stats.c src/crc32.c src/media_tm.c src/talker_tm.c src/talker_tm_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -110,6 +110,8 @@ $(O)/milan-ctrld: $(CTRLD_OBJS) $(FW_OBJS) $(LWSRP_OBJS)
 $(O)/talker_stats.o: src/talker.c
 $(O)/listener_stats.o: src/listener.c
 $(O)/playout_stats.o: src/playout.c
+# the talker's thread with the media telemetry, and that with the loops' counts too (media_tm.h)
+$(O)/talker_tm.o $(O)/talker_tm_stats.o: src/talker.c
 
 # on arm64, the sample decode must be vectorized in the object linked here
 $(O)/aaf.checked: $(O)/aaf.o scripts/check-decode-vector.sh
@@ -180,6 +182,9 @@ check-milan-roundtrip: all
 
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
+# The plain media threads, a release's own, though the diagnostics are on; the runs below with AVB_MEDIA_TELEMETRY=1
+# have the talker's build that measures itself (src/media_tm.h).
+check: export AVB_MEDIA_TELEMETRY = 0
 
 check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
 		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
@@ -224,8 +229,10 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
+	tests/run-netns-media-tm.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker-stop.sh $(O)
+	AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
 	tests/run-netns-talker-ring.sh $(O)
 	tests/run-netns-listener.sh $(O)
 	tests/run-netns-nvm.sh $(O)
@@ -237,6 +244,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
+	AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
 	tests/run-netns-loop.sh $(O)
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
@@ -249,6 +257,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 # a refusal stops make, so it hides no script that needs no host check
 # (tests/test_check_order.py)
 	tests/run-netns-talker.sh $(O)
+	AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker.sh $(O)
 	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-jack.sh $(O)/sk
@@ -368,6 +377,17 @@ check: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
 	$(O)/test_loop_prof
 
+# the media telemetry's windows and faults (media_tm.h), from the media thread's calls to the block
+MEDIA_TM_SRCS := src/media_tm.c src/media_clock.c src/shmblk.c src/media.c
+$(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h src/media_tm_roll.h \
+		src/media_clock.h src/media.h src/shmblk.h src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(MEDIA_TM_SRCS) -lpthread -lm -lrt
+check: check-media-tm
+.PHONY: check-media-tm
+check-media-tm: $(O)/test_media_tm
+	$(O)/test_media_tm
+
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline
 LOOP_SYSCALLS_SRCS := $(addprefix src/,aaf.c crf.c pace.c servo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c \
@@ -386,13 +406,23 @@ $(O)/test_loop_stats_%: tests/test_loop_syscalls.c tests/syscall_trap.h src/talk
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -DLOOP=$* -DLOOP_STATS=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< \
 		$(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_$*) $(LOOP_SYSCALLS_LIBS_$*) -lpthread -lm -lrt
+# the talker's with MEDIA_TM (talker_tm.c), without and with LOOP_STATS (talker_tm_stats.c): the media telemetry
+$(O)/test_loop_tm_1 $(O)/test_loop_tm_stats_1: tests/test_loop_syscalls.c tests/syscall_trap.h src/talker.c \
+		src/media_tm.c $(LOOP_SYSCALLS_SRCS) $(LOOP_SYSCALLS_SRCS_1) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -DLOOP=1 -DMEDIA_TM=1 $(if $(findstring stats,$@),-DLOOP_STATS=1) -ffunction-sections \
+		-fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) src/media_tm.c $(LOOP_SYSCALLS_SRCS_1) \
+		$(LOOP_SYSCALLS_LIBS_1) -lpthread -lm -lrt
 check: check-loop-syscalls
 .PHONY: check-loop-syscalls
-check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2 \
+		$(O)/test_loop_tm_1 $(O)/test_loop_tm_stats_1
 	$(O)/test_loop_syscalls_1
 	$(O)/test_loop_syscalls_2
 	$(O)/test_loop_stats_1
 	$(O)/test_loop_stats_2
+	$(O)/test_loop_tm_1
+	$(O)/test_loop_tm_stats_1
 
 # milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
 $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \

@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import counters  # noqa: E402
+import media_tm  # noqa: E402
 
 aecp, peer = counters.aecp, counters.peer
 
@@ -320,6 +321,15 @@ def grade_back(g, d: Dut, mr_before: set) -> None:
             f"{v.get('clock_source')} {v.get('clock_locked')}, mr {mr_before} -> {mr}")
 
 
+def grade_telemetry(g, a) -> None:
+    """The media clock's steps while it followed an input (src/media_tm.h), after milan-mediad has ended: this
+    test's talker keeps its rate, so they are far under a microsecond; each new clock is a generation."""
+    s = media_tm.block("/dev/shm" + a.media + "-tm")["stats"]["clock"]
+    g.check("the telemetry: the followed clock's steps, under 1 us on average, and a generation for each new clock",
+            s["samples"] > 100 and abs(s["sum"]) < 1000 * s["samples"] and s["generation"] > 5,
+            f"{s['samples']} steps, {s['sum']} ns together, {s['generation']} generations")
+
+
 def start(a, dut_mac: bytes):
     """milan-ctrld, a fake flexptpd, the controller and milan-mediad; the processes and the flexptpd."""
     eid = peer.mac_int(dut_mac[:3] + b"\xff\xfe" + dut_mac[3:])
@@ -379,7 +389,9 @@ def main() -> int:
         for x in (c, wire):
             x.stop = True
         ptp.close()
-        for name in (a.shm, a.media):
+        if os.environ.get("AVB_MEDIA_TELEMETRY") == "1":
+            grade_telemetry(g, a)
+        for name in (a.shm, a.media, a.media + "-tm"):
             try:
                 os.unlink("/dev/shm" + name)
             except OSError:
