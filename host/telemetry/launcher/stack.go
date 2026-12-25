@@ -121,7 +121,10 @@ func startChild(name string, cmd *exec.Cmd, data string) (*child, error) {
 		return nil, err
 	}
 	cmd.Stdout, cmd.Stderr = out, out
-	tieToParent(cmd)
+	if err := tieToParent(cmd); err != nil {
+		out.Close()
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
 	if err := cmd.Start(); err != nil {
 		out.Close()
 		return nil, fmt.Errorf("%s: %w", name, err)

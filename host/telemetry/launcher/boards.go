@@ -230,14 +230,14 @@ func (t *tracker) graced(c candidate, kind failure) bool {
 // unplugged, still booting, or with its USB gadget off.
 func (t *tracker) tellNone(none bool) {
 	if none && !t.toldNone {
-		t.logf("no adapter with the board's USB IDs %s:%s yet: is the board plugged in and booted?", usbVendor, usbProduct)
+		t.logf("no adapter with the board's USB IDs %s yet: is the board plugged in and booted?", boardUSB)
 	}
 	t.toldNone = none
 }
 
 func (t *tracker) drop(key, why string) {
 	b := t.boards[key]
-	b.relay.Close()
+	t.closeRelay(b)
 	delete(t.boards, key)
 	t.returning[key] = true
 	t.logf("board %s: %s", b.alias, why)
@@ -276,6 +276,12 @@ func (t *tracker) ports() map[string]int {
 // closeAll stops every relay.
 func (t *tracker) closeAll() {
 	for _, b := range t.boards {
-		b.relay.Close()
+		t.closeRelay(b)
 	}
+}
+
+// closeRelay stops b's relay and tells how its scrapes went.
+func (t *tracker) closeRelay(b *tracked) {
+	b.relay.Close()
+	t.logf("board %s: %d pages served, %d scrapes failed", b.alias, b.relay.pages.Load(), b.relay.failures.Load())
 }

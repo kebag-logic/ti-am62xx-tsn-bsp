@@ -179,7 +179,7 @@ func TestASecondLauncherStopsBeforeWritingAnything(t *testing.T) {
 	defer release()
 	targets := filepath.Join(data, "targets.json")
 	os.WriteFile(targets, []byte("the first launcher's\n"), 0o600)
-	err = run(context.Background(), t.TempDir(), data)
+	err = run(context.Background(), t.TempDir(), data, false)
 	if err == nil || !strings.Contains(err.Error(), "another milan-telemetry") {
 		t.Fatalf("run = %v", err)
 	}
@@ -212,7 +212,7 @@ func TestRunNeedsThePinnedInstallation(t *testing.T) {
 	r := newRelease(t, "1.0", "one")
 	k, from := kit(t, r)
 	data := t.TempDir()
-	if err := run(context.Background(), k, data); err == nil || !strings.Contains(err.Error(), "run setup first") {
+	if err := run(context.Background(), k, data, false); err == nil || !strings.Contains(err.Error(), "run setup first") {
 		t.Fatalf("run with nothing installed = %v", err)
 	}
 	if err := setup(context.Background(), k, data, from); err != nil {
@@ -220,7 +220,7 @@ func TestRunNeedsThePinnedInstallation(t *testing.T) {
 	}
 	// the same version, re-pinned: what is installed is no longer what is pinned
 	k, _ = kit(t, newRelease(t, "1.0", "two"))
-	if err := run(context.Background(), k, data); err == nil || !strings.Contains(err.Error(), "run setup first") {
+	if err := run(context.Background(), k, data, false); err == nil || !strings.Contains(err.Error(), "run setup first") {
 		t.Fatalf("run on a re-pinned kit = %v", err)
 	}
 }
@@ -260,5 +260,17 @@ func TestChildLogsAreTheUsersAlone(t *testing.T) {
 	file, _ := os.Stat(filepath.Join(data, "logs", "exit.log"))
 	if dir.Mode().Perm() != 0o700 || file.Mode().Perm() != 0o600 {
 		t.Fatalf("logs %v, log %v", dir.Mode().Perm(), file.Mode().Perm())
+	}
+}
+
+// A check that cannot tell stops the start as a wide listener does, and says
+// that it was the check: the program's own log would hold nothing.
+func TestAListenerCheckThatFailsStopsTheStart(t *testing.T) {
+	old := listenCheck
+	listenCheck = func(int) (bool, error) { return false, errors.New("no lsof here") }
+	t.Cleanup(func() { listenCheck = old })
+	children, err := startChildren([]namedCmd{helper("loopback")}, t.TempDir(), 500*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "cannot be checked: no lsof here") || children != nil {
+		t.Fatalf("startChildren = %v, %v", children, err)
 	}
 }

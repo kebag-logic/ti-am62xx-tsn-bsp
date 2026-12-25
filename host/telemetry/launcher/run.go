@@ -38,9 +38,9 @@ func makeDataFolder(data string) error {
 	return os.Chmod(data, 0o700)
 }
 
-func run(ctx context.Context, kit, data string) error {
-	if runtime.GOOS != "linux" {
-		return errors.New("the launcher runs on Linux only in this version: Windows and macOS come with their adapter search")
+func run(ctx context.Context, kit, data string, trial bool) (err error) {
+	if err := allowed(runtime.GOOS, trial); err != nil {
+		return err
 	}
 	if err := makeDataFolder(data); err != nil {
 		return err
@@ -50,6 +50,15 @@ func run(ctx context.Context, kit, data string) error {
 		return err
 	}
 	defer release()
+	list := listAdapters
+	if trial {
+		report, err := startReport(kit, data)
+		if err != nil {
+			return err
+		}
+		defer func() { report.finish(err) }()
+		list = report.listAdapters
+	}
 	if used, err := diskUsedPercent(data); err != nil {
 		return err
 	} else if used > maxDiskPercent {
@@ -67,6 +76,12 @@ func run(ctx context.Context, kit, data string) error {
 	if err != nil {
 		return err
 	}
+	if trial {
+		// one command for the tester, and a failed download is in the report
+		if err := setup(ctx, kit, data, ""); err != nil {
+			return err
+		}
+	}
 	for _, p := range pins {
 		if !installedIs(data, p) {
 			return fmt.Errorf("%s %s is not installed as versions.txt pins it: run setup first", p.Name, p.Version)
@@ -77,6 +92,7 @@ func run(ctx context.Context, kit, data string) error {
 		return err
 	}
 	t := newTracker(s, al, filepath.Join(data, "aliases.json"), filepath.Join(data, "targets.json"))
+	t.list = list
 	defer t.closeAll()
 	// Prometheus reads the targets file at start: it must exist, empty
 	if err := writeTargets(t.targetsPath, nil); err != nil {
@@ -139,6 +155,7 @@ var listenCheck = onlyLoopback
 func waitLoopback(c *child, wait time.Duration) error {
 	start := time.Now()
 	told := false
+	var checkErr error // why the last check could not tell
 	for time.Since(start) < wait {
 		select {
 		case <-c.done:
@@ -152,11 +169,15 @@ func waitLoopback(c *child, wait time.Duration) error {
 		if ok {
 			return nil
 		}
+		checkErr = err
 		if !told && time.Since(start) > listenPatient {
 			log.Printf("%s is still starting (on a first run Grafana prepares its database)", c.name)
 			told = true
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	if checkErr != nil {
+		return fmt.Errorf("where %s listens cannot be checked: %w", c.name, checkErr)
 	}
 	return fmt.Errorf("%s does not listen after %s: see logs/%s.log", c.name, wait, c.name)
 }
@@ -190,6 +211,9 @@ func serve(ctx context.Context, t *tracker, children []*child) error {
 			log.Print("stopping")
 			return nil
 		case c := <-exited:
+			if ctx.Err() != nil {
+				return nil // a terminal's Ctrl-C reaches the children too
+			}
 			return fmt.Errorf("%s exited (%v): see logs/%s.log", c.name, c.err, c.name)
 		case <-tick.C:
 			if err := stillLoopback(children); err != nil {
