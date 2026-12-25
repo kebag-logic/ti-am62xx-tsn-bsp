@@ -11,6 +11,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Kernel
 
 - With the link up, the kernel reads the Ethernet Cap PHY's INT pin every 250 ms ([the INT pin](docs/link-policy.md#the-int-pin)).
+- This holds with autonegotiation on or off ([a forced link](docs/link-policy.md#a-forced-link)).
 - It reads the PHY over MDIO only when the pin asks, or every 10 s.
 - A poll that does not confirm the link at the MAC's mode is followed by another. With the link down the PHY is read every second, as before.
 - An idle link takes an eighth of the MDIO reads, and a loss the pin signals is reported up to 750 ms sooner.
@@ -36,6 +37,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
 - `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
 - A failed read of the pin's line is never taken for a level: that poll reads the PHY, and a loss it finds counts as unsampled.
+- At an `ethtool -s` set-up the line is read before the set-up's writes, so a loss the pin signalled is counted as flagged.
 - usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
 - The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
