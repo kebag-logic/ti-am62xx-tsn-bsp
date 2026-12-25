@@ -11,7 +11,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 )
 
@@ -119,11 +118,8 @@ func plistDict(d *xml.Decoder, depth int) (any, error) {
 func eachElement(d *xml.Decoder, f func(xml.StartElement) error) error {
 	for {
 		t, err := d.Token()
-		if errors.Is(err, io.EOF) {
-			return io.ErrUnexpectedEOF
-		}
 		if err != nil {
-			return err
+			return err // a list cut short is a syntax error to the decoder
 		}
 		switch t := t.(type) {
 		case xml.StartElement:

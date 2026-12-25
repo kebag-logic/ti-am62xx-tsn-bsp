@@ -274,3 +274,23 @@ func TestAListenerCheckThatFailsStopsTheStart(t *testing.T) {
 		t.Fatalf("startChildren = %v, %v", children, err)
 	}
 }
+
+// Ctrl-C in a terminal reaches the children too. When their end is seen
+// first, the run was still stopped as asked: a trial's report must not say
+// that it failed. Twenty times, since select picks at random.
+func TestAChildEndedByTheStopIsNoFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 20; i++ {
+		c := &child{name: "grafana", done: make(chan struct{}), err: errors.New("interrupt")}
+		close(c.done)
+		tr := fakeTracker(t, newWorld())
+		tr.list = func() ([]adapter, error) {
+			time.Sleep(5 * time.Millisecond) // the first scan ends with both seen
+			return nil, nil
+		}
+		if err := serve(ctx, tr, []*child{c}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
