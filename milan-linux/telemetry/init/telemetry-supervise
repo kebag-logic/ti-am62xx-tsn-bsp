@@ -22,7 +22,9 @@
 # group removed, and the next run gets a new group.
 #
 # The exporter's user can write anything to that pipe. Nothing looks at it, a
-# read takes one byte, and there is one read a second at most.
+# read takes one byte, and more than 50 in a second end the run like a
+# silence: this loop is in a group with more weight than the exporter's, so a
+# flood of the pipe must not be work here.
 #
 # SIGTERM ends this loop and its child: a child that has not entered the
 # group yet is in no other hands. S98telemetry stop then removes the group.
@@ -42,10 +44,17 @@ FIRST_WAIT=2
 FIRST_RETRY=5
 LAST_WAIT=60
 HEALTHY_S=600
+BEATS_PER_S=50 # as many as wait after 4 minutes in which only this loop did not run
 
-# $! is the one child there is: the exporter for its whole run, from the fork
-# on, then the sleep between two runs.
-trap 'kill -9 "$!" 2> /dev/null; exit 0' TERM INT
+# $! is the one child there is, from its fork on: the exporter for its whole
+# run, then the sleep between two runs. ENDED is the last one that is gone:
+# its PID may be another task's by now.
+ENDED=
+stop() {
+	[ "$!" = "$ENDED" ] || kill -9 "$!" 2> /dev/null
+	exit 0
+}
+trap stop TERM INT
 trap '' HUP
 
 # NOW: the uptime in whole seconds, read without a fork: once a beat
@@ -62,6 +71,7 @@ say() {
 nap() { # <seconds>
 	$SLEEP "$1" &
 	wait "$!"
+	ENDED=$!
 }
 
 # DOUBLED: twice the wait, LAST_WAIT at most
@@ -83,39 +93,59 @@ launch() { # <exporter options...>
 	exporter=$!
 }
 
-# A beat within SILENCE_S, or in the last look after it. A machine that stood
-# still for longer than the limit wakes with the limit over and the exporter's
-# beat not written yet: the last look waits for it. With -d '' a read ends at
-# any one byte: without it bash reads on through zero bytes, uncounted.
-# shellcheck disable=SC3045 # the board's sh is bash; BusyBox ash has these options too
+# A beat within SILENCE_S, or in the last look after it: 0. The pipe's last
+# writer gone: 1. Silence: over 128. A machine that stood still for longer than
+# the limit wakes with the limit over and the exporter's beat not written yet:
+# the last look waits for it. With -d '' a read ends at any one byte: without
+# it bash reads on through zero bytes, uncounted.
+# shellcheck disable=SC3045 # the board's sh is bash
 beat() {
 	read -r -d '' -n 1 -t "$SILENCE_S" _ <&3 || read -r -d '' -n 1 -t "$LAST_LOOK_S" _ <&3
 }
 
-# Holds the loop to one read a second, whatever the exporter writes, and
-# throws away what a flood left in the pipe: it must not count as beats later.
-# In the foreground: $! stays the exporter.
-pace() {
-	$SLEEP 1
-	# shellcheck disable=SC3045 # -t 0 asks whether there is anything to read
-	! read -r -t 0 _ <&3 || dd bs=65536 count=1 <&3 > /dev/null 2>&1
+# LAST_BEAT, and whether the pipe is flooded
+count_beat() {
+	now
+	[ "$NOW" = "$LAST_BEAT" ] || beats=0
+	LAST_BEAT=$NOW
+	beats=$((beats + 1))
+	[ "$beats" -le "$BEATS_PER_S" ] || END=flooded
 }
 
-# Until the exporter ends (the pipe's last writer goes) or falls silent.
-# SILENT: the seconds since its last beat. Returns 1 when it was silent.
+# Until the run has to end. END: exited, silent or flooded; NOW: when
 follow_beats() {
 	exec 3< "$BEATS"
 	now
-	last_beat=$NOW
-	while beat; do
-		now
-		last_beat=$NOW
-		pace
+	LAST_BEAT=$NOW
+	beats=0
+	END=
+	while [ -z "$END" ]; do
+		beat
+		case $? in
+		0) count_beat ;;
+		1) END=exited ;;
+		*) END=silent ;;
+		esac
 	done
 	exec 3<&-
 	now
-	SILENT=$((NOW - last_beat))
-	[ "$SILENT" -lt $((SILENCE_S + LAST_LOOK_S)) ]
+}
+
+# The exporter gone or on its way, by its PID too: it may not have entered the
+# group yet, and would enter the next run's. WHY: for the log.
+end_run() {
+	kill -9 "$exporter" 2> /dev/null
+	case $END in
+	exited)
+		# its status, if it had one before the kill: one that only closed
+		# its pipe had none
+		wait "$exporter"
+		WHY="exited ($?)"
+		;;
+	silent) WHY="silent for $((NOW - LAST_BEAT)) s, killed" ;;
+	flooded) WHY="wrote over $BEATS_PER_S beats in a second, killed" ;;
+	esac
+	ENDED=$exporter
 }
 
 # A task that is slow to die holds the old group: soon tried again.
@@ -137,15 +167,8 @@ while :; do
 	now
 	started=$NOW
 	launch "$@" -n "$restarts"
-	if follow_beats; then
-		wait "$exporter"
-		why="exited ($?)"
-	else
-		# by its PID too: it may not have entered the group yet, and would
-		# enter the next run's
-		kill -9 "$exporter" 2> /dev/null
-		why="silent for $SILENT s, killed"
-	fi
+	follow_beats
+	end_run
 	ran=$((NOW - started))
 	if "$CGROUP" telemetry remove; then
 		group="its group removed"
@@ -153,7 +176,7 @@ while :; do
 		group="its group not removed yet"
 	fi
 	[ "$ran" -lt "$HEALTHY_S" ] || wait_s=$FIRST_WAIT
-	say "exporter $why after $ran s, $group; again in $wait_s s"
+	say "exporter $WHY after $ran s, $group; again in $wait_s s"
 	nap "$wait_s"
 	new_group
 	restarts=$((restarts + 1))

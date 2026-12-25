@@ -885,6 +885,7 @@ case "\$1 \$2" in
 	;;
 "telemetry remove")
 	echo remove >> "$T/sup.log"
+	[ ! -e "$T/remove-is-slow" ] || sleep 1
 	left=\$(cat "$T/remove-fails-n" 2>/dev/null)
 	if [ "\${left:-0}" -gt 0 ]; then
 		echo \$((left - 1)) > "$T/remove-fails-n"
@@ -922,11 +923,6 @@ cat > "$T/bin/fakesleep" <<EOF
 #!/bin/sh
 echo "sleep \$1" >> "$T/sup.log"
 EOF
-cat > "$T/bin/loggedsleep" <<EOF
-#!/bin/sh
-echo "sleep \$1" >> "$T/sup.log"
-exec sleep "\$1"
-EOF
 cat > "$T/bin/fakelogger" <<EOF
 #!/bin/sh
 echo "log \$*" >> "$T/sup.log"
@@ -941,7 +937,7 @@ echo "\$\$" > "$T/exporter-\$n.pid"
 [ -e "$T/run-\$n" ] || n=last
 . "$T/run-\$n"
 EOF
-chmod +x "$T/bin/sup-cgroup" "$T/bin/sup-ssd" "$T/bin/fakesleep" "$T/bin/loggedsleep" "$T/bin/fakelogger" "$T/fake-exporter"
+chmod +x "$T/bin/sup-cgroup" "$T/bin/sup-ssd" "$T/bin/fakesleep" "$T/bin/fakelogger" "$T/fake-exporter"
 
 # start_sup <silence s> <uptime file> <sleep>: a supervisor, in $sup, its
 # first group made as S98telemetry does; its last look takes 1 s, or LOOK_S
@@ -1053,53 +1049,70 @@ end_sup || bad "C5: SIGTERM did not end the supervisor"
 # with its group, and a new run in a new group
 printf 'echo; echo; echo\nexec sleep 30\n' > "$T/run-1"
 echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
-start_sup 2 /proc/uptime "$T/bin/fakesleep"
+start_sup 4 /proc/uptime "$T/bin/fakesleep"
 first=$(wait_file "$T/exporter-1.pid")
 second=$(wait_file "$T/exporter-2.pid")
 if [ -n "$second" ] && ! pid_alive "$first" &&
-   grep -q 'exporter silent for [3-5] s, killed after [3-9] s, its group removed; again in 2 s' "$T/sup.log" &&
+   grep -q 'exporter silent for [5-7] s, killed after [5-9] s, its group removed; again in 2 s' "$T/sup.log" &&
    before "$T/sup.log" '=make' '=run -b -p 9101 -n 1'; then
 	ok "C6: an exporter that falls silent is killed with its group, and runs again in a new one"
 else
 	bad "C6: exporters '$first' ($(pid_alive "$first" && echo alive || echo gone)) then '$second': $(sup_log)"
 fi
-# C7 goes on with C6's second run, which beats: twice the limit, untouched
-sleep 4
+# C7 goes on with C6's second run, which beats: well past the limit, untouched
+sleep 8
 if [ -n "$second" ] && pid_alive "$second" && [ "$(cat "$T/runs")" = 2 ]; then
 	ok "C7: an exporter that beats is left alone past the silence limit"
 else
 	bad "C7: exporter '$second' gone, $(cat "$T/runs") runs: $(sup_log)"
 fi
+mode=$(stat -c '%a %F' "$T/beats" 2>/dev/null)
+if [ "$mode" = "600 fifo" ]; then
+	ok "C7: the beats' pipe is the supervisor's user's alone"
+else
+	bad "C7: the beats' pipe is '$mode', not '600 fifo'"
+fi
 end_sup || bad "C7: SIGTERM did not end the supervisor"
 
-# C8: 10 MB with no line end, then silence. A read takes a few bytes of it, the
-# rest goes unread, and none of it counts as a beat once the flood is over.
-printf 'head -c 10000000 /dev/zero | tr "\\0" x\nexec sleep 30\n' > "$T/run-1"
-echo 'exec sleep 30' > "$T/run-last"
-start_sup 1 /proc/uptime "$T/bin/fakesleep"
-second=$(wait_file "$T/exporter-2.pid")
-if [ -n "$second" ] && [ ! -s "$T/sup.out" ] && grep -q 'exporter silent for [23] s' "$T/sup.log"; then
-	ok "C8: a flood with no line end is read away; the silence after it still counts"
-else
-	bad "C8: second exporter '$second', stderr '$(head -c 200 "$T/sup.out")'"
-fi
-end_sup || bad "C8: SIGTERM did not end the supervisor"
-
-# C8: a flood that never ends, of zero bytes or of line ends: one read a
-# second, so the supervisor spends no more CPU on it than on beats
-for flood in 'cat /dev/zero' 'yes ""'; do
-	echo "exec $flood" > "$T/run-last"
-	start_sup 30 /proc/uptime "$T/bin/loggedsleep"
-	first=$(wait_file "$T/exporter-1.pid")
-	sleep 4
-	reads=$(grep -c '^sleep 1$' "$T/sup.log")
-	if pid_alive "$first" && [ "$reads" -ge 2 ] && [ "$reads" -le 5 ]; then
-		ok "C8: an endless '$flood' is read once a second"
+# C8: whatever the exporter writes in a flood, line ends, zero bytes or text
+# without an end, the run ends within seconds, like a silent one
+for flood in 'yes ""' 'cat /dev/zero' 'yes x | tr -d "\n"'; do
+	printf 'exec 2> /dev/null\n%s\n' "$flood" > "$T/run-1"
+	echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+	start_sup 30 /proc/uptime "$T/bin/fakesleep"
+	second=$(wait_file "$T/exporter-2.pid")
+	if [ -n "$second" ] && [ ! -s "$T/sup.out" ] &&
+	   grep -q 'exporter wrote over 50 beats in a second, killed after [0-3] s, its group removed; again in 2 s' "$T/sup.log"; then
+		ok "C8: a flood by '$flood' ends the run"
 	else
-		bad "C8: an endless '$flood': $reads reads in 4 s: $(sup_log)"
+		bad "C8: a flood by '$flood': second exporter '$second', stderr '$(head -c 200 "$T/sup.out")': $(sup_log)"
 	fi
 	end_sup || bad "C8: SIGTERM did not end the supervisor"
 done
+# but the beats that wait after a time in which this loop did not run are none,
+# and each second is counted for itself: over 50 in all are none either
+printf 'i=0; while [ $i -lt 40 ]; do echo; i=$((i + 1)); done\nwhile :; do echo; sleep 0.2; done\n' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if pid_alive "$first" && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C8: 40 beats at once, and 5 a second after them, are no flood"
+else
+	bad "C8: 40 beats at once: exporter '$first' gone, $(cat "$T/runs") runs: $(sup_log)"
+fi
+end_sup || bad "C8: SIGTERM did not end the supervisor"
+# nor may an exporter leave the loop's sight by closing its pipe
+printf 'exec > /dev/null\nexec sleep 30\n' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && ! pid_alive "$first" && grep -q 'exporter exited (137) after [0-3] s' "$T/sup.log"; then
+	ok "C8: an exporter that closes its pipe is ended and runs again"
+else
+	bad "C8: an exporter that closed its pipe: '$first' then '$second': $(sup_log)"
+fi
+end_sup || bad "C8: SIGTERM did not end the supervisor"
 
 # C9: no group, no exporter: a make that fails is tried again after 5 s
 echo 'exit 1' > "$T/run-1"
@@ -1131,6 +1144,36 @@ if end_sup && [ "$(cat "$T/runs")" -le 2 ] && [ -n "$children" ] && ! pid_alive 
 else
 	bad "C10: the supervisor did not end, ran on, or left '$children': $(sup_log)"
 fi
+
+# C10: SIGTERM just after a run: that exporter's PID may be another task's by
+# now, so it gets no second signal. This bash, not the stubs it starts, notes
+# each signal it sends.
+cat > "$T/bin/noting-bash" <<EOF
+#!/bin/bash
+kill() {
+	[ "\$\$" != "\$NOTING" ] || echo "\$*" >> "$T/kills"
+	builtin kill "\$@"
+}
+export -f kill
+export NOTING=\$\$
+exec bash "\$@"
+EOF
+chmod +x "$T/bin/noting-bash"
+echo 'exit 1' > "$T/run-last"
+: > "$T/remove-is-slow"
+rm -f "$T/kills"
+plain_sh=$SUP_SH
+SUP_SH=$T/bin/noting-bash
+start_sup 30 "$T/uptime" sleep
+SUP_SH=$plain_sh
+first=$(wait_file "$T/exporter-1.pid")
+wait_file "$T/kills" > /dev/null
+if end_sup && [ -n "$first" ] && [ "$(cat "$T/kills")" = "-9 $first" ]; then
+	ok "C10: SIGTERM just after a run sends that exporter's PID no second signal"
+else
+	bad "C10: signals '$(tr '\n' ';' < "$T/kills")', not one to '$first': $(sup_log)"
+fi
+rm -f "$T/remove-is-slow"
 
 # C11: a beat that comes just after the limit, as from a machine that stood
 # still: seen in the last look, the exporter stays
@@ -1186,6 +1229,79 @@ if end_sup && [ -n "$late" ] && wait_gone "$late"; then
 else
 	bad "C14: child '$late' left behind: $(sup_log)"
 fi
+# the service started again at once: that child is not in the new group
+echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if [ -n "$first" ] && [ "$(cat "$T/sup.group")" = "$first" ] && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C14: a restart at that moment leaves one exporter, the new supervisor's"
+else
+	bad "C14: after the restart the group holds '$(tr '\n' ' ' < "$T/sup.group")', not '$first': $(sup_log)"
+fi
+end_sup || bad "C14: SIGTERM did not end the supervisor"
+
+# C14: SIGTERM while the supervisor waits in its open of the pipe, its child not
+# there yet, as on a busy CPU 0. The child must not stay behind, asleep in its
+# own open for good. A loop keeps their CPU busy, so a new child waits for its
+# first turn, and SIGSTOP reaches it before that. Tried until the state was
+# reached: the child stopped with its old output, and the supervisor asleep
+# with no pipe yet, which it is only in that open.
+held_child() { # sets child when the state is reached
+	child=
+	i=0
+	until [ -p "$T/beats" ] || [ "$i" -ge 500000 ]; do i=$((i + 1)); done
+	read -r own < "/proc/$sup/comm"
+	i=0
+	name=
+	# the mkfifo before it may still be there: the child has the shell's name
+	while [ "$name" != "$own" ] && [ "$i" -lt 100000 ]; do
+		child=
+		read -r child _ < "/proc/$sup/task/$sup/children"
+		name=
+		[ -z "$child" ] || read -r name < "/proc/$child/comm"
+		i=$((i + 1))
+	done 2>/dev/null
+	[ -n "$child" ] && kill -STOP "$child" 2>/dev/null || return 1
+	sleep 0.3
+	[ "$(readlink "/proc/$child/fd/1" 2>/dev/null)" = "$T/sup.out" ] && [ ! -e "/proc/$sup/fd/3" ] &&
+		[ "$(sed 's/.*) //' "/proc/$sup/stat" 2>/dev/null | cut -d' ' -f1)" = S ]
+}
+cpu=$(sed -n 's/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p' /proc/self/status)
+taskset -c "$cpu" sh -c 'while :; do :; done' &
+busy=$!
+plain_sh=$SUP_SH
+SUP_SH="taskset -c $cpu nice -n 10 $SUP_SH"
+tries=0
+reached=no
+while [ "$reached" = no ] && [ "$tries" -lt 40 ]; do
+	tries=$((tries + 1))
+	rm -f "$T/beats"
+	start_sup 30 /proc/uptime "$T/bin/fakesleep"
+	if held_child; then
+		reached=yes
+	else
+		[ -z "$child" ] || kill -CONT "$child" 2>/dev/null
+		end_sup
+	fi
+done
+if [ "$reached" = yes ]; then
+	kill -TERM "$sup"
+	sleep 0.2
+	kill -CONT "$child" 2>/dev/null
+	if wait_gone "$sup" && wait_gone "$child"; then
+		ok "C14: SIGTERM before the child opened the pipe leaves no process (try $tries)"
+	else
+		bad "C14: the child '$child' stayed after SIGTERM: $(sup_log)"
+		kill -KILL "$child" 2>/dev/null
+	fi
+	end_sup
+else
+	bad "C14: the supervisor was never seen waiting for its child in $tries tries"
+fi
+SUP_SH=$plain_sh
+kill -KILL "$busy"
+wait "$busy" 2>/dev/null
 
 # C15: the shipped times fit the exporter's beats
 beat_s=$(sed -n 's/^#define TM_BEAT_NS \([0-9]*\)000000000LL.*/\1/p' "$BSP/milan-linux/telemetry/tm_server.h")

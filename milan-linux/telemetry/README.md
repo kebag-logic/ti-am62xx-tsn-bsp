@@ -164,7 +164,9 @@ A crash loop costs one start a minute. A run of 10 minutes or more is healthy an
 
 ### An exporter that does not answer
 
-With `-b` the poll loop writes an empty line to its stdout every 5 s while it can serve, idle or not. A loop held inside a turn, or in a CPU pause, answers nobody and writes none.
+With `-b` the poll loop writes an empty line to its stdout every 5 s while its loop turns, idle or not. A loop held inside a turn, or in a CPU pause, answers nobody and writes none.
+
+A beat does not say that a socket is open: with usb0 down there is none, and the exporter goes on looking for it.
 
 A CPU pause is normally short. One of 30 s follows a turn that took over 0.6 s of CPU: the kernel searching the full group for memory, on the exporter's account.
 
@@ -181,7 +183,16 @@ The limit is on one turn and the pause after it. An exporter that is slow but se
 | the same, when the killed exporter takes 15 s to die | about 55 s |
 | after more silences in a row | up to 60 s more: the wait grows as in a crash loop |
 
-A group that does not go is tried again after 2, 5, 10 ... 60 s. The log says which it was: `silent for 37 s, killed after 912 s, its group removed`, or `its group not removed yet`.
+A group that does not go is tried again after 2, 5, 10 ... 60 s.
+
+The exporter's user can write anything to that pipe. More than 50 beats in a second end the run too, so a flood is no work for the supervisor. The normal rate is one in 5 s.
+
+| The log's reason | What happened |
+|---|---|
+| `exited (137) after 912 s` | it ended, here by SIGKILL, or closed its pipe |
+| `silent for 37 s, killed after 912 s` | no beat in the limit and the last look |
+| `wrote over 50 beats in a second, killed after 912 s` | a flood on the pipe |
+| `its group removed`, or `its group not removed yet` | the end of the same line: whether the group is gone |
 
 A new process in the old group would not do. The group's memory account can be what holds the exporter, and a process inherits it.
 
@@ -193,7 +204,7 @@ To change the times, edit `TM_BEAT_NS` in `tm_server.h`, and `SILENCE_S` and `LA
 
 The supervisor holds 0.4 MB of memory of its own, 0.6 MB with its share of the shell's pages. It lives in the group `system`, not in the exporter's.
 
-In QEMU, over 11 minutes with three forced deaths, it took 1.5 s of CPU time and its short helpers at most 4.4 s: together under 1 % of CPU 0.
+In QEMU, over 11 minutes with three forced deaths, it took 0.5 s of CPU time and its short helpers at most 1.8 s: together under 0.5 % of CPU 0.
 
 ### Out of memory
 
@@ -201,7 +212,7 @@ The exporter is the group's only task, so a group OOM ends the exporter and noth
 
 `oom_score_adj` 1000 makes the exporter the first choice of a system-wide OOM too.
 
-Host cases C5 to C15 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a silence, a flood, a group that cannot be made or removed, and a child that never entered its group. They do not fill the group's memory: that is part of the board run.
+Host cases C5 to C15 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a silence, a flood, a group that cannot be made or removed, and a stop or restart in the middle of a start. They do not fill the group's memory: that is part of the board run.
 
 ## Files
 

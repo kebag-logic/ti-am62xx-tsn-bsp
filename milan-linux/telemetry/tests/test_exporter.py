@@ -992,6 +992,19 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(select.select([late], [], [], 0)[0], [], "paused all along: nothing served")
             self.assertGreaterEqual(self.beats_within(d, 16.0), 1, "again after it")
 
+    def test_a_deadline_inside_a_cpu_pause_brings_no_beat(self):
+        """The pause is a long sleep, but a client taken before it can wake the loop inside it: its request, cut
+        short, has 2 s to arrive. The next beat is due by then; the loop still serves nobody, and must not beat."""
+        d = self.start("-b", "-C", "500")               # a 404 begins a pause of about 22 s
+        self.assertEqual(self.beats_within(d, 1.0), 1, "one at the start")
+        self.assertEqual(self.beats_within(d, 5.5), 1, "one 5 s later, idle")
+        time.sleep(3.0)                                 # the next is due about 1.5 s from here
+        with socket.create_connection(("127.0.0.1", d.port), timeout=5) as cut_short:
+            cut_short.sendall(b"GET /met")
+            time.sleep(0.3)                             # taken: its 2 s end inside the pause
+            self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+            self.assertEqual(self.beats_within(d, 10.0), 0, "none in the pause, whatever wakes the loop")
+
     def test_a_loop_held_in_a_turn_does_not_beat(self):
         """A turn that does not end answers nobody: its beats stop, and come again once it ends."""
         d = self.start("-b", "-D", "8000")              # a build of 8 s, all in one turn

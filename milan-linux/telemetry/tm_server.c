@@ -958,7 +958,7 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 		if (tm_budget_paused(&S.budget)) {
 			resume(now);
 		}
-		beat(now);              // after the pauses: a beat says that requests are served
+		beat(now);              // after the pauses: in one the loop serves nobody
 		look_reading(now);
 		expire(now, false);
 		handle(p, slot_of, gen_of, n, now);
