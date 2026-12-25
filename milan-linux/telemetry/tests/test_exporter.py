@@ -513,6 +513,13 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_gptp_offset_seconds"), -12e-9)
         self.assertEqual(sample(p, "milan_gptp_phc_steps_total"), 2)
 
+    def test_memory_events_cut_short(self):
+        """A group whose file ends early shows the events it has, and no zero for the others."""
+        p = self.variant_page(**{"sys__fs__cgroup__telemetry__memory.events": "low 0\nhigh 5\nma"})
+        self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="telemetry", event="high"), 5)
+        self.assertNotIn('board_cgroup_memory_events_total{group="telemetry",event="oom_kill"}', p)
+        self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="bulk", event="oom_kill"), 2)
+
     def test_media_readings(self):
         p = self.page()
         self.assertEqual(sample(p, "milan_listener_late_pdus_total", index="3"), 903)
@@ -552,7 +559,7 @@ class ExporterTest(unittest.TestCase):
     def test_switch_counters_by_port(self):
         p = self.switch_page("p0_rx_good_frames=1,p0_tx_good_frames=2,p0_tx_pri3=3,p0_tx_pri3_drop=4,"
                              "p0_rx_top_fifo_drop=5,rx_good_frames=6,tx_good_frames=7,rx_crc_errors=8,tx_pri3=9,"
-                             "tx_pri3_bcnt=10,tx_pri3_drop=11,ale_drop=12")
+                             "tx_pri3_bcnt=10,tx_pri3_drop=11,ale_drop=12,iet_rx_smd_err=13")
         self.assertEqual(sample(p, "board_eth_port_frames_total", port="host", direction="tx"), 2)
         self.assertEqual(sample(p, "board_eth_port_frames_total", port="wire", direction="rx"), 6)
         self.assertEqual(sample(p, "board_eth_port_priority_frames_total", port="host", priority="3"), 3)
@@ -561,6 +568,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "board_eth_port_priority_drops_total", port="wire", priority="3"), 11)
         self.assertEqual(sample(p, "board_eth_port_losses_total", port="wire", reason="rx_crc_errors"), 8)
         self.assertEqual(sample(p, "board_eth_port_losses_total", port="host", reason="rx_top_fifo_drop"), 5)
+        self.assertEqual(sample(p, "board_eth_port_losses_total", port="wire", reason="iet_rx_smd_err"), 13)
         self.assertNotIn('priority="2"', re.sub(r"^milan_.*$", "", p, flags=re.M))   # the driver has no such counter
         self.assertNotIn("ale_drop", p)                 # another host's traffic, left out on purpose: no loss
 

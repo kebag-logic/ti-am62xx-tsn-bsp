@@ -133,6 +133,7 @@ static const char *const loss_reasons[] = {
 	"rx_crc_errors",     "rx_align_code_errors", "rx_oversized_frames", "rx_undersized_frames",
 	"rx_jabber_frames",  "rx_fragments",         "rx_bottom_fifo_drop", "rx_top_fifo_drop",
 	"ale_overrun_drop",  "tx_mem_protect_err",   "tx_carrier_sense_errors",
+	"iet_rx_smd_err",    "iet_rx_assembly_err",   // a damaged start of a frame, a preempted frame not put together
 };
 
 static void port_losses(struct tm_body *b)

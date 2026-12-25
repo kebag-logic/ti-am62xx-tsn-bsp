@@ -228,7 +228,7 @@ static bool scripted_counter(const char *text, unsigned k, char name[ETH_GSTRING
 		text = text != NULL ? text + 1 : NULL;
 	}
 	memset(name, 0, ETH_GSTRING_LEN);
-	return text != NULL && sscanf(text, "%31[a-z0-9_]=%llu", name, value) == 2;
+	return text != NULL && sscanf(text, "%31[A-Za-z0-9_]=%llu", name, value) == 2;
 }
 
 static uint32_t scripted_count(const char *text)

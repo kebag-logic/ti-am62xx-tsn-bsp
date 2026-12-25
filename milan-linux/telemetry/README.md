@@ -73,6 +73,8 @@ Read the counters along its path, on both boards, over the same time:
 
 The switch leaves out other hosts' traffic on purpose. Those frames are not on the page: they are no loss.
 
+The wire port's `rx_top_fifo_drop` and the host port's priority drops are the same frames, seen from both sides: do not add them up.
+
 The switch's counters hold 32 bits. Prometheus reads their wrap as a counter reset, which costs one interval of a rate.
 
 ## The answers
