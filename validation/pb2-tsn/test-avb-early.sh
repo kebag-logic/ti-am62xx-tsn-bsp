@@ -8,7 +8,6 @@ s05; s07; sh "$t/hook"; s95
 cat > "$t/expected" <<'TRACE'
 avb-shaper.sh queues
 avb-shaper.sh attach
-avb-phy.sh check
 ip link set eth0 allmulticast on
 avb-link.sh train
 avb-prio.sh start
@@ -16,6 +15,7 @@ avb-link.sh check
 S41ptp0prio start
 S51cgroups start
 avb-cgroup.sh daemons
+avb-phy.sh check
 avb-irq.sh napi
 avb-shaper.sh verify
 avb-link.sh check
@@ -30,15 +30,15 @@ avb-shaper.sh admitted
 avb-irq.sh napi-verify
 TRACE
 sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -
-for failure in 'avb-shaper.sh queues' 'avb-prio.sh start' 'avb-shaper.sh attach' 'avb-phy.sh check' 'avb-link.sh train' 'avb-link.sh check'; do
+for failure in 'avb-shaper.sh queues' 'avb-prio.sh start' 'avb-shaper.sh attach' 'avb-link.sh train' 'avb-link.sh check'; do
 	reset_boot; export FAIL_CALL="$failure"
 	reject s05; s07; reject sh "$t/hook"; reject s95
 	no_stack; grep -qx 'ip link set eth0 down' "$TRACE"
 done
-# an open that fails still asks which PHY it is: the refusal says why it failed
+# an open that fails asks which PHY it is: that may say why it failed
 reset_boot; export FAIL_CALL='avb-shaper.sh attach'
 reject s05; grep -qx 'avb-phy.sh check' "$TRACE"
-for failure in 'avb-shaper.sh verify' 'avb-link.sh check' 'avb-irq.sh napi' 'S51cgroups start' 'S41ptp0prio start' 'avb-shaper.sh admit'; do
+for failure in 'avb-phy.sh check' 'avb-shaper.sh verify' 'avb-link.sh check' 'avb-irq.sh napi' 'S51cgroups start' 'S41ptp0prio start' 'avb-shaper.sh admit'; do
 	reset_boot; s05; export FAIL_CALL="$failure"
 	reject s07; reject sh "$t/hook"; reject s95; no_stack
 done
@@ -98,28 +98,23 @@ for failure in 'avb-gptp.sh start' 'milan-bridge.sh start'; do
 done
 echo "PASS early/late admission, failed ifup, service unwind and management port"
 
-# The PHY's identity: the port is admitted on a match for its present open.
+# The PHY is checked at each admission, as it is then.
 mac_held() { [ "$(cat "$TRACE.gate")" = held ] && ! grep -q '^avb-shaper.sh admit\( [0-9]*\)\?$' "$TRACE"; }
-for late in none 0x001cc916; do # no chip ID at S05; before S07 still none, or another PHY's
-	reset_boot; rm "$CHIP"
-	s05; [ "$(cat "$t/run/avb.boot")" = prepared ]
-	[ "$late" = none ] || echo "$late" > "$CHIP"
-	reject s07; reject sh "$t/hook"; reject s95
-	no_stack; mac_held; grep -qx 'ip link set eth0 down' "$TRACE"
-done
-reset_boot; rm "$CHIP"; s05; echo 0x2000a231 > "$CHIP"; s07; sh "$t/hook"; s95
-[ "$(cat "$TRACE.gate")" = armed ]
+reset_boot; s05; echo 0x001cc916 > "$CHIP"
+reject s07; reject sh "$t/hook"; reject s95
+no_stack; mac_held; grep -qx 'ip link set eth0 down' "$TRACE"
+reset_boot; s05; s07; sh "$t/hook"; s95
 reopen() { # the port closed and opened again, as open $1
 	echo "$1" > "$t/sys/class/net/eth0/avb_open_id"; echo held > "$TRACE.gate"; : > "$TRACE"
 	AVB_OPEN_ID=$1 "$t/etc/init.d/S95avb" resume-port
 }
 reopen 2
-grep -qx 'avb-phy.sh check' "$TRACE"; grep -qx 'avb-shaper.sh admit 2' "$TRACE"
+grep -qx 'avb-shaper.sh admit 2' "$TRACE"
 echo 0x001cc916 > "$CHIP"
 reject reopen 3
 mac_held; grep -qx 'ip link set eth0 down' "$TRACE"
 echo 1 > "$t/sys/class/net/eth0/avb_open_id"
-echo "PASS no admission without a matching PHY, late, never or at a reopen"
+echo "PASS no admission without a matching PHY, at boot or at a reopen"
 
 # The SK at boot, 12-14: no PHY attached when S05 checks it, and no link.
 # PENDING is no failure: the port is admitted, the stack starts, and the

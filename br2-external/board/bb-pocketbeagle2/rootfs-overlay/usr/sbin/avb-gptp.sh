@@ -46,35 +46,27 @@ warn() {
 	logger -t avb-gptp -p daemon.warning "$*" 2>/dev/null || true
 }
 
-# Writes CONF to a new file, the PHY's two latency commands in place of its
-# "#@phy-latency" line. A configuration without that line is an owner's: its
-# commands stay as they are. Prints what the owner should know of the latency.
-# An incomplete latency file is refused: flexptpd would start without one.
+# CONF in a new file, the PHY's latency file read in after its "#@phy-latency"
+# line. Without that line CONF is an owner's, taken as it is. The new file is
+# then checked: one made for the PHY has to hold both latencies, or flexptpd
+# would start without; any latency that is not the measured one is logged.
 configure() { # NEW_FILE
-	read -r answer phy _ 2>/dev/null < "$RUN/phy" && [ "$answer" = match ] ||
-		die "no matching PHY for the open port (avb-phy.sh status): gPTP not started"
+	phy=$(/usr/sbin/avb-phy.sh id) || die "no matching PHY on $IF (avb-phy.sh status): gPTP not started"
 	latency=$PHY_CONFS/$phy.conf
-	[ -r "$latency" ] || latency=/dev/null
-	: > "$1" || die "$1 not written"
-	awk -v new="$1" -v phy="$phy" '
-		FILENAME == ARGV[1] {
-			if (/^measured (yes|no)$/) measured = $2
-			if (/^ptp latency [0-9]+ [0-9]+$/) gigabit = $0
-			if (/^ptp latency [0-9]+ [0-9]+ 100$/) fast = $0
-			next
-		}
-		$0 == "#@phy-latency" {
-			if (!measured || !gigabit || !fast) exit 1
-			managed = 1
-			$0 = gigabit "\n" fast
-		}
-		/^[ \t]*ptp[ \t]+latency[ \t]/ { any = 1 }
-		{ print >> new }
+	sed "/^#@phy-latency\$/r $latency" "$CONF" > "$1" || die "$1 not written"
+	note=$(awk -v phy="$phy" '
+		FILENAME == ARGV[1] { if ($0 == "#@phy-latency") managed = 1; next }
+		/^#@measured (yes|no)$/ { measured = $2 }
+		/^[ \t]*ptp[ \t]+latency[ \t]/ { latencies++ }
+		/^ptp latency [0-9]+ [0-9]+$/ { gigabit = 1 }
+		/^ptp latency [0-9]+ [0-9]+ 100$/ { fast = 1 }
 		END {
-			if (!any) print ARGV[2] " sets no PHY latency: expect a time offset"
-			else if (!managed) print "the latency is the one " ARGV[2] " sets, not that of PHY " phy
+			if (managed && !(measured && gigabit && fast)) exit 1
+			if (!latencies) print ARGV[1] " sets no PHY latency: expect a time offset"
+			else if (!managed || latencies > 2) print ARGV[1] " sets a latency of its own, not that of PHY " phy
 			else if (measured == "no") print "the latency of PHY " phy " is not measured: expect a time offset"
-		}' "$latency" "$CONF" || die "$PHY_CONFS/$phy.conf needs a measured line and a latency for each speed: gPTP not started"
+		}' "$CONF" "$1") || die "$latency needs a measured line and a latency for each speed: gPTP not started"
+	[ -z "$note" ] || warn "$note"
 }
 
 start() {
@@ -96,10 +88,10 @@ start() {
 	fresh=
 	[ -e "$SHM" ] || fresh=1
 
-	# renamed once complete: CONF may be the old file itself, or a link to it
-	new=$RUN/flexptpd.conf.new
-	note=$(configure "$new") || exit 1
-	[ -z "$note" ] || warn "$note"
+	# renamed once complete: CONF may be a link to the old file
+	new=$(mktemp "$RUN/flexptpd.XXXXXX") || return 1
+	trap 'rm -f "$new"' EXIT
+	configure "$new"
 	if ! "${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled; then
 		# The protocol configuration applied, silence its optional log channels.
 		for channel in def corr ts info locked bmca logid; do

@@ -23,9 +23,9 @@ avb-irq.sh pin
 avb-shaper.sh admitted
 avb-shaper.sh queues
 avb-shaper.sh attach
-avb-phy.sh check
 ip link set eth0 allmulticast on
 avb-prio.sh start
+avb-phy.sh check
 avb-irq.sh napi
 avb-shaper.sh verify
 avb-link.sh check

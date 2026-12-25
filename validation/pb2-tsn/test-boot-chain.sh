@@ -115,7 +115,8 @@ printf '#!/bin/sh\necho "avb-gptp.sh $*" >> "%s/log"\n[ "$1" != start ] || echo 
 printf '#!/bin/sh\necho "milan-bridge.sh $*" >> "%s/log"\n[ "$1" != start ] || printf "milan-ctrld\\nmilan-mediad\\n" >> "%s/running"\n' \
 	"$T" "$T" > "$T/sbin/milan-bridge.sh"
 # the real avb-phy.sh, on what the kernel shows of the PHY: the device tree's ID and the chip's
-printf '#!/bin/sh\nAVB_SYSFS=%s/sysfs AVB_KMSG=/dev/null exec sh %s "$@"\n' "$T" "$OVL/usr/sbin/avb-phy.sh" > "$T/sbin/avb-phy.sh"
+printf '#!/bin/sh\nAVB_SYSFS=%s/sysfs AVB_KMSG=%s/phylog AVB_SYSLOG=%s/phylog exec sh %s "$@"\n' \
+	"$T" "$T" "$T" "$OVL/usr/sbin/avb-phy.sh" > "$T/sbin/avb-phy.sh"
 CHIP=$T/sysfs/class/net/eth0/phydev/phy_id
 mkdir -p "${CHIP%/*}/of_node"
 printf 'ethernet-phy-id2000.a231\0' > "${CHIP%/*}/of_node/compatible"
@@ -213,7 +214,7 @@ deadline_over() { # S04watchdog's background deadline: never started, or ended
 boot() {
 	: > "$T/log"
 	: > "$T/running"
-	rm -f "$T/run/avb.boot" "$T/run/bootgood" "$T/run/bootgood.why" "$T/run/bootdeadline.pid" "$T/run/avb/relay" "$T/run/avb/phy" \
+	rm -f "$T/run/avb.boot" "$T/run/bootgood" "$T/run/bootgood.why" "$T/run/bootdeadline.pid" "$T/run/avb/relay" "$T/phylog" \
 		"$T/run/failed-boot.done"
 	echo "1.00 rcS: ./S95avb exited 1 (the test)" > "$T/run/rcS.failures"
 	. "$T/uboot.env"
@@ -248,7 +249,8 @@ boot() {
 fresh() { # <A left> <B left>
 	printf 'BOOT_ORDER="A B"\nBOOT_A_LEFT=%s\nBOOT_B_LEFT=%s\n' "$1" "$2" > "$T/uboot.env"
 }
-failed_boot() { # <what failed>: this boot of A failed closed and was rebooted
+failed_boot() { # <what failed>: this boot of A failed closed and was rebooted; S04watchdog names no PHY but a refused one
+	case "$1" in *setting*) ;; *) ! grep -q "DP83867\|setting" "$T/wd.out" || return 1 ;; esac
 	[ "$slot" = A ] && [ "$s95" = 1 ] && [ "$gptp" = 0 ] && [ "$verdict" = unhealthy ] && [ "$marks" = 0 ] &&
 		[ "$sleeps" = "$DEADLINE_S" ] && [ "$reboots" = 1 ] && echo "$said" | grep -q "$1" &&
 		echo "$said" | grep -q "slot A not healthy $DEADLINE_S s into the boot (unhealthy: .*): rebooting, slot B has"

@@ -39,7 +39,7 @@ stack_kept() {
 		exit 1
 	fi
 }
-steps='avb-irq.sh pin|avb-shaper.sh resume-phy|avb-irq.sh napi|avb-shaper.sh verify|avb-link.sh check|avb-shaper.sh admit'
+steps='avb-irq.sh pin|avb-shaper.sh resume-phy|avb-phy.sh check|avb-irq.sh napi|avb-shaper.sh verify|avb-link.sh check|avb-shaper.sh admit'
 n=0
 IFS='|'
 for at in $steps; do

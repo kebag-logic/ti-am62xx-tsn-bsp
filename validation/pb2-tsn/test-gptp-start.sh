@@ -14,7 +14,7 @@
 #   - the commands in the file flexptpd is given: for the DP83867 those of
 #     releases 4.0.x, for the RTL8211F its own latency and a warning, for an
 #     owner's file its own commands and a warning, the file unchanged;
-#   - no start on a PHY that is no match, or with an incomplete latency file.
+#   - no start without a matching PHY, or with an incomplete latency file.
 #
 # usage: test-gptp-start.sh [path to avb-gptp.sh [path to /etc/avb]]
 # Exit 0 = pass, 1 = fail.
@@ -32,15 +32,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 mkdir -p "$T/bin" "$T/run"
-sed -e "s|/usr/sbin/avb-cgroup.sh|$T/bin/avb-cgroup.sh|" -e "s|/usr/sbin/flexptpd|$T/bin/flexptpd|" "$GPTP" > "$T/avb-gptp.sh"
+sed -e "s|/usr/sbin/avb-cgroup.sh|$T/bin/avb-cgroup.sh|" -e "s|/usr/sbin/flexptpd|$T/bin/flexptpd|" \
+	-e "s|/usr/sbin/avb-phy.sh|$T/bin/avb-phy.sh|" "$GPTP" > "$T/avb-gptp.sh"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/avb-cgroup.sh"
 : > "$T/flexptpd.conf"
 # the optional logs on (FAKE_DIAG=on) or silenced
 printf '#!/bin/sh\n[ "$FAKE_DIAG" = on ]\n' > "$T/bin/avb-diag"
 printf '#!/bin/sh\necho "$*" >> "%s/syslog"\n' "$T" > "$T/bin/logger"
 CONF=$T/flexptpd.conf PHYS=$ETC/phy DIAG=off
-checked() { printf '%s 1\nthe line\n' "$1" > "$T/run/phy"; } # what avb-phy.sh check keeps
-checked "match 2000a231"
+# avb-phy.sh id: the matching PHY, FAKE_PHY, or none
+printf '#!/bin/sh\n[ "$1" = id ] && [ -n "$FAKE_PHY" ] && echo "$FAKE_PHY"\n' > "$T/bin/avb-phy.sh"
+PHY=2000a231
 
 # start-stop-daemon -S -b -m -p <pidfile> -x /bin/sh -- -c <command>: the
 # command in the background, its pid written; -K -q -p <pidfile>
@@ -79,7 +81,7 @@ ok()  { echo "PASS $*"; }
 bad() { echo "FAIL $*"; sed 's/^/    /' "$T/out"; rc=1; }
 gptp() { # <start|stop> <flexptpd mode>
 	env PATH="$T/bin:$PATH" FAKE_PTP="$2" FAKE_SHM="$T/shm" FAKE_GIVEN="$T/given" FAKE_DIAG="$DIAG" AVB_ENV=/dev/null AVB_INTERFACE=lo \
-		AVB_GPTP_PHY_DIR="$PHYS" AVB_DIAG_BIN="$T/bin/avb-diag" \
+		FAKE_PHY="$PHY" AVB_GPTP_PHY_DIR="$PHYS" AVB_DIAG_BIN="$T/bin/avb-diag" \
 		AVB_GPTP_CONF="$CONF" AVB_GPTP_LOG="$T/log" AVB_RUN_DIR="$T/run" AVB_GPTP_SHM="$T/shm" \
 		sh "$T/avb-gptp.sh" "$1" > "$T/out" 2>&1
 }
@@ -106,9 +108,8 @@ for b in fresh old; do
 	else bad "flexptpd exiting at once, $b block: exit $r"; fi
 done
 
-start_with() { # <configuration> <what avb-phy.sh kept> <diagnostics: on|off>
-	CONF=$1 DIAG=$3
-	checked "$2"
+start_with() { # <configuration> <the matching PHY, or none> <diagnostics: on|off>
+	CONF=$1 PHY=$2 DIAG=$3
 	rm -f "$T/shm" "$T/given"; : > "$T/syslog"
 	gptp start ok; started=$?
 	cp "$T/out" "$T/said"; gptp stop ok; cp "$T/said" "$T/out"
@@ -140,10 +141,10 @@ given() { # <what> <file with the commands wanted> <the warning wanted, or empty
 # an owner's file: the commands of 4.0.x with its own latency, no end of line
 { DIAG=on; expected 300 310; printf '# the last line'; } > "$T/owner.saved"
 for diag in on off; do
-	start_with "$ETC/flexptpd.conf" "match 2000a231" "$diag"
+	start_with "$ETC/flexptpd.conf" 2000a231 "$diag"
 	expected 209 426 > "$T/want"
 	given "DP83867, diagnostics $diag: the commands of releases 4.0.x" "$T/want" ""
-	start_with "$ETC/flexptpd.conf" "match 001cc916" "$diag"
+	start_with "$ETC/flexptpd.conf" 001cc916 "$diag"
 	expected 0 0 > "$T/want"
 	given "RTL8211F, diagnostics $diag: its own latency" "$T/want" "the latency of PHY 001cc916 is not measured: expect a time offset"
 	for owner in owner.conf linked.conf; do
@@ -151,40 +152,41 @@ for diag in on off; do
 		ln -sf "$T/owner.conf" "$T/linked.conf"
 		# the generated file's own path leads to the owner's
 		ln -sf "$T/owner.conf" "$T/run/flexptpd.conf"
-		start_with "$T/$owner" "match 001cc916" "$diag"
+		start_with "$T/$owner" 001cc916 "$diag"
 		expected 300 310 > "$T/want"
-		given "$owner, diagnostics $diag: its own commands" "$T/want" "the latency is the one $T/$owner sets, not that of PHY 001cc916"
+		given "$owner, diagnostics $diag: its own commands" "$T/want" "$T/$owner sets a latency of its own, not that of PHY 001cc916"
 		cmp -s "$T/owner.saved" "$T/owner.conf" || bad "$owner, diagnostics $diag: the owner's file changed"
 	done
 done
 # the marker line with a space or a Windows line end after it: a comment to flexptpd
 for wrong in 's/^#@phy-latency$/& /' 's/$/\r/'; do
 	sed "$wrong" "$ETC/flexptpd.conf" > "$T/owner.conf"
-	start_with "$T/owner.conf" "match 2000a231" on
+	start_with "$T/owner.conf" 2000a231 on
 	want="-t avb-gptp -p daemon.warning $T/owner.conf sets no PHY latency: expect a time offset"
 	if [ "$(cat "$T/syslog")" = "$want" ]; then ok "no latency in the end ($wrong): said"
 	else bad "no latency in the end ($wrong): logged '$(cat "$T/syslog")'"; fi
 done
-cp "$T/owner.saved" "$T/run/flexptpd.conf"
-start_with "$T/run/flexptpd.conf" "match 2000a231" on
-DIAG=on; expected 300 310 > "$T/want"
-given "a configuration at the generated file's path" "$T/want" "the latency is the one $T/run/flexptpd.conf sets, not that of PHY 2000a231"
+# the marker kept, and latencies of the owner's own after it
+{ cat "$ETC/flexptpd.conf"; echo 'ptp latency 0 0'; } > "$T/owner.conf"
+start_with "$T/owner.conf" 2000a231 on
+{ DIAG=on; expected 209 426; echo 'ptp latency 0 0'; } > "$T/want"
+given "the PHY's latency, then an owner's" "$T/want" "$T/owner.conf sets a latency of its own, not that of PHY 2000a231"
 
 refused() { # <what> <message>
 	if [ "$started" -ne 0 ] && [ ! -e "$T/given" ] && grep -qF "$2" "$T/out"; then ok "$1: no start"; else bad "$1: exit $started"; fi
 }
-for kept in "refused 2000a231" "pending 2000a231" ""; do
-	start_with "$ETC/flexptpd.conf" "$kept" on
-	refused "avb-phy.sh check kept '$kept'" "no matching PHY"
-done
-start_with "$ETC/flexptpd.conf" "match 001cc878" on
+start_with "$ETC/flexptpd.conf" "" on
+refused "no matching PHY" "no matching PHY on lo"
+start_with "$ETC/flexptpd.conf" 001cc878 on
 refused "no latency file for the PHY" "001cc878.conf needs a measured line and a latency for each speed"
 PHYS=$T/phy
 mkdir "$PHYS"
-for rows in 'ptp latency 209 209;ptp latency 426 426 100' 'measured yes;ptp latency 426 426 100' \
-	'measured yes;ptp latency 209 209' ''; do
+for rows in 'ptp latency 209 209;ptp latency 426 426 100' '#@measured yes;ptp latency 426 426 100' \
+	'#@measured yes;ptp latency 209 209' ''; do
 	echo "$rows" | tr ';' '\n' > "$PHYS/2000a231.conf"
-	start_with "$ETC/flexptpd.conf" "match 2000a231" on
+	start_with "$ETC/flexptpd.conf" 2000a231 on
 	refused "a latency file with only '$rows'" "2000a231.conf needs a measured line"
 done
+set -- "$T/run"/flexptpd.??????
+[ ! -e "$1" ] || bad "an unfinished file left in the run directory: $*"
 exit "$rc"

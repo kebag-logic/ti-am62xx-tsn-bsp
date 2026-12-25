@@ -163,31 +163,18 @@ reopen_closed() {
 	attach_port
 }
 
-# The PHY is checked after the open: the kernel may read the chip's ID only
-# then. A refusal says why an open failed. PENDING goes on, the MAC held:
-# admit_port asks again.
+# An open that fails is asked for its PHY too: that may say why it failed.
 attach_port() {
-	/usr/sbin/avb-shaper.sh attach
-	attached=$?
-	/usr/sbin/avb-phy.sh check
-	case $? in 0|3) ;; *) return 1 ;; esac
-	[ "$attached" = 0 ] || return 1
+	/usr/sbin/avb-shaper.sh attach || { /usr/sbin/avb-phy.sh check; return 1; }
 	if [ "$AVB_ALLMULTI" = yes ]; then
 		ip link set "$AVB_INTERFACE" allmulticast on || return 1
 	fi
 }
 
-# Only a PHY that matches the device tree is admitted: as checked for this
-# open, or now, after a reopen or a PENDING.
-phy_matches() { # OPEN_ID
-	read -r answer _ checked 2>/dev/null < "${AVB_RUN_DIR:-/run/avb}/phy" && [ "$answer $checked" = "match $1" ] ||
-		/usr/sbin/avb-phy.sh check
-}
-
 admit_port() {
 	IFS= read -r open_id < "/sys/class/net/$AVB_INTERFACE/avb_open_id" || return 1
 	[ -z "${AVB_OPEN_ID:-}" ] || [ "$AVB_OPEN_ID" = "$open_id" ] || return 1
-	phy_matches "$open_id" || return 1
+	/usr/sbin/avb-phy.sh check || return 1
 	# ndo_open has published the final queue IDs but the MAC is disabled.
 	# napi places and reads back each CPU and scheduler. The driver
 	# rechecks ALE allocation and applies CBS at the speed phylink finds.
