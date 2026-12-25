@@ -172,6 +172,7 @@ static void setup(unsigned n, const unsigned *runs)
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 		st.in[i].rep.milan.valid = MILAN_SI_VALID;
 	}
+	prepare_maps(&ls.cfg, &st, n);
 	dpb.n_sinks = n + 1;            // the CRF input after the AAF inputs
 	now_ns = T0;
 	wrun = false;
@@ -1378,13 +1379,13 @@ static void test_routes(void)
 	m->rows[1] = (struct milan_dp_mapping){0, 1, 32, 0};
 	m->rows[2] = (struct milan_dp_mapping){0, 2, 33, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].n_routes,
-		 st.in[0].n_routes ? st.in[0].routes[0].channel : 99u, st.in[0].n_routes ? st.in[0].routes[0].out : 99u,
-		 st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].out_map.n_routes,
+		 st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].channel : 99u, st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].out : 99u,
+		 st.in[0].jack_map.n_routes);
 	check("routes: one 8-channel input, row {0,0,31,0}: into USB channel 32 of the gadget's 32; the PocketBeagle 2 "
 	      "model's clusters 32, 33 (the loopback's, no loopback running) into nothing, the jack not either",
-	      st.in[0].n_routes == 1u && st.in[0].routes[0].channel == 0u && st.in[0].routes[0].out == 31u &&
-		      st.in[0].n_jack == 0u,
+	      st.in[0].out_map.n_routes == 1u && st.in[0].out_map.routes[0].channel == 0u && st.in[0].out_map.routes[0].out == 31u &&
+		      st.in[0].jack_map.n_routes == 0u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 5};
@@ -1392,22 +1393,22 @@ static void test_routes(void)
 		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)(32u + k), 0};
 	}
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].n_routes, st.in[0].n_jack,
-		 st.in[0].jack_routes[0].channel, st.in[0].jack_routes[0].out, st.in[0].jack_routes[1].channel,
-		 st.in[0].jack_routes[1].out);
+	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes,
+		 st.in[0].jack_map.routes[0].channel, st.in[0].jack_map.routes[0].out, st.in[0].jack_map.routes[1].channel,
+		 st.in[0].jack_map.routes[1].out);
 	check("routes: the SK model, rows onto clusters 32 to 36: 32, 33 into the jack's two channels; 34, 35 (the "
 	      "loopback's) and 36 (past the port) into nothing",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 2u && st.in[0].jack_routes[0].channel == 0u &&
-		      st.in[0].jack_routes[0].out == 0u && st.in[0].jack_routes[1].channel == 1u &&
-		      st.in[0].jack_routes[1].out == 1u,
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 2u && st.in[0].jack_map.routes[0].channel == 0u &&
+		      st.in[0].jack_map.routes[0].out == 0u && st.in[0].jack_map.routes[1].channel == 1u &&
+		      st.in[0].jack_map.routes[1].out == 1u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 0, .usb_first = 0, .usb_run = 0, .count = 1};
 	m->rows[0] = (struct milan_dp_mapping){0, 0, 0, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].n_routes, st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes);
 	check("routes: a port of no clusters (its map not published): a row plays nowhere, not into the jack",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 0u, d);
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 0u, d);
 	ls.cfg.jack = NULL;
 	dpb.n_ports = 0;
 }

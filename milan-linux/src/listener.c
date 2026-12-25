@@ -86,10 +86,8 @@ struct input {
 	unsigned offset;                // its first USB channel, its STREAM_PORT_INPUT's first cluster
 	unsigned diag_path;
 	unsigned ch_now;                // channels of its current format (datapath.h sinks[].format)
-	struct playout_route routes[PLAYOUT_MAX_CHANNELS]; // where its channels play (the input maps' rows)
-	unsigned n_routes;
-	struct playout_route jack_routes[MILAN_DP_MAP_ROWS]; // and into the jack (listener_cfg jack)
-	unsigned n_jack;
+	struct playout_map out_map;     // where its channels play (the input maps' rows)
+	struct playout_map jack_map;    // and into the jack (listener_cfg jack): at most MILAN_DP_MAP_ROWS
 	// and into the loopback's line (listener_cfg loopback): `out` the line's channel
 	struct playout_route loop_routes[LOOPBACK_CLUSTERS];
 	unsigned n_loop;
@@ -519,8 +517,20 @@ static void drained(const struct listener_cfg *c, int64_t t)
 // One more route of input i: its channel `channel` plays into USB channel `out`
 static void add_route(struct input *in, unsigned channel, unsigned out)
 {
-	if (in->n_routes < PLAYOUT_MAX_CHANNELS) {
-		in->routes[in->n_routes++] = (struct playout_route){(uint8_t)channel, (uint8_t)out};
+	struct playout_map *m = &in->out_map;
+	if (m->n_routes < PLAYOUT_MAX_CHANNELS) {
+		m->routes[m->n_routes++] = (struct playout_route){(uint8_t)channel, (uint8_t)out};
+	}
+}
+
+// Prepare each of the n inputs' maps for its current format and the playouts'
+// channels (playout_map_prepare), once its routes are all in
+static void prepare_maps(const struct listener_cfg *c, struct state *st, unsigned n)
+{
+	for (unsigned i = 0; i < n; ++i) {
+		struct input *in = &st->in[i];
+		playout_map_prepare(&in->out_map, in->ch_now, c->out != NULL ? c->out->cfg.channels : 0u);
+		playout_map_prepare(&in->jack_map, in->ch_now, c->jack != NULL ? c->jack->cfg.channels : 0u);
 	}
 }
 
@@ -569,8 +579,8 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 		uint64_t fmt = i < dp->n_sinks && i < MILAN_DP_MAX_SINKS ? dp->sinks[i].format : 0u;
 		unsigned ch = (unsigned)(fmt >> 22) & 0x3FFu;
 		in->ch_now = (fmt >> 56) == 0x02u && ch >= 1u && ch <= 8u ? ch : c->channels[i];
-		in->n_routes = 0;
-		in->n_jack = 0;
+		in->out_map.n_routes = 0;
+		in->jack_map.n_routes = 0;
 		in->n_loop = 0;
 		for (unsigned j = 0; dp->n_ports == 0u && j < in->ch_now && j < c->channels[i]; ++j) {
 			add_route(in, j, in->offset + j);
@@ -593,15 +603,16 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 					add_route(&st->in[x->stream], x->channel, (unsigned)m->usb_first + x->cluster);
 				}
 			} else if (jack_here && x->cluster < front_end && (unsigned)(x->cluster - m->usb_run) < c->jack_channels) {
-				struct input *to = &st->in[x->stream];
-				if (to->n_jack < MILAN_DP_MAP_ROWS) {
-					to->jack_routes[to->n_jack++] = (struct playout_route){
+				struct playout_map *to = &st->in[x->stream].jack_map;
+				if (to->n_routes < MILAN_DP_MAP_ROWS) {
+					to->routes[to->n_routes++] = (struct playout_route){
 						(uint8_t)x->channel, (uint8_t)(x->cluster - m->usb_run)};
 				}
 			}
 			// the reserved end: the loopback's, below (loopback_select)
 		}
 	}
+	prepare_maps(c, st, n);
 	unsigned sel[LOOPBACK_CLUSTERS] = {LOOPBACK_NONE, LOOPBACK_NONE};
 	if (c->loopback != NULL) {
 		loopback_select(dp, n, sel);
@@ -682,13 +693,16 @@ static unsigned follow(struct listener *ls, struct state *st)
 }
 
 #if LOOP_STATS
-// whether a write of n channels by these routes into a playout of ch is one copy of 8 adjacent outputs, as playout.c's
-// routed() tells it
-static bool adjacent8(const struct playout_route *routes, unsigned n_routes, unsigned n, unsigned ch)
+// whether a write of n channels by map m into a playout of ch is one copy of 8 adjacent outputs, as playout.c's
+// routes_mask() tells it: the map's when it was prepared for them
+static bool adjacent8(const struct playout_map *m, unsigned n, unsigned ch)
 {
-	bool adjacent = n == 8 && n_routes == 8 && ch >= 8 && routes[0].out <= ch - 8;
+	if (m->n == n && m->ch == ch) {
+		return m->adjacent;
+	}
+	bool adjacent = n == 8 && m->n_routes == 8 && ch >= 8 && m->routes[0].out <= ch - 8;
 	for (unsigned r = 0; adjacent && r < 8; ++r) {
-		adjacent = routes[r].channel == r && routes[r].out == routes[0].out + r;
+		adjacent = m->routes[r].channel == r && m->routes[r].out == m->routes[0].out + r;
 	}
 	return adjacent;
 }
@@ -886,17 +900,17 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	}
 	int32_t samples[MAX_FRAMES * MAX_CHANNELS];
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
-	long w = playout_write_record(c->out, in->diag_path, f, in->routes, in->n_routes, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
+	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
 #if LOOP_STATS
 	prof_to(loop_st, (unsigned)(in - in->owner->in));        // DID_WRITES, for this input
 	prof_did(loop_st, DID_SHORT, w < (long)frames ? 1u : 0u);
 	prof_did(loop_st, DID_FRAMES, w > 0 ? (uint32_t)w : 0u);
-	prof_did(loop_st, DID_SCATTERED, adjacent8(in->routes, in->n_routes, ch, c->out->cfg.channels) ? 0u : 1u);
+	prof_did(loop_st, DID_SCATTERED, adjacent8(&in->out_map, ch, c->out->cfg.channels) ? 0u : 1u);
 #endif
-	if (c->jack != NULL && in->n_jack > 0) {
+	if (c->jack != NULL && in->jack_map.n_routes > 0) {
 		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's.
 		// Each input commits on its own row there too
-		(void)playout_write_row(c->jack, in->diag_path, f, in->jack_routes, in->n_jack, ch, samples, (unsigned)frames);
+		(void)playout_write_map_row(c->jack, in->diag_path, f, &in->jack_map, ch, samples, (unsigned)frames);
 #if LOOP_STATS
 		prof_did(loop_st, DID_JACK, 1u);
 #endif
@@ -1118,7 +1132,7 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		if (in->state == L_RUNNING) {
 			playout_lines(c->out, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
 			out = true;
-			if (c->jack != NULL && in->n_jack > 0u) {
+			if (c->jack != NULL && in->jack_map.n_routes > 0u) {
 				playout_lines(c->jack, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
 				jack = true;
 			}
@@ -1164,6 +1178,7 @@ static void *listener_main(void *arg)
 		st.in[i].rep.pitch = 1000000;
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 	}
+	prepare_maps(c, &st, c->n_streams < MILAN_MEDIA_MAX_AAF ? c->n_streams : MILAN_MEDIA_MAX_AAF);
 	(void)pthread_setname_np(pthread_self(), "milan-listener");
 
 	// none valid until it receives: a failed setup leaves them so (rxsock.h)
