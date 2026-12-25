@@ -46,6 +46,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
 - One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
+- The RTL8211F's driver reads the ID too and writes nothing until it is right, and turns the chip's own EEE and ALDPS off, read back. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
 
 ### Ethernet PHY and gPTP
 
