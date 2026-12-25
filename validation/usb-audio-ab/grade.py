@@ -3,15 +3,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 """Grade a USB audio A/B run from its evidence in RUNDIR (EVIDENCE.md has every record and key).
 
-    grade.py run RUNDIR          the run's verdict: exit 0 CLEAN, 4 DEFECT, 5 INCOMPLETE
-    grade.py live RUNDIR [NOW]   the run so far, while it is written: exit 0 to go on, 1 to stop
-                                 (NOW: the host time to judge freshness at, for tests; default now)
+    grade.py run RUNDIR PLAN          the run's verdict: exit 0 CLEAN, 4 DEFECT, 5 INCOMPLETE
+    grade.py live RUNDIR PLAN [NOW]   the run so far, while it is written: exit 0 to go on, 1 to stop
+                                      (NOW: the host time to judge freshness at, for tests; default now)
 
-Run() validates every record and how they fit together (V1 to V13); it computes no audio result. clean() is
-the one positive conjunction (C1 to C7), on a validated run only. seen() names what failed in every line, read
-or not. The run is CLEAN when it validated and clean() holds; otherwise DEFECT when seen() found something,
-else INCOMPLETE. A grader exception is INCOMPLETE. Each slip is attributed by its own rule, which never
-changes the verdict. The replay (V3) runs usbiso-ramp: $USBISO_RAMP, or the one built beside this file.
+PLAN is the plan the run was ordered with, from outside RUNDIR: {"toggle_secs": N, "phases": [...]}. Run()
+validates every record and how they fit together (V1 to V14); it computes no audio result. clean() is the one
+positive conjunction (C1 to C7), on a validated run only. seen() names what failed in every line, read or not.
+The run is CLEAN when it validated, clean() holds and seen() found nothing; otherwise DEFECT when seen() found
+something, else INCOMPLETE. A grader exception is INCOMPLETE. Each slip is attributed by its own rule, which
+never changes the verdict. The replay (V3) runs usbiso-ramp: $USBISO_RAMP, else build/usbiso-ramp beside this
+file, else usbiso-ramp beside it.
 """
 import json
 import math
@@ -29,16 +31,22 @@ PKT_TOLERANCE = 80              # 1 % of PKTS
 ODD_FRAMES = 24                 # the most whole frames an odd packet holds: 3 x 1024 bytes
 ANCHOR_WIDTH = 0.4              # the most seconds between an anchor's two host times
 DRIFT = 0.4                     # the most seconds the two anchors' offsets may differ
-PROBE_EVERY = 5                 # probe n of a phase is made in its second a + 5 n
+PROBE_EVERY = 5                 # probe n >= 1 of a phase is made in its second a + 5 n; probe 0 before a + 5
 TOGGLE_SHORT = 0.1              # a toggle's OUT may run this much shorter than toggle_secs
+OPEN_LAG = 0.5                  # a playback's first OUT URB ends at most this long after its recorded open
+CLOSE_LAG = 0.25                # a toggle's last OUT URB ends at most this long before its close
+PPU = 8                         # the packets of each URB of the bench's two endpoints (one a microframe)
 LIVE_LAG = 5.0                  # live: the newest record and sample at most this old
 STATES = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
 COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
             "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked")
 FILES = ("sec.jsonl", "slips.jsonl", "board.jsonl", "journal.jsonl")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-KNOWN_FLAGS = 2 | 4 | 8 | 16
+KNOWN_FLAGS = 2 | 4 | 8 | 16 | 32
 NO_SCHEDULE = 16
+CONTRADICTS = 32
+READER_RC = {1: "stopped early", 2: "a usage or I/O error", 3: "the capture is malformed or ends before its tail",
+             4: "the evidence reached its cap (--evidence-mb, EVIDENCE.md): the capture cannot be read again"}
 
 # ---- the schema: a key's type, or a record (dict), a list of records, or an enum ----
 N, I, F, S = "an integer >= 0", "an integer", "a number >= 0", "a string"
@@ -48,31 +56,36 @@ def enum(*values):
     return ("enum", values)
 
 
-DIR = dict.fromkeys(("urbs", "urb_err", "urb_lost", "sub_lost", "pkts", "pkt_5", "pkt_6", "pkt_7", "pkt_empty",
-                     "pkt_err", "pkt_odd", "pkt_unread", "frames", "frames_odd"), N)
+DIR = dict.fromkeys(("urbs", "urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkts", "pkt_5", "pkt_6", "pkt_7",
+                     "pkt_empty", "pkt_err", "pkt_odd", "pkt_stopped", "pkt_unread", "frames", "frames_odd"), N)
 IN = dict(DIR, checked=N, silent=N, offramp=N, unread=N, slips=N, sf_skip=N)
-COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "usbmon_dropped": N}
-HEADER = {"rec": enum("header"), "schema": enum(2), "t0": N, "dev": N, "ramp_bits": N, "ppu_in": N, "ppu_out": N}
-SECOND = {"rec": enum("sec"), "t": N, **COUNTS, "out_first": F, "out_last": F, "usbmon_stats": enum("read")}
-FOOTER = {"rec": enum("footer"), "end": N, "seconds": N, **COUNTS, "rc": enum(0)}
+COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "other_ep_stopped": N, "usbmon_dropped": N}
+HEADER = {"rec": enum("header"), "schema": enum(3), "t0": N, "dev": N, "ramp_bits": N, "ppu_in": N, "ppu_out": N,
+          "reader": S}
+SECOND = {"rec": enum("sec"), "t": N, **COUNTS, "out_first": F, "out_last": F, "stop_first": F, "stop_last": F,
+          "stop_inflight": N, "usbmon_stats": enum("read")}
+FOOTER = {"rec": enum("footer"), "end": N, "seconds": N, **COUNTS, "rc": N}
 SLIP = {"t": F, "gap_from": F, "step": I, "silent_in_gap": N, "empty_in_gap": N, "host_pkts": N, "host_flags": N}
 SAMPLE = {"seq": N, "uptime": F, "boot_id": S, **dict.fromkeys(COUNTERS, N)}
 YNU = enum("yes", "no", "unknown")
 LOADS = ("none", "full", "quiet")
 PHASE = {"name": S, "secs": N, "play": enum("held", "none", "toggles"), "load": enum(*LOADS), "bursts": N,
          "dose_us": N, "toggles": N}
+PLAN = {"toggle_secs": N, "phases": ("list", PHASE)}
 JOURNAL = {
-    "plan": {"seq": N, "rec": S, "schema": enum(2), "toggle_secs": N, "phases": ("list", PHASE)},
+    "plan": {"seq": N, "rec": S, "schema": enum(3), "toggle_secs": N, "phases": ("list", PHASE)},
     "intent": {"seq": N, "rec": S, "from": S, "to": S, "at": N, "time": F, "undo": S},
     "result": {"seq": N, "rec": S, "to": S, "guard": YNU, "readback": YNU},
     "anchor": {"seq": N, "rec": S, "host_before": F, "uptime": F, "host_after": F, "boot_id": S},
     "probe": {"seq": N, "rec": S, "phase": S, "time": F, "load": enum(*LOADS, "unknown")},
     "dose": {"seq": N, "rec": S, "phase": S, "bursts": N, "dose_us": N},
     "toggle": {"seq": N, "rec": S, "phase": S, "n": N, "open": F, "close": F, "rc": I},
+    "playback": {"seq": N, "rec": S, "phase": S, "action": enum("open", "close"), "time": F},
 }
 
-# what a record counts as failed (seen) and as lost by the capture (neither proves nor disproves the audio)
-IN_FAILED = ("urb_err", "pkt_empty", "pkt_err", "pkt_odd", "silent", "offramp", "slips", "sf_skip")
+# what a record counts as failed (seen) and as lost by the capture (neither proves nor disproves the audio); a
+# stopped URB is a failure on IN always, on OUT and the other endpoints outside the record that closed the playback
+IN_FAILED = ("urb_err", "urb_stopped", "pkt_empty", "pkt_err", "pkt_odd", "silent", "offramp", "slips", "sf_skip")
 OUT_FAILED = ("urb_err", "pkt_empty", "pkt_err", "pkt_odd")
 LOST = ("urb_lost", "sub_lost", "pkt_unread")
 
@@ -144,12 +157,14 @@ def typed(text, spec_of, name, bad):
 # ---- the relations (EVIDENCE.md#relations): one function each, on a record R and the header H ----
 def packets_add_up(r, h):
     return all(r[d]["pkts"] == sum(r[d][k] for k in ("pkt_5", "pkt_6", "pkt_7", "pkt_empty", "pkt_err", "pkt_odd",
-                                                     "pkt_unread")) for d in ("in", "out"))
+                                                     "pkt_stopped", "pkt_unread")) for d in ("in", "out"))
 
 
 def urbs_hold_packets(r, h):
-    return all(r[d]["pkts"] == h[ppu] * (r[d]["urbs"] + r[d]["urb_lost"]) and r[d]["urb_err"] <= r[d]["urbs"]
-               and r[d]["sub_lost"] <= r[d]["urbs"] for d, ppu in (("in", "ppu_in"), ("out", "ppu_out")))
+    return all(r[d]["pkts"] == h[ppu] * (r[d]["urbs"] + r[d]["urb_lost"])
+               and r[d]["pkt_stopped"] == h[ppu] * r[d]["urb_stopped"]
+               and r[d]["urb_err"] + r[d]["urb_stopped"] <= r[d]["urbs"] and r[d]["sub_lost"] <= r[d]["urbs"]
+               for d, ppu in (("in", "ppu_in"), ("out", "ppu_out")))
 
 
 def frames_come_from_packets(r, h):
@@ -165,13 +180,16 @@ def ramp_adds_up(r, h):
 
 
 def out_times_in_record(r, h):
-    first, last = r["out_first"], r["out_last"]
-    if not r["out"]["urbs"]:
-        return first == last == 0
-    return r["t"] - 1 <= first <= last < r["t"]
+    def within(n, first, last):
+        return first == last == 0 if not n else r["t"] - 1 <= first <= last < r["t"]
+    x = r["out"]
+    return (within(x["urbs"] - x["urb_stopped"], r["out_first"], r["out_last"])
+            and within(x["urb_stopped"], r["stop_first"], r["stop_last"])
+            and (x["urb_stopped"] <= r["stop_inflight"] if x["urb_stopped"] else not r["stop_inflight"]))
 
 
 RELATIONS = (packets_add_up, urbs_hold_packets, frames_come_from_packets, ramp_adds_up, out_times_in_record)
+SUM_RELATIONS = RELATIONS[:4]                     # those that hold on sums too: the footer's
 
 
 def slips_counted(r, slips):
@@ -189,13 +207,16 @@ INTEGRITY = ("footer", "replay")
 
 
 class Run:
-    """The evidence of RUNDIR. .bad lists what does not hold; .valid is True only once every check ran and
-    found nothing. INTEGRITY: the V3 checks to make, both by default; the desk tests' mutation closure leaves
-    them out, so that it stands on the relations."""
+    """The evidence of RUNDIR, run with the plan PLAN (a dict, as the PLAN file holds). .bad lists what does not
+    hold; .valid is True only once every check ran and found nothing. INTEGRITY: the V3 checks to make, both by
+    default; the desk tests' mutation closure leaves them out, so that it stands on the relations."""
 
-    def __init__(self, rundir, final=True, integrity=INTEGRITY):
+    def __init__(self, rundir, plan, final=True, integrity=INTEGRITY):
         self.rundir, self.final, self.bad, self.valid = rundir, final, [], False
+        self.reference = plan
         bad = self.bad
+        if (why := mismatch(plan, PLAN, "PLAN")):
+            bad.append(why)
         self.text = {name: read_lines(rundir, name, final, bad) for name in FILES}
         self.sec = typed(self.text["sec.jsonl"], self.sec_spec, "sec.jsonl", bad)
         self.slips = typed(self.text["slips.jsonl"], lambda r: SLIP, "slips.jsonl", bad)
@@ -204,6 +225,10 @@ class Run:
         self.header = self.footer = self.plan = self.t0 = self.end = self.offset = None
         self.seconds, self.owner, self.phases, self.toggles, self.anchors, self.at = {}, {}, [], [], [], {}
         self.entered = set()                      # the states whose transition was read back
+        self.probes = {}                          # each phase's probes, by its name
+        self.playback = {}                        # V14: the state each playback record was journaled in: the record
+        self.closing = {}                         # the record t that closed the playback: (its intent's time,
+                                                  # the close)
         if bad:
             return                            # what is not a record is reported; nothing is fitted around it
         for check in (self.validate_seconds, self.validate_slips, self.validate_board, self.validate_journal,
@@ -224,9 +249,16 @@ class Run:
             return
         self.header = h = recs[0]
         self.t0 = h["t0"]
+        if h["ppu_in"] != PPU or h["ppu_out"] != PPU:
+            bad.append(f"sec.jsonl:1: {h['ppu_in']} and {h['ppu_out']} packets a URB, the bench's endpoints {PPU}")
         body = recs[1:]
         if body and body[-1]["rec"] == "footer":
-            self.footer = body.pop()
+            self.footer = foot = body.pop()
+            if foot["rc"]:
+                bad.append(f"sec.jsonl: the reader's rc {foot['rc']}: {READER_RC.get(foot['rc'], 'not known')}")
+            broken = [f.__name__ for f in SUM_RELATIONS if not f(foot, h)]
+            if broken:
+                bad.append(f"sec.jsonl: the footer: {', '.join(broken)} do not hold")
         elif self.final:
             bad.append("sec.jsonl: no footer: the capture did not end")
         for n, r in enumerate(body):
@@ -298,6 +330,9 @@ class Run:
         self.plan = plan = j[0]
         if not self.plan_holds(plan):
             return
+        if not self.bad and {k: plan[k] for k in PLAN} != self.reference:
+            self.bad.append("journal.jsonl: the plan is not PLAN, the plan the run was ordered with")
+            return
         names = [p["name"] for p in plan["phases"]]
         order = ["START", *STATES, *names, "END", "RESTORED"]
         state, last_time, pending = "START", 0.0, None
@@ -336,6 +371,10 @@ class Run:
                 self.anchors.append(r)
             elif kind in inside.get(state, {}) and r["phase"] == state:
                 inside[state][kind].append(r)
+            elif kind == "playback" and r["phase"] == state and (state == "CAPTURE" or state in names):
+                if state in self.playback:
+                    bad.append(f"{where}: a second playback change in {state}")
+                self.playback[state] = r
             else:
                 bad.append(f"{where}: a {kind} in {state}")
         if pending and self.final:
@@ -350,6 +389,31 @@ class Run:
                 bad.append(f"journal.jsonl: the phase {p['name']} lasted {b - a} s, the plan {p['secs']} s")
             made = (starts[i]["time"], starts[i + 1]["time"] if b is not None else math.inf)
             self.validate_phase(p, a, b, made, inside[p["name"]])
+        self.validate_playback(plan["phases"], pending or state)
+
+    def validate_playback(self, phases, current):
+        """V14: a held playback is opened where the plan starts holding it (CAPTURE for a first held phase) and
+        closed in the phase that ends it, each change once, in its phase's first second after its intent (an open
+        in CAPTURE before the lead record). Live, a change of the phase just entered may still be to come: a close
+        to come allows stops from its intent on."""
+        bad, want = self.bad, {}
+        for i, p in enumerate(phases):
+            before = phases[i - 1]["play"] == "held" if i else False
+            if (p["play"] == "held") != before:
+                want["CAPTURE" if i == 0 else p["name"]] = "open" if p["play"] == "held" else "close"
+        for where, r in self.playback.items():
+            intent = self.at[where]
+            limit = self.t0 - 1 if where == "CAPTURE" else intent["at"] + 1
+            if want.get(where) != r["action"] or not intent["time"] <= r["time"] < limit:
+                bad.append(f"journal.jsonl: a playback {r['action']} in {where} at {r['time']}, not where and when "
+                           f"the plan changes its playback")
+            elif r["action"] == "close":
+                self.closing[intent["at"] + 1] = (intent["time"], r["time"])
+        if not self.final and want.get(current) == "close" and current not in self.playback and current in self.at:
+            self.closing[self.at[current]["at"] + 1] = (self.at[current]["time"], math.inf)   # its close to come
+        missing = [w for w in want if w not in self.playback and w in self.at and (self.final or w != current)]
+        if missing:
+            bad.append(f"journal.jsonl: no playback change journaled in {', '.join(missing)}")
 
     def plan_holds(self, plan):
         """V10."""
@@ -366,32 +430,40 @@ class Run:
 
     def validate_phase(self, p, a, b, made, got):
         """V11 to V13 for the phase P from A to B (None: live, it still runs), its transitions made at the host
-        times MADE: live, only what is written so far, and the probes whose second has passed once the phase
+        times MADE: live, only what is written so far, and the probes whose time has passed once the phase
         was entered."""
         bad, name, ts = self.bad, p["name"], self.plan["toggle_secs"]
         upto = b if b is not None else self.end
-        slots = [a + PROBE_EVERY * n for n in range(math.ceil(p["secs"] / PROBE_EVERY))]
-        due = [x for x in slots if b is not None or (name in self.entered and x + 1 <= upto)]
-        probes = got["probe"]
-        if not len(due) <= len(probes) <= len(slots) or any(
-                not max(x, made[0]) <= y["time"] < x + 1 or y["load"] != p["load"] for x, y in zip(slots, probes)):
+        n = math.ceil(p["secs"] / PROBE_EVERY)   # probe 0 after the intent, before a + 5 and the phase's end
+        windows = [(made[0], min(a + PROBE_EVERY, made[1]))]
+        windows += [(a + PROBE_EVERY * k, a + PROBE_EVERY * k + 1) for k in range(1, n)]
+        due = [w for w in windows if b is not None or (name in self.entered and w[1] <= upto)]
+        probes = self.probes[name] = got["probe"]
+        if not len(due) <= len(probes) <= len(windows) or any(
+                not lo <= y["time"] < hi or y["load"] != p["load"] for (lo, hi), y in zip(windows, probes)):
             bad.append(f"phase {name}: probes at {[round(y['time'] - a, 2) for y in probes]} s with "
-                       f"{[y['load'] for y in probes]}, want one in each second {[x - a for x in slots]} with "
-                       f"{p['load']}")
+                       f"{[y['load'] for y in probes]}, want one before 5 s and the phase's end, then one in each "
+                       f"second {[PROBE_EVERY * k for k in range(1, n)]} with {p['load']}")
         doses = [(x["bursts"], x["dose_us"]) for x in got["dose"]]
         if doses != ([(p["bursts"], p["dose_us"])] if p["bursts"] else []) and (b is not None or doses):
             bad.append(f"phase {name}: doses {doses}, the plan {p['bursts']} of {p['dose_us']} us")
         tg = got["toggle"]
         if len(tg) != p["toggles"] and (b is not None or len(tg) > p["toggles"]):
             bad.append(f"phase {name}: {len(tg)} of {p['toggles']} toggles")
-        prev = None
-        for n, x in enumerate(tg):
-            if (x["n"] != n or not made[0] <= x["open"] < x["close"] <= made[1]
-                    or not ts <= x["close"] - x["open"] < ts + 1 or (prev and math.floor(x["open"]) <= math.floor(prev["close"])) or x["rc"] != 0):
-                bad.append(f"phase {name}: toggle {n} out of order or place, {x['close'] - x['open']:.2f} s, "
+        first = a + 1 if self.closes(p) else made[0]      # the record that closes the playback holds no toggle
+        for k, x in enumerate(tg):
+            after_last = k == 0 or math.floor(x["open"]) > math.floor(tg[k - 1]["close"])
+            if (x["n"] != k or not first <= x["open"] < x["close"] <= made[1]
+                    or not ts <= x["close"] - x["open"] < ts + 1 or not after_last or x["rc"] != 0):
+                bad.append(f"phase {name}: toggle {k} out of order or place, {x['close'] - x['open']:.2f} s, "
                            f"rc {x['rc']}")
-            prev = x
             self.toggles.append((p, x))
+
+    def closes(self, p):
+        """The phase P ends a held playback (the plan's: V14 checks the journal's)."""
+        ph = self.plan["phases"]
+        i = ph.index(p)
+        return i > 0 and ph[i - 1]["play"] == "held" and p["play"] != "held"
 
     def validate_run(self):
         """V7 to V9: the records, the phases and the samples on one clock."""
@@ -419,6 +491,7 @@ class Run:
         """V7 and V9."""
         bad, x = self.bad, self.anchors
         if not x:
+            bad.append("no anchor before the first phase: the samples cannot be placed")
             return
         lo = min(a["host_before"] - a["uptime"] for a in x)
         hi = max(a["host_after"] - a["uptime"] for a in x)
@@ -437,12 +510,13 @@ class Run:
             if (x[1]["host_before"] < self.at["END"]["time"] or (restored and x[1]["host_after"] > restored["time"])
                     or x[1]["uptime"] <= x[0]["uptime"]):
                 bad.append("the last anchor is not after END (and before RESTORED)")
-        # V9: from the last sample surely before the first phase to the first surely after END
-        u, end = [s["uptime"] for s in self.board], self.phases[-1][2]
+        # V9: from the last sample surely before the first phase to the first surely after END's transition
+        u = [s["uptime"] for s in self.board]
         if u[0] + hi > self.phases[0][1] or (self.final and len(u) > 1 and u[1] + hi <= self.phases[0][1]):
             bad.append("the first counter sample is not the last one before the first phase")
+        end = self.at["END"]["time"] if "END" in self.at else None
         if self.final and (u[-1] + lo < end or (len(u) > 1 and u[-2] + lo >= end)):
-            bad.append("the last counter sample is not the first one after END")
+            bad.append("the last counter sample is not the first one after END's transition")
 
     def validate_integrity(self, checks):
         """V3: the footer's sums, and the reader's own output again from the capture."""
@@ -456,79 +530,146 @@ class Run:
 
     def replay(self):
         bad, h = self.bad, self.header
-        reader = os.environ.get("USBISO_RAMP") or os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                "usbiso-ramp")
-        with tempfile.TemporaryDirectory(prefix="usb-audio-replay-") as d:
-            args = [reader, "--pcap", f"{self.rundir}/evidence.pcap", "--pcap-drops", f"{self.rundir}/evidence.drops",
-                    "--dev", h["dev"], "--ramp-bits", h["ramp_bits"], "--ppu-in", h["ppu_in"], "--ppu-out",
-                    h["ppu_out"], "--t0", self.t0, "--end", self.end, "--no-evidence", "--out", d]
-            try:
-                subprocess.run([str(a) for a in args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=3600)
-                same = all(open(f"{d}/{name}", "rb").read() == open(f"{self.rundir}/{name}", "rb").read()
-                           for name in ("sec.jsonl", "slips.jsonl"))
-            except (OSError, subprocess.SubprocessError) as e:
-                bad.append(f"the replay of evidence.pcap failed: {e}")
-                return
-        if not same:
+        try:
+            rc, out = replayed(reader(), f"{self.rundir}/evidence.pcap", f"{self.rundir}/evidence.drops",
+                               (h["dev"], h["ramp_bits"], h["ppu_in"], h["ppu_out"], self.t0, self.end))
+            ours = [open(f"{self.rundir}/{name}", "rb").read() for name in ("sec.jsonl", "slips.jsonl")]
+        except (OSError, subprocess.SubprocessError) as e:
+            bad.append(f"the replay of evidence.pcap failed: {e}")
+            return
+        theirs = out[0].split(b"\n", 1)[0]
+        if rc != 0:
+            bad.append(f"the replay of evidence.pcap exited {rc}: {READER_RC.get(rc, 'not known')}")
+        elif json.loads(theirs or b"{}").get("reader") != h["reader"]:
+            bad.append(f"evidence.pcap replayed by another reader ({json.loads(theirs).get('reader')}; the run's "
+                       f"{h['reader']}): grade it with the reader that wrote it")
+        elif out != ours:
             bad.append("the replay of evidence.pcap does not give sec.jsonl and slips.jsonl")
+
+
+def reader():
+    """The reader the replay runs: $USBISO_RAMP, else build/usbiso-ramp beside this file, else usbiso-ramp."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    built = os.path.join(here, "build", "usbiso-ramp")
+    return os.environ.get("USBISO_RAMP") or (built if os.path.exists(built) else os.path.join(here, "usbiso-ramp"))
+
+
+_REPLAYS = {}
+
+
+def replayed(path, pcap, drops, args):
+    """The reader at PATH on PCAP and DROPS with the header's ARGS: (its exit status, [sec.jsonl, slips.jsonl]).
+    Kept per input files and arguments: the desk tests grade many edits of one capture's other files."""
+    key = (path, args) + tuple((os.path.realpath(f), os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in (pcap, drops))
+    if key not in _REPLAYS:
+        dev, bits, ppu_in, ppu_out, t0, end = args
+        with tempfile.TemporaryDirectory(prefix="usb-audio-replay-") as d:
+            argv = (path, "--pcap", pcap, "--pcap-drops", drops, "--dev", dev, "--ramp-bits", bits, "--ppu-in", ppu_in,
+                    "--ppu-out", ppu_out, "--t0", t0, "--end", end, "--no-evidence", "--out", d)
+            p = subprocess.run([str(a) for a in argv],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+            out = []
+            for name in ("sec.jsonl", "slips.jsonl"):
+                with open(f"{d}/{name}", "rb") as f:
+                    out.append(f.read())
+        _REPLAYS[key] = (p.returncode, out)
+    return _REPLAYS[key]
 
 
 def frames_played(recs):
     return sum(x["out"]["frames"] for x in recs)
 
 
+def stops_allowed(closing, x):
+    """The record X's stopped URBs (OUT and the other endpoints) are the playback's close: X holds a journaled
+    close (CLOSING: {record: (its transition's intent time, the close's time)}); its stopped OUT URBs ended after
+    the intent and by the close, after every other OUT URB of X (the stream's last), and were at most those in
+    flight (a relation)."""
+    o = x["out"]
+    if not o["urb_stopped"] and not x["other_ep_stopped"]:
+        return True
+    if x["t"] not in closing:
+        return False
+    intent, close = closing[x["t"]]
+    return not o["urb_stopped"] or (intent <= x["stop_first"] and x["stop_last"] <= close
+                                    and (o["urbs"] == o["urb_stopped"] or x["out_last"] <= x["stop_first"]))
+
+
+def held_played(r, p, a, x):
+    """C5 for the record X of the held phase P from A: a full second; the phase's first record, when the phase
+    opened the playback, full from its first OUT URB, which ended at most OPEN_LAG after the open."""
+    opened = r.playback.get(p["name"])
+    if x["t"] != a + 1 or not opened:
+        return abs(x["out"]["frames"] - RATE) <= TOLERANCE and abs(x["out"]["pkts"] - PKTS) <= PKT_TOLERANCE
+    part = x["t"] - x["out_first"]
+    return (opened["time"] <= x["out_first"] <= opened["time"] + OPEN_LAG
+            and abs(x["out"]["frames"] - RATE * part) <= TOLERANCE
+            and abs(x["out"]["pkts"] - PKTS * part) <= PKT_TOLERANCE)
+
+
 def toggles_played(r):
-    """C6: in a toggles or none phase, each record's OUT ends inside one toggle; each toggle's OUT runs long
-    enough, with its frames."""
+    """C6: in a toggles or none phase, each record's OUT ends inside one toggle, but in the record that closed the
+    playback, where it ends by the close; each toggle's OUT runs from at most OPEN_LAG after its open to at most
+    CLOSE_LAG before its close, at least toggle_secs - TOGGLE_SHORT long, with toggle_secs of frames and 99 % of
+    48000 frames a second of its span. Live, a record may wait for a toggle still open in a toggles phase."""
     ts, per = r.plan["toggle_secs"], {}
     for p, a, b in r.phases:
         if p["play"] == "held":
             continue
-        closed = max([y["close"] for q, y in r.toggles if q is p], default=a)
+        mine = [y for q, y in r.toggles if q is p]
+        closed = max([y["close"] for y in mine], default=a)
         for t in range(a + 1, (b if b is not None else r.end) + 1):
             x = r.seconds.get(t)
-            if not x or not x["out"]["urbs"]:
+            if not x or x["out"]["urbs"] == x["out"]["urb_stopped"]:
+                continue
+            if t in r.closing:
+                if x["out_last"] > r.closing[t][1]:
+                    return False
                 continue
             inside = [n for n, (q, y) in enumerate(r.toggles) if y["open"] <= x["out_first"] <= x["out_last"]
                       <= y["close"]]
-            if not inside and b is None and x["out_first"] > closed:
-                continue                              # live: a toggle still open, not yet journaled
+            pending = p["play"] == "toggles" and len(mine) < p["toggles"]
+            if not inside and not r.final and pending and x["out_first"] > closed:
+                continue
             if not inside:
                 return False
             per.setdefault(inside[0], []).append(x)
     for n, (p, y) in enumerate(r.toggles):
-        if y["close"] > r.end:
+        if not r.final and y["close"] > r.end:
             continue                                  # live: its records are not all written yet
         recs = per.get(n, [])
-        span = max(x["out_last"] for x in recs) - min(x["out_first"] for x in recs) if recs else 0
-        if span < ts - TOGGLE_SHORT or frames_played(recs) < 0.99 * RATE * span:
+        if not recs:
+            return False
+        first, last = min(x["out_first"] for x in recs), max(x["out_last"] for x in recs)
+        if (last - first < ts - TOGGLE_SHORT or frames_played(recs) < 0.99 * RATE * max(last - first, ts)
+                or first > y["open"] + OPEN_LAG or last < y["close"] - CLOSE_LAG):
             return False
     return True
 
 
 def clean(r):
-    """C1 to C7 on a validated run: (name, held)."""
+    """C1 to C7 on a validated run: (name, held). C1 to C3 hold on the footer's sums too, once it is written."""
     assert r.valid
     recs = list(r.seconds.values())
-    held = [r.seconds[t] for t, o in r.owner.items() if t in r.seconds and o in
-            {p["name"] for p, _, _ in r.phases if p["play"] == "held"}]
-    in_bad = ("urb_err", "urb_lost", "sub_lost", "pkt_empty", "pkt_err", "pkt_odd", "pkt_unread", "silent",
-              "offramp", "unread", "slips", "sf_skip")
+    sums = recs + ([r.footer] if r.footer else [])
+    held = [(p, a, r.seconds[t]) for p, a, b in r.phases if p["play"] == "held"
+            for t in range(a + 1, (b if b is not None else r.end) + 1) if t in r.seconds]
+    in_bad = ("urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkt_empty", "pkt_err", "pkt_odd", "pkt_stopped",
+              "pkt_unread", "silent", "offramp", "unread", "slips", "sf_skip")
     out_bad = ("urb_err", "urb_lost", "sub_lost", "pkt_empty", "pkt_err", "pkt_odd", "pkt_unread")
     first, last = r.board[0], r.board[-1]
     return [
         ("C1 every record's IN URBs, packets and frames all good", all(not any(x["in"][k] for k in in_bad)
-                                                                       for x in recs)),
-        ("C2 every record's OUT URBs and packets all good", all(not any(x["out"][k] for k in out_bad) for x in recs)),
+                                                                       for x in sums)),
+        ("C2 every record's OUT URBs and packets all good, stopped only where the playback closed",
+         all(not any(x["out"][k] for k in out_bad) for x in sums) and all(stops_allowed(r.closing, x) for x in recs)),
         ("C3 no other endpoint's error, no usbmon drop",
-         all(not x["other_ep_err"] and not x["usbmon_dropped"] for x in recs)),
+         all(not x["other_ep_err"] and not x["usbmon_dropped"] for x in sums)),
         ("C4 every record 48000 frames checked in 8000 packets",
          all(abs(x["in"]["checked"] - RATE) <= TOLERANCE and abs(x["in"]["pkts"] - PKTS) <= PKT_TOLERANCE
              for x in recs)),
-        ("C5 every held second 48000 frames played in 8000 packets",
-         all(abs(x["out"]["frames"] - RATE) <= TOLERANCE and abs(x["out"]["pkts"] - PKTS) <= PKT_TOLERANCE
-             for x in held)),
+        ("C5 every held second 48000 frames played in 8000 packets, from its open in the first",
+         all(held_played(r, p, a, x) for p, a, x in held)),
         ("C6 every toggle played through its open interval, and nothing played outside the toggles",
          toggles_played(r)),
         ("C7 no counter rose", all(first[c] == last[c] for c in COUNTERS)),
@@ -537,38 +678,84 @@ def clean(r):
 
 def counts_in(text, keys):
     """Each KEY's integer value in a line that may be cut: {key: value}."""
-    return {k: int(m.group(1)) for k in keys if (m := re.search(f'"{k}":([0-9]+)', text))}
+    return {k: int(m.group(1)) for k in keys if (m := re.search(rf'"{k}"\s*:\s*([0-9]+)', text))}
+
+
+def parsed(line):
+    try:
+        v = json.loads(line)
+    except ValueError:
+        return None
+    return v if type(v) is dict else None
+
+
+def line_counts(line, sections, flat):
+    """{(section, key): value} of a line: its parsed values, or what a cut line still shows."""
+    v, got = parsed(line), {}
+    for d, names in sections:
+        part = v.get(d) if v is not None else None
+        if v is None:
+            m = re.search(rf'"{d}"\s*:\s*{{([^}}]*)', line)
+            part = counts_in(m.group(1), names) if m else {}
+        if type(part) is dict:
+            got.update({(d, k): part[k] for k in names if type(part.get(k)) is int})
+    flat_v = v if v is not None else counts_in(line, flat)
+    got.update({("", k): flat_v[k] for k in flat if type(flat_v.get(k)) is int})
+    return got
+
+
+def journal_closes(r):
+    """The playback's closes the journal's lines name, read or not, as Run.closing: what seen() allows stops in."""
+    intents, closing = {}, {}
+    for v in map(parsed, r.text["journal.jsonl"]):
+        try:
+            if v and v.get("rec") == "intent":
+                intents[v["to"]] = (int(v["at"]), float(v["time"]))
+            elif v and v.get("rec") == "playback" and v.get("action") == "close":
+                at, intent = intents[v["phase"]]
+                closing[at + 1] = (intent, float(v["time"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return closing
 
 
 def seen(r):
     """What failed, in every line, read or not: {what: count}. A count is the larger of the records' sum (a
-    partial line's counts added) and the footer's."""
-    got = {}
+    partial line's counts added) and the footer's. A stopped OUT or other endpoint's URB counts where it was not
+    the playback's close the journal names (any, when it names none): the footer's stops beyond the records'
+    allowed ones count too."""
+    got, closing = {}, journal_closes(r)
 
     def add(what, n):
         if type(n) is int and n > 0:
             got[what] = got.get(what, 0) + n
 
     keys = [(d, k) for d, ks in (("in", IN_FAILED), ("out", OUT_FAILED)) for k in ks] + [("", "other_ep_err")]
-    body, footer = {}, {}
+    body, footer, allowed_n = {}, {}, {}
+    stops = (("out", "urb_stopped"), ("", "other_ep_stopped"))
     for line in r.text["sec.jsonl"]:
-        part = {}
-        for d, names in (("in", IN_FAILED), ("out", OUT_FAILED)):
-            m = re.search(f'"{d}":{{([^}}]*)', line)
-            part.update({(d, k): v for k, v in counts_in(m.group(1), names).items()} if m else {})
-        part.update({("", k): v for k, v in counts_in(line, ("other_ep_err",)).items()})
+        part = line_counts(line, (("in", IN_FAILED), ("out", OUT_FAILED + ("urb_stopped",))),
+                           ("other_ep_err", "other_ep_stopped"))
+        v = parsed(line)
+        if v is not None and v.get("rec") == "footer":
+            for key, n in part.items():
+                footer[key] = footer.get(key, 0) + n
+            continue
         try:
-            is_footer = json.loads(line).get("rec") == "footer"
-        except (ValueError, AttributeError):
-            is_footer = False
-        for key, v in part.items():
-            into = footer if is_footer else body
-            into[key] = into.get(key, 0) + v
+            allowed = v is not None and v.get("rec") == "sec" and stops_allowed(closing, v)
+        except (KeyError, TypeError):
+            allowed = False
+        for key, n in part.items():
+            into = allowed_n if key in stops and allowed else body
+            into[key] = into.get(key, 0) + n
     for d, k in keys:
         add(f"{d} {k}".strip(), max(body.get((d, k), 0), footer.get((d, k), 0)))
+    for key in stops:
+        add(f"{key[0]} {key[1]}".strip() + " outside the close",
+            max(body.get(key, 0), footer.get(key, 0) - allowed_n.get(key, 0)))
     add("slip lines", sum(1 for line in r.text["slips.jsonl"] if line.strip()))
     for c in COUNTERS:                                    # each counter's rises across the samples that hold it
-        values = [v[c] for line in r.text["board.jsonl"] if c in (v := counts_in(line, (c,)))]
+        values = [v[("", c)] for line in r.text["board.jsonl"] if ("", c) in (v := line_counts(line, (), (c,)))]
         add(c, sum(max(0, q - p) for p, q in zip(values, values[1:])))
     return got
 
@@ -577,7 +764,8 @@ def attribute(slip, whole):
     """HOST, BRIDGE or UNRESOLVED for one slip; WHOLE: the capture lost nothing around its gap."""
     s = slip
     if (whole and s["step"] > 0 and not s["silent_in_gap"] and not s["empty_in_gap"] and s["host_pkts"] > 0
-            and 5 * s["host_pkts"] <= s["step"] <= 7 * s["host_pkts"] and not s["host_flags"] & NO_SCHEDULE):
+            and 5 * s["host_pkts"] <= s["step"] <= 7 * s["host_pkts"]
+            and not s["host_flags"] & (NO_SCHEDULE | CONTRADICTS)):
         return "HOST"
     if whole and not s["host_pkts"] and not s["host_flags"]:
         return "BRIDGE"
@@ -622,8 +810,10 @@ def phase_lines(r):
         what = ", ".join([f"{k} {v}" for k, v in bad.items()] + [f"{k} +{v}" for k, v in rises.items()] +
                          ([f"slips {len(slips)} (BRIDGE {cl['BRIDGE']}, HOST {cl['HOST']}, UNRESOLVED "
                            f"{cl['UNRESOLVED']}) steps {[s['step'] for s in slips][:10]}"] if slips else []))
-        kind = (f", play {p['play']}, load {p['load']}" + (f", {p['bursts']} bursts of {p['dose_us']} us"
-                                                            if p["bursts"] else "")) if p else ""
+        probes = r.probes.get(name) if p else None
+        loaded = f", loaded from probe 0 at {probes[0]['time'] - a:.1f} s" if probes and p["load"] != "none" else ""
+        kind = (f", play {p['play']}, load {p['load']}{loaded}" + (f", {p['bursts']} bursts of {p['dose_us']} us"
+                                                                  if p["bursts"] else "")) if p else ""
         out.append(f"{'phase ' if p else ''}{name} ({b - a} s{kind}): seen {what or 'nothing'} | IN "
                    f"{tot('in', 'pkts')} packets, {tot('in', 'checked')} frames checked | OUT "
                    f"{tot('out', 'pkts')} packets, {tot('out', 'frames')} frames | usbmon drops "
@@ -636,7 +826,7 @@ def verdict(r):
     found = seen(r)
     conditions = clean(r) if r.valid else []
     unheld = [name for name, held in conditions if not held]
-    if r.valid and not unheld:
+    if r.valid and not unheld and not found:
         return "CLEAN", f"every record valid, {len(conditions)} conditions held"
     why = [f"invalid: {'; '.join(r.bad[:5])}{f' (+{len(r.bad) - 5} more)' if len(r.bad) > 5 else ''}"] if r.bad else []
     why += [f"not held: {'; '.join(unheld)}"] if unheld else []
@@ -645,8 +835,14 @@ def verdict(r):
     return "INCOMPLETE", "nothing seen | " + " | ".join(why)
 
 
-def run(rundir):
-    r = Run(rundir)
+def read_plan(path):
+    """The PLAN file: the plan the run was ordered with."""
+    with open(path, encoding="utf-8") as f:
+        return json.load(f, object_pairs_hook=no_duplicates, parse_constant=no_constant)
+
+
+def run(rundir, plan):
+    r = Run(rundir, read_plan(plan))
     if r.valid:
         print("\n".join(phase_lines(r)))
     v, why = verdict(r)
@@ -657,9 +853,9 @@ def run(rundir):
     return {"CLEAN": 0, "DEFECT": 4, "INCOMPLETE": 5}[v]
 
 
-def live(rundir, now=None):
+def live(rundir, plan, now=None):
     """While the run is written: stop on anything written that does not hold, or evidence too old."""
-    r = Run(rundir, final=False)
+    r = Run(rundir, read_plan(plan) if isinstance(plan, str) else plan, final=False)
     why = list(r.bad)
     now = time.time() if now is None else now
     if r.valid and r.phases:
@@ -674,11 +870,12 @@ def live(rundir, now=None):
 
 def main():
     args = sys.argv[1:]
-    if not (args[:1] == ["run"] and len(args) == 2 or args[:1] == ["live"] and len(args) in (2, 3)):
+    if not (args[:1] == ["run"] and len(args) == 3 or args[:1] == ["live"] and len(args) in (3, 4)):
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        return run(args[1]) if args[0] == "run" else live(args[1], float(args[2]) if len(args) == 3 else None)
+        return (run(args[1], args[2]) if args[0] == "run" else
+                live(args[1], args[2], float(args[3]) if len(args) == 4 else None))
     except Exception as e:                                # fail closed: a grader that cannot grade says so
         print(f"{'RUN INCOMPLETE' if args[0] == 'run' else 'live: stop'}: the grader failed: {e!r}")
         return 5 if args[0] == "run" else 1
