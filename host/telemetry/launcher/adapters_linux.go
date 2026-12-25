@@ -6,6 +6,7 @@ package main
 // On Linux the adapters come from sysfs, as host/linux/check.sh reads them.
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 var sysfsRoot = "/sys"
 
 // usbAdapters returns every network adapter on a USB device.
-func usbAdapters() ([]adapter, error) {
+func usbAdapters(context.Context) ([]adapter, error) {
 	names, err := os.ReadDir(filepath.Join(sysfsRoot, "class/net"))
 	if err != nil {
 		return nil, err

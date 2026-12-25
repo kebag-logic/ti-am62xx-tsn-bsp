@@ -22,8 +22,10 @@ import (
 var scanEvery = 5 * time.Second
 
 const (
-	// the data disk's limit: Prometheus's own retention.size keeps it there
-	maxDiskPercent = 87
+	// what stays free on the data folder's disk, and what setup and the first
+	// start need besides
+	freePercent = 13
+	setupBytes  = 3_000_000_000
 	// Grafana's first start prepares its database: 30 to 40 s on a fast disk
 	listenWait    = 180 * time.Second
 	listenPatient = 10 * time.Second
@@ -57,7 +59,7 @@ func run(ctx context.Context, kit, data string, trial bool) error {
 	if !trial {
 		return stopIsNoFailure(ctx, runKit(ctx, kit, data, nil))
 	}
-	report, err := startReport(data)
+	report, err := startReport(ctx, data)
 	if err != nil {
 		return err
 	}
@@ -73,14 +75,26 @@ func stopIsNoFailure(ctx context.Context, err error) error {
 	return err
 }
 
+// spaceOn is diskSpace; tests replace it.
+var spaceOn = diskSpace
+
+// enoughSpace refuses a disk with less than freePercent of it free, or less
+// than that and setupBytes while the programs are not installed.
+func enoughSpace(free, size uint64, installed bool) error {
+	need := size / 100 * freePercent
+	if !installed {
+		need += setupBytes
+	}
+	if free >= need {
+		return nil
+	}
+	const gb = 1_000_000_000
+	return fmt.Errorf("has %d GB free and needs %d GB: free some space first", free/gb, (need+gb-1)/gb)
+}
+
 // runKit runs the programs and serves the boards until ctx ends. A trial,
 // which has a report, installs the programs first: one command for its user.
 func runKit(ctx context.Context, kit, data string, report *trialReport) error {
-	if used, err := diskUsedPercent(data); err != nil {
-		return coded(dataFolderFailed, err)
-	} else if used > maxDiskPercent {
-		return coded(diskFull, fmt.Errorf("the disk of %s is %.0f %% full, above %d %%: free space first", data, used, maxDiskPercent))
-	}
 	s, err := loadSettings(filepath.Join(data, "settings.json"))
 	if err != nil {
 		return coded(settingsRefused, err)
@@ -92,6 +106,13 @@ func runKit(ctx context.Context, kit, data string, report *trialReport) error {
 	pins, err := pinsFor(all, runtime.GOOS, runtime.GOARCH, "prometheus", "grafana")
 	if err != nil {
 		return coded(kitBroken, err)
+	}
+	free, size, err := spaceOn(data)
+	if err != nil {
+		return coded(dataFolderFailed, err)
+	}
+	if err := enoughSpace(free, size, allInstalled(data, pins)); err != nil {
+		return coded(diskFull, fmt.Errorf("the disk of %s %w", data, err))
 	}
 	if report != nil {
 		if err := setup(ctx, kit, data, ""); err != nil {
@@ -144,23 +165,18 @@ func startStack(ctx context.Context, p paths, s settings) ([]*child, error) {
 	return startChildren(ctx, []namedCmd{{"prometheus", cmd}, {"grafana", grafanaCommand(p, a)}}, p.data, listenWait)
 }
 
-// startChildren starts each program, then waits until each listens, and
-// only on loopback. Anything else stops them all, the end of ctx too.
+// startChildren starts the programs one after the other: each has to listen,
+// and only on loopback, before the next one starts. Anything else stops them
+// all, the end of ctx too.
 func startChildren(ctx context.Context, cmds []namedCmd, data string, wait time.Duration) ([]*child, error) {
 	var children []*child
 	for _, nc := range cmds {
-		if err := ctx.Err(); err != nil {
-			stopAll(children)
-			return nil, err
-		}
-		c, err := startChild(nc.name, nc.cmd, data)
+		c, err := startChild(ctx, nc.name, nc.cmd, data)
 		if err != nil {
 			stopAll(children)
 			return nil, coded(childFailed[nc.name], err)
 		}
 		children = append(children, c)
-	}
-	for _, c := range children {
 		if err := waitLoopback(ctx, c, wait); err != nil {
 			stopAll(children)
 			return nil, err
@@ -173,70 +189,87 @@ func startChildren(ctx context.Context, cmds []namedCmd, data string, wait time.
 var listenCheck = onlyLoopback
 
 // waitLoopback waits until c listens, and fails as soon as it listens
-// anywhere but loopback, or exits.
+// anywhere but loopback, exits, or cannot be checked.
 func waitLoopback(ctx context.Context, c *child, wait time.Duration) error {
 	start := time.Now()
 	told := false
-	var checkErr error // why the last check could not tell
+	var blind blindness
 	for time.Since(start) < wait {
-		if err := ctx.Err(); err != nil {
-			return err // before the child's end: a terminal's Ctrl-C reaches the children too
+		ok, err := listenCheck(ctx, c.cmd.Process.Pid)
+		if ctx.Err() != nil {
+			return ctx.Err() // before the child's end: a terminal's Ctrl-C reaches the children too
 		}
 		select {
 		case <-c.done:
 			return coded(childFailed[c.name], fmt.Errorf("%s exited at start (%v): see logs/%s.log", c.name, c.err, c.name))
 		default:
 		}
-		ok, err := listenCheck(c.cmd.Process.Pid)
-		if errors.Is(err, errNotLoopback) {
-			return coded(listensWide, fmt.Errorf("%s: %w", c.name, err))
-		}
 		if ok {
 			return nil
 		}
-		checkErr = err
+		if err := blind.saw(c, err); err != nil {
+			return err
+		}
 		if !told && time.Since(start) > listenPatient {
 			log.Printf("%s is still starting (on a first run Grafana prepares its database)", c.name)
 			told = true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if checkErr != nil {
-		return coded(listenersUnknown, fmt.Errorf("where %s listens cannot be checked: %w", c.name, checkErr))
-	}
 	return coded(childFailed[c.name], fmt.Errorf("%s does not listen after %s: see logs/%s.log", c.name, wait, c.name))
 }
 
-// blindLimit is how many checks in a row may fail to say where a child
+// blindness counts the checks in a row that could not say where a child
 // listens. One can meet a socket that closes while it is read.
+type blindness int
+
 const blindLimit = 3
+
+// saw takes a check's error, nil for a check that could tell. A listener
+// beyond loopback ends everything at once, and so does the last blind check.
+func (b *blindness) saw(c *child, err error) error {
+	if err == nil {
+		*b = 0
+		return nil
+	}
+	if errors.Is(err, errNotLoopback) {
+		return coded(listensWide, fmt.Errorf("stopping everything: %s: %w", c.name, err))
+	}
+	*b++
+	log.Printf("where %s listens cannot be checked, %d of %d: %v", c.name, *b, blindLimit, err)
+	if *b < blindLimit {
+		return nil
+	}
+	return coded(listenersUnknown, fmt.Errorf("stopping everything: %s may be open to the network, "+
+		"where it listens could not be checked %d times in a row: %w", c.name, blindLimit, err))
+}
 
 // listenerWatch checks every child's listeners again and again: one opened
 // after start, anywhere but loopback, stops everything, and so does a check
-// that can no longer tell.
+// that can no longer tell. A child that listens nowhere is such a case here.
 type listenerWatch struct {
 	children []*child
-	blind    map[*child]int // checks in a row that could not tell
+	blind    []blindness // of each child
 }
 
-func (w *listenerWatch) check() error {
-	for _, c := range w.children {
-		ok, err := listenCheck(c.cmd.Process.Pid)
-		if errors.Is(err, errNotLoopback) {
-			return coded(listensWide, fmt.Errorf("%s: %w: stopping everything", c.name, err))
+func newListenerWatch(children []*child) *listenerWatch {
+	return &listenerWatch{children, make([]blindness, len(children))}
+}
+
+func (w *listenerWatch) check(ctx context.Context) error {
+	for i, c := range w.children {
+		if ctx.Err() != nil {
+			return nil // stopping: the caller sees it too
 		}
-		if ok {
-			w.blind[c] = 0
-			continue
+		ok, err := listenCheck(ctx, c.cmd.Process.Pid)
+		if ctx.Err() != nil {
+			return nil
 		}
-		if err == nil {
+		if !ok && err == nil {
 			err = errors.New("it listens nowhere")
 		}
-		w.blind[c]++
-		log.Printf("where %s listens cannot be checked, %d of %d: %v", c.name, w.blind[c], blindLimit, err)
-		if w.blind[c] == blindLimit {
-			return coded(listenersUnknown, fmt.Errorf("stopping everything: %s may be open to the network, "+
-				"where it listens could not be checked %d times in a row: %w", c.name, blindLimit, err))
+		if err := w.blind[i].saw(c, err); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -251,25 +284,26 @@ func serve(ctx context.Context, t *tracker, children []*child) error {
 			exited <- c
 		}(c)
 	}
-	watch := &listenerWatch{children: children, blind: map[*child]int{}}
+	watch := newListenerWatch(children)
 	tick := time.NewTicker(scanEvery)
 	defer tick.Stop()
-	t.scan(ctx)
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			log.Print("stopping")
 			return nil
+		}
+		t.scan(ctx)
+		select {
+		case <-ctx.Done():
 		case c := <-exited:
 			if ctx.Err() != nil {
-				return nil // a terminal's Ctrl-C reaches the children too
+				continue // a terminal's Ctrl-C reaches the children too
 			}
 			return coded(childFailed[c.name], fmt.Errorf("%s exited (%v): see logs/%s.log", c.name, c.err, c.name))
 		case <-tick.C:
-			if err := watch.check(); err != nil {
+			if err := watch.check(ctx); err != nil {
 				return err
 			}
-			t.scan(ctx)
 		}
 	}
 }

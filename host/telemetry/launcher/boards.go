@@ -63,7 +63,7 @@ type tracker struct {
 	searchError  string       // the last search's error: told once, not at every scan
 	report       *trialReport // a trial's; else nil
 	// usbAdapters, probe, startRelay and log.Printf; tests replace them
-	list  func() ([]adapter, error)
+	list  func(context.Context) ([]adapter, error)
 	probe func(context.Context, boardAt) (probeResult, error)
 	relay func(int, boardAt) (*relay, error)
 	logf  func(string, ...any)
@@ -77,9 +77,14 @@ func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 
 // boardAdapters returns every network adapter whose USB device has the
 // board's IDs. The IDs are a generic gadget's: the probe of /metrics, not
-// this list, says whether a board answers there.
-func (t *tracker) boardAdapters() []adapter {
-	all, err := t.list()
+// this list, says whether a board answers there. ok is false for a search that
+// failed with nothing to show, or that a stop cut short: it says nothing about
+// the adapters, so no board is dropped for it.
+func (t *tracker) boardAdapters(ctx context.Context) (found []adapter, ok bool) {
+	all, err := t.list(ctx)
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	t.report.searched(all, err)
 	text := ""
 	if err != nil {
@@ -89,19 +94,19 @@ func (t *tracker) boardAdapters() []adapter {
 		t.logf("adapter search: %v", err)
 	}
 	t.searchError = text
-	return boardsOf(all)
+	return boardsOf(all), err == nil || len(all) > 0
 }
 
 // candidates gives each adapter its one candidate. A settings.json address
 // replaces the computed one: a board answering at both is still one board,
 // with one alias and one target.
-func (t *tracker) candidates() []candidate {
+func (t *tracker) candidates(ctx context.Context) (found []candidate, ok bool) {
+	adapters, ok := t.boardAdapters(ctx)
 	given := map[string]netip.Addr{}
 	for _, b := range t.settings.Boards {
 		given[b.Adapter] = netip.MustParseAddr(b.Address)
 	}
-	var found []candidate
-	for _, a := range t.boardAdapters() {
+	for _, a := range adapters {
 		addr, ok := given[a.MAC.String()]
 		switch {
 		case ok && addr.Is6():
@@ -115,7 +120,7 @@ func (t *tracker) candidates() []candidate {
 		}
 		found = append(found, t.candidate(a, netip.AddrPortFrom(addr, exporterPort)))
 	}
-	return found
+	return found, ok
 }
 
 func (t *tracker) candidate(a adapter, addr netip.AddrPort) candidate {
@@ -127,9 +132,12 @@ func (t *tracker) candidate(a adapter, addr netip.AddrPort) candidate {
 
 // scan brings the boards up to date; it reports whether the set changed.
 func (t *tracker) scan(ctx context.Context) bool {
+	found, ok := t.candidates(ctx)
+	if !ok {
+		return false
+	}
 	changed := false
 	seen := map[string]bool{}
-	found := t.candidates()
 	t.tellNone(len(found) == 0)
 	for _, c := range found {
 		seen[c.key] = true
@@ -175,6 +183,9 @@ func (t *tracker) scan(ctx context.Context) bool {
 // add probes c; a board there gets its alias and a relay.
 func (t *tracker) add(ctx context.Context, c candidate) bool {
 	found, err := t.probe(ctx, c.board)
+	if ctx.Err() != nil {
+		return false // a probe that a stop cut short says nothing about the board
+	}
 	if err != nil {
 		t.tell(c, err)
 		return false

@@ -8,6 +8,7 @@ package main
 // only when asked to, in a folder of its own, and writes a report to send back.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -46,7 +47,7 @@ func makeTrialFolder(data string) error {
 	err := os.Mkdir(data, 0o700)
 	if errors.Is(err, fs.ErrExist) {
 		if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("%s is there already, and no trial made it: give a new folder with -data", data)
+			return fmt.Errorf("%s is there already, and no trial made it: leave it as it is, and tell us", data)
 		}
 		return nil
 	}
@@ -127,6 +128,7 @@ func describe(err error) string {
 // nil report, that of a run that is no trial.
 type trialReport struct {
 	file     *os.File
+	failed   error // the first write that failed: then there is no report
 	start    time.Time
 	adapters map[string]int  // each adapter's number, by its MAC, in the order seen
 	plugged  map[string]bool // the adapters of the last search
@@ -134,23 +136,32 @@ type trialReport struct {
 	search   string          // how the last search went
 }
 
-// startReport adds a run to trial-report.txt.
-func startReport(data string) (*trialReport, error) {
-	f, err := os.OpenFile(filepath.Join(data, "trial-report.txt"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+// startReport makes this start's report. Each start has a new file, which must
+// not exist yet: all that is in it is then this run's.
+func startReport(ctx context.Context, data string) (*trialReport, error) {
+	now := time.Now()
+	path := filepath.Join(data, now.Format("trial-report-20060102-150405.txt"))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	r := &trialReport{file: f, start: time.Now(), adapters: map[string]int{}, plugged: map[string]bool{}, boards: map[string]int{}}
-	fmt.Fprintf(f, "\nmilan-telemetry %s, %s %s, %s with %d CPUs, %s\n", version, runtime.GOOS, systemVersion(),
-		runtime.GOARCH, runtime.NumCPU(), r.start.Format(time.DateOnly))
+	r := &trialReport{file: f, start: now, adapters: map[string]int{}, plugged: map[string]bool{}, boards: map[string]int{}}
+	r.write("milan-telemetry %s, %s %s, %s with %d CPUs, %s\n", version, runtime.GOOS, systemVersion(ctx),
+		runtime.GOARCH, runtime.NumCPU(), now.Format(time.DateOnly))
 	return r, nil
+}
+
+func (r *trialReport) write(format string, args ...any) {
+	if r.failed == nil {
+		_, r.failed = fmt.Fprintf(r.file, format, args...)
+	}
 }
 
 // line adds one line, with the seconds since the start. Its arguments are
 // outcomes, numbers and USB IDs, nothing else.
 func (r *trialReport) line(format string, args ...any) {
 	if r != nil {
-		fmt.Fprintf(r.file, "%6.0f s  %s\n", time.Since(r.start).Seconds(), fmt.Sprintf(format, args...))
+		r.write("%6.0f s  %s\n", time.Since(r.start).Seconds(), fmt.Sprintf(format, args...))
 	}
 }
 
@@ -168,9 +179,16 @@ func (r *trialReport) searched(all []adapter, err error) {
 	if err != nil {
 		how += ", " + describe(coded(adaptersUnknown, err))
 	}
+	failed := err != nil && len(all) == 0
+	if failed {
+		how = describe(coded(adaptersUnknown, err))
+	}
 	if how != r.search {
 		r.search = how
 		r.line("adapters: %s", how)
+	}
+	if failed {
+		return
 	}
 	now := map[string]bool{}
 	for _, a := range all {
@@ -215,39 +233,65 @@ func number(numbers map[string]int, key string) int {
 	return numbers[key]
 }
 
-// finish writes how the run ended and closes the report. The file's name is
-// the last thing the user reads, after a failure too: it ends the error.
+// finish writes how the run ended and closes the report. The last thing the
+// user reads is which file to send, after a failure too: it ends the error.
 func (r *trialReport) finish(err error) error {
-	defer r.file.Close()
 	if err == nil {
 		r.line("end: stopped as asked")
-		fmt.Println("The trial's report, to send back:", r.file.Name())
+	} else {
+		r.line("end: failed, %s", describe(err))
+	}
+	if closed := r.file.Close(); r.failed == nil {
+		r.failed = closed
+	}
+	if r.failed != nil {
+		return errors.Join(err, fmt.Errorf("the trial's report cannot be written: %w", r.failed))
+	}
+	const send = "The trial's report, the one file to send:"
+	if err == nil {
+		fmt.Println(send, r.file.Name())
 		return nil
 	}
-	r.line("end: failed, %s", describe(err))
-	return fmt.Errorf("%w\nThe trial's report, to send back: %s", err, r.file.Name())
+	return &reported{fmt.Errorf("%w\n%s %s", err, send, r.file.Name())}
 }
 
-// versionNumber is all that is taken from a system's own words: Windows runs
-// the user's own start commands for some shells, and they can print anything.
-var versionNumber = regexp.MustCompile(`[0-9]+(\.[0-9]+)+`)
+// reported is an error that names its report.
+type reported struct{ error }
 
-// versionCommand asks each system for its version; /d is without those start
-// commands.
-var versionCommand = map[string][]string{
-	"darwin":  {"/usr/bin/sw_vers", "-productVersion"},
-	"linux":   {"uname", "-r"},
-	"windows": {"cmd", "/d", "/c", "ver"},
+func (e *reported) Unwrap() error { return e.error }
+
+// lastWord ends a trial's error that has no report.
+func lastWord(trial bool, err error) error {
+	var r *reported
+	if !trial || err == nil || errors.As(err, &r) {
+		return err
+	}
+	return fmt.Errorf("%w\nThere is no report: tell us the text above", err)
 }
 
-func systemVersion() string {
-	command := versionCommand[runtime.GOOS]
-	if command == nil {
+// versionQuery is how a system is asked for its version, and where its answer
+// has it: nothing else of the answer is taken. Windows can run its user's own
+// start commands, which print anything; /d is without them.
+type versionQuery struct {
+	command []string
+	field   *regexp.Regexp
+}
+
+var versionQueries = map[string]versionQuery{
+	"darwin":  {[]string{"/usr/bin/sw_vers", "-productVersion"}, regexp.MustCompile(`^([0-9]+(\.[0-9]+)+)\s*$`)},
+	"linux":   {[]string{"uname", "-r"}, regexp.MustCompile(`^([0-9]+(\.[0-9]+)+)`)},
+	"windows": {[]string{"cmd", "/d", "/c", "ver"}, regexp.MustCompile(`(?m)^Microsoft Windows \[[^]\r\n]* ([0-9]+(\.[0-9]+)+)\]\s*$`)},
+}
+
+func systemVersion(ctx context.Context) string {
+	q, ok := versionQueries[runtime.GOOS]
+	if !ok {
 		return "unknown"
 	}
-	out, _ := ask(command[0], command[1:]...)
-	if found := versionNumber.Find(out); found != nil {
-		return string(found)
+	out, err := ask(ctx, q.command[0], q.command[1:]...)
+	found := q.field.FindSubmatch(out)
+	if err != nil || found == nil {
+		return "unknown"
 	}
-	return "unknown"
+	return string(found[1])
 }

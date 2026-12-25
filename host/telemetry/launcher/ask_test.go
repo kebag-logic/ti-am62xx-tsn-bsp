@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"os/exec"
 	"testing"
 	"time"
@@ -19,14 +20,14 @@ func TestAskEndsAProgramThatHangs(t *testing.T) {
 	askWait = 100 * time.Millisecond
 	t.Cleanup(func() { askWait = old })
 	start := time.Now()
-	if out, err := ask("sh", "-c", "echo half; sleep 60 & sleep 60"); err == nil || out != nil {
+	if out, err := ask(context.Background(), "sh", "-c", "echo half; sleep 60 & sleep 60"); err == nil || out != nil {
 		t.Errorf("ask = %q, %v", out, err)
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("ask took %s", took)
 	}
 	askWait = old
-	if out, err := ask("sh", "-c", "echo all"); err != nil || string(out) != "all\n" {
+	if out, err := ask(context.Background(), "sh", "-c", "echo all"); err != nil || string(out) != "all\n" {
 		t.Errorf("ask = %q, %v", out, err)
 	}
 }

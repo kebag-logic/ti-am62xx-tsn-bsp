@@ -503,7 +503,10 @@ say "ok  an old exporter's page: alias board-1, its label as exported_board; tod
 # run, and names no adapter, address, folder or computer
 stop_launcher HUP
 sleep 1
-report=$W/state/trial-report.txt
+set -- "$W"/state/trial-report-*.txt
+[ $# -eq 1 ] && [ -f "$1" ] || fail "not one report: $*"
+report=$1
+grep -qxF "The trial's report, the one file to send: $report" "$LOG" || fail "the last start does not name its report"
 for want in "programs: installed" "programs: running" "adapter 1: USB 1d6b:0104" "board 1: found on adapter 1" "board 1: left, [1-9][0-9]* pages served" "end: stopped as asked"; do
 	grep -q "$want" "$report" || { cat "$report"; fail "the trial's report lacks '$want'"; }
 done

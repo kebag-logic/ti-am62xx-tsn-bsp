@@ -61,7 +61,7 @@ func walkRegistry(node any, usb string, found map[string]string) {
 // serial number, and one odd device must not hide the others.
 func printable(tree []byte) []byte {
 	return bytes.Map(func(r rune) rune {
-		if r < ' ' && r != '\t' && r != '\n' && r != '\r' {
+		if r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xFFFE || r == 0xFFFF {
 			return -1
 		}
 		return r

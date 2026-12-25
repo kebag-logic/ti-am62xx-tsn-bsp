@@ -86,9 +86,11 @@ Then open `http://127.0.0.1:3000/`. Ctrl-C stops the launcher, Prometheus and Gr
 
 `setup` downloads the archives `versions.txt` names, from the projects' own servers. Each must match its sha256.
 
-A computer with no internet takes them from a folder instead: `setup -from DIR`. Put there the archives `versions.txt` names, under their URLs' file names.
+It works in a new folder and moves the programs into place at the end.
 
-`setup` fetches, checks and unpacks every archive before it replaces anything. A bad one leaves the installation as it was.
+It never replaces or deletes what is there. It names a folder that is not what `versions.txt` pins, for you to move away.
+
+A computer with no internet takes them from a folder instead: `setup -from DIR`. Put there the archives `versions.txt` names, under their URLs' file names.
 
 We never ship either program. Grafana OSS is AGPL-3.0; its download by the user keeps it out of every image, bundle and release asset of ours.
 
@@ -119,7 +121,7 @@ What a system prints or returns is parsed in files with no system in their name:
 
 A trial also runs `setup`, in a folder of its own: `MilanTelemetryTrial`, beside the usual one. It refuses a folder that no trial made, since its user deletes it afterwards.
 
-It adds each run to `trial-report.txt` there, the one file that is sent.
+Each start writes a new `trial-report-DATE-TIME.txt` there, the one file that is sent.
 
 The report takes numbers, USB IDs and the words of `trial.go`'s list, never a log line, a name or an error's text.
 
@@ -129,7 +131,7 @@ To make archives for computers without Go, run `pack.sh`. It adds the kit's file
 host/telemetry/pack.sh 4.1.0 /tmp/kits windows/amd64 darwin/arm64
 ```
 
-Where a program listens is checked at each scan.
+Where a program listens is checked at its start and at each scan.
 
 After three checks in a row that cannot tell, the launcher stops everything: a listener open to the network could go unseen.
 
@@ -247,7 +249,7 @@ The folder is mode 0700, its logs 0600. They hold MACs, addresses and tokens. Ke
 | `targets.json` | the boards Prometheus scrapes, rewritten by the launcher |
 | `prometheus.password` | Prometheus's password, new at each start, mode 0600 |
 | `prometheus-web.yml` | its bcrypt hash, Prometheus's `--web.config.file`, mode 0600 |
-| `trial-report.txt` | in a trial's own folder: its steps, in numbers and fixed words; the one file to send |
+| `trial-report-*.txt` | in a trial's own folder, one for each start: its steps, in numbers and fixed words |
 | `settings.json` | optional, below |
 | `.lock` | held while a launcher or a `setup` runs |
 
@@ -272,7 +274,9 @@ The entry replaces the address computed for its adapter: a board answering at bo
 
 An IPv6 `boards` address is link-local, written without a zone: the adapter gives it. A host name, a loopback or a multicast address is refused.
 
-The launcher refuses to start when the data folder's disk is over 87 % full.
+The launcher refuses to start with less than 13 % of the data folder's disk free.
+
+A trial's first start needs 3 GB more, since it installs the programs.
 
 ## What the launcher says
 
@@ -387,5 +391,5 @@ Impact to check before merging:
 | relay | loopback ports 19101 to 19164, 5 s and 4 MiB per scrape |
 | memory | Go soft limits of 48 MiB for Prometheus and 96 MiB for Grafana |
 | retention | 30 days or 2 GB by default |
-| disk | no start above 87 % full |
+| disk | no start with less than 13 % free, plus 3 GB while the programs are not installed |
 | first start | Grafana prepares its database for up to 3 minutes |

@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -25,7 +26,7 @@ var procRoot = "/proc"
 const tcpListen = "0A"
 
 // listeners returns the addresses pid listens on over TCP.
-func listeners(pid int) ([]netip.AddrPort, error) {
+func listeners(_ context.Context, pid int) ([]netip.AddrPort, error) {
 	inodes, err := socketInodes(pid)
 	if err != nil {
 		return nil, err

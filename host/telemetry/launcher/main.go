@@ -52,7 +52,7 @@ func launch(args []string) error {
 	}
 	dirs, err := folders(*kit, *data, *trial)
 	if err != nil {
-		return err
+		return lastWord(*trial, err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
@@ -70,7 +70,7 @@ func launch(args []string) error {
 		if len(rest) > 0 {
 			return fmt.Errorf("run takes no arguments, not %q", rest)
 		}
-		return run(ctx, dirs.kit, dirs.data, *trial)
+		return lastWord(*trial, run(ctx, dirs.kit, dirs.data, *trial))
 	case "version":
 		if len(rest) > 0 {
 			return fmt.Errorf("version takes no arguments, not %q", rest)

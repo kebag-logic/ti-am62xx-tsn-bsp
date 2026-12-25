@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"syscall"
@@ -22,7 +23,7 @@ var (
 )
 
 // listeners returns the addresses pid listens on over TCP.
-func listeners(pid int) ([]netip.AddrPort, error) {
+func listeners(_ context.Context, pid int) ([]netip.AddrPort, error) {
 	var found []netip.AddrPort
 	for _, t := range []struct {
 		family uint32

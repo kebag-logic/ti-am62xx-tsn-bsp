@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -34,9 +35,19 @@ func TestASystemOnTrialStartsOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+// reportFile is the one report in data.
+func reportFile(t *testing.T, data string) string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(data, "trial-report-*.txt"))
+	if len(files) != 1 {
+		t.Fatalf("not one report: %v", files)
+	}
+	return files[0]
+}
+
 func readReport(t *testing.T, data string) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join(data, "trial-report.txt"))
+	text, err := os.ReadFile(reportFile(t, data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +59,7 @@ func readReport(t *testing.T, data string) string {
 var reportLine = regexp.MustCompile(`^(` + strings.Join([]string{
 	`milan-telemetry [0-9a-z.-]+, [a-z]+ ([0-9.]+|unknown), [a-z0-9]+ with [0-9]+ CPUs, [0-9-]{10}`,
 	` *[0-9]+ s  programs: (installed|running, on loopback only)`,
-	` *[0-9]+ s  adapters: [0-9]+ on USB(, [a-z-]+(, system error [0-9]+)?)?`,
+	` *[0-9]+ s  adapters: ([0-9]+ on USB|([0-9]+ on USB, )?adapters-unknown(, system error [0-9]+)?)`,
 	` *[0-9]+ s  adapter [0-9]+: (USB [0-9a-f]{4}:[0-9a-f]{4}|gone|no board, [a-z-]+)`,
 	` *[0-9]+ s  board [0-9]+: (found on adapter [0-9]+|left, [0-9]+ pages served, [0-9]+ scrapes failed)`,
 	` *[0-9]+ s  end: (stopped as asked|failed, [a-z-]+(, system error [0-9]+)?)`,
@@ -73,7 +84,7 @@ func steps(t *testing.T, data string) string {
 func newReport(t *testing.T) (*trialReport, string) {
 	t.Helper()
 	data := t.TempDir()
-	r, err := startReport(data)
+	r, err := startReport(context.Background(), data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +105,7 @@ func TestTheReportTellsTheStoryWithoutAName(t *testing.T) {
 	r, data := newReport(t)
 	tr.report = r
 	searchErr := error(nil)
-	tr.list = func() ([]adapter, error) { return w.plugged, searchErr }
+	tr.list = func(context.Context) ([]adapter, error) { return w.plugged, searchErr }
 
 	tr.scan(context.Background())
 	tr.scan(context.Background()) // nothing new: nothing told
@@ -128,7 +139,7 @@ func TestTheReportTellsTheStoryWithoutAName(t *testing.T) {
 		}
 	}
 	// the user's own window still has the whole message, the file's name last
-	if err == nil || !strings.Contains(err.Error(), "proxy.office.example") || !strings.HasSuffix(err.Error(), filepath.Join(data, "trial-report.txt")) {
+	if err == nil || !strings.Contains(err.Error(), "proxy.office.example") || !strings.HasSuffix(err.Error(), "the one file to send: "+reportFile(t, data)) {
 		t.Errorf("finish = %v", err)
 	}
 	if w.said("adapter search") != 1 {
@@ -166,18 +177,24 @@ func TestAFailedTrialSaysWhatFailed(t *testing.T) {
 	broken := t.TempDir()
 	os.WriteFile(filepath.Join(broken, "versions.txt"), []byte("broken\n"), 0o644)
 	good, _ := kit(t, newRelease(t, "1.0", "one"))
-	old := fetch
-	t.Cleanup(func() { fetch = old })
+	link := tarGz(t, entry{name: "p/prometheus", link: "/bin/sh"})
+	linked, _ := kit(t, release{"1.0", link, link, sum(link), sum(link)})
+	old, empty := fetch, spaceOn
+	t.Cleanup(func() { fetch, spaceOn = old, empty })
 	for _, c := range []struct {
 		kit      string
 		fetch    func(context.Context, string, string) error
 		settings string
+		full     bool
 		want     string
 	}{
 		{kit: broken, want: "end: failed, kit-files"},
+		{kit: good, full: true, want: "end: failed, disk-full"},
 		{kit: good, settings: `{"tokens": {"S3cretToken": "x"}}`, want: "end: failed, settings"},
 		{kit: good, want: "end: failed, download, system error 7",
 			fetch: func(context.Context, string, string) error { return syscall.Errno(7) }},
+		{kit: linked, want: "end: failed, unpack",
+			fetch: func(_ context.Context, _, path string) error { return os.WriteFile(path, link, 0o600) }},
 		{kit: good, want: "end: failed, archive-hash",
 			fetch: func(_ context.Context, _, path string) error {
 				os.MkdirAll(filepath.Dir(path), 0o700)
@@ -189,11 +206,17 @@ func TestAFailedTrialSaysWhatFailed(t *testing.T) {
 			os.WriteFile(filepath.Join(data, "settings.json"), []byte(c.settings), 0o600)
 		}
 		fetch = c.fetch
+		spaceOn = func(string) (free, size uint64, err error) {
+			if c.full {
+				return 36_000_000_000, 256_000_000_000, nil
+			}
+			return empty(data)
+		}
 		err := run(context.Background(), c.kit, data, true)
 		if got := steps(t, data); got != c.want {
 			t.Errorf("report %q, want %q (run = %v)", got, c.want, err)
 		}
-		if err == nil || !strings.HasSuffix(err.Error(), filepath.Join(data, "trial-report.txt")) {
+		if err == nil || !strings.HasSuffix(err.Error(), "the one file to send: "+reportFile(t, data)) {
 			t.Errorf("run = %v: the report's name is not the last thing said", err)
 		}
 	}
@@ -241,36 +264,81 @@ func TestATrialTakesOnlyAFolderOfItsOwn(t *testing.T) {
 	}
 }
 
-// Windows can print a user's own greeting before its version.
-func TestTheSystemsVersionIsANumber(t *testing.T) {
-	for text, want := range map[string]string{
-		"Welcome to Maple Studio\r\nMicrosoft Windows [Version 10.0.22631.4602]\r\n": "10.0.22631.4602", "14.5\n": "14.5", "no version": "",
+// Whatever comes before the version, or in its place, is not taken for it.
+func TestTheSystemsVersionIsTheExpectedField(t *testing.T) {
+	for _, c := range []struct{ system, answer, want string }{
+		{"windows", "\r\nMicrosoft Windows [Version 10.0.22631.4602]\r\n", "10.0.22631.4602"},
+		{"windows", "Maple Studio 192.0.2.42\r\nMicrosoft Windows [versi\u00f3n 10.0.19045.3803]\r\n", "10.0.19045.3803"},
+		{"windows", "Maple Studio 192.0.2.42\r\n", ""},
+		{"windows", "[Maple Studio 192.0.2.42]\r\n", ""},
+		{"darwin", "14.5\n", "14.5"},
+		{"darwin", "192.0.2.42 maple\n", ""},
+		{"linux", "6.8.0-31-generic\n", "6.8.0"},
+		{"linux", "maple 192.0.2.42\n", ""},
 	} {
-		if got := string(versionNumber.Find([]byte(text))); got != want {
-			t.Errorf("%q: version %q, want %q", text, got, want)
+		got := ""
+		if found := versionQueries[c.system].field.FindStringSubmatch(c.answer); found != nil {
+			got = found[1]
+		}
+		if got != c.want {
+			t.Errorf("%s: %q gives %q, want %q", c.system, c.answer, got, c.want)
 		}
 	}
-	if !slices.Contains(versionCommand["windows"], "/d") {
+	if !slices.Contains(versionQueries["windows"].command, "/d") {
 		t.Error("Windows runs the user's own start commands with the version's")
 	}
-	if v := systemVersion(); v != "unknown" && !versionNumber.MatchString(v) {
-		t.Errorf("systemVersion = %q", v)
+	old := versionQueries[runtime.GOOS]
+	t.Cleanup(func() { versionQueries[runtime.GOOS] = old })
+	versionQueries[runtime.GOOS] = versionQuery{[]string{"sh", "-c", "echo 1.2.3; exit 1"}, regexp.MustCompile(`([0-9.]+)`)}
+	if v := systemVersion(context.Background()); v != "unknown" {
+		t.Errorf("a command that failed gives %q", v)
 	}
 }
 
-// The sheet asks for a second start: its story stands after the first one's.
-func TestASecondRunIsAddedToTheReport(t *testing.T) {
+// Each start has a report of its own: the file that is sent must hold nothing
+// that this start did not write.
+func TestEachStartHasItsOwnReport(t *testing.T) {
 	data := t.TempDir()
-	for run := 0; run < 2; run++ {
-		r, err := startReport(data)
+	r, err := startReport(context.Background(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.finish(nil)
+	first := reportFile(t, data)
+	taken := filepath.Join(data, filepath.Base(first))
+	for i := 0; i < 3; i++ { // a second start within the same second, or not
+		r, err := startReport(context.Background(), data)
 		if err != nil {
-			t.Fatal(err)
+			continue
 		}
-		r.running()
+		if r.file.Name() == taken {
+			t.Fatal("the first start's report was taken again")
+		}
 		r.finish(nil)
 	}
-	one := "programs: running, on loopback only; end: stopped as asked"
-	if got := steps(t, data); got != one+"; "+one || strings.Count(readReport(t, data), "milan-telemetry dev, ") != 2 {
-		t.Fatalf("report:\n%s", readReport(t, data))
+	if text, _ := os.ReadFile(first); strings.Count(string(text), "\n") != 2 {
+		t.Errorf("the first report now holds:\n%s", text)
 	}
+}
+
+// Without a whole report, the user is not asked to send one.
+func TestAReportThatCannotBeWrittenIsNotAskedFor(t *testing.T) {
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip("no full disk to play with here")
+	}
+	for _, failure := range []error{nil, errors.New("no such kit")} {
+		r, _ := newReport(t)
+		r.file = full
+		r.running()
+		err := lastWord(true, r.finish(failure))
+		if err == nil || strings.Contains(err.Error(), "to send") || !strings.HasSuffix(err.Error(), "There is no report: tell us the text above") ||
+			failure != nil && !strings.Contains(err.Error(), failure.Error()) {
+			t.Errorf("after %v: %v", failure, err)
+		}
+		if full, err = os.OpenFile("/dev/full", os.O_WRONLY, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full.Close()
 }

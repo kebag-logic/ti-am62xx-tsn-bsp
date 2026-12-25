@@ -60,7 +60,7 @@ func TestUSBInterfaces(t *testing.T) {
 	)
 
 	// names and numbers that a device writes itself, and that no XML or int64 holds
-	odd := `<dict><key>USB Serial Number</key><string>` + "\x01\xff" + `</string><key>locationID</key>` +
+	odd := `<dict><key>USB Serial Number</key><string>` + "\x01\xff\uffff\ufffe" + `</string><key>locationID</key>` +
 		`<integer>18446744073709551615</integer></dict>`
 
 	tests := []struct {

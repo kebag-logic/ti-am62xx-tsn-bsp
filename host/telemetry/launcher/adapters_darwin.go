@@ -8,13 +8,14 @@ package main
 // build on.
 
 import (
+	"context"
 	"net"
 	"sort"
 )
 
 // usbAdapters returns every network adapter on a USB device.
-func usbAdapters() ([]adapter, error) {
-	tree, err := ask("/usr/sbin/ioreg", "-a", "-l", "-r", "-c", "IOUSBHostDevice")
+func usbAdapters(ctx context.Context) ([]adapter, error) {
+	tree, err := ask(ctx, "/usr/sbin/ioreg", "-a", "-l", "-r", "-c", "IOUSBHostDevice")
 	if err != nil {
 		return nil, err
 	}

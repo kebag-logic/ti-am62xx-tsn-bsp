@@ -9,6 +9,7 @@ package main
 // there could be reached from it.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -110,8 +111,10 @@ func childEnv(ours ...string) []string {
 }
 
 // startChild starts cmd with its output in the data folder's logs, which
-// name the board's addresses: for this user only.
-func startChild(name string, cmd *exec.Cmd, data string) (*child, error) {
+// name the board's addresses: for this user only. The last thing before the
+// start is a look at ctx: nothing starts after a stop, however long the steps
+// before it took.
+func startChild(ctx context.Context, name string, cmd *exec.Cmd, data string) (*child, error) {
 	logs := filepath.Join(data, "logs")
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return nil, err
@@ -125,7 +128,11 @@ func startChild(name string, cmd *exec.Cmd, data string) (*child, error) {
 		out.Close()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	if err := cmd.Start(); err != nil {
+	err = ctx.Err()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
 		out.Close()
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

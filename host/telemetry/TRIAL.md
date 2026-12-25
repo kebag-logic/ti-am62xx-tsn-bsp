@@ -11,16 +11,24 @@ You start one program, look at three things and send back one file. Nothing is i
 | Item | Detail |
 |---|---|
 | Computer | Windows 11, Windows 10, or macOS 13 or newer |
-| Disk | at least 3 GB free, and at least 13 % of the whole disk: 33 GB of 256 GB, 65 GB of 500 GB |
+| Disk | free space of 13 % of your profile's disk plus 3 GB |
 | Internet | the first start downloads 600 MB, on top of the 10 minutes |
 | Board | one that we sent you, or set up with you before: you never log in to it |
-| Archive | one `.zip` file: we send you its link and its sha256, a line of 64 characters |
+| Archive | we send you a link and a sha256, a line of 64 characters |
 
-The program refuses to start on a fuller disk. You need no administrator rights.
+The free space in whole numbers:
+
+| Disk | Free before the start |
+|---|---|
+| 256 GB | 37 GB |
+| 500 GB | 68 GB |
+| 1000 GB | 133 GB |
+
+The program looks at this itself, and does not start with less. You need no administrator rights.
 
 ## 1. Download
 
-Get the archive from our link. Its name ends with your kind of computer:
+Our link is for your kind of computer. The archive's name ends with it:
 
 | Computer | Archive ends with |
 |---|---|
@@ -29,25 +37,34 @@ Get the archive from our link. Its name ends with your kind of computer:
 | Mac with an M chip | `darwin-arm64.zip` |
 | Mac with an Intel chip | `darwin-amd64.zip` |
 
-Open a window to type in, in the folder that holds the archive:
+**Windows:** download the archive with your browser. Open its folder, click the address bar, type `cmd` and press Enter.
 
-- **Windows:** open the folder, click its address bar, type `cmd` and press Enter.
-- **macOS:** open Terminal. Type `cd` and a space, drag the folder onto the window, and press Enter.
+In the window that opens, type this line with your archive's name in it:
 
-Type one line, with your archive's name in it:
+```bat
+certutil -hashfile milan-telemetry-4.1.0-windows-amd64.zip SHA256
+```
 
-| System | Line |
-|---|---|
-| Windows | `certutil -hashfile NAME.zip SHA256` |
-| macOS | `shasum -a 256 NAME.zip` |
+**macOS:** do not use a browser: Safari unpacks an archive at once, and nothing is left to compare.
 
-Compare the 64 characters with ours. If they differ, stop here and tell us. If they are the same, unpack the archive.
+Open Terminal and type these three lines, with our link in the second one and your archive's name in the third:
+
+```sh
+cd ~/Downloads
+curl -fLO https://example.com/milan-telemetry-4.1.0-darwin-arm64.zip
+shasum -a 256 milan-telemetry-4.1.0-darwin-arm64.zip
+```
+
+Compare the 64 characters with ours. If they differ, stop here and tell us. If they are the same, unpack the archive with a double click.
 
 ## 2. Start
 
 Plug the board into the computer's USB and wait two minutes.
 
-Open a window as before, now in the unpacked folder: the one that holds `versions.txt`.
+Open a window in the unpacked folder, the one that holds `versions.txt`:
+
+- **Windows:** open the folder, click its address bar, type `cmd` and press Enter.
+- **macOS:** in Terminal, type `cd` and a space, drag the folder onto the window, and press Enter.
 
 **Windows:** type this line.
 
@@ -57,12 +74,13 @@ milan-telemetry.exe -trial
 
 If Windows says it protected your PC, choose **More info**, then **Run anyway**. The program is not signed yet.
 
-**macOS:** type these two lines. The first one is needed because the program is not signed yet.
+**macOS:** type this line.
 
 ```sh
-xattr -d com.apple.quarantine milan-telemetry
 ./milan-telemetry -trial
 ```
+
+If macOS refuses to open it, type `xattr -d com.apple.quarantine milan-telemetry`, then the line again. The program is not signed yet.
 
 If macOS asks whether Terminal may find devices on your local network, choose **Allow**: the board is one.
 
@@ -75,23 +93,33 @@ If the program ends before that line, go on with step 4. That result helps us to
 Write down yes or no for each.
 
 1. **The board is found.** Within a minute the window says `board ...: found on adapter ...`. Open `http://127.0.0.1:3000/`, then **Dashboards**, **Milan board**, **1. Overview**. The board is listed, and its readings change.
-2. **It starts again.** Press Ctrl-C in the window. The browser's page no longer loads. Start the program again with the same line: within 3 minutes the readings change again.
-3. **Closing the window stops everything.** Close the window the program runs in. On macOS, choose **Terminate**. A minute later Task Manager or Activity Monitor shows no `prometheus` and no `grafana`.
+2. **Closing the window stops everything.** Close the program's window. On macOS, choose **Terminate**. A minute later the browser's page no longer loads.
 
-If the board is not found after 3 minutes, go on with the third one. Do not pull the board's cable while it runs: it also powers some boards.
+   Task Manager or Activity Monitor shows no `prometheus` and no `grafana`.
+3. **It starts again.** Open a window and type the start line again, as in step 2. Within 3 minutes the readings change again.
+
+   Then press Ctrl-C in the window, and leave the window open.
+
+If the board is not found after 3 minutes, press Ctrl-C and go on with step 4.
+
+Do not pull the board's cable while it runs: it also powers some boards.
 
 ## 4. Send one file
 
-Send `trial-report.txt` with your three answers.
+The program's last line names the file: `The trial's report, the one file to send: ...`. Send that file and no other, with your three answers.
 
-| System | How to open its folder |
+**If the last line says that there is no report,** send us the text in the window, or a photo of it.
+
+The file is in this folder:
+
+| System | How to open it |
 |---|---|
 | Windows | type `%LOCALAPPDATA%\MilanTelemetryTrial` in a folder's address bar |
 | macOS | in Finder, **Go**, **Go to Folder**, `~/Library/Application Support/MilanTelemetryTrial` |
 
 It is plain text: read it first. It holds these things and nothing else:
 
-- the system and its version, the kind of processor and how many;
+- the date, the program's version, the system and its version, the kind of processor and how many;
 - the USB vendor and product number of each USB network adapter, as adapter 1, 2, 3;
 - each board, as board 1, 2, 3, when it came and went, and how many readings worked;
 - how each step ended, in a word from our own list, with the system's error number.
@@ -100,7 +128,9 @@ Everything else in that folder stays on your computer: the logs do hold addresse
 
 ## 5. Clean up
 
-Delete the archive, the unpacked folder and the `MilanTelemetryTrial` folder. The program made that last one itself. Nothing else was changed.
+Delete the archive, the unpacked folder and the `MilanTelemetryTrial` folder. Nothing else was changed.
+
+If the program said that it had not made the `MilanTelemetryTrial` folder, leave that folder as it is: it is not ours.
 
 ## For the developer
 

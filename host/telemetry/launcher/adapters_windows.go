@@ -8,6 +8,7 @@ package main
 // can read it.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -26,7 +27,7 @@ var (
 )
 
 // usbAdapters returns every network adapter on a USB device.
-func usbAdapters() ([]adapter, error) {
+func usbAdapters(context.Context) ([]adapter, error) {
 	all, err := net.Interfaces()
 	if err != nil {
 		return nil, err

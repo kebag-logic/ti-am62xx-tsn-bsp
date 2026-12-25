@@ -6,13 +6,16 @@ package main
 // Whether a child listens on loopback only, on every system: listeners, the
 // system's own table of listening sockets, is per OS.
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // onlyLoopback says whether pid listens somewhere, and only on loopback. A
 // listener elsewhere is errNotLoopback; other errors may pass (a socket
 // closing while it is read).
-func onlyLoopback(pid int) (bool, error) {
-	list, err := listeners(pid)
+func onlyLoopback(ctx context.Context, pid int) (bool, error) {
+	list, err := listeners(ctx, pid)
 	if err != nil || len(list) == 0 {
 		return false, err
 	}
