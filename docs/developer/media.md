@@ -46,6 +46,10 @@ A packet more than one frame from where the stream should continue places the st
 
 The maps decide which USB channel goes in which stream channel ([Channel routing](../medium/routing.md)). The talker reads them every 10 ms and takes a new map from the next slot.
 
+The listener works out an input's outputs once a change, not at every packet.
+
+**The rule.** Code that changes an input's routes or channels calls `prepare_maps()` after it. Without that, the old outputs play on. `check-listener-rx` tests it.
+
 ## The clock source
 
 | Clock source | The media clock follows |

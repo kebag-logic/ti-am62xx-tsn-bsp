@@ -10,11 +10,13 @@
 #include "../src/playout.c"
 
 bool media_diagnostics;
+static unsigned diag_notes;             // the calls of media_diag_note
 void media_diag_note(unsigned path, enum media_diag_kind k, uint64_t c)
 {
 	(void)path;
 	(void)k;
 	(void)c;
+	diag_notes++;
 }
 void media_trace_note(unsigned path, const struct media_trace_record *r)
 {
@@ -294,6 +296,17 @@ static void test_zeroed_map(void)
 	check("M4 a zeroed map: the map of no routes, nothing stored", all_valid, detail);
 }
 
+// Diagnostics are on, and no input's hold anything of a write to p
+static bool no_diagnostics(const struct playout *p)
+{
+	bool none = p->diag_tags != NULL && diag_notes == 0;
+	for (size_t i = 0; none && i < (size_t)RING * MILAN_MEDIA_MAX_AAF; ++i)
+		none = atomic_load(&p->diag_tags[i]) == INT64_MIN;
+	return none;
+}
+
+// The jack's rows are its inputs', but the diagnostics are the USB playout's:
+// a jack write, late in part here, must leave none
 static void test_rows(void)
 {
 	const struct playout_route routes[] = {
@@ -309,27 +322,36 @@ static void test_rows(void)
 	bool have_failure = false;
 	char detail[384] = {0};
 
+	media_diagnostics = true;
 	for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
 		unsigned row = rows[i];
-		const int64_t f = (int64_t)N0 + 24;
+		diag_notes = 0;
+		const int64_t f = (int64_t)N0 - 3;
 		const unsigned frames = 8;
 		pl_init(&a, 12);
 		pl_init(&b, 12);
 		long wa = playout_write_row(&a, row, f, m.routes, 6, 4, samples, frames);
+		bool raw_none = no_diagnostics(&a);
+		diag_notes = 0;
 		long wb = playout_write_map_row(&b, row, f, &m, 4, samples, frames);
+		bool map_none = no_diagnostics(&b);
 		bool writes_same = same(&a, &b);
 		playout_free(&a);
 		playout_free(&b);
-		if (wa != wb || !writes_same) {
+		if (wa != wb || wa <= 0 || wa >= (long)frames || !writes_same || !raw_none || !map_none) {
 			all_valid = false;
 			if (!have_failure) {
-				snprintf(detail, sizeof detail, "row=%u wa=%ld wb=%ld same=%d", row, wa, wb,
-					 (int)writes_same);
+				snprintf(detail, sizeof detail,
+					 "row=%u wa=%ld wb=%ld same=%d, no diagnostics: routed %d, by map %d", row, wa, wb,
+					 (int)writes_same, (int)raw_none, (int)map_none);
 				have_failure = true;
 			}
 		}
 	}
-	check("M5 the jack's write by row, rows 0, 1, the last, untagged and past them: the routed write by row", all_valid, detail);
+	media_diagnostics = false;
+	check("M5 the jack's write by row, rows 0, 1, the last, untagged and past them: the routed write by row, and no "
+	      "diagnostics",
+	      all_valid, detail);
 }
 
 static void test_duplicate_order(void)
