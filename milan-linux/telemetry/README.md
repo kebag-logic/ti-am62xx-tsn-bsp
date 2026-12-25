@@ -83,13 +83,29 @@ The whole process has its own budget: 2 % of CPU 0, the design's ceiling, with 5
 
 Over it, the loop pauses until it has earned 1 ms of CPU back. The pause's end is set when it starts: a wake-up cannot push it further.
 
+That arithmetic is in `tm_budget.c`, apart from the loop, so `test_units` checks it on a made-up clock, whatever the machine's speed.
+
 ```text
- in a pause:   accept  read  build  send        stopped
-               a silent client's 2 s            kept: closed on time
-               a draining answer                kept: the kernel sends it
-               unread request, answer, refusal  their deadlines move by the pause
-               new connections                  wait in the kernel's backlog; their 2 s start when taken
+ in a pause:   accept  read  build  send             stopped
+               a silent client's 2 s                 kept: closed on time
+               a request cut short                   kept: closed on time
+               a draining answer                     kept: the kernel sends it
+               a whole unread request, an answer     their deadlines move by the pause
+               or a refusal
+               new connections                       wait in the kernel's backlog; their 2 s start when taken
 ```
+
+During a pause, and at its end, the loop peeks at a reading client's queued bytes, bounded, together with what it read already.
+
+A request whole when the loop looks waits for the resume and is served, even after a late look: telemetry served late does no harm. A fragment is closed at its 2 s, or at the first look after them.
+
+Bytes after a whole request never undo it: the parse ends at the first request's end.
+
+Each turn looks at the budget first, then at every reading client, before any deadline or build. Outside a pause the look reads, so a whole request is taken however late the wake-up.
+
+That look is a reading client's only read in a turn. Bytes that come after it wait in the kernel for the next look, even when poll reports them.
+
+A look decides by the clock after its peek or read. In a pause, what it saw whole stays so until the resume reads it.
 
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
 
