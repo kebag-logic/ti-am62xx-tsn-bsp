@@ -51,20 +51,22 @@ def missed_microframes(u):
     return damage
 
 
+def feedback_urb(rec, length=4, status=0):
+    """IN URB event REC as one of a feedback endpoint: one packet, of LENGTH bytes and STATUS."""
+    rec = fixture.cut(rec, 64 + 16, True)
+    for offset, fmt, value in ((0, "<Q", 123456), (10, "<B", FEEDBACK), (32, "<I", length), (44, "<i", 1),
+                               (60, "<I", 1), (64, "<i", status), (72, "<I", length)):
+        rec = fixture.patched(rec, offset, fmt, value)
+    return rec
+
+
 def feedback(u, end, length=4):
     """A feedback endpoint's URB beside IN URB U, one packet as the bench's, ended as END: "packet" (its packet -71,
     the URB 0, as xHCI reports one), "stop" (unlinked), "failed" (at its submission) or "good", its packet LENGTH
     bytes (a feedback value: 4)."""
-    def urb(rec):
-        rec = fixture.cut(rec, 64 + 16, True)
-        for offset, fmt, value in ((0, "<Q", 123456), (10, "<B", FEEDBACK), (32, "<I", length), (44, "<i", 1),
-                                   (60, "<I", 1), (72, "<I", length)):
-            rec = fixture.patched(rec, offset, fmt, value)
-        return rec
-
     def damage(recs):
         i = fixture.find(recs, IN, "C", u)
-        sub, done = urb(recs[fixture.find(recs, IN, "S", u)]), urb(recs[i])
+        sub, done = (feedback_urb(recs[j], length) for j in (fixture.find(recs, IN, "S", u), i))
         if end == "failed":
             done = as_error(sub)
         elif end != "good":
@@ -87,14 +89,61 @@ def a_packet_short(u):
     return damage
 
 
+def usec_of(rec):
+    return struct.unpack_from("<q", rec[1], 16)[0] * 1000000 + struct.unpack_from("<i", rec[1], 24)[0]
+
+
+def at_usec(rec, usec):
+    r = fixture.patched(fixture.patched(rec, 16, "<q", usec // 1000000), 24, "<i", usec % 1000000)
+    return [struct.pack("<II", *divmod(usec, 1000000)) + r[0][8:], r[1]]
+
+
+def ends(rec, *endpoints):
+    return rec[1][8] == ord("C") and rec[1][10] in endpoints
+
+
+def feedback_stream(recs):
+    """A good feedback URB ending with each IN URB: one a millisecond."""
+    return [x for r in recs for x in ((r, feedback_urb(r)) if ends(r, IN) else (r,))]
+
+
+MISSED = ((-18, 0), (-18, 0), (0, 0))              # what the bench's host shows after a stall: missed twice, then empty
+
+
+def stall(u, ms=8, held=(IN, OUT, FEEDBACK), bad=MISSED, wait=0):
+    """The endpoints HELD complete nothing for MS ms from the last completion before IN URB U's, then all at once.
+    From WAIT ms after that on, the feedback packets end as BAD: (status, length)."""
+    def damage(recs):
+        recs = feedback_stream(recs)
+        first = usec_of(recs[fixture.find(recs, IN, "C", u)])
+        end = max(usec_of(r) for r in recs if ends(r, IN, OUT, FEEDBACK) and usec_of(r) < first) + round(ms * 1000)
+        recs = [at_usec(r, end) if ends(r, *held) and first <= usec_of(r) < end else r for r in recs]
+        recs.sort(key=usec_of)
+        late = [i for i, r in enumerate(recs) if ends(r, FEEDBACK) and usec_of(r) > end + wait * 1000]
+        for i, (status, length) in zip(late, bad):
+            recs[i] = feedback_urb(recs[i], length, status)
+        return recs
+    return damage
+
+
+def silent_device(u):
+    """The bridge answers nothing for 8 ms: the host ends each IN and feedback URB in time, its packets -71."""
+    def damage(recs):
+        recs = feedback_stream(recs)
+        first = usec_of(recs[fixture.find(recs, IN, "C", u)])
+        for i, r in enumerate(recs):
+            if first <= usec_of(r) < first + 8000 and ends(r, IN, FEEDBACK):
+                for n in range(struct.unpack_from("<I", r[1], 60)[0]):
+                    recs[i] = fixture.patched(recs[i], 64 + 16 * n, "<i", -71)
+        return recs
+    return damage
+
+
 def clock_stepped(u, by):
     """The host's clock steps BY seconds just before IN URB U ends."""
     def damage(recs):
         for i in range(fixture.find(recs, IN, "C", u), len(recs)):
-            sec, usec = struct.unpack_from("<q", recs[i][1], 16)[0], struct.unpack_from("<i", recs[i][1], 24)[0]
-            sec, usec = divmod(sec * 1000000 + usec + round(by * 1e6), 1000000)
-            r = fixture.patched(fixture.patched(recs[i], 16, "<q", sec), 24, "<i", usec)
-            recs[i] = [struct.pack("<II", sec, usec) + r[0][8:], r[1]]
+            recs[i] = at_usec(recs[i], usec_of(recs[i]) + round(by * 1e6))
         return recs
     return damage
 
@@ -308,6 +357,30 @@ FAULTS = [
             damage=lambda u: feedback(u, "good", 0)),
     case("real", "a feedback packet of 2 bytes", "DEFECT", "other_ep_err 1", damage=feedback(4500, "good", 2)),
     case("real", "a good feedback packet", "CLEAN", "conditions held", damage=feedback(4500, "good")),
+    case("real", "a feedback stream", "CLEAN", "conditions held", damage=feedback_stream),
+    *placed("host stall", "feedback missed after 8 ms with no completion", "INCOMPLETE", "C3", damage=stall),
+    case("host stall", "feedback missed after 4.1 ms with no completion", "INCOMPLETE", "C3", damage=stall(4500, 4.1)),
+    case("host stall", "feedback missed after 3.9 ms with no completion", "DEFECT", "other_ep_err 3",
+         damage=stall(4500, 3.9)),
+    case("host stall", "no packet missed after it", "CLEAN", "conditions held", damage=stall(4500, bad=())),
+    *[case("host stall", f"feedback missed while {who} still completes", "DEFECT", "other_ep_err 3",
+           damage=stall(4500, held=held))
+      for who, held in (("IN", (OUT, FEEDBACK)), ("OUT", (IN, FEEDBACK)), ("the feedback endpoint", (IN, OUT)))],
+    case("host stall", "feedback missed 5 ms after it", "DEFECT", "other_ep_err 3", damage=stall(4500, wait=5)),
+    case("host stall", "the playback does not come back after it", "DEFECT", "other_ep_err 3",
+         ["--no-play=4500:4520"], damage=stall(4500)),
+    case("host stall", "the playback stopped 20 ms before it", "DEFECT", "other_ep_err 3",
+         ["--no-play=4480:4501"], damage=stall(4500)),
+    case("host stall", "a feedback packet with no answer after it", "DEFECT", "other_ep_err 1",
+         damage=stall(4500, bad=((-71, 0),))),
+    case("host stall", "a feedback packet of 2 bytes after it", "DEFECT", "other_ep_err 1",
+         damage=stall(4500, bad=((0, 2),))),
+    case("host stall", "an IN packet lost in it", "DEFECT", "in pkt_empty 1", ["--zlp=4502:3"], damage=stall(4500)),
+    case("host stall", "a silent IN millisecond in it", "DEFECT", "in silent 48", ["--silent=4502:4503"],
+         damage=stall(4500)),
+    case("host stall", "a slip in it", "DEFECT", "in slips 1", ["--jump=4502:12"], damage=stall(4500)),
+    case("real", "the bridge silent for 8 ms, its URBs ending in error", "DEFECT", "other_ep_err 8",
+         damage=silent_device(4500)),
     *placed("real", "20 ms of playback missing", "INCOMPLETE", "C5", lambda u: [f"--no-play={u}:{u + 20}"]),
     case("real", "20 ms of playback missing, split by the load's start", "INCOMPLETE", "C5", ["--no-play=2990:3010"]),
     case("real", "20 ms of the bench's playback missing, split by the load's start", "INCOMPLETE", "C5",

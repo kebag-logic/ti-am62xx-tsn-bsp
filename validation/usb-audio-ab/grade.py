@@ -57,7 +57,8 @@ def enum(*values):
 DIR = dict.fromkeys(("urbs", "urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkts", "pkt_5", "pkt_6", "pkt_7",
                      "pkt_empty", "pkt_err", "pkt_odd", "pkt_stopped", "pkt_unread", "frames", "frames_odd"), N)
 IN = dict(DIR, checked=N, silent=N, offramp=N, unread=N, slips=N, sf_skip=N)
-COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "other_ep_stopped": N, "usbmon_dropped": N}
+COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "other_ep_stall": N, "other_ep_stopped": N,
+          "usbmon_dropped": N}
 HEADER = {"rec": enum("header"), "schema": enum(4), "t0": N, "dev": N, "ramp_bits": N, "ppu_in": N, "ppu_out": N,
           "reader": S}
 SECOND = {"rec": enum("sec"), "t": N, **COUNTS, "out_first": F, "out_last": F,
@@ -83,6 +84,7 @@ IN_FAILED = ("urb_err", "urb_stopped", "pkt_empty", "pkt_err", "pkt_odd", "silen
 OUT_FAILED = ("urb_err", "urb_stopped", "pkt_empty", "pkt_err", "pkt_odd")
 OTHER_FAILED = ("other_ep_err", "other_ep_stopped")
 LOST = ("urb_lost", "sub_lost", "pkt_unread")
+HOST_STALL = "other_ep_stall"   # feedback packets missed after a host stall: never CLEAN, no failure of the bridge
 GOOD = ("urbs", "pkts", "pkt_5", "pkt_6", "pkt_7", "frames", "checked")   # every other count of IN or OUT must be 0
 
 
@@ -536,8 +538,8 @@ def clean(r):
          not any(n for x in sums for k, n in x["in"].items() if k not in GOOD)),
         ("C2 every record's OUT URBs and packets all good",
          not any(n for x in sums for k, n in x["out"].items() if k not in GOOD)),
-        ("C3 no other endpoint's error or stop, no usbmon drop",
-         not any(x[k] for x in sums for k in (*OTHER_FAILED, "usbmon_dropped"))),
+        ("C3 no other endpoint's error, stop or packet missed in a host stall, no usbmon drop",
+         not any(x[k] for x in sums for k in (*OTHER_FAILED, HOST_STALL, "usbmon_dropped"))),
         ("C4 every record 48000 frames checked in 8000 packets", full(recs, "in", "checked")),
         c5,
         ("C6 no counter rose", all(first[c] == last[c] for c in COUNTERS)),

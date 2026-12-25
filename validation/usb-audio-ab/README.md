@@ -114,7 +114,7 @@ This is the host's view only.
 | Test | What it proves |
 |---|---|
 | `ramp-bits.sh` | the reader on each synthetic defect at both ramp layouts |
-| `faults.py` | a run with playback and one without are CLEAN from the command line. Each fault of the [failure model](EVIDENCE.md#failure-model) gets its verdict, in the lead, mid-phase, at a load start and in the tail. Each time window is graded just inside and just outside both its edges. |
+| `faults.py` | a run with playback and one without are CLEAN from the command line. Each fault of the [failure model](EVIDENCE.md#failure-model) gets its verdict, in the lead, mid-phase, at a load start and in the tail. Each time window is graded just inside and just outside both its edges. Feedback missed after a host stall is INCOMPLETE; with any condition of the stall missing, DEFECT. |
 | `mutate.py` | a CLEAN run is never CLEAN again with any line deleted, copied, swapped or cut, any key removed, nulled, negated, retyped or incremented, any two numbers of a line incremented, or any file cut at any byte. |
 | `reader-closure.py` | a capture is never CLEAN after any of these, in the lead, the plan or the tail: a URB's payload or descriptors cut, a status set, fields that contradict its descriptors, a submission error, a frame zeroed, or an event dropped. The same holds for a cut pcap record and a bad drop file. |
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
