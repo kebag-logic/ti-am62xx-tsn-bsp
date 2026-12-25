@@ -10,9 +10,9 @@ At each boot the board compares the PHY that Linux reports with the device tree,
 
 ## If the PHY is refused
 
-Ethernet stays closed. The USB network and its login start all the same.
+Ethernet stays closed. The USB network and its login do not depend on it.
 
-**1. Log in over USB** ([Linux PC](../linux-hosts.md#log-in-over-usb)). The board may first fail three boots of about 150 s each. Leave the power on.
+**1. Log in over USB** ([Linux PC](../linux-hosts.md#log-in-over-usb)). The board may first restart up to three times, after 150 s each. Leave the power on.
 
 **2. Ask what is wrong:**
 
@@ -24,7 +24,7 @@ avb-phy.sh status
 |---|---|---|
 | `DP83867 (2000a231) by the device tree, no other chip reported` | match, as far as Linux knows | nothing |
 | `DP83867 (2000a231) read from the chip, …` | match: the device tree names no PHY, as on the SK's TDM8 trees | nothing |
-| `no PHY ID reported yet…: PENDING` | no PHY answers | check the cap's seat and the setting |
+| `no PHY attached: …: REFUSED` | the port is closed, or no PHY answered when it opened | read `dmesg`, check the cap's seat and the setting |
 | `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
 | `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
 
@@ -61,11 +61,13 @@ flowchart TD
 
 *A refused PHY is a failed boot like any other ([Recover](../entry/recover.md#unhealthy-boot)).*
 
-The slot is not marked good, so the watchdog restarts the board 150 s into each boot. The saved verdict names the PHY.
+The slot is not marked good, so the watchdog restarts the board 150 s into each boot. The saved verdict gives the refusal.
 
-After three failed boots, about eight minutes, the other slot starts. Do not pull the power in between.
+After up to three failed boots, about eight minutes, the other slot starts. Do not pull the power in between.
 
-Both slots use the same setting. If it is wrong, both refuse, and the board stays up on the second one.
+Both slots use the same setting, each with its own file of that name. If both files are for the wrong PHY, both slots refuse.
+
+The board then stays up on the last slot. It also stays up at the first refusal if the other slot has no attempts left.
 
 ## The gPTP latency
 
@@ -76,7 +78,7 @@ gPTP is the network clock. Its timestamps are taken inside the processor, so the
 | [`2000a231.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/2000a231.conf), DP83867 | yes, as in 4.0 | 209 ns | 426 ns |
 | [`001cc916.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/001cc916.conf), RTL8211F | no | 0 | 0 |
 
-With `measured no`, gPTP starts with a warning: expect a constant time offset.
+With `#@measured no`, gPTP starts with a warning: expect a constant time offset.
 
 **Your own gPTP file.** Copy `/etc/avb/flexptpd.conf` to `/data/etc/avb/`, which updates do not touch. Name it in [`local.env`](../medium/settings.md):
 
@@ -84,7 +86,7 @@ With `measured no`, gPTP starts with a warning: expect a constant time offset.
 AVB_GPTP_CONF=/data/etc/avb/flexptpd.conf
 ```
 
-Keep its `#@phy-latency` line to get the PHY's latency. Without that line the file's own latency is used, and the log says so.
+Keep its `#@phy-latency` line to get the PHY's latency. A latency the file sets itself is used too, and the log warns once.
 
 A copy of the 4.0 file has no such line. It carries the DP83867's latency to any PHY.
 
@@ -92,10 +94,10 @@ A copy of the 4.0 file has no such line. It carries the DP83867's latency to any
 
 Changes inside a slot are lost with the next update. Make them in the sources.
 
-- **Latency:** measure both speeds as `2000a231.conf` describes. Write the two `ptp latency` lines and `measured yes`.
+- **Latency:** measure both speeds as `2000a231.conf` describes. Write the two `ptp latency` lines and `#@measured yes`.
 - **A new PHY:** add its ID to `name_of` in [`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh) and its latency file. List that file in [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh).
 
-`avb-phy.sh check` keeps its answer in `/run/avb/phy`. `S95avb` admits the port on a match for the present open, and checks again at each reopen.
+Nothing is stored. `S95avb` runs the check each time it admits the port, and `avb-gptp.sh` each time gPTP starts.
 
 ## Impact of a change
 
