@@ -316,13 +316,15 @@ check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
 # milan-mediad -Z: each loop's 10 s lines (rtc_poll.c prof_log), with and without its stats (AVB_LOOP_STATS); the loop's
-# passes put around housekeeping's requests by a wrapper of prof_bank_request, and a line refused by wrappers of
-# prof_file_text and prof_file_line; the run id's random bits refused by one of getrandom
+# passes put around housekeeping's requests by a wrapper of prof_bank_request, and while it waits at the stop by one of
+# clock_nanosleep; a line refused by wrappers of prof_file_text and prof_file_line; the run id's random bits refused by
+# one of getrandom
 $(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
 		src/loop_prof.h src/crc32.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread \
-		-Wl,--wrap=prof_bank_request -Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line -Wl,--wrap=getrandom
+		-Wl,--wrap=prof_bank_request -Wl,--wrap=clock_nanosleep -Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line \
+		-Wl,--wrap=getrandom
 check: check-prof-log
 .PHONY: check-prof-log
 check-prof-log: $(O)/test_prof_log

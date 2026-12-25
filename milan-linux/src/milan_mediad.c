@@ -1697,6 +1697,14 @@ static int run(int argc, char **argv)
 		playout_stop(&po);
 		playout_report(&po, &m.playout);
 	}
+	if (opt.rtc_cpu >= 0 || loops) {
+		// both loops have stopped: with their stats, each one's last bank, records and end line
+		uint64_t late[MILAN_MEDIA_MAX_AAF];
+		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i) {
+			late[i] = m.listener[i].late_timestamp;
+		}
+		rtc_poll_end(opt.listener ? late : NULL, MILAN_MEDIA_MAX_AAF);
+	}
 	if (looped) {
 		// both of its threads have stopped
 		loop_line_report(&loop, true);

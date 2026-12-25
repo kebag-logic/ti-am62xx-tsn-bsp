@@ -85,6 +85,13 @@ enum prof_mode {
 // the prefetch in a pass's spin (loop_prefetch.h)
 enum { PROF_PF_OFF = 0, PROF_PF_DONE, PROF_PF_SKIPPED };
 
+// a record's `have`: `work` holds counts, `spin` does, `pf_cycles` does; and, with stats, not slow but kept for what
+// it did (prof_stats keep_key)
+#define PROF_HAVE_WORK 1u
+#define PROF_HAVE_SPIN 2u
+#define PROF_HAVE_PF 4u
+#define PROF_HAVE_KEPT 8u
+
 // one slow pass, as the loop thread recorded it; times in the arch counter's ticks
 struct prof_rec {
 	uint64_t pass;                  // its number since the counters opened
@@ -92,7 +99,7 @@ struct prof_rec {
 	int64_t late_ns;                // its spin's end after the time the spin waited for
 	uint32_t phase[PROF_PHASES];    // each phase's ticks
 	uint32_t spin_ticks;            // from the previous pass's end to this one's start
-	uint8_t have;                   // bit 0: `work` holds counts, bit 1: `spin` does, bit 2: `pf_cycles` does
+	uint8_t have;                   // PROF_HAVE_*
 	uint8_t pf;                     // the prefetch in the spin before it: PROF_PF_*
 	uint16_t pf_lines;              // the lines it issued
 	uint32_t pf_ticks;              // what it took
@@ -246,14 +253,15 @@ static inline void prof_idle(struct loop_prof *p)
 
 // The main thread: the oldest slow pass not yet taken, false when none.
 bool prof_take(struct loop_prof *p, struct prof_rec *r);
-// The main thread: one line for a slow pass ("<loop> slow pass ...") into buf; its length.
+// The main thread: one line for a slow pass ("<loop> slow pass ...", "<loop> kept pass ..." for one kept for what it
+// did) into buf; its length.
 size_t prof_format(const struct loop_prof *p, const char *loop, const struct prof_rec *r, char *buf, size_t len);
 // The main thread: how the counters were opened ("<loop> loop PMU: ..."), and what is recorded and done in the spin
 // ("<loop> loop: ..."), each one line of syslog.
 size_t prof_describe(const struct loop_prof *p, const char *loop, char *buf, size_t len);
 size_t prof_settings(const struct loop_prof *p, const char *loop, char *buf, size_t len);
 
-// The main thread's syslog line every 10 s: what its counts moved by, and the slow passes written and lost.
+// The main thread's syslog line every 10 s: what its counts moved by, and the records written and lost.
 struct prof_sum {
 	uint64_t passes, over[PROF_OVER], cycles, cycle_ticks, pf_done, pf_skipped, syscalls;
 	uint64_t written, lost;
@@ -270,7 +278,20 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 //   phases (ring_phase: the listener's AF_XDP ring), and that phase of the passes over PROF_SUBSET_NS in total; the
 //   longest of each; and by the count pdu_key of what it did (the listener's ring PDUs), the passes and the sum and
 //   sum of squares of that phase's ticks. Exact over every pass, so that windows pool exactly;
-// - its slow passes, in a ring of PROF_STATS_RING of its own instead of the record's, each with what it did (did).
+// - its slow passes, in a ring of PROF_STATS_RING of its own instead of the record's, each with what it did (did);
+// - by input, what a loop counts as keep_key (the listener's late PDUs, where its report counts them: prof_key), and
+//   a record of every pass or context that counted any, in a second ring of PROF_KEPT_RING: a pass not slow (kept),
+//   and the loop's work outside a timed pass (prof_key_close: a rebind's backlog, a pass outside busy mode). A slow
+//   pass is in the first ring, with its counts, once. The bank counts the records by kind, those a full ring had no
+//   room for, and keep_key by input as counted, in records and in records dropped: the first is the sum of the
+//   others, exactly, whatever the rings held. A context that no record closes leaves its counts counted only, and
+//   the next pass's start clears them (prof_did_clear), so that no later pass has them;
+// - by input too, what a loop counts as to_key, its deliveries (the listener's writes to the playout, prof_to): an
+//   input's keep_key is counted at one of its own deliveries, at most once each, so a record's keep_key for an input
+//   is at most its deliveries to that input;
+// - a rebind (the listener's bindings changed): one event, numbered from 1 in the run, with one record whatever it
+//   counted, which names the inputs it bound again: its backlog goes to the others only, so it delivers nothing to
+//   those.
 //
 // The banks (#179 R3). The loop thread counts into one of two; the other is the spare, clear and handed to it. On a
 // request (prof_bank_request, every 10 s) the loop thread, after accounting its next pass, takes the spare as its
@@ -279,19 +300,30 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 // The loop thread never waits and never clears: if the spare is not back when a request comes, it keeps counting into
 // its bank and counts the handoff missed there; it hands that bank over after the first pass that finds the spare
 // back. That bank spans more than its window, which is then invalid. Requests the loop thread did not see (no pass
-// between them: it was idle) close one bank, numbered by the last, which counts them.
+// between them: it was idle) close one bank, numbered by the last, which counts them. Once the loop thread has
+// stopped, housekeeping closes its bank itself, the last (prof_bank_final): no pass comes after it. At the stop
+// request, before any of the loop's setup is put back, housekeeping takes one more bank from the loop, the run's last
+// graded one (rtc_poll.c): the passes after it, while the setup is put back, are the teardown's, in that last bank,
+// marked so, in no graded window.
 #define PROF_STATS_RING 2048u   // with stats: the slow passes the loop's ring holds, instead of the record's PROF_RING
+#define PROF_KEPT_RING 1024u    // with stats: the records of keep_key the second ring holds
+#define PROF_IN 8u              // with stats: the inputs keep_key is counted by (the listener's AAF inputs)
 #define PROF_BIN_NS 250u        // with stats: the bins' width,
 #define PROF_BINS 1024u         // to 255.75 us, the last bin for that and more
 #define PROF_SUBSET_NS 30000    // with stats: the passes over this in total are binned by their phase apart too
 #define PROF_PDUS 10u           // with stats: the passes by their count of pdu_key, 0 to 8, and 9 or more
-#define PROF_DID 8u             // with stats: what a pass did, as its loop counts it (prof_did)
+#define PROF_DID 9u             // with stats: what a pass did, as its loop counts it (prof_did)
 #define PROF_STATS_LINE 65536u  // with stats: a bank's line in PROF_FILE (prof_bank_line), its buffer: every bin fits
-#define PROF_DID_LINE (PROF_LINE + 192u) // with stats: a slow pass's line with what it did (prof_did_format)
+#define PROF_DID_LINE (PROF_LINE + 320u) // with stats: a record's line with what it did (prof_rec_format)
 enum { PROF_BIN_PHASE, PROF_BIN_TOTAL, PROF_BIN_SUBSET, PROF_BIN_SETS };
+// with stats, a record's kind: a slow pass; one not slow, kept; the loop's work outside a timed pass, a rebind's
+// backlog and the rest (a pass outside busy mode, the packet socket's); and the ring each is in
+enum { PROF_REC_SLOW, PROF_REC_KEPT, PROF_REC_REBIND, PROF_REC_UNTIMED, PROF_RECS };
+enum { PROF_RING_SLOW, PROF_RING_KEPT };
 
 struct prof_bank {
 	uint64_t seq;                   // the request that closed it (prof_bank_request's count); 0 while it is open
+	bool teardown;                  // the passes after the stop's bank (prof_bank_final; rtc_poll.c): graded in none
 	uint64_t requests;              // the requests it closed: more than 1, requests came with no pass between them
 	uint64_t pass_end;              // the loop's count of passes (loop_prof passes) after its last pass
 	uint64_t passes;                // the passes in it,
@@ -301,12 +333,23 @@ struct prof_bank {
 	uint32_t bins[PROF_BIN_SETS][PROF_BINS]; // the phase, the total, the phase over PROF_SUBSET_NS in total
 	// by pdu_key's count: the passes, and the sum and sum of squares of their phase's ticks
 	uint64_t n[PROF_PDUS], ticks[PROF_PDUS], sq[PROF_PDUS];
+	// its records by kind, and those their ring had no room for
+	uint64_t recs[PROF_RECS], dropped[PROF_RECS];
+	// keep_key by input: counted (prof_key), in its records, in those dropped
+	uint64_t key_said[PROF_IN], key_recorded[PROF_IN], key_dropped[PROF_IN];
 };
 
-// a slow pass, with what it did
+// a record of the stats' rings: a pass (r), or for the loop's work outside a timed pass, r.pass the passes before it
+// and r.gptp_ns its time, the rest 0; what it did, keep_key and its deliveries (to_key) by input; for a rebind, its
+// number in the run from 1 and the inputs it bound again, one bit each (0 for the others)
 struct prof_did_rec {
 	struct prof_rec r;
 	uint32_t did[PROF_DID];
+	uint32_t key_in[PROF_IN];
+	uint32_t to_in[PROF_IN];
+	uint64_t event;
+	uint32_t inputs;
+	unsigned kind;                  // PROF_REC_*
 };
 
 struct prof_stats {
@@ -317,14 +360,21 @@ struct prof_stats {
 	_Atomic uint64_t pf_cut;
 
 	// set by the loop thread before its first pass (listener.c): the phase binned (0, the counter read: none), the
-	// names of what a pass did, PROF_DID of them (NULL: none counted; a NULL name ends them), and the one that sorts
-	// the passes by count (PROF_DID: none). The main thread reads them with a bank or a slow pass it acquired
+	// names of what a pass did, PROF_DID of them (NULL: none counted; a NULL name ends them), the one that sorts the
+	// passes by count, the one counted by input (prof_key), every pass or work outside a pass that counted any of it
+	// recorded whatever its time, and the deliveries it is counted at, by input too (prof_to) (PROF_DID: none). The
+	// main thread reads them with a bank or a record it acquired
 	unsigned ring_phase;
 	const char *const *did_names;
 	unsigned pdu_key;
+	unsigned keep_key;
+	unsigned to_key;
 
 	// the loop thread's only
 	uint32_t did[PROF_DID];         // this pass's (prof_did), cleared at its start (prof_did_clear)
+	uint32_t key_in[PROF_IN];       // and its keep_key by input (prof_key), cleared with it
+	uint32_t to_in[PROF_IN];        // and its deliveries by input (prof_to), cleared with it
+	uint64_t rebinds;               // the rebinds so far (prof_key_close), the last one's number
 	unsigned cur;                   // the bank it counts into
 	uint64_t served;                // the last request it saw
 	bool pending;                   // a request it saw while the spare was not back, not yet served
@@ -336,9 +386,12 @@ struct prof_stats {
 	uint64_t taken;                 // housekeeping's only: `done` as it last took a bank
 	struct prof_bank bank[2];
 
-	// the slow passes: single producer (the loop thread), single consumer (the main thread)
+	// the rings, each single producer (the loop thread), single consumer (the main thread): the slow passes, and
+	// the records of keep_key
 	_Atomic uint32_t head, tail;
 	struct prof_did_rec ring[PROF_STATS_RING];
+	_Atomic uint32_t khead, ktail;
+	struct prof_did_rec kring[PROF_KEPT_RING];
 };
 #define PROF_STATS_LOOPS 2u     // the loops that can have stats: the talker and the listener
 struct pf_set;
@@ -352,13 +405,21 @@ struct prof_stats *prof_stats_of(const struct loop_prof *p);
 void prof_stats_detach(const struct loop_prof *p);
 // The loop thread, its prefetch with stats, after prof_pf_end: the lines the set left out, if any.
 void prof_pf_cut(struct prof_stats *st, const struct pf_set *s);
-// The loop thread with stats, each pass: what it did cleared after prof_begin, counted (n more of did_names[k]), and
-// prof_end_stats instead of prof_end: the pass into the bank, a slow one into the stats' ring, and the bank
-// handed over if one was requested. st NULL: none of it (prof_end_stats is then prof_end).
+// The loop thread with stats, each pass: what it did cleared after prof_begin, counted (n more of did_names[k]),
+// a delivery to input `in` counted (prof_to: one of to_key, and one for that input), keep_key counted for input `in`
+// (prof_key, once for each, at a delivery to it; with no keep_key, nothing), and prof_end_stats instead of prof_end:
+// the pass into the bank, a slow one into the stats' ring, one not slow with keep_key into the second, and the bank
+// handed over if one was requested. st NULL: none of it (prof_end_stats is then prof_end). Its work outside a timed
+// pass: what it did cleared before it, and prof_key_close after it, `kind` (PROF_REC_REBIND, PROF_REC_UNTIMED) at gPTP
+// time gptp_ns: its keep_key, if any, into a record of the second ring; a rebind, the inputs it bound again in
+// `inputs` (one bit each), into a record whatever it counted, numbered. Each pass and each such work starts with
+// prof_did_clear, so that a record has its own counts only.
 static inline void prof_did_clear(struct prof_stats *st)
 {
 	if (st != NULL) {
 		memset(st->did, 0, sizeof st->did);
+		memset(st->key_in, 0, sizeof st->key_in);
+		memset(st->to_in, 0, sizeof st->to_in);
 	}
 }
 static inline void prof_did(struct prof_stats *st, unsigned k, uint32_t n)
@@ -367,7 +428,22 @@ static inline void prof_did(struct prof_stats *st, unsigned k, uint32_t n)
 		st->did[k] += n;
 	}
 }
+static inline void prof_to(struct prof_stats *st, unsigned in)
+{
+	if (st != NULL && st->to_key < PROF_DID && in < PROF_IN) {
+		st->did[st->to_key]++;
+		st->to_in[in]++;
+	}
+}
+static inline void prof_key(struct prof_stats *st, unsigned in)
+{
+	if (st != NULL && st->keep_key < PROF_DID && in < PROF_IN) {
+		st->key_in[in]++;
+		st->bank[st->cur].key_said[in]++;
+	}
+}
 void prof_end_stats(struct loop_prof *p, struct prof_stats *st);
+void prof_key_close(const struct loop_prof *p, struct prof_stats *st, unsigned kind, int64_t gptp_ns, uint32_t inputs);
 // prof_end_stats's bookkeeping, apart for the tests, as prof_account.
 void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_end, const uint64_t *c, bool c_ok);
 // Housekeeping: a bank requested, its number (the bank that it closes has it as seq, or a later one); and the bank
@@ -375,14 +451,25 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 // is (yet). Take before requesting: a request while the last bank is still out is a missed handoff.
 uint64_t prof_bank_request(struct prof_stats *st);
 bool prof_bank_take(struct prof_stats *st, struct prof_bank *out);
-// The line of a bank in PROF_FILE ("<loop> 10 s #N: ..."): its number, its passes and those binned (the same), the
+// Housekeeping, once the loop thread has stopped (joined) and every bank it handed over is taken: the loop's own
+// bank, its passes since the last, numbered as the request it closes (the last one, if the loop never saw it, or one
+// more), copied into out and cleared, marked the teardown's. Nothing comes after it: the run's last bank.
+void prof_bank_final(const struct loop_prof *p, struct prof_stats *st, struct prof_bank *out);
+// The line of a bank in PROF_FILE ("<loop> 10 s #N: ...", the teardown's "<loop> 10 s teardown #N: ..."): its number,
+// its passes and those binned (the same), the
 // counts over the thresholds, the handoffs missed, the maxima, every bin that holds any and the table by count, the
-// sums in the counter's ticks at its rate; its length. Written whole (prof_file_text).
+// sums in the counter's ticks at its rate; its records by kind and those dropped; with keep_key, that by input:
+// counted, in records, in records dropped. Its length. Written whole (prof_file_text).
 size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
 		      const struct prof_bank *b, char *buf, size_t len);
-// The main thread: the oldest slow pass in the stats' ring, false when none; and what it did, appended to its line
-// (prof_format's) at o: the line's length.
-bool prof_take_did(struct prof_stats *st, struct prof_did_rec *r);
+// The main thread: the oldest record of a ring (PROF_RING_SLOW: the slow passes; PROF_RING_KEPT: keep_key's), and
+// its number in that ring since the stats were attached, from 0; false when none. Its line ("<loop> slow pass ...",
+// "<loop> kept pass ...", for the work outside a timed pass "<loop> rebind #K of inputs I,J after pass N at gPTP
+// ...", "<loop> untimed after pass N ..."), what it did, keep_key by input and to_key by input after it; and what it
+// did alone, appended at o (the line's length).
+bool prof_take_did(struct prof_stats *st, unsigned ring, struct prof_did_rec *r, uint32_t *n);
+size_t prof_rec_format(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
+		       const struct prof_did_rec *r, char *buf, size_t len);
 size_t prof_did_format(const struct prof_stats *st, const struct prof_did_rec *r, char *buf, size_t o, size_t len);
 // The main thread: the lines left out and the prefetches that left any out since the reading in `was`, which this
 // takes; then, with the prefetch on, its line every 10 s and at stop ("<loop> prof: prefetch cut N lines in M
