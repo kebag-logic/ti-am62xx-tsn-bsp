@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's and #151's tests must kill. Each one replaces
+# The mutants of src/playout.c that #125's, #151's and #179's tests must kill. Each one replaces
 # fragments of a scratch copy of src/playout.c. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish; do
+	check-playout-publish check-playout-horizon; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -578,6 +578,76 @@ M
 mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 ----
+M
+
+# --- the mutants (#179): the horizons' short path ---
+# 50: an output another row wrote stays the row's own
+mutant 50 check-playout-horizon 'line:^\[FAIL\] H2 ' <<'M'
+		p->wl_own[r] &= ~mask;
+----
+		(void)r;
+M
+# 51: a write that stored nothing takes its outputs
+mutant 51 check-playout-horizon 'line:^\[FAIL\] H3 ' <<'M'
+	if (e.lo == e.hi) {
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+----
+	if (e.lo == e.hi) {
+		for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+			p->wl_own[r] &= ~mask;
+		}
+		p->wl_own[row] |= mask;
+		p->wl_last[row] = mask;
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+M
+# 52: a write that stored nothing counts as the row's last
+mutant 52 check-playout-horizon 'line:^\[FAIL\] H4 ' <<'M'
+	if (e.lo == e.hi) {
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+----
+	if (e.lo == e.hi) {
+		p->wl_last[row] = mask;
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+M
+# 53: the outputs a row owns kept across a placement. No frame shows it (every
+# horizon restarts, so an owner's is no different): the test reads the state
+mutant 53 check-playout-horizon 'line:^FAIL .* H5 .*: row 1 still owns ' <<'M'
+		p->wl_own[r] = 0;
+----
+M
+# 54: a repeat does not look at the generation
+mutant 54 check-playout-horizon 'line:^FAIL .* H5 .* credited 0, not 6' <<'M'
+	if (gen != p->wl_gen) {
+----
+	if (gen != p->wl_gen && !repeats(p, row, mask)) {
+M
+# 55: any outputs the row owns count as a repeat, not its last alone
+mutant 55 check-playout-horizon 'line:^\[FAIL\] H6 ' <<'M'
+	return mask == p->wl_last[row] && (mask & ~p->wl_own[row]) == 0;
+----
+	return (mask & ~p->wl_own[row]) == 0;
+M
+# 56: the row's horizon given to every output it owns, not its last alone
+mutant 56 check-playout-horizon 'line:^\[FAIL\] H7 ' <<'M'
+		for (uint64_t m = p->wl_last[r] & p->wl_own[r]; m != 0; m &= m - 1u) {
+----
+		for (uint64_t m = p->wl_own[r]; m != 0; m &= m - 1u) {
+M
+# 57: the outputs behind never brought up to date
+mutant 57 check-playout-horizon 'line:^\[FAIL\] H8 ' <<'M'
+	settle(p);
+	for (uint64_t m = mask;
+----
+	(void)settle;
+	for (uint64_t m = mask;
 M
 
 if $self_test; then

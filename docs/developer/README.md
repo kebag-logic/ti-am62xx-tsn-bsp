@@ -44,6 +44,7 @@ Open these when you change that part.
 | Page | Part |
 |---|---|
 | [Media path](media.md) | talker, listener, maps, the clock reference stream and the USB timing |
+| [Playout horizons](playout-horizons.md) | which frames an input may still write into the playout ring |
 | [Control path](control.md) | discovery, the entity model, connections and reservations |
 | [Saved state](state.md) | the controller journal on `/data` and how it is written |
 | [Media tests](../testing/media.md) | which host test covers which part of the daemons |
