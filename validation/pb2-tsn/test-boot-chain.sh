@@ -61,6 +61,10 @@ OVL=$BSP/br2-external/board/bb-pocketbeagle2/rootfs-overlay
 CMD=$BSP/res/ab/pb2-boot.cmd.in
 T=$(mktemp -d) && [ -n "$T" ] && [ -d "$T" ] || { echo "$0: no temporary directory (mktemp): not run" >&2; exit 1; }
 trap 'rm -rf "$T"' EXIT INT TERM
+. "$HERE/await-event.sh"
+# S04watchdog's own limit for the evidence copy, in waits of 0.05 s: about half
+# of EVENT_LIMIT_S, so that S04watchdog gives up on a stuck copy before the test
+COPY_POLLS=$((EVENT_LIMIT_S * 10))
 FAILS=0
 ok()  { echo "  ok    $*"; }
 bad() { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -112,9 +116,21 @@ fi
 exit "\$rc"
 EOF
 printf '#!/bin/sh\ngrep -qx "$1" "%s/running" 2>/dev/null\n' "$T" > "$T/bin/pidof"
-printf '#!/bin/sh\n[ "$1" != 1 ] || exec /bin/sleep 0.05\necho "sleep $*" >> "%s/log"\n' "$T" > "$T/bin/sleep"
+# "sleep 1": while dmesg is to hang, S04watchdog's wait starts once it does
+cat > "$T/bin/sleep" << EOF
+#!/bin/sh
+if [ "\$1" = 1 ]; then
+	while [ -e "$T/dmesg-hang" ] && [ ! -e "$T/dmesg-hung" ]; do /bin/sleep 0.05; done
+	exec /bin/sleep 0.05
+fi
+echo "sleep \$*" >> "$T/log"
+EOF
 # dmesg: a known line, or stuck while dmesg-hang exists; df -Pk: the free KiB in df-avail
-printf '#!/bin/sh\nwhile [ -e "%s/dmesg-hang" ]; do /bin/sleep 0.05; done\necho "kernel: the test dmesg"\n' "$T" > "$T/bin/dmesg"
+cat > "$T/bin/dmesg" << EOF
+#!/bin/sh
+while [ -e "$T/dmesg-hang" ]; do : > "$T/dmesg-hung"; /bin/sleep 0.05; done
+echo "kernel: the test dmesg"
+EOF
 printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/mmcblk1p4 253871 1000 $(cat "%s/df-avail") 1%% $2"\n' \
 	"$T" > "$T/bin/df"
 printf '#!/bin/sh\necho "gadget status $*"\n' > "$T/sbin/tdm8-uac2.sh"
@@ -161,6 +177,10 @@ setexpr() { eval "$1=\$(($2 $3 $4))"; }
 saveenv() { printf 'BOOT_ORDER="%s"\nBOOT_A_LEFT=%s\nBOOT_B_LEFT=%s\n' "$BOOT_ORDER" "$BOOT_A_LEFT" "$BOOT_B_LEFT" > "$T/uboot.env"; }
 reset() { echo RESET >> "$T/log"; }
 
+deadline_over() { # S04watchdog's background deadline: never started, or ended
+	[ ! -s "$T/run/bootdeadline.pid" ] || ! kill -0 "$(cat "$T/run/bootdeadline.pid")" 2>/dev/null
+}
+
 # one boot: the chooser picks a slot, then S95avb, S99bootgood and, as 150 s
 # later, S04watchdog's deadline. <napi rc of A> <pin rc of A> [noab]; slot B
 # is healthy. Sets slot, s95, verdict, marks, sleeps, reboots, said.
@@ -182,14 +202,10 @@ boot() {
 	AVB_ENV="$T/env" PATH="$T/bin:$PATH" sh "$T/S95avb" start > "$T/s95.out" 2>&1
 	s95=$?
 	AVB_ENV="$T/env" PATH="$T/bin:$PATH" sh "$T/S99bootgood" start > "$T/bg.out" 2>&1
-	i=0
-	while [ ! -s "$T/run/bootgood" ] && [ "$i" -lt 100 ]; do /bin/sleep 0.1; i=$((i + 1)); done
-	AVB_ENV="$T/env" PATH="$T/bin:$PATH" FAILED_BOOT_SAVE_S="${SAVE_S:-400}" sh "$T/S04watchdog" start > "$T/wd.out" 2>&1
-	i=0
-	while [ -s "$T/run/bootdeadline.pid" ] && kill -0 "$(cat "$T/run/bootdeadline.pid")" 2>/dev/null && [ "$i" -lt 100 ]; do
-		/bin/sleep 0.1
-		i=$((i + 1))
-	done
+	# without rauc.slot= S99bootgood has nothing to judge: no verdict to wait for
+	[ "${3:-}" = noab ] || await [ -s "$T/run/bootgood" ]
+	AVB_ENV="$T/env" PATH="$T/bin:$PATH" FAILED_BOOT_SAVE_S="${SAVE_S:-$COPY_POLLS}" sh "$T/S04watchdog" start > "$T/wd.out" 2>&1
+	await deadline_over
 	/bin/sleep 0.2
 	verdict=$(cat "$T/run/bootgood" 2>/dev/null)
 	marks=$(grep -c '^rauc status mark-good' "$T/log")
@@ -335,8 +351,7 @@ else
 fi
 # release it (on the board the reboot ends it) and let it finish
 rm -f "$T/dmesg-hang"
-i=0
-while [ ! -e "$T/run/failed-boot.done" ] && [ "$i" -lt 200 ]; do /bin/sleep 0.05; i=$((i + 1)); done
+await [ -e "$T/run/failed-boot.done" ]
 
 before=$(cd "$T/data" && ls -lR --time-style=full-iso 2>/dev/null || ls -lR)
 fresh 2 3

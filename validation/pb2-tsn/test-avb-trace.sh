@@ -40,6 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+. "$HERE/await-event.sh"
 FAILS=0
 
 ok()  { echo "  ok    $*"; }
@@ -132,32 +133,25 @@ start_runner() {
 	sh "$TRACE" run > "$T/runner.out" 2>&1 &
 	RUNNER=$!
 }
+runner_gone() { ! kill -0 "$RUNNER" 2>/dev/null; }
 # Bound graceful shutdown so a target-shell failure cannot hang the suite.
 stop_runner() {
 	kill "$RUNNER"
-	n=0
-	while kill -0 "$RUNNER" 2>/dev/null && [ "$n" -lt 100 ]; do
-		sleep 0.1; n=$((n + 1))
-	done
-	if kill -0 "$RUNNER" 2>/dev/null; then
-		bad "SIGTERM did not stop the trace within 10 seconds"
+	if ! await runner_gone; then
+		bad "SIGTERM did not stop the trace"
 		pkill -9 -P "$RUNNER" 2>/dev/null
 		kill -9 "$RUNNER" 2>/dev/null
 	fi
 	wait "$RUNNER" 2>/dev/null
 	RUNNER=
 }
-# a line matching the pattern in the record, within 10 s
-has() { # pattern
-	i=0
-	while [ "$i" -lt 100 ]; do
-		grep -q -- "$1" "$KEEP/trace.log" 2>/dev/null && return 0
-		sleep 0.1; i=$((i + 1))
-	done
-	return 1
-}
+# a line matching the pattern: in the record, in the file moved aside, or read
+# by the trace (in RAM or in the record)
+in_record() { grep -qs -- "$1" "$KEEP/trace.log"; }
+moved_aside() { grep -qs -- "$1" "$KEEP/trace.log.1"; }
+read_in() { grep -rqs -- "$1" "$T/ram" "$KEEP"; }
 expect() { # description pattern
-	if has "$2"; then ok "$1"; else bad "$1: no line like '$2' in the record"; fi
+	if await in_record "$2"; then ok "$1"; else bad "$1: no line like '$2' in the record"; fi
 }
 
 echo "--- avb-trace.sh run, on a procfs of its own ---"
@@ -239,7 +233,7 @@ n=$(grep -c "bridge kernel: booting" "$KEEP/trace.log")
 echo "--- a SIGTERM writes what is pending ---"
 sleep 1.2
 echo "Dec  3 05:03:00 bridge kernel: the last line" >> "$T/messages"
-sleep 1.1                       # read into RAM at the second's end, past the flush it may have just done
+await read_in "bridge kernel: the last line"
 stop_runner
 grep -q " log syslog Dec  3 05:03:00 bridge kernel: the last line" "$KEEP/trace.log" &&
 	grep -q " stop avb-trace " "$KEEP/trace.log" &&
@@ -249,10 +243,10 @@ echo "--- two files of MAX_KB at most ---"
 i=0
 while [ "$i" -lt 200 ]; do echo "Dec  3 05:04:00 bridge filler line $i of the syslog, to fill the record"; i=$((i + 1)); done >> "$T/messages"
 AVB_TRACE_MAX_KB=4 start_runner
-sleep 3
+await moved_aside "05:04:00 bridge filler line 199 "
 i=0
 while [ "$i" -lt 200 ]; do echo "Dec  3 05:05:00 bridge filler line $i of the syslog, to fill the record"; i=$((i + 1)); done >> "$T/messages"
-sleep 3
+await moved_aside "05:05:00 bridge filler line 199 "
 stop_runner
 a=$(wc -c < "$KEEP/trace.log"); b=$(wc -c < "$KEEP/trace.log.1" 2>/dev/null || echo 0)
 # a file is moved aside past 4 KB: each holds at most 4 KB and the last flush
