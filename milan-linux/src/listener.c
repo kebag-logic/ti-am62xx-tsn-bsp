@@ -1389,6 +1389,10 @@ static void *listener_main(void *arg)
 		}
 	}
 	drained(c, 0);
+#if LOOP_STATS
+	// the report as the thread ends, not the last REPORT_NS one: its late PDUs are those of every record (rtc_poll_end)
+	live_update(ls, &st);
+#endif
 	return NULL;
 }
 

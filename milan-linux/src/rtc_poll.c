@@ -186,9 +186,11 @@ static struct {
 		struct {                // the loop's per-pass record (loop_prof.h) at the last 10 s line
 			bool said;      // its PMU line logged
 			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, syscalls;
+			int lost;       // with stats: the errno of the run's first bank or record not written, 0: none
 		} pr;
 	} sl[2];
 	struct prof_file slow;  // the loops' slow passes
+	bool ending;            // a loop with stats: its last lines and PROF_FILE's close are rtc_poll_end's
 	int flag_bit;           // the combined-napi bit, -1 when the driver has none
 	bool flag_set;          // set by this, to clear at stop
 	char map_was[64];       // combined_napi_flows as found, "" when not changed
@@ -948,16 +950,23 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 	S.cfg.ifname = NULL;
 }
 
-static void prof_log(unsigned i, bool stop);
+static void prof_log(unsigned i, bool stop, const uint64_t *late);
 
 void rtc_poll_stop(void)
 {
 	if (S.on && S.sockets) {
-		// the slow passes since the last 10 s line
-		prof_log(0, true);
-		prof_log(1, true);
+		// the slow passes since the last 10 s line; a loop with stats ends once it has stopped (rtc_poll_end)
+		for (unsigned i = 0; i < 2u; ++i) {
+			if (prof_stats_of(&S.cfg.loops[i]->prof) == NULL) {
+				prof_log(i, true, NULL);
+			} else {
+				S.ending = true;
+			}
+		}
 	}
-	prof_file_close(&S.slow);
+	if (!S.ending) {
+		prof_file_close(&S.slow);
+	}
 	xsk_set_polled(false);
 	ring_close();
 	S.n_ids = 0;
@@ -1004,6 +1013,25 @@ void rtc_poll_stop(void)
 	}
 	S.on = false;
 	S.sockets = false;
+}
+
+void rtc_poll_end(const uint64_t *late, unsigned n)
+{
+	if (!S.ending) {
+		return;
+	}
+	uint64_t by[PROF_IN] = {0};
+	for (unsigned k = 0; late != NULL && k < n && k < PROF_IN; ++k) {
+		by[k] = late[k];
+	}
+	for (unsigned i = 0; i < 2u; ++i) {
+		const struct prof_stats *st = prof_stats_of(&S.cfg.loops[i]->prof);
+		if (st != NULL) {
+			prof_log(i, true, late != NULL && st->keep_key < PROF_DID ? by : NULL);
+		}
+	}
+	prof_file_close(&S.slow);
+	S.ending = false;
 }
 
 static int fail(const char *what, int rc)
@@ -1325,39 +1353,35 @@ static bool bank_write(const struct loop *l, const struct prof_stats *st, const 
 }
 
 // with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
-// requested (loop_prof.h struct prof_stats). At stop, the bank that this request closes too, once the loop has handed
-// it over after its next pass: any older one first, all waited for up to 20 ms; if it does not come, said. True when
-// that last bank is in the file, its number and its last pass in end[2]: the run's end line, "<loop> 10 s end: #N to
-// pass P", follows the records of its passes (prof_log)
-static bool bank_log(const struct loop *l, struct prof_stats *st, bool stop, uint64_t end[2])
+// requested (loop_prof.h struct prof_stats). At stop, the loop's thread stopped, no request: any bank it handed over,
+// then its own, the run's last (prof_bank_final). True when that last bank is in the file, its number and its last
+// pass in end[2], for the run's end line after the records (prof_log). A bank not written: the errno in *lost, if
+// none is there yet
+static bool bank_log(const struct loop *l, struct prof_stats *st, bool stop, uint64_t end[2], int *lost)
 {
 	static struct prof_bank b;
 	static char line[BANK_LINE];
-	if (prof_bank_take(st, &b)) {
-		bank_write(l, st, &b, line);
-	}
-	uint64_t want = prof_bank_request(st);
-	if (!stop) {
-		return false;
-	}
-	for (unsigned w = 0;; ++w) {
-		while (prof_bank_take(st, &b)) {
-			bool written = bank_write(l, st, &b, line);
-			if (b.seq >= want) {
-				end[0] = b.seq;
-				end[1] = b.pass_end;
-				return written;
-			}
+	while (prof_bank_take(st, &b)) {
+		if (!bank_write(l, st, &b, line) && *lost == 0) {
+			*lost = S.slow.err;
 		}
-		if (w == 20u) {
+		if (!stop) {
 			break;
 		}
-		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
 	}
-	snprintf(line, sizeof line, "%s 10 s #%" PRIu64 ": the window at stop not handed over (no pass in 20 ms): it is lost",
-		 l->name, want);
-	say(LOG_WARNING, "%s", line);
-	(void)prof_file_line(&S.slow, line);
+	if (!stop) {
+		(void)prof_bank_request(st);
+		return false;
+	}
+	prof_bank_final(&l->prof, st, &b);
+	end[0] = b.seq;
+	end[1] = b.pass_end;
+	if (bank_write(l, st, &b, line)) {
+		return true;
+	}
+	if (*lost == 0) {
+		*lost = S.slow.err;
+	}
 	return false;
 }
 
@@ -1376,10 +1400,29 @@ static bool rec_write(const struct loop *l, const struct prof_stats *st, const s
 	return prof_file_text(&S.slow, b, o);
 }
 
+// the run's end line of a loop with stats, as the loop stopped: its last bank, each ring's records (numbered 0 to
+// one less), for the listener its report's late PDUs by input (late, NULL: none), the run's id, and the CRC-32 of the
+// line up to there (#179 R3)
+static size_t end_signed(const struct loop *l, const struct prof_stats *st, const uint64_t end[2], const uint64_t *late,
+			 char *e, size_t len)
+{
+	size_t n = (size_t)snprintf(e, len, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 "; records slow %" PRIu32
+				    ", kept %" PRIu32, l->name, end[0], end[1], atomic_load(&st->head),
+				    atomic_load(&st->khead));
+	for (unsigned k = 0; late != NULL && k < PROF_IN && n < len; ++k) {
+		n += (size_t)snprintf(e + n, len - n, "%s%" PRIu64, k == 0u ? "; late by input " : ",", late[k]);
+	}
+	n += (size_t)snprintf(e + n, len - n, "; run %s", run_id());
+	uint32_t c = crc32((const uint8_t *)e, n);
+	n += (size_t)snprintf(e + n, len - n, "; crc32 %08" PRIx32, c);
+	return n;
+}
+
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
 // line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on; and with the stats, the passes in a
-// bank's line (bank_log)
-static void prof_log(unsigned i, bool stop)
+// bank's line (bank_log), and at stop, the loop stopped, the run's end line after the last records (late: the
+// listener's report's late PDUs by input, PROF_IN of them, NULL: none)
+static void prof_log(unsigned i, bool stop, const uint64_t *late)
 {
 	struct loop *l = S.cfg.loops[i];
 	struct loop_prof *p = &l->prof;
@@ -1397,12 +1440,13 @@ static void prof_log(unsigned i, bool stop)
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		s.over[k] = delta(atomic_load_explicit(&p->over[k], memory_order_relaxed), &S.sl[i].pr.over[k]);
 	}
-	// with stats: the bank first, so that at stop the slow passes of the last are in the stats' ring, with what each
-	// did; the loop thread empties its record's ring itself then (loop_prof.c prof_account_stats)
+	// with stats: the bank first, then the records in the stats' rings, with what each did: at stop, the loop stopped,
+	// those of every pass of the last bank
 	struct prof_stats *st = prof_stats_of(p);
-	uint64_t end[2];
-	bool ended = st != NULL && bank_log(l, st, stop, end);
-	// the drops after the bank: at stop the loop's last pass may drop its slow record before it hands the bank over
+	uint64_t end[2] = {0, 0};
+	int *lost = &S.sl[i].pr.lost;
+	bool ended = st != NULL && bank_log(l, st, stop, end, lost);
+	// the drops since the last line
 	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
 	char b[PROF_LINE];
@@ -1424,20 +1468,21 @@ static void prof_log(unsigned i, bool stop)
 			} else {
 				s.lost++;
 				s.file_err = S.slow.err;
+				*lost = *lost != 0 ? *lost : S.slow.err;
 			}
 		}
 	}
-	// at stop, the end line once the last bank and every record are in the file: every record of its passes was
-	// in a ring when it was handed over
-	if (ended) {
-		char e[PROF_SAY];
-		snprintf(e, sizeof e, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64, l->name, end[0], end[1]);
-		if (s.file_err != 0) {
-			say(LOG_WARNING, "%s: not written to %s: a record before it was not (%s): the run reads as cut short",
-			    e, S.slow.path, strerror(s.file_err));
-		} else if (!prof_file_line(&S.slow, e)) {
-			say(LOG_WARNING, "%s: not written to %s (%s): the run reads as cut short", e, S.slow.path,
-			    strerror(S.slow.err));
+	// at stop, the end line once the last bank and every record are in the file, and only if every line of the run
+	// was: the loop has stopped, so no record comes after it
+	if (stop && st != NULL && (!ended || *lost != 0)) {
+		say(LOG_WARNING, "%s 10 s end: not written to %s: a line of the run before it was not (%s): the run reads as "
+		    "cut short", l->name, S.slow.path, strerror(*lost != 0 ? *lost : S.slow.err));
+	} else if (stop && st != NULL) {
+		char e[PROF_SAY + 256u];
+		size_t n = end_signed(l, st, end, late, e, sizeof e);
+		if (!prof_file_text(&S.slow, e, n)) {
+			say(LOG_WARNING, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 ": not written to %s (%s): the run reads as "
+			    "cut short", l->name, end[0], end[1], S.slow.path, strerror(S.slow.err));
 		}
 	}
 	char line[PROF_SAY];
@@ -1509,7 +1554,7 @@ static void tick_sockets(void)
 		    "%llu preemptions; NAPI %u thread %d ran %llu times (fallback)",
 		    l->name, (unsigned long long)st.passes, st.p50_us, st.p999_us, (unsigned long long)st.max_ns,
 		    (unsigned long long)inv, S.sl[i].napi, (int)S.sl[i].napi_pid, (unsigned long long)vol);
-		prof_log(i, false);
+		prof_log(i, false, NULL);
 	}
 }
 
