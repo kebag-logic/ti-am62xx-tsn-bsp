@@ -11,9 +11,15 @@ on:
 permissions:
   contents: read
 jobs:
+  # make check in its parts, a job each, so that each stays well inside the time limit. The list is
+  # tools/local-ci.sh's: tools/test_local_ci_parts.py compares them
   make-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [scripts, kernel, media]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -55,5 +61,8 @@ jobs:
           git init -q "$RUNNER_TEMP/buildroot"
           git -C "$RUNNER_TEMP/buildroot" fetch -q --depth 1 "$BUILDROOT_REPO" "$BUILDROOT_REV"
           git -C "$RUNNER_TEMP/buildroot" checkout -q FETCH_HEAD
-      - name: make check
-        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"
+      # In every part's job: a part missing from the list above is then reported by those that are left
+      - name: Every check is in exactly one part, and every part is a job
+        run: python3 tools/test_local_ci_parts.py
+      - name: make check, one part of it
+        run: make check-${{ matrix.part }} FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"

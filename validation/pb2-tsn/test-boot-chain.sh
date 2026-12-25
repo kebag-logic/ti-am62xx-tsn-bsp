@@ -122,11 +122,12 @@ fi
 exit "\$rc"
 EOF
 printf '#!/bin/sh\ngrep -qx "$1" "%s/running" 2>/dev/null\n' "$T" > "$T/bin/pidof"
-# "sleep 1": while dmesg is to hang, S04watchdog's wait starts once it does
+# "sleep 1": while dmesg is to hang, S04watchdog's wait starts once it does. Both stand-ins stop waiting when
+# this test ($$) is gone, so a killed test leaves nothing behind
 cat > "$T/bin/sleep" << EOF
 #!/bin/sh
 if [ "\$1" = 1 ]; then
-	while [ -e "$T/dmesg-hang" ] && [ ! -e "$T/dmesg-hung" ]; do /bin/sleep 0.05; done
+	while [ -e "$T/dmesg-hang" ] && [ ! -e "$T/dmesg-hung" ] && kill -0 $$ 2>/dev/null; do /bin/sleep 0.05; done
 	exec /bin/sleep 0.05
 fi
 echo "sleep \$*" >> "$T/log"
@@ -134,7 +135,7 @@ EOF
 # dmesg: a known line, or stuck while dmesg-hang exists; df -Pk: the free KiB in df-avail
 cat > "$T/bin/dmesg" << EOF
 #!/bin/sh
-while [ -e "$T/dmesg-hang" ]; do : > "$T/dmesg-hung"; /bin/sleep 0.05; done
+while [ -e "$T/dmesg-hang" ] && kill -0 $$ 2>/dev/null; do : > "$T/dmesg-hung"; /bin/sleep 0.05; done
 echo "kernel: the test dmesg"
 EOF
 printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/mmcblk1p4 253871 1000 $(cat "%s/df-avail") 1%% $2"\n' \
@@ -173,9 +174,10 @@ moved() { # <script>: its paths under $T, and its reboot the stub
 		-e "s|/proc/mounts|$T/mounts|g" -e "s|/var/log/|$T/varlog/|g" \
 		-e "s|^\([[:space:]]*\)reboot\$|\1$T/bin/reboot|" "$1"
 }
-# the machine's own reboot named anywhere but in a comment or a message
+# the machine's own reboot named anywhere but in a message or a comment, whose # starts the line or follows a
+# space: the one in ${slot#X} starts none
 own_reboot() { # <moved script>
-	sed -e "s|$T/bin/reboot||g" -e 's/#.*//' -e 's/"[^"]*"//g' "$1" | grep -qw reboot
+	sed -e "s|$T/bin/reboot||g" -e 's/"[^"]*"//g' -e 's/^#.*//' -e 's/[[:space:]]#.*//' "$1" | grep -qw reboot
 }
 moved "$OVL/etc/init.d/S95avb" > "$T/S95avb"
 moved "$OVL/etc/init.d/S99bootgood" > "$T/S99bootgood"
