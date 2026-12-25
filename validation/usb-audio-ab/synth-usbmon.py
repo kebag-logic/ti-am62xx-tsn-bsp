@@ -5,8 +5,9 @@
 IN endpoint, with one known defect, to test usbiso-ramp on the desk.
 
 Device bus 3 dev 14, ep 0x82, 1 ms URBs of 8 packets of 6 frames (32 ch x 4 bytes), a counting ramp on ch 8-15:
-ch 8+c = (k mod 2^(32-B)) * 2^B + c, B = --ramp-bits (5: the test ramp, 3: milan-mediad -S's). A second device
-(dev 8) completes a 1500-byte bulk URB every ms.
+ch 8+c = (k mod 2^(32-B)) * 2^B + c, B = --ramp-bits (5: the test ramp, 3: milan-mediad -S's). The host's
+playback: an OUT URB of the same 48 frames on ep 0x01 each ms. A second device (dev 8) completes a 1500-byte
+bulk URB every ms. usbmon's drops: DIR/usb.drops, a line "T N" for each second (usbiso-ramp --pcap-drops).
 Scenarios (defect at URB 1500 of 3000):
   clean       none
   devlate     packets 3, 4 empty (length 0, status 0), their 12 frames lost
@@ -19,10 +20,13 @@ Scenarios (defect at URB 1500 of 3000):
   sevenframe  every 100th URB's packet 7 holds 7 frames; no defect
 usage: synth-usbmon.py --scenario NAME --out DIR [--ramp-bits B] [--urbs N]
        [--zlp U:P] [--errpk U:P] [--silent-from U] [--silent U1:U2]
-       [--offramp U] [--out-err U:N] [--gap U1:U2] [--cgap U:MS]
+       [--offramp U] [--out-err U:N] [--gap U1:U2] [--cgap U:MS] [--no-play U1:U2]
+       [--drop S:N] [--drops-gap S] [--no-drops]
        [--anchor-label WORD] [--no-anchor] [--stale-anchor]
-       [--underrun-at S] [--diag-offset X] [--diag-until S] [--no-wire-keys]
-       (writes DIR/usb.pcap, DIR/run.log, DIR/usbcap.txt, DIR/diag-1hz.txt)"""
+       [--underrun-at S] [--diag-at S:KEY=N] [--diag-from S:KEY=N] [--diag-gap S1:S2]
+       [--diag-offset X] [--diag-until S] [--no-wire-keys]
+       S: seconds after the capture's start; --drop N drops in the record of second S, --drops-gap none for it
+       (writes DIR/usb.pcap, DIR/usb.drops, DIR/run.log, DIR/usbcap.txt, DIR/diag-1hz.txt)"""
 import argparse, os, struct
 
 HDR = struct.Struct("<QBBBBHbbqiiIIiiiiII")
@@ -68,12 +72,18 @@ def main():
     ap.add_argument("--stale-anchor", action="store_true"); ap.add_argument("--underrun-at", type=float)
     ap.add_argument("--diag-offset", type=float, default=0.0); ap.add_argument("--diag-until", type=float)
     ap.add_argument("--no-wire-keys", action="store_true")
+    ap.add_argument("--no-play", action="append", default=[])
+    ap.add_argument("--drop", action="append", default=[]); ap.add_argument("--drops-gap", action="append", default=[])
+    ap.add_argument("--no-drops", action="store_true")
+    ap.add_argument("--diag-at", action="append", default=[]); ap.add_argument("--diag-from", action="append", default=[])
+    ap.add_argument("--diag-gap", action="append", default=[])
     a = ap.parse_args(); s = a.scenario; os.makedirs(a.out, exist_ok=True)
     WRAP = 1 << (32 - a.ramp_bits); STEP = 1 << a.ramp_bits
     zlp = set(ranges(a.zlp)); errpk = set(ranges(a.errpk))
     silent_ranges = ranges(a.silent); gap_ranges = ranges(a.gap)
     oerr = {int(z.split(":")[0]): int(z.split(":")[1]) for z in a.out_err}
     cgaps = [(int(z.split(":")[0]), float(z.split(":")[1])) for z in a.cgap]
+    noplay = ranges(a.no_play)
     f = open(os.path.join(a.out, "usb.pcap"), "wb")
     f.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 262144, 220))
     k = 1000                     # next ramp counter the board sends
@@ -128,10 +138,11 @@ def main():
                sum(d[2] for d in descs), 16 * 8 + len(body), errc, 8, 1, (8 * u + sf_off) % 16384, 0x2, 8)
         if not in_gap:
             rec(f, tc, hdr, b"".join(DESC.pack(st, o, l, 0) for st, o, l in descs) + body)
-        if u in oerr:
+        play = not any(lo <= u < hi for lo, hi in noplay)
+        if play or u in oerr:
             to = t + 0.0004
             rec(f, to, (0xdddd000000000000 + u, ord("C"), 0, 0x01, 14, 3, -1, 0, int(to), int(round((to % 1) * 1e6)) % 1000000,
-                        0, 0, 0, oerr[u], 8, 1, (8 * u) % 16384, 0, 0))
+                        0, 8 * 6 * FSZ if play else 0, 0, oerr.get(u, 0), 8, 1, (8 * u) % 16384, 0, 0))
         rec(f, t + 0.0005, (0xeeee000000000000 + u, ord("C"), 3, 0x81, 8, 3, -1, 0, int(t), int(round((t % 1) * 1e6)) % 1000000,
                             0, 1500, 0, 0, 0, 0, 0, 0, 0))
     for _, _, b in sorted(EVS):
@@ -144,13 +155,30 @@ def main():
             f.write(f"x clock anchor: host {T0:.6f} {a.anchor_label} uptime 1000.00\n")
     with open(os.path.join(a.out, "usbcap.txt"), "w") as f:
         f.write("start 0\ndevice 3-1 bus 3 dev 14 serial X product Y\n")
+    if not a.no_drops:
+        drop = {int(T0) + int(z.split(":")[0]): int(z.split(":")[1]) for z in a.drop}
+        gaps = {int(T0) + int(z) for z in a.drops_gap}
+        with open(os.path.join(a.out, "usb.drops"), "w") as f:
+            for t in range(int(T0) - 1, int(T0) + a.urbs // 1000 + 3):
+                if t not in gaps:
+                    f.write(f"{t} {drop.get(t, 0)}\n")
+    setting = lambda z: (float(z.split(":")[0]), z.split(":")[1].split("=")[0], int(z.split("=")[1]))
+    at, since = [setting(z) for z in a.diag_at], [setting(z) for z in a.diag_from]
+    if a.underrun_at is not None:
+        since.append((a.underrun_at, "playout_underruns", 1))
+    dgaps = [tuple(float(x) for x in z.split(":")) for z in a.diag_gap]
     with open(os.path.join(a.out, "diag-1hz.txt"), "w") as f:
         for i in range(-3, a.urbs // 1000 + 5):
             when = 1000 + i + a.diag_offset
             if a.diag_until is not None and when > 1000 + a.diag_until: continue
-            ur = 1 if a.underrun_at is not None and when >= 1000 + a.underrun_at else 0
-            wire = "" if a.no_wire_keys else "listener1_seq_mismatch=0 listener1_stream_interrupted=0 listener1_media_unlocked=0 "
-            f.write(f"{when:.2f} {wire}playout_underruns={ur} playout_placements=0 playout_jumps=0 usb_in_missed=0 usb_out_missed=0 load 1 1 1\n")
+            if any(lo < when - 1000 < hi for lo, hi in dgaps): continue
+            kv = {} if a.no_wire_keys else dict.fromkeys(("listener1_seq_mismatch", "listener1_stream_interrupted",
+                                                          "listener1_media_unlocked"), 0)
+            kv.update(dict.fromkeys(("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed",
+                                     "usb_out_missed"), 0))
+            kv.update({k: n for s0, k, n in since if when >= 1000 + s0})
+            kv.update({k: n for s0, k, n in at if abs(when - 1000 - s0) < 1e-6})
+            f.write(f"{when:.2f} " + " ".join(f"{k}={v}" for k, v in kv.items()) + " load 1 1 1\n")
 
 
 if __name__ == "__main__":
