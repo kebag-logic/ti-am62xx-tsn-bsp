@@ -111,7 +111,12 @@ $(O)/talker_stats.o: src/talker.c
 $(O)/listener_stats.o: src/listener.c
 $(O)/playout_stats.o: src/playout.c
 
-$(O)/milan-mediad: $(MEDIAD_OBJS)
+# on arm64, the sample decode must be vectorized in the object linked here
+$(O)/aaf.checked: $(O)/aaf.o scripts/check-decode-vector.sh
+	scripts/check-decode-vector.sh "$(CC)" $<
+	@touch $@
+
+$(O)/milan-mediad: $(MEDIAD_OBJS) | $(O)/aaf.checked
 	$(CC) $(LDFLAGS) -o $@ $^ -lasound -lpthread -lm -lrt
 
 $(O)/milan-dp: $(DP_OBJS)
@@ -591,6 +596,20 @@ $(O)/test_media: tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c 
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c src/shmblk.c -lm -lrt
 
+# the sample decode against the plain rule, inside guard pages; the same as arm64 code, where the object must also be
+# vectorized (skipped without aarch64-linux-gnu-gcc); its mutants, by hand
+$(O)/test_aaf_decode: tests/test_aaf_decode.c src/aaf.c src/aaf.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_aaf_decode.c src/aaf.c
+check: check-aaf-decode check-aaf-decode-arm64
+.PHONY: check-aaf-decode check-aaf-decode-arm64 check-aaf-decode-mutants
+check-aaf-decode: $(O)/test_aaf_decode
+	$(O)/test_aaf_decode
+check-aaf-decode-arm64:
+	tests/aaf-decode-arm64.sh $(O)/aaf-decode-arm64
+check-aaf-decode-mutants:
+	tests/aaf-decode-mutants.sh
+
 # the AAF inputs' receive path, listener.c itself included by the test, fed
 # replays of the REFERENCE's stream (receiver regression), with what it links
 LISTENER_RX_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
@@ -599,6 +618,9 @@ check: $(O)/test_listener_rx
 $(O)/test_listener_rx: tests/test_listener_rx.c src/listener.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_rx.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
+.PHONY: check-listener-rx
+check-listener-rx: $(O)/test_listener_rx
+	$(O)/test_listener_rx
 
 install: all
 	install -D -m 0755 $(O)/milan-ctrld $(DESTDIR)$(PREFIX)/sbin/milan-ctrld
@@ -981,6 +1003,18 @@ $(O)/test_playout_torn: tests/test_playout_torn.c src/playout.c src/media_clock.
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_torn.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# The horizons' short path (#179) against the plain rule: fixed cases and random
+# writes, on one thread
+$(O)/test_playout_horizon: tests/test_playout_horizon.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_horizon.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# An input's map prepared once a change (#179): each write by it against the
+# routed write of the same routes
+$(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_map.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # A frame's publication under ThreadSanitizer (#151), ordered by nothing else;
 # its positive control must be reported (exit 66)
 $(O)/test_playout_publish: tests/test_playout_publish.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -994,11 +1028,15 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn check-playout-publish
+.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
 	$(O)/test_playout_torn
+check-playout-horizon: $(O)/test_playout_horizon
+	$(O)/test_playout_horizon
+check-playout-map: $(O)/test_playout_map
+	$(O)/test_playout_map
 check-playout-gate: $(O)/test_playout_gate
 	$(O)/test_playout_gate
 check-playout-stress: $(O)/test_playout_stress
@@ -1051,7 +1089,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish
+check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c

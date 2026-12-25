@@ -11,8 +11,8 @@ int main(void)
  atomic_store(&po.running,true); atomic_store(&po.gate,1);
  struct listener ls={.cfg={.out=&po,.pto_ns=50000000,.interrupt_ns=100000000}};
  media_clock_init(&ls.clock);
- struct input in={.state=L_WAITING,.ch_now=1,.n_routes=1};
- in.routes[0]=(struct playout_route){.channel=0,.out=0};
+ struct input in={.state=L_WAITING,.ch_now=1,.out_map.n_routes=1};
+ in.out_map.routes[0]=(struct playout_route){.channel=0,.out=0};
  uint8_t data[24]={0};
  struct aaf_pdu p={.sv=true,.tv=true,.stream_id=123,.seq=77,.avtp_timestamp=1000000000,
   .format=AAF_FORMAT_INT_32BIT,.nsr=AAF_NSR_48KHZ,.channels=1,.data_len=24,.data=data};
