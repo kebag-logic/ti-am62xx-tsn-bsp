@@ -26,6 +26,8 @@ python3 tools/check_privacy.py --commits origin/main..HEAD
 
 `make check` runs `tools/local-ci.sh`: the version gate, the documentation checks and the suites that [Offline tests](offline-tests.md#the-suites) marks as in `make check`. Run the others by hand when your change touches them.
 
+It is made of three parts, and CI runs each as a job of its own: [the parts of `make check`](#the-parts-of-make-check).
+
 The second line is [the privacy scan](#the-privacy-scan), a CI job of its own. Put the branch your pull request targets in place of `main`.
 
 For a change to the documentation only, the [quick checks](offline-tests.md#quick-checks) cover most of it. Run `make check` before the pull request anyway: it is what the signed run runs.
@@ -112,7 +114,7 @@ A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on eve
 
 | Job | When | What |
 |---|---|---|
-| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
+| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
 | `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
@@ -121,6 +123,40 @@ An edit of a pull request's title or body runs the privacy scan again. It has a 
 No job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
 No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it. `qemu-smoke` boots a pinned card instead.
+
+### The parts of `make check`
+
+**Level: developer.** A job has 30 minutes. In one job, `make check` had come to 26 minutes, and to more than 30 on a busy host. So it is cut in three.
+
+```mermaid
+flowchart LR
+    Check[make check] --> Scripts[check-scripts]
+    Check --> Kernel[check-kernel]
+    Check --> Media[check-media]
+    Scripts --> A[Version gate, build and documentation tools, the board scripts' self-test]
+    Kernel --> B[Kernel patches, PHY, packet filters]
+    Media --> C[flexPTP, USB, milan-linux, telemetry, control relay]
+```
+
+*`make check` runs the three one after the other. CI runs them side by side, each in a fresh clone.*
+
+| Part | Time in one signed run | Its longest checks |
+|---|---|---|
+| `make check-scripts` | 9 min | the board scripts' self-test, 7 min |
+| `make check-kernel` | 9 min | the patch prefixes, 4 min; the PHY's MDIO check, 3 min |
+| `make check-media` | 8 min | the telemetry block, 2 min; the control relay, 2 min |
+
+The parts are the functions `part_scripts`, `part_kernel` and `part_media` of [`tools/local-ci.sh`](../../tools/local-ci.sh). They take the same variables as `make check`.
+
+**How to modify.** Put a new check in the function it belongs to.
+
+For a new part, add a function and list its name in three places: `PARTS`, the `Makefile`'s `CHECK_PARTS`, and `part:` in `checks.yml`.
+
+**What guards it.** [`tools/test_local_ci_parts.py`](../../tools/test_local_ci_parts.py) runs the script with stand-ins that only note each command.
+
+It fails if a check is in no part or in two. It also fails if the three lists differ.
+
+**Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
 
 ### Change a workflow
 
@@ -134,7 +170,7 @@ Such a pull request needs a new signed run at its head, like any other.
 
 ## Replaying `make-check` with act
 
-A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), `make check` needs three container options to see the same machine:
+A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), its three jobs need three container options to see the same machine:
 
 ```sh
 act pull_request -j make-check -P ubuntu-24.04=catthehacker/ubuntu:full-latest \
@@ -148,6 +184,8 @@ act pull_request -j make-check -P ubuntu-24.04=catthehacker/ubuntu:full-latest \
 | `--pid=host` | a PID 1 that reaps exited processes, which the start-up tests wait for, and the NAPI kernel threads the veth test reads |
 
 Without them, the job's setup steps pass and `make check` fails. With them, the job gets the host's devices and processes, so run it on a host that may run root tests.
+
+`--matrix part:kernel` replays one part only.
 
 ## The privacy scan
 
