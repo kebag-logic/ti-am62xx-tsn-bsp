@@ -11,6 +11,8 @@ W=${1:?usage: test/run.sh NEW_WORK_DIRECTORY}
 mkdir -p "$W"
 cc -O2 -Wall -Wextra -o "$W/usbiso-ramp" "$H/usbiso-ramp.c" || exit 2
 export USBISO_RAMP=$W/usbiso-ramp
+export TMPDIR=$W/tmp                    # the grader's replays of the capture
+mkdir -p "$TMPDIR"
 fail=()
 bash "$H/test/ramp-bits.sh" "$W/ramp-bits" | tail -1 || fail+=(ramp-bits)
 python3 -I "$H/test/attribution.py" | tail -1 || fail+=(attribution)

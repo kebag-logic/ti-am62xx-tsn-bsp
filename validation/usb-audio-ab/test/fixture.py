@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 """fixture.py: a whole run's evidence on the desk, CLEAN when nothing is changed.
 
-    fixture.py DIR [PLAN]      synth-usbmon.py's clean capture of the plan, usbiso-ramp's sec.jsonl and
-                               slips.jsonl from it, and the journal.jsonl and board.jsonl that fit them
+    fixture.py DIR [PLAN]      synth-usbmon.py's clean capture of the plan, usbiso-ramp's sec.jsonl,
+                               slips.jsonl and evidence from it, and the journal.jsonl and board.jsonl that fit
 
 PLAN is a JSON list of phases (EVIDENCE.md); the default has one of each kind. As a module: plan(),
 synth_args(plan) (the synth's options for its playback), and evidence(dir, plan) for a capture already read.
@@ -18,7 +18,8 @@ import subprocess
 import sys
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-T0 = 1797913000                  # synth-usbmon.py's first second: the capture's t0
+T0 = 1797913000                  # synth-usbmon.py's URB 0: the first phase starts here, the capture's t0
+PRE = 1600                       # IN URBs before it: the reader's lead record and the 0.5 s before that
 UPTIME = 1000.0                  # the bridge's uptime at T0
 TOGGLE_SECS = 2
 BOOT = "6d1e2c3a-0000-4000-8000-0123456789ab"
@@ -57,8 +58,8 @@ def synth_args(phases):
     at = starts(phases)
     play = [((a - T0) * 1000, (b - T0) * 1000) for p, a, b in zip(phases, at, at[1:]) if p["play"] == "held"]
     play += [(math.ceil((o - T0) * 1000), math.floor((c - T0) * 1000)) for _, _, o, c in toggles(phases)]
-    urbs = (at[-1] - T0) * 1000 + 1      # one event in END's second: the reader writes the second that ends there
-    args, u = ["--urbs", str(urbs)], 0
+    urbs = (at[-1] - T0) * 1000 + 1020   # the tail after END, and an event after it that closes it
+    args, u = ["--urbs", str(urbs), "--pre", str(PRE)], 0
     for lo, hi in sorted(play):
         if lo > u:
             args += ["--no-play", f"{u}:{lo}"]
@@ -76,7 +77,8 @@ def write(path, recs):
 
 def journal(phases):
     at = starts(phases)
-    recs = [{"seq": 0, "rec": "plan", "schema": 1, "label": "desk", "toggle_secs": TOGGLE_SECS, "phases": phases}]
+    ts = TOGGLE_SECS if any(p["toggles"] for p in phases) else 0
+    recs = [{"seq": 0, "rec": "plan", "schema": 2, "toggle_secs": ts, "phases": phases}]
 
     def add(r):
         recs.append({"seq": len(recs), **r})
@@ -98,8 +100,8 @@ def journal(phases):
     for p, a in zip(phases, at):
         go(prev, p["name"], a)
         prev = p["name"]
-        for _ in range(max(1, p["secs"] // 10)):
-            add({"rec": "probe", "phase": p["name"], "load": p["load"]})
+        for n in range(math.ceil(p["secs"] / 5)):
+            add({"rec": "probe", "phase": p["name"], "time": a + 5 * n + 0.1, "load": p["load"]})
         for name, n, o, c in tg:
             if name == p["name"]:
                 add({"rec": "toggle", "phase": name, "n": n, "open": o, "close": c, "rc": 0})
@@ -160,9 +162,9 @@ def patched(rec, offset, fmt, value):
     return [rec[0], bytes(b)]
 
 
-def capture(d, phases, extra=(), ramp_bits=3, damage=None):
+def capture(d, phases, extra=(), ramp_bits=3, damage=None, check=True):
     """synth-usbmon.py's capture of PHASES (EXTRA: more of its options), read by usbiso-ramp into D. DAMAGE: a
-    function that changes the capture's list of records first."""
+    function that changes the capture's list of records first. CHECK: usbiso-ramp must succeed."""
     os.makedirs(d, exist_ok=True)
     reader = os.environ.get("USBISO_RAMP") or f"{d}/usbiso-ramp"
     subprocess.run([sys.executable, "-I", f"{H}/synth-usbmon.py", "--scenario", "clean", "--ramp-bits", str(ramp_bits),
@@ -173,7 +175,7 @@ def capture(d, phases, extra=(), ramp_bits=3, damage=None):
         with open(f"{d}/usb.pcap", "wb") as f:
             f.write(head + b"".join(b"".join(r) for r in recs))
     subprocess.run([reader, "--pcap", f"{d}/usb.pcap", "--pcap-drops", f"{d}/usb.drops", "--dev", "14", "--ramp-bits",
-                    str(ramp_bits), "--evidence-mb", "0", "--out", d], check=True, stdout=subprocess.DEVNULL)
+                    str(ramp_bits), "--out", d], check=check, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.truncate(f"{d}/usb.pcap", 0)               # read: the grader needs only what usbiso-ramp wrote
 
 
