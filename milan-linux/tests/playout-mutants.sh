@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's, #151's and #179's tests must kill. Each one replaces
-# fragments of a scratch copy of src/playout.c. It is killed only if its test
+# The mutants of src/playout.c, and of the listener's use of it, that #125's, #151's and #179's
+# tests must kill. Each one replaces fragments of a scratch copy of one file. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
 # two functions named (exit 66). A mutant that does not build, or whose test
@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-horizon check-playout-map; do
+	check-playout-publish check-playout-horizon check-playout-map check-listener-rx; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -35,11 +35,12 @@ for target in check-playout-gate check-playout-retry check-playout-stress check-
 	fi
 done
 
-# mutant ID TARGET EVIDENCE <<'M'
+# mutant ID TARGET EVIDENCE [FILE] <<'M'
 #   old fragment, a line "----", the new one; more pairs after a line "===="
 #   EVIDENCE: line:REGEX (a line of the log, exit 1) or race:FUNCTION,FUNCTION
+#   FILE: the source changed, src/playout.c by default
 mutant() {
-	local id="$1" target="$2" evidence="$3"
+	local id="$1" target="$2" evidence="$3" file="${4:-src/playout.c}"
 	local self=false
 	case "$id" in x-*) self=true ;; esac
 	if [ "$self" != "$self_test" ]; then
@@ -56,7 +57,7 @@ mutant() {
 	local bin="test_${target#check-}"
 	bin="${bin//-/_}"
 	local build="$scratch/build-$id" log="$scratch/$id.log"
-	cp src/playout.c "$scratch/src/playout.c"
+	cp src/playout.c src/listener.c "$scratch/src/"
 	if ! python3 -c '
 import sys
 from pathlib import Path
@@ -69,7 +70,7 @@ for pair in sys.stdin.read().split("\n====\n"):
         sys.exit(f"mutant {ident}: fragment not found exactly once: {old.splitlines()[0]!r}")
     source = source.replace(old, new, 1)
 path.write_text(source)
-' "$scratch/src/playout.c" "$id"; then
+' "$scratch/$file" "$id"; then
 		failed=$((failed + 1))
 		return 0
 	fi
@@ -684,6 +685,29 @@ mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
 	if (m->n == n && m->ch == p->cfg.channels) {
 ----
 	if (m->ch == p->cfg.channels) {
+M
+# 61: the listener does not prepare the maps after a change of the routes
+mutant 61 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
+M
+# 62: it prepares them before the routes are in
+mutant 62 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+----
+	prepare_maps(c, st, n);
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+====
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
 M
 
 if $self_test; then

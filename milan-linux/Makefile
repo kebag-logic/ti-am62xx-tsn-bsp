@@ -618,6 +618,9 @@ check: $(O)/test_listener_rx
 $(O)/test_listener_rx: tests/test_listener_rx.c src/listener.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_rx.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
+.PHONY: check-listener-rx
+check-listener-rx: $(O)/test_listener_rx
+	$(O)/test_listener_rx
 
 install: all
 	install -D -m 0755 $(O)/milan-ctrld $(DESTDIR)$(PREFIX)/sbin/milan-ctrld
