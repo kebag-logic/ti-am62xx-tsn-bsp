@@ -4,9 +4,9 @@
 
 One kernel image has the drivers for two Ethernet PHYs: TI's DP83867 and Realtek's RTL8211F.
 
-The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap of today, rev B, and the SK-AM62B-P1 both have the DP83867.
+The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap rev B and the SK-AM62B-P1 both have the DP83867.
 
-The RTL8211F is untested on hardware. No device tree in this repository names it yet.
+The Ethernet Cap rev D has the RTL8211F. It is untested on hardware ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 
 ```mermaid
 flowchart TD
@@ -34,6 +34,12 @@ It reads the ID from the first `compatible` string only.
 | SK-AM62B-P1 | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
 It names a file in the slot's `/boot` ([boot script](../../res/ab/pb2-boot.cmd.in)). Both slots must hold that file: a slot without it cannot boot.
+
+For the Ethernet Cap rev D, name its tree by hand:
+
+```sh
+fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
+```
 
 ## What the build checks
 
@@ -89,6 +95,12 @@ Without `...;`, a property or a child node that has no row is refused.
 2. Change that row. If you chose the value, say why in the comment above it.
 3. Build again, and commit the tree and the table together.
 
+### All the caps
+
+[`check-ethcap-trees.sh`](../../res/tdm8-pb2/check-ethcap-trees.sh) checks the tree of every Ethernet Cap. The list is `ETHCAP_TREES` in [`pb2.conf`](../../boards/pb2.conf).
+
+Their tables share `pb2-ethcap.table`, with the pins. Each cap's own table has its PHY.
+
 ## Add another PHY or board
 
 1. For a new PHY, build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
@@ -107,6 +119,8 @@ For an RTL8211F, these values are decided too:
 | No `realtek,sysclk-ssc-enable`, no `realtek,clkout-ssc-enable` | kept off as a precaution |
 | No `realtek,aldps-enable` | with this power saving the receive clock can stop, as the driver's comment says |
 | No `enet-phy-lane-swap` | its driver ignores the property: route the cable pairs straight |
+
+For another Ethernet Cap, add its tree to `KERNEL_DTBS` and `ETHCAP_TREES` in `pb2.conf`, and to [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
 
 ## Impact of a change
 

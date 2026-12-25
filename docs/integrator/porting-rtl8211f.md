@@ -30,22 +30,36 @@ flowchart LR
 | Does anything use its clock output? | if not, `realtek,clkout-disable` |
 | Which RGMII port, and which pads? | `phy-handle` and the pin groups |
 
-Do not copy these answers from the Ethernet Cap. Its address, reset pin and swapped pairs belong to that board.
+Do not copy these answers from the Ethernet Cap. Its address, reset pin and cable pairs belong to that board.
 
-### A cap that replaces the Ethernet Cap
+## The Ethernet Cap rev D
 
-Both caps then plug into the same PocketBeagle 2, so a board can start with the other cap's tree.
+Rev D of the Ethernet Cap is the first board with this chip. Its tree is written: [`k3-am62-pocketbeagle2-ethcap-revd.dts`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dts).
 
-| On the header | Today's cap, and what its tree does | Ask of the new cap |
-|---|---|---|
-| P1.08 | PHY reset: the board drives it | does the cap drive it too? Then two outputs meet |
-| P1.06 | the PHY's interrupt output: the board reads it | is it wired, and as an output of the cap? |
-| P2.01, P2.03 | MDC and MDIO | are they the same pins? |
-| the RGMII pins | port 2 | are they the same pins, at 3.3 V? |
+It is read from the cap's [public board file](https://github.com/kebag-logic/pocketbeagle2_tsn_eth_cape/tree/revd-rtl8211f), before the first board exists.
 
-If the new PHY answers at address 0 under today's tree, the board can name the wrong setting.
+It includes rev B's tree and replaces the PHY node only. Both caps use the same header pins.
 
-At another address it opens eth0 without a link, and no line says why.
+| What the tree says | Rev D | Rev B | Read from rev D's |
+|---|---|---|---|
+| PHY ID | `001c.c916` | `2000.a231` | part number, RTL8211F-CG |
+| MDIO address | 1 | 0 | RXD3 pulled up, RXC and RXCTL down |
+| Reset, P1.08 | 20 ms low, then 100 ms | 100 µs, then 1 ms | net to PHYRSTB, with a pull-up |
+| Interrupt, P1.06 | an input, not used | an input, read before each poll | net to INTB, with a pull-up |
+| Receive clock delay | on, one fixed step | 1.75 ns, in steps | RXD0 pulled up |
+| Transmit clock delay | by the SoC | by the SoC | RXD1 pulled down |
+| Cable pairs | straight | swapped in the PHY | nets to the jack |
+| Clock output | off | off, by a strap | not connected |
+
+Both caps read and drive the same way on every pin. So the wrong cap's tree makes no two outputs meet.
+
+Set the tree by hand, then reboot. Both slots must hold the file: a slot without it cannot boot.
+
+```sh
+fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
+```
+
+`fw_setenv pb2_dtb`, without a value, goes back to rev B's.
 
 ## The PHY node
 
@@ -87,13 +101,15 @@ Both reset times are to be confirmed with the vendor's data sheet.
 
 Leave out `interrupts`, `realtek,aldps-enable`, every `realtek,*-ssc-enable`, and all `ti,` and `kebag-logic,` properties. They are for other chips, or the build check refuses them.
 
+Your board's tree needs a table of its own, with your address, reset line and pins. Start from rev D's ([add another PHY or board](../network/two-phys.md#add-another-phy-or-board)).
+
 Give the MDC pad slow drive, once, as the [Ethernet Cap's tree](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts) does. At nominal drive that board read wrong values ([why](../link-policy.md#the-mdc-pads-drive-strength)).
 
 ## What the driver adds
 
 Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-check-id-power-saving-off.patch) changes this chip's driver in two ways.
 
-**It checks the chip.** With another chip's ID it writes nothing and eth0 cannot open, as with [the DP83867](../network/phy-id-check.md). Without any answer, each open asks again.
+**It checks the chip.** Until one read gives the RTL8211F's ID, it writes nothing and eth0 cannot open. Each try to open eth0 asks again ([the PHY ID check](../network/phy-id-check.md)).
 
 **It turns power saving off.** The chip's own EEE and its ALDPS mode are cleared at each set-up and read back. A bit that stays set fails the open.
 

@@ -6,6 +6,8 @@ Use the [PB2 release card](../FLASH.md). Its [boot script](../../res/ab/pb2-boot
 
 The cap shares P1.02, P1.04, P2.01 and P2.03 with [McASP0](../audio/tdm8-pb2.md). Remove the cap before wiring TDM8.
 
+This page is about rev B. Rev D uses the same pins with another PHY, untested on hardware: [rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d).
+
 ## Header pins
 
 Read from the cap's PCB pad nets (`U1` pad *k* = P1.*k*, pad 36+*k* = P2.*k*)

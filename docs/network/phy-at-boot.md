@@ -42,19 +42,22 @@ ls /boot/*.dtb
 
 | Board | U-Boot variable | File |
 |---|---|---|
-| PocketBeagle 2 with the DP83867 cap | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| PocketBeagle 2 with the DP83867 cap (rev B) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| PocketBeagle 2 with the RTL8211F cap (rev D) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2:
+**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2 with rev B:
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
 reboot
 ```
 
-**What a match does not prove.** Linux copies the device tree's ID. The DP83867's driver then asks the chip ([the PHY ID check](phy-id-check.md)); the RTL8211F's does not.
+**What a match does not prove.** Linux copies the device tree's ID. The PHY's driver then asks the chip ([the PHY ID check](phy-id-check.md)).
 
-A chip that gives no answer still shows a match, on a port that does not work.
+The two caps' PHYs have different addresses, so with the other cap's tree nothing answers.
+
+That still shows a match, on a port that does not work.
 
 ## The slot after a refusal
 
