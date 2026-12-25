@@ -111,7 +111,12 @@ $(O)/talker_stats.o: src/talker.c
 $(O)/listener_stats.o: src/listener.c
 $(O)/playout_stats.o: src/playout.c
 
-$(O)/milan-mediad: $(MEDIAD_OBJS)
+# on arm64, the sample decode must be vectorized in the object linked here
+$(O)/aaf.checked: $(O)/aaf.o scripts/check-decode-vector.sh
+	scripts/check-decode-vector.sh "$(CC)" $<
+	@touch $@
+
+$(O)/milan-mediad: $(MEDIAD_OBJS) | $(O)/aaf.checked
 	$(CC) $(LDFLAGS) -o $@ $^ -lasound -lpthread -lm -lrt
 
 $(O)/milan-dp: $(DP_OBJS)
@@ -590,6 +595,20 @@ $(O)/test_media: tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c 
 		src/servo.h src/media.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c src/shmblk.c -lm -lrt
+
+# the sample decode against the plain rule, inside guard pages; the same as arm64 code, where the object must also be
+# vectorized (skipped without aarch64-linux-gnu-gcc); its mutants, by hand
+$(O)/test_aaf_decode: tests/test_aaf_decode.c src/aaf.c src/aaf.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_aaf_decode.c src/aaf.c
+check: check-aaf-decode check-aaf-decode-arm64
+.PHONY: check-aaf-decode check-aaf-decode-arm64 check-aaf-decode-mutants
+check-aaf-decode: $(O)/test_aaf_decode
+	$(O)/test_aaf_decode
+check-aaf-decode-arm64:
+	tests/aaf-decode-arm64.sh $(O)/aaf-decode-arm64
+check-aaf-decode-mutants:
+	tests/aaf-decode-mutants.sh
 
 # the AAF inputs' receive path, listener.c itself included by the test, fed
 # replays of the REFERENCE's stream (receiver regression), with what it links
