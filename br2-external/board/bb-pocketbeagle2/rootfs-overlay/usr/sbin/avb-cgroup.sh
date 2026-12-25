@@ -470,11 +470,26 @@ telemetry_exec() {
 	exec "$@"
 }
 
+# While a run starts, avb-cgroup.sh, chrt and start-stop-daemon are in the
+# telemetry group for a moment, each the same process as the exporter it runs
+# next. Up to 2 s for a task there to be the exporter, or gone.
+await_exporter() { # <pid>
+	n=0
+	while [ "$(group_of "$1")" = /telemetry ] && [ "$(comm_of "$1")" != "$TELEMETRY_EXPORTER" ] && [ "$n" -lt 20 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+}
+
 # within check's walk: a task of the telemetry group, or the exporter or its
 # supervisor anywhere. The exporter alone may be in the group, on its CPU, as
 # its user. The supervisor belongs in system, as root: in the exporter's group
 # it could be the one an OOM kills.
 telemetry_member() { # <pid> <comm> <group>
+	if [ "$3" = /telemetry ]; then
+		await_exporter "$1"
+		set -- "$1" "$(comm_of "$1")" "$(group_of "$1")"
+	fi
 	# listed, then gone before it was read: it exited
 	[ -r "$PROC/$1/status" ] || return 0
 	case "$2" in

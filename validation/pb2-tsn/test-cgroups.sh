@@ -469,6 +469,16 @@ telemetry_check() { # <why> <expected FAIL text>: the check fails and says it
 telemetry_board
 mkp 210 milan-mediad 1 210 /telemetry 0 210:0 211:1 212:1 213:1
 telemetry_check "milan-mediad in the telemetry group" "210 milan-mediad in /telemetry: only the exporter belongs there"
+# a run that starts: the helper in the group becomes the exporter, the same PID
+telemetry_board
+mkp 800 start-stop-daem 801 801 /telemetry 0
+{ sleep 0.5; MKP_UID=990 mkp 800 milan-telemetry 801 801 /telemetry 0; } &
+if run "$T/avb.env" check && grep -q "2 telemetry tasks in their groups" "$T/out"; then
+	ok "check: a helper that starts the exporter is waited for"
+else
+	bad "check: a run that starts failed: $(say)"
+fi
+wait
 telemetry_board
 MKP_UID=990 mkp 800 milan-telemetry 801 801 / 0
 telemetry_check "the exporter outside its group" "800 milan-telemetry in /, not /telemetry"
