@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // short_send.c - a kernel that takes less than it is given, linked into the
-// daemon with --wrap=send,sendmsg,ioctl,getsockopt (milan-telemetryd-short,
-// make check).
+// daemon with --wrap=send,sendmsg,ioctl,getsockopt,recv,__recv_chk
+// (milan-telemetryd-short, make check). A compiler that fortifies the build
+// (_FORTIFY_SOURCE, on by default in some distributions) turns a recv into
+// a buffer whose size it knows into __recv_chk: both are wrapped alike.
 //
 // What a slow or busy link does to the daemon, on demand:
 //   TM_SHORT_SEND=N     each call takes N bytes at most
@@ -24,6 +26,16 @@
 //                       real socket. A moment is open/QUEUE or closed/QUEUE,
 //                       then /ERRNO for an error the socket holds. One
 //                       draining answer at a time: the moments are shared.
+//   TM_SHORT_PEEK_STOP=1
+//                       the daemon stops itself (SIGSTOP) just before its
+//                       first recv with MSG_PEEK, its first look at a reading
+//                       client in a CPU pause: the test queues bytes, then
+//                       lets it go on, as after a preemption there
+//   TM_SHORT_READ_STOP=TEXT
+//                       the daemon stops itself just after its first recv
+//                       that reads a request starting with TEXT, before it
+//                       acts on it: the test queues bytes for the others
+//                       while that turn is held
 // The test then checks that every answer and refusal still arrives whole,
 // that a failed answer does not hold up the next one, and that a drain ends
 // as its moments say: the order of two reads, a race on a real socket, is
@@ -39,6 +51,7 @@
 #include <string.h>
 #include <linux/sockios.h>
 #include <net/if.h>
+#include <signal.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/ioctl.h>
@@ -54,6 +67,10 @@ int __real_ioctl(int fd, unsigned long request, ...);
 int __wrap_ioctl(int fd, unsigned long request, ...);
 int __real_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
 int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
+ssize_t __real_recv(int fd, void *buf, size_t len, int flags);
+ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags);
+ssize_t __real___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags);
+ssize_t __wrap___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags);
 
 static unsigned long calls;
 static unsigned long sendmsg_calls;
@@ -242,4 +259,40 @@ int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen
 		return 0;
 	}
 	return rc;
+}
+
+// ---- TM_SHORT_PEEK_STOP, TM_SHORT_READ_STOP: a preemption at a chosen place, once each -----
+
+static bool peek_stopped, read_stopped;
+
+static void before_recv(int flags)
+{
+	if ((flags & MSG_PEEK) && !peek_stopped && env_number("TM_SHORT_PEEK_STOP") != 0) {
+		peek_stopped = true;
+		raise(SIGSTOP);
+	}
+}
+
+static ssize_t after_recv(const void *buf, ssize_t n, int flags)
+{
+	const char *text = getenv("TM_SHORT_READ_STOP");
+	if (!(flags & MSG_PEEK) && !read_stopped && text != NULL && n >= (ssize_t)strlen(text) &&
+	    memcmp(buf, text, strlen(text)) == 0) {
+		read_stopped = true;
+		raise(SIGSTOP);
+	}
+	return n;
+}
+
+ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
+{
+	before_recv(flags);
+	return after_recv(buf, __real_recv(fd, buf, len, flags), flags);
+}
+
+// The real one still checks len against buflen: only the stops are added.
+ssize_t __wrap___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags)
+{
+	before_recv(flags);
+	return after_recv(buf, __real___recv_chk(fd, buf, len, buflen, flags), flags);
 }
