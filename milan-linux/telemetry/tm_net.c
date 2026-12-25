@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // tm_net.c - the interfaces as the kernel counts them (catalogue 2.7): bytes,
-// packets, drops and errors of eth0 and usb0, their carrier changes, and the
-// cap the USB gadget puts on usb0. The per-priority Ethernet counters and the
-// qdisc statistics are read by the network collectors (ethtool, rtnetlink).
+// packets, drops and errors of eth0 and usb0, their carrier changes, eth0's
+// speed, and the cap the USB gadget puts on usb0. Then eth0's counters as its
+// switch keeps them (tm_ethtool.h): per priority, and per reason of a loss.
 
 #include "tm_collect.h"
 
+#include <stdio.h>
+
+#include "tm_ethtool.h"
 #include "tm_read.h"
 
 static const char *const devices[] = {"eth0", "usb0"};
@@ -61,6 +64,101 @@ static void carrier(struct tm_body *b)
 	}
 }
 
+// What the class A reservation is a share of. With the link down the kernel
+// gives no speed, or -1: the family is then left out.
+static void link_speed(struct tm_body *b)
+{
+	uint64_t mbps;
+	if (tm_read_u64f(&mbps, "/sys/class/net/eth0/speed")) {
+		tm_family(b, "board_net_speed_bits_per_second", "gauge");
+		tm_u64(b, mbps * 1000000u, "dev=\"eth0\"");
+	}
+}
+
+// ---- eth0's switch -----------------------------------------------------------------------
+
+// The board's Ethernet is a switch with two ports in use: the one on the wire,
+// and the host port, where the CPU's frames come and go. A frame from the
+// network is received by the first and sent by the second. The driver names
+// the host port's counters with p0_ in front.
+struct switch_port {
+	const char *label;
+	const char *prefix;
+};
+static const struct switch_port ports[] = {{"wire", ""}, {"host", "p0_"}};
+#define PORTS (sizeof ports / sizeof ports[0])
+#define PRIORITIES 8u
+
+static bool port_counter(const struct switch_port *p, const char *name, uint64_t *out)
+{
+	char full[64];
+	snprintf(full, sizeof full, "%s%s", p->prefix, name);
+	return tm_ethtool_value(full, out);
+}
+
+static void port_frames(struct tm_body *b)
+{
+	static const char *const directions[][2] = {{"rx", "rx_good_frames"}, {"tx", "tx_good_frames"}};
+	tm_family(b, "board_eth_port_frames_total", "counter");
+	for (unsigned p = 0; p < PORTS; ++p) {
+		for (unsigned d = 0; d < 2; ++d) {
+			uint64_t v;
+			if (port_counter(&ports[p], directions[d][1], &v)) {
+				tm_u64(b, v, "port=\"%s\",direction=\"%s\"", ports[p].label, directions[d][0]);
+			}
+		}
+	}
+}
+
+// A port's transmit queues, one for each switch priority; suffix picks the
+// frames sent ("") or dropped ("_drop").
+static void port_priorities(struct tm_body *b, const char *family, const char *suffix)
+{
+	tm_family(b, family, "counter");
+	for (unsigned p = 0; p < PORTS; ++p) {
+		for (unsigned q = 0; q < PRIORITIES; ++q) {
+			char name[32];
+			uint64_t v;
+			snprintf(name, sizeof name, "tx_pri%u%s", q, suffix);
+			if (port_counter(&ports[p], name, &v)) {
+				tm_u64(b, v, "port=\"%s\",priority=\"%u\"", ports[p].label, q);
+			}
+		}
+	}
+}
+
+// Frames lost by damage or for want of room. What the switch leaves out on
+// purpose (ale_drop, rx_port_mask_drop: another host's traffic) is no loss.
+static const char *const loss_reasons[] = {
+	"rx_crc_errors",     "rx_align_code_errors", "rx_oversized_frames", "rx_undersized_frames",
+	"rx_jabber_frames",  "rx_fragments",         "rx_bottom_fifo_drop", "rx_top_fifo_drop",
+	"ale_overrun_drop",  "tx_mem_protect_err",   "tx_carrier_sense_errors",
+};
+
+static void port_losses(struct tm_body *b)
+{
+	tm_family(b, "board_eth_port_losses_total", "counter");
+	for (unsigned p = 0; p < PORTS; ++p) {
+		for (unsigned k = 0; k < sizeof loss_reasons / sizeof loss_reasons[0]; ++k) {
+			uint64_t v;
+			if (port_counter(&ports[p], loss_reasons[k], &v)) {
+				tm_u64(b, v, "port=\"%s\",reason=\"%s\"", ports[p].label, loss_reasons[k]);
+			}
+		}
+	}
+}
+
+static void ethernet_switch(struct tm_body *b)
+{
+	if (!tm_ethtool_read("eth0")) {
+		return;
+	}
+	port_frames(b);
+	port_priorities(b, "board_eth_port_priority_frames_total", "");
+	port_priorities(b, "board_eth_port_priority_drops_total", "_drop");
+	port_losses(b);
+}
+
 // The gadget's network function holds usb0's cap in bulk_mbps
 // (tdm8-uac2.sh: gadget "g", function "<kind>.usb0"). The kinds the board
 // may use, in the order they are tried.
@@ -87,5 +185,7 @@ void tm_collect_net(struct tm_body *b, struct tm_snap *s)
 	}
 	s->up[TM_SRC_NET] = any;
 	carrier(b);
+	link_speed(b);
 	usb_cap(b);
+	ethernet_switch(b);
 }

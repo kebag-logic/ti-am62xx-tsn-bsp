@@ -18,6 +18,9 @@
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
 //   media-old-version  the media block of the version before this one
 //   partial-valid      FRAMES_TX of talker 0 and FRAMES_RX of listener 1 not valid
+//   no-samples         a report interval without a sample: talker 0, listener 0, the
+//                      CRF input and the playout; listener 1 never had a stream;
+//                      no media mode, as from an older milan-mediad
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
@@ -41,6 +44,7 @@
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
+#include "media_mode.h"
 #include "shmblk.h"
 
 enum fixture_mode {
@@ -56,6 +60,7 @@ enum fixture_mode {
 	MODE_DP_WRONG_WRITER,
 	MODE_MEDIA_OLD_VERSION,
 	MODE_PARTIAL_VALID,
+	MODE_NO_SAMPLES,
 	MODE_GPTP_MOVED,
 	MODE_MEDIA_SHORT
 };
@@ -93,6 +98,22 @@ static int unlink_name(const char *name)
 		return -1;
 	}
 	return 0;
+}
+
+// What the media threads leave in the block when an interval had no sample.
+static void no_samples(struct milan_media *m)
+{
+	m->talker[0].level_min = INT32_MAX;
+	m->talker[0].level_max = INT32_MIN;
+	m->listener[0].align_min_ns = INT32_MAX;
+	m->listener[0].align_max_ns = INT32_MIN;
+	m->listener[0].margin_min_ns = INT32_MAX;
+	memset(&m->listener[1], 0, sizeof m->listener[1]);
+	m->crf.margin_min_ns = INT32_MAX;
+	m->crf.step_err_max_ns = 0;
+	m->playout.err_min_ns = INT32_MAX;
+	m->playout.err_max_ns = INT32_MIN;
+	m->mode = MEDIA_MODE_UNSET;
 }
 
 static int write_media(const char *name, enum fixture_mode mode)
@@ -182,6 +203,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 		t->level_avg_milli = 100500 + k;
 		t->late_max_ns = 20000 + k;
 		t->late_worst_ns = 40000 + k;
+		t->late_worst_wake_ns = 30000 + k;
 		t->pto_ns = 2000000;
 		t->milan.valid = MILAN_SO_VALID;
 		t->milan.binds = 0;
@@ -202,6 +224,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 		l->jumps = 600 + k;
 		l->underruns = 700 + k;
 		l->xsk_drops = 800 + k;
+		l->late_timestamp = 900 + k;
 		l->align_min_ns = -1000 - (int32_t)k;
 		l->align_max_ns = 1000 + (int32_t)k;
 		l->align_avg_ns = (int32_t)k;
@@ -220,6 +243,9 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->crf.stream_id = 0x0200000000000200ULL;
 	m->crf.grid_breaks = 7;
 	m->crf.rate_ppb = 33;
+	m->crf.late_timestamp = 904;
+	m->crf.step_err_max_ns = 120;
+	m->crf.margin_min_ns = 1500000;
 	m->crf.milan.valid = MILAN_SI_VALID;
 	m->crf.milan.binds = 9;
 	for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
@@ -246,6 +272,13 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->playout.err_max_ns = 250;
 	m->playout.err_avg_ns = 5;
 	m->playout.queue_frames = 192;
+	m->playout.post_ns = 1000000;
+	m->mode = MEDIA_MODE_THREADS;
+	m->mode_why = MEDIA_WHY_BIND;
+	m->pto_short = 1;
+	if (mode == MODE_NO_SAMPLES) {
+		no_samples(m);
+	}
 	m->crf_tx_pto_ns = 2500000;
 	// busy-media deliberately remains inside the update and leaves seq odd.
 	if (mode != MODE_BUSY_MEDIA) {
@@ -428,6 +461,8 @@ int main(int argc, char **argv)
 		mode = MODE_MEDIA_OLD_VERSION;
 	} else if (strcmp(argv[2], "partial-valid") == 0) {
 		mode = MODE_PARTIAL_VALID;
+	} else if (strcmp(argv[2], "no-samples") == 0) {
+		mode = MODE_NO_SAMPLES;
 	} else if (strcmp(argv[2], "gptp-moved") == 0) {
 		mode = MODE_GPTP_MOVED;
 	} else if (strcmp(argv[2], "media-short") == 0) {

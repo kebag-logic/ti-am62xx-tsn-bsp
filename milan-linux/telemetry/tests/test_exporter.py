@@ -449,6 +449,9 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn('stage="S99bootgood"', p)      # begun, not ended
         self.assertEqual(sample(p, "board_usb_net_cap_bits_per_second"), 50e6)
         self.assertEqual(sample(p, "board_net_carrier_changes_total", dev="eth0", direction="down"), 4)
+        self.assertEqual(sample(p, "board_net_speed_bits_per_second", dev="eth0"), 100e6)
+        self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="telemetry", event="high"), 33)
+        self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="bulk", event="oom_kill"), 2)
         # the model, never "board": that label is the USB host's alias for the board
         self.assertEqual(sample(p, "milan_exporter_build_info", version="test", model="pocketbeagle2"), 1)
         self.assertIn('model="pocketbeagle2"', re.search(r"^board_build_info\{.*$", p, re.M).group(0))
@@ -474,6 +477,9 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "board_cpu_seconds_total", cpu="2", mode="user"), 10.02)
         cpus = set(re.findall(r'^board_cpu_seconds_total\{cpu="(\d+)"', p, re.M))
         self.assertEqual(cpus, {"0", "1", "2", "3"})
+
+    def test_no_speed_with_the_link_down(self):
+        self.assertNotIn("board_net_speed", self.variant_page(sys__class__net__eth0__speed="-1\n"))
 
     def test_file_over_its_buffer_is_counted(self):
         rows = "".join(f"{n:4}: {'0 ' * 4} GICv3 {n} Level  dev{n}\n" for n in range(1000))    # about 40 kB
@@ -506,6 +512,62 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_usb_rate_ratio", path="playout", index="0"), 1.00002)
         self.assertEqual(sample(p, "milan_gptp_offset_seconds"), -12e-9)
         self.assertEqual(sample(p, "milan_gptp_phc_steps_total"), 2)
+
+    def test_media_readings(self):
+        p = self.page()
+        self.assertEqual(sample(p, "milan_listener_late_pdus_total", index="3"), 903)
+        self.assertEqual(sample(p, "milan_listener_late_pdus_total", index="4"), 904)       # the CRF input
+        self.assertEqual(sample(p, "milan_talker_late_seconds", index="1", stat="worst_wake"), 30001e-9)
+        self.assertEqual(sample(p, "milan_playout_post_seconds"), 0.001)
+        self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 120e-9)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
+        self.assertEqual(sample(p, "milan_media_mode_info", mode="threads", why="bind"), 1)
+        self.assertEqual(sample(p, "milan_media_pto_short"), 1)
+
+    def test_figures_without_samples_left_out(self):
+        """An interval with no sample holds INT32_MAX, or zeros where no stream ever ran: neither is a reading."""
+        blocks("no-samples")
+        p = self.page()
+        self.assertNotRegex(p, r"2\.14748|2147483")
+        self.assertEqual(sample(p, "milan_talker_fifo_frames", index="0", stat="target"), 96)
+        for gone in ('milan_talker_fifo_frames{index="0",stat="min"', 'milan_talker_fifo_frames{index="0",stat="avg"',
+                     'milan_listener_align_seconds{index="0"', 'milan_listener_align_seconds{index="1"',
+                     'milan_listener_margin_min_seconds{index="0"', 'milan_listener_margin_min_seconds{index="1"',
+                     "milan_playout_error_seconds", "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds",
+                     "milan_media_mode_info", "milan_media_pto_short"):
+            self.assertNotIn(gone, p)
+        self.assertEqual(sample(p, "milan_listener_align_seconds", index="2", stat="avg"), 2e-9)
+        self.assertEqual(sample(p, "milan_talker_fifo_frames", index="1", stat="avg"), 100.501)
+
+    # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
+
+    def switch_page(self, counters):
+        """One page with the driver's counters scripted (TM_SHORT_ETHTOOL)."""
+        run = subprocess.run([str(SHORT), "-P", "-r", str(self.root), "-s", PREFIX], capture_output=True, text=True,
+                             check=True, env={**os.environ, "TM_SHORT_ETHTOOL": counters})
+        self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
+        self.assertEqual(promtext.check(run.stdout), [])
+        return run.stdout
+
+    def test_switch_counters_by_port(self):
+        p = self.switch_page("p0_rx_good_frames=1,p0_tx_good_frames=2,p0_tx_pri3=3,p0_tx_pri3_drop=4,"
+                             "p0_rx_top_fifo_drop=5,rx_good_frames=6,tx_good_frames=7,rx_crc_errors=8,tx_pri3=9,"
+                             "tx_pri3_bcnt=10,tx_pri3_drop=11,ale_drop=12")
+        self.assertEqual(sample(p, "board_eth_port_frames_total", port="host", direction="tx"), 2)
+        self.assertEqual(sample(p, "board_eth_port_frames_total", port="wire", direction="rx"), 6)
+        self.assertEqual(sample(p, "board_eth_port_priority_frames_total", port="host", priority="3"), 3)
+        self.assertEqual(sample(p, "board_eth_port_priority_frames_total", port="wire", priority="3"), 9)
+        self.assertEqual(sample(p, "board_eth_port_priority_drops_total", port="host", priority="3"), 4)
+        self.assertEqual(sample(p, "board_eth_port_priority_drops_total", port="wire", priority="3"), 11)
+        self.assertEqual(sample(p, "board_eth_port_losses_total", port="wire", reason="rx_crc_errors"), 8)
+        self.assertEqual(sample(p, "board_eth_port_losses_total", port="host", reason="rx_top_fifo_drop"), 5)
+        self.assertNotIn('priority="2"', re.sub(r"^milan_.*$", "", p, flags=re.M))   # the driver has no such counter
+        self.assertNotIn("ale_drop", p)                 # another host's traffic, left out on purpose: no loss
+
+    def test_switch_counters_absent_or_too_many(self):
+        """A driver without the names, and one with more counters than the buffers hold: no family, no zero."""
+        for counters in ("other=1", "many", ""):
+            self.assertNotIn("board_eth_port", self.switch_page(counters), counters)
 
     # ---- privacy (design 7.3) ---------------------------------------------------------
 

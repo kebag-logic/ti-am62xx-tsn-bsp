@@ -8,8 +8,8 @@
 #   make install DESTDIR=...          /usr/sbin/milan-telemetryd, its supervisor, its
 #                                     init script and its nft table (init/)
 #
-# It needs no milan-fpga tree: it is built from this directory and two readers
-# of ../src (shmblk.c, gptp_shm.c). datapath.h sizes its maps by the board's
+# It needs no milan-fpga tree: it is built from this directory, two readers of
+# ../src (shmblk.c, gptp_shm.c) and the media mode's names (media_mode.c). datapath.h sizes its maps by the board's
 # shape header; any board's will do, as only the part of the block before the
 # maps is read (tm_snap.c), so one binary serves both boards.
 
@@ -26,10 +26,10 @@ OWN_CFLAGS = -std=gnu11 $(WARN) -I. -I../src -include ../config/srp_entity_gen.h
 TEST_CFLAGS = -std=gnu11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer -I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"test"'
 
-SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_budget.c tm_daemons.c tm_gptp.c tm_limit.c tm_listen.c tm_log.c \
-	tm_media.c tm_net.c tm_pace.c tm_page.c tm_read.c tm_request.c tm_self.c tm_server.c tm_snap.c tm_streams.c \
-	tm_sys.c tm_token.c ../src/shmblk.c ../src/gptp_shm.c
-HDRS := $(wildcard *.h) ../src/shmblk.h ../src/gptp_shm.h ../src/media.h ../src/datapath.h
+SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_budget.c tm_daemons.c tm_ethtool.c tm_gptp.c tm_limit.c tm_listen.c \
+	tm_log.c tm_media.c tm_net.c tm_pace.c tm_page.c tm_read.c tm_request.c tm_self.c tm_server.c tm_snap.c \
+	tm_streams.c tm_sys.c tm_token.c ../src/shmblk.c ../src/gptp_shm.c ../src/media_mode.c
+HDRS := $(wildcard *.h) ../src/shmblk.h ../src/gptp_shm.h ../src/media.h ../src/media_mode.h ../src/datapath.h
 UNIT_SRCS := tests/test_units.c tm_body.c tm_budget.c tm_limit.c tm_pace.c tm_request.c tm_token.c
 
 all: $(O)/milan-telemetryd

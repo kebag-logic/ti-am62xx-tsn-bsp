@@ -31,6 +31,10 @@
 //                       first recv with MSG_PEEK, its first look at a reading
 //                       client in a CPU pause: the test queues bytes, then
 //                       lets it go on, as after a preemption there
+//   TM_SHORT_ETHTOOL=NAME=VALUE,NAME=VALUE,...
+//                       the driver's counters any device answers with
+//                       (ETHTOOL_GSSET_INFO, GSTRINGS, GSTATS), instead of
+//                       the host's own; with "many", more than the daemon takes
 //   TM_SHORT_READ_STOP=TEXT
 //                       the daemon stops itself just after its first recv
 //                       that reads a request starting with TEXT, before it
@@ -49,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/ethtool.h>
 #include <linux/sockios.h>
 #include <net/if.h>
 #include <signal.h>
@@ -213,18 +218,80 @@ static const struct moment *next_moment(void)
 	return moment_at < moments ? &timeline[moment_at] : NULL;
 }
 
+// ---- the driver's counters (TM_SHORT_ETHTOOL) ----------------------------------------------
+
+// Counter k of the script: its name and value. False past the last.
+static bool scripted_counter(const char *text, unsigned k, char name[ETH_GSTRING_LEN], unsigned long long *value)
+{
+	for (; k > 0 && text != NULL; --k) {
+		text = strchr(text, ',');
+		text = text != NULL ? text + 1 : NULL;
+	}
+	memset(name, 0, ETH_GSTRING_LEN);
+	return text != NULL && sscanf(text, "%31[a-z0-9_]=%llu", name, value) == 2;
+}
+
+static uint32_t scripted_count(const char *text)
+{
+	char name[ETH_GSTRING_LEN];
+	unsigned long long value;
+	uint32_t n = 0;
+	if (strcmp(text, "many") == 0) {
+		return 100000;
+	}
+	while (scripted_counter(text, n, name, &value)) {
+		++n;
+	}
+	return n;
+}
+
+// As the kernel does it: the number of counters is the driver's, and a
+// request for another number of them gets none.
+static int scripted_ethtool(const char *text, void *data)
+{
+	uint32_t n = scripted_count(text);
+	char name[ETH_GSTRING_LEN];
+	unsigned long long value = 0;
+	switch (*(const uint32_t *)data) {
+	case ETHTOOL_GSSET_INFO:
+		((struct ethtool_sset_info *)data)->data[0] = n;
+		return 0;
+	case ETHTOOL_GSTRINGS: {
+		struct ethtool_gstrings *s = data;
+		s->len = s->len == n ? n : 0;
+		for (uint32_t k = 0; k < s->len && scripted_counter(text, k, name, &value); ++k) {
+			memcpy(s->data + k * ETH_GSTRING_LEN, name, ETH_GSTRING_LEN);
+		}
+		return 0;
+	}
+	case ETHTOOL_GSTATS: {
+		struct ethtool_stats *s = data;
+		s->n_stats = s->n_stats == n ? n : 0;
+		for (uint32_t k = 0; k < s->n_stats && scripted_counter(text, k, name, &value); ++k) {
+			s->data[k] = value;
+		}
+		return 0;
+	}
+	default:
+		errno = EOPNOTSUPP;
+		return -1;
+	}
+}
+
 // The daemon's ioctls, each with its argument's own type, as the caller
-// passed it: SIOCGIFADDR a struct ifreq *, SIOCOUTQ and FIONREAD an int *.
-// Only the send queue is scripted. Any other request is a new call this
-// wrapper does not know the argument of: it stops the daemon.
+// passed it: SIOCGIFADDR and SIOCETHTOOL a struct ifreq *, SIOCOUTQ and
+// FIONREAD an int *. The driver's counters and the send queue are scripted.
+// Any other request is a new call this wrapper does not know the argument of:
+// it stops the daemon.
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
 	va_list args;
 	va_start(args, request);
-	if (request == SIOCGIFADDR) {
+	if (request == SIOCGIFADDR || request == SIOCETHTOOL) {
 		struct ifreq *ifr = va_arg(args, struct ifreq *);
 		va_end(args);
-		return __real_ioctl(fd, request, ifr);
+		const char *counters = request == SIOCETHTOOL ? getenv("TM_SHORT_ETHTOOL") : NULL;
+		return counters != NULL ? scripted_ethtool(counters, ifr->ifr_data) : __real_ioctl(fd, request, ifr);
 	}
 	if (request != SIOCOUTQ && request != FIONREAD) {
 		va_end(args);
