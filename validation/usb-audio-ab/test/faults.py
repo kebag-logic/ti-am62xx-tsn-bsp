@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+"""faults.py: the grader's failure model (EVIDENCE.md#failure-model), a fixed row for each fault with its verdict.
+
+    faults.py WORK_DIR      exit 0: both controls CLEAN, every fault and window graded as stated
+
+The controls, CLEAN from the command line (grade.py run): fixture.py's HELD and NONE runs, and HELD with the
+playback's URBs as the bench's host sends them. FAULTS: loss,
+truncation, a crash, a clock, real faults and a run not as planned, each at the lead, mid-phase, in the load
+start's first second and in the tail where its place matters. WINDOWS: each edge of the six windows a time may
+lie in, just inside it (CLEAN) and just outside (INCOMPLETE). regress.py describes a case and runs them; it holds
+the counterexamples of the earlier graders. Needs what regress.py needs.
+"""
+import os
+import struct
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fixture  # noqa: E402
+import regress  # noqa: E402
+from regress import anchors, as_error, case, dropped, journal, patched, renumber, samples, second  # noqa: E402
+
+T0, UPTIME, HELD, NONE = fixture.T0, fixture.UPTIME, fixture.HELD, fixture.NONE
+IN, OUT, FEEDBACK = 0x82, 0x01, 0x83
+PLACES = (("in the lead", -500), ("mid-phase", 4500), ("in the load start's first second", 2500), ("in the tail", 7500))
+BENCH = ["--out-period=400"]       # the playback as the bench's host sends it: URBs of 7 packets and of 1
+OTHER_BOOT = "11111111-2222-4333-8444-555555555555"
+
+
+# ---- damage to the capture, at URB U ----
+def odd_packet(u):
+    """IN URB U's last packet 2 frames short: 4 frames."""
+    def damage(recs):
+        i = fixture.find(recs, IN, "C", u)
+        length = struct.unpack_from("<I", recs[i][1], 32)[0]
+        recs[i] = fixture.patched(fixture.patched(recs[i], 32, "<I", length - 256), 64 + 7 * 16 + 8, "<I", 512)
+        return recs
+    return damage
+
+
+def missed_microframes(u):
+    """The start frames of the IN URBs from U on 2 microframes later."""
+    def damage(recs):
+        for i in range(fixture.find(recs, IN, "C", u), len(recs)):
+            b = recs[i][1]
+            if b[8] == ord("C") and b[10] == IN:
+                recs[i] = fixture.patched(recs[i], 52, "<i", (struct.unpack_from("<i", b, 52)[0] + 2) % 16384)
+        return recs
+    return damage
+
+
+def feedback(u, end, length=4):
+    """A feedback endpoint's URB beside IN URB U, one packet as the bench's, ended as END: "packet" (its packet -71,
+    the URB 0, as xHCI reports one), "stop" (unlinked), "failed" (at its submission) or "good", its packet LENGTH
+    bytes (a feedback value: 4)."""
+    def urb(rec):
+        rec = fixture.cut(rec, 64 + 16, True)
+        for offset, fmt, value in ((0, "<Q", 123456), (10, "<B", FEEDBACK), (32, "<I", length), (44, "<i", 1),
+                                   (60, "<I", 1), (72, "<I", length)):
+            rec = fixture.patched(rec, offset, fmt, value)
+        return rec
+
+    def damage(recs):
+        i = fixture.find(recs, IN, "C", u)
+        sub, done = urb(recs[fixture.find(recs, IN, "S", u)]), urb(recs[i])
+        if end == "failed":
+            done = as_error(sub)
+        elif end != "good":
+            done = fixture.patched(done, *((64, "<i", -71) if end == "packet" else (28, "<i", -2)))
+        recs[i:i] = [sub, done]
+        return recs
+    return damage
+
+
+def a_packet_short(u):
+    """OUT URB U ends with a packet fewer than it was submitted with."""
+    def damage(recs):
+        i = fixture.find(recs, OUT, "C", u)
+        n = struct.unpack_from("<i", recs[i][1], 44)[0] - 1
+        rec = fixture.cut(recs[i], 64 + 16 * n, True)
+        for offset, fmt, value in ((32, "<I", n * 768), (44, "<i", n), (60, "<I", n)):
+            rec = fixture.patched(rec, offset, fmt, value)
+        recs[i] = rec
+        return recs
+    return damage
+
+
+def clock_stepped(u, by):
+    """The host's clock steps BY seconds just before IN URB U ends."""
+    def damage(recs):
+        for i in range(fixture.find(recs, IN, "C", u), len(recs)):
+            sec, usec = struct.unpack_from("<q", recs[i][1], 16)[0], struct.unpack_from("<i", recs[i][1], 24)[0]
+            sec, usec = divmod(sec * 1000000 + usec + round(by * 1e6), 1000000)
+            r = fixture.patched(fixture.patched(recs[i], 16, "<q", sec), 24, "<i", usec)
+            recs[i] = [struct.pack("<II", sec, usec) + r[0][8:], r[1]]
+        return recs
+    return damage
+
+
+# ---- edits of the evidence ----
+def stopped_at(name, keep):
+    """NAME's writer killed: only the records KEEP says are there."""
+    def edit(fs):
+        fs[name][:] = [r for r in fs[name] if keep(r)]
+    return edit
+
+
+def journal_until(rec, **match):
+    def edit(fs):
+        j = fs["journal.jsonl"]
+        del j[j.index(journal(fs, rec, **match)) + 1:]
+    return edit
+
+
+def rebooted(fs):
+    """The board's samples from the fourth on after a reboot, its uptime and counters from 0 again."""
+    for n, s in enumerate(fs["board.jsonl"][4:]):
+        s.update(uptime=20.3 + n, boot_id=OTHER_BOOT)
+
+
+def rose(key, i):
+    return lambda fs: samples(fs, key, 1, i)
+
+
+def moved(rec, by, **match):
+    return lambda fs: journal(fs, rec, **match).update(time=journal(fs, rec, **match)["time"] + by)
+
+
+def journal_later(fs):
+    """The journal of the run made 100 s later."""
+    for r in fs["journal.jsonl"]:
+        r.update({k: r[k] + 100 for k in ("at", "time", "host_before", "host_after", "uptime") if k in r})
+
+
+def board_of(**other):
+    """The samples of another run."""
+    def edit(fs):
+        for s in fs["board.jsonl"]:
+            s.update({k: s[k] + v if type(v) is int else v for k, v in other.items()})
+    return edit
+
+
+def dose_first(fs):
+    """B0.3's dose before its probe 0."""
+    j = fs["journal.jsonl"]
+    dose = journal(fs, "dose")
+    j.remove(dose)
+    j.insert(j.index(journal(fs, "probe", phase="B0.3")), dose)
+    renumber(j)
+
+
+def without(rec, **match):
+    def edit(fs):
+        fs["journal.jsonl"].remove(journal(fs, rec, **match))
+        renumber(fs["journal.jsonl"])
+    return edit
+
+
+def added(record):
+    """RECORD in the journal, after B0.3's probe 0."""
+    def edit(fs):
+        j = fs["journal.jsonl"]
+        j.insert(j.index(journal(fs, "probe", phase="B0.3")) + 1, {"seq": 0, **record})
+        renumber(j)
+    return edit
+
+
+def play_changes(fs):
+    fs["journal.jsonl"][0]["phases"][2].update(play="none")
+
+
+def ordered(plan):
+    """Another PLAN than the run's."""
+    return lambda d: fixture.write(f"{d}/plan.json", [plan])
+
+
+def cut_to(name, size):
+    """NAME, a capture file, cut to SIZE bytes (a function of its bytes): the case's own copy."""
+    def files(d):
+        body = open(f"{d}/{name}", "rb").read()
+        os.remove(f"{d}/{name}")
+        with open(f"{d}/{name}", "wb") as f:
+            f.write(body[:size(body)])
+    return files
+
+
+def last_event(body):
+    """Where the last record of a capture starts."""
+    at = pos = 24
+    while pos < len(body):
+        at, pos = pos, pos + 16 + struct.unpack_from("<I", body, pos + 8)[0]
+    return at
+
+
+def without_event(ep, kind, u):
+    """The kept capture without URB U's submission or completion: lost after the reader wrote it."""
+    def files(d):
+        path = f"{d}/evidence.pcap"
+        head, recs = fixture.records(path)
+        del recs[fixture.find(recs, ep, kind, u)]
+        os.remove(path)
+        with open(path, "wb") as f:
+            f.write(head + b"".join(a + b for a, b in recs))
+    return files
+
+
+def evidence_of_another(d):
+    """The capture of a run with no playback in place of the case's."""
+    fixture.capture(f"{d}/other", NONE)
+    for name in ("evidence.pcap", "evidence.drops"):
+        os.remove(f"{d}/{name}")
+        os.rename(f"{d}/other/{name}", f"{d}/{name}")
+
+
+# ---- the rows ----
+def placed(kind, name, want, check, opts=None, damage=None):
+    """One row a place: OPTS and DAMAGE functions of the URB there."""
+    return [case(kind, f"{name}, {where}", want, check, opts(u) if opts else (), damage(u) if damage else None)
+            for where, u in PLACES]
+
+
+FAULTS = [
+    *placed("loss", "usbmon drops counted", "INCOMPLETE", "C3", lambda u: [f"--drop={u // 1000 + 1}:7"]),
+    *placed("loss", "an IN completion missing", "INCOMPLETE", "C1", damage=lambda u: dropped(IN, "C", u)),
+    *placed("loss", "an IN submission missing", "INCOMPLETE", "C1", damage=lambda u: dropped(IN, "S", u)),
+    *placed("loss", "an OUT completion missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "C", u)),
+    *placed("loss", "an OUT submission missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "S", u)),
+    case("loss", "the tail's last OUT submission missing from the kept capture", "INCOMPLETE",
+         "the replay of evidence.pcap", files=without_event(OUT, "S", 8000)),
+    *[case("loss", f"a record missing, {where}", "INCOMPLETE", "sec.jsonl",
+           edit=lambda fs, t=u // 1000 + 1: fs["sec.jsonl"].remove(second(fs, t))) for where, u in PLACES],
+    *[case("loss", f"sample {i} missing", "INCOMPLETE", check, edit=lambda fs, i=i: fs["board.jsonl"].pop(i))
+      for i, check in ((0, "sample 0"), (4, "sample 4"), (8, "last counter sample"))],
+    case("loss", "a slip's line missing", "DEFECT", "in slips 1", ["--jump=4500:12"],
+         edit=lambda fs: fs["slips.jsonl"].clear()),
+    *[case("loss", f"the {rec} of B0.3 missing", "INCOMPLETE", check, edit=without(rec, **match))
+      for rec, match, check in (("intent", {"to": "B0.3"}, "a result in"), ("result", {"to": "B0.3"}, "not read back"),
+                                ("probe", {"phase": "B0.3"}, "probe 0"), ("dose", {}, "doses"))],
+
+    case("truncation", "the capture cut inside its last event", "INCOMPLETE", "exited 3",
+         files=cut_to("evidence.pcap", lambda b: len(b) - 1)),
+    case("truncation", "the capture without its last event", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.pcap", last_event)),
+    case("truncation", "the capture cut in half", "INCOMPLETE", "exited 3",
+         files=cut_to("evidence.pcap", lambda b: len(b) // 2)),
+    case("truncation", "the capture cut inside its file header", "INCOMPLETE", "exited",
+         files=cut_to("evidence.pcap", lambda b: 20)),
+    case("truncation", "the capture empty", "INCOMPLETE", "exited", files=cut_to("evidence.pcap", lambda b: 0)),
+    case("truncation", "the drop counts without their last newline", "INCOMPLETE", "exited",
+         files=cut_to("evidence.drops", lambda b: len(b) - 1)),
+    case("truncation", "the drop counts without their last line", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.drops", lambda b: b.rindex(b"\n", 0, -1) + 1)),
+    case("truncation", "the drop counts empty", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.drops", lambda b: 0)),
+    case("truncation", "the evidence at its cap", "INCOMPLETE", "the evidence reached its cap",
+         reader_opts=["--evidence-mb", "8"]),
+
+    case("crash", "the reader killed mid-phase", "INCOMPLETE", "no footer",
+         edit=stopped_at("sec.jsonl", lambda r: r["rec"] == "header" or r.get("t", T0 + 9) <= T0 + 4)),
+    case("crash", "the sampler killed mid-phase", "INCOMPLETE", "last counter sample",
+         edit=stopped_at("board.jsonl", lambda r: r["seq"] < 5)),
+    case("crash", "the runner killed mid-phase", "INCOMPLETE", "did not finish",
+         edit=journal_until("probe", phase="B0.3")),
+    case("crash", "the runner killed inside a transition", "INCOMPLETE", "has no result",
+         edit=journal_until("intent", to="quiet")),
+    case("crash", "the runner killed after END", "INCOMPLETE", "did not finish",
+         edit=journal_until("result", to="END")),
+    case("crash", "the runner killed before it restored the boards", "INCOMPLETE", "did not finish",
+         edit=lambda fs: fs["journal.jsonl"].__delitem__(slice(-2, None))),
+    case("crash", "the grader's replay killed", "INCOMPLETE", "exited -9", reader="killed"),
+    case("crash", "the board rebooted", "INCOMPLETE", "not sample 4", edit=rebooted),
+
+    *[case("clock", f"the host's clock steps {by:+} s, {where}", "INCOMPLETE", check, damage=clock_stepped(u, by))
+      for by, check in ((0.5, "C4"), (-0.5, "the reader's rc 3")) for where, u in PLACES[:3]],
+    *[case("clock", f"the host's clock steps +0.5 s 5 ms before the tail's end{more}", "INCOMPLETE", "C1", opts,
+           damage=clock_stepped(7995, 0.5))
+      for more, opts in (("", ()), (", a packet error after it", ["--errpk=7998:3"]))],
+    case("clock", "a journal time before the record ahead of it, inside its window", "INCOMPLETE",
+         "before the record ahead", edit=moved("probe", -0.06, phase="B0.3")),
+    *[case("clock", f"the host and the board {by:+} s apart at the end", "INCOMPLETE", "offsets differ",
+           edit=lambda fs, by=by: anchors(fs)[1].update(uptime=anchors(fs)[1]["uptime"] + by)) for by in (0.5, -0.5)],
+    case("clock", "the runner 1.2 s late for a transition", "INCOMPLETE", "not in its second",
+         edit=lambda fs: (moved("intent", 1.2, to="B0.3")(fs), moved("probe", 1.2, phase="B0.3")(fs))),
+    case("clock", "the runner late for a 1 s phase's probe 0: at its end", "INCOMPLETE", "probes",
+         edit=moved("probe", 0.9, phase="load-start")),
+
+    *placed("real", "a slip in full packets", "DEFECT", "in slips 1", lambda u: [f"--jump={u}:12"]),
+    *placed("real", "a silent frame a packet, for 1 ms", "DEFECT", "in silent 48", lambda u: [f"--silent={u}:{u + 1}"]),
+    *placed("real", "an off-ramp frame", "DEFECT", "in offramp 1", lambda u: [f"--offramp={u}"]),
+    *placed("real", "an empty IN packet", "DEFECT", "in pkt_empty 1", lambda u: [f"--zlp={u}:3"]),
+    *placed("real", "an IN packet of 4 frames", "DEFECT", "in pkt_odd 1", damage=odd_packet),
+    *placed("real", "an IN packet error", "DEFECT", "in pkt_err 1", lambda u: [f"--errpk={u}:3"]),
+    *placed("real", "missed microframes", "DEFECT", "in sf_skip 2", damage=missed_microframes),
+    *placed("real", "a failed IN URB", "DEFECT", "in urb_err 1", damage=lambda u: patched(IN, u, 28, "<i", -71)),
+    *placed("real", "an unlinked IN URB", "DEFECT", "in urb_stopped 1", damage=lambda u: patched(IN, u, 28, "<i", -2)),
+    *placed("real", "an OUT packet error", "DEFECT", "out pkt_err 1",
+            damage=lambda u: patched(OUT, u, 64 + 3 * 16, "<i", -18)),
+    *placed("real", "a failed OUT URB", "DEFECT", "out urb_err 1", damage=lambda u: patched(OUT, u, 28, "<i", -71)),
+    *placed("real", "an unlinked OUT URB", "DEFECT", "out urb_stopped 1",
+            damage=lambda u: patched(OUT, u, 28, "<i", -2)),
+    *placed("real", "a feedback packet error, its URB's status 0", "DEFECT", "other_ep_err 1",
+            damage=lambda u: feedback(u, "packet")),
+    *placed("real", "a failed feedback URB", "DEFECT", "other_ep_err 1", damage=lambda u: feedback(u, "failed")),
+    *placed("real", "an unlinked feedback URB", "DEFECT", "other_ep_stopped 1", damage=lambda u: feedback(u, "stop")),
+    *placed("real", "an empty feedback packet, its status 0", "DEFECT", "other_ep_err 1",
+            damage=lambda u: feedback(u, "good", 0)),
+    case("real", "a feedback packet of 2 bytes", "DEFECT", "other_ep_err 1", damage=feedback(4500, "good", 2)),
+    case("real", "a good feedback packet", "CLEAN", "conditions held", damage=feedback(4500, "good")),
+    *placed("real", "20 ms of playback missing", "INCOMPLETE", "C5", lambda u: [f"--no-play={u}:{u + 20}"]),
+    case("real", "20 ms of playback missing, split by the load's start", "INCOMPLETE", "C5", ["--no-play=2990:3010"]),
+    case("real", "20 ms of the bench's playback missing, split by the load's start", "INCOMPLETE", "C5",
+         [*BENCH, "--no-play=2990:3010"]),
+    case("real", "a URB of the bench's playback ended a packet short", "INCOMPLETE", "C2", BENCH,
+         damage=a_packet_short(5000)),
+    case("real", "a URB of the bench's playback missing its end", "INCOMPLETE", "C2", BENCH,
+         damage=dropped(OUT, "C", 5000)),
+    case("real", "no playback at all", "INCOMPLETE", "C5", ["--no-play=-1600:8020"]),
+    case("real", "the playback dead from mid-phase on", "INCOMPLETE", "C5", ["--no-play=4500:8020"]),
+    *[case("real", f"a playback URB in a run with none, {where}", "INCOMPLETE", "C5",
+           [f"--no-play=-1600:{u}", f"--no-play={u + 1}:7020"], plan=NONE)
+      for where, u in (("in the lead", -500), ("mid-phase", 3500), ("in the tail", 6500))],
+    case("real", "the playback opened 4 ms before the tail's end in a run with none", "INCOMPLETE", "C5",
+         ["--no-play=-1600:7000"], plan=NONE),
+    *[case("real", f"{key} risen", "DEFECT", f"{key} 1", edit=rose(key, 4)) for key in regress.grade.COUNTERS],
+    case("real", "a counter risen in the load start's first second", "DEFECT", "usb_in_missed 1",
+         edit=rose("usb_in_missed", 3)),
+    case("real", "a counter risen across the first phase's start", "DEFECT", "usb_in_missed 1",
+         edit=rose("usb_in_missed", 1)),
+    case("real", "a counter risen across END", "DEFECT", "usb_in_missed 1", edit=rose("usb_in_missed", 8)),
+    case("real", "a feedback stop the footer does not count", "DEFECT", "the footer is not the records' sums",
+         edit=lambda fs: second(fs, 4).update(other_ep_stopped=1), integrity=("footer",)),
+
+    case("plan", "ordered with no playback", "INCOMPLETE", "not PLAN", files=ordered(dict(HELD, play="none"))),
+    case("plan", "ordered with other phases", "INCOMPLETE", "not PLAN",
+         files=ordered(fixture.plan("held", *HELD["phases"][:3]))),
+    case("plan", "ordered with a playback change in a phase", "INCOMPLETE", "PLAN",
+         files=ordered(dict(HELD, phases=[dict(p, play="held") for p in HELD["phases"]]))),
+    case("plan", "ordered with a playback that toggles", "INCOMPLETE", "PLAN.play",
+         files=ordered(dict(HELD, play="toggles"))),
+    case("plan", "the journal's plan names a playback change", "INCOMPLETE", "keys", edit=play_changes),
+    case("plan", "the journal's plan toggles the playback", "INCOMPLETE", "play",
+         edit=lambda fs: fs["journal.jsonl"][0].update(play="toggles")),
+    case("plan", "a toggle in the journal", "INCOMPLETE", "not a known record",
+         edit=added({"rec": "toggle", "phase": "B0.3", "n": 0, "open": T0 + 3.2, "close": T0 + 4.2, "rc": 0})),
+    case("plan", "a playback change in the journal", "INCOMPLETE", "not a known record",
+         edit=added({"rec": "playback", "phase": "B0.3", "action": "close", "time": T0 + 3.2})),
+    *[case("plan", f"the load of {name} found {load}", "INCOMPLETE", f"phase {name}: probes",
+           edit=lambda fs, n=name, x=load: journal(fs, "probe", phase=n).update(load=x))
+      for name, load in (("control", "full"), ("load-start", "none"), ("B0.3", "unknown"), ("quiet", "full"))],
+    case("plan", "a dose of 1 burst of 2", "INCOMPLETE", "doses",
+         edit=lambda fs: journal(fs, "dose").update(bursts=1)),
+    case("plan", "a dose before its phase's probe 0", "INCOMPLETE", "before B0.3's probe 0", edit=dose_first),
+    case("plan", "the journal of a run 100 s later", "INCOMPLETE", "the first phase starts", edit=journal_later),
+    case("plan", "the samples of a run 100 s later", "INCOMPLETE", "counter sample", edit=board_of(uptime=100)),
+    case("plan", "the samples of another boot", "INCOMPLETE", "another boot", edit=board_of(boot_id=OTHER_BOOT)),
+    case("plan", "the capture of another run", "INCOMPLETE", "the replay of evidence.pcap", files=evidence_of_another),
+]
+
+
+def intent_at(to, by):
+    return lambda fs: journal(fs, "intent", to=to).update(time=journal(fs, "intent", to=to)["at"] + by)
+
+
+def anchor_at(n, key, bound, by):
+    """Anchor N moved, its offset kept, so that its host time KEY is BY from the intent to BOUND."""
+    def edit(fs):
+        a = anchors(fs)[n]
+        d = journal(fs, "intent", to=bound)["time"] + by - a[key]
+        a.update({k: a[k] + d for k in ("host_before", "uptime", "host_after")})
+    return edit
+
+
+def probe_at(n, at):
+    """The one phase's probe N at T0 + AT."""
+    return lambda fs: [r for r in fs["journal.jsonl"] if r["rec"] == "probe"][n].update(time=T0 + at)
+
+
+def sample_at(i, uptime):
+    return lambda fs: fs["board.jsonl"][i].update(uptime=UPTIME + uptime)
+
+
+def window(name, inside, outside, check, plan=HELD):
+    return [case("window", f"{name}, just inside", "CLEAN", "conditions held", edit=inside, plan=plan),
+            case("window", f"{name}, just outside", "INCOMPLETE", check, edit=outside, plan=plan)]
+
+
+# The anchors' two host times are 0.1 s apart: a sample's host time is known to 0.05 s either way. END's intent is
+# at 7.05 s.
+WINDOWS = [
+    *window("an intent at its second's start", intent_at("BOUND", 0.0), intent_at("BOUND", -0.001),
+            "not in its second"),
+    *window("an intent at its second's end", intent_at("BOUND", 0.999), intent_at("BOUND", 1.0), "not in its second"),
+    *window("the first anchor after CAPTURE's intent", anchor_at(0, "host_before", "CAPTURE", 0.001),
+            anchor_at(0, "host_before", "CAPTURE", -0.001), "the anchor's time"),
+    *window("the first anchor before the first phase's intent", anchor_at(0, "host_after", "control", -0.001),
+            anchor_at(0, "host_after", "control", 0.001), "the intent's time"),
+    *window("the last anchor after END's intent", anchor_at(1, "host_before", "END", 0.001),
+            anchor_at(1, "host_before", "END", -0.001), "the anchor's time"),
+    *window("the last anchor before RESTORED's intent", anchor_at(1, "host_after", "RESTORED", -0.001),
+            anchor_at(1, "host_after", "RESTORED", 0.001), "the intent's time"),
+    *window("probe 0 after its phase's intent", probe_at(0, 0.051), probe_at(0, 0.049), "the probe's time", NONE),
+    *window("probe 0 before 5 s", probe_at(0, 4.999), probe_at(0, 5.0), "probes", NONE),
+    *window("probe 1 at its second's start", probe_at(1, 5.0), probe_at(1, 4.999), "probes", NONE),
+    *window("probe 1 at its second's end", probe_at(1, 5.999), probe_at(1, 6.0), "probes", NONE),
+    *window("the first sample before the first phase", sample_at(0, -0.051), sample_at(0, -0.049),
+            "first counter sample"),
+    *window("the last sample after END's intent", sample_at(8, 7.101), sample_at(8, 7.099), "last counter sample"),
+]
+
+
+def controls(w):
+    """The controls from the command line, and a grader that cannot run its replay."""
+    good = 0
+    os.environ.setdefault("USBISO_RAMP", f"{w}/usbiso-ramp")
+    grader = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "grade.py")
+    for name, plan, opts in (("held", HELD, ()), ("held-bench", HELD, BENCH), ("none", NONE, ())):
+        d = f"{w}/{name}"
+        fixture.capture(d, plan, opts)
+        fixture.evidence(d, plan)
+        for what, reader, want in ((name, os.environ["USBISO_RAMP"], 0),
+                                   (f"{name}, no reader for the replay", "/no", 5)):
+            p = subprocess.run([sys.executable, "-I", grader, "run", d, f"{d}/plan.json"], text=True,
+                               env=dict(os.environ, USBISO_RAMP=reader), stdout=subprocess.PIPE)
+            good += p.returncode == want
+            print(f"{'ok  ' if p.returncode == want else 'FAIL'} control {what}: exit {p.returncode}: "
+                  f"{p.stdout.splitlines()[-1][:90]}")
+        os.truncate(f"{d}/evidence.pcap", 0)
+    return good == 6
+
+
+if __name__ == "__main__":
+    held = len(sys.argv) != 2 or controls(sys.argv[1])
+    rows = regress.main("faults", FAULTS + WINDOWS, __doc__)
+    sys.exit(rows or (0 if held else 1))
