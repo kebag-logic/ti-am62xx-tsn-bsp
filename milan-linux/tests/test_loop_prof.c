@@ -882,6 +882,23 @@ static void banks(void)
 	      "requests 5 and 6 idle: one bank, #%" PRIu64 ", %" PRIu64 " requests", out.seq, out.requests);
 	prof_bank_line(&p, st, "listener", &out, line, PROF_STATS_LINE);
 	CHECK(strstr(line, "; requests 2 (no pass between them: the window is longer); to pass ") != NULL, "%s", line);
+	// the loop stopped: its own bank closed by housekeeping, the teardown's, its line marked so
+	quick(&p, st, &t, 100, 0, 1);
+	prof_bank_final(&p, st, &out);
+	prof_bank_line(&p, st, "listener", &out, line, PROF_STATS_LINE);
+	CHECK(out.teardown && out.seq == 7u && out.passes == 1u &&
+	      strstr(line, "listener 10 s teardown #7: 1 passes, ") == line && !st->bank[st->cur].teardown,
+	      "the last bank, closed after the loop: the teardown's, %s", line);
+	// the loop stopped with a request it saw while the spare was out: the last bank closes that one, not one more
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // hands over request 8's
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // request 9: the spare not taken yet
+	CHECK(prof_bank_take(st, &out) && out.seq == 8u, "request 8's bank");
+	prof_bank_final(&p, st, &out);
+	CHECK(out.teardown && out.seq == 9u && out.requests == 1u && out.missed == 1u && out.passes == 1u,
+	      "the last bank, closing request 9 seen with the spare out: #%" PRIu64 ", %" PRIu64 " requests", out.seq,
+	      out.requests);
 
 	// the line: every bin that holds any, by its lower end, the table in ticks at the counter's rate; the records by
 	// kind, and the late PDUs by input (keep_key "late")
@@ -1051,6 +1068,7 @@ static void bank_threads(void)
 
 // the listener's did names and a fast pass (3 us), for passes with late PDUs (the rings shared, late_kept)
 static const char *const LATE_DID[PROF_DID] = {"pdus", "other", "late", NULL};
+static const char *const LATE_WRITES[PROF_DID] = {"pdus", "other", "late", "writes", NULL};
 static const uint32_t FAST[PROF_PHASES] = {200, 300, 0, 0, 0, 100};      // 3 us
 // a pass from *t, its phases ph and its lateness late_ns, its counters moving 10 * (i + 1) from 1000 * (i + 1), its
 // prefetch made (12 lines, 40 ticks, 777 cycles), at gPTP 123456789 ns + *t; late PDUs by input in `by` (NULL: none),
@@ -1331,31 +1349,53 @@ static void late_kept(void)
 	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && d.r.pass == 7u && prof_take_did(st, PROF_RING_KEPT, &d, &n) &&
 	      d.r.pass == 8u && !prof_take_did(st, PROF_RING_KEPT, &d, &n) && prof_take_did(st, PROF_RING_SLOW, &d, &n) &&
 	      d.r.pass == 9u && d.key_in[0] == 1u, "59999, 60000 and 60001 ns: kept, kept, slow");
-	// work outside a pass: a rebind's backlog and an untimed pass, each a record of its own after the passes so far;
-	// none without a late PDU
+	// work outside a pass: a rebind's backlog, a record of its own whatever it counted, numbered from 1, with the
+	// inputs it bound again; an untimed pass only with a late PDU; each after the passes so far. The deliveries by
+	// input (to_key "writes", prof_to): its writes, and each input's
+	st->did_names = LATE_WRITES;
+	st->to_key = 3;
 	prof_did_clear(st);
 	prof_did(st, 0, 1u);
+	prof_to(st, 1);
 	prof_key(st, 1);
 	prof_did(st, 2, 1u);
-	prof_key_close(&p, st, PROF_REC_REBIND, 5000000001);
+	prof_key_close(&p, st, PROF_REC_REBIND, 5000000001, 1u << 2);
 	prof_did_clear(st);
-	prof_key_close(&p, st, PROF_REC_UNTIMED, 5000000002);
+	prof_key_close(&p, st, PROF_REC_REBIND, 5000000002, 1u << 0 | 1u << 3);
 	prof_did_clear(st);
+	prof_key_close(&p, st, PROF_REC_UNTIMED, 5000000003, 1u << 1);
+	prof_did_clear(st);
+	prof_to(st, 0);
+	prof_to(st, 0);
+	prof_to(st, 4);
 	prof_key(st, 0);
 	prof_key(st, 0);
 	prof_did(st, 2, 2u);
-	prof_key_close(&p, st, PROF_REC_UNTIMED, -3);
+	prof_key_close(&p, st, PROF_REC_UNTIMED, -3, 1u << 1);
 	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 4u && d.kind == PROF_REC_REBIND && d.r.pass == 9u &&
-	      d.r.gptp_ns == 5000000001 && d.key_in[1] == 1u && d.key_in[0] == 0u && d.did[0] == 1u,
-	      "the rebind's backlog: number %" PRIu32 ", after pass %" PRIu64, n, d.r.pass);
+	      d.r.gptp_ns == 5000000001 && d.key_in[1] == 1u && d.key_in[0] == 0u && d.did[0] == 1u && d.did[3] == 1u &&
+	      d.to_in[1] == 1u && d.to_in[0] == 0u && d.event == 1u && d.inputs == 1u << 2,
+	      "the rebind's backlog: number %" PRIu32 ", after pass %" PRIu64 ", rebind %" PRIu64 " of %#x", n, d.r.pass,
+	      d.event, d.inputs);
 	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
-	CHECK(len == strlen(line) && strcmp(line, "listener rebind after pass 9 at gPTP 5.000000001; did pdus 1, other 0, "
-	      "late 1; late by input 0,1,0,0,0,0,0,0") == 0, "its line: %s", line);
-	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 5u && d.kind == PROF_REC_UNTIMED && d.key_in[0] == 2u &&
-	      !prof_take_did(st, PROF_RING_KEPT, &d, &n), "the untimed pass with 2; none for the one without");
+	CHECK(len == strlen(line) && strcmp(line, "listener rebind #1 of inputs 2 after pass 9 at gPTP 5.000000001; did "
+	      "pdus 1, other 0, late 1, writes 1; late by input 0,1,0,0,0,0,0,0; writes by input 0,1,0,0,0,0,0,0") == 0,
+	      "its line: %s", line);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 5u && d.kind == PROF_REC_REBIND && d.event == 2u &&
+	      d.inputs == (1u << 0 | 1u << 3) && d.did[2] == 0u, "a rebind with no late PDU: recorded, number 2");
 	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
-	CHECK(strncmp(line, "listener untimed after pass 9 at gPTP 0.000000003; did pdus 0", 61) == 0, "its line: %s",
+	CHECK(strcmp(line, "listener rebind #2 of inputs 0,3 after pass 9 at gPTP 5.000000002; did pdus 0, other 0, "
+	      "late 0, writes 0; late by input 0,0,0,0,0,0,0,0; writes by input 0,0,0,0,0,0,0,0") == 0, "its line: %s",
 	      line);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 6u && d.kind == PROF_REC_UNTIMED && d.key_in[0] == 2u &&
+	      d.event == 0u && d.inputs == 0u && d.to_in[0] == 2u && d.to_in[4] == 1u && d.did[3] == 3u &&
+	      !prof_take_did(st, PROF_RING_KEPT, &d, &n), "the untimed pass with 2, its writes by input, no rebind's "
+	      "number or inputs; none for the one without");
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(strncmp(line, "listener untimed after pass 9 at gPTP 0.000000003; did pdus 0", 61) == 0 &&
+	      strstr(line, "; writes by input 2,0,0,0,1,0,0,0") != NULL, "its line: %s", line);
+	st->did_names = LATE_DID;
+	st->to_key = PROF_DID;
 	// counted, and no record closes it: the next pass's start clears it, and that pass is not kept for it
 	prof_key(st, 2);
 	late_pass(&p, st, &t, fast, 0);
@@ -1368,7 +1408,7 @@ static void late_kept(void)
 	const uint64_t said[3] = {2 + 1 + 1 + 3 + 2, 1 + 1, 1 + 1}, rec[3] = {2 + 1 + 1 + 3 + 2, 1 + 1, 1}, none[3] = {0};
 	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) == false && prof_bank_take(st, &out) && out.passes == 11u &&
 	      out.over[0] == 3u && out.recs[PROF_REC_SLOW] == 3u && out.recs[PROF_REC_KEPT] == 4u &&
-	      out.recs[PROF_REC_REBIND] == 1u && out.recs[PROF_REC_UNTIMED] == 1u && out.dropped[PROF_REC_KEPT] == 0u &&
+	      out.recs[PROF_REC_REBIND] == 2u && out.recs[PROF_REC_UNTIMED] == 1u && out.dropped[PROF_REC_KEPT] == 0u &&
 	      by_is(&out, said, rec, none),
 	      "the bank: %" PRIu64 " passes, %" PRIu64 " over; records %" PRIu64 " slow, %" PRIu64 " kept, %" PRIu64
 	      " rebind, %" PRIu64 " untimed; late by input %" PRIu64 ",%" PRIu64 ",%" PRIu64 " counted, %" PRIu64 ",%"
@@ -1377,7 +1417,7 @@ static void late_kept(void)
 	      out.key_recorded[0], out.key_recorded[1], out.key_recorded[2]);
 	static char bl[PROF_STATS_LINE];
 	prof_bank_line(&p, st, "listener", &out, bl, sizeof bl);
-	CHECK(strstr(bl, "; records slow 3, kept 4, rebind 1, untimed 1; dropped slow 0, kept 0, rebind 0, untimed 0; late "
+	CHECK(strstr(bl, "; records slow 3, kept 4, rebind 2, untimed 1; dropped slow 0, kept 0, rebind 0, untimed 0; late "
 		     "by input counted 9,2,2,0,0,0,0,0, recorded 9,2,1,0,0,0,0,0, dropped 0,0,0,0,0,0,0,0") != NULL &&
 	      strlen(bl) == strcspn(bl, "\n"), "the bank's line: %s",
 	      strstr(bl, "; records") ? strstr(bl, "; records") : bl);
@@ -1388,7 +1428,7 @@ static void late_kept(void)
 	late_pass(&p, st, &t, slow, 1);
 	prof_did_clear(st);
 	prof_key(st, 1);
-	prof_key_close(&p, st, PROF_REC_REBIND, 0);
+	prof_key_close(&p, st, PROF_REC_REBIND, 0, 1u);
 	unsigned got = 0;
 	while (prof_take_did(st, PROF_RING_KEPT, &d, &n)) {
 		got++;
@@ -1401,6 +1441,11 @@ static void late_kept(void)
 	      "a storm: %u kept held, %" PRIu64 " kept and %" PRIu64 " rebind dropped, %" PRIu64 " slow; the slow pass "
 	      "after it recorded", got, b->dropped[PROF_REC_KEPT], b->dropped[PROF_REC_REBIND],
 	      (uint64_t)atomic_load(&p.drops));
+	// the rebind dropped keeps its number: the next is number 4, so the one dropped shows
+	prof_did_clear(st);
+	prof_key_close(&p, st, PROF_REC_REBIND, 0, 1u);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && d.kind == PROF_REC_REBIND && d.event == 4u,
+	      "the rebind after the one dropped: number %" PRIu64, d.event);
 	prof_stats_detach(&p);
 	// no stats: prof_account's, the slow passes only
 	setup(&p);

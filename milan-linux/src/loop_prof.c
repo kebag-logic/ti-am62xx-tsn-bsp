@@ -478,9 +478,11 @@ static struct prof_did_rec *rec_slot(struct prof_stats *st, unsigned ring)
 	return ring == PROF_RING_SLOW ? &st->ring[h % size] : &st->kring[h % size];
 }
 
-// with stats: the record in slot r (rec_slot's, NULL: none, the ring full) of kind `kind`, with what was done and
-// keep_key by input; into the bank, as a record or a record dropped; published
-static void rec_done(struct prof_stats *st, unsigned ring, struct prof_did_rec *r, unsigned kind)
+// with stats: the record in slot r (rec_slot's, NULL: none, the ring full) of kind `kind`, with what was done, keep_key
+// and the deliveries by input, and a rebind's number and inputs (0 for the others); into the bank, as a record or a
+// record dropped; published
+static void rec_done(struct prof_stats *st, unsigned ring, struct prof_did_rec *r, unsigned kind, uint64_t event,
+		     uint32_t inputs)
 {
 	struct prof_bank *b = &st->bank[st->cur];
 	if (r == NULL) {
@@ -492,6 +494,9 @@ static void rec_done(struct prof_stats *st, unsigned ring, struct prof_did_rec *
 	}
 	memcpy(r->did, st->did, sizeof r->did);
 	memcpy(r->key_in, st->key_in, sizeof r->key_in);
+	memcpy(r->to_in, st->to_in, sizeof r->to_in);
+	r->event = event;
+	r->inputs = inputs;
 	r->kind = kind;
 	b->recs[kind]++;
 	for (unsigned i = 0; i < PROF_IN; ++i) {
@@ -529,7 +534,7 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 				  p->c0_ok && p->c_end_ok && p->t_end != 0u);
 			r->r.have |= PROF_HAVE_KEPT;
 		}
-		rec_done(st, PROF_RING_KEPT, r, PROF_REC_KEPT);
+		rec_done(st, PROF_RING_KEPT, r, PROF_REC_KEPT, 0u, 0u);
 	}
 	// The record's own accounting, its slow pass in its ring. With stats the main thread does not read that ring
 	// (rtc_poll.c), so this thread takes the pass back off it at once, into the stats' ring with what it did: the
@@ -545,14 +550,20 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 		} else {
 			bump(&p->drops, 1u);
 		}
-		rec_done(st, PROF_RING_SLOW, r, PROF_REC_SLOW);
+		rec_done(st, PROF_RING_SLOW, r, PROF_REC_SLOW, 0u, 0u);
 	}
 	bank_handoff(p, st);
 }
 
-void prof_key_close(const struct loop_prof *p, struct prof_stats *st, unsigned kind, int64_t gptp_ns)
+void prof_key_close(const struct loop_prof *p, struct prof_stats *st, unsigned kind, int64_t gptp_ns, uint32_t inputs)
 {
-	if (st == NULL || !key_any(st)) {
+	if (st == NULL) {
+		return;
+	}
+	// a rebind is one event, numbered, in one record (or one dropped) whatever it counted; other work only with
+	// keep_key
+	uint64_t event = kind == PROF_REC_REBIND ? ++st->rebinds : 0u;
+	if (event == 0u && !key_any(st)) {
 		return;
 	}
 	struct prof_did_rec *r = rec_slot(st, PROF_RING_KEPT);
@@ -561,7 +572,7 @@ void prof_key_close(const struct loop_prof *p, struct prof_stats *st, unsigned k
 		r->r.pass = atomic_load_explicit(&p->passes, memory_order_relaxed);
 		r->r.gptp_ns = gptp_ns;
 	}
-	rec_done(st, PROF_RING_KEPT, r, kind);
+	rec_done(st, PROF_RING_KEPT, r, kind, event, event != 0u ? inputs : 0u);
 }
 
 void prof_end_stats(struct loop_prof *p, struct prof_stats *st)
@@ -636,6 +647,7 @@ void prof_bank_final(const struct loop_prof *p, struct prof_stats *st, struct pr
 	b->pass_end = atomic_load_explicit(&p->passes, memory_order_relaxed);
 	st->served = rq;
 	st->pending = false;
+	b->teardown = true;
 	*out = *b;
 	memset(b, 0, sizeof *b);
 }
@@ -816,6 +828,7 @@ struct prof_stats *prof_stats_attach(const struct loop_prof *p)
 		memset(st, 0, sizeof *st);
 		st->pdu_key = PROF_DID;
 		st->keep_key = PROF_DID;
+		st->to_key = PROF_DID;
 		atomic_store_explicit(&st->spare_back, true, memory_order_relaxed);
 	}
 	return st;
@@ -862,10 +875,10 @@ static size_t by_input(const uint64_t *v, char *buf, size_t len)
 	return o;
 }
 
-// with keep_key named: its name
-static const char *key_name(const struct prof_stats *st)
+// with keep_key (to_key) named: its name
+static const char *key_name(const struct prof_stats *st, unsigned k)
 {
-	return st->keep_key < PROF_DID && st->did_names != NULL ? st->did_names[st->keep_key] : NULL;
+	return k < PROF_DID && st->did_names != NULL ? st->did_names[k] : NULL;
 }
 
 size_t prof_rec_format(const struct loop_prof *p, const struct prof_stats *st, const char *loop,
@@ -879,19 +892,32 @@ size_t prof_rec_format(const struct loop_prof *p, const struct prof_stats *st, c
 	if (r->kind == PROF_REC_SLOW || r->kind == PROF_REC_KEPT) {
 		o = prof_format(p, loop, &r->r, buf, len);
 	} else {
+		o = cut(snprintf(buf, len, "%s %s", loop, r->kind < PROF_RECS ? where[r->kind] : "?"), len);
+		if (r->kind == PROF_REC_REBIND && o < len) {
+			// its number, and the inputs it bound again: "#3 of inputs 1,2"
+			o += cut(snprintf(buf + o, len - o, " #%" PRIu64 " of inputs", r->event), len - o);
+			for (unsigned i = 0, n = 0; i < 32u && o < len; ++i) {
+				if (r->inputs & 1u << i) {
+					o += cut(snprintf(buf + o, len - o, "%s%u", n++ == 0u ? " " : ",", i), len - o);
+				}
+			}
+		}
 		int64_t s = r->r.gptp_ns / 1000000000, ns = r->r.gptp_ns % 1000000000;
-		o = cut(snprintf(buf, len, "%s %s after pass %" PRIu64 " at gPTP %" PRId64 ".%09" PRId64, loop,
-				 r->kind < PROF_RECS ? where[r->kind] : "?", r->r.pass, s, ns < 0 ? -ns : ns), len);
+		o += cut(snprintf(buf + o, len - o, " after pass %" PRIu64 " at gPTP %" PRId64 ".%09" PRId64, r->r.pass, s,
+				  ns < 0 ? -ns : ns), len - o);
 	}
 	o = prof_did_format(st, r, buf, o, len);
-	const char *key = key_name(st);
-	if (key != NULL && o < len) {
-		uint64_t v[PROF_IN];
-		for (unsigned i = 0; i < PROF_IN; ++i) {
-			v[i] = r->key_in[i];
+	// keep_key by input, then to_key's
+	for (unsigned k = 0; k < 2u; ++k) {
+		const char *key = key_name(st, k == 0u ? st->keep_key : st->to_key);
+		if (key != NULL && o < len) {
+			uint64_t v[PROF_IN];
+			for (unsigned i = 0; i < PROF_IN; ++i) {
+				v[i] = k == 0u ? r->key_in[i] : r->to_in[i];
+			}
+			o += cut(snprintf(buf + o, len - o, "; %s by input", key), len - o);
+			o += by_input(v, buf + o, len - o);
 		}
-		o += cut(snprintf(buf + o, len - o, "; %s by input", key), len - o);
-		o += by_input(v, buf + o, len - o);
 	}
 	return o;
 }
@@ -920,10 +946,11 @@ size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, co
 	for (unsigned k = 0; k < PROF_BINS; ++k) {
 		binned += b->bins[PROF_BIN_TOTAL][k];
 	}
-	size_t o = cut(snprintf(buf, len, "%s 10 s #%" PRIu64 ": %" PRIu64 " passes, %" PRIu64 " binned; over %u us %" PRIu64
-				", 100 us %" PRIu64 ", 150 us %" PRIu64 "; handoffs missed %" PRIu64 "%s; requests %" PRIu64
-				"%s; to pass %" PRIu64, loop, b->seq, b->passes, binned, p->slow_us, b->over[0], b->over[1],
-				b->over[2], b->missed, b->missed != 0u ? " (the window is invalid)" : "", b->requests,
+	size_t o = cut(snprintf(buf, len, "%s 10 s %s#%" PRIu64 ": %" PRIu64 " passes, %" PRIu64 " binned; over %u us %"
+				PRIu64 ", 100 us %" PRIu64 ", 150 us %" PRIu64 "; handoffs missed %" PRIu64 "%s; requests %"
+				PRIu64 "%s; to pass %" PRIu64, loop, b->teardown ? "teardown " : "", b->seq, b->passes, binned,
+				p->slow_us, b->over[0], b->over[1], b->over[2], b->missed,
+				b->missed != 0u ? " (the window is invalid)" : "", b->requests,
 				b->requests > 1u ? " (no pass between them: the window is longer)" : "", b->pass_end), len);
 	const bool phase = st->ring_phase > 0u && st->ring_phase < PROF_PHASES;
 	const char *name = !phase ? "" : p->names != NULL ? p->names[st->ring_phase] : "phase";
@@ -957,7 +984,7 @@ size_t prof_bank_line(const struct loop_prof *p, const struct prof_stats *st, co
 			  b->recs[PROF_REC_SLOW], b->recs[PROF_REC_KEPT], b->recs[PROF_REC_REBIND],
 			  b->recs[PROF_REC_UNTIMED], b->dropped[PROF_REC_SLOW], b->dropped[PROF_REC_KEPT],
 			  b->dropped[PROF_REC_REBIND], b->dropped[PROF_REC_UNTIMED]), len - o);
-	const char *key = key_name(st);
+	const char *key = key_name(st, st->keep_key);
 	if (key != NULL) {
 		o += cut(snprintf(buf + o, len - o, "; %s by input counted", key), len - o);
 		o += by_input(b->key_said, buf + o, len - o);

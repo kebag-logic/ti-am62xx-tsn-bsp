@@ -68,6 +68,8 @@ static int fixture_setsockopt(int fd, int level, int name, const void *value, so
 #include "../src/listener.c"
 #undef setsockopt
 #include "../src/crf.h"
+// the listener's AAF inputs (run_listener), bound again `rebinds` times while it runs
+static unsigned inputs = 1, rebinds = 5;
 #endif
 
 #if !LOOP_STATS
@@ -221,6 +223,21 @@ static void stats_check(void)
 	      sorted == b->n[0] + b->n[1], "the listener's bank by its ring: %llu binned, %llu passes with no PDU, %llu with "
 	      "1, %llu with more", (unsigned long long)ring, (unsigned long long)b->n[0], (unsigned long long)b->n[1],
 	      (unsigned long long)(sorted - b->n[0] - b->n[1]));
+	// no PDU late: a record for each binding change only, whatever its backlog, numbered 1, 2, ... (#193 round 3, a
+	// reviewer's M1), naming the input bound again, which it wrote nothing to
+	struct prof_did_rec d;
+	uint32_t n;
+	uint64_t recs = 0, numbered = 0, named = 0;
+	while (prof_take_did((struct prof_stats *)st, PROF_RING_KEPT, &d, &n)) {
+		recs++;
+		numbered += d.kind == PROF_REC_REBIND && d.event == recs;
+		named += d.inputs == 1u && d.to_in[0] == 0u && d.key_in[0] == 0u;
+	}
+	CHECK(recs == st->rebinds && recs >= rebinds && numbered == recs && named == recs &&
+	      b->recs[PROF_REC_REBIND] == recs && b->dropped[PROF_REC_REBIND] == 0u, "bound again %u times: %llu records, "
+	      "%llu numbered in order, %llu of input 0 with nothing written to it, of the loop's %llu rebinds", rebinds,
+	      (unsigned long long)recs,
+	      (unsigned long long)numbered, (unsigned long long)named, (unsigned long long)st->rebinds);
 #else
 	CHECK(st->ring_phase == 0u && ring == 0u && sorted == 0u, "the talker's bank: by its total only, %llu %llu",
 	      (unsigned long long)ring, (unsigned long long)sorted);
@@ -467,7 +484,8 @@ void xsk_rx_poll(struct xsk *x)
 // ring phase made 20 us longer by each release of PDUs. With `late_every`, that slot's AAF PDUs are stamped 11 ms in
 // the past, until `late_off`: the playout idle, a PDU late (listener.c); with `late_two` (one input), two of them;
 // with `late_pre_ms`, every slot's before busy mode, `pre_late` of them. With `asym`, each input on its own stream, a
-// PDU each a slot, and only input 2's late. `late_sent` counts the slots with late PDUs.
+// PDU each a slot, and only input 2's late, in a slot with none for input 3: a write credited to another input shows.
+// `late_sent` counts the slots with late PDUs.
 // With `drain_late` set, the first peek of a rebind's backlog (a second since the poll) gets one AAF PDU so stamped,
 // and with `rebind_one` each pass up to it its slot's PDUs, late: the pass before the rebind has some
 #define AAF_MAC 0x91e0f0000001ull
@@ -512,7 +530,7 @@ unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsign
 		atomic_fetch_add(&pre_late, 1u);
 	}
 	int64_t t_aaf = late ? t - 12000000 : t;
-	for (unsigned k = 0; asym && k < 4u; ++k) {
+	for (unsigned k = 0; asym && k < (late ? 3u : 4u); ++k) {
 		static uint8_t seq[4];
 		p.stream_id = 10u + k;
 		p.dst[5] = (uint8_t)(0x11u + k);
@@ -583,8 +601,7 @@ void xsk_rx_lines(const struct xsk *x, unsigned n, size_t head, struct pf_set *s
 }
 
 // the AAF inputs, `inputs` of them, all bound to its stream (with `asym`, each to its own); the CRF input after them;
-// bound again `rebinds` times while it runs
-static unsigned inputs = 1, rebinds = 5;
+// bound again `rebinds` times while it runs (above)
 static void bind_both(void)
 {
 	DP_WRITE(for (unsigned i = 0; i <= inputs; ++i) {
@@ -827,26 +844,36 @@ static void late_check(struct listener *ls)
 	struct prof_did_rec d;
 	uint32_t n;
 	uint64_t in_recs[PROF_IN] = {0}, kinds[PROF_RECS] = {0}, bad = 0, two = 0, fanned = 0, late_recs = 0, rebind_ok = 0;
+	uint64_t miscredited = 0, misnumbered = 0;
 	for (unsigned ring = PROF_RING_SLOW; ring <= PROF_RING_KEPT; ++ring) {
 		while (prof_take_did(st, ring, &d, &n)) {
-			uint64_t sum = 0, most = 0;
+			uint64_t sum = 0, most = 0, writes = 0;
 			bool same = true;
 			for (unsigned i = 0; i < PROF_IN; ++i) {
 				in_recs[i] += d.key_in[i];
 				sum += d.key_in[i];
 				most = d.key_in[i] > most ? d.key_in[i] : most;
 				same = same && (i >= inputs || d.key_in[i] == d.key_in[0]);
+				writes += d.to_in[i];
+				// a late PDU credited at a write to its own input, once; a rebind's backlog writes nothing to
+				// the inputs it bound again
+				miscredited += d.key_in[i] > d.to_in[i] || ((d.inputs >> i & 1u) && d.to_in[i] != 0u);
 			}
+			miscredited += writes != d.did[DID_WRITES] || (d.kind == PROF_REC_REBIND) != (d.inputs != 0u);
 			kinds[d.kind < PROF_RECS ? d.kind : 0]++;
+			// a rebind numbered as the loop counts them, one more each
+			misnumbered += d.kind == PROF_REC_REBIND ? d.event != kinds[PROF_REC_REBIND] : d.event != 0u;
 			bool kept = (d.r.have & PROF_HAVE_KEPT) != 0u, timed = d.kind == PROF_REC_SLOW || d.kind == PROF_REC_KEPT;
 			bad += d.kind >= PROF_RECS || (ring == PROF_RING_SLOW) != (d.kind == PROF_REC_SLOW) ||
-			       kept != (d.kind == PROF_REC_KEPT) || (d.kind != PROF_REC_SLOW && sum == 0u) ||
+			       kept != (d.kind == PROF_REC_KEPT) ||
+			       ((d.kind == PROF_REC_KEPT || d.kind == PROF_REC_UNTIMED) && sum == 0u) ||
 			       (d.did[DID_LATE] == 0u) != (sum == 0u) || d.did[DID_LATE] > sum || d.did[DID_LATE] < most ||
 			       (timed && d.did[DID_LATE] > d.did[DID_PDUS]);
 			two += d.did[DID_LATE] == 2u && d.key_in[0] == 2u;
 			late_recs += sum != 0u;
 			fanned += sum != 0u && same && d.key_in[0] == d.did[DID_LATE];
-			rebind_ok += d.kind == PROF_REC_REBIND && d.key_in[0] == 1u && d.key_in[1] == 0u && d.did[DID_LATE] == 1u;
+			rebind_ok += d.kind == PROF_REC_REBIND && d.key_in[0] == 1u && d.key_in[1] == 0u && d.did[DID_LATE] == 1u &&
+				     d.inputs == 1u << 1 && d.to_in[1] == 0u;
 		}
 	}
 	uint64_t recs = 0, dropped = 0, with = 0;
@@ -863,6 +890,12 @@ static void late_check(struct listener *ls)
 	}
 	unsigned in = asym ? 2u : 0u;
 	char name[96];
+	CHECK(st->to_key == DID_WRITES && miscredited == 0u && misnumbered == 0u &&
+	      kinds[PROF_REC_REBIND] == st->rebinds && kinds[PROF_REC_REBIND] > 0u,
+	      "%s: every record's late PDUs at writes to their own inputs, %llu not; %llu rebind records, %llu not "
+	      "numbered in order, of the loop's %llu", run_name(name, sizeof name), (unsigned long long)miscredited,
+	      (unsigned long long)kinds[PROF_REC_REBIND], (unsigned long long)misnumbered,
+	      (unsigned long long)st->rebinds);
 	CHECK(st->keep_key == DID_LATE && strcmp(st->did_names[DID_LATE], "late") == 0 && l[in].late_timestamp > 0u &&
 	      exact && bad == 0u, "%s, late PDUs: %llu in the report (input %u), %llu in records, %llu dropped; records "
 	      "%llu slow, %llu kept, %llu rebind, %llu untimed; %llu not as their kind", run_name(name, sizeof name),
@@ -896,14 +929,15 @@ static void late_check(struct listener *ls)
 	}
 	if (packet) {
 		CHECK(kinds[PROF_REC_UNTIMED] > 0u && kinds[PROF_REC_UNTIMED] == late_recs &&
-		      kinds[PROF_REC_UNTIMED] == kinds[0] + kinds[1] + kinds[2] + kinds[3],
-		      "the packet socket's batches: every record untimed, %llu, each with its late PDUs",
+		      kinds[PROF_REC_UNTIMED] + kinds[PROF_REC_REBIND] == kinds[0] + kinds[1] + kinds[2] + kinds[3],
+		      "the packet socket's batches: every record untimed, %llu, each with its late PDUs, but the binding's",
 		      (unsigned long long)kinds[PROF_REC_UNTIMED]);
 	}
 	if (rebind_one) {
-		CHECK(rebind_ok == 3u && kinds[PROF_REC_REBIND] == 3u, "input 1 bound again 3 times, a late PDU in each "
-		      "backlog: %llu rebind records with input 0's, of %llu", (unsigned long long)rebind_ok,
-		      (unsigned long long)kinds[PROF_REC_REBIND]);
+		// and the first binding's, with none
+		CHECK(rebind_ok == 3u && kinds[PROF_REC_REBIND] == 4u, "input 1 bound again 3 times, a late PDU in each "
+		      "backlog: %llu rebind records of input 1 with input 0's, nothing written to input 1, of %llu",
+		      (unsigned long long)rebind_ok, (unsigned long long)kinds[PROF_REC_REBIND]);
 	}
 #else
 	(void)ls;

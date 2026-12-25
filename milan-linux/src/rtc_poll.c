@@ -186,7 +186,11 @@ static struct {
 		struct {                // the loop's per-pass record (loop_prof.h) at the last 10 s line
 			bool said;      // its PMU line logged
 			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, syscalls;
-			int lost;       // with stats: the errno of the run's first bank or record not written, 0: none
+			int lost;       // with stats: the errno of the run's first line not written, 0: none
+			// with stats: the run's last graded bank, at the stop request, and the teardown's after it: each
+			// one's number and its last pass (bank_log); 0: none. And the number of the last bank taken or
+			// closed
+			uint64_t end[4], seq;
 		} pr;
 	} sl[2];
 	struct prof_file slow;  // the loops' slow passes
@@ -951,17 +955,25 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 }
 
 static void prof_log(unsigned i, bool stop, const uint64_t *late);
+enum { BANK_TICK, BANK_STOP, BANK_END };
+static bool bank_log(unsigned i, unsigned at);
 
 void rtc_poll_stop(void)
 {
 	if (S.on && S.sockets) {
-		// the slow passes since the last 10 s line; a loop with stats ends once it has stopped (rtc_poll_end)
+		// the slow passes since the last 10 s line. A loop with stats: its last graded bank now, at the stop request,
+		// before any of socket mode is put back below; the teardown's and its end once it has stopped (rtc_poll_end)
 		for (unsigned i = 0; i < 2u; ++i) {
-			if (prof_stats_of(&S.cfg.loops[i]->prof) == NULL) {
+			struct loop *l = S.cfg.loops[i];
+			struct prof_stats *st = prof_stats_of(&l->prof);
+			if (st == NULL) {
 				prof_log(i, true, NULL);
-			} else {
-				S.ending = true;
+				continue;
 			}
+			if (atomic_load_explicit(&l->prof.ready, memory_order_acquire)) {
+				(void)bank_log(i, BANK_STOP);
+			}
+			S.ending = true;
 		}
 	}
 	if (!S.ending) {
@@ -1308,9 +1320,18 @@ static const char *run_id(void)
 	return id;
 }
 
-// a loop's settings line to syslog, and to PROF_FILE whole; with its stats, the run's id after it there
-static void settings_write(const struct loop *l)
+// a line of loop i's to PROF_FILE; not written, the errno kept for its end line (prof_log), if none is there yet
+static void file_line(unsigned i, const char *line)
 {
+	if (!prof_file_line(&S.slow, line) && S.sl[i].pr.lost == 0) {
+		S.sl[i].pr.lost = S.slow.err;
+	}
+}
+
+// loop i's settings line to syslog, and to PROF_FILE whole; with its stats, the run's id after it there
+static void settings_write(unsigned i)
+{
+	const struct loop *l = S.cfg.loops[i];
 	char b[PROF_SAY], f[PROF_SAY + 128u];
 	prof_settings(&l->prof, l->name, b, sizeof b);
 	say(LOG_INFO, "%s", b);
@@ -1318,7 +1339,7 @@ static void settings_write(const struct loop *l)
 	if (prof_stats_of(&l->prof) != NULL && n < sizeof f) {
 		snprintf(f + n, sizeof f - n, "; run %s", run_id());
 	}
-	(void)prof_file_line(&S.slow, f);
+	file_line(i, f);
 }
 
 // a bank's line as prof_bank_line writes it, then the run's id, the count of its bins over all three sets (the
@@ -1347,35 +1368,87 @@ static bool bank_write(const struct loop *l, const struct prof_stats *st, const 
 	if (prof_file_text(&S.slow, line, bank_signed(l, st, b, line))) {
 		return true;
 	}
-	say(LOG_WARNING, "%s 10 s #%" PRIu64 ": not written to %s (%s): that window is lost", l->name, b->seq, S.slow.path,
-	    strerror(S.slow.err));
+	say(LOG_WARNING, "%s 10 s %s#%" PRIu64 ": not written to %s (%s): that window is lost", l->name,
+	    b->teardown ? "teardown " : "", b->seq, S.slow.path, strerror(S.slow.err));
 	return false;
 }
 
-// with the loop's stats, the bank it completed since the last time, if any, to PROF_FILE whole; then the next
-// requested (loop_prof.h struct prof_stats). At stop, the loop's thread stopped, no request: any bank it handed over,
-// then its own, the run's last (prof_bank_final). True when that last bank is in the file, its number and its last
-// pass in end[2], for the run's end line after the records (prof_log). A bank not written: the errno in *lost, if
-// none is there yet
-static bool bank_log(const struct loop *l, struct prof_stats *st, bool stop, uint64_t end[2], int *lost)
+// at the stop request, the longest housekeeping waits for the loop's next pass to hand a bank over: 800 passes of a
+// loop in busy mode
+#define STOP_WAIT_MS 100
+
+static int64_t mono_ns(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+// With loop i's stats (loop_prof.h struct prof_stats), its banks to PROF_FILE whole; a bank not written: the errno in
+// its `lost`, if none is there yet.
+// - Every 10 s (BANK_TICK): the bank it completed since the last time, if any; then the next requested.
+// - At the stop request (BANK_STOP), the loop still running as socket mode set it up: the bank of the request before,
+//   if it is not out yet, then one more requested, each taken as the loop's next pass hands it over, so that each
+//   closes one request and the second ends at the stop: the run's last graded bank, its number and its last pass in
+//   its end[0], end[1]. A bank the loop does not hand over in STOP_WAIT_MS (no pass: held off its core, or stopped):
+//   said, end[0] 0, since a bank it hands over later holds passes of the teardown.
+// - Once the loop's thread has stopped (BANK_END): any bank it handed over since, then its own (prof_bank_final), all
+//   the teardown's, the passes while socket mode was put back, in no graded window: the last's number and last pass
+//   in end[2], end[3].
+// Each bank taken or closed: its number in its `seq`.
+// True when the stop's bank (BANK_STOP) or the last (BANK_END) is in the file.
+static bool bank_log(unsigned i, unsigned at)
 {
 	static struct prof_bank b;
 	static char line[BANK_LINE];
+	const struct loop *l = S.cfg.loops[i];
+	struct prof_stats *st = prof_stats_of(&l->prof);
+	uint64_t *end = S.sl[i].pr.end, *seq = &S.sl[i].pr.seq;
+	int *lost = &S.sl[i].pr.lost;
+	if (at == BANK_STOP) {
+		int64_t until = mono_ns() + STOP_WAIT_MS * 1000000;
+		end[0] = end[1] = 0;
+		for (unsigned k = 0; k < 2u; ++k) {
+			uint64_t rq = k == 0u ? atomic_load_explicit(&st->req, memory_order_relaxed) : prof_bank_request(st);
+			while (*seq < rq) {
+				if (prof_bank_take(st, &b)) {
+					*seq = b.seq;
+					bool written = bank_write(l, st, &b, line);
+					if (!written && *lost == 0) {
+						*lost = S.slow.err;
+					}
+					end[0] = written && k == 1u ? b.seq : 0u;
+					end[1] = written && k == 1u ? b.pass_end : 0u;
+				} else if (mono_ns() >= until) {
+					say(LOG_WARNING, "%s 10 s: request %" PRIu64 " at the stop not handed over in %d ms (no pass): its "
+					    "passes are the teardown's, the run reads as cut short", l->name, rq, STOP_WAIT_MS);
+					return false;
+				} else {
+					clock_nanosleep(CLOCK_MONOTONIC, 0, &(struct timespec){0, 50000}, NULL);
+				}
+			}
+		}
+		return end[0] != 0u;
+	}
 	while (prof_bank_take(st, &b)) {
+		// at the end, one the loop handed over after the stop's wait: the teardown's too
+		*seq = b.seq;
+		b.teardown = at == BANK_END;
 		if (!bank_write(l, st, &b, line) && *lost == 0) {
 			*lost = S.slow.err;
 		}
-		if (!stop) {
+		if (at == BANK_TICK) {
 			break;
 		}
 	}
-	if (!stop) {
+	if (at == BANK_TICK) {
 		(void)prof_bank_request(st);
 		return false;
 	}
 	prof_bank_final(&l->prof, st, &b);
-	end[0] = b.seq;
-	end[1] = b.pass_end;
+	*seq = b.seq;
+	end[2] = b.seq;
+	end[3] = b.pass_end;
 	if (bank_write(l, st, &b, line)) {
 		return true;
 	}
@@ -1400,15 +1473,15 @@ static bool rec_write(const struct loop *l, const struct prof_stats *st, const s
 	return prof_file_text(&S.slow, b, o);
 }
 
-// the run's end line of a loop with stats, as the loop stopped: its last bank, each ring's records (numbered 0 to
-// one less), for the listener its report's late PDUs by input (late, NULL: none), the run's id, and the CRC-32 of the
-// line up to there (#179 R3)
-static size_t end_signed(const struct loop *l, const struct prof_stats *st, const uint64_t end[2], const uint64_t *late,
+// the run's end line of a loop with stats, as the loop stopped: its last graded bank and the teardown's (bank_log),
+// each ring's records (numbered 0 to one less), for the listener its report's late PDUs by input (late, NULL: none),
+// the run's id, and the CRC-32 of the line up to there (#179 R3)
+static size_t end_signed(const struct loop *l, const struct prof_stats *st, const uint64_t end[4], const uint64_t *late,
 			 char *e, size_t len)
 {
-	size_t n = (size_t)snprintf(e, len, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 "; records slow %" PRIu32
-				    ", kept %" PRIu32, l->name, end[0], end[1], atomic_load(&st->head),
-				    atomic_load(&st->khead));
+	size_t n = (size_t)snprintf(e, len, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 "; teardown #%" PRIu64 " to pass %"
+				    PRIu64 "; records slow %" PRIu32 ", kept %" PRIu32, l->name, end[0], end[1], end[2],
+				    end[3], atomic_load(&st->head), atomic_load(&st->khead));
 	for (unsigned k = 0; late != NULL && k < PROF_IN && n < len; ++k) {
 		n += (size_t)snprintf(e + n, len - n, "%s%" PRIu64, k == 0u ? "; late by input " : ",", late[k]);
 	}
@@ -1420,8 +1493,9 @@ static size_t end_signed(const struct loop *l, const struct prof_stats *st, cons
 
 // every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
 // line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on; and with the stats, the passes in a
-// bank's line (bank_log), and at stop, the loop stopped, the run's end line after the last records (late: the
-// listener's report's late PDUs by input, PROF_IN of them, NULL: none)
+// bank's line (bank_log), and at stop, the loop stopped, the teardown's bank, the last records, then the run's end line
+// (late: the listener's report's late PDUs by input, PROF_IN of them, NULL: none), only if every line of the run was
+// written and the stop request closed a bank
 static void prof_log(unsigned i, bool stop, const uint64_t *late)
 {
 	struct loop *l = S.cfg.loops[i];
@@ -1443,9 +1517,9 @@ static void prof_log(unsigned i, bool stop, const uint64_t *late)
 	// with stats: the bank first, then the records in the stats' rings, with what each did: at stop, the loop stopped,
 	// those of every pass of the last bank
 	struct prof_stats *st = prof_stats_of(p);
-	uint64_t end[2] = {0, 0};
+	uint64_t *end = S.sl[i].pr.end;
 	int *lost = &S.sl[i].pr.lost;
-	bool ended = st != NULL && bank_log(l, st, stop, end, lost);
+	bool ended = st != NULL && bank_log(i, stop ? BANK_END : BANK_TICK);
 	// the drops since the last line
 	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
@@ -1473,10 +1547,13 @@ static void prof_log(unsigned i, bool stop, const uint64_t *late)
 		}
 	}
 	// at stop, the end line once the last bank and every record are in the file, and only if every line of the run
-	// was: the loop has stopped, so no record comes after it
+	// was and the stop's bank is among them: the loop has stopped, so no record comes after it
 	if (stop && st != NULL && (!ended || *lost != 0)) {
 		say(LOG_WARNING, "%s 10 s end: not written to %s: a line of the run before it was not (%s): the run reads as "
 		    "cut short", l->name, S.slow.path, strerror(*lost != 0 ? *lost : S.slow.err));
+	} else if (stop && st != NULL && end[0] == 0u) {
+		say(LOG_WARNING, "%s 10 s end: not written to %s: no bank closed at the stop request: the run reads as cut "
+		    "short", l->name, S.slow.path);
 	} else if (stop && st != NULL) {
 		char e[PROF_SAY + 256u];
 		size_t n = end_signed(l, st, end, late, e, sizeof e);
@@ -1521,8 +1598,8 @@ static void tick_sockets(void)
 			char b[PROF_SAY];
 			prof_describe(&l->prof, l->name, b, sizeof b);
 			say(LOG_INFO, "%s", b);
-			(void)prof_file_line(&S.slow, b);
-			settings_write(l);
+			file_line(i, b);
+			settings_write(i);
 			S.sl[i].pr.said = true;
 		}
 	}

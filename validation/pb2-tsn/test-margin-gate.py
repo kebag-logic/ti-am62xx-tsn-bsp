@@ -123,11 +123,12 @@ def end_signed(body):
     return f'{body}; crc32 {zlib.crc32(body.encode()):08x}'
 
 
-def end_line(seq, pass_end, slow, kept=0, late=None, run=run_id(0)):
-    """the run's end line: its last bank, each ring's records, the report's late PDUs by input (none by default),
-    signed"""
-    return end_signed(f'listener 10 s end: #{seq} to pass {pass_end}; records slow {slow}, kept {kept}; late by input '
-                      f'{by_text([0] * 8 if late is None else late)}; run {run}')
+def end_line(seq, pass_end, slow, kept=0, late=None, run=run_id(0), teardown=None):
+    """the run's end line: its last graded bank, the teardown's (teardown: (seq, pass_end), by default the next bank
+    with no pass), each ring's records, the report's late PDUs by input (none by default), signed"""
+    t_seq, t_pass = (seq + 1, pass_end) if teardown is None else teardown
+    return end_signed(f'listener 10 s end: #{seq} to pass {pass_end}; teardown #{t_seq} to pass {t_pass}; records slow '
+                      f'{slow}, kept {kept}; late by input {by_text([0] * 8 if late is None else late)}; run {run}')
 
 
 ZERO = [0] * 8
@@ -150,24 +151,30 @@ def rec_signed(line, run, ring, n):
     return f'{body}; crc32 {zlib.crc32(body.encode()):08x}'
 
 
-def rec(kind, pass_, n, run=run_id(0), by=ZERO, late=None, us=None, pdus=None):
-    """a record: a slow or kept pass `pass_` of `us` us, or the work outside a pass after pass `pass_`, its late PDUs by
-    input `by` (late: the PDUs, their sum by default), signed as number n of its ring; pdus: its PDUs, said as the
-    listener says them, from the ring and from the packet socket (by default only from the ring, at least 1)"""
+def rec(kind, pass_, n, run=run_id(0), by=ZERO, late=None, us=None, pdus=None, wby=None, event=1, inputs=(7,),
+        writes=None):
+    """a record: a slow or kept pass `pass_` of `us` us, or the work outside a pass after pass `pass_` (a rebind:
+    number `event`, of `inputs`), its late PDUs by input `by` (late: the PDUs, their sum by default) and its writes by
+    input `wby` (by default `by`'s; writes: their sum by default), signed as number n of its ring; pdus: its PDUs, said
+    as the listener says them, from the ring and from the packet socket (by default only from the ring, at least 1)"""
     late = sum(by) if late is None else late
+    wby = by if wby is None else wby
+    writes = sum(wby) if writes is None else writes
     did = (f'; did pdus {max(late, 1)}, late {late}' if pdus is None else f'; did pdus {pdus}, other 0, sock 0, late '
-           f'{late}') + f'; late by input {by_text(by)}'
+           f'{late}') + f', writes {writes}; late by input {by_text(by)}; writes by input {by_text(wby)}'
     if kind in ('slow', 'kept'):
         us = (61.0 if kind == 'slow' else 3.0) if us is None else us
         head = f'listener {kind} pass {pass_} at gPTP 0.000000000: {us:.1f} us = late 0.0 + ring {us:.1f}'
+    elif kind == 'rebind':
+        head = f'listener rebind #{event} of inputs {by_text(inputs)} after pass {pass_} at gPTP 1.000000000'
     else:
         head = f'listener {kind} after pass {pass_} at gPTP 1.000000000'
     return rec_signed(head + did, run, 'slow' if kind == 'slow' else 'kept', n)
 
 
-def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0, run=run_id(0), tail=None):
+def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0, run=run_id(0), tail=None, teardown=False, hz=HZ):
     """a bank's line from groups of passes: (ring ns, total ns, PDUs, count), its records and late PDUs (tail_of's,
-    none by default), signed for run"""
+    none by default), signed for run; the teardown's, marked so; its counter's rate hz"""
     n = sum(g[3] for g in groups)
     over = [sum(c for _, t, _, c in groups if t > th) for th in (slow * 1000, 100000, 150000)]
     total, ring, subset, table = {}, {}, {}, {}
@@ -181,25 +188,30 @@ def bank(seq, groups, slow=60, missed=0, requests=1, pass_end=0, run=run_id(0), 
         table[kk] = [a[0] + c, a[1] + c * r, a[2] + c * r * r]
     mx = lambda vs: max(vs, default=0)
     t = ''.join(f' {k}{"+" if k == 9 else ""} n {v[0]} sum {v[1]} sq {v[2]}' for k, v in sorted(table.items()))
-    line = (f'listener 10 s #{seq}: {n} passes, {n} binned; over {slow} us {over[0]}, 100 us {over[1]}, 150 us '
-            f'{over[2]}; handoffs missed {missed}{" (the window is invalid)" if missed else ""}; requests {requests}'
+    line = (f'listener 10 s {"teardown " if teardown else ""}#{seq}: {n} passes, {n} binned; over {slow} us '
+            f'{over[0]}, 100 us {over[1]}, 150 us {over[2]}; handoffs missed {missed}'
+            f'{" (the window is invalid)" if missed else ""}; requests {requests}'
             f'{" (no pass between them: the window is longer)" if requests > 1 else ""}; to pass {pass_end}; max '
             f'total {mx(g[1] for g in groups)} ns, ring {mx(g[0] for g in groups)} ns, ring over 30 us '
             f'{mx(g[0] for g in groups if g[1] > 30000)} ns; total us{bins_text(total)}; ring us{bins_text(ring)}; '
-            f'ring over 30 us, us{bins_text(subset)}; ring by pdus, ticks at {HZ} Hz:{t}')
+            f'ring over 30 us, us{bins_text(subset)}; ring by pdus, ticks at {hz} Hz:{t}')
     return signed(line + (tail_of() if tail is None else tail), run, 2 * n + sum(subset.values()))
 
 
-def window_text(banks_groups, settings=SETTINGS, slow=60, extra=(), end=True, run=0):
+def window_text(banks_groups, settings=SETTINGS, slow=60, extra=(), end=True, run=0, down=()):
     """run `run`'s file: its settings line with the run's id, its banks with a slow pass each (its last pass, signed,
-    number i), and its end line after the last"""
+    number i), the teardown's after them (down: its groups, none by default), and its end line after it"""
     lines, pass_end = [f'{settings}; run {run_id(run)}'], 0
     for i, g in enumerate(banks_groups):
         pass_end += sum(c[3] for c in g)
         lines.append(bank(i + 1, g, slow=slow, pass_end=pass_end, run=run_id(run), tail=tail_of(recs=(1, 0, 0, 0))))
         lines.append(rec('slow', pass_end, i, run=run_id(run), us=max(61.0, slow + 1.0)))
+    graded = pass_end
+    pass_end += sum(c[3] for c in down)
+    lines.append(bank(len(banks_groups) + 1, list(down), slow=slow, pass_end=pass_end, run=run_id(run), teardown=True))
     if end:
-        lines.append(end_line(len(banks_groups), pass_end, len(banks_groups), run=run_id(run)))
+        lines.append(end_line(len(banks_groups), graded, len(banks_groups), run=run_id(run),
+                              teardown=(len(banks_groups) + 1, pass_end)))
     lines.extend(extra)
     return '\n'.join(lines) + '\n'
 
@@ -279,14 +291,24 @@ check(C_LINE.endswith(tail_of(recs=(1, 0, 0, 0))), 'the records and late PDUs as
       'builds them')
 rp_c = open(os.path.join(LINUX, 'src', 'rtc_poll.c'), encoding='utf-8').read()
 # a record's line: the C test's rebind record, signed as rtc_poll.c signs it, read
-C_REC = c_string(lp, lp.index('"listener rebind after pass 9 at gPTP'))
+C_REC = c_string(lp, lp.index('"listener rebind #1 of inputs 2 after pass 9 at gPTP'))
 rec_fmt = c_string(rp_c, rp_c.index('"; run %s; %s rec %"'))
 check(rec_fmt == '; run %s; %s rec %u' and mg.REC_SIGNED.fullmatch(
     'x' + rec_fmt.replace('%s', run_id(1), 1).replace('%s', 'kept', 1).replace('%u', '3') + '; crc32 0a1b2c3d'),
     f'the record\'s signature as rtc_poll.c writes it, read: {rec_fmt!r}')
 r_ = mg.record('C', 'listener', run_id(0), 0, rec_signed(C_REC, run_id(0), 'kept', 4))
 check(r_['kind'] == 'rebind' and r_['pass'] == 9 and r_['ring'] == 'kept' and r_['n'] == 4 and r_['late'] == 1 and
-      r_['by'] == [0, 1, 0, 0, 0, 0, 0, 0], f'the C test\'s rebind record, signed, read: {C_REC}')
+      r_['by'] == [0, 1, 0, 0, 0, 0, 0, 0] and r_['event'] == 1 and r_['inputs'] == [2] and r_['writes'] == 1 and
+      r_['wby'] == [0, 1, 0, 0, 0, 0, 0, 0], f'the C test\'s rebind record, signed, read: {C_REC}')
+C_REB2 = c_string(lp, lp.index('"listener rebind #2 of inputs 0,3 after pass 9'))
+r_ = mg.record('C', 'listener', run_id(0), 0, rec_signed(C_REB2, run_id(0), 'kept', 5))
+check(r_['event'] == 2 and r_['inputs'] == [0, 3] and r_['late'] == 0 and r_['wby'] == ZERO,
+      f'the C test\'s rebind with no late PDU, of two inputs, read: {C_REB2}')
+C_TD = c_string(lp, lp.index('"listener 10 s teardown #7: 1 passes, '))
+check(C_TD == 'listener 10 s teardown #7: 1 passes, ' and mg.BANK.match(
+    C_TD + '1 binned; over 60 us 0, 100 us 0, 150 us 0; handoffs missed 0; requests 1; to pass 9; max total 1 ns; '
+    'x').group('teardown') == 'teardown ',
+      f'the C test\'s teardown bank, its head read: {C_TD}')
 sig = [c_string(rp_c, rp_c.index(f)) for f in ('"; run %s; bins %"', '"; crc32 %08"')]
 check(sig == ['; run %s; bins %llu', '; crc32 %08x'] and
       SIGNED.fullmatch('x' + sig[0].replace('%s', run_id(1)).replace('%llu', '7') + '; crc32 0a1b2c3d'),
@@ -297,12 +319,14 @@ es = es[:es.index('\n}\n')]
 end_fmt = [c_string(es, es.index(f)) for f in ('"%s 10 s end: #', '"%s%" PRIu64', '"; late by input "', '"; run %s"',
                                                '"; crc32 %08"')]
 end_body = (end_fmt[0].replace('%s', 'listener', 1).replace('%llu', '7', 1).replace('%llu', '1234', 1)
-            .replace('%u', '3', 1).replace('%u', '2', 1) +
+            .replace('%llu', '8', 1).replace('%llu', '1240', 1).replace('%u', '3', 1).replace('%u', '2', 1) +
             ''.join(end_fmt[1].replace('%s', end_fmt[2] if k == 0 else ',').replace('%llu', str(k)) for k in range(8)) +
             end_fmt[3].replace('%s', run_id(1)))
 end_ = mg.END.fullmatch(end_body + end_fmt[4].replace('%08x', '0a1b2c3d'))
 check(end_fmt[1:] == ['%s%llu', '; late by input ', '; run %s', '; crc32 %08x'] and end_ is not None and
       '%' not in end_body and end_.group('body') == end_body and end_.group('late') == '0,1,2,3,4,5,6,7' and
+      (end_.group('seq'), end_.group('pass_end'), end_.group('t_seq'), end_.group('t_pass_end')) ==
+      ('7', '1234', '8', '1240') and
       (end_.group('slow'), end_.group('kept'), end_.group('run')) == ('3', '2', run_id(1)),
       f'the end line as rtc_poll.c writes it, parsed: {end_body}')
 
@@ -317,7 +341,9 @@ cases = {
     'a bank across two requests': (window_text(good).replace('; requests 1;', '; requests 2 (no pass between them: the '
                                                               'window is longer);', 1), 'it spans 2 requests'),
     'a bank lost': (window_text(good).replace('listener 10 s #2:', 'listener 10 s #3:').replace(
-        'listener 10 s end: #2 ', 'listener 10 s end: #3 '), 'bank #2 missing (#3 next)'),
+        'listener 10 s teardown #3:', 'listener 10 s teardown #4:').replace(
+        'listener 10 s end: #2 to pass 3500; teardown #3 ', 'listener 10 s end: #3 to pass 3500; teardown #4 '),
+                    'bank #2 missing (#3 next)'),
     'a bank not whole': (window_text(good).replace('1750 passes, 1750 binned', '1750 passes, 1751 binned', 1),
                          '1750 passes, 1751 binned'),
     'the diagnostics on': (window_text(good, settings=SETTINGS.replace('diagnostics off (AVB_DIAGNOSTICS not 1)',
@@ -336,14 +362,29 @@ cases = {
     'two end lines': (window_text(good, extra=[end_line(2, 3500, 2)]), '2 end lines'),
     'an end line naming another bank': (window_text(good).replace('listener 10 s end: #2 to pass 3500',
                                                                   'listener 10 s end: #3 to pass 3500'),
-                                        'the end line names #3 to pass 3500, the last bank is #2 to pass 3500'),
+                                        'the end line names #3 to pass 3500, teardown #3 to pass 3500; the last graded '
+                                        'bank is #2 to pass 3500'),
+    'an end line naming another teardown': (window_text(good).replace('; teardown #3 to pass 3500;',
+                                                                      '; teardown #3 to pass 3600;'),
+                                            'teardown #3 to pass 3600; the last graded bank is #2 to pass 3500, the '
+                                            'teardown #3 to pass 3500'),
+    'no teardown bank, the end line naming the last one': (
+        '\n'.join(l for l in window_text(good).splitlines() if not l.startswith('listener 10 s teardown')) + '\n',
+        '0 teardown banks, 2 graded'),
+    'the teardown relabelled graded': (window_text(good).replace('listener 10 s teardown #3:', 'listener 10 s #3:'),
+                                       '0 teardown banks, 3 graded'),
+    'a graded bank after the teardown': (window_text(good).replace('listener 10 s #2:', 'listener 10 s teardown #2:')
+                                         .replace('listener 10 s teardown #3:', 'listener 10 s #3:'),
+                                         '1 teardown banks, 2 graded, a bank after the teardown'),
+    'two teardowns': (window_text(good).replace('listener 10 s #2:', 'listener 10 s teardown #2:'),
+                      '2 teardown banks, 1 graded'),
     'an end line naming another pass': (window_text(good).replace('listener 10 s end: #2 to pass 3500',
                                                                   'listener 10 s end: #2 to pass 3501'),
                                         'the end line names #2 to pass 3501'),
     'a bank after the end line': ('\n'.join(after_end) + '\n', 'and a bank follows it'),
     'a bank line cut short': ('\n'.join(l if not l.startswith('listener 10 s #2:') else l[:80] for l in lines_) + '\n',
                               'does not parse (cut short?)'),
-    'passes lost between banks': (window_text(good).replace('; to pass 3500;', '; to pass 3501;').replace(
+    'passes lost between banks': (window_text(good).replace('; to pass 3500;', '; to pass 3501;', 1).replace(
         'listener 10 s end: #2 to pass 3500', 'listener 10 s end: #2 to pass 3501'), '1750 passes, to pass 3501 after '
                                   'pass 1750: passes lost'),
 }
@@ -420,8 +461,8 @@ def refusal(text):
 
 
 check(refusal(f'{SETTINGS}; run {run_id(0)}\n{signed(C_LINE, run_id(0), 10)}\n{rec("slow", 4, 0, us=601.5)}\n'
-              f'{end_line(1, 4, 1)}\n') == '',
-      'the C test\'s bank line, its slow pass and its end line, in a run: read whole')
+              f'{bank(2, [], pass_end=4, teardown=True, hz=200000000)}\n{end_line(1, 4, 1)}\n') == '',
+      'the C test\'s bank line, its slow pass, a teardown and its end line, in a run: read whole')
 # the passes with a total of exactly 30 us are in the 30.00 bin and not over 30 us, those of 30.1 us in both
 edge = [[(5000, 20000, 0, 100), (20000, 30000, 1, 5), (21000, 30100, 1, 7)]]
 check(refusal(window_text(edge)) == '' and mg.window(os.path.join(R.dir, 'bad.log'), 'listener')['subset'][84] == 7,
@@ -490,9 +531,10 @@ for why, (text, reason) in prov.items():
     got = refusal(text)
     check(text != two and reason in got, f'refused, {why}: {got}')
 # ---- the records: the listener's late PDUs, each in a record or counted dropped (#179) -------------------------------
-# two banks, 100 and 50 passes; bank 1: a kept pass with 2 late PDUs for input 0, a slow one with 1, a rebind's backlog
-# with 1 for input 1, an untimed pass with 1 for input 2; bank 2: a kept pass with 1 for input 0, a rebind's backlog
-# after pass 100 (bank 2's first) with 1 for input 1
+# two banks, 100 and 50 passes, then the teardown's with none; bank 1: a kept pass with 2 late PDUs for input 0, a slow
+# one with 1, a rebind's backlog with 1 for input 1 (input 7 bound again), an untimed pass with 1 for input 2; bank 2: a
+# kept pass with 1 for input 0, a rebind's backlog after pass 100 (bank 2's first) with 1 for input 1; each record's
+# writes those late, the rebinds numbered in their order
 def by_in(*v):
     return list(v) + [0] * (8 - len(v))
 
@@ -502,25 +544,33 @@ REC1 = [('kept', 10, 0, by_in(2)), ('slow', 20, 0, by_in(1)), ('rebind', 50, 1, 
 REC2 = [('kept', 120, 3, by_in(1)), ('rebind', 100, 4, by_in(0, 1))]
 
 
-def rec_window(run=0, tails=None, recs=(REC1, REC2), post=(), end_late=None, rings=None):
-    """the two banks' run with their records after each, the end line last, with each ring's records and the late
-    PDUs by input as the records have them; tails: each bank's tail_of() in place of the one its records make; post:
-    lines before the end line; end_late, rings: the end line's late PDUs and (slow, kept) records in place of the
-    records'"""
-    lines, pass_end = [f'{SETTINGS}; run {run_id(run)}'], 0
-    for i, (g, rs) in enumerate(zip(([(5000, 20000, 0, 100)], [(5000, 20000, 0, 50)]), recs)):
-        pass_end += g[0][3]
+def rec_window(run=0, tails=None, recs=(REC1, REC2), post=(), end_late=None, rings=None, down=(), down_passes=0):
+    """the two banks' run with their records after each, the teardown's (down_passes, down: its records), the end
+    line last, with each ring's records and the late PDUs by input as the records have them; a record (kind, pass,
+    number, late by input[, rec()'s other arguments]), a rebind numbered in its order unless it says; tails: each
+    bank's tail_of() in place of the one its records make; post: lines before the end line; end_late, rings: the end
+    line's late PDUs and (slow, kept) records in place of the records'"""
+    lines, pass_end, event = [f'{SETTINGS}; run {run_id(run)}'], 0, 0
+    banks_ = ([(5000, 20000, 0, 100)], [(5000, 20000, 0, 50)], [(5000, 20000, 0, down_passes)] if down_passes else [])
+    for i, (g, rs) in enumerate(zip(banks_, tuple(recs) + (down,))):
+        pass_end += sum(c[3] for c in g)
         kinds = tuple(sum(1 for r in rs if r[0] == k) for k in ('slow', 'kept', 'rebind', 'untimed'))
         late = [sum(r[3][j] for r in rs) for j in range(8)]
-        tail = tail_of(recs=kinds, counted=late, recorded=late) if tails is None else tails[i]
-        lines.append(bank(i + 1, g, pass_end=pass_end, run=run_id(run), tail=tail))
-        lines.extend(rec(k, p, n, run=run_id(run), by=by) for k, p, n, by in rs)
+        tail = tail_of(recs=kinds, counted=late, recorded=late) if tails is None or i == 2 else tails[i]
+        lines.append(bank(i + 1, g, pass_end=pass_end, run=run_id(run), tail=tail, teardown=i == 2))
+        for r in rs:
+            kw = dict(r[4]) if len(r) > 4 else {}
+            if r[0] == 'rebind':
+                event += 1
+                kw.setdefault('event', event)
+            lines.append(rec(r[0], r[1], r[2], run=run_id(run), by=r[3], **kw))
     lines.extend(post)
-    every = [r for rs in recs for r in rs]
+    every = [r for rs in tuple(recs) + (down,) for r in rs]
     slow = sum(1 for r in every if r[0] == 'slow')
     by = [sum(r[3][j] for r in every) for j in range(8)]
     rings = (slow, len(every) - slow) if rings is None else rings
-    lines.append(end_line(2, pass_end, rings[0], rings[1], by if end_late is None else end_late, run=run_id(run)))
+    lines.append(end_line(2, 150, rings[0], rings[1], by if end_late is None else end_late, run=run_id(run),
+                          teardown=(3, pass_end)))
     return '\n'.join(lines) + '\n'
 
 
@@ -530,14 +580,14 @@ check(refusal(rw) == '' and mg.window(os.path.join(R.dir, 'bad.log'), 'listener'
 rl = rw.splitlines()
 at = {l.split(' at gPTP')[0]: i for i, l in enumerate(rl)}
 k120, k10, s20 = at['listener kept pass 120'], at['listener kept pass 10'], at['listener slow pass 20']
-last_rec = at['listener rebind after pass 100']
+last_rec = at['listener rebind #2 of inputs 7 after pass 100']
 end_at = len(rl) - 1
 resigned = lambda l, f: rec_signed(f(mg.REC_SIGNED.fullmatch(l).group('rec')), mg.REC_SIGNED.fullmatch(l).group('run'),
                                    mg.REC_SIGNED.fullmatch(l).group('ring'), mg.REC_SIGNED.fullmatch(l).group('n'))
 crc_kept = lambda l, f: l.replace(mg.REC_SIGNED.fullmatch(l).group('rec'), f(mg.REC_SIGNED.fullmatch(l).group('rec')))
 join = lambda ls: '\n'.join(ls) + '\n'
 replace_at = lambda i, new: join(rl[:i] + ([new] if new is not None else []) + rl[i + 1:])
-late7 = lambda t: t.replace('late 1; late by input 0,1,', 'late 7; late by input 0,1,')
+late7 = lambda t: t.replace('late 1, writes 1; late by input 0,1,', 'late 7, writes 1; late by input 0,1,')
 recs_ = {
     # a reviewer's: the last record lost, twice, edited, cut
     'its last record lost': (replace_at(last_rec, None), "bank #2: records {'slow': 0, 'kept': 1, 'rebind': 1"),
@@ -587,7 +637,7 @@ recs_ = {
                                                   'a kept record of pass 151, in no bank: the last ends at pass 150'),
     'a record of its last bank after the end line': (join(rl[:k120] + rl[k120 + 1:] + [rl[k120]]),
                                                     'kept record 4, 3 next'),
-    'its last records after the end line': (join(rl[:k120] + [rl[end_at]] + rl[k120:end_at]),
+    'its last records after the end line': (join(rl[:k120] + rl[end_at - 1:end_at + 1] + rl[k120:end_at - 1]),
                                            'after the end line'),
     # each record as its logger signed it, of this run, with its late PDUs
     'a record not signed': (replace_at(k10, mg.REC_SIGNED.fullmatch(rl[k10]).group('rec')), 'not signed'),
@@ -619,12 +669,79 @@ recs_ = {
 for why, (text, reason) in recs_.items():
     got = refusal(resign(text))
     check(text != rw and reason in got, f'refused, {why}: {got}')
-check(refusal(rec_window(recs=(REC1, REC2[:1] + [('rebind', 150, 4, by_in(0, 1))]))) == '',
-      'the work after the last bank\'s last pass: the last bank\'s, read')
+check(refusal(rec_window(recs=(REC1, REC2[:1]), down=[('rebind', 150, 4, by_in(0, 1))])) == '',
+      'the work after the last graded bank\'s last pass: the teardown\'s, read')
 check(refusal(rec_window(recs=(REC1 + [('rebind', 100, 3, by_in(0, 1))], [('kept', 120, 4, by_in(1))]))).startswith(
     f'{os.path.join(R.dir, "bad.log")}: bank #1: records'), 'the work after bank 1\'s last pass: not bank 1\'s')
 check(refusal(rec_window(recs=(REC1, [('kept', 120, 3, by_in(1, 0, 0, 0, 0, 0, 0, 2))]))) == '',
       'late PDUs of input 7, the last: read')
+# the teardown's records (#193 round 3, a reviewer's M1): checked and counted as every bank's, the report's late PDUs
+# theirs too; its passes in no leg
+check(refusal(rec_window(down=[('slow', 151, 1, by_in(1), {'us': 140.0}), ('kept', 152, 5, by_in(0, 0, 3)),
+                               ('untimed', 152, 6, by_in(0, 1))], down_passes=10)) == '' and
+      mg.window(os.path.join(R.dir, 'bad.log'), 'listener')['passes'] == 150,
+      'the teardown\'s records after the stop\'s bank: read, its passes in no leg')
+# a rebind (#193 round 3, a reviewer's M1): one event, its record there whatever it counted, numbered 1, 2, ... in the
+# run; a delivery credited to the input written to (that review's M2)
+UNT3 = [('untimed', 99, 3, by_in(0, 0, 1))]       # REC1's untimed pass, one more in the kept ring
+reb3 = (REC1[:3] + [('rebind', 60, 2, by_in(0, 1))] + UNT3,
+        [('kept', 120, 4, by_in(1)), ('rebind', 100, 5, by_in(0, 1))])
+rl3 = rec_window(recs=reb3).splitlines()
+at3 = {l.split(' at gPTP')[0]: i for i, l in enumerate(rl3)}
+r60, r50 = at3['listener rebind #2 of inputs 7 after pass 60'], at3['listener rebind #1 of inputs 7 after pass 50']
+copy60 = rec_signed(mg.REC_SIGNED.fullmatch(rl3[r50]).group('rec'), run_id(0), 'kept', 2)
+check(refusal('\n'.join(rl3) + '\n') == '' and
+      refusal(rec_window(recs=(REC1[:3] + [('rebind', 60, 2, ZERO, {'inputs': (0, 2)})] + UNT3, reb3[1]))) == '',
+      'three rebinds, numbered, one with no late PDU, of two inputs: read')
+# M2: one PDU late for inputs 0 and 1 in a kept pass, written to both; a rebind of input 1 after it, its backlog's one
+# late PDU input 0's, written to input 0 alone
+cross = [('kept', 10, 0, by_in(1, 1)), ('rebind', 50, 1, by_in(1), {'inputs': (1,)})]
+check(refusal(rec_window(recs=(cross, [('kept', 120, 2, by_in(1))]))) == '', 'a PDU late for two inputs, then a rebind '
+      'of input 1 delivering to input 0: read')
+r50_, u99_ = at['listener rebind #1 of inputs 7 after pass 50'], at['listener untimed after pass 99']
+rebinds_ = {
+    'a rebind\'s record copied over the next, signed again (its bank, totals and rings as they were)': (
+        join(rl3[:r60] + [copy60] + rl3[r60 + 1:]), 'rebind #1, #2 next: one twice or out of its order'),
+    'a rebind lost, the rings and its bank as without it': (
+        rec_window(recs=(REC1[:3] + [('rebind', 60, 2, ZERO, {'event': 3})] + UNT3,
+                         [('kept', 120, 4, by_in(1)), ('rebind', 100, 5, by_in(0, 1), {'event': 4})])),
+        'rebind #3, #2 next: one lost'),
+    'a rebind without its number': (replace_at(r50_, resigned(rl[r50_], lambda t: t.replace(' #1 of inputs 7 after',
+                                                                                         ' after'))),
+                                    'a rebind record without a rebind\'s number and inputs'),
+    'an untimed pass with a rebind\'s number': (replace_at(u99_, resigned(rl[u99_], lambda t: t.replace(
+        'untimed after', 'untimed #3 of inputs 1 after'))), 'an untimed record with a rebind\'s number'),
+    'a rebind of input 8': (rec_window(recs=(REC1[:2] + [('rebind', 50, 1, by_in(0, 1), {'inputs': (8,)})] + REC1[3:],
+                                              REC2)), 'a rebind of inputs [8]: not inputs 0 to 7'),
+    'the late PDUs of a kept pass and a rebind swapped (a reviewer\'s M2: the totals kept)': (
+        rec_window(recs=([('kept', 10, 0, by_in(1), {'wby': by_in(1, 1)}),
+                          ('rebind', 50, 1, by_in(1, 1), {'inputs': (1,), 'wby': by_in(1)})],
+                         [('kept', 120, 2, by_in(1))])),
+        'late PDUs by input [1, 1, 0, 0, 0, 0, 0, 0], writes by input [1, 0, 0, 0, 0, 0, 0, 0]: an input\'s late PDU '
+        'is counted at a write to it, once'),
+    'both swapped, its writes too: a rebind crediting the input it bound again': (
+        rec_window(recs=([('kept', 10, 0, by_in(1), {'wby': by_in(1)}),
+                          ('rebind', 50, 1, by_in(1, 1), {'inputs': (1,), 'wby': by_in(1, 1)})],
+                         [('kept', 120, 2, by_in(1))])),
+        'a rebind of inputs [1] with late PDUs [1, 1, 0, 0, 0, 0, 0, 0] and writes [1, 1, 0, 0, 0, 0, 0, 0] by input'),
+    'a rebind writing to the input it bound again, none late': (
+        rec_window(recs=([('kept', 10, 0, by_in(1)), ('rebind', 50, 1, ZERO, {'inputs': (1,), 'wby': by_in(0, 1)})],
+                         [('kept', 120, 2, by_in(1))])),
+        'a rebind of inputs [1] with late PDUs [0, 0, 0, 0, 0, 0, 0, 0] and writes [0, 1, 0, 0, 0, 0, 0, 0] by input'),
+    'two late PDUs of one input at one write': (replace_at(k10, rec('kept', 10, 0, by=by_in(2), wby=by_in(1))),
+                                                'late PDUs by input [2, 0, 0, 0, 0, 0, 0, 0], writes by input [1, 0,'),
+    'writes not those by input': (replace_at(k10, rec('kept', 10, 0, by=by_in(2), writes=3)),
+                                  'writes 3, [2, 0, 0, 0, 0, 0, 0, 0] by input'),
+    'a record without its writes by input (an older logger\'s)': (
+        replace_at(k10, resigned(rl[k10], lambda t: t.split('; writes by input')[0])),
+        'a record without its late PDUs and writes by input (an older logger\'s)'),
+    'a teardown record of pass 151 lost (its bank edited)': (
+        rec_window(down=[('slow', 151, 1, by_in(1))], down_passes=10, rings=(2, 4)).replace(
+            rec('slow', 151, 1, by=by_in(1)) + '\n', ''), "bank #3: records {'slow': 1"),
+}
+for why, (text, reason) in rebinds_.items():
+    got = refusal(resign(text))
+    check(reason in got, f'refused, {why}: {got}')
 
 
 # a reviewer's six pairs, FIX pair 6's bank 2 with a kept pass that had a late PDU: that record lost, twice, edited or
@@ -659,8 +776,8 @@ def six_rec(why, edit):
 six_rec('intact', lambda r: r)
 six_rec('lost', lambda r: [])
 six_rec('twice', lambda r: r + r)
-six_rec('edited, late 1 to 7', lambda r: [crc_kept(r[0], lambda t: t.replace('late 1; late by input 1,',
-                                                                             'late 7; late by input 1,'))])
+six_rec('edited, late 1 to 7', lambda r: [crc_kept(r[0], lambda t: t.replace('late 1, writes 1; late by input 1,',
+                                                                             'late 7, writes 1; late by input 1,'))])
 six_rec('cut to 60 characters', lambda r: [r[0][:60]])
 
 
@@ -1095,6 +1212,14 @@ for run_ in sys.argv[1:]:
     slow_at = next(i for i, l in enumerate(lines_) if l.startswith('listener slow pass '))
     check(len(recs_at) > 3 and all(any(f'listener {k} ' in lines_[i] for i in recs_at) for k in mg.KINDS),
           f'{run_}: {len(recs_at)} records, of each kind')
+    # the stop's bank the last graded, the teardown's after it: its passes in no leg, its records read
+    down_at = [i for i, l in enumerate(lines_) if l.startswith('listener 10 s teardown #')]
+    graded_ = sum(int(re.match(r'listener 10 s #\d+: (\d+) passes', lines_[i]).group(1)) for i in banks_at)
+    w_ = mg.window(run_, 'listener') if whole_ == '' else {}
+    check(len(down_at) == 1 and down_at[0] > last and w_.get('passes') == graded_ and
+          ' 0 passes, ' not in lines_[down_at[0]],
+          f'{run_}: its teardown\'s bank after the last graded, with passes, none of them pooled: {w_.get("passes")} '
+          f'passes of {graded_} graded')
     for why, kept, reason in (('without its end line', [l for i, l in enumerate(lines_) if i not in ends_at],
                                '0 end lines'),
                               ('without its last bank', [l for i, l in enumerate(lines_) if i != last],
@@ -1107,7 +1232,16 @@ for run_ in sys.argv[1:]:
                               ('a record relabelled', [l.replace(' slow pass ', ' kept pass ', 1) if i == slow_at else l
                                                        for i, l in enumerate(lines_)], "a record's crc32"),
                               ('cut away before its end line', lines_[:ends_at[0]] if ends_at else [],
-                               '0 end lines')):
+                               '0 end lines'),
+                              ('without its teardown\'s bank', [l for i, l in enumerate(lines_) if i not in down_at],
+                               '0 teardown banks'),
+                              ('its teardown\'s bank relabelled graded, signed again',
+                               resign('\n'.join(lines_).replace('listener 10 s teardown #',
+                                                                'listener 10 s #')).split('\n'), '0 teardown banks'),
+                              ('its last graded bank relabelled the teardown\'s, signed again',
+                               resign('\n'.join(l.replace('listener 10 s #', 'listener 10 s teardown #') if i == last
+                                                 else l for i, l in enumerate(lines_))).split('\n'),
+                               '2 teardown banks')):
         got = refusal('\n'.join(kept) + '\n')
         check(reason in got, f'{run_} {why}: refused, {got}')
 
