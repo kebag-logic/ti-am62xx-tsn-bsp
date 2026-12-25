@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Thu, 24 Dec 2026 11:25:24 +0100
+Subject: [PATCH] usb: gadget: f_rndis: submit_cpu attribute
+
+The CPU whose u_ether thread queues the paced bulk requests, or -1, the
+default, to queue each where it is filled, as f_ncm's. Writable before
+linking the function, like bulk_mbps. The thread stops when the instance
+is freed; a net device borrowed from a legacy gadget is left alone.
+
+The table's first column widens by one for the attribute's name.
+---
+ .../ABI/testing/configfs-usb-gadget-rndis     |  8 +++--
+ drivers/usb/gadget/function/f_rndis.c         | 36 +++++++++++++++++--
+ drivers/usb/gadget/function/u_rndis.h         |  2 ++
+ 3 files changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/Documentation/ABI/testing/configfs-usb-gadget-rndis b/Documentation/ABI/testing/configfs-usb-gadget-rndis
+index d87c2640e..d2e0e28db 100644
+--- a/Documentation/ABI/testing/configfs-usb-gadget-rndis
++++ b/Documentation/ABI/testing/configfs-usb-gadget-rndis
+@@ -4,7 +4,7 @@ KernelVersion:	3.11
+ Description:
+ 		The attributes:
+ 
+-		=========	=============================================
++		==========	=============================================
+ 		ifname		network device interface name associated with
+ 				this function instance
+ 		qmult		queue length multiplier for high and
+@@ -20,4 +20,8 @@ Description:
+ 				1..50 decimal Mbit/s, default 50. Writable
+ 				before linking the function. One request is
+ 				in flight each way.
+-		=========	=============================================
++		submit_cpu	CPU whose kernel thread (u_ether/<cpu>,
++				SCHED_FIFO 1) queues the paced bulk requests,
++				or -1 to queue each where it is filled, the
++				default. Writable before linking the function.
++		==========	=============================================
+diff --git a/drivers/usb/gadget/function/f_rndis.c b/drivers/usb/gadget/function/f_rndis.c
+index 59b62779a..4e2d76775 100644
+--- a/drivers/usb/gadget/function/f_rndis.c
++++ b/drivers/usb/gadget/function/f_rndis.c
+@@ -882,6 +882,34 @@ static ssize_t rndis_opts_bulk_mbps_store(struct config_item *item,
+ }
+ CONFIGFS_ATTR(rndis_opts_, bulk_mbps);
+ 
++static ssize_t rndis_opts_submit_cpu_show(struct config_item *item, char *page)
++{
++	struct f_rndis_opts *opts = to_f_rndis_opts(item);
++
++	guard(mutex)(&opts->lock);
++	return sysfs_emit(page, "%d\n", opts->submit_cpu);
++}
++
++static ssize_t rndis_opts_submit_cpu_store(struct config_item *item,
++					   const char *page, size_t len)
++{
++	struct f_rndis_opts *opts = to_f_rndis_opts(item);
++	int cpu;
++	int ret = kstrtoint(page, 10, &cpu);
++
++	if (ret)
++		return ret;
++	guard(mutex)(&opts->lock);
++	if (opts->refcnt)
++		return -EBUSY;
++	ret = gether_set_submit_cpu(opts->net, cpu);
++	if (ret)
++		return ret;
++	opts->submit_cpu = cpu;
++	return len;
++}
++CONFIGFS_ATTR(rndis_opts_, submit_cpu);
++
+ static struct configfs_attribute *rndis_attrs[] = {
+ 	&rndis_opts_attr_dev_addr,
+ 	&rndis_opts_attr_host_addr,
+@@ -891,6 +919,7 @@ static struct configfs_attribute *rndis_attrs[] = {
+ 	&rndis_opts_attr_subclass,
+ 	&rndis_opts_attr_protocol,
+ 	&rndis_opts_attr_bulk_mbps,
++	&rndis_opts_attr_submit_cpu,
+ 	NULL,
+ };
+ 
+@@ -906,10 +935,12 @@ static void rndis_free_inst(struct usb_function_instance *f)
+ 
+ 	opts = container_of(f, struct f_rndis_opts, func_inst);
+ 	if (!opts->borrowed_net) {
+-		if (device_is_registered(&opts->net->dev))
++		if (device_is_registered(&opts->net->dev)) {
+ 			gether_cleanup(netdev_priv(opts->net));
+-		else
++		} else {
++			gether_set_submit_cpu(opts->net, -1);
+ 			free_netdev(opts->net);
++		}
+ 	}
+ 
+ 	kfree(opts->rndis_interf_group);	/* single VLA chunk */
+@@ -942,6 +973,7 @@ static struct usb_function_instance *rndis_alloc_inst(void)
+ 	opts->subclass = rndis_iad_descriptor.bFunctionSubClass;
+ 	opts->protocol = rndis_iad_descriptor.bFunctionProtocol;
+ 	opts->bulk_mbps = RNDIS_MAX_BULK_MBPS;
++	opts->submit_cpu = -1;
+ 
+ 	descs[0] = &opts->rndis_os_desc;
+ 	names[0] = "rndis";
+diff --git a/drivers/usb/gadget/function/u_rndis.h b/drivers/usb/gadget/function/u_rndis.h
+index dfdae7c2c..85f509fd2 100644
+--- a/drivers/usb/gadget/function/u_rndis.h
++++ b/drivers/usb/gadget/function/u_rndis.h
+@@ -37,6 +37,7 @@
+  *        and create symlink/remove symlink operations.
+  * @refcnt: Reference counter for the function instance.
+  * @bulk_mbps: Per-direction bulk payload budget in decimal Mbit/s.
++ * @submit_cpu: CPU whose thread queues the bulk requests, or -1.
+  */
+ struct f_rndis_opts {
+ 	struct usb_function_instance	func_inst;
+@@ -57,6 +58,7 @@ struct f_rndis_opts {
+ 	int				refcnt;
+ 
+ 	u32				bulk_mbps;
++	int				submit_cpu;
+ };
+ 
+ void rndis_borrow_net(struct usb_function_instance *f, struct net_device *net);
+-- 
+2.56.1
+

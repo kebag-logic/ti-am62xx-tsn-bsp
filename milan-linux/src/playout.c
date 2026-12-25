@@ -13,7 +13,23 @@
 #include <string.h>
 #include <time.h>
 
+#include "loop_prof.h"
 #include "servo.h"
+
+// milan-mediad -Z with AVB_LOOP_STATS=1 (loop_prof.h prof_copy): playout_stats.c compiles this file again with
+// PLAYOUT_STATS, as a unit of its own, for the writer thread that times its copy out of the ring, playout_main_stats.
+// This unit's thread then has none of that code, and is built as it is without it. Weak: a test that links this file
+// alone has neither that thread nor loop_prof.c's counts.
+#ifndef PLAYOUT_STATS
+#define PLAYOUT_STATS 0
+#endif
+#if PLAYOUT_STATS
+void *playout_main_stats(void *arg);
+static _Thread_local struct prof_copy *copy_st; // the writer thread's counts, NULL for none
+#else
+void *playout_main_stats(void *arg) __attribute__((weak));
+struct prof_copy *prof_copy_of(const void *owner) __attribute__((weak));
+#endif
 
 #define FS 48000
 #define TICK_NS MEDIA_TICK_NS           // the writer wakes every 125 us, at PLAYOUT_TICK_PHASE_NS (playout.h)
@@ -27,6 +43,13 @@
 // have the playout placed afresh every tick
 #define BACKOFF_NS 100000000
 #define CHUNK 64u                       // frames written to the PCM at once
+// take()'s chunk, one per writer thread: milan-mediad runs a second playout for the jack. Defined once, by this unit,
+// for its writer thread and the stats unit's (PLAYOUT_STATS), so that each thread carries one
+#if PLAYOUT_STATS
+extern _Thread_local int32_t playout_take_buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+#else
+_Thread_local int32_t playout_take_buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+#endif
 
 static void live_update(struct playout *p, const struct milan_media_playout *r)
 {
@@ -414,10 +437,17 @@ static void take_frame(const struct playout *p, int32_t *out, int64_t frame)
 static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_t to, struct milan_media_playout *rep)
 {
 	const unsigned ch = p->cfg.channels;
-	// one per writer thread: milan-mediad runs a second playout for the jack
-	static _Thread_local int32_t buf[CHUNK * PLAYOUT_MAX_CHANNELS];
+	int32_t *const buf = playout_take_buf;
 	bool ok = true;
+#if PLAYOUT_STATS
+	// the copy's ticks, each chunk's from its claim to its done
+	const int64_t first = from;
+	uint64_t spent = 0;
+#endif
 	while (from < to) {
+#if PLAYOUT_STATS
+		const uint64_t t0 = prof_ticks();
+#endif
 		unsigned missing[MILAN_MEDIA_MAX_AAF] = {0};
 		unsigned n = 0;
 		unsigned chunk = to - from < (int64_t)CHUNK ? (unsigned)(to - from) : CHUNK;
@@ -442,6 +472,9 @@ static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_
 			n++;
 		}
 		atomic_store_explicit(&p->done, from + (int64_t)n, memory_order_release);
+#if PLAYOUT_STATS
+		spent += prof_ticks() - t0;
+#endif
 		if (p->diag_tags) {
 			for (unsigned path = 0; path < MILAN_MEDIA_MAX_AAF; ++path)
 				media_diag_note(path, MEDIA_RX_RING_UNDER, missing[path]);
@@ -459,6 +492,11 @@ static bool take(struct playout *p, struct audio_sink *snk, int64_t from, int64_
 			}
 		}
 	}
+#if PLAYOUT_STATS
+	if (copy_st != NULL && to > first) {
+		prof_copy_note(copy_st, spent, (uint64_t)(to - first));
+	}
+#endif
 	return ok;
 }
 
@@ -776,6 +814,14 @@ static void *playout_main(void *arg)
 	return NULL;
 }
 
+#if PLAYOUT_STATS
+void *playout_main_stats(void *arg)
+{
+	copy_st = prof_copy_of(arg);
+	return playout_main(arg);
+}
+#endif
+
 int playout_start(struct playout *p, const struct playout_cfg *cfg)
 {
 	memset(p, 0, sizeof *p);
@@ -816,7 +862,15 @@ int playout_start(struct playout *p, const struct playout_cfg *cfg)
 		CPU_SET(cfg->cpu, &set);
 		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
 	}
-	int rc = pthread_create(&p->thread, &attr, playout_main, p);
+	void *(*thread)(void *) = playout_main;
+#if !PLAYOUT_STATS
+	// the copy's counts (AVB_LOOP_STATS=1): the copy of the thread that keeps them, if this binary has it. With
+	// PLAYOUT_STATS this unit's own keeps them
+	if (playout_main_stats != NULL && prof_copy_of != NULL && prof_copy_of(p) != NULL) {
+		thread = playout_main_stats;
+	}
+#endif
+	int rc = pthread_create(&p->thread, &attr, thread, p);
 	pthread_attr_destroy(&attr);
 	if (rc) {
 		playout_free(p);

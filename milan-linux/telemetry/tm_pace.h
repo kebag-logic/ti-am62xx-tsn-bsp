@@ -33,7 +33,8 @@ uint64_t tm_pace_allowed(const struct tm_pace *p, int64_t now_ns);
 void tm_pace_spend(struct tm_pace *p, int64_t now_ns, uint64_t units);
 // The earliest time at which units may be spent.
 int64_t tm_pace_ready_ns(const struct tm_pace *p, int64_t now_ns, uint64_t units);
-// The nanoseconds units take at the rate, rounded up.
+// The nanoseconds units take at the rate, rounded up; INT64_MAX when that
+// does not fit.
 int64_t tm_pace_ns(const struct tm_pace *p, uint64_t units);
 
 #endif // MILAN_TM_PACE_H

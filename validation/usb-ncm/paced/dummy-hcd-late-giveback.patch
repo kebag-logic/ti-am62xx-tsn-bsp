@@ -1,0 +1,47 @@
+diff --git a/drivers/usb/gadget/udc/dummy_hcd.c b/drivers/usb/gadget/udc/dummy_hcd.c
+index 0d30dd67b..4d09cc1ab 100644
+--- a/drivers/usb/gadget/udc/dummy_hcd.c
++++ b/drivers/usb/gadget/udc/dummy_hcd.c
+@@ -366,6 +366,28 @@ static void nuke(struct dummy *dum, struct dummy_ep *ep)
+ 	}
+ }
+ 
++/* Test only. With late_giveback, an endpoint disabled with requests queued
++ * gives them back 10 ms later, after usb_ep_disable() returned, as a
++ * controller that delays its End Transfer does. One device only.
++ */
++static bool late_giveback;
++module_param(late_giveback, bool, 0644);
++static struct dummy *late_dum;
++
++static void late_nuke(struct work_struct *work)
++{
++	struct dummy *dum = late_dum;
++	unsigned long flags;
++	int i;
++
++	spin_lock_irqsave(&dum->lock, flags);
++	for (i = 1; i < DUMMY_ENDPOINTS; i++)
++		if (!dum->ep[i].desc)
++			nuke(dum, &dum->ep[i]);
++	spin_unlock_irqrestore(&dum->lock, flags);
++}
++static DECLARE_DELAYED_WORK(late_work, late_nuke);
++
+ /* caller must hold lock */
+ static void stop_activity(struct dummy *dum)
+ {
+@@ -677,7 +699,12 @@ static int dummy_disable(struct usb_ep *_ep)
+ 	spin_lock_irqsave(&dum->lock, flags);
+ 	ep->desc = NULL;
+ 	ep->stream_en = 0;
+-	nuke(dum, ep);
++	if (late_giveback && !list_empty(&ep->queue)) {
++		late_dum = dum;
++		schedule_delayed_work(&late_work, msecs_to_jiffies(10));
++	} else {
++		nuke(dum, ep);
++	}
+ 	spin_unlock_irqrestore(&dum->lock, flags);
+ 
+ 	dev_dbg(udc_dev(dum), "disabled %s\n", _ep->name);

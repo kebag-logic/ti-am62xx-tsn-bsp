@@ -4,7 +4,9 @@
 
 `milan-telemetryd` serves the board's state as one Prometheus page, `GET /metrics`, on usb0 only. The USB host's Prometheus scrapes it; Grafana shows it there, never on the board.
 
-It is meant to run only with DIAG on. The board integration (design W3, `S98telemetry`) starts it then, and never otherwise. This directory holds the daemon alone.
+It runs only with DIAG on. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in the PocketBeagle 2 image, the only one that selects it.
+
+On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/etc/init.d/S98telemetry` and the nft table `/etc/avb/telemetry.nft`.
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
@@ -81,22 +83,96 @@ The whole process has its own budget: 2 % of CPU 0, the design's ceiling, with 5
 
 Over it, the loop pauses until it has earned 1 ms of CPU back. The pause's end is set when it starts: a wake-up cannot push it further.
 
+That arithmetic is in `tm_budget.c`, apart from the loop, so `test_units` checks it on a made-up clock, whatever the machine's speed.
+
 ```text
- in a pause:   accept  read  build  send        stopped
-               a silent client's 2 s            kept: closed on time
-               a draining answer                kept: the kernel sends it
-               unread request, answer, refusal  their deadlines move by the pause
-               new connections                  wait in the kernel's backlog; their 2 s start when taken
+ in a pause:   accept  read  build  send             stopped
+               a silent client's 2 s                 kept: closed on time
+               a request cut short                   kept: closed on time
+               a draining answer                     kept: the kernel sends it
+               a whole unread request, an answer     their deadlines move by the pause
+               or a refusal
+               new connections                       wait in the kernel's backlog; their 2 s start when taken
 ```
+
+During a pause, and at its end, the loop peeks at a reading client's queued bytes, bounded, together with what it read already.
+
+A request whole when the loop looks waits for the resume and is served, even after a late look: telemetry served late does no harm. A fragment is closed at its 2 s, or at the first look after them.
+
+Bytes after a whole request never undo it: the parse ends at the first request's end.
+
+Each turn looks at the budget first, then at every reading client, before any deadline or build. Outside a pause the look reads, so a whole request is taken however late the wake-up.
+
+That look is a reading client's only read in a turn. Bytes that come after it wait in the kernel for the next look, even when poll reports them.
+
+A look decides by the clock after its peek or read. In a pause, what it saw whole stays so until the resume reads it.
 
 `milan_exporter_cpu_pauses_total` and `milan_exporter_cpu_paused_seconds_total` show when the budget binds. Under a flood the backlog's wait adds to a client's time.
 
 At most four connections are taken per turn, all listeners together, and the first listener changes each turn. Out of memory or files, `accept` rests 100 ms, counted in `milan_exporter_accept_pauses_total`.
 
+## On the board
+
+`S98telemetry start` leaves at once unless `avb-diag enabled` is true and `AVB_TELEMETRY` is yes. Then it fails closed, one step after the other:
+
+```text
+ S98telemetry start
+   0. both programs installed; an earlier run's tasks stopped first
+   1. avb-cgroup.sh telemetry make   group "telemetry": CPU 0, cpu.weight 10, 8 MiB, 8 tasks
+   2. nft -f telemetry.nft           table "telemetry": the port dropped on all but usb0
+   3. /run/telemetry, root:telemetry 0750; the token copied in, 255 bytes at most, 0440
+   4. avb-cgroup.sh telemetry exec   in the group, on CPU 0, or not at all
+        chrt -o 0, start-stop-daemon -c telemetry -N 19, PID file /run/telemetry-supervise.pid
+        telemetry-supervise          restarts after 2, 4 ... 60 s
+          milan-telemetryd           oom_score_adj 1000, -n <restarts>
+   5. the supervisor seen in the group within 2 s
+```
+
+A failed step undoes the earlier ones and starts nothing. The exporter never writes to `/run/telemetry`, and root trusts no file the exporter's user can write.
+
+`S98telemetry stop` sends SIGTERM to every task of the group, and writes `cgroup.kill` after 2 s. Only then does it remove the table and the group.
+
+When a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
+
+**After a DIAG change.** DIAG is read at boot, by the exporter and by every source it reads. Reboot after turning it on or off.
+
+`S98telemetry stop` ends the exporter at once. A `start` with DIAG on but no reboot serves without the media and datapath blocks: the bridge makes them only when it starts.
+
+The settings live in `/etc/avb/avb.env`, overridden by `/data/etc/avb/local.env`:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `AVB_TELEMETRY` | `yes` | `no` keeps the exporter off with DIAG on |
+| `AVB_TELEMETRY_PORT` | `9101` | the port, in the socket and the nft table |
+| `AVB_TELEMETRY_IDENTITY` | `0` | `1` exports full IDs instead of tokens (`-I`) |
+| `TDM8_USB0_IP` | empty | when set, the exporter also listens on this IPv4 address of usb0 |
+| `/data/etc/avb/telemetry.token` | absent | when present, its content is a required bearer token |
+
+The group's limits are constants in `avb-cgroup.sh` (`TELEMETRY_*`). Raising one gives the exporter more room on CPU 0, where the logins and the best-effort NAPI threads run. Check it with `avb-cgroup.sh check`.
+
+A crash loop costs one start a minute. A run of 10 minutes or more is healthy and takes the wait back to 2 s.
+
+### Out of memory
+
+The group keeps `memory.oom.group` at 0. A group OOM then kills one task: the one the kernel scores highest when it chooses.
+
+That should be the exporter, which asks for `oom_score_adj` 1000; the supervisor then starts it again. If that write fails, the kernel scores by memory, where the exporter usually leads.
+
+This is a preference, not a promise. If the supervisor is picked, the exporter keeps serving, but nothing starts it again after it exits, until `S98telemetry restart` or a reboot.
+
+`memory.oom.group` 1 would kill every task of the group, the supervisor too, and nothing would start the exporter again. That is why the group keeps 0.
+
+To change it, edit `memory.oom.group` in `avb-cgroup.sh` and the score in `telemetry-supervise`. Then run C4 and C5 of `validation/pb2-tsn/test-telemetry.sh`.
+
+Those host cases kill the exporter with SIGKILL and read the scores; neither fills the group's memory. A real out-of-memory recovery is part of the board run.
+
 ## Files
 
 | File | What it holds |
 |---|---|
+| `init/S98telemetry` | the init script: switch, cgroup, nft table, supervisor |
+| `init/telemetry-supervise` | the restart loop and its backoff |
+| `init/telemetry.nft` | the nft table that keeps the port off eth0 |
 | `milan_telemetryd.c` | options, the token file, the privilege check |
 | `tm_server.c` | the poll loop, the table of 8 and its 4 spare slots, deadlines |
 | `tm_pace.c` | the pacers of the bytes and of the CPU, pure |
@@ -117,6 +193,16 @@ make -C milan-linux/telemetry check
 The check builds the daemon under the address and undefined-behaviour sanitizers. It writes fixture blocks and a fixture `/proc` tree, then runs the daemon on `lo`.
 
 A second build, `milan-telemetryd-short`, sends less than it is asked to (`tests/short_send.c`). It proves every answer arrives whole over a slow link.
+
+The same build can script what a drain's reads find, read by read. A race between two reads then goes the same way each run.
+
+One such test lands a client's last ACK and FIN between the drain's two reads: a clean close must not count as `gone`.
+
+It can also give each socket a small send buffer (`TM_SHORT_SNDBUF`). An answer then stays in the middle of its sending while its client reads nothing.
+
+The tests wait on the daemon's own sockets, as the kernel holds them: one `sock_diag` lookup per connection, by its four numbers, whatever else the host holds.
+
+A setup that queues requests for one turn has one deadline, from its first connection. A host stall past it fails the test with `HARNESS TIMEOUT`: the daemon is not judged, and nothing is tried again.
 
 `tests/test_listen_netns.py` runs the board's listening path between two network namespaces. Where none can be made, the check says it skipped it.
 

@@ -35,8 +35,10 @@ python3 tools/test_version.py
 python3 tools/test_provision.py
 python3 tools/test_runtime_cleanup.py
 python3 tools/test_kernel_fetch.py
+python3 tools/test_qemu_smoke.py
 python3 tools/test_install_kernel_modules.py
 python3 validation/pb2-tsn/test-board-findings.py
+python3 validation/pb2-tsn/test-margin-gate.py
 python3 tools/test_boot_tree.py
 python3 tools/test_sk_rootfs_check.py
 python3 tools/test_makefile.py
@@ -76,6 +78,7 @@ python3 validation/pb2-tsn/test-mdio-manual-timing.py "$PATCHED_KERNEL" "$CI_OUT
 sh validation/pb2-tsn/test-bridge-identify.sh
 python3 validation/pb2-tsn/test-management.py
 python3 validation/pb2-tsn/test-prio-bpf.py
+python3 validation/pb2-tsn/test-nft-kernel.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/nft-kernel"
 python3 tools/test_flexptp.py "$FLEXPTP_TREE" "$CI_OUTPUT_DIR/flexptp"
 sh validation/usb-ncm/selftest.sh "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/usb-ncm"
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$PATCHED_KERNEL/drivers/usb/gadget/function" \
