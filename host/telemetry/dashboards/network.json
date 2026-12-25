@@ -339,8 +339,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Class A idle slope",
-      "description": "The idle slope SRP set for class A (priority 7, the only shaped queue): the most it may send. No limit: a setting SRP makes, not a reading.",
+      "title": "Class A reserved, each output",
+      "description": "What SRP holds of the link for each stream output, Ethernet overhead included, and their sum, the idle slope of class A (priority 7, the only shaped queue): the most it may send. An output at 0 with its declaration up got no bandwidth: its Talker is declared Failed. No limit: SRP's own admission, not a reading of what was sent.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -376,6 +376,15 @@
           },
           "expr": "milan_class_a_idle_slope_bits_per_second{board=~\"$board\"}",
           "legendFormat": "{{board}} idle slope"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_stream_output_reserved_bits_per_second{board=~\"$board\"}",
+          "legendFormat": "{{board}} output {{index}}"
         }
       ]
     },
