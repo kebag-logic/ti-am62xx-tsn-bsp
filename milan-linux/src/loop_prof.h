@@ -294,7 +294,8 @@ size_t prof_summary(const struct loop_prof *p, const char *loop, const struct pr
 // The loop thread never waits and never clears: if the spare is not back when a request comes, it keeps counting into
 // its bank and counts the handoff missed there; it hands that bank over after the first pass that finds the spare
 // back. That bank spans more than its window, which is then invalid. Requests the loop thread did not see (no pass
-// between them: it was idle) close one bank, numbered by the last, which counts them.
+// between them: it was idle) close one bank, numbered by the last, which counts them. Once the loop thread has
+// stopped, housekeeping closes its bank itself, the last (prof_bank_final): no pass comes after it.
 #define PROF_STATS_RING 2048u   // with stats: the slow passes the loop's ring holds, instead of the record's PROF_RING
 #define PROF_KEPT_RING 1024u    // with stats: the records of keep_key the second ring holds
 #define PROF_IN 8u              // with stats: the inputs keep_key is counted by (the listener's AAF inputs)
@@ -422,6 +423,10 @@ void prof_account_stats(struct loop_prof *p, struct prof_stats *st, uint64_t t_e
 // is (yet). Take before requesting: a request while the last bank is still out is a missed handoff.
 uint64_t prof_bank_request(struct prof_stats *st);
 bool prof_bank_take(struct prof_stats *st, struct prof_bank *out);
+// Housekeeping, once the loop thread has stopped (joined) and every bank it handed over is taken: the loop's own
+// bank, its passes since the last, numbered as the request it closes (the last one, if the loop never saw it, or one
+// more), copied into out and cleared. Nothing comes after it: the run's last bank.
+void prof_bank_final(const struct loop_prof *p, struct prof_stats *st, struct prof_bank *out);
 // The line of a bank in PROF_FILE ("<loop> 10 s #N: ..."): its number, its passes and those binned (the same), the
 // counts over the thresholds, the handoffs missed, the maxima, every bin that holds any and the table by count, the
 // sums in the counter's ticks at its rate; its records by kind and those dropped; with keep_key, that by input:

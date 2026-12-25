@@ -623,6 +623,23 @@ bool prof_bank_take(struct prof_stats *st, struct prof_bank *out)
 	return true;
 }
 
+void prof_bank_final(const struct loop_prof *p, struct prof_stats *st, struct prof_bank *out)
+{
+	// the request the loop did not see, or one more: the last bank closes it
+	uint64_t rq = atomic_load_explicit(&st->req, memory_order_relaxed);
+	if (rq == st->served && !st->pending) {
+		atomic_store_explicit(&st->req, ++rq, memory_order_relaxed);
+	}
+	struct prof_bank *b = &st->bank[st->cur];
+	b->requests += rq - st->served;
+	b->seq = rq;
+	b->pass_end = atomic_load_explicit(&p->passes, memory_order_relaxed);
+	st->served = rq;
+	st->pending = false;
+	*out = *b;
+	memset(b, 0, sizeof *b);
+}
+
 static double us_of(const struct loop_prof *p, uint64_t ticks)
 {
 	return (double)prof_ns(p, ticks) / 1000.0;
