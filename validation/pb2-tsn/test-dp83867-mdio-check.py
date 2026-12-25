@@ -76,6 +76,11 @@ read again, checked against that PHYSTS. Checks:
   found it, by the line read before any MDIO access: asserted (flagged), deasserted (unflagged), or not read or
   failed (unsampled), checked at every poll (M40). A failed line read is no level: that poll is full, in the run.
   The driver without 0057 fails M39 and M40, as do X28 to X30, X38 to X41 and X53 to X60.
+- 0058: the pin with a forced link too. Polls are skipped as with autonegotiation, a loss is read within a tick
+  and without 0050's wait, and each full poll checks the MAC's mode while the link stays up (M41). At phylib's
+  PHY_UP (ethtool -s) the line is read before the set-up: a loss it signalled is flagged at the set-up's poll, one
+  the set-up causes is unsampled, as is one whose line read failed (M42). The driver without 0058 fails M41 and
+  M42, as do X31, X32, X42 to X48 and X64 to X66.
 
 Fixtures are retained in WORKDIR.
 """
@@ -95,9 +100,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056 and 0057 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057 and 0058 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -141,8 +146,11 @@ partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
-drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
-assert 'dp83867_int_poll_setup' in drv and 'dp83867_int_poll_setup' not in drv_0056, 'the tree has no 0057'
+drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
+assert GATE_AUTONEG not in body(drv, 'static bool dp83867_int_poll_gated(') and \
+    GATE_AUTONEG in body(drv_0057, 'static bool dp83867_int_poll_gated('), 'the tree has no 0058'
+assert 'dp83867_int_poll_setup' in drv_0057 and 'dp83867_int_poll_setup' not in drv_0056, 'the tree has no 0057'
 assert 'dp83867_link_up_mode' in drv_0056 and 'dp83867_link_up_mode' not in drv_0055, 'the tree has no 0056'
 assert 'dp83867_int_poll_read_status' in drv_0055 and 'dp83867_int_poll_read_status' not in drv_0053
 assert 'dp83867_mdio_wedge' in drv_0053 and 'dp83867_mdio_wedge' not in drv_0052, 'the tree has no 0053'
@@ -249,6 +257,7 @@ own_heads = ('static bool dp83867_int_output_polled(', 'static int dp83867_int_o
              'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(',
              'static bool dp83867_physts_linked(', 'static int dp83867_physts_agree(',
              'static int dp83867_link_up_mode(',
+             'static int dp83867_config_aneg(',
              'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static bool dp83867_int_poll_gated(', 'static u64 dp83867_int_poll_state(',
              'static const char *dp83867_int_poll_release(', 'static int dp83867_int_poll_probe(',
@@ -290,6 +299,9 @@ def run(name, text, before):
         parts.append('#define HAVE_INT_POLL 1')
     if 'static void dp83867_int_poll_setup(' in text:
         parts.append('#define HAVE_INT_POLL_SETUP 1')
+    if 'static bool dp83867_int_poll_gated(' in text and \
+            GATE_AUTONEG not in body(text, 'static bool dp83867_int_poll_gated('):
+        parts.append('#define HAVE_INT_POLL_FORCED 1')
     if 'static int dp83867_int_poll_set(' in text:
         parts.append('#define HAVE_INT_POLL_SET 1')
     if 'int_link_down_unsampled' in text:
@@ -334,11 +346,18 @@ def run(name, text, before):
         else:
             logs[at].append(line)
     run.logs[name] = logs
+    run.texts[name] = text
     return runs, logs['']
 
 
 run.logs = {}
 run.probes = {}
+run.texts = {}
+
+
+def gates_forced(name):
+    """The driver of a run gates polls with autonegotiation off too (0058)."""
+    return GATE_AUTONEG not in body(run.texts[name], 'static bool dp83867_int_poll_gated(')
 
 
 OUTCOME = ('link', 'downs', 'ups', 'carrier', 'mac', 'mac_duplex', 'speed', 'duplex', 'state', 'polling', 'err')
@@ -923,8 +942,9 @@ def i1(pin):
     checked = sum(int(ps[-1][1]['i1_checked']) for (m, _), (_, ps) in pin.runs.items() if m == 'pin')
     bad = [sc for (m, sc), (_, ps) in pin.runs.items() if m == 'pin' and ps[-1][1]['i1_bad'] != '0']
     assert checked > 3000 and not bad, (checked, bad)
-    # RS-G1: a poll reads nothing over MDIO exactly when, as it begins, the pin is armed, autonegotiation on, the
-    # state running with the link up, the line deasserted and the next full poll not due
+    # RS-G1: a poll reads nothing over MDIO exactly when, as it begins, the pin is armed (with 0055 to 0057 also
+    # autonegotiation on; with 0058 on or off), the state running with the link up, the line deasserted and the
+    # next full poll not due
     skips = [sc for (m, sc), (_, ps) in pin.runs.items() if m == 'pin' and ps[-1][1]['skip_bad'] != '0']
     assert not skips, skips
     late = [sc for (m, sc), (_, ps) in pin.runs.items() if m == 'pin' and (ps[-1][1]['unfired'] != '0' or (
@@ -1320,17 +1340,18 @@ def m19(pin):
 def m20(pin):
     """M20 phylib's interval (RS-G3)"""
     n = 0
+    forced = gates_forced(pin.run_name)
     for (m, scenario), (tag, polls) in pin.runs.items():
         for step, p in polls:
             if p['polling'] == '0':
                 continue
             n += 1
-            gated = (m == 'pin' and p['int_state'] == '1' and p['aneg'] == '1' and p['state'] == str(RUNNING)
-                     and p['link'] == '1' and int(p['run']) < 8)
+            gated = (m == 'pin' and p['int_state'] == '1' and (p['aneg'] == '1' or forced) and
+                     p['state'] == str(RUNNING) and p['link'] == '1' and int(p['run']) < 8)
             assert p['next_ms'] == ('250' if gated else '1000'), (m, scenario, step, p)
     assert [p['next_ms'] for _, p in pin.polls('M20 poll interval')][:2] == [250, 250]
-    return (f'M20 at all {n} polls of every mode, the next is 250 ms away only with the pin armed, autonegotiation '
-            'on, the link up and running, and fewer than 8 full polls running; otherwise a second')
+    return (f'M20 at all {n} polls of every mode, the next is 250 ms away only with the pin armed, the link up and '
+            'running, and fewer than 8 full polls running; autonegotiation on, or off with 0058; otherwise a second')
 
 
 @case
@@ -1596,8 +1617,10 @@ def m37(pin):
         polls = pin.polls(name, mode)
         held = [i for i, (_, p) in enumerate(polls) if p['up_held']][0]
         assert all(p['carrier'] == 0 for _, p in polls if p['t_ms'] < 20000), (mode, polls[held])
+        # up at the first poll after the link is back (its time depends on the poll grid: 0058's ticks with the pin)
         up = [p for _, p in polls if p['ups'] == 1][0]
-        assert (up['t_ms'], up['mac'], up['mac_duplex'], up['up_again'], up['up_held']) == (21000, 100, 1, 1, 1), up
+        assert up is [p for step, p in polls if step == 'back'][0], (mode, up)
+        assert (up['mac'], up['mac_duplex'], up['up_again'], up['up_held']) == (100, 1, 1, 1), up
         end = polls[-1][1]
         assert (end['carrier'], end['mac'], end['downs'], end['ups'], end['up_unres']) == (1, 100, 1, 1, 0), end
     return ('M37 a link up between the PHYSTS and BMCR reads of a poll (PHYSTS with no link: 10 half, or the mode '
@@ -1754,6 +1777,110 @@ def m40(pin):
             'the poll full, 8 at 250 ms then a second apart while it fails; never without the pin')
 
 
+@case
+def m41(pin):
+    """M41 a forced link with the pin: polls skipped, a loss read within a tick, the MAC's mode checked"""
+    skipped, lates = [], []
+    for speed, duplex in ((10, 'full'), (100, 'full'), (10, 'half'), (100, 'half')):
+        name = f'M41 forced {speed} {duplex}, a loss at 30.1 s, back at 40 s'
+        polls, nopin = pin.polls(name), pin.polls(name, 'no pin')
+        idle = [p for _, p in polls if p['t_ms'] < 30000]
+        assert idle[-1]['skipped'] > 100 and idle[-1]['safety'] <= 4 and idle[-1]['int_state'] == 1, idle[-1]
+        down, nodown = first(polls, 'downs', 1), first(nopin, 'downs', 1)
+        late = down['t_ms'] + down['wait'] - 30100
+        assert 0 < late <= 250 and late <= nodown['t_ms'] + nodown['wait'] - 30100, (late, nodown)
+        back = first(polls, 'ups', 1)
+        end = polls[-1][1]
+        assert back['t_ms'] - 40000 <= 1000 and (end['carrier'], end['mac'], end['mac_duplex'], end['flagged'],
+                                                 end['count_bad']) == (1, speed, duplex == 'full', 1, 0), end
+        skipped.append(idle[-1]['skipped'])
+        lates.append(late)
+    # an idle hour: 8 reads a safety poll with the pin (genphy's shortcut for a link kept up is for
+    # autonegotiation only: CTRL1000, STAT1000 and BMCR again too), 7 a poll without
+    hour = pin.polls('M41 forced 100 full, idle an hour')[-1][1]
+    nohour = pin.polls('M41 forced 100 full, idle an hour', 'no pin')[-1][1]
+    assert (hour['all_reads'], hour['safety'], hour['event'], hour['unconfirmed']) == (8 * 360, 360, 0, 0), hour
+    assert (nohour['all_reads'], nohour['n_reads'], nohour['r_bmcr'], nohour['r_ctrl1000'], nohour['r_stat1000']) == \
+        (7 * 3600, 7, 2, 1, 1), nohour
+    # the pin's event lost: the loss found at the next safety poll, unflagged
+    polls = pin.polls('M41 forced 100 full, the pin stuck deasserted, a loss at 30.3 s, back at 50 s')
+    down, end = first(polls, 'downs', 1), polls[-1][1]
+    assert 9000 < down['t_ms'] - 30300 <= 10250 and (down['flagged'], down['unflagged'], down['unsampled'],
+                                                     down['missed']) == (0, 1, 0, 1), down
+    assert (end['carrier'], end['mac'], end['count_bad']) == (1, 100, 0), end
+    unseen = down['t_ms'] - 30300
+    # a safety poll's PHYSTS not resolved, or one sample at another mode: the link kept, not confirmed, the
+    # next tick full and confirming
+    for name, reads in (('M41 forced 100 full, PHYSTS 0x6702 (not resolved) at a safety poll', 1),
+                        ('M41 forced 100 full, one PHYSTS sample at 100 half at a safety poll', 2),
+                        ('M41 forced 100 full, one PHYSTS sample at 10 full (0x2f02) at a safety poll', 2),
+                        ('M41 forced 100 full, PHYSTS 0x4f02 at a safety poll, read again 0x4702 (bit 11 clear)', 2)):
+        polls = pin.polls(name)
+        i = [k for k, (_, p) in enumerate(polls) if p['unconfirmed']][0]
+        hit, after, end = polls[i][1], polls[i + 1][1], polls[-1][1]
+        assert (hit['link'], hit['carrier'], hit['mac'], hit['mac_duplex'], hit['r_physts'], hit['next_ms']) == \
+            (1, 1, 100, 1, reads, 250), (name, hit)
+        assert after['t_ms'] - hit['t_ms'] == 250 and after['n_reads'] and after['unconfirmed'] == 1, (name, after)
+        assert (end['downs'], end['mismatch'], end['unconfirmed'], end['carrier']) == (0, 0, 1, 1), (name, end)
+    # the PHY at 100 half with its link kept: the pin's event, the mode check takes the link down (flagged:
+    # the pin signalled it), up at 100 half; without the pin the MAC stays at full
+    name = 'M41 forced 100 full, the PHY at 100 half from 30.1 s, the link kept'
+    polls, nopin = pin.polls(name), pin.polls(name, 'no pin')[-1][1]
+    down, back = first(polls, 'mismatch', 1), first(polls, 'ups', 1)
+    assert down['t_ms'] - 30100 <= 250 and (down['carrier'], down['downs'], down['flagged'], down['event']) == \
+        (0, 1, 1, 1), down
+    assert back['t_ms'] - down['t_ms'] <= 1000 and (back['mac'], back['mac_duplex']) == (100, 0), back
+    assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex'], nopin['downs']) == (1, 100, 1, 0), nopin
+    # ethtool -s 100 half, the link kept: the mode check at the set-up's poll takes the link down (unsampled: the
+    # line deasserted before the set-up), up at 100 half a second later; without the pin the MAC stays at full
+    name = 'M41 forced 100 full, ethtool -s 100 half at 30 s, the link kept'
+    polls, nopin = pin.polls(name), pin.polls(name, 'no pin')[-1][1]
+    at, back = [p for step, p in polls if step == 'ethtool -s'][0], first(polls, 'ups', 1)
+    assert (at['mismatch'], at['carrier'], at['downs'], at['flagged'], at['unsampled']) == (1, 0, 1, 0, 1), at
+    assert back['t_ms'] - at['t_ms'] == 1000 and (back['mac'], back['mac_duplex']) == (100, 0), back
+    assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex'], nopin['downs']) == (1, 100, 1, 0), nopin
+    return (f'M41 a forced 10 or 100 link, full or half, with the pin: {min(skipped)} polls or more skipped in 30 s, '
+            f'a loss read {max(lates)} ms after it at most (no 0050 wait with autonegotiation off), back within a '
+            'second at its mode, counted as flagged; an idle hour 8 reads a safety poll (2880, 25200 without the '
+            f'pin); a loss the pin missed found {unseen} ms later at a safety poll, unflagged; PHYSTS not resolved or '
+            'one sample at 100 half: the link kept, the next tick full; the PHY at 100 half, or ethtool -s 100 half, '
+            'with the link kept: down at once, up at 100 half within a second (the MAC kept at full without the pin)')
+
+
+SWITCHES = (
+    # name, flagged, unflagged, unsampled at the end
+    ('M42 forced 100 full to autonegotiation, a loss, a poll first', 1, 0, 0),
+    ('M42 forced 100 full to autonegotiation, a loss, the set-up first', 1, 0, 0),
+    ('M42 autonegotiation to forced 100 full, a loss, a poll first', 1, 0, 0),
+    ('M42 autonegotiation to forced 100 full, a loss, the set-up first', 1, 0, 0),
+    ('M42 forced 100 full to autonegotiation, no loss', 0, 0, 1),
+    ('M42 autonegotiation to forced 100 full, no loss', 0, 0, 1),
+    ('M42 forced 100 full to autonegotiation, a loss, the set-up first, its line read failing', 0, 0, 1),
+)
+
+
+@case
+def m42(pin):
+    """M42 ethtool -s switching autonegotiation, a loss before or none: each loss counted once, by the line"""
+    for name, flagged, unflagged, unsampled in SWITCHES:
+        polls = pin.polls(name)
+        at = [p for step, p in polls if step == 'ethtool -s'][0]
+        end = polls[-1][1]
+        last = [p for _, p in polls if p['t_ms'] >= 50000]
+        assert (end['flagged'], end['unflagged'], end['unsampled'], end['count_bad'], end['ups']) == \
+            (flagged, unflagged, unsampled, 0, 1), (name, end)
+        # the set-up's poll counts the loss when no poll came first
+        assert at['flagged'] + at['unsampled'] == 1 or 'a poll first' in name, (name, at)
+        assert (end['carrier'], end['mac'], end['mac_duplex'], end['int_state'], end['aneg']) == \
+            (1, 100, 1, 1, 'to autonegotiation' in name), (name, end)
+        assert last[-1]['skipped'] - last[0]['skipped'] > 30, (name, last[0], last[-1])
+    return ('M42 ethtool -s from a forced link to autonegotiation and back, with the pin: a loss the pin signalled '
+            'counted once as flagged, found at a poll before the set-up or at the set-up\'s own poll (the line read '
+            'before its writes; that read failing: unsampled); the set-up\'s own restart, with no loss, counted as '
+            'unsampled; the link back at '
+            '100 full, the pin armed, polls skipped again')
+
+
 def pin_checks(runs, run_name):
     """Each case of a driver with the pin: its line if it passes, or the AssertionError's text."""
     pin = Pin(runs, run_name)
@@ -1778,12 +1905,12 @@ if not all(ok for ok, _ in results.values()):
 # false link-ups), and no other case
 runs_0055, _ = run('without-0056', drv_0055, False)
 no_0056 = {label for label, (ok, _) in pin_checks(runs_0055, 'without-0056').items() if not ok}
-assert no_0056 - {'M39', 'M40'} == {'M37', 'I1'}, no_0056     # M39 and M40 are 0057's, on 0056
+assert no_0056 - {'M39', 'M40', 'M41', 'M42'} == {'M37', 'I1'}, no_0056     # M39, M40: 0057's; M41, M42: 0058's
 nopin = runs_0055[('no pin', 'M37 link up at 100 after the PHYSTS read of a poll, from no link')][1][-1][1]
 assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex']) == ('1', '10', '0'), nopin
 nopin = runs_0055[('no pin', STALE % 'back at 100')][1][-1][1]
 assert (nopin['carrier'], nopin['mac'], nopin['mac_duplex'], nopin['wire_speed']) == ('1', '1000', '1', '100'), nopin
-print('PASS dp83867: the driver without 0056 fails M37 and I1 only: without the pin the MAC keeps 10 half to 180 s, '
+print('PASS dp83867: the driver without 0056 fails M37 and I1 only, M39 to M42 (0057, 0058) left out: without the pin the MAC keeps 10 half to 180 s, '
       'or 1000 full on a link back at 100 whose dead-wire PHYSTS was 0xa802, and a missed BMSR read brings a link '
       'that is down up')
 
@@ -1792,19 +1919,37 @@ print('PASS dp83867: the driver without 0056 fails M37 and I1 only: without the 
 # but I1 through one M40 row: the loss planned at the release's MICR read back, a read that driver never makes
 runs_0056, _ = run('without-0057', drv_0056, False)
 no_0057 = {label for label, (ok, _) in pin_checks(runs_0056, 'without-0057').items() if not ok}
-assert no_0057 == {'M39', 'M40', 'I1'}, no_0057
-unfired_0056 = [sc for (m, sc), (_, ps) in runs_0056.items() if m == 'pin' and ps[-1][1]['unfired'] != '0']
+# M41, M42: 0058's rows; I1 through one M40 row only: the loss planned at the release's MICR read back, a read
+# that driver never makes
+assert no_0057 - {'M41', 'M42'} == {'M39', 'M40', 'I1'}, no_0057
+unfired_0056 = [sc for (m, sc), (_, ps) in runs_0056.items() if m == 'pin' and ps[-1][1]['unfired'] != '0'
+                and not sc.startswith(('M41', 'M42'))]
 assert unfired_0056 == ['M40 armed, int_poll 0 written, lost at the release\'s MICR read back, 1 written before the '
                         'next poll, back at 10 s'], unfired_0056
-assert not [sc for (m, sc), (_, ps) in runs_0056.items() if m == 'pin' and
+assert not [sc for (m, sc), (_, ps) in runs_0056.items() if m == 'pin' and not sc.startswith(('M41', 'M42')) and
             (ps[-1][1]['i1_bad'], ps[-1][1]['skip_bad']) != ('0', '0')]
 print('PASS dp83867: the driver without 0057 fails M39 and M40 only (and I1 at the M40 row whose loss is planned at '
-      'the release\'s read back, never made): int_poll 0 at run time leaves the pin armed, and no loss is counted by '
-      'how it was found')
+      'the release\'s read back, never made), M41 and M42 (0058) left out: int_poll 0 at run time leaves the pin '
+      'armed, and no loss is counted by how it was found')
+# the driver without 0058 fails M41 (a forced link read in full every second, its mode not checked) and M42 (a
+# loss found at a set-up's poll not counted by the line), and no other but I1 through one M41 row: the second
+# PHYSTS read planned for its mode check, which that driver never makes with autonegotiation off
+runs_0057, _ = run('without-0058', drv_0057, False)
+no_0058 = {label for label, (ok, _) in pin_checks(runs_0057, 'without-0058').items() if not ok}
+assert no_0058 == {'M41', 'M42', 'I1'}, no_0058
+late_0057 = [sc for (m, sc), (_, ps) in runs_0057.items() if m == 'pin' and sc[0] == 'M' and sc[1].isdigit() and
+             (ps[-1][1]['unfired'], ps[-1][1]['unread'], ps[-1][1]['pending']) != ('0', '0', '0')]
+assert late_0057 == ['M41 forced 100 full, PHYSTS 0x4f02 at a safety poll, read again 0x4702 (bit 11 clear)'], late_0057
+assert not [sc for (m, sc), (_, ps) in runs_0057.items() if m == 'pin' and
+            (ps[-1][1]['i1_bad'], ps[-1][1]['skip_bad']) != ('0', '0')]
+print('PASS dp83867: the driver without 0058 fails M41 and M42 only (and I1 at the M41 row whose second PHYSTS read '
+      'it never makes): a forced link is read in full every second, and a loss the pin signalled before an '
+      'ethtool -s set-up is counted as unsampled')
 
 
-# X1 to X25 (0055), X26, X27, X33 to X37, X49 to X52 and X61 to X63 (0056) and X28 to X30, X38 to X41
-# and X53 to X60 (0057): a driver without one of the rules fails the named cases
+# X1 to X25 (0055), X26, X27, X33 to X37, X49 to X52 and X61 to X63 (0056), X28 to X30, X38 to X41 and X53 to
+# X60 (0057) and X31, X32, X42 to X48 and X64 to X66 (0058): a driver without one of the rules fails the named
+# cases
 # (config_init's call of dp83867_int_poll_setup is checked against the harness's above: the harness stands for it)
 def failing(name, text):
     """The cases this driver fails: the harness, M1, or the labels of pin_checks."""
@@ -1818,6 +1963,10 @@ def failing(name, text):
     return failed
 
 
+# 0058's read of the line before a set-up at PHY_UP (dp83867_config_aneg)
+UP_SAMPLE = ('\tdp83867->int_up_asserted = dp83867->int_gpio && dp83867->int_armed &&\n'
+             '\t\t\t\t   phydev->state == PHY_UP && phydev->link &&\n'
+             '\t\t\t\t   gpiod_get_value_cansleep(dp83867->int_gpio) > 0;\n')
 MUTANTS = (
     # 0xffff, and a read error, have the speed code 11 too: X1 takes out all three tests, X2 the speed code's
     ('X1', 'a sample confirms without the validity test', ('M30',),
@@ -1833,7 +1982,7 @@ MUTANTS = (
      [('\tdp83867->int_next_full = jiffies;\n\tif (confirmed)\n\t\tdp83867->int_next_full += DP83867_INT_SAFETY_S * HZ;\n',
        '\tdp83867->int_next_full = jiffies + DP83867_INT_SAFETY_S * HZ;\n')]),
     ('X5', 'the mode check only when armed', ('M30',),
-     [('\tif (!ret && old_link && phydev->link &&\n', '\tif (!ret && dp83867->int_armed && old_link && phydev->link &&\n')]),
+     [('\tif (!ret && old_link && phydev->link) {\n', '\tif (!ret && dp83867->int_armed && old_link && phydev->link) {\n')]),
     ('X6', 'a mismatch on one sample', ('M36',),
      [('\t\t} else if (shown &&\n\t\t\t   dp83867_physts_again(phydev, speed, duplex)) {\n', '\t\t} else if (shown) {\n')]),
     ('X7', 'the MAC\'s mode record not kept across PHY_UP', ('M25',),
@@ -1848,8 +1997,8 @@ MUTANTS = (
     ('X11', 'no run limit', ('M35',),
      [('\t       dp83867->int_full_run < DP83867_INT_RUN_MAX ?\n', '\t       dp83867->int_full_run < ~0U ?\n')]),
     ('X12', 'the gate open with the link down', ('M5', 'M14'),
-     [('\t       phydev->state == PHY_RUNNING && phydev->link;\n',
-       '\t       (phydev->state == PHY_RUNNING || phydev->state == PHY_NOLINK);\n')]),
+     [('\treturn dp83867->int_armed && phydev->state == PHY_RUNNING &&\n\t       phydev->link;\n',
+       '\treturn dp83867->int_armed &&\n\t       (phydev->state == PHY_RUNNING || phydev->state == PHY_NOLINK);\n')]),
     ('X13', 'the status read before ISR', ('M7',),
      [('\tisr = phy_read(phydev, MII_DP83867_ISR);\n\tif (isr >= 0 && (isr & MII_DP83867_MICR_RESERVED))\n'
        '\t\tdp83867->int_isr_invalid++;\n', ''),
@@ -1929,6 +2078,51 @@ MUTANTS = (
      [('\t\telse\n\t\t\tdp83867->int_link_down_unsampled++;\n', '')]),
     ('X41', 'a flagged loss counted only with ISR read', ('M40',),
      [('\t\t\tdp83867->int_link_down_flagged++;\n', '\t\t\tdp83867->int_link_down_flagged += isr != 0xffff;\n')]),
+    ('X31', 'the gate with autonegotiation on only', ('M41',),
+     [('\t       phydev->link;\n', '\t       phydev->link && phydev->autoneg == AUTONEG_ENABLE;\n')]),
+    ('X32', 'the mode check with autonegotiation on only', ('M41',),
+     [('\tif (!ret && old_link && phydev->link) {\n',
+       '\tif (!ret && old_link && phydev->link && phydev->autoneg == AUTONEG_ENABLE) {\n')]),
+    # forced-only defects (each passed round 1's cases): a loss at a safety poll counted, PHYSTS's resolved bit
+    # read, the duplex compared, a second sample needed, the check made at PHY_UP
+    ('X42', 'a forced link\'s loss at a safety poll not counted as unflagged', ('M41',),
+     [('\t\telse if (found == DP83867_INT_POLL_SAFETY)\n',
+       '\t\telse if (found == DP83867_INT_POLL_SAFETY && phydev->autoneg == AUTONEG_ENABLE)\n')]),
+    ('X43', 'a forced link\'s PHYSTS taken as resolved', ('M41',),
+     [('\t\tshown = dp83867_physts_up(dp83867->physts, &speed, &duplex);\n',
+       '\t\tshown = dp83867_physts_up(dp83867->physts | (phydev->autoneg == AUTONEG_DISABLE ?\n'
+       '\t\t\t\t\t DP83867_PHYSTS_RESOLVED : 0), &speed, &duplex);\n')]),
+    ('X44', 'a forced link\'s duplex not compared', ('M41',),
+     [('\t\tif (shown && speed == up_speed && duplex == up_duplex) {\n',
+       '\t\tif (shown && speed == up_speed &&\n'
+       '\t\t    (duplex == up_duplex || phydev->autoneg == AUTONEG_DISABLE)) {\n')]),
+    ('X45', 'a forced link taken down on one sample', ('M41',),
+     [('\t\t} else if (shown &&\n\t\t\t   dp83867_physts_again(phydev, speed, duplex)) {\n',
+       '\t\t} else if (shown && (phydev->autoneg == AUTONEG_DISABLE ||\n'
+       '\t\t\t   dp83867_physts_again(phydev, speed, duplex))) {\n')]),
+    ('X46', 'a forced link\'s mode not checked at PHY_UP', ('M41',),
+     [('\tif (!ret && old_link && phydev->link) {\n',
+       '\tif (!ret && old_link && phydev->link &&\n'
+       '\t    !(phydev->autoneg == AUTONEG_DISABLE && phydev->state == PHY_UP)) {\n')]),
+    # the line before a set-up at PHY_UP: not used, or read after the set-up's writes
+    ('X47', 'a loss at a set-up\'s poll not counted by the line read before it', ('M42',),
+     [('\tif (found == DP83867_INT_POLL_FULL && dp83867->int_up_asserted)\n'
+       '\t\tfound = DP83867_INT_POLL_EVENT;\n', '')]),
+    ('X48', 'the line read after the set-up\'s writes', ('M42',),
+     [(UP_SAMPLE, ''),
+      ('\treturn genphy_config_aneg(phydev);\n', '\tret = genphy_config_aneg(phydev);\n' + UP_SAMPLE + '\treturn ret;\n')]),
+    # round 3: a forced mode compared without its speed; bit 11 taken as set at a forced re-read; a failed line
+    # read before a set-up taken as asserted
+    ('X64', 'a forced mode compared without its speed', ('M41',),
+     [('\t\tif (shown && speed == up_speed && duplex == up_duplex) {\n',
+       '\t\tif (shown && (speed == up_speed || phydev->autoneg == AUTONEG_DISABLE) &&\n'
+       '\t\t    duplex == up_duplex) {\n')]),
+    ('X65', 'bit 11 taken as set at a forced re-read', ('M41',),
+     [('\treturn dp83867_physts_up(phy_read(phydev, MII_DP83867_PHYSTS),\n',
+       '\treturn dp83867_physts_up(phy_read(phydev, MII_DP83867_PHYSTS) |\n'
+       '\t\t\t\t (phydev->autoneg == AUTONEG_DISABLE ? DP83867_PHYSTS_RESOLVED : 0),\n')]),
+    ('X66', 'a failed line read before a set-up taken as asserted', ('M42',),
+     [(UP_SAMPLE, UP_SAMPLE.replace(' > 0;', ';'))]),
     # 0057 round 3: an unflagged loss at the poll after a write (Astra's three), the switch's value read apart from
     # its count, a failed line read taken for a level or kept out of the run
     ('X53', 'an unflagged loss not counted at a full poll', ('M40',),
@@ -1981,15 +2175,18 @@ MUTANTS = (
        '\tunsigned int holdoff;\n\n\tif (dp83867->int_gpio)\n\t\treturn;\n'
        '\tif (physts != 0xffff || id != 0xffff || phydev->link) {\n')]),
 )
-X_0056 = ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37', 'X49', 'X50', 'X51', 'X52', 'X61', 'X62', 'X63')
-X_0057 = ('X28', 'X29', 'X30', 'X38', 'X39', 'X40', 'X41', 'X53', 'X54', 'X55', 'X56', 'X57', 'X58', 'X59', 'X60')
+OWNER = {**{x: '0056' for x in ('X26', 'X27', 'X33', 'X34', 'X35', 'X36', 'X37', 'X49', 'X50', 'X51', 'X52',
+                                 'X61', 'X62', 'X63')},
+         **{x: '0057' for x in ('X28', 'X29', 'X30', 'X38', 'X39', 'X40', 'X41', 'X53', 'X54', 'X55', 'X56', 'X57',
+                                 'X58', 'X59', 'X60')},
+         **{x: '0058' for x in ('X31', 'X32', 'X42', 'X43', 'X44', 'X45', 'X46', 'X47', 'X48', 'X64', 'X65', 'X66')}}
 for x, what, named, edits in MUTANTS:
+    owner = OWNER.get(x, '0055')
     text = drv
     for old, new in edits:
         assert text.count(old) == 1, (x, old)
         text = text.replace(old, new)
     failed = failing(x, text)
-    assert set(named) <= failed, f'0055 with {x} ({what}) fails {sorted(failed)}, not {named}'
-    owner = '0056' if x in X_0056 else '0057' if x in X_0057 else '0055'
+    assert set(named) <= failed, f'{owner} with {x} ({what}) fails {sorted(failed)}, not {named}'
     print(f'PASS dp83867: {owner} with {x}, {what}, fails {", ".join(named)}'
           + (f' (and {", ".join(sorted(failed - set(named)))})' if failed - set(named) else ''))

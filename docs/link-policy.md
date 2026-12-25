@@ -500,7 +500,43 @@ The next safety poll, up to 10 s later, finds only what they left: a link still 
 
 A loss the pin missed is found by the next safety poll if the link is still down, or came back at another speed or duplex.
 
-A drop over by then, at the same mode, is not reported, as without the pin (0049).
+A drop over by then, at the same mode, leaves only BMSR's latch. With autonegotiation, 0049 reads BMSR again and keeps the link, as without the pin.
+
+With a forced link the latch takes the link down for one poll. A latch another reader took, or a misread, leaves no trace: that drop is not reported.
+
+### A forced link
+
+The pin is used with autonegotiation on or off. A forced 10 or 100 link (`ethtool -s eth0 speed 100 duplex full autoneg off`) skips polls and has its mode checked, as an autonegotiated one.
+
+PHYSTS shows the forced mode with bit 11 set: it is 1 when autonegotiation has completed or is disabled (datasheet table 8-16).
+
+phylib does not force 1000: asked for it, it negotiates with only that mode advertised. phylib still records that link as forced, so the driver treats it as one.
+
+On such a link 0048 to 0050 do not act, a safety poll makes 8 reads, and there is no 0050 wait.
+
+PHYSTS bit 11 then comes from a real negotiation.
+
+The check keeps the MAC at the PHY's mode, not at the partner's.
+
+A forced full-duplex end facing an autonegotiating partner, which falls back to half, shows nothing in PHYSTS or on the pin.
+
+A forced half-duplex end can match that fallback. Only both ends forced alike are sure to give a matched link.
+
+`ethtool -s` changing a forced link's duplex: if the PHY keeps its link, the mode check at that poll takes it down. It comes back a second later at the new duplex.
+
+That drop counts in `int_mode_mismatch` and as a loss (see [Reading the counters](#reading-the-counters)).
+
+Whether the PHY keeps its link at such a change is not measured; the host model assumes it does.
+
+Without the pin, the GPIO not taken at the probe, the MAC keeps the old duplex until the link next changes.
+
+With the pin switched off at run time the mode check still runs at each full poll.
+
+The same drop is then counted as unsampled, and the link comes back at the new duplex a second later.
+
+A forced link coming up is checked by 0056, as with autonegotiation.
+
+The host model has a forced link's losses, faults and mode changes (M41), and switches to and from autonegotiation (M42).
 
 ### What it changes
 
@@ -508,19 +544,30 @@ From the host model (`validation/pb2-tsn/test-dp83867-mdio-check.py`), not measu
 
 | | Without the pin | With the pin |
 |---|---|---|
-| MDIO reads in an idle hour | 14400 | 1800 |
+| MDIO reads in an idle hour, autonegotiated | 14400 | 1800 |
+| MDIO reads in an idle hour, forced | 25200 | 2880 |
 | A link loss reported after | up to 1 s, plus 0050's 250 ms wait | up to 250 ms, plus the wait; up to 1 s after 8 full polls running (Faults) |
 | A loss the pin did not signal, reported after | up to 1 s, plus the wait | up to 10.25 s, plus the wait |
 | A link back reported after | up to 1 s | up to 1 s |
 | A PHY that stops answering, the link up, found after | 1 s | up to 10.25 s (the safety poll) |
 
-The pin column holds with autonegotiation on. A forced mode, or the pin not armed, is polled as without the pin.
+The pin column holds with autonegotiation on or off. The pin not armed is polled as without the pin.
+
+With a forced mode, 0050's wait does not apply.
+
+A loss the pin signals is then reported at the next tick, about 250 ms, or up to 1 s after 8 full polls running.
 
 The board's figures are in [Results on the board](#results-on-the-board).
 
 With the link up and nothing changed, a safety poll makes 5 reads: ISR, PHYSTS, BMCR, BMSR and PHYIDR2.
 
+A forced link's makes 8: CTRL1000, STAT1000 and BMCR again too. genphy's shortcut for a link that stays up is for autonegotiation only.
+
 A poll that keeps the link up makes 9 reads at most: one more PHYSTS read for the mode check, and 0048 to 0050's second reads.
+
+A forced link's also makes 9 at most: 0048 to 0050 do not act on it.
+
+Switched off at run time, each poll also reads ISR: 5 reads a second autonegotiated, 8 forced. Off at boot, 4 and 7, as without 0055.
 
 The first poll after a write of `int_poll` also makes its set-up's reads (below).
 
@@ -618,9 +665,9 @@ With the pin in use, the driver holds the line, switched off at run time too. `g
 | `int_arm_failures` | arm tests that failed | still |
 | `int_isr_invalid` | ISR values read with a reserved bit set | still |
 | `int_mode_mismatch` | links taken down because PHYSTS showed another mode twice | still |
-| `int_link_down_flagged` | losses found with the line read asserted: at an event poll, or at the first poll after a write | still |
+| `int_link_down_flagged` | losses found with the line read asserted: at an event poll, at the first poll after a write, or read before an `ethtool -s` set-up. A mode check's drop after the pin's event counts too. The line asserts for any event, so a set-up's own drop counts here if the pin was already asserted | still |
 | `int_link_down_unflagged` | losses found with the line read deasserted: the pin had not signalled them by then | still |
-| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), the poll not gated, or the read failed | still |
+| `int_link_down_unsampled` | losses found with the line not read: the pin not armed (switched off, a failed arm), the poll not gated, or the read failed. Also at an `ethtool -s` set-up's poll with the line deasserted before it: a drop the set-up itself caused, an autonegotiation restart or a duplex change | still |
 
 Each loss a poll reports to phylib is in one of the three. A loss whose poll failed with an error, and a PHY without the pin, count in none.
 

@@ -101,6 +101,9 @@
 #         after a write sets the pin up as it is, 0 masked and released (INT_OE kept, never the power-down input),
 #         1 armed, the same value a retry; each loss counted once by the line read first (int_link_down_flagged,
 #         _unflagged, _unsampled); a failed line read is no level
+#   0058  the INT/PWDN pin with a forced link too: the gate, and the mode check while the link stays up, no
+#         longer need autonegotiation (a forced link was read in full every second); the line read before an
+#         ethtool -s set-up, a loss the pin signalled then counted as flagged
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
