@@ -290,12 +290,41 @@ static struct playout_commit *record_of(struct playout *p, unsigned row, int64_t
 	return &p->commits[(size_t)row * p->ring_frames + slot(p, g)];
 }
 
-// Frame g's cells stored: the outputs, then the frame (the take's acquire of
-// it orders its copy after both)
-static void commit(struct playout_commit *c, int64_t g, uint64_t mask)
+#if defined(__SANITIZE_THREAD__)
+void __tsan_release(void *addr);
+#endif
+
+// A run's cells and outputs stored, before any of its tags: one release fence,
+// so that a take that acquires one of the tags stored after it sees them all
+// (C11 7.17.4). ThreadSanitizer does not model the fence: there each tag of the
+// run is released as well, for its own slot alone
+static inline void publish_fence(struct playout *p, unsigned row, struct run e)
 {
-	c->mask = mask;
-	atomic_store_explicit(&c->tag, g, memory_order_release);
+	atomic_thread_fence(memory_order_release);
+#if defined(__SANITIZE_THREAD__)
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		__tsan_release(&record_of(p, row, g)->tag);
+	}
+#else
+	(void)p;
+	(void)row;
+	(void)e;
+#endif
+}
+
+// The run's frames [e.lo, e.hi) on `row`, after publish_fence: relaxed, as the
+// fence orders the run's cells and outputs before each. In stretches, up to the
+// ring's end and then from its start
+static inline void store_tags(struct playout *p, unsigned row, struct run e)
+{
+	int64_t g = e.lo;
+	while (g < e.hi) {
+		const int64_t ring_end = g + (int64_t)(p->ring_frames - slot(p, g));
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
+			atomic_store_explicit(&c->tag, g, memory_order_relaxed);
+		}
+	}
 }
 
 // playout_write_span's write, admitted by the gate in generation gen
@@ -310,9 +339,13 @@ static long span(struct playout *p, uint64_t gen, int64_t f, unsigned off, unsig
 	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
 	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
 	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
-	for (int64_t g = e.lo; g < e.hi; ++g) {
-		memcpy(&p->ring[slot(p, g) * ch + off], &samples[(size_t)(g - f) * stride], sizeof(int32_t) * n);
-		commit(record_of(p, PLAYOUT_ROW_UNTAGGED, g), g, mask);
+	if (e.lo < e.hi) {
+		for (int64_t g = e.lo; g < e.hi; ++g) {
+			memcpy(&p->ring[slot(p, g) * ch + off], &samples[(size_t)(g - f) * stride], sizeof(int32_t) * n);
+			record_of(p, PLAYOUT_ROW_UNTAGGED, g)->mask = mask;
+		}
+		publish_fence(p, PLAYOUT_ROW_UNTAGGED, e);
+		store_tags(p, PLAYOUT_ROW_UNTAGGED, e);
 	}
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 	// frames the writer claimed meanwhile count late, played or not (PTO401
@@ -378,8 +411,8 @@ void playout_map_prepare(struct playout_map *m, unsigned n, unsigned ch)
 // Frames [e.lo, e.hi) of 8 adjacent outputs from `out` on: what almost every
 // write is, with diagnostics off. The slots are taken in stretches, up to the
 // ring's end and then from its start, so that within one the cell and the
-// record only step on. Frame by frame the stores and their order are
-// store_routed's: the cells, then the commit
+// record only step on. The stores and their order are store_routed's: each
+// frame's cells and outputs, the fence, then the tags
 static void store_adjacent(struct playout *p, unsigned row, unsigned out, uint64_t mask, struct run e, const int32_t *in)
 {
 	const unsigned ch = p->cfg.channels;
@@ -391,12 +424,15 @@ static void store_adjacent(struct playout *p, unsigned row, unsigned out, uint64
 		struct playout_commit *c = record_of(p, row, g);
 		for (; g < end; ++g, ++c, cell += ch, in += 8) {
 			memcpy(cell, in, 8 * sizeof(*in));
-			commit(c, g, mask);
+			c->mask = mask;
 		}
 	}
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
 }
 
-// Frames [e.lo, e.hi) by any routes, with the diagnostics' tags
+// Frames [e.lo, e.hi) by any routes: each frame's cells and outputs, the
+// fence, the tags, then the diagnostics' tags (none before its frame's tag)
 static void store_routed(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_route *routes,
 			 unsigned n_routes, unsigned n, bool adjacent, uint64_t mask, struct run e, const int32_t *samples)
 {
@@ -413,12 +449,17 @@ static void store_routed(struct playout *p, unsigned row, unsigned path, int64_t
 				}
 			}
 		}
-		commit(record_of(p, row, g), g, mask);
-		if (p->diag_tags && path < MILAN_MEDIA_MAX_AAF && n_routes) {
-			atomic_store_explicit(&p->diag_tags[path * p->ring_frames + slot(p, g)], g, memory_order_release);
-			if (atomic_load_explicit(&p->diag_first[path], memory_order_relaxed) == INT64_MAX)
-				atomic_store_explicit(&p->diag_first[path], g, memory_order_release);
-		}
+		record_of(p, row, g)->mask = mask;
+	}
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
+		return;
+	}
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		atomic_store_explicit(&p->diag_tags[path * p->ring_frames + slot(p, g)], g, memory_order_release);
+		if (atomic_load_explicit(&p->diag_first[path], memory_order_relaxed) == INT64_MAX)
+			atomic_store_explicit(&p->diag_first[path], g, memory_order_release);
 	}
 }
 
@@ -434,10 +475,13 @@ static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsig
 	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
 	unsigned late = (unsigned)(e.lo - f), over = (unsigned)(f + (int64_t)frames - e.hi);
 
-	if (adjacent && p->diag_tags == NULL) {
-		store_adjacent(p, row, routes[0].out, mask, e, &samples[(size_t)(e.lo - f) * 8]);
-	} else {
-		store_routed(p, row, path, f, routes, n_routes, n, adjacent, mask, e, samples);
+	// an empty run stores nothing, and has no fence
+	if (e.lo < e.hi) {
+		if (adjacent && p->diag_tags == NULL) {
+			store_adjacent(p, row, routes[0].out, mask, e, &samples[(size_t)(e.lo - f) * 8]);
+		} else {
+			store_routed(p, row, path, f, routes, n_routes, n, adjacent, mask, e, samples);
+		}
 	}
 	committed(p, row, mask, e);
 	// PTO401 R4: the writer may have claimed frames while they were copied:
