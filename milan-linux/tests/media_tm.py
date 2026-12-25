@@ -114,6 +114,10 @@ def main() -> int:
     slots = int(keys["talker_frames_tx"])
     check("every slot sent has its slack", 0 <= slack["samples"] + slack["left_out"] - slots < REPORT_SLOTS < slots,
           f"{slack['samples']} and {slack['left_out']} left out, of {slots} PDUs of output 0")
+    # a stream has one PDU a slot; the recording may have lost some, the block none, up to the last slot of the run
+    streams = wire(sys.argv[4])
+    recorded = max((len(pdus) for pdus in streams.values()), default=0)
+    check("up to the last slot", 0 < recorded <= slack["samples"] + slack["left_out"], f"{recorded} PDUs of a stream recorded")
     check("no bucket missed", all(s["missed"] == 0 for s in end["stats"].values()),
           str({k: s["missed"] for k, s in end["stats"].items()}))
     check("every late slot counted", 0 <= end["late_sends"] - int(keys["talker_late"]) < REPORT_SLOTS and end["late_sends"] > 0,
@@ -135,7 +139,7 @@ def main() -> int:
           f"{level[0]} to {level[1]} frames, {level[2] / max(level[3], 1):.1f} on average")
     check("no loop here: no work, no error of a clock of its own", end["stats"]["work"]["samples"] == 0 and
           end["stats"]["clock"]["samples"] == 0 and end["loops"] == 0, "none")
-    check_faults(end, wire(sys.argv[4]))
+    check_faults(end, streams)
     lines = log.count("\ntalker: ")
     check("the first faults are in the log, 8 in 10 s at most", 0 < lines <= 16, f"{lines} lines")
     return 1 if failures else 0
