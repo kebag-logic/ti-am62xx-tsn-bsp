@@ -139,6 +139,12 @@ subprocess.run(['fdtput', '-t', 'u', str(skpoll), f'{mdio}/ethernet-phy@1', poll
 rc, err = gate(skpoll, '1')
 assert rc != 0 and 'for the cap only' in err, (rc, err)
 print(f'PASS SK tree with {poll} fails the build gate:', err)
+skreset = work / 'sk-with-reset-line.dtb'
+shutil.copyfile(sk, skreset)
+subprocess.run(['fdtput', '-t', 'u', str(skreset), f'{mdio}/ethernet-phy@1', 'reset-gpios', '1', '14', '1'], check=True)
+rc, err = gate(skreset, '1')
+assert rc != 0 and 'has reset-gpios, which is for the cap only' in err, (rc, err)
+print('PASS SK tree with the cap\'s reset line fails the build gate:', err)
 
 
 def body(text, head):

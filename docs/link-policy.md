@@ -6,7 +6,7 @@ The bridge neither sends nor honors PAUSE frames. EEE is disabled. Advertise the
 
 The device tree contains `eee-broken-100tx` and `eee-broken-1000t` on the PHY, a DP83867 or an RTL8211F ([two PHYs](network/two-phys.md)). The build checks these properties in the compiled device tree.
 
-`res/tdm8-pb2/check-ethcap-dtb.sh` rejects a missing property or an unknown PHY. `validation/pb2-tsn/test-linkpol-dt.py` includes negative fixtures.
+`res/tdm8-pb2/check-ethcap-dtb.sh` rejects a missing property, an unknown PHY or [another form of the tree](network/two-phys.md#what-the-build-checks). `validation/pb2-tsn/test-linkpol-dt.py` includes negative fixtures.
 
 On the ethcap boot, S05avb-link installs the strict TX layout, opens eth0 held, and programs RX rules while the PHY trains.
 

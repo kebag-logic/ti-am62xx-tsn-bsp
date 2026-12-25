@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Check the compiled blob that will ship, not the DTS or a decompilation log.
-# The PHY ID the tree names picks the PHY's rules: DP83867 or RTL8211F. Any
-# other ID is refused (docs/network/two-phys.md).
+# The trees are ours, so one form is accepted and every other is refused: one PHY
+# on one port, each property known. The PHY's ID picks the rules it adds, DP83867
+# or RTL8211F (docs/network/two-phys.md).
 set -eu
 # PHY-ADDR: the AVB PHY's MDIO address, 0 on the PocketBeagle 2 Ethernet Cap
 # (the default), 1 for RGMII2 on the SK-AM62B-P1 (build-tdm8-uac2-sk.sh).
@@ -11,13 +12,19 @@ addr=${2:-0}
 cpsw=/bus@f0000/ethernet@8000000
 mdio=$cpsw/mdio@f00
 phy=$mdio/ethernet-phy@$addr
+port=$cpsw/ethernet-ports/port@2	# RGMII2, the AVB port of both boards
 pinctrl=/bus@f0000/pinctrl@f4000
+gpio1=/bus@f0000/gpio@601000
 
 fail() { echo "ethcap DTB policy: $dtb: $*" >&2; exit 1; }
 # Boolean properties have zero length; successful lookup is the test.
 has() { fdtget "$dtb" "$1" "$2" >/dev/null 2>&1; }
 # the property as decimal cells, empty when it is missing
 cells() { fdtget -t u "$dtb" "$1" "$2" 2>/dev/null || :; }
+# the property's strings, separated by spaces, empty when it is missing
+strings() { fdtget -t s "$dtb" "$1" "$2" 2>/dev/null || :; }
+# The kernel uses a node without a status property.
+enabled() { ! has "$1" status || [ "$(strings "$1" status)" = okay ]; }
 
 pad_words() { # pad_words PAD OFFSET VALUE...: each value given for PAD
 	pad=$1
@@ -29,7 +36,7 @@ pad_words() { # pad_words PAD OFFSET VALUE...: each value given for PAD
 }
 
 group_pads() { # the pinctrl-single,pins words of a pin group, in hex
-	fdtget -t x "$dtb" "$1" pinctrl-single,pins 2>/dev/null
+	fdtget -t x "$dtb" "$1" pinctrl-single,pins 2>/dev/null || :
 }
 
 # The MDC pad (0x160) at slow drive (docs/link-policy.md, "The MDC pad's drive
@@ -39,6 +46,72 @@ check_mdc_pad() { # check_mdc_pad OFFSET VALUE...
 	mdc=$(pad_words 160 "$@")
 	[ "$mdc" = 90000 ] ||
 		fail "MDC pad 0x160 given as: $(echo ${mdc:-nothing}); expected 0x90000, once (slow drive)"
+}
+
+# The nodes the kernel uses must be the ones checked here: a sibling left enabled,
+# or a reg that differs from the node's name, gives it another PHY or port.
+check_only_child() { # check_only_child NAME@REG: enabled, and every other child of its parent disabled
+	parent=${1%/*}
+	reg=$(cells "$1" reg)
+	[ "$reg" = "${1##*@}" ] || fail "$1: reg is ${reg:-missing}, expected ${1##*@}"
+	enabled "$1" || fail "$1 is not enabled"
+	for child in $(fdtget -l "$dtb" "$parent"); do
+		[ "$parent/$child" = "$1" ] || [ "$(strings "$parent/$child" status)" = disabled ] ||
+			fail "$parent/$child is not disabled: only ${1##*/} is used"
+	done
+}
+
+# The kernel has several spellings for a reset line, a PHY mode or a fixed link. A
+# list of what our trees use refuses the others, also those not thought of here.
+check_known_props() { # check_known_props NODE PROPERTY...: NODE has no other property
+	node=$1
+	shift
+	for prop in $(fdtget -p "$dtb" "$node"); do
+		case " $* " in
+		*" $prop "*) ;;
+		*) fail "$node has $prop, which is not in the accepted form (docs/network/two-phys.md)" ;;
+		esac
+	done
+}
+
+# The kernel applies the group named "default" when the driver starts.
+check_default_pins() { # check_default_pins NODE
+	names=$(strings "$1" pinctrl-names)
+	[ "$names" = default ] || fail "$1: pinctrl-names is '${names:-missing}', expected 'default' alone"
+}
+
+check_cpsw_and_bus() {
+	enabled "$cpsw" || fail "$cpsw is not enabled"
+	enabled "$mdio" || fail "$mdio is not enabled"
+	check_default_pins "$cpsw"
+	check_default_pins "$mdio"
+	# no reset line here: the kernel would pulse it with the bus's own delays
+	check_known_props "$mdio" compatible reg '#address-cells' '#size-cells' clocks clock-names bus_freq \
+		status pinctrl-names pinctrl-0 phandle bootph-all
+}
+
+# The CPSW port has a fixed TX delay, so the driver gives the PHY rgmii-rxid for
+# rgmii-id: the chip adds the RX delay only. rgmii-rxid gives the same delays, but
+# the kernel warns that the tree is wrong.
+check_port() {
+	check_only_child "$port"
+	ph=$(cells "$phy" phandle)
+	[ -n "$ph" ] && [ "$(cells "$port" phy-handle)" = "$ph" ] || fail "$port does not name $phy (phy-handle)"
+	mode=$(strings "$port" phy-mode)
+	[ "$mode" = rgmii-id ] || fail "$port: phy-mode is ${mode:-missing}, expected rgmii-id"
+	[ -z "$(fdtget -l "$dtb" "$port")" ] || fail "$port has a child node: with a fixed link the PHY is not used"
+	check_known_props "$port" reg ti,mac-only label phys mac-address phy-mode phy-handle ti,syscon-efuse \
+		status phandle bootph-all
+}
+
+# The reset line by board: the Ethernet Cap has GPIO1_14, active low; the SK's tree
+# gives none. The wrong level would hold the PHY in reset for good. A tree without
+# the line is accepted: the PHY then keeps the state U-Boot left.
+check_cap_reset_line() {
+	has "$phy" reset-gpios || return 0
+	line=$(cells "$phy" reset-gpios)
+	enabled "$gpio1" && [ "$line" = "$(cells "$gpio1" phandle) 14 1" ] ||
+		fail "$phy: reset-gpios is '$line', expected <&main_gpio1 14 GPIO_ACTIVE_LOW>, enabled"
 }
 
 # With an interrupt phylib would stop polling the PHY.
@@ -62,6 +135,7 @@ check_dp83867_sk() {
 	! has "$phy" kebag-logic,int-poll-gpios ||
 		fail "$phy has kebag-logic,int-poll-gpios, which is for the cap only"
 	has "$phy" ti,int-pwdn-output || fail "$phy lacks ti,int-pwdn-output"
+	! has "$phy" reset-gpios || fail "$phy has reset-gpios, which is for the cap only"
 	check_polled
 	# SW5's PB edges need their consumer (tps65219-pwrbutton), which acks them
 	has /bus@f0000/i2c@20000000/pmic@30 ti,power-button ||
@@ -80,9 +154,9 @@ check_cap_mdio_pins() {
 # own. The driver reads that line before each poll (kebag-logic,int-poll-gpios).
 check_cap_int_pin() {
 	# the INT pin's line: <&main_gpio1 13 GPIO_ACTIVE_LOW>
-	gpio1=$(cells /bus@f0000/gpio@601000 phandle)
+	ph=$(cells "$gpio1" phandle)
 	int_poll=$(cells "$phy" kebag-logic,int-poll-gpios)
-	[ -n "$gpio1" ] && [ "$int_poll" = "$gpio1 13 1" ] ||
+	[ -n "$ph" ] && [ "$int_poll" = "$ph 13 1" ] ||
 		fail "$phy: kebag-logic,int-poll-gpios is '${int_poll:-missing}', expected <&main_gpio1 13 GPIO_ACTIVE_LOW>"
 	# an interrupt would stop the polling, and the driver would ignore the line
 	check_polled
@@ -104,17 +178,21 @@ check_cap_int_pin() {
 check_dp83867() {
 	if [ "$addr" = 1 ]; then
 		check_dp83867_sk
-		return
+	else
+		! has "$phy" ti,int-pwdn-output || fail "$phy has ti,int-pwdn-output, which is for the SK only"
+		check_cap_mdio_pins
+		check_cap_int_pin
+		check_cap_reset_line
 	fi
-	! has "$phy" ti,int-pwdn-output || fail "$phy has ti,int-pwdn-output, which is for the SK only"
-	check_cap_mdio_pins
-	check_cap_int_pin
+	check_phy_props ti,rx-internal-delay ti,fifo-depth ti,min-output-impedance ti,int-pwdn-output \
+		enet-phy-lane-swap kebag-logic,boot-training kebag-logic,int-poll-gpios
 }
 
-# RTL8211F, reset: mainline's device trees hold it low for 10 to 20 ms; most then
-# wait 100 ms ("Reset time is 20ms, 100ms for rtl8211f", rk3568-roc-pc.dts). A
-# board without a reset line has no delays to give.
+# RTL8211F, reset: 20 ms low, then 100 ms, as rk3568-roc-pc.dts in mainline. The
+# lower limit of 10 ms and the 100 ms are this BSP's choice, to be confirmed with
+# the vendor's data sheet. A board without a reset line has no delays to give.
 check_rtl8211f_reset() {
+	check_cap_reset_line
 	has "$phy" reset-gpios || return 0
 	assert=$(cells "$phy" reset-assert-us)
 	deassert=$(cells "$phy" reset-deassert-us)
@@ -124,48 +202,30 @@ check_rtl8211f_reset() {
 		fail "$phy: reset-deassert-us is ${deassert:-missing}, the RTL8211F needs at least 100000"
 }
 
-# The CPSW port has a fixed TX delay, so the driver gives the PHY rgmii-rxid for
-# rgmii-id: the chip adds the RX delay only. No other mode has both delays.
-check_rtl8211f_port_mode() {
-	ph=$(cells "$phy" phandle)
-	for port in $(fdtget -l "$dtb" "$cpsw/ethernet-ports" 2>/dev/null); do
-		port=$cpsw/ethernet-ports/$port
-		[ -n "$ph" ] && [ "$(cells "$port" phy-handle)" = "$ph" ] || continue
-		mode=$(fdtget -t s "$dtb" "$port" phy-mode 2>/dev/null) || mode=
-		[ "$mode" = rgmii-id ] || fail "$port: phy-mode is ${mode:-missing}, the RTL8211F needs rgmii-id"
-		return 0
-	done
-	fail "no port of $cpsw names $phy (phy-handle)"
-}
-
-# The MDIO node's own pin groups, whatever the board calls them. phandles are
-# looked up by walking the groups: fdtget cannot find a node by its phandle.
+# The MDIO node's one pin group, whatever the board calls it. It is looked up by
+# walking the groups: fdtget cannot find a node by its phandle.
 check_rtl8211f_mdc_pad() {
-	used=" $(cells "$mdio" pinctrl-0) "
-	words=
-	for group in $(fdtget -l "$dtb" "$pinctrl" 2>/dev/null); do
-		ph=$(cells "$pinctrl/$group" phandle)
-		case "$used" in
-		*" ${ph:-none} "*) words="$words $(group_pads "$pinctrl/$group")" ;;
-		esac
+	used=$(cells "$mdio" pinctrl-0)
+	for group in $(fdtget -l "$dtb" "$pinctrl"); do
+		[ -n "$used" ] && [ "$(cells "$pinctrl/$group" phandle)" = "$used" ] || continue
+		check_mdc_pad $(group_pads "$pinctrl/$group")
+		return
 	done
-	check_mdc_pad $words
+	fail "$mdio: pinctrl-0 is '${used:-missing}', expected one pin group of $pinctrl"
 }
 
+# Spread spectrum, ALDPS and the pair swap are not among the known properties:
+# docs/network/two-phys.md says why.
 check_rtl8211f() {
-	# Properties that would break the link policy or gPTP: spread spectrum
-	# moves the receive clock, and with it the timestamps; ALDPS can turn
-	# the chip's PLL and crystal off.
-	for prop in realtek,rxc-ssc-enable realtek,sysclk-ssc-enable realtek,clkout-ssc-enable realtek,aldps-enable; do
-		! has "$phy" "$prop" || fail "$phy has $prop, which must stay off"
-	done
-	# A board that needs the swap would never get it.
-	! has "$phy" enet-phy-lane-swap ||
-		fail "$phy has enet-phy-lane-swap: the RTL8211F driver ignores it, route the pairs straight"
 	check_polled
 	check_rtl8211f_reset
-	check_rtl8211f_port_mode
 	check_rtl8211f_mdc_pad
+	check_phy_props realtek,clkout-disable
+}
+
+check_phy_props() { # check_phy_props PROPERTY...: what this chip has beyond the common ones
+	check_known_props "$phy" compatible reg reset-gpios reset-assert-us reset-deassert-us \
+		eee-broken-100tx eee-broken-1000t status phandle "$@"
 }
 
 # Strict TX DMA priority from probe (docs/traffic-priority.md): four channels.
@@ -185,12 +245,17 @@ check_cpsw_dma() {
 
 command -v fdtget >/dev/null || fail 'fdtget required (device-tree-compiler / host-dtc)'
 compat=$(fdtget -t s "$dtb" "$phy" compatible) || fail "PHY node $phy missing or unreadable"
-case " $compat " in
-# first in the list: the kernel reads the ID from no other string (fwnode_get_phy_id())
-' ethernet-phy-id001c.c916 '*) chip=rtl8211f ;;
-*' ethernet-phy-id2000.a231 '*) chip=dp83867 ;;
-*) fail "$phy names no known PHY: '$compat'. Known: ethernet-phy-id2000.a231 (DP83867), ethernet-phy-id001c.c916 (RTL8211F)" ;;
+# The ID alone or with the Clause 22 string: the kernel reads the ID from the first
+# string only, and with a Clause 45 string it does not use it.
+c22=ethernet-phy-ieee802.3-c22
+case "$compat" in
+ethernet-phy-id001c.c916 | "ethernet-phy-id001c.c916 $c22") chip=rtl8211f ;;
+ethernet-phy-id2000.a231 | "ethernet-phy-id2000.a231 $c22") chip=dp83867 ;;
+*) fail "$phy names no known PHY: '$compat'. Known: ethernet-phy-id2000.a231 (DP83867) and ethernet-phy-id001c.c916 (RTL8211F), alone or with $c22" ;;
 esac
+check_cpsw_and_bus
+check_only_child "$phy"
+check_port
 check_no_eee
 "check_$chip"
 check_cpsw_dma
