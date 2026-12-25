@@ -16,6 +16,10 @@
 //      only the take's release of done orders its read of the slots before
 //      the second write's stores.
 //   T6 the same for a span.
+//   T7 the take claims and copies three frames of a write paused at its
+//      release fence (#179's A'), after the run's cells and before its tags:
+//      they are silent, and counted late.
+//   T8 the same for 8 adjacent outputs (store_adjacent), T9 for a span.
 //
 // `test_playout_publish control`: the take loads each commit relaxed, so its
 // copy is ordered after no write. ThreadSanitizer must report it: the harness
@@ -36,6 +40,7 @@
 #include <unistd.h>
 
 static void hook(const volatile void *x);
+static void fence_hook(memory_order mo);
 static bool weak(const volatile void *x);
 static void *h_memcpy(void *d, const void *s, size_t n);
 
@@ -53,6 +58,9 @@ static void *h_memcpy(void *d, const void *s, size_t n);
 			__atomic_load(h_p_, &h_v_, (MO));                                                              \
 		h_v_;                                                                                                  \
 	})
+// the same for the fences, with a hook before each
+#undef atomic_thread_fence
+#define atomic_thread_fence(MO) (fence_hook(MO), __atomic_thread_fence((MO)))
 #define memcpy(d, s, n) h_memcpy((d), (s), (n))
 #include "../src/playout.c"
 #undef memcpy
@@ -90,9 +98,9 @@ static struct audio_sink sink = {.write = k_write, .channels = CH};
 
 // --- the script: a command for each thread, and the points they park at ---
 
-enum { AT_NONE, AT_AFTER, AT_READ };
+enum { AT_NONE, AT_AFTER, AT_READ, AT_FENCE };
 static _Atomic int w_cmd, t_cmd, w_done, t_done, parked, go;
-static _Atomic int arm_after, arm_read;
+static _Atomic int arm_after, arm_read, arm_fence;
 static _Thread_local bool is_writer;
 static _Thread_local unsigned next_loads;
 
@@ -117,6 +125,15 @@ static void hook(const volatile void *x)
 	if (is_writer && x == &P.next && ++next_loads == 2 && GET(arm_after)) {
 		SET(arm_after, 0);
 		park(AT_AFTER);
+	}
+}
+
+// the writer at its release fence, before the fence
+static void fence_hook(memory_order mo)
+{
+	if (is_writer && mo == memory_order_release && GET(arm_fence)) {
+		SET(arm_fence, 0);
+		park(AT_FENCE);
 	}
 }
 
@@ -149,6 +166,7 @@ static void resume(void)
 
 static _Atomic int64_t w_f;
 static _Atomic int w_row; // a span to outputs 2 and 3 if -1
+static _Atomic int w_adjacent; // 8 channels to outputs 0 to 7, not 2 to outputs 0 and 1
 static _Atomic long w_ret;
 static _Atomic int64_t t_to;
 static _Atomic int t_skip;
@@ -157,8 +175,8 @@ static void *writer_thread(void *arg)
 {
 	(void)arg;
 	is_writer = true;
-	static const struct playout_route routes[2] = {{0, 0}, {1, 1}};
-	int32_t s[12];
+	static const struct playout_route routes[8] = {{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}};
+	int32_t s[48];
 	for (int cmd = 1;; ++cmd) {
 		int c;
 		while ((c = GET(w_cmd)) >= 0 && c < cmd)
@@ -166,13 +184,14 @@ static void *writer_thread(void *arg)
 		if (c < 0)
 			return NULL;
 		int64_t f = GET(w_f);
-		for (unsigned j = 0; j < 12; ++j)
-			s[j] = (int32_t)(f + j / 2);
+		const unsigned n = GET(w_adjacent) ? 8 : 2;
+		for (unsigned j = 0; j < 6 * n; ++j)
+			s[j] = (int32_t)(f + j / n);
 		next_loads = 0;
 		int64_t from;
 		const int row = GET(w_row);
 		SET(w_ret, row < 0 ? playout_write_span(&P, f, 2, 2, 2, s, 6, &from)
-				   : playout_write_path(&P, (unsigned)row, f, routes, 2, 2, s, 6));
+				   : playout_write_path(&P, (unsigned)row, f, routes, n, n, s, 6));
 		SET(w_done, cmd);
 	}
 }
@@ -210,6 +229,19 @@ static long write_wait(void)
 		sched_yield();
 	return GET(w_ret);
 }
+// The writer parked at its release fence, or false if it wrote without one
+static bool wait_fence(void)
+{
+	while (GET(parked) != AT_FENCE) {
+		if (GET(w_done) == w_n) {
+			SET(arm_fence, 0);
+			return false;
+		}
+		sched_yield();
+	}
+	return true;
+}
+
 static void take_start(int64_t to, bool skipping)
 {
 	SET(t_to, to);
@@ -297,19 +329,51 @@ int main(int argc, char **argv)
 	w = write_wait();
 	step("S a write paused before `after` across a skip of its frames", w == 0, w);
 
-	write_start(2, N0 + 80);
+	SET(arm_fence, 1);
+	write_start(0, N0 + 100);
+	if (wait_fence()) {
+		take_start(N0 + 103, false);
+		take_wait();
+		resume();
+	}
 	w = write_wait();
-	take_start(N0 + 86, false);
+	step("T7 the take claims and copies three frames of a write paused at its release fence", w == 3, w);
+
+	SET(w_adjacent, 1);
+	SET(arm_fence, 1);
+	write_start(3, N0 + 110);
+	if (wait_fence()) {
+		take_start(N0 + 113, false);
+		take_wait();
+		resume();
+	}
+	w = write_wait();
+	SET(w_adjacent, 0);
+	step("T8 the same for 8 adjacent outputs", w == 3, w);
+
+	SET(arm_fence, 1);
+	write_start(-1, N0 + 120);
+	if (wait_fence()) {
+		take_start(N0 + 123, false);
+		take_wait();
+		resume();
+	}
+	w = write_wait();
+	step("T9 the same for a span", w == 3, w);
+
+	write_start(2, N0 + 180);
+	w = write_wait();
+	take_start(N0 + 186, false);
 	take_wait();
-	write_start(2, N0 + 80 + RING);
+	write_start(2, N0 + 180 + RING);
 	far = write_wait();
 	step("T5 a write a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
 
-	write_start(-1, N0 + 90);
+	write_start(-1, N0 + 190);
 	w = write_wait();
-	take_start(N0 + 96, false);
+	take_start(N0 + 196, false);
 	take_wait();
-	write_start(-1, N0 + 90 + RING);
+	write_start(-1, N0 + 190 + RING);
 	far = write_wait();
 	step("T6 a span a ring past frames the take finished, ordered by done alone", w == 6 && far == 6, far);
 

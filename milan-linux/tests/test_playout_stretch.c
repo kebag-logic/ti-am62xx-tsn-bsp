@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // A write's stores into the ring (playout.c, store_adjacent and store_routed)
 // against the loop that takes one slot at a time, kept below
-// (one_by_one): the same stores, in the same order.
+// (one_by_one): the same stores, in the same order. That order is each
+// frame's cells and outputs, one release fence, the frames' tags, then their
+// diagnostic tags.
 //   S1 8 adjacent outputs, diagnostics off: every start slot of the ring, every
 //      length from none to a whole ring, outputs at the frame's start, middle
 //      and end.
 //   S2 the same with diagnostics on, and S3 scattered, partial, repeated and
 //      reversed maps, diagnostics off and on.
-// The order is seen at each copy and each release: what changed in the ring and
-// in the records since the last one is logged there, the plain store of a
-// frame's outputs too. The ring and the records each end at a page that faults.
+// The order is seen at each copy, each atomic store and each fence: what changed
+// in the ring and in the records since the last one is logged there, the plain
+// store of a frame's outputs too. The ring and the records each end at a page that faults.
 #define _GNU_SOURCE
 #include <inttypes.h>
 #include <signal.h>
@@ -22,10 +24,13 @@
 
 static void *seen_memcpy(void *d, const void *s, size_t n);
 static void seen_store(volatile void *at, long long v, memory_order order);
+static void seen_fence(memory_order order);
 #define memcpy(d, s, n) seen_memcpy((d), (s), (n))
 #undef atomic_store_explicit
 #define atomic_store_explicit(at, v, order)                                                                            \
 	(seen_store((at), (long long)(uintptr_t)(v), (order)), __atomic_store_n((at), (v), __ATOMIC_SEQ_CST))
+#undef atomic_thread_fence
+#define atomic_thread_fence(order) (seen_fence(order), __atomic_thread_fence(__ATOMIC_SEQ_CST))
 #include "../src/playout.c"
 #undef memcpy
 
@@ -53,7 +58,7 @@ static bool case_failed, any_failed;
 
 // --- the log of a write's stores ---
 
-enum kind { COPY, OUTPUTS, CELL, RELEASE };
+enum kind { COPY, OUTPUTS, CELL, RELEASE, FENCE };
 struct store {
 	enum kind kind;
 	long where;                     // the cell, the record or the word's place, from its array's start
@@ -116,6 +121,14 @@ static void seen_store(volatile void *at, long long v, memory_order order)
 	note(RELEASE, where, v, (int)order);
 }
 
+static void seen_fence(memory_order order)
+{
+	if (logging != NULL) {
+		look();
+		note(FENCE, 0, 0, (int)order);
+	}
+}
+
 // --- the loop before the stretches ---
 
 static void one_by_one(unsigned row, unsigned path, int64_t f, const struct playout_route *routes, unsigned n_routes,
@@ -138,9 +151,16 @@ static void one_by_one(unsigned row, unsigned path, int64_t f, const struct play
 				}
 			}
 		}
-		struct playout_commit *c = &P.commits[row * RING + s];
-		c->mask = mask;
-		atomic_store_explicit(&c->tag, g, memory_order_release);
+		P.commits[row * RING + s].mask = mask;
+	}
+	if (e.lo < e.hi) {
+		seen_fence(memory_order_release);
+	}
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		atomic_store_explicit(&P.commits[row * RING + (size_t)((uint64_t)g % RING)].tag, g, memory_order_relaxed);
+	}
+	for (int64_t g = e.lo; g < e.hi; ++g) {
+		const size_t s = (size_t)((uint64_t)g % RING);
 		if (P.diag_tags != NULL && path < MILAN_MEDIA_MAX_AAF && n_routes > 0) {
 			atomic_store_explicit(&P.diag_tags[path * RING + s], g, memory_order_release);
 			if (atomic_load(&P.diag_first[path]) == INT64_MAX) {
@@ -235,6 +255,7 @@ static void compare(unsigned path, int64_t f, unsigned frames, const struct play
 	logged = 0;
 	logging = log_old;
 	one_by_one(path, path, f, routes, n_routes, n, mask, (struct run){f, f + (int64_t)frames}, samples);
+	seen_fence(memory_order_seq_cst);       // the write's own, before its load of `after`
 	look();
 	logging = NULL;
 	if ((w != (long)frames || !same_log(n_new, logged)) && !case_failed) {
