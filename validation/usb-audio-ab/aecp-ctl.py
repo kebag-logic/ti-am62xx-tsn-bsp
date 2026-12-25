@@ -15,9 +15,11 @@ E, TE and LE are 16-hex-digit entity IDs whose MAC is EUI-64 derived. ID is the
 controller's entity ID, 16 hex digits; without it each call makes a fresh, locally
 administered one. A response counts only when it answers this controller's
 command: its sequence ID, its command or message type, and its target, descriptor
-type and index (AECP) or listener and input (ACMP). Every frame is logged to OUT/frames.jsonl, every
-operation to OUT/events.jsonl. Each operation prints one JSON object; the exit
-status is 0 when its status was SUCCESS and a read back matched.
+type and index (AECP) or listener and input (ACMP). A command without a response
+is sent again, but a BIND_RX: the caller retries a bind, after a SET and a GET of
+the format. Every frame is logged to OUT/frames.jsonl, every operation to
+OUT/events.jsonl. Each operation prints one JSON object; the exit status is 0 when
+its status was SUCCESS and a read back matched.
 """
 import json, os, select, socket, struct, sys, time
 
@@ -153,7 +155,7 @@ class Ctl:
         f = MC + self.mac + b"\x22\xf0" + pdu
         f += b"\0" * max(0, 60 - len(f))
         t0 = time.time()
-        for attempt in range(2):
+        for attempt in range(1 if msg == 6 else 2):  # a BIND once: only the runner retries it, after SET and GET
             self.s.send(f)
             want = lambda r: (r["k"] == "acmp" and r["m"] == ACMP[msg + 1] and r["seq"] == seq
                               and r["ls"] == f"{listener:016x}" and r["lu"] == lu)
@@ -161,7 +163,7 @@ class Ctl:
             if r is not None:
                 return {"st": r[1], "ms": round((r[0] - t0) * 1000, 2), "tries": attempt + 1,
                         "tk": r[2]["tk"], "tu": r[2]["tu"], "sid": r[2]["sid"], "fl": r[2]["fl"]}
-        return {"st": None, "tries": 2}
+        return {"st": None, "tries": attempt + 1}
 
 
 def main():
