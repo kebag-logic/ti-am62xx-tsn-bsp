@@ -11,6 +11,7 @@ H=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(mktemp -d)}
 mkdir -p "$W"
 R=$W/usbiso-ramp
+END=1797913002                          # the synth's URB 2000: its URBs 2000-2999 the tail, 3000-3019 after it
 cc -O2 -Wall -Wextra -o "$R" "$H/usbiso-ramp.c" || exit 2
 fail=0
 
@@ -31,7 +32,7 @@ while read -r s want; do
 		D=$W/b$b/$s
 		python3 -I "$H/synth-usbmon.py" --scenario "$s" --ramp-bits $b --pre 1600 --urbs 3020 --out "$D" > /dev/null || {
 			echo "FAIL $s (ramp-bits $b): synth-usbmon.py"; fail=1; continue; }
-		"$R" --pcap "$D/usb.pcap" --dev 14 --ramp-bits $b --out "$D/usb" > /dev/null 2>&1 || {
+		"$R" --pcap "$D/usb.pcap" --dev 14 --ramp-bits $b --end $END --out "$D/usb" > /dev/null 2>&1 || {
 			echo "FAIL $s (ramp-bits $b): usbiso-ramp rc=$?"; fail=1; continue; }
 		got=$(summary "$D/usb/events.jsonl")
 		if [ "$got" = "$want" ]; then echo "ok   $s (ramp-bits $b): $got"
@@ -49,14 +50,15 @@ sevenframe     slip=0 zlp=0 offramp=0 silent=0 pkterr=0 sfgap=0 ringlow=0
 EOF
 
 # the evidence pcap of one defect, read again: the same empty-packet and slip lines
-"$R" --pcap "$W/b5/devlate/usb/evidence.pcap" --dev 14 --t0 1797913000 --out "$W/b5/devlate/again" > /dev/null 2>&1
+"$R" --pcap "$W/b5/devlate/usb/evidence.pcap" --dev 14 --t0 1797913000 --end $END --out "$W/b5/devlate/again" \
+	> /dev/null 2>&1
 a=$(grep -cE '"ev":"(zlp|slip)"' "$W/b5/devlate/usb/events.jsonl")
 b=$(grep -cE '"ev":"(zlp|slip)"' "$W/b5/devlate/again/events.jsonl")
 if [ "$a" = 3 ] && [ "$b" = 3 ]; then echo "ok   evidence read again: $b lines"
 else echo "FAIL evidence read again: $a, then $b lines"; fail=1; fi
 
 # the wrong layout must not pass: a step-8 capture read as step 32
-"$R" --pcap "$W/b3/clean/usb.pcap" --dev 14 --out "$W/b3/clean/as5" > /dev/null 2>&1
+"$R" --pcap "$W/b3/clean/usb.pcap" --dev 14 --end $END --out "$W/b3/clean/as5" > /dev/null 2>&1
 off=$(summary "$W/b3/clean/as5/events.jsonl" | grep -o 'offramp=[0-9]*')
 if [ "$off" != offramp=0 ]; then echo "ok   a step-8 capture read as step 32: $off"
 else echo "FAIL a step-8 capture passed as step 32"; fail=1; fi

@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""mutate.py: no change to a CLEAN run's evidence leaves it CLEAN, on the relations alone.
+"""mutate.py: no change to a CLEAN run's evidence leaves it CLEAN, on the relations alone and with the replay.
 
     mutate.py FIXTURE_DIR WORK_DIR [--pairs N] [--seed S]      exit 0: every mutant DEFECT or INCOMPLETE
 
-From the four files of a CLEAN run (fixture.py makes them), every single mutant: each line deleted, copied,
-swapped with the next or cut in half; each key at any depth, list elements included, removed, nulled,
-negated, retyped or incremented; each file without its last newline. Then every pair of increments within
-one line of sec.jsonl, and N random pairs of any mutants (default 10 000, seed 1). A mutant that grades
-CLEAN means a key or line whose change nothing checks.
+From the four files of a CLEAN run (fixture.py makes them, and FIXTURE_DIR/plan.json, the PLAN it is graded
+with), every single mutant: each line deleted, copied, swapped with the next or cut in half; each key at any
+depth, list elements included, removed, nulled, negated, retyped or incremented; each file without its last
+newline. Then every pair of increments within one line of sec.jsonl, and N random pairs of any mutants
+(default 10 000, seed 1). A mutant that grades CLEAN means a key or line whose change nothing checks.
 
-The grade leaves out the integrity checks (V3: the footer's sums and the replay), so that the relations
-alone must refuse each mutant. Two kinds are graded with one of them, the only check there is for them: a
-mutant of the footer with its sums, and of the header's dev or ramp_bits (how to read the capture again)
-with the replay.
+Each mutant is graded twice, counted apart, and never with the footer's sums (V3):
+  relations   no integrity check: the relations, and C1 to C3 on the footer, must refuse it, unless it changes
+              only keys of REPLAY_ONLY, which the replay alone fixes (listed, not a failure).
+  replay      the replay: what the reader writes again from the evidence must refuse it.
+In both, a mutant that moves only a time the rules allow anywhere in a window (WINDOWED: probe 0's, a CAPTURE
+open's) may grade CLEAN if its new time is inside that window as this file reads it from the journal (listed,
+not a failure); regress.py grades each window's edges.
 """
 import argparse
 import copy
@@ -27,16 +30,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import grade  # noqa: E402
 
 KEEPS_LINES = {"remove", "null", "negate", "retype", "increment", "truncate"}   # mutants that keep the line count
-REPLAY_ONLY = {("dev",), ("ramp_bits",)}            # sec.jsonl's header keys that only the replay checks
+REPLAY_ONLY = {("dev",), ("ramp_bits",),            # sec.jsonl's keys that only the replay fixes: how to read
+               ("stop_inflight",), ("other_ep_stopped",)}  # the capture again, and the stops at a close (at most
+MODES = ("relations", "replay")                       # those in flight)
+PROBE_EVERY = 5
 
 
 def text_of(lines, cut=False):
     return "\n".join(lines) + ("\n" if lines and not cut else "")
 
 
-def verdict_at(path, integrity=()):
+def verdict_at(path, plan, integrity=()):
     try:
-        return grade.verdict(grade.Run(path, integrity=integrity))
+        return grade.verdict(grade.Run(path, plan, integrity=integrity))
     except Exception as e:                        # a grader exception is INCOMPLETE
         return "INCOMPLETE", f"grader exception: {e!r}"
 
@@ -104,23 +110,39 @@ def generate(texts, lines):
     return out
 
 
-def integrity_for(originals, *ms):
-    """The integrity checks that grade the mutants MS: the footer's sums for its own mutants, the replay for the
-    header's keys that only it checks."""
-    last = len(originals["sec.jsonl"]) - 1
-    return tuple(sorted({"footer" for m in ms if m[0] == "sec.jsonl" and m[1] == last} |
-                        {"replay" for m in ms if m[0] == "sec.jsonl" and m[1] == 0 and m[3] in REPLAY_ONLY}))
+def replay_only(m):
+    return m[0] == "sec.jsonl" and m[3] in REPLAY_ONLY
 
 
-def grade_changes(work, originals, changes, integrity=()):
-    """Grade the fixture with CHANGES ({file: (lines, cut)}) in WORK/m."""
+def windowed(originals, m):
+    """M moves only probe 0's time inside [its phase's intent, the earlier of a + 5 s and the next intent), or a
+    CAPTURE open's inside [CAPTURE's intent, t0 - 1): windows the rules allow it anywhere in (EVIDENCE.md)."""
+    if m[0] != "journal.jsonl" or m[2] != "increment" or m[3] != ("time",):
+        return False
+    j = [json.loads(line) for line in originals["journal.jsonl"]]
+    r, t = j[m[1]], json.loads(m[4][m[1]])["time"]
+    intents = [x for x in j if x["rec"] == "intent"]
+    where = r.get("phase")
+    k = next((i for i, x in enumerate(intents) if x["to"] == where), None)
+    if k is None or r["rec"] not in ("probe", "playback") or k + 1 == len(intents):
+        return False
+    if r["rec"] == "probe":
+        first = next(x for x in j if x["rec"] == "probe" and x["phase"] == where)
+        return first is r and intents[k]["time"] <= t < min(intents[k]["at"] + PROBE_EVERY, intents[k + 1]["time"])
+    t0 = json.loads(originals["sec.jsonl"][0])["t0"]
+    return where == "CAPTURE" and r["action"] == "open" and intents[k]["time"] <= t < t0 - 1
+
+
+def grade_changes(work, plan, originals, changes, ms):
+    """Grade the fixture with CHANGES ({file: (lines, cut)}), the mutants MS, in WORK/m in each mode:
+    {mode: verdict}."""
     d = os.path.join(work, "m")
     os.makedirs(d, exist_ok=True)
     for name in grade.FILES:
         ls, cut = changes.get(name, (originals[name], False))
         with open(os.path.join(d, name), "w", encoding="utf-8") as f:
             f.write(text_of(ls, cut))
-    return verdict_at(d, integrity)
+    return {mode: verdict_at(d, plan, ("replay",) if mode == "replay" else ())[0] for mode in MODES}
 
 
 def compatible(a, b):
@@ -168,17 +190,27 @@ def main():
         with open(os.path.join(a.fixture, name), encoding="utf-8") as f:
             texts[name] = f.read()
     originals = {name: text.splitlines() for name, text in texts.items()}
-    v, why = verdict_at(a.fixture, grade.INTEGRITY)
+    plan = grade.read_plan(os.path.join(a.fixture, "plan.json"))
+    v, why = verdict_at(a.fixture, plan, grade.INTEGRITY)
     if v != "CLEAN":
         print(f"mutate: the fixture is not CLEAN: {why}")
         return 1
     mutations = generate(texts, originals)
-    counts, failures = {"CLEAN": 0, "DEFECT": 0, "INCOMPLETE": 0}, []
+    counts = {mode: {"CLEAN": 0, "DEFECT": 0, "INCOMPLETE": 0} for mode in MODES}
+    failures, listed = [], []
 
-    def record(v, labels):
-        counts[v] += 1
-        if v == "CLEAN":
-            failures.append("FAIL " + " + ".join(labels))
+    def record(changes, *ms):
+        for mode, v in grade_changes(a.work, plan, originals, changes, ms).items():
+            counts[mode][v] += 1
+            if v != "CLEAN":
+                continue
+            what = " + ".join(label(m) for m in ms)
+            if all(windowed(originals, m) for m in ms):
+                listed.append(f"     {mode}: {what}: inside its window")
+            elif mode == "relations" and all(replay_only(m) for m in ms):
+                listed.append(f"     relations: {what}: the replay's alone")
+            else:
+                failures.append(f"FAIL {mode}: {what}")
 
     for name in ("evidence.pcap", "evidence.drops"):         # what the replay reads
         os.makedirs(os.path.join(a.work, "m"), exist_ok=True)
@@ -186,25 +218,23 @@ def main():
         if not os.path.lexists(link):
             os.symlink(os.path.abspath(os.path.join(a.fixture, name)), link)
     for m in mutations:
-        record(grade_changes(a.work, originals, {m[0]: (m[4], m[2] == "cut")}, integrity_for(originals, m))[0],
-               [label(m)])
+        record({m[0]: (m[4], m[2] == "cut")}, m)
     within = increment_pairs(mutations)
     for x, y in within:
-        record(grade_changes(a.work, originals, line_pair(x, y, originals), integrity_for(originals, x, y))[0],
-               [label(x), label(y)])
+        record(line_pair(x, y, originals), x, y)
     rng, made = random.Random(a.seed), 0
     while made < a.pairs:
         x, y = rng.choice(mutations), rng.choice(mutations)
         if compatible(x, y):
             made += 1
-            record(grade_changes(a.work, originals, pair_changes(x, y, originals), integrity_for(originals, x, y))[0],
-                   [label(x), label(y)])
-    if failures:
-        print("\n".join(failures[:50]))
-    print(f"mutate: {len(mutations)} single mutants, {len(within)} pairs within a line and {made} random pairs, "
-          f"{counts['CLEAN']} CLEAN; "
-          f"DEFECT {counts['DEFECT']}, INCOMPLETE {counts['INCOMPLETE']}")
-    print("mutate: " + ("FAILED" if failures else "all non-CLEAN"))
+            record(pair_changes(x, y, originals), x, y)
+    print("\n".join(listed + failures[:50]))
+    print(f"mutate: {len(mutations)} single mutants, {len(within)} pairs within a line and {made} random pairs")
+    for mode in MODES:
+        c = counts[mode]
+        print(f"mutate: {mode}: {c['CLEAN']} CLEAN ({sum(f' {mode}: ' in x for x in listed)} listed); "
+              f"DEFECT {c['DEFECT']}, INCOMPLETE {c['INCOMPLETE']}")
+    print("mutate: " + ("FAILED" if failures else "no CLEAN mutant but those listed, in both modes"))
     return 1 if failures else 0
 
 

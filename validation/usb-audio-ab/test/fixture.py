@@ -3,11 +3,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 """fixture.py: a whole run's evidence on the desk, CLEAN when nothing is changed.
 
-    fixture.py DIR [PLAN]      synth-usbmon.py's clean capture of the plan, usbiso-ramp's sec.jsonl,
-                               slips.jsonl and evidence from it, and the journal.jsonl and board.jsonl that fit
+    fixture.py DIR [PHASES]    synth-usbmon.py's clean capture of the phases, usbiso-ramp's sec.jsonl,
+                               slips.jsonl and evidence from it, the journal.jsonl and board.jsonl that fit, and
+                               DIR/plan.json, the PLAN to grade it with
 
-PLAN is a JSON list of phases (EVIDENCE.md); the default has one of each kind. As a module: plan(),
-synth_args(plan) (the synth's options for its playback), and evidence(dir, plan) for a capture already read.
+PHASES is a JSON list of phases (EVIDENCE.md); the default has one of each kind. A held playback opens in
+CAPTURE (a first held phase) or 0.1 s into its phase, and closes 0.1 s into the phase that ends it, its last
+STOP_K URBs unlinked; that phase's toggles start in its second record. As a module: plan(), synth_args(plan)
+(the synth's options for its playback), evidence(dir, plan) for a capture already read, and reference(plan).
 Needs usbiso-ramp built at DIR/usbiso-ramp, or $USBISO_RAMP.
 """
 import json
@@ -22,6 +25,8 @@ T0 = 1797913000                  # synth-usbmon.py's URB 0: the first phase star
 PRE = 1600                       # IN URBs before it: the reader's lead record and the 0.5 s before that
 UPTIME = 1000.0                  # the bridge's uptime at T0
 TOGGLE_SECS = 2
+CHANGE = 0.1                     # a playback change, this long into its phase (its intent at 0.05 s)
+STOP_K = 4                       # the OUT URBs in flight when a held playback closes, unlinked
 BOOT = "6d1e2c3a-0000-4000-8000-0123456789ab"
 STATES = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
 
@@ -43,23 +48,46 @@ def starts(phases):
     return at                    # each phase's start, then END
 
 
-def toggles(phases):
-    """(phase, n, open, close) of every toggle: 0.25 s into its slot of TOGGLE_SECS + 1 s, open TOGGLE_SECS + 0.5 s."""
+def changes(phases):
+    """(where, open or close, the host time) of each playback change: where the plan starts or stops holding it."""
     out = []
+    for i, (p, a) in enumerate(zip(phases, starts(phases))):
+        before = i > 0 and phases[i - 1]["play"] == "held"
+        if (p["play"] == "held") != before:
+            where = "CAPTURE" if i == 0 else p["name"]
+            out.append((where, "open" if p["play"] == "held" else "close", T0 - 5.5 if i == 0 else a + CHANGE))
+    return out
+
+
+def toggles(phases):
+    """(phase, n, open, close) of every toggle: 0.25 s into its slot of TOGGLE_SECS + 1 s (from its phase's second
+    record when the phase closes the playback), open TOGGLE_SECS + 0.5 s."""
+    out, closing = [], {w for w, kind, _ in changes(phases) if kind == "close"}
     for p, a in zip(phases, starts(phases)):
         for n in range(p["toggles"]):
-            o = a + 0.25 + n * (TOGGLE_SECS + 1)
+            o = a + (1 if p["name"] in closing else 0) + 0.25 + n * (TOGGLE_SECS + 1)
             out.append((p["name"], n, o, o + TOGGLE_SECS + 0.5))
     return out
 
 
 def synth_args(phases):
-    """The synth's --urbs and --no-play: OUT URBs through the held phases and inside each toggle, none elsewhere."""
+    """The synth's --urbs, --no-play and --out-stop: OUT URBs from each open (the first 50 ms after it) to each
+    close, there STOP_K of them unlinked, and inside each toggle; none elsewhere."""
     at = starts(phases)
-    play = [((a - T0) * 1000, (b - T0) * 1000) for p, a, b in zip(phases, at, at[1:]) if p["play"] == "held"]
-    play += [(math.ceil((o - T0) * 1000), math.floor((c - T0) * 1000)) for _, _, o, c in toggles(phases)]
     urbs = (at[-1] - T0) * 1000 + 1020   # the tail after END, and an event after it that closes it
-    args, u = ["--urbs", str(urbs), "--pre", str(PRE)], 0
+    ms = lambda t: round((t - T0) * 1000)
+    play, args, lo = [], ["--urbs", str(urbs), "--pre", str(PRE)], None
+    for where, kind, t in changes(phases):
+        if kind == "open":
+            lo = 0 if where == "CAPTURE" else ms(t) + 50
+        else:
+            play.append((lo, ms(t) - 10))
+            args += ["--out-stop", f"{ms(t) - 10}:{STOP_K}"]
+            lo = None
+    if lo is not None:
+        play.append((lo, urbs))
+    play += [(math.ceil((o - T0) * 1000), math.floor((c - T0) * 1000)) for _, _, o, c in toggles(phases)]
+    u = 0
     for lo, hi in sorted(play):
         if lo > u:
             args += ["--no-play", f"{u}:{lo}"]
@@ -75,10 +103,14 @@ def write(path, recs):
             f.write(json.dumps(r, separators=(",", ":")) + "\n")
 
 
+def reference(phases):
+    """The PLAN the run was ordered with: grade.py's second argument."""
+    return {"toggle_secs": TOGGLE_SECS if any(p["toggles"] for p in phases) else 0, "phases": phases}
+
+
 def journal(phases):
     at = starts(phases)
-    ts = TOGGLE_SECS if any(p["toggles"] for p in phases) else 0
-    recs = [{"seq": 0, "rec": "plan", "schema": 2, "toggle_secs": ts, "phases": phases}]
+    recs = [{"seq": 0, "rec": "plan", "schema": 3, **reference(phases)}]
 
     def add(r):
         recs.append({"seq": len(recs), **r})
@@ -91,15 +123,23 @@ def journal(phases):
         add({"rec": "anchor", "host_before": host - 0.05, "uptime": host - T0 + UPTIME, "host_after": host + 0.05,
              "boot_id": BOOT})
 
+    def playback(where, kind, t):
+        add({"rec": "playback", "phase": where, "action": kind, "time": round(t, 6)})
+
+    change = {where: (kind, t) for where, kind, t in changes(phases)}
     prev = "START"
     for n, s in enumerate(STATES):
         go(prev, s, T0 - 20 + 2 * n)
         prev = s
+    if "CAPTURE" in change:
+        playback("CAPTURE", *change["CAPTURE"])
     anchor(T0 - 0.5)
     tg = toggles(phases)
     for p, a in zip(phases, at):
         go(prev, p["name"], a)
         prev = p["name"]
+        if p["name"] in change:
+            playback(p["name"], *change[p["name"]])
         for n in range(math.ceil(p["secs"] / 5)):
             add({"rec": "probe", "phase": p["name"], "time": a + 5 * n + 0.1, "load": p["load"]})
         for name, n, o, c in tg:
@@ -124,6 +164,7 @@ def board(phases):
 def evidence(d, phases):
     write(f"{d}/journal.jsonl", journal(phases))
     write(f"{d}/board.jsonl", board(phases))
+    write(f"{d}/plan.json", [reference(phases)])
 
 
 # ---- the capture's records, to damage one ----
@@ -162,9 +203,10 @@ def patched(rec, offset, fmt, value):
     return [rec[0], bytes(b)]
 
 
-def capture(d, phases, extra=(), ramp_bits=3, damage=None, check=True):
-    """synth-usbmon.py's capture of PHASES (EXTRA: more of its options), read by usbiso-ramp into D. DAMAGE: a
-    function that changes the capture's list of records first. CHECK: usbiso-ramp must succeed."""
+def capture(d, phases, extra=(), ramp_bits=3, damage=None, check=True, reader_opts=()):
+    """synth-usbmon.py's capture of PHASES (EXTRA: more of its options), read by usbiso-ramp into D (READER_OPTS:
+    more of its options). DAMAGE: a function that changes the capture's list of records first. CHECK: usbiso-ramp
+    must succeed."""
     os.makedirs(d, exist_ok=True)
     reader = os.environ.get("USBISO_RAMP") or f"{d}/usbiso-ramp"
     subprocess.run([sys.executable, "-I", f"{H}/synth-usbmon.py", "--scenario", "clean", "--ramp-bits", str(ramp_bits),
@@ -175,7 +217,8 @@ def capture(d, phases, extra=(), ramp_bits=3, damage=None, check=True):
         with open(f"{d}/usb.pcap", "wb") as f:
             f.write(head + b"".join(b"".join(r) for r in recs))
     subprocess.run([reader, "--pcap", f"{d}/usb.pcap", "--pcap-drops", f"{d}/usb.drops", "--dev", "14", "--ramp-bits",
-                    str(ramp_bits), "--out", d], check=check, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    str(ramp_bits), "--end", str(starts(phases)[-1]), *reader_opts, "--out", d], check=check,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.truncate(f"{d}/usb.pcap", 0)               # read: the grader needs only what usbiso-ramp wrote
 
 

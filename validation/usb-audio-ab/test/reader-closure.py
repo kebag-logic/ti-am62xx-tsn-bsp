@@ -135,11 +135,11 @@ def main():
         with open(f"{d}/usb.drops", "w") as f:
             f.write(drop_text)
         p = subprocess.run([reader, "--pcap", "/dev/stdin", "--pcap-drops", f"{d}/usb.drops", "--dev", "14",
-                            "--ramp-bits", "3", "--out", d], input=head + body,
+                            "--ramp-bits", "3", "--end", str(T0 + 3), "--out", d], input=head + body,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         fixture.evidence(d, phases)
         try:
-            v, why = grade.verdict(grade.Run(d))
+            v, why = grade.verdict(grade.Run(d, fixture.reference(phases)))
         except Exception as e:                    # a grader exception is INCOMPLETE
             v, why = "INCOMPLETE", repr(e)
         kind = name.split(": ", 1)[1] if name.startswith("ep ") else name

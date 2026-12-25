@@ -6,19 +6,20 @@
     regress.py WORK_DIR      exit 0: every case graded as stated
 
 Each case is fixture.py's run (control, load-start, B0.3, talt, quiet: 11 s) with one change: an option of
-synth-usbmon.py, damage to the capture before usbiso-ramp reads it, or an edit of the evidence files. Each must
-grade as stated, and its slips be attributed as stated. A case that edits sec.jsonl or slips.jsonl is graded
-without the integrity checks (V3), so that the relations must refuse it; a capture read by usbiso-ramp is
-graded with them. The fixture's URB u completes in the second fixture.T0 + u // 1000: the lead holds URBs -1000
-to -1, control 0-1999, load-start 2000-2999, B0.3 3000-4999, talt 5000-8999 (its toggle 5250-7750), quiet
-9000-10999 and the tail 11000-11999. Board sample i is taken 0.7 s before the second i of the run. Journal
-records: 17 the first anchor, 20 control's probe, 27 the dose, 31 the toggle, 35 END's intent, 37 the last anchor.
-Needs usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP.
+synth-usbmon.py, damage to the capture before usbiso-ramp reads it, an edit of the evidence files, or another
+reader. Each must grade as stated with the PLAN the run was ordered with, and its slips be attributed as
+stated. A case that edits sec.jsonl or slips.jsonl is graded without the integrity checks (V3), so that the
+relations must refuse it; a capture read by usbiso-ramp is graded with them. The fixture's URB u completes in
+the second fixture.T0 + u // 1000: the lead holds URBs -1000 to -1, control 0-1999, load-start 2000-2999, B0.3
+3000-4999, talt 5000-8999 (the playback closed at 5100, its URBs 5086-5089 unlinked; its toggle 6250-8750),
+quiet 9000-10999 and the tail 11000-11999. Board sample i is taken 0.7 s before the second i of the run.
+Needs usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP, and cc (a second build: another reader).
 """
 import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,19 +72,23 @@ def toggle_into_control(fs):
     renumber(fs["journal.jsonl"])
 
 
+def anchors(fs):
+    return [r for r in fs["journal.jsonl"] if r["rec"] == "anchor"]
+
+
 def anchors_moved(fs, first, last):
-    for r, by in ((fs["journal.jsonl"][17], first), (fs["journal.jsonl"][37], last)):
+    for r, by in zip(anchors(fs), (first, last)):
         r.update({k: r[k] + by for k in ("host_before", "uptime", "host_after")})
 
 
 def anchors_swapped(fs):
-    a, b = fs["journal.jsonl"][17], fs["journal.jsonl"][37]
+    a, b = anchors(fs)
     for k in ("host_before", "uptime", "host_after"):
         a[k], b[k] = b[k], a[k]
 
 
 def boot_ids(fs, value):
-    for r in fs["board.jsonl"] + [fs["journal.jsonl"][17], fs["journal.jsonl"][37]]:
+    for r in fs["board.jsonl"] + anchors(fs):
         r["boot_id"] = value
 
 
@@ -134,6 +139,39 @@ def host_claimed(fs):
     fs["slips.jsonl"][0]["host_pkts"] = 2
 
 
+def spaced(name):
+    """NAME written with JSON's default spacing ("key": value, ...), as any JSON writer may."""
+    def edit(fs):
+        fs.setdefault("spaced", set()).add(name)
+    return edit
+
+
+def footer(fs):
+    return fs["sec.jsonl"][-1]
+
+
+def end_late(fs):
+    """END's intent at 11.85 s and the last anchor after it: the last sample, at 11.3 s, is before END."""
+    journal(fs, "intent", to="END").update(time=T0 + 11.85)
+    anchors(fs)[1].update(host_before=T0 + 11.9, host_after=T0 + 11.99, uptime=fixture.UPTIME + 11.95)
+
+
+def appended(name, data):
+    """DATA appended to the case's NAME (its own copy)."""
+    def files(d):
+        p = f"{d}/{name}"
+        body = open(p, "rb").read()
+        os.remove(p)
+        with open(p, "wb") as f:
+            f.write(body + data)
+    return files
+
+
+TOGGLE_ONLY = [fixture.phase("alt", 3, play="toggles", toggles=1)]    # its toggle 250-2750
+HELD_ONLY = [fixture.phase("control", 2)]                              # its tail 2000-2999
+REOPEN = [fixture.phase("control", 2), fixture.phase("pause", 2, play="none", load="quiet"),
+          fixture.phase("again", 2, load="quiet")]                     # closed at 2100, opened at 4100
+
 # ---- damage to the capture ----
 def dropped(ep, kind, urb):
     def damage(recs):
@@ -174,13 +212,18 @@ def last_frame_zeroed(recs):
     return recs
 
 
+def as_error(rec):
+    """REC as usbmon's E: its URB failed at submission, status -71, no descriptor."""
+    h = list(HDR.unpack_from(rec[1]))
+    h[1], h[6], h[7], h[10:] = ord("E"), ord("-"), ord("E"), [-71, 0, 0, 0, 0, 0, 0, 0, 0]
+    return [struct.pack("<IIII", *struct.unpack("<IIII", rec[0])[:2], 64, 64), HDR.pack(*h)]
+
+
 def submission_error(ep, urb):
-    """URB's completion replaced by usbmon's E: it failed at submission, status -71, no descriptor."""
+    """URB's completion replaced by usbmon's E."""
     def damage(recs):
         i = fixture.find(recs, ep, "C", urb)
-        h = list(HDR.unpack_from(recs[i][1]))
-        h[1], h[6], h[7], h[10:] = ord("E"), ord("-"), ord("E"), [-71, 0, 0, 0, 0, 0, 0, 0, 0]
-        recs[i] = [struct.pack("<IIII", *struct.unpack("<IIII", recs[i][0])[:2], 64, 64), HDR.pack(*h)]
+        recs[i] = as_error(recs[i])
         return recs
     return damage
 
@@ -243,17 +286,66 @@ def usbmon_lost(lo, hi, sf_jump):
     return damage
 
 
+def out_late(urb, sec, usec):
+    """OUT URB's completion stamped at SEC.USEC, out of order, where it is in the capture."""
+    def damage(recs):
+        i = fixture.find(recs, 0x01, "C", urb)
+        recs[i] = fixture.patched(fixture.patched(recs[i], 16, "<q", sec), 24, "<i", usec)
+        recs[i] = [struct.pack("<II", sec, usec) + recs[i][0][8:], recs[i][1]]
+        return recs
+    return damage
+
+
+def feedback(submitted):
+    """Endpoint 0x83's URB (a feedback endpoint's) failed at submission, beside IN URB 1500: usbmon's E, after
+    its submission if SUBMITTED."""
+    def damage(recs):
+        i = fixture.find(recs, 0x82, "C", 1500)
+        sub = recs[fixture.find(recs, 0x82, "S", 1500)]
+        sub = fixture.patched(fixture.patched(sub, 10, "<B", 0x83), 0, "<Q", 123456)
+        recs[i:i] = [sub, as_error(sub)] if submitted else [as_error(sub)]
+        return recs
+    return damage
+
+
+def submission_zeroed(recs):
+    """IN URB 1500's submission cut to its header, its capture length and descriptor counts 0."""
+    i = fixture.find(recs, 0x82, "S", 1500)
+    r = fixture.cut(recs[i], 64, True)
+    for offset in (44, 60):
+        r = fixture.patched(r, offset, "<I", 0)
+    recs[i] = r
+    return recs
+
+
+def split_out(recs):
+    """OUT URBs 1500 and 1501 with 7 and 9 packets, submission and completion: 16 packets between them."""
+    for u, nd in ((1500, 7), (1501, 9)):
+        for kind in "SC":
+            i = fixture.find(recs, 0x01, kind, u)
+            h = list(HDR.unpack_from(recs[i][1]))
+            h[11], h[12], h[14], h[18] = 768 * nd, 16 * nd, nd, nd
+            body = HDR.pack(*h) + b"".join(struct.pack("<iIII", -18 if kind == "S" else 0, 768 * k, 768, 0)
+                                           for k in range(nd))
+            recs[i] = [recs[i][0][:8] + struct.pack("<II", len(body), len(body)), body]
+    return recs
+
+
 HOST = {"BRIDGE": 0, "HOST": 1, "UNRESOLVED": 0}           # one slip, of this class
 BRIDGE = {"BRIDGE": 1, "HOST": 0, "UNRESOLVED": 0}
 UNRESOLVED = {"BRIDGE": 0, "HOST": 0, "UNRESOLVED": 1}
 NO_SLIP = {"BRIDGE": 0, "HOST": 0, "UNRESOLVED": 0}
 
 
-def case(tag, name, want, check, opts=(), damage=None, edit=None, toggle_secs=None, phases=None, play=None):
+def case(tag, name, want, check, opts=(), damage=None, edit=None, toggle_secs=None, phases=None, play=None,
+         files=None, reader=None, reader_opts=()):
     """TAG: the review that found it; WANT the verdict, CHECK a text its line holds or the slips' classes.
-    PHASES: the plan instead of fixture.plan(); PLAY: the plan the capture's playback follows, if another."""
+    PHASES: the plan instead of fixture.plan(); PLAY: the plan the capture's playback follows, if another.
+    FILES: a change to the case's files themselves; READER: the replay's reader, "another" (built from the same
+    source with another hash) or "exit 2" (the reader, then exit 2); READER_OPTS: more options of the first read."""
     return dict(tag=tag, name=name, want=want, check=check, opts=list(opts), damage=damage, edit=edit,
-                toggle_secs=toggle_secs, phases=phases, play=play)
+                toggle_secs=toggle_secs, phases=phases, play=play, files=files, reader=reader,
+                reader_opts=list(reader_opts))
 
 
 CASES = [
@@ -346,10 +438,10 @@ CASES = [
     case("200/1", "a toggle with playback in one of its seconds", "INCOMPLETE", "C6",
          ["--no-play", "5000:6000", "--no-play", "7000:9000"]),
     case("200/1", "a 1 s toggle with no playback", "INCOMPLETE", "C6", ["--no-play", "5000:9000"], toggle_secs=1),
-    case("200/1", "a toggle never closed: playback throughout T-ALT", "INCOMPLETE", "C6",
+    case("200/1", "a toggle never closed: playback throughout T-ALT", "DEFECT", "C6",
          play=[dict(p, play="held", toggles=0) if p["play"] == "toggles" else p for p in fixture.plan()]),
     case("200/1", "the last IN completion before END lost", "INCOMPLETE", "C1", damage=dropped(0x82, "C", 10999)),
-    case("200/1", "the last OUT completion before T-ALT lost", "INCOMPLETE", "C2", damage=dropped(0x01, "C", 4999)),
+    case("200/1", "an OUT completion at B0.3's end lost", "INCOMPLETE", "C2", damage=dropped(0x01, "C", 4999)),
     case("200/1", "the first IN submission lost", "INCOMPLETE", "C1", damage=dropped(0x82, "S", 0)),
     case("200/1", "the first OUT submission lost", "INCOMPLETE", "C2", damage=dropped(0x01, "S", 0)),
     case("200/1", "no IN URB in the plan's first 10 ms", "DEFECT", "slip lines 1", ["--gap", "0:10"]),
@@ -367,7 +459,7 @@ CASES = [
     case("200/1", "an OUT submission cut to its header", "INCOMPLETE", "C2", damage=submission_cut(0x01, 1500)),
     case("200/1", "the last IN URB before END failed at submission", "DEFECT", "in urb_err 1",
          damage=submission_error(0x82, 10999)),
-    case("200/1", "the last OUT URB before T-ALT failed at submission", "DEFECT", "out urb_err 1",
+    case("200/1", "an OUT URB at B0.3's end failed at submission", "DEFECT", "out urb_err 1",
          damage=submission_error(0x01, 4999)),
     case("200/1", "the anchors' readings swapped", "INCOMPLETE", "anchor", edit=anchors_swapped),
     case("200/1", "both anchors 500 s stale", "INCOMPLETE", "anchor", edit=lambda fs: anchors_moved(fs, -500, -500)),
@@ -410,13 +502,86 @@ CASES = [
     case("200/1", "a record header cut at the capture's end", "INCOMPLETE", "rc", damage=lambda recs: recs + [
         [recs[-1][0][:12], b""]]),
     case("200/1", "a toggle opened before its phase's transition", "INCOMPLETE", "toggle 0",
-         edit=lambda fs: journal(fs, "intent", to="talt").update(time=T0 + 5.9)),
+         phases=[fixture.phase("pause", 2, play="none", load="none")] + TOGGLE_ONLY,
+         edit=lambda fs: journal(fs, "intent", to="alt").update(time=T0 + 2.9)),
     case("200/1", "END's transition after the last anchor's reading began", "INCOMPLETE", "anchor",
          edit=lambda fs: journal(fs, "intent", to="END").update(time=T0 + 11.95)),
     case("200/1", "a submission error, then the same URB's completion", "DEFECT", "in urb_err 1",
          damage=submission_error_before(0x82, 1500)),
-    case("200/1", "an IN URB completed with 7 of its 8 packets", "DEFECT", "C1 every record's IN URBs",
+    case("200/1", "an IN URB completed with 7 of its 8 packets", "INCOMPLETE", "rc 3",
          damage=seven_packets(1500)),
+    # ---- this grader's round 2 ----
+    case("200/2", "the plan's bursts and the dose both 3, PLAN 2", "INCOMPLETE", "not PLAN",
+         edit=lambda fs: (fs["journal.jsonl"][0]["phases"][2].update(bursts=3), journal(fs, "dose").update(bursts=3))),
+    case("200/2", "the plan's dose and the dose both 301 us, PLAN 300", "INCOMPLETE", "not PLAN",
+         edit=lambda fs: (fs["journal.jsonl"][0]["phases"][2].update(dose_us=301),
+                          journal(fs, "dose").update(dose_us=301))),
+    case("200/2", "9 OUT packets a URB claimed, on a run with no playback", "INCOMPLETE", "packets a URB",
+         phases=[fixture.phase("none", 2, play="none")], edit=lambda fs: fs["sec.jsonl"][0].update(ppu_out=9)),
+    case("200/2", "the footer's IN urb_err 1, the relations alone", "DEFECT", "in urb_err 1",
+         edit=lambda fs: footer(fs)["in"].update(urb_err=1)),
+    case("200/2", "a toggle with no playback, closed after the phase's last second", "INCOMPLETE", "C6",
+         ["--no-play", "0:4020"], phases=TOGGLE_ONLY,
+         edit=lambda fs: journal(fs, "toggle").update(close=T0 + 3.01)),
+    case("200/2", "a toggle with no playback", "INCOMPLETE", "C6", ["--no-play", "0:4020"], phases=TOGGLE_ONLY),
+    case("200/2", "a toggle's playback stopped 0.5 s before its close", "INCOMPLETE", "C6",
+         ["--no-play", "2250:2750"], phases=TOGGLE_ONLY),
+    case("200/2", "an OUT completion stamped 50 ms after the toggle's close", "INCOMPLETE", "C6",
+         phases=TOGGLE_ONLY, damage=out_late(2500, T0 + 2, 800000)),
+    case("200/2", "a feedback endpoint's URB failed at submission", "DEFECT", "other_ep_err 1", phases=HELD_ONLY,
+         damage=feedback(True)),
+    case("200/2", "a feedback endpoint's error alone", "DEFECT", "other_ep_err 1", phases=HELD_ONLY,
+         damage=feedback(False)),
+    case("200/2", "an IN error count of -1", "INCOMPLETE", "rc 3", phases=HELD_ONLY,
+         damage=patched(0x82, 1500, 40, "<i", -1)),
+    case("200/2", "an IN submission of no packet before a completion of 8", "INCOMPLETE", "rc 3", phases=HELD_ONLY,
+         damage=submission_zeroed),
+    case("200/2", "OUT URBs of 7 and 9 packets", "INCOMPLETE", "rc 3", phases=HELD_ONLY, damage=split_out),
+    case("200/2", "a record header cut after the tail's events", "INCOMPLETE", "exited 3",
+         files=appended("evidence.pcap", bytes(12))),
+    case("200/2", "the reader exits 2 after a whole replay", "INCOMPLETE", "exited 2", reader="exit 2"),
+    case("200/2", "the tail's last IN completion lost", "INCOMPLETE", "C1", phases=HELD_ONLY,
+         damage=dropped(0x82, "C", 2999)),
+    case("200/2", "packets the host missed, the tail's last IN completion lost", "DEFECT", UNRESOLVED,
+         ["--scenario", "hostmiss"], phases=HELD_ONLY, damage=dropped(0x82, "C", 2999)),
+    case("200/2", "the bridge's jump, the tail's last IN completion lost", "DEFECT", UNRESOLVED,
+         ["--scenario", "internal"], phases=HELD_ONLY, damage=dropped(0x82, "C", 2999)),
+    case("200/2", "an IN error count with every descriptor good", "DEFECT", UNRESOLVED, phases=HELD_ONLY,
+         damage=patched(0x82, 1500, 40, "<i", 1)),
+    case("200/2", "an IN length of 0 with every descriptor good", "DEFECT", UNRESOLVED, phases=HELD_ONLY,
+         damage=patched(0x82, 1500, 32, "<I", 0)),
+    case("200/2", "a counter risen, the samples spaced", "DEFECT", "playout_jumps 1",
+         edit=lambda fs: (samples(fs, "playout_jumps", 1, 4), spaced("board.jsonl")(fs))),
+    case("200/2", "an error in the footer only, spaced", "DEFECT", "in pkt_err 1",
+         edit=lambda fs: (footer(fs)["in"].update(pkt_err=1), spaced("sec.jsonl")(fs))),
+    case("200/2", "a counter risen in a cut sample, spaced", "DEFECT", "playout_jumps 1",
+         files=appended("board.jsonl", b'{"seq": 13, "playout_jumps": 1,')),
+    case("200/2", "the last sample before END's transition", "INCOMPLETE", "END's transition", edit=end_late),
+    case("200/2", "the probes 5 s apart from a probe 0 at 3 s", "CLEAN", "conditions held", phases=LONG,
+         edit=probes([3.0, 5.1, 10.1, 15.1])),
+    case("200/2", "probe 0 at 5.2 s", "INCOMPLETE", "probes", phases=LONG, edit=probes([5.2, 5.4, 10.1, 15.1])),
+    case("200/2", "probe 0 of a 1 s phase after its end", "INCOMPLETE", "probes",
+         edit=lambda fs: journal(fs, "probe", phase="load-start").update(time=T0 + 3.1)),
+    # ---- the playback's changes (round 2's bench questions) ----
+    case("200/2", "a stray unlinked OUT URB in held playback", "DEFECT", "out urb_stopped outside the close 1",
+         ["--out-unlink", "1500"]),
+    case("200/2", "the close journaled before its stopped URBs ended", "DEFECT", "outside the close",
+         edit=lambda fs: journal(fs, "playback", phase="talt").update(time=T0 + 5.06)),
+    case("200/2", "the stopped URBs before the close's intent", "DEFECT", "outside the close",
+         edit=lambda fs: journal(fs, "intent", to="talt").update(time=T0 + 5.095)),
+    case("200/2", "more URBs stopped than were in flight", "INCOMPLETE", "out_times_in_record",
+         edit=lambda fs: second(fs, 6).update(stop_inflight=3)),
+    case("200/2", "the playback reopened after a pause", "CLEAN", "conditions held", phases=REOPEN),
+    case("200/2", "the reopened playback's first URB 0.6 s after its open", "INCOMPLETE", "C5",
+         ["--no-play", "4000:4700"], phases=REOPEN),
+    case("200/2", "20 ms missing in the reopened playback's first second", "INCOMPLETE", "C5",
+         ["--no-play", "4300:4320"], phases=REOPEN),
+    case("200/2", "no close journaled where the plan stops the playback", "DEFECT", "outside the close 4",
+         edit=lambda fs: fs["journal.jsonl"].remove(journal(fs, "playback", phase="talt")) or renumber(
+             fs["journal.jsonl"])),
+    case("200/2", "the evidence capped", "INCOMPLETE", "the evidence reached its cap",
+         reader_opts=["--evidence-mb", "8"]),
+    case("200/2", "evidence replayed by another reader", "INCOMPLETE", "another reader", reader="another"),
 ]
 
 def load(d):
@@ -427,7 +592,8 @@ def load(d):
 
 
 def key_of(c):
-    return tuple(c["opts"]), c["damage"], c["toggle_secs"], json.dumps(c["phases"]), json.dumps(c["play"])
+    return (tuple(c["opts"]), c["damage"], c["toggle_secs"], json.dumps(c["phases"]), json.dumps(c["play"]),
+            tuple(c["reader_opts"]))
 
 
 def capture(w, c, made):
@@ -439,12 +605,13 @@ def capture(w, c, made):
         phases = c["phases"] or fixture.plan()
         if c["toggle_secs"]:
             fixture.TOGGLE_SECS = c["toggle_secs"]
-        fixture.capture(base, c["play"] or phases, c["opts"], damage=c["damage"], check=False)
+        fixture.capture(base, c["play"] or phases, c["opts"], damage=c["damage"], check=False,
+                        reader_opts=c["reader_opts"])
         fixture.evidence(base, phases)
         fixture.TOGGLE_SECS = 2
     d = f"{w}/case{c['n']}"
     os.makedirs(d, exist_ok=True)
-    for f in grade.FILES:
+    for f in grade.FILES + ("plan.json",):
         if os.path.exists(f"{made[key]}/{f}"):
             shutil.copy(f"{made[key]}/{f}", d)
     for f in ("evidence.pcap", "evidence.drops"):
@@ -453,12 +620,39 @@ def capture(w, c, made):
     return d
 
 
+def readers(w):
+    """The case's readers by name: the one built, the same source built as another, and the one, then exit 2."""
+    first = os.environ.get("USBISO_RAMP") or f"{w}/usbiso-ramp"
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "usbiso-ramp.c")
+    subprocess.run(["cc", "-O2", '-DREADER_SRC="another"', "-o", f"{w}/another-reader", src], check=True)
+    with open(f"{w}/exit2-reader", "w") as f:
+        f.write(f'#!/bin/sh\n"{first}" "$@" || exit 3\nexit 2\n')
+    os.chmod(f"{w}/exit2-reader", 0o755)
+    return {None: first, "another": f"{w}/another-reader", "exit 2": f"{w}/exit2-reader"}
+
+
+def written(d, fs, before):
+    """The files of FS the edit changed (BEFORE: each file's JSON before it) back to D, each in the reader's
+    spacing, or JSON's default where FS["spaced"] names it. The others stay as written, byte for byte."""
+    spaced = fs.pop("spaced", set())
+    for f, recs in fs.items():
+        if f not in spaced and json.dumps(recs) == before[f]:
+            continue
+        if f in spaced:
+            with open(f"{d}/{f}", "w") as out:
+                out.write("".join(json.dumps(r) + "\n" for r in recs))
+        else:
+            fixture.write(f"{d}/{f}", recs)
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
     w = sys.argv[1]
-    os.environ.setdefault("USBISO_RAMP", f"{w}/usbiso-ramp")
+    os.makedirs(w, exist_ok=True)
+    by_name = readers(w)
+    os.environ["USBISO_RAMP"] = by_name[None]
     fails, made = 0, {}
     uses = {}
     for c in CASES:
@@ -469,18 +663,21 @@ def main():
         integrity = grade.INTEGRITY
         if c["edit"]:
             fs = load(d)
-            before = json.dumps([fs["sec.jsonl"], fs["slips.jsonl"]])
+            before = {f: json.dumps(recs) for f, recs in fs.items()}
             c["edit"](fs)
-            if json.dumps([fs["sec.jsonl"], fs["slips.jsonl"]]) != before:
+            if any(json.dumps(fs[f]) != before[f] for f in ("sec.jsonl", "slips.jsonl")):
                 integrity = ()                     # what the reader wrote, edited: the relations must refuse it
-            for f, recs in fs.items():
-                fixture.write(f"{d}/{f}", recs)
+            written(d, fs, before)
+        if c["files"]:
+            c["files"](d)
+        os.environ["USBISO_RAMP"] = by_name[c["reader"]]
         try:
-            r = grade.Run(d, integrity=integrity)
+            r = grade.Run(d, grade.read_plan(f"{d}/plan.json"), integrity=integrity)
             v, why = grade.verdict(r)
             got = grade.classes(r, r.slips) if isinstance(c["check"], dict) and r.valid else why
         except Exception as e:                    # a grader exception is INCOMPLETE
             v, why, got = "INCOMPLETE", repr(e), repr(e)
+        os.environ["USBISO_RAMP"] = by_name[None]
         uses[key_of(c)] -= 1
         if not uses[key_of(c)] and os.path.exists(f"{made[key_of(c)]}/evidence.pcap"):
             os.truncate(f"{made[key_of(c)]}/evidence.pcap", 0)    # graded by its last case: the disk back
