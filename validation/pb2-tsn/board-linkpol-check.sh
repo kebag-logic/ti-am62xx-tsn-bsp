@@ -7,13 +7,14 @@
 #   1. the boot's own check: /run/avb/link-check exists, ends "avb-link: RESULT: PASS"; no "avb-link" error in the
 #      kernel log (each FAIL of the boot check is one there)
 #   2. now: avb-link.sh status passes (pause settings, register 4, MMD 7.60, MMD 3.1, --show-eee, PAUSE counters)
-#   3. the image carries the policy: the PHY's device tree node has eee-broken-100tx and eee-broken-1000t;
+#   3. the image carries the policy: the PHY's device tree node, a DP83867 or an RTL8211F, has eee-broken-100tx and
+#      eee-broken-1000t;
 #      milan-phyreg and avb-link.sh are installed, avb-link.sh executable; S95avb runs avb-link.sh check
 #   4. the Ethernet Cap's MDC pad: its device tree word for pad 0x160 is 0x00090000 (slow drive), and the pad register
 #      0x000f4160 reads the same (devmem, read only). A tree without the cap's MDIO pin group (the SK) is skipped
-#   5. the Ethernet Cap's INT pin: each PHY node of 3 names its line, kebag-logic,int-poll-gpios = <phandle 13 1>,
+#   5. the Ethernet Cap's INT pin: each DP83867 of 3 names its line, kebag-logic,int-poll-gpios = <phandle 13 1>,
 #      the phandle gpio@601000's (GPIO1_13, active low; docs/link-policy.md, "The INT pin"), and has no interrupts
-#      or interrupts-extended (the PHY stays polled). Skipped as 4 is
+#      or interrupts-extended (the PHY stays polled). Skipped as 4 is, and without a DP83867
 #
 # usage: sh board-linkpol-check.sh       (the bench: ssh bridge 'sh -s' < board-linkpol-check.sh)
 # Exit 0 = every check passed; 1 = one failed (each line says which).
@@ -60,18 +61,25 @@ fi
 # slash follows the root on both BusyBox and GNU find, without following
 # arbitrary links below it. DT booleans are empty files: use -e, never -s.
 nodes=$(find "$DT/" -name eee-broken-1000t 2>/dev/null)
+# the PHY a node names by its ID, empty for one this image does not support
+phy_chip() {
+	case " $(tr '\0' ' ' < "$1/compatible" 2>/dev/null)" in
+	' ethernet-phy-id001c.c916 '*) echo RTL8211F ;;
+	*' ethernet-phy-id2000.a231 '*) echo DP83867 ;;
+	esac
+}
 n=0
-phys=
+dp83867=	# the DP83867 nodes, whose INT pin check 5 looks at
 for p in $nodes; do
 	d=$(dirname "$p")
-	if [ -e "$d/eee-broken-100tx" ] &&
-	   tr '\0' '\n' < "$d/compatible" 2>/dev/null | grep -qx 'ethernet-phy-id2000.a231'; then
+	chip=$(phy_chip "$d")
+	if [ -e "$d/eee-broken-100tx" ] && [ -n "$chip" ]; then
 		n=$((n + 1))
-		phys="$phys $d"
+		[ "$chip" != DP83867 ] || dp83867="$dp83867 $d"
 		pass "3. ${d#"$DT"}: eee-broken-100tx and eee-broken-1000t ($(tr '\0' ' ' < "$d/compatible" 2>/dev/null))"
 	fi
 done
-[ "$n" -ge 1 ] || bad "3. no PHY node in the device tree with eee-broken-100tx and eee-broken-1000t"
+[ "$n" -ge 1 ] || bad "3. no DP83867 or RTL8211F node in the device tree with eee-broken-100tx and eee-broken-1000t"
 for f in /usr/sbin/milan-phyreg /usr/sbin/avb-link.sh; do
 	if [ -x "$R$f" ]; then pass "3. $f installed, executable"; else bad "3. $f missing or not executable"; fi
 done
@@ -116,11 +124,13 @@ fi
 # 5. the INT pin's line
 if [ -z "$grp" ]; then
 	echo "SKIP 5. no Ethernet Cap MDIO pin group in the device tree (not a PocketBeagle 2 with the cap)"
+elif [ -z "$dp83867" ]; then
+	echo "SKIP 5. no DP83867 in the device tree: only its INT pin is read"
 else
 	g=$(find "$DT/" -type d -name gpio@601000 2>/dev/null | head -n 1)
 	g=$(od -An -v -tx1 "${g:-/nonexistent}/phandle" 2>/dev/null | tr -d ' \n')
 	[ ${#g} = 8 ] || bad "5. no phandle for gpio@601000 (main_gpio1) in the device tree"
-	for d in $phys; do
+	for d in $dp83867; do
 		w=$(od -An -v -tx1 "$d/kebag-logic,int-poll-gpios" 2>/dev/null | tr -d ' \n')
 		if [ ${#g} = 8 ] && [ "$w" = "${g}0000000d00000001" ]; then
 			pass "5. ${d#"$DT"}: kebag-logic,int-poll-gpios = 0x$w, gpio@601000's GPIO 13 active low"

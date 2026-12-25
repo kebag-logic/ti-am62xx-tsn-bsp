@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the cap's MDC pad and INT pin checks.
+"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the PHYs it knows; the cap's MDC pad
+and INT pin checks.
 
 Usage: python3 validation/pb2-tsn/test-linkpol-dt.py WORKDIR
 Fixtures are retained in WORKDIR for inspection.
@@ -107,6 +108,19 @@ rc, lines, reads = run(0x90000, '0x00090000')
 gp.write_bytes(struct.pack('>I', 0x23))
 assert rc == 1 and any(line.startswith('FAIL 5. no phandle for gpio@601000') for line in lines), lines
 print('PASS cap rejected: no phandle for gpio@601000')
+# 3 and 5 by the PHY the tree names: an RTL8211F has no INT pin to check, an unknown PHY is refused
+DP83867, C22 = b'ethernet-phy-id2000.a231\0', b'ethernet-phy-ieee802.3-c22\0'
+RTL8211F, RTL8211F_VD = b'ethernet-phy-id001c.c916\0', b'ethernet-phy-id001c.c878\0'
+(phy / 'kebag-logic,int-poll-gpios').unlink()
+for compatible, known, what in ((RTL8211F + C22, True, 'an RTL8211F'), (RTL8211F_VD + C22, False, 'an RTL8211F-VD'),
+                                (C22 + RTL8211F, False, 'the RTL8211F ID second, where the kernel does not read it'),
+                                (C22, False, 'no PHY ID')):
+    (phy / 'compatible').write_bytes(compatible)
+    rc, lines, reads = run(0x90000, '0x00090000')
+    assert rc == (0 if known else 1) and lines[-1].startswith('SKIP 5. no DP83867'), (what, rc, lines)
+    print('PASS', 'accepted:' if known else 'rejected:', what)
+(phy / 'compatible').write_bytes(DP83867)
+(phy / 'kebag-logic,int-poll-gpios').write_bytes(struct.pack('>3I', 0x23, 13, 1))
 # the SK: no cap pin group, nothing read
 (group / 'pinctrl-single,pins').unlink()
 group.rmdir()
