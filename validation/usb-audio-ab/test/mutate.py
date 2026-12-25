@@ -30,7 +30,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import grade  # noqa: E402
 
-REPLAY_ONLY = {("dev",), ("ramp_bits",)}      # sec.jsonl's keys that only the replay fixes: how to read the capture
+# sec.jsonl's keys that only the replay fixes: how to read the capture, how many events it holds, and how many URBs
+# (of 1 to 8 packets) carried the playback's packets
+REPLAY_ONLY = {("dev",), ("ramp_bits",), ("events",), ("out", "urbs")}
 MODES = ("relations", "replay")
 BATCH = 200                                   # the mutants a worker takes at a time
 

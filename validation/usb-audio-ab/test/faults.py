@@ -5,7 +5,8 @@
 
     faults.py WORK_DIR      exit 0: both controls CLEAN, every fault and window graded as stated
 
-The controls: fixture.py's HELD and NONE runs, CLEAN from the command line (grade.py run). FAULTS: loss,
+The controls, CLEAN from the command line (grade.py run): fixture.py's HELD and NONE runs, and HELD with the
+playback's URBs as the bench's host sends them. FAULTS: loss,
 truncation, a crash, a clock, real faults and a run not as planned, each at the lead, mid-phase, in the load
 start's first second and in the tail where its place matters. WINDOWS: each edge of the six windows a time may
 lie in, just inside it (CLEAN) and just outside (INCOMPLETE). regress.py describes a case and runs them; it holds
@@ -24,6 +25,7 @@ from regress import anchors, as_error, case, dropped, journal, patched, renumber
 T0, UPTIME, HELD, NONE = fixture.T0, fixture.UPTIME, fixture.HELD, fixture.NONE
 IN, OUT, FEEDBACK = 0x82, 0x01, 0x83
 PLACES = (("in the lead", -500), ("mid-phase", 4500), ("in the load start's first second", 2500), ("in the tail", 7500))
+BENCH = ["--out-period=400"]       # the playback as the bench's host sends it: URBs of 7 packets and of 1
 OTHER_BOOT = "11111111-2222-4333-8444-555555555555"
 
 
@@ -49,18 +51,38 @@ def missed_microframes(u):
     return damage
 
 
-def feedback(u, end):
-    """A feedback endpoint's URB beside IN URB U, ended as END: "packet" (its packet -71, the URB 0, as xHCI
-    reports one), "stop" (unlinked) or "failed" (at its submission)."""
+def feedback(u, end, length=4):
+    """A feedback endpoint's URB beside IN URB U, one packet as the bench's, ended as END: "packet" (its packet -71,
+    the URB 0, as xHCI reports one), "stop" (unlinked), "failed" (at its submission) or "good", its packet LENGTH
+    bytes (a feedback value: 4)."""
+    def urb(rec):
+        rec = fixture.cut(rec, 64 + 16, True)
+        for offset, fmt, value in ((0, "<Q", 123456), (10, "<B", FEEDBACK), (32, "<I", length), (44, "<i", 1),
+                                   (60, "<I", 1), (72, "<I", length)):
+            rec = fixture.patched(rec, offset, fmt, value)
+        return rec
+
     def damage(recs):
         i = fixture.find(recs, IN, "C", u)
-        sub, done = recs[fixture.find(recs, IN, "S", u)], fixture.cut(recs[i], 64 + 8 * 16, True)
-        sub, done = (fixture.patched(fixture.patched(r, 10, "<B", FEEDBACK), 0, "<Q", 123456) for r in (sub, done))
+        sub, done = urb(recs[fixture.find(recs, IN, "S", u)]), urb(recs[i])
         if end == "failed":
             done = as_error(sub)
-        else:
+        elif end != "good":
             done = fixture.patched(done, *((64, "<i", -71) if end == "packet" else (28, "<i", -2)))
         recs[i:i] = [sub, done]
+        return recs
+    return damage
+
+
+def a_packet_short(u):
+    """OUT URB U ends with a packet fewer than it was submitted with."""
+    def damage(recs):
+        i = fixture.find(recs, OUT, "C", u)
+        n = struct.unpack_from("<i", recs[i][1], 44)[0] - 1
+        rec = fixture.cut(recs[i], 64 + 16 * n, True)
+        for offset, fmt, value in ((32, "<I", n * 768), (44, "<i", n), (60, "<I", n)):
+            rec = fixture.patched(rec, offset, fmt, value)
+        recs[i] = rec
         return recs
     return damage
 
@@ -172,6 +194,18 @@ def last_event(body):
     return at
 
 
+def without_event(ep, kind, u):
+    """The kept capture without URB U's submission or completion: lost after the reader wrote it."""
+    def files(d):
+        path = f"{d}/evidence.pcap"
+        head, recs = fixture.records(path)
+        del recs[fixture.find(recs, ep, kind, u)]
+        os.remove(path)
+        with open(path, "wb") as f:
+            f.write(head + b"".join(a + b for a, b in recs))
+    return files
+
+
 def evidence_of_another(d):
     """The capture of a run with no playback in place of the case's."""
     fixture.capture(f"{d}/other", NONE)
@@ -193,6 +227,8 @@ FAULTS = [
     *placed("loss", "an IN submission missing", "INCOMPLETE", "C1", damage=lambda u: dropped(IN, "S", u)),
     *placed("loss", "an OUT completion missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "C", u)),
     *placed("loss", "an OUT submission missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "S", u)),
+    case("loss", "the tail's last OUT submission missing from the kept capture", "INCOMPLETE",
+         "the replay of evidence.pcap", files=without_event(OUT, "S", 8000)),
     *[case("loss", f"a record missing, {where}", "INCOMPLETE", "sec.jsonl",
            edit=lambda fs, t=u // 1000 + 1: fs["sec.jsonl"].remove(second(fs, t))) for where, u in PLACES],
     *[case("loss", f"sample {i} missing", "INCOMPLETE", check, edit=lambda fs, i=i: fs["board.jsonl"].pop(i))
@@ -238,6 +274,9 @@ FAULTS = [
 
     *[case("clock", f"the host's clock steps {by:+} s, {where}", "INCOMPLETE", check, damage=clock_stepped(u, by))
       for by, check in ((0.5, "C4"), (-0.5, "the reader's rc 3")) for where, u in PLACES[:3]],
+    *[case("clock", f"the host's clock steps +0.5 s 5 ms before the tail's end{more}", "INCOMPLETE", "C1", opts,
+           damage=clock_stepped(7995, 0.5))
+      for more, opts in (("", ()), (", a packet error after it", ["--errpk=7998:3"]))],
     case("clock", "a journal time before the record ahead of it, inside its window", "INCOMPLETE",
          "before the record ahead", edit=moved("probe", -0.06, phase="B0.3")),
     *[case("clock", f"the host and the board {by:+} s apart at the end", "INCOMPLETE", "offsets differ",
@@ -265,12 +304,25 @@ FAULTS = [
             damage=lambda u: feedback(u, "packet")),
     *placed("real", "a failed feedback URB", "DEFECT", "other_ep_err 1", damage=lambda u: feedback(u, "failed")),
     *placed("real", "an unlinked feedback URB", "DEFECT", "other_ep_stopped 1", damage=lambda u: feedback(u, "stop")),
+    *placed("real", "an empty feedback packet, its status 0", "DEFECT", "other_ep_err 1",
+            damage=lambda u: feedback(u, "good", 0)),
+    case("real", "a feedback packet of 2 bytes", "DEFECT", "other_ep_err 1", damage=feedback(4500, "good", 2)),
+    case("real", "a good feedback packet", "CLEAN", "conditions held", damage=feedback(4500, "good")),
     *placed("real", "20 ms of playback missing", "INCOMPLETE", "C5", lambda u: [f"--no-play={u}:{u + 20}"]),
+    case("real", "20 ms of playback missing, split by the load's start", "INCOMPLETE", "C5", ["--no-play=2990:3010"]),
+    case("real", "20 ms of the bench's playback missing, split by the load's start", "INCOMPLETE", "C5",
+         [*BENCH, "--no-play=2990:3010"]),
+    case("real", "a URB of the bench's playback ended a packet short", "INCOMPLETE", "C2", BENCH,
+         damage=a_packet_short(5000)),
+    case("real", "a URB of the bench's playback missing its end", "INCOMPLETE", "C2", BENCH,
+         damage=dropped(OUT, "C", 5000)),
     case("real", "no playback at all", "INCOMPLETE", "C5", ["--no-play=-1600:8020"]),
     case("real", "the playback dead from mid-phase on", "INCOMPLETE", "C5", ["--no-play=4500:8020"]),
     *[case("real", f"a playback URB in a run with none, {where}", "INCOMPLETE", "C5",
            [f"--no-play=-1600:{u}", f"--no-play={u + 1}:7020"], plan=NONE)
       for where, u in (("in the lead", -500), ("mid-phase", 3500), ("in the tail", 6500))],
+    case("real", "the playback opened 4 ms before the tail's end in a run with none", "INCOMPLETE", "C5",
+         ["--no-play=-1600:7000"], plan=NONE),
     *[case("real", f"{key} risen", "DEFECT", f"{key} 1", edit=rose(key, 4)) for key in regress.grade.COUNTERS],
     case("real", "a counter risen in the load start's first second", "DEFECT", "usb_in_missed 1",
          edit=rose("usb_in_missed", 3)),
@@ -363,9 +415,9 @@ def controls(w):
     good = 0
     os.environ.setdefault("USBISO_RAMP", f"{w}/usbiso-ramp")
     grader = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "grade.py")
-    for name, plan in (("held", HELD), ("none", NONE)):
+    for name, plan, opts in (("held", HELD, ()), ("held-bench", HELD, BENCH), ("none", NONE, ())):
         d = f"{w}/{name}"
-        fixture.capture(d, plan)
+        fixture.capture(d, plan, opts)
         fixture.evidence(d, plan)
         for what, reader, want in ((name, os.environ["USBISO_RAMP"], 0),
                                    (f"{name}, no reader for the replay", "/no", 5)):
@@ -375,7 +427,7 @@ def controls(w):
             print(f"{'ok  ' if p.returncode == want else 'FAIL'} control {what}: exit {p.returncode}: "
                   f"{p.stdout.splitlines()[-1][:90]}")
         os.truncate(f"{d}/evidence.pcap", 0)
-    return good == 4
+    return good == 6
 
 
 if __name__ == "__main__":

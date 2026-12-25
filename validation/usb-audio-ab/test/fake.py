@@ -672,7 +672,7 @@ def record(t):
 def footer(recs, end, t0):
     tot = {d: {k: sum(r[d][k] for r in recs) for k in keys} for d, keys in (("in", IN_KEYS), ("out", OUT_KEYS))}
     return {"rec": "footer", "end": end, "seconds": end - t0, **tot, "other_ep_err": 0, "other_ep_stopped": 0,
-            "usbmon_dropped": 0, "rc": 0}
+            "usbmon_dropped": 0, "events": len(recs), "rc": 0}   # its capture holds a line a record
 
 
 def usbiso_ramp(argv):

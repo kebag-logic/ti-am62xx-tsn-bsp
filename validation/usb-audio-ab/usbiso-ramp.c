@@ -10,7 +10,8 @@
 //                      or this tool's own evidence.pcap (what grade.py replays);
 //                      --pcap-drops FILE gives its usbmon drops, a line "T N" for each record's second T.
 // Device: --dev N (the device number on that bus), --ep 0x82 (the audio IN endpoint), --ep-out 0x01 (OUT),
-//         --ppu-in 8, --ppu-out 8 (the packets of each endpoint's URBs: a URB of another count is malformed).
+//         --ppu-in 8 (the packets of each IN URB), --ppu-out 8 (the most of an OUT URB, at least 1): a URB of
+//         another count is malformed.
 // Ramp:   a counting ramp on --ch-first/--ch-n of --channels x --ssize byte frames (default 8,8 of 32 x 4):
 //         frame n, ramp channel c carries (n mod 2^(32 - B)) * 2^B + c, little endian, B = --ramp-bits.
 //         B = 5 (default) is a test ramp of step 32; B = 3 is milan-mediad -S on 8 channels (step 8).
@@ -140,7 +141,7 @@ struct rec {                                      // one record [t - 1, t)
 	struct ramp rp;
 	uint64_t other, other_stopped, dropped;
 	int stats_read;
-	double out_first, out_last;                   // the earliest and latest end of its OUT URBs, 0: none
+	double out_first, out_last;                   // its OUT URBs' earliest and latest submission or end, 0: none
 	char *slips; size_t slen, scap;               // its lines of slips.jsonl
 };
 static struct rec cur, held, tot;
@@ -210,7 +211,8 @@ static void malformed(const char *why, double t)
 	done = 1;
 }
 
-// ---- the evidence pcap: every event of the device ----
+// ---- the evidence pcap: every event of the device, counted in the footer ----
+static uint64_t events;
 static void pcap_rec(const uint8_t *b, uint32_t len)
 {
 	if (!fpcap || evid_full) return;
@@ -231,6 +233,7 @@ static void pcap_rec(const uint8_t *b, uint32_t len)
 struct pairing {
 	uint64_t id[PEND_N]; uint32_t npk[PEND_N]; double ts[PEND_N]; unsigned head, n;
 	unsigned wait; struct dir *wait_into;
+	double last_end;                              // its last URB's end, 0: none
 };
 static struct pairing pr_in, pr_out;
 static void lost(struct dir *d, uint32_t npk)
@@ -253,15 +256,19 @@ static void pair_submit(struct pairing *p, struct dir *d, uint64_t id, uint32_t 
 	p->id[i] = id; p->npk[i] = npk; p->ts[i] = t;
 }
 // A URB ends (a completion or a submission error). The URBs submitted before it and still pending are lost
-// (they end in order). Returns those lost, with *NPK its submission's packets; -1 when it has no submission.
+// (they end in order). Returns those lost, with *NPK its submission's packets; -1 when it has no submission. A
+// submission of another packet count than *NPK (0: not known) is an earlier URB's, whose end was lost: the host uses
+// an ID again.
 static int pair_end(struct pairing *p, struct dir *d, uint64_t id, uint32_t *npk)
 {
-	unsigned k;
-	for (k = 0; k < p->n && p->id[(p->head + k) % PEND_N] != id; k++)
-		;
+	unsigned k, i = 0;
+	for (k = 0; k < p->n; k++) {
+		i = (p->head + k) % PEND_N;
+		if (p->id[i] == id && (!*npk || p->npk[i] == *npk)) break;
+	}
 	if (k == p->n)
 		return -1;
-	*npk = p->npk[(p->head + k) % PEND_N];
+	*npk = p->npk[i];
 	pair_pop(p, d, k + 1, 1);
 	return (int)k;
 }
@@ -366,7 +373,9 @@ static void write_rec(struct rec *r)
 }
 
 // The tail closed at T: the URBs submitted before T - 1 and still pending are lost in it; those submitted before T
-// are waited for. Once none of them is pending (or the capture ends, or a second passes), it is written.
+// are waited for. Once none of them is pending (or the capture ends, or a second passes, or no URB of theirs ended for
+// TAIL_GAP seconds: the clock stepped or the stream stopped), it is written.
+#define TAIL_GAP 0.010                             // C4's tolerance: 1 % of a second
 static int tail_waiting;
 static void tail_settle(int64_t t)
 {
@@ -390,6 +399,7 @@ static void tail_write(int lose_waiting)
 	write_rec(&held);
 	have_held = tail_waiting = 0; tail_done = 1; done = 1;
 }
+static int tail_broken(const struct pairing *p, double t) { return tail_waiting && p->wait && t - p->last_end >= TAIL_GAP; }
 
 static void clear_rec(struct rec *r, int64_t t)
 {
@@ -675,27 +685,33 @@ static void urb_error_line(const struct mon_hdr *h, uint32_t nd)
 // an unlinked status: the host stopped the URB's stream (usb_unlink_urb, usb_kill_urb, a disconnect)
 static int unlinked(int32_t status) { return status == -ENOENT || status == -ECONNRESET || status == -ESHUTDOWN; }
 
+// the record's extremes of the OUT URBs' times: usbmon's need not come in order
+static void out_time(double t)
+{
+	if (!cur.out_first || t < cur.out_first) cur.out_first = t;
+	if (t > cur.out_last) cur.out_last = t;
+}
+
 // one URB of a measured endpoint ends: a completion, or a submission error with no packet sent
 static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int in)
 {
 	struct pairing *pr = in ? &pr_in : &pr_out;
 	struct dir *D = in ? &cur.in : &cur.out;
 	double t = now_t(h);
-	uint32_t npk;
+	uint32_t npk = h->type == 'C' ? (uint32_t)h->s.iso.numdesc : 0;
+	if (tail_broken(pr, t)) { tail_write(1); return; }
+	pr->last_end = t;
 	int nlost = pair_end(pr, D, h->id, &npk);
 	if (in && E.inflight > 0) E.inflight--;       // a capture that starts mid-stream sees completions first
 	if (nlost < 0) {                              // its submission is not in the capture
 		D->sub_lost++;
-		npk = (uint32_t)(in ? o_ppu_in : o_ppu_out);
+		if (!npk) npk = (uint32_t)(in ? o_ppu_in : o_ppu_out);
 	}
 	if (in && nlost != 0) {                       // the capture lost events: the ramp and the schedule start again
 		E.resync = 1; E.have_sf = 0; E.sf_failed = 0;
 	}
 	D->urbs++;
-	if (!in) {                                    // the extremes: usbmon's times need not come in order
-		if (!cur.out_first || t < cur.out_first) cur.out_first = t;
-		if (t > cur.out_last) cur.out_last = t;
-	}
+	if (!in) out_time(t);
 	if (h->type == 'C' && unlinked(h->status)) {  // stopped: its packets neither played nor failed
 		D->urb_stopped++; D->pkts += npk; D->pkt_stopped += npk;
 		urb_error_line(h, h->ndesc);
@@ -722,7 +738,9 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 }
 
 // a URB of another iso endpoint of the device (feedback) ends: stopped, or its failures. The host controller can end
-// it with status 0 and no error count while a packet failed (xHCI does): its descriptors say so
+// it with status 0 and no error count while a packet failed (xHCI does): its descriptors say so. A packet of another
+// length than a feedback value's is one the device did not send, or not whole
+#define FEEDBACK_LEN 4
 static void other_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap)
 {
 	const struct mon_isodesc *d = (const void *)(b + 64);
@@ -730,7 +748,7 @@ static void other_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap)
 	if (h->type == 'C' && unlinked(h->status)) { cur.other_stopped++; return; }
 	if (h->type == 'E') { cur.other++; return; }
 	if (h->ndesc > cap / sizeof *d) { malformed("another endpoint's iso descriptors cut", now_t(h)); return; }
-	for (uint32_t i = 0; i < h->ndesc; i++) nerr += d[i].status != 0;
+	for (uint32_t i = 0; i < h->ndesc; i++) nerr += d[i].status != 0 || d[i].length != FEEDBACK_LEN;
 	if (h->s.iso.error_count > (int64_t)nerr) nerr = (uint64_t)h->s.iso.error_count;
 	cur.other += nerr + (h->status != 0);
 }
@@ -762,7 +780,7 @@ static void event(const uint8_t *b, uint32_t avail)
 	int mine = h->devnum == o_dev;
 	if (h->ts_sec < 0 || h->ts_usec < 0 || h->ts_usec >= 1000000) { if (mine) malformed("a time out of range", 0); return; }
 	double t = now_t(h);
-	if (mine) pcap_rec(b, avail);
+	if (mine) { events++; pcap_rec(b, avail); }
 	if (t0 < 0) {                                 // the device's first event: the records start after it
 		if (!mine) return;
 		start(t);
@@ -804,8 +822,8 @@ static void event(const uint8_t *b, uint32_t avail)
 			malformed("iso descriptor counts out of range", t);
 			return;
 		}
-		if (nd != (ep_in ? o_ppu_in : o_ppu_out)) {
-			malformed("a URB of another packet count than its endpoint's", t);
+		if (ep_in ? nd != o_ppu_in : nd < 1 || nd > o_ppu_out) {
+			malformed("a URB of a packet count its endpoint does not have", t);
 			return;
 		}
 		if (h->type == 'C' && (h->s.iso.error_count < 0 || h->s.iso.error_count > nd)) {
@@ -814,6 +832,7 @@ static void event(const uint8_t *b, uint32_t avail)
 		}
 	}
 	if (h->type == 'S') {
+		if (ep_out) out_time(t);
 		// a submission whose descriptors the capture cut is not one: its completion shows a lost submission
 		if (cap >= h->ndesc * 16u)
 			pair_submit(ep_in ? &pr_in : &pr_out, ep_in ? &cur.in : &cur.out, h->id, (uint32_t)h->s.iso.numdesc, t);
@@ -910,7 +929,7 @@ static void finish(void)
 	int64_t end = tail_done ? stop_end : (t0 < 0 ? 0 : t0);
 	fprintf(fsec, "{\"rec\":\"footer\",\"end\":%" PRId64 ",\"seconds\":%" PRId64 ",", end, t0 < 0 ? 0 : end - t0);
 	put_counts(fsec, &tot);
-	fprintf(fsec, ",\"rc\":%d}\n", rc);
+	fprintf(fsec, ",\"events\":%" PRIu64 ",\"rc\":%d}\n", events, rc);
 }
 
 int main(int argc, char **argv)

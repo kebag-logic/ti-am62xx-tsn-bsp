@@ -29,6 +29,8 @@ Options, U a URB and P a packet (U1:U2 a range of URBs, U2 not included):
   --jump U:N       full packets, the ramp jumps N frames at URB U: lost inside the bridge
   --drop S:N       N usbmon drops in second T0 + S       --drops-gap S    no line for second T0 + S
   --no-drops       no usb.drops
+  --out-period N   the playback as snd-usb-audio sends periods of N packets: URBs of 7 packets, then one of the
+                   rest (the bench's 50 ms periods: 400, 57 URBs of 7 and one of 1)
 usage: synth-usbmon.py --scenario NAME --out DIR [--ramp-bits B] [--urbs N] [--pre N] [options]
        (writes DIR/usb.pcap and DIR/usb.drops)"""
 import argparse, os, struct
@@ -64,6 +66,15 @@ def rec(t, hdr, body=b""):
     EVS.append((t, len(EVS), struct.pack("<IIII", *ts(t), len(data), len(data)) + data))
 
 
+def out_urb(n, tc, pkts, sf):
+    """OUT URB number N of PKTS packets from microframe SF, ended at TC, submitted 4.4 ms before."""
+    oid, to_s = 0xdddd000000000000 + n, tc - 0.0044
+    for t, kind, status, desc, start in ((to_s, "S", -115, EXDEV, -1), (tc, "C", 0, 0, sf % 16384)):
+        rec(t, (oid, ord(kind), 0, 0x01, 14, 3, -1, ord(">"), *ts(t), status, pkts * 6 * FSZ, pkts * 16, 0, pkts, 1,
+                start, 0, pkts),
+            b"".join(DESC.pack(desc, i * 6 * FSZ, 6 * FSZ, 0) for i in range(pkts)))
+
+
 def ranges(items):
     return [tuple(int(x) for x in item.split(":")) for item in items]
 
@@ -81,6 +92,7 @@ def main():
     for o in ("--zlp", "--errpk", "--silent", "--gap", "--cgap", "--no-play", "--jump", "--drop", "--drops-gap"):
         ap.add_argument(o, action="append", default=[])
     ap.add_argument("--silent-from", type=int); ap.add_argument("--lead", type=int)
+    ap.add_argument("--out-period", type=int)
     ap.add_argument("--offramp", type=int); ap.add_argument("--no-drops", action="store_true")
     a = ap.parse_args(); s = a.scenario; os.makedirs(a.out, exist_ok=True)
     lead = -a.pre if a.lead is None else a.lead
@@ -141,16 +153,16 @@ def main():
             rec(tc, (uid, ord("C"), 0, 0x82, 14, 3, -1, 0, *ts(tc), 0, sum(d[2] for d in descs), 16 * 8 + len(body),
                      sum(1 for d in descs if d[0]), 8, 1, (8 * u + sf_off) % 16384, 0x2, 8),
                 b"".join(DESC.pack(st, o, ln, 0) for st, o, ln in descs) + body)
-        if not inside(u, noplay):
-            oid = 0xdddd000000000000 + u
-            to_s, to_c = t - 0.004, t + 0.0004
-            rec(to_s, (oid, ord("S"), 0, 0x01, 14, 3, -1, ord(">"), *ts(to_s), -115, 8 * 6 * FSZ, 8 * 16, 0, 8,
-                       1, -1, 0, 8),
-                b"".join(DESC.pack(EXDEV, i * 6 * FSZ, 6 * FSZ, 0) for i in range(8)))
-            rec(to_c, (oid, ord("C"), 0, 0x01, 14, 3, -1, ord(">"), *ts(to_c), 0, 8 * 6 * FSZ, 8 * 16, 0, 8, 1,
-                       (8 * u) % 16384, 0, 8),
-                b"".join(DESC.pack(0, i * 6 * FSZ, 6 * FSZ, 0) for i in range(8)))
+        if a.out_period is None and not inside(u, noplay):
+            out_urb(u, t + 0.0004, 8, 8 * u)
         rec(t + 0.0005, (0xeeee000000000000 + u, ord("C"), 3, 0x81, 8, 3, -1, 0, *ts(t), 0, 1500, 0, 0, 0, 0, 0, 0, 0))
+    if a.out_period:
+        at, oid = -8 * a.pre, 0                 # the next packet, and the URB's number
+        while at < 8 * a.urbs:
+            n = min(7, a.out_period - (at + 8 * a.pre) % a.out_period)
+            if not inside(at // 8, noplay):
+                out_urb(oid, T0 + (at + n - 8) / 8000 + 0.0004, n, at)
+            at += n; oid += 1
     with open(os.path.join(a.out, "usb.pcap"), "wb") as f:
         f.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 262144, 220))
         for _, _, b in sorted(EVS):
