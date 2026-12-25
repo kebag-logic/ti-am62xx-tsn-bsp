@@ -99,6 +99,11 @@ make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-
 python3 validation/pb2-tsn/test-eight-channel-routes.py
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
+# the USB audio A/B harness's desk tests: synthetic captures, the grader, the run against fake boards
+bash validation/usb-audio-ab/test/ramp-bits.sh "$CI_OUTPUT_DIR/usb-audio-ab-ramp-bits"
+bash validation/usb-audio-ab/test/grade.sh "$CI_OUTPUT_DIR/usb-audio-ab-grade"
+bash validation/usb-audio-ab/test/restore.sh "$CI_OUTPUT_DIR/usb-audio-ab-restore"
+python3 -I validation/usb-audio-ab/test/aecp-match.py
 python3 tools/test_go_toolchain.py
 sh host/telemetry/check.sh "$CI_OUTPUT_DIR/telemetry-launcher"
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"

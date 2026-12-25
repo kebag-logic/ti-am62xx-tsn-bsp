@@ -10,11 +10,18 @@ Run it on two images with the same bench, ladder and load. The verdict is the A/
 - **The partner:** a second board on this BSP's image, wired to the bridge's eth0. Its `milan-mediad -S 0` sends the test stream.
 - **The host:** Linux with usbmon, a systemd user manager, ALSA's `arecord` and `aplay`, an iperf3 with `--timestamps`, Python 3 and `flock`.
 
-The host needs passwordless `sudo` for `usbiso-ramp`, `aplay`, `arecord`, `chrt` and `aecp-ctl.py`. With `HOST_LL` set, it also needs it for `nmcli` and `ip`.
+The host needs passwordless `sudo` for these command forms, as the script runs them:
+
+- `sudo -n true`, the check before the run;
+- `sudo -n chrt -f 50 taskset -c CPU .../usbiso-ramp ...` and `sudo -n chrt -f 60 taskset -c CPUS arecord|aplay ...`;
+- `sudo -n timeout 30|10 python3 -I .../aecp-ctl.py ...`;
+- with `HOST_LL` set, `sudo -n nmcli device set ...` and `sudo -n ip -6 addr add ...`.
 
 Both boards need `iperf3`, `stress-ng`, `start-stop-daemon`, `setsid`, `chrt` and `milan-dp`. The bridge needs the `bulk` cgroup.
 
 Copy `bench.env.example` outside the tree, fill in the bench's values and pass it as `BENCH`. Both boards are reached as root by the ssh host names it gives.
+
+Its `LOCK_CHECK` is required: a command that succeeds only while both boards are reserved for you. It runs before the first board is contacted, and before each `--restore`.
 
 A filled bench file, `out/` and every receipt hold the bench's serial, entity IDs and addresses. Keep them private: `.gitignore` leaves them out.
 
@@ -39,6 +46,8 @@ BENCH=~/my-bench.env ./usb-audio-ab.sh after
 
 The receipts are in `out/LABEL`. Each phase's verdict is in `out/LABEL/run.log`, and in `STATUS_FILE` when one is set.
 
+The exit status is the verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. A run that stopped or failed its restore exits 1; one that never started, 2 or 3.
+
 A run directory holds one attempt. The script refuses a `LABEL` whose directory exists: retry with a new one.
 
 | Variable | Default | Meaning |
@@ -53,7 +62,7 @@ A run directory holds one attempt. The script refuses a `LABEL` whose directory 
 
 The load and every host unit stop on their own after the planned run time plus a margin.
 
-To grade a finished run again: `grade.py run out/LABEL`.
+To grade a finished run again, from this directory: `./grade.py run out/LABEL`.
 
 ## Changes and recovery
 
@@ -71,20 +80,30 @@ The restore then compares both boards with their found state:
 - the gadget's request count, iperf3, and no run directory left;
 - the bridge's input formats and bindings, and no host unit of the run left.
 
-It says `restored` and removes `RECOVERY`, or says `NOT RESTORED` with the difference, posts it and exits 1.
+It also counts the processes that name a run, `usb-audio-ab-RUN`, on each board. The board's stop kills the run's processes and reports any it could not end.
+
+The run's directory on a board stays while its processes do. Then the restore cannot match, and it keeps the journal and `RECOVERY`.
+
+On a match it says `restored`, archives the journal as `journal.restored` and removes `RECOVERY`. Otherwise it says `NOT RESTORED` with the difference, posts it and exits 1.
 
 A guard unit, `usb-audio-ab-guard-RUN`, waits for the runner. If the runner dies before its restore, as on SIGKILL, the guard runs the restore.
 
 After a host crash, follow `RECOVERY`: `BENCH=... ./usb-audio-ab.sh --restore LABEL` restores from that journal.
 
-The bridge keeps bindings across a reboot, so restore even after one.
+`--restore` takes the run's lock first. A run already restored has nothing to replay: it exits 0 and contacts no board.
+
+It refuses, with exit 2, when `LOCK_CHECK` fails, when the bench file names other boards than the journal, or when a board answers with another MAC address.
+
+A board that rebooted since the run is reported, and still restored and compared. The bridge keeps bindings across a reboot.
 
 ## Phases
 
 Each phase is a named window in `phases.tsv`, from its start to the next one's. Together they cover the run from the control window to the end.
 
-0. **Before any change.** A new run directory, the host's tools, no other run's units on the host. With `HOST_LL` set, the host's link-local is put back.
-1. **Found state.** Both boards and the bridge's inputs are recorded. The script refuses a board with another run's directory, or an unexpected state.
+Each line also says the host's playback in that phase: `play` (held open), `none` (closed for some of it) or `toggles` (the T-ALT opens and closes).
+
+0. **Before any change.** A new run directory, the host's tools, no other run's units on the host, and `LOCK_CHECK`. With `HOST_LL` set, the host's link-local is put back.
+1. **Found state.** Both boards and the bridge's inputs are recorded. The script refuses a board with another run's directory or processes, or an unexpected state.
 2. **Source.** The bridge's stack restarts in direct-link mode, without SRP. The partner's `milan-mediad` restarts with `-S 0`, and the bridge's input is bound to it.
 3. **Capture.** `usbiso-ramp` reads the bridge's IN endpoint from usbmon, packet by packet. The host holds capture and playback open.
 4. **`control`.** 20 s without load. It must grade CLEAN.
@@ -99,12 +118,15 @@ Each phase is a named window in `phases.tsv`, from its start to the next one's. 
 - The bridge restarts with `AVB_ENV=<copy> /etc/init.d/S95avb restart`, the copy with `AVB_SRP_DOMAIN=none`. Only S95avb brings the loops back; the USB gadget is not touched.
 - The partner's `milan-mediad` stops as `milan-bridge.sh halt` stops it: TERM, 3 s, then `kill -9`. Its TERM shutdown can hang.
 - In the partner's stream, frame n, channel c carries n · 8 + c. That is `usbiso-ramp --ramp-bits 3`.
-- Before each bind, the bridge's input gets SET_STREAM_FORMAT and a read back.
+- Before each bind, the bridge's input gets SET_STREAM_FORMAT and a read back. A format refused, or read back otherwise, stops the run before any bind.
 - Up to 3 binds: the bind must succeed, GET_RX_STATE must name the partner's output 0, and the listener must lock.
+- An AECP response counts only when it names the descriptor type and index the command asked for.
 
 ### The burst
 
-`fifo-burst` spins on the bridge's CPU 1 at SCHED_FIFO 65 once a second. Each step's phase starts before the first burst, and the step needs its full count of bursts.
+`fifo-burst` spins on the bridge's CPU 1 at SCHED_FIFO 65 once a second. Each step's phase starts before the first burst.
+
+The step needs fifo-burst's end line with one burst for each of its seconds. Any other count, or no end line, stops the run.
 
 On this BSP, the USB interrupt threads run at FIFO 68 and 67 and the playout at 69, all on CPU 1. The burst preempts none of them.
 
@@ -112,33 +134,51 @@ It holds off what runs below 65 on CPU 1, such as the gadget's network worker `u
 
 ### Stop rules
 
-Checked every 10 s:
+Checked every 10 s, through every phase and wait from the control window on:
 
-- A gap on the wire: the bridge's `listener1_seq_mismatch`, `stream_interrupted` or `media_unlocked` rises, or its counters are not read.
-- `usbiso-ramp` or `arecord` ends, or the bridge's counter login ends.
+- A gap on the wire since the control window began: `listener1_seq_mismatch`, `stream_interrupted` or `media_unlocked` rises, goes back, or is not read.
+- `usbiso-ramp` or `arecord` ends, `aplay` ends while playback is held open, or the bridge's counter login ends.
 - The load is lost: a worker or an iperf3 server ends, or a stream logs under 1 Mbit/s for 25 s.
+- `grade.py` fails to grade.
 
 ## Grading
 
 `grade.py step` grades one window. Its verdict is one of three:
 
-- **DEFECT:** an empty, odd or erroneous IN packet, a URB error, an iso error on the device's other endpoints, a slip, a silent run, an off-ramp frame or an underrun.
-- **INCOMPLETE:** no defect, but the evidence does not cover the window: a capture second missing, under 99.9 % of 48 kHz's ramp frames, usbmon drops, counters not read.
-- **CLEAN:** neither.
+- **DEFECT:** an empty, odd or erroneous IN packet, a URB error, an iso error on the device's other endpoints, a slip, a silent run, off-ramp frames, underruns or wire gaps.
+- **CLEAN:** no defect, and the evidence proves the window complete.
+- **INCOMPLETE:** anything else. Evidence missing, reset or ambiguous never grades CLEAN.
+
+The evidence a CLEAN window needs:
+
+- every capture second, with 99.9 % of 48 kHz's ramp frames checked;
+- usbmon's drop count read for each second, and 0 in each: the kernel clears it on each read, so the seconds are summed;
+- an event file that holds each event the seconds count, and every line written before them;
+- the counters read from within 3 s before the window to within 3 s after it, no two reads more than 3 s apart, none going back;
+- one clock anchor line;
+- with `play`, the host's playback: 99.9 % of 48 kHz in frames on the OUT endpoint over the window's whole seconds, and 99 % in each.
+
+A counter that goes back makes the window INCOMPLETE; each rise before or after it still counts. A count whose event the file lost still counts, as inside the window.
 
 Every capture second that overlaps the window counts, and each event counts by its own time. A silent run still open at the end counts.
 
-The bridge's counters must be read within 3 s before the window and within 3 s after it. The grader therefore waits for the evidence after the window has closed.
+The grader waits for the evidence after the window has closed: the capture's closing second and a counter read.
 
-A slip is HOST when the host reported an error, a start-frame gap or a dry ring at its position, and no empty packet came before it there.
+A slip is HOST when the host reported an error, a start-frame gap or a dry ring since the ramp last continued, and no empty packet came there.
 
-It is BRIDGE when the bridge's packets there were all received: an empty answer, or a jump inside full packets. With both, it is UNRESOLVED.
+With packet errors alone, they must also account for its frames, 5 to 7 a packet. A frame that continues the ramp retires what the host reported before it.
+
+It is BRIDGE when the host reported nothing there: an empty answer from the bridge, or a jump inside full packets. Any other slip is UNRESOLVED.
 
 That attribution is the host's view only. An empty packet with status 0 is what the host controller received; why the bridge sent it is not seen.
 
-`grade.py talt` grades the whole playback period as a window. It also needs `TALT_N` opens, each with exit status 0. Per-open and per-close counts are given beside it.
+`grade.py talt` grades the whole playback period as a window. It also needs `TALT_N` opens, each with exit status 0 and its seconds of frames on the OUT endpoint.
 
-`grade.py run` grades each phase and the whole run. `grade.py wire` exits 1 on a gap on the wire and 2 when the counters were not read.
+Per-open and per-close counts are given beside it.
+
+`grade.py run` grades each phase and the whole run; the `talt` phase needs the same opens, `TALT_N` read from `plan.env`. The run is CLEAN only when every phase is.
+
+`grade.py wire` exits 1 on a gap on the wire, and 2 when that is not known. Each grading mode exits 0 once it has printed its verdict.
 
 Receipts from before this harness name the bridge differently in their clock anchor line. `grade.py` accepts any one-word name there.
 
@@ -169,7 +209,10 @@ None needs a board.
 
 - `test/ramp-bits.sh` makes synthetic usbmon captures with `synth-usbmon.py`, one per known defect. It checks what `usbiso-ramp` reports for each, at both ramp layouts.
 - `test/grade.sh` checks `grade.py` on synthetic runs. Each way a window could pass without being clean is a case that must grade DEFECT or INCOMPLETE.
-- `test/restore.sh` runs `usb-audio-ab.sh` against fake boards. It sends TERM during the bind and during the restore, kills the runner, and fails the restore.
+- `test/restore.sh` runs `usb-audio-ab.sh` against fake boards and a fake capture, its cases at once. It sends TERM and KILL, fails a part of the run, or runs it to its end.
+- `test/aecp-match.py` checks that `aecp-ctl.py` takes only a response for the descriptor it asked for.
+
+`tools/local-ci.sh` runs all four.
 
 ## Files
 
@@ -183,4 +226,4 @@ None needs a board.
 | `hostjitter.py` | a host stall detector, run beside the capture |
 | `aecp-ctl.py` | GET and SET_STREAM_FORMAT, GET_COUNTERS, and ACMP bind, unbind and state |
 | `fifo-burst.c` | the SCHED_FIFO burst on the bridge |
-| `synth-usbmon.py`, `test/` | the desk tests |
+| `synth-usbmon.py`, `test/` | the desk tests; `test/fake-*` stand in for the boards, the host's tools and the capture |
