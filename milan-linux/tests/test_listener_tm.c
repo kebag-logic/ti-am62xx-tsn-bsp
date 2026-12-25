@@ -438,10 +438,12 @@ static void late(void)
 	p.seq = seq;
 	receive(&p);                    // as from the queues at a change of the bindings: in no pass
 	clock_now.jumps++;
-	p.seq++;
+	p.seq = (uint8_t)(p.seq + 2u);  // a loss before it: it leaves a record, though the one before was late too
 	one_pass(&p, 50 * US);
 	look();
 	CHECK(added(0, MTM_N_LATE_UNKNOWN) == 2u, "nor outside a pass, nor when gPTP time stepped in it");
+	CHECK(newest()->seq == p.seq && (newest()->have & (MTM_HAVE_STAMP | MTM_TIME_SURE)) == MTM_HAVE_STAMP,
+	      "and that one's time is not sure");
 }
 
 // ---- 4. a discontinuity ----------------------------------------------------------------------------------------------
