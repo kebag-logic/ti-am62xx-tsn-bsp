@@ -132,13 +132,15 @@ At most four connections are taken per turn, all listeners together, and the fir
      milan-telemetryd -b             user telemetry, oom_score_adj 1000, -n <restarts>
           | an empty line every 5 s
           v
-   /run/telemetry/beats --> exit, or 30 s of silence
+   /run/telemetry/beats --> exit, or 30 s of silence and none in a last look of 6 s
    the group removed --> 2, 4 ... 60 s --> a new group, the next run
 ```
 
 A failed step undoes the earlier ones and starts nothing. The exporter never writes to `/run/telemetry`, and root trusts no file the exporter's user can write.
 
-`S98telemetry stop` ends the supervisor first: it would make the group again. Then it sends SIGTERM to the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
+`S98telemetry stop` ends the supervisor first: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
+
+Then `stop` sends SIGTERM to what is left in the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
 
 When the supervisor or a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
 
@@ -166,9 +168,20 @@ With `-b` the poll loop writes an empty line to its stdout every 5 s while it ca
 
 A CPU pause is normally short. One of 30 s follows a turn that took over 0.6 s of CPU: the kernel searching the full group for memory, on the exporter's account.
 
-After 30 s of silence the supervisor removes the group, which kills the exporter, and starts the next run in a new group. The log says `exporter silent for 30 s, killed with its group`.
+After 30 s of silence the supervisor takes a last look of 6 s. With no beat in it either, it kills the exporter, removes the group and starts the next run in a new one.
+
+The last look is for a machine that stood still. It wakes with the 30 s over, and the exporter's beat comes a moment later.
 
 The limit is on one turn and the pause after it. An exporter that is slow but serves again within 30 s is left alone, even when a client gives up before its answer.
+
+| How long the port has no exporter that answers | Time from the last beat |
+|---|---|
+| the verdict | 37 s |
+| the next run, after a first silence | about 40 s |
+| the same, when the killed exporter takes 15 s to die | about 55 s |
+| after more silences in a row | up to 60 s more: the wait grows as in a crash loop |
+
+A group that does not go is tried again after 2, 5, 10 ... 60 s. The log says which it was: `silent for 37 s, killed after 912 s, its group removed`, or `its group not removed yet`.
 
 A new process in the old group would not do. The group's memory account can be what holds the exporter, and a process inherits it.
 
@@ -176,7 +189,11 @@ The kernel had such a fault: under load on CPU 0 it left memory charged to the g
 
 [`res/tdm8/patches/0002`](../../res/tdm8/patches/0002-memcg-flush-nr_charged_bytes-when-the-obj-stock-trylock-fails.patch) is the upstream fix. In `memory.stat`, the fault shows as a `kernel` far above the sum of `slab`, `kernel_stack`, `pagetables` and `percpu`.
 
-To change the times, edit `TM_BEAT_NS` in `tm_server.h` and `SILENCE_S` in `telemetry-supervise` together. A limit under one page build on a loaded CPU 0 kills a healthy exporter.
+To change the times, edit `TM_BEAT_NS` in `tm_server.h`, and `SILENCE_S` and `LAST_LOOK_S` in `telemetry-supervise`, together: case C15 of the host test holds them to each other. A limit under one page build on a loaded CPU 0 kills a healthy exporter.
+
+The supervisor holds 0.4 MB of memory of its own, 0.6 MB with its share of the shell's pages. It lives in the group `system`, not in the exporter's.
+
+In QEMU, over 11 minutes with three forced deaths, it took 1.5 s of CPU time and its short helpers at most 4.4 s: together under 1 % of CPU 0.
 
 ### Out of memory
 
@@ -184,7 +201,7 @@ The exporter is the group's only task, so a group OOM ends the exporter and noth
 
 `oom_score_adj` 1000 makes the exporter the first choice of a system-wide OOM too.
 
-Host cases C5 to C9 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a silence and a group that cannot be made. They do not fill the group's memory: that is part of the board run.
+Host cases C5 to C15 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a silence, a flood, a group that cannot be made or removed, and a child that never entered its group. They do not fill the group's memory: that is part of the board run.
 
 ## Files
 

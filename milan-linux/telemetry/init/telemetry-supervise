@@ -16,14 +16,16 @@
 # can remove the group and make it again.
 #
 # The exporter (-b) writes an empty line every 5 s while its poll loop turns.
-# 30 s without one means that it answers nobody. Killing it would not be
-# enough: what holds it can be the group's own memory account, which a new
-# process inherits. So every run ends with the group removed, the exporter
-# killed with it, and the next run gets a new group.
+# 30 s without one, and none in a last look of 6 s, mean that it answers
+# nobody. Killing it would not be enough: what holds it can be the group's own
+# memory account, which a new process inherits. So every run ends with the
+# group removed, and the next run gets a new group.
 #
-# The exporter's user can write anything to that pipe: a read takes 16 bytes
-# at most, and nothing looks at them. SIGTERM ends this loop alone;
-# S98telemetry stop then ends the exporter with its group.
+# The exporter's user can write anything to that pipe. Nothing looks at it, a
+# read takes one byte, and there is one read a second at most.
+#
+# SIGTERM ends this loop and its child: a child that has not entered the
+# group yet is in no other hands. S98telemetry stop then removes the group.
 
 BIN=${TELEMETRY_BIN:-/usr/sbin/milan-telemetryd}
 CGROUP=${AVB_CGROUP_HELPER:-/usr/sbin/avb-cgroup.sh}
@@ -34,13 +36,16 @@ UPTIME=${TELEMETRY_UPTIME:-/proc/uptime}
 SLEEP=${TELEMETRY_SLEEP:-sleep}
 LOGGER=${TELEMETRY_LOGGER:-logger}
 SILENCE_S=${TELEMETRY_SILENCE_S:-30}
+LAST_LOOK_S=${TELEMETRY_LAST_LOOK_S:-6} # over a beat period: a loop that turns again shows it
 USER_NAME=telemetry
 FIRST_WAIT=2
+FIRST_RETRY=5
 LAST_WAIT=60
 HEALTHY_S=600
 
-napping=
-trap '[ -z "$napping" ] || kill "$napping" 2> /dev/null; exit 0' TERM INT
+# $! is the one child there is: the exporter for its whole run, from the fork
+# on, then the sleep between two runs.
+trap 'kill -9 "$!" 2> /dev/null; exit 0' TERM INT
 trap '' HUP
 
 # NOW: the uptime in whole seconds, read without a fork: once a beat
@@ -56,9 +61,13 @@ say() {
 # in the background, so that SIGTERM need not wait for it
 nap() { # <seconds>
 	$SLEEP "$1" &
-	napping=$!
-	wait "$napping"
-	napping=
+	wait "$!"
+}
+
+# DOUBLED: twice the wait, LAST_WAIT at most
+double() { # <seconds>
+	DOUBLED=$(($1 * 2))
+	[ "$DOUBLED" -le "$LAST_WAIT" ] || DOUBLED=$LAST_WAIT
 }
 
 # In the group on CPU 0, or not at all; chrt drops any real-time policy, and
@@ -74,26 +83,49 @@ launch() { # <exporter options...>
 	exporter=$!
 }
 
+# A beat within SILENCE_S, or in the last look after it. A machine that stood
+# still for longer than the limit wakes with the limit over and the exporter's
+# beat not written yet: the last look waits for it. With -d '' a read ends at
+# any one byte: without it bash reads on through zero bytes, uncounted.
+# shellcheck disable=SC3045 # the board's sh is bash; BusyBox ash has these options too
+beat() {
+	read -r -d '' -n 1 -t "$SILENCE_S" _ <&3 || read -r -d '' -n 1 -t "$LAST_LOOK_S" _ <&3
+}
+
+# Holds the loop to one read a second, whatever the exporter writes, and
+# throws away what a flood left in the pipe: it must not count as beats later.
+# In the foreground: $! stays the exporter.
+pace() {
+	$SLEEP 1
+	# shellcheck disable=SC3045 # -t 0 asks whether there is anything to read
+	! read -r -t 0 _ <&3 || dd bs=65536 count=1 <&3 > /dev/null 2>&1
+}
+
 # Until the exporter ends (the pipe's last writer goes) or falls silent.
-# Returns 1 when it was silent.
+# SILENT: the seconds since its last beat. Returns 1 when it was silent.
 follow_beats() {
 	exec 3< "$BEATS"
 	now
 	last_beat=$NOW
-	# shellcheck disable=SC3045 # the board's sh is bash; BusyBox ash has both options too
-	while read -r -n 16 -t "$SILENCE_S" _ <&3; do
+	while beat; do
 		now
 		last_beat=$NOW
+		pace
 	done
 	exec 3<&-
 	now
-	[ $((NOW - last_beat)) -lt "$SILENCE_S" ]
+	SILENT=$((NOW - last_beat))
+	[ "$SILENT" -lt $((SILENCE_S + LAST_LOOK_S)) ]
 }
 
+# A task that is slow to die holds the old group: soon tried again.
 new_group() {
+	retry_s=$FIRST_RETRY
 	until "$CGROUP" telemetry remove && "$CGROUP" telemetry make; do
-		say "no new telemetry group; again in $LAST_WAIT s"
-		nap "$LAST_WAIT"
+		say "no new telemetry group; again in $retry_s s"
+		nap "$retry_s"
+		double "$retry_s"
+		retry_s=$DOUBLED
 	done
 }
 
@@ -109,15 +141,22 @@ while :; do
 		wait "$exporter"
 		why="exited ($?)"
 	else
-		why="silent for $SILENCE_S s, killed with its group"
+		# by its PID too: it may not have entered the group yet, and would
+		# enter the next run's
+		kill -9 "$exporter" 2> /dev/null
+		why="silent for $SILENT s, killed"
 	fi
 	ran=$((NOW - started))
-	"$CGROUP" telemetry remove
+	if "$CGROUP" telemetry remove; then
+		group="its group removed"
+	else
+		group="its group not removed yet"
+	fi
 	[ "$ran" -lt "$HEALTHY_S" ] || wait_s=$FIRST_WAIT
-	say "exporter $why after $ran s; again in $wait_s s"
+	say "exporter $why after $ran s, $group; again in $wait_s s"
 	nap "$wait_s"
 	new_group
 	restarts=$((restarts + 1))
-	wait_s=$((wait_s * 2))
-	[ "$wait_s" -le "$LAST_WAIT" ] || wait_s=$LAST_WAIT
+	double "$wait_s"
+	wait_s=$DOUBLED
 done

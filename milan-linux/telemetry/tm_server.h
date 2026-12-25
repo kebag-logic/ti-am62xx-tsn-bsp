@@ -48,7 +48,7 @@
 #define TM_REFUSAL_NS 1000000000LL      // a refusal has 1 s to be taken, or the connection is reset
 #define TM_ANSWER_GRACE_NS 1000000000LL // beyond its paced time, an answer has 1 s to be taken
 #define TM_REFRESH_NS 5000000000LL      // how often usb0 is looked at again
-#define TM_BEAT_NS 5000000000LL         // a beat for the supervisor; its silence limit is 6 of them
+#define TM_BEAT_NS 5000000000LL         // a beat for the supervisor, whose silence limit is 6 of them
 
 #define TM_PACE_BYTES_PER_S 250000u     // 2 Mbit/s in all: 4 % of usb0's 50 Mbit/s cap
 #define TM_PACE_REFUSAL_BYTES_PER_S 25000u      // of which refusals: about 250 a second
