@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-map check-playout-horizon; do
+	check-playout-publish check-playout-map check-playout-horizon check-playout-stretch; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -502,8 +502,8 @@ mutant 39 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
 	late += (unsigned)(e.hi - e.lo - written);
 	for (int64_t g = e.lo; g < first && g < e.hi; ++g)
 		for (unsigned r = 0; r < n_routes; ++r)
-			if (routes[r].channel < n && routes[r].out < ch)
-				p->ring[slot(p, g) * ch + routes[r].out] = 0;
+			if (routes[r].channel < n && routes[r].out < p->cfg.channels)
+				p->ring[slot(p, g) * p->cfg.channels + routes[r].out] = 0;
 M
 # 40: the take still clears the cells it copied
 mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
@@ -682,6 +682,45 @@ mutant 57 check-playout-horizon 'line:^\[FAIL\] H8 ' <<'M'
 ----
 	(void)settle;
 	for (uint64_t m = mask;
+M
+
+# --- the mutants (#179): a write's stretches of slots ---
+# 61: a stretch goes on past the ring's end
+mutant 61 check-playout-stretch 'line:^\[FAIL\] S1 .*stored past the end of the ring' <<'M'
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+----
+		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
+M
+# 62: the next stretch takes up the cells at the ring's start, not the records
+mutant 62 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+		struct playout_commit *c = record_of(p, row, g);
+		for (; g < end;
+----
+		struct playout_commit *c = record_of(p, row, e.lo);
+		for (; g < end;
+M
+# 63: each stretch from the write's first samples again
+mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+		for (; g < end; ++g, ++c, cell += ch, in += 8) {
+			memcpy(cell, in, 8 * sizeof(*in));
+----
+		const int32_t *from = in;
+		for (; g < end; ++g, ++c, cell += ch, from += 8) {
+			memcpy(cell, from, 8 * sizeof(*in));
+M
+# 64: a frame committed before its outputs are stored
+mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+			memcpy(cell, in, 8 * sizeof(*in));
+			commit(c, g, mask);
+----
+			commit(c, g, mask);
+			memcpy(cell, in, 8 * sizeof(*in));
+M
+# 65: the stretches with diagnostics on too, which then lose their tags
+mutant 65 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
+	if (adjacent && p->diag_tags == NULL) {
+----
+	if (adjacent) {
 M
 
 if $self_test; then

@@ -1012,6 +1012,12 @@ $(O)/test_playout_horizon: tests/test_playout_horizon.c src/playout.c src/media_
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_horizon.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# A write's stores into the ring (#179) against one slot at a time, in their
+# order, for every start slot and length of a small ring, inside guard pages
+$(O)/test_playout_stretch: tests/test_playout_stretch.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stretch.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # A frame's publication under ThreadSanitizer (#151), ordered by nothing else;
 # its positive control must be reported (exit 66)
 $(O)/test_playout_publish: tests/test_playout_publish.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -1025,13 +1031,15 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn check-playout-publish check-playout-map check-playout-horizon
+.PHONY: check-playout-torn check-playout-publish check-playout-map check-playout-horizon check-playout-stretch
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
 	$(O)/test_playout_torn
 check-playout-map: $(O)/test_playout_map
 	$(O)/test_playout_map
+check-playout-stretch: $(O)/test_playout_stretch
+	$(O)/test_playout_stretch
 check-playout-horizon: $(O)/test_playout_horizon
 	$(O)/test_playout_horizon
 check-playout-gate: $(O)/test_playout_gate
@@ -1086,7 +1094,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish check-playout-map check-playout-horizon
+check: check-playout-torn check-playout-publish check-playout-map check-playout-horizon check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c

@@ -64,7 +64,7 @@ else
 	echo "[FAIL] take: each claim an STLR and a fence, and done an STLR after the copy; found: ${got:-nothing}"
 	fails=$((fails + 1))
 fi
-for fn in span routed record eligible committed playout_write_span playout_write_record playout_write_row take; do
+for fn in span routed store_adjacent store_routed record eligible committed playout_write_span playout_write_record playout_write_row take; do
 	want "$fn" '^((ldar|ldapr|stlr|dmb)[a-z]* )*$' "no exclusive pair and no read-modify-write"
 done
 want playout_main '^(((ldar|ldapr|stlr|dmb|cas|swp|ldadd|ldclr|ldset)[a-z]*) )*$' "no exclusive pair"
