@@ -979,16 +979,18 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(got.strip(b"\n"), b"")
         return len(got)
 
-    def test_beats_come_every_5_s_idle_and_in_a_cpu_pause(self):
-        """The supervisor takes 30 s without a beat for a stall, so a pause, longer than that at worst, beats too."""
+    def test_beats_come_every_5_s_idle_and_none_in_a_cpu_pause(self):
+        """A beat says that requests are served. In a CPU pause none is, so a pause past the supervisor's 30 s ends
+        the run: only the kernel's work on a full group makes one that long."""
         d = self.start("-b", "-C", "500")               # a 404 begins a pause of about 22 s
         self.assertEqual(self.beats_within(d, 1.0), 1, "one at the start")
         self.assertEqual(self.beats_within(d, 5.5), 1, "one 5 s later, idle")
         self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
         with socket.create_connection(("127.0.0.1", d.port), timeout=5) as late:
             late.sendall(REQUEST)
-            self.assertIn(self.beats_within(d, 10.5), (2, 3), "every 5 s in the pause")
+            self.assertEqual(self.beats_within(d, 10.5), 0, "none in the pause")
             self.assertEqual(select.select([late], [], [], 0)[0], [], "paused all along: nothing served")
+            self.assertGreaterEqual(self.beats_within(d, 16.0), 1, "again after it")
 
     def test_a_loop_held_in_a_turn_does_not_beat(self):
         """A turn that does not end answers nobody: its beats stop, and come again once it ends."""

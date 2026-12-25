@@ -15,9 +15,11 @@
 // It sleeps in ppoll() until a request comes. With no client it wakes every
 // 5 s, to follow usb0 (tm_listen.h). Only one answer is in flight at a time.
 //
-// With beats on, a turn that starts 5 s or more after the last beat writes an
-// empty line to stdout. The supervisor reads them: a loop held inside a turn,
-// by the kernel or by a fault of its own, answers nobody and falls silent.
+// With beats on, a turn that may serve, 5 s or more after the last beat,
+// writes an empty line to stdout. The supervisor reads them: a loop held inside
+// a turn, or in a CPU pause, answers nobody and falls silent. A pause outlasts
+// the supervisor's limit only after a turn that cost over 0.6 s of CPU, far
+// more than a build: the kernel's work on a full group, not the exporter's.
 //
 // What leaves the board is paced, all clients together: answers at
 // 225000 B/s, refusals (429, 503, 4xx) at 25000 B/s of their own, 2 Mbit/s

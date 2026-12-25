@@ -872,10 +872,9 @@ static struct timespec timeout_of(int64_t until, int64_t now)
 }
 
 // The earliest time a pause must wake for: a deadline or a drain check
-// that does not wait on the exporter, a beat, or the pause's end.
+// that does not wait on the exporter, or the pause's end.
 static int64_t next_pause_wake_ns(int64_t until)
 {
-	until = sooner(until, S.next_beat_ns);
 	for (unsigned k = 0; k < TM_CONN_TABLE; ++k) {
 		const struct conn *c = &S.conns[k];
 		if (c->state == CONN_FREE || c->state == CONN_WAITING || waits_on_exporter(c)) {
@@ -949,7 +948,6 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 	nfds_t n = 0;                   // the last poll's entries, handled at the next turn's start
 	while (!*stop) {
 		int64_t now = tm_mono_ns();
-		beat(now);
 		bool began;
 		int64_t pause = cpu_pause_until(now, &began);
 		if (pause != 0) {
@@ -960,6 +958,7 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 		if (tm_budget_paused(&S.budget)) {
 			resume(now);
 		}
+		beat(now);              // after the pauses: a beat says that requests are served
 		look_reading(now);
 		expire(now, false);
 		handle(p, slot_of, gen_of, n, now);

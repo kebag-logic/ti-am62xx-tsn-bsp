@@ -86,7 +86,7 @@ Over it, the loop pauses until it has earned 1 ms of CPU back. The pause's end i
 That arithmetic is in `tm_budget.c`, apart from the loop, so `test_units` checks it on a made-up clock, whatever the machine's speed.
 
 ```text
- in a pause:   accept  read  build  send             stopped
+ in a pause:   accept  read  build  send  beat       stopped
                a silent client's 2 s                 kept: closed on time
                a request cut short                   kept: closed on time
                a draining answer                     kept: the kernel sends it
@@ -162,11 +162,13 @@ A crash loop costs one start a minute. A run of 10 minutes or more is healthy an
 
 ### An exporter that does not answer
 
-With `-b` the poll loop writes an empty line to its stdout every 5 s, idle or in a CPU pause. A loop held inside a turn answers nobody, and writes none.
+With `-b` the poll loop writes an empty line to its stdout every 5 s while it can serve, idle or not. A loop held inside a turn, or in a CPU pause, answers nobody and writes none.
+
+A CPU pause is normally short. One of 30 s follows a turn that took over 0.6 s of CPU: the kernel searching the full group for memory, on the exporter's account.
 
 After 30 s of silence the supervisor removes the group, which kills the exporter, and starts the next run in a new group. The log says `exporter silent for 30 s, killed with its group`.
 
-The limit is on one turn. An exporter that is slow but ends each turn within 30 s is left alone, even when a client gives up before its answer.
+The limit is on one turn and the pause after it. An exporter that is slow but serves again within 30 s is left alone, even when a client gives up before its answer.
 
 A new process in the old group would not do. The group's memory account can be what holds the exporter, and a process inherits it.
 
