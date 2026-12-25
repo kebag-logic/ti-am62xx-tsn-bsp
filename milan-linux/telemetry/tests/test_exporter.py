@@ -966,6 +966,50 @@ class ExporterTest(unittest.TestCase):
         send_in_one_turn(d, (early, late), deadline=deadline)
         return early, late
 
+    # ---- the supervisor's beats --------------------------------------------------------
+
+    def beats_within(self, d, seconds):
+        """How many beats (-b) come on the daemon's stdout in that time; each is one empty line."""
+        out = d.proc.stdout.fileno()
+        end = time.monotonic() + seconds
+        got = b""
+        while (left := end - time.monotonic()) > 0:
+            if select.select([out], [], [], left)[0]:
+                got += os.read(out, 100)
+        self.assertEqual(got.strip(b"\n"), b"")
+        return len(got)
+
+    def test_beats_come_every_5_s_idle_and_in_a_cpu_pause(self):
+        """The supervisor takes 30 s without a beat for a stall, so a pause, longer than that at worst, beats too."""
+        d = self.start("-b", "-C", "500")               # a 404 begins a pause of about 22 s
+        self.assertEqual(self.beats_within(d, 1.0), 1, "one at the start")
+        self.assertEqual(self.beats_within(d, 5.5), 1, "one 5 s later, idle")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        with socket.create_connection(("127.0.0.1", d.port), timeout=5) as late:
+            late.sendall(REQUEST)
+            self.assertIn(self.beats_within(d, 10.5), (2, 3), "every 5 s in the pause")
+            self.assertEqual(select.select([late], [], [], 0)[0], [], "paused all along: nothing served")
+
+    def test_a_loop_held_in_a_turn_does_not_beat(self):
+        """A turn that does not end answers nobody: its beats stop, and come again once it ends."""
+        d = self.start("-b", "-D", "8000")              # a build of 8 s, all in one turn
+        self.assertEqual(self.beats_within(d, 1.0), 1, "one at the start")
+        with socket.create_connection(("127.0.0.1", d.port), timeout=20) as client:
+            client.sendall(REQUEST)
+            self.assertEqual(self.beats_within(d, 7.0), 0, "none while the build holds the turn")
+            self.assertGreaterEqual(self.beats_within(d, 3.0), 1, "again after it")
+
+    def test_no_beats_unless_asked(self):
+        d = self.start()
+        self.assertEqual(self.beats_within(d, 5.5), 0)
+
+    def test_a_beat_with_no_reader_does_not_end_the_exporter(self):
+        d = self.start("-b")
+        d.proc.stdout.close()
+        d.proc.stdout = None
+        time.sleep(6.0)                                 # one more beat, into a pipe nobody holds
+        self.assertEqual(get(d.port)[0], 200)
+
     @staticmethod
     def paid_back(cpu_seconds, share=0.02):
         """The seconds the CPU budget's 2 % takes to pay back what the daemon used, its two readings each a clock
