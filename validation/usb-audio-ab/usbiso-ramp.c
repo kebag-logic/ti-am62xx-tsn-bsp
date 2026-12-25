@@ -24,7 +24,7 @@
 // time x makes end = floor(x); --pcap needs --end E. --t0 T starts the records at T.
 //
 // A URB that ends with an unlinked status (-ENOENT, -ECONNRESET, -ESHUTDOWN: the host stopped its stream) is
-// counted as stopped, apart from the failed ones; the grader allows it only where the run closed that stream.
+// counted as stopped, apart from the failed ones. A run stops no stream while the reader runs: both are failures.
 //
 // Output in --out DIR (EVIDENCE.md has every key):
 //   sec.jsonl       a header (t0, the device, the ramp, the packets per URB, this reader's source hash); one record
@@ -140,9 +140,7 @@ struct rec {                                      // one record [t - 1, t)
 	struct ramp rp;
 	uint64_t other, other_stopped, dropped;
 	int stats_read;
-	double out_first, out_last;                   // the earliest and latest end of its OUT URBs not stopped, 0: none
-	double stop_first, stop_last;                 // the same of its stopped OUT URBs
-	uint64_t stop_inflight;                       // the OUT URBs in flight when its first stopped one ended
+	double out_first, out_last;                   // the earliest and latest end of its OUT URBs, 0: none
 	char *slips; size_t slen, scap;               // its lines of slips.jsonl
 };
 static struct rec cur, held, tot;
@@ -362,9 +360,8 @@ static void write_rec(struct rec *r)
 	fwrite(r->slips, 1, r->slen, fslip);
 	fprintf(fsec, "{\"rec\":\"sec\",\"t\":%" PRId64 ",", r->t);
 	put_counts(fsec, r);
-	fprintf(fsec, ",\"out_first\":%.6f,\"out_last\":%.6f,\"stop_first\":%.6f,\"stop_last\":%.6f,"
-		"\"stop_inflight\":%" PRIu64 ",\"usbmon_stats\":\"%s\"}\n", r->out_first, r->out_last, r->stop_first,
-		r->stop_last, r->stop_inflight, r->stats_read ? "read" : "none");
+	fprintf(fsec, ",\"out_first\":%.6f,\"out_last\":%.6f,\"usbmon_stats\":\"%s\"}\n", r->out_first, r->out_last,
+		r->stats_read ? "read" : "none");
 	add_rec(&tot, r);
 }
 
@@ -684,7 +681,7 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 	struct pairing *pr = in ? &pr_in : &pr_out;
 	struct dir *D = in ? &cur.in : &cur.out;
 	double t = now_t(h);
-	uint32_t npk, queued = pr->n;                 // in flight as it ended, itself included when its submission is
+	uint32_t npk;
 	int nlost = pair_end(pr, D, h->id, &npk);
 	if (in && E.inflight > 0) E.inflight--;       // a capture that starts mid-stream sees completions first
 	if (nlost < 0) {                              // its submission is not in the capture
@@ -695,18 +692,15 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 		E.resync = 1; E.have_sf = 0; E.sf_failed = 0;
 	}
 	D->urbs++;
-	if (h->type == 'C' && unlinked(h->status)) {  // stopped: its packets neither played nor failed
-		D->urb_stopped++; D->pkts += npk; D->pkt_stopped += npk;
-		urb_error_line(h, h->ndesc);
-		if (in) { E.resync = 1; E.have_sf = 0; E.sf_failed = 0; return; }
-		if (!cur.stop_first) cur.stop_inflight = queued;
-		if (!cur.stop_first || t < cur.stop_first) cur.stop_first = t;
-		if (t > cur.stop_last) cur.stop_last = t;
-		return;
-	}
 	if (!in) {                                    // the extremes: usbmon's times need not come in order
 		if (!cur.out_first || t < cur.out_first) cur.out_first = t;
 		if (t > cur.out_last) cur.out_last = t;
+	}
+	if (h->type == 'C' && unlinked(h->status)) {  // stopped: its packets neither played nor failed
+		D->urb_stopped++; D->pkts += npk; D->pkt_stopped += npk;
+		urb_error_line(h, h->ndesc);
+		if (in) { E.resync = 1; E.have_sf = 0; E.sf_failed = 0; }
+		return;
 	}
 	if (h->type == 'E' || h->status != 0) {
 		D->urb_err++;
@@ -727,9 +721,23 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 		packets(h, NULL, 0, d, nd, npk, &cur.out, 0);
 }
 
+// a URB of another iso endpoint of the device (feedback) ends: stopped, or its failures. The host controller can end
+// it with status 0 and no error count while a packet failed (xHCI does): its descriptors say so
+static void other_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap)
+{
+	const struct mon_isodesc *d = (const void *)(b + 64);
+	uint64_t nerr = 0;
+	if (h->type == 'C' && unlinked(h->status)) { cur.other_stopped++; return; }
+	if (h->type == 'E') { cur.other++; return; }
+	if (h->ndesc > cap / sizeof *d) { malformed("another endpoint's iso descriptors cut", now_t(h)); return; }
+	for (uint32_t i = 0; i < h->ndesc; i++) nerr += d[i].status != 0;
+	if (h->s.iso.error_count > (int64_t)nerr) nerr = (uint64_t)h->s.iso.error_count;
+	cur.other += nerr + (h->status != 0);
+}
+
 static void header(int64_t t)
 {
-	fprintf(fsec, "{\"rec\":\"header\",\"schema\":3,\"t0\":%" PRId64 ",\"dev\":%d,\"ramp_bits\":%u,\"ppu_in\":%d,"
+	fprintf(fsec, "{\"rec\":\"header\",\"schema\":4,\"t0\":%" PRId64 ",\"dev\":%d,\"ramp_bits\":%u,\"ppu_in\":%d,"
 		"\"ppu_out\":%d,\"reader\":\"%s\"}\n", t, o_dev, o_rbits, o_ppu_in, o_ppu_out, READER_SRC);
 }
 
@@ -786,13 +794,8 @@ static void event(const uint8_t *b, uint32_t avail)
 	}
 	if (!mine || h->xfer_type != 0) return;
 	int ep_in = h->epnum == o_ep, ep_out = h->epnum == o_ep_out;
-	if (!ep_in && !ep_out) {                      // the device's other iso endpoints (feedback): their ends only
-		if (h->type == 'C' && unlinked(h->status))
-			cur.other_stopped++;
-		else if (h->type == 'E')
-			cur.other++;
-		else if (h->type == 'C')
-			cur.other += (uint64_t)(h->s.iso.error_count > 0 ? h->s.iso.error_count : 0) + (h->status != 0);
+	if (!ep_in && !ep_out) {
+		if (h->type != 'S') other_end(h, b, cap);
 		return;
 	}
 	if (h->type != 'E') {

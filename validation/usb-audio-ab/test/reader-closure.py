@@ -15,6 +15,8 @@ header. Then the capture's end: a record header cut at each length, a record cut
 out of range, not a number, a record's line missing. The capture unchanged must grade CLEAN.
 Needs usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP.
 """
+import concurrent.futures
+import multiprocessing
 import os
 import struct
 import subprocess
@@ -78,11 +80,11 @@ def picks_of(recs):
         mid = sample[(ep, "C")]
         n = 12 if ep == 0x82 else 6
         idx = mid[:: max(1, len(mid) // n)][:n]
-        idx += [fixture.find(recs, ep, "C", u) for u in EDGES if ep == 0x82 or 0 <= u < 3000]
+        idx += [fixture.find(recs, ep, "C", u) for u in EDGES]
         for i in idx:
             picks += [(f"ep 0x{ep:02x} URB at {i}: {name}", i, new) for name, new in damages(recs[i], ep == 0x82)]
         subs = [sample[(ep, "S")][len(sample[(ep, "S")]) // 2]]
-        subs += [fixture.find(recs, ep, "S", u) for u in EDGES if ep == 0x82 or 0 <= u < 3000]
+        subs += [fixture.find(recs, ep, "S", u) for u in EDGES]
         for i in subs:
             picks += [(f"ep 0x{ep:02x} URB at {i}: submission dropped", i, []),
                       (f"ep 0x{ep:02x} URB at {i}: submission cut to its header", i, [cut(recs[i], 64)])]
@@ -103,6 +105,27 @@ def drop_files(path):
             ("drops: the last line without its newline", "".join(lines)[:-1])]
 
 
+PLAN = fixture.plan("held", fixture.phase("control", 3, load="none"))
+JOB = {}       # main()'s work, for its forked workers
+
+
+def graded(n):
+    """The case N read and graded: (the reader's rc, the verdict, why)."""
+    body, drop_text = JOB["cases"][n][1:]
+    d = f"{JOB['w']}/m{os.getpid()}"
+    os.makedirs(d, exist_ok=True)
+    with open(f"{d}/usb.drops", "w") as f:
+        f.write(drop_text)
+    p = subprocess.run([os.environ["USBISO_RAMP"], "--pcap", "/dev/stdin", "--pcap-drops", f"{d}/usb.drops", "--dev",
+                        "14", "--ramp-bits", "3", "--end", str(T0 + 3), "--out", d], input=JOB["head"] + body(),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    fixture.evidence(d, PLAN)
+    try:
+        return p.returncode, *grade.verdict(grade.Run(d, PLAN))
+    except Exception as e:                        # a grader exception is INCOMPLETE
+        return p.returncode, "INCOMPLETE", repr(e)
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -110,44 +133,35 @@ def main():
     w = sys.argv[1]
     reader = os.environ.get("USBISO_RAMP") or f"{w}/usbiso-ramp"
     os.environ["USBISO_RAMP"] = reader
-    phases = [fixture.phase("control", 3, load="none")]
     kept = []
 
     def keep(recs):                               # the capture's records, kept before it is emptied
         kept.extend(recs)
         return recs
 
-    fixture.capture(f"{w}/clean", phases, damage=keep)
+    fixture.capture(f"{w}/clean", PLAN, damage=keep)
     head, recs = fixture.PCAP_HEAD, kept
     drops = open(f"{w}/clean/usb.drops").read()
     whole = b"".join(b"".join(r) for r in recs)
-    cases = [("unchanged", whole, drops)]
-    cases += [(name, b"".join(b"".join(r) for r in recs[:i] + new + recs[i + 1:]), drops)
+    cases = [("unchanged", lambda: whole, drops)]     # (name, a function that makes the capture, the drop file)
+    cases += [(name, lambda i=i, new=new: b"".join(b"".join(r) for r in recs[:i] + new + recs[i + 1:]), drops)
               for name, i, new in picks_of(recs)]
-    cases += [(f"the capture's end: a record header cut to {n} bytes", whole + recs[0][0][:n], drops)
+    cases += [(f"the capture's end: a record header cut to {n} bytes", lambda n=n: whole + recs[0][0][:n], drops)
               for n in range(1, 16)]
-    cases += [("the capture's end: a record cut", whole + recs[-1][0] + recs[-1][1][:40], drops)]
-    cases += [(name, whole, text) for name, text in drop_files(f"{w}/clean/usb.drops")]
+    cases += [("the capture's end: a record cut", lambda: whole + recs[-1][0] + recs[-1][1][:40], drops)]
+    cases += [(name, lambda: whole, text) for name, text in drop_files(f"{w}/clean/usb.drops")]
     fails, verdicts = [], {}
-    d = f"{w}/m"
-    os.makedirs(d, exist_ok=True)
-    for name, body, drop_text in cases:
-        with open(f"{d}/usb.drops", "w") as f:
-            f.write(drop_text)
-        p = subprocess.run([reader, "--pcap", "/dev/stdin", "--pcap-drops", f"{d}/usb.drops", "--dev", "14",
-                            "--ramp-bits", "3", "--end", str(T0 + 3), "--out", d], input=head + body,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        fixture.evidence(d, phases)
-        try:
-            v, why = grade.verdict(grade.Run(d, fixture.reference(phases)))
-        except Exception as e:                    # a grader exception is INCOMPLETE
-            v, why = "INCOMPLETE", repr(e)
+    JOB.update(w=w, head=head, cases=cases)
+    with concurrent.futures.ProcessPoolExecutor(min(12, len(os.sched_getaffinity(0))),
+                                                multiprocessing.get_context("fork")) as pool:
+        results = list(pool.map(graded, range(len(cases)), chunksize=4))
+    for (name, _, _), (rc, v, why) in zip(cases, results):
         kind = name.split(": ", 1)[1] if name.startswith("ep ") else name
         kind = f"ep {name[3:7]} {kind}" if name.startswith("ep ") else kind
         verdicts.setdefault(kind, {}).setdefault(v, 0)
         verdicts[kind][v] += 1
         if (v == "CLEAN") != (name == "unchanged"):
-            fails.append(f"FAIL {name}: {v} (reader rc {p.returncode}): {why[:200]}")
+            fails.append(f"FAIL {name}: {v} (reader rc {rc}): {why[:200]}")
     if fails:
         print("\n".join(fails[:50]))
     for kind, got in verdicts.items():

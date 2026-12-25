@@ -16,11 +16,11 @@ A run directory holds six files. The verdict reads them and PLAN, the plan the r
 | `slips.jsonl` | every ramp slip, with the host's evidence in the gap before it |
 | `evidence.pcap`, `evidence.drops` | every usbmon event of the device, and usbmon's lost events, to read again |
 | `board.jsonl` | the bridge's counters, once a second |
-| `journal.jsonl` | the plan, and every step of the run as it was made and read back, the playback's opens and closes included |
+| `journal.jsonl` | the plan, and every step of the run as it was made and read back |
 
 `usbiso-ramp` writes the first four. The bridge's sampler and the runner write the others.
 
-PLAN is a file outside the run directory: `{"toggle_secs": N, "phases": [...]}`, the plan as the runner was given it. The journal's plan must be PLAN.
+PLAN is a file outside the run directory: `{"play": "held" or "none", "phases": [...]}`, the plan as the runner was given it. The journal's plan must be PLAN.
 
 ## Reading the USB traffic
 
@@ -38,7 +38,9 @@ The build puts the hash of the reader's source in each header. The grader requir
 - **Offline:** a capture in usbmon's pcap form (link type 220), and END, the plan's last second. Its drop file gives usbmon's lost events per second; without it, the run cannot be CLEAN.
 - **The stream:** the partner's `milan-mediad -S 0` is a counting ramp on 8 channels, `--ramp-bits 3`. Each frame must continue it.
 - **The URBs:** `--ppu-in` and `--ppu-out` (default 8) are the packets of each IN and OUT URB. Every URB must carry them, and the grader takes only 8, the bench's.
-- **Stopped URBs:** a URB unlinked when the host closes its stream is counted as stopped, apart from the failed ones. The grader allows stops only where the journal closed the playback.
+- **Stopped URBs:** a URB unlinked when the host closes its stream is counted as stopped, apart from the failed ones. Any stop in a run is a defect.
+
+Open the capture and the playback before the reader starts, and close them after it has exited: the playback is the same for the whole run.
 
 Start the reader at least 1.5 s before the first phase. It accounts a lead second before the plan and a tail second after it. Both must be clean.
 
@@ -71,8 +73,8 @@ The grade has three parts:
    - `usbiso-ramp` reads `evidence.pcap` again, exits 0 and writes the same `sec.jsonl` and `slips.jsonl`. The grader runs `$USBISO_RAMP`, else `build/usbiso-ramp`, else `usbiso-ramp` beside `grade.py`.
 2. **Clean:** a list of positive conditions, all of which must hold.
    - Every second has 48000 checked frames and nothing else.
-   - Held playback plays 48000 frames a second from its open, and stops only at its journaled close.
-   - Each toggle plays through its open interval.
+   - With playback held, every second plays 48000 frames. With none, nothing is played.
+   - Nothing failed or stopped on any isochronous endpoint.
    - No counter rises.
 3. **Seen:** what failed, read from every line, whether it parses or not, whatever its spacing. The footer's counts are read too.
 
@@ -90,7 +92,7 @@ The `RUN` line ends with the plan and the slips' classes.
 - a counter that rose, on the wire or in the bridge;
 - evidence more than 5 s old.
 
-It goes on before the first phase, and while a line or a transition's readback is still being written. A toggle still to come excuses OUT only in a toggles phase with toggles left. Once a phase has begun, it stops without the first anchor.
+It goes on before the first phase, and while a line or a transition's readback is still being written. Once a phase has begun, it stops without the first anchor.
 
 ## Attribution
 
@@ -107,18 +109,25 @@ This is the host's view only.
 
 ## Desk tests
 
-`bash test/run.sh NEWDIR` builds the reader and runs them all, with no board, usbmon or sudo:
+`bash test/run.sh NEWDIR` builds the reader and runs them all at the same time, with no board, usbmon or sudo. It takes about a minute on 12 or more CPUs. Each part leaves its log in NEWDIR.
 
 | Test | What it proves |
 |---|---|
 | `ramp-bits.sh` | the reader on each synthetic defect at both ramp layouts |
-| `mutate.py` | a CLEAN run with any line deleted, copied, swapped or cut, or any key removed, nulled, negated, retyped or incremented, is never CLEAN. Also every pair of increments in one line of `sec.jsonl`, and 10 000 random pairs. Each is graded twice, never with the footer's sums: on the relations alone, and with the replay. It runs on the fixture's run and on a run with no playback. Two kinds are listed apart, not failures: keys only the replay fixes, on the relations alone (`dev`, `ramp_bits`, the stops at a close), and a time moved inside the window its rule allows (probe 0, a CAPTURE open). |
+| `faults.py` | a run with playback and one without are CLEAN from the command line. Each fault of the [failure model](EVIDENCE.md#failure-model) gets its verdict, in the lead, mid-phase, at a load start and in the tail. Each time window is graded just inside and just outside both its edges. |
+| `mutate.py` | a CLEAN run is never CLEAN again with any line deleted, copied, swapped or cut, any key removed, nulled, negated, retyped or incremented, any two numbers of a line incremented, or any file cut at any byte. |
 | `reader-closure.py` | a capture is never CLEAN after any of these, in the lead, the plan or the tail: a URB's payload or descriptors cut, a status set, fields that contradict its descriptors, a submission error, a frame zeroed, or an event dropped. The same holds for a cut pcap record and a bad drop file. |
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
 
-`fixture.py` makes the CLEAN run they start from. `synth-usbmon.py` makes the captures.
+`fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.
+
+`mutate.py` grades each change twice: on the relations alone, and with the replay. It lists apart, not as failures:
+
+- `dev` and `ramp_bits` on the relations alone: only the replay fixes how to read the capture;
+- probe 0 moved inside its window;
+- a transition of the setup or the restore made one second later, its `at` and `time` both.
 
 ## Files
 
