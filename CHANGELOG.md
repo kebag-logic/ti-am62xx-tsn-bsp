@@ -46,10 +46,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Ethernet PHY and gPTP
 
 - At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
-- A device tree for another PHY than the board's, or an unknown PHY, is refused with one clear line. eth0 stays closed; USB and login stay.
-- A slot with such a wrong setting, or after a changed cap, is marked good without its AVB port.
-- If only another build had a good boot with the setting, the normal rollback runs.
-- gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged.
+- A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
+- gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
 
 ### Media plane

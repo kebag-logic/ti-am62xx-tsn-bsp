@@ -2,110 +2,113 @@
 
 **Level: Developer**
 
-One image can run on boards with different Ethernet PHYs. At each boot the board names its PHY, or refuses it, and gives gPTP that PHY's latency.
+The PHY is the Ethernet chip that drives the cable. On a PocketBeagle 2 it sits on the cap, the plug-in Ethernet board; on an SK, on the board itself.
 
-Two PHYs are supported: TI's DP83867 and Realtek's RTL8211F. The RTL8211F is untested on hardware, and its latency is not measured.
+One image supports two PHYs: TI's DP83867 and Realtek's RTL8211F. The RTL8211F is untested on hardware.
 
-```mermaid
-flowchart TD
-    Open[S95avb opens eth0] --> Check[avb-phy.sh check]
-    Check -->|same PHY| Start[Queues, gPTP and streams start]
-    Start --> Good[Slot marked good, setting kept in /data]
-    Check -->|another PHY| Wrong[eth0 closed, USB and login stay]
-    Check -->|unknown PHY| Bad[Slot not good, normal rollback]
-    Wrong --> Before{Who had a good boot with this setting?}
-    Before -->|nobody, or this same build| Without[Slot marked good without the AVB port]
-    Before -->|only another build, or /data not there| Bad
-```
+At each boot the board compares the PHY that Linux reports with the device tree, the file that describes the board. The Ethernet audio port opens only on a match.
 
-*A wrong setting or a changed cap keeps the board reachable. A faulty update still rolls back.*
+## If the PHY is refused
 
-## Read the PHY
+Ethernet stays closed. The USB network and its login start all the same.
 
-On the board:
+**1. Log in over USB** ([Linux PC](../linux-hosts.md#log-in-over-usb)). The board may first fail three boots of about 150 s each. Leave the power on.
+
+**2. Ask what is wrong:**
 
 ```sh
 avb-phy.sh status
 ```
 
-| Line | Meaning |
-|---|---|
-| `DP83867 (2000a231), driver TI DP83867` | the device tree and the chip agree |
-| `DP83867 (2000a231) by the device tree, no PHY device to compare yet` | the PHY has not answered, or the kernel has not made it |
-| `wrong setting: the device tree is for the DP83867 (2000a231), the board has the RTL8211F (001cc916)…` | the board loaded another board's device tree |
-| `unknown PHY: the device tree names …` | the image has no settings for that PHY |
+| Line | Meaning | Do |
+|---|---|---|
+| `DP83867 (2000a231) by the device tree, no other chip reported` | match, as far as Linux knows | nothing |
+| `DP83867 (2000a231) read from the chip, …` | match: the device tree names no PHY, as on the SK's TDM8 trees | nothing |
+| `no PHY ID reported yet…: PENDING` | no PHY answers | check the cap's seat and the setting |
+| `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
+| `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
 
-The last two end with `REFUSED` and exit code 1. At boot they also go to the system log and the kernel log. `S95avb status` prints the same line.
-
-[`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh) compares two IDs: the one in the device tree, and `phy_id` in sysfs. It reads and writes no PHY register.
-
-The kernel copies the tree's ID to `phy_id` without asking the chip. The two differ only once a driver has read another ID from it.
-
-## Correct a wrong setting
-
-U-Boot's `pb2_dtb` (PocketBeagle 2) or `sk_dtb` (SK) names the device tree file in the slot's `/boot`.
-
-Log in over USB, set it to the file for your board, then reboot. For the SK's own Ethernet port:
+**3. Look for your board's file in the slot:**
 
 ```sh
-fw_setenv sk_dtb k3-am625-sk-usb.dtb
+ls /boot/*.dtb
 ```
 
-## The slot after a wrong setting
-
-Another slot cannot correct a setting. So [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) marks the slot good without the AVB port, and the board does not restart in a loop.
-
-A faulty update could misread a good PHY and look the same.
-
-So each good boot with the port adds a line to `/data/.good-phy-settings`: the build, the PHY ID and the board model.
-
-| Good boots with this setting | What it means | The slot |
+| Board | U-Boot variable | File |
 |---|---|---|
-| none | the setting never worked here | good, without the port |
-| by this same build | the build reads the PHY right, so the cap was changed | good, without the port |
-| only by another build | the update is suspect | not good: the [normal rollback](../build/safe-update.md) runs |
+| PocketBeagle 2 with the DP83867 cap | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-`/run/bootgood.why` says why a slot is not good.
+**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2:
 
-If the cap was changed together with an update, the board rolls back once. The earlier build then stays up.
+```sh
+fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
+reboot
+```
 
-Without `/data` nothing is known of earlier boots, so the slot is not marked good either.
+**What a match does not prove.** Linux copies the device tree's ID and does not always ask the chip.
 
-**One limit.** Releases before 4.1.0 kept no setting. The protection starts at the board's first good boot with 4.1.0.
+So a wrong device tree can still show a match, on a port that does not work.
+
+## The slot after a refusal
+
+```mermaid
+flowchart TD
+    A[Slot A refuses the PHY] -->|up to three restarts| B[Slot B starts]
+    B -->|PHY matches| Good[B marked good, Ethernet works]
+    B -->|PHY refused| Up[The board stays up on B: no Ethernet, USB login works]
+```
+
+*A refused PHY is a failed boot like any other ([Recover](../entry/recover.md#unhealthy-boot)).*
+
+The slot is not marked good, so the watchdog restarts the board 150 s into each boot. The saved verdict names the PHY.
+
+After three failed boots, about eight minutes, the other slot starts. Do not pull the power in between.
+
+Both slots use the same setting. If it is wrong, both refuse, and the board stays up on the second one.
 
 ## The gPTP latency
 
-The network clock's timestamps are taken inside the processor. The PHY adds a delay between that point and the cable, different for each PHY and each speed.
+gPTP is the network clock. Its timestamps are taken inside the processor, so the PHY's delay is added, for each speed.
 
-`avb-gptp.sh` replaces the line `#@phy-latency` of [`flexptpd.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/flexptpd.conf) with the PHY's file from `/etc/avb/phy`. The result is `/run/avb/flexptpd.conf`.
+| File in `/etc/avb/phy` | Measured | 1000 Mb/s | 100 Mb/s |
+|---|---|---|---|
+| [`2000a231.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/2000a231.conf), DP83867 | yes, as in 4.0 | 209 ns | 426 ns |
+| [`001cc916.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/001cc916.conf), RTL8211F | no | 0 | 0 |
 
-| File | 1000 Mb/s | 100 Mb/s |
-|---|---|---|
-| [`2000a231.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/2000a231.conf), the DP83867 | 209 ns | 426 ns |
-| [`001cc916.conf`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/phy/001cc916.conf), the RTL8211F | not measured, 0 | not measured, 0 |
+With `measured no`, gPTP starts with a warning: expect a constant time offset.
 
-The DP83867's values and commands are those of 4.0.x. With the RTL8211F, gPTP starts with a warning: expect a constant time offset until the latency is measured.
+**Your own gPTP file.** Copy `/etc/avb/flexptpd.conf` to `/data/etc/avb/`, which updates do not touch. Name it in [`local.env`](../medium/settings.md):
 
-gPTP does not start without a file for the PHY. An `AVB_GPTP_CONF` file without the `#@phy-latency` line is used as it is.
+```sh
+AVB_GPTP_CONF=/data/etc/avb/flexptpd.conf
+```
+
+Keep its `#@phy-latency` line to get the PHY's latency. Without that line the file's own latency is used, and the log says so.
+
+A copy of the 4.0 file has no such line. It carries the DP83867's latency to any PHY.
 
 ## Modify
 
-**Set a measured latency.** Measure at both speeds, as the comments in `2000a231.conf` describe. Write the two `ptp latency` lines in the PHY's file and remove its `NOT MEASURED` paragraph.
+Changes inside a slot are lost with the next update. Make them in the sources.
 
-**Add a PHY.** Add its ID to `name_of` in `avb-phy.sh`, add its file in `/etc/avb/phy`, and list that file in [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh).
+- **Latency:** measure both speeds as `2000a231.conf` describes. Write the two `ptp latency` lines and `measured yes`.
+- **A new PHY:** add its ID to `name_of` in [`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh) and its latency file. List that file in [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh).
+
+`avb-phy.sh check` keeps its answer in `/run/avb/phy`. `S95avb` admits the port on a match for the present open, and checks again at each reopen.
 
 ## Impact of a change
 
-**What can break.** A wrong latency moves this board's clock against every other device, and so its audio. A PHY missing from `name_of` closes the AVB port on its boards.
+**What can break.** A wrong latency moves this board's clock against every other device. A PHY missing from `name_of` closes the port on its boards.
 
 **What to retest.** On the build host:
 
 ```sh
-sh validation/pb2-tsn/test-phy-name.sh
-sh validation/pb2-tsn/test-gptp-start.sh
-sh validation/pb2-tsn/test-boot-chain.sh
+for t in phy-name gptp-start avb-early boot-chain; do
+	sh validation/pb2-tsn/test-$t.sh || break
+done
 ```
 
 On a board, compare `milan-dp -g` with a reference clock at both speeds.
 
-**How to undo.** Install the earlier release, or revert the file and rebuild. The kept settings need no change.
+**How to undo.** Install the earlier release, or revert the change and rebuild.
