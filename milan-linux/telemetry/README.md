@@ -121,18 +121,26 @@ At most four connections are taken per turn, all listeners together, and the fir
    1. avb-cgroup.sh telemetry make   group "telemetry": CPU 0, cpu.weight 10, 8 MiB, 8 tasks
    2. nft -f telemetry.nft           table "telemetry": the port dropped on all but usb0
    3. /run/telemetry, root:telemetry 0750; the token copied in, 255 bytes at most, 0440
-   4. avb-cgroup.sh telemetry exec   in the group, on CPU 0, or not at all
-        chrt -o 0, start-stop-daemon -c telemetry -N 19, PID file /run/telemetry-supervise.pid
-        telemetry-supervise          restarts after 2, 4 ... 60 s
-          milan-telemetryd           oom_score_adj 1000, -n <restarts>
-   5. the supervisor seen in the group within 2 s
+   4. avb-cgroup.sh exec-required system
+        chrt -o 0, start-stop-daemon -N 19, PID file /run/telemetry-supervise.pid
+        telemetry-supervise          root, in group "system", on CPU 0
+   5. the supervisor seen there within 2 s
+
+ telemetry-supervise, for each run
+   avb-cgroup.sh telemetry exec      in the group "telemetry", on CPU 0, or not at all
+     chrt -o 0, start-stop-daemon -c telemetry -N 19
+     milan-telemetryd -b             user telemetry, oom_score_adj 1000, -n <restarts>
+          | an empty line every 5 s
+          v
+   /run/telemetry/beats --> exit, or 30 s of silence
+   the group removed --> 2, 4 ... 60 s --> a new group, the next run
 ```
 
 A failed step undoes the earlier ones and starts nothing. The exporter never writes to `/run/telemetry`, and root trusts no file the exporter's user can write.
 
-`S98telemetry stop` sends SIGTERM to every task of the group, and writes `cgroup.kill` after 2 s. Only then does it remove the table and the group.
+`S98telemetry stop` ends the supervisor first: it would make the group again. Then it sends SIGTERM to the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
 
-When a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
+When the supervisor or a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
 
 **After a DIAG change.** DIAG is read at boot, by the exporter and by every source it reads. Reboot after turning it on or off.
 
@@ -152,26 +160,34 @@ The group's limits are constants in `avb-cgroup.sh` (`TELEMETRY_*`). Raising one
 
 A crash loop costs one start a minute. A run of 10 minutes or more is healthy and takes the wait back to 2 s.
 
+### An exporter that does not answer
+
+With `-b` the poll loop writes an empty line to its stdout every 5 s, idle or in a CPU pause. A loop held inside a turn answers nobody, and writes none.
+
+After 30 s of silence the supervisor removes the group, which kills the exporter, and starts the next run in a new group. The log says `exporter silent for 30 s, killed with its group`.
+
+A new process in the old group would not do. The group's memory account can be what holds the exporter, and a process inherits it.
+
+The kernel had such a fault: under load on CPU 0 it left memory charged to the group that nobody used. Past `memory.high` it then slowed every allocation of the exporter, for good.
+
+[`res/tdm8/patches/0002`](../../res/tdm8/patches/0002-memcg-flush-nr_charged_bytes-when-the-obj-stock-trylock-fails.patch) is the upstream fix. In `memory.stat`, the fault shows as a `kernel` far above the sum of `slab`, `kernel_stack`, `pagetables` and `percpu`.
+
+To change the times, edit `TM_BEAT_NS` in `tm_server.h` and `SILENCE_S` in `telemetry-supervise` together. A limit under one page build on a loaded CPU 0 kills a healthy exporter.
+
 ### Out of memory
 
-The group keeps `memory.oom.group` at 0. A group OOM then kills one task: the one the kernel scores highest when it chooses.
+The exporter is the group's only task, so a group OOM ends the exporter and nothing else. The supervisor, outside the group, starts it again in a new one.
 
-That should be the exporter, which asks for `oom_score_adj` 1000; the supervisor then starts it again. If that write fails, the kernel scores by memory, where the exporter usually leads.
+`oom_score_adj` 1000 makes the exporter the first choice of a system-wide OOM too.
 
-This is a preference, not a promise. If the supervisor is picked, the exporter keeps serving, but nothing starts it again after it exits, until `S98telemetry restart` or a reboot.
-
-`memory.oom.group` 1 would kill every task of the group, the supervisor too, and nothing would start the exporter again. That is why the group keeps 0.
-
-To change it, edit `memory.oom.group` in `avb-cgroup.sh` and the score in `telemetry-supervise`. Then run C4 and C5 of `validation/pb2-tsn/test-telemetry.sh`.
-
-Those host cases kill the exporter with SIGKILL and read the scores; neither fills the group's memory. A real out-of-memory recovery is part of the board run.
+Host cases C5 to C9 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a silence and a group that cannot be made. They do not fill the group's memory: that is part of the board run.
 
 ## Files
 
 | File | What it holds |
 |---|---|
 | `init/S98telemetry` | the init script: switch, cgroup, nft table, supervisor |
-| `init/telemetry-supervise` | the restart loop and its backoff |
+| `init/telemetry-supervise` | the restart loop, its backoff and the silence limit |
 | `init/telemetry.nft` | the nft table that keeps the port off eth0 |
 | `milan_telemetryd.c` | options, the token file, the privilege check |
 | `tm_server.c` | the poll loop, the table of 8 and its 4 spare slots, deadlines |

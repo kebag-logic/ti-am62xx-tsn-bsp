@@ -12,12 +12,12 @@
 # start fails closed, in this order: both programs installed, what an earlier
 # run left removed, the telemetry cgroup (avb-cgroup.sh telemetry make), the
 # nft table telemetry (telemetry.nft: TCP to the port only from usb0), the
-# token, then the supervisor, launched in that cgroup on CPU 0 (telemetry
-# exec) as user telemetry, SCHED_OTHER at nice 19, and seen running there
-# within 2 s. Any failure undoes all of it.
+# token, then the supervisor, as root in the system cgroup, SCHED_OTHER at
+# nice 19, and seen running there within 2 s. The supervisor runs the exporter
+# in the telemetry cgroup as user telemetry. Any failure undoes all of it.
 #
-# stop ends every task of the group (avb-cgroup.sh telemetry remove), the
-# supervisor's trap stopping the exporter first, and only then deletes the
+# stop ends the supervisor first, which would make the group again, then every
+# task of the group (avb-cgroup.sh telemetry remove), and only then deletes the
 # table: while a task is left its table stays, and stop fails. It fails too
 # unless nft then lists the tables without it, so a restart with DIAG off
 # says "off" only once nothing of the guard is left.
@@ -45,7 +45,7 @@ USER_NAME=telemetry
 PORT=${AVB_TELEMETRY_PORT:-9101}
 TOKEN_MAX=255           # bytes, its newline included: the exporter's own bound
 
-# the supervisor the root-owned PID file names, in the group
+# the supervisor the root-owned PID file names, in the system group
 running() {
 	"$CGROUP" telemetry running "$(cat "$PIDF" 2> /dev/null)"
 }
@@ -107,10 +107,9 @@ stage_token() {
 }
 
 # The exporter's options, built as words: no value is split or globbed. The
-# helper moves its own process into the group on CPU 0, or runs nothing;
-# chrt drops any real-time policy of the caller; start-stop-daemon forks,
-# writes the PID file as root, lowers the priority, becomes the user and
-# runs the supervisor.
+# helper moves its own process into the system group, or runs nothing; chrt
+# drops any real-time policy of the caller; start-stop-daemon forks, writes
+# the PID file, lowers the priority and runs the supervisor.
 launch() {
 	set -- -p "$PORT"
 	[ "${AVB_TELEMETRY_IDENTITY:-0}" != 1 ] || set -- "$@" -I
@@ -122,17 +121,30 @@ launch() {
 	*[!0-9.]*) echo "telemetry: TDM8_USB0_IP '$TDM8_USB0_IP' is not IPv4, not listened on" >&2 ;;
 	*) set -- "$@" -a "$ip" ;;
 	esac
-	"$CGROUP" telemetry exec "$CHRT" -o 0 \
-		"$SSD" -S -b -m -p "$PIDF" -c "$USER_NAME" -N 19 -x "$SUPERVISE" -- "$@"
+	"$CGROUP" exec-required system "$CHRT" -o 0 \
+		"$SSD" -S -b -m -p "$PIDF" -N 19 -x "$SUPERVISE" -- "$@"
 }
 
 # start-stop-daemon -b returns before the supervisor runs, and returns 0
-# even when it never will: it counts as started once seen in the group.
+# even when it never will: it counts as started once seen in its group.
 supervisor_seen() {
 	n=0
 	until running; do
 		n=$((n + 1))
 		[ "$n" -lt 20 ] || return 1
+		sleep 0.1
+	done
+}
+
+# It may be removing or making the group, a few seconds at most, before it
+# takes the signal.
+end_supervisor() {
+	running || return 0
+	kill "$(cat "$PIDF")"
+	n=0
+	while running; do
+		n=$((n + 1))
+		[ "$n" -lt 80 ] || return 1
 		sleep 0.1
 	done
 }
@@ -174,13 +186,17 @@ start() {
 }
 
 stop() {
+	if ! end_supervisor; then
+		echo "telemetry: the supervisor does not stop: the exporter's group and nft table stay" >&2
+		return 1
+	fi
 	if ! "$CGROUP" telemetry remove; then
 		echo "telemetry: tasks are left in the telemetry group: its nft table stays" >&2
 		return 1
 	fi
 	rc=0
 	guard_down || rc=1
-	rm -f "$PIDF" "$RUN/token" "$RUN/token.new"
+	rm -f "$PIDF" "$RUN/token" "$RUN/token.new" "$RUN/beats"
 	return "$rc"
 }
 
