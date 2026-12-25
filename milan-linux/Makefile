@@ -733,15 +733,19 @@ $(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.
 check-talker-recovery: $(O)/test_talker_recovery
 	$(O)/test_talker_recovery
 
-# the talker across steps of gPTP time, on the time model and a simulated PHC: its thread, and its loop (_busy)
-$(O)/test_talker_step $(O)/test_talker_step_busy: tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+# the talker across steps of gPTP time, on the time model and a simulated PHC: its thread, and its loop (_busy); and
+# both with the media telemetry (_tm)
+TALKER_STEP := $(addprefix $(O)/test_talker_step,_busy _tm _busy_tm) $(O)/test_talker_step
+$(TALKER_STEP): tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(wildcard src/media_tm*.h) $(addprefix src/,media_tm.c aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) $(if $(findstring _busy,$(notdir $@)),-DTALKER_BUSY) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _busy,$(notdir $@)),-DTALKER_BUSY) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 
 .PHONY: check-talker-step
-check-talker-step: $(O)/test_talker_step $(O)/test_talker_step_busy
+check-talker-step: $(TALKER_STEP)
 	$(O)/test_talker_step
 	$(O)/test_talker_step_busy
+	$(O)/test_talker_step_tm
+	$(O)/test_talker_step_busy_tm
 
 check: check-talker-step
 

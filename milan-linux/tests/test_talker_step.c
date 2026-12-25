@@ -28,6 +28,10 @@
 //     toggle
 //
 // Each case runs at 16 phases of the 100 ms tick against the slots.
+//
+// With MEDIA_TM (_tm), the talker is talker_tm.c's and its telemetry is checked in every case (media_tm.h): each slot
+// sent is measured or left out, no slack and no wake holds a part of a step, no step makes a fault, and one the talker
+// sees starts the windows anew.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -37,11 +41,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../src/gptp_shm.h"
 #include "../src/media.h"
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 
 static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags);
 #define sendmmsg sim_send
@@ -103,6 +112,8 @@ static const struct scenario scenarios[] = {
 	{.name = "step -12 ms, not counted", .step_ns = -12 * MS, .uncounted = true, .toggles = {1, 1, 1},
 	 .tu_ns = 2500 * MS},
 	{.name = "step -12 ms, not counted, taken during a send", .step_ns = -12 * MS, .uncounted = true, .slow_send = true,
+	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
+	{.name = "step +60 ms, not counted, taken during a send", .step_ns = 60 * MS, .uncounted = true, .slow_send = true,
 	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
 	{.name = "step -60 ms, not counted, taken during a send", .step_ns = -60 * MS, .uncounted = true, .slow_send = true,
 	 .toggles = {1, 1, 1}, .tu_ns = 2500 * MS},
@@ -179,9 +190,103 @@ static int64_t phc(void)
 	return t;
 }
 
+#if MEDIA_TM
+#define SLOW_NS 260000                  // a slot whose send ends at the next tick, and the slots it makes late
+#define NEAR_NS 2100000                 // a step nothing tells of moves a figure by itself: up to the talker's STEP_NS
+
+static struct {
+	char name[96];
+	const struct media_tm *shm;
+	int64_t lowest[2], highest[2];  // of the slack and the wake, in all buckets
+	struct media_tm now;
+} tm;
+
+static void tm_say(int level, const char *fmt, ...) { (void)level; (void)fmt; }
+
+static void tm_start(void)
+{
+	char media[64];
+	snprintf(media, sizeof media, "/milan-step-%d", (int)getpid());
+	snprintf(tm.name, sizeof tm.name, "%s" MEDIA_TM_SUFFIX, media);
+	struct mtm_settings set = {.lead_ns = 125000, .fixed_delay_ns = 125000};
+	media_diagnostics = true;
+	if (!media_tm_start(media, &set, tm_say) ||
+	    (tm.shm == NULL && (tm.shm = shmblk_open(tm.name, sizeof *tm.shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) == NULL)) {
+		perror("the telemetry's block");
+		exit(1);
+	}
+	for (unsigned k = 0; k < 2u; ++k) {
+		tm.lowest[k] = INT64_MAX;
+		tm.highest[k] = INT64_MIN;
+	}
+}
+
+static void tm_roll(void)
+{
+	media_tm_roll(NULL, sim.mono, phc());
+	(void)shmblk_snapshot(tm.shm, &tm.now, sizeof tm.now);
+}
+
+// At each send, the thread's own open buckets and the last closed: no window shows the last one before a step
+static void tm_look(void)
+{
+	for (unsigned k = 0; k < 2u; ++k) {
+		const struct mtm_series *of = &mtm_talker.series[k == 0 ? MTM_TALKER_SLACK : MTM_TALKER_WAKE];
+		int64_t low = of->closed.samples != 0u && of->closed.min < of->min ? of->closed.min : of->min;
+		int64_t high = of->closed.samples != 0u && of->closed.max > of->max ? of->closed.max : of->max;
+		tm.lowest[k] = low < tm.lowest[k] ? low : tm.lowest[k];
+		tm.highest[k] = high > tm.highest[k] ? high : tm.highest[k];
+	}
+}
+
+static void tm_check(const struct scenario *s)
+{
+	tm_roll();
+	const struct mtm_stat *slack = &tm.now.stat[MTM_TALKER_SLACK], *wake = &tm.now.stat[MTM_TALKER_WAKE];
+	unsigned steps = s->toggles[0] - (s->restarts != 0 ? 1u : 0u);
+	if (slack->generation != 1u + steps || wake->generation != 1u + steps) {
+		fail("the telemetry's generations", 0, slack->generation);
+	}
+	// AAF output 0 sends in every slot; one step leaves out its wake, and at most the slot it came in
+	if (slack->samples + slack->left_out != seen[0].pdus || slack->left_out > steps) {
+		fail("slots with no slack", 0, (long long)(seen[0].pdus - slack->samples));
+	}
+	if (wake->samples != slack->samples || wake->left_out != steps + slack->left_out) {
+		fail("wakes left out", 0, (long long)wake->left_out);
+	}
+	if (slack->missed != 0u || wake->missed != 0u) {
+		fail("buckets missed", 0, (long long)slack->missed);
+	}
+	bool sure = s->slew == 0 && !s->uncounted;
+	int64_t most = sure ? SLOW_NS : NEAR_NS;
+	if (tm.lowest[0] < -most || tm.highest[0] > 125000 + (sure ? 0 : NEAR_NS)) {
+		fail("a slack that holds a step", 0, tm.lowest[0] < -most ? tm.lowest[0] : tm.highest[0]);
+	}
+	// a slack is the time left: the lead, in every ordinary slot
+	if (slack->sum < (int64_t)slack->samples * 60000) {
+		fail("the time left, on average", 0, slack->samples != 0u ? slack->sum / (int64_t)slack->samples : 0);
+	}
+	if (tm.lowest[1] < 0 || tm.highest[1] > most) {
+		fail("a wake that holds a step", 0, tm.highest[1]);
+	}
+	const uint64_t *faults = tm.now.talker.by_kind;
+	if (faults[MTM_LATE_SEND] + faults[MTM_SKIPPED] + faults[MTM_SEND_ERROR] != 0u) {
+		fail("a step made a fault", 0, (long long)faults[MTM_LATE_SEND]);
+	}
+	// the run ends 2.5 s after the event
+	bool whole = slack->window[MTM_1S].length_us != 0u && slack->window[MTM_5S].length_us == 0u;
+	if (!whole) {
+		fail("the windows after the event", 0, slack->window[MTM_1S].length_us);
+	}
+}
+#endif
+
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
+#if MEDIA_TM
+	tm_roll();
+#endif
 	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
 		gptp_time_feed(&sim.clk, sim.mono, phc(), gptp_phc_steps(&sim.clk));
 		sim.measured = sim.mono;
@@ -325,6 +430,9 @@ static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 {
 	(void)fd;
 	(void)flags;
+#if MEDIA_TM
+	tm_look();
+#endif
 	for (unsigned i = 0; i < n; ++i) {
 		check_pdu(msgs[i].msg_hdr.msg_iov[0].iov_base);
 	}
@@ -432,11 +540,18 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 	media_clock_init(&sim.mc);
 	media_clock_init(&tk.clock);
 	sim.tk = &tk;
+#if MEDIA_TM
+	tk.cfg.late_ns = MS;            // no slot is that late: a step makes no fault
+	tm_start();
+#endif
 #ifdef TALKER_BUSY
 	tk.cfg.loop = &busy;
 	run(&tk, -1, (struct xsk *)&rep, &rep);  // any socket: sim_xsk_send() takes the PDUs
 #else
 	run(&tk, -1, NULL, &rep);
+#endif
+#if MEDIA_TM
+	tm_check(s);
 #endif
 
 	for (unsigned i = 0; i < OUTPUTS; ++i) {
@@ -498,6 +613,9 @@ int main(void)
 #ifdef TALKER_BUSY
 	ok = ok && busy.passes != 0;
 	printf("busy passes %llu\n", (unsigned long long)busy.passes);
+#endif
+#if MEDIA_TM
+	shm_unlink(tm.name);
 #endif
 	return ok ? 0 : 1;
 }
