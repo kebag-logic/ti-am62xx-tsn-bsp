@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# The telemetry guard as issue #176 requires it: the exporter's port reachable
+# from usb0 only. It is kept apart from the image's own telemetry.nft: check.sh's
+# b2 loads this file in a namespace of its own and compares the live table with
+# it, so a defect in the shipped file can never be its own reference. One input
+# hook with policy accept, and one dual-stack drop: TCP to the port on any
+# interface but usb0, IPv4 and IPv6 alike, counted.
+table inet telemetry {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport $TELEMETRY_PORT iifname != "usb0" counter drop
+    }
+}
