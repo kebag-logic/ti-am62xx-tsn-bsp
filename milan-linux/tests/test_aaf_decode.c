@@ -19,7 +19,7 @@
 
 #include "../src/aaf.h"
 
-#define PDU_SAMPLES (64u * 8u)          // the listener's most: MAX_FRAMES x 8 channels
+#define PDU_SAMPLES 512u                // more than a frame holds: the listener receives into 2048 bytes
 #define LONG_SAMPLES 4096u
 #define MARGIN 8u                       // samples either side of the output that must not change
 #define UNTOUCHED ((int32_t)0x5AA5C33C)
