@@ -282,6 +282,16 @@ static struct gptp_time clk = {.phc_fd = -1};   // CLOCK_TAI
 static char media_name[64];
 static void say(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 
+// The passes whose work the loop itself counted (loop.h loop_work)
+static uint64_t worked(void)
+{
+	uint64_t n = 0;
+	for (unsigned k = 0; k < LOOP_BINS; ++k) {
+		n += atomic_load(&lp.bins[k]);
+	}
+	return n;
+}
+
 static void tm_open(const struct mtm_settings *set)
 {
 	snprintf(media_name, sizeof media_name, "/milan-loop-tm-%d", (int)getpid());
@@ -411,6 +421,7 @@ static void tm_check(void)
 	      "%llu readings of the FIFO", (unsigned long long)work->samples,
 	      (unsigned long long)b.loop[MTM_LOOP_TALKER].passes,
 	      (unsigned long long)fifo->samples);
+	CHECK(work->samples == worked(), "and the loop's own count of its work goes on: %llu", (unsigned long long)worked());
 	CHECK(work->generation == 6u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
 	      "its 6 runs of slots: %u generations, %llu buckets missed", work->generation,
 	      (unsigned long long)work->missed);
@@ -968,6 +979,7 @@ static void tm_check(const struct listener *ls)
 		     : work->samples > 0u && work->samples <= delay->samples && delay->sum > 0,
 	      "the delay in %llu passes, the work in %llu", (unsigned long long)delay->samples,
 	      (unsigned long long)work->samples);
+	CHECK(work->samples == worked(), "and the loop's own count of its work goes on: %llu", (unsigned long long)worked());
 }
 #endif
 

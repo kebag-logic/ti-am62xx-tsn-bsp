@@ -29,7 +29,7 @@
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no
 //                      whole window, its FIFO an empty one; two faults, one of no PDU;
 //                      no listener
-//   timing-no-talker   a listener with four inputs, and no talker
+//   timing-no-talker   a listener with four inputs, no talker and no loops
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -407,8 +407,8 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	shmblk_begin(m);
 	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
 	m->size = (uint32_t)size;
-	m->loops = 1;
 	m->talks = mode != MODE_TIMING_NO_TALKER;
+	m->loops = mode != MODE_TIMING_NO_TALKER;
 	m->inputs = mode == MODE_TIMING_QUIET ? 0 : mode == MODE_TIMING_NO_TALKER ? 4 : 3;
 	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
 	m->lead_ns = 3000000;
