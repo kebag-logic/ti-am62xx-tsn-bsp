@@ -595,20 +595,20 @@ mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 ----
 M
-# 50: a map's outputs and adjacency taken for any n and any playout (#179)
-mutant 50 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+# 58: a map's outputs and adjacency taken for any n and any playout (#179)
+mutant 58 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
 	if (m->n == n && m->ch == p->cfg.channels) {
 ----
 	if (true) {
 M
-# 51: a map prepared for other channels taken
-mutant 51 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
+# 59: a map prepared for other channels taken
+mutant 59 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
 	if (m->n == n && m->ch == p->cfg.channels) {
 ----
 	if (m->n == n) {
 M
-# 52: a map prepared for another n taken
-mutant 52 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+# 60: a map prepared for another n taken
+mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
 	if (m->n == n && m->ch == p->cfg.channels) {
 ----
 	if (m->ch == p->cfg.channels) {
