@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""runner-mutants.py: faults.py catches each way run-ab.py could break its rules.
+"""runner-mutants.py: runner-faults.py catches each way run-ab.py could break its rules.
 
-    runner-mutants.py WORK_DIR      exit 0: every mutant fails the cases named for it
+    runner-mutants.py WORK_DIR [-j N]      exit 0: every mutant fails the cases named for it (N mutants at
+                                           once, default 4)
 
-Each mutant is a copy of the harness with one rule of run-ab.py removed. faults.py runs on it the cases that
+Each mutant is a copy of the harness with one rule of run-ab.py removed. runner-faults.py runs on it the cases that
 rule protects (those whose name holds the given words), and at least one of them must fail.
 """
 import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must catch it)
@@ -48,26 +50,17 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
         "return YES if rc == 0 else NO", "a staged file's hash differs"),
     "X6 an input not read counts as found": (
         'answers[f"input {i}"] = UNKNOWN if fmt is None or rx is None else YES if (fmt, rx) == was else NO',
-        'answers[f"input {i}"] = YES if fmt is None or rx is None or (fmt, rx) == was else NO', "an input's binding not read"),
+        'answers[f"input {i}"] = YES if fmt is None or rx is None or (fmt, rx) == was else NO',
+        "an input's binding not read"),
     "X7 no reservation check after the change": (
         '        guard = self.lock_check()\n        self.journal.add("result", to=to',
         '        guard = YES\n        self.journal.add("result", to=to', "a lapse in its read back"),
     "X8 a probe's load not compared with the plan": (
         '''load=load if load in LOADS else UNKNOWN)\n        if load != p["load"]:''',
         '''load=load if load in LOADS else UNKNOWN)\n        if False:''', "the load probe in the phase"),
-    "the playback's change journaled before its transition's result": (
-        '        self.play_change = (where, "open", round(self.clock.now(), 6))',
-        '        self.journal.add("playback", phase=where, action="open",\n'
-        '                         time=round(self.clock.now(), 6))', "clean held"),
-    "a held playback's close not journaled": (
-        '        self.play_change = (where, "close", round(self.clock.now(), 6))\n', "",
-        "the playback closed, toggled"),
-    "the close's time taken before aplay is gone": (
-        '        got = self.unit_stop("aplay")\n'
-        '        self.play_change = (where, "close", round(self.clock.now(), 6))',
-        '        self.play_change = (where, "close", round(self.clock.now(), 6))\n'
-        '        got = self.unit_stop("aplay")',
-        "the playback closed, toggled"),
+    "the playback stopped with the reader": (
+        'answers += [self.unit_stop("cap"), self.unit_stop(*RUN_UNITS)]',
+        "answers += [self.unit_stop(*RUN_UNITS)]", "the reader gone before the playback"),
     "probe 0 allowed past 5 s": (
         "slots = [(at, min(at + PROBE_EVERY, end))]", "slots = [(at, end)]", "probe 0 not before 5 s"),
     "no reservation check before a board.sh command": (
@@ -98,30 +91,36 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
 }
 
 
+def caught(d, name, rule, broken, cases):
+    """The mutant NAME in the new directory D: its line, and whether runner-faults.py caught it."""
+    shutil.copytree(H, os.path.join(d, "usb-audio-ab"), ignore=shutil.ignore_patterns("__pycache__", "out"))
+    p = os.path.join(d, "usb-audio-ab", "run-ab.py")
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    if text.count(rule) != 1:
+        return False, f"FAIL {name}: the rule is not in run-ab.py once"
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text.replace(rule, broken))
+    r = subprocess.run([sys.executable, "-I", os.path.join(d, "usb-audio-ab/test/runner-faults.py"),
+                        os.path.join(d, "faults"), "-j", "4", "-k", cases], capture_output=True, text=True)
+    got = r.returncode == 1 and any(x.startswith("FAIL") for x in r.stdout.splitlines())
+    return got, f"{'ok  ' if got else 'FAIL'} {name}: {'caught by' if got else 'not caught by'} {cases}"
+
+
 def main():
-    if len(sys.argv) != 2:
+    a = sys.argv[1:]
+    if not a or a[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2
-    work = os.path.abspath(sys.argv[1])
+    work = os.path.abspath(a[0])
+    jobs = int(a[a.index("-j") + 1]) if "-j" in a else 4
     os.makedirs(work)
+    todo = [(os.path.join(work, f"m{n}"), name, *m) for n, (name, m) in enumerate(MUTANTS.items())]
     missed = 0
-    for n, (name, (rule, broken, cases)) in enumerate(MUTANTS.items()):
-        d = os.path.join(work, f"m{n}")
-        shutil.copytree(H, os.path.join(d, "usb-audio-ab"), ignore=shutil.ignore_patterns("__pycache__", "out"))
-        p = os.path.join(d, "usb-audio-ab", "run-ab.py")
-        with open(p, encoding="utf-8") as f:
-            text = f.read()
-        if text.count(rule) != 1:
-            print(f"FAIL {name}: the rule is not in run-ab.py once")
-            missed += 1
-            continue
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(text.replace(rule, broken))
-        r = subprocess.run([sys.executable, "-I", os.path.join(d, "usb-audio-ab/test/faults.py"),
-                            os.path.join(d, "faults"), "-k", cases], capture_output=True, text=True)
-        caught = r.returncode == 1 and any(x.startswith("FAIL") for x in r.stdout.splitlines())
-        missed += not caught
-        print(f"{'ok  ' if caught else 'FAIL'} {name}: {'caught by' if caught else 'not caught by'} {cases}")
+    with ThreadPoolExecutor(jobs) as pool:
+        for got, line in pool.map(lambda t: caught(*t), todo):
+            missed += not got
+            print(line, flush=True)
     print(f"runner-mutants: {len(MUTANTS)} mutants, " + (f"{missed} not caught" if missed else "all caught"))
     return 1 if missed else 0
 

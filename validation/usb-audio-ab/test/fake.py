@@ -15,10 +15,10 @@ date. Every call goes to W/calls.log, a JSON line each: the tool, the state the 
 tool "UNKNOWN" and fails.
 
 The clock is run-ab.py's VirtualClock in W/clock: only the runner's sleeps move it, and only once every process
-here that keeps time (the capture, the sampler, a poller's sleep, a toggle's playback) waits for a later time.
+here that keeps time (the capture, the sampler, a poller's sleep) waits for a later time.
 A command of the runner takes W/clock/cmd_secs on it (CMD_SECS: a board's, a host's), however long the host
-takes to run it. When TERM closes a held playback, its STOP_K OUT URBs in flight end
-stopped just after the close, as a PCM close unlinks them.
+takes to run it. When TERM closes the playback, its STOP_K OUT URBs in flight end stopped, as a PCM close unlinks
+them: a record the reader still takes then shows them.
 
 W/fault holds lines "STATE [OP] KIND [AT]". A call made in STATE (the runner's state; "restore" in a restore;
 "unit" in a unit) whose op is OP (a board.sh or aecp-ctl op, a systemctl verb, systemd-run, aplay, put or
@@ -29,7 +29,7 @@ are systemctl.show, systemctl.stop and systemctl.kill:
 - one-shot: journal (the journal becomes unwritable), nolog (the run's change log too), lapse (the
   reservation lapses until W/unreserved is removed), term and kill (the runner gets the signal; in a restore,
   the process that made the call);
-- slow (the call answers 3 s late, as a command still in flight when the runner dies);
+- slow (the call acts only after the restore: a command still in flight when the runner dies);
 - the reservation check exits 0 and names no board (unnamed);
 - an op's own wrong answer: short (burst-result one burst short), unlocked (listener), other-format (getfmt),
   setfail (setfmt: exit 1, ok false, no read back), incomplete (rx without its talker; state without its boot),
@@ -71,7 +71,7 @@ IN_KEYS = ("urbs", "urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkts", "pk
            "unread", "slips", "sf_skip")
 OUT_KEYS = IN_KEYS[:16]
 CMD_SECS = (0.25, 0.02)            # a command's time on the clock: one to a board (ssh, its start included), a host's
-STOP_K = 4                         # the OUT URBs in flight when a held playback closes
+STOP_K = 4                         # the OUT URBs in flight when the playback closes
 RELAY_FIRST = 0.5                  # the relay's first interval, after its client starts (the server's -i 0.5)
 
 W = None                           # the bench's directory: FAKE_W, which the test sets
@@ -203,6 +203,14 @@ def faulted(kind):
     if kind == "garbage":
         print("garbage ~ 0x7f")
     sys.exit(0)
+
+
+def after_restore():
+    """Until the run's restore has ended (60 s at most), then this command acts, unless it was killed."""
+    end = os.path.join(os.environ["USB_AB_RUN"], "restore.end")
+    until = time.monotonic() + 60
+    while not os.path.exists(end) and time.monotonic() < until:
+        time.sleep(0.05)
 
 
 # ---- the boards, as board.sh answers ----
@@ -393,7 +401,7 @@ def ssh(argv):
     if kind in GENERIC:
         faulted(kind)
     if kind == "slow":
-        time.sleep(3)
+        after_restore()
     if args[0] in ("sample", "uptimes"):
         log("ssh", argv, host=host, op=args)
         return serve(who, args[0], kind)
@@ -413,7 +421,7 @@ def aecp(argv):
     if kind in GENERIC:
         faulted(kind)
     if kind == "slow":
-        time.sleep(3)
+        after_restore()
     rc = 0
     with boards() as st:
         ins = st["bridge"]["inputs"]
@@ -602,7 +610,6 @@ def aplay(argv):
     if kind in GENERIC:
         faulted(kind)
     log("aplay", argv)
-    secs = float(argv[argv.index("-d") + 1]) if "-d" in argv else None
     me = f"{os.getpid()}"
 
     def note(what):
@@ -616,14 +623,9 @@ def aplay(argv):
     signal.signal(signal.SIGTERM, closed)
     wait_until(now() + 0.05)                   # opening the card
     note("open")
-    if secs is None:
-        clock_entry("inf")
-        while True:
-            time.sleep(60)
-    wait_until(now() + secs)
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    note("close")
-    return 0
+    clock_entry("inf")
+    while True:
+        time.sleep(60)
 
 
 def played(t0, t1):
@@ -647,26 +649,24 @@ def played(t0, t1):
 # ---- usbiso-ramp: a clean capture of what the boards and aplay do; its evidence, its own replay ----
 def record(t):
     """The record of [t - 1, t): 1000 IN URBs on the ramp once the partner's ramp is bound, an OUT URB for
-    each whole millisecond aplay held open; at a TERM's close, the STOP_K in flight end stopped just after it."""
+    each whole millisecond aplay held open; at a TERM's close, the STOP_K in flight end stopped."""
     st = peek()
     ramp = sim_on(st) and st["bridge"]["inputs"][1]["tk"] == PARTNER_EID
-    ms, stops = set(), []
+    ms, stops = set(), 0
     for a, b, stopped in played(t - 1, t):
         ms.update(range(max(math.ceil(a * 1000), (t - 1) * 1000), min(math.floor(b * 1000), t * 1000)))
         if stopped and t - 1 <= b < t:
-            stops += [round(b + 0.0001 * (i + 1), 6) for i in range(STOP_K)]
+            stops += STOP_K
     d_in = dict.fromkeys(IN_KEYS, 0)
     d_in.update(urbs=1000, pkts=8000, pkt_6=8000, frames=48000, checked=48000 if ramp else 0,
                 silent=0 if ramp else 48000)
-    k, j = len(ms), len(stops)
+    k = len(ms)
     d_out = dict.fromkeys(OUT_KEYS, 0)
-    d_out.update(urbs=k + j, urb_stopped=j, pkts=8 * (k + j), pkt_6=8 * k, pkt_stopped=8 * j, frames=48 * k)
-
+    d_out.update(urbs=k + stops, urb_stopped=stops, pkts=8 * (k + stops), pkt_6=8 * k, pkt_stopped=8 * stops,
+                 frames=48 * k)
     first, last = (round(min(ms) / 1000 + 0.0009, 6), round(max(ms) / 1000 + 0.0009, 6)) if k else (0, 0)
-    s_first, s_last = (min(stops), max(stops)) if j else (0, 0)
     return {"rec": "sec", "t": t, "in": d_in, "out": d_out, "out_first": first, "out_last": last,
-            "stop_first": s_first, "stop_last": s_last, "stop_inflight": j, "other_ep_err": 0,
-            "other_ep_stopped": 0, "usbmon_dropped": 0, "usbmon_stats": "read"}
+            "other_ep_err": 0, "other_ep_stopped": 0, "usbmon_dropped": 0, "usbmon_stats": "read"}
 
 
 def footer(recs, end, t0):
@@ -691,7 +691,7 @@ def usbiso_ramp(argv):
     signal.signal(signal.SIGTERM, lambda *_: stop.append(now()))
     with open(path("h", "usbiso-ramp.c"), "rb") as f:             # the source hash, as the build puts it in
         reader = hashlib.sha256(f.read()).hexdigest()[:16]
-    header = {"rec": "header", "schema": 3, "t0": t0, "dev": int(opt["--dev"]), "ramp_bits": int(opt["--ramp-bits"]),
+    header = {"rec": "header", "schema": 4, "t0": t0, "dev": int(opt["--dev"]), "ramp_bits": int(opt["--ramp-bits"]),
               "ppu_in": 8, "ppu_out": 8, "reader": reader}
     with open(os.path.join(out, "events.jsonl"), "a") as f:
         f.write(dumps({"ev": "start", "t": start}) + "\n")

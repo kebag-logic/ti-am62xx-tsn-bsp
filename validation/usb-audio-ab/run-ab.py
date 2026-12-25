@@ -12,7 +12,7 @@ A run exits with grade.py's verdict once both boards are restored: 0 CLEAN, 4 DE
 when it stopped or the boards are not as found, 2 when the bench refused it, 3 when it changed nothing.
 --restore exits 0 once both boards are as found, 1 when they are not, 2 when it may not restore.
 
-BENCH is a file of KEY=VALUE lines (bench.env.example). PLAN is a JSON file with toggle_secs and phases, as the
+BENCH is a file of KEY=VALUE lines (bench.env.example). PLAN is a JSON file with play and phases, as the
 journal's plan record (EVIDENCE.md); without it the plan is PLAN below. README.md says what each state does.
 
 The reservation check (LOCK_CHECK: an executable that exits 0 and names both boards' entity IDs) runs before
@@ -35,7 +35,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 
 H = os.path.dirname(os.path.abspath(__file__))
@@ -58,22 +57,19 @@ with open(os.path.join(H, "usbiso-ramp.c"), "rb") as _src:  # the reader's sourc
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
-def phase(name, secs, play="held", load="full", bursts=0, dose_us=0, toggles=0):
-    return {"name": name, "secs": secs, "play": play, "load": load, "bursts": bursts, "dose_us": dose_us,
-            "toggles": toggles}
+def phase(name, secs, load="full", bursts=0, dose_us=0):
+    return {"name": name, "secs": secs, "load": load, "bursts": bursts, "dose_us": dose_us}
 
 
-# The ladder: bursts of 0 to 1.0 ms once a second on the bridge's CPU 1 under the load; T-ALT, 60 opens and
-# closes of the playback under the load; the quiet step, the same load without usb0's traffic.
-PLAN = {"toggle_secs": 5, "phases": [
+# The ladder, the playback held throughout: bursts of 0 to 1.0 ms once a second on the bridge's CPU 1 under the
+# load; then the quiet step, the same load without usb0's traffic.
+PLAN = {"play": "held", "phases": [
     phase("control", 20, load="none"),
     phase("load-start", 40),
     phase("B0", 900),
     phase("B0.3", 250, bursts=240, dose_us=300),
     phase("B0.6", 250, bursts=240, dose_us=600),
     phase("B1.0", 610, bursts=600, dose_us=1000),
-    phase("playback-stop", 20, play="none"),
-    phase("talt", 600, play="toggles", toggles=60),
     phase("quiet-start", 20, load="quiet"),
     phase("quiet-B1.0", 250, load="quiet", bursts=240, dose_us=1000),
 ]}
@@ -149,29 +145,23 @@ def read_bench(path):
 
 def check_plan(plan):
     """The plan holds together as the grader reads it, and each phase fits what the runner does in it."""
-    ts, names = plan.get("toggle_secs"), [p.get("name") for p in plan.get("phases", [])]
-    if set(plan) != {"toggle_secs", "phases"} or type(ts) is not int or ts < 0 or not names:
-        raise Refused("the plan: toggle_secs and phases, nothing else")
+    names = [p.get("name") for p in plan.get("phases", [])]
+    if set(plan) != {"play", "phases"} or plan["play"] not in ("held", "none") or not names:
+        raise Refused("the plan: play (held or none) and phases, nothing else")
     if len(set(names)) != len(names) or set(names) & set(STATES + ("START", "END", "RESTORED")):
         raise Refused("the plan: phase names repeat or are state names")
     loaded = False
     for p in plan["phases"]:
         if set(p) != set(phase("x", 1)) or any(type(p[k]) is not int or p[k] < 0
-                                                for k in ("secs", "bursts", "dose_us", "toggles")):
+                                                for k in ("secs", "bursts", "dose_us")):
             raise Refused(f"the plan: phase {p['name']} has other keys or a value not an integer >= 0")
-        if p["play"] not in ("held", "none", "toggles") or p["load"] not in LOADS:
-            raise Refused(f"the plan: phase {p['name']}: play or load not known")
-        if (p["toggles"] > 0) != (p["play"] == "toggles") or (not p["bursts"]) != (not p["dose_us"]):
-            raise Refused(f"the plan: phase {p['name']}: toggles without toggles play, or bursts without a dose")
+        if p["load"] not in LOADS or (not p["bursts"]) != (not p["dose_us"]):
+            raise Refused(f"the plan: phase {p['name']}: a load not known, or bursts without a dose")
         if p["secs"] < 2 or p["bursts"] and not p["bursts"] + 4 <= p["secs"] or p["dose_us"] > 5000:
             raise Refused(f"the plan: phase {p['name']}: bursts need 4 s more than their count, <= 5 ms each")
-        if p["toggles"] and p["secs"] < p["toggles"] * (ts + 2):
-            raise Refused(f"the plan: phase {p['name']}: each toggle needs toggle_secs + 2 s")
         if loaded and p["load"] == "none":
             raise Refused(f"the plan: phase {p['name']}: no load after a load (its stop would end the sampler)")
         loaded = loaded or p["load"] != "none"
-    if (ts > 0) != any(p["toggles"] for p in plan["phases"]):
-        raise Refused("the plan: toggle_secs > 0 exactly when a phase has toggles")
     return plan
 
 
@@ -195,10 +185,6 @@ class Clock:
         """A command of KIND ended: "board" (one that reaches a board), "host", or a number (a read on an open
         session: its time on the desk's clock). On the host's clock, its time has passed by itself."""
 
-    def child(self):
-        """What a process this one starts and that keeps time (a toggle's playback) runs first, or None."""
-        return None
-
 
 class VirtualClock(Clock):
     """The desk tests' clock (USB_AB_CLOCK=DIR, test/fake.py): DIR/now holds the time. It moves only in this
@@ -211,12 +197,6 @@ class VirtualClock(Clock):
             with open(os.path.join(self.d, "cmd_secs"), encoding="utf-8") as f:
                 kind = dict(zip(("board", "host"), map(float, f.read().split())))[kind]
         self.sleep(kind)
-
-    def child(self):
-        def busy():                                # busy from its start: the clock waits for it to wait
-            with open(os.path.join(self.d, f"p.{os.getpid()}"), "w", encoding="utf-8") as f:
-                f.write("busy")
-        return busy
 
     def __init__(self, d):
         self.d = d
@@ -406,10 +386,6 @@ class Runner:
         self.found = {}
         self.binding = {}
         self.uptimes, self.uptimes_buf = None, b""   # the bridge's uptime session (anchors)
-        self.playing = None                          # a toggle's playback: (phase, n, opened, process, [its end])
-        self.toggle_free = 0                         # the next toggle opens from here: the second after the last
-        self.held = False                            # the held playback open
-        self.play_change = None                      # its open or close, journaled after its transition's result
         self.intent_time = None                      # the last transition's intent time
         self.load = "none"
         self.ncm = False
@@ -615,10 +591,6 @@ class Runner:
             answer, why = UNKNOWN, str(e)
         guard = self.lock_check()
         self.journal.add("result", to=to, guard=guard, readback=answer)
-        if self.play_change:                          # V14: the playback's change, after its transition's result
-            where, action, t = self.play_change
-            self.journal.add("playback", phase=where, action=action, time=t)
-            self.play_change = None
         if accept(answer, guard) != YES:
             raise Stop(f"{to}: read back {answer}, reservation {guard}{': ' + why if why else ''}")
         self.say(f"{to}: done, read back yes")
@@ -636,7 +608,7 @@ class Runner:
         yield "CAPTURE", "capture", self.capture, self.capturing
 
     def run_all(self, plan):
-        self.journal.add("plan", schema=3, toggle_secs=plan["toggle_secs"], phases=plan["phases"])
+        self.journal.add("plan", schema=4, play=plan["play"], phases=plan["phases"])
         for to, undo, do, check in self.steps():
             self.transition(to, undo, do, check)
         self.phases(plan)
@@ -816,7 +788,7 @@ class Runner:
             return UNKNOWN
         return YES if rx == (self.b["PARTNER_EID"], 0) and m.group(1) == "1" else NO
 
-    # ---- CAPTURE: usbiso-ramp from t0 on, the card held open, the bridge's counters once a second ----
+    # ---- CAPTURE: usbiso-ramp from t0 on, the card open both ways as the plan says, the bridge's counters ----
     def capture(self):
         h, b = self.found["host"], self.b
         self.t0 = math.floor(self.clock.now()) + int(b["LEAD_SECS"])
@@ -827,8 +799,9 @@ class Runner:
                                         "--out", self.o, "--ring-mb", "128", "--evidence-mb", str(self.evidence_mb)])
         self.unit("arecord", b["CPUS_AUDIO"], ["sudo", "-n", "chrt", "-f", "60", "taskset", "-c", b["CPUS_AUDIO"],
                                                "arecord", "-q", *self.alsa(), "/dev/null"])
-        if self.plan["phases"][0]["play"] == "held":
-            self.play("CAPTURE")
+        if self.plan["play"] == "held":
+            self.unit("aplay", b["CPUS_AUDIO"], ["sudo", "-n", "chrt", "-f", "60", "taskset", "-c", b["CPUS_AUDIO"],
+                                                 "aplay", "-q", *self.alsa(), "/dev/zero"])
         # the long-running parts run the staged board.sh: their stdin stays theirs
         self.gate()
         self.unit("sampler", b["CPUS_GEN"], ["bash", "-c", f"exec {shlex.quote(b['SSH'])} -T "
@@ -840,24 +813,8 @@ class Runner:
         return ["-D", f"hw:CARD={self.found['host']['card']},DEV=0", "-t", "raw", "-c", "32", "-f", "S32_LE",
                 "-r", "48000", "--buffer-time=200000"]
 
-    def play(self, where):
-        """The held playback opened in WHERE (CAPTURE or a phase), its time journaled after the transition."""
-        b = self.b
-        self.play_change = (where, "open", round(self.clock.now(), 6))
-        self.unit("aplay", b["CPUS_AUDIO"], ["sudo", "-n", "chrt", "-f", "60", "taskset", "-c", b["CPUS_AUDIO"],
-                                             "aplay", "-q", *self.alsa(), "/dev/zero"])
-        self.held = True
-
-    def unplay(self, where):
-        """The held playback closed in the phase WHERE: yes once aplay is gone, its time after that."""
-        self.change("host: aplay closed")
-        got = self.unit_stop("aplay")
-        self.play_change = (where, "close", round(self.clock.now(), 6))
-        self.held = False
-        return got
-
     def header(self):
-        return {"rec": "header", "schema": 3, "t0": self.t0, "dev": self.found["host"]["dev"], "ramp_bits": 3,
+        return {"rec": "header", "schema": 4, "t0": self.t0, "dev": self.found["host"]["dev"], "ramp_bits": 3,
                 "ppu_in": 8, "ppu_out": 8, "reader": READER}
 
     def capturing(self):
@@ -870,11 +827,17 @@ class Runner:
             except (OSError, ValueError):
                 header = False
             if header and len(self.samples()) >= 2:
-                held = ("aplay",) if self.plan["phases"][0]["play"] == "held" else ()
-                return accept(*(self.active(u) for u in ("cap", "arecord", "sampler") + held))
+                return self.streaming()
             self.clock.sleep(0.5)
         self.say("CAPTURE: no header or no counter samples before t0 - 3")
         return UNKNOWN
+
+    def streaming(self):
+        """The capture, the counter sampler and the card's streams run, and no playback the plan does not have."""
+        play = self.active("aplay")
+        if self.plan["play"] == "none":
+            play = {YES: NO, NO: YES}.get(play, UNKNOWN)
+        return accept(*(self.active(u) for u in ("cap", "arecord", "sampler")), play)
 
     # ---- anchors and the counter samples ----
     def uptimes_open(self):
@@ -980,7 +943,7 @@ class Runner:
         write_atomic(os.path.join(self.o, "board.jsonl"), "".join(
             json.dumps({"seq": n, **x}, separators=(",", ":")) + "\n" for n, x in enumerate(s[first:last + 1])))
 
-    # ---- the phases: each at its whole second, probed in its slots, its bursts and toggles journaled ----
+    # ---- the phases: each at its whole second, probed in its slots, its bursts journaled ----
     def phases(self, plan):
         ph, at = plan["phases"], self.t0
         self.clock.until(self.t0 - 1.5)
@@ -992,19 +955,14 @@ class Runner:
                 undo = "stop"                      # fifo-burst, on the bridge
             else:
                 undo = "none"
-            closes = self.held and p["play"] != "held"
             self.transition(p["name"], undo, lambda: self.enter(p), lambda: self.entered(p, at), at)
-            self.hold(p, plan, at, at + p["secs"], closes)
+            self.hold(p, at, at + p["secs"])
             at += p["secs"]
         self.end_at = at
 
     def enter(self, p):
         """The phase's changes; yes when each command answered as it should."""
         b, got = self.b, []
-        if p["play"] == "held" and not self.held:
-            self.play(p["name"])
-        elif p["play"] != "held" and self.held:
-            got.append(self.unplay(p["name"]))
         if p["load"] != "none" and self.load == "none":
             secs = str(self.unit_max)
             self.change(f"the bridge: load for <= {secs} s in the bulk cgroup (README); iperf3 -s; the partner: "
@@ -1070,8 +1028,8 @@ class Runner:
         return YES if m and self.clock.now() - int(m.group(1)) <= POLLERS[name][1] else NO
 
     def entered(self, p, at):
-        """The phase's load and playback, and its bursts running, read back in its first second. Only an
-        answer that names another state is read again: an unknown one stops."""
+        """The phase's load, and its bursts running, read back in its first seconds. Only an answer that names
+        another state is read again: an unknown one stops."""
         while True:
             load = self.probe_load()
             if load == p["load"] or load == UNKNOWN or self.clock.now() >= at + ENTRY:
@@ -1079,9 +1037,6 @@ class Runner:
             self.clock.sleep(0.1)
         if load != p["load"]:
             return UNKNOWN if load == UNKNOWN else NO
-        play = self.active("aplay")
-        if play != (YES if p["play"] == "held" else NO):
-            return UNKNOWN if play == UNKNOWN else NO
         if p["bursts"]:
             st = self.line("bridge", "burst-state", self.pt, p["name"])
             if st != "running":
@@ -1122,35 +1077,24 @@ class Runner:
         mbps = float(r[1]) * {"b": 1e-6, "K": 1e-3, "M": 1, "G": 1e3}[r[2][0]]
         return YES if int(r[0]) < 5 and mbps >= 1 else NO
 
-    def hold(self, p, plan, at, end, closes):
+    def hold(self, p, at, end):
         """The phase from AT to END: probe 0 at once, before AT + 5 and END, probe n >= 1 in the second AT + 5 n;
-        the reservation each second, the toggles at their times (from AT + 1 when the phase CLOSES the held
-        playback: its first record holds the close), the dose before the end."""
+        the reservation each second, the dose before the end."""
         slots = [(at, min(at + PROBE_EVERY, end))] + [(at + PROBE_EVERY * n, at + PROBE_EVERY * n + 1)
                                                       for n in range(1, math.ceil(p["secs"] / PROBE_EVERY))]
-        first = at + 1 if closes else at
-        period = (end - first) / p["toggles"] if p["toggles"] else 0
-        toggles = [first + n * period + 0.25 for n in range(p["toggles"])]
         dose = bool(p["bursts"])
         checked = self.clock.now()
         while True:
             now = self.clock.now()
-            if self.playing and self.playing[4]:
-                self.toggle_closed()
-            elif self.playing and now > self.playing[2] + plan["toggle_secs"] + 10:
-                self.toggle_closed(killed=True)
-            elif slots and now >= slots[0][0]:
+            if slots and now >= slots[0][0]:
                 if now >= slots[0][1]:
                     raise Stop(f"{p['name']}: the probe due from {slots[0][0] - at:.0f} s not made before "
                                f"{slots[0][1] - at:.0f} s")
                 self.probe(p)
                 slots.pop(0)
-            elif toggles and now >= max(toggles[0], self.toggle_free) and not self.playing:
-                self.toggle_open(p, plan, p["toggles"] - len(toggles))
-                toggles.pop(0)
             elif dose and now >= end - 2.5:
                 dose = not self.dose(p, last=now >= end - 1.2)
-            elif now >= end - 0.8 and not (slots or toggles or self.playing or dose):
+            elif now >= end - 0.8 and not (slots or dose):
                 return
             elif now - checked >= 1:
                 self.gate()
@@ -1165,47 +1109,12 @@ class Runner:
         if load != p["load"]:
             raise Stop(f"{p['name']}: the load probe answered {load}, the plan {p['load']}")
         self.write_board()
-        for u in ("cap", "arecord", "sampler") + (("aplay",) if p["play"] == "held" else ()):
-            a = self.active(u)
-            if a != YES:
-                raise Stop(f"{p['name']}: the unit {u} active: {a}")
+        if (a := self.streaming()) != YES:
+            raise Stop(f"{p['name']}: the capture, the sampler and the card's streams as planned: {a}")
         rc, out = self.cmd(["python3", "-I", os.path.join(H, "grade.py"), "live", self.o, self.plan_path,
                             repr(self.clock.now())], 60)
         if rc != 0:
             raise Stop(f"{p['name']}: the live check: {out.strip()[:300] or rc}")
-
-    def toggle_open(self, p, plan, n):
-        self.change(f"host: aplay opened for {plan['toggle_secs']} s and closed (T-ALT {n + 1}/{p['toggles']})")
-        b = self.b
-        argv = ["sudo", "-n", "chrt", "-f", "60", "taskset", "-c", b["CPUS_AUDIO"], "aplay", "-q", *self.alsa(),
-                "-d", str(plan["toggle_secs"]), "/dev/zero"]
-        opened = self.clock.now()
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                env=self.env(), start_new_session=True, preexec_fn=self.clock.child())
-        ended = []                                 # its close, stamped as it exits, whatever the runner is doing
-
-        def reap():
-            proc.wait()
-            ended.append(self.clock.now())
-        threading.Thread(target=reap, daemon=True).start()
-        self.playing = (p, n, opened, proc, ended)
-
-    def toggle_closed(self, killed=False):
-        p, n, opened, proc, ended = self.playing
-        if killed:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        rc = proc.wait()
-        closed = ended[0] if ended else self.clock.now()
-        self.playing, self.toggle_free = None, math.floor(closed) + 1   # V13: the next opens in a later second
-        if not group_gone(proc.pid, KILL_WAIT):
-            raise Stop(f"{p['name']}: T-ALT {n + 1}: aplay's processes outlived it")
-        self.journal.add("toggle", phase=p["name"], n=n, open=round(opened, 6), close=round(closed, 6),
-                         rc=255 if killed or rc < 0 else rc)
-        if killed or rc != 0:
-            raise Stop(f"{p['name']}: T-ALT {n + 1}: aplay exited {'late, killed' if killed else rc}")
 
     def dose(self, p, last):
         """The bursts done and their length, from fifo-burst's own lines, journaled: True once read. LAST: the
@@ -1234,14 +1143,14 @@ class Runner:
                                                    for s in self.samples()):
             self.clock.sleep(0.2)
         self.write_board(ended)
-        self.unit_stop("sampler", "arecord", "aplay")
+        self.unit_stop("sampler", "arecord", "aplay")   # the reader has exited (closed)
 
     def close_capture(self):
         """TERM to the reader in END's second: END is the plan's last second; the reader then reads its tail."""
         self.change("host: usbiso-ramp ended (TERM)")
         rc, _ = self.cmd(["systemctl", "--user", "kill", "-s", "TERM", self.unit_name("cap") + ".service"])
         until = self.clock.now() + 15
-        while self.clock.now() < until and self.footer() is None:
+        while self.clock.now() < until and (self.footer() is None or self.active("cap") != NO):
             self.clock.sleep(0.2)
         return YES if rc == 0 else UNKNOWN
 
@@ -1258,7 +1167,7 @@ class Runner:
         f = self.footer()
         if f is None:
             return UNKNOWN
-        return YES if f.get("end") == self.end_at and f.get("rc") == 0 else NO
+        return accept(YES if f.get("end") == self.end_at and f.get("rc") == 0 else NO, self.units_gone(("cap",)))
 
     # ---- the restore: each intent's undo, newest first, then both boards against the found state ----
     def undos(self):
@@ -1365,16 +1274,8 @@ class Runner:
             print(f"restore.jsonl not written ({e}): {json.dumps(rec)}", flush=True)
 
     def quiesce(self):
-        """Nothing of the run still in flight: no toggle or uptime session of its own, and, for the guard or a
-        --restore, the runner's scope killed and empty."""
-        if self.playing:
-            try:
-                os.killpg(self.playing[3].pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.playing[3].wait()
-            group_gone(self.playing[3].pid, KILL_WAIT)
-            self.playing = None
+        """Nothing of the run still in flight: no uptime session of its own, and, for the guard or a --restore, the
+        runner's scope killed and empty."""
         self.uptimes_close()
         scope = self.binding.get("scope", "")
         if not scope or scope == os.environ.get("USB_AB_SCOPE"):
@@ -1403,7 +1304,8 @@ class Runner:
             self.found = json.load(f)
         answers = [self.quiesce()]
         self.change("restore: the host's units of the run stopped")
-        answers.append(self.unit_stop(*RUN_UNITS))     # the host's own traffic first: no board contact
+        # the host's own traffic first: no board contact; the reader before the streams it reads (one playback state)
+        answers += [self.unit_stop("cap"), self.unit_stop(*RUN_UNITS)]
         at_end = (recs[-1].get("rec") in ("result", "anchor") and self.state_of(recs) == "END"
                   and not any(r["to"] == "RESTORED" for r in intents))
         journal = Journal(os.path.join(self.o, "journal.jsonl"), recs) if at_end else None
@@ -1511,7 +1413,7 @@ def start(bench, label, plan_path):
         raise Refused(f"{r.o} exists: take a new LABEL (a run directory holds one attempt)") from None
     lock(r.o, 0)
     r.plan_path = r.o + ".plan.json"                 # PLAN, outside the run directory (EVIDENCE.md)
-    write_atomic(r.plan_path, json.dumps({"toggle_secs": plan["toggle_secs"], "phases": plan["phases"]}, indent=1))
+    write_atomic(r.plan_path, json.dumps({"play": plan["play"], "phases": plan["phases"]}, indent=1))
     for c in ("aplay", "arecord", r.b["IPERF3"], "systemd-run", "systemctl", "python3", "sudo", r.b["SSH"]):
         if not any(os.access(os.path.join(d, c), os.X_OK) for d in os.environ.get("PATH", "").split(":")):
             raise Refused(f"{c} not found")

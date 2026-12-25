@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""faults.py: run-ab.py on fake.py's bench, a fault in every state: no forward transition, both boards restored.
+"""runner-faults.py: run-ab.py on fake.py's bench, a fault in every state: no forward transition, both boards restored.
 
-    faults.py WORK_DIR [-j N] [-k WORD]      exit 0: every case as stated (N at once, default 8; -k: the
-                                             cases whose name holds WORD only)
+    runner-faults.py WORK_DIR [-j N] [-k WORD]      exit 0: every case as stated (N at once, default 8; -k:
+                                                    the cases whose name holds WORD only)
 
 The fake bench keeps its own clock (fake.py): a case's result does not depend on how fast the host runs it.
 
@@ -17,13 +17,12 @@ reservation lapses, the runner gets TERM or KILL. In every case:
   it is renewed, and a --restore then restores;
 - the runner exits 3 when it had changed nothing, else 1;
 - the call log shows each bind right after a matching SET and GET, and no gadget, power or ALSA control call.
-Clean runs of a held plan, a toggles plan and a plan that closes the held playback and opens it again go to
-their end: CLEAN, restored; a second --restore then touches no board. The named cases each hold one finding's
-counterexample (cases()); some also bound when the run stops: within 1.5 s of a lapse, by a phase's entry
-deadline.
+Clean runs with the playback held and with none go to their end: CLEAN, restored; a second --restore then
+touches no board. In a restore the reader has exited before the playback stops. The named cases each hold one
+finding's counterexample (cases()); some also bound when the run stops: within 1.5 s of a lapse, by a phase's
+entry deadline.
 """
 import json
-import math
 import os
 import re
 import shutil
@@ -40,31 +39,18 @@ KINDS = ("fails", "hangs", "empty", "garbage", "journal", "lapse", "term", "kill
 ENTRY = 4.0                        # run-ab.py's: a phase's read back within this of its start
 
 
-def phase(name, secs, play="held", load="full", bursts=0, dose_us=0, toggles=0):
-    return {"name": name, "secs": secs, "play": play, "load": load, "bursts": bursts, "dose_us": dose_us,
-            "toggles": toggles}
+def phase(name, secs, load="full", bursts=0, dose_us=0):
+    return {"name": name, "secs": secs, "load": load, "bursts": bursts, "dose_us": dose_us}
 
 
-# Three plans: held throughout, no held playback, and the ladder's changes (held, closed, toggles, held again)
-HELD = {"toggle_secs": 0, "phases": [
-    phase("control", 8, load="none"),
-    phase("load-start", 8),
-    phase("B0.3", 8, bursts=2, dose_us=300),
-    phase("quiet", 8, load="quiet"),
+# Two plans: the playback held throughout, and none
+HELD = {"play": "held", "phases": [
+    phase("control", 8, load="none"),               # 3 s from its probe at 5 s to the next phase
+    phase("load-start", 6),
+    phase("B0.3", 6, bursts=2, dose_us=300),
+    phase("quiet", 6, load="quiet"),
 ]}
-TOGGLES = {"toggle_secs": 2, "phases": [
-    phase("t-control", 8, play="none", load="none"),
-    phase("t-load", 8, play="none"),
-    phase("talt", 12, play="toggles", toggles=2),
-    phase("t-quiet", 8, play="none", load="quiet"),
-]}
-CHANGES = {"toggle_secs": 2, "phases": [
-    phase("c-control", 8, load="none"),
-    phase("c-load", 8),
-    phase("c-stop", 8, play="none"),
-    phase("c-talt", 12, play="toggles", toggles=2),
-    phase("c-quiet", 8, load="quiet"),
-]}
+NONE = {"play": "none", "phases": [phase("n-control", 6, load="none"), phase("n-load", 6)]}
 STATES = TRANSITIONS + tuple(p["name"] for p in HELD["phases"]) + ("END",)
 UNCHANGED = ("RESERVED", "SNAPSHOT")           # a fault there stops the run before any change
 
@@ -72,7 +58,6 @@ UNCHANGED = ("RESERVED", "SNAPSHOT")           # a fault there stops the run bef
 def fake(w, *args):
     return subprocess.run([sys.executable, "-I", os.path.join(w, "fake.py"), *args], capture_output=True,
                           text=True, check=True).stdout
-
 
 class Bench:
     def __init__(self, w, plan=HELD, cmd_secs=None):
@@ -268,7 +253,7 @@ def restore_case(work, name, faults, fixed=None, at="BOUND", check=None):
     b = Bench(os.path.join(work, name))
     b.fault(*faults, f"{at} term")
     rc = b.start()
-    b.settle()
+    b.settle(10)                                   # the runner restored before it exited; what FAULTS keep stays
     why = [] if rc == 1 else [f"exit {rc}, want 1"]
     why += [f"the fault {n} never fired" for n in range(len(faults) + 1) if not b.fired(n)]
     log = open(os.path.join(b.o, "run.log")).read()
@@ -387,13 +372,15 @@ def only_state_calls(b):
         "state"} else []
 
 
-def held_close_stops(b):
-    """The held playback's close: the record of its second holds its stopped OUT URBs."""
-    close = next(r["time"] for r in b.journal() if r.get("rec") == "playback" and r["action"] == "close")
-    with open(os.path.join(b.o, "sec.jsonl")) as f:
-        recs = [json.loads(x) for x in f]
-    x = next((x for x in recs if x.get("rec") == "sec" and x["t"] == math.floor(close) + 1), None)
-    return [] if x and x["out"]["urb_stopped"] else ["no stopped OUT URB in the held playback's close"]
+def reader_first(b):
+    """The playback stopped once the reader was gone: a record never holds its stopped URBs."""
+    ops = [(c.get("op") or [""], c.get("out") or "") for c in b.calls()
+           if c["tool"] == "systemctl" and c["state"] == "restore"]
+    stop = next((n for n, (op, _) in enumerate(ops) if op[0] == "stop" and any("-aplay" in x for x in op)), None)
+    if stop is None:
+        return ["the playback was never stopped"]
+    gone = any(op[0] == "show" and "-cap" in op[1] and "ActiveState=inactive" in out for op, out in ops[:stop])
+    return [] if gone else ["the playback stopped with the reader not read as gone"]
 
 
 def unreserved_first(work):
@@ -439,7 +426,7 @@ def restore_lapse_case(work):
 
 
 def guarded_case(work, name, faults, plan=HELD):
-    """FAULTS end in a KILL of the runner (while a command is in flight, a toggle plays, or it restores): the
+    """FAULTS end in a KILL of the runner (while a command is in flight, or it restores): the
     guard ends the runner's scope before it restores, so a late command changes nothing after the restore."""
     b = Bench(os.path.join(work, name), plan)
     b.fault(*faults)
@@ -447,7 +434,6 @@ def guarded_case(work, name, faults, plan=HELD):
     b.settle()
     why = [] if rc == -signal.SIGKILL else [f"exit {rc}, want {-signal.SIGKILL}"]
     why += [f"the fault {n} never fired" for n in range(len(faults)) if not b.fired(n)]
-    time.sleep(4)                                  # longer than a late command would have taken
     return why + b.as_before()
 
 
@@ -547,10 +533,10 @@ def plan_edit(change):
 
 def cases(work):
     """Every case: (name, function)."""
-    c = [("clean held", lambda: clean_case(work, "clean-held")),
-         ("clean toggles", lambda: clean_case(work, "clean-toggles", TOGGLES)),
-         ("clean: the playback closed, toggled and opened again", lambda: clean_case(
-             work, "clean-changes", CHANGES, check=held_close_stops)),
+    c = [("clean held", lambda: clean_case(work, "clean-held", check=reader_first)),
+         ("clean none", lambda: clean_case(work, "clean-none", NONE)),
+         ("load-start TERM: the reader gone before the playback stops", lambda: stopped_case(
+             work, "reader-first", "load-start load-check term", "load-start", check=reader_first)),
          ("the reservation unnamed before the first intent: no intent", lambda: unreserved_first(work)),
          ("control: a lapse in its read back, before the reservation's check", lambda: lapsed_in_readback(
              work, "control")),
@@ -561,13 +547,11 @@ def cases(work):
          ("a partial anchor answer: the session abandoned, a new one, CLEAN",
           lambda: clean_case(work, "anchor-partial", fault="CAPTURE uptimes partial 1"))]
     c += [(f"{s} {k}", lambda s=s, k=k: fault_case(work, s, k)) for s in STATES for k in KINDS]
-    c += [(f"talt {k}", lambda k=k: fault_case(work, "talt", k, TOGGLES)) for k in KINDS]
     c += [(f"{s} lock-check {k}", lambda s=s, k=k: fault_case(work, s, k, op="lock-check"))
           for s in ("STAGED", "BOUND", "load-start") for k in ("fails", "hangs", "empty", "garbage")]
-    c += [(f"{s} lock-check unnamed", lambda s=s, p=p: fault_case(work, s, "unnamed", p, op="lock-check"))
-          for s, p in [(x, HELD) for x in STATES] + [("talt", TOGGLES)]]
-    c += [(f"{s}: a lapse after its read back", lambda s=s, p=p: lapsed_mid_phase(work, f"{s}-lapse-late", p, s, "3"))
-          for s, p in [(x["name"], HELD) for x in HELD["phases"]] + [("talt", TOGGLES)]]
+    c += [(f"{s} lock-check unnamed", lambda s=s: fault_case(work, s, "unnamed", op="lock-check")) for s in STATES]
+    c += [(f"{s}: a lapse after its read back", lambda s=s: lapsed_mid_phase(work, f"{s}-lapse-late", HELD, s, "3"))
+          for s in (x["name"] for x in HELD["phases"])]
     c += [("B0.3 short", lambda: stopped_case(work, "B0.3-short", "B0.3 burst-result short", "B0.3")),
           ("STACK: the restart fails, the old stack runs", lambda: stopped_case(work, "stack-fails",
                                                                               "STACK stack fails", "STACK")),
@@ -601,7 +585,6 @@ def cases(work):
           ("restore lapse after its first board call", lambda: restore_lapse_case(work)),
           ("KILL with a SET in flight", lambda: guarded_case(work, "kill-late-set",
                                                              ["FORMAT setfmt slow", "FORMAT setfmt kill"])),
-          ("KILL as a toggle opens", lambda: guarded_case(work, "kill-toggle", ["talt aplay kill"], TOGGLES)),
           ("KILL in the restore: the guard restores", lambda: guarded_case(
               work, "restore-kill", ["BOUND term", "restore mediad-halt kill"])),
           ("TERM in the restore: ignored, restored", lambda: stopped_case(
@@ -641,8 +624,10 @@ def cases(work):
           ("LOCK_CHECK blank", lambda: bench_case(work, "lock-blank", bench_line("LOCK_CHECK", lambda w: '"   "'), 3)),
           ("a plan back to no load after a load", lambda: bench_case(work, "plan-unload", plan_edit(
               lambda p: p["phases"][3].update(load="none")), 2)),
-          ("a plan with toggle_secs and no toggles", lambda: bench_case(work, "plan-ts", plan_edit(
-              lambda p: p.update(toggle_secs=2)), 2))]
+          ("a plan that toggles the playback", lambda: bench_case(work, "plan-toggles", plan_edit(
+              lambda p: p.update(play="toggles")), 2)),
+          ("a plan with a phase's own playback", lambda: bench_case(work, "plan-phase", plan_edit(
+              lambda p: p["phases"][1].update(play="none")), 2))]
     return c
 
 
@@ -671,7 +656,7 @@ def main():
         for name, why in zip([n for n, _ in todo], pool.map(lambda nf: guarded(nf[1]), todo)):
             bad += bool(why)
             print(f"{'FAIL' if why else 'ok  '} {name}{': ' + '; '.join(why) if why else ''}", flush=True)
-    print(f"faults: {len(todo)} cases, {bad} not as stated" if bad else f"faults: {len(todo)} cases, all as stated")
+    print(f"runner-faults: {len(todo)} cases, " + (f"{bad} not as stated" if bad else "all as stated"))
     return 1 if bad else 0
 
 
