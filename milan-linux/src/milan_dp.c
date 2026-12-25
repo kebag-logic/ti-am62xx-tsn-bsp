@@ -3,10 +3,12 @@
 //
 // milan_dp.c - print the datapath block (datapath.h) as key=value lines, so
 // a shell, a test or a person can see what the control plane told the media
-// plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h).
+// plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h); or, with -t,
+// what the media threads measured of themselves (media_tm.h).
 //
 // usage: milan-dp [datapath block] [media block]
 //        milan-dp -g [gPTP status block, flexptpd.eth0]
+//        milan-dp -t [media block]
 
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -17,6 +19,9 @@
 #include "gptp_shm.h"
 #include "media.h"
 #include "media_mode.h"
+#include "media_tm.h"
+#include "media_tm_print.h"
+#include "shmblk.h"
 #include "usb_missed.h"
 
 static const char *const PORT_STATES[] = {
@@ -82,8 +87,26 @@ static int print_gptp(const char *name)
 	return 0;
 }
 
+// The timing block beside the media block `media`. There is none unless the media threads measure themselves.
+static int print_timing(const char *media)
+{
+	char name[96];
+	struct media_tm m;
+	int n = snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media);
+	if (n < 0 || (size_t)n >= sizeof name || !shmblk_read(name, &m, sizeof m, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) {
+		fprintf(stderr, "milan-dp: no timing block of %s (milan-mediad writes it with the diagnostics on, unless "
+				"AVB_MEDIA_TELEMETRY=0)\n", media);
+		return 1;
+	}
+	media_tm_print(stdout, &m, milan_mono_ns());
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && strcmp(argv[1], "-t") == 0) {
+		return print_timing(argc > 2 ? argv[2] : MILAN_MEDIA_NAME);
+	}
 	if (argc > 1 && strcmp(argv[1], "-g") == 0) {
 		return print_gptp(argc > 2 ? argv[2] : "flexptpd.eth0");
 	}

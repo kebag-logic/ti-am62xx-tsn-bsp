@@ -76,6 +76,8 @@ none() {
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
+	check "$what: milan-dp -t says there is none" "$(! "$B/milan-dp" -t "$MED" > "$TMP/none" 2>&1 &&
+		grep -q "^milan-dp: no timing block of $MED " "$TMP/none"; echo $?)" "$(cat "$TMP/none")"
 	end "$what"
 }
 none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
@@ -99,6 +101,8 @@ for ms in 1.5 1.5 1.5 12 12 12; do
 done
 sleep 1
 cp "$BLOCK" "$TMP/live"
+check "milan-dp -t prints the windows" "$("$B/milan-dp" -t "$MED" | grep -q '^talker_slack_5s=min:'; echo $?)" \
+	"$("$B/milan-dp" -t "$MED" | grep '^talker_slack')"
 end "DIAG on"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=

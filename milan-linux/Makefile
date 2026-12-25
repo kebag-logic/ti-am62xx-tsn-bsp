@@ -84,7 +84,7 @@ MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/
 	src/playout_stats.c src/crc32.c src/media_tm.c src/talker_tm.c src/talker_tm_stats.c \
 	src/listener_tm.c src/listener_tm_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
+DP_OBJS := $(addprefix $(O)/,milan_dp.o media_tm_print.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -387,10 +387,15 @@ $(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/media_tm.h src/me
 		src/media_clock.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(MEDIA_TM_SRCS) -lpthread -lm -lrt
+# the same block as milan-dp -t prints it
+$(O)/test_media_tm_print: tests/test_media_tm_print.c src/media_tm_print.c src/media_tm_print.h src/media_tm_names.h src/media_tm.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm_print.c src/media_tm_print.c
 check: check-media-tm
 .PHONY: check-media-tm
-check-media-tm: $(O)/test_media_tm
+check-media-tm: $(O)/test_media_tm $(O)/test_media_tm_print
 	$(O)/test_media_tm
+	$(O)/test_media_tm_print
 
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline

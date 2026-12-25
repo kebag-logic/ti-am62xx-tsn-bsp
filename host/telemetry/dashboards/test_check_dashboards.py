@@ -499,7 +499,7 @@ class AnyRateTest(unittest.TestCase):
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], one_a_day)[1],
                                      "orange")
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], 0)[1], "green")
-        self.assertEqual(said, 7)
+        self.assertEqual(said, 10)
 
 
 class CurrentValueTest(unittest.TestCase):

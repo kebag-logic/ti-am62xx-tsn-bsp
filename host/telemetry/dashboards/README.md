@@ -23,6 +23,7 @@ The launcher's file gives each board its alias as the `board` label. Every query
 | `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups and their limits met, heat, clock, throttling, interrupts, SD writes, free space, boot stages, how the streams run |
 | `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
 | `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs, the latency budget, a late or lost packet seen from talker and listener |
+| `timing.json` | `milan-timing` | with the media telemetry on: the time left at the talker and at each input, wakes, loop work, late packets by the listener's own delay, losses, the first and last faults |
 | `network.json` | `milan-network` | eth0 and usb0 traffic, packets, drops and errors, carrier, usb0 against its cap, class A reserved in bits a second and as a share of the link, frames and drops by priority, frames lost in the switch |
 | `exporter.json` | `milan-exporter` | the exporter itself: page build time, page size, CPU and memory against its caps, sources, rejections, memory limit met |
 

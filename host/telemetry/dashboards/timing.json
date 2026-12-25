@@ -1,0 +1,1054 @@
+{
+  "uid": "milan-timing",
+  "title": "5. Timing",
+  "description": "How much time the media threads had left, slot by slot and packet by packet, and the first and last faults. milan-mediad measures it with the diagnostics on, unless AVB_MEDIA_TELEMETRY=0.",
+  "tags": [
+    "milan-board"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Dashboards",
+      "tags": [
+        "milan-board"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "milan-prometheus"
+        },
+        "query": {
+          "query": "label_values(milan_exporter_build_info, board)",
+          "refId": "board"
+        },
+        "definition": "label_values(milan_exporter_build_info, board)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Talker slack",
+      "description": "Time left when a slot's packets were handed over, over the last 5 s: the least and the mean. The line is 0: under it, a slot was late.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Listener slack",
+      "description": "Presentation time less the time the packet was read, over the last 5 s: the least and the mean of each input. guard: the least with which its samples still play. The line is 0; a packet under the guard is late too.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_listener_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}",
+          "legendFormat": "{{board}} in {{index}} {{stat}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_listener_guard_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} guard"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Talker wake lateness",
+      "description": "How late the thread woke for a slot, over the last 5 s. lead: a wake up to that late still sends in time. No limit: the lead is drawn as a series of its own.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_wake_late_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stat}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_lead_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}} lead"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Listener delay after its tick",
+      "description": "From the slot's tick to the listener's first look at the packets received, over the last 5 s; with the loops only. A packet waits this long at most for the listener. No limit: compare it with the listener's slack.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_listener_stamp_delay_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Loop work",
+      "description": "A loop's own work in one pass, over the last 5 s; with the loops only. The line is a slot, 125 us: work over it takes time from the next slot.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.000125
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_loop_work_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{loop}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Loop passes over a threshold, per second",
+      "description": "Passes whose lateness and work together were over 50, 90 or 125 us, as the loops are set. No limit: a trend; what it cost shows as slack.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_loop_passes_over_total{board=~\"$board\"}[$__rate_interval]) and milan_loop_passes_over_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{loop}} over {{threshold_us}} us"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Talker FIFO, 5 s window",
+      "description": "The host's frames waiting while it plays, over the last 5 s. Streams shows the target and one report interval. No limit: its target is on Streams.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_talker_fifo_window_frames{window=\"5s\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Media clock error",
+      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s. None on the internal clock. No limit: a trend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_clock_error_seconds{window=\"5s\", board=~\"$board\"}",
+          "legendFormat": "{{board}} {{stat}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Late packets per second, by the listener's own delay",
+      "description": "covers: the listener looked at least as late as the packet was short of time. It does not prove that the packet was there in time. short: its delay alone does not explain it. unknown: no delay to compare. Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_listener_late_by_delay_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_late_by_delay_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} in {{index}} {{delay}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Missing and out of order, per second",
+      "description": "missing: sequence numbers that never came. back: a repeated or older packet, or a gap of 127 or more. Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_missing_sequence_numbers_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} in {{index}} missing"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_listener_sequence_back_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_sequence_back_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} in {{index}} back"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Faults per second, by kind",
+      "description": "Talker slots sent late, skipped or refused; listener packets missing, back, late or early, and inputs stopped. A stopped input is no fault when its talker was switched off. Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_talker_fault_slots_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_fault_slots_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} talker {{kind}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_listener_faults_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_faults_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} listener {{kind}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Packets a pass reads",
+      "description": "Of the loop's passes, how many a second read 0, 1, 2, or 3 and more of an input's packets. A steady stream has one in each pass. 0 beside 2: they come unevenly. No limit: some of both is normal.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_listener_passes_by_pdus_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_passes_by_pdus_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} in {{index}}, {{pdus}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "The first and the last faults",
+      "description": "Up to four of each since the daemon started, for each side; a fault of two kinds has two rows. Two boards' rows show the same packet only if stream, sequence, both presentation times match, and time_sure is 1.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slack"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank, kind) (milan_fault_kind{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank, index, stream, time_sure) (milan_fault_pdu_info{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_age_seconds{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_sequence{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_slack_seconds{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_skipped_slots{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_missing_sequence_numbers{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "H",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_presentation_seconds{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "I",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_presentation_nanoseconds{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #A": true,
+              "Value #B": true
+            },
+            "renameByName": {
+              "Value #C": "age",
+              "Value #D": "sequence",
+              "Value #E": "slack",
+              "Value #F": "slots skipped",
+              "Value #G": "packets missing",
+              "Value #H": "presentation s",
+              "Value #I": "presentation ns"
+            },
+            "indexByName": {
+              "board": 0,
+              "side": 1,
+              "rank": 2,
+              "Value #C": 3,
+              "kind": 4,
+              "index": 5,
+              "stream": 6,
+              "Value #D": 7,
+              "Value #E": 8,
+              "Value #F": 9,
+              "Value #G": 10,
+              "Value #H": 11,
+              "Value #I": 12,
+              "time_sure": 13
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Fault records left out in the last hour",
+      "description": "left_out: between the first four and the last four. not_delivered: more than four came in one report interval. The counts by kind hold them all.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(increase(milan_fault_records_total{state!=\"kept\", board=~\"$board\"}[1h]) and milan_fault_records_total{state!=\"kept\", board=~\"$board\"})",
+          "legendFormat": "{{board}} {{side}} {{state}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Buckets and samples left out in the last hour",
+      "description": "Buckets missed: the main thread was over a second late, so the windows had a hole. Samples left out: they lay across a clock step.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 50,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) ((increase(milan_timing_buckets_missed_total{board=~\"$board\"}[1h]) and milan_timing_buckets_missed_total{board=~\"$board\"}))",
+          "legendFormat": "{{board}} buckets missed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) ((increase(milan_timing_samples_left_out_total{board=~\"$board\"}[1h]) and milan_timing_samples_left_out_total{board=~\"$board\"}))",
+          "legendFormat": "{{board}} samples left out",
+          "instant": true,
+          "range": false
+        }
+      ]
+    }
+  ]
+}

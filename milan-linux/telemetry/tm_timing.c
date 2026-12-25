@@ -17,43 +17,28 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "media_tm_names.h"
 #include "tm_token.h"
-
-_Static_assert(MTM_INPUTS == 4u, "a line of sources[] for each input");
 
 #define SOURCE_STALE_NS 2000000000LL    // a source's newest bucket, 50 or 100 ms long, is older: it stands still
 
-static const char *const window_names[MTM_WINDOWS] = {[MTM_1S] = "1s", [MTM_5S] = "5s"};
-
 static const struct {
-	const char *source;             // the label of its window's own figures
 	const char *family;
 	unsigned decimals;              // of the family's unit: 9, ns as seconds; 0, frames
 	const char *labels;             // before "window", or ""
 } sources[MTM_SOURCES] = {
-	[MTM_TALKER_SLACK] = {"talker_slack", "milan_talker_slack_seconds", 9, ""},
-	[MTM_TALKER_WAKE] = {"talker_wake", "milan_talker_wake_late_seconds", 9, ""},
-	[MTM_TALKER_FIFO] = {"talker_fifo", "milan_talker_fifo_window_frames", 0, ""},
-	[MTM_TALKER_WORK] = {"talker_work", "milan_loop_work_seconds", 9, "loop=\"talker\","},
-	[MTM_LISTENER_SLACK] = {"listener_slack_0", "milan_listener_slack_seconds", 9, "index=\"0\","},
-	[MTM_LISTENER_SLACK + 1] = {"listener_slack_1", "milan_listener_slack_seconds", 9, "index=\"1\","},
-	[MTM_LISTENER_SLACK + 2] = {"listener_slack_2", "milan_listener_slack_seconds", 9, "index=\"2\","},
-	[MTM_LISTENER_SLACK + 3] = {"listener_slack_3", "milan_listener_slack_seconds", 9, "index=\"3\","},
-	[MTM_LISTENER_DELAY] = {"listener_delay", "milan_listener_stamp_delay_seconds", 9, ""},
-	[MTM_LISTENER_WORK] = {"listener_work", "milan_loop_work_seconds", 9, "loop=\"listener\","},
-	[MTM_CLOCK_ERROR] = {"media_clock", "milan_media_clock_error_seconds", 9, ""},
+	[MTM_TALKER_SLACK] = {"milan_talker_slack_seconds", 9, ""},
+	[MTM_TALKER_WAKE] = {"milan_talker_wake_late_seconds", 9, ""},
+	[MTM_TALKER_FIFO] = {"milan_talker_fifo_window_frames", 0, ""},
+	[MTM_TALKER_WORK] = {"milan_loop_work_seconds", 9, "loop=\"talker\","},
+	[MTM_LISTENER_SLACK] = {"milan_listener_slack_seconds", 9, "index=\"0\","},
+	[MTM_LISTENER_SLACK + 1] = {"milan_listener_slack_seconds", 9, "index=\"1\","},
+	[MTM_LISTENER_SLACK + 2] = {"milan_listener_slack_seconds", 9, "index=\"2\","},
+	[MTM_LISTENER_SLACK + 3] = {"milan_listener_slack_seconds", 9, "index=\"3\","},
+	[MTM_LISTENER_DELAY] = {"milan_listener_stamp_delay_seconds", 9, ""},
+	[MTM_LISTENER_WORK] = {"milan_loop_work_seconds", 9, "loop=\"listener\","},
+	[MTM_CLOCK_ERROR] = {"milan_media_clock_error_seconds", 9, ""},
 };
-
-static const char *const fault_names[MTM_FAULT_KINDS] = {
-	[MTM_LATE_SEND] = "late_send", [MTM_SKIPPED] = "skipped", [MTM_SEND_ERROR] = "send_error",
-	[MTM_MISSING] = "missing", [MTM_BACK] = "back", [MTM_LATE] = "late", [MTM_EARLY] = "early", [MTM_STOPPED] = "stopped",
-};
-
-static const char *const test_names[MTM_LATE_TESTS] = {
-	[MTM_TEST_HELD] = "held", [MTM_TEST_IDLE] = "idle", [MTM_TEST_SHORT] = "short_write",
-};
-
-static const char *const loop_names[MTM_LOOPS] = {[MTM_LOOP_TALKER] = "talker", [MTM_LOOP_LISTENER] = "listener"};
 
 // ---- the windows ------------------------------------------------------------------------------
 
@@ -83,7 +68,7 @@ static bool moving(const struct tm_snap *s, unsigned k)
 // decimals of its own.
 static void window_figures(struct tm_body *b, unsigned k, unsigned at, const struct mtm_window *w)
 {
-	const char *labels = sources[k].labels, *window = window_names[at];
+	const char *labels = sources[k].labels, *window = mtm_window_names[at];
 	unsigned decimals = sources[k].decimals;
 	int64_t mean_scale = decimals == 0u ? 1000 : 1;
 	tm_fixed(b, w->min, decimals, "%swindow=\"%s\",stat=\"min\"", labels, window);
@@ -136,7 +121,7 @@ static void window_grounds(struct tm_body *b, const struct tm_snap *s)
 		for (unsigned at = 0; moving(s, k) && at < MTM_WINDOWS; ++at) {
 			if (s->timing.stat[k].window[at].length_us != 0u) {
 				tm_fixed(b, s->timing.stat[k].window[at].length_us, 6, "source=\"%s\",window=\"%s\"",
-					 sources[k].source, window_names[at]);
+					 mtm_source_names[k], mtm_window_names[at]);
 			}
 		}
 	}
@@ -145,14 +130,14 @@ static void window_grounds(struct tm_body *b, const struct tm_snap *s)
 		for (unsigned at = 0; moving(s, k) && at < MTM_WINDOWS; ++at) {
 			if (s->timing.stat[k].window[at].length_us != 0u) {
 				tm_u64(b, s->timing.stat[k].window[at].samples, "source=\"%s\",window=\"%s\"",
-				       sources[k].source, window_names[at]);
+				       mtm_source_names[k], mtm_window_names[at]);
 			}
 		}
 	}
 	tm_family(b, "milan_timing_age_seconds", "gauge");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
 		if (measured(&s->timing, k) && s->timing.stat[k].end_ns <= s->now_ns) {
-			tm_fixed(b, s->now_ns - s->timing.stat[k].end_ns, 9, "source=\"%s\"", sources[k].source);
+			tm_fixed(b, s->now_ns - s->timing.stat[k].end_ns, 9, "source=\"%s\"", mtm_source_names[k]);
 		}
 	}
 }
@@ -163,7 +148,7 @@ static void source_counter(struct tm_body *b, const struct media_tm *m, const ch
 	tm_family(b, name, "counter");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
 		if (measured(m, k)) {
-			tm_u64(b, value(&m->stat[k]), "source=\"%s\"", sources[k].source);
+			tm_u64(b, value(&m->stat[k]), "source=\"%s\"", mtm_source_names[k]);
 		}
 	}
 }
@@ -184,13 +169,13 @@ static void loop_passes(struct tm_body *b, const struct media_tm *m)
 	tm_family(b, "milan_loop_passes_total", "counter");
 	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
 		if (runs(m, l)) {
-			tm_u64(b, m->loop[l].passes, "loop=\"%s\"", loop_names[l]);
+			tm_u64(b, m->loop[l].passes, "loop=\"%s\"", mtm_loop_names[l]);
 		}
 	}
 	tm_family(b, "milan_loop_passes_over_total", "counter");
 	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
 		for (unsigned k = 0; runs(m, l) && k < MTM_OVER; ++k) {
-			tm_u64(b, m->loop[l].passes_over[k], "loop=\"%s\",threshold_us=\"%lld\"", loop_names[l],
+			tm_u64(b, m->loop[l].passes_over[k], "loop=\"%s\",threshold_us=\"%lld\"", mtm_loop_names[l],
 			       (long long)m->loop[l].over_ns[k] / 1000);
 		}
 	}
@@ -261,11 +246,11 @@ static void fault_counts(struct tm_body *b, const struct media_tm *m)
 {
 	tm_family(b, "milan_talker_fault_slots_total", "counter");
 	for (unsigned k = 0; m->talks != 0u && k < MTM_TALKER_KINDS; ++k) {
-		tm_u64(b, m->talker.by_kind[k], "kind=\"%s\"", fault_names[k]);
+		tm_u64(b, m->talker.by_kind[k], "kind=\"%s\"", mtm_fault_names[k]);
 	}
 	tm_family(b, "milan_listener_faults_total", "counter");
 	for (unsigned k = MTM_TALKER_KINDS; m->inputs != 0u && k < MTM_FAULT_KINDS; ++k) {
-		tm_u64(b, m->listener.by_kind[k], "kind=\"%s\"", fault_names[k]);
+		tm_u64(b, m->listener.by_kind[k], "kind=\"%s\"", mtm_fault_names[k]);
 	}
 	tm_family(b, "milan_fault_records_total", "counter");
 	for (unsigned at = 0; at < SIDES; ++at) {
@@ -379,14 +364,14 @@ static void faults(struct tm_body *b, const struct tm_snap *s, bool identity)
 {
 	const struct media_tm *m = &s->timing;
 	fault_counts(b, m);
-	record_bits(b, m, "milan_fault_kind", "kind", fault_names, MTM_FAULT_KINDS, fault_kinds);
+	record_bits(b, m, "milan_fault_kind", "kind", mtm_fault_names, MTM_FAULT_KINDS, fault_kinds);
 	fault_ages(b, s);
 	record_family(b, m, "milan_fault_slack_seconds", MTM_HAVE_SLACK, 9, fault_slack);
 	record_family(b, m, "milan_fault_wake_late_seconds", MTM_HAVE_WAKE, 9, fault_wake);
 	record_family(b, m, "milan_fault_skipped_slots", MTM_HAVE_WAKE, 0, fault_missed);
 	record_family(b, m, "milan_fault_stamp_delay_seconds", MTM_HAVE_DELAY, 9, fault_delay);
 	record_family(b, m, "milan_fault_deficit_seconds", MTM_HAVE_LATE, 9, fault_deficit);
-	record_bits(b, m, "milan_fault_late_test", "test", test_names, MTM_LATE_TESTS, fault_tests);
+	record_bits(b, m, "milan_fault_late_test", "test", mtm_test_names, MTM_LATE_TESTS, fault_tests);
 	record_family(b, m, "milan_fault_frames_taken", MTM_HAVE_LATE, 0, fault_written);
 	record_family(b, m, "milan_fault_missing_sequence_numbers", MTM_HAVE_LAST_SEQ, 0, fault_missed);
 	fault_pdus(b, m, identity);

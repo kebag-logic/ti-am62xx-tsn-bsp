@@ -11,8 +11,9 @@ Each observability tool in the image, with its command.
 | `S95avb status` | interrupts, shaper, traffic order, link, gPTP, stack and a [log request](#request-a-daemon-log-snapshot) | `/etc/init.d/S95avb status` | no | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L245) |
 | Boot state | where the AVB start is | `cat /run/avb.boot` | no | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L10) |
 | udev events | each port reopen to admit | `udevadm monitor --kernel --property --subsystem-match=net` | no | [`81-avb-resume.rules`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/udev/rules.d/81-avb-resume.rules) |
-| `milan-dp` | control-to-media handover, stream state, counters | `milan-dp` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L179) |
-| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L52) |
+| `milan-dp` | control-to-media handover, stream state, counters | `milan-dp` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L202) |
+| `milan-dp -t` | what the media threads measured of themselves | `milan-dp -t` | yes | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L91) |
+| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L57) |
 | `flexptpd-status` | the same block, flexPTP's names | `flexptpd-status flexptpd.eth0` | no | [flexptpd README](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
 | flexptpd log | with diagnostics on: lock changes, grandmaster changes. With them off the file exists, but its optional channels, `locked` and `bmca` among them, are silenced: read `milan-dp -g` first | `tail -f /var/log/flexptpd.log` | for lock and grandmaster events | [`AVB_GPTP_LOG`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L24), [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
 | `milan-gptp-watch` | PHC offset judged from the wire | `milan-gptp-watch -i eth0` | no | [`gptp_watch.c`](../../milan-linux/src/gptp_watch.c#L246) |
@@ -69,12 +70,27 @@ Sources: [kernel patch 0037](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-ho
 
 | Field | Meaning | Source |
 |---|---|---|
-| `link_up`, `gm_id` | what `milan-ctrld` told the media plane | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L99) |
-| `source<k>=`, `sink<k>=` | each stream's ID, address, VLAN, state | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L99) |
-| `clock_source`, `clock_locked` | the media clock and its lock | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L179) |
-| `talker_*`, `listener_*`, `crf_*` | stream health counters | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L179) |
-| `talker_late_worst_ns`, `_late_worst_wake_ns`, `_late_last_ns` | with diagnostics on: the worst send delay since start, that slot's late wake, the time of the last late slot | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L191) |
+| `link_up`, `gm_id` | what `milan-ctrld` told the media plane | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L122) |
+| `source<k>=`, `sink<k>=` | each stream's ID, address, VLAN, state | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L122) |
+| `clock_source`, `clock_locked` | the media clock and its lock | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L202) |
+| `talker_*`, `listener_*`, `crf_*` | stream health counters | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L202) |
+| `talker_late_worst_ns`, `_late_worst_wake_ns`, `_late_last_ns` | with diagnostics on: the worst send delay since start, that slot's late wake, the time of the last late slot | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L214) |
 | `milan_stream_input<k>=` | counters as GET_COUNTERS serves them | [Milan counters](../manager/milan-counters.md) |
+
+## `milan-dp -t`: the media threads' timing
+
+It prints the windows, counts and fault records of the telemetry page, on the board itself. Times are nanoseconds.
+
+| Line | Meaning |
+|---|---|
+| `talker_slack_5s`, `listener_slack_<k>_5s` | the time left over the last 5 s: `min`, `avg`, `max`; negative is late |
+| `input<k>` | an input's missing, out of order and late packets, and how many packets a pass read |
+| `talker_faults`, `listener_faults` | how many of each kind, and how many records |
+| `talker_fault_first_1` to `listener_fault_last_4` | the first four and the last four faults of each side |
+
+What each figure says, and does not say: [the timing windows](../../milan-linux/telemetry/README.md#the-timing-windows).
+
+With no such block it says so and ends with status 1: the diagnostics are off, or `AVB_MEDIA_TELEMETRY` is 0.
 
 ## `milan-dp -g` and `flexptpd-status`
 
@@ -89,7 +105,7 @@ Sources: [kernel patch 0037](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-ho
 | `sync_timeouts` | `syncTimeouts` | Syncs not received in time |
 | (none) | `steps` | clock steps since start |
 
-Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L52), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
+Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L57), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
 
 ## `avb-trace.sh`: the persistent record
 
@@ -123,7 +139,7 @@ Sources: [the journal setting](../../br2-external/board/bb-pocketbeagle2/rootfs-
 |---|
 | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L245) |
 | [`avb-trace.sh` header](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L6) |
-| [milan-dp source](../../milan-linux/src/milan_dp.c#L179) |
+| [milan-dp source](../../milan-linux/src/milan_dp.c#L202) |
 | [flexptpd README: the status block](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
 | [kernel patch 0037: open IDs and events](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L312) |
 | [Runtime diagnostics](../runtime-diagnostics.md) |
