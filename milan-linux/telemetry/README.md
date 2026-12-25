@@ -166,6 +166,8 @@ With `-b` the poll loop writes an empty line to its stdout every 5 s, idle or in
 
 After 30 s of silence the supervisor removes the group, which kills the exporter, and starts the next run in a new group. The log says `exporter silent for 30 s, killed with its group`.
 
+The limit is on one turn. An exporter that is slow but ends each turn within 30 s is left alone, even when a client gives up before its answer.
+
 A new process in the old group would not do. The group's memory account can be what holds the exporter, and a process inherits it.
 
 The kernel had such a fault: under load on CPU 0 it left memory charged to the group that nobody used. Past `memory.high` it then slowed every allocation of the exporter, for good.
