@@ -341,25 +341,43 @@ struct routed {
 	int64_t next;
 };
 
-// playout_write_record's write on `row`, admitted by the gate in generation
-// gen; `path` its diagnostics' (MILAN_MEDIA_MAX_AAF: none)
-static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsigned path, int64_t f,
-			    const struct playout_route *routes, unsigned n_routes, unsigned n, const int32_t *samples,
-			    unsigned frames)
+// A routed write of n-channel frames into a playout of ch channels: the
+// outputs it stores, those of the routes the copy takes, and in *adjacent
+// whether it is one copy of 8 adjacent outputs (channels 0..7 in order, so
+// reordered and duplicate routes keep their order of assignment by route)
+static uint64_t routes_mask(const struct playout_route *routes, unsigned n_routes, unsigned n, unsigned ch,
+			    bool *adjacent)
 {
-	const unsigned ch = p->cfg.channels;
-	/* Validate the whole mapping once so reordered and duplicate routes
-	 * retain the individual assignment order below. */
-	bool adjacent = n == 8 && n_routes == 8 && ch >= 8 && routes[0].out <= ch - 8;
-	for (unsigned r = 0; adjacent && r < 8; ++r)
-		adjacent = routes[r].channel == r && routes[r].out == routes[0].out + r;
-	// the outputs stored: those of the routes the copy takes
+	bool adj = n == 8 && n_routes == 8 && ch >= 8 && routes[0].out <= ch - 8;
+	for (unsigned r = 0; adj && r < 8; ++r) {
+		adj = routes[r].channel == r && routes[r].out == routes[0].out + r;
+	}
+	*adjacent = adj;
 	uint64_t mask = 0;
 	for (unsigned r = 0; r < n_routes; ++r) {
 		if (routes[r].channel < n && routes[r].out < ch) {
 			mask |= 1ull << routes[r].out;
 		}
 	}
+	return mask;
+}
+
+void playout_map_prepare(struct playout_map *m, unsigned n, unsigned ch)
+{
+	m->n_routes = m->n_routes < PLAYOUT_MAX_CHANNELS ? m->n_routes : PLAYOUT_MAX_CHANNELS;
+	m->n = n;
+	m->ch = ch;
+	m->mask = routes_mask(m->routes, m->n_routes, n, ch, &m->adjacent);
+}
+
+// playout_write_record's write on `row`, admitted by the gate in generation
+// gen; `path` its diagnostics' (MILAN_MEDIA_MAX_AAF: none). mask and adjacent
+// are routes_mask's for these routes, n and the playout's channels
+static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsigned path, int64_t f,
+			    const struct playout_route *routes, unsigned n_routes, uint64_t mask, bool adjacent,
+			    unsigned n, const int32_t *samples, unsigned frames)
+{
+	const unsigned ch = p->cfg.channels;
 	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
 	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
 	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
@@ -396,7 +414,8 @@ static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsig
 }
 
 static long record(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_route *routes,
-		   unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+		   unsigned n_routes, uint64_t mask, bool adjacent, unsigned n, const int32_t *samples, unsigned frames,
+		   struct media_trace_record *trace)
 {
 	uint64_t gen = enter(p);
 	if (!gen) {
@@ -407,7 +426,7 @@ static long record(struct playout *p, unsigned row, unsigned path, int64_t f, co
 		}
 		return -1;
 	}
-	struct routed w = routed(p, gen, row, path, f, routes, n_routes, n, samples, frames);
+	struct routed w = routed(p, gen, row, path, f, routes, n_routes, mask, adjacent, n, samples, frames);
 	leave(p);
 	if (media_diagnostics && path < MILAN_MEDIA_MAX_AAF) {
 		media_diag_note(path, MEDIA_RX_LATE_DROP, w.late);
@@ -425,12 +444,47 @@ static long record(struct playout *p, unsigned row, unsigned path, int64_t f, co
 	return w.written;
 }
 
+// A raw routed write: its mask and adjacency worked out for this call
+static long record_routes(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_route *routes,
+			  unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames,
+			  struct media_trace_record *trace)
+{
+	bool adjacent;
+	uint64_t mask = routes_mask(routes, n_routes, n, p->cfg.channels, &adjacent);
+	return record(p, row, path, f, routes, n_routes, mask, adjacent, n, samples, frames, trace);
+}
+
+// A write by a prepared map: its mask and adjacency when it was prepared for
+// this n and these channels (two compares), else worked out again
+static long record_map(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_map *m,
+		       unsigned n, const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+{
+	if (m->n == n && m->ch == p->cfg.channels) {
+		return record(p, row, path, f, m->routes, m->n_routes, m->mask, m->adjacent, n, samples, frames, trace);
+	}
+	return record_routes(p, row, path, f, m->routes, m->n_routes, n, samples, frames, trace);
+}
+
 long playout_write_record(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
 			  unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames,
 			  struct media_trace_record *trace)
 {
 	unsigned row = path < MILAN_MEDIA_MAX_AAF ? path : PLAYOUT_ROW_UNTAGGED;
-	return record(p, row, path, f, routes, n_routes, n, samples, frames, trace);
+	return record_routes(p, row, path, f, routes, n_routes, n, samples, frames, trace);
+}
+
+long playout_write_map(struct playout *p, unsigned path, int64_t f, const struct playout_map *m, unsigned n,
+		       const int32_t *samples, unsigned frames, struct media_trace_record *trace)
+{
+	unsigned row = path < MILAN_MEDIA_MAX_AAF ? path : PLAYOUT_ROW_UNTAGGED;
+	return record_map(p, row, path, f, m, n, samples, frames, trace);
+}
+
+long playout_write_map_row(struct playout *p, unsigned row, int64_t f, const struct playout_map *m, unsigned n,
+			   const int32_t *samples, unsigned frames)
+{
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(p, row, MILAN_MEDIA_MAX_AAF, f, m, n, samples, frames, NULL);
 }
 
 long playout_write_path(struct playout *p, unsigned path, int64_t f, const struct playout_route *routes,
@@ -449,7 +503,7 @@ long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct 
 		       unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames)
 {
 	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
-	return record(p, row, MILAN_MEDIA_MAX_AAF, f, routes, n_routes, n, samples, frames, NULL);
+	return record_routes(p, row, MILAN_MEDIA_MAX_AAF, f, routes, n_routes, n, samples, frames, NULL);
 }
 
 void playout_diag_bind(struct playout *p, unsigned path)

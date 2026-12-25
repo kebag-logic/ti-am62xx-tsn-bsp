@@ -66,6 +66,8 @@
 //      from its first PDU.
 //  11. Two inputs on one stream, each into its own channel of the jack: both
 //      write the same frames there, each committed on its input's own row.
+//  12. Each input's maps after every change of its routes or its format, 8
+//      channels to 2 and back: those its routes give for them (#179).
 
 #include "../src/listener.c"
 
@@ -172,6 +174,7 @@ static void setup(unsigned n, const unsigned *runs)
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 		st.in[i].rep.milan.valid = MILAN_SI_VALID;
 	}
+	prepare_maps(&ls.cfg, &st, n);
 	dpb.n_sinks = n + 1;            // the CRF input after the AAF inputs
 	now_ns = T0;
 	wrun = false;
@@ -1378,13 +1381,13 @@ static void test_routes(void)
 	m->rows[1] = (struct milan_dp_mapping){0, 1, 32, 0};
 	m->rows[2] = (struct milan_dp_mapping){0, 2, 33, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].n_routes,
-		 st.in[0].n_routes ? st.in[0].routes[0].channel : 99u, st.in[0].n_routes ? st.in[0].routes[0].out : 99u,
-		 st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].out_map.n_routes,
+		 st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].channel : 99u, st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].out : 99u,
+		 st.in[0].jack_map.n_routes);
 	check("routes: one 8-channel input, row {0,0,31,0}: into USB channel 32 of the gadget's 32; the PocketBeagle 2 "
 	      "model's clusters 32, 33 (the loopback's, no loopback running) into nothing, the jack not either",
-	      st.in[0].n_routes == 1u && st.in[0].routes[0].channel == 0u && st.in[0].routes[0].out == 31u &&
-		      st.in[0].n_jack == 0u,
+	      st.in[0].out_map.n_routes == 1u && st.in[0].out_map.routes[0].channel == 0u && st.in[0].out_map.routes[0].out == 31u &&
+		      st.in[0].jack_map.n_routes == 0u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 5};
@@ -1392,24 +1395,96 @@ static void test_routes(void)
 		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)(32u + k), 0};
 	}
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].n_routes, st.in[0].n_jack,
-		 st.in[0].jack_routes[0].channel, st.in[0].jack_routes[0].out, st.in[0].jack_routes[1].channel,
-		 st.in[0].jack_routes[1].out);
+	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes,
+		 st.in[0].jack_map.routes[0].channel, st.in[0].jack_map.routes[0].out, st.in[0].jack_map.routes[1].channel,
+		 st.in[0].jack_map.routes[1].out);
 	check("routes: the SK model, rows onto clusters 32 to 36: 32, 33 into the jack's two channels; 34, 35 (the "
 	      "loopback's) and 36 (past the port) into nothing",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 2u && st.in[0].jack_routes[0].channel == 0u &&
-		      st.in[0].jack_routes[0].out == 0u && st.in[0].jack_routes[1].channel == 1u &&
-		      st.in[0].jack_routes[1].out == 1u,
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 2u && st.in[0].jack_map.routes[0].channel == 0u &&
+		      st.in[0].jack_map.routes[0].out == 0u && st.in[0].jack_map.routes[1].channel == 1u &&
+		      st.in[0].jack_map.routes[1].out == 1u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 0, .usb_first = 0, .usb_run = 0, .count = 1};
 	m->rows[0] = (struct milan_dp_mapping){0, 0, 0, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].n_routes, st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes);
 	check("routes: a port of no clusters (its map not published): a row plays nowhere, not into the jack",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 0u, d);
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 0u, d);
 	ls.cfg.jack = NULL;
 	dpb.n_ports = 0;
+}
+
+// Whether input i's maps are those its routes give for its current format and the playouts' channels, as a
+// write takes them (playout_map_prepare): each map once again prepared from its own routes
+static bool maps_prepared(unsigned i, char *d, size_t len)
+{
+	const struct input *in = &st.in[i];
+	struct playout_map out = in->out_map, jack = in->jack_map;
+	playout_map_prepare(&out, in->ch_now, ls.cfg.out->cfg.channels);
+	playout_map_prepare(&jack, in->ch_now, ls.cfg.jack != NULL ? ls.cfg.jack->cfg.channels : 0u);
+	snprintf(d, len, "input %u at %u channels: USB map %u routes for %u into %u, mask %#llx%s; jack map %u routes for %u, "
+		 "mask %#llx", i, in->ch_now, in->out_map.n_routes, in->out_map.n, in->out_map.ch,
+		 (unsigned long long)in->out_map.mask, in->out_map.adjacent ? ", adjacent" : "", in->jack_map.n_routes,
+		 in->jack_map.n, (unsigned long long)in->jack_map.mask);
+	return memcmp(&out, &in->out_map, sizeof out) == 0 && memcmp(&jack, &in->jack_map, sizeof jack) == 0;
+}
+
+// The inputs' maps prepared at each change (#179): input 0's 8 channels into USB 1-8, one copy of 8 adjacent
+// outputs a frame, narrowed to 2 channels and widened again; input 1's routes reordered, one channel into two
+// outputs, one into the jack. After every routes(), each map is the one its routes, the input's format and the
+// playouts' channels give, as a write by it needs: prepared after the format and the routes, not before
+static void test_route_maps(void)
+{
+	const unsigned runs[2] = {8, 8};
+	static struct playout jackp;
+	char d[512];
+	setup(2, runs);
+	check("the maps at the start: prepared for the inputs' runs", maps_prepared(0, d, sizeof d) && st.in[0].out_map.adjacent,
+	      d);
+	memset(&jackp, 0, sizeof jackp);
+	jackp.cfg.channels = 2;
+	jackp.ring_frames = RING_FRAMES;
+	if (playout_alloc(&jackp) != 0)
+		abort();
+	ls.cfg.jack = &jackp;
+	ls.cfg.jack_port = MILAN_DP_LAST_PORT;
+	ls.cfg.jack_channels = 2;
+	ls.cfg.end_reserved = LOOPBACK_CLUSTERS;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 0};
+	for (unsigned k = 0; k < 8; ++k) {
+		m->rows[m->count++] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)k, 0};
+	}
+	const uint16_t ch1[4] = {3, 0, 1, 1}, cl1[4] = {8, 9, 10, 11};
+	for (unsigned k = 0; k < 4; ++k) {
+		m->rows[m->count++] = (struct milan_dp_mapping){1, ch1[k], cl1[k], 0};
+	}
+	m->rows[m->count++] = (struct milan_dp_mapping){1, 1, 33, 0}; // input 1's channel 1 into the jack's 1
+	const uint64_t FMT_2CH = 0x0205022000806000ull;
+	const uint64_t fmts[3] = {FMT_8CH, FMT_2CH, FMT_8CH};
+	const unsigned want[3] = {8, 2, 8};
+	// input 1 first, so that each change below is input 0's alone: one routes() each
+	sink_set(1, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
+	for (unsigned s = 0; s < 3; ++s) {
+		sink_set(0, REFERENCE_SID, REFERENCE_DMAC, fmts[s]);
+		char d1[256];
+		bool ok0 = maps_prepared(0, d, sizeof d), ok1 = maps_prepared(1, d1, sizeof d1);
+		snprintf(d + strlen(d), sizeof d - strlen(d), "; %s", d1);
+		check(s == 0 ? "the maps after a change: input 0 at 8 channels, one copy into USB 1-8; input 1's 4 routes"
+		      : s == 1 ? "the maps after input 0 narrowed to 2 channels: prepared for 2, no longer one copy"
+			       : "the maps after input 0 widened to 8 again: one copy again",
+		      ok0 && ok1 && st.in[0].ch_now == want[s] && st.in[0].out_map.n_routes == 8u &&
+			      st.in[0].out_map.adjacent == (want[s] == 8u) && st.in[1].out_map.n_routes == 4u &&
+			      st.in[1].out_map.mask == 0x0F00u && st.in[1].jack_map.n_routes == 1u &&
+			      st.in[1].jack_map.mask == 0x2u,
+		      d);
+	}
+	ls.cfg.jack = NULL;
+	dpb.n_ports = 0;
+	routes(&ls, &st, &dpb);
+	playout_free(&jackp);
 }
 
 // Two inputs on one stream, each into its own jack channel: both play the
@@ -1477,6 +1552,7 @@ static void test_jack_rows(void)
 int main(void)
 {
 	test_routes();
+	test_route_maps();
 	test_jack_rows();
 	test_fanout();
 	reference_run(1, MEDIA_CLOCK_INTERNAL, 60,

@@ -290,6 +290,29 @@ long playout_write_routed(struct playout *p, int64_t f, const struct playout_rou
 long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct playout_route *routes,
 		       unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames);
 
+// An input's routes into one playout, prepared once a map change rather than
+// at every write (#179): the routes, the stream's channels n and the playout's
+// channels ch they were prepared for, and from those the outputs a write
+// stores and whether it is one copy of 8 adjacent outputs a frame. A write
+// takes only the map, so its routes and its mask cannot disagree. A write of
+// another n, or into a playout of other channels, works both out again as the
+// routed writes above do. A zeroed map is the map of no routes.
+struct playout_map {
+	struct playout_route routes[PLAYOUT_MAX_CHANNELS];
+	unsigned n_routes;
+	unsigned n, ch;
+	uint64_t mask;
+	bool adjacent;
+};
+// Prepare m's routes, its first n_routes (at most PLAYOUT_MAX_CHANNELS), for
+// n-channel frames into a playout of ch channels: after every change to them
+void playout_map_prepare(struct playout_map *m, unsigned n, unsigned ch);
+// playout_write_record and playout_write_row by a prepared map
+long playout_write_map(struct playout *p, unsigned path, int64_t f, const struct playout_map *m, unsigned n,
+		       const int32_t *samples, unsigned frames, struct media_trace_record *trace);
+long playout_write_map_row(struct playout *p, unsigned row, int64_t f, const struct playout_map *m, unsigned n,
+			   const int32_t *samples, unsigned frames);
+
 void playout_diag_bind(struct playout *p, unsigned path);
 struct pf_set;
 // The listener, the prefetch (loop_prefetch.h): the ring's rows of frames [f, f + frames) and input row's

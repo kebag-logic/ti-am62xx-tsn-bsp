@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-horizon; do
+	check-playout-publish check-playout-horizon check-playout-map; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -512,11 +512,27 @@ mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
 			take_frame(p, &buf[n * ch], from + (int64_t)n);
 			memset(&p->ring[slot(p, from + (int64_t)n) * ch], 0, sizeof(int32_t) * ch);
 M
-# 41: the jack's inputs on one row
+# 41: the jack's inputs on one row, by routes or by map
 mutant 41 check-playout-torn 'line:^\[FAIL\] J ' <<'M'
 	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
 ----
 	row = PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
+====
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+M
+# 41b: the jack's inputs by map on one row
+mutant 41b check-playout-map 'line:^\[FAIL\] M5 ' <<'M'
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
 M
 # 42: done not advanced by skip()
 mutant 42 check-playout-torn 'line:^\[FAIL\] K ' <<'M'
@@ -648,6 +664,26 @@ mutant 57 check-playout-horizon 'line:^\[FAIL\] H8 ' <<'M'
 ----
 	(void)settle;
 	for (uint64_t m = mask;
+M
+
+# --- the mutants (#179): the map prepared once a change ---
+# 58: a map's outputs and adjacency taken for any n and any playout (#179)
+mutant 58 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (true) {
+M
+# 59: a map prepared for other channels taken
+mutant 59 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->n == n) {
+M
+# 60: a map prepared for another n taken
+mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->ch == p->cfg.channels) {
 M
 
 if $self_test; then
