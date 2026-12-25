@@ -69,9 +69,10 @@
 // ahead (a media clock restart, a step back) is silent on each output until it
 // passes the last frame committed there, at most a ring past done.
 //
-// Contracts: one playout's writes (playout_write_span, playout_write_record and
-// playout_write_row alike) come from one thread at a time, each call returning
-// before the next starts (the listener; the jack is a playout of its own).
+// Contracts: one playout's writes (playout_write_span, playout_write_record,
+// playout_write_row, playout_write_map and playout_write_map_row alike) come from
+// one thread at a time, each call returning before the next starts (the
+// listener; the jack is a playout of its own).
 // playout_want is called from one thread. Every writer has stopped before
 // playout_stop.
 
@@ -81,6 +82,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "audio_src.h"
@@ -222,11 +224,19 @@ struct playout {
 	// only once done > g
 	_Alignas(64) atomic_llong done;
 	// the input's thread's own (the contract above): of the generation wl_gen,
-	// the last frame committed on each row and on each output
+	// the last frame committed on each row, the outputs whose last commit was
+	// the row's, and the outputs of the row's last commit. These are all a
+	// repeated write reads, on two lines
 	_Alignas(64) uint64_t wl_gen;
 	int64_t wl_row[PLAYOUT_ROWS];
+	uint64_t wl_own[PLAYOUT_ROWS];
+	uint64_t wl_last[PLAYOUT_ROWS];
+	// the last frame committed on each output, but for the outputs in both
+	// wl_own and wl_last of a row: theirs is the row's (playout.c, settle)
 	int64_t wl_out[PLAYOUT_MAX_CHANNELS];
 };
+_Static_assert(offsetof(struct playout, wl_out) - offsetof(struct playout, wl_gen) <= 2 * 64,
+	       "a repeated write reads two cache lines of horizons");
 
 int playout_start(struct playout *p, const struct playout_cfg *cfg);
 void playout_stop(struct playout *p);
@@ -283,6 +293,29 @@ long playout_write_routed(struct playout *p, int64_t f, const struct playout_rou
 // no diagnostics: the jack's, each input on its row, as for the USB host
 long playout_write_row(struct playout *p, unsigned row, int64_t f, const struct playout_route *routes,
 		       unsigned n_routes, unsigned n, const int32_t *samples, unsigned frames);
+
+// An input's routes into one playout, prepared once a map change rather than
+// at every write (#179): the routes, the stream's channels n and the playout's
+// channels ch they were prepared for, and from those the outputs a write
+// stores and whether it is one copy of 8 adjacent outputs a frame. A write
+// takes only the map, so its routes and its mask cannot disagree. A write of
+// another n, or into a playout of other channels, works both out again as the
+// routed writes above do. A zeroed map is the map of no routes.
+struct playout_map {
+	struct playout_route routes[PLAYOUT_MAX_CHANNELS];
+	unsigned n_routes;
+	unsigned n, ch;
+	uint64_t mask;
+	bool adjacent;
+};
+// Prepare m's routes, its first n_routes (at most PLAYOUT_MAX_CHANNELS), for
+// n-channel frames into a playout of ch channels: after every change to them
+void playout_map_prepare(struct playout_map *m, unsigned n, unsigned ch);
+// playout_write_record and playout_write_row by a prepared map
+long playout_write_map(struct playout *p, unsigned path, int64_t f, const struct playout_map *m, unsigned n,
+		       const int32_t *samples, unsigned frames, struct media_trace_record *trace);
+long playout_write_map_row(struct playout *p, unsigned row, int64_t f, const struct playout_map *m, unsigned n,
+			   const int32_t *samples, unsigned frames);
 
 void playout_diag_bind(struct playout *p, unsigned path);
 struct pf_set;

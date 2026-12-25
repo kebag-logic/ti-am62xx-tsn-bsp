@@ -15,12 +15,15 @@
 #define playout_has_sink playout_has_sink_unused
 #define playout_lines playout_lines_unused
 #define playout_listening playout_listening_unused
+#define playout_map_prepare playout_map_prepare_unused
 #define playout_position_lines playout_position_lines_unused
 #define playout_report playout_report_unused
 #define playout_start playout_start_unused
 #define playout_stop playout_stop_unused
 #define playout_want playout_want_unused
 #define playout_write playout_write_unused
+#define playout_write_map playout_write_map_unused
+#define playout_write_map_row playout_write_map_row_unused
 #define playout_write_path playout_write_path_unused
 #define playout_write_record playout_write_record_unused
 #define playout_write_routed playout_write_routed_unused
