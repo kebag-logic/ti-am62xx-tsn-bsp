@@ -57,15 +57,15 @@
 # telemetry make|remove|running PID|exec CMD...
 #   The telemetry exporter's group (S98telemetry), made only while it runs,
 #   so a board without DIAG has none: on CPU 0 at cpu.weight 10, at most 8
-#   MiB (throttled from 6) and 8 tasks. A memory overrun should end the
-#   exporter alone (its oom_score_adj is 1000, a preference the kernel weighs
-#   when it chooses), and its supervisor in the same group start it again.
+#   MiB (throttled from 6) and 8 tasks. Its supervisor runs in system, as
+#   root: a memory overrun ends the exporter alone, and the supervisor removes
+#   the group and makes it again for each run.
 #   make exits 1 with AVB_CGROUPS other than yes, or without setup's
 #   controllers, and leaves no group when its CPUs or a limit are refused.
 #   remove sends SIGTERM to every task of the group, then cgroup.kill to any
 #   left after 2 s, and exits 1 unless the group is gone. running: exit 0
-#   when PID (S98telemetry's PID file) is the supervisor, in the group: a
-#   name alone is not enough. exec: CMD in the group on CPU 0, or not at
+#   when PID (S98telemetry's PID file) is the supervisor, root's, in system:
+#   a name alone is not enough. exec: CMD in the group on CPU 0, or not at
 #   all: never with AVB_CGROUPS other than yes, whatever the profile said at
 #   make.
 #
@@ -79,7 +79,8 @@
 #   them (a load pins one worker to each CPU), as long as those workers
 #   together are not held to the sessions' CPUs (a load that kept its login's
 #   CPU 0); the processes named in AVB_CGROUP_KEEP in the root cgroup, but
-#   the telemetry exporter in its group; that group's limits, when it exists.
+#   the telemetry exporter in its group and its supervisor in system; that
+#   group's limits, when it exists.
 #   Exit 0 = it holds, 1 = it does not.
 #
 # status
@@ -111,10 +112,9 @@ TELEMETRY_WEIGHT=10
 TELEMETRY_MEM_MAX=8388608
 TELEMETRY_MEM_HIGH=6291456
 TELEMETRY_PIDS=8
-# its tasks: the exporter, its supervisor (a script, so its comm is the
-# script's name, cut to 15 bytes) and the supervisor's own sleep and logger
-# between two runs, all as this user
-TELEMETRY_COMMS='milan-telemetry telemetry-super sleep logger'
+# its one task, the exporter, as this user; its supervisor in system, as root.
+# A comm is the program's or the script's name, cut to 15 bytes.
+TELEMETRY_EXPORTER=milan-telemetry
 TELEMETRY_SUPERVISOR=telemetry-super
 TELEMETRY_USER=telemetry
 PASSWD=${AVB_PASSWD:-/etc/passwd}
@@ -406,7 +406,7 @@ telemetry_make() {
 	mkgroup telemetry "$TELEMETRY_CPUS" || { $RMDIR "$CG/telemetry" 2>/dev/null; return 1; }
 	t=$CG/telemetry
 	# above memory.high the kernel reclaims and throttles; memory.max is the
-	# OOM point. oom.group stays 0: an OOM must not take the supervisor too.
+	# OOM point. oom.group stays 0: the exporter is the group's one task.
 	if ! { echo "$TELEMETRY_WEIGHT" > "$t/cpu.weight" &&
 		echo "$TELEMETRY_MEM_HIGH" > "$t/memory.high" &&
 		echo "$TELEMETRY_MEM_MAX" > "$t/memory.max" &&
@@ -424,9 +424,9 @@ members() { # <group dir>: its tasks, one line; none, and nothing said, for an a
 	{ tr '\n' ' ' < "$1/cgroup.procs"; } 2>/dev/null
 }
 
-# SIGTERM first: the supervisor's trap stops the exporter, which closes its
-# listener. Then cgroup.kill for whatever is left, always: cgroup.procs, a
-# virtual file, has no size to test, whatever it lists.
+# SIGTERM first: the exporter closes its listener. Then cgroup.kill for
+# whatever is left, always: cgroup.procs, a virtual file, has no size to test,
+# whatever it lists.
 telemetry_remove() {
 	t=$CG/telemetry
 	[ -d "$t" ] || return 0
@@ -450,15 +450,11 @@ telemetry_remove() {
 
 # The exporter's user can name any of its tasks telemetry-super, so the
 # supervisor is the PID that start-stop-daemon wrote, as root, before it ran
-# it: in the group, under the supervisor's name.
+# it: root's, in system, under the supervisor's name.
 telemetry_running() { # <pid>
 	case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac
-	for p in $(members "$CG/telemetry"); do
-		if [ "$p" = "$1" ] && [ "$(comm_of "$p")" = "$TELEMETRY_SUPERVISOR" ]; then
-			return 0
-		fi
-	done
-	return 1
+	[ "$(comm_of "$1")" = "$TELEMETRY_SUPERVISOR" ] &&
+		[ "$(group_of "$1")" = /system ] && [ "$(uid_of "$1")" = 0 ]
 }
 
 # Checked when it runs, not at make: a profile changed since then
@@ -474,24 +470,39 @@ telemetry_exec() {
 	exec "$@"
 }
 
+# While a run starts, avb-cgroup.sh, chrt and start-stop-daemon are in the
+# telemetry group for a moment, each the same process as the exporter it runs
+# next. Up to 2 s for each task there to be the exporter, or gone.
+await_exporter() { # <pid>
+	n=0
+	while [ "$(group_of "$1")" = /telemetry ] && [ "$(comm_of "$1")" != "$TELEMETRY_EXPORTER" ] && [ "$n" -lt 20 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+}
+
 # within check's walk: a task of the telemetry group, or the exporter or its
-# supervisor anywhere. It must be one of the group's own, in it, on its CPU,
-# as its user; a Milan daemon there, or either outside it, fails: a
-# supervisor outside would start the next exporter outside too.
+# supervisor anywhere. The exporter alone may be in the group, on its CPU, as
+# its user. The supervisor belongs in system, as root: in the exporter's group
+# it could be the one an OOM kills.
 telemetry_member() { # <pid> <comm> <group>
-	# listed, then gone before it was read: it exited (a logger or sleep
-	# between two runs often has)
+	if [ "$3" = /telemetry ]; then
+		await_exporter "$1"
+		set -- "$1" "$(comm_of "$1")" "$(group_of "$1")"
+	fi
+	# listed, then gone before it was read: it exited
 	[ -r "$PROC/$1/status" ] || return 0
-	case " $TELEMETRY_COMMS " in
-	*" $2 "*) ;;
-	*) bad "$1 $2 in /telemetry: only the exporter and its supervisor belong there"; return ;;
+	case "$2" in
+	"$TELEMETRY_EXPORTER") home=/telemetry cpus=$TELEMETRY_CPUS user=$TELEMETRY_USER ;;
+	"$TELEMETRY_SUPERVISOR") home=/system cpus=$SYSTEM_CPUS user=root ;;
+	*) bad "$1 $2 in /telemetry: only the exporter belongs there"; return ;;
 	esac
-	if [ "$3" != /telemetry ]; then
-		bad "$1 $2 in $3, not the telemetry group"
-	elif [ "$(cpus_of "$1")" != "$TELEMETRY_CPUS" ]; then
-		bad "$1 $2 may run on CPU $(cpus_of "$1"), not $TELEMETRY_CPUS"
-	elif [ "$(uid_of "$1")" != "$(user_uid "$TELEMETRY_USER")" ]; then
-		bad "$1 $2 runs as uid $(uid_of "$1"), not $TELEMETRY_USER's"
+	if [ "$3" != "$home" ]; then
+		bad "$1 $2 in $3, not $home"
+	elif [ "$(cpus_of "$1")" != "$cpus" ]; then
+		bad "$1 $2 may run on CPU $(cpus_of "$1"), not $cpus"
+	elif [ "$(uid_of "$1")" != "$(user_uid "$user")" ]; then
+		bad "$1 $2 runs as uid $(uid_of "$1"), not $user's"
 	else
 		telemetry_tasks=$((telemetry_tasks + 1))
 	fi
@@ -501,7 +512,7 @@ telemetry_member() { # <pid> <comm> <group>
 check_telemetry() {
 	t=$CG/telemetry
 	if [ ! -d "$t" ]; then
-		echo "  info  no telemetry group (DIAG off): no exporter may run"
+		echo "  info  no telemetry group (DIAG off, or the exporter between two runs)"
 		return
 	fi
 	got="$(cat "$t/cpuset.cpus.effective" "$t/cpu.weight" "$t/memory.high" "$t/memory.max" "$t/pids.max" 2>/dev/null | tr '\n' ' ')"
@@ -566,7 +577,7 @@ check() {
 	workers=0
 	worker_cpus=
 	while read -r kind p _ _ g c; do
-		if [ "$g" = /telemetry ] || [ "$c" = milan-telemetry ] || [ "$c" = "$TELEMETRY_SUPERVISOR" ]; then
+		if [ "$g" = /telemetry ] || [ "$c" = "$TELEMETRY_EXPORTER" ] || [ "$c" = "$TELEMETRY_SUPERVISOR" ]; then
 			telemetry_member "$p" "$c" "$g"
 			continue
 		fi
@@ -611,7 +622,7 @@ check() {
 	fi
 	[ "$strays" -eq 0 ] && ok "$logins processes of logins, all in sessions on CPU $SESSION_CPUS but $workers bulk workers on CPU ${bulk_cpus:-none}"
 	echo "  info  this shell: $(group_of "$SELF"), CPU $(cpus_of "$SELF"); $kept_ok Milan daemons in the root cgroup," \
-	     "$telemetry_tasks telemetry tasks in theirs"
+	     "$telemetry_tasks telemetry tasks in their groups"
 	[ "$fails" -eq 0 ]
 }
 

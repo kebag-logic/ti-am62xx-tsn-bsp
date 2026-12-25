@@ -250,7 +250,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Exporter memory",
-      "description": "group: the telemetry cgroup's memory. resident: the exporter's own. Orange is memory.high (6 MiB), red memory.max (8 MiB): there the kernel kills the exporter and its supervisor starts it again. The cgroup and its limits come with the exporter's start on the board (S98telemetry, avb-cgroup.sh): an image without it shows group as No data.",
+      "description": "group: the telemetry cgroup's memory. resident: the exporter's own. Orange is memory.high (6 MiB), red memory.max (8 MiB): there the kernel kills the exporter and its supervisor starts it again in a new group. The cgroup and its limits come with the exporter's start on the board (S98telemetry, avb-cgroup.sh): an image without it shows group as No data.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -324,7 +324,7 @@
       "id": 5,
       "type": "stat",
       "title": "Restarts since boot",
-      "description": "How often the supervisor started the exporter again: after a crash, or after an out-of-memory kill. On an image without the supervisor it stays 0.",
+      "description": "How often the supervisor started the exporter again: after a crash, an out-of-memory kill, or 30 s without a sign of life. On an image without the supervisor it stays 0.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

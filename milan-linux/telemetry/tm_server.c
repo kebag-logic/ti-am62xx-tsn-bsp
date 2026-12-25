@@ -114,6 +114,7 @@ struct server {
 	unsigned current;
 	struct tm_tail counts;          // what the next tail reports, but its age
 	int64_t next_refresh_ns;
+	int64_t next_beat_ns;           // INT64_MAX without beats
 	int64_t listen_paused_until_ns;
 	unsigned accepts_left;          // of TM_ACCEPTS_PER_TURN, for all listeners together
 	unsigned listen_first;          // the listener polled first, in turn, so none waits behind another
@@ -762,7 +763,8 @@ static nfds_t poll_set(struct pollfd *p, int *slot_of, unsigned *gen_of, int64_t
 }
 
 // When the loop must look again with no event: a deadline, a drain check, a
-// pacer that will have earned enough, the listener's pause, usb0's check.
+// pacer that will have earned enough, the listener's pause, usb0's check, a
+// beat.
 // At once when the answer slot is free and a request waits: an answer that
 // ended in this turn's sends (its client gone) has no event to wake the next.
 static int64_t next_wake_ns(int64_t now)
@@ -770,7 +772,7 @@ static int64_t next_wake_ns(int64_t now)
 	if (S.answer.conn == NULL && oldest_waiting() != NULL) {
 		return now;
 	}
-	int64_t until = S.next_refresh_ns;
+	int64_t until = sooner(S.next_refresh_ns, S.next_beat_ns);
 	if (S.listen_paused_until_ns > now) {
 		until = sooner(until, S.listen_paused_until_ns);
 	}
@@ -851,6 +853,18 @@ static void handle(const struct pollfd *p, const int *slot_of, const unsigned *g
 	}
 }
 
+// A beat that finds no reader is lost: the exporter serves on without a
+// supervisor, until S98telemetry starts both again.
+static void beat(int64_t now)
+{
+	if (now < S.next_beat_ns) {
+		return;
+	}
+	S.next_beat_ns = now + TM_BEAT_NS;
+	ssize_t written = write(STDOUT_FILENO, "\n", 1);
+	(void)written;
+}
+
 static struct timespec timeout_of(int64_t until, int64_t now)
 {
 	int64_t ns = until > now ? until - now : 0;
@@ -911,6 +925,7 @@ static void init(const struct tm_server_config *cfg, const sigset_t *wake_mask)
 	memset(&S, 0, sizeof S);
 	S.cfg = cfg;
 	S.wake_mask = wake_mask;
+	S.next_beat_ns = cfg->beats ? 0 : INT64_MAX;
 	tm_listen_init(&S.listen);
 	tm_limit_init(&S.limiter, cfg->cost_factor);
 	tm_pace_init(&S.answer_pace, TM_PACE_ANSWER_BYTES_PER_S, TM_PACE_BURST_NS);
@@ -943,6 +958,7 @@ int tm_server_run(const struct tm_server_config *cfg, const sigset_t *wake_mask,
 		if (tm_budget_paused(&S.budget)) {
 			resume(now);
 		}
+		beat(now);              // after the pauses: in one the loop serves nobody
 		look_reading(now);
 		expire(now, false);
 		handle(p, slot_of, gen_of, n, now);

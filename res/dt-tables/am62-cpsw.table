@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Ethernet nodes both boards share: the AM62x's CPSW with port 2 (RGMII2) in use. The board's own table
+// includes this one. How to read and change a table: docs/network/two-phys.md.
+// A row without a comment is the SoC's, as Linux's k3-am62-main.dtsi gives it.
+
+/bus@f0000/ethernet@8000000 {
+	compatible = "ti,am642-cpsw-nuss";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	reg = <0 0x8000000 0 0x200000>;
+	reg-names = "cpsw_nuss";
+	ranges = <0 0 0 0x8000000 0 0x200000>;
+	clocks = <&/bus@f0000/system-controller@44043000/clock-controller 13 0>;
+	assigned-clocks = <&/bus@f0000/system-controller@44043000/clock-controller 13 3>;
+	assigned-clock-parents = <&/bus@f0000/system-controller@44043000/clock-controller 13 11>;
+	clock-names = "fck";
+	power-domains = <&/bus@f0000/system-controller@44043000/power-controller 13 1>;
+	dmas = <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc600 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc601 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc602 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc603 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc604 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc605 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc606 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0xc607 15>,
+	       <&/bus@f0000/bus@48000000/dma-controller@485c0000 0x4600 15>;
+	dma-names = "tx0", "tx1", "tx2", "tx3", "tx4", "tx5", "tx6", "tx7", "rx";
+	status = "okay";
+	// The kernel sets this pin state when the driver starts, and no other.
+	pinctrl-names = "default";
+	// Strict TX DMA priority from the start (docs/traffic-priority.md): four channels, each in a bin of its own.
+	ti,tx-dma-channels = <4>;
+	ti,tx-dma-strict-priority;
+	ti,host-port-fixed-priority;
+	// Every DMA channel on a bus priority level of its own, the receive channel at 1, below class A only.
+	ti,dma-bus-priority-levels;
+	ti,rx-dma-bus-priority = <1>;
+}
+
+/bus@f0000/ethernet@8000000/ethernet-ports {
+	#address-cells = <1>;
+	#size-cells = <0>;
+}
+
+// Off, but it must be there: the driver counts the ports and reads each one's reg.
+/bus@f0000/ethernet@8000000/ethernet-ports/port@1 {
+	reg = <1>;
+	ti,mac-only;
+	label = "port1";
+	phys = <&/bus@f0000/bus@100000/phy@4044 1>;
+	mac-address = [00 00 00 00 00 00];
+	ti,syscon-efuse = <&/bus@f0000/bus@b00000/bus@43000000/ethernet-mac-syscon@200 0>;
+	status = "disabled";
+}
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@2 {
+	reg = <2>;
+	ti,mac-only;
+	label = "port2";
+	phys = <&/bus@f0000/bus@100000/phy@4044 2>;
+	mac-address = [00 00 00 00 00 00];
+	// The SoC always delays the transmit clock, so the driver asks the PHY for the receive delay only.
+	// "rgmii-rxid" gives the same delays, but the kernel warns that the tree is wrong.
+	phy-mode = "rgmii-id";
+	// Port 1 is off, so port 2 has the SoC's one MAC address, not a random one at each boot.
+	ti,syscon-efuse = <&/bus@f0000/bus@b00000/bus@43000000/ethernet-mac-syscon@200 0>;
+}
+
+// No reset line here: the kernel would pulse it with this node's delays, not the PHY's.
+/bus@f0000/ethernet@8000000/mdio@f00 {
+	compatible = "ti,cpsw-mdio", "ti,davinci_mdio";
+	reg = <0 0xf00 0 0x100>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clocks = <&/bus@f0000/system-controller@44043000/clock-controller 13 0>;
+	clock-names = "fck";
+	bus_freq = <1000000>;
+	status = "okay";
+	pinctrl-names = "default";
+}
+
+/bus@f0000/ethernet@8000000/cpts@3d000 {
+	compatible = "ti,j721e-cpts";
+	reg = <0 0x3d000 0 0x400>;
+	clocks = <&/bus@f0000/system-controller@44043000/clock-controller 13 3>;
+	clock-names = "cpts";
+	interrupts-extended = <&/bus@f0000/interrupt-controller@1800000 0 102 4>;
+	interrupt-names = "cpts";
+	ti,cpts-ext-ts-inputs = <4>;
+	ti,cpts-periodic-outputs = <2>;
+}
+
+// The security accelerator is off, so that no module takes a packet DMA channel in class A's bin.
+/bus@f0000/crypto@40900000 {
+	status = "disabled";
+	...;
+}

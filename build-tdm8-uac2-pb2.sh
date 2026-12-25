@@ -227,10 +227,11 @@ config() {
 	# the USB-to-Milan bridge needs a real-time kernel and an isolatable core
 	config_require y 'must be =y (real-time bridge)' CONFIG_PREEMPT_RT CONFIG_NO_HZ_FULL \
 		CONFIG_RCU_NOCB_CPU CONFIG_HZ_1000 CONFIG_XDP_SOCKETS CONFIG_HUGETLBFS
-	# the Ethernet Cap: eth0, its PHY, and the PTP clock / TSN offloads
+	# the Ethernet Cap: eth0 and the PTP clock / TSN offloads
 	config_require y 'must be =y (Ethernet Cap)' CONFIG_TI_K3_AM65_CPSW_NUSS \
-		CONFIG_TI_DAVINCI_MDIO CONFIG_PHY_TI_GMII_SEL CONFIG_DP83867_PHY CONFIG_TI_K3_AM65_CPTS \
-		CONFIG_TI_AM65_CPSW_QOS
+		CONFIG_TI_DAVINCI_MDIO CONFIG_PHY_TI_GMII_SEL CONFIG_TI_K3_AM65_CPTS CONFIG_TI_AM65_CPSW_QOS
+	# one image for either PHY, both drivers built in: S05 opens eth0 early in the boot
+	config_require y 'must be =y (Ethernet PHY drivers)' CONFIG_DP83867_PHY CONFIG_REALTEK_PHY
 	# the system controller, without which no clock, power domain or DMA exists
 	config_require y 'must be =y (system controller)' CONFIG_TI_MESSAGE_MANAGER CONFIG_TI_SCI_PROTOCOL \
 		CONFIG_TI_SCI_CLK CONFIG_TI_SCI_PM_DOMAINS CONFIG_TI_K3_UDMA CONFIG_TI_K3_UDMA_GLUE_LAYER
@@ -268,13 +269,13 @@ dtb() {
 	done
 	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb"
 	ls -l "$OUTDIR"/*.dtb
-	# the SK-AM62B-P1's, for the same slots; its bridge PHY is at MDIO address 1
+	# the SK-AM62B-P1's, for the same slots
 	M $(for d in $SK_DTBS; do echo "ti/$d.dtb"; done)
 	mkdir -p "$SK_OUTDIR"
 	for d in $SK_DTBS; do
 		cp "$KSRC/arch/arm64/boot/dts/ti/$d.dtb" "$SK_OUTDIR/$d.dtb"
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb" 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb"
 	ls -l "$SK_OUTDIR"/*.dtb
 }
 
