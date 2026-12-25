@@ -185,7 +185,7 @@ check-milan-roundtrip: all
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 # The plain media threads, a release's own, though the diagnostics are on; the runs below with AVB_MEDIA_TELEMETRY=1
-# have the talker's build that measures itself (src/media_tm.h).
+# have the builds that measure themselves (src/media_tm.h).
 check: export AVB_MEDIA_TELEMETRY = 0
 
 check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
@@ -233,6 +233,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-media-tm.sh $(O)
+	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker-stop.sh $(O)
 	AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)

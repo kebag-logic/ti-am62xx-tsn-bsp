@@ -44,9 +44,9 @@
 # second "prof:" line a loop every 10 s, a bank of every pass's times in the
 # slow file, and each playout's copy time (src/loop_prof.h prof_stats,
 # prof_copy).
-# AVB_MEDIA_TELEMETRY=0 (empty: on) keeps the talker's plain thread with DIAG
-# on; else DIAG runs the build that measures itself, for the telemetry
-# exporter (src/media_tm.h). With DIAG off it is always the plain one.
+# AVB_MEDIA_TELEMETRY=0 (empty: on) keeps the plain media threads with DIAG on;
+# else DIAG runs the builds that measure themselves, for the telemetry
+# exporter (src/media_tm.h). With DIAG off they are always the plain ones.
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
 # that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
 # kernel with CONFIG_IO_URING, which the boards' kernels leave out.

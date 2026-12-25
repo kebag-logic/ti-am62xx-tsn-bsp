@@ -27,7 +27,9 @@
 //   stale-timing, timing-future, timing-wrong-writer, timing-old-version, timing-short
 //                      as the media block's
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no
-//                      whole window, its FIFO an empty one; two faults, one of no PDU
+//                      whole window, its FIFO an empty one; two faults, one of no PDU;
+//                      no listener
+//   timing-no-talker   a listener with four inputs, and no talker
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -76,6 +78,7 @@ enum fixture_mode {
 	MODE_TIMING_OLD_VERSION,
 	MODE_TIMING_SHORT,
 	MODE_TIMING_QUIET,
+	MODE_TIMING_NO_TALKER,
 	MODES
 };
 
@@ -83,7 +86,7 @@ static const char *const mode_names[MODES] = {
 	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "gptp-moved",
 	"media-short", "no-timing", "stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version",
-	"timing-short", "timing-quiet",
+	"timing-short", "timing-quiet", "timing-no-talker",
 };
 
 static void usage(void)
@@ -318,9 +321,9 @@ static struct mtm_fault timing_fault(unsigned k, int64_t now)
 		.slack_ns = -2000000 - (int64_t)k,
 		.wake_late_ns = 1900000 + (int64_t)k,
 		.stamp = (uint32_t)(1700000000123456789LL + k),
-		.slots = k % 2u != 0u ? 10u + k : 0u,
+		.missed = k % 2u != 0u ? 10u + k : 0u,
 		.kinds = (uint8_t)(1u << MTM_LATE_SEND | (k % 2u != 0u ? 1u << MTM_SKIPPED : 0u)),
-		.have = MTM_HAVE_PDU | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT | MTM_TIME_SURE,
+		.have = MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT | MTM_TIME_SURE,
 		.index = (uint8_t)(k % 4u),
 		.seq = (uint8_t)(240u + k),
 	};
@@ -341,6 +344,45 @@ static void timing_quiet(struct media_tm *m, int64_t now)
 	m->talker.not_delivered = 0;
 	m->talker.first[1].have = MTM_HAVE_WAKE;
 	m->talker.first[1].kinds = 1u << MTM_SEND_ERROR;
+}
+
+// The listener's kept faults, one of each make: a loss, a step back in another
+// subtype, a late PDU that the delay covers, an early one, a stop, and three
+// late ones with less and less known
+static struct mtm_fault listener_fault(unsigned k, int64_t now)
+{
+	static const uint8_t kinds[8] = {1u << MTM_MISSING, 1u << MTM_BACK, 1u << MTM_LATE | 1u << MTM_MISSING, 1u << MTM_EARLY,
+					 1u << MTM_STOPPED, 1u << MTM_LATE, 1u << MTM_LATE, 1u << MTM_LATE};
+	const uint16_t pdu = MTM_HAVE_STREAM | MTM_HAVE_PDU, stamp = pdu | MTM_HAVE_STAMP | MTM_HAVE_SLACK;
+	const uint16_t have[8] = {stamp | MTM_HAVE_LAST_SEQ | MTM_HAVE_DELAY | MTM_TIME_SURE, pdu | MTM_HAVE_LAST_SEQ,
+				  stamp | MTM_HAVE_LAST_SEQ | MTM_HAVE_DELAY | MTM_HAVE_LATE | MTM_TIME_SURE,
+				  stamp | MTM_HAVE_DELAY | MTM_TIME_SURE, MTM_HAVE_STREAM | MTM_HAVE_DELAY,
+				  stamp | MTM_HAVE_LATE | MTM_TIME_SURE, stamp | MTM_HAVE_LATE, stamp | MTM_HAVE_LATE};
+	return (struct mtm_fault){
+		.taken_ns = now - 1000000000LL * (50 - (int64_t)k), .gptp_ns = 1700000100000000000LL + k,
+		.presentation_ns = 1700000100000020000LL + k, .stream_id = 0x0200000000000100ULL + k % 3u, .slack_ns = 20000 - (int64_t)k,
+		.delay_ns = 80000 + k, .deficit_ns = 833 + k, .missed = 40 + k, .written = (int32_t)k - 6, .have = have[k],
+		.kinds = kinds[k], .index = (uint8_t)(k % 3u), .seq = (uint8_t)(100u + k), .last_seq = (uint8_t)(50u + k),
+		.tests = k == 2u ? 1u << MTM_TEST_HELD | 1u << MTM_TEST_SHORT : k > 4u ? 1u << MTM_TEST_IDLE : 0u, .pass_pdus = 1,
+	};
+}
+
+static void timing_listener(struct media_tm *m, int64_t now)
+{
+	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
+		for (unsigned k = 0; k < MTM_INPUT_COUNTS; ++k) {
+			m->input[i][k] = 1000u * (i + 1u) + k;
+		}
+	}
+	for (unsigned k = MTM_TALKER_KINDS; k < MTM_FAULT_KINDS; ++k) {
+		m->listener.by_kind[k] = 600 + k;
+	}
+	m->listener.delivered = 8;
+	m->listener.not_delivered = 2;
+	for (unsigned k = 0; k < MTM_KEPT; ++k) {
+		m->listener.first[k] = listener_fault(k, now);
+		m->listener.last[k] = listener_fault(MTM_KEPT + k, now);
+	}
 }
 
 static int write_timing(const char *name, enum fixture_mode mode)
@@ -366,14 +408,20 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
 	m->size = (uint32_t)size;
 	m->loops = 1;
+	m->talks = mode != MODE_TIMING_NO_TALKER;
+	m->inputs = mode == MODE_TIMING_QUIET ? 0 : mode == MODE_TIMING_NO_TALKER ? 4 : 3;
 	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
 	m->lead_ns = 3000000;
 	m->fixed_delay_ns = 125000;
 	m->late_ns = 50000;
-	m->passes = 70000;
-	for (unsigned k = 0; k < MTM_OVER; ++k) {
-		m->over_ns[k] = 30000 * (int64_t)(k + 1u);
-		m->passes_over[k] = 70 - k;
+	m->guard_ns = 20833;
+	m->stop_ns = 10000000;
+	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
+		m->loop[l].passes = 70000 + l;
+		for (unsigned k = 0; k < MTM_OVER; ++k) {
+			m->loop[l].over_ns[k] = 30000 * (int64_t)(k + 1u);
+			m->loop[l].passes_over[k] = 70 - k + 10u * l;
+		}
 	}
 	if (mode == MODE_TIMING_SHORT) {
 		shmblk_end(m);
@@ -396,7 +444,7 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		}
 	}
 	m->stat[MTM_TALKER_SLACK].window[MTM_1S].sum = -7 * 8000;
-	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
+	for (unsigned k = 0; k < MTM_TALKER_KINDS; ++k) {
 		m->talker.by_kind[k] = 500 + k;
 	}
 	m->talker.delivered = 11;
@@ -405,6 +453,7 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		m->talker.first[k] = timing_fault(k, now);
 		m->talker.last[k] = timing_fault(7u + k, now);
 	}
+	timing_listener(m, now);
 	if (mode == MODE_TIMING_QUIET) {
 		timing_quiet(m, now);
 	}

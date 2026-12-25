@@ -10,7 +10,7 @@ On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/e
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
-The talker's timing windows are measured by `milan-mediad` itself, with DIAG on only: [The timing windows](#the-timing-windows).
+The media threads' timing windows are measured by `milan-mediad` itself, with DIAG on only: [The timing windows](#the-timing-windows).
 
 ## The data path
 
@@ -38,7 +38,7 @@ A writer never waits for the exporter. A copy that meets an update is tried agai
 |---|---|---|
 | `gptp` | flexptpd's update counter moved in the last 15 s | every `milan_gptp_*` family but the PHC model |
 | `media` | its writer is milan-mediad and its report is under 2 s old | counters, talkers, listeners, playout, events, PHC model |
-| `timing` | as `media`, for the block of the timing windows | every `milan_timing_*` and `milan_fault_*` family, the windows |
+| `timing` | as `media`, for the block of the timing windows | every `milan_timing_*` and `milan_fault_*` family, the windows, the listener's counts below |
 | `datapath` | its writer is milan-ctrld | binding, format, SRP, MAAP, clock source |
 | `system` | `/proc/stat` reads | nothing: each file is optional |
 | `net` | one interface statistic reads | nothing |
@@ -59,12 +59,12 @@ The intervals are short and a scrape comes every 5 s. A minimum or maximum on th
 
 ## The timing windows
 
-`milan-mediad` measures its talker, slot by slot, and closes a bucket of 50 ms. The newest whole buckets that cover 1 s and 5 s are its windows.
+`milan-mediad` measures its talker, slot by slot, and its listener, packet by packet. Each closes a bucket of 50 ms. The newest whole buckets that cover 1 s and 5 s are its windows.
 
 ```text
  slot 125 us     bucket 50 ms          window 1 s and 5 s           page
  slack, wake --> min, max, sum --ring--> min, max, avg, samples --> {window="1s",stat="min"}
- talker thread, its own memory          main thread, CPU 0          this exporter
+ media thread, its own memory           main thread, CPU 0          this exporter
 ```
 
 A 5 s window and a 5 s scrape see nearly every slot. A scrape that comes late can still miss a window's extreme; the counters miss none.
@@ -74,29 +74,51 @@ A 5 s window and a 5 s scrape see nearly every slot. A scrape that comes late ca
 | `milan_talker_slack_seconds` | time left when a slot's packets were handed over and counted; negative is late |
 | `milan_talker_wake_late_seconds` | how late the thread woke for a slot |
 | `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays |
+| `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative is late |
+| `milan_listener_stamp_delay_seconds` | from the slot's tick to the listener's first look at the received packets (loops only) |
 | `milan_media_clock_error_seconds` | how far each 100 ms step moved the clock while it follows a stream |
 | `milan_loop_work_seconds`, `milan_loop_passes_over_total` | a pass's own work; passes over a threshold of lateness and work together (loops only) |
 | `milan_timing_window_seconds`, `_window_samples`, `milan_timing_age_seconds` | a window's true length, its samples, and its source's age |
 | `milan_timing_samples_left_out_total` | samples that lay across a clock step |
 | `milan_timing_buckets_missed_total` | buckets lost because the main thread was over a second late |
 
-Slack ends after the send call and its accounting. It is not the time on the wire.
+The talker's slack ends after the send call and its accounting. It is not the time on the wire.
+
+The listener needs more than zero: `milan_listener_guard_seconds` is the least slack with which a packet's samples still play.
 
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
 
 A window is absent when its source just started, stood still for 2 s, crossed a clock step or a missed bucket, or held no sample.
 
+**What the listener counts.** Each input has its own counts, by `index`:
+
+| Family | Says |
+|---|---|
+| `milan_listener_missing_sequence_numbers_total` | packets that never came, by the gaps in the sequence, up to 126 packets each |
+| `milan_listener_sequence_back_total` | any other step: a repeated or older packet, or a gap of 127 or more |
+| `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
+| `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
+| `milan_listener_passes_by_pdus_total{pdus}` | the loop's passes that read 0, 1, 2, or 3 and more of its packets |
+
+`covers` means that the listener's own delay after its tick was at least as long as what the packet was short of. It does not prove that the packet was there at the tick.
+
+`short` means it was not that long, so the listener's delay alone does not explain it. It does not say where else the time went. `unknown` has no delay to compare.
+
 **The first and last faults.** A slot sent late, slots skipped and a refused packet each leave a record. Every slot is counted in `milan_talker_fault_slots_total`.
 
-A run of late slots leaves one record, its first: a talker catching up sends many. The page keeps the first four and the last four, `rank` `first_1` to `last_4`.
+At the listener these are a gap, a step back, a late or early packet, and a stopped input: `milan_listener_faults_total`. The label `side` tells whose record it is.
+
+A run of late slots or packets leaves one record, its first: there can be many. Each side keeps its first four and its last four, `rank` `first_1` to `last_4`.
 
 `milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: over four in 50 ms.
+
+A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
 A record names its packet: stream token, sequence number, and presentation time in seconds and nanoseconds. A skip's record names the first packet after the gap.
 
 Two boards' records show the same packet only if all of these match, `sent` is 1, and `time_sure` is 1.
 
-`AVB_MEDIA_TELEMETRY=0` in `local.env` turns the measuring off with DIAG on. The media thread is then a release's own: [Media path](../../docs/developer/media.md#the-thread-that-measures-itself).
+`AVB_MEDIA_TELEMETRY=0` in `local.env` turns the measuring off with DIAG on. The media threads are then a release's own: [Media path](../../docs/developer/media.md#the-threads-that-measure-themselves).
 
 ## Where a packet was late or lost
 
@@ -356,7 +378,7 @@ Then extend `tests/make-fixture-root.sh` or `tests/fixture_blocks.c` with a know
 
 Impact to check before merging:
 
-- The page cap is 256 kB and 2000 lines, the tail's share kept free. Today's page is about 41 kB and 760 lines.
+- The page cap is 256 kB and 2000 lines, the tail's share kept free. The tests' full page, with three inputs, is about 55 kB and 970 lines.
 - A page over its cap is a 503, never a cut page.
 - Each file read costs CPU 0 time at every build. The limiter absorbs it, but the scrape rate it allows falls.
 - A media thread's minimum needs the `sampled()` test of `tm_media.c`, or the page shows 2.147 s for "no sample".
