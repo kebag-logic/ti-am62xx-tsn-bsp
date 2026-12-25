@@ -90,19 +90,27 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
     milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
 "$CI_OUTPUT_DIR/test_usb_missed"
+# the loops' profile and its settings line, with diagnostics on and off
+make -C milan-linux O="$CI_OUTPUT_DIR/loop-prof" check-loop-prof
 make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
+# the received samples' decode: its values, its bounds, and vectorized on arm64. The CI image has no arm64
+# emulator: where one is installed, AARCH64_RUN names it and REQUIRE_ARM64_RUN=1 makes the arm64 run a must
+make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64
 # milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
 # which must be present; no milan-fpga tree and no network namespace needed
 mkdir "$CI_OUTPUT_DIR/milan-linux"
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" REQUIRE_TSAN=1 check-playout-sampling check-playout-drain \
     check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
     check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
-    check-playout-torn check-playout-publish
+    check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx
 python3 validation/pb2-tsn/test-eight-channel-routes.py
 python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
 python3 validation/host-linux/test_host_kit.py
 # the USB audio A/B reader and grader on synthetic captures: closure under mutation, attribution, regressions
 bash validation/usb-audio-ab/test/run.sh "$CI_OUTPUT_DIR/usb-audio-ab"
+# the loops' 10 s lines and a whole run read by #179's gate, in the environment milan-linux's make check gives them
+# (it exports AVB_DIAGNOSTICS=1 to every recipe), which this list does not run
+AVB_DIAGNOSTICS=1 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-prof-log check-prof-log-run
 python3 tools/test_go_toolchain.py
 sh host/telemetry/check.sh "$CI_OUTPUT_DIR/telemetry-launcher"
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"
