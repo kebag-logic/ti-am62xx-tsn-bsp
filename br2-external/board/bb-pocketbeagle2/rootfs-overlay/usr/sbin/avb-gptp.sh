@@ -21,6 +21,8 @@ if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
 
 IF=${AVB_INTERFACE:-eth0}
 CONF=${AVB_GPTP_CONF:-/etc/avb/flexptpd.conf}
+# one file per PHY, <PHY ID>.conf: its latency at each link speed
+PHY_CONFS=${AVB_GPTP_PHY_DIR:-/etc/avb/phy}
 PRIO=${AVB_GPTP_PRIO:-60}
 LOG=${AVB_GPTP_LOG:-/var/log/flexptpd.log}
 
@@ -37,6 +39,29 @@ die() {
 
 running() {
 	[ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null
+}
+
+# The latency file of the PHY the device tree names, in latency. S95avb starts
+# gPTP only on a port whose PHY avb-phy.sh check did not refuse.
+find_latency() {
+	phy=$(/usr/sbin/avb-phy.sh id) || die "the device tree names no PHY: no latency to give gPTP"
+	latency=$PHY_CONFS/$phy.conf
+	[ -r "$latency" ] || die "no $latency: gPTP does not start without the latency of PHY $phy"
+	if grep -q 'NOT MEASURED' "$latency"; then
+		echo "avb-gptp: the latency of PHY $phy is not measured: expect a time offset ($latency)" >&2
+		logger -t avb-gptp -p daemon.warning "the latency of PHY $phy is not measured: expect a time offset ($latency)" 2>/dev/null || true
+	fi
+}
+
+# CONF, with the PHY's latency file in place of its "#@phy-latency" line. An
+# owner's configuration without that line is taken as it is, its own "ptp
+# latency" lines included.
+configuration() {
+	latency=
+	! grep -qx '#@phy-latency' "$CONF" || find_latency
+	while IFS= read -r line || [ -n "$line" ]; do
+		if [ "$line" = '#@phy-latency' ]; then cat "$latency" || return 1; else printf '%s\n' "$line"; fi
+	done < "$CONF"
 }
 
 start() {
@@ -58,14 +83,14 @@ start() {
 	fresh=
 	[ -e "$SHM" ] || fresh=1
 
+	configuration > "$RUN/flexptpd.conf" || return 1
 	if ! "${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled; then
-		# Apply the protocol configuration, then silence its optional log channels.
-		cat "$CONF" > "$RUN/flexptpd.conf" || return 1
+		# The protocol configuration applied, silence its optional log channels.
 		for channel in def corr ts info locked bmca logid; do
 			printf '\nptp log %s off\n' "$channel"
 		done >> "$RUN/flexptpd.conf" || return 1
-		CONF=$RUN/flexptpd.conf
 	fi
+	CONF=$RUN/flexptpd.conf
 
 	# the shell execs flexptpd, so the pid file names the daemon; -P puts
 	# every thread of it on SCHED_FIFO

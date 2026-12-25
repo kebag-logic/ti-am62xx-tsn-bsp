@@ -24,7 +24,8 @@ for f in etc/init.d/S99usb_gadgets etc/init.d/S05growrootfs etc/init.d/S95avb et
 	usr/sbin/avb-phy.sh; do
 	chmod 0755 "$TARGET_DIR/$f" 2>/dev/null || true
 done
-for f in etc/tdm8/tdm8.env etc/avb/avb.env etc/avb/flexptpd.conf etc/avb/uac2-milan.env; do
+for f in etc/tdm8/tdm8.env etc/avb/avb.env etc/avb/flexptpd.conf etc/avb/phy/2000a231.conf \
+	etc/avb/phy/001cc916.conf etc/avb/uac2-milan.env; do
 	chmod 0644 "$TARGET_DIR/$f" 2>/dev/null || true
 done
 
