@@ -185,6 +185,30 @@ def submission_error(ep, urb):
     return damage
 
 
+def submission_error_before(ep, urb):
+    """usbmon's E for URB, then its completion as well."""
+    def damage(recs):
+        i = fixture.find(recs, ep, "C", urb)
+        return recs[:i] + submission_error(ep, urb)(recs[:i] + [recs[i]])[i:] + recs[i:]
+    return damage
+
+
+def seven_packets(urb):
+    """IN URB's completion with 7 packets, its last descriptor and payload gone: the 8th is unread."""
+    def damage(recs):
+        i = fixture.find(recs, 0x82, "C", urb)
+        b = recs[i][1]
+        h = list(HDR.unpack_from(b))
+        descs = [struct.unpack_from("<iII", b, 64 + 16 * k) for k in range(7)]
+        payload = b[64 + 8 * 16:][:max(o + n for _, o, n in descs)]
+        h[11], h[12], h[13], h[14], h[18] = (sum(n for _, _, n in descs), 7 * 16 + len(payload),
+                                             sum(1 for st, _, _ in descs if st), 7, 7)
+        data = HDR.pack(*h) + b[64:64 + 7 * 16] + payload
+        recs[i] = [struct.pack("<IIII", *struct.unpack("<IIII", recs[i][0])[:2], len(data), len(data)), data]
+        return recs
+    return damage
+
+
 def failed_urb_more_ramp(recs):
     """IN URB 1500 fails (-71) with its start frames contiguous; the ramp then jumps 48 frames more."""
     i = fixture.find(recs, 0x82, "C", 1500)
@@ -385,6 +409,14 @@ CASES = [
          edit=counter_missing_then_risen),
     case("200/1", "a record header cut at the capture's end", "INCOMPLETE", "rc", damage=lambda recs: recs + [
         [recs[-1][0][:12], b""]]),
+    case("200/1", "a toggle opened before its phase's transition", "INCOMPLETE", "toggle 0",
+         edit=lambda fs: journal(fs, "intent", to="talt").update(time=T0 + 5.9)),
+    case("200/1", "END's transition after the last anchor's reading began", "INCOMPLETE", "anchor",
+         edit=lambda fs: journal(fs, "intent", to="END").update(time=T0 + 11.95)),
+    case("200/1", "a submission error, then the same URB's completion", "DEFECT", "in urb_err 1",
+         damage=submission_error_before(0x82, 1500)),
+    case("200/1", "an IN URB completed with 7 of its 8 packets", "DEFECT", "C1 every record's IN URBs",
+         damage=seven_packets(1500)),
 ]
 
 def load(d):

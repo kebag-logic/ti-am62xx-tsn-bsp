@@ -342,13 +342,14 @@ class Run:
             bad.append(f"journal.jsonl: the transition to {pending} has no result")
         if self.final and (state not in ("END", "RESTORED") or len(self.anchors) != 2):
             bad.append(f"journal.jsonl: ends in {state} with {len(self.anchors)} anchors: the run did not finish")
-        starts = [self.at[x]["at"] for x in names + ["END"] if x in self.at]
+        starts = [self.at[x] for x in names + ["END"] if x in self.at]
         for i, p in enumerate(plan["phases"][:len(starts)]):
-            a, b = starts[i], starts[i + 1] if i + 1 < len(starts) else None
+            a, b = starts[i]["at"], starts[i + 1]["at"] if i + 1 < len(starts) else None
             self.phases.append((p, a, b))
             if b is not None and b - a != p["secs"]:
                 bad.append(f"journal.jsonl: the phase {p['name']} lasted {b - a} s, the plan {p['secs']} s")
-            self.validate_phase(p, a, b, inside[p["name"]])
+            made = (starts[i]["time"], starts[i + 1]["time"] if b is not None else math.inf)
+            self.validate_phase(p, a, b, made, inside[p["name"]])
 
     def plan_holds(self, plan):
         """V10."""
@@ -363,16 +364,17 @@ class Run:
             self.bad.append(f"journal.jsonl: the plan does not hold together: {', '.join(broken)}")
         return not broken
 
-    def validate_phase(self, p, a, b, got):
-        """V11 to V13 for the phase P from A to B (None: live, it still runs): live, only what is written so far,
-        and the probes whose second has passed once the phase was entered."""
+    def validate_phase(self, p, a, b, made, got):
+        """V11 to V13 for the phase P from A to B (None: live, it still runs), its transitions made at the host
+        times MADE: live, only what is written so far, and the probes whose second has passed once the phase
+        was entered."""
         bad, name, ts = self.bad, p["name"], self.plan["toggle_secs"]
         upto = b if b is not None else self.end
         slots = [a + PROBE_EVERY * n for n in range(math.ceil(p["secs"] / PROBE_EVERY))]
         due = [x for x in slots if b is not None or (name in self.entered and x + 1 <= upto)]
         probes = got["probe"]
         if not len(due) <= len(probes) <= len(slots) or any(
-                not x <= y["time"] < x + 1 or y["load"] != p["load"] for x, y in zip(slots, probes)):
+                not max(x, made[0]) <= y["time"] < x + 1 or y["load"] != p["load"] for x, y in zip(slots, probes)):
             bad.append(f"phase {name}: probes at {[round(y['time'] - a, 2) for y in probes]} s with "
                        f"{[y['load'] for y in probes]}, want one in each second {[x - a for x in slots]} with "
                        f"{p['load']}")
@@ -384,8 +386,8 @@ class Run:
             bad.append(f"phase {name}: {len(tg)} of {p['toggles']} toggles")
         prev = None
         for n, x in enumerate(tg):
-            if (x["n"] != n or x["open"] < a or not ts <= x["close"] - x["open"] < ts + 1 or (b and x["close"] > b)
-                    or (prev and math.floor(x["open"]) <= math.floor(prev["close"])) or x["rc"] != 0):
+            if (x["n"] != n or not made[0] <= x["open"] < x["close"] <= made[1]
+                    or not ts <= x["close"] - x["open"] < ts + 1 or (prev and math.floor(x["open"]) <= math.floor(prev["close"])) or x["rc"] != 0):
                 bad.append(f"phase {name}: toggle {n} out of order or place, {x['close'] - x['open']:.2f} s, "
                            f"rc {x['rc']}")
             prev = x

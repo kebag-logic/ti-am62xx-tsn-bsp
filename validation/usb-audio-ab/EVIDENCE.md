@@ -133,9 +133,9 @@ The transitions go to `RESERVED`, `SNAPSHOT`, `STAGED`, `STACK`, `SIM`, `FORMAT`
 - **V8 Seconds.** The first phase starts at `t0`, each lasts its planned `secs`, and END comes at `end`. So the lead, each phase and the tail own the records' seconds, one owner each.
 - **V9 Sample span.** The samples span the run whatever the anchors' offset: from the last sample before the first phase to the first after END.
 - **V10 Plan.** Phase names are unique and are not state names, `secs` > 0, and `toggles` > 0 exactly when `play` is `"toggles"`. `bursts` > 0 exactly when `dose_us` > 0. `toggle_secs` > 0 exactly when a phase has toggles.
-- **V11 Probes.** Probe n of a phase is made in the second `a` + 5 n, for each n with `a` + 5 n inside it (`a` its start), with the plan's load.
+- **V11 Probes.** Probe n of the phase from `a` is made in the second `a` + 5 n, for each such second, with the plan's load and after the phase's intent.
 - **V12 Dose.** A phase with bursts has one dose, equal to the plan's. A phase without has none.
-- **V13 Toggles.** The plan's count, in order, inside the phase, `rc` 0, each `toggle_secs` to `toggle_secs` + 1 s long. Each opens in a later second than the one before closed.
+- **V13 Toggles.** The plan's count, in order, `rc` 0, each `toggle_secs` to `toggle_secs` + 1 s long. Each lies between two intents and opens in a later second than the last close.
 
 ## What makes it CLEAN
 
