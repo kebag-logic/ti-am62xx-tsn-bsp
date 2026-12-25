@@ -46,12 +46,12 @@ LAST_WAIT=60
 HEALTHY_S=600
 BEATS_PER_S=50 # as many as wait after 4 minutes in which only this loop did not run
 
-# $! is the one child there is, from its fork on: the exporter for its whole
-# run, then the sleep between two runs. ENDED is the last one that is gone:
-# its PID may be another task's by now.
-ENDED=
+# %% is the newest child that still runs: the exporter from its fork on, the
+# sleep between two runs, or none. A PID will not do: bash collects a child as
+# soon as it ends, and the number may be another task's by now. To a child that
+# it has collected, bash sends no signal.
 stop() {
-	[ "$!" = "$ENDED" ] || kill -9 "$!" 2> /dev/null
+	kill -9 %% 2> /dev/null
 	exit 0
 }
 trap stop TERM INT
@@ -71,7 +71,6 @@ say() {
 nap() { # <seconds>
 	$SLEEP "$1" &
 	wait "$!"
-	ENDED=$!
 }
 
 # DOUBLED: twice the wait, LAST_WAIT at most
@@ -131,10 +130,10 @@ follow_beats() {
 	now
 }
 
-# The exporter gone or on its way, by its PID too: it may not have entered the
-# group yet, and would enter the next run's. WHY: for the log.
+# The exporter gone or on its way, itself and not only its group: it may not
+# have entered the group yet, and would enter the next run's. WHY: for the log.
 end_run() {
-	kill -9 "$exporter" 2> /dev/null
+	kill -9 %% 2> /dev/null
 	case $END in
 	exited)
 		# its status, if it had one before the kill: one that only closed
@@ -145,7 +144,6 @@ end_run() {
 	silent) WHY="silent for $((NOW - LAST_BEAT)) s, killed" ;;
 	flooded) WHY="wrote over $BEATS_PER_S beats in a second, killed" ;;
 	esac
-	ENDED=$exporter
 }
 
 # A task that is slow to die holds the old group: soon tried again.

@@ -452,6 +452,8 @@ cleanup_s98() {
 
 # cleanup_all: leave no stubbed supervisor or exporter behind
 cleanup_all() {
+	# PIDs of the bystander's namespace: here they name other tasks
+	[ ! -e "$T/in-namespace" ] || rm -f "$T/sup.group"
 	cleanup_s98
 	for p in $(cat "$T/supervisor.pid" "$T/sup.group" 2>/dev/null); do
 		kill -KILL "$p" 2>/dev/null
@@ -885,7 +887,7 @@ case "\$1 \$2" in
 	;;
 "telemetry remove")
 	echo remove >> "$T/sup.log"
-	[ ! -e "$T/remove-is-slow" ] || sleep 1
+	[ ! -e "$T/remove-is-slow" ] || sleep 2
 	left=\$(cat "$T/remove-fails-n" 2>/dev/null)
 	if [ "\${left:-0}" -gt 0 ]; then
 		echo \$((left - 1)) > "$T/remove-fails-n"
@@ -923,6 +925,12 @@ cat > "$T/bin/fakesleep" <<EOF
 #!/bin/sh
 echo "sleep \$1" >> "$T/sup.log"
 EOF
+# a real sleep, its PID in a file
+cat > "$T/bin/noted-sleep" <<EOF
+#!/bin/sh
+echo "\$\$" > "$T/nap.pid"
+exec sleep "\$1"
+EOF
 cat > "$T/bin/fakelogger" <<EOF
 #!/bin/sh
 echo "log \$*" >> "$T/sup.log"
@@ -937,7 +945,8 @@ echo "\$\$" > "$T/exporter-\$n.pid"
 [ -e "$T/run-\$n" ] || n=last
 . "$T/run-\$n"
 EOF
-chmod +x "$T/bin/sup-cgroup" "$T/bin/sup-ssd" "$T/bin/fakesleep" "$T/bin/fakelogger" "$T/fake-exporter"
+chmod +x "$T/bin/sup-cgroup" "$T/bin/sup-ssd" "$T/bin/fakesleep" "$T/bin/noted-sleep" "$T/bin/fakelogger" \
+	"$T/fake-exporter"
 
 # start_sup <silence s> <uptime file> <sleep>: a supervisor, in $sup, its
 # first group made as S98telemetry does; its last look takes 1 s, or LOOK_S
@@ -1066,11 +1075,11 @@ if [ -n "$second" ] && pid_alive "$second" && [ "$(cat "$T/runs")" = 2 ]; then
 else
 	bad "C7: exporter '$second' gone, $(cat "$T/runs") runs: $(sup_log)"
 fi
-mode=$(stat -c '%a %F' "$T/beats" 2>/dev/null)
-if [ "$mode" = "600 fifo" ]; then
+mode=$(ls -l "$T/beats" 2>/dev/null | cut -c1-10)
+if [ "$mode" = prw------- ]; then
 	ok "C7: the beats' pipe is the supervisor's user's alone"
 else
-	bad "C7: the beats' pipe is '$mode', not '600 fifo'"
+	bad "C7: the beats' pipe is '$mode', not 'prw-------'"
 fi
 end_sup || bad "C7: SIGTERM did not end the supervisor"
 
@@ -1081,7 +1090,8 @@ for flood in 'yes ""' 'cat /dev/zero' 'yes x | tr -d "\n"'; do
 	echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
 	start_sup 30 /proc/uptime "$T/bin/fakesleep"
 	second=$(wait_file "$T/exporter-2.pid")
-	if [ -n "$second" ] && [ ! -s "$T/sup.out" ] &&
+	# on stderr nothing but bash's own word on the job it killed
+	if [ -n "$second" ] && ! grep -qv ' Killed  ' "$T/sup.out" &&
 	   grep -q 'exporter wrote over 50 beats in a second, killed after [0-3] s, its group removed; again in 2 s' "$T/sup.log"; then
 		ok "C8: a flood by '$flood' ends the run"
 	else
@@ -1131,53 +1141,116 @@ end_sup || bad "C9: SIGTERM did not end the supervisor"
 
 # C10: SIGTERM in a wait between two runs ends the loop and its sleep at once
 echo 'exit 1' > "$T/run-last"
-start_sup 30 "$T/uptime" sleep
-n=0
-until grep -q 'again in 2 s' "$T/sup.log" || [ "$n" -ge 100 ]; do
-	sleep 0.1
-	n=$((n + 1))
-done
-sleep 0.2
-children=$(cat "/proc/$sup/task/$sup/children" 2>/dev/null)
-if end_sup && [ "$(cat "$T/runs")" -le 2 ] && [ -n "$children" ] && ! pid_alive "${children%% *}"; then
+rm -f "$T/nap.pid"
+start_sup 30 "$T/uptime" "$T/bin/noted-sleep"
+nap=$(wait_file "$T/nap.pid")
+if end_sup && [ "$(cat "$T/runs")" = 1 ] && [ -n "$nap" ] && ! pid_alive "$nap"; then
 	ok "C10: SIGTERM between two runs ends the supervisor within 2 s, and its sleep"
 else
-	bad "C10: the supervisor did not end, ran on, or left '$children': $(sup_log)"
+	bad "C10: the supervisor did not end, ran on, or left '$nap': $(sup_log)"
 fi
 
-# C10: SIGTERM just after a run: that exporter's PID may be another task's by
-# now, so it gets no second signal. This bash, not the stubs it starts, notes
-# each signal it sends.
-cat > "$T/bin/noting-bash" <<EOF
-#!/bin/bash
-kill() {
-	[ "\$\$" != "\$NOTING" ] || echo "\$*" >> "$T/kills"
-	builtin kill "\$@"
-}
-export -f kill
-export NOTING=\$\$
-exec bash "\$@"
+# C10: no signal goes to a child that is gone: its PID may be another task's by
+# now. In a PID namespace of its own the next PID can be set, so a bystander
+# takes the number of a child that ended, and must live through the
+# supervisor's next kill. That child is an exporter that forked and ended while
+# its fork beats on, as the exporter's user can arrange, or a sleep that is over.
+cat > "$T/bin/beats-on" <<EOF
+#!/bin/sh
+echo "\$\$" >> "$T/sup.group"
+while [ ! -e "$T/silence" ] && [ ! -e "$T/flood" ]; do
+	echo
+	sleep 0.2
+done
+[ ! -e "$T/flood" ] || exec yes ""
+exec sleep 60
 EOF
-chmod +x "$T/bin/noting-bash"
-echo 'exit 1' > "$T/run-last"
-: > "$T/remove-is-slow"
-rm -f "$T/kills"
-plain_sh=$SUP_SH
-SUP_SH=$T/bin/noting-bash
-start_sup 30 "$T/uptime" sleep
-SUP_SH=$plain_sh
-first=$(wait_file "$T/exporter-1.pid")
-wait_file "$T/kills" > /dev/null
-if end_sup && [ -n "$first" ] && [ "$(cat "$T/kills")" = "-9 $first" ]; then
-	ok "C10: SIGTERM just after a run sends that exporter's PID no second signal"
+# <stop|silence|flood|nap> <supervisor...>. Exit 0: the bystander lives, 1: it
+# was killed, 2: it never had that PID, or the supervisor did not go on
+cat > "$T/bin/beside-bystander" <<EOF
+#!/bin/sh
+T=$T
+EOF
+cat >> "$T/bin/beside-bystander" <<'EOF'
+how=$1
+shift
+"$@" &
+sup=$!
+tries=0
+again() { # a pause, 100 at most
+	tries=$((tries + 1))
+	[ "$tries" -le 100 ] || exit 2
+	sleep 0.1
+}
+ended=$T/exporter-1.pid
+[ "$how" != nap ] || ended=$T/nap.pid
+until [ -s "$ended" ] && [ ! -e "/proc/$(cat "$ended")" ]; do again; done
+pid=$(cat "$ended")
+# a real group does not list a task that ended
+[ "$how" = nap ] || sed -i "/^$pid\$/d" "$T/sup.group"
+bystander=
+until [ "$bystander" = "$pid" ]; do
+	[ -z "$bystander" ] || { kill "$bystander"; again; }
+	echo $((pid - 1)) > /proc/sys/kernel/ns_last_pid
+	sleep 60 &
+	bystander=$!
+done
+case $how in
+stop | nap)
+	kill -TERM "$sup"
+	(sleep 10; kill -KILL "$sup") &
+	wait "$sup"
+	;;
+*)
+	: > "$T/$how"
+	until grep -q 'killed after' "$T/sup.log"; do again; done
+	;;
+esac
+kill -TERM "$bystander"
+wait "$bystander"
+[ $? -eq 143 ]
+EOF
+chmod +x "$T/bin/beats-on" "$T/bin/beside-bystander"
+namespace=
+for options in -Urpf -pf; do # as a user, then as root
+	[ -z "$namespace" ] || break
+	unshare "$options" --kill-child --mount-proc sh -c 'echo 100 > /proc/sys/kernel/ns_last_pid' 2>/dev/null &&
+		namespace="unshare $options --kill-child --mount-proc"
+done
+if [ -z "$namespace" ]; then
+	echo "  --    C10: SKIPPED, NOT TESTED: no signal to a child that is gone (this host allows no PID namespace)"
 else
-	bad "C10: signals '$(tr '\n' ';' < "$T/kills")', not one to '$first': $(sup_log)"
+	plain_sh=$SUP_SH
+	for how in stop silence flood nap; do
+		rm -f "$T/silence" "$T/flood" "$T/nap.pid" "$T/remove-is-slow"
+		echo 'exec sleep 30' > "$T/run-last"
+		if [ "$how" = nap ]; then
+			echo 'exit 1' > "$T/run-1"
+			: > "$T/remove-is-slow" # the time after the sleep, for the bystander and SIGTERM
+		else
+			printf '"%s" &\nexit 0\n' "$T/bin/beats-on" > "$T/run-1"
+		fi
+		: > "$T/in-namespace"
+		SUP_SH="$namespace $T/bin/beside-bystander $how $plain_sh"
+		start_sup 2 /proc/uptime "$T/bin/noted-sleep"
+		wait "$sup"
+		rc=$?
+		rm -f "$T/sup.group" "$T/in-namespace" "$T/supervisor.pid" "$T"/exporter-*.pid "$T"/run-*
+		case $rc in
+		0) ok "C10: a bystander with the PID of a child that is gone lives through the supervisor's kill ($how)" ;;
+		1) bad "C10: the supervisor killed a bystander with the PID of a child that was gone ($how): $(sup_log)" ;;
+		*) bad "C10: the bystander's case ($how) was not reached, exit $rc: $(head -c 200 "$T/sup.out"): $(sup_log)" ;;
+		esac
+	done
+	SUP_SH=$plain_sh
+	rm -f "$T/silence" "$T/flood" "$T/nap.pid" "$T/remove-is-slow"
 fi
-rm -f "$T/remove-is-slow"
 
 # C11: a beat that comes just after the limit, as from a machine that stood
-# still: seen in the last look, the exporter stays
-printf 'echo; sleep 3; while :; do echo; sleep 0.5; done\n' > "$T/run-last"
+# still: seen in the last look, the exporter stays. Silent for good, it is
+# killed after the limit and one last look, 2 and 4 s
+printf 'echo; sleep 3; for i in 1 2 3 4 5 6; do echo; sleep 0.5; done; exec sleep 30\n' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
 LOOK_S=4 start_sup 2 /proc/uptime "$T/bin/fakesleep"
 first=$(wait_file "$T/exporter-1.pid")
 sleep 5
@@ -1185,6 +1258,12 @@ if pid_alive "$first" && [ "$(cat "$T/runs")" = 1 ]; then
 	ok "C11: an exporter that beats again in the last look is left alone"
 else
 	bad "C11: exporter '$first' gone, $(cat "$T/runs") runs: $(sup_log)"
+fi
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && grep -q 'exporter silent for [6-8] s, killed' "$T/sup.log"; then
+	ok "C11: with no beat in the last look it is killed at that look's end"
+else
+	bad "C11: second exporter '$second': $(sup_log)"
 fi
 end_sup || bad "C11: SIGTERM did not end the supervisor"
 
@@ -1267,41 +1346,45 @@ held_child() { # sets child when the state is reached
 	[ "$(readlink "/proc/$child/fd/1" 2>/dev/null)" = "$T/sup.out" ] && [ ! -e "/proc/$sup/fd/3" ] &&
 		[ "$(sed 's/.*) //' "/proc/$sup/stat" 2>/dev/null | cut -d' ' -f1)" = S ]
 }
-cpu=$(sed -n 's/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p' /proc/self/status)
-taskset -c "$cpu" sh -c 'while :; do :; done' &
-busy=$!
-plain_sh=$SUP_SH
-SUP_SH="taskset -c $cpu nice -n 10 $SUP_SH"
-tries=0
-reached=no
-while [ "$reached" = no ] && [ "$tries" -lt 40 ]; do
-	tries=$((tries + 1))
-	rm -f "$T/beats"
-	start_sup 30 /proc/uptime "$T/bin/fakesleep"
-	if held_child; then
-		reached=yes
-	else
-		[ -z "$child" ] || kill -CONT "$child" 2>/dev/null
-		end_sup
-	fi
-done
-if [ "$reached" = yes ]; then
-	kill -TERM "$sup"
-	sleep 0.2
-	kill -CONT "$child" 2>/dev/null
-	if wait_gone "$sup" && wait_gone "$child"; then
-		ok "C14: SIGTERM before the child opened the pipe leaves no process (try $tries)"
-	else
-		bad "C14: the child '$child' stayed after SIGTERM: $(sup_log)"
-		kill -KILL "$child" 2>/dev/null
-	fi
-	end_sup
+if [ ! -e "/proc/$$/task/$$/children" ]; then
+	echo "  --    C14: SKIPPED, NOT TESTED: SIGTERM before the child opened the pipe (this kernel lists no children)"
 else
-	bad "C14: the supervisor was never seen waiting for its child in $tries tries"
+	cpu=$(sed -n 's/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p' /proc/self/status)
+	taskset -c "$cpu" sh -c 'while :; do :; done' &
+	busy=$!
+	plain_sh=$SUP_SH
+	SUP_SH="taskset -c $cpu nice -n 10 $SUP_SH"
+	tries=0
+	reached=no
+	while [ "$reached" = no ] && [ "$tries" -lt 40 ]; do
+		tries=$((tries + 1))
+		rm -f "$T/beats"
+		start_sup 30 /proc/uptime "$T/bin/fakesleep"
+		if held_child; then
+			reached=yes
+		else
+			[ -z "$child" ] || kill -CONT "$child" 2>/dev/null
+			end_sup
+		fi
+	done
+	if [ "$reached" = yes ]; then
+		kill -TERM "$sup"
+		sleep 0.2
+		kill -CONT "$child" 2>/dev/null
+		if wait_gone "$sup" && wait_gone "$child"; then
+			ok "C14: SIGTERM before the child opened the pipe leaves no process (try $tries)"
+		else
+			bad "C14: the child '$child' stayed after SIGTERM: $(sup_log)"
+			kill -KILL "$child" 2>/dev/null
+		fi
+		end_sup
+	else
+		bad "C14: the supervisor was never seen waiting for its child in $tries tries"
+	fi
+	SUP_SH=$plain_sh
+	kill -KILL "$busy"
+	wait "$busy" 2>/dev/null
 fi
-SUP_SH=$plain_sh
-kill -KILL "$busy"
-wait "$busy" 2>/dev/null
 
 # C15: the shipped times fit the exporter's beats
 beat_s=$(sed -n 's/^#define TM_BEAT_NS \([0-9]*\)000000000LL.*/\1/p' "$BSP/milan-linux/telemetry/tm_server.h")

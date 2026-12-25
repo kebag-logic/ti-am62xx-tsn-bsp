@@ -472,7 +472,7 @@ telemetry_exec() {
 
 # While a run starts, avb-cgroup.sh, chrt and start-stop-daemon are in the
 # telemetry group for a moment, each the same process as the exporter it runs
-# next. Up to 2 s for a task there to be the exporter, or gone.
+# next. Up to 2 s for each task there to be the exporter, or gone.
 await_exporter() { # <pid>
 	n=0
 	while [ "$(group_of "$1")" = /telemetry ] && [ "$(comm_of "$1")" != "$TELEMETRY_EXPORTER" ] && [ "$n" -lt 20 ]; do
