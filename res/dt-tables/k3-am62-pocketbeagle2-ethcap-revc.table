@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// PocketBeagle 2 with the Ethernet Cap rev C: a DP83867 at MDIO address 0. Never built.
+// How to read and change a table: docs/network/two-phys.md.
+include pb2-ethcap.table;
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@2 {
+	phy-handle = <&/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0>;
+}
+
+// No interrupt: the PHY stays polled.
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0 {
+	// With the ID the kernel creates the PHY without a read, while its reset is still held.
+	compatible = "ethernet-phy-id2000.a231", "ethernet-phy-ieee802.3-c22";
+	reg = <0>;
+	// RESET_N on GPIO1_14, active low: at least 1 us low, then 195 us before the first MDIO access.
+	reset-gpios = <&/bus@f0000/gpio@601000 14 1>;
+	reset-assert-us = <100>;
+	reset-deassert-us = <1000>;
+	// INT/PWDN_N on GPIO1_13, active low: the driver reads the line before each poll.
+	kebag-logic,int-poll-gpios = <&/bus@f0000/gpio@601000 13 1>;
+	// 1.75 ns
+	ti,rx-internal-delay = <6>;
+	// 4 bytes or nibbles; the driver refuses more than 3
+	ti,fifo-depth = <1>;
+	// Rev C routes the cable pairs straight. Written, as a marginal strap could turn the swap on.
+	enet-phy-lane-no-swap;
+	// CLK_OUT is not connected: off.
+	ti,clk-output-sel = <0xffffffff>;
+	kebag-logic,boot-training;
+	// Energy Efficient Ethernet off: a wake-up delays class A and gPTP frames (docs/link-policy.md).
+	eee-broken-100tx;
+	eee-broken-1000t;
+}

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Kebag-Logic PocketBeagle 2 Ethernet Cap, rev C: rev B's PHY in its 48 pin
+ * package, a DP83867CR, with the cable pairs routed straight.
+ *
+ *   https://github.com/kebag-logic/pocketbeagle2_tsn_eth_cape
+ *   (documentation/revc_respin.md)
+ *
+ * REV C WAS NEVER BUILT. Read from the cap's design files.
+ *
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+ *
+ * With rev B's tree a rev C cap gets no link: that tree swaps the cable pairs
+ * in the PHY, which rev B's routing needs. Both PHYs have the same ID and
+ * address, so the boot script cannot tell the caps apart: set pb2_dtb.
+ */
+
+#include "k3-am62-pocketbeagle2-ethcap.dts"
+
+/ {
+	model = "BeagleBoard.org PocketBeagle 2 + Kebag-Logic Ethernet Cap rev C (DP83867 on RGMII2)";
+};
+
+&ethcap_phy0 {
+	/*
+	 * Mirroring is off by strap (LED_0 open). Written again, as the LED on
+	 * that pin could make a marginal strap read turn it on.
+	 */
+	/delete-property/ enet-phy-lane-swap;
+	enet-phy-lane-no-swap;
+
+	/* CLK_OUT is not connected, and this package has no strap to stop it. */
+	ti,clk-output-sel = <DP83867_CLK_O_SEL_OFF>;
+};

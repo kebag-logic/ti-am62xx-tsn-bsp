@@ -18,7 +18,7 @@ KSRC=${1:-$(cd "$HERE/../.." && pwd)/linux}
 TI="$KSRC/arch/arm64/boot/dts/ti"
 
 DTS_LIST="k3-am62-pocketbeagle2-tdm8 k3-am62-pocketbeagle2-tdm8-async k3-am62-pocketbeagle2-ethcap"
-DTS_LIST="$DTS_LIST k3-am62-pocketbeagle2-ethcap-revd"
+DTS_LIST="$DTS_LIST k3-am62-pocketbeagle2-ethcap-revc k3-am62-pocketbeagle2-ethcap-revd"
 
 [ -f "$KSRC/Makefile" ] || { echo "not a kernel tree: $KSRC" >&2; exit 1; }
 [ -f "$TI/k3-am62-pocketbeagle2.dts" ] || {
