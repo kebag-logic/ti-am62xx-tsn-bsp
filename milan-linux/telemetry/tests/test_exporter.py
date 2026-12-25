@@ -588,6 +588,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_talker_fault_slots_total", kind="send_error"), 502)
         for state, n in (("kept", 8), ("left_out", 3), ("not_delivered", 6)):
             self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state=state), n)
+        blocks("fresh")                                 # over 2 s old by now on a busy host
         self.assertIn('stream="0200000000000003"', self.page("-I"))
 
     def test_quiet_timing_sources_left_out(self):
