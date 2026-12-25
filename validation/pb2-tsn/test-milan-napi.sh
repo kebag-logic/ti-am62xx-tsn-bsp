@@ -185,7 +185,8 @@ python3 -I "$T/gro.py" $VU
 echo 0 > /sys/class/net/$VU/threaded
 polls() { n=0; for d in /proc/[0-9]*; do case "\$(cat "\$d/comm" 2>/dev/null)" in napi/$VU-*) n=\$((n + 1)) ;; esac; done; echo \$n; }
 rps() { cat /sys/class/net/$VU/queues/rx-*/rps_cpus | tr '\n' ' '; }
-python3 -I -c 'import ctypes, time; ctypes.CDLL(None).prctl(15, b"backlog_napi/0", 0, 0, 0); time.sleep(60)' &
+# named as the kernel's thread, until the kill below or this shell's end (PR_SET_PDEATHSIG), however slow the host
+python3 -I -c 'import ctypes, signal; p = ctypes.CDLL(None).prctl; p(1, 9, 0, 0, 0); p(15, b"backlog_napi/0", 0, 0, 0); signal.pause()' &
 bl=\$!
 echo \$bl > "$T/backlog.pid"
 sleep 0.3
