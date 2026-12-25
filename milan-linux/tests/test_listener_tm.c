@@ -582,6 +582,14 @@ static void records(void)
 	one_pass(&p, 10 * US);
 	look();
 	CHECK((newest()->have & (MTM_HAVE_STAMP | MTM_TIME_SURE)) == MTM_HAVE_STAMP, "a PDU with tu: its time is not sure");
+	p.tu = false;
+	p.tv = false;
+	p.seq = (uint8_t)(seq + 9u);
+	one_pass(&p, 10 * US);
+	look();
+	CHECK(newest()->seq == p.seq &&
+	      (newest()->have & (MTM_HAVE_PDU | MTM_HAVE_STAMP | MTM_HAVE_SLACK | MTM_TIME_SURE)) == MTM_HAVE_PDU,
+	      "and one without tv has no time at all");
 }
 
 // ---- 6. the PDUs of a pass -------------------------------------------------------------------------------------------
