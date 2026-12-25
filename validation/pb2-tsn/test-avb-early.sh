@@ -8,6 +8,7 @@ s05; s07; sh "$t/hook"; s95
 cat > "$t/expected" <<'TRACE'
 avb-shaper.sh queues
 avb-shaper.sh attach
+avb-phy.sh check
 ip link set eth0 allmulticast on
 avb-link.sh train
 avb-prio.sh start
@@ -29,11 +30,14 @@ avb-shaper.sh admitted
 avb-irq.sh napi-verify
 TRACE
 sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -
-for failure in 'avb-shaper.sh queues' 'avb-prio.sh start' 'avb-shaper.sh attach' 'avb-link.sh train' 'avb-link.sh check'; do
+for failure in 'avb-shaper.sh queues' 'avb-prio.sh start' 'avb-shaper.sh attach' 'avb-phy.sh check' 'avb-link.sh train' 'avb-link.sh check'; do
 	reset_boot; export FAIL_CALL="$failure"
 	reject s05; s07; reject sh "$t/hook"; reject s95
 	no_stack; grep -qx 'ip link set eth0 down' "$TRACE"
 done
+# an open that fails still asks which PHY it is: the refusal says why it failed
+reset_boot; export FAIL_CALL='avb-shaper.sh attach'
+reject s05; grep -qx 'avb-phy.sh check' "$TRACE"
 for failure in 'avb-shaper.sh verify' 'avb-link.sh check' 'avb-irq.sh napi' 'S51cgroups start' 'S41ptp0prio start' 'avb-shaper.sh admit'; do
 	reset_boot; s05; export FAIL_CALL="$failure"
 	reject s07; reject sh "$t/hook"; reject s95; no_stack

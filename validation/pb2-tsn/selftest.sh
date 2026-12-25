@@ -183,6 +183,7 @@ expect 0 "test-strict-psil.sh: the B5 arm checked, the flood steered, the captur
 expect 0 "grade-psil.py: B5 graded per AAF stream and CRF on a four-AAF-plus-CRF fixture" $PY "$HERE/test-grade-psil.py"
 expect 0 "avb-link.sh check: no flow control, no EEE, ethtool and milan-phyreg faked" sh "$HERE/test-link-check.sh"
 expect 0 "avb-gptp.sh start: at boot back once flexptpd has made its status block; a restart waits its second" $SHB "$HERE/test-gptp-start.sh"
+expect 0 "avb-phy.sh: the Ethernet PHY by name; a wrong setting and an unknown PHY refused" $SHB "$HERE/test-phy-name.sh"
 expect 0 "milan-bridge.sh start: milan-mediad as soon as milan-ctrld's datapath block is there; failures as before" $SHB "$HERE/test-bridge-start.sh"
 expect 0 "parallel PB2 init and admission barrier" $SHB "$HERE/test-rc-parallel.sh"
 expect 0 "early AVB startup, port failure and fallback" $SHB "$HERE/test-avb-early.sh"

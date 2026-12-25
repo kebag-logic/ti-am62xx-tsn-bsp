@@ -41,6 +41,15 @@
 #     DMA channel's configuration, say), not a TDM8 boot. Without that
 #     property, an existing AVB_INTERFACE still makes the stack required.
 #
+# One exception: a wrong PHY setting (avb-phy.sh check). The chip answered with
+# another valid ID than the device tree's, so the AVB port stays closed. If the
+# board never had a good boot with this setting, no other slot can fix it: the
+# slot is good without the port, and USB stays up to correct the setting. If it
+# had one, this slot's kernel misreads the PHY: the slot is not good, and the
+# bootchooser goes back. Each good boot with the port keeps its setting in
+# /data/.good-phy-settings for that. Without /data mounted nothing is known of
+# earlier boots, and the slot is not good either.
+#
 # The check waits up to BOOTGOOD_WAIT_S for them, in the background, so the
 # boot is not held up.
 #
@@ -50,6 +59,9 @@ ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
 
 WAIT_S=${BOOTGOOD_WAIT_S:-90}
+PHY_REFUSED=${AVB_RUN_DIR:-/run/avb}/phy-refused
+DATA=${BOOTGOOD_DATA:-/data}
+GOOD_PHY_SETTINGS=$DATA/.good-phy-settings
 
 log() {
 	logger -t bootgood "$*"
@@ -144,6 +156,47 @@ avb_port_expected() {
 		[ -d "/sys/class/net/${AVB_INTERFACE:-eth0}" ]
 }
 
+# The PHY setting this boot runs with: the PHY ID its device tree names, and
+# the tree's model, on one line.
+phy_setting() {
+	echo "$(/usr/sbin/avb-phy.sh id) $(tr -d '\0' 2>/dev/null < /proc/device-tree/model)"
+}
+
+# This image's build: a release and its commit (tools/version.py).
+build_id() {
+	sed -n 's/^BUILD_ID="*\([^"]*\)"*$/\1/p' /etc/os-release
+}
+
+data_mounted() {
+	grep -q "^[^ ]* $DATA [^ ]* rw[, ]" /proc/mounts
+}
+
+# avb-phy.sh refused the PHY: a wrong setting, a changed cap, or an update that
+# misreads the PHY. GOOD_PHY_SETTINGS tells them apart, a line for each build
+# and setting that had a good boot here:
+#   this build with this setting   it read the PHY right before, so the board
+#                                  changed: good, no other slot can help
+#   only another build with it     this update is suspect: not good, rollback
+#   none                           a setting that never worked here: good
+refused_phy_is_good() {
+	read -r refusal chip < "$PHY_REFUSED"
+	[ "$refusal" = wrong ] || { why="the Ethernet PHY is unknown (avb-phy.sh status)"; return 1; }
+	data_mounted || { why="PHY read as $chip, and no $DATA to tell whether this setting ever worked"; return 1; }
+	setting=$(phy_setting)
+	! grep -Fqxs "$(build_id) $setting" "$GOOD_PHY_SETTINGS" || return 0
+	! grep -Fqs " $setting" "$GOOD_PHY_SETTINGS" ||
+		{ why="PHY read as $chip, but another build had a good boot with this device tree"; return 1; }
+}
+
+# After a good boot with the AVB port: its PHY setting works on this board. The
+# last step of a commit: sync waits for every disk write, and nothing may wait for it.
+keep_phy_setting() {
+	avb_port_expected && [ ! -e "$PHY_REFUSED" ] && data_mounted || return 0
+	setting="$(build_id) $(phy_setting)"
+	! grep -Fqxs "$setting" "$GOOD_PHY_SETTINGS" || return 0
+	echo "$setting" >> "$GOOD_PHY_SETTINGS" && sync || log "PHY setting not kept in $GOOD_PHY_SETTINGS"
+}
+
 # Each failed criterion sets "why" to its name before returning 1.
 healthy() {
 	[ "$(cat /sys/devices/system/cpu/online)" = "$(cat /sys/devices/system/cpu/possible)" ] ||
@@ -157,6 +210,7 @@ healthy() {
 
 	# a TDM8 boot of this card has no AVB port: nothing more to ask
 	avb_port_expected || return 0
+	if [ -e "$PHY_REFUSED" ]; then refused_phy_is_good; return; fi
 	[ -d "/sys/class/net/${AVB_INTERFACE:-eth0}" ] || { why="no ${AVB_INTERFACE:-eth0} (AVB port)"; return 1; }
 
 	# S95 consumes the boot receipt only on a verified service start.
@@ -180,6 +234,7 @@ healthy() {
 # at S99usb_gadgets, after this check began, is waited for, and a relay
 # refused there (gPTP and the bridge then stopped) is not good.
 relay_placed() {
+	[ ! -e "$PHY_REFUSED" ] || return 0 # no AVB port to relay to
 	[ -d "/sys/class/net/${AVB_INTERFACE:-eth0}" ] || return 0
 	[ "${AVB_CONTROL_RELAY:-yes}" = yes ] || return 0
 	relay=$(cat "${AVB_RUN_DIR:-/run/avb}/relay" 2>/dev/null)
@@ -200,12 +255,14 @@ commit() {
 		fi
 		sleep 5
 	done
+	[ ! -e "$PHY_REFUSED" ] || log "slot $slot good without the AVB port: $(tail -n 1 "$PHY_REFUSED")"
 
 	if rauc status mark-good >/dev/null 2>&1; then
 		log "slot $slot healthy: marked good"
 		verdict good
 		failed_boot_note
 		env_migrate
+		keep_phy_setting
 		return 0
 	fi
 
@@ -215,6 +272,7 @@ commit() {
 		verdict good
 		failed_boot_note
 		env_migrate
+		keep_phy_setting
 		return 0
 	fi
 

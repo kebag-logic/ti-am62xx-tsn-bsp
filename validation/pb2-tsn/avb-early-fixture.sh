@@ -32,6 +32,7 @@ sed -E "s@/(etc/init.d/|proc/)@$t/\1@g" "$overlay/etc/network/if-method" > "$t/m
 method() { ADDRFAM=inet sh "$t/method" "$1"; }
 export PATH="$t/bin:$PATH" TRACE="$t/trace" IFACE=eth0 NETFLAGS="$t/sys/class/net/eth0/flags"
 for s in usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-link.sh usr/sbin/avb-gptp.sh \
+	usr/sbin/avb-phy.sh \
 	usr/sbin/avb-irq.sh usr/sbin/avb-cgroup.sh usr/sbin/milan-bridge.sh etc/init.d/S41ptp0prio \
 	etc/init.d/S51cgroups bin/ip bin/logger; do
 	cat > "$t/$s" <<'STUB'

@@ -163,8 +163,12 @@ reopen_closed() {
 	attach_port
 }
 
+# The PHY is named, or refused, after the open: the kernel may read the chip's
+# ID only then. A refusal says why the open failed, so it comes first.
 attach_port() {
-	/usr/sbin/avb-shaper.sh attach || return 1
+	/usr/sbin/avb-shaper.sh attach
+	attached=$?
+	/usr/sbin/avb-phy.sh check && [ "$attached" = 0 ] || return 1
 	if [ "$AVB_ALLMULTI" = yes ]; then
 		ip link set "$AVB_INTERFACE" allmulticast on || return 1
 	fi
@@ -279,6 +283,8 @@ status() {
 	/usr/sbin/avb-shaper.sh status
 	echo "--- traffic order ---"
 	/usr/sbin/avb-prio.sh status
+	echo "--- PHY ---"
+	/usr/sbin/avb-phy.sh status
 	echo "--- link policy ---"
 	/usr/sbin/avb-link.sh status
 	echo "--- multicast ---"

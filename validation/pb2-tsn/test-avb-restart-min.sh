@@ -23,6 +23,7 @@ avb-irq.sh pin
 avb-shaper.sh admitted
 avb-shaper.sh queues
 avb-shaper.sh attach
+avb-phy.sh check
 ip link set eth0 allmulticast on
 avb-prio.sh start
 avb-irq.sh napi
@@ -43,7 +44,7 @@ before 'avb-link.sh check' 'avb-shaper.sh admit'
 before 'avb-shaper.sh admit' 'milan-bridge.sh start'
 [ ! -e "$t/run/avb.stopped" ]
 echo "PASS restart order"
-for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-prio.sh start' 'avb-irq.sh napi' \
+for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-phy.sh check' 'avb-prio.sh start' 'avb-irq.sh napi' \
 	'avb-shaper.sh verify' 'avb-link.sh check' 'avb-shaper.sh admit'; do
 	reset_boot; echo armed > "$TRACE.gate"; export FAIL_CALL="$failure"
 	reject restart; no_stack
