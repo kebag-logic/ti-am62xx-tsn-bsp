@@ -8,6 +8,8 @@
 # stop, on a made-up process tree (PROC): a run's process whose session cannot be read, or whose command line
 # cannot be read, is not taken as gone: "left N" and exit 1, never "left 0". A tree with no run process: left 0.
 # Their PIDs are above any PID the kernel gives, so a kill of them reaches no process.
+# state, with each board's kind of os-release (OSREL): it answers whole, its build the BUILD_ID, or the VERSION
+# of an image without one; with neither, no build, which the runner takes as unknown.
 # load, for real in its own session, with stand-ins for stress-ng and logger: a TERM to it, a second after its
 # workers started, leaves no process of that session alive after 3 s.
 set -u
@@ -55,6 +57,22 @@ proc "$W/nocmdline" 5000003 stat
 stop_case nocmdline 1 "left 1: ?5000003"
 proc "$W/none" 5000004 cmdline "sshd: other" stat
 stop_case none 0 "left 0"
+
+# state_case NAME WANT_BUILD OS_RELEASE_LINES: board.sh state on a tree with no process, to its last line
+state_case() {
+	printf '%b' "$3" > "$W/os-release"
+	out=$(OSREL=$W/os-release PROC=$W/none DATA=$W/none sh "$H/board.sh" state 2> /dev/null)
+	rc=$?
+	why=
+	[ "$rc" = 0 ] || why="exit $rc"
+	[ "$(echo "$out" | sed -n 1p)" = "build $2" ] || why="${why:+$why; }first line '$(echo "$out" | sed -n 1p)'"
+	case $(echo "$out" | tail -1) in "staged "*none) ;; *) why="${why:+$why; }no last line" ;; esac
+	say "state: $1" "$why"
+}
+
+state_case "BUILD_ID" 4.1.0+0123456789ab 'ID=buildroot\nVERSION="4.1.0"\nBUILD_ID="4.1.0+0123456789ab"\n'
+state_case "no BUILD_ID" 2026.08-19-g0123456789 'ID=buildroot\nVERSION=2026.08-19-g0123456789\n'
+state_case "neither" "" 'ID=buildroot\n'
 
 # The load in its own session; stress-ng and logger stand-ins on PATH.
 mkdir -p "$W/bin" "$W/data" "$W/cgroup/bulk" "$W/usb-audio-ab-bt"

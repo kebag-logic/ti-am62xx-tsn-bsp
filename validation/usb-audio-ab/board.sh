@@ -34,7 +34,7 @@
 set -u
 PIDFILE=/run/avb/milan-mediad.pid
 # The roots a desk test replaces (test/board-test.sh); on a board, the system's own.
-PROC=${PROC:-/proc} DATA=${DATA:-/data} CGROUP=${CGROUP:-/sys/fs/cgroup}
+PROC=${PROC:-/proc} DATA=${DATA:-/data} CGROUP=${CGROUP:-/sys/fs/cgroup} OSREL=${OSREL:-/usr/lib/os-release}
 
 bulk() { echo $$ > "$CGROUP/bulk/cgroup.procs"; }    # the bulk cgroup: CPUs 0-3, below the media
 own() { [ -n "$2" ] && tr '\0' ' ' < "$PROC/$2/cmdline" 2>/dev/null | grep -q -- "$1"; }   # DIR PID
@@ -70,8 +70,9 @@ kill_known() {
 
 case ${1:-} in
 state)
-	. /usr/lib/os-release
-	echo "build $BUILD_ID"
+	BUILD_ID="" VERSION=""
+	. "$OSREL"
+	echo "build ${BUILD_ID:-${VERSION:-}}"     # the partner's image has no BUILD_ID
 	echo "boot $(cat /proc/sys/kernel/random/boot_id)"
 	echo "id $(cat /sys/class/net/eth0/address)"
 	g=$(ls -d /sys/kernel/config/usb_gadget/*/functions 2> /dev/null | head -1)
@@ -81,7 +82,7 @@ state)
 		q=$(pidof $p)
 		echo "$p: $([ -n "$q" ] && tr '\0' ' ' < /proc/$q/cmdline || echo none)"
 	done
-	for t in /proc/[0-9]*/task/[0-9]*; do
+	for t in "$PROC"/[0-9]*/task/[0-9]*; do
 		c=$(cat $t/comm 2> /dev/null)
 		case $c in u_ether* | irq/*dwc3* | napi/usb0* | milan-playout | milan-listener | milan-talker)
 			s=$(chrt -p "${t##*/}" | sed -n 's/.*: //p' | tr '\n' ' ')

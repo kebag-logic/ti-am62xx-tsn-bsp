@@ -275,7 +275,7 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
-| `board-test.sh` | `board.sh stop` on a made-up process tree: a run's process it cannot read is never taken as gone. A TERM to the load leaves none of its processes. |
+| `board-test.sh` | `board.sh stop` on a made-up process tree: a run's process it cannot read is never taken as gone. A TERM to the load leaves none of its processes. `board.sh state` answers whole on an image with no BUILD_ID. |
 | `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again |
 | `runner-faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; a run with playback and one without CLEAN to their end. The fake clock gives each command time: 0.25 s for one that reaches a board, 0.02 s for a host's. Slower boards make probe 0 late, then too late. |
 | `runner-mutants.py` | `run-ab.py` with any one of its rules removed fails `runner-faults.py`. The rules include an undo, a read back, the reservation check before each command, a bind's SET and GET, the run's binding, the scope, the load's pollers and the probe times. |
