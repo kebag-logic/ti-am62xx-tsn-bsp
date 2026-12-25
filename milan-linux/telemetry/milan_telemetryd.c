@@ -51,7 +51,7 @@ static void on_signal(int sig)
 
 static void usage(FILE *to)
 {
-	fputs("usage: milan-telemetryd [-p PORT] [-a ADDR]... [-L] [-g NAME] [-I] [-t FILE] [-n RESTARTS] [-P]\n"
+	fputs("usage: milan-telemetryd [-p PORT] [-a ADDR]... [-L] [-g NAME] [-I] [-t FILE] [-n RESTARTS] [-b] [-P]\n"
 	      "  -p PORT    the port (9101)\n"
 	      "  -a ADDR    also listen on ADDR, which usb0 must hold (TDM8_USB0_IP); twice at most\n"
 	      "  -L         not on usb0's IPv6 link-local address\n"
@@ -59,6 +59,7 @@ static void usage(FILE *to)
 	      "  -I         full identities instead of tokens (AVB_TELEMETRY_IDENTITY=1)\n"
 	      "  -t FILE    require the bearer token FILE holds\n"
 	      "  -n N       the restarts so far, from the supervisor\n"
+	      "  -b         write an empty line to stdout every 5 s while the loop turns, for the supervisor\n"
 	      "  -P         print one page to stdout and exit\n"
 #ifdef TM_HOST_TEST
 	      "host test build only:\n"
@@ -182,7 +183,7 @@ int main(int argc, char **argv)
 	bool once = false;
 	unsigned long v;
 	int opt;
-	while ((opt = getopt(argc, argv, "p:a:Lg:It:n:Ph" TEST_OPTIONS)) != -1) {
+	while ((opt = getopt(argc, argv, "p:a:Lg:It:n:bPh" TEST_OPTIONS)) != -1) {
 		switch (opt) {
 		case 'p':
 			if (!parse_number(optarg, 1, 65535, &v)) {
@@ -209,6 +210,7 @@ int main(int argc, char **argv)
 			}
 			cfg.page.restarts = (uint32_t)v;
 			break;
+		case 'b': cfg.beats = true; break;
 		case 'P': once = true; break;
 #ifdef TM_HOST_TEST
 		case 'i': cfg.listen.device = optarg; break;

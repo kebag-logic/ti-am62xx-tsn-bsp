@@ -42,6 +42,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
+- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware, and no board's device tree names it yet ([two PHYs](docs/network/two-phys.md)).
+- The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 
 ### Ethernet PHY and gPTP
 

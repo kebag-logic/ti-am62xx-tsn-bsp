@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// PocketBeagle 2 with the Ethernet Cap rev B: a DP83867 at MDIO address 0.
+// How to read and change a table: docs/network/two-phys.md.
+include am62-cpsw.table;
+
+/bus@f0000/ethernet@8000000 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-default-pins
+		     &/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins>;
+}
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@2 {
+	phy-handle = <&/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0>;
+}
+
+/bus@f0000/ethernet@8000000/mdio@f00 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins>;
+}
+
+// No interrupt: the PHY stays polled.
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0 {
+	// With the ID the kernel creates the PHY without a read, while its reset is still held.
+	compatible = "ethernet-phy-id2000.a231", "ethernet-phy-ieee802.3-c22";
+	reg = <0>;
+	// RESET_N on GPIO1_14, active low: at least 1 us low, then 195 us before the first MDIO access.
+	reset-gpios = <&/bus@f0000/gpio@601000 14 1>;
+	reset-assert-us = <100>;
+	reset-deassert-us = <1000>;
+	// INT/PWDN_N on GPIO1_13, active low: the driver reads the line before each poll.
+	kebag-logic,int-poll-gpios = <&/bus@f0000/gpio@601000 13 1>;
+	// 1.75 ns
+	ti,rx-internal-delay = <6>;
+	// 4 bytes or nibbles; the driver refuses more than 3
+	ti,fifo-depth = <1>;
+	// Rev B routes the four cable pairs in reverse order.
+	enet-phy-lane-swap;
+	kebag-logic,boot-training;
+	// Energy Efficient Ethernet off: a wake-up delays class A and gPTP frames (docs/link-policy.md).
+	eee-broken-100tx;
+	eee-broken-1000t;
+}
+
+/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-default-pins {
+	pinctrl-single,pins = <0x184 0x54000 0x188 0x54000 0x18c 0x54000 0x190 0x54000 0x180 0x54000 0x17c 0x54000>,
+			      <0x16c 0x10000 0x170 0x10000 0x174 0x10000 0x178 0x10000 0x168 0x10000 0x164 0x10000>;
+}
+
+// The second SoC ball on shared header pins: inputs without a pull. The last, 0x1ac, is E19, the PHY's INT pin.
+/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins {
+	pinctrl-single,pins = <0x1a0 0x54007 0x1a8 0x54007 0x1b4 0x54007 0x1a4 0x54007 0x19c 0x54007 0x140 0x54007>,
+			      <0x1ac 0x54007>;
+}
+
+// MDC (0x160) at slow drive, given once: nominal drive gave wrong reads (docs/link-policy.md, "The MDC pad's drive
+// strength"), and the last entry for a pad wins. Then MDIO's data and the reset line, an output.
+/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins {
+	pinctrl-single,pins = <0x160 0x90000 0x15c 0x54000 0x1b0 0x10007>;
+}
+
+// It drives the reset and reads the INT pin.
+/bus@f0000/gpio@601000 {
+	no status;
+	...;
+}
+
+// main_uart1 is the other user of E19 and of the reset pin.
+/bus@f0000/serial@2810000 {
+	status = "disabled";
+	...;
+}

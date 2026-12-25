@@ -91,7 +91,7 @@ stage() {
 	local rel append existing
 	rel=$(M -s kernelrelease)
 	stage_boot_files "$rel"
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_USB_NAME.dtb" 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_USB_NAME.dtb"
 
 	# reuse whatever cmdline is already staged; otherwise the SK default:
 	# main_uart0 = ttyS2 @ 0x02800000, rootfs on the microSD (sdhci1 = mmcblk1)
@@ -328,7 +328,7 @@ ab_check_slot() {
 	for d in $KERNEL_DTBS; do
 		[ -s "$r/boot/$d.dtb" ] || { echo "$r/boot: no $d.dtb" >&2; bad=1; }
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$dtb" 1 >/dev/null || bad=1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$dtb" >/dev/null || bad=1
 	# board-detect.sh picks the SK's board data by this compatible
 	fdtget -t s "$dtb" / compatible | tr ' ' '\n' | grep -qx 'ti,am625-sk' ||
 		{ echo "$dtb: not ti,am625-sk" >&2; bad=1; }

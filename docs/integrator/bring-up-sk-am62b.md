@@ -13,7 +13,7 @@ Stop at the first step that fails.
 | # | Step | Verify with | Expect | Source |
 |---|---|---|---|---|
 | 1 | Build the shared kernel with the SK port already in the tree | `make kernel` | the build includes `k3-am625-sk-usb.dtb` | [porting page](porting-sk-am62b.md) |
-| 2 | Check the SK bridge tree at PHY address 1 | `sh res/tdm8-pb2/check-ethcap-dtb.sh res/tdm8-sk/k3-am625-sk-usb.dtb 1` | exit 0 | [check script](../../res/tdm8-pb2/check-ethcap-dtb.sh) |
+| 2 | Check the SK bridge tree against its table | `sh res/tdm8-pb2/check-ethcap-dtb.sh res/tdm8-sk/k3-am625-sk-usb.dtb` | exit 0 | [check script](../../res/tdm8-pb2/check-ethcap-dtb.sh) |
 | 3 | Set the boot switches for microSD | the board's DIP switches | SD boot selected | [SPRUJ40F](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) 2.1.6.16.2 |
 | 3a | Boot the [SK factory card](../build/reproducible-build.md#build-from-the-tag) via `boot.scr` | `cat /proc/device-tree/model` | the model names the USB-to-Milan bridge | [SK build script](../../build-tdm8-uac2-sk.sh) |
 
