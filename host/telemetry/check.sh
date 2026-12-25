@@ -24,10 +24,12 @@ else
 	# Go marks its module cache read-only; only this script's own folder goes
 	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 fi
-# before the cd: the helper's path is the caller's
+# before the cd: the helper's path is the caller's, and so is a relative KL_GO_CACHE, for pack.sh too
+caller=$(pwd)
+kit=$(cd "$(dirname "$0")" && pwd)
 root=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
 go=$root/bin/go
-cd "$(dirname "$0")/launcher"
+cd "$kit/launcher"
 
 # The pinned tools run by path in an environment of their own, so no Go
 # setting of the caller's (GOROOT, GOTOOLCHAIN, GOFLAGS, CGO_*, or one saved by
@@ -57,10 +59,10 @@ pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
 # the archives for a trial: the launcher and the kit's files, and never
 # Prometheus or Grafana, which only the user's own download may bring
-sh ../pack.sh check "$W/kits" windows/amd64 darwin/arm64 > "$W/kits.sums"
+(cd "$caller" && sh "$kit/pack.sh" check "$W/kits" windows/amd64 darwin/arm64) > "$W/kits.sums"
 (cd "$W/kits" && sha256sum --quiet -c "$W/kits.sums")
-for kit in "$W"/kits/*.zip; do
-	python3 -I - "$kit" <<'EOF'
+for archive in "$W"/kits/*.zip; do
+	python3 -I - "$archive" <<'EOF'
 import re, sys, zipfile
 names = [n.split("/", 1)[1] for n in zipfile.ZipFile(sys.argv[1]).namelist()]
 missing = {"TRIAL.md", "LICENSE", "LICENSE.x-crypto", "versions.txt", "grafana.ini", "prometheus.yml",
