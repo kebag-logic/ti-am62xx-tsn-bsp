@@ -37,7 +37,7 @@ The build puts the hash of the reader's source in each header. The grader requir
 - **Live:** the usbmon binary ring of bus BUS. A TERM in second x makes x the plan's last second. The reader accounts one more, the tail, then writes the footer.
 - **Offline:** a capture in usbmon's pcap form (link type 220), and END, the plan's last second. Its drop file gives usbmon's lost events per second; without it, the run cannot be CLEAN.
 - **The stream:** the partner's `milan-mediad -S 0` is a counting ramp on 8 channels, `--ramp-bits 3`. Each frame must continue it.
-- **The URBs:** `--ppu-in` and `--ppu-out` (default 8) are the packets of each IN and OUT URB. Every URB must carry them, and the grader takes only 8, the bench's.
+- **The URBs:** `--ppu-in` (default 8) is the packets of each IN URB. `--ppu-out` (default 8) is the most an OUT URB holds. The grader takes only 8 for both, the bench's.
 - **Stopped URBs:** a URB unlinked when the host closes its stream is counted as stopped, apart from the failed ones. Any stop in a run is a defect.
 
 Open the capture and the playback before the reader starts, and close them after it has exited: the playback is the same for the whole run.
@@ -125,7 +125,7 @@ This is the host's view only.
 
 `mutate.py` grades each change twice: on the relations alone, and with the replay. It lists apart, not as failures:
 
-- `dev` and `ramp_bits` on the relations alone: only the replay fixes how to read the capture;
+- on the relations alone, what only the replay fixes: `dev` and `ramp_bits`, how to read the capture; `events`, how many it holds; and the OUT `urbs`, in how many URBs the playback's packets went;
 - probe 0 moved inside its window;
 - a transition of the setup or the restore made one second later, its `at` and `time` both.
 

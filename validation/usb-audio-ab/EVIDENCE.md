@@ -51,9 +51,9 @@ The capture is about 8 MB a second, and about 13 MB a second with playback.
 
 ## `sec.jsonl`
 
-- **Header:** `rec` = `"header"`, `schema` = 4, `t0`, `dev` (the device on the bus), `ramp_bits`, `ppu_in` and `ppu_out` (the packets in each IN and OUT URB), and `reader` (the hash of the reader's source, from its build).
+- **Header:** `rec` = `"header"`, `schema` = 4, `t0`, `dev` (the device on the bus), `ramp_bits`, `ppu_in` (the packets in each IN URB), `ppu_out` (the most in an OUT URB, at least 1), and `reader` (the hash of the reader's source, from its build).
 - **Record:** `rec` = `"sec"` and `t`. The record covers [`t` − 1, `t`) in host seconds.
-- **Footer:** `rec` = `"footer"`, `end`, `seconds` = `end` − `t0`, the counts and `rc`, the reader's exit status. Its counts are the sums of every record's.
+- **Footer:** `rec` = `"footer"`, `end`, `seconds` = `end` − `t0`, the counts, `events` and `rc`, the reader's exit status. Its counts are the sums of every record's. `events` is the number of the device's events the reader read, from the first to the last: `evidence.pcap` must hold them all.
 
 The records follow each other, one per second:
 
@@ -67,6 +67,8 @@ The reader runs the ramp check and pairs the URBs from the device's first event,
 
 The tail closes once a second has passed and every URB submitted before then has ended or is lost. A URB submitted before `end` that does not end in the tail is lost.
 
+While the tail waits, its endpoint's URBs must end less than 10 ms apart. After a longer gap, such as a clock step, the URBs still waited for are lost.
+
 A record and the footer hold `in` and `out` (the audio IN and OUT endpoints), `other_ep_err`, `other_ep_stopped` and `usbmon_dropped`.
 
 A record also holds `out_first`, `out_last` and `usbmon_stats`.
@@ -77,7 +79,7 @@ A record also holds `out_first`, `out_last` and `usbmon_stats`.
 | `urb_err` | of those, failed: a status other than 0 or the unlinked ones, or an `E` |
 | `urb_stopped` | of those, unlinked: status −2, −104 or −108 (`ENOENT`, `ECONNRESET`, `ESHUTDOWN`) |
 | `urb_lost` | URBs submitted whose end the capture lost: a later URB ended first, or none ended before the tail closed |
-| `sub_lost` | of `urbs`, those whose submission the capture lost or cut |
+| `sub_lost` | of `urbs`, those whose submission the capture lost or cut, or holds with another packet count |
 | `pkts` | packets |
 | `pkt_5`, `pkt_6`, `pkt_7` | status 0, read, and 5, 6 or 7 whole frames |
 | `pkt_empty` | status 0, length 0 |
@@ -90,18 +92,18 @@ A record also holds `out_first`, `out_last` and `usbmon_stats`.
 | `checked`, `silent`, `offramp`, `unread` | IN only. Each frame continued the ramp, was all zero, carried something else, or was not in the capture. |
 | `slips` | IN only: the lines of `slips.jsonl` in this record |
 | `sf_skip` | IN only: packets that start-frame gaps skipped |
-| `out_first`, `out_last` | the earliest and the latest end of the record's OUT URBs, both 0 when none ended |
+| `out_first`, `out_last` | the earliest and the latest time an OUT URB was submitted or ended in the record, both 0 when none was |
 
-`other_ep_err` counts the failed packets and URBs of the device's other isochronous endpoints, such as a feedback endpoint. `other_ep_stopped` counts their stopped URBs.
+`other_ep_err` counts the failed packets and URBs of the device's other isochronous endpoint, the feedback. A packet of another length than 4 bytes, a feedback value's, is a failed one. `other_ep_stopped` counts its stopped URBs.
 - A packet counts from its own status: the host controller can end its URB with status 0.
-- Their URBs are not paired. An event of theirs that the capture lost shows only in `usbmon_dropped`.
+- Its URBs are not paired. One of its events that usbmon lost shows only in `usbmon_dropped`; one missing from `evidence.pcap`, in `events`.
 
 `usbmon_dropped` is the count usbmon's statistics gave when the record closed: lost since the previous read, possibly in the second before. `usbmon_stats` is `"read"`: the count is known.
 
 After an unread packet or a lost URB, the ramp starts again at the next frame with no slip.
 
 The reader refuses a capture it cannot read as the bench's, and exits 3 (the capture is malformed):
-- a URB with a descriptor count other than its endpoint's packets per URB, at submission or at completion;
+- an IN URB of another packet count than `ppu_in`, or an OUT URB of none or more than `ppu_out`, at submission or at completion;
 - an error count below 0 or above the descriptor count;
 - a pcap record cut or with a wrong length, up to the end of the file;
 - a capture that ends before the tail closes.
@@ -113,10 +115,10 @@ Each holds in every record. Each is one function in `grade.py` with the same nam
 | Name | Relation |
 |---|---|
 | `packets_add_up` | `pkts` = `pkt_5` + `pkt_6` + `pkt_7` + `pkt_empty` + `pkt_err` + `pkt_odd` + `pkt_stopped` + `pkt_unread` |
-| `urbs_hold_packets` | `pkts` = ppu × (`urbs` + `urb_lost`) and `pkt_stopped` = ppu × `urb_stopped`, with `ppu_in` or `ppu_out`; `urb_err` + `urb_stopped` ≤ `urbs`; `sub_lost` ≤ `urbs` |
+| `urbs_hold_packets` | IN: `pkts` = `ppu_in` × (`urbs` + `urb_lost`) and `pkt_stopped` = `ppu_in` × `urb_stopped`. OUT: `pkts` is 1 to `ppu_out` times `urbs` + `urb_lost`, and `pkt_stopped` 1 to `ppu_out` times `urb_stopped`. Both: `urb_err` + `urb_stopped` ≤ `urbs`; `sub_lost` ≤ `urbs` |
 | `frames_come_from_packets` | `frames` = 5 `pkt_5` + 6 `pkt_6` + 7 `pkt_7` + `frames_odd` + `unread` (IN), `frames_odd` ≤ 24 `pkt_odd` |
 | `ramp_adds_up` | IN `frames` = `checked` + `silent` + `offramp` + `unread` |
-| `out_times_in_record` | no OUT URB and both times 0, or `t` − 1 ≤ `out_first` ≤ `out_last` < `t` |
+| `out_times_in_record` | `t` − 1 ≤ `out_first` ≤ `out_last` < `t`, or both times 0 and no OUT URB ended |
 | `slips_counted` | `slips` = the lines of `slips.jsonl` whose `t` lies in the record |
 | `gap_in_records` | each slip's `silent_in_gap` ≤ the IN `silent`, `empty_in_gap` ≤ `pkt_empty` and `host_pkts` ≤ `pkt_err` + `sf_skip`, summed over the records of its gap |
 
@@ -163,11 +165,12 @@ A run is graded once both boards are restored. A journal that ends before is one
 ## What validates
 
 - **V1 Lines.** Every line is complete and is a JSON object with exactly its keys and types. A null, a repeated key or a NaN is refused.
-- **V2 Records.** The header comes first, then the records `t0` to `end` + 1, one per second, then the footer with `rc` 0. Another `rc` is named with its reason, such as 3 (a malformed capture) or 4 (the evidence's cap). `ppu_in` and `ppu_out` are 8, the bench's. Every relation holds in every record.
+- **V2 Records.** The header comes first, then the records `t0` to `end` + 1, one per second, then the footer with `rc` 0. Another `rc` is named with its reason, such as 3 (a malformed capture) or 4 (the evidence's cap). `ppu_in` and `ppu_out` are 8, the bench's. The host sends its playback in URBs of 7 packets and of 1. Every relation holds in every record.
 - **V3 Integrity.** The footer's counts are the records' sums. `usbiso-ramp` reads `evidence.pcap` and `evidence.drops` again, with the header's `dev`, `ramp_bits` and packets per URB, `t0` and `end`. It must exit 0, be the same reader (its `reader`), and write `sec.jsonl` and `slips.jsonl` byte for byte.
 - **V4 Slips.** In time order, each in a record, `step` not 0, only known flags, `gap_from` ≤ `t`. When its gap starts in the records, `gap_in_records` holds.
 - **V5 Samples.** `seq` and the uptime seconds as above, one `boot_id`, no counter decreasing.
 - **V6 Journal.** The transitions are in order up to `RESTORED`, each in its second, each read back `yes` twice. No time in the journal is before one in the lines above it.
+  - The second of a setup or restore transition is not fixed by anything else. If its `at` and `time` both move by a second and the order holds, the run is as valid.
 - **V7 Anchors.** Both read the samples' boot, at most 0.4 s between their host times. Their offsets (host time minus uptime) differ by at most 0.4 s.
   - The first comes after CAPTURE and before the first phase.
   - The last comes right after END.
@@ -186,11 +189,11 @@ A run is graded once both boards are restored. A journal that ends before is one
   - No silent, off-ramp or unread frame, no slip and no start-frame skip.
 - **C2** In every record and the footer: no OUT URB error, stop, lost URB or lost submission, and no OUT packet other than `pkt_5`, `pkt_6` or `pkt_7`.
 - **C3** In every record and the footer: no other endpoint's error or stop, and no usbmon drop.
-- **C4** In every record: `checked` within 1 % of 48000, and the IN `pkts` within 1 % of 8000 (one a microframe).
-- **C5** With `play` = `"held"`, in every record: OUT `frames` within 1 % of 48000, and OUT `pkts` within 1 % of 8000. With `"none"`: no OUT URB in any record.
+- **C4** In every record: `checked` less than 480 (1 %) from 48000, and the IN `pkts` less than 80 from 8000 (one a microframe). In every two records in a row: less than 480 from 96000, and less than 80 from 16000.
+- **C5** With `play` = `"held"`: OUT `frames` and `pkts` as C4's. With `"none"`: no OUT URB submitted or ended in any record.
 - **C6** No counter rose between the first sample and the last.
 
-"Every record" includes the lead and the tail. The 1 % lets a second hold a few packets more or fewer. So C5 alone does not see a playback gap shorter than 10 ms.
+"Every record" includes the lead and the tail. The 1 % lets a second hold a few packets more or fewer. So C4 and C5 alone do not see a playback gap or a step of the host's clock shorter than 10 ms. Two records in a row have the same margin as one, so a longer gap cannot hide where they meet.
 
 Otherwise the run is DEFECT when anything shows a failure, and INCOMPLETE when nothing does. A grader exception is INCOMPLETE.
 

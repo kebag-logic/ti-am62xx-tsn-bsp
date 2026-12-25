@@ -401,13 +401,17 @@ CASES = [
     case("200/1", "an underrun reset, behind a null slip", "DEFECT", "playout_underruns 1", edit=hidden_reset),
     case("200/1", "no packet at all, 48000 frames a second", "INCOMPLETE", "frames_come_from_packets",
          edit=no_packets),
-    case("200/1", "one OUT packet claims a second's frames", "INCOMPLETE", "urbs_hold_packets", edit=one_out_packet),
+    case("200/1", "one OUT packet claims a second's frames", "INCOMPLETE", "frames_come_from_packets",
+         edit=one_out_packet),
     case("200/1", "a played frame from no packet, the footer agreeing", "INCOMPLETE", "frames_come_from_packets",
          edit=lambda fs: (second(fs, 6)["out"].update(frames=48001), fs["sec.jsonl"][-1]["out"].update(
              frames=fs["sec.jsonl"][-1]["out"]["frames"] + 1))),
-    case("200/1", "an OUT URB more, the footer agreeing", "INCOMPLETE", "urbs_hold_packets",
-         edit=lambda fs: (second(fs, 3)["out"].update(urbs=1001), fs["sec.jsonl"][-1]["out"].update(
-             urbs=fs["sec.jsonl"][-1]["out"]["urbs"] + 1))),
+    # an OUT URB holds 1 to 8 packets: one URB more is the replay's to refuse, more URBs than packets the relation's
+    *[case("200/1", f"{more} OUT URBs more, the footer agreeing", "INCOMPLETE", check, integrity=checks,
+           edit=lambda fs, n=more: (second(fs, 3)["out"].update(urbs=1000 + n), fs["sec.jsonl"][-1]["out"].update(
+               urbs=fs["sec.jsonl"][-1]["out"]["urbs"] + n)))
+      for more, check, checks in ((1, "the replay of evidence.pcap", ("footer", "replay")),
+                                  (7001, "urbs_hold_packets", ("footer",)))],
     case("200/1", "an IN URB more, the footer agreeing", "INCOMPLETE", "urbs_hold_packets",
          edit=lambda fs: (second(fs, 2)["in"].update(urbs=1001), fs["sec.jsonl"][-1]["in"].update(
              urbs=fs["sec.jsonl"][-1]["in"]["urbs"] + 1))),

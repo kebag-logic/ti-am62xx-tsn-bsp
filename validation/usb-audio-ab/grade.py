@@ -33,7 +33,7 @@ ODD_FRAMES = 24                 # the most whole frames an odd packet holds: 3 x
 ANCHOR_WIDTH = 0.4              # the most seconds between an anchor's two host times
 DRIFT = 0.4                     # the most seconds the two anchors' offsets may differ
 PROBE_EVERY = 5                 # probe n >= 1 of a phase is made in its second a + 5 n; probe 0 before that
-PPU = 8                         # the packets of each URB of the bench's two endpoints (one a microframe)
+PPU = 8                         # the packets of each IN URB of the bench, and the most of an OUT URB
 LIVE_LAG = 5.0                  # live: the newest record and sample at most this old
 STATES = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
 COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
@@ -62,7 +62,7 @@ HEADER = {"rec": enum("header"), "schema": enum(4), "t0": N, "dev": N, "ramp_bit
           "reader": S}
 SECOND = {"rec": enum("sec"), "t": N, **COUNTS, "out_first": F, "out_last": F,
           "usbmon_stats": enum("read")}
-FOOTER = {"rec": enum("footer"), "end": N, "seconds": N, **COUNTS, "rc": N}
+FOOTER = {"rec": enum("footer"), "end": N, "seconds": N, **COUNTS, "events": N, "rc": N}
 SLIP = {"t": F, "gap_from": F, "step": I, "silent_in_gap": N, "empty_in_gap": N, "host_pkts": N, "host_flags": N}
 SAMPLE = {"seq": N, "uptime": F, "boot_id": S, **dict.fromkeys(COUNTERS, N)}
 YNU = enum("yes", "no", "unknown")
@@ -157,10 +157,11 @@ def packets_add_up(r, h):
 
 
 def urbs_hold_packets(r, h):
-    return all(r[d]["pkts"] == h[ppu] * (r[d]["urbs"] + r[d]["urb_lost"])
-               and r[d]["pkt_stopped"] == h[ppu] * r[d]["urb_stopped"]
-               and r[d]["urb_err"] + r[d]["urb_stopped"] <= r[d]["urbs"] and r[d]["sub_lost"] <= r[d]["urbs"]
-               for d, ppu in (("in", "ppu_in"), ("out", "ppu_out")))
+    return all(least * urbs <= pkts <= most * urbs
+               for d, least, most in (("in", h["ppu_in"], h["ppu_in"]), ("out", 1, h["ppu_out"]))
+               for urbs, pkts in ((r[d]["urbs"] + r[d]["urb_lost"], r[d]["pkts"]),
+                                  (r[d]["urb_stopped"], r[d]["pkt_stopped"]))) and all(
+        x["urb_err"] + x["urb_stopped"] <= x["urbs"] and x["sub_lost"] <= x["urbs"] for x in (r["in"], r["out"]))
 
 
 def frames_come_from_packets(r, h):
@@ -177,7 +178,7 @@ def ramp_adds_up(r, h):
 
 def out_times_in_record(r, h):
     first, last = r["out_first"], r["out_last"]
-    return r["t"] - 1 <= first <= last < r["t"] if r["out"]["urbs"] else first == last == 0
+    return r["t"] - 1 <= first <= last < r["t"] or first == last == r["out"]["urbs"] == 0
 
 
 RELATIONS = (packets_add_up, urbs_hold_packets, frames_come_from_packets, ramp_adds_up, out_times_in_record)
@@ -239,7 +240,7 @@ class Run:
         self.header = h = recs[0]
         self.t0 = h["t0"]
         if h["ppu_in"] != PPU or h["ppu_out"] != PPU:
-            bad.append(f"sec.jsonl:1: {h['ppu_in']} and {h['ppu_out']} packets a URB, the bench's endpoints {PPU}")
+            bad.append(f"sec.jsonl:1: {h['ppu_in']} and {h['ppu_out']} packets a URB at most, the bench's {PPU}")
         body = recs[1:]
         if body and body[-1]["rec"] == "footer":
             self.footer = foot = body.pop()
@@ -511,9 +512,13 @@ def replayed(path, pcap, drops, args):
     return _REPLAYS[key]
 
 
-def full(x, key):
-    """The direction X holds a second of audio: RATE frames under KEY, one packet a microframe."""
-    return abs(x[key] - RATE) <= TOLERANCE and abs(x["pkts"] - PKTS) <= PKT_TOLERANCE
+def full(recs, d, key):
+    """The direction D holds a second of audio in each record: RATE frames under KEY, one packet a microframe. Each
+    two records in a row are off by less than one may be: a gap that their boundary splits counts whole."""
+    rows = [r[d] for r in recs]
+    return all(abs(sum(x[key] for x in span) - RATE * len(span)) < TOLERANCE and
+               abs(sum(x["pkts"] for x in span) - PKTS * len(span)) < PKT_TOLERANCE
+               for span in [(x,) for x in rows] + list(zip(rows, rows[1:])))
 
 
 def clean(r):
@@ -523,9 +528,9 @@ def clean(r):
     sums = recs + ([r.footer] if r.footer else [])
     first, last = r.board[0], r.board[-1]
     if r.plan["play"] == "held":
-        c5 = "C5 every record 48000 frames played in 8000 packets", all(full(x["out"], "frames") for x in recs)
+        c5 = "C5 every record 48000 frames played in 8000 packets", full(recs, "out", "frames")
     else:
-        c5 = "C5 no OUT URB in any record", not any(x["out"]["urbs"] for x in recs)
+        c5 = "C5 no OUT URB in any record", not any(x["out"]["urbs"] or x["out_last"] for x in recs)
     return [
         ("C1 every record's IN URBs, packets and frames all good",
          not any(n for x in sums for k, n in x["in"].items() if k not in GOOD)),
@@ -533,7 +538,7 @@ def clean(r):
          not any(n for x in sums for k, n in x["out"].items() if k not in GOOD)),
         ("C3 no other endpoint's error or stop, no usbmon drop",
          not any(x[k] for x in sums for k in (*OTHER_FAILED, "usbmon_dropped"))),
-        ("C4 every record 48000 frames checked in 8000 packets", all(full(x["in"], "checked") for x in recs)),
+        ("C4 every record 48000 frames checked in 8000 packets", full(recs, "in", "checked")),
         c5,
         ("C6 no counter rose", all(first[c] == last[c] for c in COUNTERS)),
     ]
