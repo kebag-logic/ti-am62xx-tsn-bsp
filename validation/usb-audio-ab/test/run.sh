@@ -1,9 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The USB audio A/B reader and grader's desk tests, no board, usbmon or sudo
-# needed (README.md#desk-tests): the reader on synthetic defects, the grader's
+# The USB audio A/B desk tests, no board, usbmon or sudo needed
+# (README.md#desk-tests): the reader on synthetic defects, the grader's
 # mutation closure, the reader's closure on damaged captures, the slip
-# attribution table, the earlier graders' counterexamples and the live stop rule.
+# attribution table, the earlier graders' counterexamples, the live stop rule,
+# and the runner's fault matrix on a fake bench, with the runner's mutants.
 # usage: test/run.sh NEW_WORK_DIRECTORY      exit 0: all as expected
 set -uo pipefail
 H=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,5 +19,7 @@ python3 -I "$H/test/regress.py" "$W/regress" | grep -v '^ok' || fail+=(regress)
 python3 -I "$H/test/reader-closure.py" "$W/reader-closure" || fail+=(reader-closure)
 python3 -I "$H/test/live.py" "$W/live" | tail -1 || fail+=(live)
 { python3 -I "$H/test/fixture.py" "$W/fixture" && python3 -I "$H/test/mutate.py" "$W/fixture" "$W/mutate"; } || fail+=(mutate)
+python3 -I "$H/test/faults.py" "$W/faults" | grep -v '^ok' || fail+=(faults)
+python3 -I "$H/test/runner-mutants.py" "$W/runner-mutants" | grep -v '^ok' || fail+=(runner-mutants)
 if [ ${#fail[@]} = 0 ]; then echo "usb-audio-ab desk tests: all as expected ($W)"
 else echo "usb-audio-ab desk tests: FAILED: ${fail[*]} ($W)"; exit 1; fi
