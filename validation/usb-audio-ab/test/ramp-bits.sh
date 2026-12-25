@@ -29,7 +29,7 @@ print(" ".join(f"{k}={n.get(k, 0)}" for k in ("slip", "zlp", "offramp", "silent"
 while read -r s want; do
 	for b in 5 3; do
 		D=$W/b$b/$s
-		python3 -I "$H/synth-usbmon.py" --scenario "$s" --ramp-bits $b --out "$D" > /dev/null || {
+		python3 -I "$H/synth-usbmon.py" --scenario "$s" --ramp-bits $b --pre 1600 --urbs 3020 --out "$D" > /dev/null || {
 			echo "FAIL $s (ramp-bits $b): synth-usbmon.py"; fail=1; continue; }
 		"$R" --pcap "$D/usb.pcap" --dev 14 --ramp-bits $b --out "$D/usb" > /dev/null 2>&1 || {
 			echo "FAIL $s (ramp-bits $b): usbiso-ramp rc=$?"; fail=1; continue; }

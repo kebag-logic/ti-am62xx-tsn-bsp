@@ -8,7 +8,8 @@ Device bus 3 dev 14. IN ep 0x82: 1 ms URBs of 8 packets of 6 frames (32 ch x 4 b
 ch 8-15: ch 8+c = (k mod 2^(32-B)) * 2^B + c, B = --ramp-bits (5: the test ramp, 3: milan-mediad -S's). OUT ep
 0x01: the host's playback, a 1 ms URB of 8 packets of 6 frames, submitted and completed. A second device (dev 8)
 completes a 1500-byte bulk URB every ms. usbmon's drops: DIR/usb.drops, a line "T N" for each second
-(usbiso-ramp --pcap-drops). The capture starts at T0 = 1797913000; URB u completes in second T0 + u // 1000.
+(usbiso-ramp --pcap-drops). URB u completes in second T0 + u // 1000, T0 = 1797913000; --pre N adds the IN URBs
+-N to -1 before it, with no playback: the 1 s lead usbiso-ramp accounts before the plan, and what comes before it.
 Scenarios (defect at URB 1500):
   clean       none
   devlate     packets 3, 4 empty (length 0, status 0), their 12 frames lost
@@ -28,7 +29,7 @@ Options, U a URB and P a packet (U1:U2 a range of URBs, U2 not included):
   --out-err U:N    N packets of OUT URB U in error       --out-urb-err U  OUT URB U fails, -71, length 0
   --drop S:N       N usbmon drops in second T0 + S       --drops-gap S    no line for second T0 + S
   --no-drops       no usb.drops
-usage: synth-usbmon.py --scenario NAME --out DIR [--ramp-bits B] [--urbs N] [options]
+usage: synth-usbmon.py --scenario NAME --out DIR [--ramp-bits B] [--urbs N] [--pre N] [options]
        (writes DIR/usb.pcap and DIR/usb.drops)"""
 import argparse, os, struct
 
@@ -76,13 +77,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--ramp-bits", type=int, choices=(3, 5), default=5)
-    ap.add_argument("--urbs", type=int, default=3000)
+    ap.add_argument("--urbs", type=int, default=3000); ap.add_argument("--pre", type=int, default=0)
     for o in ("--zlp", "--errpk", "--silent", "--gap", "--cgap", "--no-play", "--out-err", "--drop", "--drops-gap"):
         ap.add_argument(o, action="append", default=[])
     ap.add_argument("--out-urb-err", action="append", type=int, default=[])
-    ap.add_argument("--silent-from", type=int); ap.add_argument("--lead", type=int, default=0)
+    ap.add_argument("--silent-from", type=int); ap.add_argument("--lead", type=int)
     ap.add_argument("--offramp", type=int); ap.add_argument("--no-drops", action="store_true")
     a = ap.parse_args(); s = a.scenario; os.makedirs(a.out, exist_ok=True)
+    lead = -a.pre if a.lead is None else a.lead
     WRAP = 1 << (32 - a.ramp_bits); STEP = 1 << a.ramp_bits
     zlp, errpk = set(ranges(a.zlp)), set(ranges(a.errpk))
     silent_ranges, gap_ranges, noplay = ranges(a.silent), ranges(a.gap), ranges(a.no_play)
@@ -90,7 +92,7 @@ def main():
     cgaps = [(int(z.split(":")[0]), float(z.split(":")[1])) for z in a.cgap]
     k = 1000                     # next ramp counter the board sends
     sf_off = 0
-    for u in range(a.urbs):
+    for u in range(-a.pre, a.urbs):
         t = T0 + u / 1000
         uid = 0xffff000000000000 + u
         tsub = t - 0.010                    # the host keeps about 10 URBs queued
@@ -122,7 +124,7 @@ def main():
             if u == 1490 and p == 0 and s == "ringdry": k += 12
             fr = []
             for _ in range(n):
-                fr.append(k if u >= a.lead else None); k += 1 if u >= a.lead else 0
+                fr.append(k if u >= lead else None); k += 1 if u >= lead else 0
             off = p * MAXP
             if len(body) < off: body += bytes(off - len(body))
             flip = u == a.offramp and p == 0
@@ -139,7 +141,7 @@ def main():
             rec(tc, (uid, ord("C"), 0, 0x82, 14, 3, -1, 0, *ts(tc), 0, sum(d[2] for d in descs), 16 * 8 + len(body),
                      sum(1 for d in descs if d[0]), 8, 1, (8 * u + sf_off) % 16384, 0x2, 8),
                 b"".join(DESC.pack(st, o, ln, 0) for st, o, ln in descs) + body)
-        if not inside(u, noplay):
+        if u >= 0 and not inside(u, noplay):
             oid = 0xdddd000000000000 + u
             to_s, to_c = t - 0.004, t + 0.0004
             rec(to_s, (oid, ord("S"), 0, 0x01, 14, 3, -1, ord(">"), *ts(to_s), -115, 8 * 6 * FSZ, 8 * 16, 0, 8,
@@ -162,7 +164,7 @@ def main():
         drop = {int(T0) + int(z.split(":")[0]): int(z.split(":")[1]) for z in a.drop}
         gaps = {int(T0) + int(z) for z in a.drops_gap}
         with open(os.path.join(a.out, "usb.drops"), "w") as f:
-            for t in range(int(T0) - 1, int(T0) + a.urbs // 1000 + 3):
+            for t in range(int(T0) - a.pre // 1000 - 2, int(T0) + a.urbs // 1000 + 3):
                 if t not in gaps:
                     f.write(f"{t} {drop.get(t, 0)}\n")
 
