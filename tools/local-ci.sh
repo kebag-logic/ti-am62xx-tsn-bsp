@@ -89,6 +89,8 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test_usb_missed.c \
     milan-linux/src/usb_missed.c -o "$CI_OUTPUT_DIR/test_usb_missed"
 "$CI_OUTPUT_DIR/test_usb_missed"
+# the loops' profile and its settings line, with diagnostics on and off
+make -C milan-linux O="$CI_OUTPUT_DIR/loop-prof" check-loop-prof
 make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
 # milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
 # which must be present; no milan-fpga tree and no network namespace needed

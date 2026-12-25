@@ -44,7 +44,9 @@
 # the deadline's wait for the evidence copy, really sleeps 0.05 s and is not
 # recorded. /data is a directory of the test (FAILED_BOOT_DATA, a mounts
 # file says it is mounted rw); df reports the free space a file holds;
-# dmesg prints a known line (or hangs while a file says so).
+# dmesg prints a known line (or hangs while a file says so); sync is recorded:
+# the host's own would wait for every disk write of the machine. reboot is the
+# stub by its full path, so that no script here can reach the machine's own.
 #
 # usage: test-boot-chain.sh [BSP root]
 #   BUSYBOX=/path/to/busybox test-boot-chain.sh   runs the scripts under
@@ -60,11 +62,15 @@ BSP=${1:-$(cd "$HERE/../.." && pwd)}
 OVL=$BSP/br2-external/board/bb-pocketbeagle2/rootfs-overlay
 CMD=$BSP/res/ab/pb2-boot.cmd.in
 T=$(mktemp -d) && [ -n "$T" ] && [ -d "$T" ] || { echo "$0: no temporary directory (mktemp): not run" >&2; exit 1; }
-trap 'rm -rf "$T"' EXIT INT TERM
+# S04watchdog's background deadline ends before its stubs are removed with $T
+end_deadline() {
+	[ ! -s "$T/run/bootdeadline.pid" ] || kill "$(cat "$T/run/bootdeadline.pid")" 2>/dev/null
+}
+trap 'end_deadline; rm -rf "$T"' EXIT
+trap 'exit 1' INT TERM
 . "$HERE/await-event.sh"
-# S04watchdog's own limit for the evidence copy, in waits of 0.05 s: about half
-# of EVENT_LIMIT_S, so that S04watchdog gives up on a stuck copy before the test
-COPY_POLLS=$((EVENT_LIMIT_S * 10))
+# S04watchdog's limit for the evidence copy, the board's 20 s in waits of 0.05 s
+COPY_POLLS=400
 FAILS=0
 ok()  { echo "  ok    $*"; }
 bad() { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -139,6 +145,7 @@ echo "/dev/mmcblk1p4 $T/data ext4 rw,noatime 0 0" > "$T/mounts.rw"
 cp "$T/mounts.rw" "$T/mounts"
 echo "syslog: the test messages" > "$T/varlog/messages"
 printf '#!/bin/sh\necho REBOOT >> "%s/log"\n' "$T" > "$T/bin/reboot"
+printf '#!/bin/sh\necho sync >> "%s/log"\n' "$T" > "$T/bin/sync"
 # rauc status mark-good: the booted slot's attempts back to 3
 cat > "$T/bin/rauc" << EOF
 #!/bin/sh
@@ -159,15 +166,23 @@ grep -E '^(BOOTGOOD_WAIT_S|BOOT_DEADLINE_S)=' "$OVL/etc/avb/avb.env" >> "$T/env"
 WAIT_S=$(. "$T/env"; echo "${BOOTGOOD_WAIT_S:-90}")
 DEADLINE_S=$(. "$T/env"; echo "${BOOT_DEADLINE_S:-$((WAIT_S + 60))}")
 
-moved() { # <script>: its paths under $T
+moved() { # <script>: its paths under $T, and its reboot the stub
 	sed -e "s|/usr/sbin/|$T/sbin/|g" -e "s|^ENV_FILE=/etc/avb/avb.env|ENV_FILE=$T/env|" \
 		-e "s|/sys/devices/system/cpu/|$T/cpu/|g" -e "s|/sys/class/net/|$T/net/|g" -e "s|/proc/cmdline|$T/cmdline|g" \
 		-e "s|/run/|$T/run/|g" -e "s|/\\.bootgood-probe|$T/probe|g" -e "s|/sys/class/watchdog/|$T/wd/|g" \
-		-e "s|/proc/mounts|$T/mounts|g" -e "s|/var/log/|$T/varlog/|g" "$1"
+		-e "s|/proc/mounts|$T/mounts|g" -e "s|/var/log/|$T/varlog/|g" \
+		-e "s|^\([[:space:]]*\)reboot\$|\1$T/bin/reboot|" "$1"
+}
+# the machine's own reboot named anywhere but in a comment or a message
+own_reboot() { # <moved script>
+	sed -e "s|$T/bin/reboot||g" -e 's/#.*//' -e 's/"[^"]*"//g' "$1" | grep -qw reboot
 }
 moved "$OVL/etc/init.d/S95avb" > "$T/S95avb"
 moved "$OVL/etc/init.d/S99bootgood" > "$T/S99bootgood"
 moved "$OVL/etc/init.d/S04watchdog" > "$T/S04watchdog"
+for s in S95avb S99bootgood S04watchdog; do
+	! own_reboot "$T/$s" || { bad "$s would call the machine's own reboot: nothing run"; exit 1; }
+done
 # the chooser: from the attempt defaults to its "BOOTCHOOSER: slot" line (every boot here has a stored BOOT_ORDER; test-pb2-bootchooser.sh runs the retry)
 sed -n '/^test -n "\${BOOT_A_LEFT}"/,/^echo "BOOTCHOOSER: slot/p' "$CMD" > "$T/chooser"
 grep -q 'setexpr BOOT_A_LEFT' "$T/chooser" || { bad "no slot chooser in $CMD"; exit 1; }
@@ -203,9 +218,10 @@ boot() {
 	s95=$?
 	AVB_ENV="$T/env" PATH="$T/bin:$PATH" sh "$T/S99bootgood" start > "$T/bg.out" 2>&1
 	# without rauc.slot= S99bootgood has nothing to judge: no verdict to wait for
-	[ "${3:-}" = noab ] || await [ -s "$T/run/bootgood" ]
+	[ "${3:-}" = noab ] || await [ -s "$T/run/bootgood" ] || bad "boot of $slot: S99bootgood gave no verdict"
 	AVB_ENV="$T/env" PATH="$T/bin:$PATH" FAILED_BOOT_SAVE_S="${SAVE_S:-$COPY_POLLS}" sh "$T/S04watchdog" start > "$T/wd.out" 2>&1
-	await deadline_over
+	if await deadline_over; then rm -f "$T/run/bootdeadline.pid"
+	else bad "boot of $slot: S04watchdog's deadline did not end"; fi
 	/bin/sleep 0.2
 	verdict=$(cat "$T/run/bootgood" 2>/dev/null)
 	marks=$(grep -c '^rauc status mark-good' "$T/log")
@@ -227,8 +243,9 @@ failed_boot() { # <what failed>: this boot of A failed closed and was rebooted
 		echo "$said" | grep -q "slot A not healthy $DEADLINE_S s into the boot (unhealthy: .*): rebooting, slot B has"
 }
 FB=$T/data/log/failed-boot
-saved() { # <entry> <criterion>: the entry holds this boot's evidence, complete
-	[ -f "$FB/$1/verdict" ] && grep -q "^verdict: unhealthy: .*$2" "$FB/$1/verdict" &&
+saved() { # <entry> <criterion>: the entry holds this boot's evidence, complete, on the card before the reboot
+	[ "$(grep -xE 'sync|REBOOT' "$T/log" | tr '\n' ' ')" = "sync REBOOT " ] &&
+		[ -f "$FB/$1/verdict" ] && grep -q "^verdict: unhealthy: .*$2" "$FB/$1/verdict" &&
 		grep -qx "kernel: the test dmesg" "$FB/$1/dmesg" && grep -q "the test messages" "$FB/$1/messages" &&
 		grep -q "S95avb exited 1" "$FB/$1/rcS.failures" && grep -q "gadget status status" "$FB/$1/gadget" &&
 		[ -s "$FB/$1/ps" ] && echo "$said" | grep -q "failed-boot evidence saved in $FB/$1 "
@@ -351,7 +368,7 @@ else
 fi
 # release it (on the board the reboot ends it) and let it finish
 rm -f "$T/dmesg-hang"
-await [ -e "$T/run/failed-boot.done" ]
+await [ -e "$T/run/failed-boot.done" ] || bad "the copy that hung did not end once released"
 
 before=$(cd "$T/data" && ls -lR --time-style=full-iso 2>/dev/null || ls -lR)
 fresh 2 3

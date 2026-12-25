@@ -198,7 +198,9 @@ polls() { n=0; for d in /proc/[0-9]*; do case "\$(cat "\$d/comm" 2>/dev/null)" i
 rps() { cat /sys/class/net/$VU/queues/rx-*/rps_cpus | tr '\n' ' '; }
 python3 -I "$T/stand-in.py" \$\$ &
 bl=\$!
-sleep 0.3
+. "$HERE/await-event.sh"
+named() { [ "\$(cat /proc/\$bl/comm)" = backlog_napi/0 ]; }
+await named || { echo "the stand-in never took its name"; exit 1; }
 echo "before threaded=\$(cat /sys/class/net/$VU/threaded) polls=\$(polls) rps=\$(rps)" > "$T/usb.state"
 rc=0
 AVB_ENV=/dev/null AVB_USB_NET=$VU AVB_TASKSET=/bin/false AVB_CHRT=/bin/true AVB_RENICE=/bin/true \
