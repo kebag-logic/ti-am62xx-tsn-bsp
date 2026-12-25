@@ -676,6 +676,9 @@ static void whole_run(struct loop *listener, const char *path)
 	st->pdu_key = 0;
 	st->keep_key = 1;
 	st->to_key = 2;
+	// a run without diagnostics, whatever the caller's environment: make check exports AVB_DIAGNOSTICS=1 to every
+	// recipe it runs (Makefile, the qualification's evidence), and the settings line names it
+	unsetenv("AVB_DIAGNOSTICS");
 	settings_write(1);
 	char run[128];
 	snprintf(run, sizeof run, "diagnostics off (AVB_DIAGNOSTICS not 1); run %s\n", run_id());
