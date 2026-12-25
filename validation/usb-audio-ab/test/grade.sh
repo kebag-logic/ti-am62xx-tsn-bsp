@@ -20,7 +20,8 @@ make() {
 	shift 2
 	python3 -I "$H/synth-usbmon.py" --scenario "$s" --ramp-bits 3 --urbs 7000 --out "$d" "$@" > /dev/null || return 1
 	[ -e "$d/usb.drops" ] && drops=(--pcap-drops "$d/usb.drops")
-	"$R" --pcap "$d/usb.pcap" "${drops[@]}" --dev 14 --ramp-bits 3 --out "$d/usb" > /dev/null 2>&1
+	"$R" --pcap "$d/usb.pcap" "${drops[@]}" --dev 14 --ramp-bits 3 --evidence-mb 0 --out "$d/usb" > /dev/null 2>&1 || return 1
+	: > "$d/usb.pcap"                          # read: the grader needs only what usbiso-ramp wrote (40 MB a case)
 }
 
 # edit NAME FILE PYTHON: each JSON line of W/NAME/usb/FILE as x, changed by PYTHON (None drops the line);
