@@ -69,9 +69,10 @@
 // ahead (a media clock restart, a step back) is silent on each output until it
 // passes the last frame committed there, at most a ring past done.
 //
-// Contracts: one playout's writes (playout_write_span, playout_write_record and
-// playout_write_row alike) come from one thread at a time, each call returning
-// before the next starts (the listener; the jack is a playout of its own).
+// Contracts: one playout's writes (playout_write_span, playout_write_record,
+// playout_write_row, playout_write_map and playout_write_map_row alike) come from
+// one thread at a time, each call returning before the next starts (the
+// listener; the jack is a playout of its own).
 // playout_want is called from one thread. Every writer has stopped before
 // playout_stop.
 
@@ -81,6 +82,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "audio_src.h"
@@ -233,6 +235,8 @@ struct playout {
 	// wl_own and wl_last of a row: theirs is the row's (playout.c, settle)
 	int64_t wl_out[PLAYOUT_MAX_CHANNELS];
 };
+_Static_assert(offsetof(struct playout, wl_out) - offsetof(struct playout, wl_gen) <= 2 * 64,
+	       "a repeated write reads two cache lines of horizons");
 
 int playout_start(struct playout *p, const struct playout_cfg *cfg);
 void playout_stop(struct playout *p);

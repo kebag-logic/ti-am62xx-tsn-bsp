@@ -46,6 +46,10 @@ A packet more than one frame from where the stream should continue places the st
 
 The maps decide which USB channel goes in which stream channel ([Channel routing](../medium/routing.md)). The talker reads them every 10 ms and takes a new map from the next slot.
 
+The listener works out an input's outputs once a change, not at every packet.
+
+**The rule.** Code that changes an input's routes or channels calls `prepare_maps()` after it. Without that, the old outputs play on. `check-listener-rx` tests it.
+
 ## The clock source
 
 | Clock source | The media clock follows |
@@ -68,7 +72,7 @@ It takes four samples at a time, then the rest one by one. It is plain C: the co
 
 A compiler that stops doing so gives the same sound, but the listener loses time in every slot.
 
-So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if the vector code is not there.
+So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if its loop does not decode four samples at a time.
 
 **How to modify.** Keep the block a fixed size. Then run `check-aaf-decode`, `check-aaf-decode-arm64` and `check-aaf-decode-mutants`.
 

@@ -618,6 +618,9 @@ check: $(O)/test_listener_rx
 $(O)/test_listener_rx: tests/test_listener_rx.c src/listener.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_rx.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
+.PHONY: check-listener-rx
+check-listener-rx: $(O)/test_listener_rx
+	$(O)/test_listener_rx
 
 install: all
 	install -D -m 0755 $(O)/milan-ctrld $(DESTDIR)$(PREFIX)/sbin/milan-ctrld
@@ -1000,17 +1003,17 @@ $(O)/test_playout_torn: tests/test_playout_torn.c src/playout.c src/media_clock.
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_torn.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
-# An input's map prepared once a change (#179): each write by it against the
-# routed write of the same routes
-$(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
-	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_map.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
-
 # The horizons' short path (#179) against the plain rule: fixed cases and random
 # writes, on one thread
 $(O)/test_playout_horizon: tests/test_playout_horizon.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_horizon.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
+# An input's map prepared once a change (#179): each write by it against the
+# routed write of the same routes
+$(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_map.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 # A write's stores into the ring (#179) against one slot at a time, in their
 # order, for every start slot and length of a small ring, inside guard pages
@@ -1031,17 +1034,17 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn check-playout-publish check-playout-map check-playout-horizon check-playout-stretch
+.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
 	$(O)/test_playout_torn
+check-playout-horizon: $(O)/test_playout_horizon
+	$(O)/test_playout_horizon
 check-playout-map: $(O)/test_playout_map
 	$(O)/test_playout_map
 check-playout-stretch: $(O)/test_playout_stretch
 	$(O)/test_playout_stretch
-check-playout-horizon: $(O)/test_playout_horizon
-	$(O)/test_playout_horizon
 check-playout-gate: $(O)/test_playout_gate
 	$(O)/test_playout_gate
 check-playout-stress: $(O)/test_playout_stress
@@ -1094,7 +1097,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish check-playout-map check-playout-horizon check-playout-stretch
+check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c

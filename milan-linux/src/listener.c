@@ -78,6 +78,8 @@ enum lstate { L_NONE, L_WAITING, L_RUNNING };
 
 struct state;
 
+_Static_assert(MILAN_DP_MAP_ROWS <= PLAYOUT_MAX_CHANNELS, "an input's jack_map holds a whole port's rows");
+
 // One input.
 struct input {
 	enum lstate state;

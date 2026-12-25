@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's, #151's and #179's tests must kill. Each one replaces
-# fragments of a scratch copy of src/playout.c. It is killed only if its test
+# The mutants of src/playout.c, and of the listener's use of it, that #125's, #151's and #179's
+# tests must kill. Each one replaces fragments of a scratch copy of one file. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
 # two functions named (exit 66). A mutant that does not build, or whose test
@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-map check-playout-horizon check-playout-stretch; do
+	check-playout-publish check-playout-horizon check-playout-map check-listener-rx check-playout-stretch; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -35,11 +35,12 @@ for target in check-playout-gate check-playout-retry check-playout-stress check-
 	fi
 done
 
-# mutant ID TARGET EVIDENCE <<'M'
+# mutant ID TARGET EVIDENCE [FILE] <<'M'
 #   old fragment, a line "----", the new one; more pairs after a line "===="
 #   EVIDENCE: line:REGEX (a line of the log, exit 1) or race:FUNCTION,FUNCTION
+#   FILE: the source changed, src/playout.c by default
 mutant() {
-	local id="$1" target="$2" evidence="$3"
+	local id="$1" target="$2" evidence="$3" file="${4:-src/playout.c}"
 	local self=false
 	case "$id" in x-*) self=true ;; esac
 	if [ "$self" != "$self_test" ]; then
@@ -56,7 +57,7 @@ mutant() {
 	local bin="test_${target#check-}"
 	bin="${bin//-/_}"
 	local build="$scratch/build-$id" log="$scratch/$id.log"
-	cp src/playout.c "$scratch/src/playout.c"
+	cp src/playout.c src/listener.c "$scratch/src/"
 	if ! python3 -c '
 import sys
 from pathlib import Path
@@ -69,7 +70,7 @@ for pair in sys.stdin.read().split("\n====\n"):
         sys.exit(f"mutant {ident}: fragment not found exactly once: {old.splitlines()[0]!r}")
     source = source.replace(old, new, 1)
 path.write_text(source)
-' "$scratch/src/playout.c" "$id"; then
+' "$scratch/$file" "$id"; then
 		failed=$((failed + 1))
 		return 0
 	fi
@@ -611,24 +612,6 @@ mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 ----
 M
-# 58: a map's outputs and adjacency taken for any n and any playout (#179)
-mutant 58 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
-	if (m->n == n && m->ch == p->cfg.channels) {
-----
-	if (true) {
-M
-# 59: a map prepared for other channels taken
-mutant 59 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
-	if (m->n == n && m->ch == p->cfg.channels) {
-----
-	if (m->n == n) {
-M
-# 60: a map prepared for another n taken
-mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
-	if (m->n == n && m->ch == p->cfg.channels) {
-----
-	if (m->ch == p->cfg.channels) {
-M
 
 # --- the mutants (#179): the horizons' short path ---
 # 50: an output another row wrote stays the row's own
@@ -700,33 +683,76 @@ mutant 57 check-playout-horizon 'line:^\[FAIL\] H8 ' <<'M'
 	for (uint64_t m = mask;
 M
 
+# --- the mutants (#179): the map prepared once a change ---
+# 58: a map's outputs and adjacency taken for any n and any playout (#179)
+mutant 58 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (true) {
+M
+# 59: a map prepared for other channels taken
+mutant 59 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->n == n) {
+M
+# 60: a map prepared for another n taken
+mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->ch == p->cfg.channels) {
+M
+# 61: the listener does not prepare the maps after a change of the routes
+mutant 61 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
+M
+# 62: it prepares them before the routes are in
+mutant 62 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+----
+	prepare_maps(c, st, n);
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+====
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
+M
+
 # --- the mutants (#179): a write's stretches of slots ---
-# 61: a stretch goes on past the ring's end
-mutant 61 check-playout-stretch 'line:^\[FAIL\] S1 .*stored past the end of the ring' <<'M'
+# 63: a stretch goes on past the ring's end
+mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 .*stored past the end of the ring' <<'M'
 		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
 		int32_t *cell = &p->ring[slot(p, g) * ch + out];
 ----
 		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
 		int32_t *cell = &p->ring[slot(p, g) * ch + out];
 M
-# 71: the tags' stretch goes on past the ring's end, into the next row's records
-mutant 71 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+# 73: the tags' stretch goes on past the ring's end, into the next row's records
+mutant 73 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
 		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
 ----
 		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
 		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
 M
-# 62: the next stretch takes up the cells at the ring's start, not the records
-mutant 62 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+# 64: the next stretch takes up the cells at the ring's start, not the records
+mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 		struct playout_commit *c = record_of(p, row, g);
 		for (; g < end;
 ----
 		struct playout_commit *c = record_of(p, row, e.lo);
 		for (; g < end;
 M
-# 63: each stretch from the write's first samples again
-mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+# 65: each stretch from the write's first samples again
+mutant 65 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 		for (; g < end; ++g, ++c, cell += ch, in += 8) {
 			memcpy(cell, in, 8 * sizeof(*in));
 ----
@@ -734,8 +760,8 @@ mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 		for (; g < end; ++g, ++c, cell += ch, from += 8) {
 			memcpy(cell, from, 8 * sizeof(*in));
 M
-# 64: a frame's tag stored with its cells, before the fence
-mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+# 66: a frame's tag stored with its cells, before the fence
+mutant 66 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 			memcpy(cell, in, 8 * sizeof(*in));
 			c->mask = mask;
 ----
@@ -743,8 +769,8 @@ mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 			c->mask = mask;
 			atomic_store_explicit(&c->tag, g, memory_order_relaxed);
 M
-# 66: the tags before the fence
-mutant 66 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+# 68: the tags before the fence
+mutant 68 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 	publish_fence(p, row, e);
 	store_tags(p, row, e);
 }
@@ -753,8 +779,8 @@ mutant 66 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 	publish_fence(p, row, e);
 }
 M
-# 67: the routed write's fence after its tags (store_routed, the diagnostics' path)
-mutant 67 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
+# 69: the routed write's fence after its tags (store_routed, the diagnostics' path)
+mutant 69 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
 	publish_fence(p, row, e);
 	store_tags(p, row, e);
 	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
@@ -763,17 +789,17 @@ mutant 67 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
 	publish_fence(p, row, e);
 	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
 M
-# 68: a span's fence after its tags (T9)
-mutant 68 check-playout-publish 'race:(span|playout_write_span),(take|take_frame)' <<'M'
+# 70: a span's fence after its tags (T9)
+mutant 70 check-playout-publish 'race:(span|playout_write_span),(take|take_frame)' <<'M'
 		publish_fence(p, PLAYOUT_ROW_UNTAGGED, e);
 		store_tags(p, PLAYOUT_ROW_UNTAGGED, e);
 ----
 		store_tags(p, PLAYOUT_ROW_UNTAGGED, e);
 		publish_fence(p, PLAYOUT_ROW_UNTAGGED, e);
 M
-# 69: 66 seen by ThreadSanitizer: the take acquires a tag stored before the
+# 71: 68 seen by ThreadSanitizer: the take acquires a tag stored before the
 # fence, while the write is paused there (T8)
-mutant 69 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)' <<'M'
+mutant 71 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)' <<'M'
 	publish_fence(p, row, e);
 	store_tags(p, row, e);
 }
@@ -782,8 +808,8 @@ mutant 69 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)'
 	publish_fence(p, row, e);
 }
 M
-# 70: 67 seen by ThreadSanitizer (T7)
-mutant 70 check-playout-publish 'race:(routed|store_routed),(take|take_frame)' <<'M'
+# 72: 69 seen by ThreadSanitizer (T7)
+mutant 72 check-playout-publish 'race:(routed|store_routed),(take|take_frame)' <<'M'
 	publish_fence(p, row, e);
 	store_tags(p, row, e);
 	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
@@ -792,8 +818,8 @@ mutant 70 check-playout-publish 'race:(routed|store_routed),(take|take_frame)' <
 	publish_fence(p, row, e);
 	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
 M
-# 65: the stretches with diagnostics on too, which then lose their tags
-mutant 65 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
+# 67: the stretches with diagnostics on too, which then lose their tags
+mutant 67 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
 	if (adjacent && p->diag_tags == NULL) {
 ----
 	if (adjacent) {

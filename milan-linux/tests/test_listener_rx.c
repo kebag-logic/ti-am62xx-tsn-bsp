@@ -1415,6 +1415,13 @@ static void test_routes(void)
 	dpb.n_ports = 0;
 }
 
+// By what a write takes from a map, not by its bytes, which hold padding
+static bool same_map(const struct playout_map *a, const struct playout_map *b)
+{
+	return a->n_routes == b->n_routes && memcmp(a->routes, b->routes, a->n_routes * sizeof a->routes[0]) == 0 &&
+	       a->n == b->n && a->ch == b->ch && a->mask == b->mask && a->adjacent == b->adjacent;
+}
+
 // Whether input i's maps are those its routes give for its current format and the playouts' channels, as a
 // write takes them (playout_map_prepare): each map once again prepared from its own routes
 static bool maps_prepared(unsigned i, char *d, size_t len)
@@ -1427,7 +1434,7 @@ static bool maps_prepared(unsigned i, char *d, size_t len)
 		 "mask %#llx", i, in->ch_now, in->out_map.n_routes, in->out_map.n, in->out_map.ch,
 		 (unsigned long long)in->out_map.mask, in->out_map.adjacent ? ", adjacent" : "", in->jack_map.n_routes,
 		 in->jack_map.n, (unsigned long long)in->jack_map.mask);
-	return memcmp(&out, &in->out_map, sizeof out) == 0 && memcmp(&jack, &in->jack_map, sizeof jack) == 0;
+	return same_map(&out, &in->out_map) && same_map(&jack, &in->jack_map);
 }
 
 // The inputs' maps prepared at each change (#179): input 0's 8 channels into USB 1-8, one copy of 8 adjacent

@@ -4,7 +4,7 @@
 // stores, and each output's horizon, must be what the plain rule gives, which
 // keeps every horizon written out (struct plain, the rule before it).
 //   - Fixed cases (H1 to H8), each for one way the short path could be wrong.
-//   - Random writes (R) on 5 rows and 6 outputs by every write call, with
+//   - Random writes (R) on 5 rows and 6 outputs of 64 by every write call, with
 //     claims during a write, map changes, writes that store nothing and
 //     placements, compared after each one.
 // The horizons are read, not brought up to date, between two writes: a check
@@ -37,12 +37,12 @@ void media_trace_note(unsigned path, const struct media_trace_record *r)
 	(void)r;
 }
 
-#define CH 6u
+#define CH PLAYOUT_MAX_CHANNELS        // every bit of an output mask is an output
 #define RING 64u
 #define MAX_WRITE 12u
 #define N0 480000                       // the writer's position at each case's start
-#define X 0x1u                          // the fixed cases' outputs
-#define Y 0x2u
+#define X 0x1u                          // the fixed cases' outputs: the first and the last
+#define Y (1ull << (CH - 1u))
 #define UNTAGGED PLAYOUT_ROW_UNTAGGED
 
 static struct playout P;
@@ -340,8 +340,9 @@ static void h10_steady(void)
 	unsigned repeated = 0;
 	for (unsigned k = 0; k < 5; ++k) {
 		for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
-			repeated += k > 0 && repeats(&P, r, 1u << r);
-			wr(r, 1u << r, 1 + 6 * (int)k, 6, 6);
+			const uint64_t own = 1ull << (r * (CH - 1u) / (PLAYOUT_ROWS - 1u));
+			repeated += k > 0 && repeats(&P, r, own);
+			wr(r, own, 1 + 6 * (int)k, 6, 6);
 		}
 	}
 	expect(repeated == 4 * PLAYOUT_ROWS, "%u of %u writes repeated", repeated, 4 * PLAYOUT_ROWS);
@@ -359,14 +360,24 @@ static unsigned rnd(unsigned n)
 	return (unsigned)((rng >> 32) % n);
 }
 
-// The span writes one run of outputs, the routed calls any set
+// The random writes' outputs: few, so that the rows meet, in both halves of the
+// mask and at their ends
+static const unsigned OUT[] = {0, 1, 31, 32, 33, 63};
+#define OUTS (sizeof OUT / sizeof *OUT)
+
+// The routed calls write any set of them; the span one run, from one of them to
+// another, or nothing
 static uint64_t random_mask(enum call call)
 {
-	if (call != SPAN) {
-		return rnd(1u << CH);
+	unsigned from = rnd(OUTS), n = rnd(OUTS - from + 1);
+	if (call == SPAN) {
+		return n ? ~0ull >> (63u - (OUT[from + n - 1] - OUT[from])) << OUT[from] : 0;
 	}
-	unsigned off = rnd(CH), n = rnd(CH - off + 1);
-	return ((1u << n) - 1u) << off;
+	uint64_t mask = 0;
+	for (unsigned set = rnd(1u << OUTS), i = 0; i < OUTS; ++i) {
+		mask |= (uint64_t)(set >> i & 1u) << OUT[i];
+	}
+	return mask;
 }
 
 // What the random writes must have met, for the run to mean anything
