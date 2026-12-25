@@ -92,7 +92,8 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Imilan-linux/src milan-linux/tests/test
 # the loops' profile and its settings line, with diagnostics on and off
 make -C milan-linux O="$CI_OUTPUT_DIR/loop-prof" check-loop-prof
 make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
-# the received samples' decode: its values, its bounds, and vectorized on arm64
+# the received samples' decode: its values, its bounds, and vectorized on arm64. The CI image has no arm64
+# emulator: where one is installed, AARCH64_RUN names it and REQUIRE_ARM64_RUN=1 makes the arm64 run a must
 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64
 # milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
 # which must be present; no milan-fpga tree and no network namespace needed
