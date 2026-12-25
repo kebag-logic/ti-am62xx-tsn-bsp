@@ -32,6 +32,21 @@ flowchart LR
 
 Do not copy these answers from the Ethernet Cap. Its address, reset pin and swapped pairs belong to that board.
 
+### A cap that replaces the Ethernet Cap
+
+Both caps then plug into the same PocketBeagle 2, so a board can start with the other cap's tree.
+
+| On the header | Today's cap, and what its tree does | Ask of the new cap |
+|---|---|---|
+| P1.08 | PHY reset: the board drives it | does the cap drive it too? Then two outputs meet |
+| P1.06 | the PHY's interrupt output: the board reads it | is it wired, and as an output of the cap? |
+| P2.01, P2.03 | MDC and MDIO | are they the same pins? |
+| the RGMII pins | port 2 | are they the same pins, at 3.3 V? |
+
+If the new PHY answers at address 0 under today's tree, the board can name the wrong setting.
+
+At another address it opens eth0 without a link, and no line says why.
+
 ## The PHY node
 
 Fill in the two values marked *your board*. The other lines are the same for every board.
