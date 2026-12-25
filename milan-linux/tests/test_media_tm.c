@@ -313,19 +313,23 @@ static void faults(void)
 	bool runs = mtm_faults(t, 0, 1u << MTM_LATE) && mtm_faults(t, 1, 1u << MTM_LATE) && !mtm_faults(t, 0, 1u << MTM_LATE) &&
 		    mtm_faults(t, 0, 1u << MTM_EARLY) && !mtm_faults(t, 0, 1u << MTM_EARLY) &&
 		    mtm_faults(t, 0, 1u << MTM_MISSING | 1u << MTM_EARLY) && mtm_faults(t, 0, 1u << MTM_LATE);
+	// a good PDU of input 1 ends its run, not input 0's
+	runs = runs && !mtm_faults(t, 1, 1u << MTM_LATE) && !mtm_faults(t, 1, 0) && !mtm_faults(t, 0, 1u << MTM_LATE) &&
+	       mtm_faults(t, 1, 1u << MTM_LATE);
 	CHECK(runs, "each input has runs of its own, a late one and an early one apart");
+	CHECK(mtm_faults(t, 0, 1u << MTM_MISSING) && mtm_faults(t, 0, 1u << MTM_MISSING), "a gap right after a gap has its record");
 
 	// two records a pass
 	start();
-	for (unsigned pass = 0; pass < 2u; ++pass) {
+	for (unsigned pass = 1; pass <= 2u; ++pass) {
 		mtm_pass(t);
 		for (unsigned k = 0; k < 3u; ++k) {
 			mtm_fault(t, &(struct mtm_fault){.gptp_ns = 1 + k, .kinds = 1u << MTM_SKIPPED});
 		}
+		roll();
+		CHECK(got.talker.delivered == 2u * pass && got.talker.not_delivered == pass, "two records a pass at most: %llu of %u",
+		      (unsigned long long)got.talker.delivered, 3u * pass);
 	}
-	roll();
-	CHECK(got.talker.delivered == 4u && got.talker.not_delivered == 2u, "two records a pass at most: %llu of 6 in 2 passes",
-	      (unsigned long long)got.talker.delivered);
 }
 
 // ---- the media clock --------------------------------------------------------------------------------------------------

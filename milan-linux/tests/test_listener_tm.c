@@ -590,6 +590,22 @@ static void records(void)
 	CHECK(newest()->seq == p.seq &&
 	      (newest()->have & (MTM_HAVE_PDU | MTM_HAVE_STAMP | MTM_HAVE_SLACK | MTM_TIME_SURE)) == MTM_HAVE_PDU,
 	      "and one without tv has no time at all");
+
+	// a run of late ones, and a new binding in it
+	setup(1, 0);
+	ordinary(20);
+	write_takes = 0;
+	for (unsigned k = 0; k < 4u; ++k) {
+		if (k == 2u) {
+			bind_input(0, SID);
+		}
+		p = next(10 * US);
+		one_pass(&p, 10 * US);
+		look();
+		CHECK(got.listener.by_kind[MTM_LATE] == k + 1u && got.listener.delivered == 1u + k / 2u,
+		      "late PDU %u, %s binding: %llu records", k + 1u, k < 2u ? "one" : "a new", (unsigned long long)got.listener.delivered);
+	}
+	write_takes = FRAMES;
 }
 
 // ---- 6. the PDUs of a pass -------------------------------------------------------------------------------------------
