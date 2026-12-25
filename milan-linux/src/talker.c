@@ -140,13 +140,14 @@ static void mac_bytes(uint8_t out[6], uint64_t mac)
 	}
 }
 
-// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block.
+// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block; nothing while held.
 static void streams_of(const struct talker *tk, const struct milan_dp *dp, struct stream *s, unsigned n)
 {
+	bool held = atomic_load_explicit(&tk->held, memory_order_relaxed);
 	for (unsigned i = 0; i < n; ++i) {
 		memset(&s[i], 0, sizeof s[i]);
 		s[i].pto_ns = tk->cfg.pto_ns;
-		if (i >= dp->n_sources || i >= MILAN_DP_MAX_SOURCES) {
+		if (held || i >= dp->n_sources || i >= MILAN_DP_MAX_SOURCES) {
 			continue;
 		}
 		const struct milan_dp_source *src = &dp->sources[i];
@@ -1145,9 +1146,13 @@ static void *talker_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_tx_open(c->ifname, (unsigned)c->xsk_queue, &step);
-		if (xs == NULL && c->say != NULL) {
-			c->say(LOG_WARNING, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket sends",
-			       c->ifname, c->xsk_queue, step, strerror(errno));
+		if (xs == NULL) {
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket sends, "
+				       "every frame through the qdisc (media_fault_talker_xsk)", c->ifname, c->xsk_queue,
+				       step, strerror(errno));
+			}
+			atomic_store(&tk->xsk_failed, true);
 		}
 		uint8_t transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 				  : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;
@@ -1202,6 +1207,11 @@ void *talker_main_stats(void *arg)
 int64_t talker_pace_ns(uint64_t link_bps)
 {
 	return link_bps != 0u ? (int64_t)(MAX_FRAME_OCTETS * 8u * 1000000000ull / link_bps) : 0;
+}
+
+void talker_hold(struct talker *tk, bool held)
+{
+	atomic_store_explicit(&tk->held, held, memory_order_relaxed);
 }
 
 void talker_set_pace(struct talker *tk, int64_t pace_ns)

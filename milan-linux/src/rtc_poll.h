@@ -50,6 +50,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define RTC_POLL_MAX_Q 16
 
@@ -67,14 +68,15 @@ struct rtc_poll_cfg {
 	// which the combined-napi map has serve TX channel xsk_tx too (combined_napi_flows -1,-1,-1,3 for queue 3),
 	// the listener's through RX flow xsk_rx's. Both NAPIs get defer_hard_irqs 2 and RTC_POLL_SOCKET_HOLDOFF_NS,
 	// their threads go to hk_cpu (the fallback, counted), the talker's read back against the listener's priority
-	// (rtc_poll_fallback_prio; avb-irq.sh napi places it), and rcuc, ktimers and irq_work of both loop CPUs one above the
-	// loops. The map and the flag go in before the sockets bind (rtc_poll_socket_prepare); start reads them back,
+	// (rtc_poll_fallback_prio; avb-irq.sh napi places it, `helper` again, the talker held meanwhile:
+	// rtc_poll_fallback_step), and rcuc, ktimers and irq_work of both loop CPUs one above the loops. The map and the flag go in before the sockets bind (rtc_poll_socket_prepare); start reads them back,
 	// checks the sockets' NAPI ids against their RX queues', and that no other thread of the process may run on a
 	// loop CPU; any check failing undoes everything, the map and the flag too (the caller then starts again
 	// without the loops). `cpu` is unused.
 	bool sockets;
 	int tx_cpu, rx_cpu;     // the talker's and the listener's loop CPUs
 	int loop_prio;          // the loops' highest SCHED_FIFO priority
+	const char *helper;     // the board's helper that places the talker's fallback again (AVB_LOOPS_HELPER), or NULL
 	struct loop *loops[2];  // the talker's and the listener's, published (loop.h)
 };
 
@@ -125,9 +127,32 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 // its policy and priority and the listener socket's NAPI thread's. The listener's priority when that one is
 // real-time (avb-irq.sh napi gives RX flow AVB_NAPI_RX_FLOW AVB_NAPI_PRIO, 68); otherwise loop_prio - 2, where
 // avb.env puts AVB_NAPI_PRIO under the listener loop (at least 1). 0 when the thread already is real-time there
-// or above. Read back only, a warning when not 0: avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of
-// every NAPI thread's place.
+// or above. avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of every NAPI thread's place.
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio);
+// The talker socket's NAPI thread pid (0: NAPI not threaded) placed: there, and real-time at
+// rtc_poll_fallback_prio's priority or above. Not threaded, the queue falls back to CPU 0's ksoftirqd.
+bool rtc_poll_fallback_placed(pid_t pid, int policy, int prio, int listener_policy, int listener_prio, int loop_prio);
+
+// Socket mode: the talker's fallback, read back at the start and every second after. Not placed, the talker's
+// streams are held (rtc_poll_fallback_held, talker_hold): SCHED_OTHER on CPU 0, any time-shared task there holds
+// class A's queue for a scheduler slice, 2.1 ms on the board. The board's helper places it again, once
+// (AVB_LOOPS_HELPER place-napi PID: avb-irq.sh napi, the code that placed it), and the streams run again once a
+// read back finds it placed. A helper that fails, cannot start, or has not ended within RTC_POLL_PLACE_S read
+// backs is one error, and the streams stay held until the thread is placed (avb-management.sh setup).
+#define RTC_POLL_PLACE_S 10u
+struct rtc_poll_fallback {
+	bool held;              // the talker's streams are held
+	bool placing;           // the helper runs
+	bool tried;             // the helper ran since the thread was last found placed
+	bool said;              // the error said
+	unsigned waited;        // read backs since the helper started
+};
+enum { RTC_POLL_FB_PLACE = 1u, RTC_POLL_FB_ERROR = 2u, RTC_POLL_FB_RUN = 4u };
+// One read back, placed or not, and whether the helper ended since the last one (or could not start): what to do,
+// one of RTC_POLL_FB_* or 0. PLACE: start the helper; ERROR: say the error; RUN: say the streams run again
+unsigned rtc_poll_fallback_step(struct rtc_poll_fallback *f, bool placed, bool ended);
+// The talker's streams are held (above); for rtc_poll_tick's thread
+bool rtc_poll_fallback_held(void);
 
 // What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
 // priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and

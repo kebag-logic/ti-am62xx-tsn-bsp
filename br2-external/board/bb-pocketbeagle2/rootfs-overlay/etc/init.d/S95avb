@@ -85,6 +85,20 @@ loops_refused() { # PID
 	! /usr/sbin/avb-shaper.sh admitted || /usr/sbin/avb-irq.sh napi
 }
 
+# milan-mediad runs its loops and found class A's fallback NAPI thread not where
+# avb-irq.sh napi put it (a NAPI made again by the driver, threaded NAPI turned
+# off and on): its talker is held until the thread is placed. napi places it
+# again, under the admission lock, while the milan-mediad that asked (its pid)
+# runs with its loops. milan-mediad reads the thread back after it, and names
+# this exit status in its error if the thread is still not placed.
+place_napi() { # PID
+	[ -n "${AVB_LOOPS:-}" ] && have_if || return 1
+	[ "$(cat "/proc/${1:-none}/comm" 2>/dev/null)" = milan-mediad ] || return 0
+	[ ! -e "$REFUSED" ] || return 0
+	logger -t S95avb -p daemon.warning "milan-mediad found class A's fallback NAPI thread not placed: placing it again" 2>/dev/null
+	/usr/sbin/avb-shaper.sh admitted && /usr/sbin/avb-irq.sh napi
+}
+
 prepare_queues() {
 	if [ "$AVB_PRIO" != yes ] && [ -e /proc/device-tree/bus@f0000/ethernet@8000000/ti,tx-dma-strict-priority ]; then
 		echo "S95avb: the strict ethcap port requires AVB_PRIO=yes" >&2
@@ -387,7 +401,7 @@ open_current() {
 # re-admission request waits for an ifup or start in flight. The lock is
 # held by flock itself (-o), never by the daemons start leaves running.
 case "$1" in
-prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|loops-refused|start|stop|restart)
+prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|loops-refused|place-napi|start|stop|restart)
 	if [ -z "${AVB_ADMIT_LOCKED:-}" ]; then
 		export AVB_ADMIT_LOCKED=1
 		exec /usr/bin/flock -o "$ADMIT_LOCK" sh "$0" "$@"
@@ -420,6 +434,7 @@ link-refused)
 	logger -t S95avb -p daemon.err "link policy violated (avb-link.sh): port taken down, stack kept" 2>/dev/null
 	port_failed ;;
 loops-refused) loops_refused "${2:-}" ;;
+place-napi) place_napi "${2:-}" ;;
 admit-early)
 	[ "$(cat "$BOOT_STATE" 2>/dev/null)" = prepared ] &&
 		[ "$(cat "${AVB_RUN_DIR:-/run/avb}/relay" 2>/dev/null)" = placed ] &&
@@ -435,7 +450,7 @@ restart) rm -f "$BOOT_STATE"; stop; start normal ;;
 status)  status ;;
 nostack) nostack "${2:-}" ;;
 *)
-	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID}"
+	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID|place-napi PID}"
 	exit 1
 	;;
 esac

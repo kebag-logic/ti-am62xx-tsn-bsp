@@ -1209,6 +1209,11 @@ static void *listener_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_rx_open(c->ifname, (unsigned)c->xsk_queue, &step);
+		if (xs == NULL) {
+			ls->xsk_step = step;
+			ls->xsk_err = errno;
+			atomic_store_explicit(&ls->xsk_failed, true, memory_order_release);
+		}
 		for (unsigned i = 0; i < c->n_streams; ++i) {
 			st.in[i].rep.transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 					       : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;

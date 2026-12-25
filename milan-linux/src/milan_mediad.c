@@ -945,7 +945,8 @@ static bool loops_start(struct loop *lp, bool crf)
 	}
 	struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = -1, .hk_cpu = 0, .xsk_tx = opt.xsk_tx,
 				      .xsk_rx = opt.xsk_rx, .log = say, .sockets = true, .tx_cpu = opt.cpu,
-				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]}};
+				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]},
+				      .helper = getenv("AVB_LOOPS_HELPER")};
 	if (rtc_poll_start(&rc_cfg) != 0) {
 		return loops_refused(MEDIA_WHY_SOCKET_CHECKS, "the socket mode's checks (above)");
 	}
@@ -1536,6 +1537,11 @@ static int run(int argc, char **argv)
 			then = START_WITHOUT_LOOPS;
 		}
 	}
+	// socket mode's first read back of the talker's fallback NAPI thread may hold it already (rtc_poll.h)
+	if (need_src) {
+		talker_hold(&tk, rtc_poll_fallback_held());
+	}
+	bool listener_xsk_said = false;
 	if (then == STAY_STOPPED) {
 		media_mode_line(line, sizeof line, mode, why, &level);
 		say(level, "%s", line);
@@ -1551,6 +1557,20 @@ static int run(int argc, char **argv)
 		if ((opt.rtc_cpu >= 0 || loops) && !rtc_poll_tick()) {
 			then = START_AGAIN;
 		}
+		// what keeps the streams from running as configured (media.h MEDIA_FAULT_*)
+		bool napi_held = rtc_poll_fallback_held();
+		if (need_src) {
+			talker_hold(&tk, napi_held);
+		}
+		bool listener_xsk = opt.listener && atomic_load_explicit(&ls.xsk_failed, memory_order_acquire);
+		if (listener_xsk && !listener_xsk_said) {
+			listener_xsk_said = true;
+			say(LOG_ERR, "listener: AF_XDP on %s queue %d failed at %s: %s; the packet socket receives alone "
+			    "(media_fault_listener_xsk)", opt.ifname, opt.xsk_rx, ls.xsk_step, strerror(ls.xsk_err));
+		}
+		m.faults = (uint8_t)((napi_held ? MEDIA_FAULT_NAPI : 0u) |
+				     (need_src && atomic_load(&tk.xsk_failed) ? MEDIA_FAULT_TALKER_XSK : 0u) |
+				     (listener_xsk ? MEDIA_FAULT_LISTENER_XSK : 0u));
 		bool second = tick % 10u == 9u;
 		if (second || gptp_time_step_due(&clk)) {
 			uint32_t jumps = gptp_time_jumps(&clk);

@@ -112,7 +112,8 @@
 #   (combined-napi) and takes the queue when the loop is away. napi is its
 #   one owner; milan-mediad reads it back and never sets it. When milan-mediad
 #   cannot start its loops, S95avb loops-refused runs napi again for its
-#   threads: the places without AVB_LOOPS.
+#   threads: the places without AVB_LOOPS. When it finds class A's thread not
+#   placed, S95avb place-napi runs napi again, its talker held meanwhile.
 #   DMA IRQs use IRQF_NO_THREAD: no IRQ thread priority exists. INTA may
 #   refuse affinity; NAPI affinity is independently set and read back.
 #   Run after avb-shaper.sh. Each thread is known by its queue from the

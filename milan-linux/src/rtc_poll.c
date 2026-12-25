@@ -20,6 +20,8 @@
 #include <linux/sockios.h>
 #include <net/if.h>
 #include <sched.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +31,7 @@
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
@@ -177,6 +180,10 @@ static struct {
 	int hk_prio;            // rcuc, ktimers, irq_work there go to this SCHED_FIFO priority
 	bool sockets;           // socket mode (rtc_poll.h)
 	bool renumbered;        // a socket's queue has another NAPI than the one it polls
+	struct rtc_poll_fallback fb;    // the talker's fallback (rtc_poll.h)
+	pid_t fb_helper;        // the helper placing it, while it runs
+	int fb_status;          // the helper's wait status once it ended; -1: it could not start
+	int fb_err;             // why it could not start
 	struct {
 		uint32_t napi;          // the NAPI id the loop's socket polls
 		pid_t napi_pid;         // its thread, the fallback (0: not threaded)
@@ -626,32 +633,178 @@ int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listen
 	return want;
 }
 
+bool rtc_poll_fallback_placed(pid_t pid, int policy, int prio, int listener_policy, int listener_prio, int loop_prio)
+{
+	return pid > 0 && rtc_poll_fallback_prio(policy, prio, listener_policy, listener_prio, loop_prio) == 0;
+}
+
+unsigned rtc_poll_fallback_step(struct rtc_poll_fallback *f, bool placed, bool ended)
+{
+	if (ended) {
+		f->placing = false;
+	}
+	if (placed) {
+		unsigned act = f->held ? RTC_POLL_FB_RUN : 0u;
+		*f = (struct rtc_poll_fallback){.placing = f->placing};
+		return act;
+	}
+	f->held = true;
+	if (f->placing) {
+		f->waited++;
+		if (f->waited < RTC_POLL_PLACE_S || f->said) {
+			return 0;
+		}
+	} else if (!f->tried) {
+		f->tried = f->placing = true;
+		f->waited = 0;
+		return RTC_POLL_FB_PLACE;
+	} else if (f->said) {
+		return 0;
+	}
+	f->said = true;
+	return RTC_POLL_FB_ERROR;
+}
+
+bool rtc_poll_fallback_held(void)
+{
+	return S.on && S.sockets && S.fb.held;
+}
+
+// the board's helper (cfg.helper) placing the NAPI threads again, in a process and session of its own. posix_spawn:
+// no copy of this process's page tables, whose pages the loops write while it runs. -errno if it cannot start
+static int place_start(void)
+{
+	if (S.cfg.helper == NULL || S.cfg.helper[0] == '\0') {
+		return -ENOENT;
+	}
+	char self[12];
+	snprintf(self, sizeof self, "%d", (int)getpid());
+	char *const argv[] = {(char *)S.cfg.helper, "place-napi", self, NULL};
+	posix_spawnattr_t at;
+	sigset_t none;
+	sigemptyset(&none);
+	int rc = posix_spawnattr_init(&at);
+	if (rc != 0) {
+		return -rc;
+	}
+	rc = posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK);
+	if (rc == 0) {
+		rc = posix_spawnattr_setsigmask(&at, &none);
+	}
+	if (rc == 0) {
+		rc = posix_spawn(&S.fb_helper, S.cfg.helper, NULL, &at, argv, environ);
+	}
+	posix_spawnattr_destroy(&at);
+	if (rc != 0) {
+		S.fb_helper = 0;
+	}
+	return -rc;
+}
+
+// whether the helper has ended since the last call, its wait status in fb_status
+static bool place_ended(void)
+{
+	int st;
+	if (S.fb_helper <= 0) {
+		return false;
+	}
+	pid_t w = waitpid(S.fb_helper, &st, WNOHANG);
+	if (w == 0 || (w < 0 && errno == EINTR)) {
+		return false;
+	}
+	S.fb_status = w == S.fb_helper ? st : -1;
+	S.fb_err = w == S.fb_helper ? 0 : errno;
+	S.fb_helper = 0;
+	return true;
+}
+
+// the helper's end, for the error line
+static void place_why(char *buf, size_t len)
+{
+	const char *h = S.cfg.helper;
+	if (S.fb.placing) {
+		snprintf(buf, len, "%s place-napi has not ended in %u s", h, RTC_POLL_PLACE_S);
+	} else if (S.fb_status == -1) {
+		snprintf(buf, len, "%s place-napi could not start: %s", h, strerror(S.fb_err));
+	} else if (WIFEXITED(S.fb_status)) {
+		snprintf(buf, len, "%s place-napi exited with status %d", h, WEXITSTATUS(S.fb_status));
+	} else {
+		snprintf(buf, len, "%s place-napi ended by signal %d", h, WTERMSIG(S.fb_status));
+	}
+}
+
+static uint64_t status_count(pid_t pid, const char *key);
+
 // socket mode: the talker's NAPI thread, which takes the queue when the hold-off expires, read back against the
 // listener's: SCHED_OTHER on hk_cpu it took 1-18 ms, at the listener's priority (FIFO) it takes it at once.
 // avb-irq.sh napi places it (AVB_LOOPS: the talker's RX flow at class A's priority), at the port's admission and
-// at every placement after; this process never changes it, so the two never undo each other
-static void fallback_check(const char *name)
+// at every placement after. This process never sets it, so the two never undo each other: one not placed, it has
+// the board's helper run that placement again and holds the talker's streams until it is placed (rtc_poll.h). At
+// the start (its place said) and every second (said when it changes)
+static void fallback_check(bool start)
 {
-	pid_t pid = S.sl[0].napi_pid, lpid = S.sl[1].napi_pid;
-	struct sched_param sp, lsp = {.sched_priority = 0};
-	int pol = pid > 0 ? sched_getscheduler(pid) : -1;
-	if (pid <= 0 || pid == lpid || pol < 0 || sched_getparam(pid, &sp) != 0) {
-		return;
+	// a NAPI threaded again has another thread
+	for (unsigned i = 0; i < 2u; ++i) {
+		struct napi_info inf;
+		if (!start && napi_get(S.sl[i].napi, &inf) == 0 && (pid_t)inf.pid != S.sl[i].napi_pid) {
+			S.sl[i].napi_pid = (pid_t)inf.pid;
+			S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
+		}
 	}
-	int lpol = lpid > 0 ? sched_getscheduler(lpid) : -1;
+	pid_t pid = S.sl[0].napi_pid, lpid = S.sl[1].napi_pid;
+	struct sched_param sp = {.sched_priority = 0}, lsp = {.sched_priority = 0};
+	int pol = pid > 0 ? sched_getscheduler(pid) : -1;
+	if (pol < 0 || sched_getparam(pid, &sp) != 0) {
+		pol = SCHED_OTHER;
+		sp.sched_priority = 0;
+	}
+	int lpol = lpid > 0 && lpid != pid ? sched_getscheduler(lpid) : -1;
 	if (lpol < 0 || sched_getparam(lpid, &lsp) != 0) {
 		lpol = SCHED_OTHER;
 		lsp.sched_priority = 0;
 	}
-	char comm[20];
-	if (comm_of(pid, comm, sizeof comm) != 0) {
+	char comm[40] = "not threaded: CPU 0's ksoftirqd";
+	if (pid > 0 && comm_of(pid, comm, sizeof comm) != 0) {
+		snprintf(comm, sizeof comm, "gone");
+	}
+	bool placed = rtc_poll_fallback_placed(pid, pol, sp.sched_priority, lpol, lsp.sched_priority, S.cfg.loop_prio);
+	unsigned act = rtc_poll_fallback_step(&S.fb, placed, place_ended());
+	if (act == RTC_POLL_FB_PLACE) {
+		int rc = place_start();
+		if (rc != 0) {
+			S.fb_status = -1;
+			S.fb_err = -rc;
+			act = rtc_poll_fallback_step(&S.fb, false, true);
+		}
+	}
+	if (act == 0u && !start) {
 		return;
 	}
-	int want = rtc_poll_fallback_prio(pol, sp.sched_priority, lpol, lsp.sched_priority, S.cfg.loop_prio);
-	say(want == 0 ? LOG_INFO : LOG_WARNING,
-	    "%s NAPI thread %d (%s): policy %d priority %d (the listener's thread %d: policy %d priority %d)%s", name,
-	    (int)pid, comm, pol, sp.sched_priority, (int)lpid, lpol, lsp.sched_priority,
-	    want == 0 ? "" : ": below it, the fallback waits its turn on CPU 0 (avb-irq.sh napi places it with AVB_LOOPS)");
+	const char *helper = S.cfg.helper != NULL && S.cfg.helper[0] != '\0' ? S.cfg.helper : NULL;
+	char head[192], why[96];
+	snprintf(head, sizeof head, "%s NAPI thread %d (%s): policy %d priority %d (the listener's thread %d: policy %d "
+		 "priority %d)", S.cfg.loops[0]->name, (int)pid, comm, pol, sp.sched_priority, (int)lpid, lpol,
+		 lsp.sched_priority);
+	switch (act) {
+	case RTC_POLL_FB_PLACE:
+		say(LOG_WARNING, "%s: not placed, class A's queue would wait for CPU 0; the talker's streams are held while "
+		    "%s place-napi places it", head, helper);
+		break;
+	case RTC_POLL_FB_ERROR:
+		if (helper == NULL) {
+			snprintf(why, sizeof why, "no helper places it (AVB_LOOPS_HELPER)");
+		} else {
+			place_why(why, sizeof why);
+		}
+		say(LOG_ERR, "%s: not placed, and %s: the talker's streams stop until it is placed (avb-management.sh "
+		    "setup; media_fault_napi)", head, why);
+		break;
+	case RTC_POLL_FB_RUN:
+		say(LOG_NOTICE, "%s: placed, the talker's streams run", head);
+		break;
+	default:
+		say(LOG_INFO, "%s", head);
+	}
 }
 
 // ---- the io_uring ----
@@ -1025,6 +1178,8 @@ void rtc_poll_stop(void)
 	}
 	S.on = false;
 	S.sockets = false;
+	S.fb = (struct rtc_poll_fallback){0};
+	(void)place_ended();
 }
 
 void rtc_poll_end(const uint64_t *late, unsigned n)
@@ -1260,7 +1415,7 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 		S.sl[i].napi_pid = (pid_t)inf.pid;
 		move_off((pid_t)inf.pid);
 	}
-	fallback_check(L[0]->name);
+	fallback_check(true);
 	rc = hk_raise();
 	if (rc != 0) {
 		return fail("the record of what to put back", rc);
@@ -1603,6 +1758,7 @@ static void tick_sockets(void)
 			S.sl[i].pr.said = true;
 		}
 	}
+	fallback_check(false);
 	struct rtc_poll_queues q;
 	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
 	if (!S.renumbered && list_queues(&q) == 0) {
@@ -1663,6 +1819,7 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	S.tick = S.rebuilds = S.wakeups = 0;
 	S.sockets = cfg->sockets;
 	S.renumbered = false;
+	S.fb = (struct rtc_poll_fallback){0};
 	S.hk_prio = cfg->sockets ? cfg->loop_prio + 1 : HK_PRIO;
 	CPU_ZERO(&S.away);
 	if (cfg->sockets) {

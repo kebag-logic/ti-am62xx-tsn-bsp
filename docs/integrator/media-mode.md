@@ -49,6 +49,9 @@ The same state is in the media block. `milan-dp` prints it, and the telemetry ex
 | `media_mode` | `loops`, `threads`, `unset` before the first report, or `unknown` from a newer `milan-mediad` |
 | `media_mode_why` | `none`, `one-role`, a reason from the table above, or `unset` while the mode is |
 | `media_pto_short` | `1` while the threads run with a presentation time offset under 2 ms |
+| `media_fault_napi` | `1` while the talker's streams are held: class A's fallback NAPI thread is not placed; see [Faults](#faults) |
+| `media_fault_talker_xsk` | `1` when the talker asked for AF_XDP (`-x`) and sends on its packet socket |
+| `media_fault_listener_xsk` | `1` when the listener asked for AF_XDP (`-x`) and receives on its packet socket |
 
 The block stays after `milan-mediad` stops. Its mode is the board's only while `media_writer_pid` is the running `milan-mediad`.
 
@@ -78,6 +81,51 @@ With threads and a PTO under 2 ms, remote listeners may count late PDUs (LATE_TI
 
 It warns because a refusal could only stop the audio or change a latency the controller set. Either would be worse than a late PDU that is counted and logged.
 
+## Faults
+
+A fault is a state in which the streams cannot run as configured. Each one is an error line in the log, a key in the media block, and an ERROR line in `S95avb status`.
+
+### Class A's fallback NAPI thread not placed
+
+With the loops, the talker's loop polls class A's queue itself. When the loop is away for 2 ms, the queue's NAPI thread takes it: that thread is the fallback. `avb-irq.sh napi` places it on CPU 0 at class A's priority.
+
+The driver makes a NAPI thread anew at SCHED_OTHER when it deletes and adds its NAPIs again, for example after `ethtool -L` or a change of threaded NAPI. On CPU 0 at SCHED_OTHER, any time-shared task holds class A's queue for one scheduler slice, 2.1 ms on the board.
+
+`milan-mediad` reads the thread back at the start and every second after. When it is not placed:
+
+1. The talker's streams are held at once: each running output stops, as one a controller takes away does.
+2. `milan-mediad` runs `S95avb place-napi PID`, which runs `avb-irq.sh napi` again under the admission lock. The log gets one warning line.
+3. Once the thread reads back as placed, the streams run again. The log gets one notice line, `placed, the talker's streams run`.
+4. When the helper fails, or has not ended in 10 s, the log gets one error line with the helper's exit status. The streams stay held until the thread is placed, `media_fault_napi` is `1`, and `S95avb status` prints:
+
+```text
+milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed (avb-management.sh setup places it; the log says why)
+```
+
+Class A never streams with its fallback at SCHED_OTHER, or with NAPI not threaded, where CPU 0's ksoftirqd is the fallback.
+
+To place the thread by hand, and see the streams run again:
+
+```sh
+ssh TARGET
+/usr/sbin/avb-management.sh setup
+grep "the talker's streams" /var/log/messages | tail -n 2
+```
+
+### AF_XDP asked for and not opened
+
+With `-x` (`AVB_XSK`), the talker and the listener open AF_XDP sockets on class A's queues. When one does not open, that side runs on its packet socket. A talker's frames then pass the qdisc, the shaper and the driver's queue limits, and wait behind whatever holds them.
+
+Each side logs one error line that names the queue, the step that failed and the key. For example:
+
+```text
+talker: AF_XDP on eth0 queue 3 failed at bind: Invalid argument; the packet socket sends, every frame through the qdisc (media_fault_talker_xsk)
+```
+
+`media_fault_talker_xsk` or `media_fault_listener_xsk` is `1`, `talker_transport` or `listener_transport` is `0`, and `S95avb status` prints an ERROR line. The packet socket keeps the audio running; restart the stack once the cause is fixed.
+
+An empty `AVB_XSK` asks for no AF_XDP: the packet sockets are then the configuration, and no fault.
+
 ## How to change it
 
 Back to the loops after a fallback: fix the reason the log names, then restart the stack.
@@ -98,7 +146,9 @@ The PTO: set `AVB_PTO_NS` in `/data/etc/avb/local.env`, or have the controller s
 - With threads, class A is sent and received as with `AVB_LOOPS=0`. `S95avb loops-refused` places the NAPI threads for them.
 - The mode, the reason and the PTO check run on `milan-mediad`'s main thread, at its existing report. No media thread does any of it.
 - The loops' threads, their CPUs and their priorities are unchanged.
-- The media block keeps its size and version: the three keys use bytes that were padding.
+- The media block keeps its size and version: the mode keys and the faults use bytes that were padding.
+- The fallback's read back, the helper and the faults run on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
+- The helper runs through `posix_spawn`, so `milan-mediad`'s pages are not copied while the loops write them.
 
 ## References
 
@@ -107,4 +157,5 @@ The PTO: set `AVB_PTO_NS` in `/data/etc/avb/local.env`, or have the controller s
 | [`media_mode.h`](../../milan-linux/src/media_mode.h): the names, reasons and log lines |
 | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c): the start-up checks and the start again without the loops |
 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh): the status line and the earlier refusal |
+| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the fallback's read back and the talker's hold |
 | [Traffic priority](../traffic-priority.md): the CPU layout of each mode |
