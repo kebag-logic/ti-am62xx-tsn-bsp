@@ -99,11 +99,15 @@ type namedCmd struct {
 
 // startStack starts Prometheus and Grafana; see startChildren.
 func startStack(p paths, s settings) ([]*child, error) {
-	cmd, err := prometheusCommand(p, s)
+	a, err := newWebAuth(p.data)
+	if err != nil {
+		return nil, fmt.Errorf("Prometheus's password: %w", err)
+	}
+	cmd, err := prometheusCommand(p, s, a)
 	if err != nil {
 		return nil, err
 	}
-	return startChildren([]namedCmd{{"prometheus", cmd}, {"grafana", grafanaCommand(p)}}, p.data, listenWait)
+	return startChildren([]namedCmd{{"prometheus", cmd}, {"grafana", grafanaCommand(p, a)}}, p.data, listenWait)
 }
 
 // startChildren starts each program, then waits until each listens, and

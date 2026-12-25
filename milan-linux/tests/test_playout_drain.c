@@ -164,22 +164,23 @@ static int scenario(unsigned phase_frames, int64_t start_ns, unsigned late)
 				  .pitch_min = 1000000,
 				  .pitch_max = 1000000};
 	struct gptp_time clk = {.phc_fd = -1};
-	// the board's playout: 0.5 ms queued and 1 ms in flight (8 IN
+	// the board's playout: 0.5 ms queued and 0.5 ms in flight (4 IN
 	// requests), one frame's guard
 	struct playout p = {.cfg = {.channels = 1,
 				    .queue_ns = 500000,
-				    .in_flight_ns = 1000000,
-				    .post_ns = 1500000,
+				    .in_flight_ns = 500000,
+				    .post_ns = 1000000,
 				    .guard_frames = 1,
 				    .clk = &clk,
 				    .snk = &sink},
 			    .ring_frames = 8192};
-	p.ring = calloc(p.ring_frames, sizeof(int32_t));
+	if (playout_alloc(&p) != 0)
+		abort();
 	current = &p;
 	playout_want(&p, 1);
 	playout_main(&p);
 	struct milan_media_playout rep = p.live.p;
-	free(p.ring);
+	playout_free(&p);
 	int bad = refused != 0 || wrong != 0 || written_pdus < 2000 || rep.placements != 1 || rep.jumps != 0;
 	printf("[%s] arrivals %u frames past the listener's wake, playout started %lld us past it%s: "
 	       "%ld PDUs written, %ld frames refused, %ld samples wrong at the sink, placements %llu jumps %llu\n",

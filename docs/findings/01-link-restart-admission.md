@@ -1,5 +1,7 @@
 # Finding 1: a software link restart left the port without link
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the kernel driver and the init script.
 
 ## Symptom

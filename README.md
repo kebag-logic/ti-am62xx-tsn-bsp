@@ -57,6 +57,9 @@ license and keeps its own terms:
   and TI Processor SDK documentation, copyright their owners
 * `res/k3-am625x-myd-6254.dts` ;  decompiled from MYIR's MYD-YM62X vendor
   device tree
+* `host/telemetry/launcher/vendor/golang.org/x/crypto/` ;  Go's x/crypto
+  bcrypt and blowfish packages, copyright The Go Authors, BSD-3-Clause
+  (`LICENSE`), with Google's patent grant (`PATENTS`)
 
 The `linux` submodule, and the U-Boot, TF-A, OP-TEE, TI firmware and Buildroot trees that `fetch.sh` clones, keep their own licenses.
 

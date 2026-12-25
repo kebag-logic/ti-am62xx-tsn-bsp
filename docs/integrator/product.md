@@ -57,7 +57,7 @@ Each entity also has a **media clock**, its 48 kHz sample timeline. The bridge's
 
 Each stream packet carries a presentation time: by default 2 ms after its samples' own time. Listeners play it then, so all listeners of one stream play together.
 
-The bridge's USB recording is 1.5 ms later than that presentation time, a fixed delay on top. [Live numbers](../manager/live-numbers.md) shows how to read it on the board.
+The bridge's USB recording is 1 ms later than that presentation time, a fixed delay on top. [Live numbers](../manager/live-numbers.md) shows how to read it on the board.
 
 ## Control and media
 

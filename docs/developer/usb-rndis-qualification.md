@@ -16,6 +16,7 @@ The setting changes the USB network function only. usb0 keeps its name, its addr
 | Function class (IAD) | CDC NCM | Miscellaneous, RNDIS over Ethernet (`EF/04/01`) |
 | Interface string | `TDM8_NCM_NAME` | the kernel's RNDIS strings |
 | usb0 cap, each way | 50 Mbit/s, `bulk_mbps` (NCM patch `0004`) | 50 Mbit/s, `bulk_mbps` (patch `0005`) |
+| usb0's submit thread | `submit_cpu` 1: `u_ether/1` at SCHED_FIFO 1 on CPU 1 (patches `0008`, `0009`) | the same (patch `0010`) |
 | Priority | ATDECC band first ([`usb-net-priority.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/usb-net-priority.sh)), usb0 with `tso_max_segs 1` | the same |
 | Ethernet control bridge | [`control-relay.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/control-relay.sh) on usb0: never gPTP, SRP, AVTP or MAAP | the same |
 

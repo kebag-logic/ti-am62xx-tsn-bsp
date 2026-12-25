@@ -4,7 +4,7 @@
 
 The board's USB network link, usb0, is NCM by default. Windows takes NCM with Microsoft's in-box UsbNcm driver, Linux and macOS with their own.
 
-RNDIS is the fallback for a Windows 10 or 11 host whose NCM adapter does not work. The owner selects it on the board; the host installs nothing.
+RNDIS is the fallback for a Windows 10 or 11 host whose NCM adapter does not work. You select it on the board; the host installs nothing.
 
 ## When to use it
 
@@ -112,7 +112,7 @@ An image from before RNDIS never reads `usb-net.env`, so a fallback to it keeps 
 
 Never select `ecm` on this board: ECM has no cap, no priority bands and no Microsoft OS descriptors. `net_set` takes only `rndis` and `ncm`.
 
-`TDM8_NCM_BULK_MBPS` in `local.env`, 1 to 50, sets the cap for either function ([Settings files](../medium/settings.md)).
+`TDM8_NCM_BULK_MBPS` in `local.env`, 1 to 50, sets the cap for either function ([Settings files](../medium/settings.md)). `TDM8_NCM_SUBMIT_CPU` sets the CPU of usb0's submit thread for either function too.
 
 ## Confirm audio
 

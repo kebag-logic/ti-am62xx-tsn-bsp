@@ -62,7 +62,7 @@ stat_line() {
 }
 
 # a process: <pid> <comm> <ppid> <session> <cgroup> <cpus> [<tid>:<policy> ...]
-# (no threads given: one, SCHED_OTHER)
+# (no threads given: one, SCHED_OTHER); run as uid $MKP_UID, root by default
 mkp() {
 	p=$1 c=$2 pp=$3 sid=$4 g=$5 cpus=$6
 	shift 6
@@ -70,7 +70,8 @@ mkp() {
 	mkdir -p "$d/task"
 	echo "$c" > "$d/comm"
 	echo "0::$g" > "$d/cgroup"
-	printf 'Name:\t%s\nPPid:\t%s\nCpus_allowed_list:\t%s\n' "$c" "$pp" "$cpus" > "$d/status"
+	printf 'Name:\t%s\nPPid:\t%s\nUid:\t%s\t%s\t%s\t%s\nCpus_allowed_list:\t%s\n' "$c" "$pp" \
+		"${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "$cpus" > "$d/status"
 	[ $# -gt 0 ] || set -- "$p:0"
 	stat_line "$p" "$c" "$pp" "$sid" 0 > "$d/stat"
 	for t; do
@@ -143,7 +144,21 @@ run() { # <env file> <args...>: its exit code, its output in $T/out
 	shift
 	AVB_ENV="$e" AVB_CGROUPFS="$T/cg" AVB_PROC="$T/proc" AVB_SSHD_PIDFILE="$T/sshd.pid" \
 		AVB_MOUNT="$T/mount" AVB_IONICE="$T/ionice" AVB_TASKSET="$T/taskset" AVB_SELF=302 \
-		sh "$CGS" "$@" > "$T/out" 2>&1
+		AVB_PASSWD="$T/passwd" sh "$CGS" "$@" > "$T/out" 2>&1
+}
+printf 'root:x:0:0::/root:/bin/sh\ntelemetry:x:990:990::/:/bin/false\n' > "$T/passwd"
+# DIAG on: the telemetry group at its limits, the exporter and its supervisor
+# in it, on CPU 0, as the telemetry user
+telemetry_board() {
+	board confined
+	mkdir -p "$T/cg/telemetry"
+	echo 0 > "$T/cg/telemetry/cpuset.cpus.effective"
+	echo 10 > "$T/cg/telemetry/cpu.weight"
+	echo 6291456 > "$T/cg/telemetry/memory.high"
+	echo 8388608 > "$T/cg/telemetry/memory.max"
+	echo 8 > "$T/cg/telemetry/pids.max"
+	MKP_UID=990 mkp 800 milan-telemetry 801 801 /telemetry 0
+	MKP_UID=990 mkp 801 telemetry-super 1 801 /telemetry 0
 }
 procs_of() { # <group dir>: its cgroup.procs, sorted, on one line
 	sort -n "$1/cgroup.procs" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'
@@ -428,6 +443,75 @@ else
 fi
 board confined 0
 if ! run "$T/avb.env" check; then ok "check: no cgroup2 fails"; else bad "check: no cgroup2 passed"; fi
+
+# --- check: the telemetry group (DIAG on) ---
+board confined
+if run "$T/avb.env" check && grep -q "info  no telemetry group (DIAG off): no exporter may run" "$T/out" &&
+	grep -q "0 telemetry tasks in theirs" "$T/out"; then
+	ok "check: DIAG off, no telemetry group and no exporter, passes and says so"
+else
+	bad "check: DIAG off: $(say)"
+fi
+telemetry_board
+if run "$T/avb.env" check && grep -q "ok    telemetry on CPU 0, cpu.weight 10" "$T/out" &&
+	grep -q "2 telemetry tasks in theirs" "$T/out"; then
+	ok "check: the exporter and its supervisor in telemetry, on CPU 0, as its user, pass"
+else
+	bad "check: a confined telemetry group failed: $(say)"
+fi
+telemetry_check() { # <why> <expected FAIL text>: the check fails and says it
+	if ! run "$T/avb.env" check && grep -qF "FAIL  $2" "$T/out"; then
+		ok "check: $1 fails"
+	else
+		bad "check: $1 passed or said otherwise: $(say)"
+	fi
+}
+telemetry_board
+mkp 210 milan-mediad 1 210 /telemetry 0 210:0 211:1 212:1 213:1
+telemetry_check "milan-mediad in the telemetry group" "210 milan-mediad in /telemetry: only the exporter and its supervisor belong there"
+telemetry_board
+MKP_UID=990 mkp 800 milan-telemetry 801 801 / 0
+telemetry_check "the exporter outside its group" "800 milan-telemetry in /, not the telemetry group"
+board confined
+MKP_UID=990 mkp 800 milan-telemetry 1 800 / 0
+telemetry_check "an exporter with DIAG off (no group)" "800 milan-telemetry in /, not the telemetry group"
+telemetry_board
+MKP_UID=990 mkp 800 milan-telemetry 801 801 /telemetry 0-3
+telemetry_check "the exporter allowed CPUs 0-3" "800 milan-telemetry may run on CPU 0-3, not 0"
+telemetry_board
+mkp 800 milan-telemetry 801 801 /telemetry 0
+telemetry_check "the exporter as root" "800 milan-telemetry runs as uid 0, not telemetry's"
+telemetry_board
+MKP_UID=990 mkp 801 telemetry-super 1 801 / 0-3
+telemetry_check "the supervisor outside its group" "801 telemetry-super in /, not the telemetry group"
+board confined
+MKP_UID=990 mkp 801 telemetry-super 1 801 / 0
+telemetry_check "a supervisor with DIAG off (no group)" "801 telemetry-super in /, not the telemetry group"
+telemetry_board
+mkp 802 logger 801 801 /telemetry 0
+telemetry_check "the supervisor's logger as root" "802 logger runs as uid 0, not telemetry's"
+telemetry_pass() { # <why> <tasks counted>: the check passes and counts them
+	if run "$T/avb.env" check && grep -q "$2 telemetry tasks in theirs" "$T/out"; then
+		ok "check: $1 passes"
+	else
+		bad "check: $1 failed or counted otherwise: $(say)"
+	fi
+}
+# between two runs: the supervisor alone, with its sleep or its logger
+for helper in sleep logger; do
+	telemetry_board
+	rm -rf "$T/proc/800"
+	MKP_UID=990 mkp 802 "$helper" 801 801 /telemetry 0
+	telemetry_pass "the supervisor waiting, with its $helper" 2
+done
+# a helper listed, then gone before its status was read
+telemetry_board
+MKP_UID=990 mkp 802 logger 801 801 /telemetry 0
+rm "$T/proc/802/status"
+telemetry_pass "a logger that exited during the check" 2
+telemetry_board
+echo 100 > "$T/cg/telemetry/cpu.weight"
+telemetry_check "a telemetry group at cpu.weight 100" "telemetry's CPU, cpu.weight, memory.high, memory.max, pids.max: '0 100 "
 
 # --- post-build: the serial console's getty ---
 TT=$T/target

@@ -10,6 +10,9 @@
 # usage: run-netns-softfab.sh <test_softfab_order>
 
 set -e
+# as make check runs it (Makefile); no daemon starts here, and the test reads no
+# diagnostics
+export AVB_DIAGNOSTICS=1
 
 if [ "$1" != --inside ]; then
 	T=$(realpath "${1:?usage: run-netns-softfab.sh <test_softfab_order>}")

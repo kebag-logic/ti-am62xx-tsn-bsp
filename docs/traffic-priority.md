@@ -1,12 +1,34 @@
 # Traffic priority: strict at every arbitration point
 
-The traffic order is the owner's (12-06), strict and highest first: class A audio and clock reference, gPTP, MRP, ATDECC and MAAP, interactive traffic, then bulk.
+**Level: Developer**
+
+The traffic order is strict, highest first: class A audio and clock reference, gPTP, MRP, ATDECC and MAAP, interactive traffic, then bulk.
 
 No arbitration point the board configures uses round robin. Transmit is strict priority, with an 802.1Qav credit-based shaper on class A only.
 
 The points the hardware fixes as round robin, or cannot tell apart, are listed under "Residuals", with the TRM's words.
 
 AAF and CRF share one class A transmit FIFO and one CBS shaper, the only shaper. The reservation combines their bandwidth. Class B is disabled.
+
+```mermaid
+flowchart LR
+    Audio[Class A: AAF and CRF] --> TX3[TX channel 3, CBS]
+    PTP[gPTP] --> TX2[TX channel 2]
+    MRP --> TX1[TX channel 1]
+    Ctrl[ATDECC and MAAP] --> Shared[TX channel 0, shared, three bands]
+    Inter[Interactive] --> Shared
+    Bulk --> Shared
+    TX3 --> Wire[eth0]
+    TX2 --> Wire
+    TX1 --> Wire
+    Shared --> Wire
+    Wire --> A2[RX flow 2: audio]
+    Wire --> T5[RX flow 5: gPTP]
+    Wire --> M6[RX flow 6: MRP]
+    Wire --> C4[RX flow 4: control]
+```
+
+*Transmit, highest first from the top, and the receive flows of the main kinds. The tables below give every queue.*
 
 ## Priority encodings
 
@@ -55,14 +77,18 @@ CPU service priorities:
 - The media application uses 70/69.
 - The USB device controller's interrupt threads use 68 and 67 (`AVB_USB_IRQ_PRIO`, `AVB_USB_IRQ_PRIO_S`), on CPU 1 under the playout (69).
   - They are outside the traffic classes above. The threaded half completes every USB request at one priority: the audio IN refill, the audio OUT, and NCM's best-effort transfers.
-  - The gadget's network transmit takes the controller's lock from CPU 0. Priority inheritance lends that holder the waiting thread's priority until it releases the lock.
-  - The threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
+  - usb0's bulk requests take the controller's lock when they are queued. `u_ether/1`, a kernel thread at SCHED_FIFO 1 on CPU 1, queues them for NCM and RNDIS (`TDM8_NCM_SUBMIT_CPU`).
+  - When an interrupt thread waits for that lock, priority inheritance lends the holder the waiter's priority until it releases the lock. On CPU 1 the holder then runs at once.
+  - SCHED_FIFO 1 is enough because nothing else on CPU 1 runs between 2 and 66.
+  - Real-time work there in that range holds every usb0 request back for as long as it runs, relayed ATDECC and ssh included. usb0 stalls; the audio does not.
+  - With `TDM8_NCM_SUBMIT_CPU=-1`, and for ECM, the requests are queued on CPU 0 instead, as in 4.0.4.
+  - There the threaded half is the waiter that takes the lock for each event, so the lend is normally 67.
   - That is above `flexptpd` (60, gPTP's daemon), MRP's threads and gPTP's NAPI threads (64, 66), and under class A (68).
-  - So best-effort work on CPU 0 can run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
+  - So best-effort work on CPU 0 can then run ahead of gPTP while it holds the lock: an exception to the order above, for the length of that hold.
   - At 62 and 61, as 4.0.3 ships them, a real-time task at 65 on CPU 1 held the threads off on the board.
   - In bursts of 0.3 ms and longer, IN packets then went out empty.
   - The lock is released around each completion callback and taken again to queue the next request.
-  - How long a CPU 0 holder keeps it is not measured, and no bound is claimed.
+  - How long a holder keeps it is not measured, and no bound is claimed.
   - NCM sends at most one transfer each way at a time, within 50 Mbit/s each way.
   - That limits the transfers per second, not the CPU time or the lock wait.
 - `avb-irq.sh usbprio` accepts a threaded half at most the primary, and a primary below the playout.
@@ -87,7 +113,7 @@ CPU service priorities:
 | CPU | Work | Idle |
 |---|---|---|
 | 0 | housekeeping, `flexptpd`, `milan-ctrld`, every NAPI thread, usb0's receive | waits (WFI) |
-| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt | polls |
+| 1 | the playout to the gadget, the USB capture, the USB controller's interrupt, `u_ether/1` | polls |
 | 2 | the listener loop, with the CRF input | polls |
 | 3 | the talker loop, with the CRF output | polls |
 
@@ -111,9 +137,10 @@ How `avb-irq.sh napi` (S95avb) places the NAPI threads:
 
 - It knows each thread by its queue, through `milan-napi`: netdev netlink gives the queue's NAPI ID, then that NAPI's thread pid.
 - It never uses a thread's name. A name carries the NAPI ID the thread had when made. Before the TX NAPI ID patch, every TX channel's thread was `napi/eth0-0`.
-- It checks the layout first: the queue counts, each role's queue, and the owner's order (`AVB_NAPI_RX_QUEUES`, `AVB_NAPI_TX_QUEUES` and the role variables).
+- It checks the layout first: the queue counts, each role's queue, and the order above (`AVB_NAPI_RX_QUEUES`, `AVB_NAPI_TX_QUEUES` and the role variables).
 - `avb.env` gives the strict layout: eight RX flows, four TX channels, and class A, gPTP, MRP and ATDECC on TX channels 3, 2, 1 and 0.
 - The order holds over RX and TX together, with the usb0 relay (`AVB_RELAY_PRIO`) between ATDECC and interactive.
+- The relay's requests then reach the controller through `u_ether/1` on CPU 1, at SCHED_FIFO 1.
 - When the layout fails or a thread cannot be named, it changes no thread.
 - Each thread is read back once placed.
 - When the kernel refuses a thread its place, or the thread reads back elsewhere, napi puts back every thread it changed and reads each one back.
@@ -210,11 +237,11 @@ A system that adds an `XDP_TX` program on `eth0`, or a redirect into it, therefo
 
 ## Residuals
 
-These points cannot be made strict with class A first, or are not shown. The owner rules on each.
+These points cannot be made strict with class A first, or are not shown. Each is accepted as it stands.
 
 | Point | What remains | TRM words or source | State |
 |---|---|---|---|
-| PKTDMA channel buffers to PSI-L | round robin between the TX channels | 11.1.1.4.1.6: "round robin arbitration between the different threads for the use of the Transmit PSI-L interface" | no register. This silicon residual is accepted by the owner. |
+| PKTDMA channel buffers to PSI-L | round robin between the TX channels | 11.1.1.4.1.6: "round robin arbitration between the different threads for the use of the Transmit PSI-L interface" | no register; a silicon residual, accepted |
 | Untagged gPTP, MRP and ATDECC toward the host | one host queue, arrival order, shared with every other untagged non-IP frame (ARP, LLDP, any EtherType) | 12.3.1.4.6.2 items 1-4: untagged non-IP frames take the port priority; the classifier outputs a flow, not a priority (12.3.1.4.6.1.12) | hardware limit; their RX flows and NAPI threads stay strict |
 | Tagged PCP 3 frames that are not AVTP | host queue 7, class A's, in arrival order | P0 `TX_PRI_MAP` `0x00007600` maps by priority, not by EtherType | their RX flow is not class A's: no rule steers them to flow 2 |
 | Tagged PCP 2 frames | host queue 6 with the untagged control frames; PCP 2 AVTP on ATDECC's flow | P0 `TX_PRI_MAP` `0x00007600`; no rule by PCP 2 | class B is disabled; port priority 7 with map `0x60007000` would avoid it |
@@ -292,7 +319,9 @@ RX flow 2 carries AAF and CRF through a bounded handoff. Control frames pass to 
 
 ## Verification
 
-Run `validation/pb2-tsn/check-prio.sh` on the board. It checks every knob above, the registers included, and judges FIFO and flow counters.
+`validation/pb2-tsn/check-prio.sh` runs on the board. Copy it there together with `check-q8-regs.awk` from the same folder, then run `sh check-prio.sh`.
+
+It checks every knob above, the registers included, and judges FIFO and flow counters.
 
 For the threads alone, `avb-management.sh check` (`avb-irq.sh napi-verify`: every eth0 NAPI and relay thread's policy, priority, nice, CPU and cgroup; `avb-cgroup.sh check`) and `avb-irq.sh check`.
 
@@ -323,6 +352,16 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
+
+## Impact of a change
+
+**What can break.** A wrong queue or priority puts a kind of traffic behind another: late audio packets, a lost gPTP lock, or control replies that stall under load.
+
+**What to retest.** On the build host, `sh validation/pb2-tsn/selftest.sh --skip-v13` and `python3 validation/pb2-tsn/test-prio-bpf.py`; for a kernel patch, the kernel suites of [Offline tests](developer/offline-tests.md).
+
+On a board, `check-prio.sh`, copied with its `check-q8-regs.awk` as in [Verification](#verification), checks every knob and judges the counters. Then [First sound](entry/first-sound.md) under load.
+
+**How to undo.** A setting in `local.env`: `env_undo`, then reboot ([Settings files](medium/settings.md)). A script or patch: revert and rebuild.
 
 ## Reading and debugging the filters
 
@@ -394,7 +433,7 @@ No peers means a clean disabled service.
 
 Numeric servers on an attached subnet require neither a default route nor DNS.
 
-For other servers, the owner must provision the route and resolver in the persistent network configuration.
+For other servers, provision the route and resolver in the persistent network configuration.
 
 No public server, gateway or resolver is assumed.
 

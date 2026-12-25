@@ -346,6 +346,10 @@ A displacement exceeding one frame causes fresh placement, counted as STREAM_INT
 
 PDUs lost on the way leave their frames silent and the stream on the clock.
 
+Each frame is played whole or silent. An input commits each frame it writes after its samples, and the playout thread copies only the outputs a committed write stored. A write held between two samples leaves its frame silent, never half played.
+
+The first write of a frame wins. A later PDU's frames already written on the same outputs, by its own input or another, are not written and count as late; its frames past them are written. A stream placed back within frames it wrote ahead, after a media clock restart for example, is silent on each output until it passes the last frame written there, at most a ring past what the playout has copied.
+
 One playout thread writes the ring to the gadget's playback PCM, and its servo steers the gadget's IN rate.
 
 The rest of this section describes that servo, which the single-stream listener used to run.
@@ -359,9 +363,9 @@ gadget's hands.
 
 The gadget holds it for a fixed time before the host sees it: the IN
 requests already filled (`-R`, `TDM8_REQ_NUMBER` × 125 us, normally
-1 ms with 8 requests, 750 us with 6) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
+500 us with 4 requests, 750 us with 6, 1 ms with 8) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
 normally 500 us). So a frame with presentation time *T* reaches the
-host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
+host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1 ms.
 
 ### The fixed USB latency (for integrators)
 
@@ -369,10 +373,10 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   IEEE 1722-2016 4.3.3 puts the media interface's conversion outside the
   listener's buffer; the USB leg is that conversion.
 * While the playout runs, a frame is due in the host's USB IN packet a
-  configured time after its presentation time: `-R` + `-Q`, 1500 us
+  configured time after its presentation time: `-R` + `-Q`, 1000 us
   with the defaults. `milan-dp` shows it as `playout_usb_latency_ns`.
 * It is a steady-state target at the USB, without the host's own
-  buffering. 8 IN requests add 500 us over the earlier four, 6 add 250 us.
+  buffering. 6 IN requests add 250 us over the four shipped, 8 add 500 us.
 * Each start, relock and media clock restart places the playout at the
   same target. The host model measured it constant within half a USB
   microframe (±62.5 us), the phase of the 125 us IN packets.
@@ -386,10 +390,10 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   silence of a stall that has ended when it is detected is about the
   stall plus the stream's presentation time offset.
 * The USB port is therefore not sample-aligned with other listeners of
-  the same stream: it is 1.5 ms later. A host that needs alignment
+  the same stream: it is 1 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
 * This is why the presentation time offset can go down to the protocol's
-  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1.5 ms of the gadget is
+  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1 ms of the gadget is
   no longer taken from it.
 * The talker side and the CRF input are unchanged.
 
@@ -559,6 +563,27 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 
 Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
+
+Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
+
+The scripts that stream at the board's rates check the host first: `run-netns-talker.sh`, `run-netns-4x4.sh`, `run-netns-roundtrip.sh` and `run-netns-jack.sh`.
+
+- Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
+- If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
+- The script then watches the host through its streams, a wake-up every 1 ms.
+- A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
+- A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
+- `make check` runs these four last, together. A refusal stops make, so it hides no script that needs no host check.
+
+`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
+
+Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence that answers it.
+
+A slow reader of the datapath block does not count. The answer is the first licence granted after the Ready.
+
+A licence granted before the Ready, or withdrawn while the Listener is Ready, fails.
+
+`tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
 
 `tests/run-netns-talker.sh` streams a simulated USB host running 80 ppm fast and records the far end.
 
