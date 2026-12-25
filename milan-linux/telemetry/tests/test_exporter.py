@@ -12,9 +12,11 @@ the token, stale sources left out, and no identity on the page by default.
 
 import collections
 import errno
+import math
 import os
 import re
 import resource
+import select
 import shutil
 import signal
 import socket
@@ -37,6 +39,7 @@ SHORT = BUILD / "milan-telemetryd-short"         # the same, with short sends (t
 BLOCKS = BUILD / "fixture-blocks"
 PREFIX = f"/tmtest{os.getpid()}-"
 LAST_LINE = "milan_exporter_snapshot_age_seconds"
+TM_REQUEST_MAX = 1024                               # tm_request.h: a request's whole room
 # The wait before the next build, in a build's CPU time: 1 here, not the board's 50, unless a test names its own
 # (-F). A slow host's builds cost more: at 50 times that, a page over a second old was refused with 429 between two
 # steps of tests that are not about the limiter.
@@ -186,6 +189,42 @@ def silent_end(s):
     if data == b"":
         return "closed"
     return "503" if data.startswith(b"HTTP/1.0 503") else repr(data[:40])
+
+
+def whole_200(data):
+    """Whether a 200's bytes came whole: a head that ends, one Content-Length that is the body's length, and a
+    body in UTF-8 whose last line is the tail's closing sample, with a value."""
+    head, sep, body = data.partition(b"\r\n\r\n")
+    lengths = re.findall(rb"\r\nContent-Length: (\d+)(?=\r\n|$)", head)
+    if not sep or len(lengths) != 1 or int(lengths[0]) != len(body) or not body.endswith(b"\n"):
+        return False
+    try:
+        name, value = body.decode().splitlines()[-1].split(" ")
+        return name == LAST_LINE and math.isfinite(float(value))
+    except (UnicodeDecodeError, ValueError):
+        return False
+
+
+def scrape(port, timeout=2.0):
+    """One scrape, judged from its raw bytes before anything is parsed: "whole"; "cut 200" for a 200 short or
+    wrong in its head, length, body or closing sample; a refusal's status; "refused" for a connection refused,
+    closed or reset before any status; "garbled" for bytes with no status; "client timeout", the client's own."""
+    data = b""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            s.sendall(REQUEST)
+            while chunk := s.recv(65536):
+                data += chunk
+    except socket.timeout:
+        return "client timeout"
+    except ConnectionError:
+        pass                                            # what came before a reset is judged as it is
+    status = re.match(rb"HTTP/1\.[01] (\d{3}) ", data)
+    if status is None:
+        return "refused" if data == b"" else "garbled"
+    if status.group(1) != b"200":
+        return int(status.group(1))
+    return "whole" if whole_200(data) else "cut 200"
 
 
 def abandon(port):
@@ -695,21 +734,57 @@ class ExporterTest(unittest.TestCase):
             sent += len(data)
         self.assertGreaterEqual(time.monotonic() - t0, (sent - 1000) / 25000)
 
-    def test_late_wakeup_keeps_the_deadline(self):
-        """A request completed after its 2 s, while the daemon slept, is closed, not answered."""
+    def test_a_late_wakeup_serves_what_is_whole_and_closes_the_rest(self):
+        """A wake-up late past two clients' 2 s, the daemon stopped across them: the request completed in the
+        meantime is answered, as at any look; the one still in part is closed and counted."""
         d = self.start()
-        with socket.create_connection(("127.0.0.1", d.port), timeout=5) as s:
+        whole, part = (socket.create_connection(("127.0.0.1", d.port), timeout=5) for _ in range(2))
+        for s in (whole, part):
             s.sendall(b"GET /metrics HTTP/1.1\r\n")
-            time.sleep(0.2)
-            d.proc.send_signal(signal.SIGSTOP)
-            time.sleep(2.2)
-            s.sendall(b"\r\n")
-            d.proc.send_signal(signal.SIGCONT)
-            try:
-                self.assertEqual(s.recv(100), b"")
-            except ConnectionResetError:
-                pass
+        wait_until(lambda: unread(d, whole) == 0 and unread(d, part) == 0, "both read in part: their 2 s running")
+        d.proc.send_signal(signal.SIGSTOP)
+        time.sleep(2.2)
+        whole.sendall(b"\r\n")
+        d.proc.send_signal(signal.SIGCONT)
+        self.assertEqual(read_to_end(part), b"", "a request in part, answered")
+        whole_answer(self, read_to_end(whole))
+        whole.close()
+        part.close()
         self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_a_turn_reads_a_reading_client_at_its_look_only_not_again_at_its_poll_event(self):
+        """A turn takes a reading client's bytes once, at its look. Held up past A's 2 s in B's read, the turn
+        leaves A's late CR queued through C's build, though A's earlier LF gave it a poll event; A's next look
+        decides on what it finds."""
+        d = self.start("-D", "350", binary=SHORT, env={"TM_SHORT_READ_STOP": "GET /nope"})    # C's 350 ms build
+        a, b, c = (socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(3))
+        opened = time.monotonic()
+        a.sendall(REQUEST[:-3])
+        wait_until(lambda: all(taken(d, s) and unread(d, s) == 0 for s in (a, b, c)), "A read in part: its 2 s run")
+        time.sleep(max(0.0, 1.7 - (time.monotonic() - opened)))
+        d.proc.send_signal(signal.SIGSTOP)
+        wait_until(lambda: stopped(d.proc.pid), "stopped between two turns")
+        a.sendall(b"\n")                               # a poll event for A, and its byte for the next look
+        b.sendall(b"GET /nope HTTP/1.1\r\n\r\n")
+        c.sendall(REQUEST)
+        wait_until(lambda: unread(d, a) == 1 and unread(d, b) > 0 and unread(d, c) > 0, "the three queued")
+        d.proc.send_signal(signal.SIGCONT)
+        wait_until(lambda: unread(d, a) == 0 and unread(d, b) == 0 and stopped(d.proc.pid),
+                   "the look took A's LF, then stopped in B's read")
+        time.sleep(max(0.0, 2.2 - (time.monotonic() - opened)))
+        a.sendall(b"\r")                               # past A's 2 s, before the turn goes on
+        wait_until(lambda: unread(d, a) == 1, "A's CR queued")
+        d.proc.send_signal(signal.SIGCONT)
+        self.assert_whole_refusal(read_to_end(b), 404)
+        time.sleep(max(0.0, 2.29 - (time.monotonic() - opened)))
+        self.assertEqual(select.select([c], [], [], 0)[0], [], "C answered: its build over, this check too late")
+        self.assertEqual(unread(d, a), 1, "A's CR read in C's turn, past A's 2 s and after its look")
+        a.sendall(b"\n")
+        whole_answer(self, read_to_end(a))             # whole at its next look: served, as at any look
+        whole_answer(self, read_to_end(c))
+        for s in (a, b, c):
+            s.close()
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 0)
 
     def test_slow_build_keeps_its_time(self):
         """An answer's time starts when its page is ready, and the page states the build's time as its age."""
@@ -948,6 +1023,208 @@ class ExporterTest(unittest.TestCase):
         rc, err = d.stop()                              # SIGTERM ends a pause at once
         self.assertEqual(rc, 0, err)
 
+    def test_a_half_sent_request_keeps_its_own_deadline_during_a_cpu_pause(self):
+        """Only a whole request waits on the exporter during a CPU pause. A client that sent part of one, as
+        a silent one, is closed 2 s after it was taken, not at the pause's end; one that sent all of it is served
+        whole once the pause ends."""
+        d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
+        half = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        whole = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        wait_until(lambda: taken(d, half) and taken(d, whole), "both taken, their 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)
+        half.sendall(b"GET /met")
+        whole.sendall(REQUEST)
+        wait_until(lambda: unread(d, half) == 8 and unread(d, whole) == len(REQUEST), "both sent, unread: paused")
+        self.assertEqual(read_to_end(half), b"", "closed with nothing said")
+        half_closed = time.monotonic() - opened
+        answer = read_to_end(whole)
+        served = time.monotonic() - opened
+        half.close()
+        whole.close()
+        self.assertGreater(half_closed, 1.8)
+        self.assertLess(half_closed, 3.5, "its own 2 s, not the pause's 5")
+        head, _, body = answer.partition(b"\r\n\r\n")
+        self.assertEqual(head.split()[1:2], [b"200"], answer[:80])
+        self.assertEqual(len(body), int(re.search(rb"Content-Length: (\d+)", head).group(1)))
+        self.assertGreater(served, 3.5, "served after the pause")
+        _, _, page = get(d.port)
+        self.assertGreaterEqual(sample(page, "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_a_late_look_in_a_cpu_pause_serves_what_is_whole_and_closes_the_rest(self):
+        """A look that comes late, the daemon stopped across the reading clients' 2 s: a request whole by then is
+        served once the pause ends, even one whose last bytes came after its 2 s, or that has more after it. A
+        request still in part at that look is closed and counted, at the look, not at the pause's end."""
+        d = self.start("-C", "150")                     # 100 ms over the burst: a pause of about 5 s
+        clients = {name: socket.create_connection(("127.0.0.1", d.port), timeout=15)
+                   for name in ("early", "late", "trailing", "part")}
+        opened = time.monotonic()
+        for c in clients.values():
+            c.sendall(b"GET /metrics HTTP/1.1\r\n")
+        wait_until(lambda: all(unread(d, c) == 0 for c in clients.values()), "all read in part: their 2 s running")
+        timeouts0 = sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        clients["early"].sendall(b"\r\n")              # whole well before its 2 s
+        clients["trailing"].sendall(b"\r\n")
+        time.sleep(max(0.0, 1.75 - (time.monotonic() - opened)))
+        d.proc.send_signal(signal.SIGSTOP)
+        wait_until(lambda: stopped(d.proc.pid), "stopped before the 2 s")
+        time.sleep(max(0.0, 2.25 - (time.monotonic() - opened)))
+        clients["late"].sendall(b"\r\n")               # whole only after its 2 s
+        clients["trailing"].sendall(b"G")               # a byte after its whole request
+        d.proc.send_signal(signal.SIGCONT)
+        self.assertEqual(read_to_end(clients["part"]), b"", "a request in part, answered")
+        part_closed = time.monotonic() - opened
+        answers = {name: read_to_end(clients[name]) for name in ("early", "late", "trailing")}
+        served = time.monotonic() - opened
+        for c in clients.values():
+            c.close()
+        for name, answer in answers.items():
+            with self.subTest(client=name):
+                whole_answer(self, answer)
+        self.assertLess(part_closed, 3.5, "closed at the late look, not at the pause's end")
+        self.assertGreater(served, 3.5, "served after the pause")
+        timeouts = sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout") - timeouts0
+        self.assertEqual(timeouts, 1, "the one in part counted")
+
+    def test_a_request_whole_in_the_last_ms_of_its_2_s_waits_for_the_pause_end(self):
+        """During a CPU pause a request whose last bytes come just before its 2 s is whole at the deadline's look:
+        served once the pause ends, as outside a pause."""
+        d = self.start("-C", "150")                     # a pause of about 5 s
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        c.sendall(b"GET /metrics HTTP/1.1\r\n")
+        wait_until(lambda: unread(d, c) == 0, "read in part: its 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        while time.monotonic() - opened < 1.985:        # its 2 s run from its take, after the connect
+            time.sleep(0.0005)
+        c.sendall(b"\r\n")
+        sent = time.monotonic() - opened
+        answer = read_to_end(c)
+        served = time.monotonic() - opened
+        c.close()
+        self.assertLess(sent, 1.998, "the test itself sent late")
+        whole_answer(self, answer)
+        self.assertGreater(served, 3.5, "served after the pause")
+
+    def test_bytes_after_a_whole_request_never_undo_it_in_a_cpu_pause(self):
+        """A request whole early in a CPU pause, looked at whole at its 2 s, stays whole when more bytes come after
+        it before the pause ends: served once it ends, not closed as late."""
+        d = self.start("-C", "150")                     # a pause of about 5 s
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        wait_until(lambda: taken(d, c), "taken, its 2 s running")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        c.sendall(REQUEST)
+        wait_until(lambda: unread(d, c) == len(REQUEST), "sent, unread: paused")
+        time.sleep(max(0.0, 2.25 - (time.monotonic() - opened)))
+        c.sendall(b"G")                                 # after its 2 s, before the pause's end
+        answer = read_to_end(c)
+        served = time.monotonic() - opened
+        c.close()
+        whole_answer(self, answer)
+        self.assertGreater(served, 3.5, "served after the pause")
+
+    def test_a_request_whole_at_the_resume_is_taken_before_any_build(self):
+        """At the end of a pause the reading clients are looked at first: a request whole by then is taken before
+        the next build, which can outlast what was left of its 2 s, and is served after it."""
+        # a pause of about 1 s; each build 350 ms longer, more than the 200 ms of A's 2 s left when it begins
+        d = self.start("-C", "70", "-D", "350")
+        a, b, c = (socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(3))
+        opened = time.monotonic()
+        a.sendall(REQUEST[:-1])
+        wait_until(lambda: all(taken(d, s) for s in (a, b, c)) and unread(d, a) == 0, "all taken, A read in part")
+        time.sleep(max(0.0, 1.8 - (time.monotonic() - opened)))
+        d.proc.send_signal(signal.SIGSTOP)
+        try:
+            wait_until(lambda: stopped(d.proc.pid), "stopped")
+            b.sendall(REQUEST)                          # read in the turn the refusal begins the pause in
+            c.sendall(b"GET /nope HTTP/1.1\r\n\r\n")
+            wait_until(lambda: unread(d, b) == len(REQUEST) and unread(d, c) > 0, "both queued")
+        finally:
+            d.proc.send_signal(signal.SIGCONT)
+        self.assert_whole_refusal(read_to_end(c), 404)
+        a.sendall(REQUEST[-1:])                         # whole in the pause, 0.2 s before its 2 s
+        wait_until(lambda: unread(d, a) == 1, "queued, unread: paused")
+        answers = {"A": read_to_end(a), "B": read_to_end(b)}
+        for s in (a, b, c):
+            s.close()
+        for name, answer in answers.items():
+            with self.subTest(client=name):
+                whole_answer(self, answer)
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 0)
+
+    def test_a_request_in_part_at_a_look_past_its_2_s_is_closed_at_that_look(self):
+        """A look in a pause decides by the time it is made at: held up before it, past the 2 s, it finds the
+        request in part and closes it, and bytes sent after it make no request of it."""
+        d = self.start("-C", "80", binary=SHORT, env={"TM_SHORT_PEEK_STOP": "1"})     # a pause of about 1.5 s
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+        opened = time.monotonic()
+        c.sendall(REQUEST[:-2])
+        wait_until(lambda: taken(d, c) and unread(d, c) == 0, "read in part: its 2 s running")
+        time.sleep(max(0.0, 1.0 - (time.monotonic() - opened)))    # a second's room for a slow runner
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the turn at its 2 s pauses
+        wait_until(lambda: stopped(d.proc.pid), "stopped just before the pause's first look")
+        c.sendall(b"\r")
+        time.sleep(max(0.0, 2.2 - (time.monotonic() - opened)))
+        d.proc.send_signal(signal.SIGCONT)              # the look, past the 2 s: still in part
+        time.sleep(max(0.0, 2.3 - (time.monotonic() - opened)))
+        try:
+            c.sendall(b"\n")                           # whole only after that look
+        except OSError:
+            pass                                        # closed at it already
+        self.assertEqual(read_to_end(c), b"", "a request in part at its look, answered")
+        c.close()
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 1)
+
+    def test_a_pause_begun_after_the_2_s_serves_a_request_whole_at_its_first_look(self):
+        """A turn held up past a client's 2 s, then a pause begun by its own refusal: the request came whole in
+        the meantime, so the pause's first look keeps it and it is served, not closed at the resume."""
+        d = self.start("-C", "150", binary=SHORT, env={"TM_SHORT_READ_STOP": "GET /nope"})    # a pause of 5 s
+        a = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        a.sendall(REQUEST[:-2])
+        wait_until(lambda: taken(d, a) and unread(d, a) == 0, "read in part: its 2 s running")
+        time.sleep(max(0.0, 1.0 - (time.monotonic() - opened)))    # a second's room for a slow runner
+        c = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        c.sendall(b"GET /nope HTTP/1.1\r\n\r\n")
+        wait_until(lambda: stopped(d.proc.pid), "stopped with the refusal's request read, before its charge")
+        self.assertLess(time.monotonic() - opened, 2.0, "the held turn looked only after the 2 s: nothing to show")
+        time.sleep(max(0.0, 2.05 - (time.monotonic() - opened)))
+        a.sendall(b"\r\n")                             # whole after its 2 s, before the turn that pauses
+        d.proc.send_signal(signal.SIGCONT)
+        self.assert_whole_refusal(read_to_end(c), 404)
+        answer = read_to_end(a)
+        a.close()
+        c.close()
+        whole_answer(self, answer)
+        self.assertEqual(sample(get(d.port)[2], "milan_exporter_rejected_total", reason="timeout"), 0)
+
+    def test_what_was_read_before_a_cpu_pause_counts_with_what_came_in_it(self):
+        """A request whose start the daemon read before a pause and whose last LF came in it is whole: served once
+        the pause ends. So are 1,024 bytes with no end, the request's whole room: refused with 400 then. Neither
+        is closed as silent at its 2 s."""
+        d = self.start("-C", "150")                     # a pause of about 5 s
+        start = b"GET /metrics HTTP/1.1\r\nX-Pad: "
+        full = start + b"a" * (TM_REQUEST_MAX - len(start) - 4) + b"\r\n\r\n"
+        split = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        room = socket.create_connection(("127.0.0.1", d.port), timeout=15)
+        opened = time.monotonic()
+        split.sendall(full[:-1])
+        wait_until(lambda: unread(d, split) == 0 and taken(d, room), "all but the last LF read, one byte of room left")
+        self.assert_whole_refusal(raw(d.port, "GET /nope HTTP/1.1\r\n\r\n"), 404)    # the pause
+        split.sendall(full[-1:])
+        room.sendall(start + b"a" * (TM_REQUEST_MAX - len(start)))
+        wait_until(lambda: unread(d, split) == 1 and unread(d, room) == TM_REQUEST_MAX, "both sent, unread: paused")
+        answers = [read_to_end(split), read_to_end(room)]
+        elapsed = time.monotonic() - opened
+        split.close()
+        room.close()
+        self.assertEqual(len(full), TM_REQUEST_MAX)
+        whole_answer(self, answers[0])
+        self.assertEqual(answers[1].split()[1:2], [b"400"], answers[1][:80])
+        self.assertGreater(elapsed, 3.5, "answered after the pause, not closed at 2 s")
+
     def test_a_cpu_pause_costs_the_waiting_clients_no_time(self):
         """Deadlines that wait on the exporter move by its pause: an answer in the middle of its paced sending, and a
         request sent during the pause, are both served whole once it ends."""
@@ -981,18 +1258,21 @@ class ExporterTest(unittest.TestCase):
 
     def test_cpu_budget_under_continuous_polling(self):
         """Clients that never stop: cached pages, 429s, a full table's 503s, connections closed at once. The process
-        stays in its budget, pages still go out, and each silent client ends, closed at its deadline or refused.
-        Its 2 s start when it is taken: before that it may wait in the backlog while the loop is paused."""
+        stays in its budget, every page it answers goes out whole, and each silent client ends, closed at its
+        deadline or refused. Its 2 s start when it is taken: before that it may wait in the backlog while the loop
+        is paused. Each silent client is watched from its own connect, apart from the others, so one closed early
+        shows however long another waits. A close is a deadline's only if the timeout counter counts it."""
         d = self.start("-F", "50")                      # the board's limiter: its builds are in the budget too
         stop = threading.Event()
         statuses = collections.Counter()
 
         def scrape_forever():
             while not stop.is_set():
-                try:
-                    statuses[request(d.port, "GET /metrics HTTP/1.1\r\n\r\n", timeout=2)[0]] += 1
-                except (OSError, ValueError, IndexError):
-                    statuses["cut or refused"] += 1
+                statuses[scrape(d.port)] += 1
+
+        def watch(s, opened):
+            ends.append((silent_end(s), time.monotonic() - opened))
+            s.close()
 
         def connect_forever():
             while not stop.is_set():
@@ -1004,17 +1284,20 @@ class ExporterTest(unittest.TestCase):
         threads = [threading.Thread(target=f, daemon=True) for f in [scrape_forever] * 4 + [connect_forever] * 4]
         _, _, page = get(d.port)
         paused0 = sample(page, "milan_exporter_cpu_paused_seconds_total")
+        timeouts0 = sample(page, "milan_exporter_rejected_total", reason="timeout")
         cpu0, t0 = d.cpu_seconds(), time.monotonic()
-        ends = []
+        ends = []                                       # (how it ended, seconds from its own connect)
         try:
             for t in threads:
                 t.start()
             time.sleep(2.0)
-            silent = [socket.create_connection(("127.0.0.1", d.port), timeout=10) for _ in range(8)]
-            opened = time.monotonic()
-            for s in silent:
-                ends.append((silent_end(s), time.monotonic() - opened))
-                s.close()
+            watchers = []
+            for _ in range(8):
+                s = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+                watchers.append(threading.Thread(target=watch, args=(s, time.monotonic()), daemon=True))
+                watchers[-1].start()                    # watched at once, while the next ones connect
+            for w in watchers:
+                w.join(timeout=15)
             time.sleep(max(0.0, 4.0 - (time.monotonic() - t0)))
         finally:
             stop.set()
@@ -1023,13 +1306,21 @@ class ExporterTest(unittest.TestCase):
         cpu, wall = d.cpu_seconds() - cpu0, time.monotonic() - t0
         _, _, page = get(d.port)
         paused = sample(page, "milan_exporter_cpu_paused_seconds_total") - paused0
-        self.assertGreater(statuses[200], 0, statuses)
+        timeouts = sample(page, "milan_exporter_rejected_total", reason="timeout") - timeouts0
+        self.assertGreater(statuses["whole"], 0, statuses)
+        # a 200 not whole is the daemon's cut: the client's own timeout is counted apart
+        self.assertEqual(statuses["cut 200"] + statuses["garbled"], 0, f"pages cut short: {statuses}")
+        self.assertEqual(len(ends), 8, "a silent client neither closed nor refused")
         # 2 % of the time, the 50 ms burst, and a clock tick each side
         self.assertLess(cpu, 0.02 * wall + 0.05 + 0.03, f"{cpu:.3f} s of CPU in {wall:.1f} s")
         for end, after in ends:
             self.assertIn(end, ("closed", "503"))
             # its 2 s, the time the loop was paused (the backlog's wait), and a second of slack
             self.assertLess(after, 2.0 + paused + 1.0, f"{end} after {after:.2f} s, {paused:.2f} s paused")
+            if end == "closed":                         # a deadline's close comes after the 2 s, not at once
+                self.assertGreater(after, 1.8, f"closed with nothing said after {after:.2f} s")
+        closed = sum(end == "closed" for end, _ in ends)
+        self.assertGreaterEqual(timeouts, closed, f"{closed} silent clients closed, {timeouts} counted timeouts")
 
     def test_out_of_files_pauses_the_listener(self):
         """accept() out of files: the listener rests 100 ms at a time instead of spinning on CPU 0."""

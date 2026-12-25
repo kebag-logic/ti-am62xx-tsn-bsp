@@ -23,14 +23,14 @@ TM_VERSION ?= $(shell cat ../../VERSION 2>/dev/null || echo unknown)
 
 WARN := -Wall -Wextra -Werror
 OWN_CFLAGS = -std=gnu11 $(WARN) -I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"$(TM_VERSION)"'
-TEST_CFLAGS = -std=gnu11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-omit-frame-pointer \
-	-I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"test"'
+TEST_CFLAGS = -std=gnu11 -O1 -g $(WARN) -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+	-fno-omit-frame-pointer -I. -I../src -include ../config/srp_entity_gen.h -DTM_VERSION='"test"'
 
-SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_daemons.c tm_gptp.c tm_limit.c tm_listen.c tm_log.c \
+SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_budget.c tm_daemons.c tm_gptp.c tm_limit.c tm_listen.c tm_log.c \
 	tm_media.c tm_net.c tm_pace.c tm_page.c tm_read.c tm_request.c tm_self.c tm_server.c tm_snap.c tm_streams.c \
 	tm_sys.c tm_token.c ../src/shmblk.c ../src/gptp_shm.c
 HDRS := $(wildcard *.h) ../src/shmblk.h ../src/gptp_shm.h ../src/media.h ../src/datapath.h
-UNIT_SRCS := tests/test_units.c tm_body.c tm_limit.c tm_pace.c tm_request.c tm_token.c
+UNIT_SRCS := tests/test_units.c tm_body.c tm_budget.c tm_limit.c tm_pace.c tm_request.c tm_token.c
 
 all: $(O)/milan-telemetryd
 
@@ -47,7 +47,7 @@ $(O)/milan-telemetryd-test: $(SRCS) $(HDRS) | $(O)
 
 # the same, with a kernel that takes less than it is given (tests/short_send.c)
 $(O)/milan-telemetryd-short: $(SRCS) $(HDRS) tests/short_send.c | $(O)
-	$(HOSTCC) $(TEST_CFLAGS) -DTM_HOST_TEST -Wl,--wrap=send,--wrap=sendmsg,--wrap=ioctl,--wrap=getsockopt -o $@ $(SRCS) tests/short_send.c -lrt
+	$(HOSTCC) $(TEST_CFLAGS) -DTM_HOST_TEST -Wl,--wrap=send,--wrap=sendmsg,--wrap=ioctl,--wrap=getsockopt,--wrap=recv,--wrap=__recv_chk -o $@ $(SRCS) tests/short_send.c -lrt
 
 $(O)/test-units: $(UNIT_SRCS) $(HDRS) | $(O)
 	$(HOSTCC) $(TEST_CFLAGS) -o $@ $(UNIT_SRCS)
