@@ -22,16 +22,21 @@ passes over 30 us in total, even when it holds none, the table by PDUs, its reco
 PDUs by input), no bin or count twice; each bank's passes are all binned, by their total, by their ring and in the
 table by PDUs, and are the passes since the bank before ("to pass P"); the subset holds every pass above the total's
 30.00 us bin and of that bin's at most all, each of its bins within the ring's, and each set's longest pass lies in its
-top bin; and the run's end line ("<loop> 10 s end: #N to pass P") is there once, after its last bank, naming it.
-Housekeeping writes that line only once the stop's bank and every record are in the file, so a lost last bank or
+top bin; and the run's end line is there once, after its last bank, naming it: "<loop> 10 s end: #N to pass P;
+records slow S, kept K; late by input <the report's late PDUs, one count an input>; run <the run's id>; crc32 <...>",
+signed as a bank is. Housekeeping writes it once, after both loops have stopped: their last banks, every record, then
+the report as the listener's thread ended; and only if every line of the run before it was written, so a lost bank or
 record, a copy cut short or taken before the stop has none. Each record (a slow pass; a kept one, not slow with a late
 PDU; a rebind's drain or an untimed pass, "after pass N") is signed as its bank is, "; run <the run's id>; <slow|kept>
 rec <S>; crc32 <...>", S its number in its ring from 0 with none missing or twice, slow passes in the slow ring and the
-rest in the kept one; it lies in the bank whose passes hold it (a timed pass in (from, to], the others after a pass in
-[from, to)), before the end line, its late PDUs those of its inputs, a slow pass over the banks' slow time and a kept
-one not. Each bank's records by kind are those in the file, and it drops none: and for each input, the late PDUs the
-bank counted equal those in its records plus those in its dropped ones, exactly. The gate and the freeze refuse an
-invalid window: missing or extra input is never a pass.
+rest in the kept one, each ring's as many as the end line says; a timed pass (slow or kept) in one record only, each
+ring's after the one before; each lies in the bank whose passes hold it (a timed pass in (from, to], the others after a
+pass in [from, to), or the last bank's last pass), before the end line, its late PDUs at least each input's and at most
+their sum, and no more than its PDUs (pdus + sock, when it says both), a slow pass over the banks' slow time and a kept
+one not. Each bank's records by kind are those in the file, and it drops none: for each input, the late PDUs the bank
+counted equal those in its records plus those in its dropped ones, exactly; and, since a record dropped is refused,
+the report's at the end equal those of every record, exactly. The gate and the freeze refuse an invalid window:
+missing or extra input is never a pass.
 
 The legs (DESIGN-151-margin.md section 2), every window pooled exactly from its banks:
 - the per-PDU step, gated: K is the PDU counts 1 to 8 with at least 200 passes in every window of both variants.
@@ -112,8 +117,11 @@ BANK = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): (?P<passes>\d+) passes, (?
 # three sets, and the CRC-32 of all that
 SIGNED = re.compile(r'(?P<body>(?P<bank>.*); run (?P<run>\S*); bins (?P<bins>\d+)); crc32 (?P<crc>[0-9a-f]{8})')
 RUN_ID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{16}'     # boot id / 64 random bits
-STOP_LOST = re.compile(r'(?P<loop>\S+) 10 s #(?P<seq>\d+): the window at stop not handed over')
-END = re.compile(r'(?P<loop>\S+) 10 s end: #(?P<seq>\d+) to pass (?P<pass_end>\d+)')
+# the run's end line as the logger signs it (rtc_poll.c end_signed), once the loops have stopped: the last bank and its
+# last pass, each ring's records, the listener's report's late PDUs by input, the run's id, the CRC-32 of all that
+END = re.compile(r'(?P<body>(?P<loop>\S+) 10 s end: #(?P<seq>\d+) to pass (?P<pass_end>\d+); records slow '
+                 r'(?P<slow>\d+), kept (?P<kept>\d+)(?:; late by input (?P<late>\d+(?:,\d+)*))?; run (?P<run>\S*)); '
+                 r'crc32 (?P<crc>[0-9a-f]{8})')
 SETTINGS = re.compile(r'(?P<loop>\S+) loop: passes over \d+ us go to ')
 STATS_ON = re.compile(r'; stats on \(AVB_LOOP_STATS=1\), diagnostics (?P<diag>on|off)\b')
 SETTINGS_RUN = re.compile(rf'; run (?P<run>{RUN_ID})')
@@ -243,12 +251,8 @@ def window(path, loop):
             continue
         if not line.startswith(f'{loop} 10 s '):
             continue
-        lost = STOP_LOST.match(line)
-        if lost and lost.group('loop') == loop:
-            raise Bad(f'{path}: bank #{lost.group("seq")}, the window at stop, not handed over')
-        e = END.fullmatch(line)
-        if e:
-            ends.append((len(banks), int(e.group('seq')), int(e.group('pass_end')), at))
+        if line.startswith(f'{loop} 10 s end'):
+            ends.append((len(banks), at, line))
             continue
         sig = SIGNED.fullmatch(line)
         m = BANK.fullmatch(sig.group('bank')) if sig else None
@@ -272,7 +276,9 @@ def window(path, loop):
     if len(ends) != 1:
         raise Bad(f'{path}: {len(ends)} end lines of the {loop}: the run not whole (its last bank lost, or the copy cut '
                   f'short or taken before the stop)')
-    after, end_seq, end_pass, end_at = ends[0]
+    after, end_at, end_line = ends[0]
+    end = end_of(path, loop, run, end_line)
+    end_seq, end_pass = end['seq'], end['pass_end']
     if after != len(banks) or end_seq != banks[-1]['seq'] or end_pass != banks[-1]['pass_end']:
         raise Bad(f'{path}: the end line names #{end_seq} to pass {end_pass}, the last bank is #{banks[-1]["seq"]} to '
                   f'pass {banks[-1]["pass_end"]}{" and a bank follows it" if after != len(banks) else ""}')
@@ -333,8 +339,27 @@ def window(path, loop):
             w['sq'][k] += q
         w['max_ring_ns'] = max(w['max_ring_ns'], b['max_phase'])
         w['max_total_ns'] = max(w['max_total_ns'], b['max_total'])
-    records(path, loop, run, banks, recs, end_at, w)
+    records(path, loop, run, banks, recs, end_at, end, w)
     return w
+
+
+def end_of(path, loop, run, line):
+    """The run's end line: {seq, pass_end, rings: {slow, kept}, late}; Bad unless whole, signed as the logger signs it,
+    of the window's run, with the report's late PDUs by input."""
+    e = END.fullmatch(line)
+    if not e:
+        raise Bad(f'{path}: the {loop}\'s end line not signed (cut short, or an older logger\'s): {line[:80]!r}')
+    crc = zlib.crc32(e.group('body').encode())
+    if crc != int(e.group('crc'), 16):
+        raise Bad(f'{path}: the end line\'s crc32 {e.group("crc")} is not its contents\' ({crc:08x}): edited, or '
+                  f'not as the logger wrote it')
+    if e.group('run') != run:
+        raise Bad(f'{path}: the end line of run {e.group("run") or "none"}, not the window\'s {run}')
+    if e.group('late') is None:
+        raise Bad(f'{path}: the end line without the report\'s late PDUs by input (not the listener\'s, or no report)')
+    return {'seq': int(e.group('seq')), 'pass_end': int(e.group('pass_end')),
+            'rings': {'slow': int(e.group('slow')), 'kept': int(e.group('kept'))},
+            'late': inputs_of(e.group('late'), f'{path}: the end line\'s late PDUs by input')}
 
 
 def record(path, loop, run, at, line):
@@ -362,22 +387,28 @@ def record(path, loop, run, at, line):
         raise Bad(f'{where}: a record without its late PDUs')
     return {'kind': kind, 'pass': int(m.group('pass')), 'ring': sig.group('ring'), 'n': int(sig.group('n')),
             'late': int(names['late']), 'by': inputs_of(by.group('v'), where),
+            'pdus': int(names['pdus']) + int(names['sock']) if 'pdus' in names and 'sock' in names else None,
             'us': float(m.group('us')) if kind in ('slow', 'kept') else None, 'where': where, 'at': at}
 
 
-def records(path, loop, run, banks, lines, end_at, w):
-    """The records against their banks (the listener's late PDUs, #179): each ring's numbered from 0, one more each,
-    in the file's order; each in the bank its pass is in (a pass in (from, to], the work outside a pass after its
-    pass N, N in [from, to)); per bank its records by kind those it counts, their late PDUs by input those it says it
-    recorded; and each input's late PDUs counted those recorded and dropped, exactly. Bad when any is not, when any
-    record was dropped (its passes not known), or a record of a window follows the end line."""
+def records(path, loop, run, banks, lines, end_at, end, w):
+    """The records against their banks and the report (the listener's late PDUs, #179): each ring's numbered from 0,
+    one more each, in the file's order, as many as the end line says; a timed pass in one record only, each ring's
+    after the one before; each before the end line, in the bank its pass is in (a pass in (from, to], the work outside
+    a pass after its pass N, N in [from, to), the last bank's to included: no bank follows it); per bank its records by
+    kind those it counts, their late PDUs by input those it says it recorded; each input's late PDUs counted those
+    recorded and dropped, exactly; and each input's late PDUs in the report, at the end, those of every record,
+    exactly. Bad when any is not, or when any record was dropped (its passes not known): so the report's are not
+    compared with records dropped, there are none."""
     nxt = {'slow': 0, 'kept': 0}
+    timed_was, timed_seen = {'slow': -1, 'kept': -1}, set()
     bounds = []
     pass_was = 0
     for b in banks:
         bounds.append((pass_was, b['pass_end']))
         pass_was = b['pass_end']
     got = [{'records': dict.fromkeys(KINDS, 0), 'by': [0] * INPUTS} for _ in banks]
+    in_recs = [0] * INPUTS
     for at, line in lines:
         rec = record(path, loop, run, at, line)
         if rec['n'] != nxt[rec['ring']]:
@@ -387,20 +418,34 @@ def records(path, loop, run, banks, lines, end_at, w):
         total = sum(rec['by'])
         if rec['kind'] != 'slow' and total == 0:
             raise Bad(f'{rec["where"]}: a {rec["kind"]} record with no late PDU')
-        if (rec['late'] == 0) != (total == 0) or rec['late'] > total:
-            raise Bad(f'{rec["where"]}: late {rec["late"]}, {total} by input')
+        if (rec['late'] == 0) != (total == 0) or rec['late'] > total or rec['late'] < max(rec['by']):
+            raise Bad(f'{rec["where"]}: late {rec["late"]}, {rec["by"]} by input: a pass\'s late PDUs are each '
+                      f'input\'s at least, their sum at most')
+        if rec['pdus'] is not None and rec['late'] > rec['pdus']:
+            raise Bad(f'{rec["where"]}: late {rec["late"]}, more than its {rec["pdus"]} PDUs')
         if rec['kind'] == 'kept' and rec['us'] > w['slow_us'] or rec['kind'] == 'slow' and rec['us'] < w['slow_us']:
             raise Bad(f'{rec["where"]}: a {rec["kind"]} pass of {rec["us"]} us, over {w["slow_us"]} us slow')
         timed = rec['kind'] in ('slow', 'kept')
+        if timed and rec['pass'] in timed_seen:
+            raise Bad(f'{rec["where"]}: a second record of pass {rec["pass"]}: a timed pass has one')
+        if timed and rec['pass'] <= timed_was[rec['ring']]:
+            raise Bad(f'{rec["where"]}: pass {rec["pass"]} after pass {timed_was[rec["ring"]]} in the {rec["ring"]} '
+                      f'ring: out of its order')
+        if timed:
+            timed_seen.add(rec['pass'])
+            timed_was[rec['ring']] = rec['pass']
+        last = len(bounds) - 1
         i = next((i for i, (lo, hi) in enumerate(bounds)
-                  if (lo < rec['pass'] <= hi if timed else lo <= rec['pass'] < hi)), None)
-        if i is None:
-            continue                    # after the last bank: in no window
+                  if (lo < rec['pass'] <= hi if timed else lo <= rec['pass'] < hi or i == last and rec['pass'] == hi)),
+                 None)
         if rec['at'] > end_at:
-            raise Bad(f'{rec["where"]}: a record of bank #{banks[i]["seq"]} after the end line: the run read as whole '
-                      f'without it')
+            raise Bad(f'{rec["where"]}: a record after the end line: the run read as whole without it')
+        if i is None:
+            raise Bad(f'{rec["where"]}: a {rec["kind"]} record of pass {rec["pass"]}, in no bank: the last ends at '
+                      f'pass {bounds[-1][1]}')
         got[i]['records'][rec['kind']] += 1
         got[i]['by'] = [a + c for a, c in zip(got[i]['by'], rec['by'])]
+        in_recs = [a + c for a, c in zip(in_recs, rec['by'])]
     late = [0] * INPUTS
     for b, g in zip(banks, got):
         where = f'{path}: bank #{b["seq"]}'
@@ -418,6 +463,13 @@ def records(path, loop, run, banks, lines, end_at, w):
             raise Bad(f'{where}: records dropped {b["dropped"]}, late PDUs by input {dropped}: their passes are not '
                       f'known')
         late = [a + c for a, c in zip(late, counted)]
+    if nxt != end['rings']:
+        raise Bad(f'{path}: records slow {nxt["slow"]}, kept {nxt["kept"]} in the file, the end line says slow '
+                  f'{end["rings"]["slow"]}, kept {end["rings"]["kept"]}: '
+                  f'{"lost or cut away" if sum(nxt.values()) < sum(end["rings"].values()) else "added"}')
+    if end['late'] != in_recs:
+        raise Bad(f'{path}: late PDUs by input {end["late"]} in the report at the end, {in_recs} in the records: not '
+                  f'those it counted')
     w['late'] = late
 
 
