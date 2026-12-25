@@ -1,8 +1,8 @@
 #!/bin/sh
 # Name the AVB port's Ethernet PHY, and refuse one this image cannot use.
-# Usage: avb-phy.sh [id|check|status] (default: status).
-# Inputs: AVB_ENV, the device tree, sysfs. No PHY register is read or written.
-# Outputs: one line; check also keeps a refusal in /run/avb/phy-refused, syslog and the kernel log.
+# Usage: avb-phy.sh [check|status] (default: status).
+# Inputs: AVB_ENV, sysfs. No PHY register is read or written.
+# Outputs: one line; check also keeps it in /run/avb/phy, and logs a refusal.
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
@@ -13,118 +13,118 @@
 #                sk_dtb names the tree). The kernel picks the driver by it and
 #                does not ask the chip.
 #   the chip     phy_id in sysfs. It repeats the setting's, unless the driver
-#                read another valid ID from the chip: then it is the chip's,
-#                and eth0 cannot open.
+#                read another valid ID from the chip. For a tree without an ID
+#                (the SK's TDM8 trees and its stock one) the kernel read it.
 #
-# id      prints the setting's ID, 8 hex digits, for the gPTP latency file.
-#         Exit 1 = the tree names no ID.
-# check   says which PHY it is, or refuses it. Exit 0 = usable, or no PHY
-#         device to compare yet; 1 = refused:
-#           wrong setting  the chip is not the one the tree names. Another
-#                          slot cannot fix it: S99bootgood reads WRONG.
-#           unknown PHY    the tree names a PHY this image has no settings for
-# status  the same line and exit code, nothing kept or logged.
+# The answer, and the exit code:
+#   match    0  no other chip reported, and this image has settings for it
+#   refused  1  a wrong setting, or a PHY this image has no settings for
+#   pending  3  no chip ID to compare yet
+#
+# check keeps "<answer> <PHY ID> <the port's open ID>" and its line in
+# /run/avb/phy. S95avb admits the port on a match for its present open,
+# avb-gptp.sh takes the ID from it, S04watchdog the reason of a failed boot.
+# status keeps and logs nothing.
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
 
-IF=${AVB_INTERFACE:-eth0}
-SYS=${AVB_SYSFS:-/sys}
-MDIO_TREE=${AVB_DEVICE_TREE:-/proc/device-tree}/bus@f0000/ethernet@8000000/mdio@f00
+NET=${AVB_SYSFS:-/sys}/class/net/${AVB_INTERFACE:-eth0}
+MDIO_DEVICES=${AVB_SYSFS:-/sys}/bus/mdio_bus/devices
 KMSG=${AVB_KMSG:-/dev/kmsg}
-REFUSED=${AVB_RUN_DIR:-/run/avb}/phy-refused
+RUN=${AVB_RUN_DIR:-/run/avb}
 
-# the PHYs this image supports; empty for any other ID
+# Sets name for an ID: the PHYs this image supports, empty for any other.
 name_of() {
 	case "$1" in
-	2000a231) echo DP83867 ;;
-	001cc916) echo RTL8211F ;;
+	2000a231) name=DP83867 ;;
+	001cc916) name=RTL8211F ;;
+	*) name= ;;
 	esac
 }
 
-# The setting: the ID of the tree's one enabled PHY, from the first compatible
-# string, as the kernel takes it ("ethernet-phy-id2000.a231" gives 2000a231).
-setting_id() {
-	for node in "$MDIO_TREE"/ethernet-phy@*; do
-		[ "$(tr -d '\0' 2>/dev/null < "$node/status")" != disabled ] || continue
-		first=$(tr '\0' '\n' 2>/dev/null < "$node/compatible" | head -n 1)
-		case "$first" in
-		ethernet-phy-id????.????) echo "${first#ethernet-phy-id}" | tr -d . | tr A-F a-f; return ;;
-		esac
-	done
-	return 1
+# Sets value to a file's first line. The shell's read, as this runs at each
+# boot and needs no process. It drops the zero bytes of device tree strings.
+read_value() {
+	value=
+	IFS= read -r value 2>/dev/null < "$1" || [ -n "$value" ]
 }
 
-# The PHY's sysfs directory: the attached one, else the only one there is.
-phy_dir() {
-	if [ -e "$SYS/class/net/$IF/phydev/phy_id" ]; then
-		echo "$SYS/class/net/$IF/phydev"
-		return
+# Sets chip and setting, empty for none, of the PHY attached to the port, or,
+# when the open failed, of the only one there is.
+read_phy() {
+	phy=$NET/phydev
+	if [ ! -e "$phy/phy_id" ]; then
+		set -- "$MDIO_DEVICES"/*/phy_id
+		if [ $# -eq 1 ]; then phy=${1%/phy_id}; fi
 	fi
-	set -- "$SYS"/bus/mdio_bus/devices/*/phy_id
-	[ $# -eq 1 ] && [ -e "$1" ] && echo "${1%/phy_id}"
+	# all zeros and all ones are a bus nobody answers on, not a chip
+	read_value "$phy/phy_id"
+	chip=${value#0x}
+	case "$chip" in 00000000|ffffffff) chip= ;; esac
+	# the first compatible string, as the kernel takes it:
+	# "ethernet-phy-id2000.a231" gives 2000a231
+	setting=
+	read_value "$phy/of_node/compatible"
+	case "$value" in
+	ethernet-phy-id????.????*)
+		value=${value#ethernet-phy-id}
+		value=${value%"${value#?????????}"}
+		setting=${value%.*}${value#*.} ;;
+	esac
+	case "$setting" in *[A-F]*) setting=$(echo "$setting" | tr A-F a-f) ;; esac
 }
 
-# The chip's ID, empty without a PHY device or a valid ID: all zeros and all
-# ones are a bus nobody answers on, not a chip.
-chip_id() { # <PHY directory>
-	id=$(sed 's/^0x//' "$1/phy_id" 2>/dev/null)
-	case "$id" in 00000000|ffffffff) ;; *) echo "$id" ;; esac
-}
-
-driver_of() { # <PHY directory>
-	driver=$(readlink "$1/driver" 2>/dev/null) && echo "${driver##*/}" || echo none
-}
-
-# Sets line and refusal (wrong, unknown or empty) for the port's PHY.
+# Sets answer and line.
 examine() {
-	refusal=
-	set_id=$(setting_id) || set_id=
-	set_name=$(name_of "$set_id")
-	dir=$(phy_dir)
-	chip=$(chip_id "$dir")
-	chip_name=$(name_of "$chip")
-	if [ -z "$set_name" ]; then
-		refusal=unknown
-		line="unknown PHY: the device tree names ${set_id:-no PHY ID}, this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
+	read_phy
+	name_of "$chip"; chip_name=$name
+	name_of "$setting"
+	supported="this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
+	answer=refused
+	if [ -n "$setting" ] && [ -z "$name" ]; then
+		line="unknown PHY: the device tree names $setting, $supported"
 	elif [ -z "$chip" ]; then
-		line="$set_name ($set_id) by the device tree, no PHY device to compare yet"
-	elif [ "$chip" != "$set_id" ]; then
-		refusal=wrong
-		line="wrong setting: the device tree is for the $set_name ($set_id), the board has the ${chip_name:-unknown chip} ($chip). Set U-Boot's pb2_dtb or sk_dtb to this board's device tree"
+		answer=pending
+		line="no PHY ID reported yet${setting:+, the device tree is for the $name ($setting)}"
+	elif [ -z "$chip_name" ]; then
+		line="unknown PHY: the board has $chip, $supported"
+	elif [ -z "$setting" ]; then
+		answer=match
+		line="$chip_name ($chip) read from the chip, the device tree names none"
+	elif [ "$chip" = "$setting" ]; then
+		answer=match
+		line="$name ($setting) by the device tree, no other chip reported"
 	else
-		line="$set_name ($set_id), driver $(driver_of "$dir")"
+		line="wrong setting: the device tree is for the $name ($setting), the board has the $chip_name ($chip). Set U-Boot's pb2_dtb or sk_dtb to this board's device tree"
 	fi
 }
 
-say() {
-	if [ -n "$refusal" ]; then echo "avb-phy: $line: REFUSED"; else echo "avb-phy: $line"; fi
+keep() {
+	read_value "$NET/avb_open_id"
+	[ -d "$RUN" ] || mkdir -p "$RUN"
+	printf '%s %s %s\n%s\n' "$answer" "${chip:--}" "$value" "$line" > "$RUN/phy"
 }
 
-# S99bootgood reads the first line: "<wrong|unknown> <the chip's ID or ->".
-keep_refusal() {
-	mkdir -p "${REFUSED%/*}" && printf '%s %s\n%s\n' "$refusal" "${chip:--}" "$line" > "$REFUSED"
+log_refusal() {
 	logger -t avb-phy -p daemon.err "$line" 2>/dev/null
 	{ echo "<3>avb-phy: $line" >> "$KMSG"; } 2>/dev/null
 }
 
+say() {
+	case "$answer" in
+	match) echo "avb-phy: $line" ;;
+	pending) echo "avb-phy: $line: PENDING"; return 3 ;;
+	refused) echo "avb-phy: $line: REFUSED"; return 1 ;;
+	esac
+}
+
 case "${1:-status}" in
-id) setting_id ;;
 check)
 	examine
-	if [ -z "$refusal" ]; then
-		rm -f "$REFUSED"
-		say
-		exit 0
-	fi
-	say >&2
-	keep_refusal
-	exit 1 ;;
-status)
-	examine
-	say
-	[ -z "$refusal" ] ;;
-*)
-	echo "usage: $0 [id|check|status]" >&2
-	exit 2 ;;
+	keep || exit 1
+	[ "$answer" != refused ] || log_refusal
+	say ;;
+status) examine; say ;;
+*) echo "usage: $0 [check|status]" >&2; exit 2 ;;
 esac

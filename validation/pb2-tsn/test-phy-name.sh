@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 
-# Host test of avb-phy.sh on a device tree and a sysfs of its own: each PHY by
-# name, attached or not; a chip that is not the tree's; a PHY the image does
-# not know; no answer on the bus. A refusal is kept for S99bootgood and
-# logged, and goes away with the next good check. status keeps nothing.
+# Host test of avb-phy.sh on a sysfs of its own: a match, a refusal (a wrong
+# setting, an unknown PHY in the tree or on the board) and PENDING. For each,
+# the whole output, the record in /run/avb/phy and the two logs are compared;
+# status gives the same line and keeps and logs nothing.
 #
 # usage: test-phy-name.sh [path to avb-phy.sh]
 # Exit 0 = pass, 1 = fail.
@@ -17,87 +17,103 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 PHY=${1:-$HERE/../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh}
 T=$(mktemp -d) && [ -n "$T" ] && [ -d "$T" ] || { echo "$0: no temporary directory (mktemp): not run" >&2; exit 1; }
 trap 'rm -rf "$T"' EXIT INT TERM
-MDIO=$T/dt/bus@f0000/ethernet@8000000/mdio@f00
-BUS=$T/sys/bus/mdio_bus/devices
-KEPT=$T/run/phy-refused
-mkdir -p "$T/bin" "$T/run"
+NET=$T/sys/class/net/eth0
+DEVICES=$T/sys/bus/mdio_bus/devices
+mkdir -p "$T/bin"
 printf '#!/bin/sh\necho "$*" >> "%s/syslog"\n' "$T" > "$T/bin/logger"
 chmod +x "$T/bin/logger"
 
-# a board: <address> <compatible strings, space separated> <ID read, or -> <driver>
-board() {
-	rm -rf "$T/dt" "$T/sys" "$T/syslog" "$T/kmsg" "$KEPT"
-	mkdir -p "$BUS" "$T/sys/class/net/eth0" "$MDIO/ethernet-phy@$1"
-	echo "$2" | tr ' \n' '\0\0' > "$MDIO/ethernet-phy@$1/compatible"
-	: > "$T/syslog"; : > "$T/kmsg"
-	[ "$3" != - ] || return 0
-	mkdir -p "$BUS/mdio:0$1" "$T/drivers/$4"
-	echo "$3" > "$BUS/mdio:0$1/phy_id"
-	ln -s "$T/drivers/$4" "$BUS/mdio:0$1/driver"
+device() { # <address> <ID the kernel shows> [the tree's compatible strings, space separated]
+	mkdir -p "$DEVICES/mdio:0$1/of_node"
+	echo "$2" > "$DEVICES/mdio:0$1/phy_id"
+	[ -z "${3:-}" ] || echo "$3" | tr ' \n' '\0\0' > "$DEVICES/mdio:0$1/of_node/compatible"
 }
-attach() { ln -s "$BUS/mdio:0$1" "$T/sys/class/net/eth0/phydev"; }
-phy() {
-	env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_DEVICE_TREE="$T/dt" AVB_KMSG="$T/kmsg" \
-		AVB_RUN_DIR="$T/run" sh "$PHY" "$1" > "$T/out" 2>&1
+attach() { ln -s "$DEVICES/mdio:0$1" "$NET/phydev"; }
+board() { # [as device]: a new board, its port at open 7
+	rm -rf "$T/sys"
+	mkdir -p "$NET" "$DEVICES"
+	echo 7 > "$NET/avb_open_id"
+	[ $# -eq 0 ] || device "$@"
+}
+phy() { # <command>: its output in out, what it kept and logged in run, syslog and kmsg
+	rm -rf "$T/run"
+	: > "$T/syslog"; : > "$T/kmsg"
+	env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_RUN_DIR="$T/run" \
+		sh "$PHY" "$1" > "$T/out" 2>&1
 }
 rc=0
-ok()  { echo "PASS $*"; }
-bad() { echo "FAIL $*"; sed 's/^/    /' "$T/out"; rc=1; }
-accepted() { # <what> <text>
-	if phy check && grep -qF "$2" "$T/out" && [ ! -e "$KEPT" ] && [ ! -s "$T/syslog" ] && [ ! -s "$T/kmsg" ]; then
-		ok "$1"; else bad "$1"; fi
+bad() { echo "FAIL $*"; rc=1; }
+holds() { # <what> <file> <its whole content>
+	[ "$(cat "$T/$2" 2>&1)" = "$3" ] || bad "$1: $2 has '$(cat "$T/$2" 2>&1)', want '$3'"
 }
-refused() { # <what> <first line kept> <text>
-	phy status; status=$?
-	[ ! -e "$KEPT" ] && [ ! -s "$T/syslog" ] || bad "$1: status kept or logged something"
-	if ! phy check && [ "$status" = 1 ] && grep -qF "$3" "$T/out" && grep -q 'REFUSED$' "$T/out" &&
-		[ "$(head -n 1 "$KEPT")" = "$2" ] && grep -qF "$3" "$T/syslog" && grep -q '^<3>avb-phy: ' "$T/kmsg"; then
-		ok "$1"; else bad "$1"; fi
-}
-id_is() { # <what> <ID>
-	if phy id && [ "$(cat "$T/out")" = "$2" ]; then ok "$1"; else bad "$1"; fi
+expect() { # <what> <match|refused|pending> <the ID kept> <line>
+	was=$rc rc=0
+	case "$2" in
+	match) code=0 end= ;;
+	refused) code=1 end=": REFUSED" ;;
+	pending) code=3 end=": PENDING" ;;
+	esac
+	phy status; got=$?
+	[ "$got" = "$code" ] || bad "$1: status exits $got, want $code"
+	holds "$1, status" out "avb-phy: $4$end"
+	[ ! -e "$T/run" ] && [ ! -s "$T/syslog" ] && [ ! -s "$T/kmsg" ] || bad "$1: status kept or logged something"
+	phy check; got=$?
+	[ "$got" = "$code" ] || bad "$1: check exits $got, want $code"
+	holds "$1, check" out "avb-phy: $4$end"
+	holds "$1, check" run/phy "$2 $3 7
+$4"
+	if [ "$2" = refused ]; then
+		holds "$1, check" syslog "-t avb-phy -p daemon.err $4"
+		holds "$1, check" kmsg "<3>avb-phy: $4"
+	else
+		holds "$1, check" syslog ""
+		holds "$1, check" kmsg ""
+	fi
+	[ "$rc" = 1 ] || { echo "PASS $1"; rc=$was; }
 }
 
 C22=ethernet-phy-ieee802.3-c22
 DP="ethernet-phy-id2000.a231 $C22"
 RTL="ethernet-phy-id001c.c916 $C22"
+VD="ethernet-phy-id001c.c878 $C22"
+DP_MATCH="DP83867 (2000a231) by the device tree, no other chip reported"
+SUPPORTED="this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
+SET="Set U-Boot's pb2_dtb or sk_dtb to this board's device tree"
 
-board 0 "$DP" 0x2000a231 'TI DP83867'
-id_is "the DP83867's ID, for its latency file" 2000a231
-accepted "a DP83867 not attached yet" 'avb-phy: DP83867 (2000a231), driver TI DP83867'
+board 0 0x2000a231 "$DP"
+expect "a DP83867, not attached: the only PHY" match 2000a231 "$DP_MATCH"
 attach 0
-accepted "a DP83867 attached to eth0" 'avb-phy: DP83867 (2000a231), driver TI DP83867'
-board 1 "$RTL" 0x001cc916 'RTL8211F Gigabit Ethernet'
-id_is "the RTL8211F's ID" 001cc916
-accepted "an RTL8211F" 'avb-phy: RTL8211F (001cc916), driver RTL8211F Gigabit Ethernet'
+expect "a DP83867, attached" match 2000a231 "$DP_MATCH"
+board 1 0x001cc916 "ethernet-phy-id001C.C916"
+expect "an RTL8211F, its ID in upper case in the tree" match 001cc916 "RTL8211F (001cc916) by the device tree, no other chip reported"
 
-# the SK's tree: its first PHY is disabled
-board 1 "$DP" 0x2000a231 'TI DP83867'
-mkdir -p "$MDIO/ethernet-phy@0"
-printf 'ethernet-phy-id001c.c878\0' > "$MDIO/ethernet-phy@0/compatible"
-printf 'disabled\0' > "$MDIO/ethernet-phy@0/status"
-accepted "a disabled PHY node is passed over" 'avb-phy: DP83867 (2000a231)'
+# the SK's TDM8 trees and its stock one: two PHYs, no ID in the tree
+board 0 0x2000a231
+device 1 0x001cc916 "$RTL"
+attach 0
+expect "two PHYs, eth0's without an ID in the tree" match 2000a231 "DP83867 (2000a231) read from the chip, the device tree names none"
+rm "$NET/phydev"
+expect "two PHYs, none attached" pending - "no PHY ID reported yet"
 
-board 0 "$DP" -
-accepted "no PHY device yet: named by the tree, nothing refused" 'no PHY device to compare yet'
-for silent in 0xffffffff 0x00000000; do
-	board 0 "$DP" "$silent" 'TI DP83867'
-	accepted "a bus that reads $silent is no other chip" 'no PHY device to compare yet'
+board 0 0x001cc916 "$DP"
+expect "an RTL8211F with the DP83867's tree" refused 001cc916 \
+	"wrong setting: the device tree is for the DP83867 (2000a231), the board has the RTL8211F (001cc916). $SET"
+board 0 0x2000a231 "$RTL"
+expect "a DP83867 with the RTL8211F's tree" refused 2000a231 \
+	"wrong setting: the device tree is for the RTL8211F (001cc916), the board has the DP83867 (2000a231). $SET"
+for tree in "$DP" "$C22"; do
+	board 0 0x001cc878 "$tree"
+	expect "an unknown PHY on the board, the tree with '$tree'" refused 001cc878 "unknown PHY: the board has 001cc878, $SUPPORTED"
+done
+for chip in 001cc878 2000a231; do
+	board 0 "0x$chip" "$VD"
+	expect "an unknown PHY in the tree, $chip on the board" refused "$chip" "unknown PHY: the device tree names 001cc878, $SUPPORTED"
 done
 
-board 0 "$DP" 0x001cc916 'TI DP83867'
-refused "an RTL8211F with the DP83867's tree" 'wrong 001cc916' \
-	'wrong setting: the device tree is for the DP83867 (2000a231), the board has the RTL8211F (001cc916)'
-echo 0x2000a231 > "$BUS/mdio:00/phy_id"
-: > "$T/syslog"; : > "$T/kmsg"
-accepted "the refusal is gone after a good check" 'avb-phy: DP83867'
-board 0 "$RTL" 0x2000a231 'RTL8211F Gigabit Ethernet'
-refused "a DP83867 with the RTL8211F's tree" 'wrong 2000a231' 'the board has the DP83867 (2000a231)'
-board 0 "$RTL" 0x001cc878 'RTL8211F Gigabit Ethernet'
-refused "a chip this image does not know" 'wrong 001cc878' 'the board has the unknown chip (001cc878)'
-board 0 "ethernet-phy-id001c.c878 $C22" 0x001cc878 'RTL8211F-VD Gigabit Ethernet'
-refused "a tree that names a PHY this image does not know" 'unknown 001cc878' 'unknown PHY: the device tree names 001cc878'
-board 0 "$C22" 0x2000a231 'Generic PHY'
-refused "a tree without a PHY ID" 'unknown 2000a231' 'unknown PHY: the device tree names no PHY ID'
-if phy id; then bad "id without a PHY ID in the tree"; else ok "id without a PHY ID in the tree: exit 1"; fi
+board
+expect "no PHY" pending - "no PHY ID reported yet"
+for silent in 0xffffffff 0x00000000; do
+	board 0 "$silent" "$DP"
+	expect "a bus that reads $silent" pending - "no PHY ID reported yet, the device tree is for the DP83867 (2000a231)"
+done
 exit "$rc"

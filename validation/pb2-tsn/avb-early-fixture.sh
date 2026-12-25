@@ -32,7 +32,6 @@ sed -E "s@/(etc/init.d/|proc/)@$t/\1@g" "$overlay/etc/network/if-method" > "$t/m
 method() { ADDRFAM=inet sh "$t/method" "$1"; }
 export PATH="$t/bin:$PATH" TRACE="$t/trace" IFACE=eth0 NETFLAGS="$t/sys/class/net/eth0/flags"
 for s in usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-link.sh usr/sbin/avb-gptp.sh \
-	usr/sbin/avb-phy.sh \
 	usr/sbin/avb-irq.sh usr/sbin/avb-cgroup.sh usr/sbin/milan-bridge.sh etc/init.d/S41ptp0prio \
 	etc/init.d/S51cgroups bin/ip bin/logger; do
 	cat > "$t/$s" <<'STUB'
@@ -58,6 +57,17 @@ case "$call" in
 esac
 STUB
 done
+# the real avb-phy.sh, on a DP83867's sysfs
+CHIP="$t/sys/class/net/eth0/phydev/phy_id"
+mkdir -p "${CHIP%/*}/of_node"
+printf 'ethernet-phy-id2000.a231\0' > "${CHIP%/*}/of_node/compatible"
+cat > "$t/usr/sbin/avb-phy.sh" <<STUB
+#!/bin/sh
+echo "avb-phy.sh \$*" >> "\$TRACE"
+[ "avb-phy.sh \$*" != "\${FAIL_CALL:-}" ] || exit 1
+AVB_ENV=/dev/null AVB_SYSFS="$t/sys" AVB_KMSG=/dev/null \\
+	exec sh "$(cd "$overlay" && pwd)/usr/sbin/avb-phy.sh" "\$@"
+STUB
 cat > "$t/bin/ethtool" <<'STUB'
 #!/bin/sh
 case "$1" in
@@ -74,7 +84,8 @@ reject() { if "$@"; then echo "unexpected success: $*" >&2; exit 1; fi; }
 reset_boot() {
 	verifier_pid=$(cut -d' ' -f1 "$t/run/avb/link-verify" 2>/dev/null || :)
 	[ -z "$verifier_pid" ] || kill "$verifier_pid" 2>/dev/null || :
-	rm -f "$t/run/avb.boot" "$t/run/ifstate" "$t/run/avb/link-check" "$t/run/avb/link-verify" "$t/run/avb.stopped"
+	rm -f "$t/run/avb.boot" "$t/run/ifstate" "$t/run/avb/link-check" "$t/run/avb/link-verify" "$t/run/avb.stopped" "$t/run/avb/phy"
+	echo 0x2000a231 > "$CHIP"
 	: > "$TRACE"; echo held > "$TRACE.gate"
 	echo 0x1002 > "$NETFLAGS"; unset FAIL_CALL PENDING_CALL VERIFIER_RUNS
 }

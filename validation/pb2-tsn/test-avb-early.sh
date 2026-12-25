@@ -98,6 +98,29 @@ for failure in 'avb-gptp.sh start' 'milan-bridge.sh start'; do
 done
 echo "PASS early/late admission, failed ifup, service unwind and management port"
 
+# The PHY's identity: the port is admitted on a match for its present open.
+mac_held() { [ "$(cat "$TRACE.gate")" = held ] && ! grep -q '^avb-shaper.sh admit\( [0-9]*\)\?$' "$TRACE"; }
+for late in none 0x001cc916; do # no chip ID at S05; before S07 still none, or another PHY's
+	reset_boot; rm "$CHIP"
+	s05; [ "$(cat "$t/run/avb.boot")" = prepared ]
+	[ "$late" = none ] || echo "$late" > "$CHIP"
+	reject s07; reject sh "$t/hook"; reject s95
+	no_stack; mac_held; grep -qx 'ip link set eth0 down' "$TRACE"
+done
+reset_boot; rm "$CHIP"; s05; echo 0x2000a231 > "$CHIP"; s07; sh "$t/hook"; s95
+[ "$(cat "$TRACE.gate")" = armed ]
+reopen() { # the port closed and opened again, as open $1
+	echo "$1" > "$t/sys/class/net/eth0/avb_open_id"; echo held > "$TRACE.gate"; : > "$TRACE"
+	AVB_OPEN_ID=$1 "$t/etc/init.d/S95avb" resume-port
+}
+reopen 2
+grep -qx 'avb-phy.sh check' "$TRACE"; grep -qx 'avb-shaper.sh admit 2' "$TRACE"
+echo 0x001cc916 > "$CHIP"
+reject reopen 3
+mac_held; grep -qx 'ip link set eth0 down' "$TRACE"
+echo 1 > "$t/sys/class/net/eth0/avb_open_id"
+echo "PASS no admission without a matching PHY, late, never or at a reopen"
+
 # The SK at boot, 12-14: no PHY attached when S05 checks it, and no link.
 # PENDING is no failure: the port is admitted, the stack starts, and the
 # policy is checked again in the background, for this open, once it reads.

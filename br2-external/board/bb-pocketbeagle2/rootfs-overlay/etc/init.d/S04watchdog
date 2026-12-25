@@ -218,6 +218,9 @@ deadline() {
 	# S99bootgood names the criterion that failed; no verdict at all means
 	# the boot never got as far as S99bootgood's decision
 	why=$(cat /run/bootgood.why 2>/dev/null)
+	# a PHY that is no match is why the AVB stack did not start (avb-phy.sh)
+	{ read -r phy _ && read -r line; } 2>/dev/null < "${AVB_RUN_DIR:-/run/avb}/phy" &&
+		[ "$phy" != match ] && why="${why:+$why; }$line"
 	verdict="${verdict:-no verdict}${why:+: $why}"
 
 	other=$(other_slot "$slot")
