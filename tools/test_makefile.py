@@ -182,6 +182,8 @@ class DryRunTests(unittest.TestCase):
     def test_check(self):
         self.assertEqual(self.lines('check', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F', 'BR_SRC=/B'),
                          ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F BR_SRC=/B tools/local-ci.sh'])
+        self.assertEqual(self.lines('check-kernel', 'PATCHED_KERNEL=/K', 'FLEXPTP_TREE=/F', 'BR_SRC=/B'),
+                         ['PATCHED_KERNEL=/K FLEXPTP_TREE=/F BR_SRC=/B tools/local-ci.sh --part kernel'])
 
 
 class EnvironmentTests(unittest.TestCase):

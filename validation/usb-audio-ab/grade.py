@@ -57,7 +57,8 @@ def enum(*values):
 DIR = dict.fromkeys(("urbs", "urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkts", "pkt_5", "pkt_6", "pkt_7",
                      "pkt_empty", "pkt_err", "pkt_odd", "pkt_stopped", "pkt_unread", "frames", "frames_odd"), N)
 IN = dict(DIR, checked=N, silent=N, offramp=N, unread=N, slips=N, sf_skip=N)
-COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "other_ep_stopped": N, "usbmon_dropped": N}
+COUNTS = {"in": IN, "out": DIR, "other_ep_err": N, "other_ep_stall": N, "host_stalls": N, "other_ep_stopped": N,
+          "usbmon_dropped": N}
 HEADER = {"rec": enum("header"), "schema": enum(4), "t0": N, "dev": N, "ramp_bits": N, "ppu_in": N, "ppu_out": N,
           "reader": S}
 SECOND = {"rec": enum("sec"), "t": N, **COUNTS, "out_first": F, "out_last": F,
@@ -83,6 +84,8 @@ IN_FAILED = ("urb_err", "urb_stopped", "pkt_empty", "pkt_err", "pkt_odd", "silen
 OUT_FAILED = ("urb_err", "urb_stopped", "pkt_empty", "pkt_err", "pkt_odd")
 OTHER_FAILED = ("other_ep_err", "other_ep_stopped")
 LOST = ("urb_lost", "sub_lost", "pkt_unread")
+# feedback packets missed after a host stall, and the stalls that missed some: never CLEAN, no failure of the bridge
+HOST_STALL = ("other_ep_stall", "host_stalls")
 GOOD = ("urbs", "pkts", "pkt_5", "pkt_6", "pkt_7", "frames", "checked")   # every other count of IN or OUT must be 0
 
 
@@ -458,7 +461,7 @@ class Run:
         """V3: the footer's sums, and the reader's own output again from the capture."""
         bad, body, foot = self.bad, list(self.seconds.values()), self.footer
         want = {d: {k: sum(r[d][k] for r in body) for k in foot[d]} for d in ("in", "out")}
-        want.update({k: sum(r[k] for r in body) for k in (*OTHER_FAILED, "usbmon_dropped")})
+        want.update({k: sum(r[k] for r in body) for k in COUNTS if k not in want})
         if "footer" in checks and {k: foot[k] for k in want} != want:
             bad.append("sec.jsonl: the footer is not the records' sums")
         if "replay" in checks:
@@ -536,8 +539,8 @@ def clean(r):
          not any(n for x in sums for k, n in x["in"].items() if k not in GOOD)),
         ("C2 every record's OUT URBs and packets all good",
          not any(n for x in sums for k, n in x["out"].items() if k not in GOOD)),
-        ("C3 no other endpoint's error or stop, no usbmon drop",
-         not any(x[k] for x in sums for k in (*OTHER_FAILED, "usbmon_dropped"))),
+        ("C3 no other endpoint's error, stop or packet missed in a host stall, no usbmon drop",
+         not any(x[k] for x in sums for k in (*OTHER_FAILED, *HOST_STALL, "usbmon_dropped"))),
         ("C4 every record 48000 frames checked in 8000 packets", full(recs, "in", "checked")),
         c5,
         ("C6 no counter rose", all(first[c] == last[c] for c in COUNTERS)),
@@ -594,6 +597,12 @@ def seen(r):
     return got
 
 
+def host_stalls(recs):
+    """What the host itself missed in RECS, as text, or None."""
+    missed, stalls = (sum(x[k] for x in recs) for k in HOST_STALL)
+    return f"host stalls {stalls}, feedback packets missed after them {missed}" if missed or stalls else None
+
+
 def attribute(slip, whole):
     """HOST, BRIDGE or UNRESOLVED for one slip; WHOLE: the capture lost nothing around its gap."""
     s = slip
@@ -648,7 +657,8 @@ def phase_lines(r):
         loaded = f", loaded from probe 0 at {probes[0]['time'] - a:.1f} s" if probes and p["load"] != "none" else ""
         dose = f", {p['bursts']} bursts of {p['dose_us']} us" if p and p["bursts"] else ""
         kind = f", load {p['load']}{loaded}{dose}" if p else ""
-        out.append(f"{'phase ' if p else ''}{name} ({b - a} s{kind}): seen {what or 'nothing'} | IN "
+        stalls = f" | {s}" if (s := host_stalls(recs)) else ""
+        out.append(f"{'phase ' if p else ''}{name} ({b - a} s{kind}): seen {what or 'nothing'}{stalls} | IN "
                    f"{tot('in', 'pkts')} packets, {tot('in', 'checked')} frames checked | OUT "
                    f"{tot('out', 'pkts')} packets, {tot('out', 'frames')} frames | usbmon drops "
                    f"{sum(x['usbmon_dropped'] for x in recs)}")
@@ -664,6 +674,7 @@ def verdict(r):
         return "CLEAN", f"every record valid, {len(conditions)} conditions held"
     why = [f"invalid: {'; '.join(r.bad[:5])}{f' (+{len(r.bad) - 5} more)' if len(r.bad) > 5 else ''}"] if r.bad else []
     why += [f"not held: {'; '.join(unheld)}"] if unheld else []
+    why += [s] if (s := host_stalls(r.seconds.values())) else []
     if found:
         return "DEFECT", " | ".join(["seen " + ", ".join(f"{k} {v}" for k, v in found.items())] + why)
     return "INCOMPLETE", "nothing seen | " + " | ".join(why)

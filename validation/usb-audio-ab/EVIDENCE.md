@@ -69,7 +69,7 @@ The tail closes once a second has passed and every URB submitted before then has
 
 While the tail waits, its endpoint's URBs must end less than 10 ms apart. After a longer gap, such as a clock step, the URBs still waited for are lost.
 
-A record and the footer hold `in` and `out` (the audio IN and OUT endpoints), `other_ep_err`, `other_ep_stopped` and `usbmon_dropped`.
+A record and the footer hold `in` and `out` (the audio IN and OUT endpoints), `other_ep_err`, `other_ep_stall`, `host_stalls`, `other_ep_stopped` and `usbmon_dropped`.
 
 A record also holds `out_first`, `out_last` and `usbmon_stats`.
 
@@ -97,6 +97,25 @@ A record also holds `out_first`, `out_last` and `usbmon_stats`.
 `other_ep_err` counts the failed packets and URBs of the device's other isochronous endpoint, the feedback. A packet of another length than 4 bytes, a feedback value's, is a failed one. `other_ep_stopped` counts its stopped URBs.
 - A packet counts from its own status: the host controller can end its URB with status 0.
 - Its URBs are not paired. One of its events that usbmon lost shows only in `usbmon_dropped`; one missing from `evidence.pcap`, in `events`.
+
+`other_ep_stall` counts the feedback packets missed after a host stall. They are not in `other_ep_err`. `host_stalls` counts the stalls that missed some, each in the record of its first missed packet. All of this must hold:
+
+- **Before:** IN, OUT and feedback URBs were all completing. Each one's last completion is less than 4,000 µs older than the newest of the three.
+- **The stall:** then none of them completes for more than 4,000 µs.
+- **After:** the feedback URB ends less than 4,000 µs after the first completion that follows. IN and OUT have both completed again by then, in the capture's order.
+- **The packets:** each failed one in the URB is empty, with status 0 or `-EXDEV`. The URB has status 0, and no more errors counted than failed packets.
+
+A completion dated before an earlier one ends the exception until the next stall. The times are whole microseconds, as usbmon gives them.
+
+Such a pause points to the host. The host controller ends each isochronous URB on its own schedule, also when the device is silent:
+
+- An IN packet with no answer ends with an error, as a rule `-EPROTO`: "no response packet received within the prescribed bus turn-around time" (Linux 7.3, [USB error codes](https://docs.kernel.org/driver-api/usb/error-codes.html)). It counts in `pkt_err` or `other_ep_err`.
+- `-EXDEV` is the driver's status for a service interval the host controller missed (`COMP_MISSED_SERVICE_ERROR` in `drivers/usb/host/xhci-ring.c`).
+- The host's sound driver keeps 4 feedback URBs queued (`SYNC_URBS` in `sound/usb/card.h`), of 1 ms each on the bench. A longer stall can run that queue dry. IN and OUT have more queued, so they may lose nothing.
+
+What it does not prove: usbmon dates a URB when the host's software hands it back, not when its packets were on the bus. A device that sends an empty feedback packet just as the host stalls looks the same. So the exception only turns DEFECT into INCOMPLETE, never into CLEAN. A run in which it happens again and again needs a look at the host before another try.
+
+A bench run showed it: none of the three completed for 7,965 µs, then 5 feedback packets ended `-EXDEV` and 1 empty, within 1.9 ms. No IN or OUT packet was lost.
 
 `usbmon_dropped` is the count usbmon's statistics gave when the record closed: lost since the previous read, possibly in the second before. `usbmon_stats` is `"read"`: the count is known.
 
@@ -188,7 +207,7 @@ A run is graded once both boards are restored. A journal that ends before is one
 - **C1** In every record and the footer: no IN URB error, stop, lost URB or lost submission, and no IN packet other than `pkt_5`, `pkt_6` or `pkt_7`.
   - No silent, off-ramp or unread frame, no slip and no start-frame skip.
 - **C2** In every record and the footer: no OUT URB error, stop, lost URB or lost submission, and no OUT packet other than `pkt_5`, `pkt_6` or `pkt_7`.
-- **C3** In every record and the footer: no other endpoint's error or stop, and no usbmon drop.
+- **C3** In every record and the footer: no other endpoint's error or stop, no feedback packet missed after a host stall, and no usbmon drop.
 - **C4** In every record: `checked` less than 480 (1 %) from 48000, and the IN `pkts` less than 80 from 8000 (one a microframe). In every two records in a row: less than 480 from 96000, and less than 80 from 16000.
 - **C5** With `play` = `"held"`: OUT `frames` and `pkts` as C4's. With `"none"`: no OUT URB submitted or ended in any record.
 - **C6** No counter rose between the first sample and the last.
@@ -202,6 +221,8 @@ Otherwise the run is DEFECT when anything shows a failure, and INCOMPLETE when n
 - the records' and the footer's failures and stopped URBs, and a partial line's;
 - every line of `slips.jsonl`;
 - each counter's rises across the samples that hold it.
+
+`other_ep_stall` is not a failure of the bridge. Alone it makes the run INCOMPLETE, to be repeated, however often it happens. With any failure the run is DEFECT. The report gives the stalls and the packets missed after them, for each phase and for the run.
 
 ## Attribution
 

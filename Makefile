@@ -108,6 +108,7 @@ help:
 	@echo '                  make kernel patched, or PATCHED_KERNEL=DIR,'
 	@echo '                  a flexPTP fork clone, FLEXPTP_TREE=DIR, and'
 	@echo '                  Buildroot at buildroot.pin, BR_SRC=DIR'
+	@echo '  make check-scripts, check-kernel, check-media: a third of it each, as CI runs it'
 	@echo 'kernel-myir sets BOARD=offline.invalid unless BOARD is given: a BOARD that'
 	@echo 'answers ssh gives its own kernel configuration. make kernel takes res/kernel/.'
 	@echo 'Variables: BR_SRC BR_OUT BR_HOST BR_JOBS BR2_JLEVEL BR_PER_PACKAGE KL_DEVELOPER IMAGES KL_RELEASE_ROOT'
@@ -197,8 +198,15 @@ release:
 	@test -n "$(LOADERS)" || { echo 'usage: make release LOADERS=DIR SK_LOADERS=DIR' >&2; exit 1; }
 	exec /usr/bin/env -i $(strip $(KL_RELEASE_ENV)) /bin/bash tools/release.sh
 
+# local-ci.sh's parts, each a CI job: check-scripts, check-kernel, check-media. check runs them all
+CHECK_PARTS := scripts kernel media
+local_ci = PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) BR_SRC=$(BR_SRC) tools/local-ci.sh
 check:
-	PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) BR_SRC=$(BR_SRC) tools/local-ci.sh
+	$(local_ci)
+
+.PHONY: $(addprefix check-,$(CHECK_PARTS))
+$(addprefix check-,$(CHECK_PARTS)): check-%:
+	$(local_ci) --part $*
 
 # Opt in explicitly. Only these targets use BOARD as a profile.
 pieces := kernel dtb module pkg milan flexptpd overlay
