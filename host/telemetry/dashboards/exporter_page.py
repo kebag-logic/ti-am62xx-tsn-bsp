@@ -23,11 +23,15 @@ from pathlib import Path
 
 EXPORTER = Path(__file__).resolve().parents[3] / "milan-linux" / "telemetry"
 PREFIX = f"/tmdash{os.getpid()}-"           # the fixture blocks' names, this run's own
+# The board's switch driver counters, which no build host has: the test daemon with a scripted kernel serves these
+# (milan-linux/telemetry/tests/short_send.c, TM_SHORT_ETHTOOL).
+SWITCH_COUNTERS = ",".join(f"{port}{name}=1" for port in ("", "p0_") for name in (
+    "rx_good_frames", "tx_good_frames", "rx_crc_errors", "tx_pri7", "tx_pri7_drop"))
 
 
 def build(out):
     """The host-test daemon (it takes a fixture tree, -r, and block prefix, -s) and the fixture-block writer."""
-    targets = [str(out / "milan-telemetryd-test"), str(out / "fixture-blocks")]
+    targets = [str(out / "milan-telemetryd-short"), str(out / "fixture-blocks")]
     subprocess.run(["make", "-s", "-C", str(EXPORTER), f"O={out}", f"HOSTCC={os.environ.get('HOSTCC', 'cc')}",
                     *targets], check=True)
 
@@ -66,8 +70,9 @@ def serve_page(work):
     blocks = str(work / "fixture-blocks")
     subprocess.run([blocks, PREFIX, "fresh"], check=True)
     port = free_port()
-    daemon = subprocess.Popen([str(work / "milan-telemetryd-test"), "-i", "lo", "-L", "-a", "127.0.0.1",
-                               "-p", str(port), "-r", str(root), "-s", PREFIX], stderr=subprocess.PIPE)
+    daemon = subprocess.Popen([str(work / "milan-telemetryd-short"), "-i", "lo", "-L", "-a", "127.0.0.1",
+                               "-p", str(port), "-r", str(root), "-s", PREFIX], stderr=subprocess.PIPE,
+                              env={**os.environ, "TM_SHORT_ETHTOOL": SWITCH_COUNTERS})
     try:
         return fetch(port)
     except (OSError, RuntimeError):

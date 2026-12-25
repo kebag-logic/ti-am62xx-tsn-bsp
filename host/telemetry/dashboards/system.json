@@ -722,6 +722,147 @@
           "range": false
         }
       ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Memory limits met, per second",
+      "description": "high: a cgroup was slowed at its memory.high. oom_kill: one of its tasks was ended at its memory.max. The telemetry group is new at each run of the exporter, so an end by memory shows as a restart (Exporter). Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_cgroup_memory_events_total{board=~\"$board\"}[$__rate_interval]) and board_cgroup_memory_events_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{group}} {{event}}"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "state-timeline",
+      "title": "How the streams run",
+      "description": "loops: the release's way. threads: a fallback, or set so; the reason is in the name. offset short: the threads run with a presentation time offset under 2 ms, too little for them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "color": "green"
+                },
+                "1": {
+                  "text": "loops",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "threads",
+                  "color": "orange"
+                },
+                "3": {
+                  "text": "yes",
+                  "color": "orange"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_mode_info{mode=\"loops\", board=~\"$board\"}",
+          "legendFormat": "{{board}} mode, {{why}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_mode_info{mode!=\"loops\", board=~\"$board\"} * 2",
+          "legendFormat": "{{board}} mode, {{why}}"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_pto_short{board=~\"$board\"} * 3",
+          "legendFormat": "{{board}} offset short"
+        }
+      ]
     }
   ]
 }

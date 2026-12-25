@@ -20,11 +20,11 @@ The launcher's file gives each board its alias as the `board` label. Every query
 | File | uid | Shows |
 |---|---|---|
 | `overview.json` | `milan-overview` | one row per board: reporting, in time, time error, audio inputs, interruptions, missing readings, CPU 0 and 1, usb0, heat, firmware |
-| `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups, heat, clock, throttling, interrupts, SD writes, free space, boot stages |
+| `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups and their limits met, heat, clock, throttling, interrupts, SD writes, free space, boot stages, how the streams run |
 | `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
-| `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs |
-| `network.json` | `milan-network` | eth0 and usb0 traffic, packets, drops and errors, carrier, usb0 against its cap, the class A idle slope |
-| `exporter.json` | `milan-exporter` | the exporter itself: page build time, page size, CPU and memory against its caps, sources, rejections |
+| `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs, the latency budget, a late or lost packet seen from talker and listener |
+| `network.json` | `milan-network` | eth0 and usb0 traffic, packets, drops and errors, carrier, usb0 against its cap, class A reserved in bits a second and as a share of the link, frames and drops by priority, frames lost in the switch |
+| `exporter.json` | `milan-exporter` | the exporter itself: page build time, page size, CPU and memory against its caps, sources, rejections, memory limit met |
 
 The USB audio and control-plane dashboards come with the daemons' publications they need.
 

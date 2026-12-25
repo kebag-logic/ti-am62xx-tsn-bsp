@@ -26,7 +26,7 @@ OVERVIEW = json.loads((HERE / "overview.json").read_text())
 LABELS = {
     "milan_exporter_scrape_duration_seconds": (), "milan_exporter_scrape_bytes": (),
     "milan_exporter_cpu_seconds_total": (), "milan_exporter_cpu_paused_seconds_total": (),
-    "board_cgroup_memory_bytes": ("group",),
+    "board_cgroup_memory_bytes": ("group",), "board_cgroup_memory_events_total": ("event", "group"),
     "milan_exporter_resident_bytes": (), "milan_exporter_restarts_total": (),
     "milan_exporter_source_up": ("source",), "milan_exporter_source_age_seconds": ("source",),
     "milan_exporter_read_retries_total": ("source",), "milan_exporter_rejected_total": ("reason",),
@@ -499,7 +499,7 @@ class AnyRateTest(unittest.TestCase):
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], one_a_day)[1],
                                      "orange")
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], 0)[1], "green")
-        self.assertEqual(said, 3)
+        self.assertEqual(said, 7)
 
 
 class CurrentValueTest(unittest.TestCase):
