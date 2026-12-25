@@ -32,11 +32,16 @@ trap 'rm -rf "$T"' EXIT INT TERM
 ok()   { echo "  ok    $*"; }
 bad()  { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
 
+# a failed test's own FAIL lines, wherever they are in its output, then its last lines
+report() { # <its output>
+	{ grep '^ *FAIL ' "$1"; echo "..."; tail -5 "$1"; } | sed 's/^/        /'
+}
+
 # run a command, compare its exit code
 expect() { # <want rc> <label> <cmd...>
 	w=$1; l=$2; shift 2
 	"$@" > "$T/out" 2>&1; r=$?
-	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; sed 's/^/        /' "$T/out" | tail -5; fi
+	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; report "$T/out"; fi
 }
 
 # the board scripts: plain sh, or BusyBox applets first in PATH
