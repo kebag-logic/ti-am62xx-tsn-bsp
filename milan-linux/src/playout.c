@@ -284,11 +284,16 @@ static void committed(struct playout *p, unsigned row, uint64_t mask, struct run
 	p->wl_last[row] = mask;
 }
 
-// Frame g's cells stored on `row`: the outputs, then the frame (the take's
-// acquire of it orders its copy after both)
-static void commit(struct playout *p, unsigned row, int64_t g, uint64_t mask)
+// Frame g's record on `row`
+static struct playout_commit *record_of(struct playout *p, unsigned row, int64_t g)
 {
-	struct playout_commit *c = &p->commits[(size_t)row * p->ring_frames + slot(p, g)];
+	return &p->commits[(size_t)row * p->ring_frames + slot(p, g)];
+}
+
+// Frame g's cells stored: the outputs, then the frame (the take's acquire of
+// it orders its copy after both)
+static void commit(struct playout_commit *c, int64_t g, uint64_t mask)
+{
 	c->mask = mask;
 	atomic_store_explicit(&c->tag, g, memory_order_release);
 }
@@ -307,7 +312,7 @@ static long span(struct playout *p, uint64_t gen, int64_t f, unsigned off, unsig
 	struct run e = eligible(p, gen, PLAYOUT_ROW_UNTAGGED, mask, f, frames, next, done);
 	for (int64_t g = e.lo; g < e.hi; ++g) {
 		memcpy(&p->ring[slot(p, g) * ch + off], &samples[(size_t)(g - f) * stride], sizeof(int32_t) * n);
-		commit(p, PLAYOUT_ROW_UNTAGGED, g, mask);
+		commit(record_of(p, PLAYOUT_ROW_UNTAGGED, g), g, mask);
 	}
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 	// frames the writer claimed meanwhile count late, played or not (PTO401
@@ -370,19 +375,32 @@ void playout_map_prepare(struct playout_map *m, unsigned n, unsigned ch)
 	m->mask = routes_mask(m->routes, m->n_routes, n, ch, &m->adjacent);
 }
 
-// playout_write_record's write on `row`, admitted by the gate in generation
-// gen; `path` its diagnostics' (MILAN_MEDIA_MAX_AAF: none). mask and adjacent
-// are routes_mask's for these routes, n and the playout's channels
-static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsigned path, int64_t f,
-			    const struct playout_route *routes, unsigned n_routes, uint64_t mask, bool adjacent,
-			    unsigned n, const int32_t *samples, unsigned frames)
+// Frames [e.lo, e.hi) of 8 adjacent outputs from `out` on: what almost every
+// write is, with diagnostics off. The slots are taken in stretches, up to the
+// ring's end and then from its start, so that within one the cell and the
+// record only step on. Frame by frame the stores and their order are
+// store_routed's: the cells, then the commit
+static void store_adjacent(struct playout *p, unsigned row, unsigned out, uint64_t mask, struct run e, const int32_t *in)
 {
 	const unsigned ch = p->cfg.channels;
-	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
-	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
-	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
-	unsigned late = (unsigned)(e.lo - f), over = (unsigned)(f + (int64_t)frames - e.hi);
+	int64_t g = e.lo;
+	while (g < e.hi) {
+		const int64_t ring_end = g + (int64_t)(p->ring_frames - slot(p, g));
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		int32_t *cell = &p->ring[slot(p, g) * ch + out];
+		struct playout_commit *c = record_of(p, row, g);
+		for (; g < end; ++g, ++c, cell += ch, in += 8) {
+			memcpy(cell, in, 8 * sizeof(*in));
+			commit(c, g, mask);
+		}
+	}
+}
 
+// Frames [e.lo, e.hi) by any routes, with the diagnostics' tags
+static void store_routed(struct playout *p, unsigned row, unsigned path, int64_t f, const struct playout_route *routes,
+			 unsigned n_routes, unsigned n, bool adjacent, uint64_t mask, struct run e, const int32_t *samples)
+{
+	const unsigned ch = p->cfg.channels;
 	for (int64_t g = e.lo; g < e.hi; ++g) {
 		int32_t *cell = &p->ring[slot(p, g) * ch];
 		const int32_t *in = &samples[(size_t)(g - f) * n];
@@ -395,12 +413,31 @@ static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsig
 				}
 			}
 		}
-		commit(p, row, g, mask);
+		commit(record_of(p, row, g), g, mask);
 		if (p->diag_tags && path < MILAN_MEDIA_MAX_AAF && n_routes) {
 			atomic_store_explicit(&p->diag_tags[path * p->ring_frames + slot(p, g)], g, memory_order_release);
 			if (atomic_load_explicit(&p->diag_first[path], memory_order_relaxed) == INT64_MAX)
 				atomic_store_explicit(&p->diag_first[path], g, memory_order_release);
 		}
+	}
+}
+
+// playout_write_record's write on `row`, admitted by the gate in generation
+// gen; `path` its diagnostics' (MILAN_MEDIA_MAX_AAF: none). mask and adjacent
+// are routes_mask's for these routes, n and the playout's channels
+static struct routed routed(struct playout *p, uint64_t gen, unsigned row, unsigned path, int64_t f,
+			    const struct playout_route *routes, unsigned n_routes, uint64_t mask, bool adjacent,
+			    unsigned n, const int32_t *samples, unsigned frames)
+{
+	int64_t next = atomic_load_explicit(&p->next, memory_order_acquire);
+	int64_t done = atomic_load_explicit(&p->done, memory_order_acquire);
+	struct run e = eligible(p, gen, row, mask, f, frames, next, done);
+	unsigned late = (unsigned)(e.lo - f), over = (unsigned)(f + (int64_t)frames - e.hi);
+
+	if (adjacent && p->diag_tags == NULL) {
+		store_adjacent(p, row, routes[0].out, mask, e, &samples[(size_t)(e.lo - f) * 8]);
+	} else {
+		store_routed(p, row, path, f, routes, n_routes, n, adjacent, mask, e, samples);
 	}
 	committed(p, row, mask, e);
 	// PTO401 R4: the writer may have claimed frames while they were copied:
