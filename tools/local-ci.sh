@@ -102,6 +102,9 @@ python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers
 python3 validation/host-linux/test_host_kit.py
 # the USB audio A/B reader and grader on synthetic captures: closure under mutation, attribution, regressions
 bash validation/usb-audio-ab/test/run.sh "$CI_OUTPUT_DIR/usb-audio-ab"
+# the loops' 10 s lines and a whole run read by #179's gate, in the environment milan-linux's make check gives them
+# (it exports AVB_DIAGNOSTICS=1 to every recipe), which this list does not run
+AVB_DIAGNOSTICS=1 make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-prof-log check-prof-log-run
 python3 tools/test_go_toolchain.py
 sh host/telemetry/check.sh "$CI_OUTPUT_DIR/telemetry-launcher"
 python3 validation/control-relay/test_verifiers.py --output "$CI_OUTPUT_DIR/relay-verifiers"
