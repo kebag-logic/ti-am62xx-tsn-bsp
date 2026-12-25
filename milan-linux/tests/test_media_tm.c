@@ -59,7 +59,7 @@ static void start(void)
 
 static void roll(void)
 {
-	media_tm_roll(NULL, now, now + 7);
+	media_tm_roll(NULL, NULL, now, now + 7);
 	if (!shmblk_snapshot(shm, &got, sizeof got)) {
 		fprintf(stderr, "no whole copy of the block\n");
 		exit(1);
@@ -243,7 +243,8 @@ static void faults(void)
 	// 6 in each of 5 reports, of which 4 pass the quota
 	for (unsigned k = 0; k < 30u; ++k) {
 		struct mtm_fault f = {.gptp_ns = k + 1u, .kinds = (uint8_t)kinds[k % 3u], .have = MTM_HAVE_SLACK};
-		(void)mtm_slot_faults(t, f.kinds);
+		mtm_pass(t);
+		(void)mtm_faults(t, 0, f.kinds);
 		mtm_fault(t, &f);
 		for (unsigned b = 0; b < MTM_FAULT_KINDS; ++b) {
 			want[b] += kinds[k % 3u] >> b & 1u;
@@ -281,7 +282,7 @@ static void faults(void)
 	for (unsigned k = 0; k < MTM_RING; ++k) {
 		close_one();
 	}
-	(void)mtm_slot_faults(t, 1u << MTM_SKIPPED);
+	(void)mtm_faults(t, 0, 1u << MTM_SKIPPED);
 	mtm_fault(t, &(struct mtm_fault){.gptp_ns = 3, .kinds = 1u << MTM_SKIPPED});
 	roll();
 	CHECK(got.talker.delivered == 2u && got.talker.not_delivered == 1u && got.talker.by_kind[MTM_SKIPPED] == 1u,
@@ -298,14 +299,33 @@ static void faults(void)
 	start();
 	unsigned wrong = 0;
 	for (unsigned k = 0; k < sizeof slots / sizeof slots[0]; ++k) {
-		wrong += mtm_slot_faults(t, slots[k].kinds) != slots[k].record;
+		wrong += mtm_faults(t, 0, slots[k].kinds) != slots[k].record;
 	}
-	bool before = t->late = true;
+	t->lasting[0] = 1u << MTM_LATE_SEND;
 	mtm_begin(t, now);
-	before = before && mtm_slot_faults(t, 1u << MTM_LATE_SEND);
+	bool before = mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 	roll();
 	CHECK(wrong == 0u && before && got.talker.by_kind[MTM_LATE_SEND] == 7u && got.talker.by_kind[MTM_SKIPPED] == 3u,
 	      "a run of late slots gets one record, its first; a skip or a send error always one");
+
+	// an input's run is its own, and an early PDU after a late one starts another
+	start();
+	bool runs = mtm_faults(t, 0, 1u << MTM_LATE) && mtm_faults(t, 1, 1u << MTM_LATE) && !mtm_faults(t, 0, 1u << MTM_LATE) &&
+		    mtm_faults(t, 0, 1u << MTM_EARLY) && !mtm_faults(t, 0, 1u << MTM_EARLY) &&
+		    mtm_faults(t, 0, 1u << MTM_MISSING | 1u << MTM_EARLY) && mtm_faults(t, 0, 1u << MTM_LATE);
+	CHECK(runs, "each input has runs of its own, a late one and an early one apart");
+
+	// two records a pass
+	start();
+	for (unsigned pass = 0; pass < 2u; ++pass) {
+		mtm_pass(t);
+		for (unsigned k = 0; k < 3u; ++k) {
+			mtm_fault(t, &(struct mtm_fault){.gptp_ns = 1 + k, .kinds = 1u << MTM_SKIPPED});
+		}
+	}
+	roll();
+	CHECK(got.talker.delivered == 4u && got.talker.not_delivered == 2u, "two records a pass at most: %llu of 6 in 2 passes",
+	      (unsigned long long)got.talker.delivered);
 }
 
 // ---- the media clock --------------------------------------------------------------------------------------------------
@@ -373,7 +393,8 @@ static void *live_thread(void *arg)
 		mtm_hand_over(t, 0);
 		if (k % 16u == 0u) {
 			t->faults = 0;
-			(void)mtm_slot_faults(t, 1u << MTM_LATE_SEND);
+			mtm_pass(t);
+			(void)mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 			mtm_fault(t, &(struct mtm_fault){.gptp_ns = k, .slack_ns = -(int64_t)k, .kinds = 1u << MTM_LATE_SEND});
 		}
 	}

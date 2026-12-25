@@ -135,6 +135,8 @@ struct listener {
 };
 
 int listener_start(struct listener *ls, const struct listener_cfg *cfg);
+// The same with the telemetry's second build of the thread (media_tm.h, listener_tm.c), after media_tm_start
+int listener_start_tm(struct listener *ls, const struct listener_cfg *cfg);
 void listener_stop(struct listener *ls);
 void listener_report(const struct listener *ls, struct milan_media_listener *out);
 

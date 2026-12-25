@@ -21,7 +21,9 @@
 #define LOG_FAULTS 8u                   // lines in LOG_SPAN_NS at most
 #define LOG_SPAN_NS 10000000000LL
 
-struct mtm_thread mtm_talker;
+struct mtm_thread mtm_talker, mtm_listener;
+_Alignas(MTM_LINE) _Atomic uint64_t mtm_input_counts[MTM_INPUTS][MTM_INPUT_COUNTS];
+_Static_assert(MTM_INPUTS == MILAN_MEDIA_MAX_AAF, "counts for every input");
 static struct mtm_thread own;           // the main thread's own source: the media clock's error
 
 // A source's newest buckets, oldest overwritten
@@ -69,15 +71,21 @@ bool media_tm_start(const char *media_name, const struct mtm_settings *set, void
 	char name[96];
 	block_name(name, sizeof name, media_name);
 	say = log;
-	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_CLOCK_ERROR - MTM_TALKER_SLACK);
+	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_LISTENER_SLACK - MTM_TALKER_SLACK);
+	thread_init(&mtm_listener, MTM_LISTENER_SLACK, MTM_CLOCK_ERROR - MTM_LISTENER_SLACK);
+	memset(mtm_input_counts, 0, sizeof mtm_input_counts);
 	thread_init(&own, MTM_CLOCK_ERROR, 1);
 	mtm_begin(&own, milan_mono_ns());
 	memset(history, 0, sizeof history);
 	memset(&report, 0, sizeof report);
 	report.size = sizeof report;
+	report.talks = set->talks;
+	report.inputs = set->inputs;
 	report.lead_ns = set->lead_ns;
 	report.fixed_delay_ns = set->fixed_delay_ns;
 	report.late_ns = set->late_ns;
+	report.guard_ns = set->guard_ns;
+	report.stop_ns = set->stop_ns;
 	report.loops = set->loops;
 	block = shmblk_create(name, sizeof *block, MEDIA_TM_MAGIC, MEDIA_TM_VERSION);
 	return block != NULL;
@@ -101,7 +109,46 @@ static void take_closed(const struct mtm_closed *c)
 	h->b[h->n++ % HISTORY] = *c;
 }
 
-static void log_fault(const struct mtm_fault *f)
+static bool happened(const struct mtm_fault *f, enum mtm_fault_kind k)
+{
+	return (f->kinds & 1u << k) != 0u;
+}
+
+static void log_talker(const struct mtm_fault *f)
+{
+	char skipped[32] = "", pdu[64] = "";
+	if (happened(f, MTM_SKIPPED)) {
+		snprintf(skipped, sizeof skipped, " skipped %u slots,", f->missed);
+	}
+	if ((f->have & MTM_HAVE_PDU) != 0u) {
+		snprintf(pdu, sizeof pdu, "; output %u sequence %u", f->index, f->seq);
+	}
+	say(LOG_WARNING, "talker:%s%s%s woke %lld us late, done %lld us after the slot's time%s",
+	    happened(f, MTM_LATE_SEND) ? " late," : "", skipped, happened(f, MTM_SEND_ERROR) ? " a PDU not taken," : "",
+	    (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000, pdu);
+}
+
+static void log_listener(const struct mtm_fault *f)
+{
+	char missing[32] = "", late[64] = "", pdu[64] = "", delay[48] = "";
+	if (happened(f, MTM_MISSING)) {
+		snprintf(missing, sizeof missing, " %u PDUs missing,", f->missed);
+	}
+	if ((f->have & MTM_HAVE_LATE) != 0u) {
+		snprintf(late, sizeof late, " late by %lld us,", (long long)f->deficit_ns / 1000);
+	}
+	if ((f->have & MTM_HAVE_DELAY) != 0u) {
+		snprintf(delay, sizeof delay, ", read %lld us after the tick", (long long)f->delay_ns / 1000);
+	}
+	if ((f->have & MTM_HAVE_PDU) != 0u) {
+		snprintf(pdu, sizeof pdu, "; sequence %u", f->seq);
+	}
+	say(LOG_WARNING, "listener:%s%s%s%s%s input %u%s%s", missing, late, happened(f, MTM_EARLY) ? " too early," : "",
+	    happened(f, MTM_BACK) ? " the sequence went back," : "", happened(f, MTM_STOPPED) ? " stopped," : "", f->index,
+	    delay, pdu);
+}
+
+static void log_fault(const struct mtm_fault *f, void (*log)(const struct mtm_fault *))
 {
 	if (f->taken_ns - log_from_ns >= LOG_SPAN_NS) {
 		if (unlogged > 0u) {
@@ -117,17 +164,7 @@ static void log_fault(const struct mtm_fault *f)
 		return;
 	}
 	logged++;
-	char skipped[32] = "", pdu[64] = "";
-	if ((f->kinds & 1u << MTM_SKIPPED) != 0u) {
-		snprintf(skipped, sizeof skipped, " skipped %u slots,", f->slots);
-	}
-	if ((f->have & MTM_HAVE_PDU) != 0u) {
-		snprintf(pdu, sizeof pdu, "; output %u sequence %u", f->index, f->seq);
-	}
-	say(LOG_WARNING, "talker:%s%s%s woke %lld us late, done %lld us after the slot's time%s",
-	    (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late," : "", skipped,
-	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken," : "",
-	    (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000, pdu);
+	log(f);
 }
 
 static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t now)
@@ -144,23 +181,41 @@ static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t
 	*to = *f;
 	to->taken_ns = now;
 	side->delivered++;
-	log_fault(to);
+	log_fault(to, side == &report.talker ? log_talker : log_listener);
 }
 
-static void empty_ring(struct mtm_thread *t, int64_t now)
+// What thread t handed over since the last time, and its counts by kind. Its
+// faults go to `side`, NULL for a thread that has none
+static void take_thread(struct mtm_thread *t, struct mtm_side *side, int64_t now)
 {
 	uint32_t head = atomic_load_explicit(&t->head, memory_order_acquire);
 	uint32_t tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
 	for (; tail != head; ++tail) {
 		const struct mtm_entry *e = &t->ring[tail % MTM_RING];
 		if (e->is_fault) {
-			take_fault(&report.talker, &e->fault, now);
+			take_fault(side, &e->fault, now);
 		} else {
 			take_closed(&e->closed);
 		}
 	}
 	// the places are the thread's again
 	atomic_store_explicit(&t->tail, tail, memory_order_release);
+	if (side == NULL) {
+		return;
+	}
+	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
+		side->by_kind[k] = atomic_load_explicit(&t->by_kind[k], memory_order_relaxed);
+	}
+	side->not_delivered = atomic_load_explicit(&t->not_delivered, memory_order_relaxed);
+}
+
+static void take_inputs(void)
+{
+	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
+		for (unsigned k = 0; k < MTM_INPUT_COUNTS; ++k) {
+			report.input[i][k] = atomic_load_explicit(&mtm_input_counts[i][k], memory_order_relaxed);
+		}
+	}
 }
 
 // The windows end at the newest bucket and grow back while the buckets are of
@@ -213,32 +268,32 @@ void media_tm_clock(const struct media_clock *was, const struct media_clock *is,
 	}
 }
 
-static void take_loop(const struct loop_prof *p)
+static void take_loop(struct mtm_loop *l, const struct loop_prof *p)
 {
 	if (p == NULL || !atomic_load_explicit(&p->ready, memory_order_acquire)) {
 		return;
 	}
-	report.passes = atomic_load_explicit(&p->passes, memory_order_relaxed);
+	l->passes = atomic_load_explicit(&p->passes, memory_order_relaxed);
 	for (unsigned k = 0; k < MTM_OVER; ++k) {
-		report.over_ns[k] = p->over_ns[k];
-		report.passes_over[k] = atomic_load_explicit(&p->over[k], memory_order_relaxed);
+		l->over_ns[k] = p->over_ns[k];
+		l->passes_over[k] = atomic_load_explicit(&p->over[k], memory_order_relaxed);
 	}
 }
 
-void media_tm_roll(const struct loop_prof *talker_loop, int64_t now, int64_t gptp_now)
+void media_tm_roll(const struct loop_prof *talker_loop, const struct loop_prof *listener_loop, int64_t now,
+		   int64_t gptp_now)
 {
 	own.report_ns = now;
 	mtm_end(&own);
-	empty_ring(&own, now);
-	empty_ring(&mtm_talker, now);
-	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
-		report.talker.by_kind[k] = atomic_load_explicit(&mtm_talker.by_kind[k], memory_order_relaxed);
-	}
-	report.talker.not_delivered = atomic_load_explicit(&mtm_talker.not_delivered, memory_order_relaxed);
+	take_thread(&own, NULL, now);
+	take_thread(&mtm_talker, &report.talker, now);
+	take_thread(&mtm_listener, &report.listener, now);
+	take_inputs();
 	for (unsigned s = 0; s < MTM_SOURCES; ++s) {
 		roll_source(&history[s], &report.stat[s]);
 	}
-	take_loop(talker_loop);
+	take_loop(&report.loop[MTM_LOOP_TALKER], talker_loop);
+	take_loop(&report.loop[MTM_LOOP_LISTENER], listener_loop);
 	report.published_ns = now;
 	report.published_gptp_ns = gptp_now;
 	shmblk_begin(block);

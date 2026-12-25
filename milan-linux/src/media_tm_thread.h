@@ -15,13 +15,18 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
+#include "gptp_time.h"
 #include "media_tm.h"
 
 #define MTM_LINE 64u
 #define MTM_RING 128u                   // the main thread empties it every 100 ms; a power of two
-#define MTM_SERIES 4u                   // the sources one thread measures
+#define MTM_SERIES 6u                   // the sources one thread measures, at most
 #define MTM_FAULTS_A_REPORT 4u          // records between two reports; the others are only counted
+#define MTM_FAULTS_A_PASS 2u            // and in one pass, which must not take long
+// The kinds that last: of a run of them only the first gets a record
+#define MTM_LASTING (1u << MTM_LATE_SEND | 1u << MTM_LATE | 1u << MTM_EARLY)
 
 // A closed bucket, as it leaves the thread
 struct mtm_closed {
@@ -58,7 +63,8 @@ struct mtm_thread {
 	unsigned n_series;
 	unsigned owed;                  // bit k: series k's closed bucket is still here
 	unsigned faults;                // records since the last report
-	bool late;                      // the slot before was late: this one starts no run of late slots
+	unsigned pass_faults;           // and in this pass
+	unsigned lasting[MTM_INPUTS];   // the lasting kinds of each input's PDU before; the talker's slot before in [0]
 	int64_t report_ns;              // the last report's own CLOCK_MONOTONIC reading
 	// written by the thread alone, read by the main thread at any time
 	_Atomic uint64_t by_kind[MTM_FAULT_KINDS];
@@ -68,7 +74,9 @@ struct mtm_thread {
 	struct mtm_entry ring[MTM_RING];
 };
 
-extern struct mtm_thread mtm_talker;
+extern struct mtm_thread mtm_talker, mtm_listener;
+// The listener's, written by its thread alone
+extern _Atomic uint64_t mtm_input_counts[MTM_INPUTS][MTM_INPUT_COUNTS];
 
 static inline void mtm_sample(struct mtm_series *s, int64_t v)
 {
@@ -102,10 +110,11 @@ static inline void mtm_hand_over(struct mtm_thread *t, unsigned k)
 	}
 }
 
-// One closed bucket into the ring, if there is any: once a pass, so that a
+// A new pass. One closed bucket goes into the ring, if there is any, so that a
 // report costs its pass no more than closing them
 static inline void mtm_pass(struct mtm_thread *t)
 {
+	t->pass_faults = 0;
 	if (t->owed != 0u) {
 		mtm_hand_over(t, (unsigned)__builtin_ctz(t->owed));
 	}
@@ -159,7 +168,7 @@ static inline void mtm_begin(struct mtm_thread *t, int64_t now)
 		mtm_open(&t->series[k], now);
 		t->series[k].closed.generation++;
 	}
-	t->late = false;
+	memset(t->lasting, 0, sizeof t->lasting);
 }
 
 // It stops measuring: every closed bucket out, the last ones too
@@ -180,39 +189,48 @@ static inline void mtm_restart(struct mtm_thread *t, unsigned k, int64_t now)
 	t->series[k].closed.generation++;
 }
 
-static inline void mtm_count(_Atomic uint64_t *n)
+// Its thread alone writes n
+static inline void mtm_add(_Atomic uint64_t *n, uint64_t more)
 {
-	atomic_store_explicit(n, atomic_load_explicit(n, memory_order_relaxed) + 1u, memory_order_relaxed);
+	atomic_store_explicit(n, atomic_load_explicit(n, memory_order_relaxed) + more, memory_order_relaxed);
 }
 
-// What went wrong in a slot, a bit a kind: each is counted. True if the slot
-// gets a record: any but a late one after a late one, since a talker catching
-// up sends many of those, and the first tells how it came to it.
-static inline bool mtm_slot_faults(struct mtm_thread *t, unsigned kinds)
+// What went wrong in a slot, or with a PDU of input `in`, a bit a kind: each is
+// counted. True if it gets a record: not one that is only late, or early, as
+// the one before was. A thread that catches up has many of those, and the first
+// tells how it came to it.
+static inline bool mtm_faults(struct mtm_thread *t, unsigned in, unsigned kinds)
 {
-	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
-		if ((kinds & 1u << k) != 0u) {
-			mtm_count(&t->by_kind[k]);
-		}
+	bool record = (kinds & ~t->lasting[in]) != 0u;
+	t->lasting[in] = kinds & MTM_LASTING;
+	for (unsigned left = kinds; left != 0u; left &= left - 1u) {
+		mtm_add(&t->by_kind[__builtin_ctz(left)], 1u);
 	}
-	unsigned late = kinds & 1u << MTM_LATE_SEND;
-	bool record = kinds != late || (late != 0u && !t->late);
-	t->late = late != 0u;
 	return record;
 }
 
 // The record, to the main thread within the quota
 static inline void mtm_fault(struct mtm_thread *t, const struct mtm_fault *f)
 {
-	struct mtm_entry *e = t->faults < MTM_FAULTS_A_REPORT ? mtm_place(t) : NULL;
+	bool more = t->faults < MTM_FAULTS_A_REPORT && t->pass_faults < MTM_FAULTS_A_PASS;
+	struct mtm_entry *e = more ? mtm_place(t) : NULL;
 	if (e == NULL) {
-		mtm_count(&t->not_delivered);
+		mtm_add(&t->not_delivered, 1u);
 		return;
 	}
 	t->faults++;
+	t->pass_faults++;
 	e->is_fault = true;
 	e->fault = *f;
 	mtm_commit(t);
+}
+
+// Whether gPTP time stepped between two readings: a step that was counted, or
+// one that shows against the monotonic clock
+static inline bool mtm_stepped(const struct gptp_reading *from, const struct gptp_reading *to)
+{
+	int64_t apart = (to->gptp - from->gptp) - (to->mono - from->mono);
+	return to->jumps != from->jumps || apart > GPTP_BACK_NS || apart < -GPTP_BACK_NS;
 }
 
 #endif // MILAN_MEDIA_TM_THREAD_H

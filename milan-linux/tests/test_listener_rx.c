@@ -164,6 +164,7 @@ static void setup(unsigned n, const unsigned *runs)
 	for (unsigned i = 0, off = 0; i < n; ++i) {
 		ls.cfg.channels[i] = runs[i];
 		st.in[i].offset = off;
+		st.in[i].owner = &st;
 		st.in[i].ch_now = runs[i];
 		st.in[i].ref = &refs[1 + i];
 		for (unsigned j = 0; j < runs[i]; ++j) {
@@ -987,7 +988,6 @@ static void test_loop_moved(void)
 	}
 	ls.cfg.loopback = &line;
 	loopback_inputs(&line, 1);      // as milan-mediad sets it
-	st.in[0].owner = &st;           // as listener_main sets it
 	// STREAM_PORT_INPUT 0 with 34 clusters: 32 USB channels, then Loopback In 01 and 02
 	dpb.n_ports = 1;
 	struct milan_dp_map *m = &dpb.input_maps[0];
@@ -1061,7 +1061,6 @@ static bool loop_rig(bool first)
 	}
 	ls.cfg.loopback = &rig_line;
 	loopback_inputs(&rig_line, 2);          // as milan-mediad sets it
-	st.in[0].owner = st.in[1].owner = &st;  // as listener_main sets them
 	dpb.n_ports = 1;
 	struct milan_dp_map *m = &dpb.input_maps[0];
 	m->clusters = 34;

@@ -223,7 +223,7 @@ static void tm_start(void)
 
 static void tm_roll(void)
 {
-	media_tm_roll(NULL, sim.mono, phc());
+	media_tm_roll(NULL, NULL, sim.mono, phc());
 	(void)shmblk_snapshot(tm.shm, &tm.now, sizeof tm.now);
 }
 

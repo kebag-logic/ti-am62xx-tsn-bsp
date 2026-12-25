@@ -550,15 +550,15 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 {
 	struct mtm_fault f = {
 		.kinds = (uint8_t)kinds,
-		.have = (uint8_t)(MTM_HAVE_SLACK | MTM_HAVE_WAKE | (w->tu ? 0u : MTM_TIME_SURE)),
+		.have = (uint16_t)(MTM_HAVE_SLACK | MTM_HAVE_WAKE | (w->tu ? 0u : MTM_TIME_SURE)),
 		.gptp_ns = s,
 		.slack_ns = w->t - s,
 		.wake_late_ns = w->woke,
-		.slots = w->skipped,
+		.missed = w->skipped,
 	};
 	if (np > 0u) {
 		const struct out *o = sent[ok < np ? ok : 0u];
-		f.have |= (uint8_t)(MTM_HAVE_PDU | (ok < np ? 0u : MTM_SENT));
+		f.have |= (uint16_t)(MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | (ok < np ? 0u : MTM_SENT));
 		f.stream_id = o->s.stream_id;
 		f.presentation_ns = w->t_pres + o->s.pto_ns;
 		f.stamp = (uint32_t)f.presentation_ns;
@@ -568,14 +568,6 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 	mtm_fault(&mtm_talker, &f);
 }
 
-// Whether gPTP time stepped between two readings of a slot: a step that was
-// counted, or one that shows against the monotonic clock
-static bool tm_stepped_between(const struct gptp_reading *from, const struct gptp_reading *to)
-{
-	int64_t apart = (to->gptp - from->gptp) - (to->mono - from->mono);
-	return to->jumps != from->jumps || apart > GPTP_BACK_NS || apart < -GPTP_BACK_NS;
-}
-
 // After the slot's send and its accounting, at s. A step of the time base that
 // came in since its wake leaves its figures out.
 static void tm_slot_done(const struct tm_slot *w, const struct gptp_reading *s, struct out *const *sent, unsigned np,
@@ -583,7 +575,7 @@ static void tm_slot_done(const struct tm_slot *w, const struct gptp_reading *s, 
 {
 	struct mtm_series *slack = &mtm_talker.series[MTM_TALKER_SLACK], *wake = &mtm_talker.series[MTM_TALKER_WAKE];
 	mtm_pass(&mtm_talker);
-	if (tm_stepped_between(&w->wake, s)) {
+	if (mtm_stepped(&w->wake, s)) {
 		slack->left_out++;
 		wake->left_out++;
 		return;
@@ -594,7 +586,7 @@ static void tm_slot_done(const struct tm_slot *w, const struct gptp_reading *s, 
 	}
 	unsigned kinds = (s->gptp - w->t > w->late_ns ? 1u << MTM_LATE_SEND : 0u) |
 			 (w->skipped > 0u ? 1u << MTM_SKIPPED : 0u) | (ok < np ? 1u << MTM_SEND_ERROR : 0u);
-	if (mtm_slot_faults(&mtm_talker, kinds)) {
+	if (mtm_faults(&mtm_talker, 0, kinds)) {
 		tm_fault(w, kinds, s->gptp, sent, np, ok, outs, crf, n);
 	}
 }
