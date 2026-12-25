@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""live.py: grade.py live, the stop rule, on fixture.py's run cut 6.5 s in, in T-ALT (some cases 7.5 s).
+"""live.py: grade.py live, the stop rule, on fixture.py's HELD run cut 6.5 s in, in its quiet phase.
 
     live.py WORK_DIR      exit 0: every case as stated
 
 The run so far goes on. It stops on what is written and does not validate or is not clean, the current
-phase included, and on evidence too old. A line still being written, a transition not yet read back and a
-toggle still open are not reasons to stop; neither is a run before its first phase. A toggle not yet played
-is a reason only where none can come. Each case is graded with the plan its journal holds as PLAN. Needs
-usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP.
+phase included, and on evidence too old. A line still being written and a transition not yet read back are not
+reasons to stop; neither is a run before its first phase. Each case is graded with the plan its journal holds as
+PLAN. Needs usbiso-ramp built at WORK_DIR/usbiso-ramp, or $USBISO_RAMP.
 """
 import json
 import os
@@ -25,13 +24,13 @@ NOW = T0 + 6.5
 
 
 def cut(full, at):
-    """The four files as they stand at AT, in T-ALT: the seconds written, the journal up to T-ALT's probe, the
-    samples taken."""
+    """The four files as they stand at AT, in the quiet phase: the seconds written, the journal up to its probe,
+    the samples taken."""
     fs = {f: [json.loads(line) for line in open(f"{full}/{f}")] for f in grade.FILES}
     fs["sec.jsonl"] = [r for r in fs["sec.jsonl"] if r["rec"] == "header" or r.get("t", at + 1) <= at]
     fs["slips.jsonl"] = [s for s in fs["slips.jsonl"] if s["t"] < at]
     j = fs["journal.jsonl"]
-    fs["journal.jsonl"] = j[:j.index(next(r for r in j if r["rec"] == "probe" and r["phase"] == "talt")) + 1]
+    fs["journal.jsonl"] = j[:j.index(next(r for r in j if r["rec"] == "probe" and r["phase"] == "quiet")) + 1]
     fs["board.jsonl"] = [s for s in fs["board.jsonl"] if s["uptime"] - fixture.UPTIME + T0 <= at]
     return fs
 
@@ -47,19 +46,7 @@ def went_back(fs):
 
 
 def not_read_back(fs):
-    del fs["journal.jsonl"][-3:]           # T-ALT's result, playback close and probe: the intent waits for them
-
-
-def failed_toggle(fs):
-    fs["journal.jsonl"].append({"seq": len(fs["journal.jsonl"]), "rec": "toggle", "phase": "talt", "n": 0,
-                                "open": T0 + 6.25, "close": T0 + 6.4, "rc": 1})
-
-
-def no_toggles(fs):
-    """T-ALT a phase of no playback in the plan, its first toggle's OUT kept: no toggle can come to explain it."""
-    plan = fs["journal.jsonl"][0]
-    plan.update(toggle_secs=0)
-    next(p for p in plan["phases"] if p["name"] == "talt").update(play="none", toggles=0)
+    del fs["journal.jsonl"][-2:]           # the quiet phase's result and probe: its intent waits for them
 
 
 def no_anchor(fs, samples=None):
@@ -85,20 +72,30 @@ def packet_error(fs):
     r.update(pkt_6=r["pkt_6"] - 1, pkt_err=1, frames=r["frames"] - 6, checked=r["checked"] - 6)
 
 
-CASES = [                     # (name, edit, judged at, want's exit, the cut's time if not NOW)
+def out_stopped(fs):
+    r = fs["sec.jsonl"][-1]["out"]
+    r.update(urb_stopped=1, pkt_6=r["pkt_6"] - 8, pkt_stopped=8, frames=r["frames"] - 48)
+
+
+def playback_closed(fs):
+    fs["journal.jsonl"].append({"seq": len(fs["journal.jsonl"]), "rec": "playback", "phase": "quiet",
+                                "action": "close", "time": T0 + 6.2})
+
+
+CASES = [                     # (name, edit, judged at, want's exit)
     ("the run so far", None, NOW, 0),
     ("judged 30 s later: the evidence is old", None, NOW + 30, 1),
     ("a gap on the wire", lambda fs: counter_from(fs, "listener1_stream_interrupted", 1, 5), NOW, 1),
     ("an underrun", lambda fs: counter_from(fs, "playout_underruns", 1, 5), NOW, 1),
     ("an IN packet error", packet_error, NOW, 1),
-    ("T-ALT's probe found no load", lambda fs: fs["journal.jsonl"][-1].update(load="unknown"), NOW, 1),
-    ("a toggle closed with rc 1", failed_toggle, NOW, 1),
+    ("an unlinked OUT URB", out_stopped, NOW, 1),
+    ("a usbmon drop", lambda fs: fs["sec.jsonl"][-1].update(usbmon_dropped=1), NOW, 1),
+    ("a playback change in the journal", playback_closed, NOW, 1),
+    ("the quiet phase's probe found no load", lambda fs: fs["journal.jsonl"][-1].update(load="unknown"), NOW, 1),
     ("before the first phase", before_first_phase, T0 - 0.3, 0),
     ("a counter went back", went_back, NOW, 1),
     ("a record missing", lambda fs: fs["sec.jsonl"].pop(3), NOW, 1),
     ("a transition not yet read back", not_read_back, NOW, 0),
-    ("T-ALT's toggle still open", None, NOW + 1, 0, NOW + 1),
-    ("no toggle in the plan, OUT played", no_toggles, NOW + 1, 1, NOW + 1),
     ("no anchor, in a phase", no_anchor, NOW, 1),
     ("no anchor, in a phase, one old sample", lambda fs: no_anchor(fs, 1), NOW, 1),
 ]
@@ -110,13 +107,13 @@ def main():
         return 2
     w = sys.argv[1]
     os.environ.setdefault("USBISO_RAMP", f"{w}/usbiso-ramp")
-    fixture.capture(f"{w}/full", fixture.plan())
-    fixture.evidence(f"{w}/full", fixture.plan())
+    fixture.capture(f"{w}/full", fixture.HELD)
+    fixture.evidence(f"{w}/full", fixture.HELD)
     fails = 0
-    for n, (name, edit, now, want, *at) in enumerate(CASES + [("a line still being written", "partial", NOW, 0)]):
+    for n, (name, edit, now, want) in enumerate(CASES + [("a line still being written", "partial", NOW, 0)]):
         d = f"{w}/case{n}"
         os.makedirs(d, exist_ok=True)
-        fs = cut(f"{w}/full", at[0] if at else NOW)
+        fs = cut(f"{w}/full", NOW)
         if callable(edit):
             edit(fs)
         for f, recs in fs.items():

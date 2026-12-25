@@ -1,679 +1,384 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""faults.py: run-ab.py on fake.py's bench, a fault in every state: no forward transition, both boards restored.
+"""faults.py: the grader's failure model (EVIDENCE.md#failure-model), a fixed row for each fault with its verdict.
 
-    faults.py WORK_DIR [-j N] [-k WORD]      exit 0: every case as stated (N at once, default 8; -k: the
-                                             cases whose name holds WORD only)
+    faults.py WORK_DIR      exit 0: both controls CLEAN, every fault and window graded as stated
 
-The fake bench keeps its own clock (fake.py): a case's result does not depend on how fast the host runs it.
-
-Each state of a short plan (the transitions, each phase, END) meets each fault: its calls fail, hang, print
-nothing or garbage; the reservation check names no board; or once, the journal becomes unwritable, the
-reservation lapses, the runner gets TERM or KILL. In every case:
-- the fault fired, and the journal's last intent is that state's (nothing went forward);
-- both fake boards, the bridge's inputs and the host's units end as they were before the run, the runner's
-  scope is empty and the recovery note is gone; a lapsed reservation keeps the note, with no board call until
-  it is renewed, and a --restore then restores;
-- the runner exits 3 when it had changed nothing, else 1;
-- the call log shows each bind right after a matching SET and GET, and no gadget, power or ALSA control call.
-Clean runs of a held plan, a toggles plan and a plan that closes the held playback and opens it again go to
-their end: CLEAN, restored; a second --restore then touches no board. The named cases each hold one finding's
-counterexample (cases()); some also bound when the run stops: within 1.5 s of a lapse, by a phase's entry
-deadline.
+The controls: fixture.py's HELD and NONE runs, CLEAN from the command line (grade.py run). FAULTS: loss,
+truncation, a crash, a clock, real faults and a run not as planned, each at the lead, mid-phase, in the load
+start's first second and in the tail where its place matters. WINDOWS: each edge of the six windows a time may
+lie in, just inside it (CLEAN) and just outside (INCOMPLETE). regress.py describes a case and runs them; it holds
+the counterexamples of the earlier graders. Needs what regress.py needs.
 """
-import json
-import math
 import os
-import re
-import shutil
-import signal
+import struct
 import subprocess
 import sys
-import time
-from concurrent.futures import ThreadPoolExecutor
 
-T = os.path.dirname(os.path.abspath(__file__))
-H = os.path.dirname(T)
-TRANSITIONS = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
-KINDS = ("fails", "hangs", "empty", "garbage", "journal", "lapse", "term", "kill")
-ENTRY = 4.0                        # run-ab.py's: a phase's read back within this of its start
-
-
-def phase(name, secs, play="held", load="full", bursts=0, dose_us=0, toggles=0):
-    return {"name": name, "secs": secs, "play": play, "load": load, "bursts": bursts, "dose_us": dose_us,
-            "toggles": toggles}
-
-
-# Three plans: held throughout, no held playback, and the ladder's changes (held, closed, toggles, held again)
-HELD = {"toggle_secs": 0, "phases": [
-    phase("control", 8, load="none"),
-    phase("load-start", 8),
-    phase("B0.3", 8, bursts=2, dose_us=300),
-    phase("quiet", 8, load="quiet"),
-]}
-TOGGLES = {"toggle_secs": 2, "phases": [
-    phase("t-control", 8, play="none", load="none"),
-    phase("t-load", 8, play="none"),
-    phase("talt", 12, play="toggles", toggles=2),
-    phase("t-quiet", 8, play="none", load="quiet"),
-]}
-CHANGES = {"toggle_secs": 2, "phases": [
-    phase("c-control", 8, load="none"),
-    phase("c-load", 8),
-    phase("c-stop", 8, play="none"),
-    phase("c-talt", 12, play="toggles", toggles=2),
-    phase("c-quiet", 8, load="quiet"),
-]}
-STATES = TRANSITIONS + tuple(p["name"] for p in HELD["phases"]) + ("END",)
-UNCHANGED = ("RESERVED", "SNAPSHOT")           # a fault there stops the run before any change
-
-
-def fake(w, *args):
-    return subprocess.run([sys.executable, "-I", os.path.join(w, "fake.py"), *args], capture_output=True,
-                          text=True, check=True).stdout
-
-
-class Bench:
-    def __init__(self, w, plan=HELD, cmd_secs=None):
-        """A fresh fake bench in W for PLAN; CMD_SECS: (a board command's, a host command's) time on the clock,
-        if not fake.py's."""
-        self.w = w
-        subprocess.run([sys.executable, "-I", os.path.join(T, "fake.py"), "setup", w, H,
-                        *(map(repr, cmd_secs) if cmd_secs else [])], check=True)
-        with open(os.path.join(w, "plan.json"), "w") as f:
-            json.dump(plan, f)
-        self.env = dict(os.environ, PATH=f"{w}/bin:{os.environ['PATH']}", FAKE_W=w,
-                        USB_AB_CLOCK=os.path.join(w, "clock"))
-        self.o = os.path.join(w, "out", "t1")
-        self.before = self.world()
-
-    def world(self):
-        return json.loads(fake(self.w, "world", self.w))
-
-    def fault(self, *lines):
-        self.faults = list(lines)
-        with open(os.path.join(self.w, "fault"), "w") as f:
-            f.write("".join(x + "\n" for x in lines))
-
-    def run(self, *args, record_pid=True):
-        p = subprocess.Popen([sys.executable, "-I", os.path.join(self.w, "h/run-ab.py"), *args],
-                             stdout=open(os.path.join(self.w, "runner.out"), "a"), stderr=subprocess.STDOUT,
-                             env=self.env, cwd=self.w)
-        if record_pid:
-            with open(os.path.join(self.w, "runner.pid"), "w") as f:
-                f.write(f"{p.pid}\n")
-        try:
-            return p.wait(600)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            return "hung"
-
-    def start(self, bench="bench.env"):
-        return self.run(os.path.join(self.w, bench), "t1", os.path.join(self.w, "plan.json"))
-
-    def restore(self, bench="bench.env"):
-        return self.run("--restore", os.path.join(self.w, bench), "t1", record_pid=False)
-
-    def settle(self, secs=120):
-        """Until the guard has restored (if it must), and every unit and the runner's scope have ended."""
-        until = time.time() + secs
-        while time.time() < until:
-            busy = os.path.exists(os.path.join(self.o, "RECOVERY")) and not os.path.exists(
-                os.path.join(self.o, "restore.end"))
-            w = self.world()
-            if not busy and not w["units"] and not w["scope"]:
-                return
-            time.sleep(0.5)
-
-    def calls(self):
-        with open(os.path.join(self.w, "calls.log")) as f:
-            return [json.loads(x) for x in f]
-
-    def journal(self):
-        j = os.path.join(self.o, "journal.jsonl")
-        if os.path.isdir(j):
-            j += ".moved"
-        with open(j) as f:
-            return [json.loads(x) for x in f if x.endswith("\n")]
-
-    def last_intent(self):
-        """The journal's last intent's state, from the journal or where the fault moved it."""
-        to = [r["to"] for r in self.journal() if r.get("rec") == "intent"]
-        return to[-1] if to else None
-
-    def check_calls(self):
-        r = subprocess.run([sys.executable, "-I", os.path.join(T, "calls.py"), os.path.join(self.w, "calls.log")],
-                           capture_output=True, text=True)
-        return [] if r.returncode == 0 else [f"calls: {' | '.join(r.stdout.strip().splitlines()[-3:])}"]
-
-    def board_calls(self, since=0.0, until=float("inf")):
-        """The calls to a board (ssh and aecp-ctl) the runner and its restores made in [SINCE, UNTIL) host time;
-        a fault's mark is not a call."""
-        return [c for c in self.calls() if c["tool"] in ("ssh", "aecp-ctl.py") and "fault" not in c
-                and since <= c["t"] < until and c["state"] != "unit"]
-
-    def fired(self, n=0):
-        """Fault line N met the call it names: its count reached its AT (1 when none is given)."""
-        w = self.faults[n].split()
-        at = int(w[-1].rstrip("+")) if len(w) > 2 and re.fullmatch(r"\d+\+?", w[-1]) else 1
-        try:
-            return int(open(os.path.join(self.w, f"fault.count.{n}")).read() or 0) >= at
-        except FileNotFoundError:
-            return False
-
-    def recovery(self):
-        return os.path.exists(os.path.join(self.o, "RECOVERY"))
-
-    def diff(self):
-        now = self.world()
-        return {k: (self.before[k], now[k]) for k in self.before if self.before[k] != now[k]}
-
-    def as_before(self):
-        """Why the bench is not as before the run: the recovery note, a difference, a bad call."""
-        why = ["the recovery note is left"] if self.recovery() else []
-        if d := self.diff():
-            why.append(f"not as before: {json.dumps(d)[:300]}")
-        return why + self.check_calls()
-
-    def lapse_mark(self):
-        """The lapse's mark in the call log (its host time and process), or None."""
-        return next((c for c in self.calls() if c.get("fault") == "lapse"), None)
-
-    def renew_and_restore(self, why):
-        """A lapsed reservation: the note kept and no board call while lapsed (but the one that met the lapse);
-        renewed, --restore restores."""
-        mark = self.lapse_mark()
-        if mark is None:
-            why.append("the lapse never came")
-            return
-        if not self.recovery():
-            why.append("the reservation lapsed, yet the recovery note is gone")
-        if calls := [c for c in self.board_calls(mark["t"]) if c["pid"] != mark["pid"]]:
-            why.append(f"{len(calls)} board calls while the reservation was lapsed, the first "
-                       f"{calls[0]['tool']} {calls[0].get('op')} in {calls[0]['state']}")
-        os.remove(os.path.join(self.w, "unreserved"))
-        if (r := self.restore()) != 0:
-            why.append(f"--restore once reserved again exited {r}")
-        self.settle()
-
-
-def fault_case(work, state, kind, plan=HELD, op=None, at=None):
-    """A fault in STATE: the run stops there and restores (a lapse: once renewed)."""
-    b = Bench(os.path.join(work, f"{state}-{op + '-' if op else ''}{kind}"), plan)
-    b.fault(" ".join(x for x in (state, op, kind, at) if x))
-    rc = b.start()
-    b.settle()
-    why = [] if b.fired() else ["the fault never fired"]
-    if kind == "lapse" and state not in UNCHANGED:
-        b.renew_and_restore(why)
-    want = -signal.SIGKILL if kind == "kill" else 3 if state in UNCHANGED else 1
-    if rc != want:
-        why.append(f"exit {rc}, want {want}")
-    if (last := b.last_intent()) != state:
-        why.append(f"the last intent is {last}")
-    return why + b.as_before()
-
-
-def clean_case(work, name, plan=HELD, fault=None, check=None):
-    """A run to its end: CLEAN, restored, its journal's last transition RESTORED; a second --restore touches no
-    board, and the same label again is refused. CHECK(bench) adds what this run must show."""
-    b = Bench(os.path.join(work, name), plan)
-    if fault:
-        b.fault(fault)
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 0 else [f"exit {rc}, want 0"]
-    grade = os.path.join(b.o, "grade.txt")
-    verdict = (open(grade).read().strip().splitlines() or [""])[-1] if os.path.exists(grade) else ""
-    if not verdict.startswith("RUN CLEAN"):
-        why.append(f"graded {verdict[:300] or 'nothing'}")
-    if b.last_intent() != "RESTORED":
-        why.append(f"the last intent is {b.last_intent()}")
-    why += b.as_before() + (check(b) if check else [])
-    before = len(b.board_calls())
-    if (r := b.restore()) != 0:
-        why.append(f"a second --restore exited {r}, want 0 (nothing to restore)")
-    if len(b.board_calls()) != before:
-        why.append("a second --restore called a board")
-    if (r := b.start()) != 2:
-        why.append(f"the same label again exited {r}, want 2 (refused)")
-    return why
-
-
-def late_probe_case(work, name, board_secs, inside):
-    """Each command to a board BOARD_SECS long: load-start's probe 0 comes late. INSIDE: after 1 s and before
-    5 s, and the run CLEAN; else not before 5 s, and the run stops there (INCOMPLETE) and restores."""
-    b = Bench(os.path.join(work, name), HELD, cmd_secs=(board_secs, 0.02))
-    rc = b.start()
-    b.settle()
-    why = [] if rc == (0 if inside else 1) else [f"exit {rc}, want {0 if inside else 1}"]
-    at = next(r["at"] for r in b.journal() if r.get("rec") == "intent" and r["to"] == "load-start")
-    first = [r["time"] - at for r in b.journal() if r.get("rec") == "probe" and r["phase"] == "load-start"][:1]
-    grade = os.path.join(b.o, "grade.txt")
-    verdict = (open(grade).read().strip().splitlines() or [""])[-1] if os.path.exists(grade) else ""
-    if inside and not (first and 1 <= first[0] < 5 and verdict.startswith("RUN CLEAN")):
-        why.append(f"probe 0 at {first} s, graded {verdict[:200]}")
-    if not inside and (first or not verdict.startswith("RUN INCOMPLETE") or b.last_intent() != "load-start"
-                       or "load-start: the probe due from 0 s not made before 5 s" not in open(
-                           os.path.join(b.o, "run.log")).read()):
-        why.append(f"probe 0 at {first} s, the last intent {b.last_intent()}, graded {verdict[:200]}")
-    return why + b.as_before()
-
-
-def restore_case(work, name, faults, fixed=None, at="BOUND", check=None):
-    """TERM in state AT (after FAULTS, which may act on the same call), the restore meeting FAULTS: NOT RESTORED,
-    the note kept, and CHECK(bench) on that restore; once FIXED (the faults removed and FIXED run on the bench), a
-    --restore restores."""
-    b = Bench(os.path.join(work, name))
-    b.fault(*faults, f"{at} term")
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 1 else [f"exit {rc}, want 1"]
-    why += [f"the fault {n} never fired" for n in range(len(faults) + 1) if not b.fired(n)]
-    log = open(os.path.join(b.o, "run.log")).read()
-    if "restored:" in log or "NOT RESTORED" not in log or not b.recovery():
-        why.append("the failed restore said restored, or the note is gone")
-    why += check(b) if check else []
-    os.remove(os.path.join(b.w, "fault"))
-    if fixed:
-        fixed(b)
-    if (r := b.restore()) != 0:
-        why.append(f"--restore once fixed exited {r}")
-    b.settle()
-    if (last := b.last_intent()) != at:
-        why.append(f"the last intent is {last}")
-    return why + b.as_before()
-
-
-def end_restore_case(work, name, fault):
-    """A run to END whose restore meets FAULT: not restored (no RESTORED yes), the note kept; then restored."""
-    b = Bench(os.path.join(work, name))
-    b.fault(fault)
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 1 else [f"exit {rc}, want 1"]
-    if not b.fired():
-        why.append("the fault never fired")
-    restored = [r for r in b.journal() if r.get("rec") == "result" and r.get("to") == "RESTORED"]
-    if any(r["guard"] == r["readback"] == "yes" for r in restored) or not b.recovery():
-        why.append("the restore was journaled restored, or the note is gone")
-    os.remove(os.path.join(b.w, "fault"))
-    if os.path.exists(os.path.join(b.w, "unreserved")):      # a lapse's fault: the reservation back too
-        os.remove(os.path.join(b.w, "unreserved"))
-    for d in ("journal.jsonl", "changes.log"):
-        if os.path.isdir(os.path.join(b.o, d)):
-            os.rmdir(os.path.join(b.o, d))
-            os.replace(os.path.join(b.o, d + ".moved"), os.path.join(b.o, d))
-    if (r := b.restore()) != 0:
-        why.append(f"--restore once fixed exited {r}")
-    b.settle()
-    return why + b.as_before()
-
-
-def stopped_case(work, name, faults, state, plan=HELD, check=None):
-    """FAULTS (a line, or a list) stop the run in STATE, and it restores; CHECK(bench) adds what this finding
-    needs."""
-    b = Bench(os.path.join(work, name), plan)
-    b.fault(*([faults] if isinstance(faults, str) else faults))
-    rc = b.start()
-    b.settle()
-    why = [] if b.fired() else ["the fault never fired"]
-    want = 3 if state in UNCHANGED else 1
-    if rc != want:
-        why.append(f"exit {rc}, want {want}")
-    if (last := b.last_intent()) != state:
-        why.append(f"the last intent is {last}")
-    if check:
-        why += check(b)
-    return why + b.as_before()
-
-
-def binds(b):
-    return [c for c in b.calls() if c["tool"] == "aecp-ctl.py" and c.get("op", [""])[0] == "bind"]
-
-
-def one_bind(b):
-    return [] if len(binds(b)) == 1 else [f"{len(binds(b))} binds, want 1 (no bind after an unknown read)"]
-
-
-def no_bind(b):
-    return [] if not binds(b) else [f"{len(binds(b))} binds after a SET that failed or read back otherwise"]
-
-
-def sessions(n):
-    def check(b):
-        got = sum(1 for c in b.calls() if c["tool"] == "ssh" and c.get("op") == ["uptimes"])
-        return [] if got == n else [f"{got} uptime sessions, want {n}"]
-    return check
-
-
-def lapsed_mid_phase(work, name, plan, state, at):
-    """The reservation lapses inside phase STATE, after its read back: the run stops there with no board call
-    while lapsed, and restores once renewed."""
-    b = Bench(os.path.join(work, name), plan)
-    b.fault(f"{state} load-check lapse {at}")
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 1 else [f"exit {rc}, want 1"]
-    if (last := b.last_intent()) != state:
-        why.append(f"the last intent is {last}")
-    why += stopped_within(b, b.lapse_mark(), 1.5, "the lapse")
-    b.renew_and_restore(why)
-    return why + b.as_before()
-
-
-def stopped_within(b, mark, secs, what):
-    """The run's restore began within SECS of the call MARK (on the clock)."""
-    if mark is None:
-        return [f"{what} never came"]
-    first = next((c["vt"] for c in b.calls() if c["state"] == "restore" and c["vt"] >= mark["vt"]), None)
-    if first is None:
-        return [f"no restore after {what}"]
-    late = first - mark["vt"]
-    return [f"the restore began {late:.2f} s after {what}, more than {secs} s"] if late > secs else []
-
-
-def within_entry(b, state):
-    """The run stopped in STATE's entry: its restore began by the entry's deadline (ENTRY s, its commands)."""
-    at = next(r["at"] for r in b.journal() if r.get("rec") == "intent" and r["to"] == state)
-    return stopped_within(b, {"vt": at}, ENTRY + 1.0, f"{state}'s start")
-
-
-def only_state_calls(b):
-    """The restore found a board in another boot: it read the boards' state, and made no undo on them."""
-    ops = [(c.get("op") or [""])[0] for c in b.board_calls() if c["state"] == "restore"]
-    return [f"the restore called {sorted(set(ops) - {'state'})} on a board in another boot"] if set(ops) - {
-        "state"} else []
-
-
-def held_close_stops(b):
-    """The held playback's close: the record of its second holds its stopped OUT URBs."""
-    close = next(r["time"] for r in b.journal() if r.get("rec") == "playback" and r["action"] == "close")
-    with open(os.path.join(b.o, "sec.jsonl")) as f:
-        recs = [json.loads(x) for x in f]
-    x = next((x for x in recs if x.get("rec") == "sec" and x["t"] == math.floor(close) + 1), None)
-    return [] if x and x["out"]["urb_stopped"] else ["no stopped OUT URB in the held playback's close"]
-
-
-def unreserved_first(work):
-    """The reservation check names no board before RESERVED's intent: no intent, nothing changed."""
-    b = Bench(os.path.join(work, "unreserved-first"))
-    b.fault("START lock-check unnamed")
-    rc = b.start()
-    b.settle()
-    why = [] if b.fired() else ["the fault never fired"]
-    if rc != 3:
-        why.append(f"exit {rc}, want 3")
-    if intents := [r["to"] for r in b.journal() if r.get("rec") == "intent"]:
-        why.append(f"intents journaled: {intents}")
-    return why + b.as_before()
-
-
-def lapsed_in_readback(work, state):
-    """The reservation lapses at the last board call of STATE's read back: its result says the reservation
-    no, the run stops there with no board call while lapsed, and restores once renewed."""
-    b = Bench(os.path.join(work, f"{state}-lapse-readback"))
-    b.fault(f"{state} load-check lapse 1")
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 1 else [f"exit {rc}, want 1"]
-    if (last := b.last_intent()) != state:
-        why.append(f"the last intent is {last}")
-    if [r["guard"] for r in b.journal() if r.get("rec") == "result" and r["to"] == state] != ["no"]:
-        why.append(f"{state}'s result does not say the reservation no")
-    b.renew_and_restore(why)
-    return why + b.as_before()
-
-
-def restore_lapse_case(work):
-    """TERM in BOUND; the reservation lapses at the restore's first board call: no other board call, NOT
-    RESTORED, the note kept; renewed, --restore restores."""
-    b = Bench(os.path.join(work, "restore-lapse"))
-    b.fault("BOUND term", "restore state lapse 1")
-    rc = b.start()
-    b.settle()
-    why = [] if rc == 1 else [f"exit {rc}, want 1"]
-    b.renew_and_restore(why)
-    return why + b.as_before()
-
-
-def guarded_case(work, name, faults, plan=HELD):
-    """FAULTS end in a KILL of the runner (while a command is in flight, a toggle plays, or it restores): the
-    guard ends the runner's scope before it restores, so a late command changes nothing after the restore."""
-    b = Bench(os.path.join(work, name), plan)
-    b.fault(*faults)
-    rc = b.start()
-    b.settle()
-    why = [] if rc == -signal.SIGKILL else [f"exit {rc}, want {-signal.SIGKILL}"]
-    why += [f"the fault {n} never fired" for n in range(len(faults)) if not b.fired(n)]
-    time.sleep(4)                                  # longer than a late command would have taken
-    return why + b.as_before()
-
-
-def replay_case(work):
-    """A completed journal with the note left beside it (a crash between the two), and a later session's
-    binding on the bridge: --restore removes the note, contacts no board, undoes nothing."""
-    b = Bench(os.path.join(work, "replay-completed"))
-    b.start()
-    b.settle()
-    with open(os.path.join(b.o, "RECOVERY"), "w") as f:
-        f.write("left by a crash\n")
-    os.remove(os.path.join(b.o, "restore.end"))
-    with open(os.path.join(b.w, "boards.json")) as f:
-        st = json.load(f)
-    st["bridge"]["inputs"][1].update(tk="020000fffe000009", tu=2)
-    with open(os.path.join(b.w, "boards.json"), "w") as f:
-        json.dump(st, f)
-    before = len(b.board_calls())
-    r = b.restore()
-    why = [] if r == 0 else [f"--restore exited {r}, want 0"]
-    if len(b.board_calls()) != before:
-        why.append(f"{len(b.board_calls()) - before} board calls replaying a completed journal")
-    if b.world()["inputs"][1]["tk"] != "020000fffe000009" or b.recovery():
-        why.append("the later session's binding was undone, or the note kept")
-    return why
-
-
-def refused_restore(work, name, edit):
-    """A run stopped by a lapse in SIM (the note kept), renewed; EDIT(bench) makes the run's records or bench
-    not the run's: --restore refuses (2), contacts no board, keeps the note; the true ones then restore."""
-    b = Bench(os.path.join(work, name))
-    b.fault("SIM lapse")
-    b.start()
-    b.settle()
-    os.remove(os.path.join(b.w, "unreserved"))
-    os.remove(os.path.join(b.w, "fault"))
-    bench, undo = edit(b)
-    before = len(b.board_calls())
-    r = b.restore(bench)
-    why = [] if r == 2 else [f"--restore exited {r}, want 2 (refused)"]
-    if len(b.board_calls()) != before:
-        why.append(f"{len(b.board_calls()) - before} board calls by a refused restore")
-    if not b.recovery():
-        why.append("the note is gone")
-    undo(b)
-    if (r := b.restore()) != 0:
-        why.append(f"--restore with the run's own records exited {r}")
-    b.settle()
-    return why + b.as_before()
-
-
-def swapped_bench(b):
-    text = open(os.path.join(b.w, "bench.env")).read()
-    text = text.replace("BRIDGE_SSH=bridge", "BRIDGE_SSH=@").replace("PARTNER_SSH=partner", "PARTNER_SSH=bridge")
-    with open(os.path.join(b.w, "swapped.env"), "w") as f:
-        f.write(text.replace("BRIDGE_SSH=@", "BRIDGE_SSH=partner"))
-    return "swapped.env", lambda b: None
-
-
-def empty_journal(b):
-    j = os.path.join(b.o, "journal.jsonl")
-    shutil.copy(j, j + ".kept")
-    open(j, "w").close()
-    return "bench.env", lambda b: os.replace(j + ".kept", j)
-
-
-def bench_case(work, name, edit, want):
-    """The bench file or plan edited: the run refused (2) or stopped before any change (3), no intent."""
-    b = Bench(os.path.join(work, name))
-    edit(b)
-    rc = b.start()
-    why = [] if rc == want else [f"exit {rc}, want {want}"]
-    if os.path.exists(os.path.join(b.o, "journal.jsonl")) and b.last_intent() is not None:
-        why.append(f"an intent was made: {b.last_intent()}")
-    if b.board_calls():
-        why.append(f"{len(b.board_calls())} board calls")
-    return why + ([f"not as before: {b.diff()}"] if b.diff() else [])
-
-
-def bench_line(key, value):
-    def edit(b):
-        p = os.path.join(b.w, "bench.env")
-        text = open(p).read()
-        open(p, "w").write("".join(f"{key}={value(b.w)}\n" if x.startswith(f"{key}=") else x
-                                   for x in text.splitlines(True)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fixture  # noqa: E402
+import regress  # noqa: E402
+from regress import anchors, as_error, case, dropped, journal, patched, renumber, samples, second  # noqa: E402
+
+T0, UPTIME, HELD, NONE = fixture.T0, fixture.UPTIME, fixture.HELD, fixture.NONE
+IN, OUT, FEEDBACK = 0x82, 0x01, 0x83
+PLACES = (("in the lead", -500), ("mid-phase", 4500), ("in the load start's first second", 2500), ("in the tail", 7500))
+OTHER_BOOT = "11111111-2222-4333-8444-555555555555"
+
+
+# ---- damage to the capture, at URB U ----
+def odd_packet(u):
+    """IN URB U's last packet 2 frames short: 4 frames."""
+    def damage(recs):
+        i = fixture.find(recs, IN, "C", u)
+        length = struct.unpack_from("<I", recs[i][1], 32)[0]
+        recs[i] = fixture.patched(fixture.patched(recs[i], 32, "<I", length - 256), 64 + 7 * 16 + 8, "<I", 512)
+        return recs
+    return damage
+
+
+def missed_microframes(u):
+    """The start frames of the IN URBs from U on 2 microframes later."""
+    def damage(recs):
+        for i in range(fixture.find(recs, IN, "C", u), len(recs)):
+            b = recs[i][1]
+            if b[8] == ord("C") and b[10] == IN:
+                recs[i] = fixture.patched(recs[i], 52, "<i", (struct.unpack_from("<i", b, 52)[0] + 2) % 16384)
+        return recs
+    return damage
+
+
+def feedback(u, end):
+    """A feedback endpoint's URB beside IN URB U, ended as END: "packet" (its packet -71, the URB 0, as xHCI
+    reports one), "stop" (unlinked) or "failed" (at its submission)."""
+    def damage(recs):
+        i = fixture.find(recs, IN, "C", u)
+        sub, done = recs[fixture.find(recs, IN, "S", u)], fixture.cut(recs[i], 64 + 8 * 16, True)
+        sub, done = (fixture.patched(fixture.patched(r, 10, "<B", FEEDBACK), 0, "<Q", 123456) for r in (sub, done))
+        if end == "failed":
+            done = as_error(sub)
+        else:
+            done = fixture.patched(done, *((64, "<i", -71) if end == "packet" else (28, "<i", -2)))
+        recs[i:i] = [sub, done]
+        return recs
+    return damage
+
+
+def clock_stepped(u, by):
+    """The host's clock steps BY seconds just before IN URB U ends."""
+    def damage(recs):
+        for i in range(fixture.find(recs, IN, "C", u), len(recs)):
+            sec, usec = struct.unpack_from("<q", recs[i][1], 16)[0], struct.unpack_from("<i", recs[i][1], 24)[0]
+            sec, usec = divmod(sec * 1000000 + usec + round(by * 1e6), 1000000)
+            r = fixture.patched(fixture.patched(recs[i], 16, "<q", sec), 24, "<i", usec)
+            recs[i] = [struct.pack("<II", sec, usec) + r[0][8:], r[1]]
+        return recs
+    return damage
+
+
+# ---- edits of the evidence ----
+def stopped_at(name, keep):
+    """NAME's writer killed: only the records KEEP says are there."""
+    def edit(fs):
+        fs[name][:] = [r for r in fs[name] if keep(r)]
     return edit
 
 
-def plan_edit(change):
-    def edit(b):
-        p = os.path.join(b.w, "plan.json")
-        plan = json.load(open(p))
-        change(plan)
-        json.dump(plan, open(p, "w"))
+def journal_until(rec, **match):
+    def edit(fs):
+        j = fs["journal.jsonl"]
+        del j[j.index(journal(fs, rec, **match)) + 1:]
     return edit
 
 
-def cases(work):
-    """Every case: (name, function)."""
-    c = [("clean held", lambda: clean_case(work, "clean-held")),
-         ("clean toggles", lambda: clean_case(work, "clean-toggles", TOGGLES)),
-         ("clean: the playback closed, toggled and opened again", lambda: clean_case(
-             work, "clean-changes", CHANGES, check=held_close_stops)),
-         ("the reservation unnamed before the first intent: no intent", lambda: unreserved_first(work)),
-         ("control: a lapse in its read back, before the reservation's check", lambda: lapsed_in_readback(
-             work, "control")),
-         ("board commands 0.6 s: probe 0 late, before 5 s", lambda: late_probe_case(work, "late-probe", 0.6, True)),
-         ("board commands 0.9 s: probe 0 not before 5 s", lambda: late_probe_case(work, "past-probe", 0.9, False)),
-         ("BOUND unlocked once: bound again after a SET and GET, CLEAN",
-          lambda: clean_case(work, "bound-unlocked", fault="BOUND listener unlocked 1")),
-         ("a partial anchor answer: the session abandoned, a new one, CLEAN",
-          lambda: clean_case(work, "anchor-partial", fault="CAPTURE uptimes partial 1"))]
-    c += [(f"{s} {k}", lambda s=s, k=k: fault_case(work, s, k)) for s in STATES for k in KINDS]
-    c += [(f"talt {k}", lambda k=k: fault_case(work, "talt", k, TOGGLES)) for k in KINDS]
-    c += [(f"{s} lock-check {k}", lambda s=s, k=k: fault_case(work, s, k, op="lock-check"))
-          for s in ("STAGED", "BOUND", "load-start") for k in ("fails", "hangs", "empty", "garbage")]
-    c += [(f"{s} lock-check unnamed", lambda s=s, p=p: fault_case(work, s, "unnamed", p, op="lock-check"))
-          for s, p in [(x, HELD) for x in STATES] + [("talt", TOGGLES)]]
-    c += [(f"{s}: a lapse after its read back", lambda s=s, p=p: lapsed_mid_phase(work, f"{s}-lapse-late", p, s, "3"))
-          for s, p in [(x["name"], HELD) for x in HELD["phases"]] + [("talt", TOGGLES)]]
-    c += [("B0.3 short", lambda: stopped_case(work, "B0.3-short", "B0.3 burst-result short", "B0.3")),
-          ("STACK: the restart fails, the old stack runs", lambda: stopped_case(work, "stack-fails",
-                                                                              "STACK stack fails", "STACK")),
-          ("BOUND: the listener read empty once: no second bind", lambda: stopped_case(
-              work, "listener-empty", "BOUND listener empty 1", "BOUND", check=one_bind)),
-          ("FORMAT: SET fails with a good GET after: no bind", lambda: stopped_case(
-              work, "format-setfail", "FORMAT setfmt setfail", "FORMAT", check=no_bind)),
-          ("FORMAT: GET reads another format: no bind", lambda: stopped_case(
-              work, "format-other", "FORMAT getfmt other-format", "FORMAT", check=no_bind)),
-          ("BOUND: SET fails before the bind: no bind", lambda: stopped_case(
-              work, "bound-setfail", "BOUND setfmt setfail", "BOUND", check=no_bind)),
-          ("SNAPSHOT: an RX answer without its talker", lambda: stopped_case(
-              work, "snapshot-rx", "SNAPSHOT rx incomplete", "SNAPSHOT")),
-          ("SNAPSHOT: a state without its boot", lambda: stopped_case(
-              work, "snapshot-state", "SNAPSHOT state incomplete", "SNAPSHOT")),
-          ("CAPTURE: systemctl show empty: no unit taken as running", lambda: stopped_case(
-              work, "capture-show-empty", "CAPTURE systemctl.show empty", "CAPTURE")),
-          ("STAGED: a staged file's hash differs", lambda: stopped_case(
-              work, "staged-hash", "STAGED put bad-hash", "STAGED")),
-          ("load-start: the pollers start and end at once", lambda: stopped_case(
-              work, "pollers-lost", "load-start systemd-run lost", "load-start")),
-          ("load-start: the ssh poller never succeeds", lambda: stopped_case(
-              work, "poller-fails", "unit loadavg fails", "load-start")),
-          ("load-start: no relay interval within the entry", lambda: stopped_case(
-              work, "relay-late", "load-start iperf3-rate late", "load-start",
-              check=lambda b: within_entry(b, "load-start"))),
-          ("B0.3: the load probe in the phase finds no load, after its entry did", lambda: stopped_case(
-              work, "probe-load", "B0.3 load-check garbage 2+", "B0.3", check=lambda b: [] if (
-                  "B0.3: the load probe answered unknown" in open(os.path.join(b.o, "run.log")).read())
-              else ["not stopped by the load probe"])),
-          ("restore lapse after its first board call", lambda: restore_lapse_case(work)),
-          ("KILL with a SET in flight", lambda: guarded_case(work, "kill-late-set",
-                                                             ["FORMAT setfmt slow", "FORMAT setfmt kill"])),
-          ("KILL as a toggle opens", lambda: guarded_case(work, "kill-toggle", ["talt aplay kill"], TOGGLES)),
-          ("KILL in the restore: the guard restores", lambda: guarded_case(
-              work, "restore-kill", ["BOUND term", "restore mediad-halt kill"])),
-          ("TERM in the restore: ignored, restored", lambda: stopped_case(
-              work, "restore-term", ["BOUND term", "restore stop term"], "BOUND")),
-          ("a completed journal with the note left", lambda: replay_case(work)),
-          ("--restore with the bench's hosts swapped", lambda: refused_restore(work, "swapped", swapped_bench)),
-          ("--restore with an empty journal and the note", lambda: refused_restore(work, "lostnote",
-                                                                                 empty_journal))]
-    c += [(f"restore {k}", lambda k=k: restore_case(work, f"restore-{k}", [f"restore {k}"])) for k in
-          ("fails", "empty", "garbage")]
-    c += [("restore: systemctl show empty", lambda: restore_case(work, "restore-show-empty",
-                                                                 ["restore systemctl.show empty"])),
-          ("restore: a unit stays deactivating", lambda: restore_case(
-              work, "restore-deactivating", ["restore systemctl.stop deactivating"], at="control")),
-          ("restore: the first board stop leaves 7", lambda: restore_case(work, "restore-left",
-                                                                         ["restore stop left 1"])),
-          ("restore: an input's binding not read", lambda: restore_case(work, "restore-rx",
-                                                                       ["restore rx incomplete"])),
-          ("restore: a board in another boot", lambda: restore_case(work, "restore-boot", ["restore state boot"],
-                                                                     check=only_state_calls)),
-          ("restore: the change log unwritable", lambda: restore_case(
-              work, "restore-nolog", ["BOUND nolog"],
-              fixed=lambda b: os.rmdir(os.path.join(b.o, "changes.log")))),
-          ("END's restore: the reservation lapses before the final check", lambda: end_restore_case(
-              work, "final-guard", "restore rx lapse 4")),
-          ("END's restore: the journal unwritable before its result", lambda: end_restore_case(
-              work, "final-journal", "restore rx journal 4"))]
-    c += [("PARTNER_EID the bridge's", lambda: bench_case(work, "dup-eid", bench_line(
-              "PARTNER_EID", lambda w: "020000fffe000002"), 2)),
-          ("PARTNER_SSH the bridge's", lambda: bench_case(work, "dup-ssh", bench_line(
-              "PARTNER_SSH", lambda w: "bridge"), 2)),
-          ("LOCK_CHECK empty", lambda: bench_case(work, "lock-empty", bench_line("LOCK_CHECK", lambda w: ""), 2)),
-          ("LOCK_CHECK not executable", lambda: bench_case(work, "lock-noexec", bench_line(
-              "LOCK_CHECK", lambda w: f"{w}/bench.env"), 3)),
-          ("LOCK_CHECK a command, not a path", lambda: bench_case(work, "lock-command", bench_line(
-              "LOCK_CHECK", lambda w: "true"), 3)),
-          ("LOCK_CHECK blank", lambda: bench_case(work, "lock-blank", bench_line("LOCK_CHECK", lambda w: '"   "'), 3)),
-          ("a plan back to no load after a load", lambda: bench_case(work, "plan-unload", plan_edit(
-              lambda p: p["phases"][3].update(load="none")), 2)),
-          ("a plan with toggle_secs and no toggles", lambda: bench_case(work, "plan-ts", plan_edit(
-              lambda p: p.update(toggle_secs=2)), 2))]
-    return c
+def rebooted(fs):
+    """The board's samples from the fourth on after a reboot, its uptime and counters from 0 again."""
+    for n, s in enumerate(fs["board.jsonl"][4:]):
+        s.update(uptime=20.3 + n, boot_id=OTHER_BOOT)
 
 
-def guarded(case):
-    """A case's findings; a case that raised is one finding, not the end of the run."""
-    try:
-        return case()
-    except Exception as e:                       # noqa: BLE001 (any error of the case's own is its finding)
-        return [f"the case raised {type(e).__name__}: {e}"]
+def rose(key, i):
+    return lambda fs: samples(fs, key, 1, i)
 
 
-def main():
-    a = sys.argv[1:]
-    if not a or a[0].startswith("-"):
-        print(__doc__, file=sys.stderr)
-        return 2
-    work = os.path.abspath(a[0])
-    jobs = int(a[a.index("-j") + 1]) if "-j" in a else 8
-    os.makedirs(work)
-    todo = cases(work)
-    if "-k" in a:
-        word = a[a.index("-k") + 1]
-        todo = [(n, f) for n, f in todo if word in n]
-    bad = 0
-    with ThreadPoolExecutor(jobs) as pool:
-        for name, why in zip([n for n, _ in todo], pool.map(lambda nf: guarded(nf[1]), todo)):
-            bad += bool(why)
-            print(f"{'FAIL' if why else 'ok  '} {name}{': ' + '; '.join(why) if why else ''}", flush=True)
-    print(f"faults: {len(todo)} cases, {bad} not as stated" if bad else f"faults: {len(todo)} cases, all as stated")
-    return 1 if bad else 0
+def moved(rec, by, **match):
+    return lambda fs: journal(fs, rec, **match).update(time=journal(fs, rec, **match)["time"] + by)
+
+
+def journal_later(fs):
+    """The journal of the run made 100 s later."""
+    for r in fs["journal.jsonl"]:
+        r.update({k: r[k] + 100 for k in ("at", "time", "host_before", "host_after", "uptime") if k in r})
+
+
+def board_of(**other):
+    """The samples of another run."""
+    def edit(fs):
+        for s in fs["board.jsonl"]:
+            s.update({k: s[k] + v if type(v) is int else v for k, v in other.items()})
+    return edit
+
+
+def dose_first(fs):
+    """B0.3's dose before its probe 0."""
+    j = fs["journal.jsonl"]
+    dose = journal(fs, "dose")
+    j.remove(dose)
+    j.insert(j.index(journal(fs, "probe", phase="B0.3")), dose)
+    renumber(j)
+
+
+def without(rec, **match):
+    def edit(fs):
+        fs["journal.jsonl"].remove(journal(fs, rec, **match))
+        renumber(fs["journal.jsonl"])
+    return edit
+
+
+def added(record):
+    """RECORD in the journal, after B0.3's probe 0."""
+    def edit(fs):
+        j = fs["journal.jsonl"]
+        j.insert(j.index(journal(fs, "probe", phase="B0.3")) + 1, {"seq": 0, **record})
+        renumber(j)
+    return edit
+
+
+def play_changes(fs):
+    fs["journal.jsonl"][0]["phases"][2].update(play="none")
+
+
+def ordered(plan):
+    """Another PLAN than the run's."""
+    return lambda d: fixture.write(f"{d}/plan.json", [plan])
+
+
+def cut_to(name, size):
+    """NAME, a capture file, cut to SIZE bytes (a function of its bytes): the case's own copy."""
+    def files(d):
+        body = open(f"{d}/{name}", "rb").read()
+        os.remove(f"{d}/{name}")
+        with open(f"{d}/{name}", "wb") as f:
+            f.write(body[:size(body)])
+    return files
+
+
+def last_event(body):
+    """Where the last record of a capture starts."""
+    at = pos = 24
+    while pos < len(body):
+        at, pos = pos, pos + 16 + struct.unpack_from("<I", body, pos + 8)[0]
+    return at
+
+
+def evidence_of_another(d):
+    """The capture of a run with no playback in place of the case's."""
+    fixture.capture(f"{d}/other", NONE)
+    for name in ("evidence.pcap", "evidence.drops"):
+        os.remove(f"{d}/{name}")
+        os.rename(f"{d}/other/{name}", f"{d}/{name}")
+
+
+# ---- the rows ----
+def placed(kind, name, want, check, opts=None, damage=None):
+    """One row a place: OPTS and DAMAGE functions of the URB there."""
+    return [case(kind, f"{name}, {where}", want, check, opts(u) if opts else (), damage(u) if damage else None)
+            for where, u in PLACES]
+
+
+FAULTS = [
+    *placed("loss", "usbmon drops counted", "INCOMPLETE", "C3", lambda u: [f"--drop={u // 1000 + 1}:7"]),
+    *placed("loss", "an IN completion missing", "INCOMPLETE", "C1", damage=lambda u: dropped(IN, "C", u)),
+    *placed("loss", "an IN submission missing", "INCOMPLETE", "C1", damage=lambda u: dropped(IN, "S", u)),
+    *placed("loss", "an OUT completion missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "C", u)),
+    *placed("loss", "an OUT submission missing", "INCOMPLETE", "C2", damage=lambda u: dropped(OUT, "S", u)),
+    *[case("loss", f"a record missing, {where}", "INCOMPLETE", "sec.jsonl",
+           edit=lambda fs, t=u // 1000 + 1: fs["sec.jsonl"].remove(second(fs, t))) for where, u in PLACES],
+    *[case("loss", f"sample {i} missing", "INCOMPLETE", check, edit=lambda fs, i=i: fs["board.jsonl"].pop(i))
+      for i, check in ((0, "sample 0"), (4, "sample 4"), (8, "last counter sample"))],
+    case("loss", "a slip's line missing", "DEFECT", "in slips 1", ["--jump=4500:12"],
+         edit=lambda fs: fs["slips.jsonl"].clear()),
+    *[case("loss", f"the {rec} of B0.3 missing", "INCOMPLETE", check, edit=without(rec, **match))
+      for rec, match, check in (("intent", {"to": "B0.3"}, "a result in"), ("result", {"to": "B0.3"}, "not read back"),
+                                ("probe", {"phase": "B0.3"}, "probe 0"), ("dose", {}, "doses"))],
+
+    case("truncation", "the capture cut inside its last event", "INCOMPLETE", "exited 3",
+         files=cut_to("evidence.pcap", lambda b: len(b) - 1)),
+    case("truncation", "the capture without its last event", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.pcap", last_event)),
+    case("truncation", "the capture cut in half", "INCOMPLETE", "exited 3",
+         files=cut_to("evidence.pcap", lambda b: len(b) // 2)),
+    case("truncation", "the capture cut inside its file header", "INCOMPLETE", "exited",
+         files=cut_to("evidence.pcap", lambda b: 20)),
+    case("truncation", "the capture empty", "INCOMPLETE", "exited", files=cut_to("evidence.pcap", lambda b: 0)),
+    case("truncation", "the drop counts without their last newline", "INCOMPLETE", "exited",
+         files=cut_to("evidence.drops", lambda b: len(b) - 1)),
+    case("truncation", "the drop counts without their last line", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.drops", lambda b: b.rindex(b"\n", 0, -1) + 1)),
+    case("truncation", "the drop counts empty", "INCOMPLETE", "the replay of evidence.pcap",
+         files=cut_to("evidence.drops", lambda b: 0)),
+    case("truncation", "the evidence at its cap", "INCOMPLETE", "the evidence reached its cap",
+         reader_opts=["--evidence-mb", "8"]),
+
+    case("crash", "the reader killed mid-phase", "INCOMPLETE", "no footer",
+         edit=stopped_at("sec.jsonl", lambda r: r["rec"] == "header" or r.get("t", T0 + 9) <= T0 + 4)),
+    case("crash", "the sampler killed mid-phase", "INCOMPLETE", "last counter sample",
+         edit=stopped_at("board.jsonl", lambda r: r["seq"] < 5)),
+    case("crash", "the runner killed mid-phase", "INCOMPLETE", "did not finish",
+         edit=journal_until("probe", phase="B0.3")),
+    case("crash", "the runner killed inside a transition", "INCOMPLETE", "has no result",
+         edit=journal_until("intent", to="quiet")),
+    case("crash", "the runner killed after END", "INCOMPLETE", "did not finish",
+         edit=journal_until("result", to="END")),
+    case("crash", "the runner killed before it restored the boards", "INCOMPLETE", "did not finish",
+         edit=lambda fs: fs["journal.jsonl"].__delitem__(slice(-2, None))),
+    case("crash", "the grader's replay killed", "INCOMPLETE", "exited -9", reader="killed"),
+    case("crash", "the board rebooted", "INCOMPLETE", "not sample 4", edit=rebooted),
+
+    *[case("clock", f"the host's clock steps {by:+} s, {where}", "INCOMPLETE", check, damage=clock_stepped(u, by))
+      for by, check in ((0.5, "C4"), (-0.5, "the reader's rc 3")) for where, u in PLACES[:3]],
+    case("clock", "a journal time before the record ahead of it, inside its window", "INCOMPLETE",
+         "before the record ahead", edit=moved("probe", -0.06, phase="B0.3")),
+    *[case("clock", f"the host and the board {by:+} s apart at the end", "INCOMPLETE", "offsets differ",
+           edit=lambda fs, by=by: anchors(fs)[1].update(uptime=anchors(fs)[1]["uptime"] + by)) for by in (0.5, -0.5)],
+    case("clock", "the runner 1.2 s late for a transition", "INCOMPLETE", "not in its second",
+         edit=lambda fs: (moved("intent", 1.2, to="B0.3")(fs), moved("probe", 1.2, phase="B0.3")(fs))),
+    case("clock", "the runner late for a 1 s phase's probe 0: at its end", "INCOMPLETE", "probes",
+         edit=moved("probe", 0.9, phase="load-start")),
+
+    *placed("real", "a slip in full packets", "DEFECT", "in slips 1", lambda u: [f"--jump={u}:12"]),
+    *placed("real", "a silent frame a packet, for 1 ms", "DEFECT", "in silent 48", lambda u: [f"--silent={u}:{u + 1}"]),
+    *placed("real", "an off-ramp frame", "DEFECT", "in offramp 1", lambda u: [f"--offramp={u}"]),
+    *placed("real", "an empty IN packet", "DEFECT", "in pkt_empty 1", lambda u: [f"--zlp={u}:3"]),
+    *placed("real", "an IN packet of 4 frames", "DEFECT", "in pkt_odd 1", damage=odd_packet),
+    *placed("real", "an IN packet error", "DEFECT", "in pkt_err 1", lambda u: [f"--errpk={u}:3"]),
+    *placed("real", "missed microframes", "DEFECT", "in sf_skip 2", damage=missed_microframes),
+    *placed("real", "a failed IN URB", "DEFECT", "in urb_err 1", damage=lambda u: patched(IN, u, 28, "<i", -71)),
+    *placed("real", "an unlinked IN URB", "DEFECT", "in urb_stopped 1", damage=lambda u: patched(IN, u, 28, "<i", -2)),
+    *placed("real", "an OUT packet error", "DEFECT", "out pkt_err 1",
+            damage=lambda u: patched(OUT, u, 64 + 3 * 16, "<i", -18)),
+    *placed("real", "a failed OUT URB", "DEFECT", "out urb_err 1", damage=lambda u: patched(OUT, u, 28, "<i", -71)),
+    *placed("real", "an unlinked OUT URB", "DEFECT", "out urb_stopped 1",
+            damage=lambda u: patched(OUT, u, 28, "<i", -2)),
+    *placed("real", "a feedback packet error, its URB's status 0", "DEFECT", "other_ep_err 1",
+            damage=lambda u: feedback(u, "packet")),
+    *placed("real", "a failed feedback URB", "DEFECT", "other_ep_err 1", damage=lambda u: feedback(u, "failed")),
+    *placed("real", "an unlinked feedback URB", "DEFECT", "other_ep_stopped 1", damage=lambda u: feedback(u, "stop")),
+    *placed("real", "20 ms of playback missing", "INCOMPLETE", "C5", lambda u: [f"--no-play={u}:{u + 20}"]),
+    case("real", "no playback at all", "INCOMPLETE", "C5", ["--no-play=-1600:8020"]),
+    case("real", "the playback dead from mid-phase on", "INCOMPLETE", "C5", ["--no-play=4500:8020"]),
+    *[case("real", f"a playback URB in a run with none, {where}", "INCOMPLETE", "C5",
+           [f"--no-play=-1600:{u}", f"--no-play={u + 1}:7020"], plan=NONE)
+      for where, u in (("in the lead", -500), ("mid-phase", 3500), ("in the tail", 6500))],
+    *[case("real", f"{key} risen", "DEFECT", f"{key} 1", edit=rose(key, 4)) for key in regress.grade.COUNTERS],
+    case("real", "a counter risen in the load start's first second", "DEFECT", "usb_in_missed 1",
+         edit=rose("usb_in_missed", 3)),
+    case("real", "a counter risen across the first phase's start", "DEFECT", "usb_in_missed 1",
+         edit=rose("usb_in_missed", 1)),
+    case("real", "a counter risen across END", "DEFECT", "usb_in_missed 1", edit=rose("usb_in_missed", 8)),
+    case("real", "a feedback stop the footer does not count", "DEFECT", "the footer is not the records' sums",
+         edit=lambda fs: second(fs, 4).update(other_ep_stopped=1), integrity=("footer",)),
+
+    case("plan", "ordered with no playback", "INCOMPLETE", "not PLAN", files=ordered(dict(HELD, play="none"))),
+    case("plan", "ordered with other phases", "INCOMPLETE", "not PLAN",
+         files=ordered(fixture.plan("held", *HELD["phases"][:3]))),
+    case("plan", "ordered with a playback change in a phase", "INCOMPLETE", "PLAN",
+         files=ordered(dict(HELD, phases=[dict(p, play="held") for p in HELD["phases"]]))),
+    case("plan", "ordered with a playback that toggles", "INCOMPLETE", "PLAN.play",
+         files=ordered(dict(HELD, play="toggles"))),
+    case("plan", "the journal's plan names a playback change", "INCOMPLETE", "keys", edit=play_changes),
+    case("plan", "the journal's plan toggles the playback", "INCOMPLETE", "play",
+         edit=lambda fs: fs["journal.jsonl"][0].update(play="toggles")),
+    case("plan", "a toggle in the journal", "INCOMPLETE", "not a known record",
+         edit=added({"rec": "toggle", "phase": "B0.3", "n": 0, "open": T0 + 3.2, "close": T0 + 4.2, "rc": 0})),
+    case("plan", "a playback change in the journal", "INCOMPLETE", "not a known record",
+         edit=added({"rec": "playback", "phase": "B0.3", "action": "close", "time": T0 + 3.2})),
+    *[case("plan", f"the load of {name} found {load}", "INCOMPLETE", f"phase {name}: probes",
+           edit=lambda fs, n=name, x=load: journal(fs, "probe", phase=n).update(load=x))
+      for name, load in (("control", "full"), ("load-start", "none"), ("B0.3", "unknown"), ("quiet", "full"))],
+    case("plan", "a dose of 1 burst of 2", "INCOMPLETE", "doses",
+         edit=lambda fs: journal(fs, "dose").update(bursts=1)),
+    case("plan", "a dose before its phase's probe 0", "INCOMPLETE", "before B0.3's probe 0", edit=dose_first),
+    case("plan", "the journal of a run 100 s later", "INCOMPLETE", "the first phase starts", edit=journal_later),
+    case("plan", "the samples of a run 100 s later", "INCOMPLETE", "counter sample", edit=board_of(uptime=100)),
+    case("plan", "the samples of another boot", "INCOMPLETE", "another boot", edit=board_of(boot_id=OTHER_BOOT)),
+    case("plan", "the capture of another run", "INCOMPLETE", "the replay of evidence.pcap", files=evidence_of_another),
+]
+
+
+def intent_at(to, by):
+    return lambda fs: journal(fs, "intent", to=to).update(time=journal(fs, "intent", to=to)["at"] + by)
+
+
+def anchor_at(n, key, bound, by):
+    """Anchor N moved, its offset kept, so that its host time KEY is BY from the intent to BOUND."""
+    def edit(fs):
+        a = anchors(fs)[n]
+        d = journal(fs, "intent", to=bound)["time"] + by - a[key]
+        a.update({k: a[k] + d for k in ("host_before", "uptime", "host_after")})
+    return edit
+
+
+def probe_at(n, at):
+    """The one phase's probe N at T0 + AT."""
+    return lambda fs: [r for r in fs["journal.jsonl"] if r["rec"] == "probe"][n].update(time=T0 + at)
+
+
+def sample_at(i, uptime):
+    return lambda fs: fs["board.jsonl"][i].update(uptime=UPTIME + uptime)
+
+
+def window(name, inside, outside, check, plan=HELD):
+    return [case("window", f"{name}, just inside", "CLEAN", "conditions held", edit=inside, plan=plan),
+            case("window", f"{name}, just outside", "INCOMPLETE", check, edit=outside, plan=plan)]
+
+
+# The anchors' two host times are 0.1 s apart: a sample's host time is known to 0.05 s either way. END's intent is
+# at 7.05 s.
+WINDOWS = [
+    *window("an intent at its second's start", intent_at("BOUND", 0.0), intent_at("BOUND", -0.001),
+            "not in its second"),
+    *window("an intent at its second's end", intent_at("BOUND", 0.999), intent_at("BOUND", 1.0), "not in its second"),
+    *window("the first anchor after CAPTURE's intent", anchor_at(0, "host_before", "CAPTURE", 0.001),
+            anchor_at(0, "host_before", "CAPTURE", -0.001), "the anchor's time"),
+    *window("the first anchor before the first phase's intent", anchor_at(0, "host_after", "control", -0.001),
+            anchor_at(0, "host_after", "control", 0.001), "the intent's time"),
+    *window("the last anchor after END's intent", anchor_at(1, "host_before", "END", 0.001),
+            anchor_at(1, "host_before", "END", -0.001), "the anchor's time"),
+    *window("the last anchor before RESTORED's intent", anchor_at(1, "host_after", "RESTORED", -0.001),
+            anchor_at(1, "host_after", "RESTORED", 0.001), "the intent's time"),
+    *window("probe 0 after its phase's intent", probe_at(0, 0.051), probe_at(0, 0.049), "the probe's time", NONE),
+    *window("probe 0 before 5 s", probe_at(0, 4.999), probe_at(0, 5.0), "probes", NONE),
+    *window("probe 1 at its second's start", probe_at(1, 5.0), probe_at(1, 4.999), "probes", NONE),
+    *window("probe 1 at its second's end", probe_at(1, 5.999), probe_at(1, 6.0), "probes", NONE),
+    *window("the first sample before the first phase", sample_at(0, -0.051), sample_at(0, -0.049),
+            "first counter sample"),
+    *window("the last sample after END's intent", sample_at(8, 7.101), sample_at(8, 7.099), "last counter sample"),
+]
+
+
+def controls(w):
+    """The controls from the command line, and a grader that cannot run its replay."""
+    good = 0
+    os.environ.setdefault("USBISO_RAMP", f"{w}/usbiso-ramp")
+    grader = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "grade.py")
+    for name, plan in (("held", HELD), ("none", NONE)):
+        d = f"{w}/{name}"
+        fixture.capture(d, plan)
+        fixture.evidence(d, plan)
+        for what, reader, want in ((name, os.environ["USBISO_RAMP"], 0),
+                                   (f"{name}, no reader for the replay", "/no", 5)):
+            p = subprocess.run([sys.executable, "-I", grader, "run", d, f"{d}/plan.json"], text=True,
+                               env=dict(os.environ, USBISO_RAMP=reader), stdout=subprocess.PIPE)
+            good += p.returncode == want
+            print(f"{'ok  ' if p.returncode == want else 'FAIL'} control {what}: exit {p.returncode}: "
+                  f"{p.stdout.splitlines()[-1][:90]}")
+        os.truncate(f"{d}/evidence.pcap", 0)
+    return good == 4
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    held = len(sys.argv) != 2 or controls(sys.argv[1])
+    rows = regress.main("faults", FAULTS + WINDOWS, __doc__)
+    sys.exit(rows or (0 if held else 1))
