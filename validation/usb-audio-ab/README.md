@@ -154,16 +154,16 @@ A run directory holds one attempt. A `LABEL` whose directory exists is refused: 
 
 A third argument names a plan file, JSON with `toggle_secs` and `phases` as in the journal's plan record. Without it the plan is `PLAN` in `run-ab.py`, the phases below.
 
-To grade a finished run again: `./grade.py run out/LABEL`.
+The run writes its plan to `out/LABEL.plan.json`, outside the run directory, and grades against that file. To grade a finished run again: `./grade.py run out/LABEL out/LABEL.plan.json`.
 
 ### Transitions
 
 The run is a fixed list of transitions. Each one goes through the same steps:
 
-1. The reservation check: `LOCK_CHECK` must exit 0 and name both boards.
+1. The reservation check: `LOCK_CHECK` must exit 0 and name both boards. It also runs before every command that reaches a board, and once a second while a phase runs.
 2. The intent goes into `journal.jsonl`, with the undo that reverses it. The write is synced and its size checked.
 3. The change is made and read back. The check runs again.
-4. The result goes into the journal: the check's answer and the read back's, each `yes`, `no` or `unknown`.
+4. The result goes into the journal: the check's answer and the read back's, each `yes`, `no` or `unknown`. A transition that opens or closes the held playback then journals that change, with its time.
 
 Anything but `yes` stops the run. A command that fails, hangs, prints nothing or prints something else answers `unknown`.
 
@@ -198,7 +198,7 @@ Each phase starts at its whole second: the first at the capture's `t0`, each nex
 | `quiet-start` | 20 | held | quiet | |
 | `quiet-B1.0` | 250 | held | quiet | 240 of 1.0 ms |
 
-- **Held:** `aplay` holds the bridge's card open. After a phase without it, it opens 3 s before the phase starts.
+- **Held:** `aplay` holds the bridge's card open from `CAPTURE` on. A phase that changes it opens or closes it in its own transition.
 - **Toggles:** each open starts early in a second, so that the whole seconds inside it are played.
 - **Bursts:** `fifo-burst` spins on the bridge's CPU 1 at SCHED_FIFO 65 once a second. Its own lines give the dose, which must equal the plan's.
 
@@ -219,11 +219,15 @@ It holds off what runs below 65 on CPU 1, such as the gadget's network worker `u
 
 The quiet load is the same without usb0's traffic and the relay's. It separates usb0 from the rest.
 
+A probe finds the load only when every part answers: the bridge's workers, both host pollers running with a recent success, and, for the full load, the relay's rate. The phase's read back must find it within 4 s of the phase's start.
+
 The spinners stay off CPUs 1 to 3 on purpose: a SCHED_OTHER task there gets 50 ms a second from the fair server, even over the media loops.
 
 ### Probes and stop rules
 
-Every 5 s in each phase, and at its start, the run journals a load probe: `none`, `full`, `quiet` or `unknown`. The probe must equal the plan's load.
+Each phase journals load probes: `none`, `full`, `quiet` or `unknown`. Each must equal the plan's load.
+
+Probe 0 comes after the phase's read back, before the phase's 5th second and before its end. Probe n, n ≥ 1, comes in the phase's second 5 n. A probe not made by then stops the run.
 
 It then checks the capture, `arecord`, the sampler and a held playback, and runs `grade.py live`. Anything else stops the run.
 
@@ -253,6 +257,10 @@ The restore runs the reservation check first. If the reservation has lapsed it t
 
 A guard unit, `usb-audio-ab-guard-RUN`, waits for the runner. If the runner dies before it restores, as on SIGKILL, the guard restores from the journal.
 
+The runner and every command it starts run in one host scope, `usb-audio-ab-scope-RUN`. The guard and `--restore` end that scope, and wait for it to empty, before any undo.
+
+`run.json` binds the journal to its run: the run's ID, the bench file's hash, the journal's first line, and each board's ID and boot. `--restore` refuses another bench file or another journal. If either board is not the one found, or is in another boot, it makes no undo.
+
 After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A run already restored has nothing to restore: it exits 0 and contacts no board.
 
 ## Desk tests
@@ -267,8 +275,10 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
-| `faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; one run CLEAN to its end |
-| `runner-mutants.py` | `run-ab.py` with one rule removed (an undo, the restore's check, a read back, the reservation check, a bind's SET and GET, the signal handler) fails `faults.py` |
+| `board-test.sh` | `board.sh stop` on a made-up process tree: a run's process it cannot read is never taken as gone. A TERM to the load leaves none of its processes. |
+| `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again |
+| `faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; one run CLEAN to its end. The fake clock gives each command time: 0.25 s for one that reaches a board, 0.02 s for a host's. Slower boards make probe 0 late, then too late. |
+| `runner-mutants.py` | `run-ab.py` with any one of its rules removed fails `faults.py`. The rules include an undo, a read back, the reservation check before each command, a bind's SET and GET, the run's binding, the scope, the load's pollers and the probe times. |
 
 `fixture.py` makes the CLEAN run they start from. `synth-usbmon.py` makes the captures.
 
