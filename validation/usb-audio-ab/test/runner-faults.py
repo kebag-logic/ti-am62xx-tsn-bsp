@@ -314,6 +314,33 @@ def stopped_case(work, name, faults, state, plan=HELD, check=None):
     return why + b.as_before()
 
 
+def asked_partner_case(work, state):
+    """A run-ab.py changed to send the partner a command in STATE: the run stops before it goes out, and is not
+    CLEAN."""
+    b = Bench(os.path.join(work, f"asked-partner-{state}"))
+    p = os.path.join(b.w, "h/run-ab.py")
+    rule = "    def anchor(self):\n" if state == "END" else "    def relay_rate(self):\n"
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    if text.count(rule) != 1:
+        return ["no place for the command in run-ab.py"]
+    name, args = re.search(r"def (\w+)\((.*)\)", rule).groups()
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text.replace(rule, f"    def {name}({args}):\n        if self.state == {state!r}:\n"
+                                   f"            self.line(\"partner\", \"uptime\")\n        return self.{name}_()\n\n"
+                                   f"    def {name}_({args}):\n"))
+    rc = b.start()
+    b.settle()
+    why = [] if rc == 1 else [f"exit {rc}, want 1"]
+    if b.last_intent() != ("RESTORED" if state == "END" else state):      # past END the restore is a transition too
+        why.append(f"the last intent is {b.last_intent()}")
+    if f"{state}: uptime for the partner" not in open(os.path.join(b.o, "run.log")).read():
+        why.append("the run does not say why it stopped")
+    if "RUN CLEAN" in open(os.path.join(b.o, "grade.txt")).read():
+        why.append("graded CLEAN")
+    return why + partner_quiet(b) + b.as_before()
+
+
 def binds(b):
     return [c for c in b.calls() if c["tool"] == "aecp-ctl.py" and c.get("op", [""])[0] == "bind"]
 
@@ -379,7 +406,8 @@ def reader_first(b):
     stop = next((n for n, (op, _) in enumerate(ops) if op[0] == "stop" and any("-aplay" in x for x in op)), None)
     if stop is None:
         return ["the playback was never stopped"]
-    gone = any(op[0] == "show" and "-cap" in op[1] and "ActiveState=inactive" in out for op, out in ops[:stop])
+    read = [out for op, out in ops[:stop] if op[0] == "show" and op[1].endswith("-cap.service")]
+    gone = read and "ActiveState=inactive" in read[-1]
     return [] if gone else ["the playback stopped with the reader not read as gone"]
 
 
@@ -594,6 +622,11 @@ def cases(work):
           ("load-start: no relay interval within the entry", lambda: stopped_case(
               work, "relay-late", "unit iperf3-log late", "load-start",
               check=lambda b: within_entry(b, "load-start"))),
+          ("load-start: the relay's client at half its rate", lambda: stopped_case(
+              work, "relay-slow", "unit client slow-client", "load-start",
+              check=lambda b: within_entry(b, "load-start"))),
+          *[(f"{s}: a runner that asks the partner: not sent, not graded", lambda s=s: asked_partner_case(work, s))
+            for s in ("load-start", "END")],
           ("B0.3: the load probe in the phase finds no load, after its entry did", lambda: stopped_case(
               work, "probe-load", "B0.3 load-check garbage 2+", "B0.3", check=lambda b: [] if (
                   "B0.3: the load probe answered unknown" in open(os.path.join(b.o, "run.log")).read())
@@ -615,8 +648,10 @@ def cases(work):
                                                                  ["restore systemctl.show empty"])),
           ("restore: a unit stays deactivating", lambda: restore_case(
               work, "restore-deactivating", ["restore systemctl.stop deactivating"], at="control")),
-          ("restore: the first board stop leaves 7", lambda: restore_case(work, "restore-left",
-                                                                         ["restore stop left 1"])),
+          ("restore: the partner's stop leaves 7", lambda: restore_case(work, "restore-left-partner",
+                                                                       ["restore stop left 1"])),
+          ("restore: the bridge's stop leaves 7", lambda: restore_case(work, "restore-left-bridge",
+                                                                      ["restore stop left 2"])),
           ("restore: an input's binding not read", lambda: restore_case(work, "restore-rx",
                                                                        ["restore rx incomplete"])),
           ("restore: a board in another boot", lambda: restore_case(work, "restore-boot", ["restore state boot"],

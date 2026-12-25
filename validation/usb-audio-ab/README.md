@@ -175,7 +175,7 @@ Anything but `yes` stops the run. A command that fails, hangs, prints nothing or
 | `SNAPSHOT` | none: both boards, the bridge's inputs and the host's USB device recorded | as expected: no other run, every input's format and binding read, input 1 unbound | none |
 | `STAGED` | the recovery note and the guard unit; the run's directory on the bridge | the guard active, the directory staged, each file's hash | stop the run's processes, remove the directory |
 | `STACK` | the bridge's `S95avb restart` on the run's `avb.env`, without SRP | the loops running, gPTP locked or master | `S95avb restart` as found |
-| `SIM` | the partner's `milan-mediad` restarted with `-S 0` | its arguments, the found ones plus `-S 0` | restarted with the found arguments |
+| `SIM` | the partner's `milan-mediad` restarted with `-S 0`; its iperf3 server for the relay started, and the server's log followed over one login | its arguments, the found ones plus `-S 0`; the server listening, the log's unit active | the server stopped, `milan-mediad` restarted with the found arguments |
 | `FORMAT` | SET_STREAM_FORMAT `FMT` on input 1 | GET_STREAM_FORMAT equal | the found format set back |
 | `BOUND` | each bind right after a SET and an equal GET; up to 3 binds | GET_RX_STATE names the partner's output 0, the listener locked | UNBIND_RX |
 | `CAPTURE` | `usbiso-ramp`, `arecord`, `aplay`, the counter sampler | the capture's header and a ramp, the units active, samples | the units stopped |
@@ -213,12 +213,18 @@ It holds off what runs below 65 on CPU 1, such as the gadget's network worker `u
 | Journal and storage | `logger` 10 lines a second, and a 4 KiB fsync'd write to the run's file in `/data` each second |
 | ssh | a login every 10 s |
 | usb0 | iperf3 `--bidir` TCP at `NCM_MBPS` each way, host to the bridge |
-| The relay | iperf3 UDP at `RELAY_MBPS`, 1200-byte datagrams, host to a temporary `iperf3 -s` on the partner |
+| The relay | iperf3 UDP at `RELAY_MBPS`, 1200-byte datagrams, host to the partner's iperf3 server, which `SIM` starts |
 | AECP | GET_STREAM_FORMAT and GET_COUNTERS every 2 s |
 
 The quiet load is the same without usb0's traffic and the relay's. It separates usb0 from the rest.
 
-A probe finds the load only when every part answers: the bridge's workers, both host pollers running with a recent success, and, for the full load, the relay's rate. The phase's read back must find it within 4 s of the phase's start.
+A probe finds the load only when every part answers: the bridge's workers, both host pollers running with a recent success, and, for the full load, the relay's traffic. The phase's read back must find it within 4 s of the phase's start.
+
+The relay's traffic must show at both ends, in the last 5 s: the host sending at least 90 % of `RELAY_MBPS`, and some of it arriving at the partner. Most of it does not arrive, by design: the bridge's [control relay](../../docs/control-relay.md) passes at most 1 Mb/s of such traffic. On the bench 0.5 to 1 Mb/s of 5 arrived.
+
+The full load starts with the relay's client: on the bench it took 3 s to connect once the bridge was loaded. One login to the bridge then starts its workers and its iperf3 server.
+
+The runner sends the partner no command from `CAPTURE` until the restore. In bench trials, short commands on the partner made packets of its stream late: the bridge then plays silence, and the run would grade its own doing. One that would go there stops the run instead, and a stopped run is never CLEAN. What arrives at the partner is read on the host, from the log that `SIM` follows over a login already open.
 
 The spinners stay off CPUs 1 to 3 on purpose: a SCHED_OTHER task there gets 50 ms a second from the fair server, even over the media loops.
 
@@ -277,7 +283,7 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
 | `board-test.sh` | `board.sh stop` on a made-up process tree: a run's process it cannot read is never taken as gone. A TERM to the load leaves none of its processes. `board.sh state` answers whole on an image with no BUILD_ID. |
 | `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again |
-| `runner-faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; a run with playback and one without CLEAN to their end. The fake clock gives each command time: 0.25 s for one that reaches a board, 0.02 s for a host's. Slower boards make probe 0 late, then too late. |
+| `runner-faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; a run with playback and one without CLEAN to their end. The fake clock gives each command time: 0.25 s for one that reaches a board, 0.02 s for a host's. Slower boards make probe 0 late, then too late. A runner changed to send the partner a command under grading stops before it goes out. |
 | `runner-mutants.py` | `run-ab.py` with any one of its rules removed fails `runner-faults.py`. The rules include an undo, a read back, the reservation check before each command, a bind's SET and GET, the run's binding, the scope, the load's pollers and the probe times. |
 
 `fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.

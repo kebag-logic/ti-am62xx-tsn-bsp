@@ -34,11 +34,12 @@ are systemctl.show, systemctl.stop and systemctl.kill:
 - an op's own wrong answer: short (burst-result one burst short), unlocked (listener), other-format (getfmt),
   setfail (setfmt: exit 1, ok false, no read back), incomplete (rx without its talker; state without its boot),
   boot (state in another boot), left (stop: 7 processes left), bad-hash (put), partial (uptimes: half a line),
-  late (iperf3-log: no interval), lost (systemd-run: the unit starts and ends at once), deactivating
-  (systemctl stop: the unit stays deactivating, its process alive).
+  late (iperf3-log: no interval), slow-client (client, the relay's: half its rate), lost (systemd-run: the unit
+  starts and ends at once), deactivating (systemctl stop: the unit stays deactivating, its process alive).
 """
 import fcntl
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -65,15 +66,18 @@ FAULTED = ("ssh", "aecp-ctl.py", "systemd-run", "systemctl", "aplay")   # what a
 GENERIC = ("fails", "hangs", "empty", "garbage")
 ONE_SHOT = ("journal", "nolog", "lapse", "term", "kill")
 KINDS = GENERIC + ONE_SHOT + ("slow", "unnamed", "short", "unlocked", "other-format", "setfail", "incomplete", "boot",
-                              "left", "bad-hash", "partial", "late", "lost", "deactivating")
+                              "left", "bad-hash", "partial", "late", "lost", "deactivating", "slow-client")
 IN_KEYS = ("urbs", "urb_err", "urb_stopped", "urb_lost", "sub_lost", "pkts", "pkt_5", "pkt_6", "pkt_7", "pkt_empty",
            "pkt_err", "pkt_odd", "pkt_stopped", "pkt_unread", "frames", "frames_odd", "checked", "silent", "offramp",
            "unread", "slips", "sf_skip")
 OUT_KEYS = IN_KEYS[:16]
+OTHER_COUNTS = None                # other_counts()'s, once read
 CMD_SECS = (0.25, 0.02)            # a command's time on the clock: one to a board (ssh, its start included), a host's
 STOP_K = 4                         # the OUT URBs in flight when the playback closes
 RELAY_FIRST = 0.5                  # the relay's first interval, after its client starts (the server's -i 0.5)
 RELAY_LOADED = 3.5                 # the same when the bridge is loaded already: seen on the bench, 3 s to connect
+# an interval as the bench's partner logged it under load, of 5 Mb/s offered: the bridge's relay passes at most 1 Mb/s
+RELAY_LINE = "[  6]   3.50-4.00   sec  34.0 KBytes   557 Kbits/sec  2.785 ms  235/264 (89%)"
 
 W = None                           # the bench's directory: FAKE_W, which the test sets
 
@@ -368,12 +372,22 @@ def serve(who, op, kind):
         first = RELAY_LOADED if started and loaded and loaded <= started else RELAY_FIRST
         if (kind != "late" and server_up(peek()[who], now()) and unit_alive("-iperf-relay") and started is not None
                 and now() >= started + first):
-            print("[  5]   0.00-0.50   sec   293 KBytes  4.80 Mbits/sec  0.040 ms  0/250 (0%)", flush=True)
+            print(RELAY_LINE, flush=True)
         wait_until(now() + 0.5)
     while True:
         up = now() - st["boot_at"]
         print(f"{up:.2f} {st['boot_id']} " + " ".join(f"{c}=0" for c in COUNTERS), flush=True)
         wait_until(st["boot_at"] + math.floor(up) + 1.5)
+
+
+def relay_client(argv):
+    """The relay's iperf3 client: an interval a second in its log, at the rate it offers (fault slow-client: half)."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    rate = float(argv[argv.index("-b") + 1].rstrip("M")) * (0.5 if fault("iperf3", "client") == "slow-client" else 1)
+    while True:
+        wait_until(now() + float(argv[argv.index("-i") + 1]))
+        with open(argv[argv.index("--logfile") + 1], "a") as f:
+            f.write(f"{math.floor(now())}[  6]   0.00-1.00   sec   611 KBytes  {rate:.2f} Mbits/sec  521  \n")
 
 
 def ssh(argv):
@@ -384,6 +398,10 @@ def ssh(argv):
         sys.stdin.buffer.read()
         args = cmd[3:]
     elif cmd[:1] == ["sh"] and len(cmd) >= 3 and cmd[1].endswith("/board.sh") and who and cmd[2] in BOARD_OPS:
+        if not os.path.exists(path(f"put.{who}.{cmd[1].replace('/', '_')}")):
+            log("ssh", argv, host=host, op=["no-script"])        # nobody put board.sh on this board
+            print(f"sh: can't open '{cmd[1]}': No such file or directory", file=sys.stderr)
+            return 2
         args = cmd[2:]
     elif len(cmd) == 1 and who == "bridge" and cmd[0].startswith("cat > "):
         w = cmd[0].split()
@@ -394,6 +412,7 @@ def ssh(argv):
             faulted(kind)
         data = sys.stdin.buffer.read() + (b"x" if kind == "bad-hash" else b"")
         out = f"{hashlib.sha256(data).hexdigest()}  {w[2]}\n"
+        open(path(f"put.{who}.{w[2].replace('/', '_')}"), "w").close()
         log("ssh", argv, out, host=host, op=["put", w[2]])
         print(out, end="")
         return 0
@@ -680,13 +699,24 @@ def record(t):
                  frames=48 * k)
     first, last = (round(min(ms) / 1000 + 0.0009, 6), round(max(ms) / 1000 + 0.0009, 6)) if k else (0, 0)
     return {"rec": "sec", "t": t, "in": d_in, "out": d_out, "out_first": first, "out_last": last,
-            "other_ep_err": 0, "other_ep_stopped": 0, "usbmon_dropped": 0, "usbmon_stats": "read"}
+            **other_counts(), "usbmon_stats": "read"}
+
+
+def other_counts():
+    """The counts of a record beside IN's and OUT's, as the harness's grader names them, each 0."""
+    global OTHER_COUNTS
+    if OTHER_COUNTS is None:
+        spec = importlib.util.spec_from_file_location("grade", path("h", "grade.py"))
+        grade = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(grade)
+        OTHER_COUNTS = {k: 0 for k in grade.COUNTS if k not in ("in", "out")}
+    return OTHER_COUNTS
 
 
 def footer(recs, end, t0):
     tot = {d: {k: sum(r[d][k] for r in recs) for k in keys} for d, keys in (("in", IN_KEYS), ("out", OUT_KEYS))}
-    return {"rec": "footer", "end": end, "seconds": end - t0, **tot, "other_ep_err": 0, "other_ep_stopped": 0,
-            "usbmon_dropped": 0, "events": len(recs), "rc": 0}   # its capture holds a line a record
+    return {"rec": "footer", "end": end, "seconds": end - t0, **tot, **other_counts(),
+            "events": len(recs), "rc": 0}      # its capture holds a line a record
 
 
 def usbiso_ramp(argv):
@@ -775,6 +805,8 @@ def tool(name, argv):
         return aplay(argv)
     if name in ("arecord", "iperf3"):
         log(name, argv)
+        if name == "iperf3" and "-u" in argv:
+            return relay_client(argv)
         clock_entry("inf")
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         while True:
@@ -843,7 +875,7 @@ STATUS_FILE={w}/status.txt
 OUT={w}/out
 SYSFS={w}/sys
 USBMON={w}/dev/usbmon
-CMD_SECS=5
+CMD_SECS=15
 STACK_SECS=10
 SETTLE_SECS=2
 SIM_SECS=2

@@ -389,6 +389,7 @@ class Runner:
         self.intent_time = None                      # the last transition's intent time
         self.load = "none"
         self.ncm = False
+        self.under_test = False                      # from CAPTURE until the restore: no command to the partner
         self.log_failed = False                      # the restore could not log a change: it is not restored
         with open(os.path.join(H, "board.sh"), "rb") as f:
             self.board_sh = f.read()
@@ -463,7 +464,10 @@ class Runner:
             raise Lapsed(f"the reservation check answered {answer}")
 
     def board(self, who, *args, timeout=None):
-        """board.sh ARGS on the bridge or the partner: (status, stdout)."""
+        """board.sh ARGS on the bridge or the partner: (status, stdout). None goes to the partner from CAPTURE until
+        the restore: a command there can delay its stream's packets, and the run would grade its own doing (README)."""
+        if who == "partner" and self.under_test:
+            raise Stop(f"{self.state}: {args[0]} for the partner, which sends the stream under test: not sent")
         self.gate()
         host = self.b["BRIDGE_SSH"] if who == "bridge" else self.b["PARTNER_SSH"]
         return self.cmd([self.b["SSH"], "-T", host, "sh", "-s", "--", *map(str, args)], timeout, self.board_sh)
@@ -753,9 +757,10 @@ class Runner:
         if self.line("partner", "iperf3-server", self.pt) != "iperf3 -s running":
             return UNKNOWN
         self.gate()
-        ssh = shlex.join([self.b["SSH"], "-T", self.b["PARTNER_SSH"], "sh", f"{self.pt}/board.sh", "iperf3-log", self.pt])
-        self.unit("relay-log", self.b["CPUS_GEN"], ["bash", "-c", f"{ssh} < /dev/null | while read -r line; do echo "
-                                                    f"\"$(date +%s) $line\"; done > {shlex.quote(self.relay_log())}"])
+        ssh = shlex.join([self.b["SSH"], "-T", self.b["PARTNER_SSH"], "sh", "-s", "--", "iperf3-log", self.pt])
+        log = (f"{ssh} < {shlex.quote(os.path.join(H, 'board.sh'))} | while read -r line; do "
+               f"echo \"$(date +%s) $line\"; done > {shlex.quote(self.relay_log())}")
+        self.unit("relay-log", self.b["CPUS_GEN"], ["bash", "-c", log])
         self.clock.sleep(int(self.b["SIM_SECS"]))
         return YES
 
@@ -808,6 +813,7 @@ class Runner:
 
     # ---- CAPTURE: usbiso-ramp from t0 on, the card open both ways as the plan says, the bridge's counters ----
     def capture(self):
+        self.under_test = True
         h, b = self.found["host"], self.b
         self.t0 = math.floor(self.clock.now()) + int(b["LEAD_SECS"])
         self.unit("cap", b["CPU_CAP"], ["sudo", "-n", "chrt", "-f", "50", "taskset", "-c", b["CPU_CAP"],
@@ -982,7 +988,7 @@ class Runner:
         """The phase's changes; yes when each command answered as it should. The relay's client comes first: once the
         bridge is loaded, it took 3 s to connect."""
         b, got = self.b, []
-        ip = [b["IPERF3"], "-t", str(self.unit_max), "-i", "10", "--timestamps=%s", "--forceflush"]
+        ip = [b["IPERF3"], "-t", str(self.unit_max), "-i", "1", "--timestamps=%s", "--forceflush"]
         served = "iperf3 -s running"
         start_ncm = p["load"] == "full" and not self.ncm
         if start_ncm:
@@ -1089,20 +1095,33 @@ class Runner:
         return NO
 
     def relay_rate(self):
-        """yes when the partner's iperf3 server logged an interval in the last 5 s at >= 1 Mb/s, by its log as the
-        open session brings it; no without one yet, with an older one or a lower rate; else unknown."""
+        """yes when the relay carries its load: in the last 5 s the host's client logged an interval at 90 % or more
+        of RELAY_MBPS, and the partner's server, by its log as the open session brings it, one with data in it. What
+        arrives is not held to a rate: the bridge passes 1 Mb/s of it at most (control-relay.sh). no without such an
+        interval; else unknown."""
+        sent = self.last_interval(os.path.join(self.o, "iperf-relay.txt"))
+        got = self.last_interval(self.relay_log())
+        if UNKNOWN in (sent, got):
+            return UNKNOWN
+        return YES if sent >= 0.9 * float(self.b["RELAY_MBPS"]) and got > 0 else NO
+
+    def last_interval(self, path):
+        """The Mb/s of the last interval in the iperf3 log PATH: 0 without one in the last 5 s; unknown when it cannot
+        be read."""
         try:
-            with open(self.relay_log(), encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 lines = [x for x in f.read().split("\n")[:-1] if "bits/sec" in x]
+        except FileNotFoundError:
+            return 0                               # its unit has not opened it yet
         except OSError:
             return UNKNOWN
         if not lines:
-            return NO                              # no interval logged yet
-        m = re.fullmatch(r"(\d+) .*?(\d+(?:\.\d+)?) ([KMG]?)bits/sec.*", lines[-1])
+            return 0
+        m = re.fullmatch(r"(\d+) ?\[.*? (\d+(?:\.\d+)?) ([KMG]?)bits/sec.*", lines[-1])
         if not m:
             return UNKNOWN
         mbps = float(m.group(2)) * {"": 1e-6, "K": 1e-3, "M": 1, "G": 1e3}[m.group(3)]
-        return YES if self.clock.now() - int(m.group(1)) < 5 and mbps >= 1 else NO
+        return mbps if self.clock.now() - int(m.group(1)) < 5 else 0
 
     def hold(self, p, at, end):
         """The phase from AT to END: probe 0 at once, before AT + 5 and END, probe n >= 1 in the second AT + 5 n;
@@ -1324,7 +1343,7 @@ class Runner:
         "not restored", the recovery note kept. "refused": a board is not the one or the boot found."""
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)
-        self.state = "restore"
+        self.state, self.under_test = "restore", False
         recs = self.journal.recs if self.journal else read_journal(os.path.join(self.o, "journal.jsonl"))
         intents = [r for r in recs if r.get("rec") == "intent"]
         if all(r["to"] in ("RESERVED", "SNAPSHOT") for r in intents):
@@ -1334,7 +1353,7 @@ class Runner:
             self.found = json.load(f)
         answers = [self.quiesce()]
         self.change("restore: the host's units of the run stopped")
-        # the host's own traffic first: no board contact; the reader before the streams it reads (one playback state)
+        # no board contact; the reader gone before the streams it reads are stopped (one playback state)
         answers += [self.unit_stop("cap"), self.unit_stop(*RUN_UNITS)]
         at_end = (recs[-1].get("rec") in ("result", "anchor") and self.state_of(recs) == "END"
                   and not any(r["to"] == "RESTORED" for r in intents))

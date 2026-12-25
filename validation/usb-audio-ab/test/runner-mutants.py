@@ -35,7 +35,10 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
     "no signal handler": ("        signal.signal(s, on_signal)", "        pass", "SIM term"),
     "X1 the bridge's directory removed with processes left": (
         "        left = self.left(\"bridge\")\n        if left != YES:\n            return left\n",
-        "", "the first board stop leaves 7"),
+        "", "the bridge's stop leaves 7"),
+    "X1 the partner's directory removed with processes left": (
+        "        left = self.left(\"partner\")\n        if left != YES:\n            return left\n",
+        "", "the partner's stop leaves 7"),
     "X2 the GET not compared with FMT": (
         'return UNKNOWN if fmt is None else YES if fmt == self.b["FMT"] else NO',
         "return UNKNOWN if fmt is None else YES", "GET reads another format"),
@@ -66,9 +69,6 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
             self.cmd(["systemctl", "--user", "stop", self.unit_name(n) + ".service"])
 """, """        self.cmd(["systemctl", "--user", "stop", *(self.unit_name(n) + ".service" for n in names)])
 """, "clean none"),
-    "the relay's rate read by a command to the partner": (
-        "        try:\n            with open(self.relay_log()", "        self.line(\"partner\", \"uptime\")\n"
-        "        try:\n            with open(self.relay_log()", "clean held"),
     "the relay's client after the load": (
         """        if start_ncm:
             self.change(f"the bridge: iperf3 -s -1""", """        if start_ncm:
@@ -77,7 +77,7 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
     "probe 0 allowed past 5 s": (
         "slots = [(at, min(at + PROBE_EVERY, end))]", "slots = [(at, end)]", "probe 0 not before 5 s"),
     "no reservation check before a board.sh command": (
-        '(status, stdout)."""\n        self.gate()\n', '(status, stdout)."""\n', "restore lapse after its first"),
+        'not sent")\n        self.gate()\n', 'not sent")\n', "restore lapse after its first"),
     "no reservation check before an AECP command": (
         'JSON object or None)."""\n        self.gate()\n', 'JSON object or None)."""\n', "FORMAT lapse"),
     "no reservation check each second of a phase": (
@@ -94,6 +94,12 @@ MUTANTS = {   # name: (the rule's code, what replaces it, the cases that must ca
         "            who = self.identity()", "            who = YES", "a board in another boot"),
     "the dead runner's scope not ended": (
         'if not scope or scope == os.environ.get("USB_AB_SCOPE"):', "if True:", "KILL with a SET in flight"),
+    "a command to the partner allowed in the graded part": (
+        '        if who == "partner" and self.under_test:', "        if False:", "a runner that asks the partner"),
+    "the relay's load certified by what arrives alone": (
+        'sent >= 0.9 * float(self.b["RELAY_MBPS"]) and got > 0', "got > 0", "client at half its rate"),
+    "the relay's load certified by what is sent alone": (
+        'and got > 0 else NO', "else NO", "no relay interval"),
     "the load certified without its pollers": (
         'polling = accept(units["sshcycle"], units["aecp"], self.polled("sshcycle"), self.polled("aecp"))',
         "polling = YES", "the ssh poller never succeeds"),
@@ -116,6 +122,7 @@ def caught(d, name, rule, broken, cases):
         f.write(text.replace(rule, broken))
     r = subprocess.run([sys.executable, "-I", os.path.join(d, "usb-audio-ab/test/runner-faults.py"),
                         os.path.join(d, "faults"), "-j", "4", "-k", cases], capture_output=True, text=True)
+    subprocess.run(["pkill", "-KILL", "-f", os.path.join(d, "")], check=False)   # a mutant can leave its units running
     got = r.returncode == 1 and any(x.startswith("FAIL") for x in r.stdout.splitlines())
     return got, f"{'ok  ' if got else 'FAIL'} {name}: {'caught by' if got else 'not caught by'} {cases}"
 
