@@ -73,9 +73,9 @@ active_phys() {
 }
 # the PHY a node names by its ID, alone or with the Clause 22 string; empty for one this image does not support
 phy_chip() {
-	case "$(tr '\0' ' ' < "$1/compatible" 2>/dev/null)" in
-	'ethernet-phy-id001c.c916 ' | 'ethernet-phy-id001c.c916 ethernet-phy-ieee802.3-c22 ') echo RTL8211F ;;
-	'ethernet-phy-id2000.a231 ' | 'ethernet-phy-id2000.a231 ethernet-phy-ieee802.3-c22 ') echo DP83867 ;;
+	case "$(tr '\0' '|' < "$1/compatible" 2>/dev/null)" in
+	'ethernet-phy-id001c.c916|' | 'ethernet-phy-id001c.c916|ethernet-phy-ieee802.3-c22|') echo RTL8211F ;;
+	'ethernet-phy-id2000.a231|' | 'ethernet-phy-id2000.a231|ethernet-phy-ieee802.3-c22|') echo DP83867 ;;
 	esac
 }
 phy=$(active_phys)	# two of them would be two lines, and no directory

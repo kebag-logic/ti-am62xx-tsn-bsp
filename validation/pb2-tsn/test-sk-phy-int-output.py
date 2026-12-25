@@ -33,13 +33,16 @@ kernel = Path(sys.argv[1]).resolve()
 work = Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 check = bsp / 'res/tdm8-pb2/check-ethcap-dtb.sh'
+CAP_TABLE = bsp / 'res/dt-tables/k3-am62-pocketbeagle2-ethcap.table'
+SK_TABLE = bsp / 'res/dt-tables/k3-am625-sk-usb.table'
 mdio = '/bus@f0000/ethernet@8000000/mdio@f00'
 prop = 'ti,int-pwdn-output'
 
 
-def gate(dtb, addr):
-    r = subprocess.run(['sh', str(check), str(dtb), addr], text=True, capture_output=True)
-    return r.returncode, r.stderr.strip()
+def gate(dtb, table):
+    r = subprocess.run(['sh', str(check), str(dtb), str(table)], text=True, capture_output=True)
+    lines = r.stderr.splitlines()
+    return r.returncode, '; '.join(lines[:-1] or lines)  # the last one says how to go on
 
 
 # The SK tree as the kernel build compiles it (scripts/Makefile.dtbs: cpp, then dtc).
@@ -51,7 +54,7 @@ subprocess.run(['cpp', '-nostdinc', '-I', str(kernel / 'scripts/dtc/include-pref
 sk = work / 'k3-am625-sk-usb.dtb'
 subprocess.run(['dtc', '-q', '-I', 'dts', '-O', 'dtb', '-o', str(sk), str(pp)], check=True)
 
-rc, err = gate(sk, '1')
+rc, err = gate(sk, SK_TABLE)
 assert rc == 0, f'the SK tree fails the build gate: {err}'
 # the AVB PHY carries it; the PHY at address 0 stays disabled, so it is never probed
 assert subprocess.run(['fdtget', str(sk), f'{mdio}/ethernet-phy@1', prop]).returncode == 0
@@ -62,7 +65,7 @@ print('PASS SK tree: the AVB PHY at address 1 has', prop, '- the PHY at address 
 bare = work / 'sk-without.dtb'
 shutil.copyfile(sk, bare)
 subprocess.run(['fdtput', '-d', str(bare), f'{mdio}/ethernet-phy@1', prop], check=True)
-rc, err = gate(bare, '1')
+rc, err = gate(bare, SK_TABLE)
 assert rc != 0 and f'lacks {prop}' in err, (rc, err)
 print('PASS SK tree without', prop, 'fails the build gate:', err)
 
@@ -71,25 +74,25 @@ for p, v in (('interrupts', ['-t', 'u', '0']), ('interrupts-extended', ['-t', 'u
     irq = work / f'sk-{p}.dtb'
     shutil.copyfile(sk, irq)
     subprocess.run(['fdtput', *v[:2], str(irq), f'{mdio}/ethernet-phy@1', p, *v[2:]], check=True)
-    rc, err = gate(irq, '1')
-    assert rc != 0 and f'has {p}: it must stay polled' in err, (rc, err)
+    rc, err = gate(irq, SK_TABLE)
+    assert rc != 0 and f'has {p}, which has no row' in err, (rc, err)
 print('PASS SK tree with interrupts or interrupts-extended on the PHY fails the build gate')
 nopb = work / 'sk-no-power-button.dtb'
 shutil.copyfile(sk, nopb)
 subprocess.run(['fdtput', '-d', str(nopb), '/bus@f0000/i2c@20000000/pmic@30', 'ti,power-button'], check=True)
-rc, err = gate(nopb, '1')
+rc, err = gate(nopb, SK_TABLE)
 assert rc != 0 and 'lacks ti,power-button' in err, (rc, err)
 print('PASS SK tree without the PMIC\'s ti,power-button fails the build gate')
 
 # The cap: unchanged, and refused if it ever carries the SK's property.
 cap = bsp / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dtb'
-rc, err = gate(cap, '0')
+rc, err = gate(cap, CAP_TABLE)
 assert rc == 0, f'the cap tree fails the build gate: {err}'
 wrong = work / 'cap-with.dtb'
 shutil.copyfile(cap, wrong)
 subprocess.run(['fdtput', str(wrong), f'{mdio}/ethernet-phy@0', prop], check=True)
-rc, err = gate(wrong, '0')
-assert rc != 0 and 'for the SK only' in err, (rc, err)
+rc, err = gate(wrong, CAP_TABLE)
+assert rc != 0 and f'has {prop}, which has no row' in err, (rc, err)
 print('PASS cap tree: no', prop, '- with it, the build gate fails:', err)
 
 # The cap's INT pin on its own line, read by the driver: GPIO1_13, active low. Not on the SK's shared line.
@@ -103,7 +106,7 @@ for name, edit in (('without', ['-d', '{dtb}', f'{mdio}/ethernet-phy@0', poll]),
     dtb = work / f'cap-{name.replace(" ", "-")}.dtb'
     shutil.copyfile(cap, dtb)
     subprocess.run(['fdtput', *[a.format(dtb=dtb) for a in edit]], check=True)
-    rc, err = gate(dtb, '0')
+    rc, err = gate(dtb, CAP_TABLE)
     assert rc != 0 and poll in err, (name, rc, err)
     print(f'PASS cap tree {name} {poll} fails the build gate:', err)
 # The cap's PHY polled, E19 GPIO1_13 an input in the group the CPSW selects, main_uart1 (E19's other mux) off
@@ -117,33 +120,33 @@ cpsw_pins = subprocess.run(['fdtget', '-t', 'u', str(cap), '/bus@f0000/ethernet@
 for name, edit, why in (
         ('with interrupts-extended <&main_gpio1 13 IRQ_TYPE_EDGE_FALLING>',
          ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', 'interrupts-extended', cells[0], '13', '2'],
-         'has interrupts-extended: it must stay polled'),
+         'has interrupts-extended, which has no row'),
         ('with interrupts', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', 'interrupts', '13'],
-         'has interrupts: it must stay polled'),
+         'has interrupts, which has no row'),
         ('with phandle 0', ['-t', 'u', '{dtb}', f'{mdio}/ethernet-phy@0', poll, '0', '13', '1'], poll),
         ('with E19 at mux 2', ['-t', 'x', '{dtb}', park, 'pinctrl-single,pins', *e19_mux2],
-         'E19 pad 0x1ac given as: 54002;'),
+         park + ': pinctrl-single,pins is <'),
         ('without the park group selected', ['-t', 'u', '{dtb}', '/bus@f0000/ethernet@8000000', 'pinctrl-0',
-                                             cpsw_pins[0]], 'does not use ' + park),
+                                             cpsw_pins[0]], '/ethernet@8000000: pinctrl-0 is <'),
         ('with main_uart1 enabled', ['-t', 's', '{dtb}', '/bus@f0000/serial@2810000', 'status', 'okay'],
-         "E19's other mux) is not disabled")):
+         '/bus@f0000/serial@2810000: status is "okay", wanted "disabled"')):
     dtb = work / f'cap-{name.split(" <")[0].replace(" ", "-")}.dtb'
     shutil.copyfile(cap, dtb)
     subprocess.run(['fdtput', *[a.format(dtb=dtb) for a in edit]], check=True)
-    rc, err = gate(dtb, '0')
+    rc, err = gate(dtb, CAP_TABLE)
     assert rc != 0 and why in err, (name, rc, err)
     print(f'PASS cap tree {name} fails the build gate:', err)
 skpoll = work / 'sk-with-int-poll.dtb'
 shutil.copyfile(sk, skpoll)
 subprocess.run(['fdtput', '-t', 'u', str(skpoll), f'{mdio}/ethernet-phy@1', poll, '1', '13', '1'], check=True)
-rc, err = gate(skpoll, '1')
-assert rc != 0 and 'for the cap only' in err, (rc, err)
+rc, err = gate(skpoll, SK_TABLE)
+assert rc != 0 and f'has {poll}, which has no row' in err, (rc, err)
 print(f'PASS SK tree with {poll} fails the build gate:', err)
 skreset = work / 'sk-with-reset-line.dtb'
 shutil.copyfile(sk, skreset)
 subprocess.run(['fdtput', '-t', 'u', str(skreset), f'{mdio}/ethernet-phy@1', 'reset-gpios', '1', '14', '1'], check=True)
-rc, err = gate(skreset, '1')
-assert rc != 0 and 'has reset-gpios, which is for the cap only' in err, (rc, err)
+rc, err = gate(skreset, SK_TABLE)
+assert rc != 0 and 'has reset-gpios, which has no row' in err, (rc, err)
 print('PASS SK tree with the cap\'s reset line fails the build gate:', err)
 
 

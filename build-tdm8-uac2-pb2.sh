@@ -269,13 +269,13 @@ dtb() {
 	done
 	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb"
 	ls -l "$OUTDIR"/*.dtb
-	# the SK-AM62B-P1's, for the same slots; its bridge PHY is at MDIO address 1
+	# the SK-AM62B-P1's, for the same slots
 	M $(for d in $SK_DTBS; do echo "ti/$d.dtb"; done)
 	mkdir -p "$SK_OUTDIR"
 	for d in $SK_DTBS; do
 		cp "$KSRC/arch/arm64/boot/dts/ti/$d.dtb" "$SK_OUTDIR/$d.dtb"
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb" 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb"
 	ls -l "$SK_OUTDIR"/*.dtb
 }
 

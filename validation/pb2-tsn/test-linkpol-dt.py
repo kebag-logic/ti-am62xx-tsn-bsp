@@ -161,6 +161,7 @@ for compatible, known, what in ((RTL8211F + C22, True, 'an RTL8211F'), (RTL8211F
                                 (C22 + RTL8211F, False, 'the RTL8211F ID second, where the kernel does not read it'),
                                 (RTL8211F_VD + DP83867, False, 'the DP83867 ID second'),
                                 (RTL8211F + C45, False, 'a Clause 45 string, with which the kernel does not use the ID'),
+                                (RTL8211F[:-1] + b' ' + C22, False, 'the two strings in one'),
                                 (C22, False, 'no PHY ID')):
     (phy / 'compatible').write_bytes(compatible)
     rc, lines, reads = run(0x90000, '0x00090000')
