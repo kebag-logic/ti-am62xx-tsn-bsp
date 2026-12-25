@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's and #151's tests must kill. Each one replaces
+# The mutants of src/playout.c that #125's, #151's and #179's tests must kill. Each one replaces
 # fragments of a scratch copy of src/playout.c. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish; do
+	check-playout-publish check-playout-map; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -512,11 +512,27 @@ mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
 			take_frame(p, &buf[n * ch], from + (int64_t)n);
 			memset(&p->ring[slot(p, from + (int64_t)n) * ch], 0, sizeof(int32_t) * ch);
 M
-# 41: the jack's inputs on one row
+# 41: the jack's inputs on one row, by routes or by map
 mutant 41 check-playout-torn 'line:^\[FAIL\] J ' <<'M'
 	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
 ----
 	row = PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
+====
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+M
+# 41b: the jack's inputs by map on one row
+mutant 41b check-playout-map 'line:^\[FAIL\] M5 ' <<'M'
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
 M
 # 42: done not advanced by skip()
 mutant 42 check-playout-torn 'line:^\[FAIL\] K ' <<'M'
@@ -578,6 +594,24 @@ M
 mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 ----
+M
+# 50: a map's outputs and adjacency taken for any n and any playout (#179)
+mutant 50 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (true) {
+M
+# 51: a map prepared for other channels taken
+mutant 51 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->n == n) {
+M
+# 52: a map prepared for another n taken
+mutant 52 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->ch == p->cfg.channels) {
 M
 
 if $self_test; then
