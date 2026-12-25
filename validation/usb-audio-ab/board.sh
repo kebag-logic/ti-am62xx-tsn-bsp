@@ -18,8 +18,9 @@
 #   iperf3-server DIR [-1]  an iperf3 server in the bulk cgroup, its PID in DIR/iperf3.pid, its log DIR/iperf3.log
 #   iperf3-rate DIR      "AGE RATE UNIT": how many seconds ago the server logged its last interval, and its rate
 #   burst DIR NAME MS SECONDS  fifo-burst on CPU 1 at SCHED_FIFO 65, in the bulk cgroup
-#   burst-result DIR NAME  the bursts done, from fifo-burst's end line (nothing while it runs)
-#   stop DIR             stop the processes DIR's PID files name, when their command line names DIR
+#   burst-result DIR NAME  the bursts done, from fifo-burst's end line (nothing before it)
+#   stop DIR             stop the run's processes (each names DIR's run in its command line), then
+#                        "left 0", or "left N: PIDS" and exit 1 when some outlive TERM and KILL
 #   unstage DIR          remove DIR and the load's file in /data
 #   diag                 the bridge's counters once a second, its uptime first, until the login ends
 #   mediad-args          the partner's milan-mediad arguments (its pidfile's process)
@@ -30,12 +31,26 @@ PIDFILE=/run/avb/milan-mediad.pid
 
 bulk() { echo $$ > /sys/fs/cgroup/bulk/cgroup.procs; }    # the bulk cgroup: CPUs 0-3, below the media
 own() { [ -n "$2" ] && tr '\0' ' ' < "/proc/$2/cmdline" 2>/dev/null | grep -q -- "$1"; }   # DIR PID
+sid() { sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f4; }                  # PID's session
+# run_pids WORD: the processes whose command line holds WORD, but this login's own (its greps hold it too).
+# Every process of a run holds its tag, usb-audio-ab-RUN: its directory, its load file or its name.
+run_pids() {
+	me=$(sid $$)
+	for c in /proc/[0-9]*/cmdline; do
+		p=${c#/proc/}
+		p=${p%/cmdline}
+		tr '\0' ' ' < "$c" 2> /dev/null | grep -q -- "$1" || continue
+		q=$(sid "$p")
+		[ -z "$q" ] || [ "$q" = "$me" ] || echo "$p"
+	done
+}
 
 case ${1:-} in
 state)
 	. /usr/lib/os-release
 	echo "build $BUILD_ID"
 	echo "boot $(cat /proc/sys/kernel/random/boot_id)"
+	echo "id $(cat /sys/class/net/eth0/address)"
 	g=$(ls -d /sys/kernel/config/usb_gadget/*/functions 2> /dev/null | head -1)
 	echo "req_number $(cat "$g/uac2.0/req_number" 2> /dev/null || echo none) submit_cpu $(cat "$g/ncm.usb0/submit_cpu" 2> /dev/null || echo none)"
 	for p in milan-ctrld milan-mediad flexptpd; do
@@ -50,6 +65,7 @@ state)
 	done | sort
 	echo "loops-refused $([ -e /run/avb/loops-refused ] && echo yes || echo no)"
 	echo "iperf3 $(pidof iperf3 > /dev/null && echo running || echo none)"
+	echo "run processes $(run_pids usb-audio-ab- | wc -l)"
 	echo "local.env $(sha256sum /data/etc/avb/local.env 2> /dev/null | cut -c1-64)"
 	echo "staged $(ls -d /tmp/usb-audio-ab-* 2> /dev/null | tr '\n' ' ')none"
 	;;
@@ -85,17 +101,18 @@ load)
 	# stress-ng --cpu 1 on CPU 0, logger 10 lines a second, a 4 KiB fsync'd write to one file in /data each second.
 	# Not pinned on purpose: a SCHED_OTHER task pinned to CPU 1-3 takes 50 ms of each second from the SCHED_FIFO
 	# media loops there (the fair server), which interrupts every stream once a second whatever the USB path does.
-	d=$2 secs=$3 f=/data/$(basename "$2").load
+	# Each worker's command line names the run (stop finds them so): its tag, this directory or its file.
+	d=$2 secs=$3 f=/data/$(basename "$2").load tag=$(basename "$2")-load
 	bulk
 	echo $$ > "$d/load.pid"
 	pids=
 	for c in 0 1 2 3; do
-		sh -c 'while :; do :; done' &
+		sh -c 'while :; do :; done' "$tag" &
 		pids="$pids $!"
 	done
-	stress-ng --cpu 1 --taskset 0 --timeout "$secs" --quiet &
+	stress-ng --cpu 1 --taskset 0 --timeout "$secs" --quiet --keep-name --temp-path "$d" &
 	pids="$pids $!"
-	(while :; do logger -t usb-audio-ab-load "tick $(cut -d' ' -f1 /proc/uptime)"; sleep 0.1; done) &
+	(while :; do logger -t "$tag" "tick $(cut -d' ' -f1 /proc/uptime)"; sleep 0.1; done) &
 	pids="$pids $!"
 	(while :; do dd if=/dev/zero of="$f" bs=4096 count=1 conv=fsync 2> /dev/null; sleep 1; done) &
 	pids="$pids $!"
@@ -122,7 +139,7 @@ iperf3-rate)
 	echo "$(($(date +%s) - $(stat -c %Y "$f" 2> /dev/null || echo 0))) $(grep 'bits/sec' "$f" 2> /dev/null | tail -1 | grep -oE '[0-9.]+ [KMG]?bits/sec' | tail -1)"
 	;;
 burst-result)
-	sed -n 's/^fifo-burst: end, \([0-9]*\) bursts.*/\1/p' "$2/burst-$3.txt"
+	sed -n 's/^fifo-burst: end, \([0-9][0-9]*\) bursts, .*/\1/p' "$2/burst-$3.txt" 2> /dev/null
 	;;
 burst)
 	bulk
@@ -130,12 +147,22 @@ burst)
 	echo $! > "$2/burst.pid"
 	;;
 stop)
-	for f in "$2"/*.pid; do
-		[ -e "$f" ] || continue
-		p=$(cat "$f")
-		if own "$2" "$p"; then kill $p && echo "stopped $(basename "$f" .pid) $p"; else echo "not running: $(basename "$f" .pid)"; fi
-	done
-	for p in $(cat "$2/load.workers" 2> /dev/null); do kill $p 2> /dev/null; done
+	t=$(basename "$2")
+	pids=$(run_pids "$t")
+	# shellcheck disable=SC2086 # a list of PIDs
+	[ -z "$pids" ] || kill $pids 2> /dev/null
+	i=0
+	while [ -n "$(run_pids "$t")" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+	left=$(run_pids "$t")
+	if [ -n "$left" ]; then
+		# shellcheck disable=SC2086
+		kill -9 $left 2> /dev/null
+		sleep 1
+		left=$(run_pids "$t")
+	fi
+	echo "stopped $(echo $pids | wc -w) processes of $t"
+	[ -z "$left" ] || { echo "left $(echo $left | wc -w): $(echo $left)"; exit 1; }
+	echo "left 0"
 	;;
 unstage)
 	case $2 in /tmp/usb-audio-ab-?*) ;; *) echo "refused: $2"; exit 1 ;; esac

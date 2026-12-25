@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # A fake bench for test/restore.sh: usb-audio-ab.sh, board.sh and grade.py copied into W/h, fake ssh, sudo,
-# systemd-run, systemctl, sleep (20 times faster), ALSA and iperf3 tools in W/bin, a fake sysfs and usbmon
-# node, a bench file, and the fake boards of fake-board.py. HARNESS names the real harness directory.
+# systemd-run, systemctl, sleep (FAKE_SPEED times faster, default 20), ALSA and iperf3 tools in W/bin, a fake
+# sysfs and usbmon node, a bench file, the fake boards of fake-board.py and the fake capture of
+# fake-capture.py. HARNESS names the real harness directory.
 # usage: HARNESS=DIR fake-bench.sh setup W
 set -eu
 
@@ -32,13 +33,15 @@ for f in usb-audio-ab.sh board.sh grade.py; do
     [ -f "$HARNESS/$f" ] || { echo "missing $HARNESS/$f" >&2; exit 2; }
 done
 [ -f "$BOARD" ] || { echo "missing $BOARD" >&2; exit 2; }
+CAPTURE=$(dirname -- "$BOARD")/fake-capture.py
+[ -f "$CAPTURE" ] || { echo "missing $CAPTURE" >&2; exit 2; }
 
 mkdir -p "$W/h/build" "$W/bin" "$W/units" "$W/dev" \
     "$W/sys/bus/usb/devices/3-1/3-1:1.0" "$W/sys/class/sound/card9"
 cp "$HARNESS/usb-audio-ab.sh" "$HARNESS/board.sh" "$HARNESS/grade.py" "$W/h/"
 cp "$BOARD" "$W/h/aecp-ctl.py"
 cp "$BOARD" "$W/fake-board.py"
-printf 'fake\n' > "$W/h/build/usbiso-ramp"
+cp "$CAPTURE" "$W/h/build/usbiso-ramp"
 printf 'fake\n' > "$W/h/build/fifo-burst-arm64"
 chmod 755 "$W/h/build/usbiso-ramp" "$W/h/build/fifo-burst-arm64"
 
@@ -197,25 +200,62 @@ cat > "$W/bin/sleep" <<'EOF'
 #!/bin/bash
 real=/usr/bin/sleep
 [ -x "$real" ] || real=/bin/sleep
-"$real" "$(awk -v n="${1:-0}" 'BEGIN { printf "%.12f", n / 20 }')"
+"$real" "$(awk -v n="${1:-0}" -v k="${FAKE_SPEED:-20}" 'BEGIN { printf "%.12f", n / k }')"
 EOF
 chmod 755 "$W/bin/sleep"
 
-for c in aplay arecord iperf3; do
+for c in aplay arecord; do
     cat > "$W/bin/$c" <<'EOF'
 #!/bin/bash
 real=/usr/bin/sleep
 [ -x "$real" ] || real=/bin/sleep
+W=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+prev=
 for a in "$@"; do
-    if [ "$a" = -d ]; then
-        "$real" 0.2
+    if [ "$prev" = -d ]; then
+        [ ! -e "$W/boards/aplay-fails" ] || { echo "aplay: fake failure" >&2; exit 1; }
+        "$real" "$(awk -v n="$a" -v k="${FAKE_SPEED:-20}" 'BEGIN { printf "%.6f", n / k }')"
         exit 0
     fi
+    prev=$a
 done
 "$real" 600
 EOF
     chmod 755 "$W/bin/$c"
 done
+
+cat > "$W/bin/iperf3" <<'EOF'
+#!/bin/bash
+real=/usr/bin/sleep
+[ -x "$real" ] || real=/bin/sleep
+for a in "$@"; do
+    if [ "$a" = -s ]; then
+        "$real" 600
+        exit 0
+    fi
+done
+bidir=0
+logfile=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --bidir) bidir=1; shift ;;
+        --logfile) logfile=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[ -n "$logfile" ] || exit 1
+while :; do
+    t=$(date +%s)
+    if [ "$bidir" = 1 ]; then
+        printf '%s [  5][TX-C]   0.00-10.00  sec  47.7 MBytes  40.0 Mbits/sec\n' "$t" >> "$logfile"
+        printf '%s [  7][RX-C]   0.00-10.00  sec  47.7 MBytes  40.0 Mbits/sec\n' "$t" >> "$logfile"
+    else
+        printf '%s [  5]   0.00-10.00  sec  5.96 MBytes  5.00 Mbits/sec\n' "$t" >> "$logfile"
+    fi
+    "$real" 0.5
+done
+EOF
+chmod 755 "$W/bin/iperf3"
 
 cat > "$W/bin/chrt" <<'EOF'
 #!/bin/bash
@@ -266,7 +306,7 @@ CPUS_AUDIO=4-5
 CPUS_GEN=6-7
 CHANGE_LOG=
 STATUS_FILE=$W/status.txt
-LOCK_CHECK=
+LOCK_CHECK="test ! -e $W/boards/unreserved"
 IPERF3=iperf3
 SYSFS=$W/sys
 USBMON=$W/dev/usbmon

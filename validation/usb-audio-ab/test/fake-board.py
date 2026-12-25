@@ -107,13 +107,34 @@ def term_runner(boards):
         pass
 
 
+def iperf_running(boards, current):
+    """An iperf3 server started with -1 (one test, as the bridge's) ends with its client: the host's fake
+    iperf3 --bidir."""
+    if current["iperf"] != "one":
+        return bool(current["iperf"])
+    wanted = os.fsencode(os.path.join(os.path.dirname(os.path.abspath(boards)), "bin", "iperf3"))
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if wanted in argv and b"--bidir" in argv:
+            return True
+    return False
+
+
 def uptime_of(state):
     return time.time() - state["t0"] + 100
 
 
-def print_state(host, state):
+def print_state(host, state, boards):
     print("build 4.1.0-fake")
-    print("boot 00000000-0000-0000-0000-00000000fake")
+    if fault(boards, "rebooted-" + host):
+        print("boot 00000000-0000-0000-0000-0000000fake2")
+    else:
+        print("boot 00000000-0000-0000-0000-00000000fake")
+    print("id 02:00:00:00:00:02" if host == "bridge" else "id 02:00:00:00:00:03")
     print("req_number 8 submit_cpu none")
     print("milan-ctrld: /usr/sbin/milan-ctrld -i eth0")
     if state["mediad_running"]:
@@ -126,23 +147,31 @@ def print_state(host, state):
     print("flexptpd: /usr/sbin/flexptpd -i eth0")
     print("thread irq/291-dwc3 SCHED_FIFO 68 cpus 1")
     print("loops-refused no")
-    print("iperf3 " + ("running" if state["iperf"] else "none"))
+    iperf = iperf_running(boards, state)
+    print("iperf3 " + ("running" if iperf else "none"))
+    print(f"run processes {(7 if state['load'] else 0) + (1 if iperf else 0)}")
     print("local.env " + "1" * 64)
     print("staged " + "".join(d + " " for d in state["staged"]) + "none")
 
 
 def board_command(boards, host, sub, args):
     if sub == "diag":
+        # a sample a second, from 5 s back (the run's login runs 25 s before its control window, the fake
+        # sleep a twentieth of that) to 2 s ahead (a window's closing sample at once, not 1 s later)
         state = read_state(boards)[host]
+        at = uptime_of(state) - 5
         while True:
-            print(
-                f"{uptime_of(state):.2f} listener1_seq_mismatch=0 "
-                "listener1_stream_interrupted=0 listener1_media_unlocked=0 "
-                "playout_underruns=0 playout_placements=0 playout_jumps=0 "
-                "usb_in_missed=0 usb_out_missed=0 load 1 1 1",
-                flush=True,
-            )
-            time.sleep(1)
+            while at <= uptime_of(state) + 2:
+                mismatch = 1 if fault(boards, "wire-gap") else 0
+                print(
+                    f"{at:.2f} listener1_seq_mismatch={mismatch} "
+                    "listener1_stream_interrupted=0 listener1_media_unlocked=0 "
+                    "playout_underruns=0 playout_placements=0 playout_jumps=0 "
+                    "usb_in_missed=0 usb_out_missed=0 load 1 1 1",
+                    flush=True,
+                )
+                at += 1
+            time.sleep(0.1)
 
     if sub == "stack" and fault(boards, "stack-sleep"):
         with open(os.path.join(boards, "stack-sleep"), encoding="utf-8") as f:
@@ -153,7 +182,7 @@ def board_command(boards, host, sub, args):
         state = load_state(boards)
         current = state[host]
         if sub == "state":
-            print_state(host, current)
+            print_state(host, current, boards)
         elif sub == "uptime":
             print(f"{uptime_of(current):.2f}")
         elif sub == "stage":
@@ -187,16 +216,17 @@ def board_command(boards, host, sub, args):
             commit(boards, state, host, "start-load " + " ".join(args))
         elif sub == "load-check":
             if current["load"]:
-                print("load 7/7 iperf3 " + ("1/1" if current["iperf"] else "0/1"))
+                running = 6 if fault(boards, "load-lost") else 7
+                print(f"load {running}/7 iperf3 " + ("1/1" if iperf_running(boards, current) else "0/1"))
             else:
                 print("load 0/7 iperf3 0/1")
             # The directory argument is intentionally not needed by the fake.
         elif sub == "iperf3-server":
-            current["iperf"] = True
+            current["iperf"] = "one" if "-1" in args else True
             commit(boards, state, host, "iperf3-server " + " ".join(args))
             print("iperf3 -s running")
         elif sub == "iperf3-rate":
-            print("3 5.00 Mbits/sec")
+            print("3 0.20 Mbits/sec" if fault(boards, "iperf-low") else "3 5.00 Mbits/sec")
         elif sub == "burst":
             name = args[1]
             current["bursts"][name] = args[3]
@@ -204,12 +234,19 @@ def board_command(boards, host, sub, args):
         elif sub == "burst-result":
             name = args[1]
             if name in current["bursts"]:
-                print(current["bursts"][name])
+                if fault(boards, "burst-short"):
+                    print(int(current["bursts"][name]) - 1)
+                else:
+                    print(current["bursts"][name])
         elif sub == "stop":
+            if fault(boards, "stop-fails"):
+                print("left 7: 101 102 103 104 105 106 107")
+                return 1
             current["load"] = False
             current["iperf"] = False
             commit(boards, state, host, "stop " + args[0])
             print("stopped load 1")
+            print("left 0")
         elif sub == "unstage":
             directory = args[0]
             if directory in current["staged"]:
@@ -257,15 +294,25 @@ def aecp_command(boards, argv):
         elif op == "setfmt":
             index = int(args[2])
             value = args[3]
-            bridge["fmt"][index] = value
-            commit(boards, state, "bridge", "setfmt " + " ".join(args))
-            response = {
-                "st": 0,
-                "set": value,
-                "rsp": value,
-                "readback": value,
-                "ok": True,
-            }
+            if fault(boards, "setfmt-rejected"):
+                response = {
+                    "st": 2,
+                    "set": value,
+                    "rsp": None,
+                    "readback": bridge["fmt"][index],
+                    "ok": False,
+                }
+                result = 1
+            else:
+                bridge["fmt"][index] = value
+                commit(boards, state, "bridge", "setfmt " + " ".join(args))
+                response = {
+                    "st": 0,
+                    "set": value,
+                    "rsp": value,
+                    "readback": value,
+                    "ok": True,
+                }
         elif op == "bind":
             te, tu, _le, lu = args
             bridge["rx"][int(lu)] = te
