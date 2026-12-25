@@ -38,6 +38,10 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
 - A failed read of the pin's line is never taken for a level: that poll reads the PHY, and a loss it finds counts as unsampled.
 - At an `ethtool -s` set-up the line is read before the set-up's writes, so a loss the pin signalled is counted as flagged.
+- usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
+- The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
+- usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
+- Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 
 ### Media plane
 
@@ -49,6 +53,10 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Audio and streams
 
+- The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).
+- That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1).
+- Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
+- 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
 - A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
 - The wait ends when the last input stops listening.
@@ -67,6 +75,13 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A stream placed back within frames it wrote ahead is silent per output until past the last one written, at most a ring past the playout. It overwrote them before.
 - A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
 - On the jack's playout, each input also commits on its own row.
+
+### Known issues
+
+- On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.
+- usb0 carried about 25 Mbit/s to the board and 18 Mbit/s from it then, not its 50 Mbit/s cap.
+- Both versions lost a single frame now and then: 2 and 1 in 37 minutes.
+- Each time, the board took a stream packet after its presentation time. Where that packet was delayed is not yet known ([#191](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/191)).
 
 ## 4.0.4
 

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -171,31 +172,79 @@ func TestRelayRefusesASecondScrapeInFlight(t *testing.T) {
 	}
 }
 
+// silentBoard takes each connection and closes it unanswered. It keeps its
+// port until the test ends: a fake board's port closed and left free can be
+// the next one the kernel gives the relay, which then scrapes itself and
+// answers 503, its own scrape in flight (#170).
+func silentBoard(t *testing.T) boardAt {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	return boardAt{Adapter: "lo", Addr: netip.MustParseAddrPort(ln.Addr().String())}
+}
+
 func TestABoardThatDoesNotAnswerIsABadGateway(t *testing.T) {
-	_, srv := newFakeBoard(t, servePage)
-	b := onLoopback(t, srv, "")
-	srv.Close()
-	r := relayFor(t, b)
+	r := relayFor(t, silentBoard(t))
 	if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
 		t.Fatalf("status %d", got)
 	}
 }
 
+// pageLimit is the README's 4 MiB, written out: a fixture made from
+// relayMaxBytes would move with it and pass any limit.
+const pageLimit = 4 << 20
+
 // Round 2 cut an oversized page at the limit: a cut on a line's end still
-// parses, and Prometheus took half a page for a whole one.
-func TestAnOversizedPageFailsTheScrape(t *testing.T) {
-	// complete samples, without and with a length: the cut would parse
-	lines := strings.Repeat("milan_x 1\n", relayMaxBytes/10+100)
-	for name, withLength := range map[string]bool{"streamed": false, "with its length": true} {
-		_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
-			if withLength {
-				w.Header().Set("Content-Length", strconv.Itoa(len(lines)))
+// parses, and Prometheus took half a page for a whole one. So the limit is
+// tested on its byte: a valid page of exactly 4 MiB passes whole, and one byte
+// more fails, as does one more whole sample, without and with a declared
+// length.
+func TestAPageOverTheLimitFailsTheScrapeOnItsByte(t *testing.T) {
+	sample := "milan_x 1\n"
+	full := sample + strings.Repeat("\n", pageLimit-len(sample)) // blank lines parse as nothing
+	for _, c := range []struct {
+		name string
+		page string
+		want int
+	}{
+		{"at the limit", full, http.StatusOK},
+		{"one byte over it", full + "\n", http.StatusBadGateway},
+		{"one sample over it", full + "milan_y 1\n", http.StatusBadGateway},
+	} {
+		for name, withLength := range map[string]bool{"streamed": false, "with its length": true} {
+			_, srv := newFakeBoard(t, func(w http.ResponseWriter, _ *http.Request) {
+				if withLength {
+					w.Header().Set("Content-Length", strconv.Itoa(len(c.page)))
+				}
+				w.Write([]byte(c.page))
+			})
+			r := relayFor(t, onLoopback(t, srv, ""))
+			resp, err := http.Get(relayURL(r, "/metrics"))
+			if err != nil {
+				t.Fatal(err)
 			}
-			w.Write([]byte(lines))
-		})
-		r := relayFor(t, onLoopback(t, srv, ""))
-		if got := status(t, http.MethodGet, relayURL(r, "/metrics"), nil, nil); got != http.StatusBadGateway {
-			t.Errorf("%s: status %d", name, got)
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case err != nil:
+				t.Fatalf("%s, %s: %v", c.name, name, err)
+			case resp.StatusCode != c.want:
+				t.Errorf("%s, %s: status %d, not %d", c.name, name, resp.StatusCode, c.want)
+			case c.want == http.StatusOK && string(body) != c.page:
+				t.Errorf("%s, %s: %d bytes relayed of %d", c.name, name, len(body), len(c.page))
+			}
 		}
 	}
 }

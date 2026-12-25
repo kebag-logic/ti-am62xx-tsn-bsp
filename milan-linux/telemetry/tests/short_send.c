@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // short_send.c - a kernel that takes less than it is given, linked into the
-// daemon with --wrap=send --wrap=sendmsg (milan-telemetryd-short, make check).
+// daemon with --wrap=send,sendmsg,ioctl,getsockopt,recv,__recv_chk
+// (milan-telemetryd-short, make check). A compiler that fortifies the build
+// (_FORTIFY_SOURCE, on by default in some distributions) turns a recv into
+// a buffer whose size it knows into __recv_chk: both are wrapped alike.
 //
 // What a slow or busy link does to the daemon, on demand:
 //   TM_SHORT_SEND=N     each call takes N bytes at most
@@ -11,15 +14,47 @@
 //   TM_SHORT_EAGAIN=K   every Kth call takes nothing and says EAGAIN
 //   TM_SHORT_EPIPE=N    the Nth sendmsg fails with EPIPE, as for a client
 //                       gone in the middle of its answer
+//   TM_SHORT_SNDBUF=B   each socket sent on asks for a send buffer of B
+//                       bytes first (SO_SNDBUF): with a client that does
+//                       not read, an answer then stays in the middle of its
+//                       sending, never all queued and shut
+//   TM_SOCKET_TIMELINE=M,M,...
+//                       what a draining answer's looks find, moment by
+//                       moment: each read of the TCP state or of the send
+//                       queue takes the next moment, a read of SO_ERROR the
+//                       one the next of those will take. Past the last, the
+//                       real socket. A moment is open/QUEUE or closed/QUEUE,
+//                       then /ERRNO for an error the socket holds. One
+//                       draining answer at a time: the moments are shared.
+//   TM_SHORT_PEEK_STOP=1
+//                       the daemon stops itself (SIGSTOP) just before its
+//                       first recv with MSG_PEEK, its first look at a reading
+//                       client in a CPU pause: the test queues bytes, then
+//                       lets it go on, as after a preemption there
+//   TM_SHORT_READ_STOP=TEXT
+//                       the daemon stops itself just after its first recv
+//                       that reads a request starting with TEXT, before it
+//                       acts on it: the test queues bytes for the others
+//                       while that turn is held
 // The test then checks that every answer and refusal still arrives whole,
-// and that a failed answer does not hold up the next one.
+// that a failed answer does not hold up the next one, and that a drain ends
+// as its moments say: the order of two reads, a race on a real socket, is
+// then the same each run.
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/sockios.h>
+#include <net/if.h>
+#include <signal.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 
@@ -27,6 +62,15 @@ ssize_t __real_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags);
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+// as libc declares them: ioctl takes its argument as a variadic one
+int __real_ioctl(int fd, unsigned long request, ...);
+int __wrap_ioctl(int fd, unsigned long request, ...);
+int __real_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
+int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len);
+ssize_t __real_recv(int fd, void *buf, size_t len, int flags);
+ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags);
+ssize_t __real___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags);
+ssize_t __wrap___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags);
 
 static unsigned long calls;
 static unsigned long sendmsg_calls;
@@ -61,8 +105,19 @@ static size_t cap(size_t len)
 	return most != 0 && most < len ? most : len;
 }
 
+// TM_SHORT_SNDBUF: the send buffer asked for before each send. The kernel
+// takes it as a bound: a buffer of its own minimum at the least.
+static void small_buffer(int fd)
+{
+	int bytes = (int)env_number("TM_SHORT_SNDBUF");
+	if (bytes != 0) {
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+	}
+}
+
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags)
 {
+	small_buffer(fd);
 	if (refused_now()) {
 		return -1;
 	}
@@ -82,6 +137,7 @@ static bool broken_now(void)
 
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
+	small_buffer(fd);
 	if (broken_now() || refused_now()) {
 		return -1;
 	}
@@ -97,4 +153,146 @@ ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 	cut.msg_iov = parts;
 	cut.msg_iovlen = n;
 	return __real_sendmsg(fd, &cut, flags);
+}
+
+// ---- the socket timeline (TM_SOCKET_TIMELINE) ----------------------------------------------
+
+#define MOMENTS_MAX 16
+
+struct moment {
+	bool closed;            // TCP_CLOSE, or else FIN_WAIT1: an answer's socket after its shutdown
+	int queued;             // the bytes SIOCOUTQ finds
+	int error;              // what SO_ERROR reads: 0, or an errno
+};
+
+static struct moment timeline[MOMENTS_MAX];
+static int moments = -1;        // -1: the variable not read yet
+static int moment_at;
+
+// One moment, "open/QUEUE" or "closed/QUEUE", then "/ERRNO" or nothing: its
+// length, or 0 when it is none of these.
+static int read_moment(const char *text, struct moment *m)
+{
+	char state[8];
+	int used = 0;
+	*m = (struct moment){0};
+	if (sscanf(text, "%7[a-z]/%d%n", state, &m->queued, &used) != 2 || used == 0) {
+		return 0;
+	}
+	int more = 0;
+	if (text[used] == '/' && sscanf(text + used, "/%d%n", &m->error, &more) != 1) {
+		return 0;
+	}
+	m->closed = strcmp(state, "closed") == 0;
+	return strcmp(state, "open") == 0 || m->closed ? used + more : 0;
+}
+
+// A timeline the test got wrong ends the daemon at once: a test that read
+// the real socket instead would pass or fail for another reason.
+static void read_timeline(void)
+{
+	const char *text = getenv("TM_SOCKET_TIMELINE");
+	moments = 0;
+	while (text != NULL && *text != '\0') {
+		int used = moments < MOMENTS_MAX ? read_moment(text, &timeline[moments]) : 0;
+		if (used == 0 || (text[used] != ',' && text[used] != '\0')) {
+			fprintf(stderr, "short_send: TM_SOCKET_TIMELINE: bad moment at \"%s\"\n", text);
+			abort();
+		}
+		++moments;
+		text += used + (text[used] == ',');
+	}
+}
+
+// The moment the next read takes, or NULL past the last: the real socket.
+static const struct moment *next_moment(void)
+{
+	if (moments < 0) {
+		read_timeline();
+	}
+	return moment_at < moments ? &timeline[moment_at] : NULL;
+}
+
+// The daemon's ioctls, each with its argument's own type, as the caller
+// passed it: SIOCGIFADDR a struct ifreq *, SIOCOUTQ and FIONREAD an int *.
+// Only the send queue is scripted. Any other request is a new call this
+// wrapper does not know the argument of: it stops the daemon.
+int __wrap_ioctl(int fd, unsigned long request, ...)
+{
+	va_list args;
+	va_start(args, request);
+	if (request == SIOCGIFADDR) {
+		struct ifreq *ifr = va_arg(args, struct ifreq *);
+		va_end(args);
+		return __real_ioctl(fd, request, ifr);
+	}
+	if (request != SIOCOUTQ && request != FIONREAD) {
+		va_end(args);
+		fprintf(stderr, "short_send: ioctl request %#lx: its argument's type is not known here\n", request);
+		abort();
+	}
+	int *count = va_arg(args, int *);
+	va_end(args);
+	const struct moment *m = request == SIOCOUTQ ? next_moment() : NULL;
+	if (m == NULL) {
+		return __real_ioctl(fd, request, count);
+	}
+	*count = m->queued;
+	++moment_at;
+	return 0;
+}
+
+// SO_ERROR and the TCP state are scripted; the rest of TCP_INFO, and every
+// other option, is the real socket's.
+int __wrap_getsockopt(int fd, int level, int name, void *restrict value, socklen_t *restrict len)
+{
+	const struct moment *m = next_moment();
+	if (m != NULL && level == SOL_SOCKET && name == SO_ERROR) {
+		*(int *)value = m->error;
+		*len = sizeof(int);
+		return 0;
+	}
+	int rc = __real_getsockopt(fd, level, name, value, len);
+	if (m != NULL && level == IPPROTO_TCP && name == TCP_INFO) {
+		((struct tcp_info *)value)->tcpi_state = m->closed ? TCP_CLOSE : TCP_FIN_WAIT1;
+		++moment_at;
+		return 0;
+	}
+	return rc;
+}
+
+// ---- TM_SHORT_PEEK_STOP, TM_SHORT_READ_STOP: a preemption at a chosen place, once each -----
+
+static bool peek_stopped, read_stopped;
+
+static void before_recv(int flags)
+{
+	if ((flags & MSG_PEEK) && !peek_stopped && env_number("TM_SHORT_PEEK_STOP") != 0) {
+		peek_stopped = true;
+		raise(SIGSTOP);
+	}
+}
+
+static ssize_t after_recv(const void *buf, ssize_t n, int flags)
+{
+	const char *text = getenv("TM_SHORT_READ_STOP");
+	if (!(flags & MSG_PEEK) && !read_stopped && text != NULL && n >= (ssize_t)strlen(text) &&
+	    memcmp(buf, text, strlen(text)) == 0) {
+		read_stopped = true;
+		raise(SIGSTOP);
+	}
+	return n;
+}
+
+ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
+{
+	before_recv(flags);
+	return after_recv(buf, __real_recv(fd, buf, len, flags), flags);
+}
+
+// The real one still checks len against buflen: only the stops are added.
+ssize_t __wrap___recv_chk(int fd, void *buf, size_t len, size_t buflen, int flags)
+{
+	before_recv(flags);
+	return after_recv(buf, __real___recv_chk(fd, buf, len, buflen, flags), flags);
 }

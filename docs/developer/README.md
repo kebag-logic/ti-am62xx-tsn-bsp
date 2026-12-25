@@ -31,6 +31,8 @@ flowchart LR
 | 6 | [Offline tests](offline-tests.md) | the suites of your change passing |
 | 7 | [Continuous integration](ci.md) | the checks a pull request must pass |
 
+The local CI also boots the release card under QEMU: the [QEMU smoke test](qemu-smoke.md).
+
 The build itself: [the container](../build/container.md), [configuration map](../build/config-map.md), [Buildroot](../build/buildroot.md), [boot flow](../build/boot-flow.md) and [U-Boot](../build/uboot.md).
 
 For release work only: [Rebuilding a release](../build/reproducible-build.md), [Versioning](../versioning.md) and the [release notes template](../release-notes-template.md).

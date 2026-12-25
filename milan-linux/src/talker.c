@@ -34,6 +34,19 @@
 // the pace, the send (to the sendto's return), the counting
 static const char *const TALKER_PHASES[PROF_PHASES] = {"pmu", "ring", "build", "pace", "send", "count"};
 
+// milan-mediad -Z with AVB_LOOP_STATS=1 (loop_prof.h prof_stats): talker_stats.c compiles this file again with
+// LOOP_STATS, as a unit of its own, for the thread that counts them, talker_main_stats. This unit's thread then has
+// none of their code, and is built as it is without them. Weak: a test that includes this file alone has no such
+// thread.
+#ifndef LOOP_STATS
+#define LOOP_STATS 0
+#endif
+#if LOOP_STATS
+void *talker_main_stats(void *arg);
+#else
+void *talker_main_stats(void *arg) __attribute__((weak));
+#endif
+
 #define SLOT_NS 125000                  // one PDU every 125 us: 6 frames at 48 kHz
 #define SERVO_SLOTS 400u                // a servo update every 50 ms
 #define DP_SLOTS 80u                    // the datapath block is read every 10 ms, and at its updates
@@ -512,6 +525,9 @@ static void ring_on(struct talker *tk)
 static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 {
 	const struct talker_cfg *c = &tk->cfg;
+#if LOOP_STATS
+	struct prof_stats *cnt = c->loop != NULL ? prof_stats_of(&c->loop->prof) : NULL;
+#endif
 	struct audio_src *src = c->src;
 	const unsigned n = c->n_streams;
 	const unsigned fpp = c->frames_per_pdu;
@@ -661,6 +677,11 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);
+#if LOOP_STATS
+			if (cnt != NULL) {
+				prof_pf_cut(cnt, &ps);
+			}
+#endif
 		}
 		struct gptp_reading last = wake;
 		wake = on ? gptp_spin_until(c->clk, t - c->lead_ns, &last)
@@ -949,7 +970,11 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		if (on) {
 			loop_work(c->loop, milan_mono_ns() - work0);
 		}
+#if LOOP_STATS
+		prof_end_stats(pf, cnt); // "count"
+#else
 		prof_end(pf);   // "count"
+#endif
 
 		// how long after the slot's time its PDUs went to the interface
 		if (media_diagnostics) {
@@ -1167,6 +1192,13 @@ static void *talker_main(void *arg)
 	return NULL;
 }
 
+#if LOOP_STATS
+void *talker_main_stats(void *arg)
+{
+	return talker_main(arg);
+}
+#endif
+
 int64_t talker_pace_ns(uint64_t link_bps)
 {
 	return link_bps != 0u ? (int64_t)(MAX_FRAME_OCTETS * 8u * 1000000000ull / link_bps) : 0;
@@ -1211,7 +1243,15 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 		CPU_SET(cfg->cpu, &set);
 		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
 	}
-	int rc = pthread_create(&tk->thread, &attr, talker_main, tk);
+	void *(*thread)(void *) = talker_main;
+#if !LOOP_STATS
+	// the loop's stats (AVB_LOOP_STATS=1): the copy of the thread that counts them, if this binary has it. With
+	// LOOP_STATS this unit's own counts them
+	if (talker_main_stats != NULL && cfg->loop != NULL && prof_stats_of(&cfg->loop->prof) != NULL) {
+		thread = talker_main_stats;
+	}
+#endif
+	int rc = pthread_create(&tk->thread, &attr, thread, tk);
 	pthread_attr_destroy(&attr);
 	return rc;
 }

@@ -144,6 +144,13 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // whether it prefetches. False once a socket's NAPI id no longer is its queue's (a driver that renumbers them at a
 // port reopen): the sockets must bind again, or their calls poll nothing and wake nobody.
 bool rtc_poll_tick(void);
+// Put back what socket mode changed; each loop's last lines of PROF_FILE, but those of a loop with stats
+// (AVB_LOOP_STATS=1), which end at rtc_poll_end.
 void rtc_poll_stop(void);
+// After rtc_poll_stop, once both loops' threads have stopped: each loop with stats, the banks it handed over and its
+// own last one, its records, then the run's end line, "<loop> 10 s end: #N to pass P; records slow S, kept K", for
+// the listener "; late by input" its report's late PDUs (late[n], NULL: no listener), the run's id and a CRC-32
+// (#179 R3). Not written if a line of the run was not. Then PROF_FILE is closed.
+void rtc_poll_end(const uint64_t *late, unsigned n);
 
 #endif // MILAN_RTC_POLL_H
