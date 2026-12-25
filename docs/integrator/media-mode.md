@@ -141,6 +141,17 @@ Threads on purpose: set `AVB_LOOPS=0` in `/data/etc/avb/local.env`, then restart
 
 The PTO: set `AVB_PTO_NS` in `/data/etc/avb/local.env`, or have the controller set one stream's with SET_STREAM_INFO.
 
+## Other software on the board
+
+Class A's queue is the talker's alone. A program on the board that sends a frame with socket priority 3 (`SO_PRIORITY`, no privilege needed) that leaves tagged with PCP 3, for example on the stream VLAN's interface, goes to class A's queue: it shares the shaper's credit and the driver's queue with the talker's PDUs. Run no such sender on the board.
+
+NTP leaves the streams alone:
+
+- `NTP_SERVERS` in `etc/avb/local.env` starts BusyBox `ntpd` (`S49ntp`); empty, the default, runs none. It runs at SCHED_IDLE and nice 19, below every other task.
+- It steers the wall clock, CLOCK_REALTIME, only: the log's times and file times. `flexptpd` alone steers the port's hardware clock, which is gPTP time.
+- Each PDU's sending time and presentation time is a gPTP time. The talker sleeps towards it on CLOCK_MONOTONIC, reads gPTP time again and spins the last 20 µs, so an NTP slew does not move it. No media path reads the wall clock.
+- On a port without a hardware clock, gPTP time falls back to CLOCK_TAI, which NTP moves. Both supported boards have the hardware clock.
+
 ## Impact
 
 - With threads, class A is sent and received as with `AVB_LOOPS=0`. `S95avb loops-refused` places the NAPI threads for them.
