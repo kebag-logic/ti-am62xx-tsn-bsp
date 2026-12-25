@@ -148,13 +148,15 @@ flowchart LR
 
 The parts are the functions `part_scripts`, `part_kernel` and `part_media` of [`tools/local-ci.sh`](../../tools/local-ci.sh). They take the same variables as `make check`.
 
-**How to modify.** Put a new check in the function it belongs to.
+**How to modify.** Put a new check in the function it belongs to, one command a line. Start it with its program, such as `sh` or `python3`, not by its path.
 
 For a new part, add a function and list its name in three places: `PARTS`, the `Makefile`'s `CHECK_PARTS`, and `part:` in `checks.yml`.
 
 **What guards it.** [`tools/test_local_ci_parts.py`](../../tools/test_local_ci_parts.py) runs the script with stand-ins that only note each command.
 
-It fails if a check is in no part or in two. It also fails if the three lists differ.
+It fails if a check is in no part or in two, or is not started by one of those programs. It also fails if the three lists differ.
+
+Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
 
 **Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
 

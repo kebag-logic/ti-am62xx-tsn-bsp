@@ -61,5 +61,8 @@ jobs:
           git init -q "$RUNNER_TEMP/buildroot"
           git -C "$RUNNER_TEMP/buildroot" fetch -q --depth 1 "$BUILDROOT_REPO" "$BUILDROOT_REV"
           git -C "$RUNNER_TEMP/buildroot" checkout -q FETCH_HEAD
+      # In every part's job: a part missing from the list above is then reported by those that are left
+      - name: Every check is in exactly one part, and every part is a job
+        run: python3 tools/test_local_ci_parts.py
       - name: make check, one part of it
         run: make check-${{ matrix.part }} FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"
