@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c that #125's and #151's tests must kill. Each one replaces
-# fragments of a scratch copy of src/playout.c. It is killed only if its test
+# The mutants of src/playout.c, and of the listener's use of it, that #125's, #151's and #179's
+# tests must kill. Each one replaces fragments of a scratch copy of one file. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
 # two functions named (exit 66). A mutant that does not build, or whose test
@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish; do
+	check-playout-publish check-playout-horizon check-playout-map check-listener-rx; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -35,11 +35,12 @@ for target in check-playout-gate check-playout-retry check-playout-stress check-
 	fi
 done
 
-# mutant ID TARGET EVIDENCE <<'M'
+# mutant ID TARGET EVIDENCE [FILE] <<'M'
 #   old fragment, a line "----", the new one; more pairs after a line "===="
 #   EVIDENCE: line:REGEX (a line of the log, exit 1) or race:FUNCTION,FUNCTION
+#   FILE: the source changed, src/playout.c by default
 mutant() {
-	local id="$1" target="$2" evidence="$3"
+	local id="$1" target="$2" evidence="$3" file="${4:-src/playout.c}"
 	local self=false
 	case "$id" in x-*) self=true ;; esac
 	if [ "$self" != "$self_test" ]; then
@@ -56,7 +57,7 @@ mutant() {
 	local bin="test_${target#check-}"
 	bin="${bin//-/_}"
 	local build="$scratch/build-$id" log="$scratch/$id.log"
-	cp src/playout.c "$scratch/src/playout.c"
+	cp src/playout.c src/listener.c "$scratch/src/"
 	if ! python3 -c '
 import sys
 from pathlib import Path
@@ -69,7 +70,7 @@ for pair in sys.stdin.read().split("\n====\n"):
         sys.exit(f"mutant {ident}: fragment not found exactly once: {old.splitlines()[0]!r}")
     source = source.replace(old, new, 1)
 path.write_text(source)
-' "$scratch/src/playout.c" "$id"; then
+' "$scratch/$file" "$id"; then
 		failed=$((failed + 1))
 		return 0
 	fi
@@ -512,11 +513,27 @@ mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
 			take_frame(p, &buf[n * ch], from + (int64_t)n);
 			memset(&p->ring[slot(p, from + (int64_t)n) * ch], 0, sizeof(int32_t) * ch);
 M
-# 41: the jack's inputs on one row
+# 41: the jack's inputs on one row, by routes or by map
 mutant 41 check-playout-torn 'line:^\[FAIL\] J ' <<'M'
 	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
 ----
 	row = PLAYOUT_ROW_UNTAGGED;
+	return record_routes(
+====
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+M
+# 41b: the jack's inputs by map on one row
+mutant 41b check-playout-map 'line:^\[FAIL\] M5 ' <<'M'
+	row = row < MILAN_MEDIA_MAX_AAF ? row : PLAYOUT_ROW_UNTAGGED;
+	return record_map(
+----
+	row = PLAYOUT_ROW_UNTAGGED;
+	return record_map(
 M
 # 42: done not advanced by skip()
 mutant 42 check-playout-torn 'line:^\[FAIL\] K ' <<'M'
@@ -578,6 +595,119 @@ M
 mutant 49 check-playout-torn 'line:^\[FAIL\] A3b ' <<'M'
 	committed(p, PLAYOUT_ROW_UNTAGGED, mask, e);
 ----
+M
+
+# --- the mutants (#179): the horizons' short path ---
+# 50: an output another row wrote stays the row's own
+mutant 50 check-playout-horizon 'line:^\[FAIL\] H2 ' <<'M'
+		p->wl_own[r] &= ~mask;
+----
+		(void)r;
+M
+# 51: a write that stored nothing takes its outputs
+mutant 51 check-playout-horizon 'line:^\[FAIL\] H3 ' <<'M'
+	if (e.lo == e.hi) {
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+----
+	if (e.lo == e.hi) {
+		for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+			p->wl_own[r] &= ~mask;
+		}
+		p->wl_own[row] |= mask;
+		p->wl_last[row] = mask;
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+M
+# 52: a write that stored nothing counts as the row's last
+mutant 52 check-playout-horizon 'line:^\[FAIL\] H4 ' <<'M'
+	if (e.lo == e.hi) {
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+----
+	if (e.lo == e.hi) {
+		p->wl_last[row] = mask;
+		return;
+	}
+	p->wl_row[row] = e.hi - 1;
+M
+# 53: the outputs a row owns kept across a placement. No frame shows it (every
+# horizon restarts, so an owner's is no different): the test reads the state
+mutant 53 check-playout-horizon 'line:^FAIL .* H5 .*: row 1 still owns ' <<'M'
+		p->wl_own[r] = 0;
+----
+M
+# 54: a repeat does not look at the generation
+mutant 54 check-playout-horizon 'line:^FAIL .* H5 .* credited 0, not 6' <<'M'
+	if (gen != p->wl_gen) {
+----
+	if (gen != p->wl_gen && !repeats(p, row, mask)) {
+M
+# 55: any outputs the row owns count as a repeat, not its last alone
+mutant 55 check-playout-horizon 'line:^\[FAIL\] H6 ' <<'M'
+	return mask == p->wl_last[row] && (mask & ~p->wl_own[row]) == 0;
+----
+	return (mask & ~p->wl_own[row]) == 0;
+M
+# 56: the row's horizon given to every output it owns, not its last alone
+mutant 56 check-playout-horizon 'line:^\[FAIL\] H7 ' <<'M'
+		for (uint64_t m = p->wl_last[r] & p->wl_own[r]; m != 0; m &= m - 1u) {
+----
+		for (uint64_t m = p->wl_own[r]; m != 0; m &= m - 1u) {
+M
+# 57: the outputs behind never brought up to date
+mutant 57 check-playout-horizon 'line:^\[FAIL\] H8 ' <<'M'
+	settle(p);
+	for (uint64_t m = mask;
+----
+	(void)settle;
+	for (uint64_t m = mask;
+M
+
+# --- the mutants (#179): the map prepared once a change ---
+# 58: a map's outputs and adjacency taken for any n and any playout (#179)
+mutant 58 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (true) {
+M
+# 59: a map prepared for other channels taken
+mutant 59 check-playout-map 'line:^\[FAIL\] M3 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->n == n) {
+M
+# 60: a map prepared for another n taken
+mutant 60 check-playout-map 'line:^\[FAIL\] M2 ' <<'M'
+	if (m->n == n && m->ch == p->cfg.channels) {
+----
+	if (m->ch == p->cfg.channels) {
+M
+# 61: the listener does not prepare the maps after a change of the routes
+mutant 61 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
+M
+# 62: it prepares them before the routes are in
+mutant 62 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listener.c <<'M'
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+----
+	prepare_maps(c, st, n);
+	for (unsigned p = 0; p < dp->n_ports && p < MILAN_DP_MAX_PORTS; ++p) {
+		const struct milan_dp_map *m = &dp->input_maps[p];
+		// the jack's clusters
+====
+	prepare_maps(c, st, n);
+	unsigned sel[LOOPBACK_CLUSTERS]
+----
+	unsigned sel[LOOPBACK_CLUSTERS]
 M
 
 if $self_test; then
