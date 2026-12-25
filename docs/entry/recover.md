@@ -70,6 +70,8 @@ If the other slot has no attempts left, the board stays up on the failing slot i
 
 Read `/run/bootgood.why` over SSH, or on the SK's J15 console.
 
+If it names the Ethernet PHY, read [the slot after a wrong setting](../network/phy-at-boot.md#the-slot-after-a-wrong-setting).
+
 On a PB2, connect no TX and no pulled-up RX: this slot is unhealthy and is never marked good. Only a confirmed passive RX may watch its console ([why](first-boot.md#the-serial-adapter-optional)).
 
 ## Uncommitted boot

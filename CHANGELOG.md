@@ -43,6 +43,15 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 
+### Ethernet PHY and gPTP
+
+- At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
+- A device tree for another PHY than the board's, or an unknown PHY, is refused with one clear line. eth0 stays closed; USB and login stay.
+- A slot with such a wrong setting, or after a changed cap, is marked good without its AVB port.
+- If only another build had a good boot with the setting, the normal rollback runs.
+- gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged.
+- The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
+
 ### Media plane
 
 - `milan-mediad` logs the mode its streams run in once per start, loops or threads, and why, in a `media-mode:` line ([media mode](docs/integrator/media-mode.md)).

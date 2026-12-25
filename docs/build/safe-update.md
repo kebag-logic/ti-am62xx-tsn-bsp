@@ -192,6 +192,8 @@ passwd
 | `uncommitted` | healthy, but the slot could not be marked good | keep the session open; see [Recover](../entry/recover.md) |
 | file missing | the health check has not finished: it takes up to 90 s | wait, then read it again |
 
+A slot can be `good` without its Ethernet audio port: `avb-phy.sh status` then says `REFUSED` ([the Ethernet PHY at boot](../network/phy-at-boot.md)).
+
 A good verdict does not test sound. Repeat [First sound](../entry/first-sound.md#4-connect-the-stream). Then remove the two files and their folder:
 
 ```sh

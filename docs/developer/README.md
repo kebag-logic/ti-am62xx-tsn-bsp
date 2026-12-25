@@ -70,6 +70,6 @@ Open these when you change that part.
 | [Findings](../findings/README.md) | past failures, each with its cause and test |
 | [Documentation checks](../testing/documentation.md) | run the link, style and placeholder checks |
 
-Boards and wiring: [PB2 Ethernet Cap](../network/pb2-ethcap.md), [silicon variants](../boards/silicon.md), [MYIR](../boards/myir-am62x.md), and the TDM8 wiring of the [PB2](../audio/tdm8-pb2.md), [SK](../audio/tdm8-sk-am62b.md) and [MYIR](../audio/tdm8-uac2.md).
+Boards and wiring: [PB2 Ethernet Cap](../network/pb2-ethcap.md), [the Ethernet PHY at boot](../network/phy-at-boot.md), [silicon variants](../boards/silicon.md), [MYIR](../boards/myir-am62x.md), and the TDM8 wiring of the [PB2](../audio/tdm8-pb2.md), [SK](../audio/tdm8-sk-am62b.md) and [MYIR](../audio/tdm8-uac2.md).
 
 The daemons' own source guide is the [milan-linux README](../../milan-linux/README.md). The board tests are in the [validation kit](../../validation/pb2-tsn/README.md).
