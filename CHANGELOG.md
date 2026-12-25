@@ -57,6 +57,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1).
 - Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
+- The listener now converts received samples four at a time, not one by one ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). The samples are the same.
+- An arm64 build of `milan-mediad` now stops if the compiler did not do so. It needs GCC 12 or later.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
 - A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
 - The wait ends when the last input stops listening.

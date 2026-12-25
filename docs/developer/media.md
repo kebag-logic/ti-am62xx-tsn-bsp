@@ -60,6 +60,22 @@ A new source, or a new run of the input, restarts the media clock: each stream m
 
 `milan-dp` reports the state as `clock_source`, `clock_locked`, `clock_rate_ppb` and `clock_restarts` ([Live numbers](../manager/live-numbers.md)).
 
+## The sample decode
+
+A packet carries each sample high byte first. The listener swaps the bytes in `aaf_samples_to_host()` ([`aaf.c`](../../milan-linux/src/aaf.c)), once for each input the packet plays on.
+
+It takes four samples at a time, then the rest one by one. It is plain C: the compiler turns each block into one vector load, swap and store.
+
+A compiler that stops doing so gives the same sound, but the listener loses time in every slot.
+
+So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/check-decode-vector.sh) on the object, and stops if the vector code is not there.
+
+**How to modify.** Keep the block a fixed size. Then run `check-aaf-decode`, `check-aaf-decode-arm64` and `check-aaf-decode-mutants`.
+
+**Impact.** A mistake here is wrong samples on every input.
+
+The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
+
 ## How to change it
 
 | Setting | Default | What it is |
