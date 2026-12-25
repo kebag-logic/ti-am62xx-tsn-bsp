@@ -10,7 +10,7 @@
 //                      or this tool's own evidence.pcap (what grade.py replays);
 //                      --pcap-drops FILE gives its usbmon drops, a line "T N" for each record's second T.
 // Device: --dev N (the device number on that bus), --ep 0x82 (the audio IN endpoint), --ep-out 0x01 (OUT),
-//         --ppu-in 8, --ppu-out 8 (the packets of each endpoint's URBs, in the header for the grader).
+//         --ppu-in 8, --ppu-out 8 (the packets of each endpoint's URBs: a URB of another count is malformed).
 // Ramp:   a counting ramp on --ch-first/--ch-n of --channels x --ssize byte frames (default 8,8 of 32 x 4):
 //         frame n, ramp channel c carries (n mod 2^(32 - B)) * 2^B + c, little endian, B = --ramp-bits.
 //         B = 5 (default) is a test ramp of step 32; B = 3 is milan-mediad -S on 8 channels (step 8).
@@ -18,12 +18,17 @@
 // The accounting. The ramp and the pairing of submissions with completions run from the device's first event.
 // The records start at the first whole second at least 0.5 s after it (by then every URB queued before the
 // capture has completed): the lead record, t = t0, covers [t0 - 1, t0). The plan's seconds follow, the last
-// one t = end, then the tail record, t = end + 1, covers [end, end + 1). A URB submitted before end and still
-// not completed when the tail closes is lost. The end: live, a TERM at host time x makes end = floor(x);
-// --end E, or else the last record a capture holds whole is the tail. --t0 T starts the records at T.
+// one t = end, then the tail record, t = end + 1, covers [end, end + 1). The tail is written once every URB
+// submitted before it closed has ended or was lost: a URB submitted before end and not ended by then is lost in
+// the tail, and so is one submitted in the tail that a later URB's end shows lost. The end: live, a TERM at host
+// time x makes end = floor(x); --pcap needs --end E. --t0 T starts the records at T.
+//
+// A URB that ends with an unlinked status (-ENOENT, -ECONNRESET, -ESHUTDOWN: the host stopped its stream) is
+// counted as stopped, apart from the failed ones; the grader allows it only where the run closed that stream.
 //
 // Output in --out DIR (EVIDENCE.md has every key):
-//   sec.jsonl       a header (t0, the device, the ramp, the packets per URB); one record per second [t - 1, t):
+//   sec.jsonl       a header (t0, the device, the ramp, the packets per URB, this reader's source hash); one record
+//                   per second [t - 1, t):
 //                   each endpoint's URBs and packets, every packet and every IN frame in exactly one bucket;
 //                   then a footer with end, the sums and rc, once the capture ends.
 //   slips.jsonl     every ramp slip, never rate-limited: its step, where its gap began, and the host's
@@ -36,10 +41,11 @@
 //                   runs; each second's completion gap, URBs in flight and bytes per device on the bus; end.
 //
 // Exit status, also the footer's rc: 0 read to the end; 1 stopped early (a signal in --pcap, no event after
-// the tail live); 2 usage or I/O; 3 the capture is malformed (a cut pcap header, a number out of range,
-// time going back, a bad drop line) or ends before its tail.
+// the tail live); 2 usage or I/O; 3 the capture is malformed (a cut pcap record, to the file's end, a number out
+// of range, a URB of another packet count, time going back, a bad drop line) or ends before its tail; 4 the
+// evidence reached --evidence-mb, so the grader cannot read it again.
 //
-// Build: cc -O2 -Wall -Wextra -o usbiso-ramp usbiso-ramp.c
+// Build: cc -O2 -Wall -Wextra -DREADER_SRC="\"$(sha256sum usbiso-ramp.c | cut -c1-16)\"" -o usbiso-ramp usbiso-ramp.c
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -96,6 +102,9 @@ struct mon_mfetch { uint32_t *offvec; uint32_t nfetch; uint32_t nflush; };
 #define PKT_MAX 3072             // a high-speed iso packet: at most 3 transactions of 1024 bytes
 #define NUMDESC_MAX 1024
 #define REC_MAX (64 + ISODESC_MAX * 16 + ISODESC_MAX * PKT_MAX)
+#ifndef READER_SRC
+#define READER_SRC "unknown"     // the build's hash of this file (Build above), in the header
+#endif
 
 // ---- options ----
 static int o_bus = -1, o_dev = -1, o_ep = 0x82, o_ep_out = 0x01, o_chans = 32, o_ssize = 4, o_chf = 8, o_chn = 8;
@@ -119,8 +128,9 @@ static double wall(void) { struct timespec w; clock_gettime(CLOCK_REALTIME, &w);
 
 // ---- the evidence: per endpoint direction, every packet and every IN frame in one bucket ----
 struct dir {
-	uint64_t urbs, urb_err, urb_lost, sub_lost;          // URBs ended; failed; never completed; never submitted
-	uint64_t pkts, pkt_5, pkt_6, pkt_7, pkt_empty, pkt_err, pkt_odd, pkt_unread;
+	uint64_t urbs, urb_err, urb_stopped, urb_lost, sub_lost;   // URBs ended; failed; stopped; never completed;
+	                                                           // never submitted
+	uint64_t pkts, pkt_5, pkt_6, pkt_7, pkt_empty, pkt_err, pkt_odd, pkt_stopped, pkt_unread;
 	uint64_t frames, frames_odd;
 };
 struct ramp { uint64_t checked, silent, offramp, unread, slips, sf_skip; };
@@ -128,11 +138,12 @@ struct rec {                                      // one record [t - 1, t)
 	int64_t t;
 	struct dir in, out;
 	struct ramp rp;
-	uint64_t other, dropped;
+	uint64_t other, other_stopped, dropped;
 	int stats_read;
-	double out_first, out_last;                   // the first and last OUT URB to end in it, 0 for none
+	double out_first, out_last;                   // the earliest and latest end of its OUT URBs not stopped, 0: none
+	double stop_first, stop_last;                 // the same of its stopped OUT URBs
+	uint64_t stop_inflight;                       // the OUT URBs in flight when its first stopped one ended
 	char *slips; size_t slen, scap;               // its lines of slips.jsonl
-	uint64_t pend_n[2], pend_pk[2];               // URBs submitted before t - 1 still pending as it closed (IN, OUT)
 };
 static struct rec cur, held, tot;
 static int have_held, tail_done;
@@ -173,6 +184,7 @@ static struct {
 #define FLAG_SF_GAP 4
 #define FLAG_DRY 8
 #define FLAG_NO_SCHEDULE 16      // the start-frame step is not known yet: a skip could not be seen
+#define FLAG_CONTRADICTS 32      // a URB's own fields contradict its descriptors: its packets' fate is not known
 
 // at most EV_LINES_PER_S diagnostic lines a second (a stopped stream can make every packet an anomaly)
 #define EV_LINES_PER_S 200
@@ -215,19 +227,30 @@ static void pcap_rec(const uint8_t *b, uint32_t len)
 }
 
 // ---- submissions and completions paired, per endpoint: a URB the capture lost shows ----
+// The pending URBs, oldest first. Once the tail closed, its first WAIT entries are the URBs submitted before
+// that: each one lost is the tail's (WAIT_INTO), and the tail is written when none of them is pending any more.
 #define PEND_N 256
-struct pairing { uint64_t id[PEND_N]; uint32_t npk[PEND_N]; double ts[PEND_N]; unsigned head, n; };
+struct pairing {
+	uint64_t id[PEND_N]; uint32_t npk[PEND_N]; double ts[PEND_N]; unsigned head, n;
+	unsigned wait; struct dir *wait_into;
+};
 static struct pairing pr_in, pr_out;
 static void lost(struct dir *d, uint32_t npk)
 {
 	d->urb_lost++; d->pkts += npk; d->pkt_unread += npk;
 }
+// the K oldest pending URBs leave the queue: lost, but for the last one when ENDED (it ended)
+static void pair_pop(struct pairing *p, struct dir *d, unsigned k, int ended)
+{
+	for (unsigned j = 0; j < k; j++)
+		if (!ended || j + 1 < k) lost(j < p->wait ? p->wait_into : d, p->npk[(p->head + j) % PEND_N]);
+	p->wait -= p->wait < k ? p->wait : k;
+	p->head = (p->head + k) % PEND_N; p->n -= k;
+}
 static void pair_submit(struct pairing *p, struct dir *d, uint64_t id, uint32_t npk, double t)
 {
-	if (p->n == PEND_N) {                     // the oldest never completed
-		lost(d, p->npk[p->head]);
-		p->head = (p->head + 1) % PEND_N; p->n--;
-	}
+	if (p->n == PEND_N)                       // the oldest never completed
+		pair_pop(p, d, 1, 0);
 	unsigned i = (p->head + p->n++) % PEND_N;
 	p->id[i] = id; p->npk[i] = npk; p->ts[i] = t;
 }
@@ -240,18 +263,16 @@ static int pair_end(struct pairing *p, struct dir *d, uint64_t id, uint32_t *npk
 		;
 	if (k == p->n)
 		return -1;
-	for (unsigned j = 0; j < k; j++) lost(d, p->npk[(p->head + j) % PEND_N]);
 	*npk = p->npk[(p->head + k) % PEND_N];
-	p->head = (p->head + k + 1) % PEND_N; p->n -= k + 1;
+	pair_pop(p, d, k + 1, 1);
 	return (int)k;
 }
-static void pending_before(const struct pairing *p, double t, uint64_t *n, uint64_t *pk)
+// pending URBs submitted before T, oldest first
+static unsigned pending_before(const struct pairing *p, double t)
 {
-	*n = *pk = 0;
-	for (unsigned j = 0; j < p->n; j++) {
-		unsigned i = (p->head + j) % PEND_N;
-		if (p->ts[i] < t) { (*n)++; *pk += p->npk[i]; }
-	}
+	unsigned j = 0;
+	while (j < p->n && p->ts[(p->head + j) % PEND_N] < t) j++;
+	return j;
 }
 
 // --pcap-drops: "T N" lines, T ascending; 1 with N for second T, 0 when the file has no line for it
@@ -307,11 +328,12 @@ static int drops_load(const char *path)
 
 static void put_dir(FILE *f, const struct dir *d)
 {
-	fprintf(f, "\"urbs\":%" PRIu64 ",\"urb_err\":%" PRIu64 ",\"urb_lost\":%" PRIu64 ",\"sub_lost\":%" PRIu64
-		",\"pkts\":%" PRIu64 ",\"pkt_5\":%" PRIu64 ",\"pkt_6\":%" PRIu64 ",\"pkt_7\":%" PRIu64 ",\"pkt_empty\":%" PRIu64
-		",\"pkt_err\":%" PRIu64 ",\"pkt_odd\":%" PRIu64 ",\"pkt_unread\":%" PRIu64 ",\"frames\":%" PRIu64
-		",\"frames_odd\":%" PRIu64, d->urbs, d->urb_err, d->urb_lost, d->sub_lost, d->pkts, d->pkt_5, d->pkt_6,
-		d->pkt_7, d->pkt_empty, d->pkt_err, d->pkt_odd, d->pkt_unread, d->frames, d->frames_odd);
+	fprintf(f, "\"urbs\":%" PRIu64 ",\"urb_err\":%" PRIu64 ",\"urb_stopped\":%" PRIu64 ",\"urb_lost\":%" PRIu64
+		",\"sub_lost\":%" PRIu64 ",\"pkts\":%" PRIu64 ",\"pkt_5\":%" PRIu64 ",\"pkt_6\":%" PRIu64 ",\"pkt_7\":%" PRIu64
+		",\"pkt_empty\":%" PRIu64 ",\"pkt_err\":%" PRIu64 ",\"pkt_odd\":%" PRIu64 ",\"pkt_stopped\":%" PRIu64
+		",\"pkt_unread\":%" PRIu64 ",\"frames\":%" PRIu64 ",\"frames_odd\":%" PRIu64, d->urbs, d->urb_err,
+		d->urb_stopped, d->urb_lost, d->sub_lost, d->pkts, d->pkt_5, d->pkt_6, d->pkt_7, d->pkt_empty, d->pkt_err,
+		d->pkt_odd, d->pkt_stopped, d->pkt_unread, d->frames, d->frames_odd);
 }
 static void put_counts(FILE *f, const struct rec *r)
 {
@@ -320,7 +342,8 @@ static void put_counts(FILE *f, const struct rec *r)
 		",\"slips\":%" PRIu64 ",\"sf_skip\":%" PRIu64 "},", r->rp.checked, r->rp.silent, r->rp.offramp, r->rp.unread,
 		r->rp.slips, r->rp.sf_skip);
 	fputs("\"out\":{", f); put_dir(f, &r->out);
-	fprintf(f, "},\"other_ep_err\":%" PRIu64 ",\"usbmon_dropped\":%" PRIu64, r->other, r->dropped);
+	fprintf(f, "},\"other_ep_err\":%" PRIu64 ",\"other_ep_stopped\":%" PRIu64 ",\"usbmon_dropped\":%" PRIu64,
+		r->other, r->other_stopped, r->dropped);
 }
 static void add_rec(struct rec *a, const struct rec *b)
 {
@@ -330,23 +353,45 @@ static void add_rec(struct rec *a, const struct rec *b)
 	for (size_t i = 0; i < sizeof a->out / sizeof *x; i++) x[i] += y[i];
 	x = (uint64_t *)&a->rp; y = (const uint64_t *)&b->rp;
 	for (size_t i = 0; i < sizeof a->rp / sizeof *x; i++) x[i] += y[i];
-	a->other += b->other; a->dropped += b->dropped;
+	a->other += b->other; a->other_stopped += b->other_stopped; a->dropped += b->dropped;
 }
 
-// a record is written once the next one closed (or as the tail): its slips, then its line
-static void write_rec(struct rec *r, int tail)
+// a record is written once the next one closed (or as the tail, once settled): its slips, then its line
+static void write_rec(struct rec *r)
 {
-	if (tail)                                     // the URBs submitted before end and not completed: lost
-		for (int k = 0; k < 2; k++) {
-			struct dir *d = k ? &r->out : &r->in;
-			d->urb_lost += r->pend_n[k]; d->pkts += r->pend_pk[k]; d->pkt_unread += r->pend_pk[k];
-		}
 	fwrite(r->slips, 1, r->slen, fslip);
 	fprintf(fsec, "{\"rec\":\"sec\",\"t\":%" PRId64 ",", r->t);
 	put_counts(fsec, r);
-	fprintf(fsec, ",\"out_first\":%.6f,\"out_last\":%.6f,\"usbmon_stats\":\"%s\"}\n", r->out_first, r->out_last,
-		r->stats_read ? "read" : "none");
+	fprintf(fsec, ",\"out_first\":%.6f,\"out_last\":%.6f,\"stop_first\":%.6f,\"stop_last\":%.6f,"
+		"\"stop_inflight\":%" PRIu64 ",\"usbmon_stats\":\"%s\"}\n", r->out_first, r->out_last, r->stop_first,
+		r->stop_last, r->stop_inflight, r->stats_read ? "read" : "none");
 	add_rec(&tot, r);
+}
+
+// The tail closed at T: the URBs submitted before T - 1 and still pending are lost in it; those submitted before T
+// are waited for. Once none of them is pending (or the capture ends, or a second passes), it is written.
+static int tail_waiting;
+static void tail_settle(int64_t t)
+{
+	struct pairing *ps[2] = {&pr_in, &pr_out};
+	struct dir *ds[2] = {&held.in, &held.out};
+	for (int k = 0; k < 2; k++) {
+		ps[k]->wait = 0;
+		pair_pop(ps[k], ds[k], pending_before(ps[k], (double)(t - 1)), 0);
+		ps[k]->wait = pending_before(ps[k], (double)t);
+		ps[k]->wait_into = ds[k];
+	}
+	tail_waiting = 1;
+}
+static void tail_write(int lose_waiting)
+{
+	if (lose_waiting) {
+		pair_pop(&pr_in, &held.in, pr_in.wait, 0);
+		pair_pop(&pr_out, &held.out, pr_out.wait, 0);
+	}
+	if (pr_in.wait || pr_out.wait) return;
+	write_rec(&held);
+	have_held = tail_waiting = 0; tail_done = 1; done = 1;
 }
 
 static void clear_rec(struct rec *r, int64_t t)
@@ -369,12 +414,14 @@ static void close_record(int64_t t)
 		clear_rec(&cur, t + 1);
 		return;
 	}
+	if (tail_waiting) {                           // a second after the tail: what it still waits for is lost
+		tail_write(1);
+		return;
+	}
 	if (read && fdrops) fprintf(fdrops, "%" PRId64 " %u\n", t, st.dropped);
 	if (st.dropped)
 		fprintf(fev, "{\"ev\":\"usbmon_drop\",\"t\":%" PRId64 ",\"dropped\":%u}\n", t, st.dropped);
 	cur.t = t; cur.dropped = st.dropped; cur.stats_read = read;
-	pending_before(&pr_in, (double)(t - 1), &cur.pend_n[0], &cur.pend_pk[0]);
-	pending_before(&pr_out, (double)(t - 1), &cur.pend_n[1], &cur.pend_pk[1]);
 	fprintf(fev, "{\"ev\":\"second\",\"t\":%" PRId64 ",\"maxgap_ms\":%.3f,\"inflight_max\":%" PRId64 ",\"inflight_min\":%" PRId64
 		",\"suppressed\":%" PRIu64 ",\"devs\":{", t, E.s_maxgap * 1e3, E.s_inflight_max,
 		E.s_inflight_min == INT64_MAX ? -1 : E.s_inflight_min, E.s_supp);
@@ -389,12 +436,12 @@ static void close_record(int64_t t)
 	fputs("}}\n", fev);
 	memset(dsec, 0, sizeof dsec);
 	E.s_maxgap = 0; E.s_inflight_max = E.inflight; E.s_inflight_min = INT64_MAX; E.s_lines = E.s_supp = 0;
-	if (have_held) write_rec(&held, 0);
+	if (have_held) write_rec(&held);
 	struct rec x = held; held = cur; cur = x; have_held = 1;
 	clear_rec(&cur, t + 1);
 	if (stop_end >= 0 && t == stop_end + 1) {    // the tail
-		write_rec(&held, 1);
-		have_held = 0; tail_done = 1; done = 1;
+		tail_settle(t);
+		tail_write(0);
 	}
 }
 
@@ -507,7 +554,8 @@ static void busctx_dump(double t, double since)
 
 // a completion's NPK packets into the buckets of D, ND of them with their descriptor in the capture; on the IN
 // endpoint the payload goes through the ramp check. The URB's own fields must agree with its descriptors: no more
-// errors than the descriptors in error, its length the sum of theirs. If not, every packet counts in error.
+// errors than the descriptors in error, its length the sum of theirs. If not, every packet counts in error, and
+// the gap of a slip after it is not the host's (the contradiction shows an error, not which packets were lost).
 static void packets(const struct mon_hdr *h, const uint8_t *data, uint32_t dlen, const struct mon_isodesc *d, uint32_t nd,
 		    uint32_t npk, struct dir *D, int in)
 {
@@ -532,7 +580,8 @@ static void packets(const struct mon_hdr *h, const uint8_t *data, uint32_t dlen,
 		uint32_t L = d[i].length, fr = L / fsz;
 		if (h->status != 0 || d[i].status != 0 || disagree) {   // the host's report: not received
 			D->pkt_err++;
-			if (in) E.g_host++;
+			if (in && (h->status != 0 || d[i].status != 0)) E.g_host++;
+			else if (in) E.g_flags |= FLAG_CONTRADICTS;    // an error, but no evidence these packets were lost
 			if (ev_ok()) fprintf(fev, "{\"ev\":\"pkterr\",\"t\":%.6f,\"ep\":\"0x%02x\",\"urb\":%" PRIu64 ",\"sf\":%d,\"pkt\":%u,"
 				"\"status\":%d,\"urb_status\":%d,\"len\":%u}\n", t, h->epnum, h->id, h->start_frame, i, d[i].status, h->status, L);
 			continue;
@@ -626,26 +675,38 @@ static void urb_error_line(const struct mon_hdr *h, uint32_t nd)
 		"\"error_count\":%d,\"ndesc\":%u}\n", now_t(h), h->type, h->epnum, h->id, h->status, h->s.iso.error_count, nd);
 }
 
+// an unlinked status: the host stopped the URB's stream (usb_unlink_urb, usb_kill_urb, a disconnect)
+static int unlinked(int32_t status) { return status == -ENOENT || status == -ECONNRESET || status == -ESHUTDOWN; }
+
 // one URB of a measured endpoint ends: a completion, or a submission error with no packet sent
 static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int in)
 {
 	struct pairing *pr = in ? &pr_in : &pr_out;
 	struct dir *D = in ? &cur.in : &cur.out;
 	double t = now_t(h);
-	uint32_t npk;
+	uint32_t npk, queued = pr->n;                 // in flight as it ended, itself included when its submission is
 	int nlost = pair_end(pr, D, h->id, &npk);
 	if (in && E.inflight > 0) E.inflight--;       // a capture that starts mid-stream sees completions first
 	if (nlost < 0) {                              // its submission is not in the capture
 		D->sub_lost++;
-		npk = h->type == 'E' || h->s.iso.numdesc < 0 ? (uint32_t)(in ? o_ppu_in : o_ppu_out) : (uint32_t)h->s.iso.numdesc;
+		npk = (uint32_t)(in ? o_ppu_in : o_ppu_out);
 	}
 	if (in && nlost != 0) {                       // the capture lost events: the ramp and the schedule start again
 		E.resync = 1; E.have_sf = 0; E.sf_failed = 0;
 	}
 	D->urbs++;
-	if (!in) {
-		if (!cur.out_first) cur.out_first = t;
-		cur.out_last = t;
+	if (h->type == 'C' && unlinked(h->status)) {  // stopped: its packets neither played nor failed
+		D->urb_stopped++; D->pkts += npk; D->pkt_stopped += npk;
+		urb_error_line(h, h->ndesc);
+		if (in) { E.resync = 1; E.have_sf = 0; E.sf_failed = 0; return; }
+		if (!cur.stop_first) cur.stop_inflight = queued;
+		if (!cur.stop_first || t < cur.stop_first) cur.stop_first = t;
+		if (t > cur.stop_last) cur.stop_last = t;
+		return;
+	}
+	if (!in) {                                    // the extremes: usbmon's times need not come in order
+		if (!cur.out_first || t < cur.out_first) cur.out_first = t;
+		if (t > cur.out_last) cur.out_last = t;
 	}
 	if (h->type == 'E' || h->status != 0) {
 		D->urb_err++;
@@ -658,13 +719,18 @@ static void urb_end(const struct mon_hdr *h, const uint8_t *b, uint32_t cap, int
 	}
 	uint32_t lendesc = h->ndesc * (uint32_t)sizeof(struct mon_isodesc);
 	if (lendesc > cap) lendesc = cap - cap % 16;
-	uint32_t nd = lendesc / 16;
-	if (npk < nd) npk = nd;
+	uint32_t nd = lendesc / 16;                   // <= ndesc = numdesc = npk (event() checked)
 	const struct mon_isodesc *d = (const void *)(b + 64);
 	if (in)
 		in_complete(h, b + 64 + lendesc, cap - lendesc, d, nd, npk);
 	else
 		packets(h, NULL, 0, d, nd, npk, &cur.out, 0);
+}
+
+static void header(int64_t t)
+{
+	fprintf(fsec, "{\"rec\":\"header\",\"schema\":3,\"t0\":%" PRId64 ",\"dev\":%d,\"ramp_bits\":%u,\"ppu_in\":%d,"
+		"\"ppu_out\":%d,\"reader\":\"%s\"}\n", t, o_dev, o_rbits, o_ppu_in, o_ppu_out, READER_SRC);
 }
 
 static void start(double t)
@@ -677,8 +743,7 @@ static void start(double t)
 	}
 	sec_t = ifloor(t) + 1;
 	clear_rec(&cur, sec_t);
-	fprintf(fsec, "{\"rec\":\"header\",\"schema\":2,\"t0\":%" PRId64 ",\"dev\":%d,\"ramp_bits\":%u,\"ppu_in\":%d,"
-		"\"ppu_out\":%d}\n", t0, o_dev, o_rbits, o_ppu_in, o_ppu_out);
+	header(t0);
 }
 
 static void event(const uint8_t *b, uint32_t avail)
@@ -721,8 +786,12 @@ static void event(const uint8_t *b, uint32_t avail)
 	}
 	if (!mine || h->xfer_type != 0) return;
 	int ep_in = h->epnum == o_ep, ep_out = h->epnum == o_ep_out;
-	if (!ep_in && !ep_out) {                      // the device's other iso endpoints (feedback): their errors only
-		if (h->type == 'C')
+	if (!ep_in && !ep_out) {                      // the device's other iso endpoints (feedback): their ends only
+		if (h->type == 'C' && unlinked(h->status))
+			cur.other_stopped++;
+		else if (h->type == 'E')
+			cur.other++;
+		else if (h->type == 'C')
 			cur.other += (uint64_t)(h->s.iso.error_count > 0 ? h->s.iso.error_count : 0) + (h->status != 0);
 		return;
 	}
@@ -732,12 +801,19 @@ static void event(const uint8_t *b, uint32_t avail)
 			malformed("iso descriptor counts out of range", t);
 			return;
 		}
+		if (nd != (ep_in ? o_ppu_in : o_ppu_out)) {
+			malformed("a URB of another packet count than its endpoint's", t);
+			return;
+		}
+		if (h->type == 'C' && (h->s.iso.error_count < 0 || h->s.iso.error_count > nd)) {
+			malformed("an iso error count out of range", t);
+			return;
+		}
 	}
 	if (h->type == 'S') {
 		// a submission whose descriptors the capture cut is not one: its completion shows a lost submission
 		if (cap >= h->ndesc * 16u)
-			pair_submit(ep_in ? &pr_in : &pr_out, ep_in ? &cur.in : &cur.out, h->id,
-				    h->s.iso.numdesc > 0 ? (uint32_t)h->s.iso.numdesc : h->ndesc, t);
+			pair_submit(ep_in ? &pr_in : &pr_out, ep_in ? &cur.in : &cur.out, h->id, (uint32_t)h->s.iso.numdesc, t);
 		if (!ep_in) return;
 		E.inflight++;                            // the host's queue is the capture's state: counted from its start
 		if (E.inflight > E.s_inflight_max) E.s_inflight_max = E.inflight;
@@ -750,6 +826,8 @@ static void event(const uint8_t *b, uint32_t avail)
 	}
 	if (h->type == 'C' || h->type == 'E')
 		urb_end(h, b, cap, ep_in);
+	if (tail_waiting)
+		tail_write(0);
 }
 
 static int run_live(void)
@@ -802,12 +880,13 @@ static int run_pcap(void)
 	if (g[5] != 220) { fprintf(stderr, "%s: linktype %u, want 220 (USB_LINUX_MMAPPED)\n", o_pcap, g[5]); return 2; }
 	uint8_t *buf = malloc(REC_MAX); uint32_t r[4];
 	size_t n = 0;
-	while (!stop_sig && !done && (n = fread(r, 1, sizeof r, f)) == sizeof r) {
+	// every record's framing to the file's end, read or not: a capture cut after its tail is still cut
+	while (!stop_sig && (n = fread(r, 1, sizeof r, f)) == sizeof r) {
 		if (r[2] < 64 || r[2] > REC_MAX || r[2] > r[3]) { malformed("a pcap record length out of range", 0); break; }
 		if (fread(buf, 1, r[2], f) != r[2]) { malformed("a pcap record cut short", 0); break; }
-		event(buf, r[2]);
+		if (!done) event(buf, r[2]);
 	}
-	if (!done && n && n != sizeof r) malformed("a pcap record header cut short", 0);
+	if (n && n != sizeof r) malformed("a pcap record header cut short", 0);
 	int err = ferror(f);
 	free(buf); fclose(f);
 	return err ? 2 : stop_sig ? 1 : 0;
@@ -816,18 +895,16 @@ static int run_pcap(void)
 // the capture ended: the tail, then the footer
 static void finish(void)
 {
-	if (!tail_done && have_held) {
-		int as_tail = rc == 0 && stop_end < 0 && held.t >= t0 + 2;   // the last record held whole: the tail
-		write_rec(&held, as_tail);
-		tail_done = as_tail;
-	}
+	if (tail_waiting)                             // the capture ended: what the tail still waits for is lost
+		tail_write(1);
+	if (!tail_done && have_held)
+		write_rec(&held);
 	if (!tail_done && rc == 0) {
 		fprintf(stderr, "usbiso-ramp: the capture ended before its tail\n");
 		rc = 3;
 	}
-	if (t0 < 0) fprintf(fsec, "{\"rec\":\"header\",\"schema\":2,\"t0\":0,\"dev\":%d,\"ramp_bits\":%u,\"ppu_in\":%d,\"ppu_out\":%d}\n",
-			    o_dev, o_rbits, o_ppu_in, o_ppu_out);
-	int64_t end = tail_done ? (stop_end >= 0 ? stop_end : held.t - 1) : (t0 < 0 ? 0 : t0);
+	if (t0 < 0) header(0);
+	int64_t end = tail_done ? stop_end : (t0 < 0 ? 0 : t0);
 	fprintf(fsec, "{\"rec\":\"footer\",\"end\":%" PRId64 ",\"seconds\":%" PRId64 ",", end, t0 < 0 ? 0 : end - t0);
 	put_counts(fsec, &tot);
 	fprintf(fsec, ",\"rc\":%d}\n", rc);
@@ -868,10 +945,10 @@ int main(int argc, char **argv)
 		default: return 2;
 		}
 	}
-	if (o_dev < 0 || o_dev > 127 || (o_bus < 0) == !o_pcap || (o_drops && !o_pcap) || (o_end >= 0 && !o_pcap) || o_ssize != 4 ||
+	if (o_dev < 0 || o_dev > 127 || (o_bus < 0) == !o_pcap || (o_drops && !o_pcap) || (o_end >= 0) != !!o_pcap || o_ssize != 4 ||
 	    o_chf + o_chn > o_chans || o_chn < 1 || o_rbits < 1 || o_rbits > 8 || o_chn > (1 << o_rbits) || !(o_ep & 0x80) ||
 	    (o_ep_out & 0x80) || o_ppu_in < 1 || o_ppu_in > NUMDESC_MAX || o_ppu_out < 1 || o_ppu_out > NUMDESC_MAX) {
-		fprintf(stderr, "usage: usbiso-ramp (--live BUS | --pcap FILE [--pcap-drops FILE] [--end E]) --dev N [--ep 0x82] "
+		fprintf(stderr, "usage: usbiso-ramp (--live BUS | --pcap FILE [--pcap-drops FILE] --end E) --dev N [--ep 0x82] "
 			"[--ep-out 0x01] [--ppu-in 8 --ppu-out 8] [--channels 32 --ssize 4 --ch-first 8 --ch-n 8] [--seconds S] "
 			"[--out DIR] [--ring-mb 128] [--evidence-mb 16384 | --no-evidence] [--cgap-ms 2] [--ramp-bits 5] [--t0 T]\n"
 			"(--ssize 4 only: the S32_LE gadget)\n");
@@ -902,6 +979,7 @@ int main(int argc, char **argv)
 		o_chans, o_ssize, o_chf, o_chn, o_rbits);
 	int got = o_pcap ? run_pcap() : run_live();
 	if (got && !rc) rc = got;
+	if (evid_full && !rc) rc = 4;                 // the grader cannot read the capture again
 	if (E.silent_run)                             // still silent when the capture ended: the run has no end
 		fprintf(fev, "{\"ev\":\"silent_tail\",\"t\":%.6f,\"frames\":%" PRIu64 "}\n", E.silent_t, E.silent_run);
 	finish();

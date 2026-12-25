@@ -27,6 +27,9 @@ Options, U a URB and P a packet (U1:U2 a range of URBs, U2 not included):
   --offramp U      one frame off the ramp                --gap U1:U2      no IN URB submitted or completed
   --cgap U:MS      completions from URB U held MS ms     --no-play U1:U2  no OUT URB
   --out-err U:N    N packets of OUT URB U in error       --out-urb-err U  OUT URB U fails, -71, length 0
+  --out-stop U:K   the playback stopped at URB U: OUT URBs U-K to U-1, in flight, end at once unlinked (-ENOENT)
+                   just after URB U-K-1 (give --no-play from U)
+  --out-unlink U   OUT URB U ends unlinked (-ENOENT), the playback going on
   --drop S:N       N usbmon drops in second T0 + S       --drops-gap S    no line for second T0 + S
   --no-drops       no usb.drops
 usage: synth-usbmon.py --scenario NAME --out DIR [--ramp-bits B] [--urbs N] [--pre N] [options]
@@ -40,6 +43,7 @@ CH, FSZ, MAXP = 32, 128, 896
 WRAP = STEP = 0
 T0 = 1797913000.0
 EXDEV = -18                  # usbmon's status of a submitted iso packet, and of a packet the host missed
+ENOENT = -2                  # a URB the host unlinked
 
 
 def frame(k, flip=False):
@@ -81,6 +85,8 @@ def main():
     for o in ("--zlp", "--errpk", "--silent", "--gap", "--cgap", "--no-play", "--out-err", "--drop", "--drops-gap"):
         ap.add_argument(o, action="append", default=[])
     ap.add_argument("--out-urb-err", action="append", type=int, default=[])
+    ap.add_argument("--out-stop", action="append", default=[])
+    ap.add_argument("--out-unlink", action="append", type=int, default=[])
     ap.add_argument("--silent-from", type=int); ap.add_argument("--lead", type=int)
     ap.add_argument("--offramp", type=int); ap.add_argument("--no-drops", action="store_true")
     a = ap.parse_args(); s = a.scenario; os.makedirs(a.out, exist_ok=True)
@@ -90,6 +96,11 @@ def main():
     silent_ranges, gap_ranges, noplay = ranges(a.silent), ranges(a.gap), ranges(a.no_play)
     oerr = {int(z.split(":")[0]): int(z.split(":")[1]) for z in a.out_err}
     cgaps = [(int(z.split(":")[0]), float(z.split(":")[1])) for z in a.cgap]
+    stopped = {}                 # OUT URB: the time it ends unlinked
+    for z in a.out_stop:
+        u0, n = (int(x) for x in z.split(":"))
+        for i, u in enumerate(range(u0 - n, u0)):
+            stopped[u] = T0 + (u0 - n) / 1000 + 0.0002 + i * 1e-6
     k = 1000                     # next ramp counter the board sends
     sf_off = 0
     for u in range(-a.pre, a.urbs):
@@ -148,7 +159,10 @@ def main():
                        1, -1, 0, 8),
                 b"".join(DESC.pack(EXDEV, i * 6 * FSZ, 6 * FSZ, 0) for i in range(8)))
             nerr = oerr.get(u, 0)
-            if u in a.out_urb_err:
+            if u in stopped or u in a.out_unlink:
+                to_c = stopped.get(u, to_c)
+                status, od = ENOENT, [(EXDEV, i * 6 * FSZ, 0) for i in range(8)]
+            elif u in a.out_urb_err:
                 status, od = -71, [(0, i * 6 * FSZ, 0) for i in range(8)]
             else:
                 status, od = 0, [(EXDEV if i < nerr else 0, i * 6 * FSZ, 0 if i < nerr else 6 * FSZ) for i in range(8)]
