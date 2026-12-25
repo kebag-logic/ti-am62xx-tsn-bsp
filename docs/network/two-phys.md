@@ -10,13 +10,21 @@ The Ethernet Cap rev D has the RTL8211F. It is untested on hardware ([rev D's tr
 
 ```mermaid
 flowchart TD
-    Set[U-Boot setting pb2_dtb or sk_dtb] --> Boot[The boot script loads that tree from the slot]
-    Boot --> ID{PHY ID in the tree}
+    Set{Does pb2_dtb or sk_dtb name a tree?} -->|yes| User[That tree]
+    Set -->|no, PocketBeagle 2| Cap{Rev D's PHY ID at MDIO address 1?}
+    Set -->|no, SK| Def[The default tree]
+    Cap -->|yes| RevD[Rev D's tree]
+    Cap -->|no| Def
+    User --> File{Does it load from the slot?}
+    RevD --> File
+    File -->|no| Def
+    File -->|yes| ID{PHY ID in the tree}
+    Def --> ID
     ID -->|2000.a231| DP[DP83867 driver]
     ID -->|001c.c916| RT[RTL8211F driver]
 ```
 
-*The setting picks the tree, the tree names the PHY, and the PHY's ID picks the driver.*
+*A user's setting comes first, then the fitted cap, then the default. The tree names the PHY, and its ID picks the driver.*
 
 ## Why the tree names the PHY
 
@@ -28,20 +36,49 @@ It reads the ID from the first `compatible` string only.
 
 A Clause 22 string after it changes nothing for the kernel. The DP83867's trees have one; the RTL8211F's binding allows the ID alone.
 
-## The setting
+## Which tree a card boots
 
-| Board | U-Boot variable | Default |
-|---|---|---|
-| PocketBeagle 2 | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
-| SK-AM62B-P1 | `sk_dtb` | `k3-am625-sk-usb.dtb` |
+| Your card and cap | What to do |
+|---|---|
+| A new 4.1.0 card, cap rev B or rev D | nothing: the boot script finds the cap |
+| A card updated from an older release, cap rev B | nothing |
+| A card updated from an older release, cap rev D | name the tree once, or write a new card |
+| Any card, cap rev C | name the tree once |
 
-It names a file in the slot's `/boot` ([boot script](../../res/ab/pb2-boot.cmd.in)). Both slots must hold that file: a slot without it cannot boot.
+An update replaces a slot, not the boot script. So an updated card keeps its old script, which cannot look for the cap.
 
-For the Ethernet Cap rev D, name its tree by hand:
+Name the tree over USB, then reboot. USB works with any cap's tree, so a wrong one costs Ethernet only.
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
 ```
+
+`fw_setenv pb2_dtb`, without a value, removes the setting. The default or the found cap counts again.
+
+| Board | U-Boot variable | Trees in the slot's `/boot` |
+|---|---|---|
+| PocketBeagle 2 | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` (rev B, the default), `-ethcap-revc.dtb`, `-ethcap-revd.dtb` |
+| SK-AM62B-P1 | `sk_dtb` | `k3-am625-sk-usb.dtb` (the default) |
+
+**Old boot scripts store the default as a setting.** After the boot partition itself is updated, remove `pb2_dtb` once, or the script never looks for the cap.
+
+**Old boot scripts need the named file in both slots.** Without it they reset for ever, and USB never comes up.
+
+The 4.1.0 script takes the default tree instead. Linux sees which it was as `pb2.dtb_by=` in `/proc/cmdline`: `setting`, `cap`, `default` or `fallback`.
+
+## How the boot script finds the cap
+
+The [boot script](../../res/ab/pb2-boot.cmd.in) reads the PHY's ID before it loads a tree. This U-Boot has no Ethernet driver, so the script clocks MDC and MDIO as GPIOs.
+
+It only reads. Then it puts the two pads and GPIO0's directions back as they were.
+
+The ID decides. Rev D's tree is taken for `001c.c916` at address 1, where that tree has its PHY, read twice.
+
+A wrong read among them gets a third try. No cap, no answer or another PHY give the default tree.
+
+Rev B and rev C have the same ID and address. Rev C was never built, so nothing looks for it yet.
+
+**Untested on hardware**, like rev D itself. A model of the bus and U-Boot's own shell on a PC run the script.
 
 ## What the build checks
 
@@ -115,7 +152,8 @@ This is the one list for every PHY. For the RTL8211F's own values, see [its page
 4. Add it to `DTS_LIST` in [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
 5. Build, and commit the compiled tree beside its source.
 6. Add its row to the table in [the Ethernet PHY at boot](phy-at-boot.md#if-the-phy-is-refused), so that a refused PHY leads to the right file.
-7. On the board, [name the file](#the-setting), once both slots hold it.
+7. On the board, [name the file](#which-tree-a-card-boots), once both slots hold it.
+8. If its PHY's ID and address tell a cap apart, add them to the boot script, and a case to [`test-cap-choice.sh`](../../res/ab/test-cap-choice.sh).
 
 **A board that is not an Ethernet Cap** is built with `KERNEL_DTBS` alone. `check-ethcap-trees.sh` does not read its table: call `check-ethcap-dtb.sh` for its tree in the build.
 

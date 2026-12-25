@@ -147,7 +147,7 @@ The SK boots exactly as the PocketBeagle 2 does: [boot path and A/B slots](image
 | `bootmeths` | `script extlinux efi pxe` | the same |
 | `boot.scr` | FIT, [`pb2-mkscr.sh`](../../res/ab/pb2-mkscr.sh) | the same wrapper |
 | Bootchooser | `BOOT_ORDER="A B"`, three attempts each | the same |
-| Device tree | `/boot/${pb2_dtb}` | `/boot/${sk_dtb}`, default `k3-am625-sk-usb.dtb` |
+| Device tree | `/boot/${pb2_dtb}`, else [the fitted cap's](../network/two-phys.md#which-tree-a-card-boots) | `/boot/${sk_dtb}`, default `k3-am625-sk-usb.dtb`, also when the named file does not load |
 | Watchdog | RTI0, 60 s, from the script | the same |
 | Deadline | `S04watchdog`, evidence in `log/failed-boot` on the persistent partition | the same |
 | Card layout | [`layout.json`](../../res/sdcard/layout.json) | the same |

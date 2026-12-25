@@ -53,13 +53,12 @@ It includes rev B's tree and replaces the PHY node only. Both caps use the same 
 
 Both caps read and drive the same way on every pin. So the wrong cap's tree makes no two outputs meet.
 
-Set the tree by hand, then reboot. Both slots must hold the file: a slot without it cannot boot.
+| Card with rev D | What to do |
+|---|---|
+| New 4.1.0 card | nothing: the boot script reads the PHY's ID and takes this tree |
+| Updated card | one setting by hand, or a new card |
 
-```sh
-fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
-```
-
-`fw_setenv pb2_dtb`, without a value, goes back to rev B's.
+The setting, and how the script finds the cap: [which tree a card boots](../network/two-phys.md#which-tree-a-card-boots).
 
 ## The PHY node
 
