@@ -127,7 +127,7 @@ part_media() {
         check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
         check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx
     # what the media threads measure of themselves with the diagnostics on
-    make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-media-tm check-talker-step
+    make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-media-tm check-talker-step check-listener-tm
     python3 validation/pb2-tsn/test-eight-channel-routes.py
     python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
     python3 validation/host-linux/test_host_kit.py
