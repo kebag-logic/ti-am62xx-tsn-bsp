@@ -13,7 +13,7 @@ Prepare the host once first, as in [Prepare once](../developer/offline-tests.md#
 | You changed | Run | It checks |
 |---|---|---|
 | the talker or its servo | `make -C milan-linux check-talker-step check-talker-recovery` | the talker across steps of gPTP time on a simulated clock, and its recovery tests |
-| the playout, the listener's ring | `make -C milan-linux REQUIRE_TSAN=1 check-playout-sampling check-playout-drain check-playout-retry check-playout-gate check-playout-attach-race check-playout-gate-race` | the playout on a virtual clock, its retry and its reset gate; the last two on real threads, under ThreadSanitizer |
+| the playout, the listener's ring | `make -C milan-linux REQUIRE_TSAN=1 check-playout-sampling check-playout-drain check-playout-retry check-playout-gate check-playout-horizon check-playout-attach-race check-playout-gate-race` | the playout on a virtual clock, its retry, its reset gate and [which frames a write stores](../developer/playout-horizons.md); the last two on real threads, under ThreadSanitizer |
 | the clock reference stream | `make -C milan-linux check-crf-handoff check-crf-unbind check-crf-bind-setup` | the CRF input's handover, unbinding and binding setup |
 | the listener's separation of streams | `make -C milan-linux check-listener-isolation` | that a change to one binding leaves the samples of the others intact |
 | saved state | `make -C milan-linux check-journal check-nvm-file check-binding-burst` | journals per model, the writer, a burst of bindings ([Saved state](../developer/state.md)) |

@@ -186,27 +186,74 @@ struct run {
 	int64_t lo, hi;
 };
 
-// The frames of a write's call: the first commit of a frame wins (playout.h).
-// The horizons are the input thread's own, of the generation it was admitted
-// in. Each slot holds the outputs its write stored, so a map change needs
-// nothing here: an output keeps its horizon whichever row writes it.
-static struct run eligible(struct playout *p, uint64_t gen, unsigned row, uint64_t mask, int64_t f, unsigned frames,
-			   int64_t next, int64_t done)
+// The horizons: the last frame committed on each row and on each output. They
+// are the input thread's own, of the generation it was admitted in.
+//
+// An input writes the same outputs PDU after PDU, and mostly no other row
+// writes them. Each of those outputs then ends where the row ends, so such a
+// write reads and moves the row's horizon alone, and leaves wl_out behind:
+//   - only the outputs in both wl_own and wl_last of a row may be behind in
+//     wl_out, and their horizon is that row's;
+//   - any other write first brings wl_out up to date (settle);
+//   - wl_own and wl_last change only with frames stored, so a write that
+//     stored none takes no output from another row.
+
+// Whether `row` repeats its last commit's outputs, each still its own
+static bool repeats(const struct playout *p, unsigned row, uint64_t mask)
 {
-	if (gen != p->wl_gen) {
-		for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
-			p->wl_row[r] = INT64_MIN;
+	return mask == p->wl_last[row] && (mask & ~p->wl_own[row]) == 0;
+}
+
+// wl_out up to date. An output a row owns but did not write last keeps its
+// own, earlier horizon: the row's would refuse frames that are still free
+static void settle(struct playout *p)
+{
+	for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+		for (uint64_t m = p->wl_last[r] & p->wl_own[r]; m != 0; m &= m - 1u) {
+			p->wl_out[__builtin_ctzll(m)] = p->wl_row[r];
 		}
-		for (unsigned c = 0; c < PLAYOUT_MAX_CHANNELS; ++c) {
-			p->wl_out[c] = INT64_MIN;
-		}
-		p->wl_gen = gen;
 	}
+}
+
+// A new generation: nothing is committed yet
+static void restart(struct playout *p, uint64_t gen)
+{
+	for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+		p->wl_row[r] = INT64_MIN;
+		p->wl_own[r] = 0;
+		p->wl_last[r] = 0;
+	}
+	for (unsigned c = 0; c < PLAYOUT_MAX_CHANNELS; ++c) {
+		p->wl_out[c] = INT64_MIN;
+	}
+	p->wl_gen = gen;
+}
+
+// The last frame committed on `row` or on an output of `mask`
+static int64_t last_committed(struct playout *p, unsigned row, uint64_t mask)
+{
 	int64_t h = p->wl_row[row];
+	if (repeats(p, row, mask)) {
+		return h;
+	}
+	settle(p);
 	for (uint64_t m = mask; m != 0; m &= m - 1u) {
 		int64_t o = p->wl_out[__builtin_ctzll(m)];
 		h = o > h ? o : h;
 	}
+	return h;
+}
+
+// The frames of a write's call: the first commit of a frame wins (playout.h).
+// Each slot holds the outputs its write stored, so a map change needs nothing
+// here: an output keeps its horizon whichever row writes it.
+static struct run eligible(struct playout *p, uint64_t gen, unsigned row, uint64_t mask, int64_t f, unsigned frames,
+			   int64_t next, int64_t done)
+{
+	if (gen != p->wl_gen) {
+		restart(p, gen);
+	}
+	const int64_t h = last_committed(p, row, mask);
 	const int64_t end = f + (int64_t)frames;
 	int64_t lo = next + (int64_t)playout_guard(&p->cfg);
 	lo = h >= lo ? h + 1 : lo;
@@ -216,16 +263,25 @@ static struct run eligible(struct playout *p, uint64_t gen, unsigned row, uint64
 	return (struct run){lo, hi};
 }
 
-// The run stored: its last frame is the row's and the outputs' horizon
+// The run stored: its last frame is the row's and the outputs' horizon, and
+// the outputs are the row's own. For a repeat, the row's horizon says it all
 static void committed(struct playout *p, unsigned row, uint64_t mask, struct run e)
 {
 	if (e.lo == e.hi) {
 		return;
 	}
 	p->wl_row[row] = e.hi - 1;
+	if (repeats(p, row, mask)) {
+		return;
+	}
 	for (uint64_t m = mask; m != 0; m &= m - 1u) {
 		p->wl_out[__builtin_ctzll(m)] = e.hi - 1;
 	}
+	for (unsigned r = 0; r < PLAYOUT_ROWS; ++r) {
+		p->wl_own[r] &= ~mask;
+	}
+	p->wl_own[row] |= mask;
+	p->wl_last[row] = mask;
 }
 
 // Frame g's cells stored on `row`: the outputs, then the frame (the take's

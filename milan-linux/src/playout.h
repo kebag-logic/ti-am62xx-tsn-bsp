@@ -222,9 +222,15 @@ struct playout {
 	// only once done > g
 	_Alignas(64) atomic_llong done;
 	// the input's thread's own (the contract above): of the generation wl_gen,
-	// the last frame committed on each row and on each output
+	// the last frame committed on each row, the outputs whose last commit was
+	// the row's, and the outputs of the row's last commit. These are all a
+	// repeated write reads, on two lines
 	_Alignas(64) uint64_t wl_gen;
 	int64_t wl_row[PLAYOUT_ROWS];
+	uint64_t wl_own[PLAYOUT_ROWS];
+	uint64_t wl_last[PLAYOUT_ROWS];
+	// the last frame committed on each output, but for the outputs in both
+	// wl_own and wl_last of a row: theirs is the row's (playout.c, settle)
 	int64_t wl_out[PLAYOUT_MAX_CHANNELS];
 };
 
