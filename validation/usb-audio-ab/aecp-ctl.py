@@ -14,8 +14,8 @@ usage: aecp-ctl.py [--controller ID] IF OUT OP [args]   (needs CAP_NET_RAW: raw 
 E, TE and LE are 16-hex-digit entity IDs whose MAC is EUI-64 derived. ID is the
 controller's entity ID, 16 hex digits; without it each call makes a fresh, locally
 administered one. A response counts only when it answers this controller's
-command: its sequence ID, its command or message type, and its target (AECP) or
-listener and input (ACMP). Every frame is logged to OUT/frames.jsonl, every
+command: its sequence ID, its command or message type, and its target, descriptor
+type and index (AECP) or listener and input (ACMP). Every frame is logged to OUT/frames.jsonl, every
 operation to OUT/events.jsonl. Each operation prints one JSON object; the exit
 status is 0 when its status was SUCCESS and a read back matched.
 """
@@ -116,7 +116,9 @@ class Ctl:
             pdu = struct.pack(">BBHQQHH", 0xFB, 0x00, (12 + len(pl)) & 0x7FF, eid, self.controller, seq, cmd) + pl
             f = mac + self.mac + b"\x22\xf0" + pdu
             self.s.send(f + b"\0" * max(0, 60 - len(f)))
-            want = lambda r: r["k"] == "aecp" and r["seq"] == seq and r["tgt"] == f"{eid:016x}" and r["ct"] == cmd
+            # each command here names a descriptor (type, index) first, and its response echoes them
+            want = lambda r: (r["k"] == "aecp" and r["seq"] == seq and r["tgt"] == f"{eid:016x}" and r["ct"] == cmd
+                              and r["payload"][:4] == pl[:4])
             r = self.pump(time.monotonic() + 0.4, want)
             if r is not None:
                 return r[1], r[2]["payload"]
