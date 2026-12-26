@@ -23,6 +23,7 @@ Exit 0 and "maap-reprobe: PASS" when every check passes.
 """
 import argparse
 import os
+import re
 import runpy
 import socket
 import subprocess
@@ -136,6 +137,9 @@ def main() -> int:
                 [(peer.MAAP_PROBE, base, outputs)] * 4 + [(peer.MAAP_ANNOUNCE, base, outputs)],
                 f"held {base:#x}; then {[(m['msg'], hex(m['start'])) for m in maap[:5]]}")
         dp = peer.milan_dp(a.dp, shm)
+        rates = re.findall(r"^SRP: link (up|down), (\d+) Mb/s, class A idle slope \d+ b/s$", open(log_path).read(), re.M)
+        g.check("log: the rate SRP admits against, once for the loss and once for the return",
+                [x[0] for x in rates] == ["down", "up"] and rates[0][1] == "10" and int(rates[1][1]) > 10, str(rates))
         g.check("MAAP: the held range valid again", dp.get("maap_valid") == "1" and
                 int(dp.get("maap_base", "0"), 16) == base, f"{dp.get('maap_valid')}/{dp.get('maap_base')}")
         late = max(found.values()) - t_up if len(found) == outputs else None

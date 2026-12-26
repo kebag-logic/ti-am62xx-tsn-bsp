@@ -220,6 +220,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-maap-reprobe.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-srp-leaveall.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
+	tests/run-netns-talker-return.sh $(O) config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf

@@ -458,6 +458,10 @@ An AVB switch forwards a stream only for a registered talker and listener, so th
 
 The main loop calls `acmp_tk_registered()`. Ports never call back into a core (milan-fpga #678).
 
+There, a talker that ADP shows departed or restarted counts as unregistered: `watch_talkers()` calls `acmp_tk_unregistered()`, and the sink probes again ([a direct link without SRP](../docs/integrator/direct-link.md)).
+
+The media plane keeps the old stream until the answer, so an unchanged address costs no gap.
+
 ## Saved state (#13)
 
 `milan-ctrld -N "$AVB_JOURNAL"` runs the unchanged Mark II store (`sw/firmware/ctrl_nvm`). AECP's `aecp_nvm` owns its state port; `acmp_nvm` owns bindings.
@@ -768,6 +772,14 @@ This stays within two maximum LeaveAll periods, 30 s, under the owner's #951 rul
 MAAP must send four PROBEs for the range it held and ANNOUNCE it again, and every Talker must be declared again on its old destination within 5 s of the link's return (patch `0022`).
 
 A second loss follows, and the peer DEFENDs the range against the first PROBE. MAAP must take a new range, and its Talkers wait out the hold-off: 20 to 31 s after the loss (patch `0009`).
+
+The log must name the link rate SRP uses once for the loss and once for the return.
+
+`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds four inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
+
+Without SRP each input must probe again and follow. An input whose address stayed must show no unlock, interruption or missing PDU.
+
+With SRP, a restart in ADP alone must probe nothing.
 
 `tests/run-netns-shaper.sh` (with `tests/shaper.py`) checks `milan-ctrld -Q`.
 
