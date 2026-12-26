@@ -61,9 +61,9 @@ else echo "FAIL evidence read again: $a, then $b lines"; fail=1; fi
 
 # the wrong layout must not pass: a step-8 capture read as step 32
 "$R" --pcap "$W/b3/clean/usb.pcap" --dev 14 --end $END --out "$W/b3/clean/as5" > /dev/null 2>&1
-off=$(summary "$W/b3/clean/as5/events.jsonl" | grep -o 'offramp=[0-9]*')
-if [ "$off" != offramp=0 ]; then echo "ok   a step-8 capture read as step 32: $off"
-else echo "FAIL a step-8 capture passed as step 32"; fail=1; fi
+off=$(summary "$W/b3/clean/as5/events.jsonl" | sed -n 's/.*offramp=\([0-9]*\).*/\1/p')
+if [ "${off:-0}" -gt 0 ]; then echo "ok   a step-8 capture read as step 32: offramp=$off"
+else echo "FAIL a step-8 capture passed as step 32, or was not read"; fail=1; fi
 
 [ $fail = 0 ] && echo "ramp-bits: all as expected ($W)" || echo "ramp-bits: FAILED ($W)"
 exit $fail

@@ -117,9 +117,24 @@ check_state() {
 	return 1
 }
 
-# the status samples of the window: state steady, asCapable kept, link delay in its band
-judge_samples() { # <file of "state ascapable delay" lines>
-	awk -v spread="$DELAY_SPREAD_NS" '
+# the watch's own verdict, if it says what it stands on: a watch of the whole window that counted offsets
+judge_watch() { # <milan-gptp-watch output>
+	awk -v window="$WINDOW" '
+		/^watching gPTP on / { for (i = 1; i < NF; i++) if ($i == "for") secs = $(i + 1) + 0 }
+		/^samples / { n = $2 + 0 }
+		/^RESULT: PASS/ { pass = 1 }
+		END {
+			if (secs < window) print "the watch lasted " secs + 0 " s of " window
+			if (n == 0) print "the watch counted no offset"
+			ok = pass && n > 0 && secs >= window
+			print (ok ? "OFFSETS: PASS" : "OFFSETS: FAIL")
+			exit (ok ? 0 : 1)
+		}' "$1"
+}
+
+# the status samples of the window: enough of them, state steady, asCapable kept, link delay in its band
+judge_samples() { # <file of "state ascapable delay" lines> <least of them>
+	awk -v spread="$DELAY_SPREAD_NS" -v least="$2" '
 		{
 			n++
 			if (n == 1) { first = $1 }
@@ -133,7 +148,8 @@ judge_samples() { # <file of "state ascapable delay" lines>
 			half = (hi - lo) / 2
 			printf "status samples %d: port state changes %d (want 0), asCapable lost in %d (want 0)\n", n, changes + 0, notcap + 0
 			printf "link delay %d..%d ns, half spread %.1f ns (want <= %d)\n", lo, hi, half, spread
-			ok = (changes + 0 == 0) && (notcap + 0 == 0) && (half <= spread)
+			if (n < least) { print "too few to speak for the window: " least " wanted" }
+			ok = (n >= least) && (changes + 0 == 0) && (notcap + 0 == 0) && (half <= spread)
 			print (ok ? "SAMPLES: PASS" : "SAMPLES: FAIL")
 			exit (ok ? 0 : 1)
 		}' "$1"
@@ -142,8 +158,11 @@ judge_samples() { # <file of "state ascapable delay" lines>
 # F2.3: the offsets of the window, from the wire
 check_window() {
 	tmp=$(mktemp -d)
+	# half of one reading each interval, or each second if that is shorter: a reading takes time too
+	least=$(awk -v w="$WINDOW" -v i="$INTERVAL" 'BEGIN { print int(w / (i > 1 ? i : 1) / 2) }')
 
 	if [ -n "$WATCH_FILE" ]; then
+		least=1    # a saved status is one reading
 		cp "$WATCH_FILE" "$tmp/watch.txt"
 		status_now | awk -F= '
 			$1 == "port_state" { s = $2 }
@@ -174,15 +193,10 @@ check_window() {
 
 	sed -n '/^grandmaster\|^samples\|^offset\|^|offset|/p' "$tmp/watch.txt"
 
-	wrc=1
-	if grep -q '^RESULT: PASS' "$tmp/watch.txt"; then
-		wrc=0
-		echo "OFFSETS: PASS"
-	else
-		echo "OFFSETS: FAIL"
-	fi
+	judge_watch "$tmp/watch.txt"
+	wrc=$?
 
-	judge_samples "$tmp/samples.txt"
+	judge_samples "$tmp/samples.txt" "$least"
 	src=$?
 
 	rm -rf "$tmp"
@@ -221,6 +235,10 @@ self_test() {
 	run 0 "$STATE_ONLY" "the PB2 as grandmaster" --status-file "$S/gptp-status-master.txt" --role master
 	run 0 "RESULT: PASS" "a passing 10 min watch" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-pass.txt"
 	run 1 "RESULT: FAIL" "a watch with offsets beyond 100 ns" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-fail.txt"
+	run 1 "RESULT: FAIL" "a watch shorter than the window" --status-file "$S/gptp-status-slave.txt" --window 601 --watch-file "$S/gptp-watch-pass.txt"
+	echo "RESULT: PASS" > "${TMPDIR:-/tmp}/check-gptp.$$"
+	run 1 "RESULT: FAIL" "a watch that says PASS and nothing else" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "${TMPDIR:-/tmp}/check-gptp.$$"
+	rm -f "${TMPDIR:-/tmp}/check-gptp.$$"
 	run 2 "" "a saved watch without a window" --status-file "$S/gptp-status-slave.txt" --watch-file "$S/gptp-watch-fail.txt"
 
 	exit "$rc"

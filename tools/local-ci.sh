@@ -123,8 +123,8 @@ part_media() {
     make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
     # the PHC's measurement builds with Linux headers from before 6.12 too, and asks for the same clock
     make -C milan-linux O="$CI_OUTPUT_DIR/ptp" check-gptp-headers
-    # the received samples' decode: its values, its bounds, and vectorized on arm64. The CI image has no arm64
-    # emulator: where one is installed, AARCH64_RUN names it and REQUIRE_ARM64_RUN=1 makes the arm64 run a must
+    # the received samples' decode: its values, its bounds, and vectorized on arm64. GitHub's job installs
+    # an arm64 emulator and runs that object too; REQUIRE_ARM64_RUN=1 makes the run a must, AARCH64_RUN names another
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64
     # milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
     # which must be present; no milan-fpga tree and no network namespace needed

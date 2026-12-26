@@ -60,10 +60,12 @@ judge() { # <qdisc> <privflags> <stats-before> <stats-after>
 		FNR == 1 { f++ }
 		{ k = $1; sub(/:$/, "", k) }
 		k ~ /^tx_pri[0-7]$/ || k ~ /^tx_pri[0-7]_drop$/ { v[f, k] = $2 + 0 }
+		function missing(k) { return !((1, k) in v) || !((2, k) in v) }
 		END {
 			bad = 0
 			split(want, w, " ")
 			for (p = 0; p < 8; p++) {
+				nodrop = missing("tx_pri" p "_drop")    # asked first: reading v below makes the entry
 				d = v[2, "tx_pri" p] - v[1, "tx_pri" p]
 				dd = v[2, "tx_pri" p "_drop"] - v[1, "tx_pri" p "_drop"]
 				ex = 0
@@ -71,7 +73,8 @@ judge() { # <qdisc> <privflags> <stats-before> <stats-after>
 				st = ""
 				if (ex && d <= 0) { st = " NOT MOVING"; bad = 1 }
 				if (nodrops == "yes" && dd > 0) { st = st " DROPS"; bad = 1 }
-				if (d || dd || ex) printf "tx_pri%d +%d frames, +%d drops%s%s\n", p, d, dd, ex ? " (expected to move)" : "", st
+				if (nodrops == "yes" && nodrop) { st = st " NO DROP COUNTER"; bad = 1 }
+				if (d || dd || st || ex) printf "tx_pri%d +%d frames, +%d drops%s%s\n", p, d, dd, ex ? " (expected to move)" : "", st
 			}
 			exit bad
 		}' "$3" "$4" || bad=1
@@ -86,6 +89,14 @@ self_test() {
 		sh "$SELF" --files "$HERE/samples/shaper-$d" >/dev/null 2>&1; r=$?
 		if [ "$r" -eq "$w" ]; then echo "check-shaper self-test: shaper-$d -> exit $r ok"; else echo "check-shaper self-test: shaper-$d -> exit $r, want $w WRONG"; rc=1; fi
 	done
+	d=$(mktemp -d)
+	cp "$HERE"/samples/shaper-pass/* "$d/"
+	for c in "with its drop counters:0" "without them:1"; do
+		[ "${c#*:}" = 0 ] || sed -i '/_drop:/d' "$d/stats-before.txt" "$d/stats-after.txt"
+		sh "$SELF" --no-drops --files "$d" >/dev/null 2>&1; r=$?
+		if [ "$r" -eq "${c#*:}" ]; then echo "check-shaper self-test: --no-drops, ${c%:*} -> exit $r ok"; else echo "check-shaper self-test: --no-drops, ${c%:*} -> exit $r WRONG"; rc=1; fi
+	done
+	rm -rf "$d"
 	exit "$rc"
 }
 

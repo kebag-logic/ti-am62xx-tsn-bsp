@@ -33,6 +33,11 @@ trap 'rm -rf "$T"' EXIT INT TERM
 
 ok()   { echo "  ok    $*"; }
 bad()  { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
+# a test this host cannot run. In CI that is a FAIL: a skip there would read as a PASS. No skip is allowed in CI today;
+# one that must be gets a case of its own here, with its reason
+skip() { # <test> <why it is not run>
+	if [ "${CI:-}" = true ]; then bad "$1: not run in CI: $2"; else echo "  skip  $1: $2"; fi
+}
 
 # a failed test's own FAIL lines, wherever they are in its output, then its last lines
 report() { # <its output>
@@ -44,7 +49,7 @@ expect() { # <want rc> <label> <cmd...>
 	w=$1; l=$2; shift 2
 	"$@" > "$T/out" 2>&1; r=$?
 	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; report "$T/out"; fi
-	grep 'SKIPPED' "$T/out" # what a test that passed did not run
+	if grep 'SKIPPED' "$T/out"; then skip "$l, in part" "the lines above"; fi
 }
 
 # the board scripts: plain sh, or BusyBox applets first in PATH
@@ -67,6 +72,9 @@ if [ -n "${BUSYBOX:-}" ]; then
 	for a in "$T"/bb/* od kill date; do ln -s "$BUSYBOX" "$T/bbb/${a##*/}"; done
 	SHB="env PATH=$T/bbb:$PATH $T/bbb/sh"
 fi
+
+if (CI=true; FAILS=0; skip "a test" "no tool" > "$T/out"; [ "$FAILS" -eq 1 ]); then ok "a skip fails a CI run"; else bad "a skip passes a CI run"; fi
+if (CI=; FAILS=0; skip "a test" "no tool" > "$T/out"; [ "$FAILS" -eq 0 ]); then ok "a skip elsewhere is only named"; else bad "a skip fails outside CI"; fi
 
 expect 0 "pause off before first ifup" $PY "$HERE/test-pause-pre-up.py"
 
@@ -211,20 +219,20 @@ expect 0 "avb-management.sh over avb-irq.sh and avb-cgroup.sh: CPU 0 policy by q
 if unshare -rnm true 2>/dev/null && command -v cc > /dev/null; then
 	expect 0 "milan-napi against this host's kernel, on a veth" sh "$HERE/test-milan-napi.sh"
 else
-	echo "  skip  milan-napi on a veth: no unprivileged user namespaces (unshare -rnm) or no cc"
+	skip "milan-napi on a veth" "no unprivileged user namespaces (unshare -rnm) or no cc"
 fi
 expect 0 "trace-skip-analyze.py: the longest work before a talker skip, on synthetic traces" $PY "$HERE/test-trace-skip-analyze.py"
 if command -v cc > /dev/null; then
 	expect 0 "trace-skip.sh and its trigger: the trace frozen at a skip, on a fake tracefs and media block" sh "$HERE/test-trace-skip.sh"
 else
-	echo "  skip  trace-skip on a fake tracefs: no cc"
+	skip "trace-skip on a fake tracefs" "no cc"
 fi
 expect 0 "avb-cgroup.sh: logins confined to CPU 0, on procfs and cgroup2 trees of their own" sh "$HERE/test-cgroups.sh"
 expect 0 "S98telemetry, its supervisor and avb-cgroup.sh telemetry: fail closed, the user, the backoff, on stubs" sh "$HERE/test-telemetry.sh"
 if unshare -rn true 2>/dev/null && command -v nft > /dev/null; then
 	expect 0 "telemetry.nft: the exporter's port answers over usb0 only, on veths" unshare -rn $PY "$HERE/test-telemetry-nft.py"
 else
-	echo "  skip  telemetry.nft on veths: no unprivileged user namespaces (unshare -rn) or no nft"
+	skip "telemetry.nft on veths" "no unprivileged user namespaces (unshare -rn) or no nft"
 fi
 expect 0 "S99bootgood: the AVB port expected from the booted device tree, on fake roots" sh "$HERE/test-bootgood-port.sh"
 expect 0 "S99bootgood: the board data's former U-Boot factory values moved on once the slot is good (the SK's bootdelay 2 -> 0), nothing on a PocketBeagle 2" sh "$HERE/test-bootgood-env.sh"
@@ -235,7 +243,7 @@ if unshare -rnm true 2>/dev/null; then
 	expect 0 "the traffic order: avb-shaper.sh's layout and avb-prio.sh, frame by frame, on a veth" \
 		$BBENV sh "$HERE/test-prio-netns.sh"
 else
-	echo "  skip  the traffic order on a veth: no unprivileged user namespaces (unshare -rnm)"
+	skip "the traffic order on a veth" "no unprivileged user namespaces (unshare -rnm)"
 fi
 # the samples are short: each names its length, so that a failing one fails for its own fault
 expect 0 "aaf-analyze pass sample (A3.1/A3.2 criteria)" $PY "$HERE/aaf-analyze.py" "$S/aaf-pass.pcap" --min-seconds 0.04 \
@@ -269,8 +277,8 @@ rm -f "$T/bad.wav"
 # a PASS needs ramp to stand on: recordings of 2 channels, each wrong in one way, for the checkers that promise the
 # same verdict; those of numpy are skipped without it
 $PY "$HERE/samples/make-coverage.py" "$T/cov"
-NUMPY=no
-$PY -c 'import numpy' 2>/dev/null && NUMPY=yes || echo "  skip  ramp-fast, ramp-stream and usb-ramp on the same recordings: no numpy"
+NUMPY=yes
+$PY -c 'import numpy' 2>/dev/null || { NUMPY=no; skip "ramp-fast, ramp-stream and usb-ramp on the same recordings" "no numpy"; }
 covered() { # <want rc> <recording> <what is wrong> [option...]
 	want=$1; f=$T/cov/$2.wav; wrong=$3; shift 3
 	expect "$want" "ramp-check: $wrong" $PY "$HERE/ramp-check.py" "$f" "$@"
@@ -389,7 +397,7 @@ expect 1 "latency-peer fails on the -5 us frame past a talker's --lead-ns 4999" 
 	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --min-seconds 0.1 --max-us 1e9 --lead-ns 4999
 
 if [ "$SKIP_V13" = yes ]; then
-	echo "V1.3 skipped (--skip-v13)"
+	skip "V1.3 ramp-check.py on a 10-minute ramp" "--skip-v13"
 else
 	echo "V1.3 ramp-check.py on a 10-minute 8-channel ramp with three planted defects"
 	$PY "$HERE/ramp-gen.py" "$T/r10.wav" --channels 8 --rate 48000 --seconds 600 \
@@ -426,6 +434,10 @@ expect 0 "usb0's control relay refused at S99usb_gadgets: gPTP and the bridge st
 	sh "$HERE/test-relay-late.sh"
 
 expect 0 "Q8 wire judge positive and planted loss" $PY "$HERE/test-q8-wire.py"
+for s in check-q8-wire.py check-q8-stress.py; do
+	expect 1 "$s refuses -O, which would remove its checks" $PY -O "$HERE/$s" "$T/missing"
+	if grep -q 'without -O' "$T/out"; then ok "$s says so"; else bad "$s fails for another reason"; fi
+done
 
 expect 0 "Q8 aggregate CBS with AAF+CRF, saturated bulk and SSH (desk model)" \
 	$PY "$HERE/test-q8-stress.py"

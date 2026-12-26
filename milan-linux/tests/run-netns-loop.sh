@@ -24,7 +24,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
-LIMIT=180s      # a good run takes about half a minute
+SPARE=170       # s a run may take besides the seconds it measures; a good one needs about 20
 
 if [ "$1" != --inside ]; then
 	[ "${2:-10}" -ge 3 ] || { echo "run-netns-loop.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
@@ -33,9 +33,9 @@ if [ "$1" != --inside ]; then
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" loop || exit $?
 	# a run that hangs is a FAIL too, and does not hold make check up
-	exec timeout --kill-after=10s "$LIMIT" unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
-B=$2; SECS=$3
+B=$2; SECS=$3; LIMIT=$((SECS + SPARE))
 TMP=$(mktemp -d)
 DPB=/milan-dp-loop-$$; MDB=/milan-media-loop-$$
 cleanup() {
@@ -50,7 +50,7 @@ cleanup() {
 . "$HERE/recording.sh"
 . "$HERE/host_watch.sh"
 trap cleanup EXIT
-trap 'echo "[FAIL] not done after $LIMIT, stopped"; report_watch loop; exit 1' TERM
+trap 'echo "[FAIL] not done after $LIMIT s, stopped"; report_watch loop; exit 1' TERM
 # the host through the run, reported beside a failure (tests/host_watch.sh)
 start_watch loop
 

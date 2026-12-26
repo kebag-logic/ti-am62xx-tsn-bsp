@@ -70,6 +70,14 @@ judge() { # <rps> <napi> <before> <after>
 			st = d >= minp ? "" : " TOO FEW: nothing to judge by"
 			if (st != "") bad = 1
 			printf "rx_packets +%d (want at least %d)%s\n", d, minp, st
+			# a counter that is missing at either end was not watched
+			for (t in k) {
+				if (!((1, t) in v) || !((2, t) in v)) { print t " is in one reading only"; bad = 1 }
+				if (t ~ /^backlog_napi\//) backlogs++
+				if (t ~ /^napi\//) polls++
+			}
+			if (!backlogs) { print "no backlog_napi thread read"; bad = 1 }
+			if (!polls) { print "no context switches of the poll read"; bad = 1 }
 			for (t in k) {
 				if (t !~ /^backlog_napi\//) continue
 				c = t; sub(/^backlog_napi\//, "", c)
@@ -99,6 +107,14 @@ self_test() {
 		sh "$SELF" --files "$HERE/samples/usbnet-$d" >/dev/null 2>&1; r=$?
 		if [ "$r" -eq "$w" ]; then echo "check-usbnet self-test: usbnet-$d -> exit $r ok"; else echo "check-usbnet self-test: usbnet-$d -> exit $r, want $w WRONG"; rc=1; fi
 	done
+	d=$(mktemp -d)
+	for gone in backlog_napi napi/; do
+		cp "$HERE"/samples/usbnet-pass/* "$d/"
+		sed -i "\\|^$gone|d" "$d/before.txt" "$d/after.txt"
+		sh "$SELF" --files "$d" >/dev/null 2>&1; r=$?
+		if [ "$r" -eq 1 ]; then echo "check-usbnet self-test: no $gone counters -> exit $r ok"; else echo "check-usbnet self-test: no $gone counters -> exit $r, want 1 WRONG"; rc=1; fi
+	done
+	rm -rf "$d"
 	exit "$rc"
 }
 

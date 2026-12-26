@@ -8,6 +8,9 @@ import argparse
 from collections import defaultdict, deque
 import struct
 
+if not __debug__:
+    raise SystemExit("check-q8-wire: run it without -O, which removes its checks")
+
 
 def judge(path, idle):
     with open(path, "rb") as f:
