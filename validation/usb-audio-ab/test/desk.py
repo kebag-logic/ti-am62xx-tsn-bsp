@@ -65,6 +65,7 @@ class Desk:
         self.base, self.o, self.end = base, out, fixture.starts(plan)[-1]
         self.t = T0 - LEAD - 2                        # READY takes 2.3 s: CAPTURE's t0 is the fixture's
         self.calls, self.due, self.n, self.units, self.held = [], [], 0, {}, set()    # held: units that write no more
+        self.graded = None                            # what the grader answers in the place of its verdict
         self.faults, self.ill = {}, ("", 0, "")       # {command: {nth: how}}; a command, from when on, how
         self.counters, self.load, self.boot = dict.fromkeys(fixture.COUNTERS, 0) | RISEN, (0, 0), fixture.BOOT
         self.sampled, self.mbps = 0.5, {"[TX-C]": 23.1, "[RX-C]": 12.1, "": 5.0}    # when in a second; Mb/s
@@ -164,6 +165,8 @@ class Desk:
 
     def cmd(self, argv, timeout, stdin=None, watch=lambda: None):
         if argv[0] == "python3":
+            if self.graded:
+                return self.graded()
             with open(self.o / "graded.txt", "w+", encoding="utf-8") as f, contextlib.redirect_stdout(f):
                 return grade.run(argv[-2], argv[-1]), f.seek(0) or f.read()
         name, secs, effect = self.answer(argv)
