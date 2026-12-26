@@ -1,6 +1,6 @@
-# The revision of our flexPTP fork (IEEE 802.1AS end station, branch gptp)
+# The revision of our flexPTP fork (IEEE 802.1AS end station)
 # that the PocketBeagle 2 image builds flexptpd from (issue #19). KEY=VALUE,
 # readable by sh and make. Moving the pin is a reviewed change: rerun the
 # fork's conformance suite (tests/conformance/run.sh) at the new revision.
 FLEXPTP_REPO=https://github.com/kebag-logic/flexPTP
-FLEXPTP_REV=5afcbe5d5a17e1dcebe5ec74b3c63079f06b9000
+FLEXPTP_REV=91d7dc3c94c45918746e569a503e9335983d66e1

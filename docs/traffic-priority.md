@@ -357,6 +357,21 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
 
+## gPTP's frames must leave within 0.7 s
+
+flexptpd counts the interval to the next Pdelay_Req from the moment the last one left. It learns that from the frame's timestamp.
+
+A timestamp that is not back within 20 ms is reported lost. flexptpd then allows 0.7 s more for the frame to leave.
+
+It cannot see a frame that is held longer. The next request may then follow it too early for IEEE 802.1AS.
+
+Two settings keep a frame from waiting that long:
+
+- gPTP has TX channel 2 to itself. Only class A goes before it, and the shaper leaves the link free between the audio frames.
+- PAUSE is off ([link policy](link-policy.md)), so no neighbour can stop the port.
+
+Keep both if you change the queues.
+
 ## Impact of a change
 
 **What can break.** A wrong queue or priority puts a kind of traffic behind another: late audio packets, a lost gPTP lock, or control replies that stall under load.
