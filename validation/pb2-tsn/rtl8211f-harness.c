@@ -4,6 +4,7 @@
 //
 // The model knows what the public kernel source names: the page select (0x1f), PHYCR1 and PHYCR2, the delay and
 // wake-up pages. What the source does not say is an option: whether a soft reset restores the EEE bit.
+// Closing the port asserts the PHY's reset, as rev D's tree has it: the next opening finds the power-on values.
 //
 // Prints one line per event: every register write with its page, each log line, each step's result, the registers.
 #include <errno.h>
@@ -59,7 +60,10 @@ struct phy_driver {
 	int (*soft_reset)(struct phy_device *);
 	int (*config_init)(struct phy_device *);
 	int (*config_intr)(struct phy_device *);
+	int (*probe)(struct phy_device *);
 	int (*suspend)(struct phy_device *);
+	int (*read_page)(struct phy_device *);
+	int (*write_page)(struct phy_device *, int);
 	int (*disable_autonomous_eee)(struct phy_device *);
 };
 struct phy_device {
@@ -74,12 +78,15 @@ struct phy_device {
 
 // ---- the chip
 #define PAGE_SELECT 0x1f
+#define HOME_PAGE 0xa43                 // the page after a reset: here any but 0, the value of an empty field
 #define INTERRUPT_PAGE 0xa42            // where the driver writes the interrupt sources
 static u32 chip_id;
 static bool silent;
 static char faults[16];                 // the next ID reads: x no answer, l a bit late, h half an answer, E error
 static int fault_at;
-static int page;
+static int bad_page_read, bad_phycr2_read;      // which read of that register goes wrong, from 1; 0 for none
+static bool reset_line = true, in_reset;
+static int page = HOME_PAGE;
 static u16 low[16];                     // registers 0 to 15, the same on each page
 static struct { int page; u32 reg; u16 value; } paged[64];
 static int paged_count;
@@ -115,19 +122,34 @@ static int id_read(u32 r)
 	}
 }
 
+static bool goes_wrong(int *countdown)
+{
+	return *countdown && !--*countdown;
+}
+
 static int read_reg(u32 r)
 {
+	if (in_reset)
+		puts("access in reset");
 	if (r == MII_PHYSID1 || r == MII_PHYSID2) {
 		int v = silent ? 0xffff : id_read(r);
 
 		printf("id-read %u %x\n", r, v);
 		return v;
 	}
-	return silent ? 0xffff : r == PAGE_SELECT ? page : *cell(page, r);
+	if (silent)
+		return 0xffff;
+	if (r == PAGE_SELECT)
+		return goes_wrong(&bad_page_read) ? 0x8000 : page;
+	if (r == RTL8211F_PHYCR2_REG && page == HOME_PAGE && goes_wrong(&bad_phycr2_read))
+		return 0xffff;
+	return *cell(page, r);
 }
 
 static int write_reg(u32 r, u16 v)
 {
+	if (in_reset)
+		puts("access in reset");
 	if (r == PAGE_SELECT) {
 		printf("page %x\n", v);
 		if (!silent)
@@ -140,11 +162,11 @@ static int write_reg(u32 r, u16 v)
 	if (r == MII_BMCR && v & BMCR_RESET) {
 		v &= ~BMCR_RESET;
 		if (reset_restores_eee)
-			*cell(0, RTL8211F_PHYCR2_REG) |= PHY_EEE_BIT;
+			*cell(HOME_PAGE, RTL8211F_PHYCR2_REG) |= PHY_EEE_BIT;
 	}
-	if (page == 0 && r == RTL8211F_PHYCR2_REG && eee_stuck)
+	if (page == HOME_PAGE && r == RTL8211F_PHYCR2_REG && eee_stuck)
 		v |= PHY_EEE_BIT;
-	if (page == 0 && r == RTL8211F_PHYCR1_REG && aldps_stuck)
+	if (page == HOME_PAGE && r == RTL8211F_PHYCR1_REG && aldps_stuck)
 		v |= ALDPS_BIT;
 	*cell(page, r) = v;
 	return 0;
@@ -171,22 +193,27 @@ static int phy_modify(struct phy_device *p, u32 r, u16 mask, u16 set)
 
 static int phy_set_bits(struct phy_device *p, u32 r, u16 set) { return phy_modify(p, r, 0, set); }
 
+// what the driver's read_page and write_page call, with the bus lock held
+#define __phy_read phy_read
+#define __phy_write phy_write
+
+// phylib's paged access, through the driver's callbacks: page before, select, access, page before again
 static int phy_write_paged(struct phy_device *p, int at, u32 r, u16 v)
 {
-	int before = phy_read(p, PAGE_SELECT);
+	int before = p->drv->read_page(p);
 
-	phy_write(p, PAGE_SELECT, at);
+	p->drv->write_page(p, at);
 	phy_write(p, r, v);
-	return phy_write(p, PAGE_SELECT, before);
+	return p->drv->write_page(p, before);
 }
 
 static int phy_modify_paged_changed(struct phy_device *p, int at, u32 r, u16 mask, u16 set)
 {
-	int before = phy_read(p, PAGE_SELECT), ret;
+	int before = p->drv->read_page(p), ret;
 
-	phy_write(p, PAGE_SELECT, at);
+	p->drv->write_page(p, at);
 	ret = phy_modify_changed(p, r, mask, set);
-	phy_write(p, PAGE_SELECT, before);
+	p->drv->write_page(p, before);
 	return ret;
 }
 
@@ -216,19 +243,40 @@ static bool of_property_read_bool(void *node, const char *name)
 	return strstr(properties, spaced);
 }
 
-// phy_device_reset is the reset line, which this driver leaves to phylib
-static void phy_device_reset(struct phy_device *p, int value) { (void)p; (void)value; }
+static void power_on_values(void);
+
+// phylib asserts the reset line after a detach and releases it before an attach
+static void phy_device_reset(struct phy_device *p, int value)
+{
+	(void)p;
+	if (!reset_line)
+		return;
+	if (in_reset && !value)
+		power_on_values();
+	in_reset = value;
+}
 
 #include "extracted.inc"
 
+// what a reset leaves, chosen so that this patch and the driver must turn all of it round
+static void power_on_values(void)
+{
+	page = HOME_PAGE;
+	low[MII_BMCR] = BMCR_ANENABLE;
+	*cell(HOME_PAGE, RTL8211F_PHYCR1) = 0x0210 | RTL8211F_ALDPS_PLL_OFF | RTL8211F_ALDPS_ENABLE | RTL8211F_ALDPS_XTAL_OFF;
+	*cell(HOME_PAGE, RTL8211F_PHYCR2) = 0x0043 | RTL8211F_PHYCR2_PHY_EEE_ENABLE;
+	*cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR) = RTL8211F_TX_DELAY;
+	*cell(RTL8211F_RGMII_PAGE, RTL8211F_RXCR) = 0;
+	*cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS) = 0;
+	*cell(INTERRUPT_PAGE, RTL821x_INER) = RTL8211F_INER_LINK_STATUS;
+}
+
 // ---- phylib's steps around the driver
+// the callbacks as the driver's table names them (test-rtl8211f.py)
 static const struct phy_driver driver = {
 	.phy_id = 0x001cc916,
 	.flags = PHY_ALWAYS_CALL_SUSPEND,
-	.config_init = CONFIG_INIT,
-	.config_intr = rtl8211f_config_intr,
-	.suspend = rtl8211f_suspend,
-	.disable_autonomous_eee = rtl8211f_disable_autonomous_eee,
+	TABLE_CALLBACKS
 };
 static struct ethtool_ops ethtool;
 static struct net_device eth0 = { &ethtool };
@@ -238,30 +286,39 @@ static void probe(struct phy_device *phydev)
 	int ret;
 
 	puts("step probe");
-	ret = rtl8211f_probe(phydev);
+	ret = phydev->drv->probe(phydev);
 	if (!ret)
 		phydev->drv->config_intr(phydev);    // phy_probe: phy_disable_interrupts
 	printf("result %d phy_id %08x\n", ret, phydev->phy_id);
 }
 
+// phy_detach
+static void detach(struct phy_device *phydev)
+{
+	phy_suspend(phydev);
+	phydev->attached_dev = NULL;
+	phy_device_reset(phydev, 1);
+}
+
+// eth0 opens; an open one is closed first
 static void attach(struct phy_device *phydev)
 {
 	int ret;
 
+	if (phydev->attached_dev)
+		detach(phydev);
 	puts("step attach");
 	phydev->attached_dev = &eth0;
 	ret = phy_init_hw(phydev);
-	if (ret) {                                   // phy_attach_direct: phy_detach
-		phy_suspend(phydev);
-		phydev->attached_dev = NULL;
-	}
+	if (ret)
+		detach(phydev);
 	printf("result %d phy_id %08x\n", ret, phydev->phy_id);
 }
 
 static void registers(void)
 {
 	printf("registers page %x phycr1 %04x phycr2 %04x txcr %04x rxcr %04x wol %04x iner %04x\n", page,
-	       *cell(0, RTL8211F_PHYCR1), *cell(0, RTL8211F_PHYCR2), *cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR),
+	       *cell(HOME_PAGE, RTL8211F_PHYCR1), *cell(HOME_PAGE, RTL8211F_PHYCR2), *cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR),
 	       *cell(RTL8211F_RGMII_PAGE, RTL8211F_RXCR), *cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS),
 	       *cell(INTERRUPT_PAGE, RTL821x_INER));
 }
@@ -276,17 +333,16 @@ int main(int argc, char **argv)
 	chip_id = strtoul(argv[1], NULL, 16);
 	strncpy(faults, argv[2], sizeof(faults) - 1);
 	strcpy(properties, " ");
-	low[MII_BMCR] = BMCR_ANENABLE;
-	// a chip as strapped or as a loader left it: all this patch and the driver must turn round
-	*cell(0, RTL8211F_PHYCR1) = 0x0210 | RTL8211F_ALDPS_PLL_OFF | RTL8211F_ALDPS_ENABLE | RTL8211F_ALDPS_XTAL_OFF;
-	*cell(0, RTL8211F_PHYCR2) = 0x0043 | RTL8211F_PHYCR2_PHY_EEE_ENABLE;
-	*cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR) = RTL8211F_TX_DELAY;
+	power_on_values();
+	// a wake-up event a loader left, which the driver clears once, after its first right read of the ID
 	*cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS) = RTL8211F_WOL_EVENT_MAGIC;
-	*cell(INTERRUPT_PAGE, RTL821x_INER) = RTL8211F_INER_LINK_STATUS;
 	for (int i = 4; i < argc; i++) {
 		reset_restores_eee |= !strcmp(argv[i], "reset-restores-eee");
 		eee_stuck |= !strcmp(argv[i], "eee-stuck");
 		aldps_stuck |= !strcmp(argv[i], "aldps-stuck");
+		reset_line &= !!strcmp(argv[i], "no-reset-line");
+		sscanf(argv[i], "bad-page=%d", &bad_page_read);
+		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);
 		strcat(strcat(properties, argv[i]), " ");
 	}
 	registers();
