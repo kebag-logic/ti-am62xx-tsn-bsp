@@ -93,6 +93,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
 - On the jack's playout, each input also commits on its own row.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
+- A write into 8 adjacent outputs now stores its frames in stretches of the ring ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
+- A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
+- So the frames the playout reaches during such a hold are silent and count as late. Before, those stored up to the hold were played.
 
 ### Building and developing
 
