@@ -371,8 +371,9 @@ whole() { # command...: it must not use the shell's read (say_lines)
 
 finish() {
 	trap '' TERM INT
-	# $!: a probe started as the signal came may not be in $probes yet
-	kill $probes $! 2>/dev/null
+	# $!: a probe started as the signal came may not be in $probes yet. KILL: a
+	# TERM can be lost in a probe just forked, and the wait would never end
+	kill -9 $probes $! 2>/dev/null
 	wait $probes $! 2>/dev/null
 	say stop "avb-trace $$"
 	flush
@@ -406,7 +407,7 @@ stop() {
 	i=0
 	while running && [ "$i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
 	if running; then
-		echo "avb-trace: still running after the stop (pid $(cat "$PIDF"))" >&2
+		echo "avb-trace: still running after the stop (pid $(cat "$PIDF")); start it again when it has ended" >&2
 		return 1
 	fi
 	rm -f "$PIDF"

@@ -21,7 +21,8 @@
 #     a restart in the same boot appends and copies no log line twice; a
 #     SIGTERM writes what is pending, one inside a flush too; one while a
 #     log is copied doubles no line after a restart, one at the start is
-#     recorded; two files of MAX_KB at most;
+#     recorded, one ends a probe that does not take it; two files of MAX_KB
+#     at most;
 #   - stop: exit 1, said, when the trace does not end.
 #
 # usage: test-avb-trace.sh [BSP root]
@@ -307,6 +308,18 @@ await [ -e "$T/aside" ] || bad "the start never recorded"
 stop_runner
 [ "$(grep -c " stop avb-trace " "$KEEP/trace.log")" = $((stops + 1)) ] &&
 	ok "the stop is recorded: no probe starts before a SIGTERM is handled" || bad "ended by the SIGTERM with no stop recorded"
+
+echo "--- a probe that a SIGTERM does not end ---"
+# One just forked can lose it, in about 1 of 50 stops within 6 ms of the start: too rare for a row here. A suspended
+# probe does not take it either, each time. It is the oldest child, once a probe has run
+probes=$(grep -c " probe " "$KEEP/trace.log")
+probed() { [ "$(grep -c " probe " "$KEEP/trace.log")" -gt "$probes" ]; }
+start_runner
+await probed || bad "no probe ran"
+probe=$(pgrep -o -P "$RUNNER")
+kill -STOP "$probe"
+stop_runner
+kill -0 "$probe" 2>/dev/null && bad "the probe is left" || ok "the trace ends, and the probe with it"
 
 echo "--- the shell's read ---"
 # a child that BusyBox ash forks as a signal arrives can spin in it for ever; a host's sh does not show it
