@@ -26,6 +26,8 @@ Without one, the kernel reads the ID before it drives that line, so the PHY may 
 
 It reads the ID from the first `compatible` string only.
 
+A Clause 22 string after it changes nothing for the kernel. The DP83867's trees have one; the RTL8211F's binding allows the ID alone.
+
 ## The setting
 
 | Board | U-Boot variable | Default |
@@ -103,13 +105,37 @@ Their tables share `pb2-ethcap.table`, with the pins. Each cap's own table has i
 
 ## Add another PHY or board
 
-1. For a new PHY, build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
-2. Give the board's tree a table of its own. Start from a copy of the closest one, and check each row against the board.
-3. For a new PHY, add its ID to `phy_chip` in [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh). On the board, this script checks the PHY of the port in use.
+This is the one list for every PHY. For the RTL8211F's own values, see [its page](../integrator/porting-rtl8211f.md).
 
-Every table needs the PHY's ID as the first `compatible` string, `eee-broken-100tx`, `eee-broken-1000t` and no interrupt.
+### A new board or cap
 
-For an RTL8211F, these values are decided too:
+1. Write its tree in [`res/tdm8-pb2`](../../res/tdm8-pb2). If it includes another cap's tree, remove the inherited PHY node with `/delete-node/`, as rev D's does.
+2. Write its table: copy the closest one, and check each row against the board's schematic.
+3. List the tree in [`pb2.conf`](../../boards/pb2.conf): in `KERNEL_DTBS`, and for an Ethernet Cap in `ETHCAP_TREES` too.
+4. Add it to `DTS_LIST` in [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
+5. Build, and commit the compiled tree beside its source.
+6. On the board, [name the file](#the-setting), once both slots hold it.
+
+Every table needs the PHY's ID, `eee-broken-100tx`, `eee-broken-1000t` and no interrupt.
+
+### A new PHY
+
+Do the steps above, and these:
+
+1. Build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
+2. Let the driver read the chip's ID before its first write. `suspend`, `config_intr` and `get_wol` must return early too, until the ID was right.
+3. Turn the chip's own EEE and power saving off at each set-up, and read them back.
+4. Test the driver against a model, as [`test-rtl8211f.py`](../../validation/pb2-tsn/test-rtl8211f.py) does. List every write it makes to another chip: there must be none.
+5. In [`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh), add the ID to `name_of` and to `supported`. Without it, eth0 stays closed and no boot is marked good.
+6. Add its latency file with both speeds, and list it in `post-build.sh` ([the gPTP latency](phy-at-boot.md#the-gptp-latency)).
+7. Add the ID to `phy_chip` in [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh). On the board, this script checks the PHY of the port in use.
+8. Add a match and a refusal to [`test-phy-name.sh`](../../validation/pb2-tsn/test-phy-name.sh), and a wrong tree to [`test-phy-dt.py`](../../validation/pb2-tsn/test-phy-dt.py).
+
+The table check compares two files. A forbidden option written into both passes, so read the table once more against the PHY's page.
+
+### The RTL8211F's values
+
+These are decided:
 
 | In the table | Why |
 |---|---|
@@ -119,8 +145,6 @@ For an RTL8211F, these values are decided too:
 | No `realtek,sysclk-ssc-enable`, no `realtek,clkout-ssc-enable` | kept off as a precaution |
 | No `realtek,aldps-enable` | with this power saving the receive clock can stop, as the driver's comment says |
 | No `enet-phy-lane-swap` | its driver ignores the property: route the cable pairs straight |
-
-For another Ethernet Cap, add its tree to `KERNEL_DTBS` and `ETHCAP_TREES` in `pb2.conf`, and to [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
 
 ## Impact of a change
 

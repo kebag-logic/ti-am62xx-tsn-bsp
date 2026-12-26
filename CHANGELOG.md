@@ -47,14 +47,14 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
 - One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
-- The RTL8211F's driver writes nothing until it has read the right ID. It turns the chip's own EEE and ALDPS off. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
+- The RTL8211F's driver writes nothing until it reads the right ID. It turns the chip's own EEE and ALDPS off and reads them back. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
 
 ### Ethernet PHY and gPTP
 
 - At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
 - A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
-- With a device tree for the other PHY, eth0 stays closed too. If the chip answers at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
-- If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`.
+- With a device tree for the other PHY, eth0 stays closed too. If the chip answers steadily at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
+- If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`, and compare the cap with the setting.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
 

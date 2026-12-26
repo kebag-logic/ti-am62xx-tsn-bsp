@@ -63,13 +63,15 @@ fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
 
 ## The PHY node
 
-Fill in the two values marked *your board*. The other lines are the same for every board.
+Fill in each value marked *your board*: the address, the reset pin, the clock output and the port. The other lines are the same for every board.
+
+If your tree includes another board's, remove its PHY node first, as rev D's tree does with `/delete-node/ &ethcap_phy0;`.
 
 ```dts
 &cpsw3g_mdio {
 	your_phy: ethernet-phy@0 {		/* your board: the address */
-		/* The kernel takes the driver from this first string. */
-		compatible = "ethernet-phy-id001c.c916", "ethernet-phy-ieee802.3-c22";
+		/* The ID alone, as this chip's binding has it. */
+		compatible = "ethernet-phy-id001c.c916";
 		reg = <0>;			/* your board: the same address */
 
 		/*
@@ -81,7 +83,7 @@ Fill in the two values marked *your board*. The other lines are the same for eve
 		/* reset-assert-us = <20000>; */
 		/* reset-deassert-us = <100000>; */
 
-		/* Only if nothing on the board uses the PHY's clock output. */
+		/* Your board: only if nothing uses the PHY's clock output. */
 		/* realtek,clkout-disable; */
 
 		/* Never advertise EEE: docs/link-policy.md */
@@ -101,36 +103,84 @@ Both reset times are to be confirmed with the vendor's data sheet.
 
 Leave out `interrupts`, `realtek,aldps-enable`, every `realtek,*-ssc-enable`, and all `ti,` and `kebag-logic,` properties. They are for other chips, or the build check refuses them.
 
-Your board's tree needs a table of its own, with your address, reset line and pins. Start from rev D's ([add another PHY or board](../network/two-phys.md#add-another-phy-or-board)).
+Your board's tree needs a table of its own, and a place in the build. Follow [the list for a new board](../network/two-phys.md#a-new-board-or-cap), and start from rev D's table.
 
 Give the MDC pad slow drive, once, as the [Ethernet Cap's tree](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts) does. At nominal drive that board read wrong values ([why](../link-policy.md#the-mdc-pads-drive-strength)).
 
+### Check the tree against the kernel's binding
+
+The build's table check knows your choices, not the kernel's rules. The kernel's own checker does: [dtschema](https://github.com/devicetree-org/dt-schema) 2024.4 or later.
+
+With the kernel tree as `KERNEL_DIR`, for rev D's compiled tree:
+
+```sh
+dt-validate -s KERNEL_DIR/Documentation/devicetree/bindings/net -l realtek,rtl82xx:ethernet-phy \
+	res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dtb
+```
+
+Read what it prints about your `ethernet-phy` node: it exits with 0 even when it finds a mistake. Nothing about that node means it is right.
+
+An example of a mistake: with a Clause 22 string after the ID, it says that `compatible` `is too long`.
+
 ## What the driver adds
 
-Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-check-id-power-saving-off.patch) changes this chip's driver in two ways.
+Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-check-id-power-saving-off.patch) changes this chip's driver in three ways.
 
-**It checks the chip.** Until one read gives the RTL8211F's ID, it writes nothing and eth0 cannot open. Each try to open eth0 asks again ([the PHY ID check](../network/phy-id-check.md)).
+**It checks the chip.** Until one read gives the RTL8211F's ID, it writes nothing and eth0 cannot open. Each try to open eth0 asks again.
 
-**It turns power saving off.** The chip's own EEE and its ALDPS mode are cleared at each set-up and read back. A bit that stays set fails the open.
+**It turns power saving off.** The chip's own EEE and its ALDPS mode are cleared at each set-up, because EEE delays frames and ALDPS can stop the receive clock.
 
-EEE delays frames, and ALDPS can turn the chip's PLL and crystal off. Neither fits an audio port.
+**It reads the set-up back.** EEE, ALDPS, spread spectrum and the switched-off clock output must be as the tree asks. If not, eth0 does not open.
+
+This shows the registers, not the chip's behaviour. Whether EEE stays off on the wire needs a partner that offers EEE ([first boot](#first-boot)).
+
+### What it says about another chip
+
+These lines differ from [the DP83867's check](../network/phy-id-check.md), which keeps its reads from the start:
+
+| In `dmesg` | What the driver saw |
+|---|---|
+| `not read at probe` | no right ID in three reads when it started |
+| `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
+| `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
+
+The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
+
+So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-the-phy-is-refused) before you believe either line.
 
 ## First boot
 
 1. `dmesg | grep -i rtl8211f` names the driver, with no `wrong device tree` and no `not read at probe` line.
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
 3. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
-4. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, the board's RGMII skew does not fit: the chip has no delay steps to tune.
-5. An MDIO soak under load, before the board is called supported.
-6. The gPTP latency, measured at both speeds. Until then its clock has a constant offset.
+4. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
+5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
+6. An MDIO soak under load, before the board is called supported.
+7. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
+
+If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
 ## What this PHY does not have yet
 
-The DP83867 has three functions that the RTL8211F does not have in 4.1.0:
+The DP83867 has three functions that the RTL8211F does not have in 4.1.0 ([#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213)):
 
-- the guards against a bad read of the link state, so one can drop the link for a second;
-- the reset of a PHY that stops answering;
-- training at probe, so the link comes up later at boot.
+| Missing | What you may see |
+|---|---|
+| Guards against a bad read of the link state | the link drops for a second, or it comes up at a wrong speed |
+| The reset of a PHY that stops answering | the link stays down until the chip answers again |
+| Training at probe | the link comes up later at boot |
+
+**A wrong speed stays.** One bad read as the link comes up gives the processor's port that speed, until the link changes again. `ethtool eth0` may already show the right one.
+
+**What helps in both cases:** close and open eth0. That pulses the PHY's reset, if the tree names one, and sets the chip up again.
+
+```sh
+ip link set eth0 down && ip link set eth0 up
+```
+
+**A bad read during the set-up** can also refuse one opening. The next one starts from a reset chip. Without a reset line, that needs a power cycle.
+
+A read that comes shifted by a bit can leave a wrong value in a bit nobody names. The read-back cannot see it. It lasts until the next reset.
 
 ## Impact of a change
 
