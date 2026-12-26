@@ -38,6 +38,7 @@
 //                      steps exact, average errors and the gadget's queue of 0, a FIFO
 //                      that ran low
 //   loops              the streams run in the loops mode
+//   listener-fault     the listener's AF_XDP socket did not open, and nothing else is wrong
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
@@ -88,6 +89,7 @@ enum fixture_mode {
 	MODE_CRF_UNCERTAIN,
 	MODE_TRUE_ZEROS,
 	MODE_LOOPS,
+	MODE_LISTENER_FAULT,
 	MODE_GPTP_MOVED,
 	MODE_MEDIA_SHORT
 };
@@ -262,6 +264,10 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 		m->mode = MEDIA_MODE_LOOPS;
 		m->mode_why = MEDIA_WHY_NONE;
 		m->pto_short = 0;
+		m->faults = MEDIA_FAULT_NAPI;
+		break;
+	case MODE_LISTENER_FAULT:
+		m->faults = MEDIA_FAULT_LISTENER_XSK;
 		break;
 	default:
 		break;
@@ -432,6 +438,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->mode = MEDIA_MODE_THREADS;
 	m->mode_why = MEDIA_WHY_BIND;
 	m->pto_short = 1;
+	m->faults = MEDIA_FAULT_TALKER_XSK;
 	change_figures(m, mode, now);
 	m->crf_tx_pto_ns = 2500000;
 	// busy-media deliberately remains inside the update and leaves seq odd.
@@ -639,6 +646,8 @@ int main(int argc, char **argv)
 		mode = MODE_TRUE_ZEROS;
 	} else if (strcmp(argv[2], "loops") == 0) {
 		mode = MODE_LOOPS;
+	} else if (strcmp(argv[2], "listener-fault") == 0) {
+		mode = MODE_LISTENER_FAULT;
 	} else if (strcmp(argv[2], "gptp-moved") == 0) {
 		mode = MODE_GPTP_MOVED;
 	} else if (strcmp(argv[2], "media-short") == 0) {

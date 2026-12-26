@@ -41,7 +41,7 @@ A parser can rely on the `media-mode:` prefix and the `mode=`, `why=` and `pto_n
 
 ## Where to read it
 
-The same state is in the media block. `milan-dp` prints it, and the telemetry exporter is to read it from there.
+The same state is in the media block. `milan-dp` prints it, and the [telemetry exporter](../../milan-linux/telemetry/README.md) reads it from there.
 
 | Key | Values |
 |---|---|
@@ -52,6 +52,8 @@ The same state is in the media block. `milan-dp` prints it, and the telemetry ex
 | `media_fault_napi` | `1` while the talker's streams are held: class A's fallback NAPI thread is not found placed; see [Faults](#faults) |
 | `media_fault_talker_xsk` | `1` when the talker asked for AF_XDP (`-x`) and sends on its packet socket |
 | `media_fault_listener_xsk` | `1` when the listener asked for AF_XDP (`-x`) and receives on its packet socket |
+
+On the exporter's page the faults are `milan_media_fault{fault="napi"}`, `"talker_xsk"` and `"listener_xsk"`: `1` while it lasts, else `0`.
 
 The block stays after `milan-mediad` stops. Its mode is the board's only while `media_writer_pid` is the running `milan-mediad`.
 
