@@ -12,7 +12,7 @@
 
 #include "media_tm.h"
 
-// now_ns: CLOCK_MONOTONIC, for the block's age and the faults'. Times are ns.
+// m is current (media_tm_read.h media_tm_state). now_ns: CLOCK_MONOTONIC, for the ages. Times are ns.
 void media_tm_print(FILE *out, const struct media_tm *m, int64_t now_ns);
 
 #endif // MILAN_MEDIA_TM_PRINT_H

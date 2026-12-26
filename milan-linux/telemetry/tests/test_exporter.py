@@ -868,7 +868,8 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
 
     def test_dead_timing_left_out(self):
-        for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short"):
+        for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short",
+                     "timing-busy", "timing-unpublished", "timing-other-size", "timing-bad-publication"):
             blocks(mode)
             p = self.page()
             self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 0, mode)
@@ -876,6 +877,17 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1, mode)
         blocks("stale-timing")
         self.assertGreater(sample(self.page(), "milan_exporter_source_age_seconds", source="timing"), 4)
+
+    def test_impossible_timing_figures(self):
+        """A bucket and a fault dated before any clock started have no age, its source totals only; nine inputs are four."""
+        blocks("timing-bad-figures")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 1)
+        self.assertNotRegex(p, r'milan_talker_wake_late_seconds\{|milan_timing_(age|window)_\w+\{source="talker_wake"')
+        self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_wake"), 1000001)
+        self.assertNotIn('milan_fault_age_seconds{side="talker",rank="first_2"}', p)
+        self.assertEqual(sample(p, "milan_fault_sequence", side="talker", rank="first_2"), 241)
+        self.assertEqual({dict(labels)["index"] for labels in samples(p, "milan_listener_sequence_back_total")}, set("0123"))
 
     # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
 

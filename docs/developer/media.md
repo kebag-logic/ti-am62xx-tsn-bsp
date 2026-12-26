@@ -157,6 +157,7 @@ With no output left the talker is held: its slots run on with `-U`, but give no 
 | `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
 | `listener_tm.c`, `listener_tm_stats.c` | the listener's |
 | `media_tm_names.h` | the names of the sources, kinds and tests, for both readers |
+| `media_tm_read.h` | which of the block's figures are readings of now, one rule for both readers |
 | `media_tm_print.c` | the block as text, for `milan-dp -t` |
 
 **How to modify.** Add a source to `enum mtm_source`, sample it in `talker.c` or `listener.c` inside `#if MEDIA_TM`, and give it a name in `media_tm_names.h` and a family in `tm_timing.c`.

@@ -597,6 +597,131 @@ class PanelResultTest(unittest.TestCase):
                          {"talker late": 5, "talker skipped": 2, "talker send errors": 17})
 
 
+# what a caption of timing.json calls each stat, and the thresholds of what it says of a line or a colour
+STATS = {"min": "the least", "avg": "the mean", "max": "the greatest"}
+LIMITS = {"The line is 0": [("red", None), ("green", 0)],
+          "The line is a slot, 125 us": [("green", None), ("red", 0.000125)],
+          "Any rate above 0 is orange": [("green", None), ("orange", 1e-06)]}
+# the fault table's columns: the family each shows, but for the labels
+FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "sequence": "milan_fault_sequence", "slack": "milan_fault_slack_seconds",
+                 "slots skipped": "milan_fault_skipped_slots", "packets missing": "milan_fault_missing_sequence_numbers",
+                 "presentation s": "milan_fault_presentation_seconds",
+                 "presentation ns": "milan_fault_presentation_nanoseconds",
+                 "after a time step": "milan_fault_after_time_step"}
+ONE_SCRAPE = (' * on (board) group_left (scrape) count_values by (board) ("scrape", '
+              'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"})))')
+
+
+def unit_of(expr):
+    """The unit of what a query of timing.json shows, by its family's suffix."""
+    family = re.search(r"\bmilan_\w+", expr)[0]
+    if "rate(" in expr:
+        return "suffix:/s"
+    return "s" if family.endswith("_seconds") else "none"
+
+
+def graph_findings(panel):
+    """Where a graph's unit, stats, window or limit is not what its queries read and its caption says."""
+    defaults, caption = panel["fieldConfig"]["defaults"], panel["description"]
+    found = []
+    for target in panel["targets"]:
+        expr = target["expr"]
+        if unit_of(expr) != defaults["unit"]:
+            found.append(f"unit {defaults['unit']} of {expr}")
+        stats = re.search(r'stat=~"([^"]*)"', expr)
+        read = set(stats[1].split("|")) if stats else set(STATS) if "window=" in expr else None
+        said = {stat for stat, words in STATS.items() if words in caption}
+        if read is not None and read != said:
+            found.append(f"stats {sorted(read)}, the caption says {sorted(said)}")
+        windows = re.findall(r'window="(\d+)s"', expr)
+        if any(f"over the last {w} s" not in caption for w in windows):
+            found.append(f"window {windows}")
+    steps = [(s["color"], s["value"]) for s in defaults.get("thresholds", {}).get("steps", [])]
+    if panel["type"] == "timeseries" and steps != next((v for k, v in LIMITS.items() if k in caption), []):
+        found.append(f"thresholds {steps}")
+    return found
+
+
+def table_findings(table):
+    """Where a column of the fault table is not its family, or not of one scrape with the others."""
+    options = next(t["options"] for t in table["transformations"] if t["id"] == "organize")
+    names, found = options["renameByName"], []
+    shown = {}
+    for target in table["targets"]:
+        expr = target["expr"]
+        if not expr.endswith(ONE_SCRAPE):
+            found.append(f"{target['refId']} names no scrape")
+        shown[names.get(f"Value #{target['refId']}")] = re.search(r"\bmilan_fault_\w+", expr)[0]
+    shown.pop(None, None)
+    if shown != FAULT_COLUMNS:
+        found.append(f"columns {shown}")
+    if not options["excludeByName"].get("scrape"):
+        found.append("the scrape is shown")
+    labels = re.search(r"max by \(([^)]*)\) \(milan_fault_pdu_info", " ".join(t["expr"] for t in table["targets"]))
+    if labels is None or set(labels[1].split(", ")) != {"board", "side", "rank", "index", "stream", "sent", "time_sure"}:
+        found.append("a label of the packet is missing")
+    seconds = {o["matcher"]["options"] for o in table["fieldConfig"]["overrides"]
+               if {"id": "unit", "value": "s"} in o["properties"]}
+    if seconds != {"age", "slack"}:
+        found.append(f"in seconds: {seconds}")
+    return found
+
+
+def timing_findings(dashboard):
+    panels = dashboard["panels"]
+    tables = [p for p in panels if p["type"] == "table"]
+    found = [] if len(panels) == 15 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
+    for panel in panels:
+        found += table_findings(panel) if panel["type"] == "table" else graph_findings(panel)
+    return found
+
+
+class TimingTest(unittest.TestCase):
+    """timing.json: what a panel shows is what its caption says."""
+
+    TIMING = json.loads((HERE / "timing.json").read_text())
+
+    def broken(self, title, change):
+        dashboard = copy.deepcopy(self.TIMING)
+        change(next(p for p in dashboard["panels"] if p["title"] == title), dashboard["panels"])
+        return timing_findings(dashboard)
+
+    def test_the_file_as_it_is(self):
+        self.assertEqual(timing_findings(self.TIMING), [])
+
+    def test_a_wrong_figure_under_a_right_caption(self):
+        def expr(old, new, ref=0):
+            def change(panel, _):
+                self.assertIn(old, panel["targets"][ref]["expr"])
+                panel["targets"][ref]["expr"] = panel["targets"][ref]["expr"].replace(old, new)
+            return change
+
+        def steps(new):
+            return lambda panel, _: panel["fieldConfig"]["defaults"]["thresholds"].update(steps=new)
+
+        def column(ref, name):
+            return lambda panel, _: panel["transformations"][1]["options"]["renameByName"].update({f"Value #{ref}": name})
+        table = "The first and the last faults"
+        for name, title, change in (
+                ("ns for s", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(unit="ns")),
+                ("the greatest for the least", "Listener slack", expr("min|avg", "max|avg")),
+                ("the 1 s window", "Talker wake lateness", expr('window="5s"', 'window="1s"')),
+                ("a line at 1.25 ms", "Loop work",
+                 steps([{"color": "green", "value": None}, {"color": "red", "value": 0.00125}])),
+                ("the colours upside down", "Talker slack",
+                 steps([{"color": "green", "value": None}, {"color": "red", "value": 0}])),
+                ("the caption's window", "Media clock error",
+                 lambda p, _: p.update(description=p["description"].replace("5 s", "1 s"))),
+                ("the age named sequence", table, column("C", "sequence")),
+                ("the sequence named otherwise", table, column("D", "packet")),
+                ("the last sequence for the sequence", table, expr("milan_fault_sequence", "milan_fault_last_sequence", 3)),
+                ("a query of any scrape", table, expr(ONE_SCRAPE, "", 3)),
+                ("no sent", table, expr("sent, ", "", 1)),
+                ("no table", table, lambda p, panels: panels.remove(p))):
+            with self.subTest(name):
+                self.assertNotEqual(self.broken(title, change), [])
+
+
 class CurrentValueTest(unittest.TestCase):
     def test_a_current_value_comes_from_an_instant_query(self):
         # a range query reduced to its last value keeps a gone board's reading for the whole time range

@@ -68,6 +68,13 @@ end() {
 	P=
 	check "$1: SIGTERM ends it cleanly" "$([ "$rc" = 0 ]; echo $?)" "exit status $rc"
 }
+# <case> <the reason>: milan-dp -t says it, prints nothing, and ends with status 1
+refuses() {
+	rc=0
+	"$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
+	check "$1: milan-dp -t refuses" "$([ "$rc" = 1 ] && [ ! -s "$TMP/dp" ] &&
+		[ "$(cat "$TMP/dp.err")" = "milan-dp: $2" ]; echo $?)" "status $rc, $(cat "$TMP/dp.err")"
+}
 # <case> <the reason said> <environment> <milan-mediad's options...>
 none() {
 	what=$1 why=$2
@@ -78,8 +85,7 @@ none() {
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
-	check "$what: milan-dp -t says there is none" "$(! "$B/milan-dp" -t "$MED" > "$TMP/none" 2>&1 &&
-		grep -q "^milan-dp: no timing block of $MED " "$TMP/none"; echo $?)" "$(cat "$TMP/none")"
+	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"
 	end "$what"
 }
 none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
@@ -105,12 +111,17 @@ for ms in 1.5 1.5 1.5 12 12 12 12 12 12; do
 done
 sleep 1
 cp "$BLOCK" "$TMP/live"
-check "milan-dp -t prints the windows" "$("$B/milan-dp" -t "$MED" | grep -q '^talker_slack_5s=min:'; echo $?)" \
-	"$("$B/milan-dp" -t "$MED" | grep '^talker_slack')"
+rc=0
+"$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
+check "milan-dp -t prints a 5 s window of the running talker" "$([ "$rc" = 0 ] && [ ! -s "$TMP/dp.err" ] &&
+	grep -qx "timing_writer_pid=$P" "$TMP/dp" &&
+	grep -qx 'talker_slack_5s=min:-[0-9]* avg:-\{0,1\}[0-9]* max:[0-9]* samples:[0-9]\{5\} length_us:50[0-9]\{5\}' "$TMP/dp"
+	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_slack' "$TMP/dp")"
 kill "$WATCH"
 wait "$WATCH" || true
 WATCH=
 end "DIAG on"
+refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
 keys > "$TMP/keys"

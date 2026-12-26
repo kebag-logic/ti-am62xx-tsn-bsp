@@ -4,8 +4,9 @@
 // fixture_blocks.c - the four shared-memory blocks of the exporter's host
 // test, with fixed values (test_exporter.py predicts every sample from them).
 //
-// usage: fixture-blocks PREFIX MODE
+// usage: fixture-blocks PREFIX MODE [PID]
 //   PREFIX     prepended to the names: "/t1-" gives /t1-milan-media and so on
+//   PID        the timing block's writer, for a reader that looks at the real /proc
 //   fresh      the media, timing, datapath and gPTP blocks, all current
 //   stale-media    the media report 5 s old: the media source must go down
 //   busy-media     the media block left in the middle of an update (odd seq)
@@ -53,6 +54,11 @@
 //                      the loops' slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
 //   timing-loop-starts the loops have set no thresholds yet
 //   timing-no-tick     as timing-no-talker, on the packet socket: no delay after a tick, no packets counted by it
+//   timing-busy        the timing block left in the middle of an update (odd seq)
+//   timing-unpublished made, and nothing written yet
+//   timing-other-size  its size field says 16 bytes
+//   timing-bad-publication  published at -2^63 ns: no age may be computed from it
+//   timing-bad-figures      the same time for a source's newest bucket and for a fault, and nine inputs
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -65,6 +71,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -118,6 +125,11 @@ enum fixture_mode {
 	MODE_TIMING_SLOW_150,
 	MODE_TIMING_LOOP_STARTS,
 	MODE_TIMING_NO_TICK,
+	MODE_TIMING_BUSY,
+	MODE_TIMING_UNPUBLISHED,
+	MODE_TIMING_OTHER_SIZE,
+	MODE_TIMING_BAD_PUBLICATION,
+	MODE_TIMING_BAD_FIGURES,
 	MODES
 };
 
@@ -127,12 +139,13 @@ static const char *const mode_names[MODES] = {
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
 	"timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
-	"timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick",
+	"timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-busy",
+	"timing-unpublished", "timing-other-size", "timing-bad-publication", "timing-bad-figures",
 };
 
 static void usage(void)
 {
-	fprintf(stderr, "Usage: fixture-blocks PREFIX MODE\n");
+	fprintf(stderr, "Usage: fixture-blocks PREFIX MODE [PID]\n");
 }
 
 static int make_name(char *out, size_t size, const char *prefix, const char *suffix)
@@ -511,8 +524,8 @@ static void timing_quiet(struct media_tm *m, int64_t now)
 {
 	m->loops = 0;
 	m->stat[MTM_TALKER_SLACK].end_ns = now - 3000000000LL;
-	memset(m->stat[MTM_TALKER_WAKE].window, 0, sizeof m->stat[MTM_TALKER_WAKE].window);
 	for (unsigned w = 0; w < MTM_WINDOWS; ++w) {
+		m->stat[MTM_TALKER_WAKE].window[w].length_us = 0;       // whatever the rest of it says
 		m->stat[MTM_TALKER_FIFO].window[w].samples = 0;
 		m->stat[MTM_TALKER_FIFO].window[w].min = INT64_MAX;
 		m->stat[MTM_TALKER_FIFO].window[w].max = INT64_MIN;
@@ -592,7 +605,21 @@ static void timing_no_tick(struct media_tm *m)
 	memset(m->stat[MTM_LISTENER_SLACK + 1].window, 0, sizeof m->stat[0].window);
 }
 
-static int write_timing(const char *name, enum fixture_mode mode)
+// What no milan-mediad writes, and no reader may compute with
+static void timing_bad(struct media_tm *m, enum fixture_mode mode)
+{
+	if (mode == MODE_TIMING_OTHER_SIZE) {
+		m->size = 16;
+	} else if (mode == MODE_TIMING_BAD_PUBLICATION) {
+		m->published_ns = INT64_MIN;
+	} else if (mode == MODE_TIMING_BAD_FIGURES) {
+		m->stat[MTM_TALKER_WAKE].end_ns = INT64_MIN;
+		m->talker.first[1].taken_ns = INT64_MIN;
+		m->inputs = 9;
+	}
+}
+
+static int write_timing(const char *name, enum fixture_mode mode, uint32_t writer)
 {
 	const bool alone = mode == MODE_TIMING_NO_TALKER || mode == MODE_TIMING_NO_TICK;        // the listener
 	uint64_t clock;
@@ -612,8 +639,12 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
 		return -1;
 	}
+	if (mode == MODE_TIMING_UNPUBLISHED) {
+		m->writer_pid = writer;
+		return 0;
+	}
 	shmblk_begin(m);
-	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
+	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : writer;
 	m->size = (uint32_t)size;
 	m->talks = !alone;
 	m->loops = !alone;
@@ -661,7 +692,10 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	} else if (mode == MODE_TIMING_NO_TICK) {
 		timing_no_tick(m);
 	}
-	shmblk_end(m);
+	timing_bad(m, mode);
+	if (mode != MODE_TIMING_BUSY) {
+		shmblk_end(m);
+	}
 	return 0;
 }
 
@@ -812,7 +846,7 @@ static int clean(const char *media_name, const char *timing_name, const char *da
 
 int main(int argc, char **argv)
 {
-	if (argc != 3) {
+	if (argc != 3 && argc != 4) {
 		usage();
 		return 2;
 	}
@@ -828,6 +862,7 @@ int main(int argc, char **argv)
 		usage();
 		return 2;
 	}
+	uint32_t timing_writer = argc == 4 ? (uint32_t)strtoul(argv[3], NULL, 10) : 4242u;
 	char media_name[256];
 	char timing_name[256];
 	char datapath_name[256];
@@ -854,7 +889,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (mode == MODE_NO_TIMING ? unlink_name(timing_name) != 0 : write_timing(timing_name, mode) != 0) {
+	if (mode == MODE_NO_TIMING ? unlink_name(timing_name) != 0 : write_timing(timing_name, mode, timing_writer) != 0) {
 		return 1;
 	}
 	if (write_datapath(datapath_name, mode) != 0) {

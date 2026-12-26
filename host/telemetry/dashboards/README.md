@@ -85,6 +85,8 @@ The `up` of those two queries is the one exception: its window keeps a gone boar
 
 `host/telemetry/check.sh` runs both, and `test_check_dashboards.py`; it needs a C compiler. `tools/local-ci.sh` runs `check.sh`.
 
+The Timing dashboard has a test of its own there: each panel's unit, stats, window and limit against its caption, and each column of its fault table against its family.
+
 With `--prometheus URL` it also runs every query on that Prometheus, with the datasource's `lookback_delta`. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
 
 ## How to change one

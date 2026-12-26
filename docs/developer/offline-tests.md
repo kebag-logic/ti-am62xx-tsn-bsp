@@ -153,7 +153,7 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 | [Board script self-test: the expect helper](../../validation/pb2-tsn/selftest.sh#L36) |
 | [Board script self-test: the resume burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
-| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1067) |
+| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1308) |
 | [Image build: the admission test runs here](../../build-tdm8-uac2-pb2.sh#L175) |
 | [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/tests/linux/Makefile#L33) |
 | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |

@@ -35,7 +35,7 @@ Log in on `ttyS2`: the first serial port of the micro-USB port J15, 115200 8N1.
 | 11 | PAUSE and EEE off | `/usr/sbin/avb-link.sh check` | exit 0; exit 3, `PENDING`, means no PHY attached yet | [Link policy](../link-policy.md) |
 | 12 | usb0 cap | `cat /sys/kernel/config/usb_gadget/g/functions/*.usb0/bulk_mbps` | `50` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L586) |
 | 13 | Diagnostics off | `avb-diag enabled; echo $?` | `1` | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag) |
-| 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L55) |
+| 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L65) |
 | 15 | Bridge daemons | `/etc/init.d/S95avb status` | interrupts, shaper, gPTP and stack sections, no errors | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L247) |
 | 15a | Identify on LD11 | a Milan controller sets the entity's IDENTIFY control | LD11 blinks until it is cleared or times out, then gets its trigger back. The SK has no identify key: SW5 is the power button, never pressed in this check | [Identify](../../milan-linux/IDENTIFY.md#the-identify-key-per-board-and-the-sk-am62b-p1s-ld11) |
 

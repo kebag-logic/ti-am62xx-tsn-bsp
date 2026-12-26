@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "media_tm_read.h"
 #include "shmblk.h"
 #include "tm_read.h"
 #include "tm_time.h"
@@ -136,12 +137,11 @@ static void judge_timing(struct tm_snap *s, bool read)
 		s->off[TM_SRC_TIMING] = tm_shm_name(name, sizeof name, "milan-media" MEDIA_TM_SUFFIX) && !shm_exists(name);
 		return;
 	}
-	if (!tm_pid_is(m->writer_pid, "milan-mediad") || m->size < sizeof *m || m->published_ns <= 0 ||
-	    m->published_ns > s->now_ns) {
-		return;
+	enum media_tm_state state = media_tm_state(m, tm_pid_is(m->writer_pid, "milan-mediad"), s->now_ns);
+	s->up[TM_SRC_TIMING] = state == MEDIA_TM_CURRENT;
+	if (state == MEDIA_TM_CURRENT || state == MEDIA_TM_STALE) {
+		s->age_ns[TM_SRC_TIMING] = s->now_ns - m->published_ns;
 	}
-	s->age_ns[TM_SRC_TIMING] = s->now_ns - m->published_ns;
-	s->up[TM_SRC_TIMING] = s->age_ns[TM_SRC_TIMING] <= TM_MEDIA_STALE_NS;
 }
 
 // The datapath block changes only when the control plane does, so it has no

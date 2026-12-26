@@ -58,7 +58,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Talker slack",
-      "description": "Time left when a slot's packets were handed over, over the last 5 s: the least and the mean. The line is 0: under it, a slot was late.",
+      "description": "Time left when a slot's packets were handed over, over the last 5 s: the least and the mean. The line is 0, the slot's time. A send counts as late only past the talker's limit, 50 us after it by default.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -118,7 +118,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Listener slack",
-      "description": "Presentation time less the time the packet was read, over the last 5 s: the least and the mean of each input. guard: the least with which its samples still play. The line is 0; a packet under the guard is late too.",
+      "description": "Presentation time less the time the packet was read, over the last 5 s: the least and the mean of each input. The line is 0: that time was past. Under the guard, a packet is late if the playout could not take all its samples.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -187,7 +187,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Talker wake lateness",
-      "description": "How late the thread woke for a slot, over the last 5 s. lead: a wake up to that late still sends in time. No limit: the lead is drawn as a series of its own.",
+      "description": "How late the thread woke for a slot, over the last 5 s: the greatest and the mean. lead: all the time a slot has, for its wake and its work. No limit: the lead is drawn as a series of its own.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -238,7 +238,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Listener delay after its tick",
-      "description": "From the slot's tick to the listener's first look at the packets received, over the last 5 s; with the loops only. A packet waits this long at most for the listener. No limit: compare it with the listener's slack.",
+      "description": "From the slot's tick to just after the listener's first receive reading, over the last 5 s: the greatest and the mean. A packet can wait for the tick before that. None on the packet socket. No limit: compare it with the listener's slack.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -280,7 +280,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Loop work",
-      "description": "A loop's own work in one pass, over the last 5 s; with the loops only. The line is a slot, 125 us: work over it takes time from the next slot.",
+      "description": "A loop's work in one pass, over the last 5 s: the greatest and the mean; with the loops only. The line is a slot, 125 us: work over it takes time from the next slot. After a late wake the talker's holds its spacing too.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -341,7 +341,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Loop passes over a threshold, per second",
-      "description": "Passes whose lateness and work together were over 50, 90 or 125 us, as the loops are set. No limit: a trend; what it cost shows as slack.",
+      "description": "Passes whose lateness and work together were over the threshold in the legend. No limit: a trend; what it cost shows as slack.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -384,7 +384,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Talker FIFO, 5 s window",
-      "description": "The host's frames waiting while it plays, over the last 5 s. Streams shows the target and one report interval. No limit: its target is on Streams.",
+      "description": "The host's frames waiting while it plays, over the last 5 s: the least, the mean and the greatest. No limit: its target is on Streams.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -427,7 +427,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Media clock error",
-      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s. None on the internal clock. No limit: a trend.",
+      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s: the least, the mean and the greatest. None on the internal clock. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -530,7 +530,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Missing and out of order, per second",
-      "description": "missing: sequence numbers that never came. back: a repeated or older packet, or a gap of 127 or more. Any rate above 0 is orange.",
+      "description": "missing: sequence numbers skipped, also those of a packet that comes later. back: a repeated or older number, or 127 or more skipped. Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -600,7 +600,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Faults per second, by kind",
-      "description": "Talker slots sent late, skipped or refused; listener packets missing, back, late or early, and inputs stopped. A stopped input is no fault when its talker was switched off. Any rate above 0 is orange.",
+      "description": "Talker slots sent late, skipped or refused; listener packets after a gap, back, late or early, and inputs stopped. A gap counts once, however long. A stopped input is no fault when its talker was switched off. Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -670,7 +670,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Packets a pass reads",
-      "description": "Of the loop's passes, how many a second read 0, 1, 2, or 3 and more of an input's packets. A steady stream has one in each pass. 0 beside 2: they come unevenly. No limit: some of both is normal.",
+      "description": "Of the passes on a tick, how many a second read 0, 1, 2, or 3 and more of an input's packets. A steady stream has one in each. None on the packet socket. No limit: some of both 0 and 2 is normal.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -713,7 +713,7 @@
       "id": 13,
       "type": "table",
       "title": "The first and the last faults",
-      "description": "Up to four of each since the daemon started, for each side; a fault of two kinds has two rows. Two boards' rows show the same packet only if stream, sequence, both presentation times match, and time_sure is 1. After a time step (1), the slack is left out or holds a part of the step.",
+      "description": "The first four and the last four of each side since the daemon started; a fault of two kinds has two rows. A scrape in the middle of a refresh splits a row, until the next refresh. Two boards' rows show the same packet only if stream, sequence and both presentation times match in no other row, sent is 1, and time_sure is 1 on both. After a time step (1), the slack is left out or holds a part of the step.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -781,7 +781,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank, kind) (milan_fault_kind{board=~\"$board\"})",
+          "expr": "max by (board, side, rank, kind) (milan_fault_kind{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -792,7 +792,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank, index, stream, time_sure) (milan_fault_pdu_info{board=~\"$board\"})",
+          "expr": "max by (board, side, rank, index, stream, sent, time_sure) (milan_fault_pdu_info{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -803,7 +803,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_age_seconds{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_age_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -814,7 +814,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_sequence{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_sequence{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -825,7 +825,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_slack_seconds{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_slack_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -836,7 +836,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_skipped_slots{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_skipped_slots{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -847,7 +847,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_missing_sequence_numbers{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_missing_sequence_numbers{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -858,7 +858,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_presentation_seconds{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_presentation_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -869,7 +869,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_presentation_nanoseconds{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_presentation_nanoseconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -880,7 +880,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_after_time_step{board=~\"$board\"})",
+          "expr": "max by (board, side, rank) (milan_fault_after_time_step{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -897,7 +897,8 @@
             "excludeByName": {
               "Time": true,
               "Value #A": true,
-              "Value #B": true
+              "Value #B": true,
+              "scrape": true
             },
             "renameByName": {
               "Value #C": "age",
@@ -923,8 +924,9 @@
               "Value #G": 10,
               "Value #H": 11,
               "Value #I": 12,
-              "time_sure": 13,
-              "Value #J": 14
+              "sent": 13,
+              "time_sure": 14,
+              "Value #J": 15
             }
           }
         }
@@ -934,7 +936,7 @@
       "id": 14,
       "type": "stat",
       "title": "Fault records left out in the last hour",
-      "description": "left_out: between the first four and the last four. not_delivered: more than four came in one report interval. The counts by kind hold them all.",
+      "description": "An estimate from the scrapes. left_out: between the first four and the last four. not_delivered: too many at once, or a full ring. The counts by kind hold them all.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -995,7 +997,7 @@
       "id": 15,
       "type": "stat",
       "title": "Buckets and samples left out in the last hour",
-      "description": "Buckets missed: the main thread was over a second late, so the windows had a hole. Samples left out: they lay across a clock step.",
+      "description": "An estimate from the scrapes. Buckets missed: a thread's ring was full, so the windows had a hole. Samples left out: they lay across a clock step, or between two changes in one pass.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

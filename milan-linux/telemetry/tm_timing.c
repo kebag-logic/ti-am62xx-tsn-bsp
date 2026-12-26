@@ -18,9 +18,8 @@
 #include <string.h>
 
 #include "media_tm_names.h"
+#include "media_tm_read.h"
 #include "tm_token.h"
-
-#define SOURCE_STALE_NS 2000000000LL    // a source's newest bucket, 50 or 100 ms long, is older: it stands still
 
 static const struct {
 	const char *family;
@@ -42,38 +41,6 @@ static const struct {
 
 // ---- the windows ------------------------------------------------------------------------------
 
-// Whether the listener reads its ring on a tick. On the packet socket it has
-// none: no delay after it, and no count of a tick's packets.
-static bool ticks(const struct media_tm *m)
-{
-	return m->inputs != 0u && m->stat[MTM_LISTENER_DELAY].samples != 0u;
-}
-
-// A source that this run has: its thread runs, a loop's work only with the
-// loops, a slack for each of its inputs, a delay only with a tick
-static bool measured(const struct media_tm *m, unsigned k)
-{
-	if (m->stat[k].generation == 0u || ((k == MTM_TALKER_WORK || k == MTM_LISTENER_WORK) && m->loops == 0u)) {
-		return false;
-	}
-	if (k < MTM_LISTENER_SLACK) {
-		return m->talks != 0u;
-	}
-	if (k < MTM_LISTENER_SLACK + MTM_INPUTS) {
-		return k - MTM_LISTENER_SLACK < m->inputs;
-	}
-	if (k == MTM_LISTENER_DELAY) {
-		return ticks(m);
-	}
-	return k == MTM_CLOCK_ERROR || m->inputs != 0u;
-}
-
-static bool moving(const struct tm_snap *s, unsigned k)
-{
-	int64_t end = s->timing.stat[k].end_ns;
-	return measured(&s->timing, k) && end <= s->now_ns && s->now_ns - end <= SOURCE_STALE_NS;
-}
-
 // A window's least, greatest and mean. The mean of whole frames has three
 // decimals of its own.
 static void window_figures(struct tm_body *b, unsigned k, unsigned at, const struct mtm_window *w)
@@ -89,9 +56,9 @@ static void window_figures(struct tm_body *b, unsigned k, unsigned at, const str
 
 static void source_windows(struct tm_body *b, const struct tm_snap *s, unsigned k)
 {
-	for (unsigned at = 0; moving(s, k) && at < MTM_WINDOWS; ++at) {
-		const struct mtm_window *w = &s->timing.stat[k].window[at];
-		if (w->length_us != 0u && w->samples != 0u) {
+	for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
+		const struct mtm_window *w = media_tm_window(&s->timing, k, at, s->now_ns);
+		if (w != NULL && w->samples != 0u) {
 			window_figures(b, k, at, w);
 		}
 	}
@@ -128,25 +95,27 @@ static void window_grounds(struct tm_body *b, const struct tm_snap *s)
 {
 	tm_family(b, "milan_timing_window_seconds", "gauge");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
-		for (unsigned at = 0; moving(s, k) && at < MTM_WINDOWS; ++at) {
-			if (s->timing.stat[k].window[at].length_us != 0u) {
-				tm_fixed(b, s->timing.stat[k].window[at].length_us, 6, "source=\"%s\",window=\"%s\"",
+		for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
+			const struct mtm_window *w = media_tm_window(&s->timing, k, at, s->now_ns);
+			if (w != NULL) {
+				tm_fixed(b, w->length_us, 6, "source=\"%s\",window=\"%s\"",
 					 mtm_source_names[k], mtm_window_names[at]);
 			}
 		}
 	}
 	tm_family(b, "milan_timing_window_samples", "gauge");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
-		for (unsigned at = 0; moving(s, k) && at < MTM_WINDOWS; ++at) {
-			if (s->timing.stat[k].window[at].length_us != 0u) {
-				tm_u64(b, s->timing.stat[k].window[at].samples, "source=\"%s\",window=\"%s\"",
+		for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
+			const struct mtm_window *w = media_tm_window(&s->timing, k, at, s->now_ns);
+			if (w != NULL) {
+				tm_u64(b, w->samples, "source=\"%s\",window=\"%s\"",
 				       mtm_source_names[k], mtm_window_names[at]);
 			}
 		}
 	}
 	tm_family(b, "milan_timing_age_seconds", "gauge");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
-		if (measured(&s->timing, k) && s->timing.stat[k].end_ns != 0 && s->timing.stat[k].end_ns <= s->now_ns) {
+		if (media_tm_measured(&s->timing, k) && media_tm_past(s->timing.stat[k].end_ns, s->now_ns)) {
 			tm_fixed(b, s->now_ns - s->timing.stat[k].end_ns, 9, "source=\"%s\"", mtm_source_names[k]);
 		}
 	}
@@ -157,7 +126,7 @@ static void source_counter(struct tm_body *b, const struct media_tm *m, const ch
 {
 	tm_family(b, name, "counter");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
-		if (measured(m, k)) {
+		if (media_tm_measured(m, k)) {
 			tm_u64(b, value(&m->stat[k]), "source=\"%s\"", mtm_source_names[k]);
 		}
 	}
@@ -169,36 +138,18 @@ static uint64_t stat_missed(const struct mtm_stat *s) { return s->missed; }
 
 // ---- the loops and the settings ---------------------------------------------------------------
 
-// Whether this run has the loop, and it counts already
-static bool runs(const struct media_tm *m, unsigned loop)
-{
-	bool there = loop == MTM_LOOP_TALKER ? m->talks != 0u : m->inputs != 0u;
-	return m->loops != 0u && there && m->loop[loop].over_ns[0] != 0;
-}
-
-// Threshold k can equal one before it: the slow pass's is a setting (AVB_LOOP_SLOW_US), the others are fixed
-static bool threshold_repeats(const struct mtm_loop *l, unsigned k)
-{
-	for (unsigned before = 0; before < k; ++before) {
-		if (l->over_ns[before] == l->over_ns[k]) {
-			return true;
-		}
-	}
-	return false;
-}
-
 static void loop_passes(struct tm_body *b, const struct media_tm *m)
 {
 	tm_family(b, "milan_loop_passes_total", "counter");
 	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
-		if (runs(m, l)) {
+		if (media_tm_loop_runs(m, l)) {
 			tm_u64(b, m->loop[l].passes, "loop=\"%s\"", mtm_loop_names[l]);
 		}
 	}
 	tm_family(b, "milan_loop_passes_over_total", "counter");
 	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
-		for (unsigned k = 0; runs(m, l) && k < MTM_OVER; ++k) {
-			if (!threshold_repeats(&m->loop[l], k)) {
+		for (unsigned k = 0; media_tm_loop_runs(m, l) && k < MTM_OVER; ++k) {
+			if (!media_tm_threshold_repeats(&m->loop[l], k)) {
 				tm_u64(b, m->loop[l].passes_over[k], "loop=\"%s\",threshold_us=\"%lld\"", mtm_loop_names[l],
 				       (long long)m->loop[l].over_ns[k] / 1000);
 			}
@@ -246,8 +197,7 @@ static void input_counts(struct tm_body *b, const struct media_tm *m)
 		if (k == 0u || strcmp(counts[k].family, counts[k - 1u].family) != 0) {
 			tm_family(b, counts[k].family, "counter");
 		}
-		bool counted = k < MTM_N_PASS || ticks(m);
-		for (unsigned i = 0; counted && i < m->inputs && i < MTM_INPUTS; ++i) {
+		for (unsigned i = 0; media_tm_counted(m, k) && i < m->inputs && i < MTM_INPUTS; ++i) {
 			tm_u64(b, m->input[i][k], "index=\"%u\"%s", i, counts[k].label);
 		}
 	}
@@ -359,7 +309,7 @@ static void fault_ages(struct tm_body *b, const struct tm_snap *s)
 	for (unsigned r = 0; r < RECORDS; ++r) {
 		char who[48];
 		const struct mtm_fault *f = record(&s->timing, r, who);
-		if (f != NULL && f->taken_ns <= s->now_ns) {
+		if (f != NULL && media_tm_past(f->taken_ns, s->now_ns)) {
 			tm_fixed(b, s->now_ns - f->taken_ns, 9, "%s", who);
 		}
 	}

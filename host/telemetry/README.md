@@ -101,7 +101,7 @@ Both are on trial: the kit builds for them and its parsers are tested, but nobod
 The launcher refuses to start on them and says why. `-trial` starts it all the same: [the trial sheet](TRIAL.md) takes a user through it in 10 minutes.
 
 ```text
- per system: usbAdapters  dialAdapter  listeners  tieToParent  lockData  diskUsedPercent
+ per system: usbAdapters  dialAdapter  listeners  tieToParent  lockData  diskSpace
                   |            |           |           |          |            |
  common:     boards.go     relay.go      run.go     stack.go    main.go      run.go
 ```

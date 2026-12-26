@@ -11,9 +11,13 @@
 //        milan-dp -t [media block]
 
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
@@ -21,6 +25,7 @@
 #include "media_mode.h"
 #include "media_tm.h"
 #include "media_tm_print.h"
+#include "media_tm_read.h"
 #include "shmblk.h"
 #include "usb_missed.h"
 
@@ -87,18 +92,73 @@ static int print_gptp(const char *name)
 	return 0;
 }
 
-// The timing block beside the media block `media`. There is none unless the media threads measure themselves.
+// Whether process `pid` runs, under the name `comm`
+static bool pid_is(uint32_t pid, const char *comm)
+{
+	char path[32], name[32] = "";
+	snprintf(path, sizeof path, "/proc/%u/comm", pid);
+	FILE *f = fopen(path, "r");
+	if (f == NULL) {
+		return false;
+	}
+	bool ok = fgets(name, sizeof name, f) != NULL;
+	fclose(f);
+	name[strcspn(name, "\n")] = '\0';
+	return ok && strcmp(name, comm) == 0;
+}
+
+static bool shm_exists(const char *name)
+{
+	int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0) {
+		return false;
+	}
+	close(fd);
+	return true;
+}
+
+// A copy of the timing block. One that is being written is tried again: that takes milan-mediad a few us.
+static bool read_timing(const char *name, struct media_tm *m)
+{
+	for (unsigned tries = 0; tries < 20u && shm_exists(name); ++tries) {
+		if (shmblk_read(name, m, sizeof *m, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) {
+			return true;
+		}
+		nanosleep(&(struct timespec){0, 1000000}, NULL);
+	}
+	return false;
+}
+
+static const char *const timing_faults[] = {
+	[MEDIA_TM_OTHER_SIZE] = "is of another milan-mediad's layout",
+	[MEDIA_TM_WRITER_GONE] = "was left by a milan-mediad that has ended",
+	[MEDIA_TM_UNPUBLISHED] = "has nothing in it yet",
+	[MEDIA_TM_AHEAD] = "is dated ahead of this board's clock",
+	[MEDIA_TM_STALE] = "is old: milan-mediad runs, and has not written it for over 2 s",
+};
+
+// The timing block beside the media block `media`, when what it holds is of now
 static int print_timing(const char *media)
 {
 	char name[96];
 	struct media_tm m;
 	int n = snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media);
-	if (n < 0 || (size_t)n >= sizeof name || !shmblk_read(name, &m, sizeof m, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) {
-		fprintf(stderr, "milan-dp: no timing block of %s (milan-mediad writes it with the diagnostics on, unless "
-				"AVB_MEDIA_TELEMETRY=0)\n", media);
+	if (n < 0 || (size_t)n >= sizeof name || !shm_exists(name)) {
+		fprintf(stderr, "milan-dp: no timing block of %s: milan-mediad writes one only with its media telemetry on\n", media);
 		return 1;
 	}
-	media_tm_print(stdout, &m, milan_mono_ns());
+	if (!read_timing(name, &m)) {
+		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or always being "
+				"written\n", media);
+		return 1;
+	}
+	int64_t now_ns = milan_mono_ns();       // after the copy, or a block written just now would be ahead of it
+	enum media_tm_state state = media_tm_state(&m, pid_is(m.writer_pid, "milan-mediad"), now_ns);
+	if (state != MEDIA_TM_CURRENT) {
+		fprintf(stderr, "milan-dp: the timing block of %s %s\n", media, timing_faults[state]);
+		return 1;
+	}
+	media_tm_print(stdout, &m, now_ns);
 	return 0;
 }
 
