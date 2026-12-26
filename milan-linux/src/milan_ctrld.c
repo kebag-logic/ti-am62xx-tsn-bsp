@@ -169,21 +169,23 @@ static bool tk_owed[ACMP_MAX_SINKS];
 // unregistered (5.5.3.5.48): the sink probes it once it is there, and takes the
 // answer's stream.
 //
-// `left` is that event, noted at the ADPDU that is it (on_adp), since one loop
-// pass takes several and the next can hide it, or at the look that finds the
-// talker's valid_time run out (watch_talkers). It belongs to one settled
-// binding: env_srp clears it whenever the sink settles or leaves SETTLED.
+// `left` is that event, noted at the ADPDU that is it or that came after the
+// talker's valid_time (on_adp), since one loop pass takes several and the next
+// can hide it. With no such ADPDU, the look finds the valid_time run out
+// (watch_talkers). It belongs to one settled binding: env_srp clears it whenever
+// the sink settles or leaves SETTLED, and a binding to another talker output
+// starts the whole watch new (watch_binding).
 //
 // Until the answer the media plane keeps the stream it receives. An answer with
 // the same stream then changes nothing there, and the audio has no gap of ours.
 // The kept stream ends with its binding, before the UNBIND_RX or the BIND_RX to
 // another talker output is answered (env_persist).
 static struct talker_watch {
+	uint64_t entity_id;             // the talker output the rest is about
+	uint16_t unique_id;
 	bool discovered;                // ADP showed the talker there
 	bool left;                      // departed or started again, to be probed again
 	bool stream_kept;               // probing again, the stream before still received
-	uint64_t kept_entity_id;        // the talker output that stream is from
-	uint16_t kept_unique_id;
 } talker_watch[ACMP_MAX_SINKS];
 
 static struct ctrl_loop_rx adp_next;    // the ADP channel's handler behind on_adp
@@ -359,8 +361,10 @@ static bool settled(const struct acmp_sink *s)
 }
 
 // Whether this ADPDU shows a settled sink's talker departed (Milan v1.2
-// 5.6.4.5.3) or started again, its available_index not above the last one
-// (5.6.4.5.2). Read before the core takes the frame and that index with it.
+// 5.6.4.5.3), started again, its available_index not above the last one
+// (5.6.4.5.2), or heard only after its valid_time had run out (5.6.4.5.4): the
+// core takes the pass's frames first, so that one's renewal hides the expiry.
+// Read before the core takes the frame, and the index and the deadline with it.
 static bool shows_talker_left(const struct mbx_frame *f, const struct acmp_sink *s)
 {
 	if (!settled(s) || !s->discovered || f->interface != s->interface ||
@@ -369,9 +373,10 @@ static bool shows_talker_left(const struct mbx_frame *f, const struct acmp_sink 
 		return false;
 	}
 	unsigned message = f->bytes[ADP_FRAME_MESSAGE] & 0x0Fu;
+	bool restarted = wire_be32(f->bytes + ADP_FRAME_AVAILABLE_INDEX) <= s->disc_available_index;
+	bool expired = s->adp_armed && (int32_t)(f->arrival_ms - s->adp_deadline) >= 0;
 	return message == ADP_MSG_ENTITY_DEPARTING ||
-	       (message == ADP_MSG_ENTITY_AVAILABLE &&
-		wire_be32(f->bytes + ADP_FRAME_AVAILABLE_INDEX) <= s->disc_available_index);
+	       (message == ADP_MSG_ENTITY_AVAILABLE && (restarted || expired));
 }
 
 // Each ADPDU on its way to ACMP's discovery, which takes it as without this
@@ -388,9 +393,7 @@ static void on_adp(void *ctx, const struct mbx_frame *f)
 	const uint32_t ignored = a->adp_ignored;
 	adp_next.fn(adp_next.ctx, f);
 	for (unsigned k = 0; k < acmp_cfg.n_sinks && k < ACMP_MAX_SINKS; ++k) {
-		struct talker_watch *w = &talker_watch[k];
-		w->left = w->left || (left[k] && a->adp_ignored == ignored);
-		w->discovered = w->discovered || a->sinks[k].discovered;
+		talker_watch[k].left |= left[k] && a->adp_ignored == ignored;
 	}
 }
 
@@ -405,29 +408,33 @@ static unsigned watch_talkers(void)
 		const struct acmp_sink *s = &app.acmp.acmp.sinks[k];
 		struct talker_watch *w = &talker_watch[k];
 		bool lost = w->discovered && !s->discovered;
+		w->entity_id = s->binding.talker_entity_id;
+		w->unique_id = s->binding.talker_unique_id;
 		w->discovered = s->discovered;
 		if (!settled(s) || !(w->left || lost)) {
 			continue;
 		}
 		say(LOG_INFO, "sink %u: its talker departed or started again, to be probed again", k);
 		w->stream_kept = true;
-		w->kept_entity_id = s->binding.talker_entity_id;
-		w->kept_unique_id = s->binding.talker_unique_id;
 		acmp_tk_unregistered(&app.acmp.acmp, k);
 		told++;
 	}
 	return told;
 }
 
-// The sink's binding changed: the stream kept for another talker output ends.
-// A sink no longer bound has talker entity ID 0.
-static void end_kept_stream(unsigned sink)
+// The sink's binding changed. For another talker output (entity ID 0: none) the
+// watch starts new, and the stream kept for the one before ends. New flags for
+// the same output leave both.
+static void watch_binding(unsigned sink)
 {
 	struct talker_watch *w = &talker_watch[sink];
 	const struct acmp_binding *b = &app.acmp.acmp.sinks[sink].binding;
-	bool same = b->talker_entity_id == w->kept_entity_id && b->talker_unique_id == w->kept_unique_id;
-	if (w->stream_kept && !same) {
-		w->stream_kept = false;
+	if (b->talker_entity_id == w->entity_id && b->talker_unique_id == w->unique_id) {
+		return;
+	}
+	bool kept = w->stream_kept;
+	*w = (struct talker_watch){.entity_id = b->talker_entity_id, .unique_id = b->talker_unique_id};
+	if (kept) {
 		publish_stream(sink, NULL);
 	}
 }
@@ -457,7 +464,7 @@ static int64_t mono_us(void)
 static void env_persist(void *ctx, unsigned sink)
 {
 	(void)ctx;
-	end_kept_stream(sink);
+	watch_binding(sink);
 	uint8_t record[ACMP_BINDING_BYTES];
 	if (acmp_binding_latch(&app.acmp.acmp, sink, record)) {
 		binding_log_post(&blog, sink, record);

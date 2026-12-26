@@ -21,7 +21,8 @@ Without SRP (milan-ctrld -n), milan-mediad receiving outputs 0 and 1:
   silent          past its valid_time, then back on the same addresses: probed again, nothing moves; and once more
                   when it sends the same available_index twice, a restart right after its first ENTITY_AVAILABLE
   hidden          a restart or departure with the next ENTITY_AVAILABLE right behind it, both waiting when milan-ctrld
-                  looks: probed once, and the new address followed
+                  looks: probed once, and the new address followed. So for a valid_time that ran out just before the
+                  next ENTITY_AVAILABLE (to the millisecond: test_talker_watch.c)
   and bound       a restart and a BIND_RX of one input in one go: the restart is not news for the new binding
   refused         a restart in an ADPDU ACMP refuses, on another interface of the talker, or lost before ACMP: no
                   probe, and the next good one does it. A restart naming another grandmaster is a departure (5.6.4.5.2):
@@ -297,6 +298,9 @@ def check_silent(g, dut: Listener, talker: ReturningTalker) -> None:
 def check_hidden(g, dut: Listener, talker: ReturningTalker) -> None:
     """Two ADPDUs in one look of milan-ctrld's: the second shows a talker that is there and counting up."""
     available, departing = peer.ADP_AVAILABLE, peer.ADP_DEPARTING
+    # the last index heard is 0: after the first pair, no index tells of the restart
+    talker.adp(available, 0)
+    time.sleep(QUIET_S)
     for n, (what, first, second) in enumerate((("a restart, then its next index", (available, 0), (available, 1)),
                                                ("a departure, then a higher index", (departing, 0), (available, 9)),
                                                ("a higher index, then a restart", (available, 10), (available, 0)))):
@@ -307,6 +311,19 @@ def check_hidden(g, dut: Listener, talker: ReturningTalker) -> None:
         time.sleep(max(0.0, t + QUIET_S - time.monotonic()))
         g.check(f"{what}, in one go: each input probes once, all on the new addresses within {PROBE_S} s",
                 ok and talker.probed(t) == list(INPUTS), f"after {took:.2f} s, probed {talker.probed(t)}")
+
+
+def check_hidden_expiry(g, dut: Listener, talker: ReturningTalker) -> None:
+    """The talker's valid_time runs out and its next ENTITY_AVAILABLE comes, in one look: that renewal hides it."""
+    talker.adp(peer.ADP_AVAILABLE, 1, VALID_SHORT)
+    time.sleep(2 * VALID_SHORT - 0.4)
+    talker.move(INPUTS, 6)
+    t = time.monotonic()
+    dut.in_one_go(lambda: (time.sleep(0.8), talker.adp(peer.ADP_AVAILABLE, 2)))
+    ok, took = dut.wait_sinks(received(talker.dmac), 0.8 + PROBE_S)
+    time.sleep(QUIET_S)
+    g.check("silent past its valid_time, then the next index, in one go: each input probes once, all on the new "
+            "addresses", ok and talker.probed(t) == list(INPUTS), f"after {took:.2f} s, probed {talker.probed(t)}")
 
 
 def check_restart_and_bind(g, dut: Listener, talker: ReturningTalker, wire, eid: int) -> None:
@@ -422,6 +439,7 @@ def without_srp(g, a, gptp_name: str, wire, dut_mac: bytes, eid: int, talker: Re
         check_departed(g, dut, talker)
         check_silent(g, dut, talker)
         check_hidden(g, dut, talker)
+        check_hidden_expiry(g, dut, talker)
         check_restart_and_bind(g, dut, talker, wire, eid)
         check_refused(g, dut, talker)
         check_bound_anew(g, dut, talker, c, wire, eid)

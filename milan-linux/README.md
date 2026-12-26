@@ -785,6 +785,8 @@ A binding made anew, or to another output, must end the old stream at once.
 
 With SRP, a restart in ADP alone must probe nothing.
 
+`tests/test_talker_watch.c` runs the same code on a clock of its own: an ENTITY_AVAILABLE 1 ms before the end of `valid_time`, at it, and 1 ms after.
+
 `tests/run-netns-shaper.sh` (with `tests/shaper.py`) checks `milan-ctrld -Q`.
 
 veth0 gets two TX queues, a software mqprio and a `cbs` qdisc on class A's queue, `100:2` (the board's is `100:4`: `avb-shaper.sh`).

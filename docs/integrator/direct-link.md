@@ -62,7 +62,7 @@ While the talker is away, `milan-dp` still prints `listening:1` for the input. T
 |---|---|
 | what counts as a departure or restart | `shows_talker_left()` in [milan_ctrld.c](../../milan-linux/src/milan_ctrld.c), asked by `on_adp()` for each ADP frame |
 | when the input probes | `watch_talkers()` there |
-| how long the old stream stays | `env_srp()` and `end_kept_stream()` there |
+| how long the old stream stays | `env_srp()` and `watch_binding()` there |
 
 Then run `milan-linux/tests/run-netns-talker-return.sh build`. It restarts a talker with five outputs, without SRP and with it.
 
@@ -70,7 +70,7 @@ Then run `milan-linux/tests/run-netns-talker-return.sh build`. It restarts a tal
 
 - With SRP nothing of this runs.
 - An input of a talker that never comes back keeps receiving its old address, as before. UNBIND_RX, or BIND_RX to a different output, ends that at once.
-- A talker that never raises its `available_index` is probed at each of its ENTITY_AVAILABLEs, and a controller sees the inputs go to probing each time. The audio plays on.
+- A talker that never raises its `available_index` can be probed again and again, and a controller sees the inputs go to probing each time. The audio plays on.
 
 ## References
 
