@@ -296,6 +296,7 @@ struct tm_case {
 	struct scenario s;
 	bool crf_only;                  // the AAF outputs have no destination
 	bool loop_later;                // the loop does not own its core yet
+	bool ends;                      // with no output left the run ends (no -U), as milan-mediad starts it again
 	void (*at)(unsigned tick);      // what changes at a tick, after its roll
 	// how many of the n PDUs of a slot, the first one's sequence number seq, the interface takes; NULL: all
 	unsigned (*accept)(unsigned n, uint8_t seq);
@@ -639,7 +640,7 @@ static void run_sim(const struct scenario *s, unsigned phase, const struct tm_ca
 	sim.tk = &tk;
 #if MEDIA_TM
 	tk.cfg.late_ns = c != NULL ? 50000 : MS;        // no slot of a scenario is that late: a step makes no fault
-	tk.cfg.run_always = c != NULL;
+	tk.cfg.run_always = c != NULL && !c->ends;
 	tm_start();
 #else
 	(void)c;
@@ -654,9 +655,18 @@ static void run_sim(const struct scenario *s, unsigned phase, const struct tm_ca
 	}
 #endif
 	tk.cfg.loop = &busy;
-	run(&tk, -1, (struct xsk *)rep, rep);   // any socket: sim_xsk_send() takes the PDUs
+	struct xsk *xs = (struct xsk *)rep;     // any socket: sim_xsk_send() takes the PDUs
 #else
-	run(&tk, -1, NULL, rep);
+	struct xsk *xs = NULL;
+#endif
+	run(&tk, -1, xs, rep);
+#if MEDIA_TM
+	while (!atomic_load(&tk.stop)) {        // talker_main: a new run once there is an output again
+		while (atomic_load(&tk.held)) {
+			advance(sim.mono + MS);
+		}
+		run(&tk, -1, xs, rep);
+	}
 #endif
 }
 
@@ -831,6 +841,15 @@ static void at_hold(unsigned tick)
 {
 	if (tick == 16u || tick == 19u) {
 		set_all(tick == 19u);
+	}
+	sim.stall_ns = tick == 17u ? 2 * MS : 0;
+}
+
+// milan-mediad's own hold of the talker, whatever milan-ctrld publishes
+static void at_held(unsigned tick)
+{
+	if (tick == 16u || tick == 19u) {
+		talker_hold(sim.tk, tick == 16u);
 	}
 	sim.stall_ns = tick == 17u ? 2 * MS : 0;
 }
@@ -1055,6 +1074,8 @@ static const struct tm_case tm_cases[] = {
 	{.name = "one output's destination away", .at = at_one_away, .check = check_one_cut},
 	{.name = "a new media clock epoch", .at = at_epoch, .check = check_one_cut},
 	{.name = "no destination for 0.3 s, the thread stopped 2 ms in it", .at = at_hold, .check = check_hold},
+	{.name = "held for 0.3 s, the slots running on", .at = at_held, .check = check_hold},
+	{.name = "held for 0.3 s, a new run after it", .ends = true, .at = at_held, .check = check_hold},
 	{.name = "a step +12 ms not counted, first seen after a send",
 	 .s = {.step_ns = 12 * MS, .uncounted = true, .slow_send = true}, .check = check_step_at_send},
 	{.name = "a step +12 ms during a send that fails", .s = {.step_ns = 12 * MS, .slow_send = true},

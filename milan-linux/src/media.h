@@ -313,13 +313,20 @@ struct milan_media {
 	// the AAF outputs; Milan v1.2 5.3.7.6)
 	uint32_t crf_tx_pto_ns;
 	// How the streams run (media_mode.h): enum media_mode, 0 from a writer that predates it; enum media_mode_why;
-	// 1 while the threads run with an output's presentation time offset under MEDIA_MODE_PTO_MIN_NS. They take the
+	// 1 while the threads run with an output's presentation time offset under MEDIA_MODE_PTO_MIN_NS; and what
+	// keeps them from running as configured, MEDIA_FAULT_* (0 from a writer that predates them). They take the
 	// bytes that were the end's padding: the block keeps its size and version.
 	uint8_t mode;
 	uint8_t mode_why;
 	uint8_t pto_short;
-	uint8_t pad_end;
+	uint8_t faults;
 };
+// The talker's streams are held: class A's fallback NAPI thread is not found placed (rtc_poll_fallback_placed)
+#define MEDIA_FAULT_NAPI 0x01u
+// AF_XDP asked for (-x) and not opened: the talker sends on its packet socket, through the qdisc
+#define MEDIA_FAULT_TALKER_XSK 0x02u
+// the same for the listener, which receives on its packet socket alone
+#define MEDIA_FAULT_LISTENER_XSK 0x04u
 
 struct milan_media *milan_media_create(const char *name);
 const struct milan_media *milan_media_open(const char *name);

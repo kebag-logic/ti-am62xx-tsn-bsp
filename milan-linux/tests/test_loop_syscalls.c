@@ -423,6 +423,7 @@ static void run_talker(unsigned pitch_poll_ms)
 	tm_start(&cfg);
 #endif
 	assert(talker_start(&tk, &cfg) == 0);
+	talker_hold(&tk, false); // as milan-mediad, once socket mode's check finds the fallback placed
 	loop_start();
 
 	// streaming; the servo, the report and the datapath block's reads each 10 to 50 ms
