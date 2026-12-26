@@ -253,6 +253,13 @@ $PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --json > "$T/rf.json" 2>&1
 if $PY -c 'import json,sys; r=json.load(open(sys.argv[1])); e=r["events"][0]
 sys.exit(0 if (r["dropped_frames"], e["kind"], e["frame"], e["first_missing_counter"]) == (1, "drop", 1064, 1000) else 1)' "$T/rf.json"
 then ok "ramp-check names the planted drop: file frame 1064, counter 1000"; else bad "ramp-check drop position"; cat "$T/rf.json"; fi
+# a badly broken recording, as from a starved host: every defect counted, in seconds, not in minutes
+$PY "$HERE/ramp-gen.py" "$T/bad.wav" --channels 32 --frames 48000 $(seq -f '--drop-frame %.0f' 100 10 40000) > /dev/null
+timeout 20 $PY "$HERE/ramp-check.py" "$T/bad.wav" --json > "$T/bad.json" 2>&1
+if $PY -c 'import json,sys; r=json.load(open(sys.argv[1]))
+sys.exit(0 if (r["result"], r["dropped_frames"], r["events_total"], r["first_discontinuity"]["frame"]) == ("FAIL", 3991, 3991, 100) else 1)' "$T/bad.json"
+then ok "ramp-check counts 3991 drops in 1 s of 32 channels within 20 s"; else bad "ramp-check on a badly broken recording"; tail -n 5 "$T/bad.json"; fi
+rm -f "$T/bad.wav"
 $PY "$HERE/ramp-gen.py" "$T/regen.wav" --channels 2 --frames 4800 --lead-silence 64 > /dev/null
 if cmp -s "$T/regen.wav" "$S/ramp-pass.wav"; then ok "ramp-gen reproduces ramp-pass.wav byte for byte"; else bad "ramp-gen output differs from ramp-pass.wav"; fi
 expect 2 "ramp-gen usage error" $PY "$HERE/ramp-gen.py" "$T/x.wav" --channels 0

@@ -27,6 +27,7 @@ import avtplib as A  # noqa: E402
 from ramplib import Ramp  # noqa: E402
 
 CHUNK_FRAMES = 65536
+FIRST_RUN = 16  # frames compared at once after a bad one; doubled while they match
 
 
 def to_u32_le(data, width):
@@ -168,6 +169,9 @@ class Checker:
         left = data_len
         pos = 0  # file frame index of buf[off]
         eof = False
+        # The expected ramp is made for a whole run before it is compared, so a long run right after a bad frame
+        # would be made for nothing where bad frames follow each other: short first, then longer
+        at_once = CHUNK_FRAMES
         while True:
             if not eof and len(buf) - off < 2 * block:
                 take = min(left, CHUNK_FRAMES * self.in_block)
@@ -189,7 +193,7 @@ class Checker:
                 pos += 1
                 continue
             # fast path: compare whole runs against the expected ramp, keep one frame for lookahead
-            run = avail - 1 if avail > 1 else (1 if eof else 0)
+            run = min(avail - 1, at_once) if avail > 1 else (1 if eof else 0)
             if run == 0:
                 continue
             exp = self.r.chunk_le_bytes(self.e, run)
@@ -199,6 +203,7 @@ class Checker:
                 self.silence_run = 0
                 off += run * block
                 pos += run
+                at_once = min(2 * at_once, CHUNK_FRAMES)
                 continue
             lo, hi = 0, run  # first mismatching frame in [lo, hi)
             while hi - lo > 1:
@@ -217,6 +222,7 @@ class Checker:
             vals = self.frame_values(buf, off)
             nxt = self.frame_values(buf, off + block) if (len(buf) - off) // block > 1 else None
             self.slow(pos, vals, nxt)
+            at_once = FIRST_RUN
             off += block
             pos += 1
         # silence that runs to the end is the player stopping, not a dropout
