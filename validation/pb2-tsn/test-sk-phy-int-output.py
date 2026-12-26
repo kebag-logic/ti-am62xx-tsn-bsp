@@ -190,6 +190,7 @@ print('PASS dp83867: probe training resets through it, config_init writes CFG3 f
 # The reset, Wake-on-LAN and their helpers as the tree has them, against a register
 # model with missed MDIO reads injected (dp83867-int-output-harness.c).
 parts = re.findall(r'^#define .*(?:\\\n.*)*$', drv[:drv.index('\nstruct dp83867_private {')], re.M)
+parts += re.findall(r'^#define DP83867_ID_READS\b.*$', drv, re.M)
 for head in ('enum {\n\tDP83867_PORT_MIRROING_KEEP,', 'struct dp83867_private {'):
     i = drv.index(head)
     parts.append(drv[i:drv.index('\n};\n', i) + 4])
@@ -204,7 +205,11 @@ if '\tstruct gpio_desc *int_gpio;' in drv:
     parts.insert(0, '#define HAVE_INT_POLL 1')
 for head in ('static int dp83867_set_wol(', 'static void dp83867_get_wol(',
              'static int dp83867_phy_reset(struct phy_device *phydev)\n{',
-             'static int dp83867_boot_train(', 'static int dp83867_probe('):
+             'static int dp83867_boot_train(', 'static u32 dp83867_read_id(',
+             'static bool dp83867_bit_slip(',
+             'static bool dp83867_id_word_slipped(', 'static bool dp83867_id_slipped(',
+             'static void dp83867_note_stray_id(', 'static void dp83867_check_id(',
+             'static int dp83867_probe('):
     parts.append(body(drv, head))
 (work / 'dp83867-extracted.inc').write_text('\n'.join(parts) + '\n')
 exe = work / 'dp83867-int-output'

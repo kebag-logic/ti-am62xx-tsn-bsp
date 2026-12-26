@@ -43,7 +43,9 @@ The USB link has no IPv4 address. The board answers on its IPv6 link-local addre
 
 Without a checkout, download the release's "Source code" archive from [Releases](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases) and unpack it.
 
-`check.sh` may say to replug the board. Ignore that on a PB2: its USB cable is also its power. [Restart, do not unplug](#restart-do-not-unplug) gives the safe way.
+Do not unplug a PB2 to restart it: its USB cable is also its power. [Restart, do not unplug](#restart-do-not-unplug) gives the safe way.
+
+Before the host kit is installed, `check.sh` notes that the interface is not named `bosphorus`. You can log in all the same.
 
 In the unpacked folder, on the **PC**:
 
@@ -100,10 +102,6 @@ Profiles are tied to the verified board (by its MAC or `BOSPHORUS_USB`), never b
 ### Install
 
 Run it from a checkout of this repository or the release's "Source code" archive, with the board plugged in. `install.sh` enrols every board plugged in at install time.
-
-Both scripts can say to unplug and replug the board. Ignore that on a PB2: its USB cable is its power. Restart it instead, as in [Restart, do not unplug](#restart-do-not-unplug).
-
-Issue [#138](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/138) tracks the scripts' wording.
 
 ```sh
 sudo host/linux/install.sh

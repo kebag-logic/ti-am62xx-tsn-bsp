@@ -100,9 +100,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057 and 0058 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058 and 0059 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -146,7 +146,8 @@ partial = []
 for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
-drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+# 0059, the ID check before all this, has its own test: test-dp83867-id-check.py
+_, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
 GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
 assert GATE_AUTONEG not in body(drv, 'static bool dp83867_int_poll_gated(') and \
     GATE_AUTONEG in body(drv_0057, 'static bool dp83867_int_poll_gated('), 'the tree has no 0058'

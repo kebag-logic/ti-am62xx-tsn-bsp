@@ -23,6 +23,8 @@ typedef unsigned long long u64;
 #define GENMASK(h, l) (((~0UL) << (l)) & (~0UL >> (8 * sizeof(long) - 1 - (h))))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define MII_BMCR 0x00
+#define MII_PHYSID1 0x02
+#define MII_PHYSID2 0x03
 #define MII_ADVERTISE 0x04
 #define MII_CTRL1000 0x09
 #define BMCR_RESET 0x8000
@@ -47,8 +49,18 @@ typedef unsigned long long u64;
 struct net_device { u8 dev_addr[6]; };
 struct device { void *of_node; };
 struct mdio_device { struct device dev; };
-struct phy_device { void *priv; struct net_device *attached_dev; int irq; struct mdio_device mdio; };
+struct phy_driver { u32 phy_id, phy_id_mask; };
+struct phy_device {
+	void *priv;
+	const struct phy_driver *drv;
+	struct net_device *attached_dev;
+	int irq;
+	struct mdio_device mdio;
+	u32 phy_id;
+};
 struct ethtool_wolinfo { u32 supported; u32 wolopts; u8 sopass[6]; };
+
+static bool phy_id_compare(u32 id1, u32 id2, u32 mask) { return !((id1 ^ id2) & mask); }
 
 // the model
 static u16 reg[32];
@@ -84,6 +96,8 @@ static void sw_reset(void)
 {
 	memset(reg, 0, sizeof reg);
 	reg[MII_BMCR] = 0x1140;
+	reg[MII_PHYSID1] = 0x2000;
+	reg[MII_PHYSID2] = 0xa231;
 	reg[CFG3] = 0x0002;
 	settle();
 }
@@ -180,6 +194,7 @@ static int dp83867_int_poll_probe(struct phy_device *p)
 	return 0;
 }
 
+static const struct phy_driver driver = {.phy_id = 0x2000a231, .phy_id_mask = 0xfffffff0};
 static struct dp83867_private priv;
 static struct net_device ndev = {.dev_addr = {2, 1, 2, 3, 4, 5}};
 static struct phy_device phy = {.priv = &priv, .attached_dev = &ndev, .irq = -1};
@@ -277,7 +292,7 @@ int main(void)
 	for (int persistent = 0; persistent < 2; ++persistent) {
 		start(true, false);
 		of_int_output = true;
-		struct phy_device p = {.attached_dev = &ndev, .irq = -1};
+		struct phy_device p = {.drv = &driver, .attached_dev = &ndev, .irq = -1, .phy_id = 0x2000a231};
 		drop_cfg3 = 3;
 		assert(dp83867_probe(&p) == 0 && "a failed early training must keep the vendor driver bound");
 		struct dp83867_private *dp = p.priv;
