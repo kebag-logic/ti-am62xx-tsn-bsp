@@ -100,7 +100,8 @@ func (s *settings) check() error {
 	for mac, token := range s.Tokens {
 		m, err := net.ParseMAC(mac)
 		if err != nil || len(m) != 6 {
-			return fmt.Errorf("tokens: %q is not an adapter's MAC", mac)
+			// the key is not told: a token in its place would be printed
+			return errors.New("tokens: a key is not an adapter's MAC; each entry is \"<the adapter's MAC>\": \"<token>\"")
 		}
 		if !tokenText.MatchString(token) {
 			return fmt.Errorf("tokens: the token for %s is not one word of token68 text", mac)
@@ -134,22 +135,27 @@ func (s *settings) check() error {
 	return nil
 }
 
-// dataFolder is the launcher's folder in the user's profile.
-func dataFolder() (string, error) {
+// dataFolder is the launcher's folder in the user's profile, or a trial's
+// own one beside it.
+func dataFolder(trial bool) (string, error) {
+	plain, dashed := "MilanTelemetry", "milan-telemetry"
+	if trial {
+		plain, dashed = "MilanTelemetryTrial", "milan-telemetry-trial"
+	}
 	switch runtime.GOOS {
 	case "windows":
 		if d := os.Getenv("LOCALAPPDATA"); d != "" {
-			return filepath.Join(d, "MilanTelemetry"), nil
+			return filepath.Join(d, plain), nil
 		}
 		return "", errors.New("LOCALAPPDATA is not set")
 	case "darwin":
 		home, err := os.UserHomeDir()
-		return filepath.Join(home, "Library", "Application Support", "MilanTelemetry"), err
+		return filepath.Join(home, "Library", "Application Support", plain), err
 	default:
 		if d := os.Getenv("XDG_DATA_HOME"); d != "" {
-			return filepath.Join(d, "milan-telemetry"), nil
+			return filepath.Join(d, dashed), nil
 		}
 		home, err := os.UserHomeDir()
-		return filepath.Join(home, ".local", "share", "milan-telemetry"), err
+		return filepath.Join(home, ".local", "share", dashed), err
 	}
 }
