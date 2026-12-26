@@ -803,7 +803,13 @@ The link's rate line must name the slope that `tc` shows, and the bandwidth SRP 
 
 Its plant runs milan-ctrld without `-Q`, which must fail it.
 
-It needs the kernel's `sch_mqprio` and `sch_cbs`.
+`tests/run-netns-rate-readmit.sh` (with `tests/rate-readmit.py`) declares outputs while the link reads 10 Mb/s, so SRP refuses the audio ones. Then the link reads 1000 Mb/s.
+
+Within 3 s each must be a Talker Advertise under the full slope, with no link loss. One run has a single output and a waiting Listener, so nothing else makes SRP look again.
+
+The speed is a file of the test's own, mounted in its namespace.
+
+Both need the kernel's `sch_mqprio` and `sch_cbs`.
 
 `tests/run-netns-aecp-storm.sh` (with `tests/aecp-storm.py`) loads the entity as three controllers enumerating it the way la_avdecc does: 10 commands in flight each, one sent per ms, a 250 ms timeout and one retry.
 

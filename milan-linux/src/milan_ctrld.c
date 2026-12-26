@@ -1389,6 +1389,19 @@ static void say_link_rate(uint32_t rate)
 	say(LOG_INFO, "SRP: link %s, %u Mb/s%s%s", fab.link_up ? "up" : "down", rate / 1000000u, slope, admitted);
 }
 
+// A higher link rate: SRP weighs every declared source again at THE TRANSMIT's next
+// pass (srp_mbx.c change_domain), so one refused at the old rate is declared Talker
+// Advertise in place of Talker Failed. Without this it stayed refused until any
+// source was declared or withdrawn (#272). The pass is asked for as SRP does itself
+// for owed sources (count_held), not left to the next one that happens to come.
+// A lower rate comes only with a lost link, where SRP withdraws its declarations
+// and makes them anew at the return.
+static void readmit_sources(void)
+{
+	srp.ifs[0].sources_owed = true;
+	srp.tx_due |= 1u;
+}
+
 static void refresh_link_rate(void)
 {
 	if (opt.no_srp || opt.link_mbps)
@@ -1402,6 +1415,8 @@ static void refresh_link_rate(void)
 	rate_next_ms = now + 1000;
 	uint32_t rate = fab.link_up ? link_rate_bps() : 10000000u;
 	if (rate != srp_cfg.link_rate_bps) {
+		if (fab.link_up && rate > srp_cfg.link_rate_bps)
+			readmit_sources();
 		srp.config.link_rate_bps = srp_cfg.link_rate_bps = rate;
 		if (cbs.fd >= 0 && fab.link_up)
 			shaper_set(shaper.set_bps);

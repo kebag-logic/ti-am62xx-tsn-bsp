@@ -65,7 +65,7 @@ The [Makefile](../../milan-linux/Makefile) supplies each runner's arguments, mod
 | Can a controller see and configure the entity? | `run-netns.sh` exercises the peer. `adp`, `aecp`, `identify`, `inventory`, `entity-strings`, `cluster-names` cover discovery, descriptors, controls and names. |
 | Does state survive changes? | `nvm`, `nvm-board`, `nvm-slow`, `model-change` exercise journals, recovery and model transitions. `wallclock` tests unavailable time status. |
 | Are bindings and reservations correct? | `acmp-bind-probe`, `acmp-stall`, `maap-reprobe`, `maap-stall`, `srp`, `srp-unbound`, `srp-leaveall`, `srp-redeclare`, `talker-return` exercise replacement, stalls, declarations and a talker that comes back. |
-| What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration. |
+| What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration, `rate-readmit` outputs refused at a low link rate. |
 | Is the media path healthy? | `talker`, `talker-stop`, `talker-ring`, `listener`, `rxfail`, `counters`, `medialock`, `clock`, `tu` cover transport, failures, timestamps and lock. |
 | Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `loopback-map` check returns and routing; `make -C milan-linux check-loopback` tests the stream-port loopback alone. `jack` and `jack-in` simulate the SK codec clocks. |
 
