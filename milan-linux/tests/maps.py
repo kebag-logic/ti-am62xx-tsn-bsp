@@ -241,7 +241,13 @@ def grade_recording(g, ramp, wav: str, mediad_b: int, mark: float) -> None:
     time.sleep(3.0)
     os.kill(mediad_b, signal.SIGTERM)
     window = int((time.monotonic() - mark) * RATE)
-    time.sleep(0.5)
+    # the file is complete once milan-mediad has stopped, as jack.py waits for it
+    for _ in range(100):
+        try:
+            os.kill(mediad_b, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
     samples = load_wav(wav)
     start = len(samples) // USB_CHANNELS - window
     for k in UNTOUCHED:

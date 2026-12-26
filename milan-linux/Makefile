@@ -72,7 +72,10 @@ GEN := $(CFG)/srp_entity_gen.h $(CFG)/aecp_entity_gen.h $(CFG)/nvm_shape_gen.h
 
 FW_CFLAGS := -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -pedantic $(FW_INC) $(SHAPE)
 LWSRP_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic $(FW_INC) $(SHAPE)
-OWN_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc $(FW_INC) $(SHAPE) $(CFLAGS)
+# Linux headers before 6.12 do not name the clock of PTP_SYS_OFFSET_EXTENDED (src/gptp_time.c ask_for_clock)
+PTP_CLOCKID := $(shell printf '\043include <linux/ptp_clock.h>\nstruct ptp_sys_offset_extended e = {.clockid = 1};\n' | \
+	$(CC) $(CFLAGS) -x c -fsyntax-only - 2>/dev/null || echo -DPTP_CLOCKID_IN_RSV)
+OWN_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc $(FW_INC) $(SHAPE) $(PTP_CLOCKID) $(CFLAGS)
 
 CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_control.c src/softfab.c src/gptp_shm.c src/datapath.c src/shmblk.c src/entity_conf.c \
 	src/nvm_file.c src/aecp_far.c src/media.c src/cbs_qdisc.c src/binding_log.c src/crc32.c src/model_update.c src/maap_store.c \
@@ -267,6 +270,17 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -Wl,--wrap=ioctl -o $@ tests/test_gptp.c src/gptp_time.c src/gptp_shm.c -lpthread -lrt
+
+# the PHC's measurement built with today's Linux headers and with those before 6.12, by the rules of a normal build:
+# from nothing each time, since no object depends on the headers, and with the made header ahead of any in CFLAGS
+.PHONY: check-gptp-headers
+check-gptp-headers:
+	rm -rf $(O)/gptp-old $(O)/gptp-new
+	tests/old-ptp-header.sh "$(CC)" $(O)/ptp-headers
+	$(MAKE) O=$(O)/gptp-old CFLAGS="-I$(abspath $(O))/ptp-headers/old $(CFLAGS)" $(O)/gptp-old/test_gptp
+	$(O)/gptp-old/test_gptp
+	$(MAKE) O=$(O)/gptp-new CFLAGS="-I$(abspath $(O))/ptp-headers/new $(CFLAGS)" $(O)/gptp-new/test_gptp
+	$(O)/gptp-new/test_gptp
 
 $(O)/test_xsk: tests/test_xsk.c src/xsk.c src/xsk.h
 	@mkdir -p $(O)
