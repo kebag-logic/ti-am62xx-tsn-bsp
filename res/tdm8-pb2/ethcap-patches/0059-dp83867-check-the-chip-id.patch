@@ -1,0 +1,180 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: check the chip's ID before writing to it
+
+One kernel image runs on boards with different PHYs, and each board's
+device tree names its PHY's ID ("ethernet-phy-id2000.a231"). With an ID
+in the tree phylib creates the PHY without reading it, and this driver
+binds to whatever chip is there. With the wrong tree it would write
+DP83867 registers into another chip: DP83867_CTRL, 0x1f, is the page
+select of an RTL8211F.
+
+At probe, before the first write, read PHYIDR1 and PHYIDR2, up to three
+times, and compare them with the tree's ID under the driver's mask (a
+revision other than the tree's is a DP83867). Three outcomes:
+
+- The tree's ID, at any of the reads: the probe goes on as before, and
+  the ID is not read again.
+- Another ID, the same at all three reads: one error line with both IDs.
+  The driver stays bound, or the attach would take the Generic PHY
+  driver, and writes nothing: not at probe, not in config_intr, which
+  phylib calls after it, and not in the suspend that ends a refused
+  attach. soft_reset, phylib's first call at an attach, returns -ENODEV,
+  so the port does not open. phy_id takes the chip's ID: sysfs then shows
+  the chip, the device tree the setting, and user space can tell.
+- No ID: no answer, or reads that do not agree. No training at probe and
+  no write; the ID is read again at the attach. With still none, the
+  attach goes on as before this patch, so a silent DP83867 is reset
+  through its reset line and set up once it answers (dp83867_mdio_wedge).
+
+A bad read therefore refuses no board. On a DP83867 that answers, the
+patch adds one read of the two ID registers and no write.
+
+phylib itself still reads the abilities of a refused chip. For the MMD
+registers it writes the standard access pair, 13 and 14, which every
+such PHY has.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -245,6 +245,9 @@ struct dp83867_private {
+ 	bool wedge_setup_pending;	/* reset, not set up again yet */
+ 	unsigned int wedge_setup_tries;	/* set-ups since the reset that did not take */
+ 	unsigned long wedge_setup_next;	/* no set-up before this, after a few */
++	/* dp83867_check_id */
++	bool id_known;			/* the chip gave its ID, right or not */
++	bool hands_off;			/* write nothing to the chip */
+ 	int physts;			/* this poll's PHYSTS value (read_status) */
+ 	/* kebag-logic,int-poll-gpios (dp83867_int_poll_read_status) */
+ 	struct gpio_desc *int_gpio;	/* the pin's line; NULL: not in use */
+@@ -483,6 +486,10 @@ static int dp83867_config_intr(struct phy_device *phydev)
+ 	if (dp83867->int_armed)
+ 		return 0;
+ 
++	/* phylib runs this after the probe of any chip (dp83867_check_id) */
++	if (dp83867->hands_off)
++		return 0;
++
+ 	if (phydev->interrupts == PHY_INTERRUPT_ENABLED) {
+ 		err = dp83867_ack_interrupt(phydev);
+ 		if (err)
+@@ -2066,6 +2073,12 @@ static int dp83867_of_init(struct phy_device *phydev)
+ 
+ static int dp83867_suspend(struct phy_device *phydev)
+ {
++	struct dp83867_private *dp83867 = phydev->priv;
++
++	/* a refused attach ends here too (dp83867_check_id) */
++	if (dp83867->hands_off)
++		return 0;
++
+ 	/* Disable PHY Interrupts */
+ 	if (phy_interrupt_is_valid(phydev)) {
+ 		phydev->interrupts = PHY_INTERRUPT_DISABLED;
+@@ -2126,6 +2139,78 @@ static int dp83867_boot_train(struct phy_device *phydev)
+ 	return ret;
+ }
+ 
++/* A device tree that names the PHY's ID binds this driver to whatever chip is
++ * there. On another chip its writes hit other registers: DP83867_CTRL is the
++ * page select of an RTL8211F. So the chip's own ID is read before the first
++ * write, this many times at most.
++ */
++#define DP83867_ID_READS	3
++
++/* The chip's ID, 0 for no answer: a read nobody answers is all ones. */
++static u32 dp83867_read_id(struct phy_device *phydev)
++{
++	int high = phy_read(phydev, MII_PHYSID1);
++	int low = phy_read(phydev, MII_PHYSID2);
++
++	if (high < 0 || low < 0 || high == 0xffff || low == 0xffff)
++		return 0;
++	return (u32)high << 16 | low;
++}
++
++/* Compare the chip's ID with the device tree's, revisions apart. One right
++ * read is enough. Another ID counts only if every read gives it, so bad reads
++ * do not refuse a good board. Then phy_id, and so sysfs, takes the chip's ID,
++ * for user space to compare with the device tree's, and hands_off stays set.
++ * With no ID read, id_known stays clear: asked again at the attach.
++ */
++static void dp83867_check_id(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	u32 id, first = 0;
++	bool agree = true;
++	int i;
++
++	dp83867->hands_off = true;
++	for (i = 0; i < DP83867_ID_READS; i++) {
++		id = dp83867_read_id(phydev);
++		if (phy_id_compare(id, phydev->phy_id, phydev->drv->phy_id_mask)) {
++			dp83867->id_known = true;
++			dp83867->hands_off = false;
++			return;
++		}
++		if (!i)
++			first = id;
++		else if (id != first)
++			agree = false;
++	}
++	if (!first || !agree)
++		return;
++
++	dp83867->id_known = true;
++	phydev_err(phydev, "wrong device tree: it names PHY ID 0x%08x, the chip has 0x%08x: the port stays closed\n",
++		   phydev->phy_id, first);
++	phydev->phy_id = first;
++}
++
++/* phylib's first call at an attach, before config_init. */
++static int dp83867_soft_reset(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++
++	if (!dp83867->id_known) {
++		dp83867_check_id(phydev);
++		/* Still no ID: attached as a DP83867. dp83867_mdio_wedge
++		 * resets a silent one and sets it up once it answers.
++		 */
++		if (!dp83867->id_known)
++			dp83867->hands_off = false;
++	}
++	if (dp83867->hands_off)
++		return -ENODEV;
++
++	return dp83867_phy_reset(phydev);
++}
++
+ static int dp83867_probe(struct phy_device *phydev)
+ {
+ 	struct dp83867_private *dp83867;
+@@ -2138,10 +2223,19 @@ static int dp83867_probe(struct phy_device *phydev)
+ 
+ 	phydev->priv = dp83867;
+ 
++	/* Another chip: stay bound, or the attach takes the Generic PHY. */
++	dp83867_check_id(phydev);
++	if (dp83867->id_known && dp83867->hands_off)
++		return 0;
++	if (dp83867->hands_off)
++		phydev_warn(phydev, "no PHY ID in %d reads: nothing written before the attach\n",
++			    DP83867_ID_READS);
++
+ 	ret = dp83867_of_init(phydev);
+ 	if (!ret)
+ 		ret = dp83867_int_poll_probe(phydev);
+-	if (!ret && of_property_read_bool(phydev->mdio.dev.of_node, "kebag-logic,boot-training"))
++	if (!ret && !dp83867->hands_off &&
++	    of_property_read_bool(phydev->mdio.dev.of_node, "kebag-logic,boot-training"))
+ 		ret = dp83867_boot_train(phydev);
+ 	/* ti,int-pwdn-output: a failed early training must not unbind this
+ 	 * driver, or the port's attach takes the Generic PHY, which leaves the
+@@ -2670,7 +2764,7 @@ static struct phy_driver dp83867_driver[] = {
+ 		.probe          = dp83867_probe,
+ 		.config_init	= dp83867_config_init,
+ 		.config_aneg	= dp83867_config_aneg,
+-		.soft_reset	= dp83867_phy_reset,
++		.soft_reset	= dp83867_soft_reset,
+ 
+ 		.read_status	= dp83867_int_poll_read_status,
+ 		.get_next_update_time = dp83867_get_next_update_time,
