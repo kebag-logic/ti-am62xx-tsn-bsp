@@ -44,11 +44,14 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware, and no board's device tree names it yet ([two PHYs](docs/network/two-phys.md)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
+- The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
+- Only three reads that agree refuse a chip. A DP83867 starts as before, and a silent one keeps its reset and set-up.
 
 ### Ethernet PHY and gPTP
 
 - At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
 - A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
+- A device tree for the DP83867 on an RTL8211F board is refused the same way; the kernel log names both PHYs. The other way round is not found yet.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
 

@@ -8,6 +8,8 @@ One image supports two PHYs: TI's DP83867 and Realtek's RTL8211F. The RTL8211F i
 
 At each boot the board compares the PHY that Linux reports with the device tree, the file that describes the board. The Ethernet audio port opens only on a match.
 
+Change a cap only with the power off: Linux reads the PHY's ID once per boot.
+
 ## If the PHY is refused
 
 Ethernet stays closed. The USB network and its login do not depend on it.
@@ -24,7 +26,7 @@ avb-phy.sh status
 |---|---|---|
 | `DP83867 (2000a231) by the device tree, no other chip reported` | match, as far as Linux knows | nothing |
 | `DP83867 (2000a231) read from the chip, …` | match: the device tree names no PHY, as on the SK's TDM8 trees | nothing |
-| `no PHY attached: …: REFUSED` | the port is closed, or no PHY answered when it opened | read `dmesg`, check the cap's seat and the setting |
+| `no PHY attached: …: REFUSED` | the port is closed, or no PHY answered when it opened | read `dmesg`: `wrong device tree` names both PHYs; else check the cap's seat and the setting |
 | `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
 | `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
 
@@ -46,9 +48,9 @@ fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
 reboot
 ```
 
-**What a match does not prove.** Linux copies the device tree's ID and does not always ask the chip.
+**What a match does not prove.** Linux copies the device tree's ID. The DP83867's driver then asks the chip ([the PHY ID check](phy-id-check.md)); the RTL8211F's does not.
 
-So a wrong device tree can still show a match, on a port that does not work.
+A chip that gives no answer still shows a match, on a port that does not work.
 
 ## The slot after a refusal
 
