@@ -20,6 +20,7 @@
 #define MILAN_DP_NAME "/milan-datapath"         // shm_open() name
 #define MILAN_DP_MAGIC 0x3150444Du              // "MDP1"
 #define MILAN_DP_VERSION 9u
+#define MILAN_DP_CLASS_A_BPS_PER_OCTET 64000u   // an octet in each class A interval of 125 us, in bit/s
 #define MILAN_DP_MAX_SOURCES 8u
 #define MILAN_DP_MAX_SINKS 8u
 #define MILAN_DP_MAX_PORTS 4u           // STREAM_PORT_INPUTs, and STREAM_PORT_OUTPUTs, with a dynamic map
@@ -87,7 +88,10 @@ struct milan_dp_source {
 	uint8_t licensed;       // SRP: a Listener is registered for it and its reservation stands
 	uint8_t declared;       // SRP: its Talker Advertise or Failed is declared (TALKER_DECL;
 				// Milan v1.2 4.3.3.1: only once probed or asked for by a Listener)
-	uint8_t pad[3];
+	uint8_t pad;
+	uint16_t reserved_octets; // SRP: what its Talker Advertise holds of the link in each class A
+				// interval, Ethernet overhead included; 0 with none, so with a Talker
+				// Failed too. The sources' add up to idle_slope_bps
 	// The presentation time offset a controller set with SET_STREAM_INFO
 	// (Milan v1.2 5.3.7.6, 5.4.2.9), saved and restored at boot, valid with
 	// pto_set (0 ns is a value a controller may set). Without one the talker

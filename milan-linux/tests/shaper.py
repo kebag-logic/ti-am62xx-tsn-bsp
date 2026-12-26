@@ -43,6 +43,12 @@ MAX_FRAME_OCTETS = 1522
 SOURCE_KBPS = (16576, 16576, 16576, 16576, 5632)
 
 
+def reserved_kbps(dp: dict) -> list:
+    """Each source's reserved rate in milan-dp's view, in kb/s: what SRP holds of the link for it."""
+    lines = [dp.get(f"source{n}", "") for n in range(len(SOURCE_KBPS))]
+    return [int(line.partition(" reserved:")[2].split()[0]) // 1000 if " reserved:" in line else None for line in lines]
+
+
 def cbs_of(dev: str) -> dict | None:
     """The cbs qdisc at PARENT on dev, as tc reports it."""
     out = subprocess.run(["tc", "-j", "qdisc", "show", "dev", dev], capture_output=True, text=True, check=True)
@@ -111,12 +117,16 @@ def main() -> int:
             kbps = sum(SOURCE_KBPS[:probed])
             want = expected(kbps)
             got = wait_cbs(a.dut, want)
-            published = peer.milan_dp(a.dp, shm).get("idle_slope_bps")
+            dp = peer.milan_dp(a.dp, shm)
+            published = dp.get("idle_slope_bps")
             g.check(f"{what}: the cbs qdisc's idle slope, send slope and credits for {kbps} kb/s "
                     "(802.1Q-2018 34.3, Annex L)", got is not None and all(got.get(k) == v for k, v in want.items()),
                     f"{got} against {want}")
             g.check(f"{what}: the idle slope milan-ctrld published, {kbps} kb/s", published == str(kbps * 1000),
                     str(published))
+            each = [k if n < probed else 0 for n, k in enumerate(SOURCE_KBPS)]
+            g.check(f"{what}: each source's reserved rate, in kb/s {each}", reserved_kbps(dp) == each,
+                    str(reserved_kbps(dp)))
         # a Listener Ready for STREAM_OUTPUT 0 licenses it, under a slope that already has its bandwidth
         domain = srp.msrp_message(srp.DOMAIN, 4, srp.vector(struct.pack(">BBH", 6, 3, 2), [srp.JOIN_IN]))
         ready = srp.msrp_message(srp.LISTENER, 8, srp.vector(struct.pack(">Q", peer.mac_int(dut_mac) << 16),

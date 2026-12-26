@@ -193,6 +193,7 @@ static struct srp_mbx srp;
 static struct srp_mbx_config srp_cfg;
 static struct srp_source srp_sources[MBX_N_IF][CTRL_SRP_SOURCES];
 static struct mbx_model_pub srp_pub;    // the publication block as last published
+static uint16_t srp_reserved[CTRL_SRP_SOURCES]; // the sources' reserved_octets with it
 static uint32_t far_settings;           // the far side's committed settings as last published
 static uint32_t far_map_edits;          // the far side's finished map edits as last published
 
@@ -661,22 +662,42 @@ static void shaper_poll(void)
 	}
 }
 
+// Source n's reserved_octets (datapath.h), as declare_sources (srp_mbx.c) counts
+// an admitted source into the idle slope: its frame with header, tag and FCS, at
+// least the shortest one, then the preamble and the gap between frames
+static uint16_t reserved_octets(unsigned n)
+{
+	const struct srp_interface *i = &srp.ifs[0];
+	if (!i->admitted[n]) {
+		return 0;
+	}
+	const struct msrp_talker_adv *v = &i->sources[n].value;
+	unsigned frame = v->max_frame_size + 22u;
+	return (uint16_t)(((frame < 68u ? 68u : frame) + 20u) * v->max_interval_frames);
+}
+
 // The publication block's SRP words into the datapath block, when they change:
-// each source's declaration, the admitted idle slope and the Domain. An adopted
+// each source's declaration and reservation, the admitted idle slope and the Domain. An adopted
 // Domain's VID is the one SRP declares the Talkers on (srp_mbx.c change_domain),
 // so the streams and ACMP's answers (env_source) carry it too.
 static void publish_srp(void)
 {
 	struct mbx_model_pub p;
 	mbx_model_pub_view(&fab.model, 0, &p);
+	uint16_t reserved[CTRL_SRP_SOURCES];
+	for (unsigned n = 0; n < CTRL_SRP_SOURCES; ++n) {
+		reserved[n] = reserved_octets(n);
+	}
 	if (p.talker_decl == srp_pub.talker_decl && p.idle_slope_bps == srp_pub.idle_slope_bps &&
-	    p.vid == srp_pub.vid && p.priority == srp_pub.priority && p.adopted == srp_pub.adopted) {
+	    p.vid == srp_pub.vid && p.priority == srp_pub.priority && p.adopted == srp_pub.adopted &&
+	    memcmp(reserved, srp_reserved, sizeof reserved) == 0) {
 		return;
 	}
 	uint16_t vid = p.adopted && p.vid != 0u ? p.vid : opt.vlan;
 	milan_dp_begin(dp);
 	for (unsigned n = 0; n < dp->n_sources && n < MILAN_DP_MAX_SOURCES; ++n) {
 		dp->sources[n].declared = (p.talker_decl >> n) & 1u;
+		dp->sources[n].reserved_octets = n < CTRL_SRP_SOURCES ? reserved[n] : 0u;
 		dp->sources[n].vlan_id = vid;
 	}
 	dp->idle_slope_bps = p.idle_slope_bps;
@@ -692,6 +713,7 @@ static void publish_srp(void)
 		shaper_follow(p.idle_slope_bps);
 	}
 	srp_pub = p;
+	memcpy(srp_reserved, reserved, sizeof reserved);
 }
 
 static uint32_t started_pub;            // the sinks' BINDING.STARTED last published, a bit each

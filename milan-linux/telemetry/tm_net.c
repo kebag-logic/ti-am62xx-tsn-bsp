@@ -64,12 +64,15 @@ static void carrier(struct tm_body *b)
 	}
 }
 
-// What the class A reservation is a share of. With the link down the kernel
-// gives no speed, or -1: the family is then left out.
+// What the class A reservation is a share of. With no link the PHY driver
+// still gives a speed, 10 Mb/s or the last one: only the carrier tells.
 static void link_speed(struct tm_body *b)
 {
-	uint64_t mbps;
-	if (tm_read_u64f(&mbps, "/sys/class/net/eth0/speed")) {
+	uint64_t up, mbps;
+	if (!tm_read_u64f(&up, "/sys/class/net/eth0/carrier") || up != 1u) {
+		return;
+	}
+	if (tm_read_u64f(&mbps, "/sys/class/net/eth0/speed") && mbps > 0u) {
 		tm_family(b, "board_net_speed_bits_per_second", "gauge");
 		tm_u64(b, mbps * 1000000u, "dev=\"eth0\"");
 	}

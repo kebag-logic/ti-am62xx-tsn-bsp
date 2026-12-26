@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #include "tm_collect.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,6 +96,24 @@ static const struct meminfo_row meminfo_rows[] = {
 	{"Slab", "slab"},      {"Shmem", "shmem"},
 };
 
+// The whole number after a field's name: digits and then the end of the field.
+// A text cut in or before it has none.
+static bool whole_number(const char *text, uint64_t *out)
+{
+	char *end;
+	text += strspn(text, " ");
+	if (*text < '0' || *text > '9') {
+		return false;
+	}
+	errno = 0;
+	unsigned long long v = strtoull(text, &end, 10);
+	if (errno != 0 || (*end != ' ' && *end != '\n')) {
+		return false;
+	}
+	*out = v;
+	return true;
+}
+
 // A line "field<end> number" of a text of such lines.
 static bool keyed_value(const char *text, const char *field, char end, uint64_t *out)
 {
@@ -103,8 +122,7 @@ static bool keyed_value(const char *text, const char *field, char end, uint64_t 
 	while (*line != '\0') {
 		// the name at the start of a line: "Cached" must not match "SwapCached"
 		if (strncmp(line, field, n) == 0 && line[n] == end) {
-			*out = strtoull(line + n + 1, NULL, 10);
-			return true;
+			return whole_number(line + n + 1, out);
 		}
 		const char *eol = strchr(line, '\n');
 		if (eol == NULL) {
@@ -138,8 +156,8 @@ static void collect_memory(struct tm_body *b)
 static const char *const cgroups[] = {"sessions", "system", "bulk", "telemetry"};
 #define CGROUPS (sizeof cgroups / sizeof cgroups[0])
 
-// How often a group was slowed at its memory.high, and how many of its tasks
-// were ended at its memory.max. A new group starts from 0: the telemetry group
+// How often a group was slowed at its memory.high, and how many OOM victims it
+// had, whichever limit was met. A new group starts from 0: the telemetry group
 // is made again for each run of the exporter, so what ended the last run shows
 // in milan_exporter_restarts_total, not here.
 static void collect_cgroup_events(struct tm_body *b)
