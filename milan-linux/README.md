@@ -775,9 +775,13 @@ A second loss follows, and the peer DEFENDs the range against the first PROBE. M
 
 The log must name the link rate SRP uses once for the loss and once for the return.
 
-`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds four inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
+`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds five inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
 
 Without SRP each input must probe again and follow. An input whose address stayed must show no unlock, interruption or missing PDU.
+
+Two ADP frames taken in one pass must not hide a departure or a restart. A frame that ACMP ignores must probe nothing, and the next good one must.
+
+A binding made anew, or to another output, must end the old stream at once.
 
 With SRP, a restart in ADP alone must probe nothing.
 
@@ -792,6 +796,8 @@ Then a Listener Ready licenses source 0 under that slope, which milan-ctrld rais
 Finally, the Listener leaves and probe responses expire after 15 s, withdrawing all talkers.
 
 The qdisc slope must fall 0.8-2.5 s after the publication, never immediately.
+
+The link's rate line must name the slope that `tc` shows, and the bandwidth SRP admits where the two differ.
 
 Its plant runs milan-ctrld without `-Q`, which must fail it.
 
