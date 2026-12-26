@@ -106,11 +106,13 @@ struct tm_pass {
 	uint8_t notes;                  // in note[]
 	bool on;                        // the loop owns its core
 	bool held_late;                 // the last PDU held on the media clock (struct input) was late by that test
+	bool made;                      // `report` waits to be handed over
 	// only a pass with a fault, and the report
 	_Alignas(MTM_LINE) struct tm_note note[TM_NOTES];
 	struct mtm_quota quota;
 	uint32_t late[MTM_INPUTS];      // since the thread's start
 	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
+	_Alignas(MTM_LINE) struct mtm_listener_report report;
 };
 _Static_assert(offsetof(struct tm_pass, note) == MTM_LINE, "one line in a pass without a fault");
 #endif
@@ -448,9 +450,21 @@ static void tm_late(const struct listener_cfg *c, struct state *st, const struct
 	}
 }
 
-// The faults noted since the last time: counted, and the first one's record made
+// The report made at the last top, to the main thread. A pass of its own does it: making and handing over are both work,
+// and no pass gets the two together
+static void tm_hand_over(struct state *st)
+{
+	if (st->tm.made) {
+		mtm_give(&mtm_listener.reports, &st->tm.report, sizeof st->tm.report);
+		st->tm.made = false;
+	}
+}
+
+// The faults noted since the last time: counted, and the first one's record made. They came after the report that may
+// still wait, so that one goes first: a record names the report it falls in
 static TM_COLD void tm_settle(const struct listener_cfg *c, struct state *st)
 {
+	tm_hand_over(st);
 	for (unsigned k = 0; k < st->tm.notes; ++k) {
 		const struct tm_note *n = &st->tm.note[k];
 		if (n->kind == MTM_MISSING) {
@@ -524,6 +538,7 @@ static TM_COLD void tm_pass_settle(const struct listener_cfg *c, struct state *s
 // for the PDUs that waited over a change of the bindings
 static inline void tm_pass_begin(const struct listener_cfg *c, struct state *st)
 {
+	tm_hand_over(st);
 	if (st->tm.notes != 0u) {
 		tm_pass_settle(c, st);
 	}
@@ -541,34 +556,37 @@ static void tm_begin(struct state *st)
 	st->tm.cuts = 0;
 }
 
-// The thread's figures since its last report, to the main thread, and anew. `now`: a reading the loop has taken
+// The thread's figures since its last report, made a report, and anew. `now`: a reading the loop has taken
 static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t cuts)
 {
 	struct tm_pass *tm = &st->tm;
-	struct mtm_listener_report r = {
-		.at = mtm_stamp(&mtm_listener.reports, now, milan_mono_ns(), tm->cuts | cuts),
-		.drains = tm->drains,
-	};
+	struct mtm_listener_report *r = &tm->report;
+	r->at = mtm_stamp(&mtm_listener.reports, now, milan_mono_ns(), tm->cuts | cuts);
+	r->drains = tm->drains;
 	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
 		const struct mtm_sums *s = &st->in[i].slack;
-		r.sum[i] = s->sum;
-		r.min[i] = s->min;
-		r.max[i] = s->max;
-		r.n[i] = (uint32_t)s->n;
-		r.late[i] = tm->late[i];
-		r.covers[i] = tm->covers[i];
-		r.shorter[i] = tm->shorter[i];
+		r->sum[i] = s->sum;
+		r->min[i] = s->min;
+		r->max[i] = s->max;
+		r->n[i] = (uint32_t)s->n;
+		r->late[i] = tm->late[i];
+		r->covers[i] = tm->covers[i];
+		r->shorter[i] = tm->shorter[i];
 		tm->covers[i] = tm->shorter[i] = 0;
 	}
-	mtm_give(&mtm_listener.reports, &r, sizeof r);
+	tm->made = true;
 	tm_begin(st);
 }
 
-// The lines the telemetry adds to the tick's pass, and `report`: to the report that may follow it
+// The lines the telemetry adds to the tick's pass and the top after it, where `report`: a report may be made, or the one
+// that waits is handed over
 static void tm_lines(const struct state *st, bool report, struct pf_set *ps)
 {
-	pf_add(ps, &st->tm, report ? sizeof st->tm : offsetof(struct tm_pass, note) + MTM_LINE, true);  // a first fault's too
+	pf_add(ps, &st->tm, offsetof(struct tm_pass, note) + MTM_LINE, true);   // a first fault's too
 	if (report) {
+		pf_add(ps, &st->tm.quota, sizeof st->tm - offsetof(struct tm_pass, quota), true);
+	}
+	if (st->tm.made) {
 		pf_add(ps, &mtm_listener.reports.head, sizeof mtm_listener.reports.head, true);
 		pf_add(ps, mtm_next(&mtm_listener.reports), sizeof(struct mtm_listener_report), true);
 	}
@@ -1774,6 +1792,7 @@ static void *listener_main(void *arg)
 	tm_pass_settle(c, &st);
 	top = gptp_read(c->clk);
 	tm_report(&st, &top, 0);
+	tm_hand_over(&st);
 #endif
 #if LOOP_STATS
 	// the report as the thread ends, not the last REPORT_NS one: its late PDUs are those of every record (rtc_poll_end)

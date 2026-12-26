@@ -92,6 +92,7 @@ static void look(void)
 	before = got;
 	tm_pass_settle(&ls.cfg, &st);
 	tm_report(&st, &clock_now, 0);
+	tm_hand_over(&st);
 	assert(mtm_take(&mtm_listener.reports, mtm_serial(&mtm_listener.reports) - 1u, &last_report, sizeof last_report));
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
 	snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media_name);

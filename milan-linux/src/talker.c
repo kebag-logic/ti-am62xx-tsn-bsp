@@ -539,8 +539,10 @@ struct tm_run {
 	uint32_t cuts;                  // MTM_CUT_*
 	bool on;                        // the loop owns its core
 	uint8_t kinds;                  // what went wrong in the slot in hand, a bit an enum mtm_fault_kind
-	// only a slot with a fault
+	bool made;                      // `report` waits to be handed over
+	// only a slot with a fault, and the report
 	uint32_t skipped;               // slots skipped before it
+	_Alignas(MTM_LINE) struct mtm_talker_report report;
 };
 _Static_assert(offsetof(struct tm_run, skipped) <= MTM_LINE, "one line in a slot without a fault");
 
@@ -592,29 +594,39 @@ static __attribute__((noinline, cold)) void tm_fault(struct tm_run *run, const s
 	mtm_fault_done(faults);
 }
 
-// The thread's figures since its last report, to the main thread, and anew. `now`: a reading the loop has taken; `k`: the
+// The report made at the end of a slot before, to the main thread. A later slot does it: making and handing over are both
+// work, and no slot gets the two together
+static void tm_hand_over(struct tm_run *run)
+{
+	if (run->made) {
+		mtm_give(&mtm_talker.reports, &run->report, sizeof run->report);
+		run->made = false;
+	}
+}
+
+// The thread's figures since its last report, made a report, and anew. `now`: a reading the loop has taken; `k`: the
 // slot it was in; `sum` and `n`: the FIFO's levels of the slots in which the USB host played
 static void tm_report(struct tm_run *run, const struct gptp_reading *now, uint32_t cuts, uint64_t k,
 		      const struct milan_media_talker *t, double sum, unsigned n)
 {
 	const bool played = n != 0u && n == k + 1u - run->from;
-	struct mtm_talker_report r = {
+	run->report = (struct mtm_talker_report){
 		.at = mtm_stamp(&mtm_talker.reports, now, milan_mono_ns(), run->cuts | cuts | (played ? 0u : MTM_CUT_FIFO)),
 		.slots = run->slots,
 		.level_sum = (int64_t)sum, .level_min = t->level_min, .level_max = t->level_max, .level_n = n,
 	};
-	mtm_give(&mtm_talker.reports, &r, sizeof r);
+	run->made = true;
 	run->slots = MTM_NO_SLOTS;
 	run->quota.made = 0;
 	run->cuts = 0;
 	run->from = k + 1u;
 }
 
-// The lines the telemetry adds to the slot's pass, and `report`: to the report at its end
+// The lines the telemetry adds to the slot's pass, and `report`: to the report made at its end, or handed over
 static void tm_lines(const struct tm_run *run, bool report, struct pf_set *ps)
 {
-	pf_add(ps, run, MTM_LINE, true);
-	if (report) {
+	pf_add(ps, run, report ? sizeof *run : MTM_LINE, true);
+	if (run->made) {
 		pf_add(ps, &mtm_talker.reports.head, sizeof mtm_talker.reports.head, true);
 		pf_add(ps, mtm_next(&mtm_talker.reports), sizeof(struct mtm_talker_report), true);
 	}
@@ -1113,6 +1125,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 #if MEDIA_TM
 		done = gptp_read(c->clk);
 		const int64_t handed = done.gptp - t;
+		tm_hand_over(&tm);      // before this slot's fault, whose record names the report it falls in
 		if (ok > 0) {
 			mtm_slot(&tm.slots, handed, first_woke);
 			if (handed > c->late_ns && !mtm_stepped(&wake, &done)) {
@@ -1272,8 +1285,10 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	src->set_pitch(src, 1000000);
 	live_update(tk, rep);
 #if MEDIA_TM
+	tm_hand_over(&tm);
 	done = gptp_read(c->clk);
 	tm_report(&tm, &done, 0, slot, &rep->t[0], level_sum, level_n);
+	tm_hand_over(&tm);
 #endif
 }
 

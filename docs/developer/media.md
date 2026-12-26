@@ -107,7 +107,7 @@ Not asked for, the main thread logs that in one line and removes an earlier run'
 | Place | What it does |
 |---|---|
 | the pass or slot | adds to sums and extremes; a listener's fault is only noted |
-| after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report |
+| after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report, made in one pass and handed over in the next |
 | the main thread | windows, causes of late packets, clock steps, the block and the log |
 
 **What it leaves out.** For the diagnostics the plain listener records every packet (`RX_TRACE`) and works out each input's presentation error. The one that measures itself does neither.
