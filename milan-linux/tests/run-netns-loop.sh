@@ -24,12 +24,15 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
+LIMIT=180s      # a good run takes about half a minute
+
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loop.sh <build dir> [seconds]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" loop || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	# a run that hangs is a FAIL too, and does not hold make check up
+	exec timeout --kill-after=10s "$LIMIT" unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
@@ -46,6 +49,7 @@ cleanup() {
 . "$HERE/recording.sh"
 . "$HERE/host_watch.sh"
 trap cleanup EXIT
+trap 'echo "[FAIL] not done after $LIMIT, stopped"; report_watch loop; exit 1' TERM
 # the host through the run, reported beside a failure (tests/host_watch.sh)
 start_watch loop
 
