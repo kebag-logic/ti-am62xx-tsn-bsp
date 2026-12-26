@@ -68,12 +68,13 @@ void *listener_main_stats(void *arg) __attribute__((weak));
 #ifndef MEDIA_TM
 #define MEDIA_TM 0
 #endif
-// The diagnostics' record of every PDU (media.h, media_trace_note) goes to memory no cache holds. That is more work a pass
-// than all the measuring, so the thread that measures itself keeps none.
+// What the diagnostics keep of every PDU: its record (media.h, media_trace_note), in memory no cache holds, and its
+// presentation error, with two divisions. Together they are more work than all the measuring and would take most of what a
+// pass may cost. So the thread that measures itself leaves both out, and its align_* figures stay as if nothing was sampled.
 #if MEDIA_TM
-#define TRACES_PDUS false
+#define KEEPS_PDUS false
 #else
-#define TRACES_PDUS media_diagnostics
+#define KEEPS_PDUS media_diagnostics
 #endif
 #if MEDIA_TM
 #include "media_tm_thread.h"
@@ -1006,7 +1007,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 {
 	const struct listener_cfg *c = &ls->cfg;
 	struct media_trace_record trace;
-	if (TRACES_PDUS)
+	if (KEEPS_PDUS)
 		trace = (struct media_trace_record){.word = {pdu->stream_id, pdu->seq, pdu->avtp_timestamp,
 		(uint64_t)now, (uint64_t)in->next_f, (uint64_t)atomic_load_explicit(&c->out->next, memory_order_relaxed),
 		MEDIA_TRACE_WAIT, pdu->tv | (pdu->tu << 1) | (pdu->mr << 2), 0, in->rep.milan.binds}};
@@ -1087,7 +1088,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
 			stop_playback(ls, in);
 		}
-		if (TRACES_PDUS) {
+		if (KEEPS_PDUS) {
 			trace.word[6] = MEDIA_TRACE_FORMAT;
 			media_trace_note(in->diag_path, &trace);
 		}
@@ -1101,7 +1102,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
 			stop_playback(ls, in);
 		}
-		if (TRACES_PDUS) {
+		if (KEEPS_PDUS) {
 			trace.word[6] = MEDIA_TRACE_EARLY;
 			media_trace_note(in->diag_path, &trace);
 		}
@@ -1127,7 +1128,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		media_track_end(&in->track, in->ref);
 	}
 	if (!timed && in->state == L_WAITING) {
-		if (TRACES_PDUS)
+		if (KEEPS_PDUS)
 			media_trace_note(in->diag_path, &trace);
 		return;                 // nothing to place the stream's first frame by
 	}
@@ -1200,7 +1201,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->restart_owed = false;
 		// the input's share of the presentation error: where its first frame
 		// lands against its own stamp, plus the playout's
-		if (media_diagnostics) {
+		if (KEEPS_PDUS) {
 			int64_t err = media_clock_time_of(&ls->clock, f) - t_pres + atomic_load(&c->out->err_ns);
 			in->err_sum += (double)err;
 			in->err_n++;
@@ -1210,7 +1211,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	}
 	int32_t samples[MAX_FRAMES * MAX_CHANNELS];
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
-	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, TRACES_PDUS ? &trace : NULL);
+	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, KEEPS_PDUS ? &trace : NULL);
 #if LOOP_STATS
 	prof_to(loop_st, (unsigned)(in - in->owner->in));        // DID_WRITES, for this input
 	prof_did(loop_st, DID_SHORT, w < (long)frames ? 1u : 0u);

@@ -231,8 +231,7 @@ int main(int argc, char **argv)
 		       "%s_early_timestamp=%llu\n%s_unsupported_format=%llu\n%s_media_locked=%llu\n"
 		       "%s_media_unlocked=%llu\n%s_jumps=%llu\n%s_stream_interrupted=%llu\n"
 		       "%s_timestamp_uncertain=%llu\n%s_media_restarts=%llu\n"
-		       "%s_underruns=%llu\n%s_align_min_ns=%d\n%s_align_max_ns=%d\n"
-		       "%s_align_avg_ns=%d\n%s_margin_min_ns=%d\n%s_in_flight_ns=%lld\n"
+		       "%s_underruns=%llu\n%s_margin_min_ns=%d\n%s_in_flight_ns=%lld\n"
 		       "%s_transport=%u\n%s_huge=%u\n%s_xsk_drops=%llu\n",
 		       p, l->active, p, l->locked, p, l->pitch, p, (unsigned long long)l->stream_id, p,
 		       (unsigned long long)l->frames_rx, p, (unsigned long long)l->seq_mismatch, p,
@@ -241,8 +240,12 @@ int main(int argc, char **argv)
 		       (unsigned long long)l->media_unlocked, p, (unsigned long long)l->jumps, p,
 		       (unsigned long long)l->stream_interrupted, p, (unsigned long long)l->timestamp_uncertain, p,
 		       (unsigned long long)l->media_restarts, p, (unsigned long long)(l->underruns + m.playout.underruns),
-		       p, l->align_min_ns, p, l->align_max_ns, p, l->align_avg_ns, p, l->margin_min_ns, p,
-		       (long long)l->in_flight_ns, p, l->transport, p, l->huge, p, (unsigned long long)l->xsk_drops);
+		       p, l->margin_min_ns, p, (long long)l->in_flight_ns, p, l->transport, p, l->huge, p,
+		       (unsigned long long)l->xsk_drops);
+		if (l->align_min_ns != INT32_MAX) {     // else nothing was sampled: no figure, not a zero
+			printf("%s_align_min_ns=%d\n%s_align_max_ns=%d\n%s_align_avg_ns=%d\n", p, l->align_min_ns, p,
+			       l->align_max_ns, p, l->align_avg_ns);
+		}
 	}
 	const struct milan_media_playout *po = &m.playout;
 	printf("playout_active=%u\nplayout_locked=%u\nplayout_pitch=%u\nplayout_frames=%llu\nplayout_underruns=%llu\n"

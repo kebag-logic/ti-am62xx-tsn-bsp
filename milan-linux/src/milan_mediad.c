@@ -563,10 +563,14 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 	}
 	for (unsigned i = 0; i < m->n_listeners; ++i) {
 		const struct milan_media_listener *l = &m->listener[i];
+		char error[64] = "not measured";
+		if (l->align_min_ns != INT32_MAX) {
+			snprintf(error, sizeof error, "%d..%d avg %d ns", l->align_min_ns, l->align_max_ns, l->align_avg_ns);
+		}
 		say(LOG_INFO,
 		    "listener %u %s%s stream %016llx | FRAMES_RX %llu SEQ_NUM_MISMATCH %llu LATE %llu EARLY %llu "
 		    "UNSUPPORTED %llu MEDIA_LOCKED %llu MEDIA_UNLOCKED %llu jumps %llu STREAM_INTERRUPTED %llu tu %llu "
-		    "mr toggles %llu | write_rejected %llu | presentation error %d..%d avg %d ns, least margin %d ns",
+		    "mr toggles %llu | write_rejected %llu | presentation error %s, least margin %d ns",
 		    i, l->active ? "active" : "idle", l->locked ? ", locked" : "", (unsigned long long)l->stream_id,
 		    (unsigned long long)l->frames_rx, (unsigned long long)l->seq_mismatch,
 		    (unsigned long long)l->late_timestamp, (unsigned long long)l->early_timestamp,
@@ -574,8 +578,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 		    (unsigned long long)l->media_unlocked, (unsigned long long)l->jumps,
 		    (unsigned long long)l->stream_interrupted, (unsigned long long)l->timestamp_uncertain,
 		    (unsigned long long)l->media_restarts, (unsigned long long)l->underruns,
-		    l->align_min_ns == INT32_MAX ? 0 : l->align_min_ns, l->align_max_ns == INT32_MIN ? 0 : l->align_max_ns,
-		    l->align_avg_ns, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
+		    error, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
 	}
 	if (opt.listener) {
 		const struct milan_media_playout *p = &m->playout;
@@ -1053,7 +1056,7 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 		set.guard_ns = playout_lead_ns(p);
 		set.stop_ns = l->interrupt_ns;
 	}
-	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY=0"
+	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
 			  : t == NULL && l == NULL ? "no media thread" : NULL;
 	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
 		say(LOG_INFO, "media telemetry on: the media threads are the builds that measure themselves, their figures in %s"
