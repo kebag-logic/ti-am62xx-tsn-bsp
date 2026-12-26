@@ -115,7 +115,7 @@ class Desk:
                 self.at(math.ceil(t - self.sampled) + self.sampled + k, self.sample, name)
             if name == "load":
                 for way, log in LOGS.items():
-                    self.write(t + k, log, INTERVAL % (t + k, way, self.mbps[way]), name)
+                    self.at(t + k, lambda k=k, w=way, f=log: self.add(f, INTERVAL % (t + k, w, self.mbps[w])), name)
 
     def term(self):
         """The reader's TERM: the second it came in is the last one; the tail's record and the footer follow."""

@@ -188,7 +188,7 @@ The partner gets two commands, one in READY and one in the save. Both read; the 
 Keep the evidence before you stop or restart anything:
 
 1. Find RUN: `systemctl --user list-units 'usb-audio-ab-*'` names units `usb-audio-ab-RUN-PART`. The directory in `/tmp/usb-audio-ab` on the bridge has the same name.
-2. `board BRIDGE save RUN > save-bridge.txt` and `board PARTNER save RUN > save-partner.txt`, into the run's directory. Each must end in `saved whole`.
+2. `board BRIDGE save RUN > save-bridge.txt` and `board PARTNER save RUN > save-partner.txt`, in a new directory for each try: a save the run made stays as it is. Each must end in `saved whole`.
 3. Then end what still runs, or wait for its time limit: `systemctl --user stop 'usb-audio-ab-*'` and `board BRIDGE stop`.
 
 Review such a run before you start another, even without a `stop.txt`. A terminal that closes does not end the saves: `run.log` has what it would have shown.
@@ -208,7 +208,7 @@ Every sample must show all workers alive. A probe every 5 s, and one at the end,
 
 | Step | Do | Check |
 |---|---|---|
-| 1 | Read `stop.txt`, `save-bridge.txt` and `save-partner.txt`. After a stop, report it and wait for a yes: the next steps clear the boards' counters. | the last line of both is `as READY read it`, or you know why not |
+| 1 | Read `stop.txt`, `save-bridge.txt` and `save-partner.txt`, and any save made by hand. After a stop, report it and wait for a yes: the next steps clear the boards' counters. | the last line of the run's two is `as READY read it`, or you know why not |
 | 2 | `board BRIDGE stop`, then `aecp unbind PE 0 BE 1` | `left 0`; `aecp rx BE 1` names no talker |
 | 3 | `aecp setfmt BE in 1` with the format of step 2 above, if it was another. | exit 0 |
 | 4 | `board PARTNER stop`, `board PARTNER mediad-halt`, `board PARTNER mediad-start` with the arguments found. | `left 0`, `stopped`, the command line found |
@@ -229,10 +229,10 @@ Every sample must show all workers alive. A probe every 5 s, and one at the end,
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
-| `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. A save with an empty section is not whole, and no load starts after it. When one part of `host-load.sh` ends, the other goes on. `unstage` says what is gone. |
+| `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. A save with an empty section is not whole, and no load starts after it. With `host-load.sh`, no client starts after a stop, and when one part ends the other goes on. `unstage` says what is gone. |
 | `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again; a SUCCESS without all its fields is no answer |
-| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 26 anomalies at 7 moments stops it, and nothing starts after. Each command fails, hangs, answers empty or garbled. TERM in each state, an end as by KILL, a closed terminal. With any one of 12 rules removed, a row fails. |
-| `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN. One stops at a dropout, one because the reader had no room to log a bad frame, each with both boards saved. No process is left. One board's image has no BUILD_ID. |
+| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 26 anomalies at 7 moments stops it, and nothing starts after. Each command that must succeed fails and hangs; those whose answer counts also answer empty and garbled. TERM in each state. An end as by KILL in the hold, and a closed terminal. With any one of 12 rules removed, a row fails. |
+| `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN. One stops at a dropout, one because the reader had no room to log a bad frame, each with both boards saved. No host unit and none of the board processes it started is left. One board's image has no BUILD_ID. |
 
 `fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.
 

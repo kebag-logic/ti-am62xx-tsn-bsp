@@ -161,12 +161,13 @@ def answer_rows():
         "ill", None, ("is-active", START + 0.615, (1, lost)), START + 0.3))        # a look due after the unit's launch
     rows += [("a silent run while systemctl answers, before the start", lambda d: [f(d) for f in between],
               ends(stopped, START + 0.64, "silent_start", 1.1)),
-             *((f"the reader's state {kind} once", fault("is-active", kind, 22), ends(stopped, END, "", 11))
-               for kind in KINDS)]
+             *((f"the reader's state {kind} at call {n}", fault("is-active", kind, n), ends(stopped, END, "", 12))
+               for n in (22, 33) for kind in KINDS)]
     rows += [(name, arrange, ends(stopped, shown, says)) for name, arrange, shown, says in (
         ("a part of the host's load ends", lambda d: d.write(T0 + 9, "load-ended", "usb0\n"), T0 + 9, "load-ended"),
         ("the load's end", lambda d: d.at(END + 1.01, lambda: d.units.update(load=False)), END + 1, "running: load"),
         ("the load's traffic ends", lambda d: silent("load")(d, T0 + 7.2), T0 + 11, "unknown"),
+        ("usb0 at 0 Mb/s from the last probe on", change("mbps", "[TX-C]", 0, T0 + 11.5), END, "at its end"),
         ("a counter twice", change("boot", None, f"{fixture.BOOT} listener1_underruns=1", T0 + 8.4), T0 + 8.5, "whole"),
         ("another boot", change("boot", None, fixture.BOOT.replace("6d", "77"), T0 + 9.3), T0 + 9.5, "another boot"))]
     rows += [(f"in the {who}'s save: {name}", arrange, ends(save_failed, who, says)) for who, name, arrange, says in (

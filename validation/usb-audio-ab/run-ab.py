@@ -421,11 +421,11 @@ class Run:
         if not self.ending:
             self.ending = True
             self.need("TERM to the reader", ["systemctl", "--user", "kill", "-s", "TERM", self.units["cap"]])
-        state = lambda: self.unit_states(["cap"])[0][1]
+        seen, state = [], lambda: seen.append(self.unit_states(["cap"])[0][1]) or seen[-1]
         ended = self.wait(self.bench.now() + 15, lambda: state() in ("inactive", "unknown" if not self.over else ""))
         self.looked = 0                                  # the other units once more, now that the footer is written
         self.latch()
-        check(ended and state() == "inactive" and (self.record or {}).get("rc") == 0, "no good footer of the reader")
+        check(ended and seen[-1] == "inactive" and (self.record or {}).get("rc") == 0, "no good footer of the reader")
 
     def save(self, who, host):
         """WHO's evidence in save-WHO.txt: whether it is whole, and its boot and counters as READY read them."""
