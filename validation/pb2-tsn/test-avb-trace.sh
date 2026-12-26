@@ -141,6 +141,7 @@ runner_gone() { ! kill -0 "$RUNNER" 2>/dev/null; }
 # Bound graceful shutdown so a target-shell failure cannot hang the suite.
 stop_runner() {
 	kill "$RUNNER"
+	: > "$T/sent"
 	if ! await runner_gone; then
 		bad "SIGTERM did not stop the trace"
 		pkill -9 -P "$RUNNER" 2>/dev/null
@@ -265,17 +266,14 @@ i=0
 while [ ! -e "$T/sent" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
 EOF
 chmod +x "$T/slow/mv"
+rm -f "$T/sent"
 fast=$PATH
 PATH=$T/slow:$PATH
 start_runner
 PATH=$fast
 echo "Dec  3 05:03:30 bridge kernel: inside the flush" >> "$T/messages"
 await [ -e "$T/aside" ] || bad "the line never moved aside by a flush"
-kill "$RUNNER"
-: > "$T/sent"
-await runner_gone || bad "SIGTERM inside a flush did not stop the trace"
-wait "$RUNNER"
-RUNNER=
+stop_runner
 grep -q " log syslog Dec  3 05:03:30 bridge kernel: inside the flush" "$KEEP/trace.log" &&
 	[ "$(tail -n 2 "$KEEP/trace.log" | grep -c " stop avb-trace ")" = 1 ] &&
 	ok "the lines of the flush, then the stop" || bad "the SIGTERM inside a flush: $(tail -n 3 "$KEEP/trace.log")"
