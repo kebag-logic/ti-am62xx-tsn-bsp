@@ -811,7 +811,9 @@ Then the daemon is stopped for a moment. The link is lost and comes back at 10 M
 
 The audio outputs must be refused again, under the slopes of a 10 Mb/s port.
 
-`tests/test_link_rate.c` sets the clock itself. A rate of 10 Mb/s must still be read again where the 32-bit millisecond clock wraps, after 49.7 days.
+`tests/test_link_rate.c` sets the clock and the link itself. A rate of 10 Mb/s must still be read again where the 32-bit millisecond clock wraps, after 49.7 days.
+
+SRP must weigh its outputs at every return of the link, and the qdisc must get no slope above the port's rate.
 
 The speed is a file of the test's own, mounted in its namespace.
 
