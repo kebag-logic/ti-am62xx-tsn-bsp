@@ -92,15 +92,18 @@ class Ctrld:
     def __init__(self, binary, config, journal, log):
         self.log = log
         self.out = open(log, "a")
+        # before milan-ctrld starts: a first announcement sent before the socket is there would be lost
+        self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x22F0))
+        self.sock.bind(("ctrl-peer", 0))
         self.proc = subprocess.Popen([binary, "-i", "controller", "-g", "none", "-N", str(journal), "-n", "-e",
                                       config, "-d", "/model-change-dp", "-m", "/model-change-media"],
                                      stdout=self.out, stderr=self.out)
-        self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x22F0))
-        self.sock.bind(("ctrl-peer", 0))
         self.mac, self.entity = self.adp() or (None, None)
         self.seq = 0x1000
 
-    def adp(self, timeout=8):
+    def adp(self, timeout=15):
+        """The first ENTITY_AVAILABLE's sender and entity. Two of them are up to 9 s apart (Milan v1.2 Table 5.50: 5 s
+        and a random delay of up to 4 s), so the wait outlasts a lost one."""
         end = time.monotonic() + timeout
         while time.monotonic() < end and self.proc.poll() is None:
             if select.select([self.sock], [], [], 0.1)[0]:
