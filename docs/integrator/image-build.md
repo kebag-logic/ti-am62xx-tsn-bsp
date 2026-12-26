@@ -234,7 +234,7 @@ The numbers continue the series the fork took in when the pin moved to its gptp 
 | Set | Path | Notable patches |
 |---|---|---|
 | CPSW for the Ethernet Cap | [`ethcap-patches/`](../../res/tdm8-pb2/ethcap-patches) | `0011` CBS offload, `0026` strict DMA bins, `0037` admission gate, `0038` boot training, `0043` one NAPI per polled queue, `0044` no entropy timer on the isolated CPUs, `0045` no stale tick there, `0046` no panic on an AF_XDP stop under traffic, `0047` idle polling on chosen CPUs |
-| USB network | [`ncm-patches/`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) | `0004` paces bulk requests, at most 50 Mbit/s |
+| USB network | [`ncm-patches/`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) | `0004` paces bulk requests, at most 50 Mbit/s; `0011` ends the USB controller's wait at an endpoint's stop with the command, 1 ms at most, on DWC_usb3 3.10a or later |
 | USB audio | [`uac2-patches/`](../../res/tdm8-pb2/uac2-patches) | channel counts, completion diagnostics |
 
 The kernel command line isolates CPUs 1 to 3.
