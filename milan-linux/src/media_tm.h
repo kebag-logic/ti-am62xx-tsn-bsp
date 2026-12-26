@@ -55,13 +55,13 @@ struct mtm_window {
 };
 
 struct mtm_stat {
-	int64_t end_ns;         // the newest bucket's end, CLOCK_MONOTONIC; 0 before the first
+	int64_t end_ns;         // the newest bucket's end, CLOCK_MONOTONIC; 0 while that is not known exactly
 	uint64_t samples;       // since the thread's start, with their signed sum
 	int64_t sum;
 	uint64_t left_out;      // samples that lay across a discontinuity seen
 	uint64_t missed;        // buckets a full ring lost; the two totals above hold them all the same
-	uint32_t generation;    // names a continuous series: a window never spans two. A step, another stream, a hold or another
-	                        // clock starts the next, and several before its first sample start one
+	uint32_t generation;    // names a continuous series, 0 before the first: a window never spans two. A step, another
+	                        // stream, a hold or another clock starts the next, and several before its first sample start one
 	uint32_t pad;
 	struct mtm_window window[MTM_WINDOWS];
 };

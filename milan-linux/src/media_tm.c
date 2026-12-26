@@ -300,7 +300,7 @@ static void roll_source(const struct history *h, struct mtm_stat *s)
 	}
 	const struct mtm_closed *newest = &h->b[(h->n - 1u) % HISTORY];
 	memset(s, 0, sizeof *s);
-	s->end_ns = newest->end_ns;
+	s->end_ns = newest->unsure ? 0 : newest->end_ns;
 	s->samples = newest->total_samples;
 	s->sum = newest->total_sum;
 	s->left_out = newest->total_left_out;

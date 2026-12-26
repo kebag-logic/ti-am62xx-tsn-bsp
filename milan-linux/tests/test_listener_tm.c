@@ -888,6 +888,47 @@ static void window_start(bool waited, int64_t every)
 	      "a 1 s window of %u us", since, waited ? "and after a wait" : "in one drain", length);
 }
 
+// Just after a report and in one drain, input 1 is bound anew, a PDU comes with little slack, and then the sender's media
+// clock restarts: the bucket that ends there has the PDU, which came after the end it says.
+static void window_end(void)
+{
+	setup(2, 0);
+	int64_t from = mono_now;
+	for (int64_t k = 1; k <= 20; ++k) {
+		up_to(from + k * 50 * MS);
+	}
+	struct mtm_stat was = *slack_of(&got, 0);
+	ordinary(1);
+	mtm_listener.report_ns = mono_now;
+	mtm_report(&mtm_listener);
+	pass_begin(0);
+	bind_input(1, SID);
+	advance(2 * US);
+	struct pdu p = next(300 * US);
+	receive(&p);
+	advance(2 * US);
+	p = next(AHEAD);
+	p.mr = !p.mr;
+	receive(&p);
+	pass_end();
+	for (unsigned k = 0; k < mtm_listener.n_series + 1u; ++k) {
+		mtm_pass(&mtm_listener);
+	}
+	roll_only();
+	struct mtm_stat is = *slack_of(&got, 0);
+	CHECK(was.window[MTM_1S].length_us == 1000000u && is.samples == was.samples + 2u && is.window[MTM_1S].length_us == 0u &&
+	      is.end_ns == 0, "a PDU after the end that its bucket says, %u us of slack: counted, in no window, and no age (%u us, end "
+	      "%lld)", 300u, is.window[MTM_1S].length_us, (long long)is.end_ns);
+	from = mono_now;
+	for (int64_t k = 1; k <= 21; ++k) {
+		up_to(from + k * 50 * MS);
+	}
+	is = *slack_of(&got, 0);
+	CHECK(is.window[MTM_1S].length_us == 1000000u && is.window[MTM_1S].min > 1 * MS && is.end_ns == mono_now,
+	      "a second after the next report it has both again, without that PDU: a least slack of %lld us",
+	      (long long)is.window[MTM_1S].min / 1000);
+}
+
 int main(void)
 {
 	media_diagnostics = true;
@@ -906,6 +947,7 @@ int main(void)
 	window_start(true, 50 * MS);
 	window_start(true, 52 * MS);
 	window_start(false, 52 * MS);
+	window_end();
 	media_tm_remove(media_name);
 	printf("test_listener_tm: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

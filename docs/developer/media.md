@@ -114,7 +114,7 @@ Of the telemetry's own counts, the main thread reads that copy only, never those
 
 `check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
 
-**What ends the windows.** `talker.c` and `listener.c` call `mtm_restart` when what comes before and after is not one series:
+**What ends the windows.** `talker.c` calls `mtm_restart`, and `listener.c` `mtm_cut`, when what comes before and after is not one series:
 
 | Seen | Restarts |
 |---|---|
@@ -127,7 +127,7 @@ Of the telemetry's own counts, the main thread reads that copy only, never those
 
 Most slots and passes cut nothing. The listener's cuts between two waits or reads of the ring share one reading of `CLOCK_MONOTONIC`.
 
-All but the first of them came later than it says. The bucket such a cut opens has no sure start, so no window counts it.
+All but the first of them came later than it says. So no window counts the bucket that such a cut ends, nor the one it opens.
 
 A series closes one bucket for its cuts before a report of the same pass, and one for those after it.
 

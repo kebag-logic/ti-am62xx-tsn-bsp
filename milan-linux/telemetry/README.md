@@ -112,6 +112,8 @@ Late wakes with little slack point at the CPU. Wakes in time with little slack p
 
 After a change that ends a window, the next report starts a new one, or the one after it when the time of the change is not known exactly. Until it arrives, check the age of the last reading.
 
+An input has neither a window nor an age while the time of its last change is not known exactly. Its totals stay.
+
 A window is absent when its source just started, stood still for 2 s, crossed a missed bucket, or held no sample.
 
 It is also absent after a change that ends it: a clock step, an output that starts, stops or moves, a new media clock, a hold of the talker. The slots of a hold are not measured.

@@ -124,7 +124,7 @@ static const struct arrival in_slot[] = {
 	{.at = STEP_AT, .ahead = ORDINARY, .by_socket = true}, {.at = STEP_AT, .ahead = ORDINARY},
 	// within the time of the reads of one pass, on either side of the limit for early ones
 	{.at = 80, .ahead = EARLY + 8 * US, .by_socket = true}, {.at = 80, .ahead = EARLY + 12 * US},
-	{.at = 85, .ahead = EARLY + 3 * US, .by_socket = true}, {.at = 85, .ahead = EARLY + 18 * US},
+	{.at = 85, .ahead = EARLY + 1 * US, .by_socket = true}, {.at = 85, .ahead = EARLY + 18 * US},
 	{.at = 90, .ahead = EARLY + 5 * US}, {.at = 91, .ahead = EARLY - 5 * US}, {.at = 92, .ahead = EARLY + 200},
 	{.at = 93, .ahead = EARLY - 200}, {.at = 95, .ahead = ORDINARY, .skips = 3},
 	{.at = 100, .ahead = ORDINARY, .mr = true}, {.at = 104, .ahead = ORDINARY, .tu = true},
@@ -248,7 +248,7 @@ static void next_slot(int64_t until)
 		}
 	}
 	for (unsigned k = 0; slot == BURST_AT && k < 80u; ++k) {
-		put(&(struct arrival){.stream = k / 40u, .ahead = ORDINARY, .mr = k == 0u || k == 79u}, clock_now.gptp);
+		put(&(struct arrival){.stream = k / 40u, .ahead = k == 70u ? EARLY + 17 * US : ORDINARY, .mr = k == 0u || k == 79u}, clock_now.gptp);
 	}
 	if (slot % REBIND_SLOTS == 0u) {
 		bind_input(1, 1);

@@ -42,7 +42,7 @@
 // A closed bucket, as it leaves the thread
 struct mtm_closed {
 	uint16_t source;                // enum mtm_source
-	bool unsure;                    // it began after start_ns, by an unknown time: no window counts it
+	bool unsure;                    // it began or ended later than it says, by an unknown time: no window counts it
 	uint32_t serial;                // counts this source's closed buckets
 	uint32_t generation;
 	uint32_t samples;
@@ -298,17 +298,20 @@ static inline void mtm_restart_all(struct mtm_thread *t, int64_t now)
 
 // The same for series `first` to `end` - 1, at a time that all cuts share up to
 // the next mtm_new_time, however many there are. Those after the first of them
-// came later than that time, so what their next bucket covers is not known.
+// came later than that time, so it is not known what the buckets on either side
+// of them cover.
 static inline void mtm_cut(struct mtm_thread *t, unsigned first, unsigned end)
 {
 	bool later = t->cut_ns != 0;
 	if (!later) {
 		t->cut_ns = milan_mono_ns();
 	}
+	const unsigned these = (1u << end) - (1u << first), unsure = later ? these : 0u;
+	t->unsure |= unsure;
 	for (unsigned k = first; k < end; ++k) {
 		mtm_restart(t, k, t->cut_ns);
-		t->unsure = later ? t->unsure | 1u << k : t->unsure & ~(1u << k);
 	}
+	t->unsure = (t->unsure & ~these) | unsure;
 }
 
 // Whether one more record is within the quota. One that is not costs no more
