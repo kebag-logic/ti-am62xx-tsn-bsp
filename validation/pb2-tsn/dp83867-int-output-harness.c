@@ -49,7 +49,7 @@ typedef unsigned long long u64;
 struct net_device { u8 dev_addr[6]; };
 struct device { void *of_node; };
 struct mdio_device { struct device dev; };
-struct phy_driver { u32 phy_id_mask; };
+struct phy_driver { u32 phy_id, phy_id_mask; };
 struct phy_device {
 	void *priv;
 	const struct phy_driver *drv;
@@ -194,7 +194,7 @@ static int dp83867_int_poll_probe(struct phy_device *p)
 	return 0;
 }
 
-static const struct phy_driver driver = {.phy_id_mask = 0xfffffff0};
+static const struct phy_driver driver = {.phy_id = 0x2000a231, .phy_id_mask = 0xfffffff0};
 static struct dp83867_private priv;
 static struct net_device ndev = {.dev_addr = {2, 1, 2, 3, 4, 5}};
 static struct phy_device phy = {.priv = &priv, .attached_dev = &ndev, .irq = -1};

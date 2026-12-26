@@ -205,7 +205,10 @@ if '\tstruct gpio_desc *int_gpio;' in drv:
     parts.insert(0, '#define HAVE_INT_POLL 1')
 for head in ('static int dp83867_set_wol(', 'static void dp83867_get_wol(',
              'static int dp83867_phy_reset(struct phy_device *phydev)\n{',
-             'static int dp83867_boot_train(', 'static u32 dp83867_read_id(', 'static void dp83867_check_id(',
+             'static int dp83867_boot_train(', 'static u32 dp83867_read_id(',
+             'static bool dp83867_bit_slip(',
+             'static bool dp83867_id_word_slipped(', 'static bool dp83867_id_slipped(',
+             'static void dp83867_note_stray_id(', 'static void dp83867_check_id(',
              'static int dp83867_probe('):
     parts.append(body(drv, head))
 (work / 'dp83867-extracted.inc').write_text('\n'.join(parts) + '\n')

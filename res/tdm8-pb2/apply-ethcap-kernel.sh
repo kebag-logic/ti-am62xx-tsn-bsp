@@ -104,8 +104,9 @@
 #   0058  the INT/PWDN pin with a forced link too: the gate, and the mode check while the link stays up, no
 #         longer need autonegotiation (a forced link was read in full every second); the line read before an
 #         ethtool -s set-up, a loss the pin signalled then counted as flagged
-#   0059  DP83867: the chip's ID read before the first write, up to three times; another chip: nothing written, the
-#         port refused, its ID in phy_id (sysfs); no ID: asked again at the attach, then as before
+#   0059  DP83867: the chip's ID read before the driver's first write, up to three times at probe and, until it is
+#         right, at each attach; another ID read twice in all: no write, the port refused, its ID in phy_id (sysfs);
+#         neither: attached as before
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
