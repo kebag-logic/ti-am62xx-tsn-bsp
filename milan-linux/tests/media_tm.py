@@ -12,12 +12,18 @@ before it are the slots it says were skipped.
 run-netns-media-tm-listener.sh stops a listener, and the talker it hears. Each fault of a PDU that the listener kept
 is on the wire too, and the sequence numbers it says are missing are missing there.
 
-usage: media_tm.py talker BLOCK_AT_THE_END BLOCK_WHILE_IT_RAN MILAN_DP_KEYS PCAP LOG
+A busy host makes talker faults of its own, which push a skip out of the last four. `watch` therefore keeps every
+talker fault that the block showed from the stops on, one a line, and the skips are looked for in those.
+
+usage: media_tm.py watch BLOCK FAULTS (until it is killed, or the block is gone)
+       media_tm.py talker BLOCK_AT_THE_END BLOCK_WHILE_IT_RAN MILAN_DP_KEYS PCAP LOG FAULTS
        media_tm.py listener BLOCK_AT_THE_END MILAN_DP_KEYS PCAP LOG
 """
 
+import json
 import struct
 import sys
+import time
 
 HEAD = struct.Struct("<4s7I2q5q")
 LOOPS = struct.Struct("<3q4Q3q4Q")
@@ -32,6 +38,9 @@ LATE_SEND, SKIPPED, MISSING, STOPPED = (1 << KINDS.index(k) for k in ("late_send
 HAVE_STREAM, HAVE_PDU, HAVE_STAMP, SENT = 0x001, 0x002, 0x004, 0x100
 KEPT = 4
 REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
+SLOTS_PER_S = 8000
+LOG_LINES, LOG_SPAN_S = 8, 10   # media_tm.c's limit on the faults' lines
+WATCH_S = 0.02                  # milan-mediad publishes the block every 100 ms
 AAF, CRF = 0x02, 0x04
 
 failures = 0
@@ -101,19 +110,47 @@ def missing_before(pdus: list, at: int) -> int:
     return (pdus[at][0] - pdus[at - 1][0] - 1) % 256
 
 
-def check_on_the_wire(faults: list, gap_kind: int, streams: dict) -> None:
-    """Each of these faults is of a PDU of the wire, and one of gap_kind has its `missed` missing before it there."""
-    found, gaps = 0, []
-    for f in faults:
-        pdus = streams.get(f["stream"], [])
-        at = [k for k, p in enumerate(pdus) if p == (f["seq"], f["stamp"])]
-        found += len(at) == 1
-        if f["kinds"] & gap_kind and len(at) == 1 and at[0] > 0:
-            gaps.append((f["missed"], missing_before(pdus, at[0])))
+def places(f: dict, streams: dict) -> list:
+    """Where the fault's PDU is in its stream on the wire."""
+    return [k for k, p in enumerate(streams.get(f["stream"], [])) if p == (f["seq"], f["stamp"])]
+
+
+def check_on_the_wire(faults: list, streams: dict) -> None:
+    found = sum(len(places(f, streams)) == 1 for f in faults)
     check("each fault's PDU is on the wire, once", len(faults) >= KEPT and found == len(faults),
           f"{found} of {len(faults)} by stream, sequence number and stamp")
+
+
+def check_gaps(faults: list, gap_kind: int, streams: dict) -> None:
+    """The faults of gap_kind have their `missed` missing before them on the wire, and there is one."""
+    gaps = []
+    for f in faults:
+        at = places(f, streams)
+        if f["kinds"] & gap_kind and len(at) == 1 and at[0] > 0:
+            gaps.append((f["missed"], missing_before(streams[f["stream"]], at[0])))
     check("the PDUs missing before it are missing there", bool(gaps) and all(said == is_ for said, is_ in gaps),
-          f"(recorded, on the wire): {gaps}")
+          f"(recorded, on the wire): {gaps}, of {len(faults)} faults")
+
+
+def sent(faults: list) -> list:
+    return [f for f in faults if f["have"] & HAVE_PDU and f["have"] & SENT]
+
+
+def watch(path: str, out: str) -> None:
+    """Each talker fault the block shows, once. A copy counts when the block did not change while it was made."""
+    seen = set()
+    with open(out, "w") as lines:
+        while True:
+            try:
+                before, b, after = open(path, "rb").read(), block(path), open(path, "rb").read()
+            except (OSError, struct.error):
+                return
+            if before == after and b["seq"] % 2 == 0:
+                for f in b["talker"]["faults"]:
+                    if (key := tuple(f.values())) not in seen:
+                        seen.add(key)
+                        print(json.dumps(f), file=lines, flush=True)
+            time.sleep(WATCH_S)
 
 
 def check_stamps(faults: list) -> None:
@@ -121,9 +158,10 @@ def check_stamps(faults: list) -> None:
     check("the stamp is the presentation time's 32 bits", not truncated, f"{len(truncated)} differ")
 
 
-def check_faults(b: dict, streams: dict) -> None:
+def check_faults(b: dict, shown: list, streams: dict) -> None:
     faults = b["talker"]["faults"]
-    check_on_the_wire([f for f in faults if f["have"] & HAVE_PDU and f["have"] & SENT], SKIPPED, streams)
+    check_on_the_wire(sent(faults), streams)
+    check_gaps(sent(shown), SKIPPED, streams)
     late = [f for f in faults if f["kinds"] & LATE_SEND]
     check("a late send's slack says so", bool(late) and all(f["slack"] < -b["late"] for f in late),
           f"{len(late)} kept, slack {[f['slack'] // 1000 for f in late]} us")
@@ -139,7 +177,8 @@ def keys_of(path: str) -> dict:
     return dict(line.strip().split("=", 1) for line in open(path) if "=" in line)
 
 
-def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_path: str) -> None:
+def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_path: str,
+                 shown_path: str) -> None:
     end, live, keys, log = block(at_end), block(while_it_ran), keys_of(keys_path), open(log_path).read()
     faults = end["talker"]
     layout(end)
@@ -172,9 +211,12 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
           f"{level[0]} to {level[1]} frames, {level[2] / max(level[3], 1):.1f} on average")
     check("no loop here: no work, no error of a clock of its own", end["stats"]["work"]["samples"] == 0 and
           end["stats"]["clock"]["samples"] == 0 and end["loops"] == 0, "none")
-    check_faults(end, streams)
-    lines = log.count("\ntalker: ")
-    check("the first faults are in the log, 8 in 10 s at most", 0 < lines <= 16, f"{lines} lines")
+    check_faults(end, [json.loads(line) for line in open(shown_path)], streams)
+    lines = log.count(" us after the slot's time")
+    # its length in slots, sent and skipped: a busy host makes it longer
+    spans = 1 + (slots + int(keys["talker_skipped"])) // (LOG_SPAN_S * SLOTS_PER_S)
+    check("the first faults are in the log, 8 in 10 s at most", 0 < lines <= LOG_LINES * spans,
+          f"{lines} lines in {spans} spans of 10 s")
 
 
 def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str) -> None:
@@ -194,7 +236,9 @@ def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str) -> Non
     check("and by at least one test", sum(counts[5:8]) >= late, f"held {counts[5]}, idle {counts[6]}, short write {counts[7]}")
     check("the losses", faults["missing"] >= 1 and counts[0] >= faults["missing"], f"{counts[0]} PDUs at {faults['missing']} places")
     of_a_pdu = [f for f in faults["faults"] if f["have"] & HAVE_PDU]
-    check_on_the_wire(of_a_pdu, MISSING, wire(pcap))
+    streams = wire(pcap)
+    check_on_the_wire(of_a_pdu, streams)
+    check_gaps(of_a_pdu, MISSING, streams)
     check_stamps(of_a_pdu)
     stops = [f for f in faults["faults"] if f["kinds"] & STOPPED]
     check("the talker's end stops the input: a record without a packet", bool(stops) and stops[-1] is faults["faults"][-1] and
@@ -203,8 +247,8 @@ def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str) -> Non
 
 
 def main() -> int:
-    grade = {"talker": grade_talker, "listener": grade_listener}[sys.argv[1]]
-    grade(*sys.argv[2:])
+    mode = {"talker": grade_talker, "listener": grade_listener, "watch": watch}[sys.argv[1]]
+    mode(*sys.argv[2:])
     return 1 if failures else 0
 
 
