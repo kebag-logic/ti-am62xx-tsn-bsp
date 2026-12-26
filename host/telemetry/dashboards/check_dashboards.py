@@ -822,6 +822,8 @@ def check_folder(folder, families):
         findings += check_annotations(name, dashboard, families)
         findings += check_grid(name, dashboard)
         findings += check_links(name, dashboard, set(uids))
+        if not query_panels(dashboard):
+            findings.append(f"{name}: no panel with a query")
         for panel in query_panels(dashboard):
             findings += check_panel(name, panel, families, dashboard.get("uid"))
     if not read:

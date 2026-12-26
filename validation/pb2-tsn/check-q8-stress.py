@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import sys
 
+if not __debug__:
+    raise SystemExit("check-q8-stress: run it without -O, which removes its checks")
+
 
 def values(path, sep='='):
     return {k.strip():v.strip() for line in path.read_text().splitlines()

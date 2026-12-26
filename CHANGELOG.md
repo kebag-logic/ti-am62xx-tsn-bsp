@@ -105,6 +105,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Detectable truncation of a WAV or a capture fails, and so does a stream you asked for that is not in the capture.
 - `usb-ramp.py` fails unless the ramp comes back from its first 10 ms to its last frame.
 - `ramp-check.py` grades a badly broken recording in seconds, not minutes.
+- The other checks of `validation/pb2-tsn` and the dashboards fail too when there is nothing to grade: no samples, a missing counter, a watch shorter than its window ([#255](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/255)).
+- In CI, a check that the board scripts' self-test cannot run is a failure, no longer a skip ([#255](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/255)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
 - `make check` refuses six more streaming tests on a host that wakes threads late, and runs all ten such tests last (#216).

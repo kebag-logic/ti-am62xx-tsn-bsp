@@ -32,7 +32,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends make gcc libc6-dev python3 \
             python3-pip python3-dev python3-markdown-it device-tree-compiler bc patch openssh-client fdisk udev \
-            e2fsprogs iproute2 nftables zlib1g-dev curl flex bison
+            e2fsprogs iproute2 nftables zlib1g-dev curl flex bison \
+            python3-numpy mtools dosfstools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       - name: Unprivileged user namespaces, which the veth checks need
         # Ubuntu 24.04's AppArmor refuses them by default; the checks would skip.
         # The sysctl depends on the kernel: Ubuntu's has it, others (act on a non-Ubuntu

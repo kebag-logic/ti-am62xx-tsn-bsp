@@ -44,6 +44,8 @@ It is started with `--env ACT=true`, which the [QEMU smoke test](qemu-smoke.md) 
 
 Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
 
+So a package added to `checks.yml` must be put on the maintainers' host too. Until it is there, [a check that needs it](#a-skipped-check-fails) fails in the signed run.
+
 The manifest holds the head, the base, each workflow file's sha256 and each job's result. The pull request records the head, the manifest's sha256 and the result.
 
 A new push needs a new signed run: a run of an earlier head is not evidence for the current one. GitHub Actions runs are informational and never replace it.
@@ -168,6 +170,16 @@ It fails if a check is in no part or in two, or is not started by one of those p
 Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
 
 **Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
+
+### A skipped check fails
+
+**Level: developer.** On your machine, the board scripts' self-test names a check it cannot run and goes on. In CI (`CI=true`) that is a FAIL: a skip looks like a pass.
+
+**How to modify.** In [`selftest.sh`](../../validation/pb2-tsn/selftest.sh), report a check that this machine cannot run with `skip`. Say what is missing.
+
+A tool that a new check needs goes into the "Host packages" step of `checks.yml`.
+
+**Impact.** The other tests do not have this rule yet ([#259](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/259)).
 
 ### Change a workflow
 
