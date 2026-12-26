@@ -616,6 +616,40 @@ static bool hk_back(void)
 	return left != 0u;
 }
 
+bool rtc_poll_cpu_listed(const char *list, int cpu)
+{
+	for (const char *s = list; *s >= '0' && *s <= '9'; ++s) {
+		char *end;
+		long first = strtol(s, &end, 10), last = first;
+		if (*end == '-') {
+			last = strtol(end + 1, &end, 10);
+		}
+		if (cpu >= first && cpu <= last) {
+			return true;
+		}
+		if (*end != ',') {
+			break;
+		}
+		s = end;
+	}
+	return false;
+}
+
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...))
+{
+	char domain[128] = "", nohz[128] = "";
+	// a file that is not there (a kernel without the option) leaves its list empty
+	(void)file_read("/sys/devices/system/cpu/isolated", domain, sizeof domain);
+	(void)file_read("/sys/devices/system/cpu/nohz_full", nohz, sizeof nohz);
+	if (rtc_poll_cpu_listed(domain, tx_cpu) && rtc_poll_cpu_listed(domain, rx_cpu) &&
+	    rtc_poll_cpu_listed(nohz, tx_cpu) && rtc_poll_cpu_listed(nohz, rx_cpu)) {
+		return true;
+	}
+	log(LOG_ERR, "the loops' CPUs %d and %d need isolcpus= and nohz_full= on the boot loader's command line: "
+	    "isolated \"%s\", nohz_full \"%s\"", tx_cpu, rx_cpu, domain, nohz);
+	return false;
+}
+
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio)
 {
 	bool listener_rt = (listener_policy == SCHED_FIFO || listener_policy == SCHED_RR) && listener_prio >= 1;

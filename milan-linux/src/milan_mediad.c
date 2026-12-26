@@ -1225,6 +1225,11 @@ static int run(int argc, char **argv)
 	// -Z: the talker loop and the listener loop, or none (loop.h)
 	static struct loop lp[2] = {{.name = "talker"}, {.name = "listener"}};
 	bool loops = opt.loops;
+	if (loops && !rtc_poll_isolated(opt.cpu, opt.rx_cpu, say)) {
+		(void)loops_refused(MEDIA_WHY_ISOLATION, "their CPUs are not isolated (above)");
+		then = START_WITHOUT_LOOPS;
+		return 1;
+	}
 	if (loops) {
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);

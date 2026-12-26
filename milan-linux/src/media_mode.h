@@ -53,6 +53,7 @@ enum media_mode_why {
 	MEDIA_WHY_BUSY_MODE = 6,      // a loop's socket did not go into busy mode
 	MEDIA_WHY_EARLIER = 7,        // the loops failed at an earlier start since boot (/run/avb/loops-refused)
 	MEDIA_WHY_UNKNOWN = 8,        // a reason without a name in this build
+	MEDIA_WHY_ISOLATION = 9,      // the boot loader does not isolate the loops' CPUs (rtc_poll_isolated)
 	MEDIA_WHY_COUNT
 };
 

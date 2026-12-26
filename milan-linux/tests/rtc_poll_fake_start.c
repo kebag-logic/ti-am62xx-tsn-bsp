@@ -3,7 +3,7 @@
 //
 // rtc_poll_fake_start.c - src/rtc_poll.c for milan-mediad -Z on a veth in a user namespace
 // (tests/run-netns-loops-fallback.sh): all of it but the driver's part of the start (the map, the flag, the NAPIs'
-// settings, the threads moved and raised), which a veth does not have. The netdev family's answers are
+// settings, the threads moved and raised), which a veth does not have, and the check of the CPUs' isolation. The netdev family's answers are
 // fake_netdev.h's, read from the file AVB_FAKE_NAPI at each queue read: "<NAPI> <thread> <policy> <priority> <err>"
 // for the talker's queue, err a -errno its NAPI reads fail with (0: none); the listener's NAPI 12 on a thread at
 // FIFO 68. The start's own reads from AVB_FAKE_NAPI_START instead, when set. Linked with --wrap=xsk_set_busy and
@@ -13,15 +13,18 @@
 #include "fake_netdev.h"
 #define rtc_poll_socket_prepare real_socket_prepare
 #define rtc_poll_start real_start
+#define rtc_poll_isolated real_isolated
 #include "../src/rtc_poll.c"
 #undef rtc_poll_socket_prepare
 #undef rtc_poll_start
+#undef rtc_poll_isolated
 
 #include <stdio.h>
 #include <stdlib.h>
 
 int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int level, const char *fmt, ...));
 int rtc_poll_start(const struct rtc_poll_cfg *cfg);
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...));
 unsigned __wrap_xsk_set_busy(struct xsk *x, bool on);
 int __wrap_pthread_attr_setinheritsched(pthread_attr_t *a, int inherit);
 
@@ -44,6 +47,15 @@ static void load_from(const char *path)
 static void fake_load(void)
 {
 	load_from(getenv("AVB_FAKE_NAPI"));
+}
+
+// a host's CPUs are not isolated
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...))
+{
+	(void)tx_cpu;
+	(void)rx_cpu;
+	(void)log;
+	return true;
 }
 
 int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int level, const char *fmt, ...))
