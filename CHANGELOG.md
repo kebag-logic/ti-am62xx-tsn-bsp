@@ -102,6 +102,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
+- `make check` refuses four more streaming tests on a host that wakes threads late, and runs all eight such tests last (#216).
 
 ### Known issues
 

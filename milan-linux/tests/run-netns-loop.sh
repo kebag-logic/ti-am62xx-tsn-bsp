@@ -26,6 +26,9 @@ KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loop.sh <build dir> [seconds]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" loop || exit $?
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
@@ -33,6 +36,7 @@ TMP=$(mktemp -d)
 DPB=/milan-dp-loop-$$; MDB=/milan-media-loop-$$
 cleanup() {
 	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	report_early "$status"
@@ -40,7 +44,10 @@ cleanup() {
 	rm -rf "$TMP"
 }
 . "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch loop
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -123,7 +130,7 @@ python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" ||
 report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "loop: FAIL"
+	report_watch loop
 	exit 1
 fi
 echo "loop: PASS"

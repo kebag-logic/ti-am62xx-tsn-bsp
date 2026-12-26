@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
 # The host watched through a netns run (tests/host_ready.py, #150), sourced
-# by the four scripts that stream and by aecp-mrp-storm, with HERE and TMP set:
+# by the scripts that check the host first and by aecp-mrp-storm, with HERE and TMP set:
 #   start_watch NAME   the watcher, in the background
 #   stop_watch         it stopped and reaped, then forgotten: a PID the system
 #                      reuses is never signalled

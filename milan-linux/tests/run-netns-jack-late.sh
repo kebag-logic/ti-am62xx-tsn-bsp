@@ -40,6 +40,9 @@ JAPPEAR=${JAPPEAR:-20000}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-late.sh <build dir>}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack-late || exit $?
 	exec timeout --kill-after=10s 240s unshare -rn sh "$0" --inside "$B"
 fi
 B=$2
@@ -49,6 +52,7 @@ DPB=/milan-dp-jlb-$$; MDB=/milan-media-jlb-$$
 PIDS=""
 cleanup() {
 	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	report_early "$status"
@@ -57,7 +61,10 @@ cleanup() {
 	rm -rf "$TMP"
 }
 . "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch jack-late
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -176,6 +183,7 @@ fi
 report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
+	report_watch "jack-late JAPPEAR=$JAPPEAR"
+	exit 1
 fi
-echo "jack-late JAPPEAR=$JAPPEAR: $([ "$fail" = 0 ] && echo PASS || echo FAIL)"
-exit $fail
+echo "jack-late JAPPEAR=$JAPPEAR: PASS"

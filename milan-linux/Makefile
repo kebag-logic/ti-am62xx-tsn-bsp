@@ -239,10 +239,8 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
-	tests/run-netns-loop.sh $(O)
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
 	tests/run-netns-loopback-map.sh $(O) pb2 2 race
@@ -256,7 +254,9 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-talker.sh $(O)
 	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-roundtrip.sh $(O)
-	tests/run-netns-jack.sh $(O)/sk
+	tests/run-netns-maps.sh $(O)
+	tests/run-netns-loop.sh $(O)
+	$(MAKE) check-sk-host
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
@@ -497,22 +497,25 @@ $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 check: $(PREVIOUS)/build/milan-ctrld
 
 # the SK-AM62B-P1's build and its scripts that need no host check; check-sk-jack
-# adds the one the host may refuse, last
-.PHONY: check-sk check-sk-jack
+# adds those the host may refuse, last
+.PHONY: check-sk check-sk-host check-sk-jack
 check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
-	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
-	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
-	JPPM=-150 tests/run-netns-jack-in.sh $(O)/sk
-	JPPM=150 JAPPEAR=5000 tests/run-netns-jack-in.sh $(O)/sk
 	tests/run-netns-jack-retry.sh $(O)/sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
-check-sk-jack: check-sk
+# the SK model's scripts the host may refuse, together as in check: they need the build of check-sk
+check-sk-host:
+	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
+	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
+	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
+	JPPM=-150 tests/run-netns-jack-in.sh $(O)/sk
+	JPPM=150 JAPPEAR=5000 tests/run-netns-jack-in.sh $(O)/sk
 	tests/run-netns-jack.sh $(O)/sk
+check-sk-jack: check-sk
+	$(MAKE) check-sk-host
 
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it
