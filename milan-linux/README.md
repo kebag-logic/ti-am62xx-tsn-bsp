@@ -87,6 +87,7 @@ Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AU
 | `0026`, tests and documentation | its own tests, and the builder's one-port-per-stream rule amended for the host profile |
 | `0027-aecp-tests-one-stream-port` | tests only: the AECP core at one dynamic stream port per direction (`endstation_host_one_port.yaml`): whole and idempotent edits both ways, 32 rows in one command and their pages |
 | `0027`, refusals and saved maps | one source per output channel and per input cluster channel, the refusals past the port, saved maps restored in order, a narrower format refused while mapped |
+| `0029-aecp-waits-end-for-good` | a counters notification keeps a second to the last one of its descriptor (Milan v1.2 5.4.5.2, Table 5.22). The core read a last one 24.8 to 49.7 days old as one still to come, and held the next back until then. `tests/test_aecp_notice_clock.c` checks it |
 
 `tools/gen-config.sh` generates every file milan-ctrld reads about the entity from it, through milan-fpga's own generators: `entity.conf` (the ADP fields, `adp_entity.py`), `aecp_entity_gen.h` (the AEM image, `aecp_entity.py`), `srp_entity_gen.h` (the shape header, `srp_entity.py`) and `nvm_shape_gen.h` (the store's shape).
 
@@ -851,6 +852,8 @@ A peer binds both inputs and sends AAF/CRF streams.
 Into those it puts a lost PDU, tu, an mr toggle, another format, a late backlog, early stamps and an interruption, one at a time.
 
 It reads each counter's change back over GET_COUNTERS, and checks the zeroing at a new binding and the talker's STREAM_OUTPUT counters.
+
+`make check-aecp-notice-clock` covers what no live test can wait for: a counters notification when the last one is up to 51 days old, and the core's 32-bit clock as it wraps.
 
 With both daemons held, the test queues two UNBIND_RX/BIND_RX pairs on input 0 and one on input 1.
 

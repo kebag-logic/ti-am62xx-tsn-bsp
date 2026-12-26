@@ -74,6 +74,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
 - The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
 
+### Controllers
+
+- A controller is told of a changed counter however long ago the last such message was ([#282](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/282)).
+- Before, once that message was 25 days old, the next one could stay away for up to 25 days more. Counters read by command were right.
+
 ### Audio and streams
 
 - The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).

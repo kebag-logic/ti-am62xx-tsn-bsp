@@ -470,11 +470,12 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # long a withdrawn Talker waits before a changed destination; 0026 adds the
 # builder's one-port layout, which PREVIOUS_REV's configurations do not select;
 # 0027 only tests; 0028 only when the AECP core's IDENTIFY deadline reads the
-# clock.
+# clock; 0029 only when its waits count as over.
 PREVIOUS_REV ?= bd78b147d9394ca48b24c1a6343acc250d7cb473
 PREVIOUS_DROPPED :=
 PREVIOUS_ADDED := 0025-srp-redeclare-hold-off-margin.patch 0026-builder-single-stream-port.patch \
-	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch
+	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch \
+	0029-aecp-waits-end-for-good.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
@@ -919,6 +920,16 @@ check-aecp-snapshot: $(O)/test_aecp_snapshot
 
 check: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
+
+# the AECP core's waits against a last time weeks ago (patches/milan-fpga/0029): the core alone, on the test's clock
+$(O)/test_aecp_notice_clock: tests/test_aecp_notice_clock.c $(IDENTIFY_TEST_FW)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^
+
+check-aecp-notice-clock: $(O)/test_aecp_notice_clock
+	$(O)/test_aecp_notice_clock
+
+check: check-aecp-notice-clock
+.PHONY: check-aecp-notice-clock
 
 # a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
 # gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
