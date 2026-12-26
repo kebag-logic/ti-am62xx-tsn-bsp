@@ -85,8 +85,11 @@ printf 'owner %s\ninterface lo\nthread %s 3 0 sleep\n' "$deaf" "$thread" > /run/
 check "before: the thread's policy" 0 "$(policy "$thread")"
 
 rc=0
-PATH=$TMP/bin:$B:$PATH AVB_ENV=/dev/null timeout 15 "$RUNSH" "$HERE/../scripts/milan-bridge.sh" stop 2> "$TMP/err" || rc=$?
-check "the stop ends while the log's queue is full" 0 "$rc"
+# read through a pipe, which ends when the stop and all that holds its output have ended
+PATH=$TMP/bin:$B:$PATH AVB_ENV=/dev/null timeout 15 "$RUNSH" -c '
+	{ "$0" "$1" stop 2>&1; echo "exit $?"; } | cat' "$RUNSH" "$HERE/../scripts/milan-bridge.sh" > "$TMP/out" || rc=$?
+check "the stop and its output end while the log's queue is full" 0 "$rc"
+check "the stop's exit status" "exit 0" "$(tail -n 1 "$TMP/out")"
 rc=0
 wait "$deaf" || rc=$?
 check "the milan-mediad ended by SIGKILL" 137 "$rc"
@@ -99,5 +102,5 @@ wait_for "$TMP/lines"
 said() { grep -c -- "$1" "$TMP/lines" || true; }
 check "in the log: the kill" 1 "$(said "milan-bridge: milan-mediad (pid $deaf) still present after 3 s: SIGKILL sent")"
 check "in the log: what was put back" 1 "$(said "milan-mediad: rtc-poll: the last milan-mediad left its loops' changes")"
-[ "$fail" = 0 ] || sed 's/^/    /' "$TMP/lines" "$TMP/err"
+[ "$fail" = 0 ] || sed 's/^/    /' "$TMP/lines" "$TMP/out"
 exit "$fail"

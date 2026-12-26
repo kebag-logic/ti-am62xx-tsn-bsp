@@ -407,13 +407,14 @@ start() {
 }
 
 # milan-mediad -z without -s: it says what it does on stderr, which goes to the
-# log from the background, as log_err's lines do
+# log from the background, as log_err's lines do. That job keeps none of this
+# script's own output open, or a reader of it would wait for the log too
 undo() {
 	[ -e "$RUN/loops-undo" ] && ! running milan-mediad || return 0
 	said=$(milan-mediad -z 2>&1)
-	[ -z "$said" ] || {
-		printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning
-	} >/dev/null 2>&1 &
+	if [ -n "$said" ]; then
+		{ printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning; } >/dev/null 2>&1 &
+	fi
 }
 
 stop() {
