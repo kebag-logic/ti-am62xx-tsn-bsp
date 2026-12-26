@@ -74,6 +74,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Before, the next one took the settings the old one had changed as the original ones.
 - A full log queue holds up neither the kill nor what `milan-bridge.sh stop` puts back.
 - `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
+- `milan-dp` prints a whole page or none ([#288](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/288)).
+- When it could not copy the media block, it left the block's lines out and still exited with status 0.
+- It now waits up to 100 ms, then names the block on stderr and exits with status 1. `milan-bridge.sh status` shows that line.
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).

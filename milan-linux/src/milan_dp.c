@@ -4,19 +4,25 @@
 // milan_dp.c - print the datapath block (datapath.h) as key=value lines, so
 // a shell, a test or a person can see what the control plane told the media
 // plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h).
+// A page is whole or not printed: a block that is there and cannot be read
+// is named on stderr, exit status 1. Without a media block, before
+// milan-mediad's first start, the page is the datapath block's alone.
 //
 // usage: milan-dp [datapath block] [media block]
 //        milan-dp -g [gPTP status block, flexptpd.eth0]
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
 #include "media_mode.h"
+#include "shmblk.h"
 #include "usb_missed.h"
 
 static const char *const PORT_STATES[] = {
@@ -82,6 +88,18 @@ static int print_gptp(const char *name)
 	return 0;
 }
 
+// A copy of a block. A writer interrupted in a write is waited for, 100 ms at most.
+static bool copy_block(const void *blk, void *out, size_t size)
+{
+	for (unsigned tries = 0; tries < 100u; ++tries) {
+		if (shmblk_snapshot(blk, out, size)) {
+			return true;
+		}
+		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+	}
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "-g") == 0) {
@@ -95,8 +113,21 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	struct milan_dp s;
-	if (!milan_dp_snapshot(dp, &s)) {
+	if (!copy_block(dp, &s, sizeof s)) {
 		fprintf(stderr, "milan-dp: %s is being written without end\n", name);
+		return 1;
+	}
+	// milan-mediad's block, when there is one
+	const char *media_name = argc > 2 ? argv[2] : MILAN_MEDIA_NAME;
+	errno = 0;
+	const struct milan_media *mb = milan_media_open(media_name);
+	struct milan_media m;
+	if (mb == NULL && errno != ENOENT) {
+		fprintf(stderr, "milan-dp: %s is not a media block of version %u\n", media_name, MILAN_MEDIA_VERSION);
+		return 1;
+	}
+	if (mb != NULL && !copy_block(mb, &m, sizeof m)) {
+		fprintf(stderr, "milan-dp: %s is being written without end\n", media_name);
 		return 1;
 	}
 	printf("writer_pid=%u\nentity_id=%016llx\nmac=%012llx\nlink_up=%u\ngm_id=%016llx\ngm_domain=%u\n",
@@ -145,10 +176,7 @@ int main(int argc, char **argv)
 		printf("usb_in_missed=%lld\nusb_out_missed=%lld\n", usb_in, usb_out);
 	}
 
-	// milan-mediad's block, when it runs
-	const struct milan_media *mb = milan_media_open(argc > 2 ? argv[2] : MILAN_MEDIA_NAME);
-	struct milan_media m;
-	if (mb == NULL || !milan_media_snapshot(mb, &m)) {
+	if (mb == NULL) {
 		return 0;
 	}
 	if (m.diag_start_ns) {
