@@ -98,7 +98,9 @@ start_mediad_b() { # <-j PCM> <log>
 PIDS="$!"
 start_ctrld_b
 # as run-netns-maps.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 start_mediad_b "sim:$JPPM+$JLAT:$TMP/before.wav" "$TMP/mediad-b0.log"

@@ -57,7 +57,9 @@ PIDS="$PIDS $!"
 # for tens of milliseconds. A 50 ms PTO and drop level, and a 100 ms
 # interruption threshold, keep that from reading as a stream fault; the board
 # runs 2 ms, 2 ms and 10 ms on its own isolated core.
-"$B/milan-mediad" -i veth0 -r talker -S 80 -P 0 -M 2400 -o 50000000 -d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker -S 80 -P 0 -M 2400 -B 1000 -o 50000000 -d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 # -e 4 x PTO: the test's 50 ms PTO is far above Milan's 2 ms maximum, beyond the default window (2.126 ms)
 "$B/milan-mediad" -i veth1 -r listener -S -50 -W "$TMP/b.wav" -P 0 -o 50000000 -e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" > "$TMP/mediad-b.log" 2>&1 &

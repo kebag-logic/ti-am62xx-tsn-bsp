@@ -100,8 +100,10 @@ ctrld
 CTRLD=$!
 PIDS="$CTRLD"
 # as run-netns-loop.sh: the test's 50 ms PTO, its windows and queue
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
 "$B/milan-mediad" -i veth0 -X -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 80 \
-	$JACK -W "$TMP/host.wav" -P 0 -M 2400 -o 50000000 -e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" \
+	$JACK -W "$TMP/host.wav" -P 0 -M 2400 -B 1000 -o 50000000 -e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" \
 	> "$TMP/mediad.log" 2>&1 &
 MEDIAD=$!
 PIDS="$PIDS $MEDIAD"
