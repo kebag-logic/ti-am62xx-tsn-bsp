@@ -232,13 +232,18 @@ static inline struct mtm_stamp mtm_stamp(const struct mtm_reports *r, const stru
 				  .gptp = now->gptp, .raw = now->mono, .jumps = now->jumps, .cuts = cuts};
 }
 
-// Whether gPTP time stepped between two reports: a step that was counted, or
+// Whether gPTP time stepped between two readings: a step that was counted, or
 // one that shows against the raw clock beyond what their rates differ
-static inline bool mtm_stepped(const struct mtm_stamp *from, const struct mtm_stamp *to)
+static inline bool mtm_stepped(const struct gptp_reading *from, const struct gptp_reading *to)
 {
-	int64_t raw = to->raw - from->raw, limit = GPTP_BACK_NS + raw / 1000;
+	int64_t raw = to->mono - from->mono, limit = GPTP_BACK_NS + raw / 1000;
 	int64_t apart = (to->gptp - from->gptp) - raw;
 	return to->jumps != from->jumps || apart > limit || apart < -limit;
+}
+
+static inline struct gptp_reading mtm_reading(const struct mtm_stamp *s)
+{
+	return (struct gptp_reading){.gptp = s->gptp, .mono = s->raw, .jumps = s->jumps};
 }
 
 #endif // MILAN_MEDIA_TM_THREAD_H

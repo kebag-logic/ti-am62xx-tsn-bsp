@@ -446,6 +446,14 @@ static TM_COLD void tm_stopped(const struct listener *ls, struct input *in)
 	}
 }
 
+// At the loop's top. Until the ring's first receive stamp no delay is known: not for what came on the packet socket, nor
+// for the PDUs that waited over a change of the bindings
+static inline void tm_pass_begin(struct tm_pass *tm)
+{
+	tm->quota.pass_has_one = false;
+	tm->delay_ns = TM_NO_DELAY;
+}
+
 // Nothing is measured yet
 static void tm_begin(struct state *st)
 {
@@ -1478,8 +1486,7 @@ static void *listener_main(void *arg)
 #if MEDIA_TM
 		top = gptp_read(c->clk);
 		int64_t now = top.gptp;
-		st.tm.quota.pass_has_one = false;
-		st.tm.delay_ns = TM_NO_DELAY;
+		tm_pass_begin(&st.tm);
 #else
 		int64_t now = gptp_now(c->clk);
 #endif

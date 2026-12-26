@@ -892,7 +892,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			f += (int64_t)k_skip * MEDIA_CLOCK_SLOT_FRAMES;
 			skipped += k_skip;
 #if MEDIA_TM
-			w.kinds = 1u << MTM_SKIPPED;
+			w.kinds = any ? 1u << MTM_SKIPPED : 0u;         // no output, and nothing was lost
 			w.skipped = (uint32_t)k_skip;
 #endif
 			t = media_clock_time_of(mc, f);
@@ -1109,7 +1109,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		const int64_t handed = done.gptp - t;
 		if (ok > 0) {
 			mtm_slot(&tm.slots, handed, w.woke);
-			w.kinds |= handed > c->late_ns ? 1u << MTM_LATE_SEND : 0u;
+			if (handed > c->late_ns && !mtm_stepped(&wake, &done)) {
+				w.kinds |= 1u << MTM_LATE_SEND;
+			}
 		}
 		if (w.kinds != 0u) {
 			w.t = t;

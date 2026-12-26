@@ -149,6 +149,9 @@ static void roll_window(const struct history *h, int64_t length_ns, struct mtm_w
 			continue;
 		}
 		covered += p->end_ns - p->start_ns;
+		if (p->samples == 0u) {
+			continue;               // its least and most are of nothing
+		}
 		w->sum += p->sum;
 		w->samples += p->samples;
 		w->min = p->min < w->min ? p->min : w->min;
@@ -181,7 +184,8 @@ static struct part part_of(struct feed *f, const struct mtm_stamp *at, bool *ste
 {
 	uint64_t lost = at->serial - f->next;
 	struct part p = {.start_ns = f->last.end_ns, .end_ns = at->end_ns, .reports = (uint32_t)lost + (lost != 0u)};
-	*stepped = lost != 0u || mtm_stepped(&f->last, at);
+	const struct gptp_reading from = mtm_reading(&f->last), to = mtm_reading(at);
+	*stepped = lost != 0u || mtm_stepped(&from, &to);
 	f->unsure[at->serial % MTM_REPORTS] = *stepped ? STEPPED : 0u;
 	return p;
 }
@@ -215,7 +219,7 @@ static void take_talker(const void *given)
 	}
 	const struct mtm_slots *s = &r->slots;
 	const bool out = recovers || (r->at.cuts & (MTM_CUT_SLOTS | MTM_CUT_ALL)) != 0u;
-	add_part(MTM_TALKER_SLACK, p, out, -s->late_max, -s->late_min, -s->late_sum, s->n);
+	add_part(MTM_TALKER_SLACK, p, out, s->n != 0u ? -s->late_max : 0, s->n != 0u ? -s->late_min : 0, -s->late_sum, s->n);
 	add_part(MTM_TALKER_WAKE, p, out, 0, s->wake_max, 0, s->n);
 	add_part(MTM_TALKER_FIFO, p, (r->at.cuts & MTM_CUT_FIFO) != 0u, r->level_min, r->level_max, r->level_sum, r->level_n);
 }

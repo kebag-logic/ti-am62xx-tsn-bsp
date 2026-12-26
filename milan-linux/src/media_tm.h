@@ -68,7 +68,8 @@ struct mtm_stat {
 };
 
 enum mtm_fault_kind {
-	MTM_LATE_SEND,          // a PDU of the slot was given to the interface over late_ns after the slot's time
+	MTM_LATE_SEND,          // a PDU of the slot was given to the interface over late_ns after the slot's time, and gPTP
+	                        // time did not step meanwhile
 	MTM_SKIPPED,            // slots not sent, owed after a wake too late for them
 	MTM_SEND_ERROR,         // the interface did not take a PDU
 	MTM_TALKER_KINDS,
