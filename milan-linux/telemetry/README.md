@@ -97,6 +97,7 @@ The switch's counters hold 32 bits. Prometheus reads a wrap as a reset: the coun
 | `GET /metrics` inside the limiter's wait | 429, no body |
 | `GET /metrics` when the page hits its cap | 503, no body: never a cut page |
 | a ninth connection | 503 at once from a spare slot, no body |
+| one more while the spare slots are busy too | closed, nothing said, counted as `full` |
 | no whole request in 2 s | closed |
 | a request over 1 kB | 400, then closed |
 | an answer not taken in its paced time plus 1 s | reset |
