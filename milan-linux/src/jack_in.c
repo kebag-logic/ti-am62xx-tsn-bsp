@@ -75,6 +75,18 @@ static void steer(struct jack_in *j, long level)
 	publish(j);
 }
 
+// A slot served without a look at its level: it steers nothing, and the counts
+// must still move on in the report, or a talker late for long would look like a
+// microphone that stands still. As often as steer() publishes, no more
+static void served_late(struct jack_in *j)
+{
+	if (++j->late_n < SERVO_SLOTS) {
+		return;
+	}
+	j->late_n = 0;
+	publish(j);
+}
+
 // The capture lost its device (audio_src gone): the talker thread lets it go,
 // handing it back to the housekeeping thread, which closes it
 // (jack_in_reclaim) and opens the codec again. Released first, then the
@@ -164,7 +176,9 @@ static void jack_read(struct talker_tap *t, int64_t f, int32_t *buf, unsigned fr
 			start_over(j);
 			return;
 		}
-		(void)take_or_let_go(j, buf, frames);
+		if (take_or_let_go(j, buf, frames)) {
+			served_late(j);
+		}
 		return;
 	}
 	if (seen > (long)j->max || (t->skipped && seen > (long)j->target)) {
