@@ -254,6 +254,8 @@ static struct {
 	int64_t mono, step;
 	int begin, done;                // the read at which the step begins and the one at which it is done, 0: none
 	int reads;
+	int wrong_clock;                // the reads that did not ask for CLOCK_MONOTONIC_RAW
+	int refuse;                     // the errno a kernel answers that does not know the clock, 0: it knows it
 } phc;
 
 int __wrap_ioctl(int fd, unsigned long request, void *arg);
@@ -262,7 +264,15 @@ int __wrap_ioctl(int fd, unsigned long request, void *arg)
 	(void)fd;
 	(void)request;
 	struct ptp_sys_offset_extended *ext = arg;
+	// the request as the kernel reads it: the count, the clock, two words of 0, by place and not by the header's names
+	uint32_t words[4];
+	memcpy(words, arg, sizeof words);
+	phc.wrong_clock += words[1] != CLOCK_MONOTONIC_RAW || words[2] != 0 || words[3] != 0;
 	phc.reads++;
+	if (phc.refuse != 0) {
+		errno = phc.refuse;
+		return -1;
+	}
 	if (phc.reads == phc.begin) {
 		phc.b.steps++;
 	}
@@ -277,6 +287,31 @@ int __wrap_ioctl(int fd, unsigned long request, void *arg)
 		ext->ts[i][2] = ext->ts[i][0];
 	}
 	return 0;
+}
+
+// The clock in the request, whichever headers this was built with, and a kernel that refuses it: no measurement then
+static void test_calibrate_clock(void)
+{
+	struct gptp_time g;
+	gptp_time_init(&g);
+	memset(&phc, 0, sizeof phc);
+	g.phc_fd = 0;                   // never used: the call is wrapped
+	g.step_page = &phc.b;
+	phc.mono = 5000000000ll;
+	phc.refuse = EINVAL;
+	int refused = gptp_time_calibrate(&g);
+	bool measured = g.calibrated;
+	int refused_reads = phc.reads;
+	phc.refuse = 0;
+	int rc = gptp_time_calibrate(&g);
+
+	char detail[128];
+	snprintf(detail, sizeof detail, "%d of %d reads wrong", phc.wrong_clock, phc.reads);
+	check("calibrate: each read asks for CLOCK_MONOTONIC_RAW, in the word the kernel takes it from",
+	      phc.reads > 0 && phc.wrong_clock == 0, detail);
+	snprintf(detail, sizeof detail, "returned %d after %d reads, then %d", refused, refused_reads, rc);
+	check("calibrate: a kernel without that clock is an error, asked once and never for another clock",
+	      refused == -EINVAL && !measured && refused_reads == 1 && rc == 0 && g.calibrated, detail);
 }
 
 static void test_calibrate(void)
@@ -828,6 +863,7 @@ int main(void)
 	test_model();
 	test_first_step();
 	test_jumps();
+	test_calibrate_clock();
 	test_calibrate();
 	test_reader_race();
 	test_sleep_jump();

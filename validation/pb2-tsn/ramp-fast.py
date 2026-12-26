@@ -7,12 +7,13 @@
 The same verdict as ramp-check.py, for recordings too long to walk sample by
 sample: a 32-bit WAV (arecord, or the bridge's simulated host) of the ramp
 ramplib.py writes (shift 0: sample (n, c) is n * C + c). Leading and trailing
-silence is skipped. From the first frame that carries the ramp to the last,
-every frame must carry the next counter on every channel.
+silence is skipped, up to 1 s of each (--max-silence-seconds). Every other frame
+must carry the next counter on every channel, for 1 s at least (--min-seconds).
 
 Reported: frames checked, frames whose step from the one before is not +1
 (each a discontinuity: dropped or repeated frames), frames with any sample off
-its channel (wrong channel, bit error), silent frames inside the ramp.
+its channel (wrong channel, bit error), before and after the ramp too, silent
+frames inside the ramp.
 
     python3 -I ramp-fast.py capture.wav --min-seconds 3600
 
@@ -21,42 +22,29 @@ Exit 0 = bit-exact, 1 = a defect (or too little ramp), 2 = usage error.
 
 import argparse
 import json
-import struct
+import os
 import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import avtplib as A  # noqa: E402
+from ramplib import Ramp  # noqa: E402
+
 
 def wav_samples(path):
-    with open(path, "rb") as f:
-        head = f.read(12)
-        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
-            raise ValueError("not a RIFF/WAVE file")
-        ch = rate = bits = None
-        while True:
-            h = f.read(8)
-            if len(h) < 8:
-                raise ValueError("no data chunk")
-            cid, size = h[:4], struct.unpack("<I", h[4:])[0]
-            if cid == b"fmt ":
-                fmt = f.read(size)
-                ch, rate = struct.unpack_from("<HI", fmt, 2)
-                bits = struct.unpack_from("<H", fmt, 14)[0]
-            elif cid == b"data":
-                if bits != 32:
-                    raise ValueError(f"{bits}-bit samples: this checker takes 32-bit")
-                # arecord leaves the size at its maximum when stopped early: read what is there
-                data = np.fromfile(f, dtype="<u4")
-                n = data.size // ch
-                return data[: n * ch].reshape(n, ch), ch, rate
-            else:
-                f.seek(size + (size & 1), 1)
+    info = A.read_wav_info(path)
+    if info.bits != 32:
+        raise ValueError(f"{info.bits}-bit samples: this checker takes 32-bit")
+    Ramp(info.channels)
+    x = np.fromfile(path, dtype="<u4", count=info.data_len // 4, offset=info.data_offset)
+    return x.reshape(-1, info.channels), info.channels, info.rate
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("wav")
-    ap.add_argument("--min-seconds", type=float, default=1.0)
+    A.add_coverage_options(ap)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     try:
@@ -89,17 +77,22 @@ def main():
     disc = int(np.count_nonzero(good_pair & (steps != 1)))
     dropped = int(np.sum(np.where(good_pair & (steps > 1) & (steps < wrap // 2), steps - 1, 0)))
     repeated = int(np.count_nonzero(good_pair & ((steps == 0) | (steps >= wrap // 2))))
-    off_ramp = int(np.count_nonzero(~seg_ramp & ~seg_silent))
+    off_ramp = int(np.count_nonzero(~ramp & ~silent))
+    silent_before = int(np.count_nonzero(silent[:first]))
+    silent_after = int(np.count_nonzero(silent[last + 1:]))
     silent_inside = int(np.count_nonzero(seg_silent))
-    checked = last - first + 1
+    checked = idx.size
     res.update(leading_frames=first, trailing_frames=int(x.shape[0] - 1 - last), checked_frames=checked,
                checked_seconds=checked / rate, first_counter=int(k0[0]), discontinuities=disc, dropped=dropped,
                repeated=repeated, frames_off_ramp=off_ramp, silent_inside=silent_inside)
     bad = disc or off_ramp or silent_inside
     if bad:
-        where = np.flatnonzero((good_pair & (steps != 1)) | ~seg_ramp[1:])
-        res["first_defect_frame"] = int(first + 1 + where[0]) if where.size else None
-    res["ok"] = not bad and checked / rate >= a.min_seconds
+        where = np.concatenate((np.flatnonzero(~ramp & ~silent)[:1],
+                                first + 1 + np.flatnonzero((good_pair & (steps != 1)) | ~seg_ramp[1:])[:1]))
+        res["first_defect_frame"] = int(where.min())
+    res["failures"] = A.coverage_failures("ramp", checked, rate, a.min_seconds,
+                                          {"before": silent_before, "after": silent_after}, a.max_silence_seconds)
+    res["ok"] = not bad and not res["failures"]
     if a.json:
         print(json.dumps(res))
     else:
@@ -109,6 +102,8 @@ def main():
         print(f"  discontinuities {disc} (dropped {dropped}, repeated {repeated})  frames off the ramp {off_ramp}  "
               f"silent inside {silent_inside}")
         print(f"RESULT: {'PASS' if res['ok'] else 'FAIL'}")
+        for x in res["failures"]:
+            print(f"  - {x}")
     return 0 if res["ok"] else 1
 
 

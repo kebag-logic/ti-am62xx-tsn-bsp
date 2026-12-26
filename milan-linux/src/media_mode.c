@@ -22,6 +22,8 @@ static const struct {
 	[MEDIA_WHY_SOCKET_CHECKS] = {"socket-checks", "the socket mode's checks failed"},
 	[MEDIA_WHY_BUSY_MODE] = {"busy-mode", "a loop's socket did not go into busy mode"},
 	[MEDIA_WHY_EARLIER] = {"earlier", "the loops failed at an earlier start since boot"},
+	[MEDIA_WHY_ISOLATION] = {"isolation", "the boot loader's command line does not isolate the loops' CPUs: install the "
+		"released boot loader"},
 	[MEDIA_WHY_UNKNOWN] = {"unknown", "a reason this build has no name for"},
 };
 

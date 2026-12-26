@@ -788,7 +788,7 @@
       "id": 19,
       "type": "state-timeline",
       "title": "How the streams run",
-      "description": "loops: the release's way. threads: a fallback, or set so; the reason is in the name. offset short: the threads run with a presentation time offset under 2 ms, too little for them.",
+      "description": "loops: the release's way. threads: a fallback, or set so; the reason is in the name. offset short: the threads run with a presentation time offset under 2 ms, too little for them. A fault: the streams cannot run as configured. napi: the talker's streams are held. talker_xsk, listener_xsk: AF_XDP did not open, and the packet socket is used.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -820,6 +820,10 @@
                 "3": {
                   "text": "yes",
                   "color": "orange"
+                },
+                "4": {
+                  "text": "fault",
+                  "color": "red"
                 }
               }
             }
@@ -861,6 +865,15 @@
           },
           "expr": "milan_media_pto_short{board=~\"$board\"} * 3",
           "legendFormat": "{{board}} offset short"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_media_fault{board=~\"$board\"} * 4",
+          "legendFormat": "{{board}} fault, {{fault}}"
         }
       ]
     }

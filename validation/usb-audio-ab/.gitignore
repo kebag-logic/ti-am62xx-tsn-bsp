@@ -1,2 +1,5 @@
 build/
 out/
+# a filled bench file holds the bench's serial, entity IDs and addresses
+*.env
+!bench.env.example

@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 
 """Shared helpers for the PB2 TSN validation kit: pcap/pcapng reading,
-Ethernet/VLAN and AVTP AAF parsing, WAV I/O and small statistics.
+Ethernet/VLAN and AVTP AAF parsing, WAV I/O, small statistics, and the one
+rule on how much audio a PASS needs (coverage_failures).
 
 Python 3 standard library only, so it runs on any tap or peer host.
 """
@@ -10,6 +11,7 @@ Python 3 standard library only, so it runs on any tap or peer host.
 import math
 import struct
 import sys
+from fractions import Fraction
 
 ETH_P_8021Q = 0x8100
 ETH_P_8021AD = 0x88A8
@@ -32,6 +34,9 @@ AAF_FORMAT_NAME = {
 AAF_FORMAT_BYTES = {0x01: 4, 0x02: 4, 0x03: 3, 0x04: 2, 0x05: 4}
 
 AAF_HDR_LEN = 24
+
+
+CUT_CAPTURE = "the capture ends inside a packet: it was cut short"
 
 
 class PcapError(Exception):
@@ -57,12 +62,14 @@ def _pcap_classic(f, magic_bytes):
     rec = struct.Struct(endian + "IIII")
     while True:
         h = f.read(16)
-        if len(h) < 16:
+        if not h:
             return
+        if len(h) < 16:
+            raise PcapError(CUT_CAPTURE)
         sec, frac, incl, _orig = rec.unpack(h)
         data = f.read(incl)
         if len(data) < incl:
-            return
+            raise PcapError(CUT_CAPTURE)
         yield sec * 1_000_000_000 + frac * scale, data
 
 
@@ -78,8 +85,10 @@ def _pcapng(f, first4):
     ifaces = []  # (linktype, ns_per_tick)
     data = first4 + f.read(8)
     while True:
-        if len(data) < 12:
+        if not data:
             return
+        if len(data) < 12:
+            raise PcapError(CUT_CAPTURE)
         btype_raw = data[0:4]
         if btype_raw == b"\x0a\x0d\x0d\x0a":
             bom = data[8:12]
@@ -95,7 +104,7 @@ def _pcapng(f, first4):
             raise PcapError("bad pcapng block length")
         rest = f.read(blen - 12)
         if len(rest) < blen - 12:
-            return
+            raise PcapError(CUT_CAPTURE)
         # body sits between the 8-byte head and the 4-byte trailing length
         body = (data[8:12] + rest)[: blen - 12]
         if btype == 0x00000001:  # IDB
@@ -274,6 +283,97 @@ def iter_avtp(path):
         yield ts, fr, p
 
 
+def sample_frames(p):
+    """The sample frames an AAF PDU carries; 0 if its audio is missing, cut short by the capture or not whole."""
+    block = AAF_FORMAT_BYTES.get(p.format, 0) * (p.channels or 0)
+    if not block or not p.sdl or p.sdl % block or len(p.data) < p.sdl:
+        return 0
+    return p.sdl // block
+
+
+class AudioCount:
+    """The audio a stream's PDUs carried: its sample frames, at the rate the first PDU names."""
+
+    def __init__(self):
+        self.frames = 0
+        self.rate = 0
+        self.without = 0  # PDUs without whole audio at that rate
+
+    def add(self, p):
+        frames, rate = sample_frames(p), AAF_NSR_HZ.get(p.nsr, 0)
+        if frames and rate and rate == (self.rate or rate):
+            self.rate = rate
+            self.frames += frames
+        else:
+            self.without += 1
+
+
+# ---------------------------------------------------- how much a PASS needs ----
+
+# Without a length from the caller, less audio than this is no ground for a PASS
+MIN_SECONDS = 1.0
+# A recorder starts before the player and stops after it. Silence longer than this, on either side, is lost audio
+# until the caller says otherwise
+MAX_SILENCE_SECONDS = 1.0
+
+
+def frames_in(seconds, rate):
+    """The sample frames that fill `seconds`, exactly: as floats, 0.29 * 48000 is a hair under 13920."""
+    return Fraction(str(seconds)) * rate
+
+
+def coverage_failures(what, frames, rate, min_seconds=MIN_SECONDS, silence=None, max_silence=MAX_SILENCE_SECONDS):
+    """Was enough measured for a PASS? The reasons why not; none if it was.
+
+    `frames` is what was checked, in whole sample frames at the nominal `rate`. Never a time between arrivals: a
+    gap makes that longer. `silence` is {"before": frames, "after": frames} of a recording."""
+    failures = []
+    need = math.ceil(frames_in(min_seconds, rate))
+    if not frames:
+        failures.append(f"no {what} checked")
+    elif frames < need:
+        failures.append(f"{frames} frames of {what} checked, less than {min_seconds} s: {need} at {rate} Hz")
+    for where, silent in (silence or {}).items():
+        if silent > frames_in(max_silence, rate):
+            failures.append(f"{silent} frames of silence {where} the {what}, more than {max_silence} s at {rate} Hz")
+    return failures
+
+
+def seconds_to_check(text):
+    """A length from the command line that a PASS can stand on: finite, above 0."""
+    value = float(text)
+    if not 0 < value < math.inf:
+        raise ValueError(text)
+    return value
+
+
+def seconds_allowed(text):
+    """A limit from the command line: finite, 0 at least."""
+    value = float(text)
+    if not 0 <= value < math.inf:
+        raise ValueError(text)
+    return value
+
+
+def frames_to_check(text):
+    """A number of frames from the command line that a PASS can stand on: 1 at least."""
+    value = int(text)
+    if value < 1:
+        raise ValueError(text)
+    return value
+
+
+def add_silence_option(ap):
+    ap.add_argument("--max-silence-seconds", type=seconds_allowed, default=MAX_SILENCE_SECONDS,
+                    help="fail on a longer silence before the ramp, or after it (default %(default)s)")
+
+
+def add_coverage_options(ap):
+    ap.add_argument("--min-seconds", type=seconds_to_check, default=MIN_SECONDS,
+                    help="fail if less ramp than this was checked (default %(default)s)")
+    add_silence_option(ap)
+
+
 def s32(x):
     """Interpret a 32-bit value modulo 2^32 as signed."""
     x &= 0xFFFFFFFF
@@ -328,13 +428,18 @@ def patch_wav_sizes(f, data_len):
     f.write(struct.pack("<I", data_len))
 
 
+# The sizes a writer leaves in a WAV's header when it cannot go back to write the real one. With them the length is
+# unknown, and the samples go on to the end of the file: 0 is this kit's own header before patch_wav_sizes
+WAV_STREAMED = {0: "unpatched", 0x80000000: "arecord", 0x7FFFF000: "sox", 0xFFFFFFFF: "ffmpeg"}
+
+
 class WavInfo:
     __slots__ = ("rate", "channels", "bits", "data_offset", "data_len")
 
 
 def read_wav_info(path):
-    """Locate the data chunk of a PCM WAV (plain or WAVE_FORMAT_EXTENSIBLE).
-    A data size larger than the file (a streamed arecord) is clamped."""
+    """Locate the samples of an integer PCM WAV (plain or WAVE_FORMAT_EXTENSIBLE): its data chunk, and no more.
+    A file that holds less than its header promises was cut short: ValueError, but for a streamed one."""
     import os
     size = os.path.getsize(path)
     with open(path, "rb") as f:
@@ -350,19 +455,26 @@ def read_wav_info(path):
             cid, clen = ch[0:4], struct.unpack("<I", ch[4:8])[0]
             if cid == b"fmt ":
                 body = f.read(clen + (clen & 1))
+                if len(body) < 16:
+                    raise ValueError("fmt chunk cut short")
                 tag, info.channels, info.rate, _br, _ba, info.bits = struct.unpack("<HHIIHH", body[0:16])
                 if tag == 0xFFFE and len(body) >= 40:
                     tag = struct.unpack("<H", body[24:26])[0]
                 if tag != 1:
                     raise ValueError(f"WAV format tag {tag} is not integer PCM")
+                if not info.channels or not info.rate or info.bits not in (8, 16, 24, 32):
+                    raise ValueError(f"{info.channels} channels of {info.bits} bits at {info.rate} Hz")
             elif cid == b"data":
                 if info.channels is None:
                     raise ValueError("data chunk before fmt chunk")
                 info.data_offset = f.tell()
                 avail = size - info.data_offset
-                info.data_len = min(clen, avail) if clen else avail
                 block = info.channels * (info.bits // 8)
-                info.data_len -= info.data_len % block
+                info.data_len = avail if clen in WAV_STREAMED else clen
+                if info.data_len > avail:
+                    raise ValueError(f"cut short: {avail} of the {clen} bytes its header promises")
+                if info.data_len % block:
+                    raise ValueError(f"cut short: {info.data_len} bytes are no whole number of {block}-byte frames")
                 return info
             else:
                 f.seek(clen + (clen & 1), 1)

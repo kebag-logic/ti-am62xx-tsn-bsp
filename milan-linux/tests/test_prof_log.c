@@ -11,7 +11,7 @@
 // handed over since and its own, the teardown's, its records, then the run's end line, signed, with both banks, each
 // ring's records and the report's late PDUs by input, only if every line of the run was written and the stop's bank
 // is among them. With "run PATH": a whole run of the listener's to PATH, stopped and ended as milan-mediad -Z does
-// (rtc_poll_stop, rtc_poll_end), passes between the two, for the gate's reader (validation/pb2-tsn/margin-gate.py).
+// (rtc_poll_stopping, rtc_poll_end), passes between the two, for the gate's reader (validation/pb2-tsn/margin-gate.py).
 // With "norun": no random bits for the run's id (the link's --wrap=getrandom), so no id, said.
 
 #define _GNU_SOURCE
@@ -34,7 +34,8 @@ static int failures;
 		} \
 	} while (0)
 
-static char said[4][PROF_SAY + 32];
+// each line whole, as rtc_poll.c's say() passes it on (its 512-byte buffer and its prefix), whatever TMPDIR's length
+static char said[4][512 + sizeof "rtc-poll: "];
 static unsigned n_said;
 
 static void log_line(int level, const char *fmt, ...)
@@ -658,7 +659,7 @@ static void serve_both(void)
 // a whole run of the listener's with its stats, as milan-mediad -Z writes it, to `path`: its settings line, banks of
 // passes of 20 to 74 us in total with 0 to 4 PDUs, each written to one input, every 17th with a PDU late for input 0,
 // 1 or 2; in each bank a rebind's backlog with one for input 1 (input 2 bound again), a rebind with none (input 0
-// bound again) and an untimed pass with one for input 3. Then the stop request (rtc_poll_stop), both loops passing
+// bound again) and an untimed pass with one for input 3. Then the stop request (rtc_poll_stopping), both loops passing
 // while housekeeping waits: each loop's last graded bank; 30 passes of the teardown, one slow and 3 late PDUs among
 // them; the loops stopped (rtc_poll_end): the teardown's bank, the records, and the end line with both banks and the
 // late PDUs by input as the report has them; the talker's after it, without
@@ -717,7 +718,7 @@ static void whole_run(struct loop *listener, const char *path)
 	S.on = S.sockets = true;
 	around_t = t;
 	waiting = serve_both;
-	rtc_poll_stop();
+	rtc_poll_stopping();
 	waiting = NULL;
 	uint64_t at_stop = atomic_load(&listener->prof.passes);
 	char last[192];
@@ -732,6 +733,7 @@ static void whole_run(struct loop *listener, const char *path)
 		pass_late(listener, st, &t, i == 15u ? 90000u : 20000u, 1u + late, late, 0);
 		late_by[0] += late;
 	}
+	rtc_poll_stop();
 	rtc_poll_end(late_by, 4);
 	char head[320];
 	int n = snprintf(head, sizeof head, "listener 10 s end: #5 to pass %" PRIu64 "; teardown #6 to pass %" PRIu64 "; "

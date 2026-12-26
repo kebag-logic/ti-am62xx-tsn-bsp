@@ -46,14 +46,17 @@ DPA=/milan-dp-ja-$$; MDA=/milan-media-ja-$$
 DPB=/milan-dp-jb-$$; MDB=/milan-media-jb-$$
 PIDS=""
 cleanup() {
+	status=$?
 	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"
+. "$HERE/recording.sh"
 trap cleanup EXIT
 # the host through the run, reported beside a failure (tests/host_watch.sh)
 start_watch jack
@@ -92,7 +95,9 @@ check "1 the SK model's 71 cluster names, the jack's after their port's 32 and t
 	"$(wc -l < "$TMP/cluster-names" 2>/dev/null) lines; $(sed -n '32p;33p;34p;35p;36p;37p;68p;69p;70p;71p' "$TMP/cluster-names" 2>/dev/null | tr '\n' '|')"
 
 # as run-netns-maps.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 -e 200000000 -Q 20000000 \
@@ -119,6 +124,8 @@ if ! python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" 
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM" --latency-us "$JLAT"; then
 	fail=1
 fi
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 	report_watch jack

@@ -34,6 +34,10 @@ The control daemon runs without a gPTP daemon here. Media falls back to the host
 
 Read the first `[FAIL]` line before the final verdict. A clean run ends with `RESULT: PASS` from the ramp checker and `loop: PASS`. Inspect the command exit status too.
 
+`loop: REFUSED` and exit 3 mean that nothing was tested: this machine wakes threads too late for the stream checks. Try again when it is less busy.
+
+`NETNS_HOST_CHECK=off make sim` runs it anyway. A failure can then be the machine's.
+
 Expect four AAF inputs near 8000 packets per second each, CRF near 500 and stable lock. Sequence errors, jumps or corrupted samples need investigation.
 
 A namespace permission error means setup failed. Missing qdiscs or filters can stop tc. On a busy host check scheduling stalls before interpreting an underrun. Save stdout and stderr together.

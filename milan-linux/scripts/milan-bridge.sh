@@ -231,6 +231,12 @@ wait_dp() {
 	return 0
 }
 
+# in the background: a logger that a full log queue blocks holds up neither the
+# kill nor the rest of the stop
+log_err() { # <message>
+	logger -t milan-bridge -p daemon.err "$1" </dev/null >/dev/null 2>&1 &
+}
+
 halt() { # <name>
 	running "$1" || return 0
 
@@ -243,10 +249,24 @@ halt() { # <name>
 	done
 
 	# one that outlives its grace would keep the gadget's PCMs from the next
-	if running "$1"; then
-		pid=$(cat "$(pidf "$1")")
-		echo "milan-bridge: $1 did not stop in 3 s, killed" >&2
-		kill -9 "$pid" 2>/dev/null
+	pid=$(cat "$(pidf "$1")")
+	if ! kill -0 "$pid" 2>/dev/null; then
+		: # it stopped
+	elif ! kill -9 "$pid" 2>/dev/null; then
+		log_err "$1 (pid $pid) still present after 3 s: the SIGKILL could not be sent"
+	else
+		echo "milan-bridge: $1 still present after 3 s, SIGKILL sent" >&2
+		log_err "$1 (pid $pid) still present after 3 s: SIGKILL sent"
+		# until it is gone, at most 1 s: undo leaves the record of one that still runs
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			echo "milan-bridge: $1 is still there 1 s after the SIGKILL" >&2
+			log_err "$1 (pid $pid) is still there 1 s after the SIGKILL"
+		fi
 	fi
 
 	rm -f "$(pidf "$1")"
@@ -386,8 +406,15 @@ start() {
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+# milan-mediad -z without -s: it says what it does on stderr, which goes to the
+# log from the background, as log_err's lines do. That job keeps none of this
+# script's own output open, or a reader of it would wait for the log too
 undo() {
-	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+	[ -e "$RUN/loops-undo" ] && ! running milan-mediad || return 0
+	said=$(milan-mediad -z 2>&1)
+	if [ -n "$said" ]; then
+		{ printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning; } >/dev/null 2>&1 &
+	fi
 }
 
 stop() {
@@ -397,8 +424,9 @@ stop() {
 	halt milan-ctrld
 }
 
-# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, from its media block. A block
-# another one wrote (one that stopped, or a new one before its first report) is not reported yet.
+# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, and what keeps them from running
+# as configured (its faults), from its media block. A block another one wrote (one that stopped, or a new one before
+# its first report) is not reported yet.
 mode_line() {
 	writer=$(printf '%s\n' "$1" | sed -n 's/^media_writer_pid=//p')
 	mode=$(printf '%s\n' "$1" | sed -n 's/^media_mode=//p')
@@ -411,10 +439,22 @@ mode_line() {
 	loops:*) echo "milan-mediad: mode loops" ;;
 	threads:none) echo "milan-mediad: mode threads, as configured (no -Z)" ;;
 	threads:one-role) echo "milan-mediad: mode threads: -Z needs both the talker and the listener" ;;
+	threads:isolation) echo "milan-mediad: mode threads, FALLBACK (isolation): the boot loader's command line does not" \
+		"isolate the loops' CPUs: install the released boot loader" ;;
 	*) echo "milan-mediad: mode $mode, FALLBACK ($why): the loops did not start; the log's media-mode line says why" ;;
 	esac
 	if printf '%s\n' "$1" | grep -qx 'media_pto_short=1'; then
 		echo "milan-mediad: WARNING an output's presentation time offset is under 2 ms while the threads run"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_napi=1'; then
+		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement" \
+			"unconfirmed (/etc/init.d/S95avb restart places it)"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_talker_xsk=1'; then
+		echo "milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket, through the qdisc"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_listener_xsk=1'; then
+		echo "milan-mediad: ERROR the listener asked for AF_XDP and receives on its packet socket"
 	fi
 }
 

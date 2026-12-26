@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# What builds pylibfdt, which PyPI has as source only: tools/dt-schema.sh.
+# Made as requirements.txt, from its pyproject.toml's list of build tools.
+
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+    # via
+    #   setuptools-scm
+    #   vcs-versioning
+    #   wheel
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+    # via
+    #   -r build.in
+    #   setuptools-scm
+setuptools-scm==10.3.4 \
+    --hash=sha256:82f34c3e3084fc2b57d397200637cc13f2338004052d2fee47baa5f0e902464e \
+    --hash=sha256:a69f28bfc245608781205e912faae437c2b2165773afa4e7b979d77447a69dd2
+    # via -r build.in
+swig==4.4.1 \
+    --hash=sha256:063224fe9a2f22fffc7d3b9add250112630f0e00f5f8dd9b9591ac106560177a \
+    --hash=sha256:2d076358cded172d2f44b3c617923c593dbae664b3fa45051641f028f7f74010 \
+    --hash=sha256:43a0a876b4660f6addb6ae72d14a72324dc1388e1c168ed38bb00fd123048749 \
+    --hash=sha256:4548c06ea2ed60c91f003bbc3892db58e185f572705653ab1470ca770f70495d \
+    --hash=sha256:520fde8805b4775ef3814576929b8c44d666220b06d8da625f292192f9e74fe8 \
+    --hash=sha256:5a9c74b87151d8247d802bda33f78cab9f27c759f0605b760a8f9c9893b5606b \
+    --hash=sha256:6a6a6331a5c7759ba5a910aa83aa5d33022b8e691b6cb466635c7fc2238facd2 \
+    --hash=sha256:7945f153f7fc93f1ab280f44a3740d6bbfeec3829f954784ba83990fc61a11a8 \
+    --hash=sha256:98d61b45215982dd3a71745dfc31599176ed79d286b58bc712c10ed031432fdf \
+    --hash=sha256:9c98d7b882b6debe3cbb87e6503858e104162d7ce5ab4cfc23425da2e26e51b5 \
+    --hash=sha256:a8f06227e6472832dad3ae34d5bd88710b7bbb109f2927e14a21e6725146e944 \
+    --hash=sha256:a95ae66aebb8ccce4c50febd496e6927b888d98aba272dd5642fe9312bf61a3b \
+    --hash=sha256:ae3da2bf679a4c942a2c100789395d4d167e7da8286018124e4665f5eff43e31 \
+    --hash=sha256:b6909a8bd68037ea0df061a52c664431b062dbdfb1eb90768719518c120139d1 \
+    --hash=sha256:bfe6ce6189fc8b983f65f5ed3db8e1d8be03accb0ec3869f986a8343f014e4d9 \
+    --hash=sha256:c185b217d2ed96ef475c48956e52dd3572a63d3aa3344bc45ee3fb4dc339ada0 \
+    --hash=sha256:d8cca45a0e8d1e045a1490ea2d05bc1c49e2c266dbbe5954048e2a93d125ee07 \
+    --hash=sha256:db9a625653f6454530a6c6553d17cf576d7aa2d253c76dc8cdd5979f0cb15012
+    # via -r build.in
+vcs-versioning==2.6.0 \
+    --hash=sha256:22e9159288e2d8bca2fa6f6c31c34c9c66aec157f60e9e526f5d160d2516d60f \
+    --hash=sha256:f8bebd1302ebc12e67ceb30fc7dd698ec969414b6fa43b30c3f14ac9b1e72c41
+    # via setuptools-scm
+wheel==0.48.0 \
+    --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab \
+    --hash=sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322
+    # via -r build.in

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The USB audio A/B reader and grader's desk tests, no board, usbmon or sudo
+# The desk tests of the USB audio A/B's reader, grader and runner, no board, usbmon or sudo
 # needed (README.md#desk-tests). The parts do not depend on each other and run
 # at the same time, each with its log in the work directory; the logs of those
 # that failed are printed.
@@ -21,9 +21,9 @@ mutate() {                              # the closure of fixture.py's run $1
 }
 
 parts=()
-part() {                                # part NAME COMMAND...: run it beside the others
+part() {                                # part NAME COMMAND...: run beside the others; one that passes keeps no capture
 	parts+=("$1:")
-	"${@:2}" >"$W/$1.log" 2>&1 &
+	{ "${@:2}" && { find "$W/$1" "$W/${1#mutate-}" -name '*.pcap' -delete 2> /dev/null || :; }; } >"$W/$1.log" 2>&1 &
 	parts[-1]+=$!
 }
 part ramp-bits bash "$H/test/ramp-bits.sh" "$W/ramp-bits"
@@ -31,6 +31,10 @@ part attribution python3 -I "$H/test/attribution.py"
 for t in faults regress reader-closure live; do part $t python3 -I "$H/test/$t.py" "$W/$t"; done
 part mutate-held mutate held
 part mutate-none mutate none
+part board-test bash "$H/test/board-test.sh" "$W/board-test"
+part aecp-ctl-test python3 -I "$H/test/aecp-ctl-test.py"
+part runner-test python3 -I "$H/test/runner-test.py" "$W/runner-test"
+for how in clean dropout unlogged; do part smoke-$how python3 -I "$H/test/smoke.py" "$W/smoke-$how" $how; done
 
 fail=()
 for p in "${parts[@]}"; do

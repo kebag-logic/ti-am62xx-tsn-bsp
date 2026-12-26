@@ -15,7 +15,7 @@
 # Runs in a private user and network namespace (unshare -rn): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
-# usage: run-netns-talker.sh <build dir> [seconds]
+# usage: run-netns-talker.sh <build dir> [seconds], 2 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -25,6 +25,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 2 ] || { echo "run-netns-talker.sh: 2 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-talker.sh <build dir> [seconds]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
@@ -114,7 +115,7 @@ python3 -I "$KIT/aaf-analyze.py" "$TMP/talker.pcap" --stream 0200000000010000 --
 	--expect-step-ns 125000 --step-tol-ns 1 --expect-format INT_32BIT --expect-channels 8 \
 	--expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 --wav "$TMP/talker.wav" || fail=1
 echo "--- ramp-check ---"
-python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" || fail=1
+python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" --min-seconds "$((SECS - 1))" || fail=1
 # milan-mediad's -F default: each PDU's presentation time is the time it is sent for plus this plus the PTO
 FIXED=125000
 echo "--- sent-for time to wire (latency-peer; the spread is the host's: no SCHED_FIFO here) ---"

@@ -53,12 +53,15 @@ TMP=$(mktemp -d)
 DP=/milan-dp-jr-$$; MD=/milan-media-jr-$$
 PIDS=""
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MD"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -78,7 +81,9 @@ PIDS="$CTRLD"
 
 # <name> <-j spec>: one milan-mediad, its log $TMP/mediad-<name>.log, its PID in $MEDIAD
 start_case() {
-	"$B/milan-mediad" -i veth0 -r talker,listener -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 0 -P 0 -M 2400 -o 50000000 \
+	# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+	# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+	"$B/milan-mediad" -i veth0 -r talker,listener -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 0 -P 0 -M 2400 -B 1000 -o 50000000 \
 		-e 200000000 -Q 20000000 -T 100000000 -j "$2" -d "$DP" -m "$MD" > "$TMP/mediad-$1.log" 2>&1 &
 	MEDIAD=$!
 	PIDS="$CTRLD $MEDIAD"
@@ -159,5 +164,7 @@ check "10 lost-after: let go once running, opened again and attached" \
 n=$(gained_after lost-after "the codec's capture lost its device")
 check "11 lost-after: then its frames reach the talker again" "$([ "$n" -gt 0 ]; echo $?)" "$n frames"
 
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 [ "$fail" = 0 ] && echo "jack-retry: PASS" || echo "jack-retry: FAIL"
 exit "$fail"

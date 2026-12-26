@@ -40,6 +40,9 @@ JAPPEAR=${JAPPEAR:-20000}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-late.sh <build dir>}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack-late || exit $?
 	exec timeout --kill-after=10s 240s unshare -rn sh "$0" --inside "$B"
 fi
 B=$2
@@ -48,13 +51,20 @@ DPA=/milan-dp-jla-$$; MDA=/milan-media-jla-$$
 DPB=/milan-dp-jlb-$$; MDB=/milan-media-jlb-$$
 PIDS=""
 cleanup() {
+	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch jack-late
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -95,7 +105,9 @@ start_mediad_b() { # <-j PCM> <log>
 PIDS="$!"
 start_ctrld_b
 # as run-netns-maps.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 start_mediad_b "sim:$JPPM+$JLAT:$TMP/before.wav" "$TMP/mediad-b0.log"
@@ -167,8 +179,11 @@ if [ "$JAPPEAR" -gt 0 ]; then
 		"$(grep -q "jack on sim:.*: the codec's playback attached, [0-9.]* s after the start" "$TMP/mediad-b.log"; echo $?)" \
 		"$(grep "the codec's playback attached" "$TMP/mediad-b.log" | head -1)"
 fi
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
+	report_watch "jack-late JAPPEAR=$JAPPEAR"
+	exit 1
 fi
-echo "jack-late JAPPEAR=$JAPPEAR: $([ "$fail" = 0 ] && echo PASS || echo FAIL)"
-exit $fail
+echo "jack-late JAPPEAR=$JAPPEAR: PASS"

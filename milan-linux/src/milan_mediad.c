@@ -932,12 +932,22 @@ static bool loop_answered(struct loop *l)
 // (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
 static bool loops_refused(enum media_mode_why code, const char *why)
 {
+	if (stop_requested) {
+		return false; // a stop during the start: no check failed, and nothing starts again
+	}
 	media_mode_refused_set(code);
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
 }
 
-static bool loops_start(struct loop *lp, bool crf)
+// socket mode: each check of the talker's fallback NAPI thread (rtc_poll_cfg.placed)
+static void fallback_placed(void *tk, bool placed)
+{
+	talker_hold(tk, !placed);
+}
+
+// tk: the talker, NULL for none
+static bool loops_start(struct loop *lp, bool crf, struct talker *tk)
 {
 	loops_wait(lp, loop_published);
 	if (!loop_published(&lp[0]) || !loop_published(&lp[1])) {
@@ -945,7 +955,8 @@ static bool loops_start(struct loop *lp, bool crf)
 	}
 	struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = -1, .hk_cpu = 0, .xsk_tx = opt.xsk_tx,
 				      .xsk_rx = opt.xsk_rx, .log = say, .sockets = true, .tx_cpu = opt.cpu,
-				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]}};
+				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]},
+				      .placed = tk != NULL ? fallback_placed : NULL, .ctx = tk};
 	if (rtc_poll_start(&rc_cfg) != 0) {
 		return loops_refused(MEDIA_WHY_SOCKET_CHECKS, "the socket mode's checks (above)");
 	}
@@ -960,6 +971,9 @@ static bool loops_start(struct loop *lp, bool crf)
 				 b == LOOP_BUSY_FAILED ? strerror(atomic_load(&lp[i].err)) : "no answer within 2 s");
 			return loops_refused(MEDIA_WHY_BUSY_MODE, why);
 		}
+	}
+	if (tk != NULL) {
+		talker_hold(tk, !rtc_poll_fallback_placed()); // the start's own check, before the first tick
 	}
 	say(LOG_INFO, "-Z: loops on: the talker on CPU %d, the listener on CPU %d%s, busy polling their sockets",
 	    opt.cpu, opt.rx_cpu, crf ? " with the CRF input inline" : "");
@@ -1214,6 +1228,11 @@ static int run(int argc, char **argv)
 	// -Z: the talker loop and the listener loop, or none (loop.h)
 	static struct loop lp[2] = {{.name = "talker"}, {.name = "listener"}};
 	bool loops = opt.loops;
+	if (loops && !rtc_poll_isolated(opt.cpu, opt.rx_cpu, say)) {
+		(void)loops_refused(MEDIA_WHY_ISOLATION, "their CPUs are not isolated (above)");
+		then = START_WITHOUT_LOOPS;
+		return 1;
+	}
 	if (loops) {
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);
@@ -1385,6 +1404,7 @@ static int run(int argc, char **argv)
 		.mc = &mclock,
 		.crf_others = opt.crf ? &crf_others : NULL,
 		.loop = loops ? &lp[1] : NULL,
+		.say = say,
 	};
 	memcpy(lcfg.channels, lch, sizeof lch);
 	lcfg.end_reserved = LOOPBACK_CLUSTERS;
@@ -1497,6 +1517,9 @@ static int run(int argc, char **argv)
 		rc = talker_start(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
+			if (opt.listener) {
+				listener_stop(&ls); // before the exit gives its interrupts back (rtc_poll_stop)
+			}
 			return 1;
 		}
 		say(LOG_INFO, "talker on %s: %u AAF outputs of %s channels%s, PTO %u ns, fixed delay %u ns, sent %lld ns ahead, "
@@ -1532,7 +1555,7 @@ static int run(int argc, char **argv)
 		(void)rtc_poll_start(&rc_cfg);
 	}
 	if (loops) {
-		if (!loops_start(lp, opt.crf)) {
+		if (!loops_start(lp, opt.crf, need_src ? &tk : NULL)) {
 			then = START_WITHOUT_LOOPS;
 		}
 	}
@@ -1551,6 +1574,12 @@ static int run(int argc, char **argv)
 		if ((opt.rtc_cpu >= 0 || loops) && !rtc_poll_tick()) {
 			then = START_AGAIN;
 		}
+		// what keeps the streams from running as configured: media.h MEDIA_FAULT_*. Socket mode: the talker's
+		// streams follow each check of its fallback NAPI thread (fallback_placed)
+		bool napi_held = need_src && loops && !rtc_poll_fallback_placed();
+		m.faults = (uint8_t)((napi_held ? MEDIA_FAULT_NAPI : 0u) |
+				     (need_src && atomic_load(&tk.xsk_failed) ? MEDIA_FAULT_TALKER_XSK : 0u) |
+				     (opt.listener && atomic_load(&ls.xsk_failed) ? MEDIA_FAULT_LISTENER_XSK : 0u));
 		bool second = tick % 10u == 9u;
 		if (second || gptp_time_step_due(&clk)) {
 			uint32_t jumps = gptp_time_jumps(&clk);
@@ -1680,8 +1709,18 @@ static int run(int argc, char **argv)
 		}
 	}
 	loop_report();
-	if (opt.rtc_cpu >= 0 || loops) {
-		rtc_poll_stop();
+	if (loops) {
+		rtc_poll_stopping();
+	} else if (opt.rtc_cpu >= 0) {
+		rtc_poll_stop(); // -Y: it polls on a thread of its own, which this stops first
+	}
+	// both asked before either is joined: the close of the talker's AF_XDP socket waits for an RCU grace period, and no
+	// listener is to spin on through it
+	if (need_src) {
+		atomic_store(&tk.stop, true);
+	}
+	if (opt.listener) {
+		atomic_store(&ls.stop, true);
 	}
 	if (need_src && opt.pace_ns < 0 && !opt.link_mbps) {
 		atomic_store(&link_stop, true);
@@ -1693,6 +1732,11 @@ static int run(int argc, char **argv)
 	}
 	if (opt.listener) {
 		listener_stop(&ls);
+	}
+	if (loops) {
+		rtc_poll_stop(); // both loops have stopped, their sockets are closed
+	}
+	if (opt.listener) {
 		listener_report(&ls, m.listener);
 		playout_stop(&po);
 		playout_report(&po, &m.playout);

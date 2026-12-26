@@ -35,9 +35,10 @@ DRIFT = 0.4                     # the most seconds the two anchors' offsets may 
 PROBE_EVERY = 5                 # probe n >= 1 of a phase is made in its second a + 5 n; probe 0 before that
 PPU = 8                         # the packets of each IN URB of the bench, and the most of an OUT URB
 LIVE_LAG = 5.0                  # live: the newest record and sample at most this old
-STATES = ("RESERVED", "SNAPSHOT", "STAGED", "STACK", "SIM", "FORMAT", "BOUND", "CAPTURE")
+STATES = ("READY", "CAPTURE")
 COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
-            "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked")
+            "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked",
+            "listener1_late_timestamp", "listener1_underruns")
 FILES = ("sec.jsonl", "slips.jsonl", "board.jsonl", "journal.jsonl")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 KNOWN_FLAGS = 2 | 4 | 8 | 16 | 32
@@ -72,8 +73,8 @@ PHASE = {"name": S, "secs": N, "load": enum(*LOADS), "bursts": N, "dose_us": N}
 PLAN = {"play": enum("held", "none"), "phases": ("list", PHASE)}
 JOURNAL = {
     "plan": {"seq": N, "rec": S, "schema": enum(4), **PLAN},
-    "intent": {"seq": N, "rec": S, "from": S, "to": S, "at": N, "time": F, "undo": S},
-    "result": {"seq": N, "rec": S, "to": S, "guard": YNU, "readback": YNU},
+    "intent": {"seq": N, "rec": S, "from": S, "to": S, "at": N, "time": F},
+    "result": {"seq": N, "rec": S, "to": S, "readback": YNU},
     "anchor": {"seq": N, "rec": S, "host_before": F, "uptime": F, "host_after": F, "boot_id": S},
     "probe": {"seq": N, "rec": S, "phase": S, "time": F, "load": enum(*LOADS, "unknown")},
     "dose": {"seq": N, "rec": S, "phase": S, "bursts": N, "dose_us": N},
@@ -86,6 +87,8 @@ OTHER_FAILED = ("other_ep_err", "other_ep_stopped")
 LOST = ("urb_lost", "sub_lost", "pkt_unread")
 # feedback packets missed after a host stall, and the stalls that missed some: never CLEAN, no failure of the bridge
 HOST_STALL = ("other_ep_stall", "host_stalls")
+# the reader's lines in events.jsonl for a dropout, counted where no record holds it: before the lead
+EARLY = ("silent_start", "slip", "offramp", "zlp", "oddpkt", "pkterr", "urberr")
 GOOD = ("urbs", "pkts", "pkt_5", "pkt_6", "pkt_7", "frames", "checked")   # every other count of IN or OUT must be 0
 
 
@@ -214,6 +217,7 @@ class Run:
         if (why := mismatch(plan, PLAN, "PLAN")):
             bad.append(why)
         self.text = {name: read_lines(rundir, name, final, bad) for name in FILES}
+        self.events = read_lines(rundir, "events.jsonl", final, bad)      # read for before_lead() only
         self.sec = typed(self.text["sec.jsonl"], self.sec_spec, "sec.jsonl", bad)
         self.slips = typed(self.text["slips.jsonl"], lambda r: SLIP, "slips.jsonl", bad)
         self.board = typed(self.text["board.jsonl"], lambda r: SAMPLE, "board.jsonl", bad)
@@ -327,7 +331,7 @@ class Run:
             self.bad.append("journal.jsonl: the plan is not PLAN, the plan the run was ordered with")
             return
         names = [p["name"] for p in plan["phases"]]
-        order = ["START", *STATES, *names, "END", "RESTORED"]
+        order = ["START", *STATES, *names, "END", "SAVED"]
         state, last_time, pending = "START", 0.0, None
         inside = {name: {"probe": [], "dose": []} for name in names}
         for n, r in enumerate(j):
@@ -345,13 +349,13 @@ class Run:
             if kind == "plan":
                 bad.append(f"{where}: a second plan")
             elif pending:                                 # V6: an intent's result comes next
-                if kind != "result" or r["to"] != pending or r["guard"] != "yes" or r["readback"] != "yes":
+                if kind != "result" or r["to"] != pending or r["readback"] != "yes":
                     bad.append(f"{where}: the transition to {pending} not read back yes")
                     return
                 state, pending = r["to"], None
                 self.entered.add(state)
             elif kind == "intent":
-                nxt = order[order.index(state) + 1] if state != "RESTORED" else None
+                nxt = order[order.index(state) + 1] if state != "SAVED" else None
                 if r["to"] != nxt or r["from"] != state:
                     bad.append(f"{where}: {r['from']} to {r['to']}, want {state} to {nxt}")
                     return
@@ -374,7 +378,7 @@ class Run:
                 bad.append(f"{where}: a {kind} in {state}")
         if pending and self.final:
             bad.append(f"journal.jsonl: the transition to {pending} has no result")
-        if self.final and (state != "RESTORED" or len(self.anchors) != 2):
+        if self.final and (state != "SAVED" or len(self.anchors) != 2):
             bad.append(f"journal.jsonl: ends in {state} with {len(self.anchors)} anchors: the run did not finish")
         starts = [self.at[x] for x in names + ["END"] if x in self.at]
         for i, p in enumerate(plan["phases"][:len(starts)]):
@@ -388,7 +392,7 @@ class Run:
         """V10."""
         names = [p["name"] for p in plan["phases"]]
         broken = [p["name"] for p in plan["phases"] if not p["secs"] or (p["bursts"] > 0) != (p["dose_us"] > 0)]
-        if len(set(names)) != len(names) or set(names) & set(STATES + ("START", "END", "RESTORED")):
+        if len(set(names)) != len(names) or set(names) & set(STATES + ("START", "END", "SAVED")):
             broken.append("names repeat or are state names")
         if broken:
             self.bad.append(f"journal.jsonl: the plan does not hold together: {', '.join(broken)}")
@@ -575,6 +579,16 @@ def line_counts(line, sections, flat):
     return got
 
 
+def before_lead(r):
+    """The dropouts the reader logged from its first ramp frame to the lead record, as (kind, time): no record holds
+    them. Without a header, all it logged."""
+    lead = next((x["t0"] - 1 for x in r.sec if x and x["rec"] == "header"), math.inf)
+    events = [e for e in map(parsed, r.events) if e]
+    ramp = next((n for n, e in enumerate(events) if e.get("ev") == "ramp_start"), len(events))
+    return [(e["ev"], e["t"]) for e in events[ramp:]
+            if e.get("ev") in EARLY and type(e.get("t")) in (int, float) and e["t"] < lead]
+
+
 def seen(r):
     """What failed, in every line, read or not: {what: count}. A count is the larger of the records' sum (a
     partial line's counts added) and the footer's."""
@@ -591,6 +605,8 @@ def seen(r):
     for d, k in body | footer:
         add(f"{d} {k}".strip(), max(body.get((d, k), 0), footer.get((d, k), 0)))
     add("slip lines", sum(1 for line in r.text["slips.jsonl"] if line.strip()))
+    for kind, _ in before_lead(r):
+        add(f"{kind} before the lead", 1)
     for c in COUNTERS:                                    # each counter's rises across the samples that hold it
         values = [v[("", c)] for line in r.text["board.jsonl"] if ("", c) in (v := line_counts(line, (), (c,)))]
         add(c, sum(max(0, q - p) for p, q in zip(values, values[1:])))

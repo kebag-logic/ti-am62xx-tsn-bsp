@@ -17,7 +17,7 @@ Each mutant is graded twice, counted apart, and never with the footer's sums (V3
   replay      the replay: what the reader writes again from the evidence must refuse it.
 In both, two changes of time are another good run, and CLEAN (listed, not a failure):
   probe 0     moved inside its window; faults.py grades the window's edges.
-  a second    a transition of the setup or the restore made 1 s later, in its second: its `at` and `time` both.
+  a second    the transition to READY, CAPTURE or SAVED made 1 s later, in its second: its `at` and `time` both.
 """
 import collections
 import concurrent.futures
@@ -141,7 +141,7 @@ def probe0_in_window(text, new):
 def another_second(text, new):
     """NEW moves only a transition outside the phases, setup or restore, to the next second."""
     changed = [json.loads(a) for a, b in zip(text.splitlines(), new.splitlines()) if a != b]
-    return len(changed) == 1 and changed[0]["rec"] == "intent" and changed[0]["to"] in grade.STATES + ("RESTORED",)
+    return len(changed) == 1 and changed[0]["rec"] == "intent" and changed[0]["to"] in grade.STATES + ("SAVED",)
 
 
 JOB = {}       # main()'s work, for its forked workers
@@ -151,7 +151,7 @@ def graded(start):
     """The mutants from START on, a batch: ({(mode, verdict): count}, the lines to print)."""
     texts, plan, d = JOB["texts"], JOB["plan"], f"{JOB['work']}/m{os.getpid()}"
     os.makedirs(d, exist_ok=True)
-    for name in ("evidence.pcap", "evidence.drops"):  # what the replay reads
+    for name in ("evidence.pcap", "evidence.drops", "events.jsonl"):  # what the replay and before_lead() read
         if not os.path.lexists(f"{d}/{name}"):
             os.symlink(os.path.abspath(f"{JOB['fixture']}/{name}"), f"{d}/{name}")
     counts, lines = collections.Counter(), []

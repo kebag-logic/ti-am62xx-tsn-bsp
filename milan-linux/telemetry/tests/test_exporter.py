@@ -584,14 +584,23 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
         self.assertEqual(sample(p, "milan_media_mode_info", mode="threads", why="bind"), 1)
         self.assertEqual(sample(p, "milan_media_pto_short"), 1)
+        self.assertEqual(self.faults(p), {"napi": 0, "talker_xsk": 1, "listener_xsk": 0})
         self.assertEqual(sample(p, "milan_talker_send_errors_total", index="3"), 403)
         self.assertEqual(sample(p, "milan_talker_send_errors_total", index="4"), 13)        # the CRF output
+
+    def faults(self, page):
+        return {dict(labels)["fault"]: value for labels, value in samples(page, "milan_media_fault").items()}
 
     def test_the_loops_mode(self):
         blocks("loops")
         p = self.page()
         self.assertEqual(samples(p, "milan_media_mode_info"), {(("mode", "loops"), ("why", "none")): 1})
         self.assertEqual(sample(p, "milan_media_pto_short"), 0)
+        self.assertEqual(self.faults(p), {"napi": 1, "talker_xsk": 0, "listener_xsk": 0})
+
+    def test_the_listeners_fault(self):
+        blocks("listener-fault")
+        self.assertEqual(self.faults(self.page()), {"napi": 0, "talker_xsk": 0, "listener_xsk": 1})
 
     def test_figures_without_samples_left_out(self):
         """An interval with no sample holds INT32_MAX, or zeros where no stream ever ran: neither is a reading."""
@@ -603,7 +612,7 @@ class ExporterTest(unittest.TestCase):
                      'milan_listener_align_seconds{index="0"', 'milan_listener_align_seconds{index="1"',
                      'milan_listener_margin_min_seconds{index="0"', 'milan_listener_margin_min_seconds{index="1"',
                      "milan_playout_error_seconds", "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds",
-                     "milan_media_mode_info", "milan_media_pto_short"):
+                     "milan_media_mode_info", "milan_media_pto_short", "milan_media_fault"):
             self.assertNotIn(gone, p)
         self.assertEqual(sample(p, "milan_listener_align_seconds", index="2", stat="avg"), 2e-9)
         self.assertEqual(sample(p, "milan_talker_fifo_frames", index="1", stat="avg"), 100.501)
