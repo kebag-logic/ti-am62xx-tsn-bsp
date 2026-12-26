@@ -62,22 +62,26 @@ stat_line() {
 }
 
 # a process: <pid> <comm> <ppid> <session> <cgroup> <cpus> [<tid>:<policy> ...]
-# (no threads given: one, SCHED_OTHER); run as uid $MKP_UID, root by default
+# (no threads given: one, SCHED_OTHER); run as uid $MKP_UID, root by default.
+# Its files are written beside and renamed: a check that runs meanwhile finds
+# each one whole, as the kernel's always are
 mkp() {
 	p=$1 c=$2 pp=$3 sid=$4 g=$5 cpus=$6
 	shift 6
-	d=$T/proc/$p
-	mkdir -p "$d/task"
-	echo "0::$g" > "$d/cgroup"
+	d=$T/proc/$p new=$T/new.$p
+	mkdir -p "$d/task" "$new"
+	echo "0::$g" > "$new/cgroup"
 	printf 'Name:\t%s\nPPid:\t%s\nUid:\t%s\t%s\t%s\t%s\nCpus_allowed_list:\t%s\n' "$c" "$pp" \
-		"${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "$cpus" > "$d/status"
+		"${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "$cpus" > "$new/status"
 	[ $# -gt 0 ] || set -- "$p:0"
-	stat_line "$p" "$c" "$pp" "$sid" 0 > "$d/stat"
+	stat_line "$p" "$c" "$pp" "$sid" 0 > "$new/stat"
 	for t; do
 		mkdir -p "$d/task/${t%%:*}"
 		stat_line "${t%%:*}" "$c" "$pp" "$sid" "${t#*:}" > "$d/task/${t%%:*}/stat"
 	done
-	echo "$c" > "$d/comm"   # last: at an exec the user is there before the name
+	echo "$c" > "$new/comm"
+	# comm last: at an exec the user is there before the name
+	mv "$new/cgroup" "$new/status" "$new/stat" "$new/comm" "$d/"
 }
 
 # the board as S51cgroups finds it at boot, every process in the root cgroup,
