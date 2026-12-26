@@ -15,6 +15,13 @@
 // It sleeps in ppoll() until a request comes. With no client it wakes every
 // 5 s, to follow usb0 (tm_listen.h). Only one answer is in flight at a time.
 //
+// With beats on, a turn outside a CPU pause, 5 s or more after the last beat,
+// writes an empty line to stdout. It says that the loop turns, not that a
+// socket is open. The supervisor reads them: a loop held inside a turn, or in
+// a CPU pause, answers nobody and falls silent. A pause outlasts
+// the supervisor's limit only after a turn that cost over 0.6 s of CPU, far
+// more than a build: the kernel's work on a full group, not the exporter's.
+//
 // What leaves the board is paced, all clients together: answers at
 // 225000 B/s, refusals (429, 503, 4xx) at 25000 B/s of their own, 2 Mbit/s
 // in all, each with a 40 ms burst. A refusal waits in its connection's slot
@@ -42,6 +49,7 @@
 #define TM_REFUSAL_NS 1000000000LL      // a refusal has 1 s to be taken, or the connection is reset
 #define TM_ANSWER_GRACE_NS 1000000000LL // beyond its paced time, an answer has 1 s to be taken
 #define TM_REFRESH_NS 5000000000LL      // how often usb0 is looked at again
+#define TM_BEAT_NS 5000000000LL         // a beat for the supervisor, whose silence limit is 6 of them
 
 #define TM_PACE_BYTES_PER_S 250000u     // 2 Mbit/s in all: 4 % of usb0's 50 Mbit/s cap
 #define TM_PACE_REFUSAL_BYTES_PER_S 25000u      // of which refusals: about 250 a second
@@ -56,6 +64,7 @@ struct tm_server_config {
 	struct tm_listen_config listen;
 	struct tm_config page;
 	const char *token;              // the bearer token, or NULL
+	bool beats;                     // write the supervisor's beats to stdout
 	unsigned cost_factor;           // TM_COST_FACTOR (tm_limit.h)
 	unsigned body_lines;            // TM_BODY_MAX_LINES; the host test lowers it to make a build fail
 	int64_t build_delay_ns;         // host test build only: each build takes this long more

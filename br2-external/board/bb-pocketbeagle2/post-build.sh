@@ -20,10 +20,12 @@ for f in etc/init.d/S99usb_gadgets etc/init.d/S05growrootfs etc/init.d/S95avb et
 	etc/init.d/S04watchdog etc/init.d/S51cgroups etc/network/if-pre-up.d/avb-pause \
 	etc/init.d/S06usb_gadgets \
 	root/setup_gadgets.sh root/remove_usb.sh usr/sbin/tdm8-uac2.sh \
-	usr/sbin/avb-gptp.sh usr/sbin/avb-irq.sh usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-cgroup.sh usr/sbin/avb-link.sh; do
+	usr/sbin/avb-gptp.sh usr/sbin/avb-irq.sh usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-cgroup.sh usr/sbin/avb-link.sh \
+	usr/sbin/avb-phy.sh; do
 	chmod 0755 "$TARGET_DIR/$f" 2>/dev/null || true
 done
-for f in etc/tdm8/tdm8.env etc/avb/avb.env etc/avb/flexptpd.conf etc/avb/uac2-milan.env; do
+for f in etc/tdm8/tdm8.env etc/avb/avb.env etc/avb/flexptpd.conf etc/avb/phy/2000a231.conf \
+	etc/avb/phy/001cc916.conf etc/avb/uac2-milan.env; do
 	chmod 0644 "$TARGET_DIR/$f" 2>/dev/null || true
 done
 

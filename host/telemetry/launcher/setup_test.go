@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -122,7 +123,8 @@ func TestTheKitsVersionsFilePinsEveryProgramOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}} {
+	for _, target := range [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"},
+		{"windows", "amd64"}, {"windows", "arm64"}} {
 		if _, err := pinsFor(pins, target[0], target[1], "prometheus", "grafana"); err != nil {
 			t.Error(err)
 		}
@@ -176,48 +178,78 @@ func TestAWrongHashInstallsNothing(t *testing.T) {
 	}
 }
 
-// Round 1 took any folder of the pinned version as installed: a pin
-// corrected at the same version was never installed.
-func TestARepinAtTheSameVersionIsInstalled(t *testing.T) {
-	noFetch(t)
-	data := t.TempDir()
-	k, from := kit(t, newRelease(t, "1.0", "one"))
-	if err := setup(context.Background(), k, data, from); err != nil {
-		t.Fatal(err)
-	}
-	k, from = kit(t, newRelease(t, "1.0", "two"))
-	if err := setup(context.Background(), k, data, from); err != nil {
-		t.Fatal(err)
-	}
-	if installed(t, data, "prometheus", "1.0", "prometheus") != "prometheus two" {
-		t.Fatal("the re-pinned archive was not installed")
-	}
-	if _, err := os.Stat(filepath.Join(data, "opt", "prometheus-1.0.old")); err == nil {
-		t.Fatal("the old folder was left")
+// notes puts a user's file in a folder where setup would put its own; marker
+// is what the folder has under the name of setup's marker.
+func notes(t *testing.T, dir, marker string) {
+	t.Helper()
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "note"), []byte("mine"), 0o600)
+	switch marker {
+	case "none":
+	case "folder":
+		os.Mkdir(filepath.Join(dir, ".installed"), 0o700)
+	default:
+		os.WriteFile(filepath.Join(dir, ".installed"), []byte(marker), 0o600)
 	}
 }
 
-func TestABadSecondArchiveLeavesTheInstallationAsItWas(t *testing.T) {
+// Setup deletes and replaces nothing: what is in a program's place and is not
+// what versions.txt pins stays, an older install of ours too. It looks at both
+// places before it installs either.
+func TestSetupLeavesWhatIsInItsPlace(t *testing.T) {
 	noFetch(t)
-	data := t.TempDir()
 	k, from := kit(t, newRelease(t, "1.0", "one"))
+	for _, marker := range []string{"none", "folder", "another tool's", strings.Repeat("a", 64)} {
+		for _, name := range []string{"prometheus-1.0", "grafana-1.0"} {
+			data := t.TempDir()
+			dir := filepath.Join(data, "opt", name)
+			notes(t, dir, marker)
+			err := setup(context.Background(), k, data, from)
+			if err == nil || !strings.Contains(err.Error(), "move it away") || describe(err) != "install" {
+				t.Errorf("%s, marker %q: setup = %v", name, marker, err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(dir, "note")); string(got) != "mine" {
+				t.Errorf("%s, marker %q: the note is gone", name, marker)
+			}
+			if opt, _ := os.ReadDir(filepath.Join(data, "opt")); len(opt) != 1 {
+				t.Errorf("%s, marker %q: opt now holds %v", name, marker, opt)
+			}
+		}
+	}
+	// a marker that leads to a file of ours elsewhere is not ours either
+	if err := os.Symlink("x", filepath.Join(t.TempDir(), "link")); err == nil {
+		mine, theirs := t.TempDir(), t.TempDir()
+		if err := setup(context.Background(), k, mine, from); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(theirs, "opt", "grafana-1.0")
+		notes(t, dir, "none")
+		os.Symlink(filepath.Join(mine, "opt", "grafana-1.0", ".installed"), filepath.Join(dir, ".installed"))
+		if err := setup(context.Background(), k, theirs, from); err == nil {
+			t.Error("a folder with a link for a marker was taken as installed")
+		}
+	}
+	// beside its own place, whatever the name, nothing is touched either
+	data := t.TempDir()
+	for _, name := range []string{"grafana-1.0.old", ".setup-1", "grafana"} {
+		notes(t, filepath.Join(data, "opt", name), "none")
+	}
 	if err := setup(context.Background(), k, data, from); err != nil {
 		t.Fatal(err)
 	}
-	k, from = kit(t, newRelease(t, "1.0", "two"))
-	os.WriteFile(filepath.Join(from, "g-1.0.tar.gz"), []byte("not the pinned archive"), 0o644)
-	if err := setup(context.Background(), k, data, from); err == nil {
-		t.Fatal("setup took a bad archive")
+	if opt, _ := os.ReadDir(filepath.Join(data, "opt")); len(opt) != 5 {
+		t.Errorf("opt now holds %v", opt)
 	}
-	if installed(t, data, "prometheus", "1.0", "prometheus") != "prometheus one" ||
-		installed(t, data, "grafana", "1.0", "bin/grafana") != "grafana one" {
-		t.Fatal("a failed setup changed the installation")
-	}
-	opt, _ := os.ReadDir(filepath.Join(data, "opt"))
-	for _, e := range opt {
-		if strings.HasPrefix(e.Name(), ".staging-") {
-			t.Fatalf("a staging folder was left: %s", e.Name())
-		}
+}
+
+func TestADownloadNeverOverwrites(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("archive")) }))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "a.tar.gz")
+	os.WriteFile(path, []byte("mine"), 0o600)
+	err := download(context.Background(), srv.URL, path)
+	if got, _ := os.ReadFile(path); err == nil || string(got) != "mine" {
+		t.Fatalf("download = %v, the file holds %q", err, got)
 	}
 }
 
@@ -238,8 +270,8 @@ func TestSetupDownloadsWhatItLacks(t *testing.T) {
 	if err := setup(context.Background(), k, data, ""); err != nil {
 		t.Fatal(err)
 	}
-	if left, _ := os.ReadDir(filepath.Join(data, "downloads")); len(left) != 0 {
-		t.Fatalf("archives kept: %v", left)
+	if opt, _ := os.ReadDir(filepath.Join(data, "opt")); len(opt) != 2 {
+		t.Fatalf("opt holds more than the two programs: %v", opt)
 	}
 }
 
@@ -296,7 +328,7 @@ func TestUnpackRefusesEscapesAndLinks(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "a.tar.gz")
 		os.WriteFile(path, archive, 0o644)
-		if err := unpack(path, filepath.Join(dir, "out")); err == nil {
+		if err := unpack(context.Background(), path, filepath.Join(dir, "out")); err == nil {
 			t.Errorf("%s: unpack took it", name)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "evil")); err == nil {
@@ -314,10 +346,21 @@ func TestUnzipUnpacksWithoutTheTopFolder(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.zip")
 	os.WriteFile(path, buf.Bytes(), 0o644)
-	if err := unpack(path, filepath.Join(dir, "out")); err != nil {
+	if err := unpack(context.Background(), path, filepath.Join(dir, "out")); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "out", "prometheus.exe")); string(got) != "bin" {
 		t.Fatalf("prometheus.exe = %q", got)
+	}
+}
+
+func TestAStopEndsTheUnpacking(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.tar.gz")
+	os.WriteFile(path, tarGz(t, entry{name: "top/file", body: "x"}), 0o644)
+	if err := unpack(ctx, path, filepath.Join(dir, "out")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unpack = %v", err)
 	}
 }

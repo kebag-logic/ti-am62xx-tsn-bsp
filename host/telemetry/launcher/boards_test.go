@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -60,7 +61,7 @@ func fakeTracker(t *testing.T, w *world) *tracker {
 	t.Helper()
 	dir := t.TempDir()
 	tr := newTracker(defaultSettings(), aliases{}, filepath.Join(dir, "aliases.json"), filepath.Join(dir, "targets.json"))
-	tr.list = func() ([]adapter, error) { return w.plugged, nil }
+	tr.list = func(context.Context) ([]adapter, error) { return w.plugged, nil }
 	tr.probe = w.probe
 	tr.relay = func(_ int, b boardAt) (*relay, error) { return startRelay(0, b) }
 	tr.logf = func(f string, a ...any) { w.logs = append(w.logs, fmt.Sprintf(f, a...)) }
@@ -74,7 +75,7 @@ func newWorld(plugged ...adapter) *world {
 
 func usbAdapter(name string, index int, mac string) adapter {
 	m, _ := net.ParseMAC(mac)
-	return adapter{Name: name, Zone: name, Index: index, MAC: m}
+	return adapter{Name: name, USB: boardUSB, Zone: name, Index: index, MAC: m}
 }
 
 // at is the exporter's address behind an adapter with the computer's MAC
@@ -492,5 +493,43 @@ func TestTheSameNameAndZoneWithAnotherIndexIsAReplug(t *testing.T) {
 	w.plugged = []adapter{usbAdapter("usb1", 11, mac1)}
 	if !tr.scan(context.Background()) || tr.boards[mac1].relay == first {
 		t.Fatal("the relay of the renumbered adapter was kept")
+	}
+}
+
+// A search that fails says nothing: the board stays, and its relay with it.
+func TestAFailedSearchDropsNoBoard(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	w.board(at(mac1, "usb1"), "pocketbeagle2")
+	tr := fakeTracker(t, w)
+	r, data := newReport(t)
+	tr.report = r
+	tr.scan(context.Background())
+	tr.list = func(context.Context) ([]adapter, error) { return nil, errors.New("ioreg took too long") }
+	for i := 0; i < 2; i++ {
+		if tr.scan(context.Background()) || len(tr.ports()) != 1 {
+			t.Fatalf("after a failed search: %v", tr.ports())
+		}
+	}
+	if w.said("adapter search") != 1 || w.said("no adapter with") != 0 {
+		t.Errorf("logs %q", w.logs)
+	}
+	r.finish(nil)
+	if got := steps(t, data); !strings.HasSuffix(got, "found on adapter 1; adapters: adapters-unknown; end: stopped as asked") {
+		t.Errorf("report %q", got)
+	}
+}
+
+// Nor does a probe that the user's stop cut short.
+func TestAStopDuringAProbeIsNoSilentBoard(t *testing.T) {
+	w := newWorld(usbAdapter("usb1", 4, mac1))
+	tr := fakeTracker(t, w)
+	r, data := newReport(t)
+	tr.report = r
+	ctx, cancel := context.WithCancel(context.Background())
+	tr.probe = func(ctx context.Context, b boardAt) (probeResult, error) { cancel(); return w.probe(ctx, b) }
+	tr.scan(ctx)
+	r.finish(nil)
+	if got := steps(t, data); strings.Contains(got, "no board") || w.said("nothing answers") != 0 {
+		t.Errorf("report %q, logs %q", got, w.logs)
 	}
 }

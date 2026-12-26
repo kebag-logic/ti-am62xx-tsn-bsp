@@ -75,6 +75,7 @@ part_scripts() {
     python3 tools/check_doc_placeholders.py
     python3 validation/pb2-tsn/test-linkpol-dt.py "$CI_OUTPUT_DIR/linkpol-dt"
     python3 validation/pb2-tsn/test-built-dtb.py "$CI_OUTPUT_DIR/built-dtb"
+    python3 validation/pb2-tsn/test-phy-dt.py "$CI_OUTPUT_DIR/phy-dt"
     sh validation/pb2-tsn/selftest.sh
 }
 
@@ -94,6 +95,7 @@ part_kernel() {
     python3 validation/pb2-tsn/test-pmic-irq-ack.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/pmic-irq-ack"
     python3 validation/pb2-tsn/test-sk-phy-int-output.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/sk-phy-int-output"
     python3 validation/pb2-tsn/test-dp83867-mdio-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-mdio-check"
+    python3 validation/pb2-tsn/test-dp83867-id-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-id-check"
     python3 validation/pb2-tsn/test-mdio-manual-timing.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/mdio-manual-timing"
     sh validation/pb2-tsn/test-bridge-identify.sh
     python3 validation/pb2-tsn/test-management.py
