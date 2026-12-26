@@ -46,12 +46,13 @@ A system update keeps the old boot loader. Where its command line does not isola
 
 | Question | Answer |
 |---|---|
-| What is needed? | CPUs 2 and 3 in both `isolcpus=` and `nohz_full=`. The kernel then also takes them off RCU callbacks, as `rcu_nocbs=` does |
+| What is needed? | the loops' CPUs, 2 and 3 by default, in both `isolcpus=` and `nohz_full=`. The kernel then also takes them off RCU callbacks, as `rcu_nocbs=` does |
 | Which boot loaders have it? | every released one since 3.96.0 |
-| How do I see it? | `cat /sys/devices/system/cpu/isolated /sys/devices/system/cpu/nohz_full` prints `1-3` twice |
-| What does the board say? | `FALLBACK (isolation)` in `S95avb status`; the log line before `media-mode:` has both lists |
-| What do I do? | flash the card from a release image ([Recover](../entry/recover.md#no-slot-starts)). A restart with `taskset` does not help |
+| How do I see it? | `cat /sys/devices/system/cpu/isolated /sys/devices/system/cpu/nohz_full` prints `1-3` twice under a released boot loader |
+| What does the board say? | `FALLBACK (isolation)` in `S95avb status`. An earlier log line of that start, with `isolated "`, has both lists |
+| What do I do? | flash the card from a release image ([Recover](../entry/recover.md#no-slot-starts)). A restart with `taskset` does not help. If one of the two files is missing, check the kernel first |
 
+## Where to read it
 
 The same state is in the media block. `milan-dp` prints it, and the [telemetry exporter](../../milan-linux/telemetry/README.md) reads it from there.
 

@@ -56,22 +56,22 @@ ip link set veth1 up
 printf '#!/bin/sh\necho "$*" >> "%s/helper"\ngrep SigBlk /proc/self/status > "%s/blocked"\n' "$TMP" "$TMP" > "$TMP/board"
 chmod +x "$TMP/board"
 
-cpus=/sys/devices/system/cpu
-[ -e "$cpus/nohz_full" ] || fail "no $cpus/nohz_full to stand in for (CONFIG_NO_HZ_FULL)"
-for f in isolated nohz_full; do
-	: > "$TMP/$f"
-	mount --bind "$TMP/$f" "$cpus/$f"
-done
+mkdir "$TMP/cpu"
+mount --bind "$TMP/cpu" /sys/devices/system/cpu
 
-# -a's CPU:the isolated CPUs:the nohz_full CPUs:the reason; the released
-# command line, "1-3" twice, gets past the check to the driver's flag
+# -a's CPU:the isolated CPUs:the nohz_full CPUs:the reason; "no-file" for a
+# kernel without CONFIG_NO_HZ_FULL, which has no such list. The released
+# command line, "1-3" twice, gets past the check to the driver's flag. The last
+# four each lack one loop's CPU in one list: one for each part of the check
 for case in 3:1-3:1-3:shared-poll 3:2-3:2,3:shared-poll 1:1-3:1-3:options \
-	3:::isolation 3:3:3:isolation 3:1-3::isolation 3::1-3:isolation 3:1-3:3:isolation 3:1-2:1-3:isolation; do
+	3:::isolation 3:3:3:isolation 3:1-3::isolation 3::1-3:isolation 3:1-3:no-file:isolation \
+	3:1-2:1-3:isolation 3:3:1-3:isolation 3:1-3:1-2:isolation 3:1-3:3:isolation; do
 IFS=: read -r rt_cpu isolated nohz why <<EOF
 $case
 EOF
-echo "$isolated" > "$TMP/isolated"
-echo "$nohz" > "$TMP/nohz_full"
+echo "$isolated" > "$TMP/cpu/isolated"
+echo "$nohz" > "$TMP/cpu/nohz_full"
+[ "$nohz" != no-file ] || { rm "$TMP/cpu/nohz_full"; nohz=; }
 : > "$TMP/log"
 rm -f "$TMP/helper"
 AVB_LOOPS_HELPER="$TMP/board" "$B/milan-mediad" -i veth0 -S 0 -x 3,2 -Z -a "$rt_cpu" -b 2 -A 1 -P 70 \
