@@ -56,6 +56,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loopback-map.sh <build dir> [pb2|pb2-mic|sk|sk-mic] [seconds] [race]}")
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" loopback-map || exit $?
 	exec timeout --kill-after=10s 300s unshare -rn sh "$0" --inside "$B" "${2:-pb2}" "${3:-2}" "${4:-}"
 fi
 B=$2; MODEL=$3; SECS=$4; MODE=$5
@@ -71,6 +74,7 @@ DPB=/milan-dp-loopmap-$$; MDB=/milan-media-loopmap-$$
 PIDS=
 cleanup() {
 	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	report_early "$status"
@@ -78,7 +82,10 @@ cleanup() {
 	rm -rf "$TMP"
 }
 . "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch loopback-map
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -127,7 +134,7 @@ if [ "$MODE" = race ]; then
 	python3 -I "$HERE/loopback_map.py" race 20 || fail=1
 	if [ "$fail" -ne 0 ]; then
 		for f in "$TMP"/*.log; do echo "--- $f"; tail -n 60 "$f"; done
-		echo "loopback-map race ($MODEL): FAIL"
+		report_watch "loopback-map race ($MODEL)"
 		exit 1
 	fi
 	echo "loopback-map race ($MODEL): PASS"
@@ -158,7 +165,7 @@ python3 -I "$HERE/loopback_map.py" restored "$TMP/maps.json" || fail=1
 report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 60 "$f"; done
-	echo "loopback-map ($MODEL): FAIL"
+	report_watch "loopback-map ($MODEL)"
 	exit 1
 fi
 echo "loopback-map ($MODEL): PASS"

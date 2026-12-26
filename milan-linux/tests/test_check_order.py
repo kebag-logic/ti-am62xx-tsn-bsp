@@ -89,7 +89,8 @@ def main():
     failed = 0
     expected = {"tests/run-netns-talker.sh", "tests/run-netns-4x4.sh", "tests/run-netns-roundtrip.sh",
                 "tests/run-netns-maps.sh", "tests/run-netns-loop.sh", "tests/run-netns-jack-late.sh",
-                "tests/run-netns-jack-in.sh", "tests/run-netns-jack.sh"}
+                "tests/run-netns-jack-in.sh", "tests/run-netns-jack.sh", "tests/run-netns-listener.sh",
+                "tests/run-netns-loopback-map.sh"}
     ok = set(refuse) == expected
     print(f"[{'PASS' if ok else 'FAIL'}] the scripts the host may refuse: {refuse}")
     failed += not ok
