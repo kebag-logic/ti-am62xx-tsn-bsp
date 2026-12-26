@@ -56,8 +56,9 @@
 //
 // A frame is played whole or silent, never in part (#151). Each input writes
 // its own row of commit records, one a ring slot: a frame's cells, then the
-// outputs it stored, then the frame's number, a release that the writer's
-// acquire of it orders the copy after. The writer copies, of each frame, the
+// outputs it stored, then, after one release fence for the write's run of
+// frames, the frame's number; the writer's acquire of that number orders the
+// copy after the cells and outputs. The writer copies, of each frame, the
 // outputs of each row that committed that very frame, and writes no cell: a
 // write held between two stores, or not yet committed, is silence. A frame is
 // committed at most once on a row and on an output in a generation (the first
@@ -182,8 +183,9 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "the playout's gate is a lock-free 6
 _Static_assert(PLAYOUT_MAX_CHANNELS <= 64, "a commit's outputs are one 64-bit word");
 
 // One input's write of one frame into one ring slot: the outputs it stored,
-// then the frame, a release (INT64_MIN: none). Written by the input's thread
-// only, and reset by the writer's placement with the gate quiet.
+// then the frame, after the run's release fence (INT64_MIN: none). Written by
+// the input's thread only, and reset by the writer's placement with the gate
+// quiet.
 struct playout_commit {
 	atomic_llong tag;
 	uint64_t mask;
