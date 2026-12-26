@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -46,11 +47,11 @@ const (
 
 func TestOnlyLoopbackPassesAChildOn127And1(t *testing.T) {
 	withProc(t, fakeProc(t, loopbackTCP, loopbackTCP6))
-	list, err := listeners(42)
+	list, err := listeners(context.Background(), 42)
 	if err != nil || len(list) != 2 || list[0].String() != "127.0.0.1:9090" || list[1].String() != "[::1]:3000" {
 		t.Fatalf("listeners = %v, %v", list, err)
 	}
-	if ok, err := onlyLoopback(42); !ok || err != nil {
+	if ok, err := onlyLoopback(context.Background(), 42); !ok || err != nil {
 		t.Fatalf("onlyLoopback = %v, %v", ok, err)
 	}
 }
@@ -58,7 +59,7 @@ func TestOnlyLoopbackPassesAChildOn127And1(t *testing.T) {
 func TestOnlyLoopbackRefusesAWildcardListener(t *testing.T) {
 	wild := "   0: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 100\n"
 	withProc(t, fakeProc(t, wild, ""))
-	ok, err := onlyLoopback(42)
+	ok, err := onlyLoopback(context.Background(), 42)
 	if ok || !errors.Is(err, errNotLoopback) {
 		t.Fatalf("onlyLoopback = %v, %v", ok, err)
 	}
@@ -66,7 +67,7 @@ func TestOnlyLoopbackRefusesAWildcardListener(t *testing.T) {
 
 func TestNoListenerYetIsNotAnError(t *testing.T) {
 	withProc(t, fakeProc(t, "", ""))
-	if ok, err := onlyLoopback(42); ok || err != nil {
+	if ok, err := onlyLoopback(context.Background(), 42); ok || err != nil {
 		t.Fatalf("onlyLoopback = %v, %v", ok, err)
 	}
 }
@@ -78,7 +79,7 @@ func TestOnlyLoopbackOnThisProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	if ok, err := onlyLoopback(os.Getpid()); !ok || err != nil {
-		t.Fatalf("onlyLoopback(self) = %v, %v", ok, err)
+	if ok, err := onlyLoopback(context.Background(), os.Getpid()); !ok || err != nil {
+		t.Fatalf("onlyLoopback(context.Background(), self) = %v, %v", ok, err)
 	}
 }
