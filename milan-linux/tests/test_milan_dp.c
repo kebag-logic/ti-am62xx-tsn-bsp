@@ -7,7 +7,8 @@
 //   - a writer interrupted in a write, of either block, that never ends it: no page, the block's name on stderr,
 //     exit status 1;
 //   - the same writer, going on 30 ms later: the whole page;
-//   - a media block of another version, or cut short: no page, its name, exit status 1.
+//   - a media block of another version, or cut short: no page, its name, exit status 1. In the first microseconds of
+//     a first start the block has no version yet: the same.
 //
 // usage: test_milan_dp <milan-dp>
 #define _GNU_SOURCE
