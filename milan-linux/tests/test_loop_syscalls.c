@@ -443,7 +443,7 @@ static void tm_check(void)
 	const struct mtm_stat *slack = &b.stat[MTM_TALKER_SLACK], *work = &b.stat[MTM_TALKER_WORK];
 	unsigned slots = atomic_load(&sends);
 	CHECK(sent.slots.n == slots && slack->samples > 0u && slack->samples <= slots && sent.level_n > 0u,
-	      "the telemetry: %u slots in its reports, of %u sent, %llu of them in the figures, %u levels of the FIFO", sent.slots.n,
+	      "the telemetry: %u slots in its reports, of %u sent, %llu of them in the figures, %u levels of the FIFO", (unsigned)sent.slots.n,
 	      slots, (unsigned long long)slack->samples, sent.level_n);
 	CHECK(work->samples == worked() && work->samples > 0u && work->samples <= b.loop[MTM_LOOP_TALKER].passes,
 	      "and the work of each pass the loop counted: %llu of %llu", (unsigned long long)work->samples,
