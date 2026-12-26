@@ -12,48 +12,71 @@ On Realtek's RTL8211F, for example, register 0x1f selects the register page. The
 
 ```mermaid
 flowchart TD
-    Probe[Driver starts: read the ID, up to 3 times] -->|the tree's ID, at any read| Go[As before: training, set-up]
-    Probe -->|another ID, 3 times the same| Refuse[Nothing written, eth0 cannot open]
-    Probe -->|no ID| Wait[Nothing written yet]
+    Probe[Driver starts: read the ID, up to 3 times] -->|right, at any read| Go[As before: training, set-up]
+    Probe -->|not right| Wait[A warning, nothing written]
     Wait --> Open[eth0 opens: read the ID again, up to 3 times]
-    Open -->|the tree's ID| Go
-    Open -->|another ID, 3 times the same| Refuse
-    Open -->|no ID| Silent[As before: reset line, then set-up once it answers]
+    Open -->|right, at any read| Go
+    Open -->|the same other ID twice in all| Refuse[The driver writes nothing, eth0 does not open]
+    Open -->|neither| Silent[As before: set up as a DP83867]
+    Refuse -->|the next try to open| Open
 ```
 
-*One right read is enough. A refusal needs three reads that agree.*
+*One right read is enough, at any time. A refusal needs the same other ID twice, and no right one.*
 
 ## The three outcomes
 
-**The tree's ID.** Nothing else changes: the check costs one read of two registers. The last four bits are the chip's revision and may differ.
+**The right ID.** Nothing else changes: the check costs one read of two registers. The last four bits are the chip's revision and may differ.
 
-**Another ID.** The kernel log has one line:
+If the first three reads do not give it, the log has a warning, and the driver writes nothing until eth0 opens:
+
+```text
+PHY ID 0x2000a231 not read at probe: nothing written before the port opens
+```
+
+**Another ID.** The reads at the start and at the opening count together. The same other ID twice, and no right one, refuses the chip:
 
 ```text
 wrong device tree: it names PHY ID 0x2000a231, the chip has 0x001cc916: the port stays closed
 ```
 
-Opening eth0 fails with "No such device". `avb-phy.sh` then says `no PHY attached` and points to this line ([what to do](phy-at-boot.md#if-the-phy-is-refused)).
+Opening eth0 fails with "No such device". `avb-phy.sh` then says `wrong setting` and names both PHYs ([what to do](phy-at-boot.md#if-the-phy-is-refused)).
 
 The driver stays with the chip on purpose. If it let go, the kernel's generic PHY driver would take the chip and write to it.
 
-**No ID.** Either nobody answered, or the three reads did not agree. The driver writes nothing until eth0 opens, then asks again.
+**Neither.** Nobody answered, or the wrong IDs differed. The right ID shifted by one bit counts as no answer: a busy bus can do that.
 
-If there is still no answer, eth0 opens as it did before this check. A silent DP83867 keeps its [recovery](../link-policy.md#a-phy-that-stops-answering).
+The driver then goes on as it did before this check. The log has the warning, and no `wrong device tree` line.
+
+## A chip that does not answer
+
+After a change of cap, the new chip may sit at an address the old device tree does not name. Nobody answers there, so there is no ID to report.
+
+- **PocketBeagle 2:** the link check at the start finds no valid register, and the port is closed.
+- **SK:** eth0 does not open, and the kernel log has `INT/PWDN output not confirmed`.
+
+The driver's [recovery](../link-policy.md#a-phy-that-stops-answering) is for a chip that falls silent later. It needs eth0 open for three polls, and a reset line, which the SK does not have.
+
+## What the check cannot see
+
+- **A chip that hardly answers.** With fewer than two answers in six reads, another chip is set up as a DP83867, and written to.
+- **The same bad read twice.** A DP83867 that gives the same unshifted wrong ID twice, and never the right one, is refused. The next try to open eth0 asks again.
+- **A change while the board runs.** Once the ID was right, the port is not refused before the next boot. The [MDIO check](../link-policy.md#the-mdio-check) only counts wrong reads.
 
 ## What is still written to another chip
 
-The kernel's PHY library reads the abilities of every chip it finds. Some of those reads first write registers 13 and 14, the standard way to address extended registers.
+The TI driver writes nothing to a chip it refuses.
 
-They change no setting. The DP83867 driver itself writes nothing.
+The kernel's PHY library still reads the abilities of every chip. Some of those reads first write registers 13 and 14, the standard way to address extended registers.
+
+Those writes change no setting.
 
 ## Modify
 
-The check is ethcap patch [0059](../../res/tdm8-pb2/ethcap-patches/0059-dp83867-check-the-chip-id.patch). `DP83867_ID_READS` is the number of reads.
+The check is ethcap patch [0059](../../res/tdm8-pb2/ethcap-patches/0059-dp83867-check-the-chip-id.patch). `DP83867_ID_READS` is the number of reads, each time.
 
-With fewer reads, a noisy bus could refuse a good board. With more, a wrong chip only takes longer to refuse.
+With fewer reads, a noisy bus could refuse a good board. With more, make `stray_ids` twice as long as that number.
 
-A new driver callback that writes to the chip must return early while `hands_off` is set.
+A new driver callback that accesses the chip must return early while `hands_off` is set. Reading an extended register writes too.
 
 ## Impact of a change
 
@@ -69,4 +92,6 @@ python3 validation/pb2-tsn/test-sk-phy-int-output.py KERNEL_DIR NEWDIR
 
 On a PocketBeagle 2 and an SK: ten boots each with eth0 up, the [link policy](../link-policy.md) check, and an audio run.
 
-**How to undo.** Remove patch 0059, its test and its line in `local-ci.sh`, and rebuild the kernel. No other patch needs it.
+**How to undo.** Revert the commit that added patch 0059, and rebuild the kernel. No other patch needs it.
+
+The revert must include the other two tests above: they expect the patch.

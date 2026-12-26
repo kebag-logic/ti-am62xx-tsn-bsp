@@ -8,7 +8,7 @@ One image supports two PHYs: TI's DP83867 and Realtek's RTL8211F. The RTL8211F i
 
 At each boot the board compares the PHY that Linux reports with the device tree, the file that describes the board. The Ethernet audio port opens only on a match.
 
-Change a cap only with the power off: Linux reads the PHY's ID once per boot.
+Change a cap only with the power off: once Linux has read the right PHY ID, it does not compare it again before the next boot.
 
 ## If the PHY is refused
 
@@ -26,9 +26,13 @@ avb-phy.sh status
 |---|---|---|
 | `DP83867 (2000a231) by the device tree, no other chip reported` | match, as far as Linux knows | nothing |
 | `DP83867 (2000a231) read from the chip, …` | match: the device tree names no PHY, as on the SK's TDM8 trees | nothing |
-| `no PHY attached: …: REFUSED` | the port is closed, or no PHY answered when it opened | read `dmesg`: `wrong device tree` names both PHYs; else check the cap's seat and the setting |
+| `no PHY attached: …: REFUSED` | the port is closed, or no PHY answered when it opened | read `dmesg`, below |
 | `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
 | `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
+
+For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, no PHY answers at the address in the device tree.
+
+Check the cap's seat, with the power off, and the setting.
 
 **3. Look for your board's file in the slot:**
 
