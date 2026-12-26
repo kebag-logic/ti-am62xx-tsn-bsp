@@ -84,7 +84,8 @@ CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
 MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/audio_ring.c src/xsk.c src/crf_rx.c src/rxsock.c src/aaf.c src/crf.c src/pace.c src/servo.c src/talker_fifo.c src/cushion.c \
 	src/gptp_time.c src/alsa_port.c src/audio_alsa.c src/audio_sim.c src/asrc.c src/jack_in.c src/loopback.c src/datapath.c src/media.c \
 	src/shmblk.c src/media_clock.c src/rtc_poll.c src/loop_prof.c src/media_mode.c src/talker_stats.c src/listener_stats.c \
-	src/playout_stats.c src/crc32.c
+	src/playout_stats.c src/crc32.c src/media_tm.c src/talker_tm.c src/talker_tm_stats.c \
+	src/listener_tm.c src/listener_tm_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
@@ -113,6 +114,9 @@ $(O)/milan-ctrld: $(CTRLD_OBJS) $(FW_OBJS) $(LWSRP_OBJS)
 $(O)/talker_stats.o: src/talker.c
 $(O)/listener_stats.o: src/listener.c
 $(O)/playout_stats.o: src/playout.c
+# the media threads with the media telemetry, and those with the loops' counts too (media_tm.h)
+$(O)/talker_tm.o $(O)/talker_tm_stats.o: src/talker.c
+$(O)/listener_tm.o $(O)/listener_tm_stats.o: src/listener.c
 
 # on arm64, the sample decode must be vectorized in the object linked here
 $(O)/aaf.checked: $(O)/aaf.o scripts/check-decode-vector.sh

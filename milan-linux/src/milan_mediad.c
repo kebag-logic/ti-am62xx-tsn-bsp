@@ -59,6 +59,7 @@
 #include "media.h"
 #include "media_clock.h"
 #include "media_mode.h"
+#include "media_tm_roll.h"
 #include "listener.h"
 #include "loop.h"
 #include "loopback.h"
@@ -1035,6 +1036,39 @@ static int start_again(char **argv)
 	return 1;
 }
 
+// The media telemetry (media_tm.h): with it, the talker's and the listener's threads are their second builds. Said once,
+// since those are not the same code. Either is NULL when this run has none. `p`: what the playout will start with.
+static bool media_telemetry_start(const struct talker_cfg *t, const struct listener_cfg *l, const struct playout_cfg *p,
+				  bool loops)
+{
+	struct mtm_settings set = {.loops = loops};
+	if (t != NULL) {
+		set.talks = true;
+		set.lead_ns = t->lead_ns;
+		set.fixed_delay_ns = t->fixed_delay_ns;
+		set.late_ns = t->late_ns;
+	}
+	if (l != NULL) {
+		set.inputs = l->n_streams;
+		set.guard_ns = playout_lead_ns(p);
+		set.stop_ns = l->interrupt_ns;
+	}
+	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY=0"
+			  : t == NULL && l == NULL ? "no media thread" : NULL;
+	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
+		say(LOG_INFO, "media telemetry on: the media threads are the builds that measure themselves, their figures in %s"
+		    MEDIA_TM_SUFFIX, opt.media_name);
+		return true;
+	}
+	if (off == NULL) {
+		say(LOG_WARNING, "media telemetry off: its block: %s", strerror(errno));
+	} else {
+		say(LOG_INFO, "media telemetry off (%s): the plain media threads", off);
+	}
+	media_tm_remove(opt.media_name);
+	return false;
+}
+
 static int run(int argc, char **argv)
 {
 	if (parse(argc, argv) != 0) {
@@ -1477,6 +1511,7 @@ static int run(int argc, char **argv)
 	if (loops && opt.crf) {
 		lcfg.crf = &crf;
 	}
+	bool telemetry = media_telemetry_start(need_src ? &tcfg : NULL, opt.listener ? &lcfg : NULL, &pcfg, loops);
 	if (opt.crf) {
 		rc = crf_rx_start(&crf, &ccfg);
 		if (rc != 0) {
@@ -1492,7 +1527,7 @@ static int run(int argc, char **argv)
 		}
 		rc = playout_start(&po, &pcfg);
 		if (rc == 0) {
-			rc = listener_start(&ls, &lcfg);
+			rc = (telemetry ? listener_start_tm : listener_start)(&ls, &lcfg);
 		}
 		if (rc != 0) {
 			say(LOG_ERR, "listener threads: %s", strerror(rc));
@@ -1514,7 +1549,7 @@ static int run(int argc, char **argv)
 			// (rtc_poll_socket_prepare)
 			loops_wait_n(&lp[1], 1u, loop_published);
 		}
-		rc = talker_start(&tk, &tcfg);
+		rc = (telemetry ? talker_start_tm : talker_start)(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
 			if (opt.listener) {
@@ -1639,6 +1674,11 @@ static int run(int argc, char **argv)
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
+		if (telemetry) {
+			int64_t mono = milan_mono_ns();
+			media_tm_clock(&mclock, mono);
+			media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
+		}
 		m.clock.source = mclock.source;
 		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
 		// locked while the timeline holds over for it (MEDIA_CLOCK_HOLDOVER_NS),
@@ -1740,6 +1780,12 @@ static int run(int argc, char **argv)
 		listener_report(&ls, m.listener);
 		playout_stop(&po);
 		playout_report(&po, &m.playout);
+	}
+	if (telemetry) {
+		// both threads have stopped: their last reports
+		int64_t mono = milan_mono_ns();
+		media_tm_clock(&mclock, mono);
+		media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
 	}
 	if (opt.rtc_cpu >= 0 || loops) {
 		// both loops have stopped: with their stats, each one's last bank, records and end line
