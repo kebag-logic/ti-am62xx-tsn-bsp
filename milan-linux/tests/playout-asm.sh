@@ -102,6 +102,49 @@ else
 	echo "[FAIL] take: each claim an STLR and a fence, and done an STLR after the copy; found: ${got:-nothing}"
 	fails=$((fails + 1))
 fi
+# The same order in the product's build (-O2 -mcpu=cortex-a53), where the
+# helpers are inlined into record and span: each store and copy classed by the
+# source line it comes from (the debug lines: -g changes no instruction). C a
+# store or copy of the cells and outputs, F the fence's DMBs, T a tag's store.
+# In the order of the instructions each writer is one or more runs of C, then
+# F, then T: record twice (8 adjacent outputs, and any routes), span once.
+"$cc" -std=gnu11 -O2 -mcpu=cortex-a53 -g -Isrc -Iconfig -c src/playout.c -o "$out/playout-a53.o"
+"$od" -d -l --no-show-raw-insn "$out/playout-a53.o" >"$out/playout-a53.dis"
+line_of() { grep -nF -- "$1" src/playout.c | cut -d: -f1 | tr '\n' ' '; }
+cells="$(line_of '->mask = mask;')$(line_of 'memcpy(cell')$(line_of 'memcpy(&p->ring[slot(p, g) * ch + off]')$(line_of 'cell[routes[r].out] = in[routes[r].channel];')"
+fence=$(line_of 'atomic_thread_fence(memory_order_release);')
+tag=$(line_of 'atomic_store_explicit(&c->tag, g, memory_order_relaxed);')
+inlined() {
+	awk -v n="$1" -v cells=" $cells" -v fence=" $fence" -v tag=" $tag" '
+		/^[0-9a-f]+ <.*>:$/ { on = ($2 == "<" n ">:") }
+		/playout\.c:[0-9]+/ { match($0, /playout\.c:[0-9]+/); ln = " " substr($0, RSTART + 10, RLENGTH - 10) " " }
+		on && /^ +[0-9a-f]+:/ {
+			c = ""
+			if ($2 ~ /^st/ && $0 !~ /\[sp/) c = index(tag " ", ln) ? "T" : index(cells " ", ln) ? "C" : ""
+			else if ($2 == "bl" && $0 ~ /<memcpy/) c = index(cells " ", ln) ? "C" : ""
+			else if ($2 == "dmb") c = index(fence " ", ln) ? "F" : ""
+			if (c != "" && c != last) { printf "%s", c; last = c }
+		}' "$out/playout-a53.dis"
+}
+for w in "record:2:both of its paths" "span:1:its one path"; do
+	IFS=: read -r fn runs paths <<<"$w"
+	got=$(inlined "$fn")
+	n=$(grep -o 'CFT' <<<"$got" | wc -l)
+	if [[ "$got" =~ ^(CFT)+$ ]] && [ "$n" -eq "$runs" ]; then
+		echo "[PASS] $fn, -O2 -mcpu=cortex-a53: the cells and outputs, the fence, then the tags, in $paths ($got)"
+	else
+		echo "[FAIL] $fn, -O2 -mcpu=cortex-a53: the cells and outputs, the fence, then the tags, in $paths; found: ${got:-nothing}"
+		fails=$((fails + 1))
+	fi
+done
+got=$(awk -v fence=" $fence " '/playout\.c:[0-9]+/ { match($0, /playout\.c:[0-9]+/); ln = " " substr($0, RSTART + 10, RLENGTH - 10) " " }
+	/^ +[0-9a-f]+:/ && $2 == "dmb" && index(fence, ln) { printf "%s %s ", $2, $3 }' "$out/playout-a53.dis")
+if [[ "$got" =~ ^((dmb\ ish|dmb\ ishld\ dmb\ ishst)\ )+$ ]]; then
+	echo "[PASS] the fence, -O2 -mcpu=cortex-a53: a release fence each time ($got)"
+else
+	echo "[FAIL] the fence, -O2 -mcpu=cortex-a53: a release fence each time; found: ${got:-nothing}"
+	fails=$((fails + 1))
+fi
 for fn in span routed store_adjacent store_routed publish_fence store_tags record eligible committed playout_write_span playout_write_record playout_write_row take; do
 	want "$fn" '^((ldar|ldapr|stlr|dmb)[a-z]* )*$' "no exclusive pair and no read-modify-write"
 done
