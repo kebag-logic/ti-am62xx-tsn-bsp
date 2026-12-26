@@ -602,6 +602,10 @@ class ExporterTest(unittest.TestCase):
         blocks("listener-fault")
         self.assertEqual(self.faults(self.page()), {"napi": 0, "talker_xsk": 0, "listener_xsk": 1})
 
+    def test_both_sockets_faults(self):
+        blocks("socket-faults")
+        self.assertEqual(self.faults(self.page()), {"napi": 0, "talker_xsk": 1, "listener_xsk": 1})
+
     def test_figures_without_samples_left_out(self):
         """An interval with no sample holds INT32_MAX, or zeros where no stream ever ran: neither is a reading."""
         blocks("no-samples")
@@ -684,6 +688,7 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(sample(p, "milan_listener_margin_min_seconds", index=index), 0)
         self.assertEqual(sample(p, "milan_playout_error_seconds", stat="avg"), 0)
         self.assertEqual(sample(p, "milan_playout_queue_frames"), 0)
+        self.assertEqual(self.faults(p), {"napi": 0, "talker_xsk": 0, "listener_xsk": 0})
         self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
 

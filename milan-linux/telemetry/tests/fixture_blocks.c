@@ -36,9 +36,10 @@
 //   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
 //   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
 //                      steps exact, average errors and the gadget's queue of 0, a FIFO
-//                      that ran low
+//                      that ran low, no fault
 //   loops              the streams run in the loops mode
-//   listener-fault     the listener's AF_XDP socket did not open, and nothing else is wrong
+//   listener-fault     the listener's AF_XDP socket alone did not open
+//   socket-faults      neither AF_XDP socket did
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
 //   no-timing          no timing block (AVB_MEDIA_TELEMETRY=0): the source is off, not down
@@ -99,6 +100,7 @@ enum fixture_mode {
 	MODE_TRUE_ZEROS,
 	MODE_LOOPS,
 	MODE_LISTENER_FAULT,
+	MODE_SOCKET_FAULTS,
 	MODE_GPTP_MOVED,
 	MODE_MEDIA_SHORT,
 	MODE_NO_TIMING,
@@ -118,9 +120,9 @@ static const char *const mode_names[MODES] = {
 	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
-	"true-zeros", "loops", "listener-fault", "gptp-moved", "media-short", "no-timing", "stale-timing", "timing-future",
-	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-slow-100", "timing-slow-150",
-	"timing-loop-starts",
+	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
+	"timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-slow-100",
+	"timing-slow-150", "timing-loop-starts",
 };
 
 static void usage(void)
@@ -250,6 +252,7 @@ static void true_zeros(struct milan_media *m)
 	m->crf.timestamp_uncertain = 0;
 	m->playout.err_avg_ns = 0;
 	m->playout.queue_frames = 0;
+	m->faults = 0;
 }
 
 // What a mode changes in the figures of the fresh block.
@@ -297,6 +300,9 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 		break;
 	case MODE_LISTENER_FAULT:
 		m->faults = MEDIA_FAULT_LISTENER_XSK;
+		break;
+	case MODE_SOCKET_FAULTS:
+		m->faults = MEDIA_FAULT_TALKER_XSK | MEDIA_FAULT_LISTENER_XSK;
 		break;
 	default:
 		break;
