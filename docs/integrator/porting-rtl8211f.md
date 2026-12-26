@@ -101,6 +101,13 @@ If your tree includes another board's, remove its PHY node first, as rev D's tre
 
 Both reset times are to be confirmed with the vendor's data sheet.
 
+**Connect the reset line if you can.** Without it, closing and opening eth0 does not reset the chip, and two things stay as the loader left them:
+
+- the register page: the driver takes it as the chip's own, right or wrong;
+- the spread-spectrum bits: the driver does not clear them, and with one set eth0 never opens.
+
+A chip that a loader never touches is not concerned. These are limits of 4.1.0, not solved in the driver.
+
 Leave out `interrupts`, `realtek,aldps-enable`, every `realtek,*-ssc-enable`, and all `ti,` and `kebag-logic,` properties. They are for other chips, or the build check refuses them.
 
 Your board's tree needs a table of its own, and a place in the build. Follow [the list for a new board](../network/two-phys.md#a-new-board-or-cap), and start from rev D's table.
@@ -120,6 +127,8 @@ dt-validate -s KERNEL_DIR/Documentation/devicetree/bindings/net -l realtek,rtl82
 
 Read what it prints about your `ethernet-phy` node: it exits with 0 even when it finds a mistake. Nothing about that node means it is right.
 
+This command reads the network bindings only. With all of the kernel's bindings (`-s KERNEL_DIR/Documentation/devicetree/bindings`), it also reports property names it does not know.
+
 An example of a mistake: with a Clause 22 string after the ID, it says that `compatible` `is too long`.
 
 ## What the driver adds
@@ -132,21 +141,28 @@ Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-chec
 
 **It reads the set-up back.** EEE, ALDPS, spread spectrum and the switched-off clock output must be as the tree asks. If not, eth0 does not open.
 
+The chip must also be back on its register page, where the link's speed is read. The driver notes that page at each opening, after the reset.
+
 This shows the registers, not the chip's behaviour. Whether EEE stays off on the wire needs a partner that offers EEE ([first boot](#first-boot)).
 
-### What it says about another chip
+### What it says
 
-These lines differ from [the DP83867's check](../network/phy-id-check.md), which keeps its reads from the start:
+The first three lines are about the ID. They differ from [the DP83867's check](../network/phy-id-check.md), which keeps its reads from the start:
 
 | In `dmesg` | What the driver saw |
 |---|---|
 | `not read at probe` | no right ID in three reads when it started |
 | `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
 | `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
+| `page register not readable: nothing written` | the right ID, but no register page: no two of three reads agree, or silence |
+| `set-up not confirmed (page, EEE, …)` | the read-back differs, three times |
+| `not on its page … after the set-up` | the last step left the chip on another page |
+
+After each of the last three, this opening failed and the next one starts again.
 
 The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
 
-So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-the-phy-is-refused) before you believe either line.
+So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-the-phy-is-refused) before you believe either one.
 
 ## First boot
 
@@ -172,7 +188,7 @@ The DP83867 has three functions that the RTL8211F does not have in 4.1.0 ([#213]
 
 **A wrong speed stays.** One bad read as the link comes up gives the processor's port that speed, until the link changes again. `ethtool eth0` may already show the right one.
 
-**What helps in both cases:** close and open eth0. That pulses the PHY's reset, if the tree names one, and sets the chip up again.
+**What helps in both cases:** close and open eth0. That pulses the PHY's reset, if the tree names one, notes the register page again and sets the chip up again.
 
 ```sh
 ip link set eth0 down && ip link set eth0 up
@@ -180,7 +196,10 @@ ip link set eth0 down && ip link set eth0 up
 
 **A bad read during the set-up** can also refuse one opening. The next one starts from a reset chip. Without a reset line, that needs a power cycle.
 
-A read that comes shifted by a bit can leave a wrong value in a bit nobody names. The read-back cannot see it. It lasts until the next reset.
+**What the read-back cannot see** lasts until eth0 is closed and opened, on a board with a reset line:
+
+- a read shifted by a bit, which left a wrong value in a bit nobody names;
+- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong.
 
 ## Impact of a change
 
