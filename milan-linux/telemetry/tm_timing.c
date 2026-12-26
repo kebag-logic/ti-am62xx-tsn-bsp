@@ -124,15 +124,29 @@ static uint64_t stat_missed(const struct mtm_stat *s) { return s->missed; }
 
 // ---- the loop and the settings ----------------------------------------------------------------
 
+// Threshold k can equal one before it: the slow pass's is a setting (AVB_LOOP_SLOW_US), the others are fixed
+static bool threshold_repeats(const struct media_tm *m, unsigned k)
+{
+	for (unsigned before = 0; before < k; ++before) {
+		if (m->over_ns[before] == m->over_ns[k]) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void loop_passes(struct tm_body *b, const struct media_tm *m)
 {
-	if (m->loops == 0u) {
-		return;
+	if (m->loops == 0u || m->over_ns[0] == 0) {
+		return;                 // no loop, or one that counts nothing yet
 	}
 	tm_family(b, "milan_loop_passes_total", "counter");
 	tm_u64(b, m->passes, "loop=\"talker\"");
 	tm_family(b, "milan_loop_passes_over_total", "counter");
 	for (unsigned k = 0; k < MTM_OVER; ++k) {
+		if (threshold_repeats(m, k)) {
+			continue;
+		}
 		tm_u64(b, m->passes_over[k], "loop=\"talker\",threshold_us=\"%lld\"", (long long)m->over_ns[k] / 1000);
 	}
 }
@@ -189,6 +203,7 @@ static void record_family(struct tm_body *b, const struct mtm_side *side, const 
 static int64_t fault_slack(const struct mtm_fault *f) { return f->slack_ns; }
 static int64_t fault_wake(const struct mtm_fault *f) { return f->wake_late_ns; }
 static int64_t fault_slots(const struct mtm_fault *f) { return f->slots; }
+static int64_t fault_after_step(const struct mtm_fault *f) { return (f->have & MTM_AFTER_STEP) != 0u; }
 static int64_t fault_seq(const struct mtm_fault *f) { return f->seq; }
 static int64_t fault_time_s(const struct mtm_fault *f) { return f->presentation_ns / 1000000000; }
 static int64_t fault_time_ns(const struct mtm_fault *f) { return f->presentation_ns % 1000000000; }
@@ -249,6 +264,7 @@ static void faults(struct tm_body *b, const struct tm_snap *s, bool identity)
 	record_family(b, side, "milan_fault_slack_seconds", MTM_HAVE_SLACK, 9, fault_slack);
 	record_family(b, side, "milan_fault_wake_late_seconds", MTM_HAVE_WAKE, 9, fault_wake);
 	record_family(b, side, "milan_fault_skipped_slots", 0, 0, fault_slots);
+	record_family(b, side, "milan_fault_after_time_step", 0, 0, fault_after_step);
 	fault_pdus(b, side, identity);
 }
 

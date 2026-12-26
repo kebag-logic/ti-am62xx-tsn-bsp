@@ -5,7 +5,7 @@
 
 run-netns-media-tm.sh stopped milan-mediad a few ms at a time while it streamed, and then ended it. The block
 it left must agree with its own counters, which end at its last report, up to 50 ms before: every slot sent has
-its slack, every late one is counted. None of that needs a host that wakes threads in time. Each fault it kept whose
+its slack, every late one is counted. Its own count of late slots also holds those that sent nothing. None of that needs a host that wakes threads in time. Each fault it kept whose
 PDU was sent is found on the wire by its stream, sequence number and 32-bit time stamp, and the PDUs missing before it
 are the slots it says were skipped.
 
@@ -162,7 +162,8 @@ def main() -> int:
     check("up to the last slot", 0 < recorded <= slack["samples"] + slack["left_out"], f"{recorded} PDUs of a stream recorded")
     check("no bucket missed", all(s["missed"] == 0 for s in end["stats"].values()),
           str({k: s["missed"] for k, s in end["stats"].items()}))
-    check("every late slot counted", 0 <= end["late_sends"] - int(keys["talker_late"]) < REPORT_SLOTS and end["late_sends"] > 0,
+    check("every late slot counted", -end["send_errors"] <= end["late_sends"] - int(keys["talker_late"]) < REPORT_SLOTS and
+          end["late_sends"] > 0,
           f"{end['late_sends']}, milan-mediad's own {keys['talker_late']}")
     check("every send error counted", (end["send_errors"] > 0) == (int(keys["talker_send_errors"]) > 0),
           f"{end['send_errors']}, milan-mediad's own {keys['talker_send_errors']}")

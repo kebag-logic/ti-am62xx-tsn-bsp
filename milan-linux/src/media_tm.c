@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include "media_tm_roll.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,7 @@ static void (*say)(int level, const char *fmt, ...);
 static int64_t log_from_ns;
 static unsigned logged;
 static uint64_t unlogged;
+static struct media_clock clock_was;     // the media clock at the last tick
 
 static const int64_t window_ns[MTM_WINDOWS] = {[MTM_1S] = 1000000000, [MTM_5S] = 5000000000};
 
@@ -47,9 +49,11 @@ bool media_tm_requested(void)
 	return media_diagnostics && (v == NULL || strcmp(v, "0") != 0);
 }
 
-static void block_name(char *out, size_t len, const char *media_name)
+// False when the name does not fit: cut short, it could be the media block's own
+static bool block_name(char *out, size_t len, const char *media_name)
 {
-	snprintf(out, len, "%s" MEDIA_TM_SUFFIX, media_name);
+	int n = snprintf(out, len, "%s" MEDIA_TM_SUFFIX, media_name);
+	return n > 0 && (size_t)n < len;
 }
 
 // The sources of thread t, series 0 on, and its memory touched here, before
@@ -67,8 +71,12 @@ static void thread_init(struct mtm_thread *t, enum mtm_source first, unsigned n)
 bool media_tm_start(const char *media_name, const struct mtm_settings *set, void (*log)(int, const char *, ...))
 {
 	char name[96];
-	block_name(name, sizeof name, media_name);
+	if (!block_name(name, sizeof name, media_name)) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
 	say = log;
+	media_clock_init(&clock_was);
 	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_CLOCK_ERROR - MTM_TALKER_SLACK);
 	thread_init(&own, MTM_CLOCK_ERROR, 1);
 	mtm_begin(&own, milan_mono_ns());
@@ -86,19 +94,34 @@ bool media_tm_start(const char *media_name, const struct mtm_settings *set, void
 void media_tm_remove(const char *media_name)
 {
 	char name[96];
-	block_name(name, sizeof name, media_name);
-	(void)shm_unlink(name);
+	if (block_name(name, sizeof name, media_name)) {
+		(void)shm_unlink(name);
+	}
+}
+
+// The serial of the newest bucket taken, 0 before the first
+static uint32_t last_serial(const struct history *h)
+{
+	return h->n > 0u ? h->b[(h->n - 1u) % HISTORY].serial : 0u;
 }
 
 static void take_closed(const struct mtm_closed *c)
 {
 	struct history *h = &history[c->source];
-	if (h->n > 0u) {
-		h->missed += c->serial - h->b[(h->n - 1u) % HISTORY].serial - 1u;
-	} else {
-		h->missed += c->serial - 1u;
-	}
+	h->missed += c->serial - last_serial(h) - 1u;
 	h->b[h->n++ % HISTORY] = *c;
+}
+
+// After the thread has ended: a full ring lost its last buckets, and no later
+// one makes up for them. The newest of each series is still in its memory.
+static void take_rest(const struct mtm_thread *t)
+{
+	for (unsigned k = 0; k < t->n_series; ++k) {
+		const struct mtm_closed *c = &t->series[k].closed;
+		if (c->serial != last_serial(&history[c->source])) {
+			take_closed(c);
+		}
+	}
 }
 
 static void log_fault(const struct mtm_fault *f)
@@ -124,10 +147,14 @@ static void log_fault(const struct mtm_fault *f)
 	if ((f->have & MTM_HAVE_PDU) != 0u) {
 		snprintf(pdu, sizeof pdu, "; output %u sequence %u", f->index, f->seq);
 	}
-	say(LOG_WARNING, "talker:%s%s%s woke %lld us late, done %lld us after the slot's time%s",
-	    (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late," : "", skipped,
-	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken," : "",
-	    (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000, pdu);
+	char times[128] = " gPTP time stepped during the slot";
+	if ((f->have & MTM_HAVE_SLACK) != 0u) {
+		snprintf(times, sizeof times, " woke %lld us late, done %lld us after the slot's time%s",
+			 (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000,
+			 (f->have & MTM_AFTER_STEP) != 0u ? ", after a step of gPTP time" : "");
+	}
+	say(LOG_WARNING, "talker:%s%s%s%s%s", (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late," : "", skipped,
+	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken," : "", times, pdu);
 }
 
 static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t now)
@@ -203,14 +230,22 @@ static void roll_source(const struct history *h, struct mtm_stat *s)
 	roll_windows(h, s->window);
 }
 
-void media_tm_clock(const struct media_clock *was, const struct media_clock *is, int64_t now)
+// Whether the media clock tracks the input that is set as its source: not
+// while it holds over, for a lost input or for one that another follows
+static bool tracks(const struct media_clock *c)
 {
-	if (is->following != was->following || is->ref_source != was->ref_source || is->run != was->run ||
-	    is->epoch != was->epoch) {
+	return c->following && c->locked && c->ref_source == c->source;
+}
+
+void media_tm_clock(const struct media_clock *is, int64_t now)
+{
+	const struct media_clock *was = &clock_was;
+	if (tracks(is) != tracks(was) || is->source != was->source || is->run != was->run || is->epoch != was->epoch) {
 		mtm_restart(&own, 0, now);
-	} else if (is->following && is->anchor_p != was->anchor_p) {
+	} else if (tracks(is) && is->anchor_p != was->anchor_p) {
 		mtm_sample(&own.series[0], is->anchor_ts - media_clock_time_of(was, is->anchor_f));
 	}
+	clock_was = *is;
 }
 
 static void take_loop(const struct loop_prof *p)
@@ -245,4 +280,11 @@ void media_tm_roll(const struct loop_prof *talker_loop, int64_t now, int64_t gpt
 	memcpy((char *)block + sizeof(struct shmblk_hdr), (const char *)&report + sizeof(struct shmblk_hdr),
 	       sizeof report - sizeof(struct shmblk_hdr));
 	shmblk_end(block);
+}
+
+void media_tm_end(const struct loop_prof *talker_loop, int64_t now, int64_t gptp_now)
+{
+	empty_ring(&mtm_talker, now);
+	take_rest(&mtm_talker);
+	media_tm_roll(talker_loop, now, gptp_now);
 }

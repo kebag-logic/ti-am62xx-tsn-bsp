@@ -45,6 +45,9 @@
 //                      as the media block's
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no
 //                      whole window, its FIFO an empty one; two faults, one of no PDU
+//   timing-slow-100, timing-slow-150
+//                      the loop's slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
+//   timing-loop-starts the loop has set no thresholds yet
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -103,6 +106,9 @@ enum fixture_mode {
 	MODE_TIMING_OLD_VERSION,
 	MODE_TIMING_SHORT,
 	MODE_TIMING_QUIET,
+	MODE_TIMING_SLOW_100,
+	MODE_TIMING_SLOW_150,
+	MODE_TIMING_LOOP_STARTS,
 	MODES
 };
 
@@ -111,7 +117,8 @@ static const char *const mode_names[MODES] = {
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "gptp-moved", "media-short", "no-timing", "stale-timing", "timing-future",
-	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
+	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-slow-100", "timing-slow-150",
+	"timing-loop-starts",
 };
 
 static void usage(void)
@@ -475,7 +482,8 @@ static struct mtm_fault timing_fault(unsigned k, int64_t now)
 		.stamp = (uint32_t)(1700000000123456789LL + k),
 		.slots = k % 2u != 0u ? 10u + k : 0u,
 		.kinds = (uint8_t)(1u << MTM_LATE_SEND | (k % 2u != 0u ? 1u << MTM_SKIPPED : 0u)),
-		.have = MTM_HAVE_PDU | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT | MTM_TIME_SURE,
+		.have = (uint8_t)(MTM_HAVE_PDU | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT |
+				  (k == 3u ? MTM_AFTER_STEP : MTM_TIME_SURE)),
 		.index = (uint8_t)(k % 4u),
 		.seq = (uint8_t)(240u + k),
 	};
@@ -496,6 +504,23 @@ static void timing_quiet(struct media_tm *m, int64_t now)
 	m->talker.not_delivered = 0;
 	m->talker.first[1].have = MTM_HAVE_WAKE;
 	m->talker.first[1].kinds = 1u << MTM_SEND_ERROR;
+}
+
+// The loop's thresholds as loop_prof.c sets them, the first a setting: equal ones count the same passes
+static void timing_thresholds(struct media_tm *m, enum fixture_mode mode)
+{
+	int64_t slow_us = mode == MODE_TIMING_SLOW_100 ? 100 : mode == MODE_TIMING_SLOW_150 ? 150 : 60;
+	const int64_t us[MTM_OVER] = {slow_us, 100, 150};
+	m->passes = 70000;
+	for (unsigned k = 0; k < MTM_OVER; ++k) {
+		m->over_ns[k] = us[k] * 1000;
+		m->passes_over[k] = (uint64_t)(200 - us[k]);
+	}
+	if (mode == MODE_TIMING_LOOP_STARTS) {
+		m->passes = 0;
+		memset(m->over_ns, 0, sizeof m->over_ns);
+		memset(m->passes_over, 0, sizeof m->passes_over);
+	}
 }
 
 static int write_timing(const char *name, enum fixture_mode mode)
@@ -525,11 +550,7 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	m->lead_ns = 3000000;
 	m->fixed_delay_ns = 125000;
 	m->late_ns = 50000;
-	m->passes = 70000;
-	for (unsigned k = 0; k < MTM_OVER; ++k) {
-		m->over_ns[k] = 30000 * (int64_t)(k + 1u);
-		m->passes_over[k] = 70 - k;
-	}
+	timing_thresholds(m, mode);
 	if (mode == MODE_TIMING_SHORT) {
 		shmblk_end(m);
 		return 0;

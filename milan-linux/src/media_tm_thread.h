@@ -14,6 +14,7 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "media_tm.h"
@@ -50,6 +51,8 @@ struct mtm_series {
 	int64_t min, max;
 	uint32_t samples, left_out;
 	int64_t start_ns;
+	uint32_t generation;
+	uint32_t cut_serial;            // the serial of the last bucket before this generation
 	struct mtm_closed closed;       // the last one closed, until it is handed over
 };
 
@@ -60,13 +63,17 @@ struct mtm_thread {
 	unsigned faults;                // records since the last report
 	bool late;                      // the slot before was late: this one starts no run of late slots
 	int64_t report_ns;              // the last report's own CLOCK_MONOTONIC reading
-	// written by the thread alone, read by the main thread at any time
-	_Atomic uint64_t by_kind[MTM_FAULT_KINDS];
+	// Written by the thread alone and seldom, read by the main thread at any time: on a line of their own, so that
+	// the main thread's reads never take the one above, which every slot writes
+	_Alignas(MTM_LINE) _Atomic uint64_t by_kind[MTM_FAULT_KINDS];
 	_Atomic uint64_t not_delivered;
-	_Alignas(MTM_LINE) _Atomic uint32_t head;       // the thread's
+	_Atomic uint32_t head;
 	_Alignas(MTM_LINE) _Atomic uint32_t tail;       // the main thread's
 	struct mtm_entry ring[MTM_RING];
 };
+
+// What the thread writes of its struct in a slot, from the start: for its prefetch
+#define MTM_THREAD_WRITES offsetof(struct mtm_thread, tail)
 
 extern struct mtm_thread mtm_talker;
 
@@ -130,6 +137,7 @@ static inline void mtm_close(struct mtm_thread *t, unsigned k, int64_t now)
 		mtm_hand_over(t, k);
 	}
 	c->serial++;
+	c->generation = s->generation;
 	c->samples = s->samples;
 	c->start_ns = s->start_ns;
 	c->end_ns = now;
@@ -156,8 +164,10 @@ static inline void mtm_report(struct mtm_thread *t)
 static inline void mtm_begin(struct mtm_thread *t, int64_t now)
 {
 	for (unsigned k = 0; k < t->n_series; ++k) {
-		mtm_open(&t->series[k], now);
-		t->series[k].closed.generation++;
+		struct mtm_series *s = &t->series[k];
+		mtm_open(s, now);
+		s->generation++;
+		s->cut_serial = s->closed.serial;
 	}
 	t->late = false;
 }
@@ -171,13 +181,34 @@ static inline void mtm_end(struct mtm_thread *t)
 	}
 }
 
-// A discontinuity of series k, seen at `now`: no window spans it
+// A discontinuity of series k, seen at `now`: no window spans it. The bucket
+// that ends there goes out as a report's does, one a pass. A bucket that holds
+// nothing yet ends nowhere: it starts at `now`.
 static inline void mtm_restart(struct mtm_thread *t, unsigned k, int64_t now)
 {
-	mtm_close(t, k, now);
-	// closed holds the bucket before it until it is handed over
-	mtm_hand_over(t, k);
-	t->series[k].closed.generation++;
+	struct mtm_series *s = &t->series[k];
+	if (now < s->start_ns) {
+		now = s->start_ns;      // a report in the same slot read the clock later
+	}
+	if (s->samples == 0u && s->cut_serial == s->closed.serial) {
+		s->start_ns = now;      // since the last discontinuity
+		return;
+	}
+	if (now > s->start_ns || s->samples != 0u || s->left_out != 0u) {
+		mtm_close(t, k, now);
+	}
+	s->generation++;
+	s->cut_serial = s->closed.serial;
+}
+
+// The same for all the thread measures: its streams or their clock changed. A
+// late slot before it says nothing of one after it.
+static inline void mtm_restart_all(struct mtm_thread *t, int64_t now)
+{
+	for (unsigned k = 0; k < t->n_series; ++k) {
+		mtm_restart(t, k, now);
+	}
+	t->late = false;
 }
 
 static inline void mtm_count(_Atomic uint64_t *n)

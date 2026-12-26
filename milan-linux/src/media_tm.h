@@ -51,13 +51,14 @@ struct mtm_stat {
 	int64_t sum;
 	uint64_t left_out;      // samples that lay across a discontinuity seen
 	uint64_t missed;        // buckets a full ring lost; the two totals above hold them all the same
-	uint32_t generation;    // counts the discontinuities: a window never spans one
+	uint32_t generation;    // counts the discontinuities seen (a step, another stream, a hold, another clock): a window
+	                        // never spans one
 	uint32_t pad;
 	struct mtm_window window[MTM_WINDOWS];
 };
 
 enum mtm_fault_kind {
-	MTM_LATE_SEND,          // the slot's PDUs were with the interface over late_ns after its time
+	MTM_LATE_SEND,          // a PDU of the slot was given to the interface over late_ns after the slot's time
 	MTM_SKIPPED,            // slots not sent, owed after a wake too late for them
 	MTM_SEND_ERROR,         // the interface did not take a PDU
 	MTM_FAULT_KINDS
@@ -69,9 +70,10 @@ enum mtm_fault_kind {
 #define MTM_HAVE_WAKE 0x04u
 #define MTM_SENT 0x08u          // that PDU was given to the interface
 #define MTM_TIME_SURE 0x10u     // the PDU did not carry tu: gPTP time had held
+#define MTM_AFTER_STEP 0x20u    // gPTP time stepped in this slot, or in one before it that the thread still catches up from
 
 struct mtm_fault {
-	int64_t taken_ns;       // CLOCK_MONOTONIC when the main thread took it, up to 100 ms after it
+	int64_t taken_ns;       // CLOCK_MONOTONIC when the main thread took it, at a tick after it
 	int64_t gptp_ns;        // the reading after the slot's send
 	int64_t presentation_ns;
 	uint64_t stream_id;

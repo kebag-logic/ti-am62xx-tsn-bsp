@@ -31,7 +31,9 @@
 //
 // With MEDIA_TM (_tm), the talker is talker_tm.c's and its telemetry is checked in every case (media_tm.h): each slot
 // sent is measured or left out, no slack and no wake holds a part of a step, no step makes a fault, and one the talker
-// sees starts the windows anew.
+// sees starts the windows anew. Then the cases of tm_cases[], where the outputs do not run on undisturbed: another
+// destination, a hold, a source that stops, sends that fail, slots with no PDU. The block after each is compared with
+// every PDU that was offered.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -156,6 +158,11 @@ static struct {
 	unsigned restarts_left;
 	bool crf_first;                 // the CRF output had not marked the step's restart when another came
 	uint64_t failures;
+#if MEDIA_TM
+	const struct tm_case *c;        // or NULL: a scenario that checks each PDU
+	int64_t stall_ns;               // the next clock reading comes this much later: the thread did not run
+	long level;                     // frames in the USB host's FIFO, at each look
+#endif
 } sim;
 
 // What one output sent.
@@ -244,7 +251,8 @@ static void tm_check(const struct scenario *s)
 	tm_roll();
 	const struct mtm_stat *slack = &tm.now.stat[MTM_TALKER_SLACK], *wake = &tm.now.stat[MTM_TALKER_WAKE];
 	unsigned steps = s->toggles[0] - (s->restarts != 0 ? 1u : 0u);
-	if (slack->generation != 1u + steps || wake->generation != 1u + steps) {
+	// each restart of the media clock beside the step starts them anew too
+	if (slack->generation != 1u + steps + s->restarts || wake->generation != 1u + steps + s->restarts) {
 		fail("the telemetry's generations", 0, slack->generation);
 	}
 	// AAF output 0 sends in every slot; one step leaves out its wake, and at most the slot it came in
@@ -281,11 +289,46 @@ static void tm_check(const struct scenario *s)
 }
 #endif
 
+#if MEDIA_TM
+#define SHOTS 41u
+struct tm_case {
+	const char *name;
+	struct scenario s;
+	bool crf_only;                  // the AAF outputs have no destination
+	bool loop_later;                // the loop does not own its core yet
+	void (*at)(unsigned tick);      // what changes at a tick, after its roll
+	// how many of the n PDUs of a slot, the first one's sequence number seq, the interface takes; NULL: all
+	unsigned (*accept)(unsigned n, uint8_t seq);
+	bool (*check)(void);
+};
+static struct media_tm shot[SHOTS];     // the block at each tick, 100 ms apart, and [0] at the end
+// Every PDU offered to the interface
+static struct offered {
+	int64_t mono;
+	uint32_t stamp;
+	uint8_t output, seq;
+	bool tu;
+	bool taken;
+	bool first;                     // of its slot
+} offered[3u * 40000u];
+static unsigned n_offered;
+static void tm_tick(void)
+{
+	tm_roll();
+	if (sim.c != NULL && sim.ticks + 1u < SHOTS) {
+		shot[sim.ticks + 1u] = tm.now;
+		if (sim.c->at != NULL) {
+			sim.c->at(sim.ticks + 1u);
+		}
+	}
+}
+#endif
+
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
 #if MEDIA_TM
-	tm_roll();
+	tm_tick();
 #endif
 	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
 		gptp_time_feed(&sim.clk, sim.mono, phc(), gptp_phc_steps(&sim.clk));
@@ -344,6 +387,11 @@ int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
 {
 	(void)clock;
 	advance(sim.mono + READ_NS);
+#if MEDIA_TM
+	int64_t stall = sim.stall_ns;
+	sim.stall_ns = 0;
+	advance(sim.mono + stall);
+#endif
 	*ts = ns_ts(sim.mono);
 	return 0;
 }
@@ -426,11 +474,41 @@ static void check_pdu(const uint8_t *frame)
 	o->pdus++;
 }
 
+#if MEDIA_TM
+// A slot of a tm_case: its PDUs noted, those over what the case accepts not taken
+static int case_send(const struct mmsghdr *msgs, unsigned n)
+{
+	tm_look();
+	if (sim.s->slow_send && sim.next_tick - sim.mono <= 125000) {
+		advance(sim.next_tick);
+	}
+	unsigned taken = n;
+	if (sim.c->accept != NULL && n != 0u) {
+		taken = sim.c->accept(n, ((const uint8_t *)msgs[0].msg_hdr.msg_iov[0].iov_base)[18 + 2]);
+	}
+	for (unsigned i = 0; i < n; ++i) {
+		const uint8_t *p = (const uint8_t *)msgs[i].msg_hdr.msg_iov[0].iov_base + 18;
+		bool crf = p[0] == 4;
+		offered[n_offered++] = (struct offered){.mono = sim.mono, .output = (uint8_t)(be(p + 4, 8) - 1u), .seq = p[2],
+							.stamp = (uint32_t)(crf ? be(p + 20, 8) : be(p + 12, 4)),
+							.tu = ((crf ? p[1] : p[3]) & 1u) != 0u,
+							.taken = i < taken, .first = i == 0};
+	}
+	if (sim.mono >= EVENT_NS + 2500 * MS) {
+		atomic_store(&sim.tk->stop, true);
+	}
+	return taken != 0u || n == 0u ? (int)taken : -1;
+}
+#endif
+
 static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 {
 	(void)fd;
 	(void)flags;
 #if MEDIA_TM
+	if (sim.c != NULL) {
+		return case_send(msgs, n);
+	}
 	tm_look();
 #endif
 	for (unsigned i = 0; i < n; ++i) {
@@ -464,19 +542,30 @@ static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const si
 		v[i] = (struct iovec){.iov_base = (void *)(uintptr_t)ptrs[i], .iov_len = lens[i]};
 		m[i].msg_hdr.msg_iov = &v[i];
 	}
-	return (unsigned)sim_send(-1, m, n, 0);
+	int taken = sim_send(-1, m, n, 0);
+	return taken > 0 ? (unsigned)taken : 0u;
 }
 #endif
 
 static long no_frames(struct audio_src *s)
 {
 	(void)s;
+#if MEDIA_TM
+	return sim.level;
+#else
 	return 0;
+#endif
 }
 
 static long no_read(struct audio_src *s, int32_t *p, unsigned n)
 {
 	(void)s;
+#if MEDIA_TM
+	if (sim.level >= (long)n) {
+		memset(p, 0, sizeof *p * 2u * n);
+		return (long)n;
+	}
+#endif
 	(void)p;
 	(void)n;
 	return 0;
@@ -503,12 +592,18 @@ static bool test_start(void)
 	return ok;
 }
 
-// The longest pause of the first AAF output and of the CRF output goes to gaps[].
-static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
+// The talker's run through the simulated time of scenario s, from 1 us on; its report goes to rep. As milan-mediad runs
+// it for `c`, a case of tm_cases[], if that is not NULL.
+struct tm_case;
+static void run_sim(const struct scenario *s, unsigned phase, const struct tm_case *c, struct report *rep)
 {
 	memset(&sim, 0, sizeof sim);
 	memset(seen, 0, sizeof seen);
 	sim.s = s;
+#if MEDIA_TM
+	sim.c = c;
+	sim.level = c != NULL ? 100 : 0;
+#endif
 	sim.mono = 1000 + s->late_ns;
 	sim.next_tick = TICK_NS - (int64_t)phase * PHASE_NS;
 	sim.restarts_left = s->restarts;
@@ -524,6 +619,9 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 	sim.dp.n_sources = OUTPUTS;
 	for (unsigned i = 0; i < OUTPUTS; ++i) {
 		sim.dp.sources[i].dest_mac_valid = 1;
+#if MEDIA_TM
+		sim.dp.sources[i].dest_mac_valid = c == NULL || !c->crf_only || i == CRF;
+#endif
 		sim.dp.sources[i].dest_mac = 0x91e0f0000001ull + i;
 		sim.dp.sources[i].stream_id = i + 1u;
 		sim.dp.sources[i].vlan_id = 2;
@@ -535,21 +633,38 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 				    .n_streams = 2, .channels = {1, 1}, .usb_channels = 2, .frames_per_pdu = 6,
 				    .lead_ns = 125000, .fixed_delay_ns = 125000, .pto_ns = PTO_NS,
 				    .level_max = 288}};
-	struct report rep;
-	memset(&rep, 0, sizeof rep);
+	memset(rep, 0, sizeof *rep);
 	media_clock_init(&sim.mc);
 	media_clock_init(&tk.clock);
 	sim.tk = &tk;
 #if MEDIA_TM
-	tk.cfg.late_ns = MS;            // no slot is that late: a step makes no fault
+	tk.cfg.late_ns = c != NULL ? 50000 : MS;        // no slot of a scenario is that late: a step makes no fault
+	tk.cfg.run_always = c != NULL;
 	tm_start();
+#else
+	(void)c;
 #endif
 #ifdef TALKER_BUSY
-	tk.cfg.loop = &busy;
-	run(&tk, -1, (struct xsk *)&rep, &rep);  // any socket: sim_xsk_send() takes the PDUs
-#else
-	run(&tk, -1, NULL, &rep);
+	busy.mode = LOOP_ON;
+	busy.busy = LOOP_BUSY_YES;
+#if MEDIA_TM
+	if (c != NULL && c->loop_later) {
+		busy.mode = LOOP_PENDING;
+		busy.busy = LOOP_BUSY_NO;
+	}
 #endif
+	tk.cfg.loop = &busy;
+	run(&tk, -1, (struct xsk *)rep, rep);   // any socket: sim_xsk_send() takes the PDUs
+#else
+	run(&tk, -1, NULL, rep);
+#endif
+}
+
+// The longest pause of the first AAF output and of the CRF output goes to gaps[].
+static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
+{
+	struct report rep;
+	run_sim(s, phase, NULL, &rep);
 #if MEDIA_TM
 	tm_check(s);
 #endif
@@ -604,9 +719,399 @@ static bool run_scenario(const struct scenario *s)
 	return failed == 0;
 }
 
+#if MEDIA_TM
+// ---- the cases where the outputs do not run on undisturbed ----------------------------------------
+
+static bool case_ok;
+
+static void expect(bool cond, const char *what, long long value)
+{
+	if (!cond) {
+		printf("  not so: %s: %lld\n", what, value);
+		case_ok = false;
+	}
+}
+
+static const struct mtm_stat *stat_at(unsigned tick, unsigned source)
+{
+	return &shot[tick].stat[source];
+}
+
+static bool whole(unsigned tick, unsigned source)
+{
+	return stat_at(tick, source)->window[MTM_1S].length_us != 0u;
+}
+
+// The sources of the talker's thread that this build measures: the loop's work is the loop's alone
+static unsigned sources(void)
+{
+#ifdef TALKER_BUSY
+	return MTM_CLOCK_ERROR;
+#else
+	return MTM_TALKER_WORK;
+#endif
+}
+
+// Every source's 1 s window ends with the change at tick `from` and is whole again 1 s after the one at `to`: never
+// with a sample from before, though its buckets went on
+static void expect_cut(unsigned from, unsigned to, unsigned generations)
+{
+	for (unsigned k = 0; k < sources(); ++k) {
+		expect(whole(from, k), "a whole window before the change, source", k);
+		for (unsigned tick = from + 1u; tick < to + 10u; ++tick) {
+			expect(!whole(tick, k), "no window across the change, source", k);
+		}
+		expect(whole(to + 11u, k), "a whole window 1 s after it, source", k);
+		expect(stat_at(to + 11u, k)->generation == stat_at(from, k)->generation + generations, "its generations",
+		       stat_at(to + 11u, k)->generation);
+	}
+}
+
+static void set_destination(unsigned output, bool valid)
+{
+	sim.dp.sources[output].dest_mac_valid = valid;
+	sim.dp.seq += 2u;
+}
+
+static void set_all(bool valid)
+{
+	for (unsigned i = 0; i < OUTPUTS; ++i) {
+		set_destination(i, valid);
+	}
+}
+
+// Counted from what was offered: slots of which the interface took a PDU, and of them those over the late limit
+static unsigned slots_sent(bool late_only)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < n_offered; ++i) {
+		const struct offered *o = &offered[i];
+		int32_t after = (int32_t)((uint32_t)(PHC_BASE + o->mono) - (o->stamp - (uint32_t)PTO_NS));
+		n += o->first && o->taken && (!late_only || after > 50000);
+	}
+	return n;
+}
+
+// Whether record f is of PDU o, as that went out
+static bool records(const struct mtm_fault *f, const struct offered *o)
+{
+	bool sure = !o->tu && (f->have & MTM_AFTER_STEP) == 0u;
+	return (f->have & MTM_HAVE_PDU) != 0u && ((f->have & MTM_TIME_SURE) != 0u) == sure && f->index == o->output && f->stream_id == o->output + 1u && f->seq == o->seq &&
+	       f->stamp == o->stamp && ((f->have & MTM_SENT) != 0u) == o->taken;
+}
+
+static void at_move(unsigned tick)
+{
+	if (tick == 16u) {
+		sim.dp.sources[0].dest_mac++;
+		sim.dp.seq += 2u;
+	}
+}
+
+static void at_one_away(unsigned tick)
+{
+	if (tick == 16u) {
+		set_destination(1, false);
+	}
+}
+
+static void at_epoch(unsigned tick)
+{
+	sim.mc.epoch += tick == 16u;
+}
+
+static bool check_one_cut(void)
+{
+	expect_cut(16, 16, 1);
+	expect(shot[0].talker.delivered == 0u, "no fault", (long long)shot[0].talker.delivered);
+	return case_ok;
+}
+
+static void at_hold(unsigned tick)
+{
+	if (tick == 16u || tick == 19u) {
+		set_all(tick == 19u);
+	}
+	sim.stall_ns = tick == 17u ? 2 * MS : 0;
+}
+
+static bool check_hold(void)
+{
+	expect_cut(16, 19, 2);
+	for (unsigned k = 0; k < sources(); ++k) {
+		expect(stat_at(19, k)->samples == stat_at(17, k)->samples, "no sample while held, source", k);
+	}
+	expect(shot[0].talker.by_kind[MTM_LATE_SEND] + shot[0].talker.delivered == 0u, "nothing late while held",
+	       (long long)shot[0].talker.by_kind[MTM_LATE_SEND]);
+	return case_ok;
+}
+
+// A step that only the reading after a send shows: the wake after it finds slots to catch up, not a new time base
+static bool check_step_at_send(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	for (unsigned k = 0; k <= MTM_TALKER_WAKE; ++k) {
+		expect(whole(20, k), "a whole window before the step, source", k);
+		for (unsigned tick = 21; tick < 30u; ++tick) {
+			expect(!whole(tick, k), "no window across the step, source", k);
+		}
+		expect(whole(32, k), "a whole window 1 s after it, source", k);
+	}
+	// in every bucket of the run; a slow send ends at its slot's time, and the wake after it is on time
+	expect(tm.highest[1] < 20 * READ_NS, "no wake holds a part of the step", tm.highest[1]);
+	expect(tm.lowest[0] > -20 * READ_NS && tm.highest[0] <= 125000, "nor a slack", tm.lowest[0]);
+	expect(whole(32, MTM_TALKER_FIFO) && stat_at(32, MTM_TALKER_FIFO)->generation == 1u, "the FIFO's goes on",
+	       stat_at(32, MTM_TALKER_FIFO)->generation);
+	expect(f->by_kind[MTM_SKIPPED] == 1u && f->by_kind[MTM_LATE_SEND] > 0u, "what the slots did is counted",
+	       (long long)f->by_kind[MTM_SKIPPED]);
+	expect(f->delivered > 0u, "and recorded", (long long)f->delivered);
+	for (unsigned r = 0; r < f->delivered && r < MTM_KEPT; ++r) {
+		expect((f->first[r].have & MTM_AFTER_STEP) != 0u, "each record names the step", r);
+	}
+	return case_ok;
+}
+
+// The n-th slot whose first PDU, or a later one, was not taken: that PDU
+static const struct offered *refused(unsigned n)
+{
+	for (unsigned i = 0; i < n_offered; ++i) {
+		if (!offered[i].taken && (offered[i].first || offered[i - 1u].taken) && n-- == 0u) {
+			return &offered[i];
+		}
+	}
+	static const struct offered none = {.output = 255};
+	return &none;
+}
+
+static unsigned fail_in_step(unsigned n, uint8_t seq)
+{
+	(void)seq;
+	static uint32_t jumps;
+	uint32_t before = jumps;
+	jumps = gptp_time_jumps(&sim.clk);
+	return jumps > before ? 0u : n;
+}
+
+static bool check_step_error(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	expect(f->by_kind[MTM_SEND_ERROR] == 1u && f->delivered == 1u, "the send error is counted, and recorded",
+	       (long long)f->by_kind[MTM_SEND_ERROR]);
+	expect(f->first[0].kinds == 1u << MTM_SEND_ERROR && records(&f->first[0], refused(0)), "its PDU", f->first[0].index);
+	expect((f->first[0].have & (MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_TIME_SURE | MTM_AFTER_STEP)) == MTM_AFTER_STEP,
+	       "without the times the step is in", f->first[0].have);
+	return case_ok;
+}
+
+static unsigned refusals(void)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < n_offered; ++i) {
+		n += !offered[i].taken && (offered[i].first || offered[i - 1u].taken);
+	}
+	return n;
+}
+
+// Slots of three PDUs, the last the CRF output's, and of two, 50 ms apart; one at the end of the sequence numbers
+static const struct {
+	unsigned n;                     // the slot's PDUs, 0: any
+	int seq;                        // of its first, or -1: any
+	unsigned taken;
+} parts[] = {{3, -1, 1}, {3, -1, 2}, {3, -1, 0}, {2, -1, 1}, {2, -1, 0}, {0, 255, 1}};
+#define PARTS (sizeof parts / sizeof parts[0])
+
+static unsigned accept_part(unsigned n, uint8_t seq)
+{
+	unsigned k = refusals();
+	bool now = k < PARTS && sim.mono > (1600 + 50 * (int64_t)k) * MS && (parts[k].n == 0u || parts[k].n == n) &&
+		   (parts[k].seq < 0 || parts[k].seq == seq);
+	return now ? parts[k].taken : n;
+}
+
+static bool check_part(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	expect(f->by_kind[MTM_SEND_ERROR] == PARTS && f->delivered == PARTS, "each send error once",
+	       (long long)f->by_kind[MTM_SEND_ERROR]);
+	for (unsigned r = 0; r < PARTS; ++r) {
+		const struct mtm_fault *kept = r < MTM_KEPT ? &f->first[r] : &f->last[r - MTM_KEPT];
+		expect(kept->kinds == 1u << MTM_SEND_ERROR && records(kept, refused(r)), "the record is of the first PDU not taken",
+		       kept->index);
+	}
+	expect(shot[0].stat[MTM_TALKER_WAKE].samples == shot[0].stat[MTM_TALKER_SLACK].samples + 2u,
+	       "a slot that sent nothing has no slack", (long long)shot[0].stat[MTM_TALKER_SLACK].samples);
+	return case_ok;
+}
+
+static unsigned refuse_one(unsigned n, uint8_t seq)
+{
+	(void)seq;
+	return sim.mono > 1600 * MS && refusals() == 0u ? 0u : n;
+}
+
+// The one PDU of a slot; or one while gPTP time has not held for long enough after a step
+static bool check_refused(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	const struct offered *o = refused(0);
+	expect(f->by_kind[MTM_SEND_ERROR] == 1u && f->delivered == 1u && records(&f->first[0], o), "its record",
+	       (long long)f->delivered);
+	expect(o->output == (sim.c->crf_only ? CRF : 0u) && o->tu == (sim.s->step_ns != 0), "the PDU meant", o->output);
+	expect((f->first[0].have & (MTM_HAVE_SLACK | MTM_HAVE_WAKE)) == (MTM_HAVE_SLACK | MTM_HAVE_WAKE), "with the slot's times",
+	       f->first[0].have);
+	return case_ok;
+}
+
+static void at_stall(unsigned tick)
+{
+	sim.stall_ns = tick == 16u ? 60 * MS : 0;
+}
+
+static bool check_long_skip(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	const struct offered *last = NULL, *next = NULL;
+	for (unsigned i = 0; i < n_offered && next == NULL; ++i) {
+		if (offered[i].output != 0u) {
+			continue;
+		}
+		if (last != NULL && offered[i].stamp - last->stamp != 125000u) {
+			next = &offered[i];
+		} else {
+			last = &offered[i];
+		}
+	}
+	expect(f->by_kind[MTM_SKIPPED] == 1u && next != NULL, "one skip", (long long)f->by_kind[MTM_SKIPPED]);
+	if (next != NULL) {
+		unsigned slots = (next->stamp - last->stamp) / 125000u - 1u;
+		expect(slots > 255u && f->first[0].slots == slots, "its slots by the time stamps, more than a sequence number counts",
+		       f->first[0].slots);
+		expect(records(&f->first[0], next), "its PDU is the first after it", f->first[0].index);
+	}
+	expect(f->by_kind[MTM_LATE_SEND] == slots_sent(true) && slots_sent(true) > 0u, "every late slot counted",
+	       (long long)f->by_kind[MTM_LATE_SEND]);
+	return case_ok;
+}
+
+static void at_short_stalls(unsigned tick)
+{
+	sim.stall_ns = tick >= 16u && tick < 24u ? 5 * MS : 0;
+}
+
+// Most slots have no PDU: they have a wake, but no slack, and none is a late send
+static bool check_crf_only(void)
+{
+	const struct mtm_stat *slack = &shot[0].stat[MTM_TALKER_SLACK], *wake = &shot[0].stat[MTM_TALKER_WAKE];
+	expect(wake->samples > 15u * slack->samples, "a slot with no PDU has a wake and no slack", (long long)slack->samples);
+	expect(shot[0].talker.by_kind[MTM_LATE_SEND] == slots_sent(true) && slots_sent(true) > 0u,
+	       "only a slot with a PDU is a late send", (long long)shot[0].talker.by_kind[MTM_LATE_SEND]);
+	return case_ok;
+}
+
+static void at_level(unsigned tick)
+{
+	sim.level = tick == 16u ? 60 : tick == 25u || tick == 26u ? 0 : 100;
+}
+
+static bool check_fifo(void)
+{
+	const struct mtm_window *steady = &stat_at(16, MTM_TALKER_FIFO)->window[MTM_1S];
+	const struct mtm_window *dip = &stat_at(17, MTM_TALKER_FIFO)->window[MTM_1S];
+	expect(steady->samples > 7900u && steady->min == 100 && steady->max == 100 && steady->sum == 100 * (int64_t)steady->samples,
+	       "the level the source had, frames", steady->min);
+	expect(dip->min == 60 && dip->max == 100 && dip->sum < 100 * (int64_t)dip->samples, "and its lowest", dip->min);
+	for (unsigned tick = 26; tick < 37u; ++tick) {
+		expect(!whole(tick, MTM_TALKER_FIFO) || stat_at(tick, MTM_TALKER_FIFO)->window[MTM_1S].samples == 0u,
+		       "no window across the host's stop, tick", tick);
+	}
+	expect(whole(39, MTM_TALKER_FIFO) && stat_at(39, MTM_TALKER_FIFO)->generation == 3u, "a stop and a start",
+	       stat_at(39, MTM_TALKER_FIFO)->generation);
+	expect(whole(26, MTM_TALKER_WAKE), "the host's stop is none of the slots' own", 0);
+	return case_ok;
+}
+
+#ifdef TALKER_BUSY
+static void at_loop(unsigned tick)
+{
+	if (tick == 16u) {
+		busy.mode = LOOP_ON;
+		busy.busy = LOOP_BUSY_YES;
+	}
+}
+
+static bool check_loop(void)
+{
+	for (unsigned k = 0; k < MTM_TALKER_WORK; ++k) {
+		expect(whole(16, k) && !whole(17, k) && !whole(25, k) && whole(27, k), "a window of one kind of wait only, source", k);
+	}
+	expect(stat_at(16, MTM_TALKER_WORK)->samples == 0u && whole(27, MTM_TALKER_WORK), "the loop's work, once it runs",
+	       (long long)stat_at(16, MTM_TALKER_WORK)->samples);
+	return case_ok;
+}
+#endif
+
+static const struct tm_case tm_cases[] = {
+	{.name = "a destination moves", .at = at_move, .check = check_one_cut},
+	{.name = "one output's destination away", .at = at_one_away, .check = check_one_cut},
+	{.name = "a new media clock epoch", .at = at_epoch, .check = check_one_cut},
+	{.name = "no destination for 0.3 s, the thread stopped 2 ms in it", .at = at_hold, .check = check_hold},
+	{.name = "a step +12 ms not counted, first seen after a send",
+	 .s = {.step_ns = 12 * MS, .uncounted = true, .slow_send = true}, .check = check_step_at_send},
+	{.name = "a step +12 ms during a send that fails", .s = {.step_ns = 12 * MS, .slow_send = true},
+	 .accept = fail_in_step, .check = check_step_error},
+	{.name = "slots taken in part", .accept = accept_part, .check = check_part},
+	{.name = "a CRF PDU not taken, the slot's only one", .crf_only = true, .accept = refuse_one, .check = check_refused},
+	{.name = "a send error after a step of +12 ms, before the time is certain again", .s = {.step_ns = 12 * MS},
+	 .accept = refuse_one, .check = check_refused},
+	{.name = "the thread stopped for 60 ms", .at = at_stall, .check = check_long_skip},
+	{.name = "the CRF output alone, the thread stopped for 5 ms", .crf_only = true, .at = at_short_stalls,
+	 .check = check_crf_only},
+	{.name = "the USB host's FIFO", .at = at_level, .check = check_fifo},
+#ifdef TALKER_BUSY
+	{.name = "the loop owns its core from 1.6 s on", .loop_later = true, .at = at_loop, .check = check_loop},
+#endif
+};
+
+static bool run_case(const struct tm_case *c)
+{
+	struct report rep;
+	n_offered = 0;
+	memset(shot, 0, sizeof shot);
+	case_ok = true;
+	run_sim(&c->s, 0, c, &rep);
+	media_tm_end(NULL, sim.mono, phc());
+	(void)shmblk_snapshot(tm.shm, &shot[0], sizeof shot[0]);
+
+	const struct mtm_stat *slack = &shot[0].stat[MTM_TALKER_SLACK];
+	expect(slack->samples + slack->left_out == slots_sent(false), "a slack, or one left out, for each slot that sent",
+	       (long long)(slack->samples + slack->left_out));
+	uint64_t missed = 0;
+	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
+		missed += shot[0].stat[k].missed;
+	}
+	expect(missed == 0u, "no bucket missed", (long long)missed);
+	for (unsigned tick = 5; tick <= 16u; ++tick) {
+		// a closed bucket leaves the thread in the next slots, not with the next report
+		int64_t behind = shot[tick].published_ns - stat_at(tick, MTM_TALKER_WAKE)->end_ns;
+		expect(behind < 52 * MS, "the newest bucket is the last report's, ns", behind);
+	}
+	bool ok = c->check() && case_ok;
+	printf("%s telemetry, %s: %u slots sent, %llu late, %llu skips, %llu send errors\n", ok ? "[PASS]" : "[FAIL]", c->name,
+	       slots_sent(false), (unsigned long long)shot[0].talker.by_kind[MTM_LATE_SEND],
+	       (unsigned long long)shot[0].talker.by_kind[MTM_SKIPPED],
+	       (unsigned long long)shot[0].talker.by_kind[MTM_SEND_ERROR]);
+	return ok;
+}
+#endif
+
 int main(void)
 {
 	bool ok = test_start();
+#if MEDIA_TM
+	for (unsigned i = 0; i < sizeof tm_cases / sizeof tm_cases[0]; ++i) {
+		ok = run_case(&tm_cases[i]) && ok;
+	}
+#endif
 	for (unsigned i = 0; i < sizeof scenarios / sizeof scenarios[0]; ++i) {
 		ok = run_scenario(&scenarios[i]) && ok;
 	}

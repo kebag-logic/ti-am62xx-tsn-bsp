@@ -24,16 +24,20 @@ struct mtm_settings {
 // DIAG is on, and AVB_MEDIA_TELEMETRY is not 0
 bool media_tm_requested(void);
 // Before the media threads start: their memory touched, and the block made
-// beside the media block `media_name`. False when there is none (errno); the
-// plain threads run then. `log` takes the faults' lines.
+// beside the media block `media_name`. False when there is none (errno, also
+// for a name too long for the suffix); the plain threads run then. `log` takes
+// the faults' lines.
 bool media_tm_start(const char *media_name, const struct mtm_settings *set, void (*log)(int, const char *, ...));
-// No telemetry in this run: a block that an earlier run left goes
+// No telemetry in this run, also with the diagnostics off: a block that an
+// earlier run left goes, or a reader would take it for this run's
 void media_tm_remove(const char *media_name);
-// The media clock before and after media_clock_follow: a tracking step's
-// size is its error. A restart, another reference or another run is none.
-void media_tm_clock(const struct media_clock *was, const struct media_clock *is, int64_t now);
-// Every 100 ms, and once more after the threads have ended. `talker_loop` is
-// NULL without the loops; `now` is CLOCK_MONOTONIC.
+// Every 100 ms, the media clock after media_clock_follow: the size of a
+// tracking step since the last call is its error. A restart, another source or
+// run, and a source lost or back are none, and start the windows anew.
+void media_tm_clock(const struct media_clock *is, int64_t now);
+// Every 100 ms. `talker_loop` is NULL without the loops; `now` is CLOCK_MONOTONIC.
 void media_tm_roll(const struct loop_prof *talker_loop, int64_t now, int64_t gptp_now);
+// The last roll, after the media threads have ended: with what a full ring kept back
+void media_tm_end(const struct loop_prof *talker_loop, int64_t now, int64_t gptp_now);
 
 #endif // MILAN_MEDIA_TM_ROLL_H

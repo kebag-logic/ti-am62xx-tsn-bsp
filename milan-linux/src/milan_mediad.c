@@ -1633,11 +1633,10 @@ static int run(int argc, char **argv)
 		m.gptp_rate_ppb = (int64_t)((gptp_time_rate(&clk) - 1.0) * 1e9);
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
-		struct media_clock clock_was = mclock;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
 		if (telemetry) {
 			int64_t mono = milan_mono_ns();
-			media_tm_clock(&clock_was, &mclock, mono);
+			media_tm_clock(&mclock, mono);
 			media_tm_roll(loops ? &lp[0].prof : NULL, mono, gptp_now(&clk));
 		}
 		m.clock.source = mclock.source;
@@ -1721,7 +1720,7 @@ static int run(int argc, char **argv)
 		talker_stop(&tk);
 		talker_report(&tk, &m);
 		if (telemetry) {
-			media_tm_roll(loops ? &lp[0].prof : NULL, milan_mono_ns(), gptp_now(&clk));
+			media_tm_end(loops ? &lp[0].prof : NULL, milan_mono_ns(), gptp_now(&clk));
 		}
 	}
 	if (opt.listener) {
