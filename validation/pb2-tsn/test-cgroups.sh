@@ -68,7 +68,6 @@ mkp() {
 	shift 6
 	d=$T/proc/$p
 	mkdir -p "$d/task"
-	echo "$c" > "$d/comm"
 	echo "0::$g" > "$d/cgroup"
 	printf 'Name:\t%s\nPPid:\t%s\nUid:\t%s\t%s\t%s\t%s\nCpus_allowed_list:\t%s\n' "$c" "$pp" \
 		"${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "${MKP_UID:-0}" "$cpus" > "$d/status"
@@ -78,6 +77,7 @@ mkp() {
 		mkdir -p "$d/task/${t%%:*}"
 		stat_line "${t%%:*}" "$c" "$pp" "$sid" "${t#*:}" > "$d/task/${t%%:*}/stat"
 	done
+	echo "$c" > "$d/comm"   # last: at an exec the user is there before the name
 }
 
 # the board as S51cgroups finds it at boot, every process in the root cgroup,
