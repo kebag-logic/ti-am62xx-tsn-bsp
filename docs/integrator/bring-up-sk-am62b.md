@@ -13,7 +13,7 @@ Stop at the first step that fails.
 | # | Step | Verify with | Expect | Source |
 |---|---|---|---|---|
 | 1 | Build the shared kernel with the SK port already in the tree | `make kernel` | the build includes `k3-am625-sk-usb.dtb` | [porting page](porting-sk-am62b.md) |
-| 2 | Check the SK bridge tree at PHY address 1 | `sh res/tdm8-pb2/check-ethcap-dtb.sh res/tdm8-sk/k3-am625-sk-usb.dtb 1` | exit 0 | [check script](../../res/tdm8-pb2/check-ethcap-dtb.sh) |
+| 2 | Check the SK bridge tree against its table | `sh res/tdm8-pb2/check-ethcap-dtb.sh res/tdm8-sk/k3-am625-sk-usb.dtb` | exit 0 | [check script](../../res/tdm8-pb2/check-ethcap-dtb.sh) |
 | 3 | Set the boot switches for microSD | the board's DIP switches | SD boot selected | [SPRUJ40F](https://www.ti.com/lit/ug/spruj40/spruj40.pdf) 2.1.6.16.2 |
 | 3a | Boot the [SK factory card](../build/reproducible-build.md#build-from-the-tag) via `boot.scr` | `cat /proc/device-tree/model` | the model names the USB-to-Milan bridge | [SK build script](../../build-tdm8-uac2-sk.sh) |
 
@@ -36,7 +36,7 @@ Log in on `ttyS2`: the first serial port of the micro-USB port J15, 115200 8N1.
 | 12 | usb0 cap | `cat /sys/kernel/config/usb_gadget/g/functions/*.usb0/bulk_mbps` | `50` | [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L586) |
 | 13 | Diagnostics off | `avb-diag enabled; echo $?` | `1` | [`avb-diag`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-diag) |
 | 14 | gPTP running | `milan-dp -g` | `as_capable=1`. Following another grandmaster: `port_state=SLAVE`, then `locked=1`. As the grandmaster itself: `port_state=MASTER` | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L55) |
-| 15 | Bridge daemons | `/etc/init.d/S95avb status` | interrupts, shaper, gPTP and stack sections, no errors | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L245) |
+| 15 | Bridge daemons | `/etc/init.d/S95avb status` | interrupts, shaper, gPTP and stack sections, no errors | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L247) |
 | 15a | Identify on LD11 | a Milan controller sets the entity's IDENTIFY control | LD11 blinks until it is cleared or times out, then gets its trigger back. The SK has no identify key: SW5 is the power button, never pressed in this check | [Identify](../../milan-linux/IDENTIFY.md#the-identify-key-per-board-and-the-sk-am62b-p1s-ld11) |
 
 Step 9 uses port 2 register addresses by default, the SK bridge's port as the cap's.

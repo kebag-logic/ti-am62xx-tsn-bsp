@@ -29,9 +29,10 @@ VERSION = '9.9.9'
 
 
 def go_script(version):
-    """A stand-in go, as Go's own behaves: 'env GOVERSION' prints version, 'env CGO_ENABLED' 0. Each call is logged
-    to GO_LOG, when the caller's environment still holds it, with the go's own path and the GOROOT whose compiler
-    it would take: GOROOT, else one saved by go env -w unless GOENV=off, else the folder above its own bin."""
+    """A stand-in go, as Go's own behaves: 'env GOVERSION' prints version, 'env CGO_ENABLED' 0, and
+    'build ... -o FILE ...' leaves a FILE. Each call is logged to GO_LOG, when the caller's environment still holds
+    it, with the go's own path and the GOROOT whose compiler it would take: GOROOT, else one saved by go env -w
+    unless GOENV=off, else the folder above its own bin."""
     return ('#!/bin/sh\n'
             'saved=$( [ "${GOENV:-}" = off ] || sed -n "s/^GOROOT=//p" "${XDG_CONFIG_HOME:-$HOME/.config}/go/env" 2>/dev/null)\n'
             'own=$(cd "$(dirname "$0")/.." && pwd)\n'
@@ -40,6 +41,7 @@ def go_script(version):
             'case "$1 ${2:-}" in\n'
             f'"env GOVERSION") echo go{version} ;;\n'
             '"env CGO_ENABLED") echo 0 ;;\n'
+            '"build "*) while [ $# -gt 1 ]; do [ "$1" != -o ] || echo stand-in > "$2"; shift; done ;;\n'
             'esac\n')
 
 

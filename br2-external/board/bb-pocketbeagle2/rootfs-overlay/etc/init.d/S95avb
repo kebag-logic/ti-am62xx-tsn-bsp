@@ -163,8 +163,9 @@ reopen_closed() {
 	attach_port
 }
 
+# An open that fails is asked for its PHY too: that may say why it failed.
 attach_port() {
-	/usr/sbin/avb-shaper.sh attach || return 1
+	/usr/sbin/avb-shaper.sh attach || { /usr/sbin/avb-phy.sh check; return 1; }
 	if [ "$AVB_ALLMULTI" = yes ]; then
 		ip link set "$AVB_INTERFACE" allmulticast on || return 1
 	fi
@@ -173,6 +174,7 @@ attach_port() {
 admit_port() {
 	IFS= read -r open_id < "/sys/class/net/$AVB_INTERFACE/avb_open_id" || return 1
 	[ -z "${AVB_OPEN_ID:-}" ] || [ "$AVB_OPEN_ID" = "$open_id" ] || return 1
+	/usr/sbin/avb-phy.sh check || return 1
 	# ndo_open has published the final queue IDs but the MAC is disabled.
 	# napi places and reads back each CPU and scheduler. The driver
 	# rechecks ALE allocation and applies CBS at the speed phylink finds.
@@ -279,6 +281,8 @@ status() {
 	/usr/sbin/avb-shaper.sh status
 	echo "--- traffic order ---"
 	/usr/sbin/avb-prio.sh status
+	echo "--- PHY ---"
+	/usr/sbin/avb-phy.sh status
 	echo "--- link policy ---"
 	/usr/sbin/avb-link.sh status
 	echo "--- multicast ---"

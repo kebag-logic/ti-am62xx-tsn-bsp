@@ -11,21 +11,23 @@
 #     with AVB_CGROUPS=no, a controller off or a limit refused, and leaves no
 #     group then; remove sends SIGTERM to each task, then cgroup.kill, even
 #     when the procs file reads with no size, removes the group, fails when
-#     it stays, and passes with no group; running is the supervisor in the
-#     group; exec runs in the group on CPU 0 or not at all;
+#     it stays, and passes with no group; running is root's supervisor in the
+#     system group; exec runs in the group on CPU 0 or not at all;
 #   - S98telemetry starts nothing with DIAG off or AVB_TELEMETRY=no; fails
 #     closed, in order, without a valid port, an installed exporter, the
 #     cgroup, the nft table, a usable token of at most 255 bytes or a
 #     supervisor seen running, and undoes what it made; starts the
-#     supervisor in the group, as user telemetry at nice 19, with the port,
-#     -I, the token root's and read by the group (0440) and usb0's IPv4
-#     address (never an IPv6 one); stop ends the group's tasks, never a PID
-#     a file names, then removes the table, and fails keeping the table when
-#     the group stays; start ends an orphaned exporter first; status fails
-#     without the table;
-#   - telemetry-supervise waits 2, 4, 8 ... s between runs, back to 2 after a
-#     run of 10 minutes, numbers the runs with -n, and SIGTERM stops it and
-#     the exporter within 2 s.
+#     supervisor in the system group at nice 19, with the port, -I, the token
+#     root's and read by the group (0440) and usb0's IPv4 address (never an
+#     IPv6 one); stop ends the supervisor, then the group's tasks, never a
+#     process that a stale PID file names, then removes the table, and fails
+#     keeping the table when the supervisor or the group stays; start ends an
+#     orphaned exporter first; status fails without the table;
+#   - telemetry-supervise runs the exporter in its group as user telemetry at
+#     nice 19, waits 2, 4, 8 ... s between runs, back to 2 after a run of 10
+#     minutes, numbers the runs with -n, makes the group again for each run,
+#     never runs the exporter without one, kills an exporter that falls
+#     silent, leaves one that beats alone, and ends within 2 s on SIGTERM.
 #
 # usage: test-telemetry.sh [BSP root]
 # Exit 0 = pass, 1 = fail.
@@ -219,44 +221,43 @@ refused_case() { # <file the kernel refuses> <what>
 refused_case cpu.weight "a refused limit"
 refused_case cpuset.cpus "a refusal of its CPUs"
 
-# A10: running is the PID the PID file names, the supervisor, in the group:
-# not any task, and not a task that only took the supervisor's name
-reset_cg
-echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
-run_cg "$T/avb.env" telemetry make
-mkdir -p "$T/proc/801" "$T/proc/802" "$T/proc/803"
-echo telemetry-super > "$T/proc/801/comm"
-echo milan-telemetry > "$T/proc/802/comm"
-echo telemetry-super > "$T/proc/803/comm"
-echo 802 > "$T/cg/telemetry/cgroup.procs"
-run_cg "$T/avb.env" telemetry running 801
-exporter_only=$?
-printf '801\n802\n' > "$T/cg/telemetry/cgroup.procs"
-run_cg "$T/avb.env" telemetry running 801
-both=$?
-run_cg "$T/avb.env" telemetry running 802
-exporter_named=$?
+# A10: running is the PID the PID file names, the supervisor, root's, in the
+# system group: not any task, and not one that only took the supervisor's name
+running_case() { # <comm> <cgroup> <uid> <exit> <what>: PID 801 as the kernel would show it
+	reset_cg
+	mkdir -p "$T/proc/801"
+	echo "$1" > "$T/proc/801/comm"
+	echo "0::$2" > "$T/proc/801/cgroup"
+	printf 'Uid:\t%s\t%s\t%s\t%s\n' "$3" "$3" "$3" "$3" > "$T/proc/801/status"
+	run_cg "$T/avb.env" telemetry running 801
+	rc=$?
+	if [ "$rc" -eq "$4" ]; then
+		ok "A10: running, $5: exit $rc"
+	else
+		bad "A10: running, $5: exit $rc, not $4: $(say)"
+	fi
+}
+running_case telemetry-super /system 0 0 "root's supervisor in system"
+running_case milan-telemetry /telemetry 990 1 "the exporter's PID"
+running_case telemetry-super /telemetry 990 1 "a task of the exporter's user under the supervisor's name"
+running_case telemetry-super /system 990 1 "a task of the exporter's user in system under the supervisor's name"
+running_case telemetry-super /sessions 0 1 "a supervisor started by hand in a login"
+running_case sshd /system 0 1 "another daemon that took the PID"
 run_cg "$T/avb.env" telemetry running
-no_pid=$?
-# the supervisor gone, the exporter renamed after it
-printf '802\n803\n' > "$T/cg/telemetry/cgroup.procs"
-run_cg "$T/avb.env" telemetry running 801
-renamed=$?
-if [ "$exporter_only" -eq 1 ] && [ "$both" -eq 0 ] && [ "$exporter_named" -eq 1 ] && [ "$no_pid" -eq 1 ] &&
-   [ "$renamed" -eq 1 ]; then
-	ok "A10: running is true for the named supervisor in the group, not the exporter, no PID or a renamed task"
+rc=$?
+if [ "$rc" -eq 1 ]; then
+	ok "A10: running with no PID: false"
 else
-	bad "A10: exporter alone $exporter_only, both $both, exporter named $exporter_named, no PID $no_pid," \
-		"renamed task $renamed"
+	bad "A10: running with no PID: exit $rc"
 fi
-# with no group (a first start), running is false and says nothing
+# with no such process (a first start), running is false and says nothing
 reset_cg
 run_cg "$T/avb.env" telemetry running 801
 rc=$?
 if [ "$rc" -eq 1 ] && [ ! -s "$T/out" ]; then
-	ok "A10: running with no group: false, nothing on stderr"
+	ok "A10: running with no such process: false, nothing on stderr"
 else
-	bad "A10: running with no group: exit $rc: $(say)"
+	bad "A10: running with no such process: exit $rc: $(say)"
 fi
 
 # A11: exec runs in the group on CPU 0 or not at all, whatever the profile
@@ -287,8 +288,9 @@ exec_case "$T/avb.env" / 0 1 "with a move that did not hold"
 exec_case "$T/avb.env" /telemetry 0-3 1 "on CPUs 0-3"
 
 # --- Part B: S98telemetry with stubbed helpers ---
-# The cgroup stub keeps the group as a list of PIDs (group.procs): remove
-# kills them, running asks whether the supervisor (group-supervisor) lives.
+# The cgroup stub keeps the exporter's group as a list of PIDs (group.procs):
+# remove kills them, and records a supervisor that still lives; running asks
+# whether the supervisor (group-supervisor) lives.
 mkdir -p "$T/bin"
 cat > "$T/bin/avb-diag" <<EOF
 #!/bin/sh
@@ -308,6 +310,7 @@ case "\${1:-} \${2:-}" in
 	;;
 "telemetry remove")
 	[ ! -e "$T/remove-fails" ] || exit 1
+	! alive "\$(cat "$T/group-supervisor" 2>/dev/null)" || echo "supervisor still alive" >> "$T/ops.log"
 	for p in \$(cat "$T/group.procs" 2>/dev/null); do
 		kill "\$p" 2>/dev/null
 	done
@@ -318,7 +321,7 @@ case "\${1:-} \${2:-}" in
 	[ "\${3:-}" = "\$(cat "$T/group-supervisor" 2>/dev/null)" ] && alive "\$3"
 	exit
 	;;
-"telemetry exec")
+"exec-required system")
 	shift 2
 	exec "\$@"
 	;;
@@ -358,7 +361,8 @@ if [ "\${1:-}" = -o ] && [ "\${2:-}" = 0 ]; then
 fi
 exit 0
 EOF
-# start-stop-daemon -b: a sleep stands in for the supervisor, in the group.
+# start-stop-daemon -b: a sleep stands in for the supervisor, and another for
+# its exporter, in the group.
 # With ssd-no-supervisor it returns 0 and starts nothing, as busybox's does
 # when the program it forked cannot run.
 cat > "$T/bin/ssd" <<EOF
@@ -375,9 +379,14 @@ while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do
 done
 [ ! -e "$T/ssd-no-supervisor" ] || exit 0
 sleep 30 </dev/null >/dev/null 2>&1 &
+echo "\$!" >> "$T/group.procs"
+if [ -e "$T/deaf-supervisor" ]; then
+	(trap '' TERM; exec sleep 30) </dev/null >/dev/null 2>&1 &
+else
+	sleep 30 </dev/null >/dev/null 2>&1 &
+fi
 p=\$!
 printf '%s\n' "\$p" > "\$pidfile" || exit 1
-echo "\$p" >> "$T/group.procs"
 echo "\$p" > "$T/group-supervisor"
 exit 0
 EOF
@@ -433,9 +442,9 @@ wait_gone() {
 
 # cleanup_s98: end every stand-in a case started
 cleanup_s98() {
-	for p in $(cat "$T/group.procs" 2>/dev/null) ${UNRELATED:-}; do
+	for p in $(cat "$T/group.procs" "$T/group-supervisor" 2>/dev/null) ${UNRELATED:-}; do
 		kill "$p" 2>/dev/null
-		wait_gone "$p"
+		wait_gone "$p" || kill -KILL "$p" 2>/dev/null
 	done
 	UNRELATED=
 	: > "$T/group.procs"
@@ -443,12 +452,11 @@ cleanup_s98() {
 
 # cleanup_all: leave no stubbed supervisor or exporter behind
 cleanup_all() {
+	# PIDs of the bystander's namespace: here they name other tasks
+	[ ! -e "$T/in-namespace" ] || rm -f "$T/sup.group"
 	cleanup_s98
-	for f in "$T/supervisor.pid" "$T/exporter.pid"; do
-		if [ -r "$f" ]; then
-			p=$(cat "$f")
-			kill "$p" 2>/dev/null
-		fi
+	for p in $(cat "$T/supervisor.pid" "$T/sup.group" 2>/dev/null); do
+		kill -KILL "$p" 2>/dev/null
 	done
 }
 trap 'cleanup_all; exit 1' INT TERM
@@ -458,7 +466,7 @@ reset_s98() {
 	cleanup_s98
 	rm -rf "$T/run" "$T/token"
 	rm -f "$T/diag-on" "$T/cgroup-fails" "$T/nft-fails" "$T/nft-no-table" "$T/remove-fails" \
-		"$T/ssd-no-supervisor" "$T/group-supervisor" "$T/supervise.pid" "$T/nft-table" \
+		"$T/ssd-no-supervisor" "$T/deaf-supervisor" "$T/group-supervisor" "$T/supervise.pid" "$T/nft-table" \
 		"$T/nft-delete-fails" "$T/nft-list-fails"
 	: > "$T/s98.env"
 	: > "$T/ops.log"
@@ -491,7 +499,7 @@ after() {
 }
 
 # the ssd line of a start, the exporter's options after --
-ssd_want="ssd -S -b -m -p $T/supervise.pid -c telemetry -N 19 -x $T/bin/telemetry-supervise --"
+ssd_want="ssd -S -b -m -p $T/supervise.pid -N 19 -x $T/bin/telemetry-supervise --"
 nftline="nft -D TELEMETRY_PORT=9101 -f $RULES"
 
 reset_s98
@@ -531,10 +539,10 @@ reset_s98
 : > "$T/nft-fails"
 run_s98 start
 rc=$?
-printf '%s\n' 'cgroup telemetry remove' 'nft delete table inet telemetry' 'nft list tables' > "$T/want-b4"
+printf '%s\n' 'cgroup telemetry running ' 'cgroup telemetry remove' 'nft delete table inet telemetry' 'nft list tables' > "$T/want-b4"
 after "$T/ops.log" "$nftline" > "$T/got-b4"
 if [ "$rc" -eq 1 ] && cmp -s "$T/want-b4" "$T/got-b4" &&
-   ! grep -q '^ssd ' "$T/ops.log" && ! grep -q '^cgroup telemetry exec ' "$T/ops.log" &&
+   ! grep -q '^ssd ' "$T/ops.log" && ! grep -q '^cgroup exec-required ' "$T/ops.log" &&
    ! grep -q '^chrt ' "$T/ops.log"; then
 	ok "B4: nft failure removes the group, then the table, and starts no supervisor"
 else
@@ -560,8 +568,8 @@ p=$(cat "$T/supervise.pid" 2>/dev/null)
 want="$ssd_want -p 9101"
 order=0
 if before "$T/ops.log" 'cgroup telemetry make' "$nftline" &&
-   before "$T/ops.log" "$nftline" 'cgroup telemetry exec' &&
-   before "$T/ops.log" 'cgroup telemetry exec' "=$want"; then
+   before "$T/ops.log" "$nftline" 'cgroup exec-required system' &&
+   before "$T/ops.log" 'cgroup exec-required system' "=$want"; then
 	order=1
 fi
 if [ "$rc" -eq 0 ] && [ "$order" -eq 1 ] && grep -qxF "$want" "$T/ops.log" &&
@@ -572,15 +580,17 @@ else
 fi
 
 # B7 continues B6's supervisor; only the operation log is reset.
+exporter=$(cat "$T/group.procs")
 : > "$T/ops.log"
 run_s98 status
 status_rc=$?
 run_s98 stop
 stop_rc=$?
 if [ "$status_rc" -eq 0 ] && [ "$stop_rc" -eq 0 ] && [ -n "$p" ] && wait_gone "$p" &&
-   [ ! -e "$T/supervise.pid" ] &&
+   [ -n "$exporter" ] && wait_gone "$exporter" && [ ! -e "$T/supervise.pid" ] &&
+   ! grep -q 'supervisor still alive' "$T/ops.log" &&
    before "$T/ops.log" 'cgroup telemetry remove' 'nft delete table inet telemetry'; then
-	ok "B7: status runs; stop ends the group's tasks, then removes the table"
+	ok "B7: status runs; stop ends the supervisor, then the group's tasks, then removes the table"
 else
 	bad "B7: status $status_rc, stop $stop_rc, pid '$p', ops $(tr '\n' ';' < "$T/ops.log")"
 fi
@@ -838,192 +848,554 @@ else
 fi
 cleanup_s98
 
+# B20: a supervisor that does not end: stop fails, and leaves its exporter's
+# group and the table as they are
+reset_s98
+: > "$T/diag-on"
+: > "$T/deaf-supervisor"
+run_s98 start
+: > "$T/ops.log"
+run_s98 stop
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'the supervisor does not stop' "$T/out" &&
+   ! grep -q '^cgroup telemetry remove' "$T/ops.log" && ! grep -q '^nft delete' "$T/ops.log"; then
+	ok "B20: a supervisor that does not end fails stop, the group and its table kept"
+else
+	bad "B20: exit $rc, ops $(tr '\n' ';' < "$T/ops.log"): $(say)"
+fi
+cleanup_s98
+
 # --- Part C: telemetry-supervise ---
-cat > "$T/fake-exporter" <<EOF
+# The loop reads its exporter's beats with read -t and -n, which a POSIX sh
+# such as dash lacks. The board's sh is bash.
+SUP_SH=${BUSYBOX:+$BUSYBOX ash}
+SUP_SH=${SUP_SH:-bash}
+
+# The group is a file of PIDs: exec adds the exporter, remove kills what is
+# in it and takes the file away, make needs it gone.
+cat > "$T/bin/sup-cgroup" <<EOF
 #!/bin/sh
-echo "run \$*" >> "$T/sup.log"
-n=\$(cat "$T/runs")
-n=\$((n + 1))
-echo "\$n" > "$T/runs"
-if [ "\$n" -eq 4 ]; then
-	echo "800.00 0.00" > "$T/uptime"
-	exit 1
-fi
-if [ "\$n" -eq 9 ]; then
-	echo "\$\$" > "$T/exporter.pid"
-	: > "$T/stop-now"
-	exec sleep 30
-fi
-exit 1
+case "\$1 \$2" in
+"telemetry make")
+	echo make >> "$T/sup.log"
+	if [ -e "$T/make-fails-once" ]; then
+		rm -f "$T/make-fails-once"
+		exit 1
+	fi
+	[ ! -e "$T/sup.group" ] || exit 1
+	: > "$T/sup.group"
+	;;
+"telemetry remove")
+	echo remove >> "$T/sup.log"
+	[ ! -e "$T/remove-is-slow" ] || sleep 2
+	left=\$(cat "$T/remove-fails-n" 2>/dev/null)
+	if [ "\${left:-0}" -gt 0 ]; then
+		echo \$((left - 1)) > "$T/remove-fails-n"
+		exit 1
+	fi
+	for p in \$(cat "$T/sup.group" 2>/dev/null); do
+		kill -KILL "\$p" 2>/dev/null
+	done
+	rm -f "$T/sup.group"
+	;;
+"telemetry exec")
+	if [ -e "$T/enters-late" ]; then
+		rm -f "$T/enters-late"
+		echo "\$\$" > "$T/late.pid"
+		sleep 6
+	fi
+	[ -e "$T/sup.group" ] || { echo "exec with no group" >> "$T/sup.log"; exit 1; }
+	echo "\$\$" >> "$T/sup.group"
+	shift 2
+	exec "\$@"
+	;;
+esac
+exit 0
+EOF
+# start-stop-daemon in the foreground: the program in its place
+cat > "$T/bin/sup-ssd" <<EOF
+#!/bin/sh
+echo "ssd \$1 \$2 \$3 \$4 \$5" >> "$T/sup.log"
+while [ "\$1" != -x ]; do shift; done
+bin=\$2
+shift 3
+exec "\$bin" "\$@"
 EOF
 cat > "$T/bin/fakesleep" <<EOF
 #!/bin/sh
 echo "sleep \$1" >> "$T/sup.log"
-exit 0
+EOF
+# a real sleep, its PID in a file
+cat > "$T/bin/noted-sleep" <<EOF
+#!/bin/sh
+echo "\$\$" > "$T/nap.pid"
+exec sleep "\$1"
 EOF
 cat > "$T/bin/fakelogger" <<EOF
 #!/bin/sh
-exit 0
+echo "log \$*" >> "$T/sup.log"
 EOF
-chmod +x "$T/fake-exporter" "$T/bin/fakesleep" "$T/bin/fakelogger"
+# The exporter: how run N goes is the script $T/run-N, or run-last
+cat > "$T/fake-exporter" <<EOF
+#!/bin/sh
+echo "run \$*" >> "$T/sup.log"
+n=\$((\$(cat "$T/runs") + 1))
+echo "\$n" > "$T/runs"
+echo "\$\$" > "$T/exporter-\$n.pid"
+[ -e "$T/run-\$n" ] || n=last
+. "$T/run-\$n"
+EOF
+chmod +x "$T/bin/sup-cgroup" "$T/bin/sup-ssd" "$T/bin/fakesleep" "$T/bin/noted-sleep" "$T/bin/fakelogger" \
+	"$T/fake-exporter"
 
-: > "$T/sup.log"
-echo 0 > "$T/runs"
-echo "100.00 0.00" > "$T/uptime"
-rm -f "$T/stop-now" "$T/exporter.pid" "$T/supervisor.pid"
-(
-	export TELEMETRY_BIN="$T/fake-exporter" TELEMETRY_UPTIME="$T/uptime" \
-		TELEMETRY_SLEEP="$T/bin/fakesleep" TELEMETRY_LOGGER="$T/bin/fakelogger"
-	exec sh "$SUP" -p 9101
-) > "$T/sup.out" 2>&1 &
-sup=$!
-echo "$sup" > "$T/supervisor.pid"
-n=0
-while [ ! -e "$T/stop-now" ] && [ "$n" -lt 100 ]; do
-	sleep 0.1
-	n=$((n + 1))
-done
-ready=0
-n=0
-while [ "$n" -lt 20 ]; do
-	exp=
-	[ ! -r "$T/exporter.pid" ] || exp=$(cat "$T/exporter.pid")
-	if [ -e "$T/stop-now" ] && [ -n "$exp" ] &&
-	   pid_is_sleep "$exp" && pid_alive "$sup"; then
-		ready=1
-		break
-	fi
-	sleep 0.1
-	n=$((n + 1))
-done
-kill -TERM "$sup" 2>/dev/null
-n=0
-while [ "$n" -lt 20 ]; do
-	if ! pid_alive "$sup"; then
-		if [ -z "$exp" ] || ! pid_alive "$exp"; then
-			break
-		fi
-	fi
-	sleep 0.1
-	n=$((n + 1))
-done
-if ! pid_alive "$sup"; then
-	wait "$sup" 2>/dev/null
-fi
-c1_state=0
-if [ "$ready" -eq 1 ] && [ -e "$T/stop-now" ] && [ -n "$exp" ] &&
-   ! kill -0 "$sup" 2>/dev/null && ! kill -0 "$exp" 2>/dev/null; then
-	c1_state=1
-fi
-if [ "$c1_state" -eq 1 ]; then
-	ok "C1: SIGTERM stops the supervisor and its sleeping exporter within 2 s"
-else
+# start_sup <silence s> <uptime file> <sleep>: a supervisor, in $sup, its
+# first group made as S98telemetry does; its last look takes 1 s, or LOOK_S
+start_sup() {
+	: > "$T/sup.log"
+	: > "$T/sup.group"
+	echo 0 > "$T/runs"
+	rm -f "$T"/exporter-*.pid
+	# shellcheck disable=SC2086 # two words with BUSYBOX
+	TELEMETRY_BIN="$T/fake-exporter" AVB_CGROUP_HELPER="$T/bin/sup-cgroup" TELEMETRY_CHRT="$T/bin/chrt" \
+		TELEMETRY_SSD="$T/bin/sup-ssd" TELEMETRY_BEATS="$T/beats" TELEMETRY_SILENCE_S="$1" \
+		TELEMETRY_LAST_LOOK_S="${LOOK_S:-1}" \
+		TELEMETRY_UPTIME="$2" TELEMETRY_SLEEP="$3" TELEMETRY_LOGGER="$T/bin/fakelogger" \
+		$SUP_SH "$SUP" -p 9101 > "$T/sup.out" 2>&1 &
+	sup=$!
+	echo "$sup" > "$T/supervisor.pid"
+}
+
+# end_sup: SIGTERM, up to 2 s for the supervisor to end, and whether it did;
+# then its exporter
+end_sup() {
+	kill -TERM "$sup" 2>/dev/null
+	wait_gone "$sup"
+	ended=$?
 	kill -KILL "$sup" 2>/dev/null
-	[ -z "$exp" ] || kill -KILL "$exp" 2>/dev/null
 	wait "$sup" 2>/dev/null
-	bad "C1: supervisor '$sup', exporter '$exp', stop-now $([ -e "$T/stop-now" ] && echo yes || echo no)"
-fi
-rm -f "$T/supervisor.pid" "$T/exporter.pid"
-sup=
-exp=
+	for p in $(cat "$T/sup.group" 2>/dev/null); do
+		kill -KILL "$p" 2>/dev/null
+	done
+	rm -f "$T"/run-* "$T/supervisor.pid" "$T/sup.group"
+	return "$ended"
+}
 
-cat > "$T/want-sleeps" <<'EOF'
-sleep 2
-sleep 4
-sleep 8
-sleep 2
-sleep 4
-sleep 8
-sleep 16
-sleep 32
-EOF
-grep '^sleep ' "$T/sup.log" > "$T/got-sleeps"
-if cmp -s "$T/want-sleeps" "$T/got-sleeps"; then
-	ok "C2: restart waits are 2,4,8 then reset to 2 after a healthy run"
-else
-	bad "C2: sleeps $(tr '\n' ';' < "$T/got-sleeps")"
-fi
-
-: > "$T/want-runs"
-i=0
-while [ "$i" -le 8 ]; do
-	echo "run -p 9101 -n $i" >> "$T/want-runs"
-	i=$((i + 1))
-done
-grep '^run ' "$T/sup.log" > "$T/got-runs"
-if cmp -s "$T/want-runs" "$T/got-runs"; then
-	ok "C3: nine exporter runs are numbered -n 0 through -n 8"
-else
-	bad "C3: runs $(tr '\n' ';' < "$T/got-runs")"
-fi
-
-# C4 and C5 stand in for a cgroup OOM. The kernel's OOM kill is a SIGKILL
-# of the task with the highest score, so a kill -9 of the exporter is that
-# event; the score check shows the kernel would pick the exporter.
-cat > "$T/oom-exporter" <<EOF
-#!/bin/sh
-echo "run \$*" >> "$T/oom.log"
-n=\$(cat "$T/oom-runs")
-n=\$((n + 1))
-echo "\$n" > "$T/oom-runs"
-echo "\$\$" > "$T/oom-exporter-\$n.pid"
-exec sleep 30
-EOF
-cat > "$T/bin/oomlogger" <<EOF
-#!/bin/sh
-echo "log \$*" >> "$T/oom.log"
-EOF
-chmod +x "$T/oom-exporter" "$T/bin/oomlogger"
-
-# wait_file <path>: up to 5 s for a file to appear; prints its content
+# wait_file <path>: up to 10 s for a file to hold something; prints it
 wait_file() {
 	n=0
-	while [ ! -s "$1" ] && [ "$n" -lt 50 ]; do
+	while [ ! -s "$1" ] && [ "$n" -lt 100 ]; do
 		sleep 0.1
 		n=$((n + 1))
 	done
 	[ ! -s "$1" ] || cat "$1"
 }
 
-: > "$T/oom.log"
-echo 0 > "$T/oom-runs"
+sup_log() { tr '\n' ';' < "$T/sup.log"; }
+
+# C1-C4: eight runs that end at once, the fourth after 700 s, then one that stays
 echo "100.00 0.00" > "$T/uptime"
-rm -f "$T"/oom-exporter-*.pid
-(
-	export TELEMETRY_BIN="$T/oom-exporter" TELEMETRY_UPTIME="$T/uptime" \
-		TELEMETRY_SLEEP="$T/bin/fakesleep" TELEMETRY_LOGGER="$T/bin/oomlogger"
-	exec sh "$SUP" -p 9101
-) > "$T/sup.out" 2>&1 &
-sup=$!
-echo "$sup" > "$T/supervisor.pid"
-first=$(wait_file "$T/oom-exporter-1.pid")
-[ -z "$first" ] || echo "$first" > "$T/exporter.pid"
-first_score=
-[ -z "$first" ] || first_score=$(cat "/proc/$first/oom_score_adj" 2>/dev/null)
+echo 'exit 1' > "$T/run-last"
+printf 'echo "800.00 0.00" > "%s"\nexit 1\n' "$T/uptime" > "$T/run-4"
+echo 'exec sleep 30' > "$T/run-9"
+start_sup 30 "$T/uptime" "$T/bin/fakesleep"
+ninth=$(wait_file "$T/exporter-9.pid")
+cp "$T/sup.log" "$T/sup-c1.log"
+end_sup
+rc=$?
+if [ -n "$ninth" ] && [ "$rc" -eq 0 ]; then
+	ok "C1: SIGTERM ends the supervisor within 2 s while its exporter runs"
+else
+	bad "C1: ninth exporter '$ninth', the supervisor's end: $rc: $(sup_log)"
+fi
+printf 'sleep %s\n' 2 4 8 2 4 8 16 32 > "$T/want-sleeps"
+grep '^sleep ' "$T/sup-c1.log" > "$T/got-sleeps"
+if cmp -s "$T/want-sleeps" "$T/got-sleeps"; then
+	ok "C2: restart waits are 2,4,8 then reset to 2 after a healthy run"
+else
+	bad "C2: sleeps $(tr '\n' ';' < "$T/got-sleeps")"
+fi
+for i in 0 1 2 3 4 5 6 7 8; do echo "run -b -p 9101 -n $i"; done > "$T/want-runs"
+grep '^run ' "$T/sup-c1.log" > "$T/got-runs"
+if cmp -s "$T/want-runs" "$T/got-runs"; then
+	ok "C3: nine exporter runs, asked for beats, are numbered -n 0 through -n 8"
+else
+	bad "C3: runs $(tr '\n' ';' < "$T/got-runs")"
+fi
+printf '%s\n' "ssd -S -c telemetry -N 19" "run -b -p 9101 -n 0" remove \
+	"log -t milan-telemetry exporter exited (1) after 0 s, its group removed; again in 2 s" "sleep 2" remove make \
+	"ssd -S -c telemetry -N 19" "run -b -p 9101 -n 1" > "$T/want-c4"
+head -n 9 "$T/sup-c1.log" > "$T/got-c4"
+if cmp -s "$T/want-c4" "$T/got-c4"; then
+	ok "C4: the exporter runs as user telemetry at nice 19, and each new run gets a new group"
+else
+	bad "C4: $(tr '\n' ';' < "$T/got-c4")"
+fi
+
+# C5: the kernel's OOM kill is a SIGKILL of a task of the group. The
+# supervisor is not one of them, and starts the exporter again.
+echo 'exec sleep 30' > "$T/run-last"
+start_sup 30 "$T/uptime" "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+score=$(cat "/proc/$first/oom_score_adj" 2>/dev/null)
+in_group=$(cat "$T/sup.group")
 sup_score=$(cat "/proc/$sup/oom_score_adj" 2>/dev/null)
 [ -z "$first" ] || kill -KILL "$first" 2>/dev/null
-second=$(wait_file "$T/oom-exporter-2.pid")
-[ -z "$second" ] || echo "$second" > "$T/exporter.pid"
-if [ -n "$first" ] && [ -n "$second" ] && [ "$second" != "$first" ] &&
-   pid_alive "$sup" && pid_is_sleep "$second" &&
-   grep -qx 'run -p 9101 -n 1' "$T/oom.log" &&
-   grep -q '^log -t milan-telemetry exporter exited (137)' "$T/oom.log"; then
-	ok "C4: after a kill -9 of the exporter the supervisor lives and starts run -n 1"
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && [ "$in_group" = "$first" ] && pid_alive "$sup" &&
+   grep -q 'exporter exited (137) after 0 s' "$T/sup.log"; then
+	ok "C5: the exporter is its group's one task; killed there, it starts again as run -n 1"
 else
-	bad "C4: supervisor '$sup' alive $(pid_alive "$sup" && echo yes || echo no), exporters '$first' then '$second', log $(tr '\n' ';' < "$T/oom.log")"
+	bad "C5: exporters '$first' then '$second', group '$in_group', supervisor '$sup': $(sup_log)"
 fi
-if [ "$first_score" = 1000 ] && [ -n "$sup_score" ] && [ "$sup_score" != 1000 ]; then
+if [ "$score" = 1000 ] && [ -n "$sup_score" ] && [ "$sup_score" != 1000 ]; then
 	ok "C5: the exporter's oom_score_adj is 1000, the supervisor keeps $sup_score"
 else
-	bad "C5: exporter oom_score_adj '$first_score', supervisor '$sup_score'"
+	bad "C5: exporter oom_score_adj '$score', supervisor '$sup_score'"
 fi
-kill -TERM "$sup" 2>/dev/null
-n=0
-while { pid_alive "$sup" || pid_alive "$second"; } && [ "$n" -lt 20 ]; do
-	sleep 0.1
-	n=$((n + 1))
+end_sup || bad "C5: SIGTERM did not end the supervisor"
+
+# C6: beats, then silence with the pipe still open, as in a stall: killed
+# with its group, and a new run in a new group
+printf 'echo; echo; echo\nexec sleep 30\n' > "$T/run-1"
+echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+start_sup 4 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && ! pid_alive "$first" &&
+   grep -q 'exporter silent for [5-7] s, killed after [5-9] s, its group removed; again in 2 s' "$T/sup.log" &&
+   before "$T/sup.log" '=make' '=run -b -p 9101 -n 1'; then
+	ok "C6: an exporter that falls silent is killed with its group, and runs again in a new one"
+else
+	bad "C6: exporters '$first' ($(pid_alive "$first" && echo alive || echo gone)) then '$second': $(sup_log)"
+fi
+# C7 goes on with C6's second run, which beats: well past the limit, untouched
+sleep 8
+if [ -n "$second" ] && pid_alive "$second" && [ "$(cat "$T/runs")" = 2 ]; then
+	ok "C7: an exporter that beats is left alone past the silence limit"
+else
+	bad "C7: exporter '$second' gone, $(cat "$T/runs") runs: $(sup_log)"
+fi
+mode=$(ls -l "$T/beats" 2>/dev/null | cut -c1-10)
+if [ "$mode" = prw------- ]; then
+	ok "C7: the beats' pipe is the supervisor's user's alone"
+else
+	bad "C7: the beats' pipe is '$mode', not 'prw-------'"
+fi
+end_sup || bad "C7: SIGTERM did not end the supervisor"
+
+# C8: whatever the exporter writes in a flood, line ends, zero bytes or text
+# without an end, the run ends within seconds, like a silent one
+for flood in 'yes ""' 'cat /dev/zero' 'yes x | tr -d "\n"'; do
+	printf 'exec 2> /dev/null\n%s\n' "$flood" > "$T/run-1"
+	echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+	start_sup 30 /proc/uptime "$T/bin/fakesleep"
+	second=$(wait_file "$T/exporter-2.pid")
+	# on stderr nothing but bash's own word on the job it killed
+	if [ -n "$second" ] && ! grep -qv ' Killed  ' "$T/sup.out" &&
+	   grep -q 'exporter wrote over 50 beats in a second, killed after [0-3] s, its group removed; again in 2 s' "$T/sup.log"; then
+		ok "C8: a flood by '$flood' ends the run"
+	else
+		bad "C8: a flood by '$flood': second exporter '$second', stderr '$(head -c 200 "$T/sup.out")': $(sup_log)"
+	fi
+	end_sup || bad "C8: SIGTERM did not end the supervisor"
 done
-wait "$sup" 2>/dev/null
+# but the beats that wait after a time in which this loop did not run are none,
+# and each second is counted for itself: over 50 in all are none either
+printf 'i=0; while [ $i -lt 40 ]; do echo; i=$((i + 1)); done\nwhile :; do echo; sleep 0.2; done\n' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if pid_alive "$first" && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C8: 40 beats at once, and 5 a second after them, are no flood"
+else
+	bad "C8: 40 beats at once: exporter '$first' gone, $(cat "$T/runs") runs: $(sup_log)"
+fi
+end_sup || bad "C8: SIGTERM did not end the supervisor"
+# nor may an exporter leave the loop's sight by closing its pipe
+printf 'exec > /dev/null\nexec sleep 30\n' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && ! pid_alive "$first" && grep -q 'exporter exited (137) after [0-3] s' "$T/sup.log"; then
+	ok "C8: an exporter that closes its pipe is ended and runs again"
+else
+	bad "C8: an exporter that closed its pipe: '$first' then '$second': $(sup_log)"
+fi
+end_sup || bad "C8: SIGTERM did not end the supervisor"
+
+# C9: no group, no exporter: a make that fails is tried again after 5 s
+echo 'exit 1' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
+: > "$T/make-fails-once"
+start_sup 30 "$T/uptime" "$T/bin/fakesleep"
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && ! grep -q 'exec with no group' "$T/sup.log" &&
+   before "$T/sup.log" 'no new telemetry group; again in 5 s' '=sleep 5' &&
+   before "$T/sup.log" '=sleep 5' '=run -b -p 9101 -n 1'; then
+	ok "C9: with no new group the exporter waits: tried again after 5 s"
+else
+	bad "C9: second exporter '$second': $(sup_log)"
+fi
+end_sup || bad "C9: SIGTERM did not end the supervisor"
+
+# C10: SIGTERM in a wait between two runs ends the loop and its sleep at once
+echo 'exit 1' > "$T/run-last"
+rm -f "$T/nap.pid"
+start_sup 30 "$T/uptime" "$T/bin/noted-sleep"
+nap=$(wait_file "$T/nap.pid")
+if end_sup && [ "$(cat "$T/runs")" = 1 ] && [ -n "$nap" ] && ! pid_alive "$nap"; then
+	ok "C10: SIGTERM between two runs ends the supervisor within 2 s, and its sleep"
+else
+	bad "C10: the supervisor did not end, ran on, or left '$nap': $(sup_log)"
+fi
+
+# C10: no signal goes to a child that is gone: its PID may be another task's by
+# now. In a PID namespace of its own the next PID can be set, so a bystander
+# takes the number of a child that ended, and must live through the
+# supervisor's next kill. That child is an exporter that forked and ended while
+# its fork beats on, as the exporter's user can arrange, or a sleep that is over.
+cat > "$T/bin/beats-on" <<EOF
+#!/bin/sh
+echo "\$\$" >> "$T/sup.group"
+while [ ! -e "$T/silence" ] && [ ! -e "$T/flood" ]; do
+	echo
+	sleep 0.2
+done
+[ ! -e "$T/flood" ] || exec yes ""
+exec sleep 60
+EOF
+# <stop|silence|flood|nap> <supervisor...>. Exit 0: the bystander lives, 1: it
+# was killed, 2: it never had that PID, or the supervisor did not go on
+cat > "$T/bin/beside-bystander" <<EOF
+#!/bin/sh
+T=$T
+EOF
+cat >> "$T/bin/beside-bystander" <<'EOF'
+how=$1
+shift
+"$@" &
+sup=$!
+tries=0
+again() { # a pause, 100 at most
+	tries=$((tries + 1))
+	[ "$tries" -le 100 ] || exit 2
+	sleep 0.1
+}
+ended=$T/exporter-1.pid
+[ "$how" != nap ] || ended=$T/nap.pid
+until [ -s "$ended" ] && [ ! -e "/proc/$(cat "$ended")" ]; do again; done
+pid=$(cat "$ended")
+# a real group does not list a task that ended
+[ "$how" = nap ] || sed -i "/^$pid\$/d" "$T/sup.group"
+bystander=
+until [ "$bystander" = "$pid" ]; do
+	[ -z "$bystander" ] || { kill "$bystander"; again; }
+	echo $((pid - 1)) > /proc/sys/kernel/ns_last_pid
+	sleep 60 &
+	bystander=$!
+done
+case $how in
+stop | nap)
+	kill -TERM "$sup"
+	(sleep 10; kill -KILL "$sup") &
+	wait "$sup"
+	;;
+*)
+	: > "$T/$how"
+	until grep -q 'killed after' "$T/sup.log"; do again; done
+	;;
+esac
+kill -TERM "$bystander"
+wait "$bystander"
+[ $? -eq 143 ]
+EOF
+chmod +x "$T/bin/beats-on" "$T/bin/beside-bystander"
+namespace=
+for options in -Urpf -pf; do # as a user, then as root
+	[ -z "$namespace" ] || break
+	unshare "$options" --kill-child --mount-proc sh -c 'echo 100 > /proc/sys/kernel/ns_last_pid' 2>/dev/null &&
+		namespace="unshare $options --kill-child --mount-proc"
+done
+if [ -z "$namespace" ]; then
+	echo "  --    C10: SKIPPED, NOT TESTED: no signal to a child that is gone (this host allows no PID namespace)"
+else
+	plain_sh=$SUP_SH
+	for how in stop silence flood nap; do
+		rm -f "$T/silence" "$T/flood" "$T/nap.pid" "$T/remove-is-slow"
+		echo 'exec sleep 30' > "$T/run-last"
+		if [ "$how" = nap ]; then
+			echo 'exit 1' > "$T/run-1"
+			: > "$T/remove-is-slow" # the time after the sleep, for the bystander and SIGTERM
+		else
+			printf '"%s" &\nexit 0\n' "$T/bin/beats-on" > "$T/run-1"
+		fi
+		: > "$T/in-namespace"
+		SUP_SH="$namespace $T/bin/beside-bystander $how $plain_sh"
+		start_sup 2 /proc/uptime "$T/bin/noted-sleep"
+		wait "$sup"
+		rc=$?
+		rm -f "$T/sup.group" "$T/in-namespace" "$T/supervisor.pid" "$T"/exporter-*.pid "$T"/run-*
+		case $rc in
+		0) ok "C10: a bystander with the PID of a child that is gone lives through the supervisor's kill ($how)" ;;
+		1) bad "C10: the supervisor killed a bystander with the PID of a child that was gone ($how): $(sup_log)" ;;
+		*) bad "C10: the bystander's case ($how) was not reached, exit $rc: $(head -c 200 "$T/sup.out"): $(sup_log)" ;;
+		esac
+	done
+	SUP_SH=$plain_sh
+	rm -f "$T/silence" "$T/flood" "$T/nap.pid" "$T/remove-is-slow"
+fi
+
+# C11: a beat that comes just after the limit, as from a machine that stood
+# still: seen in the last look, the exporter stays. Silent for good, it is
+# killed after the limit and one last look, 2 and 4 s
+printf 'echo; sleep 3; for i in 1 2 3 4 5 6; do echo; sleep 0.5; done; exec sleep 30\n' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
+LOOK_S=4 start_sup 2 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if pid_alive "$first" && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C11: an exporter that beats again in the last look is left alone"
+else
+	bad "C11: exporter '$first' gone, $(cat "$T/runs") runs: $(sup_log)"
+fi
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && grep -q 'exporter silent for [6-8] s, killed' "$T/sup.log"; then
+	ok "C11: with no beat in the last look it is killed at that look's end"
+else
+	bad "C11: second exporter '$second': $(sup_log)"
+fi
+end_sup || bad "C11: SIGTERM did not end the supervisor"
+
+# C12: a group that will not go: the log says so, and it is tried again after
+# 2, 5 and 10 s
+echo 'exit 1' > "$T/run-1"
+echo 'exec sleep 30' > "$T/run-last"
+echo 3 > "$T/remove-fails-n"
+start_sup 30 "$T/uptime" "$T/bin/fakesleep"
+second=$(wait_file "$T/exporter-2.pid")
+if [ -n "$second" ] && grep -q 'its group not removed yet; again in 2 s' "$T/sup.log" &&
+   [ "$(grep '^sleep ' "$T/sup.log" | tr '\n' ' ')" = "sleep 2 sleep 5 sleep 10 " ]; then
+	ok "C12: a group slow to go is said to stay, and tried again after 2, 5 and 10 s"
+else
+	bad "C12: second exporter '$second': $(sup_log)"
+fi
+end_sup || bad "C12: SIGTERM did not end the supervisor"
+
+# C13: a child that has not entered its group when the run is given up: killed
+# by its PID, it does not enter the next run's
+echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+: > "$T/enters-late"
+start_sup 1 /proc/uptime "$T/bin/fakesleep"
+late=$(wait_file "$T/late.pid")
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if [ -n "$late" ] && ! pid_alive "$late" && [ "$(cat "$T/sup.group")" = "$first" ] && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C13: a child too slow to enter its group does not enter the next one"
+else
+	bad "C13: late child '$late', group '$(tr '\n' ' ' < "$T/sup.group")': $(sup_log)"
+fi
+end_sup || bad "C13: SIGTERM did not end the supervisor"
+
+# C14: SIGTERM before that child is in the group: it goes with the supervisor,
+# since no removal of the group would reach it
+: > "$T/enters-late"
+rm -f "$T/late.pid"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+late=$(wait_file "$T/late.pid")
+if end_sup && [ -n "$late" ] && wait_gone "$late"; then
+	ok "C14: SIGTERM ends a child that has not entered its group"
+else
+	bad "C14: child '$late' left behind: $(sup_log)"
+fi
+# the service started again at once: that child is not in the new group
+echo 'while :; do echo; sleep 0.2; done' > "$T/run-last"
+start_sup 30 /proc/uptime "$T/bin/fakesleep"
+first=$(wait_file "$T/exporter-1.pid")
+sleep 5
+if [ -n "$first" ] && [ "$(cat "$T/sup.group")" = "$first" ] && [ "$(cat "$T/runs")" = 1 ]; then
+	ok "C14: a restart at that moment leaves one exporter, the new supervisor's"
+else
+	bad "C14: after the restart the group holds '$(tr '\n' ' ' < "$T/sup.group")', not '$first': $(sup_log)"
+fi
+end_sup || bad "C14: SIGTERM did not end the supervisor"
+
+# C14: SIGTERM while the supervisor waits in its open of the pipe, its child not
+# there yet, as on a busy CPU 0. The child must not stay behind, asleep in its
+# own open for good. A loop keeps their CPU busy, so a new child waits for its
+# first turn, and SIGSTOP reaches it before that. Tried until the state was
+# reached: the child stopped with its old output, and the supervisor asleep
+# with no pipe yet, which it is only in that open.
+held_child() { # sets child when the state is reached
+	child=
+	i=0
+	until [ -p "$T/beats" ] || [ "$i" -ge 500000 ]; do i=$((i + 1)); done
+	read -r own < "/proc/$sup/comm"
+	i=0
+	name=
+	# the mkfifo before it may still be there: the child has the shell's name
+	while [ "$name" != "$own" ] && [ "$i" -lt 100000 ]; do
+		child=
+		read -r child _ < "/proc/$sup/task/$sup/children"
+		name=
+		[ -z "$child" ] || read -r name < "/proc/$child/comm"
+		i=$((i + 1))
+	done 2>/dev/null
+	[ -n "$child" ] && kill -STOP "$child" 2>/dev/null || return 1
+	sleep 0.3
+	[ "$(readlink "/proc/$child/fd/1" 2>/dev/null)" = "$T/sup.out" ] && [ ! -e "/proc/$sup/fd/3" ] &&
+		[ "$(sed 's/.*) //' "/proc/$sup/stat" 2>/dev/null | cut -d' ' -f1)" = S ]
+}
+if [ ! -e "/proc/$$/task/$$/children" ]; then
+	echo "  --    C14: SKIPPED, NOT TESTED: SIGTERM before the child opened the pipe (this kernel lists no children)"
+else
+	cpu=$(sed -n 's/^Cpus_allowed_list:[^0-9]*\([0-9]*\).*/\1/p' /proc/self/status)
+	taskset -c "$cpu" sh -c 'while :; do :; done' &
+	busy=$!
+	plain_sh=$SUP_SH
+	SUP_SH="taskset -c $cpu nice -n 10 $SUP_SH"
+	tries=0
+	reached=no
+	while [ "$reached" = no ] && [ "$tries" -lt 40 ]; do
+		tries=$((tries + 1))
+		rm -f "$T/beats"
+		start_sup 30 /proc/uptime "$T/bin/fakesleep"
+		if held_child; then
+			reached=yes
+		else
+			[ -z "$child" ] || kill -CONT "$child" 2>/dev/null
+			end_sup
+		fi
+	done
+	if [ "$reached" = yes ]; then
+		kill -TERM "$sup"
+		sleep 0.2
+		kill -CONT "$child" 2>/dev/null
+		if wait_gone "$sup" && wait_gone "$child"; then
+			ok "C14: SIGTERM before the child opened the pipe leaves no process (try $tries)"
+		else
+			bad "C14: the child '$child' stayed after SIGTERM: $(sup_log)"
+			kill -KILL "$child" 2>/dev/null
+		fi
+		end_sup
+	else
+		bad "C14: the supervisor was never seen waiting for its child in $tries tries"
+	fi
+	SUP_SH=$plain_sh
+	kill -KILL "$busy"
+	wait "$busy" 2>/dev/null
+fi
+
+# C15: the shipped times fit the exporter's beats
+beat_s=$(sed -n 's/^#define TM_BEAT_NS \([0-9]*\)000000000LL.*/\1/p' "$BSP/milan-linux/telemetry/tm_server.h")
+silence_s=$(sed -n 's/^SILENCE_S=.*:-\([0-9]*\)}.*/\1/p' "$SUP")
+look_s=$(sed -n 's/^LAST_LOOK_S=.*:-\([0-9]*\)}.*/\1/p' "$SUP")
+if [ "${beat_s:-0}" -gt 0 ] && [ "${silence_s:-0}" -eq $((6 * beat_s)) ] && [ "${look_s:-0}" -gt "$beat_s" ] &&
+   [ "$look_s" -le $((2 * beat_s)) ]; then
+	ok "C15: silence is 6 beat periods ($silence_s s), the last look over one ($look_s s)"
+else
+	bad "C15: beats every '$beat_s' s, silence '$silence_s' s, last look '$look_s' s"
+fi
 
 cleanup_all
 

@@ -32,11 +32,17 @@ trap 'rm -rf "$T"' EXIT INT TERM
 ok()   { echo "  ok    $*"; }
 bad()  { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
 
+# a failed test's own FAIL lines, wherever they are in its output, then its last lines
+report() { # <its output>
+	{ grep '^ *FAIL ' "$1"; echo "..."; tail -5 "$1"; } | sed 's/^/        /'
+}
+
 # run a command, compare its exit code
 expect() { # <want rc> <label> <cmd...>
 	w=$1; l=$2; shift 2
 	"$@" > "$T/out" 2>&1; r=$?
-	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; sed 's/^/        /' "$T/out" | tail -5; fi
+	if [ "$r" -eq "$w" ]; then ok "$l (exit $r)"; else bad "$l: exit $r, want $w"; report "$T/out"; fi
+	grep 'SKIPPED' "$T/out" # what a test that passed did not run
 }
 
 # the board scripts: plain sh, or BusyBox applets first in PATH
@@ -182,7 +188,8 @@ expect 0 "avb-shaper.sh's PHY step (link modes, flow control off), ethtool faked
 expect 0 "test-strict-psil.sh: the B5 arm checked, the flood steered, the capture on the peer's disk, tools faked" sh "$HERE/test-strict-psil-host.sh"
 expect 0 "grade-psil.py: B5 graded per AAF stream and CRF on a four-AAF-plus-CRF fixture" $PY "$HERE/test-grade-psil.py"
 expect 0 "avb-link.sh check: no flow control, no EEE, ethtool and milan-phyreg faked" sh "$HERE/test-link-check.sh"
-expect 0 "avb-gptp.sh start: at boot back once flexptpd has made its status block; a restart waits its second" $SHB "$HERE/test-gptp-start.sh"
+expect 0 "avb-gptp.sh start: at boot back once flexptpd has made its status block; a restart waits its second; each PHY's own latency, the DP83867's commands unchanged" $SHB "$HERE/test-gptp-start.sh"
+expect 0 "avb-phy.sh: the Ethernet PHY by name; a wrong setting and an unknown PHY refused" $SHB "$HERE/test-phy-name.sh"
 expect 0 "milan-bridge.sh start: milan-mediad as soon as milan-ctrld's datapath block is there; failures as before" $SHB "$HERE/test-bridge-start.sh"
 expect 0 "parallel PB2 init and admission barrier" $SHB "$HERE/test-rc-parallel.sh"
 expect 0 "early AVB startup, port failure and fallback" $SHB "$HERE/test-avb-early.sh"
