@@ -216,6 +216,10 @@ int main(int argc, char **argv)
 	printf("media_writer_pid=%u\nmedia_mode=%s\nmedia_mode_why=%s\nmedia_pto_short=%u\n", m.writer_pid,
 	       media_mode_name((enum media_mode)m.mode),
 	       m.mode == MEDIA_MODE_UNSET ? "unset" : media_mode_why_name((enum media_mode_why)m.mode_why), m.pto_short);
+	// what keeps them from running as configured (media.h MEDIA_FAULT_*)
+	printf("media_fault_napi=%u\nmedia_fault_talker_xsk=%u\nmedia_fault_listener_xsk=%u\n",
+	       (m.faults & MEDIA_FAULT_NAPI) != 0u, (m.faults & MEDIA_FAULT_TALKER_XSK) != 0u,
+	       (m.faults & MEDIA_FAULT_LISTENER_XSK) != 0u);
 	printf("gptp_rate_ppb=%lld\ngptp_residual_ns=%lld\ngptp_calibrated=%u\n", (long long)m.gptp_rate_ppb,
 	       (long long)m.gptp_residual_ns, m.gptp_calibrated);
 	printf("n_talkers=%u\nn_listeners=%u\nclock_source=%u\nclock_locked=%u\nclock_rate_ppb=%lld\nclock_restarts=%llu\n",

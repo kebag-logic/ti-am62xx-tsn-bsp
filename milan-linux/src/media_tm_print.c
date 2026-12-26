@@ -59,6 +59,7 @@ static void print_fault(FILE *out, const struct mtm_fault *f, const char *side, 
 {
 	fprintf(out, "%s_fault_%s_%u=age_ns:%" PRId64, side, end, k + 1u, now_ns - f->taken_ns);
 	print_bits(out, "kinds", f->kinds, mtm_fault_names, MTM_FAULT_KINDS);
+	fprintf(out, " after_time_step:%u", (f->have & MTM_AFTER_STEP) != 0u);
 	if ((f->have & MTM_HAVE_STREAM) != 0u) {
 		fprintf(out, " index:%u stream_id:%016" PRIx64, f->index, f->stream_id);
 	}
@@ -72,7 +73,10 @@ static void print_fault(FILE *out, const struct mtm_fault *f, const char *side, 
 		fprintf(out, " slack_ns:%" PRId64, f->slack_ns);
 	}
 	if ((f->have & MTM_HAVE_WAKE) != 0u) {
-		fprintf(out, " wake_late_ns:%" PRId64 " skipped_slots:%u", f->wake_late_ns, f->missed);
+		fprintf(out, " wake_late_ns:%" PRId64, f->wake_late_ns);
+	}
+	if ((f->kinds & 1u << MTM_SKIPPED) != 0u) {
+		fprintf(out, " skipped_slots:%u", f->missed);
 	}
 	if ((f->have & MTM_HAVE_DELAY) != 0u) {
 		fprintf(out, " delay_ns:%" PRId64, f->delay_ns);

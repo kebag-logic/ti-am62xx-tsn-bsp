@@ -159,9 +159,22 @@ static uint64_t stat_missed(const struct mtm_stat *s) { return s->missed; }
 
 // ---- the loops and the settings ---------------------------------------------------------------
 
+// Whether this run has the loop, and it counts already
 static bool runs(const struct media_tm *m, unsigned loop)
 {
-	return m->loops != 0u && (loop == MTM_LOOP_TALKER ? m->talks != 0u : m->inputs != 0u);
+	bool there = loop == MTM_LOOP_TALKER ? m->talks != 0u : m->inputs != 0u;
+	return m->loops != 0u && there && m->loop[loop].over_ns[0] != 0;
+}
+
+// Threshold k can equal one before it: the slow pass's is a setting (AVB_LOOP_SLOW_US), the others are fixed
+static bool threshold_repeats(const struct mtm_loop *l, unsigned k)
+{
+	for (unsigned before = 0; before < k; ++before) {
+		if (l->over_ns[before] == l->over_ns[k]) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static void loop_passes(struct tm_body *b, const struct media_tm *m)
@@ -175,8 +188,10 @@ static void loop_passes(struct tm_body *b, const struct media_tm *m)
 	tm_family(b, "milan_loop_passes_over_total", "counter");
 	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
 		for (unsigned k = 0; runs(m, l) && k < MTM_OVER; ++k) {
-			tm_u64(b, m->loop[l].passes_over[k], "loop=\"%s\",threshold_us=\"%lld\"", mtm_loop_names[l],
-			       (long long)m->loop[l].over_ns[k] / 1000);
+			if (!threshold_repeats(&m->loop[l], k)) {
+				tm_u64(b, m->loop[l].passes_over[k], "loop=\"%s\",threshold_us=\"%lld\"", mtm_loop_names[l],
+				       (long long)m->loop[l].over_ns[k] / 1000);
+			}
 		}
 	}
 }
@@ -302,6 +317,7 @@ static int64_t fault_delay(const struct mtm_fault *f) { return f->delay_ns; }
 static int64_t fault_deficit(const struct mtm_fault *f) { return f->deficit_ns; }
 static int64_t fault_missed(const struct mtm_fault *f) { return f->missed; }
 static int64_t fault_written(const struct mtm_fault *f) { return f->written; }
+static int64_t fault_after_step(const struct mtm_fault *f) { return (f->have & MTM_AFTER_STEP) != 0u; }
 static int64_t fault_seq(const struct mtm_fault *f) { return f->seq; }
 static int64_t fault_last_seq(const struct mtm_fault *f) { return f->last_seq; }
 static int64_t fault_time_s(const struct mtm_fault *f) { return f->presentation_ns / 1000000000; }
@@ -360,15 +376,29 @@ static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identit
 	record_family(b, m, "milan_fault_presentation_nanoseconds", MTM_HAVE_STAMP, 0, fault_time_ns);
 }
 
+// A talker's record always says how many slots were skipped, 0 also in a slot whose times a step took
+static void skipped_slots(struct tm_body *b, const struct media_tm *m)
+{
+	tm_family(b, "milan_fault_skipped_slots", "gauge");
+	for (unsigned r = 0; r < 2u * MTM_KEPT; ++r) {
+		char who[48];
+		const struct mtm_fault *f = record(m, r, who);
+		if (f != NULL) {
+			tm_fixed(b, f->missed, 0, "%s", who);
+		}
+	}
+}
+
 static void faults(struct tm_body *b, const struct tm_snap *s, bool identity)
 {
 	const struct media_tm *m = &s->timing;
 	fault_counts(b, m);
 	record_bits(b, m, "milan_fault_kind", "kind", mtm_fault_names, MTM_FAULT_KINDS, fault_kinds);
 	fault_ages(b, s);
+	record_family(b, m, "milan_fault_after_time_step", 0, 0, fault_after_step);
 	record_family(b, m, "milan_fault_slack_seconds", MTM_HAVE_SLACK, 9, fault_slack);
 	record_family(b, m, "milan_fault_wake_late_seconds", MTM_HAVE_WAKE, 9, fault_wake);
-	record_family(b, m, "milan_fault_skipped_slots", MTM_HAVE_WAKE, 0, fault_missed);
+	skipped_slots(b, m);
 	record_family(b, m, "milan_fault_stamp_delay_seconds", MTM_HAVE_DELAY, 9, fault_delay);
 	record_family(b, m, "milan_fault_deficit_seconds", MTM_HAVE_LATE, 9, fault_deficit);
 	record_bits(b, m, "milan_fault_late_test", "test", mtm_test_names, MTM_LATE_TESTS, fault_tests);

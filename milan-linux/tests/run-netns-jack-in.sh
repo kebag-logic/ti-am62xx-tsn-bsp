@@ -42,12 +42,15 @@ DPA=/milan-dp-jia-$$; MDA=/milan-media-jia-$$
 DPB=/milan-dp-jib-$$; MDB=/milan-media-jib-$$
 PIDS=""
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -113,6 +116,8 @@ if ! python3 -I "$HERE/jack_in.py" --a-mac 02:00:00:00:00:01 --wav "$TMP/b.wav" 
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM"; then
 	fail=1
 fi
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 fi

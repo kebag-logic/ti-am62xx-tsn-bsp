@@ -149,9 +149,10 @@ static void mac_bytes(uint8_t out[6], uint64_t mac)
 	}
 }
 
-// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block.
+// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block; none valid while held.
 static void streams_of(const struct talker *tk, const struct milan_dp *dp, struct stream *s, unsigned n)
 {
+	bool held = atomic_load_explicit(&tk->held, memory_order_relaxed);
 	for (unsigned i = 0; i < n; ++i) {
 		memset(&s[i], 0, sizeof s[i]);
 		s[i].pto_ns = tk->cfg.pto_ns;
@@ -168,7 +169,7 @@ static void streams_of(const struct talker *tk, const struct milan_dp *dp, struc
 		if (!src->dest_mac_valid || (dp->srp && !src->licensed)) {
 			continue;
 		}
-		s[i].valid = true;
+		s[i].valid = !held;
 		s[i].stream_id = src->stream_id;
 		s[i].dest_mac = src->dest_mac;
 		// tagged here, not by a VLAN device, so the frame leaves exactly as built
@@ -533,15 +534,30 @@ static void ring_on(struct talker *tk)
 }
 
 #if MEDIA_TM
+#define TM_RECOVERS_NS 1000000000LL      // a step's lag is caught up within this; a talker still late then is late itself
+
+// What the telemetry follows from slot to slot
+struct tm_run {
+	struct gptp_reading last;       // after the last slot's send, or at the wake its rebase came with
+	uint64_t moves;                 // the outputs' starts and stops
+	bool held;                      // no output streams: the slots are not timed
+	bool on;                        // the loop owns its core
+	bool plays;                     // the USB host does
+	int64_t recovers_until_raw;     // not 0: gPTP time stepped forward, and the slots since catch up with it, until
+	                                // this CLOCK_MONOTONIC_RAW time at most
+};
+
 // What one slot leaves for the telemetry
 struct tm_slot {
 	int64_t t;                      // its time
-	int64_t woke;                   // the first wake after the time it was due
+	int64_t due;                    // when it was to wake
+	int64_t woke;                   // the first wake after that, by how much
 	uint32_t skipped;               // slots skipped before it
 	int64_t t_pres;                 // its presentation time, without an output's PTO
 	bool tu;
-	struct gptp_reading wake;       // at that wake
 	int64_t late_ns;                // the talker's setting
+	bool stepped;                   // gPTP time stepped since the slot before: this one's times say nothing
+	bool recovers;                  // so it did, or earlier: the slot's times still hold a part of the step
 };
 
 // The slot's one record: of the PDU not taken, else of its first
@@ -550,7 +566,8 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 {
 	struct mtm_fault f = {
 		.kinds = (uint8_t)kinds,
-		.have = (uint16_t)(MTM_HAVE_SLACK | MTM_HAVE_WAKE | (w->tu ? 0u : MTM_TIME_SURE)),
+		.have = (uint16_t)((w->stepped ? 0u : MTM_HAVE_WAKE) | (w->stepped || ok == 0u ? 0u : MTM_HAVE_SLACK) |
+				   (w->tu || w->recovers ? 0u : MTM_TIME_SURE) | (w->recovers ? MTM_AFTER_STEP : 0u)),
 		.gptp_ns = s,
 		.slack_ns = w->t - s,
 		.wake_late_ns = w->woke,
@@ -568,35 +585,103 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 	mtm_fault(&mtm_talker, &f);
 }
 
-// After the slot's send and its accounting, at s. A step of the time base that
-// came in since its wake leaves its figures out.
-static void tm_slot_done(const struct tm_slot *w, const struct gptp_reading *s, struct out *const *sent, unsigned np,
-			 unsigned ok, const struct out *outs, const struct out *crf, unsigned n)
+// Whether the slot's times are the talker's own: one check from the last
+// slot's end to this one's, so a step counts the same in the wait and in the
+// send. If the slots then go on without a rebase, they catch up with it, and
+// each one's lateness holds a part of it until one has to wait for its time
+// again.
+static bool tm_timed(struct tm_run *run, struct tm_slot *w, const struct gptp_reading *s)
+{
+	w->stepped = mtm_stepped(&run->last, s);
+	if (w->stepped) {
+		run->recovers_until_raw = s->mono_raw + TM_RECOVERS_NS;
+	} else if (w->due > run->last.gptp || s->mono_raw >= run->recovers_until_raw) {
+		run->recovers_until_raw = 0;
+	}
+	w->recovers = run->recovers_until_raw != 0;
+	run->last = *s;
+	return !w->recovers;
+}
+
+// The slots before a step and after it are not one series
+static void tm_step_cuts(void)
+{
+	int64_t now = milan_mono_ns();
+	mtm_restart(&mtm_talker, MTM_TALKER_SLACK, now);
+	mtm_restart(&mtm_talker, MTM_TALKER_WAKE, now);
+}
+
+// After the slot's send and its accounting, at s. What the slot did is counted
+// in any case; its times are only when they are its own.
+static void tm_slot_done(struct tm_run *run, struct tm_slot *w, const struct gptp_reading *s, struct out *const *sent,
+			 unsigned np, unsigned ok, const struct out *outs, const struct out *crf, unsigned n)
 {
 	struct mtm_series *slack = &mtm_talker.series[MTM_TALKER_SLACK], *wake = &mtm_talker.series[MTM_TALKER_WAKE];
+	bool timed = tm_timed(run, w, s);
 	mtm_pass(&mtm_talker);
-	if (mtm_stepped(&w->wake, s)) {
-		slack->left_out++;
-		wake->left_out++;
+	if (run->held) {
 		return;
 	}
-	mtm_sample(wake, w->woke);
-	if (ok > 0u) {
-		mtm_sample(slack, w->t - s->gptp);
+	if (timed) {
+		mtm_sample(wake, w->woke);
+		if (ok > 0u) {
+			mtm_sample(slack, w->t - s->gptp);
+		}
+	} else {
+		wake->left_out++;
+		slack->left_out += ok > 0u;
 	}
-	unsigned kinds = (s->gptp - w->t > w->late_ns ? 1u << MTM_LATE_SEND : 0u) |
-			 (w->skipped > 0u ? 1u << MTM_SKIPPED : 0u) | (ok < np ? 1u << MTM_SEND_ERROR : 0u);
+	if (w->stepped) {
+		tm_step_cuts();
+	}
+	bool late = ok > 0u && !w->stepped && s->gptp - w->t > w->late_ns;
+	unsigned kinds = (late ? 1u << MTM_LATE_SEND : 0u) | (w->skipped > 0u ? 1u << MTM_SKIPPED : 0u) |
+			 (ok < np ? 1u << MTM_SEND_ERROR : 0u);
 	if (mtm_faults(&mtm_talker, 0, kinds)) {
 		tm_fault(w, kinds, s->gptp, sent, np, ok, outs, crf, n);
 	}
 }
 
-// The time base stepped, seen at a wake: no figure on it spans that
-static void tm_stepped(int64_t now)
+// The time base stepped, and the talker saw it at a wake: the slots start anew
+// on the new time and wait for it, with nothing to catch up. A late one before
+// that says nothing of one after it.
+static void tm_rebased(struct tm_run *run, const struct gptp_reading *wake)
 {
-	mtm_talker.series[MTM_TALKER_WAKE].left_out++;
-	mtm_restart(&mtm_talker, MTM_TALKER_SLACK, now);
-	mtm_restart(&mtm_talker, MTM_TALKER_WAKE, now);
+	mtm_talker.series[MTM_TALKER_WAKE].left_out += !run->held;
+	tm_step_cuts();
+	mtm_talker.lasting[0] = 0;
+	run->last = *wake;
+}
+
+static uint64_t tm_moves(const struct report *rep, unsigned n)
+{
+	uint64_t moves = rep->x.stream_starts + rep->x.stream_stops;
+	for (unsigned i = 0; i < n; ++i) {
+		moves += rep->t[i].stream_starts + rep->t[i].stream_stops;
+	}
+	return moves;
+}
+
+// After the outputs followed their sources: one that started, stopped or moved
+// ends the windows, and with none left the slots are held, not timed
+static void tm_outputs(struct tm_run *run, const struct report *rep, unsigned n, bool any)
+{
+	uint64_t moves = tm_moves(rep, n);
+	if (moves != run->moves) {
+		run->moves = moves;
+		run->held = !any;
+		mtm_restart_all(&mtm_talker, milan_mono_ns());
+	}
+}
+
+// The FIFO's level is measured while the USB host plays, from its start on
+static void tm_plays(struct tm_run *run, const struct tfifo *f)
+{
+	bool plays = f->state == TFIFO_RUNNING || (f->state == TFIFO_PRIMING && f->resuming);
+	if (plays != run->plays) {
+		run->plays = plays;
+		mtm_restart(&mtm_talker, MTM_TALKER_FIFO, milan_mono_ns());
+	}
 }
 #endif
 
@@ -714,8 +799,12 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
 	unsigned np_last = 0;           // the last slot's PDUs, in frames[] and iov[]: the next prefetch's guide
 #if MEDIA_TM
-	clock_gettime(CLOCK_MONOTONIC, &m);
-	mtm_begin(&mtm_talker, ts_ns(&m));
+	struct tm_run tm = {.last = wake, .moves = tm_moves(rep, n), .held = true};
+	for (unsigned i = 0; i < n; ++i) {
+		tm.held = tm.held && !outs[i].active;
+	}
+	tm.held = tm.held && !crf.active;
+	mtm_begin(&mtm_talker, milan_mono_ns());
 #endif
 
 	for (uint64_t k = 0; !atomic_load(&tk->stop); ++k, f += MEDIA_CLOCK_SLOT_FRAMES) {
@@ -725,6 +814,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		if (mc->epoch != epoch) {
 			epoch = mc->epoch;
 			mark_restarts(outs, n, &crf);
+#if MEDIA_TM
+			mtm_restart_all(&mtm_talker, milan_mono_ns());
+#endif
 		}
 		int64_t t = media_clock_time_of(mc, f);
 
@@ -733,6 +825,12 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// the licensed streams and counters.
 		// milan-mediad -Z: the thread owns its core and spins instead (loop.h)
 		bool on = loop_follow(c->loop, xs);
+#if MEDIA_TM
+		if (on != tm.on) {
+			tm.on = on;             // it spins now, or sleeps: another wake
+			mtm_restart_all(&mtm_talker, milan_mono_ns());
+		}
+#endif
 		// the pass's phases and counters in busy mode (loop_prof.h), TALKER_PHASES: NULL otherwise, a no-op
 		struct loop_prof *pf = on ? &c->loop->prof : NULL;
 		if (pf != NULL && prof_pf_due(pf, t - c->lead_ns - gptp_now(c->clk))) {
@@ -760,7 +858,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				pf_add(&ps, &crf, sizeof crf, true);
 			}
 #if MEDIA_TM
-			pf_add(&ps, &mtm_talker, offsetof(struct mtm_thread, ring), true);
+			pf_add(&ps, &mtm_talker, MTM_THREAD_WRITES, true);
 #endif
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);
@@ -795,7 +893,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// STEP_NS, it ran ahead of the monotonic clock. A smaller one is a late
 		// wake like any other, where both clocks moved (stopped or not
 		// scheduled: the skip below)
-		int64_t mono_adv = wake.mono - last.mono;
+		int64_t mono_adv = wake.mono_raw - last.mono_raw;
 		bool stepped = (wake.gptp - last.gptp) - mono_adv > STEP_NS + mono_adv / 1000;
 		if (jumped || woke < 0 || stepped || gptp_went_back(c->clk, &last, &wake)) {
 			// The slots start over on the new time, the sequence numbers
@@ -806,12 +904,12 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			tu = true;
 			tk->uncertainty.until_ns = milan_mono_ns() + UNCERTAIN_HOLD_NS;
 #if MEDIA_TM
-			tm_stepped(tk->uncertainty.until_ns - UNCERTAIN_HOLD_NS);
+			tm_rebased(&tm, &wake);
 #endif
 			f = media_clock_frame_at(mc, gptp_now(c->clk) + c->lead_ns + 2 * SLOT_NS);
 			f += (MEDIA_CLOCK_SLOT_FRAMES - (f - mc->origin) % MEDIA_CLOCK_SLOT_FRAMES) % MEDIA_CLOCK_SLOT_FRAMES;
 			f -= MEDIA_CLOCK_SLOT_FRAMES; // the loop advances to the rebased slot
-			continue;
+			goto follow; // no PDU this slot; the block's read, when due, before the next
 		}
 		// A late wake (the process was stopped, or not scheduled) owes the
 		// slots since. The pace sends them back no faster than a shaper
@@ -844,7 +942,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		}
 		bool skip = woke > keep && woke >= SLOT_NS && (any || woke > RESTART_LATE_NS);
 #if MEDIA_TM
-		struct tm_slot w = {.woke = woke, .wake = wake, .late_ns = c->late_ns};
+		struct tm_slot w = {.due = wake.gptp - woke, .woke = woke, .late_ns = c->late_ns};
 		const uint64_t skipped_before = skipped;
 #endif
 		if (skip) {
@@ -1065,7 +1163,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 #if MEDIA_TM
 			int64_t work = milan_mono_ns() - work0;
 			loop_work(c->loop, work);
-			mtm_sample(&mtm_talker.series[MTM_TALKER_WORK], work);
+			if (!tm.held) {
+				mtm_sample(&mtm_talker.series[MTM_TALKER_WORK], work);
+			}
 #else
 			loop_work(c->loop, milan_mono_ns() - work0);
 #endif
@@ -1084,7 +1184,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			w.t_pres = t_pres;
 			w.tu = tu;
 			w.skipped = (uint32_t)(skipped - skipped_before);
-			tm_slot_done(&w, &done, sent, np, (unsigned)ok, outs, &crf, n);
+			tm_slot_done(&tm, &w, &done, sent, np, (unsigned)ok, outs, &crf, n);
 			int64_t sent = done.gptp - t;
 #else
 			int64_t sent = gptp_now(c->clk) - t;
@@ -1101,12 +1201,15 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				late_worst_wake = woke > INT32_MAX ? INT32_MAX : (int32_t)woke;
 			}
 		}
+#if MEDIA_TM
+		tm_plays(&tm, &fifo);
+		if (fifo.state == TFIFO_RUNNING && !tm.held) {
+			mtm_sample(&mtm_talker.series[MTM_TALKER_FIFO], seen);
+		}
+#endif
 		if (fifo.state == TFIFO_RUNNING) {
 			level_sum += (double)seen;
 			level_n++;
-#if MEDIA_TM
-			mtm_sample(&mtm_talker.series[MTM_TALKER_FIFO], seen);
-#endif
 			if (media_diagnostics) {
 				for (unsigned i = 0; i < n; ++i) {
 					rep->t[i].level_min = seen < rep->t[i].level_min ? (int32_t)seen : rep->t[i].level_min;
@@ -1161,19 +1264,30 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 		}
 
+	follow:
 		// each output follows its source: a new or moved destination restarts it,
 		// one taken away stops it, and the others run on; the routes change at
 		// the next slot, the streams running on (Milan v1.2 5.3.9.1). An update
 		// of the block is read at the end of the slot it comes in, so no PDU goes
 		// to a destination milan-ctrld took away (a MAAP range lost, a licence
 		// closed) after the next slot; the block is read every DP_SLOTS slots
-		// all the same, for the time model's steps uncertain() follows
-		if ((milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u) && milan_dp_snapshot(c->dp, &dp)) {
+		// all the same, for the time model's steps uncertain() follows. Held (talker_hold), the outputs stop
+		// at that read even when milan-ctrld is writing the block
+		bool due = milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u;
+		bool fresh = due && milan_dp_snapshot(c->dp, &dp);
+		bool hold = due && !fresh && atomic_load_explicit(&tk->held, memory_order_relaxed);
+		if (fresh) {
 			streams_of(tk, &dp, now, n + 1u);
 			routes_of(c, &dp, offset, route);
 			follow_taps(c, &dp);
 			report_settings(rep, now, n, dp.map_seq);
 			tu = uncertain(tk, &dp);
+		} else if (hold) {
+			for (unsigned i = 0; i <= n; ++i) {
+				now[i].valid = false;
+			}
+		}
+		if (fresh || hold) {
 			bool any = false;
 			for (unsigned i = 0; i <= n; ++i) {
 				bool is_crf = i == n;
@@ -1201,6 +1315,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				}
 				any = any || o->active;
 			}
+#if MEDIA_TM
+			tm_outputs(&tm, rep, n, any);
+#endif
 			if (!any && !c->run_always) {
 				break;
 			}
@@ -1264,9 +1381,13 @@ static void *talker_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_tx_open(c->ifname, (unsigned)c->xsk_queue, &step);
-		if (xs == NULL && c->say != NULL) {
-			c->say(LOG_WARNING, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket sends",
-			       c->ifname, c->xsk_queue, step, strerror(errno));
+		if (xs == NULL) {
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "sends, every frame through the qdisc (media_fault_talker_xsk)", c->ifname,
+				       c->xsk_queue, step, strerror(errno));
+			}
+			atomic_store(&tk->xsk_failed, true);
 		}
 		uint8_t transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 				  : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;
@@ -1323,6 +1444,11 @@ int64_t talker_pace_ns(uint64_t link_bps)
 	return link_bps != 0u ? (int64_t)(MAX_FRAME_OCTETS * 8u * 1000000000ull / link_bps) : 0;
 }
 
+void talker_hold(struct talker *tk, bool held)
+{
+	atomic_store_explicit(&tk->held, held, memory_order_relaxed);
+}
+
 void talker_set_pace(struct talker *tk, int64_t pace_ns)
 {
 	atomic_store_explicit(&tk->pace_ns, pace_ns, memory_order_relaxed);
@@ -1333,6 +1459,7 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 	memset(tk, 0, sizeof *tk);
 	tk->cfg = *cfg;
 	atomic_init(&tk->pace_ns, cfg->pace_ns);
+	atomic_init(&tk->held, cfg->loop != NULL);
 	media_clock_init(&tk->clock);
 	unsigned sum = 0;
 	for (unsigned i = 0; i < cfg->n_streams; ++i) {

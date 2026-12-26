@@ -144,7 +144,7 @@ static void setup(unsigned inputs, unsigned guard_frames)
 		st.in[i].offset = 8u * i;
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 	}
-	clock_now = (struct gptp_reading){.gptp = T0, .mono = 5000 * MS, .jumps = 3};
+	clock_now = (struct gptp_reading){.gptp = T0, .mono_raw = 5000 * MS, .jumps = 3};
 	mono_now = 7000 * MS;
 	write_takes = FRAMES;
 	struct mtm_settings set = {.inputs = inputs, .guard_ns = playout_lead_ns(&out.cfg), .stop_ns = ls.cfg.interrupt_ns};
@@ -163,7 +163,7 @@ static void setup(unsigned inputs, unsigned guard_frames)
 static void advance(int64_t ns)
 {
 	clock_now.gptp += ns;
-	clock_now.mono += ns;
+	clock_now.mono_raw += ns;
 	mono_now += ns;
 }
 
@@ -486,6 +486,16 @@ static void cuts(void)
 	for (unsigned s = 0; s < MTM_SOURCES; ++s) {
 		was[s] = got.stat[s].generation;
 	}
+	tm_loop(&st, true);
+	tm_loop(&st, true);
+	ordinary(2);
+	look();
+	bool all = true;
+	for (unsigned s = MTM_LISTENER_SLACK; s < MTM_CLOCK_ERROR; ++s) {
+		all = all && got.stat[s].generation - was[s] == 1u;
+		was[s] = got.stat[s].generation;
+	}
+	CHECK(all, "the loop takes its core: every window of the listener starts anew, once");
 	bind_input(1, SID);
 	ordinary(2);
 	look();
@@ -605,6 +615,19 @@ static void records(void)
 		CHECK(got.listener.by_kind[MTM_LATE] == k + 1u && got.listener.delivered == 1u + k / 2u,
 		      "late PDU %u, %s binding: %llu records", k + 1u, k < 2u ? "one" : "a new", (unsigned long long)got.listener.delivered);
 	}
+
+	// and a clock step in it, seen by the next pass
+	clock_now.gptp += 5 * MS;
+	p = next(10 * US);
+	one_pass(&p, 10 * US);
+	look();
+	CHECK(got.listener.delivered == 3u &&
+	      (newest()->have & (MTM_AFTER_STEP | MTM_HAVE_SLACK | MTM_TIME_SURE)) == MTM_AFTER_STEP,
+	      "a late PDU after a step starts a new run; its record says so and holds no slack");
+	p = next(10 * US);
+	one_pass(&p, 10 * US);
+	look();
+	CHECK(got.listener.delivered == 3u && got.listener.by_kind[MTM_LATE] == 6u, "the next one belongs to that run");
 	write_takes = FRAMES;
 }
 

@@ -713,7 +713,7 @@
       "id": 13,
       "type": "table",
       "title": "The first and the last faults",
-      "description": "Up to four of each since the daemon started, for each side; a fault of two kinds has two rows. Two boards' rows show the same packet only if stream, sequence, both presentation times match, and time_sure is 1.",
+      "description": "Up to four of each since the daemon started, for each side; a fault of two kinds has two rows. Two boards' rows show the same packet only if stream, sequence, both presentation times match, and time_sure is 1. After a time step (1), the slack is left out or holds a part of the step.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -873,6 +873,17 @@
           "format": "table",
           "instant": true,
           "range": false
+        },
+        {
+          "refId": "J",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, side, rank) (milan_fault_after_time_step{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
         }
       ],
       "transformations": [
@@ -895,7 +906,8 @@
               "Value #F": "slots skipped",
               "Value #G": "packets missing",
               "Value #H": "presentation s",
-              "Value #I": "presentation ns"
+              "Value #I": "presentation ns",
+              "Value #J": "after a time step"
             },
             "indexByName": {
               "board": 0,
@@ -911,7 +923,8 @@
               "Value #G": 10,
               "Value #H": 11,
               "Value #I": 12,
-              "time_sure": 13
+              "time_sure": 13,
+              "Value #J": 14
             }
           }
         }

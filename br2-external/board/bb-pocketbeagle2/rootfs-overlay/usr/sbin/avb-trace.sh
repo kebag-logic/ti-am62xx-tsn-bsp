@@ -71,6 +71,12 @@ say() { # kind text...
 	echo "$up $*" >> "$PENDING"
 }
 
+# Each line of stdin into the record. Without the shell's read: in a child that
+# BusyBox 1.38 ash forks as a signal arrives, it can return at once for ever.
+say_lines() { # text put before each line...
+	awk -v head="$(cut -d " " -f 1 "$PROC/uptime")${*:+ $*}" '{ print head " " $0 }' >> "$PENDING"
+}
+
 # The pending lines onto the microSD: appended, the file synced; then the
 # older file dropped when this one is past MAX_KB
 flush() {
@@ -219,7 +225,7 @@ gptp() {
 					       got, want, now["logSyncInterval"]
 				}
 			}' "$RUN/gptp.was" "$RUN/gptp.now" |
-		while read -r kind text; do say "$kind" "$text"; done
+			say_lines
 	else
 		say gptp "$(awk '{ v[$1] = $2 } END {
 			n = split("portState gmIdentity locked steps", keys, " ")
@@ -239,9 +245,12 @@ tail_log() { # tag file
 	size=$(wc -c < "$2" 2>/dev/null) || return 0
 	[ "$size" -lt "$off" ] && off=0         # rotated
 	[ "$size" -gt "$off" ] || return 0
-	tail -c +$((off + 1)) "$2" | head -c $((size - off)) |
-		while IFS= read -r l; do say log "$1 $l"; done
-	echo "$size" > "$RUN/offset.$1"
+	whole copy_log "$1" "$2" "$off" "$size"
+}
+
+copy_log() { # tag file from to
+	tail -c +$(($3 + 1)) "$2" | head -c $(($4 - $3)) | say_lines "log $1"
+	echo "$4" > "$RUN/offset.$1"
 }
 
 # ---- the probes ----------------------------------------------------------------
@@ -301,7 +310,7 @@ observer() {
 	[ "$obs_s" -ge "$OBS_S" ] || return 0
 	obs_s=0
 	"$OBS" summary 2>/dev/null > "$RUN/obs.summary"
-	while read -r l; do say obs "$l"; done < "$RUN/obs.summary"
+	say_lines obs < "$RUN/obs.summary"
 	[ "$obs_unsaved" -eq 0 ] && return 0
 	say obs "$(obs_unsaved_said | cut -c 3-)"
 	obs_unsaved=0
@@ -318,17 +327,17 @@ obs_unsaved_said() {
 
 run() {
 	mkdir -p "$RUN" "$DIR" || exit 1
+	probes= stopping=
+	trap 'finish; exit 0' TERM INT      # before the first probe: finish ends them
 	rm -f "$RUN/gptp.was" "$RUN/gptp.now"
 	read -r boot < "$PROC/sys/kernel/random/boot_id" 2>/dev/null || boot=?
 	say start "avb-trace $$ on boot $boot, every ${FLUSH_S} s to $DIR"
 	LOOKS=10
 	sleep 0.1 2>/dev/null || LOOKS=1
-	probes=
 	for n in flexptpd milan-ctrld; do
 		probe "$n" &
 		probes="$probes $!"
 	done
-	trap 'finish; exit 0' TERM INT
 	was_pids= minute=0 gptp_gone= second=0 obs_s=$OBS_S obs_save=$OBS_SAVE_S obs_unsaved=0
 	while :; do
 		follow_pids
@@ -345,16 +354,27 @@ run() {
 		second=$((second + 1))
 		if [ "$second" -ge "$FLUSH_S" ]; then
 			observer
-			flush
+			whole flush
 			second=0
 		fi
 	done
 }
 
+# A step not to be cut in two: a TERM inside it is handled after it. A cut flush
+# would lose the lines it moved aside, a cut copy_log would copy its lines again.
+whole() { # command...: it must not use the shell's read (say_lines)
+	trap 'stopping=1' TERM INT
+	"$@"
+	trap 'finish; exit 0' TERM INT
+	[ -z "$stopping" ] || { finish; exit 0; }
+}
+
 finish() {
 	trap '' TERM INT
-	kill $probes 2>/dev/null
-	wait $probes 2>/dev/null
+	# $!: a probe started as the signal came may not be in $probes yet. KILL: a
+	# TERM can be lost in a probe just forked, and the wait would never end
+	kill -9 $probes $! 2>/dev/null
+	wait $probes $! 2>/dev/null
 	say stop "avb-trace $$"
 	flush
 }
@@ -386,13 +406,17 @@ stop() {
 	kill "$(cat "$PIDF")"
 	i=0
 	while running && [ "$i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done
+	if running; then
+		echo "avb-trace: still running after the stop (pid $(cat "$PIDF")); start it again when it has ended" >&2
+		return 1
+	fi
 	rm -f "$PIDF"
 }
 
 case "$1" in
 start) start ;;
 stop) stop ;;
-restart) stop; start ;;
+restart) stop && start ;;
 status)
 	if running; then echo "avb-trace: running (pid $(cat "$PIDF")), $DIR"; else echo "avb-trace: not running"; fi
 	tail -n 5 "$DIR/trace.log" 2>/dev/null

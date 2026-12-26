@@ -113,7 +113,7 @@ Each line holds the uptime, a kind and the text.
 
 | Kind | Records | Source |
 |---|---|---|
-| `gptp` | each change of port state, lock, grandmaster, steps | [`avb-trace.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L184) |
+| `gptp` | each change of port state, lock, grandmaster, steps | [`avb-trace.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L190) |
 | `wait` | a daemon thread runnable but not run for over 20 ms | [`avb-trace.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L6) |
 | `probe` | worst `cyclictest` wake latency per 10 s | [`avb-trace.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L6) |
 | `daemon` | a daemon's PID change: restart or stop | [`avb-trace.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L6) |

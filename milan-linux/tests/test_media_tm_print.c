@@ -66,7 +66,7 @@ static void fill(void)
 							  .stream_id = 0x0200000000000002};
 	}
 	m->listener.last[0] = (struct mtm_fault){.taken_ns = 4500, .kinds = 1u << MTM_MISSING | 1u << MTM_LATE,
-		.have = MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_DELAY | MTM_HAVE_LAST_SEQ | MTM_HAVE_LATE,
+		.have = MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_DELAY | MTM_HAVE_LAST_SEQ | MTM_HAVE_LATE | MTM_AFTER_STEP,
 		.stream_id = 0x0200000000000002, .seq = 9, .last_seq = 6, .missed = 2, .delay_ns = 40000, .deficit_ns = 10833,
 		.tests = 1u << MTM_TEST_HELD | 1u << MTM_TEST_SHORT, .written = -1};
 }
@@ -77,11 +77,11 @@ static void fill(void)
 	"input0=missing:30 back:31 late_covers:32 late_short:33 late_unknown:34 held:35 idle:36 short_write:37 " \
 	"passes_0:38 passes_1:39 passes_2:40 passes_3_or_more:41\n" \
 	"listener_faults=missing:23 back:24 late:25 early:26 stopped:27 records:5 not_delivered:3\n" \
-	"listener_fault_first_1=age_ns:4000 kinds:stopped index:0 stream_id:0200000000000002\n" \
-	"listener_fault_first_2=age_ns:4000 kinds:stopped index:0 stream_id:0200000000000002\n" \
-	"listener_fault_first_3=age_ns:4000 kinds:stopped index:0 stream_id:0200000000000002\n" \
-	"listener_fault_first_4=age_ns:4000 kinds:stopped index:0 stream_id:0200000000000002\n" \
-	"listener_fault_last_1=age_ns:500 kinds:missing,late index:0 stream_id:0200000000000002 seq:9 sent:0 time_sure:0 " \
+	"listener_fault_first_1=age_ns:4000 kinds:stopped after_time_step:0 index:0 stream_id:0200000000000002\n" \
+	"listener_fault_first_2=age_ns:4000 kinds:stopped after_time_step:0 index:0 stream_id:0200000000000002\n" \
+	"listener_fault_first_3=age_ns:4000 kinds:stopped after_time_step:0 index:0 stream_id:0200000000000002\n" \
+	"listener_fault_first_4=age_ns:4000 kinds:stopped after_time_step:0 index:0 stream_id:0200000000000002\n" \
+	"listener_fault_last_1=age_ns:500 kinds:missing,late after_time_step:1 index:0 stream_id:0200000000000002 seq:9 sent:0 time_sure:0 " \
 	"delay_ns:40000 last_seq:6 missing:2 deficit_ns:10833 frames_taken:-1 tests:held,short_write\n"
 
 int main(void)
@@ -95,7 +95,7 @@ int main(void)
 	      "talker_settings=lead_ns:125000 fixed_delay_ns:250000 late_ns:50000\n"
 	      "loop_talker=passes:100 over_50000_ns:3 over_90000_ns:2 over_125000_ns:1\n"
 	      "talker_faults=late_send:10 skipped:11 send_error:12 records:1 not_delivered:0\n"
-	      "talker_fault_first_1=age_ns:4000 kinds:late_send,skipped index:1 stream_id:0200000000000001 seq:250 sent:1 "
+	      "talker_fault_first_1=age_ns:4000 kinds:late_send,skipped after_time_step:0 index:1 stream_id:0200000000000001 seq:250 sent:1 "
 	      "time_sure:1 presentation_ns:1700000000000000001 slack_ns:-60000 wake_late_ns:300000 skipped_slots:2\n"
 	      LISTENER_LINES
 	      "loop_listener=passes:200 over_50000_ns:6 over_90000_ns:5 over_125000_ns:4\n"

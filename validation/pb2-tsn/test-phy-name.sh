@@ -35,7 +35,8 @@ board() { # as device: a new board, its port open with that PHY, open 7
 }
 phy() { # <command>: its output in out, what it logged in syslog and kmsg
 	: > "$T/syslog"; : > "$T/kmsg"
-	env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_SYSLOG="$T/messages" \
+	# a broken check may wait for ever at the FIFO below
+	timeout 20 env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_SYSLOG="$T/messages" \
 		sh "$PHY" "$1" > "$T/out" 2>&1
 }
 rc=0
@@ -100,6 +101,9 @@ NONE="no PHY attached: the port is closed, or could not open (dmesg says why)"
 refused "a closed port, its PHY still on the bus" "$NONE"
 rm -r "$DEVICES"
 refused "a closed port, no PHY on the bus" "$NONE"
+board 0 0x2000a231 "$C22"
+rm "$NET/phydev"
+refused "a closed port, its PHY on the bus without an ID in the tree" "$NONE"
 
 # a refused open leaves the port without its PHY; the chip's ID is on the bus
 board 1 0x001cc916 "$DP"
@@ -114,7 +118,9 @@ refused "an unknown PHY its driver refused" "unknown PHY: the board has 001cc878
 # opened again, as open 8, while the check reads the device tree's ID
 board 0 0x2000a231
 mkfifo "$NET/phydev/of_node/compatible"
-{ echo 8 > "$NET/avb_open_id"; printf 'ethernet-phy-id2000.a231\0'; } > "$NET/phydev/of_node/compatible" &
+# (a check that does not read it would leave this waiting for ever)
+timeout 10 sh -c 'exec > "$1"; echo 8 > "$2"; printf "ethernet-phy-id2000.a231\0"' - \
+	"$NET/phydev/of_node/compatible" "$NET/avb_open_id" &
 again="the port was opened again during the check"
 gives "a reopen during the check" check 1 "avb-phy: $again: REFUSED" "$again"
 wait

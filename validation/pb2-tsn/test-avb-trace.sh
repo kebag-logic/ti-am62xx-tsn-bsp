@@ -19,7 +19,11 @@
 #     re-armed and counted;
 #   - the record: on the "microSD" within a flush, kept through a kill -9;
 #     a restart in the same boot appends and copies no log line twice; a
-#     SIGTERM writes what is pending; two files of MAX_KB at most.
+#     SIGTERM writes what is pending, one inside a flush too; one while a
+#     log is copied doubles no line after a restart, one at the start is
+#     recorded, one ends a probe that does not take it; two files of MAX_KB
+#     at most;
+#   - stop: exit 1, said, when the trace does not end.
 #
 # usage: test-avb-trace.sh [BSP root]
 # Exit 0 = pass, 1 = fail.
@@ -140,6 +144,7 @@ runner_gone() { ! kill -0 "$RUNNER" 2>/dev/null; }
 # Bound graceful shutdown so a target-shell failure cannot hang the suite.
 stop_runner() {
 	kill "$RUNNER"
+	: > "$T/sent"
 	if ! await runner_gone; then
 		bad "SIGTERM did not stop the trace"
 		pkill -9 -P "$RUNNER" 2>/dev/null
@@ -187,15 +192,18 @@ echo "1000 50000000 12" > "$P/202/task/203/schedstat"
 expect "a thread runnable and not run 50 ms of a second" \
 	" wait milan-ctrld tid 203 (aecp) runnable and not run for 50 ms of the last second"
 
-stat_line 202 milan-ctrld D 0 40 > "$P/202/task/202/stat"
+# where first, D after it: the trace names the place once, at its first look at a thread in D
 echo jbd2_log_wait_commit > "$P/202/task/202/wchan"
+stat_line 202 milan-ctrld D 0 40 > "$P/202/task/202/stat"
 expect "a thread in D, where it waits" " wait milan-ctrld tid 202 (milan-ctrld) in D, waiting in jbd2_log_wait_commit"
 sleep 0.6
 stat_line 202 milan-ctrld S 0 40 > "$P/202/task/202/stat"
 expect "out of D, and about how long" " wait milan-ctrld tid 202 (milan-ctrld) out of D after about [0-9]* ms"
 
 thread 111 111 flexptpd S 0 53 0
-echo 111 > "$T/run/flexptpd.pid"
+# whole at once: an empty pid file is a daemon gone
+echo 111 > "$T/run/flexptpd.pid.new"
+mv "$T/run/flexptpd.pid.new" "$T/run/flexptpd.pid"
 expect "flexptpd restarted under another pid" " daemon flexptpd pid 101 -> 111"
 
 # on the microSD within a flush: counted in the trace's own rounds, which a slow
@@ -247,6 +255,91 @@ stop_runner
 grep -q " log syslog Dec  3 05:03:00 bridge kernel: the last line" "$KEEP/trace.log" &&
 	grep -q " stop avb-trace " "$KEEP/trace.log" &&
 	ok "the last line and the stop, written at the SIGTERM" || bad "the SIGTERM: $(tail -n 3 "$KEEP/trace.log")"
+
+# start_held <command> <pattern>: the trace with a stand-in for COMMAND, which does its work and then, if it wrote
+# a line with PATTERN, holds the script until the SIGTERM is sent, 60 s at most
+start_held() {
+	rm -rf "$T/slow" "$T/sent" "$T/aside"
+	mkdir "$T/slow"
+	cat > "$T/slow/$1" <<EOF
+#!/bin/sh
+PATH=/usr/bin:/bin
+out=$T/slow/out.\$\$
+$1 "\$@" > "\$out" || exit
+cat "\$out"
+[ $1 = mv ] && out=\$2
+grep -qs "$2" "\$out" || exit 0
+: > "$T/aside"
+i=0
+while [ ! -e "$T/sent" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+EOF
+	chmod +x "$T/slow/$1"
+	fast=$PATH
+	PATH=$T/slow:$PATH
+	start_runner
+	PATH=$fast
+}
+
+echo "--- a SIGTERM inside a flush ---"
+start_held mv "inside the flush"
+echo "Dec  3 05:03:30 bridge kernel: inside the flush" >> "$T/messages"
+await [ -e "$T/aside" ] || bad "the line never moved aside by a flush"
+stop_runner
+grep -q " log syslog Dec  3 05:03:30 bridge kernel: inside the flush" "$KEEP/trace.log" &&
+	[ "$(tail -n 2 "$KEEP/trace.log" | grep -c " stop avb-trace ")" = 1 ] &&
+	ok "the lines of the flush, then the stop" || bad "the SIGTERM inside a flush: $(tail -n 3 "$KEEP/trace.log")"
+
+echo "--- a SIGTERM while a log's lines are copied ---"
+start_held head "inside the copy"
+echo "Dec  3 05:03:40 bridge kernel: inside the copy" >> "$T/messages"
+await [ -e "$T/aside" ] || bad "the line never copied"
+stop_runner
+echo "Dec  3 05:03:41 bridge kernel: after the copy" >> "$T/messages"
+start_runner
+expect "the restart goes on after it" " log syslog Dec  3 05:03:41 bridge kernel: after the copy"
+stop_runner
+n=$(grep -c "bridge kernel: inside the copy" "$KEEP/trace.log")
+[ "$n" = 1 ] && ok "the line copied once" || bad "the line copied at the SIGTERM is in the record $n times"
+
+echo "--- a SIGTERM at the start ---"
+stops=$(grep -c " stop avb-trace " "$KEEP/trace.log")
+start_held cut "^100.00"
+await [ -e "$T/aside" ] || bad "the start never recorded"
+stop_runner
+[ "$(grep -c " stop avb-trace " "$KEEP/trace.log")" = $((stops + 1)) ] &&
+	ok "the stop is recorded: no probe starts before a SIGTERM is handled" || bad "ended by the SIGTERM with no stop recorded"
+
+echo "--- a probe that a SIGTERM does not end ---"
+# One just forked can lose it, in about 1 of 50 stops within 6 ms of the start: too rare for a row here. A suspended
+# probe does not take it either, each time. It is the oldest child, once a probe has run
+probes=$(grep -c " probe " "$KEEP/trace.log")
+probed() { [ "$(grep -c " probe " "$KEEP/trace.log")" -gt "$probes" ]; }
+start_runner
+await probed || bad "no probe ran"
+probe=$(pgrep -o -P "$RUNNER")
+kill -STOP "$probe"
+stop_runner
+kill -0 "$probe" 2>/dev/null && bad "the probe is left" || ok "the trace ends, and the probe with it"
+
+echo "--- the shell's read ---"
+# a child that BusyBox ash forks as a signal arrives can spin in it for ever; a host's sh does not show it
+n=$(grep -cE '\|[^|]*read |while (IFS= )?read ' "$TRACE")
+[ "$n" = 0 ] && ok "no loop on the shell's read, no read behind a pipe" || bad "the shell's read in $n loops or pipes"
+
+echo "--- stop, and a trace that does not end ---"
+sh -c 'trap "" TERM; : > "$1"; while [ -d "$2" ]; do /bin/sleep 0.2; done' stuck "$T/stuck" "$T/ram" &
+RUNNER=$!
+echo "$RUNNER" > "$T/ram/avb-trace.pid"
+await [ -e "$T/stuck" ]
+sh "$TRACE" stop 2> "$T/stop.err" && bad "stop: exit 0 with the trace still there" ||
+	ok "stop: exit 1"
+grep -q "still running after the stop (pid $RUNNER)" "$T/stop.err" && [ -s "$T/ram/avb-trace.pid" ] &&
+	ok "said, the pid file kept: a start starts no second one" || bad "stop: said $(cat "$T/stop.err")"
+kill -9 "$RUNNER"
+wait "$RUNNER" 2>/dev/null
+RUNNER=
+sh "$TRACE" stop && ok "stop with none running: exit 0" || bad "stop with none running failed"
+rm -f "$T/ram/avb-trace.pid"
 
 echo "--- two files of MAX_KB at most ---"
 i=0

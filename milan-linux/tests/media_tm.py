@@ -5,9 +5,9 @@
 
 run-netns-media-tm.sh stopped milan-mediad a few ms at a time while it streamed, and then ended it. The block
 it left must agree with its own counters, which end at its last report, up to 50 ms before: every slot sent has
-its slack, every late one is counted. None of that needs a host that wakes threads in time. Each fault it kept
-whose PDU was sent is found on the wire by its stream, sequence number and 32-bit time stamp, and the PDUs missing
-before it are the slots it says were skipped.
+its slack, every late one is counted. Its own count of late slots also holds those that sent nothing. None of that
+needs a host that wakes threads in time. Each fault it kept whose PDU was sent is found on the wire by its stream,
+sequence number and 32-bit time stamp, and the PDUs missing before it are the slots it says were skipped.
 
 run-netns-media-tm-listener.sh stops a listener, and the talker it hears. Each fault of a PDU that the listener kept
 is on the wire too, and the sequence numbers it says are missing are missing there.
@@ -38,7 +38,8 @@ LATE_SEND, SKIPPED, MISSING, STOPPED = (1 << KINDS.index(k) for k in ("late_send
 HAVE_STREAM, HAVE_PDU, HAVE_STAMP, SENT = 0x001, 0x002, 0x004, 0x100
 KEPT = 4
 REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
-SLOTS_PER_S = 8000
+SLOT_NS = 125_000
+SLOTS_PER_S = 10**9 // SLOT_NS
 LOG_LINES, LOG_SPAN_S = 8, 10   # media_tm.c's limit on the faults' lines
 WATCH_S = 0.02                  # milan-mediad publishes the block every 100 ms
 AAF, CRF = 0x02, 0x04
@@ -106,8 +107,10 @@ def wire(path: str) -> dict:
 
 
 def missing_before(pdus: list, at: int) -> int:
-    """How many sequence numbers are missing before pdus[at]."""
-    return (pdus[at][0] - pdus[at - 1][0] - 1) % 256
+    """How many PDUs are missing before pdus[at], one a slot: by the stamps, as a stop of over 32 ms is more than the
+    sequence numbers count. -1 if these say otherwise."""
+    missing = ((pdus[at][1] - pdus[at - 1][1]) % (1 << 32)) // SLOT_NS - 1
+    return missing if (pdus[at][0] - pdus[at - 1][0] - 1) % 256 == missing % 256 else -1
 
 
 def places(f: dict, streams: dict) -> list:
@@ -192,8 +195,8 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
     check("up to the last slot", 0 < recorded <= slack["samples"] + slack["left_out"], f"{recorded} PDUs of a stream recorded")
     check("no bucket missed", all(s["missed"] == 0 for s in end["stats"].values()),
           str({k: s["missed"] for k, s in end["stats"].items()}))
-    check("every late slot counted", 0 <= faults["late_send"] - int(keys["talker_late"]) < REPORT_SLOTS and faults["late_send"] > 0,
-          f"{faults['late_send']}, milan-mediad's own {keys['talker_late']}")
+    check("every late slot counted", -faults["send_error"] <= faults["late_send"] - int(keys["talker_late"]) < REPORT_SLOTS and
+          faults["late_send"] > 0, f"{faults['late_send']}, milan-mediad's own {keys['talker_late']}")
     check("every send error counted", (faults["send_error"] > 0) == (int(keys["talker_send_errors"]) > 0),
           f"{faults['send_error']}, milan-mediad's own {keys['talker_send_errors']}")
     check("the skips", 3 <= faults["skipped"] <= int(keys["talker_skipped"]) + REPORT_SLOTS,

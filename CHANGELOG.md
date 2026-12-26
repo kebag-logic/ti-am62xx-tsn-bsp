@@ -42,18 +42,19 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
-- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware, and no board's device tree names it yet ([two PHYs](docs/network/two-phys.md)).
+- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
+- A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
 - One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
+- The RTL8211F's driver writes nothing until it reads the right ID. It turns the chip's own EEE and ALDPS off and reads them back. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
 
 ### Ethernet PHY and gPTP
 
 - At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
 - A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
-- With a device tree for the DP83867 on an RTL8211F board, eth0 stays closed too. If the chip answers at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
-- If no chip answers there, no second ID is known: look for `PHY ID 0x2000a231 not read at probe` in `dmesg`.
-- A device tree for the RTL8211F on a DP83867 board is not found yet.
+- With a device tree for the other PHY, eth0 stays closed too. If the chip answers steadily at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
+- If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`, and compare the cap with the setting.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
 
@@ -95,8 +96,12 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Building and developing
 
+- `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
+- A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
+- `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
+- The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
 
 ### Known issues
 

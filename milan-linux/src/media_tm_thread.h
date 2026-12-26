@@ -14,6 +14,7 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -55,6 +56,8 @@ struct mtm_series {
 	int64_t min, max;
 	uint32_t samples, left_out;
 	int64_t start_ns;
+	uint32_t generation;
+	uint32_t cut_serial;            // the serial of the last bucket before this generation
 	struct mtm_closed closed;       // the last one closed, until it is handed over
 };
 
@@ -66,13 +69,24 @@ struct mtm_thread {
 	unsigned pass_faults;           // and in this pass
 	unsigned lasting[MTM_INPUTS];   // the lasting kinds of each input's PDU before; the talker's slot before in [0]
 	int64_t report_ns;              // the last report's own CLOCK_MONOTONIC reading
-	// written by the thread alone, read by the main thread at any time
-	_Atomic uint64_t by_kind[MTM_FAULT_KINDS];
+	// Written by the thread alone and seldom, read by the main thread at any time: on a line of their own, so that
+	// the main thread's reads never take the one above, which every slot writes
+	_Alignas(MTM_LINE) _Atomic uint64_t by_kind[MTM_FAULT_KINDS];
 	_Atomic uint64_t not_delivered;
-	_Alignas(MTM_LINE) _Atomic uint32_t head;       // the thread's
+	_Atomic uint32_t head;
 	_Alignas(MTM_LINE) _Atomic uint32_t tail;       // the main thread's
 	struct mtm_entry ring[MTM_RING];
 };
+
+_Static_assert(offsetof(struct mtm_thread, by_kind) % MTM_LINE == 0u &&
+	       offsetof(struct mtm_thread, by_kind) >= offsetof(struct mtm_thread, report_ns) + sizeof(int64_t),
+	       "the counters share no line with what every slot writes");
+_Static_assert(offsetof(struct mtm_thread, tail) % MTM_LINE == 0u &&
+	       offsetof(struct mtm_thread, ring) >= offsetof(struct mtm_thread, tail) + MTM_LINE,
+	       "nor does the main thread's tail with what this thread writes");
+
+// What the thread writes of its struct in a slot, from the start: for its prefetch
+#define MTM_THREAD_WRITES offsetof(struct mtm_thread, tail)
 
 extern struct mtm_thread mtm_talker, mtm_listener;
 // The listener's, written by its thread alone
@@ -139,6 +153,7 @@ static inline void mtm_close(struct mtm_thread *t, unsigned k, int64_t now)
 		mtm_hand_over(t, k);
 	}
 	c->serial++;
+	c->generation = s->generation;
 	c->samples = s->samples;
 	c->start_ns = s->start_ns;
 	c->end_ns = now;
@@ -165,8 +180,10 @@ static inline void mtm_report(struct mtm_thread *t)
 static inline void mtm_begin(struct mtm_thread *t, int64_t now)
 {
 	for (unsigned k = 0; k < t->n_series; ++k) {
-		mtm_open(&t->series[k], now);
-		t->series[k].closed.generation++;
+		struct mtm_series *s = &t->series[k];
+		mtm_open(s, now);
+		s->generation++;
+		s->cut_serial = s->closed.serial;
 	}
 	memset(t->lasting, 0, sizeof t->lasting);
 }
@@ -180,13 +197,32 @@ static inline void mtm_end(struct mtm_thread *t)
 	}
 }
 
-// A discontinuity of series k, seen at `now`: no window spans it
+// A discontinuity of series k, seen at `now`: no window spans it. The bucket
+// that ends there goes out as a report's does, one a pass. One with no sample
+// ends nowhere, it starts at `now`: so a cut beside a report closes nothing a
+// second time.
 static inline void mtm_restart(struct mtm_thread *t, unsigned k, int64_t now)
 {
-	mtm_close(t, k, now);
-	// closed holds the bucket before it until it is handed over
-	mtm_hand_over(t, k);
-	t->series[k].closed.generation++;
+	struct mtm_series *s = &t->series[k];
+	if (s->samples != 0u) {
+		mtm_close(t, k, now);
+	} else {
+		s->start_ns = now;
+	}
+	if (s->cut_serial != s->closed.serial) {        // a bucket went out since the last discontinuity
+		s->generation++;
+		s->cut_serial = s->closed.serial;
+	}
+}
+
+// The same for all the thread measures: its streams or their clock changed. A
+// late slot before it says nothing of one after it.
+static inline void mtm_restart_all(struct mtm_thread *t, int64_t now)
+{
+	for (unsigned k = 0; k < t->n_series; ++k) {
+		mtm_restart(t, k, now);
+	}
+	memset(t->lasting, 0, sizeof t->lasting);
 }
 
 // Its thread alone writes n
@@ -226,11 +262,12 @@ static inline void mtm_fault(struct mtm_thread *t, const struct mtm_fault *f)
 }
 
 // Whether gPTP time stepped between two readings: a step that was counted, or
-// one that shows against the monotonic clock
+// one that shows against the raw clock beyond what their rates differ
 static inline bool mtm_stepped(const struct gptp_reading *from, const struct gptp_reading *to)
 {
-	int64_t apart = (to->gptp - from->gptp) - (to->mono - from->mono);
-	return to->jumps != from->jumps || apart > GPTP_BACK_NS || apart < -GPTP_BACK_NS;
+	int64_t raw = to->mono_raw - from->mono_raw, limit = GPTP_BACK_NS + raw / 1000;
+	int64_t apart = (to->gptp - from->gptp) - raw;
+	return to->jumps != from->jumps || apart > limit || apart < -limit;
 }
 
 #endif // MILAN_MEDIA_TM_THREAD_H

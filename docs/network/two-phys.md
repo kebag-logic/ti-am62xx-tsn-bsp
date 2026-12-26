@@ -4,9 +4,9 @@
 
 One kernel image has the drivers for two Ethernet PHYs: TI's DP83867 and Realtek's RTL8211F.
 
-The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap of today, rev B, and the SK-AM62B-P1 both have the DP83867.
+The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap rev B and the SK-AM62B-P1 both have the DP83867.
 
-The RTL8211F is untested on hardware. No device tree in this repository names it yet.
+The Ethernet Cap rev D has the RTL8211F. It is untested on hardware ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 
 ```mermaid
 flowchart TD
@@ -26,6 +26,8 @@ Without one, the kernel reads the ID before it drives that line, so the PHY may 
 
 It reads the ID from the first `compatible` string only.
 
+A Clause 22 string after it changes nothing for the kernel. The DP83867's trees have one; the RTL8211F's binding allows the ID alone.
+
 ## The setting
 
 | Board | U-Boot variable | Default |
@@ -34,6 +36,12 @@ It reads the ID from the first `compatible` string only.
 | SK-AM62B-P1 | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
 It names a file in the slot's `/boot` ([boot script](../../res/ab/pb2-boot.cmd.in)). Both slots must hold that file: a slot without it cannot boot.
+
+For the Ethernet Cap rev D, name its tree by hand:
+
+```sh
+fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
+```
 
 ## What the build checks
 
@@ -89,15 +97,51 @@ Without `...;`, a property or a child node that has no row is refused.
 2. Change that row. If you chose the value, say why in the comment above it.
 3. Build again, and commit the tree and the table together.
 
+### All the caps
+
+[`check-ethcap-trees.sh`](../../res/tdm8-pb2/check-ethcap-trees.sh) checks the tree of every Ethernet Cap. The list is `ETHCAP_TREES` in [`pb2.conf`](../../boards/pb2.conf).
+
+Their tables share `pb2-ethcap.table`, with the pins. Each cap's own table has its PHY.
+
 ## Add another PHY or board
 
-1. For a new PHY, build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
-2. Give the board's tree a table of its own. Start from a copy of the closest one, and check each row against the board.
-3. For a new PHY, add its ID to `phy_chip` in [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh). On the board, this script checks the PHY of the port in use.
+This is the one list for every PHY. For the RTL8211F's own values, see [its page](../integrator/porting-rtl8211f.md).
 
-Every table needs the PHY's ID as the first `compatible` string, `eee-broken-100tx`, `eee-broken-1000t` and no interrupt.
+### A new board or cap
 
-For an RTL8211F, these values are decided too:
+1. Write its tree in [`res/tdm8-pb2`](../../res/tdm8-pb2). If it includes another cap's tree, remove the inherited PHY node with `/delete-node/`, as rev D's does.
+2. Write its table: copy the closest one, and check each row against the board's schematic.
+3. List the tree in [`pb2.conf`](../../boards/pb2.conf): in `KERNEL_DTBS`, and for an Ethernet Cap in `ETHCAP_TREES` too.
+4. Add it to `DTS_LIST` in [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
+5. Build, and commit the compiled tree beside its source.
+6. Add its row to the table in [the Ethernet PHY at boot](phy-at-boot.md#if-the-phy-is-refused), so that a refused PHY leads to the right file.
+7. On the board, [name the file](#the-setting), once both slots hold it.
+
+**A board that is not an Ethernet Cap** is built with `KERNEL_DTBS` alone. `check-ethcap-trees.sh` does not read its table: call `check-ethcap-dtb.sh` for its tree in the build.
+
+Every table needs the PHY's ID, `eee-broken-100tx`, `eee-broken-1000t` and no interrupt.
+
+### A new PHY
+
+Do the steps above, and these:
+
+1. Build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
+2. Put a change to its driver into [`ethcap-patches`](../../res/tdm8-pb2/ethcap-patches), with the next number. The build applies the folder in order.
+3. Let the driver read the chip's ID before its first write. `suspend`, `config_intr` and `get_wol` must return early too, until the ID was right.
+4. If two reads give the same other ID, the driver must put it into `phy_id`. With eth0 closed, `avb-phy.sh` can name that chip only from there.
+5. Turn the chip's own EEE and power saving off at each set-up, and read them back.
+6. Test the driver against a model, as [`test-rtl8211f.py`](../../validation/pb2-tsn/test-rtl8211f.py) does. List every write it makes to another chip: there must be none.
+7. Add that test to [`local-ci.sh`](../../tools/local-ci.sh), beside the RTL8211F's. Otherwise nothing runs it.
+8. In [`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh), add the ID to `name_of` and to `supported`. Without it, eth0 stays closed and no boot is marked good.
+9. Add its latency file with both speeds, and list it in `post-build.sh` ([the gPTP latency](phy-at-boot.md#the-gptp-latency)).
+10. Add the ID to `phy_chip` in [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh). On the board, this script checks the PHY of the port in use.
+11. Add a match and a refusal to [`test-phy-name.sh`](../../validation/pb2-tsn/test-phy-name.sh), and a wrong tree to [`test-phy-dt.py`](../../validation/pb2-tsn/test-phy-dt.py).
+
+The table check compares two files. A forbidden option written into both passes, so read the table once more against the PHY's page.
+
+### The RTL8211F's values
+
+These are decided:
 
 | In the table | Why |
 |---|---|

@@ -22,6 +22,10 @@ sk_dtbs = subprocess.run(['sh', str(root / 'tools/board-conf.sh'), 'sk', 'KERNEL
 node = '/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0'
 name = 'k3-am62-pocketbeagle2-ethcap.dtb'
 good = root / 'res/tdm8-pb2' / name
+# the other caps' trees, which the same check wants beside it: as shipped
+others = [good.with_name(f'{tree}.dtb') for tree in subprocess.run(
+    ['sh', str(root / 'tools/board-conf.sh'), 'pb2', 'ETHCAP_TREES'],
+    check=True, text=True, capture_output=True).stdout.split()[1:]]
 failures = []
 cpsw = '/bus@f0000/ethernet@8000000'
 # strict TX DMA priority at probe: dropping a property or widening the channels fails
@@ -34,12 +38,30 @@ mdc = ['mdc-nominal', 'mdc-twice', 'mdc-no-phandle']
 variants = [None, 'eee-broken-100tx', 'eee-broken-1000t', 'compatible', 'wrong-node'] + strict
 # the security accelerator enabled again: a packet DMA TX channel in class A's bin
 variants += ['crypto-okay'] + mdc
+# rev B's tree right, another cap's wrong: each gate must look at every cap's tree
+wrong_others = {f'eee-of-{other.stem}': other for other in others}
+variants += wrong_others
+
+
+def phy_node(tree):
+    """The one PHY node of a cap's tree."""
+    nodes = subprocess.run(['fdtget', '-l', str(tree), f'{cpsw}/mdio@f00'], check=True, text=True,
+                           capture_output=True).stdout.split()
+    phy, = [n for n in nodes if n.startswith('ethernet-phy@')]
+    return f'{cpsw}/mdio@f00/{phy}'
+
+
 for missing in variants:
     case = work / (missing or 'good').replace(',', '-')
     case.mkdir()
     dtb = case / name
     shutil.copyfile(good, dtb)
-    if missing == 'wrong-node':
+    for other in others:
+        shutil.copyfile(other, case / other.name)
+    wrong = wrong_others.get(missing)
+    if wrong:
+        subprocess.run(['fdtput', '-d', str(case / wrong.name), phy_node(wrong), 'eee-broken-100tx'], check=True)
+    elif missing == 'wrong-node':
         subprocess.run(['fdtput', '-d', str(dtb), node, 'eee-broken-100tx'], check=True)
         subprocess.run(['fdtput', str(dtb), '/', 'eee-broken-100tx'], check=True)
     elif missing == 'mdc-nominal':
@@ -85,6 +107,8 @@ ab_inputs {q(str(case / 'rootfs.tar.gz'))}
     print('ab_inputs', missing or 'good', 'rc', result.returncode, result.stderr.strip())
     if (result.returncode == 0) != (missing is None):
         failures.append(f'ab_inputs accepted {missing}' if missing else 'good DTB rejected')
+    if wrong and f'{wrong.name}: ' not in result.stderr:
+        failures.append(f'ab_inputs does not name {wrong.name}')
     # Execute each real fakeroot body: a valid slot then an overlay replacing
     # its DTB. Stub ownership/image writers only; policy and copy are real.
     for action, overlay_arg in [('bundle', 4), ('abcard', 5)]:
@@ -95,6 +119,8 @@ ab_inputs {q(str(case / 'rootfs.tar.gz'))}
         (dst / 'content').mkdir()
         (dst / 'overlay/boot').mkdir(parents=True)
         shutil.copyfile(dtb, dst / 'overlay/boot' / name)
+        if wrong:
+            shutil.copyfile(case / wrong.name, dst / 'overlay/boot' / wrong.name)
         packaged = dst / 'packaged'
         # tools/slot-finish.sh, a script of its own, takes chown from PATH
         stubs = dst / 'stubs'
@@ -104,8 +130,7 @@ ab_inputs {q(str(case / 'rootfs.tar.gz'))}
         shim = f'''
 PATH={q(str(stubs))}:$PATH
 HERE={q(str(root))}
-DTB_ETHCAP_NAME=k3-am62-pocketbeagle2-ethcap
-ab_slot_tree() {{ cp {q(str(good))} "$1/boot/$DTB_ETHCAP_NAME.dtb"; }}
+ab_slot_tree() {{ cp {shlex.join(map(str, [good, *others]))} "$1/boot/"; }}
 chown() {{ :; }}
 tar() {{ touch {q(str(packaged))}; }}
 mke2fs() {{ touch {q(str(packaged))}; }}
@@ -119,5 +144,7 @@ mke2fs() {{ touch {q(str(packaged))}; }}
         print(action, 'overlay', missing or 'good', 'rc', result.returncode, result.stderr.strip())
         if packaged.exists() != (missing is None) or (missing is None and result.returncode):
             failures.append(f'{action} overlay: {missing or "good"}')
+        if wrong and f'{wrong.name}: ' not in result.stderr:
+            failures.append(f'{action} overlay does not name {wrong.name}')
 assert not failures, failures
-print('PASS compiled DTB properties, PHY identity, strict TX DMA properties, DMA bus levels, security accelerator disabled, MDC pad at slow drive, input and final overlay gates')
+print('PASS compiled DTB properties of every cap, PHY identity, strict TX DMA properties, DMA bus levels, security accelerator disabled, MDC pad at slow drive, input and final overlay gates')

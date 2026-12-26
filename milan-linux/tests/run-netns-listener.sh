@@ -31,11 +31,14 @@ TMP=$(mktemp -d)
 DPA=/milan-dp-a-$$; MDA=/milan-media-a-$$
 DPB=/milan-dp-b-$$; MDB=/milan-media-b-$$
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -129,6 +132,8 @@ PY
 echo "--- ramp-check of the last $((SECS - 1)) s B's host recorded ---"
 python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" || fail=1
 
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
 	echo "listener: FAIL"
