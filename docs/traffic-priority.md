@@ -357,11 +357,11 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
 
-## gPTP's frames must leave within 0.7 s
+## gPTP's frames must leave within 687.5 ms
 
 flexptpd counts the interval to the next Pdelay_Req from the moment the last one left. It learns that from the frame's timestamp.
 
-A timestamp that is not back within 20 ms is reported lost. flexptpd then allows 0.7 s more for the frame to leave.
+A timestamp that is not back within 20 ms is reported lost. flexptpd then allows 687.5 ms more for the frame to leave.
 
 It cannot see a frame that is held longer. The next request may then follow it too early for IEEE 802.1AS.
 
