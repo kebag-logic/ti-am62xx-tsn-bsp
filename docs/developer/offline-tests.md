@@ -18,7 +18,7 @@ flowchart LR
 
 ## Prepare once
 
-Four things come from the network. Fetch them while online, from the repository root.
+Five things come from the network. Fetch them while online, from the repository root.
 
 The documentation checkers' parser, pinned by hash, and PyYAML for the profile generator.
 
@@ -51,6 +51,8 @@ The Go toolchain of the telemetry launcher's checks: `sh tools/go-toolchain.sh`.
 
 A Go on `PATH` is never taken. With `KL_GO_FETCH=0`, a missing Go fails instead ([the Go toolchain](../../host/telemetry/README.md#the-go-toolchain)).
 
+The device tree schema checker: `sh tools/dt-schema.sh` fetches the [pinned files](../../tools/dt-schema/requirements.txt) from PyPI once. With `KL_DTSCHEMA_FETCH=0`, a missing checker fails instead.
+
 The kernel suites also need a patched kernel tree: `make kernel` patches `linux/`, or point `PATCHED_KERNEL` at another.
 
 The subshell and `git -C` keep your shell in the repository root, so the next command still finds its paths.
@@ -78,6 +80,7 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 | Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | no, a part of the above | the same, without the check of a generated 10-minute ramp | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
 | Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L91) |
 | PHY device trees | `python3 validation/pb2-tsn/test-phy-dt.py NEWDIR` | yes | each Ethernet Cap's tree against its table: known mistakes, a change to every property, a change on purpose | [two PHYs](../network/two-phys.md#what-the-build-checks) |
+| PHY schema | `python3 validation/pb2-tsn/test-dt-schema.py KERNEL_DIR NEWDIR` | yes | each Ethernet Cap's PHY node against the kernel's own bindings, then on copies with a mistake or without the node, which must be refused | [port a board](../integrator/porting-rtl8211f.md#check-the-tree-against-the-kernels-binding) |
 | PHY ID check | `python3 validation/pb2-tsn/test-dp83867-id-check.py KERNEL_DIR NEWDIR` | yes | the DP83867 driver writes nothing to another chip, and the same as before to its own | [the PHY ID check](../network/phy-id-check.md) |
 | RTL8211F model | `python3 validation/pb2-tsn/test-rtl8211f.py KERNEL_DIR NEWDIR` | yes | the RTL8211F driver on a register model: EEE and ALDPS off and read back, nothing written to another chip; no board | [port a board](../integrator/porting-rtl8211f.md) |
 | Port admission | `python3 validation/pb2-tsn/test-avb-policy.py KERNEL_DIR NEWDIR` | no: the image build runs it | the driver's open, replay, admission and link-up code | [validation README](../../validation/pb2-tsn/README.md#samples) |

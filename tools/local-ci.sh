@@ -97,6 +97,8 @@ part_kernel() {
     python3 validation/pb2-tsn/test-dp83867-mdio-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-mdio-check"
     python3 validation/pb2-tsn/test-dp83867-id-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-id-check"
     python3 validation/pb2-tsn/test-rtl8211f.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/rtl8211f"
+    python3 tools/test_dt_schema.py
+    python3 validation/pb2-tsn/test-dt-schema.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dt-schema"
     python3 validation/pb2-tsn/test-mdio-manual-timing.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/mdio-manual-timing"
     sh validation/pb2-tsn/test-bridge-identify.sh
     python3 validation/pb2-tsn/test-management.py
