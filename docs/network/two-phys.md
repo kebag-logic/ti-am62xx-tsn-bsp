@@ -67,6 +67,8 @@ mount -o ro /dev/mmcblk1p$other /mnt && { ls /mnt/boot/*.dtb; umount /mnt; }
 
 If both have it, name it and reboot. USB works with any cap's tree, so another cap's costs Ethernet only.
 
+This command is for the Ethernet Cap rev D only. For [TDM8 wiring](../audio/tdm8-pb2.md), follow that page before you connect a wire.
+
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
 reboot
@@ -88,9 +90,9 @@ reboot
 | Card written with | What its boot script does |
 |---|---|
 | a release before 4.1.0, also when updated since | restarts, at every attempt: that slot never starts, and USB never comes up |
-| 4.1.0 or later | takes the slot's default tree. Without that one too, it restarts, and the attempt counts |
+| 4.1.0 or later | takes the slot's default tree if the file does not load or its header is wrong. Without a default too, it restarts, and the attempt counts |
 
-**A limit:** a file cut short still looks like a device tree at its start. With such a file, that slot does not start.
+**A limit:** the script checks the header only. Damage behind it, or a file cut short, can stay unseen: that slot may then not start.
 
 ### What Linux sees
 
@@ -99,7 +101,9 @@ The 4.1.0 script adds these words to `/proc/cmdline`, and `avb-phy.sh` shows the
 | Word | Values |
 |---|---|
 | `pb2.dtb_by=`, on the SK `sk.dtb_by=` | how the tree was chosen: `setting`, `cap`, `default` or `fallback` |
-| `pb2.cap_id=`, not on the SK | the PHY ID read from the cap: `2000:a231` on rev B, `1c:c916` on rev D, `none` without an answer, `unread` if not asked |
+| `pb2.cap_id=`, not on the SK | the PHY ID read from the cap: `2000:a231` on rev B, `1c:c916` on rev D, `none` without an answer, `0:0` with the MDIO line held low, `unread` if not asked |
+
+A word without a value: U-Boot's environment is nearly full. `avb-phy.sh` then says `not known`, and logs a warning. Remove variables you added.
 
 ## How the boot script finds the cap
 

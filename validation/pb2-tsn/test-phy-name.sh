@@ -132,23 +132,34 @@ chosen() { # <the script's word> <the words added to the line>
 	match "a tree by $1" 001cc916 "RTL8211F (001cc916) $KNOWN; device tree: $2"
 }
 board 1 0x001cc916 "$RTL"
-chosen pb2.dtb_by=cap "the fitted cap's"
-chosen pb2.dtb_by=setting "named in U-Boot"
 chosen sk.dtb_by=default "the default"
 chosen "pb2.dtb_by=cap pb2.cap_id=1c:c916" "the fitted cap's; PHY ID read from the cap at boot: 1c:c916"
 chosen "pb2.dtb_by=default pb2.cap_id=none" "the default; no PHY ID read from the cap at boot"
 chosen "pb2.dtb_by=setting pb2.cap_id=unread" "named in U-Boot; cap not asked at boot"
-echo "rauc.slot=A pb2.boot=1 pb2.dtb_by=fallback pb2.cap_id=unread" > "$T/cmdline"
+
+# what the owner must hear of: the line says it, and check logs it as a warning
+warned() { # <the script's words> <the words added to the line>
+	was=$rc rc=0
+	echo "rauc.slot=A pb2.boot=1 $1" > "$T/cmdline"
+	phy check || bad "a tree by $1: refused"
+	[ "$(cat "$T/out")" = "avb-phy: RTL8211F (001cc916) $KNOWN; $2" ] || bad "a tree by $1: '$(cat "$T/out")'"
+	[ "$(cat "$T/syslog")" = "-t avb-dtb -p daemon.warning $2" ] || bad "a tree by $1: syslog has '$(cat "$T/syslog")'"
+	gives "a tree by $1" status 0 "avb-phy: RTL8211F (001cc916) $KNOWN; $2"
+	[ "$rc" = 1 ] || { echo "PASS a tree by $1: said, logged as a warning, no refusal"; rc=$was; }
+}
 FALLBACK="device tree: the default, as this slot could not load the one asked for"
-phy check
-[ "$(cat "$T/out")" = "avb-phy: RTL8211F (001cc916) $KNOWN; $FALLBACK; cap not asked at boot" ] || bad "a tree the slot lacks: '$(cat "$T/out")'"
-[ "$(cat "$T/syslog")" = "-t avb-dtb -p daemon.warning $FALLBACK" ] || bad "a tree the slot lacks: syslog has '$(cat "$T/syslog")'"
-gives "a tree the slot lacks" status 0 "avb-phy: RTL8211F (001cc916) $KNOWN; $FALLBACK; cap not asked at boot"
+UNKNOWN="not known (U-Boot's environment is nearly full)"
+warned "sk.dtb_by=fallback" "$FALLBACK"
+warned "pb2.dtb_by=fallback pb2.cap_id=unread" "$FALLBACK; cap not asked at boot"
+warned "pb2.dtb_by=setting pb2.cap_id=" "device tree: named in U-Boot; PHY ID of the cap $UNKNOWN"
+warned "pb2.dtb_by=setting" "device tree: named in U-Boot; PHY ID of the cap $UNKNOWN"
+warned "pb2.dtb_by= pb2.cap_id=" "device tree: choice $UNKNOWN; PHY ID of the cap $UNKNOWN"
+warned "pb2.dtb_by= pb2.cap_id=unread" "device tree: choice $UNKNOWN; cap not asked at boot"
 echo "Jan  1 00:00:09 board daemon.warn avb-dtb: $FALLBACK" > "$T/messages"
 rm "$NET/phydev"
 gives "a closed port after that warning" reason 0 ""
 rm "$T/messages" "$T/cmdline"
-[ "$rc" = 1 ] || echo "PASS a tree the slot lacks: said, logged as a warning, no refusal"
+[ "$rc" = 1 ] || echo "PASS a closed port after that warning: no refusal"
 
 # the last refusal of the boot, for S04watchdog, also from the rotated file: the port closed since
 board 0 0x2000a231 "$DP"

@@ -46,7 +46,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 - A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)).
 - An updated card with rev D needs `pb2_dtb` set by hand, once both slots hold that tree ([how](docs/network/two-phys.md#name-a-tree-by-hand)).
-- A named device tree that is missing or damaged no longer stops the boot of a new card: it takes the default tree.
+- A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
 - A device tree for the Ethernet Cap rev C, which was never built: named by hand.
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).

@@ -113,10 +113,13 @@ examine() {
 
 # Sets chosen: how the boot script chose the device tree, and cap: the PHY ID it
 # read from the Ethernet Cap, both from the kernel command line
-# (res/ab/pb2-boot.cmd.in). Empty with a script from before 4.1.0.
+# (res/ab/pb2-boot.cmd.in). Empty with a script from before 4.1.0. A word
+# without a value, or no cap_id: the script had no room to store it.
 read_choice() {
 	read_value "$CMDLINE"
+	unknown="not known (U-Boot's environment is nearly full)"
 	case " $value " in
+	*.dtb_by=\ *) chosen="; device tree: choice $unknown" ;;
 	*.dtb_by=setting\ *) chosen="; device tree: named in U-Boot" ;;
 	*.dtb_by=cap\ *) chosen="; device tree: the fitted cap's" ;;
 	*.dtb_by=default\ *) chosen="; device tree: the default" ;;
@@ -124,18 +127,20 @@ read_choice() {
 	*) chosen= ;;
 	esac
 	cap=
-	case " $value" in
-	*' pb2.cap_id=none'*) cap="; no PHY ID read from the cap at boot" ;;
-	*' pb2.cap_id=unread'*) cap="; cap not asked at boot" ;;
-	*' pb2.cap_id='*) cap=${value#*pb2.cap_id=} cap="; PHY ID read from the cap at boot: ${cap%% *}" ;;
+	case " $value " in
+	*' pb2.cap_id=none '*) cap="; no PHY ID read from the cap at boot" ;;
+	*' pb2.cap_id=unread '*) cap="; cap not asked at boot" ;;
+	*' pb2.cap_id='[0-9a-f]*) cap=${value#*pb2.cap_id=} cap="; PHY ID read from the cap at boot: ${cap%% *}" ;;
+	*' pb2.dtb_by='*) cap="; PHY ID of the cap $unknown" ;;
 	esac
 }
 
-# A setting that was not followed: without this nobody would know. Under a tag
-# of its own, as reason takes avb-phy's last line for a refusal.
-warn_fallback() {
-	case "$chosen" in
-	*'could not load'*) logger -t avb-dtb -p daemon.warning "${chosen#; }" 2>/dev/null ;;
+# A setting that was not followed, or a choice the script could not tell:
+# without this nobody would know. Under a tag of its own, as reason takes
+# avb-phy's last line for a refusal.
+warn_choice() {
+	case "$chosen$cap" in
+	*'could not load'* | *'not known'*) logger -t avb-dtb -p daemon.warning "${chosen#; }$cap" 2>/dev/null ;;
 	esac
 }
 
@@ -150,7 +155,7 @@ check|status)
 	read_choice
 	echo "avb-phy: $line$chosen$cap$refused"
 	if [ "${1:-status}" = check ]; then
-		warn_fallback
+		warn_choice
 		[ -z "$refused" ] || log_refusal
 	fi ;;
 id)

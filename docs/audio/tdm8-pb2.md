@@ -14,9 +14,21 @@ Remove the [Ethernet Cap](../network/pb2-ethcap.md) first. Its Ethernet signals 
 
 That tree drives P1.04 and P2.01, which your clocks drive too. Two outputs against each other can damage both boards.
 
-1. Without the wiring, check that both slots hold the file. Then [name it](../network/two-phys.md#name-a-tree-by-hand) and reboot.
-2. `/proc/cmdline` must say `pb2.dtb_by=setting`. A boot script older than 4.1.0 does not say it, and does not start with a wrong name.
-3. Power off, then connect the wiring. Take it off again before an update or a change of the setting.
+| Clocks | The file to name |
+|---|---|
+| shared | `k3-am62-pocketbeagle2-tdm8.dtb` |
+| a receive clock of its own | `k3-am62-pocketbeagle2-tdm8-async.dtb` |
+
+1. Without the wiring, check that [both slots hold the file](../network/two-phys.md#name-a-tree-by-hand). The command there names a cap's tree: do not copy it.
+2. Name your file from the table, and reboot:
+
+   ```sh
+   fw_setenv pb2_dtb k3-am62-pocketbeagle2-tdm8.dtb
+   reboot
+   ```
+
+3. `cat /proc/device-tree/model` must say `Kebag-Logic TDM8 8x8`. **On anything else, stop: connect no wire.** This holds for every boot script.
+4. Power off, then connect the wiring. Take it off again before an update or a change of the setting.
 
 ## Synchronous duplex
 
