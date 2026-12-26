@@ -111,6 +111,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
 - `make check` refuses six more streaming tests on a host that wakes threads late, and runs all ten such tests last (#216).
 - A self-loop test that hangs is stopped after 180 s and fails (#216).
+- `make check` at the top level, and so CI, also runs milan-linux's tests of the input lock, stream isolation, receive trace, journals and Identify button (#216).
 
 ### Known issues
 

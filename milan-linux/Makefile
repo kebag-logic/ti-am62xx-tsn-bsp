@@ -185,7 +185,7 @@ check-milan-roundtrip: all
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 
 check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
-		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
+		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
 	@if $(O)/test_loop_order_plant; then echo "test_loop_order: the plant passed: the test does not see THE TIERS' order" >&2; \
@@ -193,7 +193,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_media
 	$(O)/test_gptp
 	$(O)/test_clock
-	$(O)/test_listener_lock
 	$(O)/test_xsk
 	$(O)/test_pace
 	$(O)/test_usb_missed
@@ -587,6 +586,10 @@ LISTENER_LOCK_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/
 $(O)/test_listener_lock: tests/test_listener_lock.c src/listener.c $(LISTENER_LOCK_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_lock.c $(LISTENER_LOCK_SRCS) -lm -lpthread -lrt
+check: check-listener-lock
+.PHONY: check-listener-lock
+check-listener-lock: $(O)/test_listener_lock
+	$(O)/test_listener_lock
 
 # a medium slow to sync, for the saved state's step 5 (tests/run-netns-nvm.sh), ACMP's answers and MAAP's PROBEs
 # while it stalls (tests/run-netns-acmp-stall.sh, tests/run-netns-maap-stall.sh)
@@ -1174,12 +1177,15 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
 check: check-load3967
-check-load3967: $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_receive_trace $(O)/test_report_names $(O)/test_trace_ring
+check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring
 	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
-	$(O)/test_receive_trace
 	$(O)/test_report_names
 	$(O)/test_trace_ring
+
+.PHONY: check-receive-trace
+check-receive-trace: $(O)/test_receive_trace
+	$(O)/test_receive_trace
 
 $(O)/test_crf_stop_start: tests/test_crf_stop_start.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c src/*.h
 	@mkdir -p $(O)
