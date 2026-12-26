@@ -811,11 +811,13 @@ class ExporterTest(unittest.TestCase):
         blocks("timing-no-talker")
         p = self.page()
         self.assertNotRegex(p, r'milan_talker_(lead|fixed_delay|late_limit|fault_slots)|side="talker"|milan_loop_\w+\{loop="talker"')
+        self.assertNotRegex(p, r'source="talker_|milan_talker_(slack|wake|fifo)_\w+\{window')
         self.assertNotRegex(p, r'milan_loop_(work|passes)|_work"')            # nor has this run the loops
         self.assertEqual(sample(p, "milan_listener_sequence_back_total", index="3"), 4001)
         blocks("timing-quiet")
         p = self.page()
         self.assertNotRegex(p, r'milan_listener_(slack|guard|stop|faults|missing|late_by|passes)|side="listener"|milan_loop_\w+\{loop="listener"')
+        self.assertNotIn('source="listener_', p)
         self.assertEqual(sample(p, "milan_talker_lead_seconds"), 0.003)
 
     def test_quiet_timing_sources_left_out(self):

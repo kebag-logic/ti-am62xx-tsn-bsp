@@ -487,8 +487,9 @@ static void cuts(void)
 		was[s] = got.stat[s].generation;
 	}
 	tm_loop(&st, true);
-	tm_loop(&st, true);
-	ordinary(2);
+	ordinary(1);
+	tm_loop(&st, true);     // each pass asks
+	ordinary(1);
 	look();
 	bool all = true;
 	for (unsigned s = MTM_LISTENER_SLACK; s < MTM_CLOCK_ERROR; ++s) {
