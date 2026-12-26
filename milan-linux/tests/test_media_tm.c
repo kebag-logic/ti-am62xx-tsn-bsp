@@ -272,10 +272,12 @@ static void ring_full(unsigned unread, unsigned missed)
 }
 
 // The main thread did not run for the last second: what the ring lost at the end is still in the totals
-static void ring_full_at_the_end(void)
+static void ring_full_at_the_end(struct mtm_thread *t, unsigned first)
 {
 	start();
-	for (unsigned k = 0; k < MTM_RING / t->n_series + 1u; ++k) {
+	mtm_begin(t, now);
+	const unsigned n = MTM_RING / t->n_series + 1u;
+	for (unsigned k = 0; k < n; ++k) {
 		for (unsigned s = 0; s < t->n_series; ++s) {
 			mtm_sample(&t->series[s], 10);
 		}
@@ -286,14 +288,14 @@ static void ring_full_at_the_end(void)
 	}
 	media_tm_end(NULL, NULL, now, now + 7);
 	bool whole = shmblk_snapshot(shm, &got, sizeof got);
-	for (unsigned s = 0; s < t->n_series; ++s) {
-		whole = whole && got.stat[s].samples == 33u && got.stat[s].sum == 330 && got.stat[s].end_ns == now &&
+	for (unsigned s = first; s < first + t->n_series; ++s) {
+		whole = whole && got.stat[s].samples == n && got.stat[s].sum == 10 * (int64_t)n && got.stat[s].end_ns == now &&
 			got.stat[s].missed == 0u && got.stat[s].window[MTM_1S].length_us == 1000000u;
 	}
-	CHECK(whole, "a ring full when the thread ends: the 33rd bucket of each series is taken all the same (%llu samples)",
-	      (unsigned long long)got.stat[0].samples);
+	CHECK(whole, "a ring full when the thread ends: bucket %u of each series is taken all the same (%llu samples)",
+	      n, (unsigned long long)got.stat[first].samples);
 	media_tm_end(NULL, NULL, now, now + 7);
-	CHECK(shmblk_snapshot(shm, &got, sizeof got) && got.stat[0].samples == 33u && got.stat[0].missed == 0u,
+	CHECK(shmblk_snapshot(shm, &got, sizeof got) && got.stat[first].samples == n && got.stat[first].missed == 0u,
 	      "and once only");
 }
 
@@ -712,7 +714,8 @@ int main(void)
 	ring_full(128, 0);
 	ring_full(129, 1);
 	ring_full(400, 272);
-	ring_full_at_the_end();
+	ring_full_at_the_end(&mtm_talker, MTM_TALKER_SLACK);
+	ring_full_at_the_end(&mtm_listener, MTM_LISTENER_SLACK);
 	serial_wrap();
 	quiet_source();
 	faults();

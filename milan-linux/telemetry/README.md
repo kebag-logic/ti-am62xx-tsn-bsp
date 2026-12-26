@@ -114,7 +114,7 @@ It is also absent after a change that ends it: a clock step, an output that star
 
 For an input these are a clock step, another binding, and a media clock restart that its packets announce.
 
-A step of gPTP time is seen when flexptpd counted it, or when it moved the time by over 1.5 ms from one slot's end, or one receive reading, to the next.
+A step of gPTP time is seen when flexptpd counted it, or when it moved the time by over 1.5 ms from one slot's end, or one receive reading, to the next. After a long stop the limit is wider, by 1 ms for each second between the two.
 
 A smaller one that was not counted is not seen. It shifts the slack, the wakes and the late sends by its own size until the slots are back on time.
 
