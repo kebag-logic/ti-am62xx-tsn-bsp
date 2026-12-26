@@ -317,7 +317,7 @@ class Media(ctypes.Structure):
                 ("pad_maps", ctypes.c_uint8 * 3), ("map_seq", ctypes.c_uint32),
                 ("talker_maps_supported", ctypes.c_uint8), ("pad_talker_maps", ctypes.c_uint8 * 3),
                 ("talker_map_seq", ctypes.c_uint32), ("crf_tx_pto_ns", ctypes.c_uint32), ("mode", ctypes.c_uint8),
-                ("mode_why", ctypes.c_uint8), ("pto_short", ctypes.c_uint8), ("pad_end", ctypes.c_uint8)]
+                ("mode_why", ctypes.c_uint8), ("pto_short", ctypes.c_uint8), ("faults", ctypes.c_uint8)]
 
 
 # The Milan counters the fake block holds, quadlet by quadlet (media.h; Milan v1.2 Tables 5.16, 5.17)

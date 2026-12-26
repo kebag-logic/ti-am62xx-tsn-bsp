@@ -34,7 +34,8 @@ static int failures;
 		} \
 	} while (0)
 
-static char said[4][PROF_SAY + 32];
+// each line whole, as rtc_poll.c's say() passes it on (its 512-byte buffer and its prefix), whatever TMPDIR's length
+static char said[4][512 + sizeof "rtc-poll: "];
 static unsigned n_said;
 
 static void log_line(int level, const char *fmt, ...)

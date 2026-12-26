@@ -371,6 +371,7 @@ static void run_talker(unsigned pitch_poll_ms)
 	atomic_store(&fill_stop, false);
 	assert(pthread_create(&fill, NULL, filler, NULL) == 0);
 	assert(talker_start(&tk, &cfg) == 0);
+	talker_hold(&tk, false); // as milan-mediad, once socket mode's check finds the fallback placed
 	loop_start();
 
 	// streaming; the servo, the report and the datapath block's reads each 10 to 50 ms
