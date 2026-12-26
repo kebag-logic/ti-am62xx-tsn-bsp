@@ -48,7 +48,7 @@ Once the link is gone, a request that comes back goes to its free list. The next
 
 Patches 0008 to 0010 add `submit_cpu` to NCM (0009) and RNDIS (0010): a kernel thread on that CPU queues the paced requests. The profile sets 1 from `TDM8_NCM_SUBMIT_CPU`, the USB controller's interrupt CPU.
 
-The USB controller's lock is then meant to be taken for the network on CPU 1 only. A holder the audio's refill waits for would run at once there, by priority inheritance.
+The queuing of the network's requests is then meant to take the USB controller's lock on CPU 1 only. A holder the audio's refill waits for would run at once there, by priority inheritance.
 
 Each request then costs CPU 1 one wakeup of that thread: up to about 12 k a second each way with small packets at 50 Mbit/s.
 
@@ -58,17 +58,19 @@ Patch 0011 changes the USB controller's driver. Switching an endpoint off ends i
 
 The host sets this off when it leaves the network interface, and so does `ip link set usb0 down` on the board. An endpoint without traffic waits as well: its transfer is started when it is enabled.
 
-On a DWC_usb3 controller of revision 3.10a or later, the wait now ends when the command has completed, or after 1 ms. The AM62x has 3.30b by TI's manual (SPRUIV7D, `GSNPSID`). Others wait the full 1 ms.
+On a DWC_usb3 controller of revision 3.10a or later, the wait now ends when the command has completed, or after 1 ms. The AM62x has 3.30a or 3.30b by TI's manual (SPRUIV7D, `GSNPSID`). Others wait the full 1 ms.
 
-The command's end shows only while the mode bit `GUCTL2.Rst_actbitlater` is set. Each connect to a host resets the controller and clears it, so the driver now sets it after every reset. If it reads 0 all the same, the wait is the full 1 ms.
+The command's end shows only while the mode bit `GUCTL2.Rst_actbitlater` is set. Each start of the gadget (at boot, after a resume, at error recovery) resets the controller. By the manual that clears the bit, so the driver now sets it after every reset. Plugging the cable resets nothing. If it reads 0 all the same, the wait is the full 1 ms.
 
 Limits:
 
-- A Setup packet not taken yet can hold the command back for more than 1 ms. The driver then gives the network's buffers back too early, as it did before. The kernel log now names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
+- A Setup packet not taken yet can hold the command back for more than 1 ms. The driver then gives the network's buffers back too early, as it did before. While the mode bit is set, the kernel log now names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)). With the bit clear, a silent log says nothing.
+- On a board, search the kernel log for `End Transfer still active`, `end transfer failed` and `No resource`. The last one means that an endpoint was started again too soon.
+- The bit counts for every End Transfer. When the host stops its playback or its recording, the driver takes the audio's requests back with the same command and reads the same bit, with the lock held. That now lasts until the command has completed, or for 5000 register reads; with the bit clear it ended at once. The other direction's refill waits for it.
 - A more urgent thread can preempt the wait and lengthen it.
-- Neither the bit after a connect, nor the command's duration, nor the effect on the audio is measured on a board yet ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+- Neither the bit after the gadget's start, nor the command's duration, nor the effect on the audio is measured on a board yet ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
 
-Kernels after 7.3 change this path (`e616d91e0288`, `1338410c21a5`): a move of the kernel pin must move the wait too. `test-end-transfer.py` fails if it does not.
+Kernels after 7.3 change this path (`e616d91e0288`, `1338410c21a5`): with a kernel that has them, both the wait and `test-end-transfer.py` must be adapted. The test fails until then.
 
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
@@ -120,12 +122,13 @@ It checks short and oversized reads, wrong recipient/direction/index/value, func
 
 The Python parser checks the resulting bytes independently and rejects eight mutations.
 
-`test-end-transfer.py` compiles the driver's reset and endpoint-disable functions against a model of the controller, for an OUT and an IN endpoint. After a connect, it checks:
+`test-end-transfer.py` compiles the driver's reset and endpoint-disable functions against a model of the controller, for an OUT and an IN endpoint. After the gadget's start, it checks:
 
 - no buffer is given back before the controller is done, unless 1 ms is over;
 - the wait is no longer than the command, if the mode bit is set;
 - the wait is the full 1 ms if the bit reads 0;
-- the warning comes when it should, and only then.
+- the warning comes when it should, and only then;
+- a stop with the completion interrupt holds the lock no longer than the command, or 5000 register reads.
 
 The model has no lock, no second CPU and no real timing.
 

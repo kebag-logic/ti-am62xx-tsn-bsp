@@ -4,14 +4,16 @@
 
 Usage: test-end-transfer.py PATCHED_KERNEL OUTPUT_DIRECTORY
 
-Compiles the driver's own functions against a model controller with a clock of its own: the soft reset of a connect,
-then the endpoint's disable, from __dwc3_gadget_ep_disable() down to the command. As TI's manual has it, the reset
-clears GUCTL2, and CmdAct tells the command's end only while GUCTL2.Rst_actbitlater is set, from DWC_usb3 3.10a on.
-Otherwise CmdAct clears at once. The model knows when the controller has really finished with the buffers. Wanted:
+Compiles the driver's own functions against a model controller with a clock of its own: the soft reset of the gadget's
+start, then the endpoint's disable, from __dwc3_gadget_ep_disable() down to the command. As TI's manual has it, the
+reset clears GUCTL2, and CmdAct tells the command's end only while GUCTL2.Rst_actbitlater is set, from DWC_usb3 3.10a
+on. Otherwise CmdAct clears at once. The model knows when the controller has really finished with the buffers. Wanted:
   - no request given back before that moment, or before 1 ms, whichever comes first;
   - with the mode set, one given back within 5 us of that moment;
   - with the mode bit found clear, the full 1 ms;
   - a warning naming the endpoint when CmdAct is still set after 1 ms, and none otherwise.
+A stop with the completion interrupt, as the audio's when the host closes a stream, reads CmdAct too. Wanted: no request
+given back by it, the lock held no longer than the command or 5000 reads, and the interrupt awaited if it completed.
 The model has no lock, no other CPU and no interrupt. It says nothing of how long a real controller takes.
 Needs a C compiler. Exits nonzero on failure.
 """
@@ -126,7 +128,7 @@ static void dwc3_gadget_giveback(struct dwc3_ep *dep, struct dwc3_request *req, 
 static const struct core { const char *name; u32 ip, revision; bool tells; } cores[] = {
 	{ "DWC_usb3 3.00a", DWC3_IP, DWC3_REVISION_300A, false },
 	{ "DWC_usb3 3.10a", DWC3_IP, DWC3_REVISION_310A, true },
-	{ "DWC_usb3 3.30b", DWC3_IP, 0x5533330b, true },            /* the AM62x's, by its manual */
+	{ "DWC_usb3 3.30b", DWC3_IP, 0x5533330b, true },            /* the AM62x's GSNPSID, by its manual */
 	{ "DWC_usb31 1.90a", DWC31_IP, DWC31_REVISION_190A, false },
 };
 static int cases, failed;
@@ -182,6 +184,43 @@ static void disable_after_connect(const struct core *core, int number, int takes
 	       (long long)limit, why ? ": " : "", why ? why : "");
 }
 
+/* the audio's requests taken back, and an isochronous endpoint run empty: End Transfer with the interrupt */
+static void stop_after_connect(const struct core *core, int number, int takes_us, bool lost)
+{
+	static const struct usb_endpoint_descriptor desc;
+	struct usb_gadget gadget = { USB_SPEED_HIGH };
+	struct dwc3 dwc = { .ip = core->ip, .revision = core->revision, .current_dr_role = DWC3_GCTL_PRTCAP_DEVICE,
+			    .ep0state = EP0_SETUP_PHASE, .gadget = &gadget };
+	struct dwc3_ep dep = { .endpoint.desc = &desc, .dwc = &dwc, .number = number, .name = "ep",
+			       .flags = DWC3_EP_ENABLED | DWC3_EP_TRANSFER_STARTED, .started_list.queued = true };
+	bool tells = core->tells && !lost;
+	int64_t limit = !tells ? 5 : takes_us < 1000 ? takes_us + 5 : 1005, start, held;
+	const char *why = NULL;
+
+	if (dwc3_core_soft_reset(&dwc))
+		why = "the reset failed";
+	if (lost)
+		guctl2 = 0;
+	takes_ns = takes_us * 1000LL;
+	given = 0;
+	start = now;
+	dwc3_stop_active_transfer(&dep, false, true);
+	held = now - start;
+	if (why)
+		;
+	else if (given)
+		why = "a request is given back";
+	else if (held > limit * 1000)
+		why = "held too long";
+	else if ((!tells || takes_us < 1000) && !(dep.flags & DWC3_EP_END_TRANSFER_PENDING))
+		why = "the interrupt is not awaited";
+	cases++;
+	failed += why != NULL;
+	printf("%s: %s ep%d, stop with the interrupt, done after %d us%s: held %.1f us, at most %lld%s%s\n",
+	       why ? "FAIL" : "PASS", core->name, number, takes_us, lost ? ", mode bit clear" : "", held / 1e3,
+	       (long long)limit, why ? ": " : "", why ? why : "");
+}
+
 int main(void)
 {
 	static const int takes[] = { 1, 40, 900, 5000 };  /* us; 5000: held back by a Setup packet */
@@ -192,6 +231,9 @@ int main(void)
 				for (unsigned int t = 0; t < sizeof(takes) / sizeof(takes[0]); t++)
 					disable_after_connect(&cores[c], number, takes[t], lost, 0);
 	disable_after_connect(&cores[2], 3, 40, false, 2000);   /* completed meanwhile: no warning */
+	for (int lost = 0; lost <= 1; lost++)
+		for (unsigned int t = 0; t < sizeof(takes) / sizeof(takes[0]); t++)
+			stop_after_connect(&cores[2], 3, takes[t], lost);
 	printf("%d of %d cases as wanted\n", cases - failed, cases);
 	return failed != 0;
 }

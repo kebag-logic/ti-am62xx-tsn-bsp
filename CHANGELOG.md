@@ -39,12 +39,13 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A failed read of the pin's line is never taken for a level: that poll reads the PHY, and a loss it finds counts as unsampled.
 - At an `ethtool -s` set-up the line is read before the set-up's writes, so a loss the pin signalled is counted as flagged.
 - usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
-- The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
+- Queuing them is then meant to take the USB controller's lock on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
 - Switching a USB network endpoint off no longer holds the USB controller's lock for a fixed 1 ms ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
-- This needs a DWC_usb3 controller of revision 3.10a or later. The AM62x has 3.30b by its manual.
+- This needs a DWC_usb3 controller of revision 3.10a or later. The AM62x has 3.30a or 3.30b by its manual.
 - The host does this when it leaves the network interface. The audio's refill waited for it. Not measured on a board yet.
-- The wait can still last 1 ms. If the controller is not done by then, the kernel log names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
+- When the host stops its playback or its recording, the driver now holds that lock until the controller has ended the transfer. How long that takes is not measured.
+- The wait can still last 1 ms. If the controller is not done by then, and its mode bit is set, the kernel log names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).

@@ -17,10 +17,15 @@ EndXfer command") made the 1ms hold for every core. But from DWC_usb3
 3.10a on, while GUCTL2.Rst_actbitlater is set, CmdAct clears when the
 command has completed. Read it there, for 1ms at most.
 
-dwc3 sets that bit only when it initialises the core. DCTL.CSftRst clears
-GUCTL2, and each connect of the gadget issues it: set the bit after every
-soft reset. Where it reads 0 all the same, CmdAct tells nothing: wait the
-full 1ms, as on older cores and on DWC_usb31.
+dwc3 sets that bit only when it initialises the core. By TI's manual of
+the AM62x, DCTL.CSftRst clears GUCTL2, and each connect of the gadget
+issues it: set the bit after every soft reset. Where it reads 0 all the
+same, CmdAct tells nothing: wait the full 1ms, as on older cores and on
+DWC_usb31.
+
+The bit counts for every End Transfer. One sent with CMDIOC reads CmdAct
+too, and now holds the lock until the command has completed, for 5000
+reads at most. Until now it ended at once after a connect.
 
 A Setup packet not taken yet can hold the command back for longer. As
 before, the requests are then given back after 1ms with the transfer
@@ -31,7 +36,7 @@ Later than v7.3, commit e616d91e0288 ("usb: dwc3: gadget: Issue no-op
 Start Transfer only for stream endpoints") starts none on an idle
 endpoint, and commit 1338410c21a5 ("usb: dwc3: gadget: Wait for End
 Transfer completion on ep disable") moves the 1ms to
-dwc3_remove_requests(). A kernel with them needs this wait there.
+dwc3_remove_requests(). A kernel with them needs this wait adapted.
 ---
  drivers/usb/dwc3/core.c   | 30 ++++++++++++++++++++----------
  drivers/usb/dwc3/gadget.c | 38 +++++++++++++++++++++++++++++++++++++-
