@@ -566,16 +566,16 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 {
 	struct mtm_fault f = {
 		.kinds = (uint8_t)kinds,
-		.have = (uint8_t)((w->stepped ? 0u : MTM_HAVE_WAKE) | (w->stepped || ok == 0u ? 0u : MTM_HAVE_SLACK) |
-				  (w->tu || w->recovers ? 0u : MTM_TIME_SURE) | (w->recovers ? MTM_AFTER_STEP : 0u)),
+		.have = (uint16_t)((w->stepped ? 0u : MTM_HAVE_WAKE) | (w->stepped || ok == 0u ? 0u : MTM_HAVE_SLACK) |
+				   (w->tu || w->recovers ? 0u : MTM_TIME_SURE) | (w->recovers ? MTM_AFTER_STEP : 0u)),
 		.gptp_ns = s,
 		.slack_ns = w->t - s,
 		.wake_late_ns = w->woke,
-		.slots = w->skipped,
+		.missed = w->skipped,
 	};
 	if (np > 0u) {
 		const struct out *o = sent[ok < np ? ok : 0u];
-		f.have |= (uint8_t)(MTM_HAVE_PDU | (ok < np ? 0u : MTM_SENT));
+		f.have |= (uint16_t)(MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | (ok < np ? 0u : MTM_SENT));
 		f.stream_id = o->s.stream_id;
 		f.presentation_ns = w->t_pres + o->s.pto_ns;
 		f.stamp = (uint32_t)f.presentation_ns;
@@ -585,15 +585,6 @@ static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct 
 	mtm_fault(&mtm_talker, &f);
 }
 
-// Whether gPTP time stepped between two readings: a step that was counted, or
-// one that shows against the raw clock beyond what their rates differ
-static bool tm_stepped_between(const struct gptp_reading *from, const struct gptp_reading *to)
-{
-	int64_t raw = to->mono_raw - from->mono_raw, limit = GPTP_BACK_NS + raw / 1000;
-	int64_t apart = (to->gptp - from->gptp) - raw;
-	return to->jumps != from->jumps || apart > limit || apart < -limit;
-}
-
 // Whether the slot's times are the talker's own: one check from the last
 // slot's end to this one's, so a step counts the same in the wait and in the
 // send. If the slots then go on without a rebase, they catch up with it, and
@@ -601,7 +592,7 @@ static bool tm_stepped_between(const struct gptp_reading *from, const struct gpt
 // again.
 static bool tm_timed(struct tm_run *run, struct tm_slot *w, const struct gptp_reading *s)
 {
-	w->stepped = tm_stepped_between(&run->last, s);
+	w->stepped = mtm_stepped(&run->last, s);
 	if (w->stepped) {
 		run->recovers_until_raw = s->mono_raw + TM_RECOVERS_NS;
 	} else if (w->due > run->last.gptp || s->mono_raw >= run->recovers_until_raw) {
@@ -646,7 +637,7 @@ static void tm_slot_done(struct tm_run *run, struct tm_slot *w, const struct gpt
 	bool late = ok > 0u && !w->stepped && s->gptp - w->t > w->late_ns;
 	unsigned kinds = (late ? 1u << MTM_LATE_SEND : 0u) | (w->skipped > 0u ? 1u << MTM_SKIPPED : 0u) |
 			 (ok < np ? 1u << MTM_SEND_ERROR : 0u);
-	if (mtm_slot_faults(&mtm_talker, kinds)) {
+	if (mtm_faults(&mtm_talker, 0, kinds)) {
 		tm_fault(w, kinds, s->gptp, sent, np, ok, outs, crf, n);
 	}
 }
@@ -658,7 +649,7 @@ static void tm_rebased(struct tm_run *run, const struct gptp_reading *wake)
 {
 	mtm_talker.series[MTM_TALKER_WAKE].left_out += !run->held;
 	tm_step_cuts();
-	mtm_talker.late = false;
+	mtm_talker.lasting[0] = 0;
 	run->last = *wake;
 }
 
@@ -867,7 +858,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				pf_add(&ps, &crf, sizeof crf, true);
 			}
 #if MEDIA_TM
-			pf_add(&ps, &mtm_talker, MTM_THREAD_WRITES, true);
+			pf_add(&ps, &mtm_talker, MTM_WRITES(0), true);
+			pf_add(&ps, mtm_talker.series, mtm_talker.n_series * sizeof mtm_talker.series[0], true);
 #endif
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);

@@ -237,7 +237,7 @@ static void tm_start(void)
 
 static void tm_roll(void)
 {
-	media_tm_roll(NULL, mono_now(), phc());
+	media_tm_roll(NULL, NULL, mono_now(), phc());
 	(void)shmblk_snapshot(tm.shm, &tm.now, sizeof tm.now);
 }
 
@@ -777,7 +777,7 @@ static bool whole(unsigned tick, unsigned source)
 static unsigned sources(void)
 {
 #ifdef TALKER_BUSY
-	return MTM_CLOCK_ERROR;
+	return MTM_TALKER_WORK + 1u;
 #else
 	return MTM_TALKER_WORK;
 #endif
@@ -1097,7 +1097,7 @@ static unsigned late_around_step(unsigned n, uint8_t seq)
 
 static void to_the_step(void)
 {
-	if (sim.happened && mtm_talker.late && gptp_time_jumps(&sim.clk) == 0u) {
+	if (sim.happened && mtm_talker.lasting[0] && gptp_time_jumps(&sim.clk) == 0u) {
 		advance(sim.next_tick);
 	}
 }
@@ -1161,8 +1161,8 @@ static bool check_long_skip(void)
 	expect(f->by_kind[MTM_SKIPPED] == 1u && next != NULL, "one skip", (long long)f->by_kind[MTM_SKIPPED]);
 	if (next != NULL) {
 		unsigned slots = (next->stamp - last->stamp) / 125000u - 1u;
-		expect(slots > 255u && kept_skip(true)->slots == slots, "its slots by the time stamps, more than a sequence number "
-		       "counts", kept_skip(true)->slots);
+		expect(slots > 255u && kept_skip(true)->missed == slots, "its slots by the time stamps, more than a sequence number "
+		       "counts", kept_skip(true)->missed);
 		expect(records(kept_skip(true), next), "its PDU is the first after it", kept_skip(true)->index);
 	}
 	expect(f->by_kind[MTM_LATE_SEND] == slots_sent(true) && slots_sent(true) > 0u, "every late slot counted",
@@ -1215,7 +1215,7 @@ static bool check_crf_only(void)
 	expect(shot[0].talker.by_kind[MTM_LATE_SEND] == slots_sent(true) && slots_sent(true) > 0u,
 	       "only a slot with a PDU is a late send", (long long)shot[0].talker.by_kind[MTM_LATE_SEND]);
 	const struct mtm_fault *f = kept_skip(false);
-	expect((f->have & MTM_HAVE_WAKE) != 0u && f->wake_late_ns > 4 * MS && f->slots > 0u,
+	expect((f->have & MTM_HAVE_WAKE) != 0u && f->wake_late_ns > 4 * MS && f->missed > 0u,
 	       "a skip with no PDU after it keeps its wake", f->have);
 	return case_ok;
 }
@@ -1305,7 +1305,7 @@ static bool run_case(const struct tm_case *c, unsigned phase)
 	memset(shot, 0, sizeof shot);
 	case_ok = true;
 	run_sim(&c->s, phase, c, &rep);
-	media_tm_end(NULL, mono_now(), phc());
+	media_tm_end(NULL, NULL, mono_now(), phc());
 	(void)shmblk_snapshot(tm.shm, &shot[0], sizeof shot[0]);
 
 	const struct mtm_stat *slack = &shot[0].stat[MTM_TALKER_SLACK];

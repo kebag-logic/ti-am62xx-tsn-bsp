@@ -5,8 +5,8 @@
 
 # milan-mediad's media telemetry (src/media_tm.h) on the host:
 #   - which threads run, and whether there is a block: with the diagnostics off,
-#     with AVB_MEDIA_TELEMETRY=0 and with no talker, the plain ones and none,
-#     also after a run that left one; with DIAG on, the talker's second build;
+#     with AVB_MEDIA_TELEMETRY=0, the plain ones and none, also after a run that
+#     left one; with DIAG on, the second builds;
 #   - what that one measured, against milan-mediad's own counters and a record
 #     of the wire, with milan-mediad stopped a few ms at a time in between
 #     (tests/media_tm.py).
@@ -82,7 +82,6 @@ none() {
 }
 none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
 none "asked not to" "AVB_MEDIA_TELEMETRY=0" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=0"
-none "a listener only" "no talker" AVB_DIAGNOSTICS=1 -r listener
 
 # recorded from before its first PDU to after its last: any of its faults may be one that is kept
 python3 -I "$HERE/capture.py" veth1 "$TMP/wire.pcap" 16 > "$TMP/capture.log" 2>&1 &
@@ -111,7 +110,7 @@ end "DIAG on"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
 keys > "$TMP/keys"
-python3 -I "$HERE/media_tm.py" "$BLOCK" "$TMP/live" "$TMP/keys" "$TMP/wire.pcap" "$TMP/log" "$TMP/faults" || fail=1
+python3 -I "$HERE/media_tm.py" talker "$BLOCK" "$TMP/live" "$TMP/keys" "$TMP/wire.pcap" "$TMP/log" "$TMP/faults" || fail=1
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/log"

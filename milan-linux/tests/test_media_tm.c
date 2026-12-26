@@ -66,13 +66,21 @@ static void start(void)
 	mtm_begin(t, now);
 }
 
-static void roll(void)
+// The main thread's tick, and the block after it
+static void tick(void)
 {
-	media_tm_roll(NULL, now, now + 7);
+	media_tm_roll(NULL, NULL, now, now + 7);
 	if (!shmblk_snapshot(shm, &got, sizeof got)) {
 		fprintf(stderr, "no whole copy of the block\n");
 		exit(1);
 	}
+}
+
+// The same after the thread published what it has now
+static void roll(void)
+{
+	mtm_publish(t);
+	tick();
 }
 
 // Series 0's bucket closed at `now` and in the ring at once
@@ -212,33 +220,62 @@ static void windows(void)
 static void two_cuts(void)
 {
 	start();
-	uint32_t before = atomic_load(&t->head);
+	uint64_t before = t->counts.handed;
 	for (unsigned k = 0; k < 2u; ++k) {
 		mtm_sample(&t->series[0], 7);
 		mtm_sample(&t->series[1], 7);
 		now += MS;
 		mtm_restart_all(t, now);
-		CHECK(atomic_load(&t->head) == before, "a cut itself hands nothing over");
+		CHECK(t->counts.handed == before, "a cut itself hands nothing over");
 		for (unsigned p = 0; p < 2u; ++p) {
 			pass(1);
 			before++;
-			CHECK(atomic_load(&t->head) == before, "one bucket a pass");
+			CHECK(t->counts.handed == before, "one bucket a pass");
 		}
 	}
 	pass(3);
 	roll();
-	CHECK(atomic_load(&t->head) == before && got.stat[0].samples == 2u && got.stat[1].samples == 2u &&
+	CHECK(t->counts.handed == before && got.stat[0].samples == 2u && got.stat[1].samples == 2u &&
 	      got.stat[0].missed == 0u && got.stat[0].generation == 2u,
 	      "two cuts between two reports: a series without a sample ends no bucket, the others two, none missed");
-	for (unsigned k = 0; k < 2u; ++k) {
+	// a burst of them in one pass costs what one does
+	int64_t first = now + MS;
+	before = t->counts.handed;
+	uint32_t closed = t->series[0].closed.serial;
+	for (unsigned k = 0; k < 300u; ++k) {
 		mtm_sample(&t->series[0], 7);
 		now += MS;
 		mtm_restart_all(t, now);
 	}
+	CHECK(t->counts.handed == before && t->series[0].closed.serial == closed + 1u,
+	      "300 cuts in one pass: one bucket closed, none handed over");
 	pass(1);
 	roll();
-	CHECK(got.stat[0].samples == 4u && got.stat[0].missed == 0u && got.stat[0].end_ns == now,
-	      "two with no pass between them: the first one's bucket is handed over, not written over");
+	CHECK(got.stat[0].samples == 3u && got.stat[0].missed == 0u && got.stat[0].end_ns == first && got.stat[0].generation == 3u,
+	      "the bucket up to the first of them, and one generation");
+	end_bucket(false);
+	pass(4);
+	roll();
+	CHECK(got.stat[0].samples == 3u && got.stat[0].left_out == 299u, "the 299 samples between them are left out, and counted");
+
+	// one reading of the clock up to the next wait: only the first cut knows where its next bucket starts
+	mtm_pass(t);
+	mtm_cut(t, 0, 2);
+	int64_t one = t->cut_ns;
+	while (milan_mono_ns() == one) {
+	}
+	bool sure = t->unsure == 0u;
+	mtm_cut(t, 1, 2);
+	bool same = t->cut_ns == one && t->unsure == 1u << 1;
+	mtm_new_time(t);
+	mtm_cut(t, 1, 2);
+	CHECK(sure && same && t->cut_ns > one && t->series[1].start_ns == t->cut_ns && t->unsure == 0u,
+	      "one reading of the clock for the cuts up to a wait, and the ones after the first know no start");
+	mtm_cut(t, 0, 1);
+	t->report_ns = milan_mono_ns();
+	mtm_report(t);
+	CHECK(t->series[0].closed.unsure && !t->series[1].closed.unsure && t->unsure == 0u && t->cut_ns == 0,
+	      "a report ends such a bucket, and the next starts at its own reading");
 }
 
 // ---- the ring ---------------------------------------------------------------------------------------------------------
@@ -272,28 +309,30 @@ static void ring_full(unsigned unread, unsigned missed)
 }
 
 // The main thread did not run for the last second: what the ring lost at the end is still in the totals
-static void ring_full_at_the_end(void)
+static void ring_full_at_the_end(struct mtm_thread *t, unsigned first)
 {
 	start();
-	for (unsigned k = 0; k < MTM_RING / MTM_SERIES + 1u; ++k) {
-		for (unsigned s = 0; s < MTM_SERIES; ++s) {
+	mtm_begin(t, now);
+	const unsigned n = MTM_RING / t->n_series + 1u;
+	for (unsigned k = 0; k < n; ++k) {
+		for (unsigned s = 0; s < t->n_series; ++s) {
 			mtm_sample(&t->series[s], 10);
 		}
 		now += BUCKET;
 		t->report_ns = now;
 		mtm_report(t);
-		pass(MTM_SERIES);
+		pass(t->n_series + 1u);
 	}
-	media_tm_end(NULL, now, now + 7);
+	media_tm_end(NULL, NULL, now, now + 7);
 	bool whole = shmblk_snapshot(shm, &got, sizeof got);
-	for (unsigned s = 0; s < MTM_SERIES; ++s) {
-		whole = whole && got.stat[s].samples == 33u && got.stat[s].sum == 330 && got.stat[s].end_ns == now &&
+	for (unsigned s = first; s < first + t->n_series; ++s) {
+		whole = whole && got.stat[s].samples == n && got.stat[s].sum == 10 * (int64_t)n && got.stat[s].end_ns == now &&
 			got.stat[s].missed == 0u && got.stat[s].window[MTM_1S].length_us == 1000000u;
 	}
-	CHECK(whole, "a ring full when the thread ends: the 33rd bucket of each series is taken all the same (%llu samples)",
-	      (unsigned long long)got.stat[0].samples);
-	media_tm_end(NULL, now, now + 7);
-	CHECK(shmblk_snapshot(shm, &got, sizeof got) && got.stat[0].samples == 33u && got.stat[0].missed == 0u,
+	CHECK(whole, "a ring full when the thread ends: bucket %u of each series is taken all the same (%llu samples)",
+	      n, (unsigned long long)got.stat[first].samples);
+	media_tm_end(NULL, NULL, now, now + 7);
+	CHECK(shmblk_snapshot(shm, &got, sizeof got) && got.stat[first].samples == n && got.stat[first].missed == 0u,
 	      "and once only");
 }
 
@@ -347,8 +386,10 @@ static void faults(void)
 	// 6 in each of 5 reports, of which 4 pass the quota
 	for (unsigned k = 0; k < 30u; ++k) {
 		struct mtm_fault f = {.gptp_ns = k + 1u, .kinds = (uint8_t)kinds[k % 3u], .have = MTM_HAVE_SLACK};
-		(void)mtm_slot_faults(t, f.kinds);
-		mtm_fault(t, &f);
+		mtm_pass(t);
+		if (mtm_faults(t, 0, f.kinds)) {
+			mtm_fault(t, &f);
+		}
 		for (unsigned b = 0; b < MTM_FAULT_KINDS; ++b) {
 			want[b] += kinds[k % 3u] >> b & 1u;
 		}
@@ -385,27 +426,30 @@ static void faults(void)
 	for (unsigned k = 0; k < MTM_RING; ++k) {
 		close_one();
 	}
-	(void)mtm_slot_faults(t, 1u << MTM_SKIPPED);
-	mtm_fault(t, &(struct mtm_fault){.gptp_ns = 3, .kinds = 1u << MTM_SKIPPED});
+	pass(1);
+	if (mtm_faults(t, 0, 1u << MTM_SKIPPED)) {
+		mtm_fault(t, &(struct mtm_fault){.gptp_ns = 3, .kinds = 1u << MTM_SKIPPED});
+	}
 	roll();
 	CHECK(got.talker.delivered == 2u && got.talker.not_delivered == 1u && got.talker.by_kind[MTM_SKIPPED] == 1u,
 	      "a fault that finds the ring full is counted");
 
 	// the log says of a slot what its record has, and no more
 	static const struct {
-		uint8_t have;
+		uint16_t have;
 		const char *line;
 	} logged[] = {
 		{MTM_HAVE_WAKE, "talker: skipped 7 slots; woke 2000 us late;"},
 		{MTM_HAVE_WAKE | MTM_HAVE_SLACK | MTM_HAVE_PDU,
 		 "talker: skipped 7 slots; woke 2000 us late; done 300 us after the slot's time; output 1 sequence 9;"},
 		{MTM_HAVE_PDU | MTM_AFTER_STEP,
-		 "talker: skipped 7 slots; output 1 sequence 9; gPTP time stepped in this slot or shortly before"},
+		 "talker: skipped 7 slots; output 1 sequence 9; gPTP time stepped just then or shortly before"},
 	};
 	start();
 	for (unsigned k = 0; k < sizeof logged / sizeof logged[0]; ++k) {
-		mtm_fault(t, &(struct mtm_fault){.kinds = 1u << MTM_SKIPPED, .have = logged[k].have, .slots = 7, .index = 1,
+		mtm_fault(t, &(struct mtm_fault){.kinds = 1u << MTM_SKIPPED, .have = logged[k].have, .missed = 7, .index = 1,
 						 .seq = 9, .wake_late_ns = 2 * MS, .slack_ns = -300000});
+		pass(1);
 		roll();
 		CHECK(strcmp(said, logged[k].line) == 0, "logged: %s", said);
 	}
@@ -421,17 +465,82 @@ static void faults(void)
 	start();
 	unsigned wrong = 0;
 	for (unsigned k = 0; k < sizeof slots / sizeof slots[0]; ++k) {
-		wrong += mtm_slot_faults(t, slots[k].kinds) != slots[k].record;
+		wrong += mtm_faults(t, 0, slots[k].kinds) != slots[k].record;
 	}
-	bool before = t->late = true;
+	t->lasting[0] = 1u << MTM_LATE_SEND;
 	mtm_begin(t, now);
-	before = before && mtm_slot_faults(t, 1u << MTM_LATE_SEND);
+	bool before = mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 	mtm_restart_all(t, now);
-	bool after_cut = mtm_slot_faults(t, 1u << MTM_LATE_SEND), again = mtm_slot_faults(t, 1u << MTM_LATE_SEND);
+	bool after_cut = mtm_faults(t, 0, 1u << MTM_LATE_SEND), again = mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 	roll();
 	CHECK(wrong == 0u && before && got.talker.by_kind[MTM_LATE_SEND] == 9u && got.talker.by_kind[MTM_SKIPPED] == 3u,
 	      "a run of late slots gets one record, its first; a skip or a send error always one");
 	CHECK(after_cut && !again, "a cut ends the run: the first late slot after it gets a record");
+
+	// an input's run is its own, and an early PDU after a late one starts another
+	start();
+	bool runs = mtm_faults(t, 0, 1u << MTM_LATE) && mtm_faults(t, 1, 1u << MTM_LATE) && !mtm_faults(t, 0, 1u << MTM_LATE) &&
+		    mtm_faults(t, 0, 1u << MTM_EARLY) && !mtm_faults(t, 0, 1u << MTM_EARLY) &&
+		    mtm_faults(t, 0, 1u << MTM_MISSING | 1u << MTM_EARLY) && mtm_faults(t, 0, 1u << MTM_LATE);
+	// a good PDU of input 1 ends its run, not input 0's
+	runs = runs && !mtm_faults(t, 1, 1u << MTM_LATE) && !mtm_faults(t, 1, 0) && !mtm_faults(t, 0, 1u << MTM_LATE) &&
+	       mtm_faults(t, 1, 1u << MTM_LATE);
+	CHECK(runs, "each input has runs of its own, a late one and an early one apart");
+	CHECK(mtm_faults(t, 0, 1u << MTM_MISSING) && mtm_faults(t, 0, 1u << MTM_MISSING), "a gap right after a gap has its record");
+
+	// two records a pass
+	start();
+	for (unsigned pass = 1; pass <= 2u; ++pass) {
+		mtm_pass(t);
+		for (unsigned k = 0; k < 3u; ++k) {
+			if (mtm_faults(t, 0, 1u << MTM_SKIPPED)) {
+				mtm_fault(t, &(struct mtm_fault){.gptp_ns = 1 + k, .kinds = 1u << MTM_SKIPPED});
+			}
+		}
+		roll();
+		CHECK(got.talker.delivered == 2u * pass && got.talker.not_delivered == pass, "two records a pass at most: %llu of %u",
+		      (unsigned long long)got.talker.delivered, 3u * pass);
+	}
+}
+
+// The counts and the records that belong to them come out together, once a report, in a pass of their own
+static void one_set(void)
+{
+	start();
+	pass(1);
+	tick();
+	(void)mtm_faults(t, 0, 1u << MTM_SKIPPED);
+	mtm_fault(t, &(struct mtm_fault){.gptp_ns = 1, .kinds = 1u << MTM_SKIPPED});
+	mtm_sample(&t->series[0], 7);
+	pass(5);
+	tick();
+	CHECK(got.talker.by_kind[MTM_SKIPPED] == 0u && got.talker.delivered == 0u, "before a report neither the count nor its record");
+	now += BUCKET;
+	end_bucket(false);
+	pass(t->n_series);
+	tick();
+	CHECK(got.talker.by_kind[MTM_SKIPPED] == 0u && got.talker.delivered == 0u && got.stat[0].samples == 0u,
+	      "nor while the buckets go out");
+	pass(1);
+	tick();
+	CHECK(got.talker.by_kind[MTM_SKIPPED] == 1u && got.talker.delivered == 1u && got.stat[0].samples == 1u,
+	      "then the buckets, the count and the record at once");
+
+	// a cut in each pass takes every pass's turn
+	for (unsigned k = 0; k < 20u; ++k) {
+		pass(1);
+		mtm_sample(&t->series[1], 7);
+		mtm_restart(t, 1, ++now);
+		if (k == 2u) {
+			(void)mtm_faults(t, 0, 1u << MTM_SEND_ERROR);
+			end_bucket(false);
+		}
+	}
+	tick();
+	bool held = got.talker.by_kind[MTM_SEND_ERROR] == 0u;
+	end_bucket(false);
+	tick();
+	CHECK(held && got.talker.by_kind[MTM_SEND_ERROR] == 1u, "with a cut in every pass the next report sends them");
 }
 
 // ---- the media clock --------------------------------------------------------------------------------------------------
@@ -544,7 +653,7 @@ static void *live_thread(void *arg)
 	int64_t at = 1000 * MS;
 	for (uint32_t k = 1; k <= LIVE_BUCKETS; ++k) {
 		// the first half at the reader's pace, so that its windows are whole; the rest as fast as it goes
-		while (k <= LIVE_BUCKETS / 2u && atomic_load(&t->head) - atomic_load(&t->tail) > MTM_RING / 2u) {
+		while (k <= LIVE_BUCKETS / 2u && t->counts.handed - atomic_load(&t->tail) > MTM_RING / 2u) {
 			sched_yield();
 		}
 		// bucket k holds one sample, its own number: a torn copy cannot add up
@@ -554,9 +663,11 @@ static void *live_thread(void *arg)
 		mtm_hand_over(t, 0);
 		if (k % 16u == 0u) {
 			t->faults = 0;
-			(void)mtm_slot_faults(t, 1u << MTM_LATE_SEND);
+			mtm_pass(t);
+			(void)mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 			mtm_fault(t, &(struct mtm_fault){.gptp_ns = k, .slack_ns = -(int64_t)k, .kinds = 1u << MTM_LATE_SEND});
 		}
+		mtm_publish(t);
 	}
 	atomic_store(&live_done, true);
 	return NULL;
@@ -572,6 +683,9 @@ static bool live_whole(void)
 		live_windows++;
 		ok = ok && w->samples == 20u && w->max == n && w->min == n - 19 && w->sum == 20 * n - 190;
 	}
+	// each fault is one of its kind, and its record is here or counted as lost; it came with the bucket before it
+	const struct mtm_side *f = &got.talker;
+	ok = ok && f->by_kind[MTM_LATE_SEND] == f->delivered + f->not_delivered && f->by_kind[MTM_LATE_SEND] >= s->samples / 16u;
 	for (unsigned k = 0; k < MTM_KEPT; ++k) {
 		ok = ok && got.talker.first[k].gptp_ns == -got.talker.first[k].slack_ns &&
 		     got.talker.last[k].gptp_ns == -got.talker.last[k].slack_ns;
@@ -589,7 +703,7 @@ static void live(void)
 	unsigned reports = 0, wrong = 0;
 	live_windows = 0;
 	while (!atomic_load(&live_done)) {
-		roll();
+		tick();
 		reports++;
 		wrong += !live_whole();
 	}
@@ -604,6 +718,52 @@ static void live(void)
 	      f->by_kind[MTM_LATE_SEND] == LIVE_BUCKETS / 16u,
 	      "both threads at once: %u reports of %u buckets, %u with a whole 1 s, %llu missed, %u wrong", reports,
 	      LIVE_BUCKETS, live_windows, (unsigned long long)got.stat[0].missed, wrong);
+}
+
+// Publishes and does nothing else, every kind's count the same each time
+static void *publishing_thread(void *arg)
+{
+	(void)arg;
+	while (!atomic_load(&live_done)) {
+		for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
+			t->counts.by_kind[k]++;
+		}
+		mtm_publish(t);
+		for (unsigned k = 0; k < 20u; ++k) {
+			atomic_signal_fence(memory_order_seq_cst);      // time for the reader to get a copy in
+		}
+	}
+	return NULL;
+}
+
+static void half_written(void)
+{
+	start();
+	t->counts.by_kind[MTM_SKIPPED] = 5;
+	mtm_publish(t);
+	atomic_fetch_add(&t->seq, 1u);
+	tick();
+	bool held = got.talker.by_kind[MTM_SKIPPED] == 0u;
+	atomic_fetch_add(&t->seq, 1u);
+	tick();
+	CHECK(held && got.talker.by_kind[MTM_SKIPPED] == 5u, "counts still being written are not taken, but at the next tick");
+
+	start();
+	atomic_store(&live_done, false);
+	pthread_t th;
+	if (pthread_create(&th, NULL, publishing_thread, NULL) != 0) {
+		exit(1);
+	}
+	unsigned mixed = 0;
+	for (unsigned n = 0; n < 200000u; ++n) {
+		tick();
+		for (unsigned k = 1; k < MTM_FAULT_KINDS; ++k) {
+			mixed += got.talker.by_kind[k] != got.talker.by_kind[0];
+		}
+	}
+	atomic_store(&live_done, true);
+	pthread_join(th, NULL);
+	CHECK(mixed == 0u && got.talker.by_kind[0] > 0u, "nor counts written during the copy: %u mixed of 200000 ticks", mixed);
 }
 
 // ---- the block --------------------------------------------------------------------------------------------------------
@@ -623,17 +783,17 @@ static void the_block(void)
 
 	static struct loop_prof loop = {.over_ns = {200000, 500000, 1000000}};
 	static const unsigned over[MTM_OVER] = {30, 20, 10};
-	media_tm_roll(&loop, now, now + 7);
-	bool absent = shmblk_snapshot(shm, &got, sizeof got) && got.over_ns[0] == 0;
+	media_tm_roll(&loop, NULL, now, now + 7);
+	bool absent = shmblk_snapshot(shm, &got, sizeof got) && got.loop[MTM_LOOP_TALKER].over_ns[0] == 0;
 	atomic_store(&loop.passes, 8000);
 	for (unsigned k = 0; k < MTM_OVER; ++k) {
 		atomic_store(&loop.over[k], over[k]);
 	}
 	atomic_store(&loop.ready, true);
-	media_tm_roll(&loop, now, now + 7);
-	bool counts = shmblk_snapshot(shm, &got, sizeof got) && got.passes == 8000u;
+	media_tm_roll(&loop, NULL, now, now + 7);
+	bool counts = shmblk_snapshot(shm, &got, sizeof got) && got.loop[MTM_LOOP_TALKER].passes == 8000u;
 	for (unsigned k = 0; k < MTM_OVER; ++k) {
-		counts = counts && got.over_ns[k] == loop.over_ns[k] && got.passes_over[k] == over[k];
+		counts = counts && got.loop[MTM_LOOP_TALKER].over_ns[k] == loop.over_ns[k] && got.loop[MTM_LOOP_TALKER].passes_over[k] == over[k];
 	}
 	CHECK(absent && counts, "the loop's passes over each threshold, once the loop has set them");
 
@@ -647,9 +807,34 @@ static void the_block(void)
 	bool without = media_tm_requested();
 	media_diagnostics = true;
 	CHECK(on && empty_var && !off && !without, "asked for with the diagnostics on, unless AVB_MEDIA_TELEMETRY=0");
-	media_tm_end(NULL, now, now);
+	media_tm_end(NULL, NULL, now, now);
 	media_tm_remove(media_name);
 	CHECK(shmblk_open(tm_name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION) == NULL, "removed, there is no block");
+}
+
+// At the limit itself gPTP time did not step, one nanosecond beyond it did: ahead and behind, after a slot and after a
+// long stop, which widens the limit
+static void step_limit(void)
+{
+	static const struct {
+		int64_t raw_ns, limit_ns;
+	} after[] = {{125000, 1500125}, {1900 * MS, 3400000}};
+	const struct gptp_reading from = {.gptp = 5000 * MS, .mono_raw = 1000 * MS, .jumps = 3};
+	for (unsigned i = 0; i < sizeof after / sizeof after[0]; ++i) {
+		for (int64_t off = -1; off <= 1; ++off) {
+			int64_t apart = after[i].limit_ns + off;
+			struct gptp_reading ahead = {.gptp = from.gptp + after[i].raw_ns + apart,
+						     .mono_raw = from.mono_raw + after[i].raw_ns, .jumps = from.jumps};
+			struct gptp_reading behind = ahead;
+			behind.gptp -= 2 * apart;
+			CHECK(mtm_stepped(&from, &ahead) == (off > 0) && mtm_stepped(&from, &behind) == (off > 0),
+			      "%lld ns after %lld ns, ahead or behind: %s", (long long)apart, (long long)after[i].raw_ns,
+			      off > 0 ? "a step" : "no step");
+		}
+	}
+	struct gptp_reading counted = from;
+	counted.jumps++;
+	CHECK(mtm_stepped(&from, &counted), "a step that was counted is one, however small");
 }
 
 // A name that leaves no room for the suffix: cut short, it would be the media block's own
@@ -686,14 +871,18 @@ int main(void)
 	ring_full(128, 0);
 	ring_full(129, 1);
 	ring_full(400, 272);
-	ring_full_at_the_end();
+	ring_full_at_the_end(&mtm_talker, MTM_TALKER_SLACK);
+	ring_full_at_the_end(&mtm_listener, MTM_LISTENER_SLACK);
 	serial_wrap();
 	quiet_source();
 	faults();
+	one_set();
+	step_limit();
 	clock_error();
 	clock_followed(false);
 	clock_followed(true);
 	live();
+	half_written();
 	the_block();
 	name_too_long();
 	printf("test_media_tm: %s\n", failures ? "FAIL" : "OK");

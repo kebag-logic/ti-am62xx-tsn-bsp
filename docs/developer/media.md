@@ -80,37 +80,72 @@ So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/chec
 
 The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
 
-## The thread that measures itself
+## The threads that measure themselves
 
-With DIAG on, the talker runs a second build of its thread. It keeps timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+With DIAG on, the talker and the listener run second builds of their threads. These keep timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
 
 ```text
- talker.c --+--> talker.o     the release's thread: none of the measuring code
-            +--> talker_tm.o  the same source with MEDIA_TM 1, started with DIAG on
-                      |
-                      v  each slot: slack, wake, FIFO, work     no lock, no system call
-                 open bucket --50 ms--> ring of 128 --> main thread, CPU 0, every 100 ms
-                                                            |
-                                      /dev/shm/milan-media-tm: windows, faults
+ talker.c, listener.c --+--> .o      the release's threads: none of the measuring code
+                        +--> _tm.o   the same sources with MEDIA_TM 1, started with DIAG on
+                               |
+                               |  each slot: slack, wake, FIFO, work
+                               |  each packet: slack; each pass: its delay, its work
+                               v                        no lock, no system call added
+                open bucket --50 ms--> ring of 128 --> main thread, CPU 0, every 100 ms
+                                                           |
+                                     /dev/shm/milan-media-tm: windows, counts, faults
 ```
 
-`milan-mediad` says once which thread it runs: `media telemetry on` or `media telemetry off`, with the reason.
+Each thread has its own buckets and its own ring, also when one loop runs both.
 
-A release has DIAG off, so it runs `talker.o`. `talker.c` keeps the measuring code inside `#if MEDIA_TM`, and the compiler gives the same object as without it.
+A release has DIAG off, so it runs `talker.o` and `listener.o`. The measuring code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
 
 With DIAG off the main thread logs that one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
 
 Samples go into the thread's own memory. A full ring loses a bucket, never time: the totals go on, and the bucket's number shows the gap.
 
-**What ends the windows.** `talker.c` calls `mtm_restart` when the slots before and after are not one series:
+The main thread gets a copy of the counts, made in a pass of its own after a report's buckets.
+
+The copy also says up to where the ring belongs to it.
+
+Of the telemetry's own counts, the main thread reads that copy only, never those that a slot or a pass writes.
+
+**Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
+
+`check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
+
+**What ends the windows.** `talker.c` calls `mtm_restart`, and `listener.c` `mtm_cut`, when what comes before and after is not one series:
 
 | Seen | Restarts |
 |---|---|
 | a step of gPTP time since the slot before, in the wait or in the send | slack, wake |
 | an output that starts, stops or moves, a new media clock epoch, the loop taking or leaving its core | all of them |
 | the USB host starts or stops | FIFO |
+| at the listener: a step of gPTP time between two receive readings | every input's slack |
+| at the listener: another binding, or a toggled `mr` | that input's slack |
+| at the listener: its loop taking or leaving its core | all of its own |
 
-A cut reads `CLOCK_MONOTONIC` where it happens, as a report does. A slot with neither reads no clock for it: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
+Most slots and passes cut nothing. The listener's cuts between two waits or reads of the ring share one reading of `CLOCK_MONOTONIC`.
+
+All but the first of them came later than it says. So no window counts the bucket that such a cut ends, nor the one it opens.
+
+A series closes one bucket for its cuts before a report of the same pass, and one for those after it.
+
+What comes between two such cuts is left out, and counted as such.
+
+At most, a listener pass with four inputs does this:
+
+| What | At most | Which |
+|---|---|---|
+| buckets closed | 14 | 4 before the report, 6 at it, 4 after it |
+| entries for the ring | 16 | 6 buckets that wait from before, the first 8 of these, 2 faults |
+| own readings of `CLOCK_MONOTONIC` | 5, and 1 for each read of the ring | new bindings, their backlog, the loop's core, the socket's packets, the delay |
+
+A read of the ring takes up to 64 packets. The backlog of new bindings also takes one reading of gPTP time.
+
+A report uses the reading that the plain build takes too.
+
+A slot with neither a cut nor a report reads no clock for them: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
 
 With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
 
@@ -119,23 +154,26 @@ With no output left the talker is held: its slots run on with `-U`, but give no 
 | `media_tm.h` | the block's layout, which the exporter reads |
 | `media_tm_thread.h` | the media thread's side: samples, buckets, the ring |
 | `media_tm.c` | the main thread's side: windows, faults, the block |
-| `talker_tm.c`, `talker_tm_stats.c` | the second builds, without and with `AVB_LOOP_STATS=1` |
+| `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
+| `listener_tm.c`, `listener_tm_stats.c` | the listener's |
 
-**How to modify.** Add a source to `enum mtm_source`, sample it in `talker.c` inside `#if MEDIA_TM`, and give it a name in `tm_timing.c`.
+**How to modify.** Add a source to `enum mtm_source`, sample it in `talker.c` or `listener.c` inside `#if MEDIA_TM`, and give it a name in `tm_timing.c`.
 
 A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
 
-Then run the tests below. `check-loop-syscalls` runs the loop's thread under a filter that catches every system call:
+Then run the tests below. `check-loop-syscalls` runs the loops' threads under a filter that catches every system call:
 
 ```sh
-make -C milan-linux check-media-tm check-talker-step check-loop-syscalls
+make -C milan-linux check-media-tm check-talker-step check-listener-tm check-listener-same check-listener-rx \
+	check-loop-syscalls
 milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```
 
-**Impact.** With DIAG on, the sampling runs in each of the 8000 slots a second, on the talker's core.
+**Impact.** With DIAG on, the sampling runs in each of the 8000 slots a second on the media threads' cores, in the listener once more for each input.
 
-A change also needs `talker.o` compared with the one before it: they must be equal.
+A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
 
 ## How to change it
 
@@ -144,7 +182,7 @@ A change also needs `talker.o` compared with the one before it: they must be equ
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
-| `AVB_MEDIA_TELEMETRY` | on with DIAG | `0` keeps the release's talker thread with DIAG on |
+| `AVB_MEDIA_TELEMETRY` | on with DIAG | `0` keeps the release's media threads with DIAG on |
 
 These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 
