@@ -166,8 +166,10 @@ static void windows(void)
 		b->end = opened = now;
 		left_out_open += cut;
 		end_bucket(cut);
-		if (cut && b->n == 0u && !closed_since_cut) {
-			unended++;              // nothing since the last discontinuity: no bucket ends
+		if (cut && b->n == 0u) {
+			unended++;              // no sample: no bucket ends, and the next one starts here
+			generation += closed_since_cut;
+			closed_since_cut = false;
 			pass(4);
 			continue;
 		}
@@ -202,7 +204,7 @@ static void windows(void)
 	}
 	CHECK(wrong == 0u && compared > 1000u && whole > 500u && whole < compared && generation > 20u && unended > 3u &&
 	      at_reports > 3u, "the 1 s and 5 s windows equal the reference's in %u of %u reports, %u with a whole 5 s, over "
-	      "%u generations; %u cuts in a report's slot, %u with nothing since the last", compared - wrong, compared, whole,
+	      "%u generations; %u cuts in a report's slot, %u with no sample before them", compared - wrong, compared, whole,
 	      generation, at_reports, unended);
 }
 
@@ -426,9 +428,12 @@ static void faults(void)
 	t->lasting[0] = 1u << MTM_LATE_SEND;
 	mtm_begin(t, now);
 	bool before = mtm_faults(t, 0, 1u << MTM_LATE_SEND);
+	mtm_restart_all(t, now);
+	bool after_cut = mtm_faults(t, 0, 1u << MTM_LATE_SEND), again = mtm_faults(t, 0, 1u << MTM_LATE_SEND);
 	roll();
-	CHECK(wrong == 0u && before && got.talker.by_kind[MTM_LATE_SEND] == 7u && got.talker.by_kind[MTM_SKIPPED] == 3u,
+	CHECK(wrong == 0u && before && got.talker.by_kind[MTM_LATE_SEND] == 9u && got.talker.by_kind[MTM_SKIPPED] == 3u,
 	      "a run of late slots gets one record, its first; a skip or a send error always one");
+	CHECK(after_cut && !again, "a cut ends the run: the first late slot after it gets a record");
 
 	// an input's run is its own, and an early PDU after a late one starts another
 	start();

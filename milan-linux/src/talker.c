@@ -557,18 +557,17 @@ struct tm_slot {
 	bool tu;
 	int64_t late_ns;                // the talker's setting
 	bool stepped;                   // gPTP time stepped since the slot before: this one's times say nothing
-	bool recovers;                  // or it did earlier, and the slot's times hold a part of the step
+	bool recovers;                  // so it did, or earlier: the slot's times still hold a part of the step
 };
 
 // The slot's one record: of the PDU not taken, else of its first
 static void tm_fault(const struct tm_slot *w, unsigned kinds, int64_t s, struct out *const *sent, unsigned np,
 		     unsigned ok, const struct out *outs, const struct out *crf, unsigned n)
 {
-	bool after_step = w->stepped || w->recovers;
 	struct mtm_fault f = {
 		.kinds = (uint8_t)kinds,
 		.have = (uint16_t)((w->stepped ? 0u : MTM_HAVE_WAKE) | (w->stepped || ok == 0u ? 0u : MTM_HAVE_SLACK) |
-				   (w->tu || after_step ? 0u : MTM_TIME_SURE) | (after_step ? MTM_AFTER_STEP : 0u)),
+				   (w->tu || w->recovers ? 0u : MTM_TIME_SURE) | (w->recovers ? MTM_AFTER_STEP : 0u)),
 		.gptp_ns = s,
 		.slack_ns = w->t - s,
 		.wake_late_ns = w->woke,
@@ -601,7 +600,7 @@ static bool tm_timed(struct tm_run *run, struct tm_slot *w, const struct gptp_re
 	}
 	w->recovers = run->recovers_until_raw != 0;
 	run->last = *s;
-	return !w->stepped && !w->recovers;
+	return !w->recovers;
 }
 
 // The slots before a step and after it are not one series

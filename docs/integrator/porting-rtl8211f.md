@@ -118,10 +118,11 @@ Give the MDC pad slow drive, once, as the [Ethernet Cap's tree](../../res/tdm8-p
 
 The build's table check knows your choices, not the kernel's rules. The kernel's own checker does: [dtschema](https://github.com/devicetree-org/dt-schema) 2024.4 or later.
 
-With the kernel tree as `KERNEL_DIR`, for rev D's compiled tree:
+`make check` runs it on every Ethernet Cap's tree ([`test-dt-schema.py`](../../validation/pb2-tsn/test-dt-schema.py)). For your own tree, with the kernel tree as `KERNEL_DIR`:
 
 ```sh
-dt-validate -s KERNEL_DIR/Documentation/devicetree/bindings/net -l realtek,rtl82xx:ethernet-phy \
+dtschema=$(sh tools/dt-schema.sh)
+PYTHONPATH=$dtschema python3 $dtschema/bin/dt-validate -s KERNEL_DIR/Documentation/devicetree/bindings/net -l realtek,rtl82xx:ethernet-phy \
 	res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dtb
 ```
 
@@ -130,6 +131,8 @@ Read what it prints about your `ethernet-phy` node: it exits with 0 even when it
 This command reads the network bindings only. With all of the kernel's bindings (`-s KERNEL_DIR/Documentation/devicetree/bindings`), it also reports property names it does not know.
 
 An example of a mistake: with a Clause 22 string after the ID, it says that `compatible` `is too long`.
+
+For a DP83867 it checks the rules for every PHY only: that chip's own binding names no `compatible`, so it is never applied.
 
 ## What the driver adds
 

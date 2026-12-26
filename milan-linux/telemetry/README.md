@@ -64,7 +64,10 @@ A figure nothing measured is left out, never shown as 0. Each has its own eviden
 | listener, CRF input and playout figures | that path is not active: the block keeps its last interval |
 | the playout's time after the presentation time | it is 0: the playout never ran |
 | the late packets of an input, the CRF output's send errors | the program does not count them: the counters' valid bits |
+| how the streams run, and their faults | milan-mediad has not said its mode yet, or predates it |
 | the link's speed | no carrier: the PHY driver then still gives one |
+
+The fault readings need a `milan-mediad` of 4.1.0-rc1 or later: an earlier development build that says its mode reads 0 for each.
 
 A CRF step error of 0 is left out when uncertain timestamps came since the page before, as it can mean that none was measured: the first page after them can miss a real 0.
 
