@@ -126,8 +126,7 @@ fi
 sed -e "s|@APPEND@|console=$CONSOLE rootwait|" \
     -e 's|@BOOTVER@|sandbox|' \
     -e 's|mmc 1:|host 0:|g' \
-    -e 's|^\treset$|\texit|' \
-    -e 's|^reset$|exit|' \
+    -e 's|^\(\t*\)reset$|\1exit|' \
     "$W/board.cmd.in" > "$W/boot.cmd"
 
 # wrapped as the card's is

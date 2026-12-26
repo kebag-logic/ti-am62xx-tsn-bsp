@@ -14,7 +14,7 @@ Remove the [Ethernet Cap](../network/pb2-ethcap.md) first. Its Ethernet signals 
 
 That tree drives P1.04 and P2.01, which your clocks drive too. Two outputs against each other can damage both boards.
 
-1. Without the wiring, check the file with `ls /boot/*.dtb`. Then [name it](../network/two-phys.md#which-tree-a-card-boots) and reboot.
+1. Without the wiring, check that both slots hold the file. Then [name it](../network/two-phys.md#name-a-tree-by-hand) and reboot.
 2. `/proc/cmdline` must say `pb2.dtb_by=setting`. A boot script older than 4.1.0 does not say it, and does not start with a wrong name.
 3. Power off, then connect the wiring. Take it off again before an update or a change of the setting.
 

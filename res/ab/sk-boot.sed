@@ -34,8 +34,9 @@
 # label of build-tdm8-uac2-sk.sh, unless the environment's sk_dtb names another
 # of the slot's /boot/*.dtb.
 s/\${pb2_dtb}/${sk_dtb}/g
-s/setenv bc_dtb_default k3-am62-pocketbeagle2-ethcap\.dtb$/setenv bc_dtb_default k3-am625-sk-usb.dtb/
+s/k3-am62-pocketbeagle2-ethcap\.dtb/k3-am625-sk-usb.dtb/g
 
 # The bootloader build on the kernel command line, under the SK's name.
 s/ pb2\.boot=@BOOTVER@"$/ sk.boot=@BOOTVER@"/
 s/ pb2\.dtb_by=/ sk.dtb_by=/
+s/ pb2\.cap_id=\${bc_cap_id}//

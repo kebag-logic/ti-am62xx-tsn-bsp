@@ -15,7 +15,7 @@ flowchart TD
     Set -->|no, SK| Def[The default tree]
     Cap -->|yes| RevD[Rev D's tree]
     Cap -->|no| Def
-    User --> File{Does it load from the slot?}
+    User --> File{Does the slot have it, as a device tree?}
     RevD --> File
     File -->|no| Def
     File -->|yes| ID{PHY ID in the tree}
@@ -42,15 +42,34 @@ A Clause 22 string after it changes nothing for the kernel. The DP83867's trees 
 |---|---|
 | A new 4.1.0 card, cap rev B or rev D | nothing: the boot script finds the cap |
 | A card updated from an older release, cap rev B | nothing |
-| A card updated from an older release, cap rev D | name the tree once, or write a new card |
-| Any card, cap rev C | name the tree once |
+| A card updated from an older release, cap rev D | write a new card, or [name the tree](#name-a-tree-by-hand) once both slots hold it |
+| Any card, cap rev C | [name the tree](#name-a-tree-by-hand) once both slots hold it |
 
 An update replaces a slot, not the boot script. So an updated card keeps its old script, which cannot look for the cap.
 
-Name the tree over USB, then reboot. USB works with any cap's tree, so a wrong one costs Ethernet only.
+### Name a tree by hand
+
+**First make sure that both slots hold the file.** One setting counts for both.
+
+An older boot script cannot start a slot without the file. Your way back from a bad update would be gone.
+
+Over USB, list the running slot's trees, then the other slot's:
+
+```sh
+ls /boot/*.dtb
+grep -q rauc.slot=A /proc/cmdline && other=3 || other=2
+mount -o ro /dev/mmcblk1p$other /mnt && { ls /mnt/boot/*.dtb; umount /mnt; }
+```
+
+> **To be verified on hardware:** the look into the other slot.
+
+**If the file is missing from one list, or you are unsure, write a new 4.1.0 card.** Do not set the name.
+
+If both have it, name it and reboot. USB works with any cap's tree, so another cap's costs Ethernet only.
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
+reboot
 ```
 
 `fw_setenv pb2_dtb`, without a value, removes the setting. The default or the found cap counts again.
@@ -64,9 +83,23 @@ fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
 
 **Old boot scripts store the default as a setting.** After the boot partition itself is updated, remove `pb2_dtb` once, or the script never looks for the cap.
 
-**Old boot scripts need the named file in both slots.** Without it they reset for ever, and USB never comes up.
+### If the named file is missing or damaged
 
-The 4.1.0 script takes the default tree instead. Linux sees which it was as `pb2.dtb_by=` in `/proc/cmdline`: `setting`, `cap`, `default` or `fallback`.
+| Card written with | What its boot script does |
+|---|---|
+| a release before 4.1.0, also when updated since | restarts, at every attempt: that slot never starts, and USB never comes up |
+| 4.1.0 or later | takes the slot's default tree. Without that one too, it restarts, and the attempt counts |
+
+**A limit:** a file cut short still looks like a device tree at its start. With such a file, that slot does not start.
+
+### What Linux sees
+
+The 4.1.0 script adds these words to `/proc/cmdline`, and `avb-phy.sh` shows them. Without them, the card has an older script.
+
+| Word | Values |
+|---|---|
+| `pb2.dtb_by=`, on the SK `sk.dtb_by=` | how the tree was chosen: `setting`, `cap`, `default` or `fallback` |
+| `pb2.cap_id=`, not on the SK | the PHY ID read from the cap: `2000:a231` on rev B, `1c:c916` on rev D, `none` without an answer, `unread` if not asked |
 
 ## How the boot script finds the cap
 
@@ -74,9 +107,15 @@ The [boot script](../../res/ab/pb2-boot.cmd.in) reads the PHY's ID before it loa
 
 It only reads. Then it puts the two pads and GPIO0's directions back as they were.
 
+**Nothing else may drive P2.01 (MDC) and P2.03 (MDIO) meanwhile.** Two outputs against each other can damage both boards.
+
+With a tree named by hand, the script leaves these pins alone.
+
 The ID decides. Rev D's tree is taken for `001c.c916` at address 1, where that tree has its PHY, read twice.
 
 A wrong read among them gets a third try. No cap, no answer or another PHY give the default tree.
+
+So does a U-Boot environment with no room for the script's own names. It then touches no pin.
 
 Rev B and rev C have the same ID and address. Rev C was never built, so nothing looks for it yet.
 
@@ -154,7 +193,7 @@ This is the one list for every PHY. For the RTL8211F's own values, see [its page
 4. Add it to `DTS_LIST` in [`apply-tdm8-pb2-dts.sh`](../../res/tdm8-pb2/apply-tdm8-pb2-dts.sh).
 5. Build, and commit the compiled tree beside its source.
 6. Add its row to the table in [the Ethernet PHY at boot](phy-at-boot.md#if-the-phy-is-refused), so that a refused PHY leads to the right file.
-7. On the board, [name the file](#which-tree-a-card-boots), once both slots hold it.
+7. On the board, [name the file](#name-a-tree-by-hand), once both slots hold it.
 8. If its PHY's ID and address tell a cap apart, add them to the boot script, and a case to [`test-cap-choice.sh`](../../res/ab/test-cap-choice.sh).
 
 **A board that is not an Ethernet Cap** is built with `KERNEL_DTBS` alone. `check-ethcap-trees.sh` does not read its table: call `check-ethcap-dtb.sh` for its tree in the build.

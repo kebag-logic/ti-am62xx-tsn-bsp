@@ -111,8 +111,9 @@ examine() {
 	fi
 }
 
-# Sets chosen: how the boot script chose the device tree, from the kernel
-# command line (res/ab/pb2-boot.cmd.in). Empty with one from before 4.1.0.
+# Sets chosen: how the boot script chose the device tree, and cap: the PHY ID it
+# read from the Ethernet Cap, both from the kernel command line
+# (res/ab/pb2-boot.cmd.in). Empty with a script from before 4.1.0.
 read_choice() {
 	read_value "$CMDLINE"
 	case " $value " in
@@ -121,6 +122,12 @@ read_choice() {
 	*.dtb_by=default\ *) chosen="; device tree: the default" ;;
 	*.dtb_by=fallback\ *) chosen="; device tree: the default, as this slot could not load the one asked for" ;;
 	*) chosen= ;;
+	esac
+	cap=
+	case " $value" in
+	*' pb2.cap_id=none'*) cap="; no PHY ID read from the cap at boot" ;;
+	*' pb2.cap_id=unread'*) cap="; cap not asked at boot" ;;
+	*' pb2.cap_id='*) cap=${value#*pb2.cap_id=} cap="; PHY ID read from the cap at boot: ${cap%% *}" ;;
 	esac
 }
 
@@ -141,7 +148,7 @@ case "${1:-status}" in
 check|status)
 	examine
 	read_choice
-	echo "avb-phy: $line$chosen$refused"
+	echo "avb-phy: $line$chosen$cap$refused"
 	if [ "${1:-status}" = check ]; then
 		warn_fallback
 		[ -z "$refused" ] || log_refusal

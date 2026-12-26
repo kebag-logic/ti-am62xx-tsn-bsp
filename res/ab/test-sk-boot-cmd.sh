@@ -54,36 +54,42 @@ led led-2 on
 led led-3 on
 led led-4 on
 setenv cargs "@APPEND@ panic=5 pb2.boot=@BOOTVER@"
-setenv bc_dtb_default k3-am62-pocketbeagle2-ethcap.dtb
-setenv bc_dtb ${pb2_dtb}
-setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot} pb2.dtb_by=${bc_dtb_by}"
+setenv bc_dtb "${pb2_dtb}"
+	setenv bc_dtb k3-am62-pocketbeagle2-ethcap.dtb
+	if ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/k3-am62-pocketbeagle2-ethcap.dtb && fdt addr ${fdt_addr_r}; then
+		echo "BOOTCHOOSER: device tree k3-am62-pocketbeagle2-ethcap.dtb (fallback)"
+setenv bootargs "${bootargs} pb2.dtb_by=${bc_dtb_by} pb2.cap_id=${bc_cap_id}"
 EOF
 cat > "$T/sk.want" << 'EOF'
 setenv cargs "@APPEND@ panic=5 sk.boot=@BOOTVER@"
-setenv bc_dtb_default k3-am625-sk-usb.dtb
-setenv bc_dtb ${sk_dtb}
-setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot} sk.dtb_by=${bc_dtb_by}"
+setenv bc_dtb "${sk_dtb}"
+	setenv bc_dtb k3-am625-sk-usb.dtb
+	if ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/k3-am625-sk-usb.dtb && fdt addr ${fdt_addr_r}; then
+		echo "BOOTCHOOSER: device tree k3-am625-sk-usb.dtb (fallback)"
+setenv bootargs "${bootargs} sk.dtb_by=${bc_dtb_by}"
 EOF
 
-grep -q mdio "$PB2" && ! grep -Eq 'mdio|cap_|mw\.l|# cap:' "$T/sk.cmd" "$T/pb2.nocap"
+grep -q mdio "$PB2" && ! grep -Eq 'mdio|mw\.l|# cap:' "$T/pb2.nocap" && ! grep -Eq 'mdio|cap_|mw\.l|# cap:' "$T/sk.cmd"
 check S0 "no command of the Ethernet Cap block left" $?
 # saved first: a $(...) in the same line can change $?
 cmp -s "$T/pb2.only" "$T/pb2.want"
 same=$?
-check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 8: four LEDs, device tree x2, pb2. tags x2)" "$same"
+check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 10: four LEDs, device tree x4, pb2. tags x2)" "$same"
 cmp -s "$T/sk.only" "$T/sk.want"
 same=$?
-check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 4: device tree x2, sk. tags x2)" "$same"
+check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 6: device tree x4, sk. tags x2)" "$same"
 
 ok=0
 for want in '@APPEND@' '@BOOTVER@' \
 	'if mmc dev 1 && mmc read ${bc_e1} 400 f8 && mmc read ${bc_e2} 600 f8; then' \
+	'setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot}"' \
 	'ext4load mmc 1:${rootpart} ${kernel_addr_r} /boot/Image.gz' \
+	'if ext4load mmc 1:${rootpart} ${fdt_addr_r} "/boot/${bc_dtb}" && fdt addr ${fdt_addr_r}; then' \
 	'if wdt dev watchdog@e000000; then' 'wdt start 60000' \
 	'booti ${kernel_addr_r} - ${fdt_addr_r}'; do
 	grep -qF -- "$want" "$T/sk.cmds" || { echo "  missing: $want"; ok=1; }
 done
-check S3 "the SK keeps the placeholders, the environment copies, the watchdog and booti" "$ok"
+check S3 "the SK keeps the placeholders, the environment copies, root and slot, both loads, the watchdog and booti" "$ok"
 
 head -n 1 "$T/sk.cmd" | grep -q '^# RAUC A/B bootchooser for the TI SK-AM62B-P1'
 check S4 "the header names the SK-AM62B-P1" $?
