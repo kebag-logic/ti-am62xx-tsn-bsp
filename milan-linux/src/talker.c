@@ -595,8 +595,8 @@ static __attribute__((noinline, cold)) void tm_fault(struct tm_run *run, const s
 }
 
 // The report made at the end of a slot before, to the main thread. A later slot does it: making and handing over are both
-// work, and no slot gets the two together
-static void tm_hand_over(struct tm_run *run)
+// work, and no slot gets the two together. A function of its own, out of the other slots' lines
+static __attribute__((noinline)) void tm_hand_over(struct tm_run *run)
 {
 	if (run->made) {
 		mtm_give(&mtm_talker.reports, &run->report, sizeof run->report);
