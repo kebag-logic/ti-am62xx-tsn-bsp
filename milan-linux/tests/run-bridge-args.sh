@@ -212,11 +212,25 @@ dp_says "threads as configured" "milan-mediad: mode threads, as configured" \
 dp_says "a fallback" "milan-mediad: mode threads, FALLBACK (bind)" 'media_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=0\n'
 dp_says "a short PTO" "WARNING an output's presentation time offset is under 2 ms" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=1\n'
+dp_says "the fallback NAPI thread's placement unconfirmed" \
+	"milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement unconfirmed" \
+	'media_mode=loops\nmedia_mode_why=none\nmedia_pto_short=0\nmedia_fault_napi=1\n'
+dp_says "the talker's AF_XDP not opened" \
+	"milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket" \
+	'media_mode=threads\nmedia_mode_why=none\nmedia_pto_short=0\nmedia_fault_talker_xsk=1\n'
+dp_says "the listener's AF_XDP not opened" \
+	"milan-mediad: ERROR the listener asked for AF_XDP and receives on its packet socket" \
+	'media_mode=threads\nmedia_mode_why=none\nmedia_pto_short=0\nmedia_fault_listener_xsk=1\n'
+dp_says "no fault" "milan-mediad: mode loops" \
+	'media_mode=loops\nmedia_mode_why=none\nmedia_pto_short=0\nmedia_fault_napi=0\nmedia_fault_talker_xsk=0\n'
+case "$(bridge_out status)" in *ERROR*) echo "FAIL status: an error with no fault"; fail=1 ;;
+*) echo "PASS status, no fault: no error" ;; esac
 dp_says "a newer writer's mode" "milan-mediad: mode unknown to this status" \
 	'media_mode=unknown\nmedia_mode_why=none\nmedia_pto_short=0\n'
 dp_says "a block of another milan-mediad" "milan-mediad: mode not reported yet" \
-	'media_writer_pid=1\nmedia_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=1\n'
-case "$(bridge_out status)" in *FALLBACK* | *WARNING*) echo "FAIL status: another writer's mode shown"; fail=1 ;;
+	'media_writer_pid=1\nmedia_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=1\nmedia_fault_napi=1\n'
+case "$(bridge_out status)" in
+*FALLBACK* | *WARNING* | *ERROR*) echo "FAIL status: another writer's mode shown"; fail=1 ;;
 *) echo "PASS status, a block of another milan-mediad: its mode not shown" ;; esac
 dp_says "media_pto_short=0" "milan-mediad: mode threads, FALLBACK (earlier)" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=0\n'

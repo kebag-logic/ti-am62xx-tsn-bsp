@@ -76,6 +76,10 @@ struct rtc_poll_cfg {
 	int tx_cpu, rx_cpu;     // the talker's and the listener's loop CPUs
 	int loop_prio;          // the loops' highest SCHED_FIFO priority
 	struct loop *loops[2];  // the talker's and the listener's, published (loop.h)
+	// once socket mode is on, each check of the talker's fallback NAPI thread, before its line is logged:
+	// placed or not (rtc_poll_fallback_placed). NULL: none
+	void (*placed)(void *ctx, bool placed);
+	void *ctx;
 };
 
 // The interface's queues as the kernel names them (NETDEV_CMD_QUEUE_GET), by
@@ -125,9 +129,15 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 // its policy and priority and the listener socket's NAPI thread's. The listener's priority when that one is
 // real-time (avb-irq.sh napi gives RX flow AVB_NAPI_RX_FLOW AVB_NAPI_PRIO, 68); otherwise loop_prio - 2, where
 // avb.env puts AVB_NAPI_PRIO under the listener loop (at least 1). 0 when the thread already is real-time there
-// or above. Read back only, a warning when not 0: avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of
-// every NAPI thread's place.
+// or above. Read back only: avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of every NAPI thread's
+// place.
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio);
+// Socket mode: the talker socket's NAPI thread found placed (above) by the last check that could read it, at the
+// start and every second after: both NAPIs threaded, both threads' priorities read. False before the first such
+// check (an error when none has come 5 s after the start), and outside socket mode. Not placed, class A's
+// queue waits for CPU 0's time-shared tasks, a scheduler slice (2.1 ms on the board): milan-mediad holds the
+// talker's streams (talker_hold) until a check finds it placed again (/etc/init.d/S95avb restart places it).
+bool rtc_poll_fallback_placed(void);
 
 // What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
 // priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and

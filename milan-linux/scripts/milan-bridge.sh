@@ -397,8 +397,9 @@ stop() {
 	halt milan-ctrld
 }
 
-# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, from its media block. A block
-# another one wrote (one that stopped, or a new one before its first report) is not reported yet.
+# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, and what keeps them from running
+# as configured (its faults), from its media block. A block another one wrote (one that stopped, or a new one before
+# its first report) is not reported yet.
 mode_line() {
 	writer=$(printf '%s\n' "$1" | sed -n 's/^media_writer_pid=//p')
 	mode=$(printf '%s\n' "$1" | sed -n 's/^media_mode=//p')
@@ -415,6 +416,16 @@ mode_line() {
 	esac
 	if printf '%s\n' "$1" | grep -qx 'media_pto_short=1'; then
 		echo "milan-mediad: WARNING an output's presentation time offset is under 2 ms while the threads run"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_napi=1'; then
+		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement" \
+			"unconfirmed (/etc/init.d/S95avb restart places it)"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_talker_xsk=1'; then
+		echo "milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket, through the qdisc"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_listener_xsk=1'; then
+		echo "milan-mediad: ERROR the listener asked for AF_XDP and receives on its packet socket"
 	fi
 }
 
