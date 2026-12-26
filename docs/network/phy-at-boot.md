@@ -30,7 +30,7 @@ avb-phy.sh status
 | `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
 | `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
 
-For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, no PHY answers at the address in the device tree.
+For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, the PHY is absent or late: it did not give its ID when the driver started.
 
 Check the cap's seat, with the power off, and the setting.
 
