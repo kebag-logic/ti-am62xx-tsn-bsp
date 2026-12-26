@@ -5,7 +5,8 @@
 
 # milan-mediad asked for AF_XDP on a veth with four queues each way. With -x 7,6
 # neither socket can bind: the talker and the listener each log one error
-# naming the queue and the fault, send and receive on their packet sockets, and
+# (LOG_ERR, to syslog: tests/syslogcap.c) naming the queue and the fault, send
+# and receive on their packet sockets, and
 # the media block says so (milan-dp): media_fault_talker_xsk=1,
 # media_fault_listener_xsk=1, talker_transport=0. With -x 3,2 the talker's
 # binds, the listener's cannot (no XDP program without root): the listener's
@@ -54,7 +55,8 @@ run_case() {
 	what=$1 talker=$2 listener=$3 transport=$4
 	shift 4
 	: > "$TMP/log"
-	"$B/milan-mediad" -i veth0 -S 0 -P 0 -d "$DPB" -m "$MDB" -o 2000000 "$@" 2> "$TMP/log" &
+	LD_PRELOAD="$B/syslogcap.so" SYSLOGCAP="$TMP/log" "$B/milan-mediad" -s -i veth0 -S 0 -P 0 -d "$DPB" -m "$MDB" \
+		-o 2000000 "$@" 2>> "$TMP/log" &
 	P=$!
 	i=0
 	while [ "$(key media_writer_pid)" != "$P" ] && [ "$i" -lt 100 ]; do
@@ -70,8 +72,8 @@ run_case() {
 		"talker_transport $got, want $transport"
 	for side in talker listener; do
 		eval want=\$$side
-		n=$(grep -c "^.*$side: AF_XDP on veth0 queue .* failed.*(media_fault_${side}_xsk)" "$TMP/log" || true)
-		check "$what: the $side's error, naming its fault, said $want time(s)" \
+		n=$(grep -c "^3 $side: AF_XDP on veth0 queue .* failed.*(media_fault_${side}_xsk)" "$TMP/log" || true)
+		check "$what: the $side's error (LOG_ERR), naming its fault, said $want time(s)" \
 			"$([ "$n" = "$want" ]; echo $?)" "$n line(s)"
 	done
 	n=$(grep -c 'AF_XDP on veth0 queue' "$TMP/log" || true)

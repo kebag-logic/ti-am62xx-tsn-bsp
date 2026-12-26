@@ -418,8 +418,8 @@ mode_line() {
 		echo "milan-mediad: WARNING an output's presentation time offset is under 2 ms while the threads run"
 	fi
 	if printf '%s\n' "$1" | grep -qx 'media_fault_napi=1'; then
-		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed" \
-			"(/etc/init.d/S95avb restart places it; the log says why)"
+		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement" \
+			"unconfirmed (/etc/init.d/S95avb restart places it)"
 	fi
 	if printf '%s\n' "$1" | grep -qx 'media_fault_talker_xsk=1'; then
 		echo "milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket, through the qdisc"

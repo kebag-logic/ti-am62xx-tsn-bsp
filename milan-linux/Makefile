@@ -579,6 +579,11 @@ $(O)/slowsync.so: tests/slowsync.c
 $(O)/exitcheck.so: tests/exitcheck.c
 	@mkdir -p $(O)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $< -ldl -lpthread
+# the syslog lines with their severity (tests/run-netns-xsk-fault.sh)
+$(O)/syslogcap.so: tests/syslogcap.c
+	@mkdir -p $(O)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
+check: $(O)/syslogcap.so
 
 # adjtimex refused (EPERM): the boot summary's wall clock state unknown (tests/run-netns-wallclock.sh)
 $(O)/adjtimex_fail.so: tests/adjtimex_fail.c

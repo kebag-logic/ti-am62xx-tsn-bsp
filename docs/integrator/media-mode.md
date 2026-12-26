@@ -83,7 +83,7 @@ It warns because a refusal could only stop the audio or change a latency the con
 
 ## Faults
 
-A fault is a state in which the streams cannot run as configured. Each one is an error line in the log, a key in the media block, and an ERROR line in `S95avb status`.
+A fault is a state in which the streams cannot run as configured. Each one is a key in the media block and an ERROR line in `S95avb status`. The log names the cause in an error line when the check could read it.
 
 ### Class A's fallback NAPI thread not placed
 
@@ -94,14 +94,16 @@ The driver makes a NAPI thread anew at SCHED_OTHER when it deletes and adds its 
 `milan-mediad` checks the thread at the start and every second after. A check reads the NAPI that class A's queue has, that NAPI's thread, and the thread's policy and priority against the listener's. The talker's streams follow the last check:
 
 - The talker starts held. The first check that finds the thread placed releases it.
-- A check that finds it not placed holds the streams: each running output stops, as one a controller takes away does. A loss is found and the streams stopped within about 1 s. The log gets one error line, `media_fault_napi` is `1`, and `S95avb status` prints:
+- A check that finds it not placed holds the streams: each running output stops, as one a controller takes away does. When the checks can read the thread, a loss is found and the streams stopped within about 1 s. The talker is held before the line is logged. The log gets one error line, `media_fault_napi` is `1`, and `S95avb status` prints:
 
   ```text
-  milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed (/etc/init.d/S95avb restart places it; the log says why)
+  milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement unconfirmed (/etc/init.d/S95avb restart places it)
   ```
 
 - A check that finds it placed again releases them. The log gets one notice line, `placed again, the talker's streams run`.
-- A check that cannot read the thread, or finds no NAPI on the queue because the port is closed, changes nothing.
+- A check that cannot read the thread, or finds no NAPI on the queue because the port is closed, changes nothing. When no check has read the thread 5 s after the start, the log gets one error line that names the read that failed; the streams stay held.
+- A placement needs both NAPIs threaded. When the listener's NAPI has no thread, the talker's thread is not placed.
+- A port closed at the start: the start finds no NAPI on class A's queue and refuses the loops. `S95avb status` prints the FALLBACK mode line, not this fault.
 
 `milan-mediad` does not place the thread itself. To place it, and see the streams run:
 
@@ -157,7 +159,7 @@ NTP leaves the streams alone:
 - The mode, the reason and the PTO check run on `milan-mediad`'s main thread, at its existing report. No media thread does any of it.
 - The loops' threads, their CPUs and their priorities are unchanged.
 - The media block keeps its size and version: the mode keys and the faults use bytes that were padding.
-- The fallback's check and the faults run on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
+- The fallback's check runs on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
 
 ## References
 

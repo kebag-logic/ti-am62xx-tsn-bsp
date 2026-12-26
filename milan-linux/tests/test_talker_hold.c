@@ -4,12 +4,14 @@
 // stream. What milan-ctrld publishes is read with no stream valid, a controller's presentation time offset kept
 // (talker.c streams_of). In the talker's loop (run, on a deterministic clock, its sends captured) a running output
 // stops at the next read of the datapath block, within DP_SLOTS slots, and at the end of the slot the hold comes
-// in while milan-ctrld writes the block (its sequence odd: no snapshot to read); released, it starts again.
+// in while milan-ctrld writes the block (its sequence odd: no snapshot to read), and at the slot a step of gPTP
+// time rebases when that slot's read is due; released, it starts again.
 #define _GNU_SOURCE
 #include "../src/talker.h"
 static struct gptp_reading test_read(const struct gptp_time *clk);
 static struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, const struct gptp_reading *from);
 #define gptp_read test_read
+#define gptp_now(clk) test_read(clk).gptp
 #define gptp_sleep_until test_sleep
 #define sendmmsg test_send
 #include "../src/talker.c"
@@ -19,6 +21,7 @@ static int failed;
 static struct talker tk;
 static struct milan_dp dp;
 static unsigned packets, hold_at, end_at, slots;
+static unsigned step_at;                // the wake gPTP time steps 10 us forward at, flexptpd counting it (0: none)
 static bool writing;                    // the hold comes while milan-ctrld writes the block
 static int64_t now_ns = 1000000000, mono_ns;
 
@@ -31,7 +34,7 @@ static void expect(const char *what, bool ok)
 struct gptp_reading test_read(const struct gptp_time *clk)
 {
 	(void)clk;
-	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns};
+	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns, .jumps = step_at != 0u && slots >= step_at};
 }
 
 // a slot's wait; a run that never ends by itself is ended at 2000 slots
@@ -40,7 +43,10 @@ struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, cons
 	(void)from;
 	mono_ns += 125000;
 	now_ns = target;
-	if (++slots == 2000u) {
+	if (++slots == step_at) {
+		now_ns += 10000;
+	}
+	if (slots == 2000u) {
 		atomic_store(&tk.stop, true);
 	}
 	return test_read(clk);
@@ -125,6 +131,13 @@ int main(void)
 	printf("     held at send 20, the block being written: %u sends, %u slots\n", packets, slots);
 	expect("the block being written: stopped at that slot's end, the run ended",
 	       packets == 20u && slots < 2000u && c->value[MILAN_SO_STREAM_STOP] == 1u);
+	step_at = DP_SLOTS;
+	run_once(20, 1000, false, &rep);
+	printf("     held at send 20, a step at wake %u, the block's read due there: %u sends, %u slots\n", step_at,
+	       packets, slots);
+	expect("a step where the block's read is due: stopped at that slot, before another send",
+	       packets >= 20u && packets < DP_SLOTS && slots < 2000u && c->value[MILAN_SO_STREAM_STOP] == 1u);
+	step_at = 0;
 	run_once(0, 30, false, &rep);
 	expect("released: the stream starts and sends again", packets == 30u && c->value[MILAN_SO_STREAM_START] == 1u);
 	return failed;

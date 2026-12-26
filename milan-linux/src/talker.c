@@ -722,7 +722,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			f = media_clock_frame_at(mc, gptp_now(c->clk) + c->lead_ns + 2 * SLOT_NS);
 			f += (MEDIA_CLOCK_SLOT_FRAMES - (f - mc->origin) % MEDIA_CLOCK_SLOT_FRAMES) % MEDIA_CLOCK_SLOT_FRAMES;
 			f -= MEDIA_CLOCK_SLOT_FRAMES; // the loop advances to the rebased slot
-			continue;
+			goto follow; // no PDU this slot; the block's read, when due, before the next
 		}
 		// A late wake (the process was stopped, or not scheduled) owes the
 		// slots since. The pace sends them back no faster than a shaper
@@ -1046,6 +1046,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 		}
 
+	follow:
 		// each output follows its source: a new or moved destination restarts it,
 		// one taken away stops it, and the others run on; the routes change at
 		// the next slot, the streams running on (Milan v1.2 5.3.9.1). An update

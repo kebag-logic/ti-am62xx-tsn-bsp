@@ -178,6 +178,8 @@ static struct {
 	bool sockets;           // socket mode (rtc_poll.h)
 	bool renumbered;        // a socket's queue has another NAPI than the one it polls
 	bool fb_known, fb_placed;       // the talker's fallback found, and placed (fallback_check)
+	const char *fb_unread;          // the last check that could not read: the step, and its errno (0: none)
+	int fb_err;
 	struct {
 		uint32_t napi;          // the NAPI id the loop's socket polls
 		pid_t napi_pid;         // its thread, the fallback (0: not threaded)
@@ -631,30 +633,45 @@ static uint64_t status_count(pid_t pid, const char *key);
 
 // socket mode: the talker's NAPI thread, which takes the queue when the hold-off expires, read back against the
 // listener's: SCHED_OTHER on hk_cpu it took 1-18 ms, at the listener's priority (FIFO) it takes it at once.
-// avb-irq.sh napi places it (AVB_LOOPS: the talker's RX flow at class A's priority), at the port's admission and
-// at every placement after; this process never changes it, so the two never undo each other. At the start and
-// every second: placed or not, and the talker's streams with it (rtc_poll_fallback_placed). Placed only by what
-// this check reads: `has`, the NAPI the talker's RX queue has now (0: none, the port closed), its thread, and
-// both threads' priorities. A read that fails, or no NAPI, changes nothing
+// avb-irq.sh napi places it; this process only reads it, at the start and every second. `has`: the NAPI the
+// talker's RX queue has now (0: none, the port closed). Placed only by what this check reads; a read that fails,
+// or no NAPI, changes nothing
 static void fallback_check(uint32_t has)
 {
 	if (has == 0u) {
+		S.fb_unread = "no NAPI on the talker's RX queue (the port closed)";
+		S.fb_err = 0;
 		return;
 	}
 	if (has != S.sl[0].napi) {
 		S.fb_placed = false; // the sockets bind again (tick_sockets says why)
+		if (S.on && S.cfg.placed != NULL) {
+			S.cfg.placed(S.cfg.ctx, false);
+		}
 		return;
 	}
 	struct napi_info inf[2];
 	struct sched_param sp[2] = {{0}, {0}};
 	int pol[2] = {SCHED_OTHER, SCHED_OTHER};
 	for (unsigned i = 0; i < 2u; ++i) {
-		if (napi_get(S.sl[i].napi, &inf[i]) != 0) {
-			return;
+		const char *step = "NAPI get";
+		int rc = napi_get(S.sl[i].napi, &inf[i]);
+		pid_t pid = rc == 0 ? (pid_t)inf[i].pid : 0;
+		if (rc == 0 && pid > 0 &&
+		    ((pol[i] = sched_getscheduler(pid)) < 0 || sched_getparam(pid, &sp[i]) != 0)) {
+			step = "a NAPI thread's priority";
+			rc = -errno;
 		}
-		pid_t pid = (pid_t)inf[i].pid;
-		if (pid > 0 && ((pol[i] = sched_getscheduler(pid)) < 0 || sched_getparam(pid, &sp[i]) != 0)) {
-			return;
+		if (rc != 0) {
+			S.fb_unread = step;
+			S.fb_err = rc < 0 ? -rc : rc;
+			// the listener's not read: a talker's thread read time-shared, or none, is not placed anyway
+			if (i == 0u || (S.sl[0].napi_pid > 0 && (pol[0] == SCHED_FIFO || pol[0] == SCHED_RR))) {
+				return;
+			}
+			pol[1] = SCHED_OTHER;
+			sp[1].sched_priority = 0;
+			break;
 		}
 		// a NAPI threaded again has another thread
 		if (pid != S.sl[i].napi_pid) {
@@ -664,10 +681,14 @@ static void fallback_check(uint32_t has)
 	}
 	pid_t pid = S.sl[0].napi_pid;
 	int want = rtc_poll_fallback_prio(pol[0], sp[0].sched_priority, pol[1], sp[1].sched_priority, S.cfg.loop_prio);
-	bool placed = pid > 0 && want == 0;
+	// both threads' priorities read: a listener's NAPI not threaded has none to place the talker's against
+	bool placed = pid > 0 && S.sl[1].napi_pid > 0 && want == 0;
 	bool known = S.fb_known, was = S.fb_placed;
 	S.fb_known = true;
 	S.fb_placed = placed;
+	if (S.on && S.cfg.placed != NULL) {
+		S.cfg.placed(S.cfg.ctx, placed); // the talker before any line: a line may wait for the log
+	}
 	if (known && placed == was) {
 		return;
 	}
@@ -1223,6 +1244,31 @@ static int lone_check(void)
 	return rc;
 }
 
+// socket mode's start, its checks passed: the talker's fallback checked with this start's own reads, the counts'
+// baselines, and on (`map`: combined_napi_flows)
+static void sockets_on(const struct rtc_poll_cfg *cfg, const char *map)
+{
+	struct loop *const *L = cfg->loops;
+	fallback_check(S.sl[0].napi);
+	for (unsigned i = 0; i < 2u; ++i) {
+		S.sl[i].passes = atomic_load(&L[i]->passes);
+		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
+		S.sl[i].invol = status_count((pid_t)atomic_load(&L[i]->tid), "nonvoluntary_ctxt_switches");
+		S.sl[i].ever = S.sl[i].stalled = false;
+		memset(&S.sl[i].pr, 0, sizeof S.sl[i].pr);
+		struct loop_stats st;
+		memset(&S.sl[i].snap, 0, sizeof S.sl[i].snap);
+		loop_stats(L[i], &S.sl[i].snap, &st);
+	}
+	S.on = true;
+	say(LOG_INFO,
+	    "socket mode on: %s loop tid %d CPU %d NAPI %u (thread %d), %s loop tid %d CPU %d NAPI %u (thread %d); "
+	    "map %s; %u NAPI threads moved to CPU %d; %u housekeeping threads raised to FIFO %d",
+	    L[0]->name, atomic_load(&L[0]->tid), cfg->tx_cpu, S.sl[0].napi, (int)S.sl[0].napi_pid, L[1]->name,
+	    atomic_load(&L[1]->tid), cfg->rx_cpu, S.sl[1].napi, (int)S.sl[1].napi_pid, map, S.n_moved, cfg->hk_cpu,
+	    S.n_hk, S.hk_prio);
+}
+
 static int start_sockets(const struct rtc_poll_cfg *cfg)
 {
 	struct loop *const *L = cfg->loops;
@@ -1295,28 +1341,11 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 		S.sl[i].napi_pid = (pid_t)inf.pid;
 		move_off((pid_t)inf.pid);
 	}
-	fallback_check(S.sl[0].napi); // this start's own queue and NAPI reads
 	rc = hk_raise();
 	if (rc != 0) {
 		return fail("the record of what to put back", rc);
 	}
-	for (unsigned i = 0; i < 2u; ++i) {
-		S.sl[i].passes = atomic_load(&L[i]->passes);
-		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
-		S.sl[i].invol = status_count((pid_t)atomic_load(&L[i]->tid), "nonvoluntary_ctxt_switches");
-		S.sl[i].ever = S.sl[i].stalled = false;
-		memset(&S.sl[i].pr, 0, sizeof S.sl[i].pr);
-		struct loop_stats st;
-		memset(&S.sl[i].snap, 0, sizeof S.sl[i].snap);
-		loop_stats(L[i], &S.sl[i].snap, &st);
-	}
-	S.on = true;
-	say(LOG_INFO,
-	    "socket mode on: %s loop tid %d CPU %d NAPI %u (thread %d), %s loop tid %d CPU %d NAPI %u (thread %d); "
-	    "map %s; %u NAPI threads moved to CPU %d; %u housekeeping threads raised to FIFO %d",
-	    L[0]->name, atomic_load(&L[0]->tid), cfg->tx_cpu, S.sl[0].napi, (int)S.sl[0].napi_pid, L[1]->name,
-	    atomic_load(&L[1]->tid), cfg->rx_cpu, S.sl[1].napi, (int)S.sl[1].napi_pid, want, S.n_moved, cfg->hk_cpu,
-	    S.n_hk, S.hk_prio);
+	sockets_on(cfg, want);
 	return 0;
 }
 
@@ -1613,7 +1642,34 @@ static void tick_sockets(void)
 	if (++S.tick % 10u != 0u) {
 		return;
 	}
-	// every second: passes, and each socket's NAPI still its queue's
+	// every second: each socket's NAPI still its queue's, the talker's fallback (first: no line before it), passes
+	struct rtc_poll_queues q;
+	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
+	bool released = rtc_poll_fallback_placed(); // the talker, the second past (with this check below)
+	int rc = S.renumbered ? -ESTALE : list_queues(&q);
+	if (rc == 0) {
+		fallback_check(q.rx[S.cfg.xsk_tx]);
+		for (unsigned i = 0; i < 2u; ++i) {
+			// none while the port is closed
+			uint32_t has = (unsigned)queue[i] < q.n_rx ? q.rx[queue[i]] : 0u;
+			if (has != 0u && has != S.sl[i].napi) {
+				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the sockets bind again",
+				    S.cfg.loops[i]->name, S.sl[i].napi, queue[i], has);
+				S.renumbered = true;
+			}
+		}
+	} else if (!S.renumbered) {
+		S.fb_unread = "the interface's queues";
+		S.fb_err = rc < 0 ? -rc : rc;
+	}
+	if (S.tick == 50u && !S.fb_known) {
+		say(LOG_ERR,
+		    "%s NAPI thread: not read in the 5 s since the start (%s%s%s); the talker's streams are held "
+		    "(media_fault_napi)",
+		    S.cfg.loops[0]->name, S.fb_unread, S.fb_err != 0 ? ": " : "",
+		    S.fb_err != 0 ? strerror(S.fb_err) : "");
+	}
+	released = released && rtc_poll_fallback_placed();
 	for (unsigned i = 0; i < 2u; ++i) {
 		struct loop *l = S.cfg.loops[i];
 		uint64_t p = atomic_load_explicit(&l->passes, memory_order_relaxed);
@@ -1622,7 +1678,8 @@ static void tick_sockets(void)
 		if (moving && S.sl[i].stalled) {
 			say(LOG_INFO, "%s loop: passes again", l->name);
 			S.sl[i].stalled = false;
-		} else if (!moving && S.sl[i].ever && !S.sl[i].stalled) {
+		} else if (!moving && S.sl[i].ever && !S.sl[i].stalled && (i != 0u || released)) {
+			// not for a talker held in the second: its loop then has no stream, and the check says why
 			say(LOG_WARNING, "%s loop: no pass for 1 s (no stream, or held off its core)", l->name);
 			S.sl[i].stalled = true;
 		}
@@ -1637,20 +1694,6 @@ static void tick_sockets(void)
 			settings_write(i);
 			S.sl[i].pr.said = true;
 		}
-	}
-	struct rtc_poll_queues q;
-	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
-	if (!S.renumbered && list_queues(&q) == 0) {
-		for (unsigned i = 0; i < 2u; ++i) {
-			// none while the port is closed
-			uint32_t has = (unsigned)queue[i] < q.n_rx ? q.rx[queue[i]] : 0u;
-			if (has != 0u && has != S.sl[i].napi) {
-				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the sockets bind again",
-				    S.cfg.loops[i]->name, S.sl[i].napi, queue[i], has);
-				S.renumbered = true;
-			}
-		}
-		fallback_check(q.rx[S.cfg.xsk_tx]);
 	}
 	if (S.tick % 100u != 0u) {
 		return;
@@ -1699,6 +1742,8 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	S.tick = S.rebuilds = S.wakeups = 0;
 	S.sockets = cfg->sockets;
 	S.renumbered = S.fb_known = S.fb_placed = false;
+	S.fb_unread = "none yet";
+	S.fb_err = 0;
 	S.hk_prio = cfg->sockets ? cfg->loop_prio + 1 : HK_PRIO;
 	CPU_ZERO(&S.away);
 	if (cfg->sockets) {

@@ -937,7 +937,14 @@ static bool loops_refused(enum media_mode_why code, const char *why)
 	return false;
 }
 
-static bool loops_start(struct loop *lp, bool crf)
+// socket mode: each check of the talker's fallback NAPI thread (rtc_poll_cfg.placed)
+static void fallback_placed(void *tk, bool placed)
+{
+	talker_hold(tk, !placed);
+}
+
+// tk: the talker, NULL for none
+static bool loops_start(struct loop *lp, bool crf, struct talker *tk)
 {
 	loops_wait(lp, loop_published);
 	if (!loop_published(&lp[0]) || !loop_published(&lp[1])) {
@@ -945,7 +952,8 @@ static bool loops_start(struct loop *lp, bool crf)
 	}
 	struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = -1, .hk_cpu = 0, .xsk_tx = opt.xsk_tx,
 				      .xsk_rx = opt.xsk_rx, .log = say, .sockets = true, .tx_cpu = opt.cpu,
-				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]}};
+				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]},
+				      .placed = tk != NULL ? fallback_placed : NULL, .ctx = tk};
 	if (rtc_poll_start(&rc_cfg) != 0) {
 		return loops_refused(MEDIA_WHY_SOCKET_CHECKS, "the socket mode's checks (above)");
 	}
@@ -960,6 +968,9 @@ static bool loops_start(struct loop *lp, bool crf)
 				 b == LOOP_BUSY_FAILED ? strerror(atomic_load(&lp[i].err)) : "no answer within 2 s");
 			return loops_refused(MEDIA_WHY_BUSY_MODE, why);
 		}
+	}
+	if (tk != NULL) {
+		talker_hold(tk, !rtc_poll_fallback_placed()); // the start's own check, before the first tick
 	}
 	say(LOG_INFO, "-Z: loops on: the talker on CPU %d, the listener on CPU %d%s, busy polling their sockets",
 	    opt.cpu, opt.rx_cpu, crf ? " with the CRF input inline" : "");
@@ -1533,7 +1544,7 @@ static int run(int argc, char **argv)
 		(void)rtc_poll_start(&rc_cfg);
 	}
 	if (loops) {
-		if (!loops_start(lp, opt.crf)) {
+		if (!loops_start(lp, opt.crf, need_src ? &tk : NULL)) {
 			then = START_WITHOUT_LOOPS;
 		}
 	}
@@ -1552,12 +1563,9 @@ static int run(int argc, char **argv)
 		if ((opt.rtc_cpu >= 0 || loops) && !rtc_poll_tick()) {
 			then = START_AGAIN;
 		}
-		// socket mode: the talker's streams follow its fallback NAPI thread's last check (talker_hold).
-		// What keeps the streams from running as configured: media.h MEDIA_FAULT_*
+		// what keeps the streams from running as configured: media.h MEDIA_FAULT_*. Socket mode: the talker's
+		// streams follow each check of its fallback NAPI thread (fallback_placed)
 		bool napi_held = need_src && loops && !rtc_poll_fallback_placed();
-		if (need_src && loops) {
-			talker_hold(&tk, napi_held);
-		}
 		m.faults = (uint8_t)((napi_held ? MEDIA_FAULT_NAPI : 0u) |
 				     (need_src && atomic_load(&tk.xsk_failed) ? MEDIA_FAULT_TALKER_XSK : 0u) |
 				     (opt.listener && atomic_load(&ls.xsk_failed) ? MEDIA_FAULT_LISTENER_XSK : 0u));

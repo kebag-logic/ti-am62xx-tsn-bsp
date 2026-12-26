@@ -212,8 +212,8 @@ dp_says "threads as configured" "milan-mediad: mode threads, as configured" \
 dp_says "a fallback" "milan-mediad: mode threads, FALLBACK (bind)" 'media_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=0\n'
 dp_says "a short PTO" "WARNING an output's presentation time offset is under 2 ms" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=1\n'
-dp_says "the fallback NAPI thread not placed" \
-	"milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed" \
+dp_says "the fallback NAPI thread's placement unconfirmed" \
+	"milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement unconfirmed" \
 	'media_mode=loops\nmedia_mode_why=none\nmedia_pto_short=0\nmedia_fault_napi=1\n'
 dp_says "the talker's AF_XDP not opened" \
 	"milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket" \
