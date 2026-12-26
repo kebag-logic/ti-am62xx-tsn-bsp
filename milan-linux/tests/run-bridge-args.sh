@@ -25,7 +25,7 @@ if [ "${1:-}" != --inside ]; then
 	exec unshare -rm sh "$0" --inside "${1:-sh}"
 fi
 RUNSH=$2
-unset AVB_MEDIA_TELEMETRY      # make check exports it: here only avb.env gives it
+unset AVB_MEDIA_TELEMETRY      # here only avb.env gives it
 mount -t tmpfs none /run
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -195,8 +195,8 @@ told "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" earlier
 rm /run/avb/loops-refused
 
 # the media telemetry's setting reaches milan-mediad, which decides (src/media_tm.c); empty is not set
-loops "AVB_MEDIA_TELEMETRY=0" no AVB_MEDIA_TELEMETRY=0
-check "AVB_MEDIA_TELEMETRY=0: told to milan-mediad" " {AVB_MEDIA_TELEMETRY=0}" "$(grep '^milan-mediad ' "$TMP/log")"
+loops "AVB_MEDIA_TELEMETRY=1" no AVB_MEDIA_TELEMETRY=1
+check "AVB_MEDIA_TELEMETRY=1: told to milan-mediad" " {AVB_MEDIA_TELEMETRY=1}" "$(grep '^milan-mediad ' "$TMP/log")"
 loops "AVB_MEDIA_TELEMETRY empty" no AVB_MEDIA_TELEMETRY=
 case "$(cat "$TMP/log")" in
 *AVB_MEDIA_TELEMETRY*) echo "FAIL AVB_MEDIA_TELEMETRY empty: told"; fail=1 ;;

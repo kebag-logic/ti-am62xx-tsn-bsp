@@ -82,11 +82,11 @@ The real-time threads see no change: they already use the vector registers to co
 
 ## The threads that measure themselves
 
-With DIAG on, the talker and the listener run second builds of their threads. These keep timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+With DIAG on and `AVB_MEDIA_TELEMETRY=1`, the talker and the listener run second builds of their threads. These keep timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
 
 ```text
  talker.c, listener.c --+--> .o      the release's threads: none of the measuring code
-                        +--> _tm.o   the same sources with MEDIA_TM 1, started with DIAG on
+                        +--> _tm.o   the same sources with MEDIA_TM 1, started when asked for
                                |
                                |  each slot, each packet: a sum, a least, a greatest, a count
                                v                           in memory the pass writes anyway
@@ -100,7 +100,7 @@ Each thread has its own sums and its own rings, also when one loop runs both.
 
 A release has DIAG off, so it runs `talker.o` and `listener.o`. The measuring code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
 
-With DIAG off the main thread logs that one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
+Not asked for, the main thread logs that in one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
 
 **Where the work is done.** Three places, by what they cost the audio:
 
@@ -110,9 +110,11 @@ With DIAG off the main thread logs that one line and removes an earlier run's bl
 | after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report |
 | the main thread | windows, causes of late packets, clock steps, the block and the log |
 
-**What it leaves out.** The plain listener records every packet for the diagnostics (`RX_TRACE`). The one that measures itself does not.
+**What it leaves out.** For the diagnostics the plain listener records every packet (`RX_TRACE`) and works out each input's presentation error. The one that measures itself does neither.
 
-Those records go to memory that no cache holds, and writing them is more work than the measuring.
+The records go to memory that no cache holds, and each error takes two divisions. Together they are more work than the measuring.
+
+So `milan-dp` has no `listener_align_*` then, the log says `not measured`, and the exporter's page has no such figure. To see both, take two runs.
 
 No sample takes a clock reading, a lock or a system call of its own. A report reads `CLOCK_MONOTONIC` once.
 
@@ -178,7 +180,7 @@ A change also needs `talker.o` and `listener.o` compared with the ones before it
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
-| `AVB_MEDIA_TELEMETRY` | on with DIAG | `0` keeps the release's media threads with DIAG on |
+| `AVB_MEDIA_TELEMETRY` | off | `1` runs the media threads that measure themselves, with DIAG on |
 
 These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 

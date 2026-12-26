@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../src/media.h"
@@ -527,13 +528,15 @@ static void clock_followed(bool left)
 // ---- both threads at once ---------------------------------------------------------------------------------------------
 
 #define LIVE_REPORTS 3000000u
-static atomic_bool live_done;
+#define LIVE_LEAST 100u // reports taken, and refused, before the test has seen both
+#define LIVE_LIMIT_S 30
+static atomic_bool live_stop;
 
 // Each report's figures say its serial, all over it
 static void *live_thread(void *arg)
 {
 	struct mtm_listener_report r = {0};
-	for (uint32_t k = 0; k < LIVE_REPORTS; ++k) {
+	for (uint32_t k = 0; !atomic_load_explicit(&live_stop, memory_order_relaxed); ++k) {
 		r.at.serial = atomic_load_explicit(&mtm_listener.reports.head, memory_order_relaxed);
 		int64_t v = (int64_t)r.at.serial;
 		r.at.end_ns = r.at.gptp = r.at.raw = v;
@@ -548,7 +551,6 @@ static void *live_thread(void *arg)
 		for (volatile unsigned w = 0; k % 4096u > 2048u && w < 200u; ++w) {
 		}
 	}
-	atomic_store(&live_done, true);
 	return arg;
 }
 
@@ -562,16 +564,19 @@ static bool whole(const struct mtm_listener_report *r, uint64_t serial)
 	return same;
 }
 
-// The reader asks for the oldest report that may still be there, where the writer comes round
+// The reader asks for the oldest report that may still be there, where the writer comes round. How often the two meet
+// is the machine's affair, so the test runs until they have met often enough
 static void live(void)
 {
 	start();
 	pthread_t th;
-	atomic_store(&live_done, false);
+	atomic_store(&live_stop, false);
 	uint64_t next = atomic_load(&mtm_listener.reports.head), taken = 0, refused = 0, mixed = 0;
+	const uint64_t enough = next + LIVE_REPORTS;
+	const time_t limit = time(NULL) + LIVE_LIMIT_S;
 	pthread_create(&th, NULL, live_thread, NULL);
-	while (!atomic_load(&live_done)) {
-		uint64_t head = atomic_load_explicit(&mtm_listener.reports.head, memory_order_acquire);
+	for (uint64_t head = 0; (head < enough || taken <= LIVE_LEAST || refused <= LIVE_LEAST) && time(NULL) < limit;) {
+		head = atomic_load_explicit(&mtm_listener.reports.head, memory_order_acquire);
 		if (head < next + MTM_REPORTS - 1u) {
 			continue;
 		}
@@ -584,8 +589,9 @@ static void live(void)
 			refused++;
 		}
 	}
+	atomic_store(&live_stop, true);
 	pthread_join(th, NULL);
-	CHECK(mixed == 0u && taken > 100u && refused > 100u, "the writer coming round while a report is copied: %llu taken, none "
+	CHECK(mixed == 0u && taken > LIVE_LEAST && refused > LIVE_LEAST, "the writer coming round while a report is copied: %llu taken, none "
 	      "mixed, %llu refused", (unsigned long long)taken, (unsigned long long)refused);
 }
 
@@ -624,13 +630,15 @@ static void the_block(void)
 	setenv("AVB_MEDIA_TELEMETRY", "0", 1);
 	bool off = media_tm_requested();
 	unsetenv("AVB_MEDIA_TELEMETRY");
-	bool on = media_tm_requested();
+	bool unset = media_tm_requested();
 	setenv("AVB_MEDIA_TELEMETRY", "", 1);
 	bool empty_var = media_tm_requested();
+	setenv("AVB_MEDIA_TELEMETRY", "1", 1);
+	bool on = media_tm_requested();
 	media_diagnostics = false;
 	bool without = media_tm_requested();
 	media_diagnostics = true;
-	CHECK(on && empty_var && !off && !without, "asked for with the diagnostics on, unless AVB_MEDIA_TELEMETRY=0");
+	CHECK(on && !unset && !empty_var && !off && !without, "asked for with AVB_MEDIA_TELEMETRY=1 and the diagnostics on, not else");
 	media_tm_remove(media_name);
 	CHECK(shmblk_open(tm_name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION) == NULL, "removed, there is no block");
 }

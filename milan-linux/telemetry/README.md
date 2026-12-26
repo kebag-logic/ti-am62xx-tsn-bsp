@@ -176,7 +176,7 @@ Two boards' records show the same packet only if all of these match, the talker'
 
 The stream token has 16 bits, so two streams can share one. For certainty compare the full stream ID, which `-I` puts on the page.
 
-`AVB_MEDIA_TELEMETRY=0` in `local.env` turns the measuring off with DIAG on. The media threads are then a release's own: [Media path](../../docs/developer/media.md#the-threads-that-measure-themselves).
+The measuring runs only with DIAG on and `AVB_MEDIA_TELEMETRY=1` in `local.env`. Without it the media threads are a release's own, and the page has none of these figures: [Media path](../../docs/developer/media.md#the-threads-that-measure-themselves).
 
 ## Where a packet was late or lost
 

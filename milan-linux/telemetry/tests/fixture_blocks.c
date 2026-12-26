@@ -42,7 +42,7 @@
 //   socket-faults      neither AF_XDP socket did
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
-//   no-timing          no timing block (AVB_MEDIA_TELEMETRY=0): the source is off, not down
+//   no-timing          no timing block (no AVB_MEDIA_TELEMETRY=1): the source is off, not down
 //   stale-timing, timing-future, timing-wrong-writer, timing-old-version, timing-short
 //                      as the media block's
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no

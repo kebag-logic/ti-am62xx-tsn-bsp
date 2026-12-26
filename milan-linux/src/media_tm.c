@@ -68,7 +68,7 @@ static const int64_t window_ns[MTM_WINDOWS] = {[MTM_1S] = 1000000000, [MTM_5S] =
 bool media_tm_requested(void)
 {
 	const char *v = getenv("AVB_MEDIA_TELEMETRY");
-	return media_diagnostics && (v == NULL || strcmp(v, "0") != 0);
+	return media_diagnostics && v != NULL && strcmp(v, "1") == 0;
 }
 
 // False when the name does not fit: cut short, it could be the media block's own

@@ -24,7 +24,7 @@ struct mtm_settings {
 	bool loops;                                     // milan-mediad -Z
 };
 
-// DIAG is on, and AVB_MEDIA_TELEMETRY is not 0
+// DIAG is on, and AVB_MEDIA_TELEMETRY is 1
 bool media_tm_requested(void);
 // Before the media threads start: their memory touched, and the block made
 // beside the media block `media_name`. False when there is none (errno, also

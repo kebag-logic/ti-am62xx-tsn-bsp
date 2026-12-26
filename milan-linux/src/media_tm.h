@@ -7,7 +7,7 @@
 //   media thread --> a report every 50 ms, faults --> two rings --> main thread --> this block --> exporter
 //   (media_tm_thread.h: sums and extremes in a pass)              (media_tm.c: windows, on CPU 0)
 //
-// milan-mediad writes it with DIAG on only, unless AVB_MEDIA_TELEMETRY=0; its
+// milan-mediad writes it with DIAG on and AVB_MEDIA_TELEMETRY=1 only; its
 // media threads are then second builds (talker_tm.c, listener_tm.c). Without it
 // they run the plain ones, which hold none of this, and there is no block.
 //

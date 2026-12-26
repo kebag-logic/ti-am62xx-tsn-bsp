@@ -5,7 +5,7 @@
 
 # milan-mediad's media telemetry (src/media_tm.h) on the host:
 #   - which threads run, and whether there is a block: with the diagnostics off,
-#     with AVB_MEDIA_TELEMETRY=0, the plain ones and none, also after a run that
+#     without AVB_MEDIA_TELEMETRY=1, the plain ones and none, also after a run that
 #     left one; with DIAG on, the second builds;
 #   - what that one measured, against milan-mediad's own counters and a record
 #     of the wire, with milan-mediad stopped a few ms at a time in between
@@ -81,7 +81,7 @@ none() {
 	end "$what"
 }
 none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
-none "asked not to" "AVB_MEDIA_TELEMETRY=0" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=0"
+none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" AVB_DIAGNOSTICS=1
 
 # recorded from before its first PDU to after its last: any of its faults may be one that is kept
 python3 -I "$HERE/capture.py" veth1 "$TMP/wire.pcap" 16 > "$TMP/capture.log" 2>&1 &
