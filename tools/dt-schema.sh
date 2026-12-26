@@ -15,7 +15,9 @@
 #                      on a CI runner, else ${XDG_CACHE_HOME:-~/.cache}/kl-bsp/dtschema
 #   KL_DTSCHEMA_FETCH  0: never fetch; fail when it is not in the cache
 #   KL_DTSCHEMA_PINS   another folder of pin files (the tests' own)
-# Needs python3 with pip, a C compiler and flock. Exit 0 = the folder printed.
+# Needs Python 3.12 or later with pip and its C headers (python3-pip and
+# python3-dev on Debian and Ubuntu), a C compiler and flock.
+# Exit 0 = the folder printed.
 
 set -eu
 pins=${KL_DTSCHEMA_PINS:-$(cd "$(dirname "$0")" && pwd)/dt-schema}
@@ -63,6 +65,11 @@ fi
 
 [ "${KL_DTSCHEMA_FETCH:-1}" != 0 ] || fail "not in $cache, and KL_DTSCHEMA_FETCH=0 forbids fetching it"
 command -v flock >/dev/null || fail "flock (util-linux) is needed to fill the tool cache $cache"
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
+	fail "the pinned files need Python 3.12 or later, and this is $(python3 --version 2>&1)"
+python3 -c 'import os, sys, sysconfig; sys.exit(not os.path.isfile(sysconfig.get_path("include") + "/Python.h"))' ||
+	fail "Python's C headers are missing, and one library is built here: install python3-dev"
+python3 -m pip --version >/dev/null 2>&1 || fail "Python's pip is missing: install python3-pip"
 
 # Each fetch works in a folder of its own, as tools/go-toolchain.sh does: a
 # stalled one holds up no other job. What a killed one left goes after an hour.

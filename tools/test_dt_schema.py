@@ -98,6 +98,17 @@ class DtSchemaTest(unittest.TestCase):
     def test_no_fetch(self):
         self.refused(self.run_helper(KL_DTSCHEMA_FETCH='0'), 'KL_DTSCHEMA_FETCH=0 forbids')
 
+    def test_host_lacks_something(self):
+        """The message names what to install, not only that the fetch failed."""
+        stand_in, python = self.tmp / 'bin/python3', shutil.which('python3')
+        stand_in.parent.mkdir()
+        for asked, text in (('*version_info*3,?12*', 'need Python 3.12 or later'), ('*Python.h*', 'install python3-dev'),
+                            ('*-m?pip*', 'install python3-pip')):
+            with self.subTest(text):
+                stand_in.write_text(f'#!/bin/sh\ncase "$*" in {asked}) exit 1 ;; esac\nexec {python} "$@"\n')
+                stand_in.chmod(0o755)
+                self.refused(self.run_helper(PATH=f'{stand_in.parent}:{os.environ["PATH"]}'), text)
+
     def test_new_pins_new_entry(self):
         first = self.run_helper().stdout
         with open(self.pins / 'requirements.txt', 'a', encoding='utf-8') as pins:

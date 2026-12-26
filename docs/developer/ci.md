@@ -73,7 +73,11 @@ The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_
 
 Then Go is fetched once per runner. Without it, each job fetches it into its own `HOME`, about 2 s and 70 MB.
 
-[`tools/dt-schema.sh`](../../tools/dt-schema.sh) keeps the kernel's schema checker the same way, about 7 MB from PyPI in 12 s. It needs pip and a C compiler.
+[`tools/dt-schema.sh`](../../tools/dt-schema.sh) keeps the kernel's schema checker the same way, about 7 MB from PyPI in 12 s.
+
+It needs Python 3.12 or later with pip and its C headers, and a C compiler.
+
+For a machine without internet, copy the cache entry from one with the same Python version and processor.
 
 Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go or the checker and without internet fails `make check`, saying why.
 
