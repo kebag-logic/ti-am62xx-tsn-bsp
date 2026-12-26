@@ -96,7 +96,20 @@ board 0 0x2000a231 "$VD"
 refused "an unknown PHY in the tree" "unknown PHY: the device tree names 001cc878, $SUPPORTED"
 board 0 0x2000a231 "$DP"
 rm "$NET/phydev"
-refused "a closed port, its PHY still on the bus" "no PHY attached: the port is closed, or could not open (dmesg says why)"
+NONE="no PHY attached: the port is closed, or could not open (dmesg says why)"
+refused "a closed port, its PHY still on the bus" "$NONE"
+rm -r "$DEVICES"
+refused "a closed port, no PHY on the bus" "$NONE"
+
+# a refused open leaves the port without its PHY; the chip's ID is on the bus
+board 1 0x001cc916 "$DP"
+device 0 0x2000a231 "$DP"
+rm "$NET/phydev"
+refused "an RTL8211F its driver refused, beside another PHY" \
+	"wrong setting: the device tree is for the DP83867 (2000a231), the board has the RTL8211F (001cc916). $SET"
+board 0 0x001cc878 "$DP"
+rm "$NET/phydev"
+refused "an unknown PHY its driver refused" "unknown PHY: the board has 001cc878, $SUPPORTED"
 
 # opened again, as open 8, while the check reads the device tree's ID
 board 0 0x2000a231
@@ -116,5 +129,11 @@ printf 'Jan  1 00:00:10 board daemon.err avb-phy: the second\nJan  1 00:00:11 bo
 gives "two refusals" reason 0 "the second"
 board 0 0x2000a231 "$DP"
 gives "a refusal, then an open with a match" reason 0 ""
+board 1 0x001cc916 "$RTL"
+gives "a refusal, then an open with a match, an RTL8211F" reason 0 ""
+# the next boot starts with an empty log: a closed port alone is no refusal
+: > "$T/messages"
+rm "$T/messages.0" "$NET/phydev"
+gives "a closed port, the log of a new boot" reason 0 ""
 [ "$rc" = 0 ] && echo "PASS a reopen during the check, and the reason for S04watchdog"
 exit "$rc"

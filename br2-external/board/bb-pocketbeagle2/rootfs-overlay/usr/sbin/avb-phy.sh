@@ -16,7 +16,9 @@
 #                (the SK's TDM8 trees and its stock one) the kernel read it.
 #
 # An open port always has its PHY: the CPSW driver connects it inside the open
-# and fails the open without one (am65_cpsw_nuss_ndo_slave_open).
+# and fails the open without one (am65_cpsw_nuss_ndo_slave_open). So a PHY its
+# driver refused is not the port's. It stays on the MDIO bus, with the chip's
+# ID in phy_id.
 #
 # id      prints the matching PHY's latency file name, for avb-gptp.sh
 # reason  prints this boot's last refusal, for S04watchdog, unless the open
@@ -27,6 +29,7 @@ ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
 
 NET=${AVB_SYSFS:-/sys}/class/net/${AVB_INTERFACE:-eth0}
+BUS=${AVB_SYSFS:-/sys}/bus/mdio_bus/devices
 KMSG=${AVB_KMSG:-/dev/kmsg}
 SYSLOG=${AVB_SYSLOG:-/var/log/messages}
 
@@ -47,11 +50,11 @@ read_value() {
 	IFS= read -r value 2>/dev/null < "$1"
 }
 
-# Sets setting, empty for none, from the PHY's first compatible string, as the
-# kernel takes it: "ethernet-phy-id2000.a231" gives 2000a231.
+# Sets setting, empty for none, from the first compatible string of the PHY in
+# $1, as the kernel takes it: "ethernet-phy-id2000.a231" gives 2000a231.
 read_setting() {
 	setting=
-	read_value "$NET/phydev/of_node/compatible"
+	read_value "$1/of_node/compatible"
 	case "$value" in
 	ethernet-phy-id????.????*)
 		value=${value#ethernet-phy-id}
@@ -61,15 +64,31 @@ read_setting() {
 	case "$setting" in *[A-F]*) setting=$(echo "$setting" | tr A-F a-f) ;; esac
 }
 
+# Sets chip, setting and their names, name and wanted, for the PHY in $1.
+read_phy() {
+	read_value "$1/phy_id"
+	chip=${value#0x}
+	read_setting "$1"
+	name_of "$setting"; wanted=$name
+	name_of "$chip"
+}
+
+# The same for a PHY on the bus whose driver found another chip than the
+# device tree names. Without one, chip is empty.
+read_refused_phy() {
+	for phy in "$BUS"/*; do
+		read_phy "$phy"
+		[ -z "$chip" ] || [ -z "$wanted" ] || [ "$name" = "$wanted" ] || return 0
+	done
+	chip=
+}
+
 # Sets line and refused, empty for a match.
 examine() {
 	read_value "$NET/avb_open_id"
 	open=$value
-	read_value "$NET/phydev/phy_id"
-	chip=${value#0x}
-	read_setting
-	name_of "$setting"; wanted=$name
-	name_of "$chip"
+	read_phy "$NET/phydev"
+	[ -n "$chip" ] || read_refused_phy
 	supported="this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
 	refused=": REFUSED"
 	read_value "$NET/avb_open_id"
