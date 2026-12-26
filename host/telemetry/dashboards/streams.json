@@ -1119,7 +1119,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "A late or lost packet: talker beside listener",
-      "description": "For two boards, one talking to the other. Late packets at the listener with the talker late, skipping or failing to send in the same moment: look at the talker. With a quiet talker: look at the switch ports (Network) and the listener. A sequence gap is a packet that never came, or one the talker skipped. Any rate above 0 is orange.",
+      "description": "For two boards, one talking to the other. Late packets at the listener with the talker late, skipping or failing to send in the same moment: look at the talker. With a quiet talker: look at the switch ports (Network) and the listener. A mismatch interval is one of 125 us in which the sequence jumped: several lost packets in a row can count once. Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -1189,7 +1189,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board) ((rate(milan_talker_send_errors_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_send_errors_total{board=~\"$board\"}))",
+          "expr": "sum by (board) ((rate(milan_talker_send_errors_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_send_errors_total{board=~\"$board\"}))",
           "legendFormat": "{{board}} talker send errors"
         },
         {
@@ -1208,7 +1208,7 @@
             "uid": "milan-prometheus"
           },
           "expr": "(rate(milan_stream_input_counter_total{counter=\"SEQ_NUM_MISMATCH\", board=~\"$board\"}[$__rate_interval]) and milan_stream_input_counter_total{counter=\"SEQ_NUM_MISMATCH\", board=~\"$board\"})",
-          "legendFormat": "{{board}} in {{index}} sequence gaps"
+          "legendFormat": "{{board}} in {{index}} sequence mismatch intervals"
         }
       ]
     },
@@ -1216,7 +1216,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "CRF input timing",
-      "description": "margin min: the CRF timestamp minus its arrival, the least of the report interval; under the line at 0 it came late. step error max: the largest distance of a timestamp from the nominal grid in that interval.",
+      "description": "margin min: the CRF timestamp minus its arrival, the least of the report interval; under the line at 0 it came late. step error max: the largest distance of a timestamp from the nominal grid in that interval. While uncertain timestamps come in, a step error of 0 can mean that none was measured, so it is left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -1284,8 +1284,8 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "Latency budget, $board",
-      "description": "USB in to USB out, stacked, one panel per board: the wait in the talker's FIFO, the 125 us lead, the presentation time offset, the playout after the presentation time, and its error. For two boards, read the first three from the talker and the last two from the listener. The line is the nominal 4.125 ms. It adds what the board controls; it does not measure the sound.",
+      "title": "This board's parts of the latency, $board",
+      "description": "Stacked, one panel per board: the wait in its talker's FIFO, the talker's fixed delay of 125 us, output 0's presentation time offset, its playout after the presentation time, and that playout's error. A part with no reading is not in the stack. nominal: the same with the FIFO at its target and no error; it needs every part. No limit: nominal is a series of its own. A stream between two boards uses the talker's parts of one and the playout of the other, so no panel here is their latency.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -1299,31 +1299,52 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.004125
-              }
-            ]
-          },
           "custom": {
             "stacking": {
               "mode": "normal",
               "group": "A"
             },
-            "fillOpacity": 60,
-            "thresholdsStyle": {
-              "mode": "line"
-            }
+            "fillOpacity": 60
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "nominal"
+            },
+            "properties": [
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -1351,7 +1372,7 @@
             "uid": "milan-prometheus"
           },
           "expr": "max by (board) (milan_talker_fifo_frames{stat=\"target\", board=~\"$board\"}) * 0 + 0.000125",
-          "legendFormat": "lead"
+          "legendFormat": "fixed delay"
         },
         {
           "refId": "C",
@@ -1379,6 +1400,15 @@
           },
           "expr": "max by (board) (milan_playout_error_seconds{stat=\"avg\", board=~\"$board\"})",
           "legendFormat": "playout error"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_talker_fifo_frames{stat=\"target\", board=~\"$board\"}) / 48000 + 0.000125 + max by (board) (milan_stream_output_pto_seconds{index=\"0\", board=~\"$board\"}) + max by (board) (milan_playout_post_seconds{board=~\"$board\"})",
+          "legendFormat": "nominal"
         }
       ],
       "repeat": "board",

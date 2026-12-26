@@ -727,7 +727,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "Memory limits met, per second",
-      "description": "high: a cgroup was slowed at its memory.high. oom_kill: one of its tasks was ended at its memory.max. The telemetry group is new at each run of the exporter, so an end by memory shows as a restart (Exporter). Any rate above 0 is orange.",
+      "description": "high: a cgroup was slowed at its memory.high. oom_kill: OOM victims in the group, whichever limit was met. The telemetry group is new at each run of the exporter, so an end by memory shows as a restart (Exporter). Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
