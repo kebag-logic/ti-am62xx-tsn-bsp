@@ -20,6 +20,7 @@ usage: media_tm.py watch BLOCK FAULTS (until it is killed, or the block is gone)
        media_tm.py listener BLOCK_AT_THE_END MILAN_DP_KEYS PCAP LOG STOPS_AFTER_NS
 """
 
+import collections
 import json
 import re
 import struct
@@ -28,17 +29,19 @@ import time
 
 HEAD = struct.Struct("<4s7I2q5q")
 LOOPS = struct.Struct("<3q4Q3q4Q")
-STAT = struct.Struct("<qQqQQII")
-WINDOW = struct.Struct("<3q2I")
-INPUT = struct.Struct("<12Q")
+STAT = struct.Struct("<q3Q")
+WINDOW = struct.Struct("<3q3I4x")
+Window = collections.namedtuple("Window", "min max sum samples covered_us left_out")
+INPUT = struct.Struct("<8Q")
 SIDE = struct.Struct("<10Q")
-FAULT = struct.Struct("<3qQ4q2IiH6B4x")
-SOURCES = ("slack", "wake", "fifo", "work", "in0", "in1", "in2", "in3", "delay", "listener_work", "clock")
+FAULT = struct.Struct("<3qQ4q2IiH5BxI")
+SOURCES = ("slack", "wake", "fifo", "work", "in0", "in1", "in2", "in3", "delay", "drain", "listener_work", "clock")
 KINDS = ("late_send", "skipped", "send_error", "missing", "back", "late", "early", "stopped")
 LATE_SEND, SKIPPED, MISSING, STOPPED = (1 << KINDS.index(k) for k in ("late_send", "skipped", "missing", "stopped"))
 HAVE_STREAM, HAVE_PDU, HAVE_STAMP, SENT = 0x001, 0x002, 0x004, 0x100
 KEPT = 4
-REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
+REPORT_SLOTS = 400              # in one report. milan-mediad's own counters are its last report's
+REPORT_US = 50_000
 SLOT_NS = 125_000
 ONE_FRAME_NS = 20_833            # the default guard
 SLOTS_PER_S = 10**9 // SLOT_NS
@@ -57,7 +60,7 @@ def check(what: str, ok: bool, detail: str) -> None:
 
 def fault(blob: bytes, at: int) -> dict:
     names = ("taken", "gptp", "presentation", "stream", "slack", "wake", "delay", "deficit", "stamp", "missed", "written",
-             "have", "kinds", "index", "seq", "last_seq", "tests", "pass_pdus")
+             "have", "kinds", "index", "seq", "last_seq", "tests", "report")
     return dict(zip(names, FAULT.unpack_from(blob, at)))
 
 
@@ -80,10 +83,9 @@ def block(path: str) -> dict:
          "stats": {}}
     at = HEAD.size + LOOPS.size
     for source in SOURCES:
-        end, samples, total, left_out, missed, generation, _ = STAT.unpack_from(blob, at)
-        windows = [WINDOW.unpack_from(blob, at + STAT.size + k * WINDOW.size) for k in range(2)]
-        b["stats"][source] = {"end": end, "samples": samples, "sum": total, "left_out": left_out, "missed": missed,
-                              "generation": generation, "windows": windows}
+        end, samples, left_out, lost = STAT.unpack_from(blob, at)
+        windows = [Window._make(WINDOW.unpack_from(blob, at + STAT.size + k * WINDOW.size)) for k in range(2)]
+        b["stats"][source] = {"end": end, "samples": samples, "left_out": left_out, "lost": lost, "windows": windows}
         at += STAT.size + 2 * WINDOW.size
     b["inputs"] = [INPUT.unpack_from(blob, at + i * INPUT.size) for i in range(4)]
     at += 4 * INPUT.size
@@ -174,8 +176,13 @@ def check_faults(b: dict, shown: list, streams: dict) -> None:
     check_stamps(faults)
 
 
+def all_there(stat: dict, n: int, reports_open: int = 1) -> bool:
+    """The samples are n, less those of the reports left out, and more by those since milan-mediad's own last report."""
+    return stat["left_out"] < 10 and -reports_open * REPORT_SLOTS < n - stat["samples"] <= REPORT_SLOTS * stat["left_out"] < n
+
+
 def layout(b: dict) -> None:
-    check("the layout", b["magic"] == b"MTM1" and b["version"] == 2 and b["size"] == b["read"] and b["seq"] % 2 == 0,
+    check("the layout", b["magic"] == b"MTM1" and b["version"] == 1 and b["size"] == b["read"] and b["seq"] % 2 == 0,
           f"{b['size']} bytes, version {b['version']}")
 
 
@@ -190,14 +197,14 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
     layout(end)
     slack, wake = end["stats"]["slack"], end["stats"]["wake"]
     slots = int(keys["talker_frames_tx"])
-    check("every slot sent has its slack", 0 <= slack["samples"] + slack["left_out"] - slots < REPORT_SLOTS < slots,
-          f"{slack['samples']} and {slack['left_out']} left out, of {slots} PDUs of output 0")
+    check("every slot sent has its slack", all_there(slack, slots),
+          f"{slack['samples']}, and {slack['left_out']} reports left out, of {slots} PDUs of output 0")
     # a stream has one PDU a slot; the recording may have lost some, the block none, up to the last slot of the run
     streams = wire(pcap)
     recorded = max((len(pdus) for pdus in streams.values()), default=0)
-    check("up to the last slot", 0 < recorded <= slack["samples"] + slack["left_out"], f"{recorded} PDUs of a stream recorded")
-    check("no bucket missed", all(s["missed"] == 0 for s in end["stats"].values()),
-          str({k: s["missed"] for k, s in end["stats"].items()}))
+    check("up to the last slot", 0 < recorded <= slack["samples"] + REPORT_SLOTS * slack["left_out"], f"{recorded} PDUs of a stream recorded")
+    check("no report lost", all(s["lost"] == 0 for s in end["stats"].values()),
+          str({k: s["lost"] for k, s in end["stats"].items()}))
     check("every late slot counted", -faults["send_error"] <= faults["late_send"] - int(keys["talker_late"]) < REPORT_SLOTS and
           faults["late_send"] > 0, f"{faults['late_send']}, milan-mediad's own {keys['talker_late']}")
     check("every send error counted", (faults["send_error"] > 0) == (int(keys["talker_send_errors"]) > 0),
@@ -208,13 +215,15 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
     check("a record of each skip, and of a run of late slots one", faults["skipped"] <= records <= faults["skipped"] + faults["late_send"],
           f"{faults['delivered']}, and {faults['not_delivered']} not delivered")
     # the stops of 12 ms are in the 5 s before the copy that was made while it ran. A report is due every 400 slots
-    # sent, so its bucket is longer than 50 ms after a skip
+    # sent, so it is longer than 50 ms after a skip
     one, five = live["stats"]["wake"]["windows"]
-    check("the windows while it ran", 1_000_000 <= one[4] < five[4] and five[4] >= 5_000_000 and one[3] < five[3] and
-          five[1] >= 11_000_000, f"1 s: {one[4]} us; 5 s: {five[4]} us, {five[3]} slots, latest wake {five[1] / 1e6:.1f} ms")
+    whole = [w.covered_us + 2 * REPORT_US * w.left_out >= us for w, us in ((one, 1_000_000), (five, 5_000_000))]
+    check("the windows while it ran", all(whole) and 0 < one.covered_us < five.covered_us and one.samples < five.samples and
+          five.max >= 11_000_000, f"1 s: {one.covered_us} us, {one.left_out} reports left out; 5 s: {five.covered_us} us, "
+          f"{five.left_out}, {five.samples} slots, latest wake {five.max / 1e6:.1f} ms")
     level = live["stats"]["fifo"]["windows"][1]
-    check("the FIFO's window", level[3] > 0 and level[0] <= level[2] / max(level[3], 1) <= level[1],
-          f"{level[0]} to {level[1]} frames, {level[2] / max(level[3], 1):.1f} on average")
+    check("the FIFO's window", level.samples > 0 and level.min <= level.sum / max(level.samples, 1) <= level.max,
+          f"{level.min} to {level.max} frames, {level.sum / max(level.samples, 1):.1f} on average")
     check("no loop here: no work, no error of a clock of its own", end["stats"]["work"]["samples"] == 0 and
           end["stats"]["clock"]["samples"] == 0 and end["loops"] == 0, "none")
     check_faults(end, [json.loads(line) for line in open(shown_path)], streams)
@@ -235,8 +244,8 @@ def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str, stops_
           b["stop"] == int(stops_after), f"{b['guard']} ns and {b['stop']} ns, milan-mediad's own {lead and lead[1]} ns")
     faults, counts, slack = b["listener"], b["inputs"][0], b["stats"]["in0"]
     received = int(keys["listener_frames_rx"])
-    check("every PDU received has its slack", 0 <= slack["samples"] + slack["left_out"] - received < 2 * REPORT_SLOTS < received,
-          f"{slack['samples']} and {slack['left_out']} left out, of {received} PDUs")
+    check("every PDU received has its slack", all_there(slack, received, 2),
+          f"{slack['samples']}, and {slack['left_out']} reports left out, of {received} PDUs")
     check("none for an input that is not bound", all(b["stats"][f"in{i}"]["samples"] == 0 for i in (1, 2, 3)), "inputs 1 to 3")
     late, late_by_delay = faults["late"], sum(counts[2:5])
     check("every late PDU counted, by the delay as unknown: the packet socket has no tick",
