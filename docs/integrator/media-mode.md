@@ -37,24 +37,21 @@ A parser can rely on the `media-mode:` prefix and the `mode=`, `why=` and `pto_n
 | `socket-checks` | the socket mode's checks failed; the lines before say which |
 | `busy-mode` | a loop's socket did not go into busy mode |
 | `earlier` | the loops failed at an earlier start since boot; that start's line says why |
+| `isolation` | the boot loader's command line does not isolate the loops' CPUs; see [below](#what-the-loops-need-from-the-boot-loader) |
 | `unknown` | a reason this build has no name for |
 
-### The CPUs `milan-mediad` starts on
+### What the loops need from the boot loader
 
-The `socket-checks` refuse the loops when another thread of `milan-mediad` may run on a loop's CPU. Its helper threads keep the CPUs it was started on.
+A system update keeps the old boot loader. Where its command line does not isolate CPUs 2 and 3, a loop could stall the kernel, so threads run instead.
 
-With the loops on, `S95avb` starts it on every online CPU but `AVB_RT_CPU`, `AVB_RX_CPU` and `AVB_PLAYOUT_CPU`. On both boards that is CPU 0.
+| Question | Answer |
+|---|---|
+| What is needed? | CPUs 2 and 3 in both `isolcpus=` and `nohz_full=`. The kernel then also takes them off RCU callbacks, as `rcu_nocbs=` does |
+| Which boot loaders have it? | every released one since 3.96.0 |
+| How do I see it? | `cat /sys/devices/system/cpu/isolated /sys/devices/system/cpu/nohz_full` prints `1-3` twice |
+| What does the board say? | `FALLBACK (isolation)` in `S95avb status`; the log line before `media-mode:` has both lists |
+| What do I do? | flash the card from a release image ([Recover](../entry/recover.md#no-slot-starts)). A restart with `taskset` does not help |
 
-- It does not depend on `isolcpus`: an image also gets its loops under a boot loader that isolates other CPUs.
-- The released boot loaders isolate CPUs 1 to 3, so the daemons started on CPU 0 before too.
-- `S95avb restart` does the same. When `milan-mediad` starts again by itself, it is the same process and keeps its CPUs.
-- `milan-ctrld` starts on the same CPUs. Its file writers can be time-shared, and the kernel would give one up to 50 ms a second on a loop's CPU.
-- `flexptpd` starts as before: all its threads are SCHED_FIFO below the loops, so none can take a loop's CPU.
-- With the loops off, or no CPU left over, the daemons start on the CPUs `S95avb` itself has.
-
-To change it, move the three CPUs in `/data/etc/avb/local.env`; there is no setting of its own. `taskset -p $(pidof milan-mediad)` prints the result as a mask, `1` for CPU 0.
-
-## Where to read it
 
 The same state is in the media block. `milan-dp` prints it, and the [telemetry exporter](../../milan-linux/telemetry/README.md) reads it from there.
 
@@ -202,6 +199,5 @@ NTP leaves the streams alone:
 | [`media_mode.h`](../../milan-linux/src/media_mode.h): the names, reasons and log lines |
 | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c): the start-up checks and the start again without the loops |
 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh): the status line and the earlier refusal |
-| [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb): the CPUs the daemons start on (`housekeeping_cpus`) |
-| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the fallback's check and the talker's hold |
+| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the check of the CPUs' isolation, the fallback's check and the talker's hold |
 | [Traffic priority](../traffic-priority.md): the CPU layout of each mode |

@@ -412,6 +412,8 @@ mode_line() {
 	loops:*) echo "milan-mediad: mode loops" ;;
 	threads:none) echo "milan-mediad: mode threads, as configured (no -Z)" ;;
 	threads:one-role) echo "milan-mediad: mode threads: -Z needs both the talker and the listener" ;;
+	threads:isolation) echo "milan-mediad: mode threads, FALLBACK (isolation): the boot loader's command line does not" \
+		"isolate the loops' CPUs: install the released boot loader" ;;
 	*) echo "milan-mediad: mode $mode, FALLBACK ($why): the loops did not start; the log's media-mode line says why" ;;
 	esac
 	if printf '%s\n' "$1" | grep -qx 'media_pto_short=1'; then

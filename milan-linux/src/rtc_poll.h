@@ -98,6 +98,15 @@ struct rtc_poll_queues {
 unsigned rtc_poll_order(const struct rtc_poll_queues *q, const int *flow_of_tx, int xsk_tx, int xsk_rx,
 			bool class_a_only, uint32_t *ids, unsigned max);
 
+// Whether a sysfs CPU list ("1-3", "0,2-3", "" for none) names this CPU
+bool rtc_poll_cpu_listed(const char *list, int cpu);
+
+// Whether the boot loader's command line keeps other work off both loops' CPUs: isolcpus= and nohz_full= name them,
+// as the kernel took them (/sys/devices/system/cpu). rcu_nocbs= needs no look of its own: the kernel takes every
+// nohz_full CPU's RCU callbacks off it (rcu_init_nohz). A loop on a CPU without them starves the CPU's rcuc thread:
+// grace periods never end, and the talker's AF_XDP close waits for one for good. False: logged, with both lists.
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...));
+
 // The map combined_napi_flows of socket mode: TX channel xsk_tx served by RX flow xsk_tx's NAPI, the others by
 // their own, n entries ("-1,-1,-1,3,-1,-1,-1,-1" for queue 3 of 8), into buf; false if it does not fit.
 bool rtc_poll_socket_map(int xsk_tx, unsigned n, char *buf, size_t len);

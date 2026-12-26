@@ -210,6 +210,9 @@ dp_says "loops" "milan-mediad: mode loops" 'media_mode=loops\nmedia_mode_why=non
 dp_says "threads as configured" "milan-mediad: mode threads, as configured" \
 	'media_mode=threads\nmedia_mode_why=none\nmedia_pto_short=0\n'
 dp_says "a fallback" "milan-mediad: mode threads, FALLBACK (bind)" 'media_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=0\n'
+dp_says "a fallback for the boot loader: its cure" \
+	"milan-mediad: mode threads, FALLBACK (isolation): the boot loader's command line does not isolate the loops' CPUs: install the released boot loader" \
+	'media_mode=threads\nmedia_mode_why=isolation\nmedia_pto_short=0\n'
 dp_says "a short PTO" "WARNING an output's presentation time offset is under 2 ms" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=1\n'
 dp_says "the fallback NAPI thread's placement unconfirmed" \

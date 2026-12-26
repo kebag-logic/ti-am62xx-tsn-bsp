@@ -204,7 +204,6 @@ expect 0 "milan-bridge.sh start: milan-mediad as soon as milan-ctrld's datapath 
 expect 0 "parallel PB2 init and admission barrier" $SHB "$HERE/test-rc-parallel.sh"
 expect 0 "early AVB startup, port failure and fallback" $SHB "$HERE/test-avb-early.sh"
 expect 0 "S95avb restart: the queues before the PHY attach, the RX steering while it trains, admission last; every failure closes the port" $SHB "$HERE/test-avb-restart-min.sh"
-expect 0 "S95avb: the Milan daemons started on the CPUs the loops and the playout leave free, whatever the boot loader isolates" $SHB "$HERE/test-start-mask.sh"
 expect 0 "resume-port under a burst of reopens: superseded events leave quietly, the stack is never stopped" $SHB "$HERE/test-avb-resume-burst.sh"
 expect 0 "S06usb_gadgets: the AVB gadget once, before udev; S99usb_gadgets keeps its stop" $SHB "$HERE/test-usb-gadgets-early.sh"
 expect 0 "avb-irq.sh's usbnet step, on sysfs and procfs trees of their own" sh "$HERE/test-irq-usbnet.sh"

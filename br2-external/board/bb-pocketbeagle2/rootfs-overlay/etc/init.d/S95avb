@@ -46,7 +46,7 @@ stack() { # start|stop|status
 			# an idle CPU that waits in WFI costs latency, not the stream
 			[ "$1" != start ] || /usr/sbin/avb-irq.sh idle on
 			# the daemons it leaves outlive the admission lock: what they ask of this script later takes it
-			(unset AVB_ADMIT_LOCKED; bridge_exec "$1")
+			(unset AVB_ADMIT_LOCKED; exec "$BRIDGE" "$1")
 			bridge=$?
 			[ "$1" != stop ] || /usr/sbin/avb-irq.sh idle off
 			return $bridge
@@ -385,42 +385,6 @@ open_current() {
 	[ $((flags & 1)) -ne 0 ] || return 1
 	IFS= read -r open_id < "/sys/class/net/$AVB_INTERFACE/avb_open_id" || return 1
 	[ "${AVB_OPEN_ID:-}" = "$open_id" ]
-}
-
-# The CPUs the bridge's daemons start on with the loops: every CPU online but
-# the two loops' and the playout's (avb.env, with milan-bridge.sh's defaults).
-# milan-mediad refuses the loops when another thread of it may run on a loop's
-# CPU (src/rtc_poll.c lone_check), and those threads keep the mask it starts
-# with: init's, which avoids these CPUs only when the boot loader isolates them.
-# Nothing with the loops off, or when no CPU is left: the mask then stays.
-housekeeping_cpus() {
-	[ "${AVB_LOOPS:-0}" != 0 ] && [ -n "${AVB_XSK-3,2}" ] && [ -z "${AVB_RTC_POLL_CPU:-}" ] || return 0
-	talker=${AVB_RT_CPU:-1}
-	streams=" $talker ${AVB_RX_CPU:-$talker} ${AVB_PLAYOUT_CPU:-$talker} "
-	cpus=
-	for range in $(tr , ' ' 2>/dev/null < /sys/devices/system/cpu/online); do # 0-3, or 0
-		cpu=${range%-*}
-		while [ "$cpu" -le "${range#*-}" ]; do
-			case "$streams" in
-			*" $cpu "*) ;;
-			*) cpus=$cpus${cpus:+,}$cpu ;;
-			esac
-			cpu=$((cpu + 1))
-		done
-	done
-	echo "$cpus"
-}
-
-# milan-bridge.sh in this shell's place, its start on those CPUs. milan-ctrld
-# takes them too: its file writers may be time-shared threads, and the kernel's
-# fair server would run one on a loop's CPU for up to 50 ms a second. A thread
-# that owns a CPU asks for it itself, and a milan-mediad that starts again, in
-# the same process, keeps its mask.
-bridge_exec() { # start|stop|status
-	cpus=
-	[ "$1" != start ] || cpus=$(housekeeping_cpus)
-	[ -z "$cpus" ] || exec taskset -c "$cpus" "$BRIDGE" "$1"
-	exec "$BRIDGE" "$1"
 }
 
 # Runtime paths that open, admit or close the port take one lock, so a

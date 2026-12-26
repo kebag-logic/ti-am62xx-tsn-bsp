@@ -65,7 +65,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
-- `S95avb` starts `milan-mediad` and `milan-ctrld` off the loops' and the playout's CPUs itself, so the loops no longer need a boot loader that isolates CPUs 1 to 3 ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
+- Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
+- The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
 
 ### Audio and streams
 
