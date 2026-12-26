@@ -92,6 +92,15 @@ def a_packet_short(u):
     return damage
 
 
+def cut_events(d):
+    """events.jsonl without its last 10 bytes: a copy, the case's is a link to the capture's."""
+    with open(f"{d}/events.jsonl", encoding="utf-8") as f:
+        text = f.read()
+    os.remove(f"{d}/events.jsonl")
+    with open(f"{d}/events.jsonl", "w", encoding="utf-8") as f:
+        f.write(text[:-10])
+
+
 def usec_of(rec):
     return struct.unpack_from("<q", rec[1], 16)[0] * 1000000 + struct.unpack_from("<i", rec[1], 24)[0]
 
@@ -465,6 +474,13 @@ FAULTS = [
       for where, u in (("in the lead", -500), ("mid-phase", 3500), ("in the tail", 6500))],
     case("real", "the playback opened 4 ms before the tail's end in a run with none", "INCOMPLETE", "C5",
          ["--no-play=-1600:7000"], plan=NONE),
+    *[case("real", f"{what} before the lead", "DEFECT", f"{kind} before the lead 1", opts) for what, kind, opts in (
+        ("20 silent ms", "silent_start", ["--silent=-1300:-1280"]), ("a slip", "slip", ["--jump=-1300:12"]),
+        ("an off-ramp frame", "offramp", ["--offramp=-1300"]), ("an empty packet", "zlp", ["--zlp=-1300:3"]),
+        ("a failed packet", "pkterr", ["--errpk=-1300:3"]))],
+    *[case("truncation", f"events.jsonl {what}", "INCOMPLETE", "events.jsonl", files=change) for what, change in (
+        ("missing", lambda d: os.remove(f"{d}/events.jsonl")), ("cut in its last line", cut_events))],
+    case("real", "a ramp that starts 0.2 s before the lead", "CLEAN", "conditions held", ["--lead=-1200"]),
     *[case("real", f"{key} risen", "DEFECT", f"{key} 1", edit=rose(key, 4)) for key in regress.grade.COUNTERS],
     case("real", "a counter risen in the load start's first second", "DEFECT", "usb_in_missed 1",
          edit=rose("usb_in_missed", 3)),
@@ -534,17 +550,17 @@ def window(name, inside, outside, check, plan=HELD):
 # The anchors' two host times are 0.1 s apart: a sample's host time is known to 0.05 s either way. END's intent is
 # at 7.05 s.
 WINDOWS = [
-    *window("an intent at its second's start", intent_at("BOUND", 0.0), intent_at("BOUND", -0.001),
+    *window("an intent at its second's start", intent_at("READY", 0.0), intent_at("READY", -0.001),
             "not in its second"),
-    *window("an intent at its second's end", intent_at("BOUND", 0.999), intent_at("BOUND", 1.0), "not in its second"),
+    *window("an intent at its second's end", intent_at("READY", 0.999), intent_at("READY", 1.0), "not in its second"),
     *window("the first anchor after CAPTURE's intent", anchor_at(0, "host_before", "CAPTURE", 0.001),
             anchor_at(0, "host_before", "CAPTURE", -0.001), "the anchor's time"),
     *window("the first anchor before the first phase's intent", anchor_at(0, "host_after", "control", -0.001),
             anchor_at(0, "host_after", "control", 0.001), "the intent's time"),
     *window("the last anchor after END's intent", anchor_at(1, "host_before", "END", 0.001),
             anchor_at(1, "host_before", "END", -0.001), "the anchor's time"),
-    *window("the last anchor before RESTORED's intent", anchor_at(1, "host_after", "RESTORED", -0.001),
-            anchor_at(1, "host_after", "RESTORED", 0.001), "the intent's time"),
+    *window("the last anchor before SAVED's intent", anchor_at(1, "host_after", "SAVED", -0.001),
+            anchor_at(1, "host_after", "SAVED", 0.001), "the intent's time"),
     *window("probe 0 after its phase's intent", probe_at(0, 0.051), probe_at(0, 0.049), "the probe's time", NONE),
     *window("probe 0 before 5 s", probe_at(0, 4.999), probe_at(0, 5.0), "probes", NONE),
     *window("probe 1 at its second's start", probe_at(1, 5.0), probe_at(1, 4.999), "probes", NONE),
