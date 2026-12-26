@@ -98,7 +98,7 @@ With DIAG on, the talker runs a second build of its thread. It keeps timing wind
 
 A release has DIAG off, so it runs `talker.o`. `talker.c` keeps the measuring code inside `#if MEDIA_TM`, and the compiler gives the same object as without it.
 
-With DIAG off the main thread logs that one line and removes an earlier run's block. It does nothing more for this, also not every 100 ms.
+With DIAG off the main thread logs that one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
 
 Samples go into the thread's own memory. A full ring loses a bucket, never time: the totals go on, and the bucket's number shows the gap.
 
@@ -106,9 +106,11 @@ Samples go into the thread's own memory. A full ring loses a bucket, never time:
 
 | Seen | Restarts |
 |---|---|
-| a step of gPTP time, at a wake or after a send | slack, wake |
+| a step of gPTP time since the slot before, in the wait or in the send | slack, wake |
 | an output that starts, stops or moves, a new media clock epoch, the loop taking or leaving its core | all of them |
 | the USB host starts or stops | FIFO |
+
+A cut reads `CLOCK_MONOTONIC` where it happens, as a report does. A slot with neither reads no clock for it: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
 
 With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
 

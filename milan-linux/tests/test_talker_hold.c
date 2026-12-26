@@ -34,7 +34,7 @@ static void expect(const char *what, bool ok)
 struct gptp_reading test_read(const struct gptp_time *clk)
 {
 	(void)clk;
-	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns, .jumps = step_at != 0u && slots >= step_at};
+	return (struct gptp_reading){.gptp = now_ns, .mono_raw = mono_ns, .jumps = step_at != 0u && slots >= step_at};
 }
 
 // a slot's wait; a run that never ends by itself is ended at 2000 slots

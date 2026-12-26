@@ -72,6 +72,13 @@ struct mtm_thread {
 	struct mtm_entry ring[MTM_RING];
 };
 
+_Static_assert(offsetof(struct mtm_thread, by_kind) % MTM_LINE == 0u &&
+	       offsetof(struct mtm_thread, by_kind) >= offsetof(struct mtm_thread, report_ns) + sizeof(int64_t),
+	       "the counters share no line with what every slot writes");
+_Static_assert(offsetof(struct mtm_thread, tail) % MTM_LINE == 0u &&
+	       offsetof(struct mtm_thread, ring) >= offsetof(struct mtm_thread, tail) + MTM_LINE,
+	       "nor does the main thread's tail with what this thread writes");
+
 // What the thread writes of its struct in a slot, from the start: for its prefetch
 #define MTM_THREAD_WRITES offsetof(struct mtm_thread, tail)
 
@@ -183,19 +190,19 @@ static inline void mtm_end(struct mtm_thread *t)
 
 // A discontinuity of series k, seen at `now`: no window spans it. The bucket
 // that ends there goes out as a report's does, one a pass. A bucket that holds
-// nothing yet ends nowhere: it starts at `now`.
+// nothing yet ends nowhere: it starts at `now`. So a cut beside a report closes
+// nothing a second time.
 static inline void mtm_restart(struct mtm_thread *t, unsigned k, int64_t now)
 {
 	struct mtm_series *s = &t->series[k];
-	if (now < s->start_ns) {
-		now = s->start_ns;      // a report in the same slot read the clock later
-	}
 	if (s->samples == 0u && s->cut_serial == s->closed.serial) {
 		s->start_ns = now;      // since the last discontinuity
 		return;
 	}
-	if (now > s->start_ns || s->samples != 0u || s->left_out != 0u) {
+	if (s->samples != 0u || s->left_out != 0u) {
 		mtm_close(t, k, now);
+	} else {
+		s->start_ns = now;
 	}
 	s->generation++;
 	s->cut_serial = s->closed.serial;

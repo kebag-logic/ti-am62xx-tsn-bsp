@@ -43,7 +43,7 @@ int64_t test_now(const struct gptp_time *clk)
 struct gptp_reading test_read(const struct gptp_time *clk)
 {
 	(void)clk;
-	return (struct gptp_reading){.gptp = now_ns, .mono = mono_ns};
+	return (struct gptp_reading){.gptp = now_ns, .mono_raw = mono_ns};
 }
 
 struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, const struct gptp_reading *from)

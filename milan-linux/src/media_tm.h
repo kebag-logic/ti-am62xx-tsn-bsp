@@ -67,10 +67,10 @@ enum mtm_fault_kind {
 
 // Which of a fault's fields hold something
 #define MTM_HAVE_PDU 0x01u      // stream_id, presentation_ns, stamp, index and seq
-#define MTM_HAVE_SLACK 0x02u
+#define MTM_HAVE_SLACK 0x02u    // only of a slot that sent a PDU
 #define MTM_HAVE_WAKE 0x04u
 #define MTM_SENT 0x08u          // that PDU was given to the interface
-#define MTM_TIME_SURE 0x10u     // the PDU did not carry tu: gPTP time had held
+#define MTM_TIME_SURE 0x10u     // the PDU did not carry tu, and no step is in the slot's times: gPTP time had held
 #define MTM_AFTER_STEP 0x20u    // gPTP time stepped in this slot, or in one before it that the thread still catches up from
 
 struct mtm_fault {

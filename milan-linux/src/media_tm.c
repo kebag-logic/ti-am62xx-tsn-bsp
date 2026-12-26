@@ -140,21 +140,22 @@ static void log_fault(const struct mtm_fault *f)
 		return;
 	}
 	logged++;
-	char skipped[32] = "", pdu[64] = "";
+	char skipped[32] = "", woke[48] = "", done[64] = "", pdu[64] = "";
 	if ((f->kinds & 1u << MTM_SKIPPED) != 0u) {
-		snprintf(skipped, sizeof skipped, " skipped %u slots,", f->slots);
+		snprintf(skipped, sizeof skipped, " skipped %u slots;", f->slots);
+	}
+	if ((f->have & MTM_HAVE_WAKE) != 0u) {
+		snprintf(woke, sizeof woke, " woke %lld us late;", (long long)f->wake_late_ns / 1000);
+	}
+	if ((f->have & MTM_HAVE_SLACK) != 0u) {
+		snprintf(done, sizeof done, " done %lld us after the slot's time;", (long long)-f->slack_ns / 1000);
 	}
 	if ((f->have & MTM_HAVE_PDU) != 0u) {
-		snprintf(pdu, sizeof pdu, "; output %u sequence %u", f->index, f->seq);
+		snprintf(pdu, sizeof pdu, " output %u sequence %u;", f->index, f->seq);
 	}
-	char times[128] = " gPTP time stepped during the slot";
-	if ((f->have & MTM_HAVE_SLACK) != 0u) {
-		snprintf(times, sizeof times, " woke %lld us late, done %lld us after the slot's time%s",
-			 (long long)f->wake_late_ns / 1000, (long long)-f->slack_ns / 1000,
-			 (f->have & MTM_AFTER_STEP) != 0u ? ", after a step of gPTP time" : "");
-	}
-	say(LOG_WARNING, "talker:%s%s%s%s%s", (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late," : "", skipped,
-	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken," : "", times, pdu);
+	say(LOG_WARNING, "talker:%s%s%s%s%s%s%s", (f->kinds & 1u << MTM_LATE_SEND) != 0u ? " late;" : "", skipped,
+	    (f->kinds & 1u << MTM_SEND_ERROR) != 0u ? " a PDU not taken;" : "", woke, done, pdu,
+	    (f->have & MTM_AFTER_STEP) != 0u ? " gPTP time stepped in this slot or shortly before" : "");
 }
 
 static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t now)

@@ -97,7 +97,7 @@ Slack ends after the send call and its accounting. It is not the time on the wir
 
 A send is `late` once it is more than `milan_talker_late_limit_seconds` after the slot's time, 50 us by default. A slack just below zero is not yet a late send.
 
-After a late wake the talker spaces its packets out. `milan_loop_work_seconds` holds that wait too: a high value beside late wakes is no slow work.
+After a late wake the talker spaces its packets out. `milan_loop_work_seconds` holds that wait too: beside late wakes a high value can be the spacing, slow work, or both.
 
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
 
@@ -105,7 +105,9 @@ A window is absent when its source just started, stood still for 2 s, crossed a 
 
 It is also absent after a change that ends it: a clock step, an output that starts, stops or moves, a new media clock, a hold of the talker. The slots of a hold are not measured.
 
-A step under 1.5 ms that flexptpd did not count is not seen. It can shift the figures by its own size until the slots are back on time.
+A step of gPTP time is seen when flexptpd counted it, or when it moved the time by over 1.5 ms from one slot's end to the next.
+
+A smaller one that was not counted is not seen. It shifts the slack, the wakes and the late sends by its own size until the slots are back on time.
 
 **The first and last faults.** A slot sent late, slots skipped and a refused packet each make a fault. Every slot with one is counted by kind in `milan_talker_fault_slots_total`.
 
@@ -119,7 +121,9 @@ A record names one packet: stream token, sequence number, and presentation time 
 
 If the interface refused a packet of that slot, the record names the first one refused, and `sent` is 0. A skip in a slot with no packet names none.
 
-`milan_fault_after_time_step` is 1 when gPTP time stepped in that slot, or shortly before and the talker still catches up. A step in the slot itself leaves out the slack and the wake.
+`milan_fault_after_time_step` is 1 when gPTP time stepped in that slot, or shortly before and the talker still catches up, for 1 s at most. `time_sure` is 0 then. A step in the slot itself leaves out the slack and the wake.
+
+A slot that sent nothing has a wake and no slack, in its record too.
 
 Two boards' records show the same packet only if all of these match, `sent` is 1, and `time_sure` is 1. The match must be the only one.
 

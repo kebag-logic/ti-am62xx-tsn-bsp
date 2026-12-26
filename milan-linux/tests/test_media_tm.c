@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,11 +39,15 @@ static struct media_tm got;
 static struct mtm_thread *const t = &mtm_talker;
 static int64_t now;                     // the test's CLOCK_MONOTONIC
 static unsigned lines;                  // what the log got
+static char said[256];                  // the last of it
 
 static void say(int level, const char *fmt, ...)
 {
 	(void)level;
-	(void)fmt;
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(said, sizeof said, fmt, ap);
+	va_end(ap);
 	lines++;
 }
 
@@ -172,9 +177,13 @@ static void windows(void)
 		generation += cut;
 		closed_since_cut = !cut;
 		if (!cut && rand() % 400 == 0) {
-			// two seen in the report's own slot, before its reading: no bucket starts before that
-			mtm_restart(t, 0, now - 1000);
-			mtm_restart(t, 0, now - 900);
+			// two seen in the report's own slot, after its reading: they close nothing, and what comes next
+			// starts at the later one
+			uint32_t closed = t->series[0].closed.serial;
+			mtm_restart(t, 0, now + 1000);
+			mtm_restart(t, 0, now + 1100);
+			wrong += t->series[0].closed.serial != closed;
+			opened = now += 1100;
 			generation++;
 			closed_since_cut = false;
 			at_reports++;
@@ -187,7 +196,7 @@ static void windows(void)
 			whole += s->window[MTM_5S].length_us != 0u;
 			// what was left out is in the totals of the bucket that ended there
 			wrong += !same_window(&s->window[MTM_1S], 1000 * MS) || !same_window(&s->window[MTM_5S], 5000 * MS) ||
-				 s->samples != samples || s->sum != sum || s->left_out != left_out || s->end_ns != now ||
+				 s->samples != samples || s->sum != sum || s->left_out != left_out || s->end_ns != b->end ||
 				 s->generation != b->generation || s->missed != 0u;
 		}
 	}
@@ -379,6 +388,25 @@ static void faults(void)
 	roll();
 	CHECK(got.talker.delivered == 2u && got.talker.not_delivered == 1u && got.talker.by_kind[MTM_SKIPPED] == 1u,
 	      "a fault that finds the ring full is counted");
+
+	// the log says of a slot what its record has, and no more
+	static const struct {
+		uint8_t have;
+		const char *line;
+	} logged[] = {
+		{MTM_HAVE_WAKE, "talker: skipped 7 slots; woke 2000 us late;"},
+		{MTM_HAVE_WAKE | MTM_HAVE_SLACK | MTM_HAVE_PDU,
+		 "talker: skipped 7 slots; woke 2000 us late; done 300 us after the slot's time; output 1 sequence 9;"},
+		{MTM_HAVE_PDU | MTM_AFTER_STEP,
+		 "talker: skipped 7 slots; output 1 sequence 9; gPTP time stepped in this slot or shortly before"},
+	};
+	start();
+	for (unsigned k = 0; k < sizeof logged / sizeof logged[0]; ++k) {
+		mtm_fault(t, &(struct mtm_fault){.kinds = 1u << MTM_SKIPPED, .have = logged[k].have, .slots = 7, .index = 1,
+						 .seq = 9, .wake_late_ns = 2 * MS, .slack_ns = -300000});
+		roll();
+		CHECK(strcmp(said, logged[k].line) == 0, "logged: %s", said);
+	}
 
 	// slot by slot: which one gets a record
 	static const struct {
