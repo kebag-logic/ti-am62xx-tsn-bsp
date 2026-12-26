@@ -791,7 +791,8 @@ class ExporterTest(unittest.TestCase):
             for name in names:
                 self.assertEqual(at(family, "first_3", **{label: name}), 1)
         self.assertNotIn('rank="first_3",test="idle"', p)
-        self.assertEqual(at("pdu_info", "first_3", index="2", stream=token_of(0x0200000000000102), sent="0", time_sure="1"), 1)
+        self.assertEqual(at("pdu_info", "first_3", index="2", stream=token_of(0x0200000000000102), time_sure="1"), 1)
+        self.assertNotRegex(p, r'side="listener"[^}]*,sent=')      # the listener cannot know
         # each has what it has: another subtype no time stamp, a stop its stream alone, the last ones no delay
         for rank, gone in (("first_2", ("slack", "presentation_seconds", "stamp_delay", "deficit")),
                            ("last_1", ("sequence", "slack", "presentation_seconds", "deficit", "missing_sequence_numbers")),
@@ -813,6 +814,11 @@ class ExporterTest(unittest.TestCase):
         self.assertNotRegex(p, r'milan_talker_(lead|fixed_delay|late_limit|fault_slots)|side="talker"|milan_loop_\w+\{loop="talker"')
         self.assertNotRegex(p, r'source="talker_|milan_talker_(slack|wake|fifo)_\w+\{window')
         self.assertNotRegex(p, r'milan_loop_(work|passes)|_work"')            # nor has this run the loops
+        self.assertEqual(sample(p, "milan_listener_sequence_back_total", index="3"), 4001)
+        self.assertEqual(sample(p, "milan_listener_passes_by_pdus_total", index="3", pdus="1"), 4009)
+        blocks("timing-no-tick")
+        p = self.page()
+        self.assertNotRegex(p, r'\nmilan_listener_(passes_by_pdus|stamp_delay)|source="listener_delay"')
         self.assertEqual(sample(p, "milan_listener_sequence_back_total", index="3"), 4001)
         blocks("timing-quiet")
         p = self.page()

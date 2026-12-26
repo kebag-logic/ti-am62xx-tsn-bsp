@@ -17,10 +17,11 @@ talker fault that the block showed from the stops on, one a line, and the skips 
 
 usage: media_tm.py watch BLOCK FAULTS (until it is killed, or the block is gone)
        media_tm.py talker BLOCK_AT_THE_END BLOCK_WHILE_IT_RAN MILAN_DP_KEYS PCAP LOG FAULTS
-       media_tm.py listener BLOCK_AT_THE_END MILAN_DP_KEYS PCAP LOG
+       media_tm.py listener BLOCK_AT_THE_END MILAN_DP_KEYS PCAP LOG STOPS_AFTER_NS
 """
 
 import json
+import re
 import struct
 import sys
 import time
@@ -39,6 +40,7 @@ HAVE_STREAM, HAVE_PDU, HAVE_STAMP, SENT = 0x001, 0x002, 0x004, 0x100
 KEPT = 4
 REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
 SLOT_NS = 125_000
+ONE_FRAME_NS = 20_833            # the default guard
 SLOTS_PER_S = 10**9 // SLOT_NS
 LOG_LINES, LOG_SPAN_S = 8, 10   # media_tm.c's limit on the faults' lines
 WATCH_S = 0.02                  # milan-mediad publishes the block every 100 ms
@@ -74,7 +76,8 @@ def block(path: str) -> dict:
     blob = open(path, "rb").read()
     head = HEAD.unpack_from(blob)
     b = {"magic": head[0], "version": head[1], "seq": head[2], "size": head[4], "loops": head[5], "talks": head[6],
-         "n_inputs": head[7], "lead": head[10], "fixed_delay": head[11], "late": head[12], "guard": head[13], "stats": {}}
+         "n_inputs": head[7], "lead": head[10], "fixed_delay": head[11], "late": head[12], "guard": head[13], "stop": head[14],
+         "stats": {}}
     at = HEAD.size + LOOPS.size
     for source in SOURCES:
         end, samples, total, left_out, missed, generation, _ = STAT.unpack_from(blob, at)
@@ -222,11 +225,14 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
           f"{lines} lines in {spans} spans of 10 s")
 
 
-def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str) -> None:
+def grade_listener(at_end: str, keys_path: str, pcap: str, log_path: str, stops_after: str) -> None:
     b, keys, log = block(at_end), keys_of(keys_path), open(log_path).read()
     layout(b)
     check("a listener alone", b["talks"] == 0 and b["n_inputs"] > 0 and b["stats"]["slack"]["samples"] == 0,
           f"{b['n_inputs']} inputs, no talker")
+    lead = re.search(r"plays PDUs that arrive (\d+) ns or more before", log)
+    check("the guard and the stop time are this run's", lead is not None and b["guard"] == int(lead[1]) > ONE_FRAME_NS and
+          b["stop"] == int(stops_after), f"{b['guard']} ns and {b['stop']} ns, milan-mediad's own {lead and lead[1]} ns")
     faults, counts, slack = b["listener"], b["inputs"][0], b["stats"]["in0"]
     received = int(keys["listener_frames_rx"])
     check("every PDU received has its slack", 0 <= slack["samples"] + slack["left_out"] - received < 2 * REPORT_SLOTS < received,

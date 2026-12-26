@@ -90,19 +90,21 @@ A 5 s window and a 5 s scrape see nearly every slot. A scrape that comes late ca
 | `milan_talker_slack_seconds` | time left when a slot's packets were handed over and counted; negative is after the slot's time |
 | `milan_talker_wake_late_seconds` | how late the thread woke for a slot |
 | `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays, less those that came in after a late wake was due |
-| `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative is late |
-| `milan_listener_stamp_delay_seconds` | from the slot's tick to the listener's first look at the received packets (loops only) |
+| `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative: that time was past |
+| `milan_listener_stamp_delay_seconds` | from the slot's tick to just after the listener's first receive reading in it; none on the packet socket, which has no tick |
 | `milan_media_clock_error_seconds` | how far each 100 ms step moved the clock while it follows a stream |
 | `milan_loop_work_seconds`, `milan_loop_passes_over_total` | a pass from its wake to its accounting; passes over a threshold of lateness and work together (loops only) |
 | `milan_timing_window_seconds`, `_window_samples`, `milan_timing_age_seconds` | a window's true length, its samples, and its source's age |
-| `milan_timing_samples_left_out_total` | samples that lay across a clock step, or in slots that caught up with one |
+| `milan_timing_samples_left_out_total` | samples that lay across a clock step, in slots that caught up with one, or between two changes in one pass |
 | `milan_timing_buckets_missed_total` | buckets lost to a full ring, as the main thread came too late |
 
 The talker's slack ends after the send call and its accounting. It is not the time on the wire. Only a slot that sent a packet has one.
 
 A send is `late` once it is more than `milan_talker_late_limit_seconds` after the slot's time, 50 us by default. A slack just below zero is not yet a late send.
 
-The listener needs more than zero: `milan_listener_guard_seconds` is the least slack with which a packet's samples still play.
+A packet can be late at the listener with some slack left. If the playout could not take all its samples, a slack under `milan_listener_guard_seconds` makes it late.
+
+The listener's delay is read after its receive reading: a pause between the two is in the delay too.
 
 After a late wake the talker spaces its packets out. Its `milan_loop_work_seconds` holds that wait too: beside late wakes a high value can be the spacing, slow work, or both.
 
@@ -124,11 +126,17 @@ A smaller one that was not counted is not seen. It shifts the slack, the wakes a
 
 | Family | Says |
 |---|---|
-| `milan_listener_missing_sequence_numbers_total` | packets that never came, by the gaps in the sequence, up to 126 packets each |
-| `milan_listener_sequence_back_total` | any other step: a repeated or older packet, or a gap of 127 or more |
+| `milan_listener_missing_sequence_numbers_total` | sequence numbers skipped, by steps of 2 to 127 forward, modulo 256 |
+| `milan_listener_sequence_back_total` | any other step: a repeated or older number, or 127 to 255 skipped |
 | `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
 | `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
-| `milan_listener_passes_by_pdus_total{pdus}` | the loop's passes that read 0, 1, 2, or 3 and more of its packets |
+| `milan_listener_passes_by_pdus_total{pdus}` | the passes on a tick that read 0, 1, 2, or 3 and more of its packets; none on the packet socket |
+
+A skipped number is not always a lost packet: one that changed places with the next adds two numbers and a step back.
+
+Nor is every loss in it. The numbers start again after 256, and an input that stopped, after `milan_listener_stop_seconds` without a packet, begins a new sequence.
+
+These counts run on over a new binding. The Milan counters start again there.
 
 `covers` means that the listener's own delay after its tick was at least as long as what the packet was short of. It does not prove that the packet was there at the tick.
 
@@ -138,23 +146,31 @@ A smaller one that was not counted is not seen. It shifts the slack, the wakes a
 
 At the listener these are a gap, a step back, a late or early packet, and a stopped input: `milan_listener_faults_total`. The label `side` tells whose record it is.
 
-A run of late slots, or of late packets of an input, leaves one record, its first: there can be many.
+A run of late slots, or of late packets of an input, leaves one record, its first: there can be many. One of them with a fault of another kind, as a gap, leaves its own.
 
 The page keeps each side's first four records that reached the main thread since the start, and its last four: `rank` `first_1` to `last_4`.
 
-`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: over four in one bucket's time or two in one pass, or the ring was full. The talker's four faults and four buckets every 50 ms fill it in 0.8 s.
+`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: over four in one bucket's time or two in one pass, or the ring was full.
+
+Four faults and a thread's buckets every 50 ms fill the ring in 0.8 s at the talker and 0.64 s at the listener.
+
+A thread hands over its counts and its records as one set, right after each report. So a fault's count and its record come to the page together.
 
 A record names one packet: stream token, sequence number, and presentation time in seconds and nanoseconds. The talker's is the slot's first packet, for a skip the first after the gap.
 
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
+`milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle. A stop has no packet: its record names the stream alone.
+
 If the interface refused a packet of that slot, the record names the first one refused, and `sent` is 0. A skip in a slot with no packet names none.
 
-`milan_fault_after_time_step` is 1 when gPTP time stepped in that slot, or shortly before and the talker still catches up, for 1 s at most. `time_sure` is 0 then. A step in the slot itself leaves out the slack and the wake, and one in a listener's pass the slack.
+Only a talker's record has `sent`: the listener cannot know it.
+
+`milan_fault_after_time_step` is 1 when gPTP time stepped in that slot, or shortly before and the talker still catches up, for 1 s at most. `time_sure` is 0 then. A step in the slot itself leaves out the slack and the wake, and one before a listener's read of the ring the slack of what it reads.
 
 A slot that sent nothing has a wake and no slack, in its record too.
 
-Two boards' records show the same packet only if all of these match, `sent` is 1, and `time_sure` is 1. The match must be the only one.
+Two boards' records show the same packet only if all of these match, the talker's `sent` is 1, and `time_sure` is 1 on both. The match must be the only one.
 
 The stream token has 16 bits, so two streams can share one. For certainty compare the full stream ID, which `-I` puts on the page.
 

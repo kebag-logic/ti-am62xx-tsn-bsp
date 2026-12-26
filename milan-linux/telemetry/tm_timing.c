@@ -42,8 +42,15 @@ static const struct {
 
 // ---- the windows ------------------------------------------------------------------------------
 
+// Whether the listener reads its ring on a tick. On the packet socket it has
+// none: no delay after it, and no count of a tick's packets.
+static bool ticks(const struct media_tm *m)
+{
+	return m->inputs != 0u && m->stat[MTM_LISTENER_DELAY].samples != 0u;
+}
+
 // A source that this run has: its thread runs, a loop's work only with the
-// loops, a slack for each of its inputs
+// loops, a slack for each of its inputs, a delay only with a tick
 static bool measured(const struct media_tm *m, unsigned k)
 {
 	if (m->stat[k].end_ns == 0 || ((k == MTM_TALKER_WORK || k == MTM_LISTENER_WORK) && m->loops == 0u)) {
@@ -54,6 +61,9 @@ static bool measured(const struct media_tm *m, unsigned k)
 	}
 	if (k < MTM_LISTENER_SLACK + MTM_INPUTS) {
 		return k - MTM_LISTENER_SLACK < m->inputs;
+	}
+	if (k == MTM_LISTENER_DELAY) {
+		return ticks(m);
 	}
 	return k == MTM_CLOCK_ERROR || m->inputs != 0u;
 }
@@ -236,7 +246,8 @@ static void input_counts(struct tm_body *b, const struct media_tm *m)
 		if (k == 0u || strcmp(counts[k].family, counts[k - 1u].family) != 0) {
 			tm_family(b, counts[k].family, "counter");
 		}
-		for (unsigned i = 0; i < m->inputs && i < MTM_INPUTS; ++i) {
+		bool counted = k < MTM_N_PASS || ticks(m);
+		for (unsigned i = 0; counted && i < m->inputs && i < MTM_INPUTS; ++i) {
 			tm_u64(b, m->input[i][k], "index=\"%u\"%s", i, counts[k].label);
 		}
 	}
@@ -355,7 +366,8 @@ static void fault_ages(struct tm_body *b, const struct tm_snap *s)
 }
 
 // Which PDU: the same one in two boards' records has the same stream,
-// presentation time and sequence number, was sent, and both clocks were sure.
+// presentation time and sequence number, the talker sent it, and both clocks
+// were sure. Only the talker knows whether it was sent.
 // A double cannot hold that time in nanoseconds: it is given in two parts.
 static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identity)
 {
@@ -367,8 +379,9 @@ static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identit
 			continue;
 		}
 		tm_identity_text(stream, f->stream_id, identity);
-		tm_u64(b, 1, "%s,index=\"%u\",stream=\"%s\",sent=\"%u\",time_sure=\"%u\"", who, f->index, stream,
-		       (f->have & MTM_SENT) != 0u, (f->have & MTM_TIME_SURE) != 0u);
+		const char *sent = r >= 2u * MTM_KEPT ? "" : (f->have & MTM_SENT) != 0u ? ",sent=\"1\"" : ",sent=\"0\"";
+		tm_u64(b, 1, "%s,index=\"%u\",stream=\"%s\"%s,time_sure=\"%u\"", who, f->index, stream, sent,
+		       (f->have & MTM_TIME_SURE) != 0u);
 	}
 	record_family(b, m, "milan_fault_sequence", MTM_HAVE_PDU, 0, fault_seq);
 	record_family(b, m, "milan_fault_last_sequence", MTM_HAVE_LAST_SEQ, 0, fault_last_seq);

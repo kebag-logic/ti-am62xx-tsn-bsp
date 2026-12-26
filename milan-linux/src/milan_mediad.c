@@ -1034,8 +1034,9 @@ static int start_again(char **argv)
 }
 
 // The media telemetry (media_tm.h): with it, the talker's and the listener's threads are their second builds. Said once,
-// since those are not the same code. Either is NULL when this run has none.
-static bool media_telemetry_start(const struct talker_cfg *t, const struct listener_cfg *l, bool loops)
+// since those are not the same code. Either is NULL when this run has none. `p`: what the playout will start with.
+static bool media_telemetry_start(const struct talker_cfg *t, const struct listener_cfg *l, const struct playout_cfg *p,
+				  bool loops)
 {
 	struct mtm_settings set = {.loops = loops};
 	if (t != NULL) {
@@ -1046,7 +1047,7 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 	}
 	if (l != NULL) {
 		set.inputs = l->n_streams;
-		set.guard_ns = playout_lead_ns(&l->out->cfg);
+		set.guard_ns = playout_lead_ns(p);
 		set.stop_ns = l->interrupt_ns;
 	}
 	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY=0"
@@ -1502,7 +1503,7 @@ static int run(int argc, char **argv)
 	if (loops && opt.crf) {
 		lcfg.crf = &crf;
 	}
-	bool telemetry = media_telemetry_start(need_src ? &tcfg : NULL, opt.listener ? &lcfg : NULL, loops);
+	bool telemetry = media_telemetry_start(need_src ? &tcfg : NULL, opt.listener ? &lcfg : NULL, &pcfg, loops);
 	if (opt.crf) {
 		rc = crf_rx_start(&crf, &ccfg);
 		if (rc != 0) {

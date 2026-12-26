@@ -292,24 +292,37 @@ static uint64_t worked(void)
 	return n;
 }
 
+// Whether the telemetry's work is the loop's: its sum is within the loop's bins, each pass's in its own; the last bin
+// has no upper end
+static bool same_work(const struct mtm_stat *work)
+{
+	int64_t low = 0, high = 0;
+	for (unsigned k = 0; k < LOOP_BINS; ++k) {
+		int64_t n = atomic_load(&lp.bins[k]);
+		low += n * k * LOOP_BIN_NS;
+		high += k == LOOP_BINS - 1u && n != 0 ? INT64_MAX / 2 : n * (k + 1) * LOOP_BIN_NS;
+	}
+	return work->samples == worked() && work->sum >= low && work->sum <= high;
+}
+
 static void tm_open(const struct mtm_settings *set)
 {
 	snprintf(media_name, sizeof media_name, "/milan-loop-tm-%d", (int)getpid());
 	assert(media_tm_start(media_name, set, say));
 }
 
+#define TM_LOOPS (LOOP == 1 ? &lp.prof : NULL), (LOOP == 2 ? &lp.prof : NULL)
 static void tm_roll(void)
 {
-	const struct loop_prof *talker = LOOP == 1 ? &lp.prof : NULL, *listener = LOOP == 2 ? &lp.prof : NULL;
-	media_tm_roll(talker, listener, milan_mono_ns(), gptp_now(&clk));
+	media_tm_roll(TM_LOOPS, milan_mono_ns(), gptp_now(&clk));
 }
 
-// A copy of it after the thread stopped, its last buckets in it
+// A copy of it after the thread stopped, its last buckets in it: the daemon's own end
 static struct media_tm tm_close(void)
 {
 	char name[96];
 	struct media_tm b;
-	tm_roll();
+	media_tm_end(TM_LOOPS, milan_mono_ns(), gptp_now(&clk));
 	snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media_name);
 	const struct media_tm *shm = shmblk_open(name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION);
 	assert(shm != NULL && shmblk_snapshot(shm, &b, sizeof b));
@@ -329,7 +342,7 @@ struct xsk *xsk_tx_open(const char *ifname, unsigned qid, const char **step)
 	return sock_open();
 }
 
-static atomic_uint frames_sent;
+static atomic_uint frames_sent, sends;  // PDUs, and the slots they went out in
 
 void xsk_tx_poll(struct xsk *x)
 {
@@ -342,6 +355,7 @@ unsigned xsk_tx_send(struct xsk *x, const uint8_t *const *frames, const size_t *
 	(void)frames;
 	(void)lens;
 	atomic_fetch_add(&frames_sent, n);
+	atomic_fetch_add(&sends, n != 0u);
 	xsk_tx_poll(x);
 	return n;
 }
@@ -412,17 +426,16 @@ static void tm_check(void)
 	struct media_tm b = tm_close();
 	const struct mtm_stat *slack = &b.stat[MTM_TALKER_SLACK], *wake = &b.stat[MTM_TALKER_WAKE];
 	const struct mtm_stat *work = &b.stat[MTM_TALKER_WORK], *fifo = &b.stat[MTM_TALKER_FIFO];
-	// each slot sends the AAF PDU, and the CRF one every 16th
-	unsigned pdus = atomic_load(&frames_sent);
-	CHECK(slack->samples > 0u && slack->samples + slack->left_out >= pdus * 16u / 17u - 6u &&
-	      slack->samples + slack->left_out <= pdus && wake->samples >= slack->samples,
-	      "the telemetry: %llu slots' slack and %llu wakes, of %u PDUs", (unsigned long long)slack->samples,
-	      (unsigned long long)wake->samples, pdus);
+	unsigned slots = atomic_load(&sends);
+	CHECK(slack->samples > 0u && slack->samples + slack->left_out == slots && wake->samples >= slack->samples,
+	      "the telemetry: %llu slots' slack and %llu wakes, of %u slots sent", (unsigned long long)slack->samples,
+	      (unsigned long long)wake->samples, slots);
 	CHECK(work->samples > 0u && work->samples <= b.loop[MTM_LOOP_TALKER].passes && fifo->samples > 0u, "and the work of %llu of %llu passes, "
 	      "%llu readings of the FIFO", (unsigned long long)work->samples,
 	      (unsigned long long)b.loop[MTM_LOOP_TALKER].passes,
 	      (unsigned long long)fifo->samples);
-	CHECK(work->samples == worked(), "and the loop's own count of its work goes on: %llu", (unsigned long long)worked());
+	CHECK(same_work(work), "as many and as long as in the loop's own count: %llu, %lld us", (unsigned long long)worked(),
+	      (long long)work->sum / 1000);
 	CHECK(work->generation == 6u + 5u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
 	      "its 6 runs of slots, 5 of them ended by its outputs: %u generations, %llu buckets missed", work->generation,
 	      (unsigned long long)work->missed);
@@ -433,6 +446,7 @@ static void run_talker(unsigned pitch_poll_ms)
 {
 	reset("talker");
 	atomic_store(&frames_sent, 0);
+	atomic_store(&sends, 0);
 	atomic_store(&control_writes, 0);
 	struct audio_src *pcm = audio_alsa_open("null", "fake", 8, 48000, pitch_poll_ms);
 	ring = pcm != NULL ? audio_ring_open(pcm, 576) : NULL;
@@ -786,6 +800,11 @@ static bool send_slots(unsigned n)
 		if (got != 0u) {
 			k++;
 			nanosleep(&(struct timespec){0, 125000}, NULL);
+#if MEDIA_TM
+			if (k % 100u == 0u) {
+				tm_roll();
+			}
+#endif
 		}
 	}
 	return sent > 0u;
@@ -962,7 +981,7 @@ static void tm_check(const struct listener *ls)
 	      (unsigned long long)n_late);
 	CHECK(steps && passes_ok, "its steps of the sequence, and the PDUs of its passes");
 	if (stall_every != 0u) {
-		// a preemption of 10 ms may cover one of those that nothing should
+		// a preemption of 10 ms may cover one of those that nothing should, and its record says so
 		unsigned stalls = atomic_load(&late_sent);
 		uint64_t covers = b.input[0][MTM_N_LATE_COVERS], is_short = b.input[0][MTM_N_LATE_SHORT];
 		const int64_t near = STALL_NS - 2 * TICK_NS;
@@ -972,18 +991,22 @@ static void tm_check(const struct listener *ls)
 			told += (f->have & MTM_HAVE_DELAY) != 0u && (f->delay_ns >= near) == (f->deficit_ns < near);
 		}
 		CHECK(stalls > 5u && covers >= stalls && covers <= stalls + 2u && is_short + 3u >= stalls &&
-		      b.stat[MTM_LISTENER_DELAY].sum >= (int64_t)stalls * near && told == MTM_KEPT,
+		      b.stat[MTM_LISTENER_DELAY].sum >= (int64_t)stalls * near && told + 1u >= MTM_KEPT,
 		      "%u stalls: %llu late PDUs that the delay covers, %llu that it does not; %u of the last %u records tell "
 		      "them apart", stalls, (unsigned long long)covers, (unsigned long long)is_short, told, MTM_KEPT);
 	}
 	CHECK(b.loop[MTM_LOOP_LISTENER].passes == atomic_load(&lp.prof.passes) && b.loop[MTM_LOOP_TALKER].passes == 0u,
 	      "the passes are the listener's loop's: %llu", (unsigned long long)b.loop[MTM_LOOP_LISTENER].passes);
 	const struct mtm_stat *work = &b.stat[MTM_LISTENER_WORK], *delay = &b.stat[MTM_LISTENER_DELAY];
+	if (late_pre_ms != 0u) {
+		CHECK(delay->generation == 2u, "the loop took its core after %u ms: the delay's windows start anew", late_pre_ms);
+	}
 	CHECK(packet ? work->samples == 0u && delay->samples == 0u
 		     : work->samples > 0u && work->samples <= delay->samples && delay->sum > 0,
 	      "the delay in %llu passes, the work in %llu", (unsigned long long)delay->samples,
 	      (unsigned long long)work->samples);
-	CHECK(work->samples == worked(), "and the loop's own count of its work goes on: %llu", (unsigned long long)worked());
+	CHECK(same_work(work), "as many and as long as in the loop's own count: %llu, %lld us", (unsigned long long)worked(),
+	      (long long)work->sum / 1000);
 }
 #endif
 

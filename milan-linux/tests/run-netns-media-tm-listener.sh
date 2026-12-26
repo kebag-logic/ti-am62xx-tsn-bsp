@@ -59,7 +59,9 @@ OFFSET=50000000
 STOP=0.056
 "$B/milan-mediad" -i veth0 -r talker -S 0 -P 0 -M 2400 -G 0 -o "$OFFSET" -d "$DPA" -m "$MDA" 2> "$TMP/mediad-a.log" &
 MEDIAD_A=$!
-"$B/milan-mediad" -i veth1 -r listener -S 0 -P 0 -o "$OFFSET" -e 200000000 -T 100000000 -d "$DPB" -m "$MDB" 2> "$TMP/mediad-b.log" &
+# with a guard and a stop time other than its own defaults: the block must hold this run's
+STOPS_AFTER=100000000
+"$B/milan-mediad" -i veth1 -r listener -S 0 -P 0 -o "$OFFSET" -e 200000000 -T "$STOPS_AFTER" -J 80000 -d "$DPB" -m "$MDB" 2> "$TMP/mediad-b.log" &
 MEDIAD_B=$!
 
 i=0
@@ -98,7 +100,7 @@ MEDIAD_B=
 keys_b > "$TMP/keys"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
-python3 -I "$HERE/media_tm.py" listener "/dev/shm$MDB-tm" "$TMP/keys" "$TMP/wire.pcap" "$TMP/mediad-b.log" || fail=1
+python3 -I "$HERE/media_tm.py" listener "/dev/shm$MDB-tm" "$TMP/keys" "$TMP/wire.pcap" "$TMP/mediad-b.log" "$STOPS_AFTER" || fail=1
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 30 "$f"; done

@@ -104,6 +104,14 @@ With DIAG off the main thread logs that one line and removes an earlier run's bl
 
 Samples go into the thread's own memory. A full ring loses a bucket, never time: the totals go on, and the bucket's number shows the gap.
 
+The main thread gets a copy of the counts, made in a pass of its own after a report's buckets.
+
+The copy also says up to where the ring belongs to it. The main thread never reads what a slot or a pass writes.
+
+**Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
+
+`check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
+
 **What ends the windows.** `talker.c` and `listener.c` call `mtm_restart` when what comes before and after is not one series:
 
 | Seen | Restarts |
@@ -115,7 +123,13 @@ Samples go into the thread's own memory. A full ring loses a bucket, never time:
 | at the listener: another binding, or a toggled `mr` | that input's slack |
 | at the listener: its loop taking or leaving its core | all of its own |
 
-A cut reads `CLOCK_MONOTONIC` where it happens, as a report does. A slot with neither reads no clock for it: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
+Most slots and passes cut nothing. All cuts of one listener pass share one reading of `CLOCK_MONOTONIC`, and a series closes one bucket for them.
+
+So a burst costs what one cut does.
+
+In the same pass, what came between two cuts of a series is left out, and counted as such.
+
+A report has its own reading. A slot with neither reads no clock for it: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
 
 With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
 
@@ -136,7 +150,8 @@ A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter th
 Then run the tests below. `check-loop-syscalls` runs the loops' threads under a filter that catches every system call:
 
 ```sh
-make -C milan-linux check-media-tm check-talker-step check-listener-tm check-listener-rx check-loop-syscalls
+make -C milan-linux check-media-tm check-talker-step check-listener-tm check-listener-same check-listener-rx \
+	check-loop-syscalls
 milan-linux/tests/run-netns-media-tm.sh milan-linux/build
 milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check

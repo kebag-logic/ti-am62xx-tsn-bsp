@@ -858,7 +858,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				pf_add(&ps, &crf, sizeof crf, true);
 			}
 #if MEDIA_TM
-			pf_add(&ps, &mtm_talker, MTM_THREAD_WRITES, true);
+			pf_add(&ps, &mtm_talker, MTM_WRITES(0), true);
+			pf_add(&ps, mtm_talker.series, mtm_talker.n_series * sizeof mtm_talker.series[0], true);
 #endif
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);

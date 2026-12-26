@@ -85,7 +85,8 @@ struct tm_input {
 struct tm_pass {
 	bool on;                        // the loop owns its core
 	struct gptp_reading stamp;      // the last receive stamp
-	bool stepped;                   // gPTP time stepped before a receive stamp of this pass: its slacks are left out
+	bool stepped;                   // gPTP time stepped before the last receive stamp of this pass: the slacks since
+	                                // are left out. A PDU read before that stamp has nothing of the step in it
 	bool drained;                   // the ring's first receive stamp of this pass is taken
 	bool delay_known;               // and the PDU in hand came with it
 	int64_t delay_ns;
@@ -343,7 +344,7 @@ static struct mtm_series *tm_series(enum mtm_source source)
 // before it says nothing of one after it
 static void tm_cut(const struct input *in)
 {
-	mtm_restart(&mtm_listener, tm_index(in), milan_mono_ns());
+	mtm_restart(&mtm_listener, tm_index(in), mtm_cut_ns(&mtm_listener));
 	mtm_listener.lasting[tm_index(in)] = 0;
 }
 
@@ -352,12 +353,13 @@ static void tm_loop(struct state *st, bool on)
 {
 	if (on != st->tm.on) {
 		st->tm.on = on;
-		mtm_restart_all(&mtm_listener, milan_mono_ns());
+		mtm_restart_all(&mtm_listener, mtm_cut_ns(&mtm_listener));
 	}
 }
 
 // A receive stamp, gPTP time now. Where that stepped since the last one, the senders' stamps and this board's may be
-// on either side of it: the pass's slacks are left out, and no window spans it.
+// on either side of it: the slacks of the PDUs read at it, and after it in this pass, are left out, and no window spans
+// it.
 static int64_t tm_stamp(const struct listener_cfg *c, struct state *st)
 {
 	struct gptp_reading now = gptp_read(c->clk);
@@ -397,16 +399,16 @@ static void tm_slack(struct input *in, int64_t margin)
 // The step from the last sequence number to `seq` was not 1
 static void tm_sequence(struct input *in, uint8_t seq)
 {
-	_Atomic uint64_t *n = mtm_input_counts[tm_index(in)];
+	uint64_t *n = mtm_listener.counts.input[tm_index(in)];
 	uint8_t step = (uint8_t)(seq - in->last_seq);
 	in->tm.last_seq = in->last_seq;
 	in->tm.missed = step >= 2u && step < 128u ? step - 1u : 0u;
 	if (in->tm.missed > 0u) {
 		in->tm.kinds |= 1u << MTM_MISSING;
-		mtm_add(&n[MTM_N_MISSING], in->tm.missed);
+		n[MTM_N_MISSING] += in->tm.missed;
 	} else {
 		in->tm.kinds |= 1u << MTM_BACK;
-		mtm_add(&n[MTM_N_BACK], 1u);
+		n[MTM_N_BACK]++;
 	}
 }
 
@@ -416,7 +418,7 @@ static void tm_late(const struct listener_cfg *c, struct input *in, const struct
 		    long w, size_t frames)
 {
 	const struct tm_pass *pass = &in->owner->tm;
-	_Atomic uint64_t *n = mtm_input_counts[tm_index(in)];
+	uint64_t *n = mtm_listener.counts.input[tm_index(in)];
 	const int64_t missed_by[MTM_LATE_TESTS] = {
 		[MTM_TEST_HELD] = held ? -margin : 0,
 		[MTM_TEST_IDLE] = w < 0 && pdu->tv && !pdu->tu ? -PLAYOUT_HOLD_MAX_NS - margin : 0,
@@ -430,12 +432,11 @@ static void tm_late(const struct listener_cfg *c, struct input *in, const struct
 		if (missed_by[k] > 0) {
 			in->tm.tests |= (uint8_t)(1u << k);
 			in->tm.deficit_ns = missed_by[k] > in->tm.deficit_ns ? missed_by[k] : in->tm.deficit_ns;
-			mtm_add(&n[MTM_N_TEST + k], 1u);
+			n[MTM_N_TEST + k]++;
 		}
 	}
-	enum mtm_input_count by = !pass->delay_known || pass->stepped ? MTM_N_LATE_UNKNOWN
-				  : pass->delay_ns >= in->tm.deficit_ns ? MTM_N_LATE_COVERS : MTM_N_LATE_SHORT;
-	mtm_add(&n[by], 1u);
+	n[!pass->delay_known || pass->stepped ? MTM_N_LATE_UNKNOWN
+	  : pass->delay_ns >= in->tm.deficit_ns ? MTM_N_LATE_COVERS : MTM_N_LATE_SHORT]++;
 }
 
 // What is known of a fault without its PDU
@@ -490,14 +491,24 @@ static void tm_pdu_done(struct input *in, const struct aaf_pdu *pdu, uint8_t seq
 	tm->kinds = 0;
 }
 
-// The PDUs of a pass, from here to tm_pass_end. What a change of the bindings took from the queues belongs to none.
+// The PDUs of a pass, from here to tm_pass_end: nothing of the ones before it is known of them
 static void tm_pass_begin(const struct listener_cfg *c, struct state *st)
 {
 	st->tm.stepped = false;
 	st->tm.drained = false;
+	st->tm.delay_known = false;
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		st->in[i].tm.pdus = 0;
 	}
+}
+
+// Before the PDUs that waited in the queues at a change of the bindings: no tick drains them, so they are in no count of
+// a pass's PDUs. The thread judges them by the time it took before the change, and this reading must not stand in for
+// it: it only tells whether gPTP time has stepped.
+static void tm_backlog(const struct listener_cfg *c, struct state *st)
+{
+	tm_pass_begin(c, st);
+	(void)tm_stamp(c, st);
 }
 
 // `ticked`: the pass drained the ring on its tick, so its PDUs tell how evenly they come. An input that stopped has no
@@ -507,7 +518,7 @@ static void tm_pass_end(const struct listener_cfg *c, struct state *st, int64_t 
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		struct input *in = &st->in[i];
 		if (ticked && in->state != L_NONE) {
-			mtm_add(&mtm_input_counts[i][MTM_N_PASS + (in->tm.pdus < 3u ? in->tm.pdus : 3u)], 1u);
+			mtm_listener.counts.input[i][MTM_N_PASS + (in->tm.pdus < 3u ? in->tm.pdus : 3u)]++;
 		}
 		if (in->tm.kinds != 0u && mtm_faults(&mtm_listener, i, in->tm.kinds)) {
 			struct mtm_fault f = tm_fault(in, now);
@@ -515,7 +526,6 @@ static void tm_pass_end(const struct listener_cfg *c, struct state *st, int64_t 
 		}
 		in->tm.kinds = 0;
 	}
-	st->tm.delay_known = false;
 }
 #endif
 
@@ -1419,8 +1429,8 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		crf_rx_lines(c->crf, ps);
 	}
 #if MEDIA_TM
-	pf_add(ps, &mtm_listener, MTM_THREAD_WRITES, true);
-	pf_add(ps, mtm_input_counts, c->n_streams * sizeof mtm_input_counts[0], true);
+	pf_add(ps, &mtm_listener, MTM_WRITES(c->n_streams), true);
+	pf_add(ps, mtm_listener.series, mtm_listener.n_series * sizeof mtm_listener.series[0], true);
 #endif
 }
 
@@ -1533,7 +1543,7 @@ static void *listener_main(void *arg)
 				prof_did_clear(loop_st);
 #endif
 #if MEDIA_TM
-				now = tm_stamp(c, &st);
+				tm_backlog(c, &st);
 #endif
 				binding_backlog(ls, &st, fd, xs, now, changed);
 #if LOOP_STATS

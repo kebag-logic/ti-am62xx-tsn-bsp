@@ -52,6 +52,7 @@
 //   timing-slow-100, timing-slow-150
 //                      the loops' slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
 //   timing-loop-starts the loops have set no thresholds yet
+//   timing-no-tick     as timing-no-talker, on the packet socket: no delay after a tick, no packets counted by it
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -116,6 +117,7 @@ enum fixture_mode {
 	MODE_TIMING_SLOW_100,
 	MODE_TIMING_SLOW_150,
 	MODE_TIMING_LOOP_STARTS,
+	MODE_TIMING_NO_TICK,
 	MODES
 };
 
@@ -125,7 +127,7 @@ static const char *const mode_names[MODES] = {
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
 	"timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
-	"timing-slow-100", "timing-slow-150", "timing-loop-starts",
+	"timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick",
 };
 
 static void usage(void)
@@ -576,8 +578,20 @@ static void timing_thresholds(struct media_tm *m, enum fixture_mode mode)
 	}
 }
 
+// The buckets of the delay close all the same, with no sample in them
+static void timing_no_tick(struct media_tm *m)
+{
+	struct mtm_stat *delay = &m->stat[MTM_LISTENER_DELAY];
+	*delay = (struct mtm_stat){.end_ns = delay->end_ns, .generation = delay->generation,
+				   .window = {{INT64_MAX, INT64_MIN, 0, 0, 1000100}, {INT64_MAX, INT64_MIN, 0, 0, 5000500}}};
+	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
+		memset(&m->input[i][MTM_N_PASS], 0, sizeof m->input[i] - MTM_N_PASS * sizeof m->input[i][0]);
+	}
+}
+
 static int write_timing(const char *name, enum fixture_mode mode)
 {
+	const bool alone = mode == MODE_TIMING_NO_TALKER || mode == MODE_TIMING_NO_TICK;        // the listener
 	uint64_t clock;
 	if (monotonic_now(&clock) != 0) {
 		fprintf(stderr, "fixture-blocks: clock_gettime: %s\n", strerror(errno));
@@ -598,9 +612,9 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	shmblk_begin(m);
 	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
 	m->size = (uint32_t)size;
-	m->talks = mode != MODE_TIMING_NO_TALKER;
-	m->loops = mode != MODE_TIMING_NO_TALKER;
-	m->inputs = mode == MODE_TIMING_QUIET ? 0 : mode == MODE_TIMING_NO_TALKER ? 4 : 3;
+	m->talks = !alone;
+	m->loops = !alone;
+	m->inputs = mode == MODE_TIMING_QUIET ? 0 : alone ? 4 : 3;
 	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
 	m->lead_ns = 3000000;
 	m->fixed_delay_ns = 125000;
@@ -641,6 +655,8 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	timing_listener(m, now);
 	if (mode == MODE_TIMING_QUIET) {
 		timing_quiet(m, now);
+	} else if (mode == MODE_TIMING_NO_TICK) {
+		timing_no_tick(m);
 	}
 	shmblk_end(m);
 	return 0;
