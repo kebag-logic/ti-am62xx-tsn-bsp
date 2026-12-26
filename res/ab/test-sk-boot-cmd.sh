@@ -67,10 +67,13 @@ EOF
 
 grep -q mdio "$PB2" && ! grep -Eq 'mdio|cap_|mw\.l|# cap:' "$T/sk.cmd" "$T/pb2.nocap"
 check S0 "no command of the Ethernet Cap block left" $?
+# saved first: a $(...) in the same line can change $?
 cmp -s "$T/pb2.only" "$T/pb2.want"
-check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 8: four LEDs, device tree x2, pb2. tags x2)" $?
+same=$?
+check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 8: four LEDs, device tree x2, pb2. tags x2)" "$same"
 cmp -s "$T/sk.only" "$T/sk.want"
-check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 4: device tree x2, sk. tags x2)" $?
+same=$?
+check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 4: device tree x2, sk. tags x2)" "$same"
 
 ok=0
 for want in '@APPEND@' '@BOOTVER@' \

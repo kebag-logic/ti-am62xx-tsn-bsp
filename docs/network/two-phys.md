@@ -55,6 +55,8 @@ fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
 
 `fw_setenv pb2_dtb`, without a value, removes the setting. The default or the found cap counts again.
 
+**With [TDM8 wiring](../audio/tdm8-pb2.md) instead of a cap**, a wrong name can harm the board: the default tree drives pins that the wiring drives too.
+
 | Board | U-Boot variable | Trees in the slot's `/boot` |
 |---|---|---|
 | PocketBeagle 2 | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` (rev B, the default), `-ethcap-revc.dtb`, `-ethcap-revd.dtb` |

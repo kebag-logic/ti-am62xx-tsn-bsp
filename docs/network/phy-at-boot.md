@@ -50,7 +50,9 @@ ls /boot/*.dtb
 | PocketBeagle 2 with the RTL8211F cap (rev D) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2 with rev B:
+**4. Set it, only if the file is there.** A boot script older than 4.1.0 cannot start a slot without it; a newer one takes the default tree.
+
+For the PocketBeagle 2 with rev B:
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb

@@ -16,8 +16,8 @@
 #     answers a read only at its own address, one pulse after the command;
 #   - a line nobody drives reads high through the pad's pull-up.
 #
-# Graded in each case: the tree, how it was chosen, and that the script wrote
-# nothing to the PHY, never drove MDIO against it, touched no other register,
+# Graded in each case: the tree, how it was chosen, that each file comes from the
+# starting slot and goes to its own address, and that the script wrote nothing to the PHY, never drove MDIO against it, touched no other register,
 # and put back the pads and GPIO0's directions. No board: how long the reads
 # take there, and that the pins are the right ones, only a board shows.
 # (bash: the model's hexadecimal and its lists of digits)
@@ -48,7 +48,11 @@ run() { eval "${!1}"; }
 setexpr() { # <name> <hex> <op> <hex>
 	printf -v "$1" '%x' "$((0x$2 $3 0x$4))"
 }
+# from the starting slot's partition; the kernel and the tree each to its own address
 ext4load() { # mmc 1:<part> <address> <file>
+	local to=$fdt_addr_r
+	[ "$4" != /boot/Image.gz ] || to=$kernel_addr_r
+	[ "$2 $3" = "1:$rootpart $to" ] || wrong "$4 loaded from $2 to $3"
 	case " $files " in *" ${4#/boot/} "*) loaded=${4#/boot/} ;; *) return 1 ;; esac
 }
 
@@ -131,15 +135,16 @@ setexpr_l() { # <name> *<address>
 }
 
 # <id> <what> <script> <tree> <chosen by>, the board in: at0 at1 (the PHYs' IDs),
-# bad_reads (which reads come back wrong), line (MDIO stuck at), files (in the
-# slot), pb2_dtb and sk_dtb (the user's setting)
+# bad_reads (which reads come back wrong), line (MDIO stuck at), slot (A or B),
+# files (in the slot), pb2_dtb and sk_dtb (the user's setting)
 grade() {
 	(
 		chips=([0]="$at0" [1]="$at1")
 		dir_before=$((0xffffffff)) mdc_before=$((0x08214007)) mdio_before=$((0x08214007))
 		dir=$dir_before mdc_pad=$mdc_before mdio_pad=$mdio_before out=0
 		state=idle ones=0 frame='' edges=0 word=0 phy_bit=0 reads=0 commands=0 faults='' loaded=''
-		rootpart=2 bootslot=A fdt_addr_r=88000000 kernel_addr_r=82000000 mdio_id=''
+		bootslot=$slot rootpart=2; [ "$slot" = A ] || rootpart=3
+		fdt_addr_r=88000000 kernel_addr_r=82000000 mdio_id=''
 		files="Image.gz $files"
 		. "$T/$3" > "$T/said"
 		[ "$dir $mdc_pad $mdio_pad" = "$dir_before $mdc_before $mdio_before" ] || wrong "pads or directions not put back"
@@ -150,7 +155,7 @@ grade() {
 		exit 1
 	) || fail=1
 }
-board() { at0='' at1='' bad_reads='' line='' pb2_dtb='' sk_dtb='' files="$REVB $REVD k3-am625-sk-usb.dtb other.dtb"; }
+board() { slot=A at0='' at1='' bad_reads='' line='' pb2_dtb='' sk_dtb='' files="$REVB $REVD k3-am625-sk-usb.dtb other.dtb"; }
 
 DP83867=2000a231 RTL8211F=001cc916
 board; at0=$DP83867; grade C1 "rev B" pb2.sh $REVB default
@@ -169,6 +174,7 @@ board; at0=$DP83867 pb2_dtb=$REVD; grade U1 "rev B, the user's setting names rev
 board; at1=$RTL8211F pb2_dtb=$REVB; grade U2 "rev D, the user's setting names rev B's tree" pb2.sh $REVB setting
 board; at1=$RTL8211F pb2_dtb=gone.dtb; grade F1 "the user's setting names no file of the slot" pb2.sh $REVB fallback
 board; at1=$RTL8211F files=$REVB; grade F2 "rev D, a slot from before its tree" pb2.sh $REVB fallback
+board; slot=B at0=$DP83867 pb2_dtb=gone.dtb; grade F3 "slot B, the user's setting names no file of it" pb2.sh $REVB fallback
 board; grade S1 "SK-AM62B-P1" sk.sh k3-am625-sk-usb.dtb default
 board; sk_dtb=other.dtb; grade S2 "SK, the user's setting" sk.sh other.dtb setting
 board; sk_dtb=gone.dtb; grade S3 "SK, the user's setting names no file of the slot" sk.sh k3-am625-sk-usb.dtb fallback
