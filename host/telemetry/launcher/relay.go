@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,8 @@ type relay struct {
 	server   *http.Server
 	board    boardAt
 	busy     sync.Mutex
+	pages    atomic.Int64 // whole pages of the board's given to Prometheus
+	failures atomic.Int64 // scrapes of the board that gave none
 	done     chan struct{}
 }
 
@@ -103,43 +106,55 @@ func (r *relay) scrape(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer r.busy.Unlock()
+	if r.relayPage(w, req) {
+		r.pages.Add(1)
+	} else {
+		r.failures.Add(1)
+	}
+}
+
+// relayPage gives Prometheus the board's answer to one scrape; it reports
+// whether that was a whole page.
+func (r *relay) relayPage(w http.ResponseWriter, req *http.Request) bool {
 	ctx, cancel := context.WithTimeout(req.Context(), relayTimeout)
 	defer cancel()
 	out, err := boardRequest(ctx, r.board)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return false
 	}
 	resp, err := boardClient(r.board, relayTimeout).Do(out)
 	if err != nil {
 		http.Error(w, "the board did not answer", http.StatusBadGateway)
-		return
+		return false
 	}
 	defer resp.Body.Close()
-	copyAnswer(w, resp)
+	return copyAnswer(w, resp)
 }
 
 // copyAnswer gives Prometheus the board's status, page and content type.
 // The page is read whole first: one over relayMaxBytes, or cut short, is a
 // 502, which Prometheus counts as a failed scrape. A cut page could parse.
-func copyAnswer(w http.ResponseWriter, resp *http.Response) {
+// It reports whether Prometheus got a page.
+func copyAnswer(w http.ResponseWriter, resp *http.Response) bool {
 	if resp.ContentLength > relayMaxBytes {
 		http.Error(w, "the board's page is over the relay's limit", http.StatusBadGateway)
-		return
+		return false
 	}
 	page, err := io.ReadAll(io.LimitReader(resp.Body, relayMaxBytes+1))
 	switch {
 	case err != nil:
 		http.Error(w, "the board's page was cut short", http.StatusBadGateway)
-		return
+		return false
 	case len(page) > relayMaxBytes:
 		http.Error(w, "the board's page is over the relay's limit", http.StatusBadGateway)
-		return
+		return false
 	}
 	if v := resp.Header.Get("Content-Type"); v != "" {
 		w.Header().Set("Content-Type", v)
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
 	w.WriteHeader(resp.StatusCode)
-	w.Write(page)
+	_, err = w.Write(page)
+	return err == nil && resp.StatusCode == http.StatusOK
 }

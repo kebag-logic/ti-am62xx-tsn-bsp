@@ -31,7 +31,8 @@ SRCS := milan_telemetryd.c tm_body.c tm_boot.c tm_budget.c tm_daemons.c tm_ethto
 	tm_log.c tm_media.c tm_net.c tm_pace.c tm_page.c tm_read.c tm_request.c tm_self.c tm_server.c tm_snap.c \
 	tm_streams.c tm_sys.c tm_timing.c tm_token.c ../src/shmblk.c ../src/gptp_shm.c ../src/media_mode.c
 HDRS := $(wildcard *.h) ../src/shmblk.h ../src/gptp_shm.h ../src/media.h ../src/media_tm.h ../src/media_mode.h ../src/datapath.h
-UNIT_SRCS := tests/test_units.c tm_body.c tm_budget.c tm_limit.c tm_pace.c tm_request.c tm_token.c
+UNIT_SRCS := tests/test_units.c tm_body.c tm_budget.c tm_limit.c tm_media.c tm_pace.c tm_request.c tm_token.c \
+	../src/media_mode.c
 
 all: $(O)/milan-telemetryd
 

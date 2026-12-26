@@ -25,9 +25,18 @@
 //   idle               what a milan-mediad leaves that never had a stream: the talker's
 //                      slots never ran, the inputs receive nothing, no playout
 //   stopped            its streams have stopped: the last interval's values stay, the
-//                      talker's report 2 s old, the playout not active
+//                      talker's report 3 s old, the playout not active
 //   no-receive         no receive path opened, no CRF output: none of their counters valid
-//   crf-uncertain      the CRF input's PDUs all marked uncertain: a margin, no step
+//   fifo-drained       the host stopped: the interval's one level is 0, after a late wake;
+//                      outputs stream
+//   fifo-resumed       the host came back at the interval's last slot, a late one: one
+//                      level of 0; no output streams, the slots run on
+//   fifo-empty-aaf     levels of 0 and no slot late: only that output 1 streams tells a run
+//   fifo-empty-crf     the same with only the CRF output
+//   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
+//   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
+//                      steps exact, average errors and the gadget's queue of 0, a FIFO
+//                      that ran low
 //   loops              the streams run in the loops mode
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
@@ -80,7 +89,12 @@ enum fixture_mode {
 	MODE_IDLE,
 	MODE_STOPPED,
 	MODE_NO_RECEIVE,
+	MODE_FIFO_DRAINED,
+	MODE_FIFO_RESUMED,
+	MODE_FIFO_EMPTY_AAF,
+	MODE_FIFO_EMPTY_CRF,
 	MODE_CRF_UNCERTAIN,
+	MODE_TRUE_ZEROS,
 	MODE_LOOPS,
 	MODE_GPTP_MOVED,
 	MODE_MEDIA_SHORT,
@@ -97,8 +111,9 @@ enum fixture_mode {
 
 static const char *const mode_names[MODES] = {
 	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
-	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle", "stopped",
-	"no-receive", "crf-uncertain", "loops", "gptp-moved", "media-short", "no-timing", "stale-timing", "timing-future",
+	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
+	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
+	"true-zeros", "loops", "gptp-moved", "media-short", "no-timing", "stale-timing", "timing-future",
 	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
 };
 
@@ -167,6 +182,7 @@ static void idle(struct milan_media *m)
 		m->listener[k] = (struct milan_media_listener){.milan = {.valid = MILAN_SI_VALID}};
 	}
 	m->crf = (struct milan_media_crf){.margin_min_ns = INT32_MAX, .milan = {.valid = MILAN_SI_VALID}};
+	m->crf_tx = (struct milan_media_crf_tx){.milan = {.valid = MILAN_SO_VALID}};
 	m->playout = (struct milan_media_playout){0};
 }
 
@@ -174,10 +190,11 @@ static void stopped(struct milan_media *m, uint64_t now)
 {
 	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
 		m->talker[k].active = 0;
-		m->talker[k].milan.sample_ns = now - 2000000000ULL;
+		m->talker[k].milan.sample_ns = now - 3000000000ULL;
 		m->listener[k].active = 0;
 	}
 	m->crf.active = 0;
+	m->crf_tx.active = 0;
 	m->playout.active = 0;
 }
 
@@ -189,10 +206,44 @@ static void no_receive(struct milan_media *m)
 	memset(&m->crf_tx, 0, sizeof m->crf_tx);
 }
 
-static void crf_uncertain(struct milan_media *m)
+// The FIFO's levels all 0 in a talker that runs, its slots late by late_ns
+// at most after a wake late by wake_ns.
+static void fifo_at_zero(struct milan_media *m, int32_t late_ns, int32_t wake_ns)
 {
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		t->level_min = 0;
+		t->level_max = 0;
+		t->level_avg_milli = 0;
+		t->late_max_ns = late_ns;
+		t->late_worst_ns = late_ns;
+		t->late_worst_wake_ns = wake_ns;
+	}
+}
+
+// The outputs that stream: talker number only alone, or none past the last.
+static void one_output(struct milan_media *m, unsigned only, bool crf)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		m->talker[k].active = k == only;
+	}
+	m->crf_tx.active = crf;
+}
+
+static void true_zeros(struct milan_media *m)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		m->talker[k].level_min = 0;
+		m->talker[k].late_max_ns = 0;
+		m->talker[k].late_worst_ns = 0;
+		m->listener[k].align_avg_ns = 0;
+		m->listener[k].margin_min_ns = 0;
+	}
 	m->crf.step_err_max_ns = 0;
-	m->crf.timestamp_uncertain = 45;
+	m->crf.margin_min_ns = 0;
+	m->crf.timestamp_uncertain = 0;
+	m->playout.err_avg_ns = 0;
+	m->playout.queue_frames = 0;
 }
 
 // What a mode changes in the figures of the fresh block.
@@ -211,8 +262,26 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 	case MODE_NO_RECEIVE:
 		no_receive(m);
 		break;
+	case MODE_FIFO_DRAINED:
+		fifo_at_zero(m, 75000, 200000);
+		break;
+	case MODE_FIFO_RESUMED:
+		fifo_at_zero(m, 875000, 1000000);
+		one_output(m, MILAN_MEDIA_MAX_AAF, false);
+		break;
+	case MODE_FIFO_EMPTY_AAF:
+		fifo_at_zero(m, 0, 0);
+		one_output(m, 1, false);
+		break;
+	case MODE_FIFO_EMPTY_CRF:
+		fifo_at_zero(m, 0, 0);
+		one_output(m, MILAN_MEDIA_MAX_AAF, true);
+		break;
 	case MODE_CRF_UNCERTAIN:
-		crf_uncertain(m);
+		m->crf.step_err_max_ns = 0;
+		break;
+	case MODE_TRUE_ZEROS:
+		true_zeros(m);
 		break;
 	case MODE_LOOPS:
 		m->mode = MEDIA_MODE_LOOPS;
@@ -353,9 +422,11 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->crf.grid_breaks = 7;
 	m->crf.rate_ppb = 33;
 	m->crf.late_timestamp = 904;
+	m->crf.timestamp_uncertain = 45;
 	m->crf.step_err_max_ns = 120;
 	m->crf.margin_min_ns = 1500000;
 	m->crf.milan.valid = MILAN_SI_VALID;
+	m->crf.milan.sample_ns = now;
 	m->crf.milan.binds = 9;
 	for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
 		m->crf.milan.value[q] = 1000 + q;
