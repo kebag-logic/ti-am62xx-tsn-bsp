@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * Kebag-Logic PocketBeagle 2 Ethernet Cap, rev D: Realtek's RTL8211F in place
+ * of rev B's DP83867, on the same header pins.
+ *
+ *   https://github.com/kebag-logic/pocketbeagle2_tsn_eth_cape
+ *   (branch revd-rtl8211f; documentation/revd_respin.md)
+ *
+ * UNTESTED ON HARDWARE. Read from the cap's board file, before the first board.
+ *
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+ *
+ * Everything but the PHY is rev B's tree, included below: the pins, the CPSW's
+ * strict priority, the identify button. The cap drives P1.06 only (the PHY's
+ * interrupt output); the board drives P1.08 (the PHY's reset), as on rev B.
+ *
+ * Straps, 4k7 each
+ * ----------------
+ *   RXD3 up, RXC and RXCTL down   MDIO address 1
+ *   RXD0 up                       receive clock delayed by the PHY
+ *   RXD1 down                     transmit clock not delayed by the PHY
+ *   RXD2 down                     PLL on
+ *   LED0 up, LED1 and LED2 down   3.3 V I/O; LED1 and LED2 active high
+ *
+ * RGMII delays
+ * ------------
+ * "rgmii-id", as on rev B: am65-cpsw delays the transmit clock and hands the
+ * PHY "rgmii-rxid". That is what the straps say too, and the driver writes it
+ * again. The chip's delay is on or off, without steps to tune.
+ */
+
+#include "k3-am62-pocketbeagle2-ethcap.dts"
+
+/ {
+	model = "BeagleBoard.org PocketBeagle 2 + Kebag-Logic Ethernet Cap rev D (RTL8211F on RGMII2)";
+};
+
+/delete-node/ &ethcap_phy0;
+
+&cpsw3g_mdio {
+	ethcap_phy1: ethernet-phy@1 {
+		/*
+		 * The ID alone, as the chip's binding has it
+		 * (realtek,rtl82xx.yaml). With it the kernel creates the PHY
+		 * without MDIO, while its reset is asserted.
+		 */
+		compatible = "ethernet-phy-id001c.c916";
+		reg = <1>;
+
+		/*
+		 * 20 ms low, then 100 ms before the first MDIO access, as
+		 * mainline's trees have it for this chip (rk3568-roc-pc.dts).
+		 */
+		reset-gpios = <&main_gpio1 14 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <20000>;
+		reset-deassert-us = <100000>;
+
+		/* The clock output is not connected. */
+		realtek,clkout-disable;
+
+		/* Never advertise EEE (docs/link-policy.md). */
+		eee-broken-100tx;
+		eee-broken-1000t;
+	};
+};
+
+&cpsw_port2 {
+	phy-handle = <&ethcap_phy1>;
+};
