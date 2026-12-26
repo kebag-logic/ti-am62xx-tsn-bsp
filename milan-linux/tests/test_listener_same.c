@@ -6,8 +6,9 @@
 // listener.c is and once with MEDIA_TM, as listener_tm.c is, the two must print the same (Makefile,
 // check-listener-same).
 //
-// Time passes only in calls that both builds make: the wait, the change of the bindings, a read of the ring. Reading the
-// clock takes none. So a decision that one build makes at another reading than the other shows.
+// Time passes only in calls that both builds make: the wait, the change of the bindings, each step of a read of the ring
+// or of the socket, the receive stamp after the ring's. So a decision that one build makes at another reading than the
+// other shows.
 //
 // usage: test_listener_same ring|packet
 
@@ -31,7 +32,7 @@
 static struct gptp_reading clock_now = {.gptp = 1700000000000 * MS, .mono_raw = 5000 * MS, .jumps = 3};
 static int64_t mono_now = 7000 * MS;
 
-static struct gptp_reading test_gptp_read(const struct gptp_time *g) { (void)g; return clock_now; }
+static struct gptp_reading test_gptp_read(const struct gptp_time *g);
 static int test_clock_gettime(clockid_t id, struct timespec *ts);
 static int test_clock_nanosleep(clockid_t id, int flags, const struct timespec *until, struct timespec *left);
 static void test_tick_align(struct timespec *tick, long phase);
@@ -66,7 +67,10 @@ static long test_write_map(struct playout *p, unsigned path, int64_t f, const st
 #define ORDINARY (1500 * US)
 #define GUARD 20833ll                   // the one frame of the default guard
 #define APPLY_NS (10 * US)              // what a change of the bindings takes
-#define READ_NS (3 * US)                // and a read of the ring
+#define RECV_NS (2 * US)                // a PDU from the socket
+#define PEEK_NS (10 * US)               // the look at the ring, before the receive stamp
+#define STAMP_NS (1 * US)               // that stamp, by CLOCK_MONOTONIC alone: the delay is read after it
+#define READ_NS (3 * US)                // and the PDUs' own read
 
 static struct listener ls;
 static struct milan_dp dp;
@@ -82,6 +86,22 @@ static void advance(int64_t ns)
 	mono_now += ns;
 }
 
+static int64_t due;                     // the slot's tick
+static bool peeked, first_peek;         // the ring was looked at since the last reading; for the first time in this slot
+static int64_t delays;                  // the sum of what the telemetry is to measure from the tick to after the stamp
+
+static struct gptp_reading test_gptp_read(const struct gptp_time *g)
+{
+	(void)g;
+	struct gptp_reading now = clock_now;
+	if (peeked) {
+		mono_now += STAMP_NS;
+		delays += first_peek ? mono_now - due : 0;
+		peeked = first_peek = false;
+	}
+	return now;
+}
+
 // ---- the PDUs --------------------------------------------------------------------------------------------------------
 
 struct arrival {
@@ -90,14 +110,21 @@ struct arrival {
 	int64_t ahead;                  // of its stamp, at the end of the slot's wait or before the change
 	unsigned skips;                 // sequence numbers
 	bool mr, tu, no_tv;             // mr: toggled from here on
+	bool by_socket;                 // beside the ring
 };
 
 #define SLOTS 1200u
 #define STEP_AT 60u                     // gPTP time steps, by nothing: only the telemetry looks for it
+#define STEP_CHANGE 3u                  // and once more while this change of the bindings is applied
+#define BURST_AT 1050u                  // more PDUs than one read of the ring takes
 #define IDLE_FROM 700u                  // the playout is idle from here to IDLE_TO
 #define IDLE_TO 900u
 // In place of the slot's ordinary PDU
 static const struct arrival in_slot[] = {
+	{.at = STEP_AT, .ahead = ORDINARY, .by_socket = true}, {.at = STEP_AT, .ahead = ORDINARY},
+	// within the time of the reads of one pass, on either side of the limit for early ones
+	{.at = 80, .ahead = EARLY + 8 * US, .by_socket = true}, {.at = 80, .ahead = EARLY + 12 * US},
+	{.at = 85, .ahead = EARLY + 3 * US, .by_socket = true}, {.at = 85, .ahead = EARLY + 18 * US},
 	{.at = 90, .ahead = EARLY + 5 * US}, {.at = 91, .ahead = EARLY - 5 * US}, {.at = 92, .ahead = EARLY + 200},
 	{.at = 93, .ahead = EARLY - 200}, {.at = 95, .ahead = ORDINARY, .skips = 3},
 	{.at = 100, .ahead = ORDINARY, .mr = true}, {.at = 104, .ahead = ORDINARY, .tu = true},
@@ -117,11 +144,18 @@ static const struct arrival over_change[] = {
 };
 static unsigned changes;
 
-static struct {
-	uint8_t frame[256];
-	size_t len;
-} queue[16];
-static unsigned queued, taken;
+static struct queue {
+	struct {
+		uint8_t frame[256];
+		size_t len;
+	} pdu[100];
+	unsigned n, taken;
+} in_ring, in_socket;
+
+static void empty(void)
+{
+	in_ring.n = in_ring.taken = in_socket.n = in_socket.taken = 0;
+}
 
 static void put(const struct arrival *a, int64_t from)
 {
@@ -135,10 +169,11 @@ static void put(const struct arrival *a, int64_t from)
 	for (int b = 5; b >= 0; --b) {
 		p.dst[5 - b] = (uint8_t)(DMAC >> (8 * b));
 	}
-	assert(queued < sizeof queue / sizeof queue[0]);
-	queue[queued].len = aaf_build(queue[queued].frame, sizeof queue[0].frame, &p, seq[a->stream]++, !a->no_tv,
-				      (uint32_t)(from + a->ahead), samples);
-	queued++;
+	struct queue *q = packet || a->by_socket ? &in_socket : &in_ring;
+	assert(q->n < sizeof q->pdu / sizeof q->pdu[0]);
+	q->pdu[q->n].len = aaf_build(q->pdu[q->n].frame, sizeof q->pdu[0].frame, &p, seq[a->stream]++, !a->no_tv,
+				     (uint32_t)(from + a->ahead), samples);
+	q->n++;
 }
 
 // Those of list[0..n-1] that are `at`. Which streams have one: a bit each
@@ -181,26 +216,39 @@ static void print_counters(void)
 
 // ---- what the listener calls -----------------------------------------------------------------------------------------
 
+#if MEDIA_TM
+static unsigned after_burst;            // the inputs whose window does not know its start
+#endif
+
 // A wait ends: a slot's PDUs are there, one of each stream. No streams in the last 100 slots: the inputs stop.
 static void next_slot(int64_t until)
 {
 	advance(until - mono_now + slot % 7u * US);
+	due = until;
+	first_peek = true;
+	peeked = false;
 	slot++;
 	clock_now.jumps += slot == STEP_AT;
 	if (slot % 50u == 0u) {
 		print_counters();
 	}
+#if MEDIA_TM
+	after_burst = slot == BURST_AT + 1u ? mtm_listener.unsure : after_burst;
+#endif
 	if (slot == SLOTS) {
 		atomic_store(&ls.stop, true);
 	}
 	atomic_store(&out.running, slot < IDLE_FROM || slot >= IDLE_TO);
 	atomic_store(&out.next, media_clock_frame_at(&mc, clock_now.gptp) + 1);      // the frame of now is gone
-	queued = taken = 0;
+	empty();
 	unsigned given = put_all(in_slot, sizeof in_slot / sizeof in_slot[0], slot, clock_now.gptp);
 	for (unsigned s = 0; s < STREAMS && slot < SLOTS - 100u; ++s) {
 		if ((given & 1u << s) == 0u) {
 			put(&(struct arrival){.stream = s, .ahead = ORDINARY}, clock_now.gptp);
 		}
+	}
+	for (unsigned k = 0; slot == BURST_AT && k < 80u; ++k) {
+		put(&(struct arrival){.stream = k / 40u, .ahead = ORDINARY, .mr = k == 0u || k == 79u}, clock_now.gptp);
 	}
 	if (slot % REBIND_SLOTS == 0u) {
 		bind_input(1, 1);
@@ -241,7 +289,8 @@ static int test_eventfd_write(int fd, eventfd_t value)
 	(void)fd, (void)value;
 	int64_t before = clock_now.gptp;
 	advance(APPLY_NS);
-	queued = taken = 0;
+	clock_now.jumps += changes == STEP_CHANGE;
+	empty();
 	(void)put_all(over_change, sizeof over_change / sizeof over_change[0], changes++, before);
 	return 0;
 }
@@ -249,15 +298,17 @@ static int test_eventfd_write(int fd, eventfd_t value)
 static ssize_t test_recv(int fd, void *buf, size_t len, int flags)
 {
 	(void)fd;
-	if (!packet || taken == queued) {
+	struct queue *q = &in_socket;
+	if (q->taken == q->n) {
 		return -1;
 	}
 	if ((flags & MSG_PEEK) != 0) {
 		return 1;
 	}
-	assert(queue[taken].len <= len);
-	memcpy(buf, queue[taken].frame, queue[taken].len);
-	return (ssize_t)queue[taken++].len;
+	advance(RECV_NS);
+	assert(q->pdu[q->taken].len <= len);
+	memcpy(buf, q->pdu[q->taken].frame, q->pdu[q->taken].len);
+	return (ssize_t)q->pdu[q->taken++].len;
 }
 
 static int test_recvmmsg(int fd, struct mmsghdr *msgs, unsigned n, int flags, struct timespec *timeout)
@@ -265,7 +316,7 @@ static int test_recvmmsg(int fd, struct mmsghdr *msgs, unsigned n, int flags, st
 	(void)timeout;
 	next_slot(mono_now - mono_now % TICK_NS + TICK_NS);
 	unsigned got = 0;
-	for (; got < n && taken < queued; ++got) {
+	for (; got < n && in_socket.taken < in_socket.n; ++got) {
 		struct iovec *to = msgs[got].msg_hdr.msg_iov;
 		msgs[got].msg_len = (unsigned)test_recv(fd, to->iov_base, to->iov_len, flags & ~MSG_PEEK);
 	}
@@ -302,9 +353,11 @@ unsigned xsk_rx_peek(struct xsk *x, const uint8_t **frames, size_t *lens, unsign
 {
 	(void)x;
 	unsigned n = 0;
-	for (; n < max && taken < queued; ++n, ++taken) {
-		frames[n] = queue[taken].frame;
-		lens[n] = queue[taken].len;
+	advance(PEEK_NS);
+	peeked = true;
+	for (; n < max && in_ring.taken < in_ring.n; ++n, ++in_ring.taken) {
+		frames[n] = in_ring.pdu[in_ring.taken].frame;
+		lens[n] = in_ring.pdu[in_ring.taken].len;
 	}
 	return n;
 }
@@ -354,10 +407,14 @@ int main(int argc, char **argv)
 #endif
 	listener_main(&ls);
 #if MEDIA_TM
+	// input 0's cut was the first in the first read of the ring, input 2's came after it, input 1's in the second read
+	assert(packet || after_burst == 1u << 2);
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
 	assert(mtm_listener.counts.by_kind[MTM_EARLY] > 0u && mtm_listener.counts.by_kind[MTM_LATE] > 0u);
-	// the slack of the slot with the step, on the ring and on the packet socket
-	assert(mtm_listener.series[0].closed.total_left_out == 1u);
+	// the slacks after each of the two steps, by the reading at which the listener took the PDU: two in the slot, from
+	// the socket and from the ring, and two that waited over the change
+	assert(mtm_listener.series[0].closed.total_left_out == 4u);
+	assert(mtm_listener.series[MTM_LISTENER_DELAY - MTM_LISTENER_SLACK].closed.total_sum == (packet ? 0 : delays));
 	media_tm_remove(name);
 #endif
 	print_counters();

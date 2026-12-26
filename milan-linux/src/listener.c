@@ -344,7 +344,7 @@ static struct mtm_series *tm_series(enum mtm_source source)
 // before it says nothing of one after it
 static void tm_cut(const struct input *in)
 {
-	mtm_restart(&mtm_listener, tm_index(in), mtm_cut_ns(&mtm_listener));
+	mtm_cut(&mtm_listener, tm_index(in), tm_index(in) + 1u);
 	mtm_listener.lasting[tm_index(in)] = 0;
 }
 
@@ -353,7 +353,8 @@ static void tm_loop(struct state *st, bool on)
 {
 	if (on != st->tm.on) {
 		st->tm.on = on;
-		mtm_restart_all(&mtm_listener, mtm_cut_ns(&mtm_listener));
+		mtm_cut(&mtm_listener, 0, mtm_listener.n_series);
+		memset(mtm_listener.lasting, 0, sizeof mtm_listener.lasting);
 	}
 }
 
@@ -365,9 +366,8 @@ static int64_t tm_stamp(const struct listener_cfg *c, struct state *st)
 	struct gptp_reading now = gptp_read(c->clk);
 	if (mtm_stepped(&st->tm.stamp, &now)) {
 		st->tm.stepped = true;
-		for (unsigned i = 0; i < c->n_streams; ++i) {
-			tm_cut(&st->in[i]);
-		}
+		mtm_cut(&mtm_listener, 0, c->n_streams);
+		memset(mtm_listener.lasting, 0, sizeof mtm_listener.lasting);
 	}
 	st->tm.stamp = now;
 	return now.gptp;
@@ -491,12 +491,14 @@ static void tm_pdu_done(struct input *in, const struct aaf_pdu *pdu, uint8_t seq
 	tm->kinds = 0;
 }
 
-// The PDUs of a pass, from here to tm_pass_end: nothing of the ones before it is known of them
+// The PDUs of a pass, after a wait or a change of the bindings and up to tm_pass_end: nothing of the ones before it is
+// known of them
 static void tm_pass_begin(const struct listener_cfg *c, struct state *st)
 {
 	st->tm.stepped = false;
 	st->tm.drained = false;
 	st->tm.delay_known = false;
+	mtm_new_time(&mtm_listener);
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		st->in[i].tm.pdus = 0;
 	}
@@ -1652,6 +1654,7 @@ static void *listener_main(void *arg)
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
 #if MEDIA_TM
+				mtm_new_time(&mtm_listener);
 				now = tm_stamp(c, &st);
 				tm_drain(&st, work0 - late);
 #else

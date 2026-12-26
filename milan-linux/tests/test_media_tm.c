@@ -258,17 +258,24 @@ static void two_cuts(void)
 	roll();
 	CHECK(got.stat[0].samples == 3u && got.stat[0].left_out == 299u, "the 299 samples between them are left out, and counted");
 
-	// one reading of the clock for all of a pass; a report in it takes its own, and what is cut after it another
+	// one reading of the clock up to the next wait: only the first cut knows where its next bucket starts
 	mtm_pass(t);
-	int64_t one = mtm_cut_ns(t);
+	mtm_cut(t, 0, 2);
+	int64_t one = t->cut_ns;
 	while (milan_mono_ns() == one) {
 	}
-	bool same = mtm_cut_ns(t) == one;
+	bool sure = t->unsure == 0u;
+	mtm_cut(t, 1, 2);
+	bool same = t->cut_ns == one && t->unsure == 1u << 1;
+	mtm_new_time(t);
+	mtm_cut(t, 1, 2);
+	CHECK(sure && same && t->cut_ns > one && t->series[1].start_ns == t->cut_ns && t->unsure == 0u,
+	      "one reading of the clock for the cuts up to a wait, and the ones after the first know no start");
+	mtm_cut(t, 0, 1);
 	t->report_ns = milan_mono_ns();
 	mtm_report(t);
-	bool later = mtm_cut_ns(t) >= t->report_ns;
-	mtm_pass(t);
-	CHECK(same && later && t->cut_ns == 0, "one reading of the clock for the cuts of a pass, and none before a report in it");
+	CHECK(t->series[0].closed.unsure && !t->series[1].closed.unsure && t->unsure == 0u && t->cut_ns == 0,
+	      "a report ends such a bucket, and the next starts at its own reading");
 }
 
 // ---- the ring ---------------------------------------------------------------------------------------------------------
