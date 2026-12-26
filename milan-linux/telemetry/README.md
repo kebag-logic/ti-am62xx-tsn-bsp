@@ -52,15 +52,15 @@ A figure nothing measured is left out, never shown as 0. Each has its own eviden
 | Left out | When |
 |---|---|
 | a minimum, maximum and average | the minimum is still `INT32_MAX`, where a media thread starts each report interval |
-| the talker's FIFO levels and interval lateness | its slots never ran, or its last report is over 1 s old |
-| the FIFO's average | it is 0: the FIFO ran dry as the interval ended |
+| the talker's FIFO levels and interval lateness | its slots never ran: no output streams, no slot was late, the levels are all 0. Or its last report is over 2 s old |
+| the FIFO's average | it is 0 below a maximum that is not: the FIFO ran dry as the interval ended |
 | the worst slot's wake | no slot was late yet |
 | listener, CRF input and playout figures | that path is not active: the block keeps its last interval |
 | the playout's time after the presentation time | it is 0: the playout never ran |
 | the late packets of an input, the CRF output's send errors | the program does not count them: the counters' valid bits |
 | the link's speed | no carrier: the PHY driver then still gives one |
 
-While uncertain timestamps come in, a CRF step error of 0 can mean that none was measured, so it is left out.
+A CRF step error of 0 is left out when uncertain timestamps came since the page before, as it can mean that none was measured: the first page after them can miss a real 0.
 
 A report interval is 50 or 100 ms and a scrape comes every 5 s. A minimum or maximum on the page is one interval's: it can miss a rare event.
 
@@ -97,6 +97,7 @@ The switch's counters hold 32 bits. Prometheus reads a wrap as a reset: the coun
 | `GET /metrics` inside the limiter's wait | 429, no body |
 | `GET /metrics` when the page hits its cap | 503, no body: never a cut page |
 | a ninth connection | 503 at once from a spare slot, no body |
+| one more while the spare slots are busy too | closed, nothing said, counted as `full` |
 | no whole request in 2 s | closed |
 | a request over 1 kB | 400, then closed |
 | an answer not taken in its paced time plus 1 s | reset |

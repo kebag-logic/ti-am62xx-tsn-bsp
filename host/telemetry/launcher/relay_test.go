@@ -267,3 +267,22 @@ func TestRelayListensOnLoopbackOnly(t *testing.T) {
 		t.Fatalf("relay listens on %s", a)
 	}
 }
+
+// A trial's report counts on these: a page that Prometheus did not get whole,
+// or an answer that was no page, must not read as served.
+func TestTheRelayCountsPagesAndFailedScrapes(t *testing.T) {
+	answer := servePage
+	_, srv := newFakeBoard(t, func(w http.ResponseWriter, r *http.Request) { answer(w, r) })
+	r := relayFor(t, onLoopback(t, srv, ""))
+	scrape := func() { status(t, "GET", relayURL(r, "/metrics"), nil, nil) }
+	scrape()
+	scrape()
+	answer = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }
+	scrape()
+	srv.Close()
+	scrape()
+	status(t, "GET", relayURL(r, "/other"), nil, nil) // refused here: no scrape of the board
+	if r.pages.Load() != 2 || r.failures.Load() != 2 {
+		t.Fatalf("%d pages, %d failures", r.pages.Load(), r.failures.Load())
+	}
+}

@@ -1216,7 +1216,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "CRF input timing",
-      "description": "margin min: the CRF timestamp minus its arrival, the least of the report interval; under the line at 0 it came late. step error max: the largest distance of a timestamp from the nominal grid in that interval. While uncertain timestamps come in, a step error of 0 can mean that none was measured, so it is left out.",
+      "description": "margin min: the CRF timestamp minus its arrival, the least of the report interval; under the line at 0 it came late. step error max: the largest distance of a timestamp from the nominal grid in that interval. A step error of 0 is left out when uncertain timestamps came since the page before, as it can mean that none was measured.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

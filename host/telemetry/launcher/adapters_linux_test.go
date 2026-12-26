@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,12 +40,13 @@ func TestListAdaptersKeepsTheBoardsUSBIDsOnly(t *testing.T) {
 	old := sysfsRoot
 	sysfsRoot = root
 	defer func() { sysfsRoot = old }()
-	found, err := listAdapters()
+	all, err := usbAdapters(context.Background())
+	found := boardsOf(all)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found) != 1 || found[0].Name != "usb1" || found[0].Zone != "usb1" || found[0].MAC.String() != "02:12:34:56:78:01" {
-		t.Fatalf("listAdapters = %+v", found)
+		t.Fatalf("usbAdapters = %+v", found)
 	}
 }
 
@@ -57,8 +59,9 @@ func TestTheZoneIsTheAdaptersIndex(t *testing.T) {
 	old := sysfsRoot
 	sysfsRoot = root
 	defer func() { sysfsRoot = old }()
-	found, _ := listAdapters()
+	all, _ := usbAdapters(context.Background())
+	found := boardsOf(all)
 	if len(found) != 1 || found[0].Index != 17 || found[0].Zone != "17" {
-		t.Fatalf("listAdapters = %+v", found)
+		t.Fatalf("usbAdapters = %+v", found)
 	}
 }

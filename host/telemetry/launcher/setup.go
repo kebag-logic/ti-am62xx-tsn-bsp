@@ -82,25 +82,39 @@ func installDir(data string, p pin) string {
 }
 
 // installedIs says whether p is installed as versions.txt pins it: its
-// marker holds the pin's sha256, so a pin corrected at the same version
-// counts as not installed.
+// marker, a file of ours, holds the pin's sha256, so a pin corrected at the
+// same version counts as not installed.
 func installedIs(data string, p pin) bool {
-	got, err := os.ReadFile(filepath.Join(installDir(data, p), ".installed"))
+	marker := filepath.Join(installDir(data, p), ".installed")
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	got, err := os.ReadFile(marker)
 	return err == nil && strings.TrimSpace(string(got)) == p.SHA256
+}
+
+func allInstalled(data string, pins []pin) bool {
+	for _, p := range pins {
+		if !installedIs(data, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // setup installs every pin this computer needs that is not installed as
 // pinned. Each archive comes from from, when given, else from its project.
-// Every one is fetched, checked and unpacked before any is put in place, so
-// a failure leaves the installation as it was.
+// It works in a new folder of its own and puts the programs in place when both
+// are ready. Something else in a program's place is refused before anything is
+// fetched: setup deletes nothing but its own folder.
 func setup(ctx context.Context, kit, data, from string) error {
 	all, err := readPins(filepath.Join(kit, "versions.txt"))
 	if err != nil {
-		return err
+		return coded(kitBroken, err)
 	}
 	pins, err := pinsFor(all, runtime.GOOS, runtime.GOARCH, "prometheus", "grafana")
 	if err != nil {
-		return err
+		return coded(kitBroken, err)
 	}
 	var todo []pin
 	for _, p := range pins {
@@ -108,93 +122,68 @@ func setup(ctx context.Context, kit, data, from string) error {
 			fmt.Printf("%s %s: installed already\n", p.Name, p.Version)
 			continue
 		}
+		dir := installDir(data, p)
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			return coded(installFailed, fmt.Errorf("%s is there already, and is not what versions.txt pins: move it away, then run setup again", dir))
+		}
 		todo = append(todo, p)
 	}
-	staged := map[string]string{}
-	defer func() {
-		for _, dir := range staged {
-			os.RemoveAll(dir)
-		}
-	}()
+	if len(todo) == 0 {
+		return nil
+	}
+	opt := filepath.Join(data, "opt")
+	if err := os.MkdirAll(opt, 0o700); err != nil {
+		return coded(dataFolderFailed, err)
+	}
+	work, err := os.MkdirTemp(opt, ".setup-")
+	if err != nil {
+		return coded(dataFolderFailed, err)
+	}
+	defer os.RemoveAll(work)
 	for _, p := range todo {
-		dir, err := stage(ctx, p, data, from)
-		if err != nil {
+		if err := stage(ctx, p, work, from); err != nil {
 			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
 		}
-		staged[p.Name] = dir
 	}
 	for _, p := range todo {
-		if err := replace(staged[p.Name], installDir(data, p)); err != nil {
-			return fmt.Errorf("%s %s: %w", p.Name, p.Version, err)
+		if err := os.Rename(filepath.Join(work, p.Name), installDir(data, p)); err != nil {
+			return coded(installFailed, fmt.Errorf("%s %s: %w", p.Name, p.Version, err))
 		}
-		delete(staged, p.Name)
 		fmt.Printf("%s %s: installed in %s\n", p.Name, p.Version, installDir(data, p))
 	}
 	return nil
 }
 
-// stage fetches p's archive, checks its hash and unpacks it into a new
-// folder beside its final place, marked with the hash.
-func stage(ctx context.Context, p pin, data, from string) (string, error) {
-	archive, done, err := obtain(ctx, p, data, from)
+// stage fetches p's archive, checks its hash and unpacks it into the folder
+// named after p in work, marked with the hash.
+func stage(ctx context.Context, p pin, work, from string) error {
+	archive, err := obtain(ctx, p, work, from)
 	if err != nil {
-		return "", err
+		return coded(downloadFailed, err)
 	}
-	defer done()
 	if err := checkHash(archive, p.SHA256); err != nil {
-		return "", err
+		return coded(archiveWrong, err)
 	}
-	opt := filepath.Join(data, "opt")
-	if err := os.MkdirAll(opt, 0o700); err != nil {
-		return "", err
+	dir := filepath.Join(work, p.Name)
+	if err := unpack(ctx, archive, dir); err != nil {
+		return coded(unpackFailed, err)
 	}
-	dir, err := os.MkdirTemp(opt, ".staging-"+p.Name+"-")
-	if err != nil {
-		return "", err
-	}
-	if err := unpack(archive, dir); err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".installed"), []byte(p.SHA256+"\n"), 0o644); err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	return dir, nil
-}
-
-// replace puts the staged folder at dst, the old one moved aside first.
-func replace(staged, dst string) error {
-	old := dst + ".old"
-	if err := os.RemoveAll(old); err != nil {
-		return err
-	}
-	if err := os.Rename(dst, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(staged, dst); err != nil {
-		os.Rename(old, dst)
-		return err
-	}
-	return os.RemoveAll(old)
+	return coded(dataFolderFailed, os.WriteFile(filepath.Join(dir, ".installed"), []byte(p.SHA256+"\n"), 0o644))
 }
 
 // obtain gives the path of p's archive: in from, under the name its URL
-// ends with, or downloaded into the data folder. done removes a download.
-func obtain(ctx context.Context, p pin, data, from string) (path string, done func(), err error) {
+// ends with, or downloaded into work.
+func obtain(ctx context.Context, p pin, work, from string) (string, error) {
 	name := filepath.Base(p.URL)
 	if from != "" {
-		path = filepath.Join(from, name)
+		path := filepath.Join(from, name)
 		if _, err := os.Stat(path); err != nil {
-			return "", nil, fmt.Errorf("no %s in %s: download it from %s", name, from, p.URL)
+			return "", fmt.Errorf("no %s in %s: download it from %s", name, from, p.URL)
 		}
-		return path, func() {}, nil
+		return path, nil
 	}
-	path = filepath.Join(data, "downloads", name)
-	if err := fetch(ctx, p.URL, path); err != nil {
-		return "", nil, err
-	}
-	return path, func() { os.Remove(path) }, nil
+	path := filepath.Join(work, name)
+	return path, fetch(ctx, p.URL, path)
 }
 
 // fetch is download; tests replace it.
@@ -204,11 +193,8 @@ var fetch = download
 // shorten it.
 var downloadIdle = 60 * time.Second
 
-// download saves url at path; a failed or stalled one leaves no file.
+// download saves url at path, a new file; a failed or stalled one leaves none.
 func download(ctx context.Context, url, path string) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stalled atomic.Bool
@@ -231,7 +217,7 @@ func download(ctx context.Context, url, path string) (err error) {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	out, err := os.Create(path)
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -273,10 +259,11 @@ func checkHash(path, want string) error {
 }
 
 // unpack extracts a .tar.gz or .zip into dir, without the archive's top
-// folder. It refuses an entry that would land outside dir, and links.
-func unpack(archive, dir string) error {
+// folder, until ctx ends. It refuses an entry that would land outside dir, and
+// links.
+func unpack(ctx context.Context, archive, dir string) error {
 	if strings.HasSuffix(archive, ".zip") {
-		return unzip(archive, dir)
+		return unzip(ctx, archive, dir)
 	}
 	f, err := os.Open(archive)
 	if err != nil {
@@ -289,6 +276,9 @@ func unpack(archive, dir string) error {
 	}
 	entries := tar.NewReader(gz)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		h, err := entries.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -317,13 +307,16 @@ func unpack(archive, dir string) error {
 	}
 }
 
-func unzip(archive, dir string) error {
+func unzip(ctx context.Context, archive, dir string) error {
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
 	defer z.Close()
 	for _, e := range z.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path, skip, err := entryPath(dir, e.Name)
 		if err != nil {
 			return err
