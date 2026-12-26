@@ -34,6 +34,10 @@ For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, the PHY
 
 Check the cap's seat, with the power off. Then compare the cap's revision with the table below: the setting must name that cap's file.
 
+With a 4.1.0 boot script the line also says how the device tree was chosen: named in U-Boot, the fitted cap's, or the default ([which tree](two-phys.md#which-tree-a-card-boots)).
+
+If the slot could not load the tree you named, the board runs with the default one. That goes to the system log as a warning.
+
 **3. Look for your board's file in the slot:**
 
 ```sh

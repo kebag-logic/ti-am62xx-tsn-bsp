@@ -37,6 +37,7 @@ phy() { # <command>: its output in out, what it logged in syslog and kmsg
 	: > "$T/syslog"; : > "$T/kmsg"
 	# a broken check may wait for ever at the FIFO below
 	timeout 20 env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_SYSLOG="$T/messages" \
+		AVB_CMDLINE="$T/cmdline" \
 		sh "$PHY" "$1" > "$T/out" 2>&1
 }
 rc=0
@@ -124,6 +125,27 @@ timeout 10 sh -c 'exec > "$1"; echo 8 > "$2"; printf "ethernet-phy-id2000.a231\0
 again="the port was opened again during the check"
 gives "a reopen during the check" check 1 "avb-phy: $again: REFUSED" "$again"
 wait
+
+# how the boot script chose the tree
+chosen() { # <the script's word> <the words added to the line>
+	echo "console=ttyS2 rauc.slot=A $1 pb2.boot=1" > "$T/cmdline"
+	match "a tree by $1" 001cc916 "RTL8211F (001cc916) $KNOWN; device tree: $2"
+}
+board 1 0x001cc916 "$RTL"
+chosen pb2.dtb_by=cap "the fitted cap's"
+chosen pb2.dtb_by=setting "named in U-Boot"
+chosen sk.dtb_by=default "the default"
+echo "rauc.slot=A pb2.dtb_by=fallback pb2.boot=1" > "$T/cmdline"
+FALLBACK="device tree: the default, as this slot could not load the one asked for"
+phy check
+[ "$(cat "$T/out")" = "avb-phy: RTL8211F (001cc916) $KNOWN; $FALLBACK" ] || bad "a tree the slot lacks: '$(cat "$T/out")'"
+[ "$(cat "$T/syslog")" = "-t avb-dtb -p daemon.warning $FALLBACK" ] || bad "a tree the slot lacks: syslog has '$(cat "$T/syslog")'"
+gives "a tree the slot lacks" status 0 "avb-phy: RTL8211F (001cc916) $KNOWN; $FALLBACK"
+echo "Jan  1 00:00:09 board daemon.warn avb-dtb: $FALLBACK" > "$T/messages"
+rm "$NET/phydev"
+gives "a closed port after that warning" reason 0 ""
+rm "$T/messages" "$T/cmdline"
+[ "$rc" = 1 ] || echo "PASS a tree the slot lacks: said, logged as a warning, no refusal"
 
 # the last refusal of the boot, for S04watchdog, also from the rotated file: the port closed since
 board 0 0x2000a231 "$DP"
