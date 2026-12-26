@@ -128,7 +128,9 @@ class Ctl:
 
     def getfmt(self, e, dt, idx):
         st, p = self.aem(e, 0x09, struct.pack(">HH", DT[dt], idx))
-        return {"st": st, "fmt": f"{struct.unpack_from('>Q', p, 4)[0]:016x}" if st == 0 and len(p) >= 12 else None}
+        if st == 0 and len(p) < 12:
+            return {"st": None, "fmt": None}             # SUCCESS without a format is no answer
+        return {"st": st, "fmt": f"{struct.unpack_from('>Q', p, 4)[0]:016x}" if st == 0 else None}
 
     def setfmt(self, e, dt, idx, fmt):
         st, p = self.aem(e, 0x08, struct.pack(">HHQ", DT[dt], idx, int(fmt, 16)))
@@ -139,7 +141,7 @@ class Ctl:
     def counters(self, e, dtype, idx, names):
         st, p = self.aem(e, 0x29, struct.pack(">HH", dtype, idx))
         if st != 0 or len(p) < 136:
-            return {"st": st}
+            return {"st": st or None}                    # SUCCESS without all 32 counters is no answer
         valid = struct.unpack_from(">I", p, 4)[0]
         q = struct.unpack_from(">32I", p, 8)
         c = {(names[k] if k < len(names) and names[k] else f"q{k}"): q[k] for k in range(32) if valid >> k & 1}
@@ -155,7 +157,7 @@ class Ctl:
         f = MC + self.mac + b"\x22\xf0" + pdu
         f += b"\0" * max(0, 60 - len(f))
         t0 = time.time()
-        for attempt in range(1 if msg == 6 else 2):  # a BIND once: only the runner retries it, after SET and GET
+        for attempt in range(1 if msg == 6 else 2):  # a BIND once: the caller repeats it, after SET and GET
             self.s.send(f)
             want = lambda r: (r["k"] == "acmp" and r["m"] == ACMP[msg + 1] and r["seq"] == seq
                               and r["ls"] == f"{listener:016x}" and r["lu"] == lu)
