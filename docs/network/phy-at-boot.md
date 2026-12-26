@@ -30,9 +30,9 @@ avb-phy.sh status
 | `wrong setting: …: REFUSED` | the device tree is for the other PHY | correct the setting, below |
 | `unknown PHY: …: REFUSED` | this image has no settings for the PHY | ask for [help](../entry/help.md) |
 
-For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, no PHY answers at the address in the device tree.
+For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, the PHY is absent or late: it did not give its ID when the driver started.
 
-Check the cap's seat, with the power off, and the setting.
+Check the cap's seat, with the power off. Then compare the cap's revision with the table below: the setting must name that cap's file.
 
 **3. Look for your board's file in the slot:**
 
@@ -42,19 +42,24 @@ ls /boot/*.dtb
 
 | Board | U-Boot variable | File |
 |---|---|---|
-| PocketBeagle 2 with the DP83867 cap | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| PocketBeagle 2 with the DP83867 cap (rev B) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| PocketBeagle 2 with the RTL8211F cap (rev D) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2:
+**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2 with rev B:
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
 reboot
 ```
 
-**What a match does not prove.** Linux copies the device tree's ID. The DP83867's driver then asks the chip ([the PHY ID check](phy-id-check.md)); the RTL8211F's does not.
+**What a match does not prove.** Linux copies the device tree's ID. The PHY's driver then asks the chip ([the PHY ID check](phy-id-check.md)).
 
-A chip that gives no answer still shows a match, on a port that does not work.
+The two caps' PHYs have different addresses, so with the other cap's tree the chip may not answer. Then nothing can name it.
+
+With rev B's tree, a port that is still open then shows a match and does not work.
+
+**When both names appear.** Only if the other chip answers at the tree's address, and gives the same ID more than once. Otherwise the line is `no PHY attached`.
 
 ## The slot after a refusal
 
@@ -101,7 +106,7 @@ A copy of the 4.0 file has no such line. It carries the DP83867's latency to any
 Changes inside a slot are lost with the next update. Make them in the sources.
 
 - **Latency:** measure both speeds as `2000a231.conf` describes. Write the two `ptp latency` lines and `#@measured yes`.
-- **A new PHY:** add its ID to `name_of` in [`avb-phy.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-phy.sh) and its latency file. List that file in [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh).
+- **A new PHY:** follow [the list for another PHY](two-phys.md#a-new-phy). Its latency file goes into [`post-build.sh`](../../br2-external/board/bb-pocketbeagle2/post-build.sh) too.
 
 Nothing is stored. `S95avb` runs the check each time it admits the port, and `avb-gptp.sh` each time gPTP starts.
 
