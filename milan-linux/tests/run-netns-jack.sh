@@ -119,6 +119,8 @@ if ! python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" 
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM" --latency-us "$JLAT"; then
 	fail=1
 fi
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 	report_watch jack

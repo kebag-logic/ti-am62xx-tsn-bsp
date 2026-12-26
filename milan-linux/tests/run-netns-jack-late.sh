@@ -167,6 +167,8 @@ if [ "$JAPPEAR" -gt 0 ]; then
 		"$(grep -q "jack on sim:.*: the codec's playback attached, [0-9.]* s after the start" "$TMP/mediad-b.log"; echo $?)" \
 		"$(grep "the codec's playback attached" "$TMP/mediad-b.log" | head -1)"
 fi
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 fi

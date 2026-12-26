@@ -159,5 +159,7 @@ check "10 lost-after: let go once running, opened again and attached" \
 n=$(gained_after lost-after "the codec's capture lost its device")
 check "11 lost-after: then its frames reach the talker again" "$([ "$n" -gt 0 ]; echo $?)" "$n frames"
 
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
 [ "$fail" = 0 ] && echo "jack-retry: PASS" || echo "jack-retry: FAIL"
 exit "$fail"

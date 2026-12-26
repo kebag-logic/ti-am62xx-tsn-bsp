@@ -561,10 +561,16 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_talker_step`: the talker, as its thread and as its loop, on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
+- `test_audio_sim`: the simulated USB host's loop, and its recording on a file that stalls.
 
 Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
 
 Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
+
+A script that records what the simulated host was given prints how long a slow disk held it up, beside its result.
+
+- The recording has a thread of its own and 1 s of memory (`src/audio_sim.c`). A disk that stalls for less costs the streams nothing.
+- `waited 0 times` rules the disk out. Any other count can make the playout late, whatever the code under test does.
 
 The scripts that stream at the board's rates check the host first: `run-netns-talker.sh`, `run-netns-4x4.sh`, `run-netns-roundtrip.sh` and `run-netns-jack.sh`.
 

@@ -170,6 +170,8 @@ PY
 echo "--- ramp-check of the last $((SECS - 1)) s of B's 32-channel recording ---"
 python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" || fail=1
 
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
 	report_watch 4x4

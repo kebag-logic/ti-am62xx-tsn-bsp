@@ -149,6 +149,8 @@ PIDS="$!"
 sleep 1
 python3 -I "$HERE/loopback_map.py" restored "$TMP/maps.json" || fail=1
 
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 60 "$f"; done
 	echo "loopback-map ($MODEL): FAIL"

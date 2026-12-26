@@ -102,9 +102,13 @@ while [ "$i" -lt 30 ] && [ "$(b_locked)" != 1111 ]; do
 done
 echo "[INFO] B's inputs locked: $(b_locked) after ${i} s"
 
-if ! python3 -I "$HERE/maps.py" --a-mac 02:00:00:00:00:01 --b-mac 02:00:00:00:00:02 --milan-dp "$B/milan-dp" \
+fail=0
+python3 -I "$HERE/maps.py" --a-mac 02:00:00:00:00:01 --b-mac 02:00:00:00:00:02 --milan-dp "$B/milan-dp" \
 	--dp-a "$DPA" --media-a "$MDA" --dp-b "$DPB" --media-b "$MDB" --wav "$TMP/b.wav" --mediad-b "$MEDIAD_B" \
-	--ramp-dir "$KIT"; then
+	--ramp-dir "$KIT" || fail=1
+# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
+grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -40 "$f"; done
 	exit 1
 fi
