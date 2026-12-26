@@ -629,6 +629,7 @@ class ExporterTest(unittest.TestCase):
                      "milan_crf_margin_min_seconds", "milan_listener_align_seconds"):
             self.assertNotIn(gone, p)
         self.assertEqual(sample(p, "milan_playout_post_seconds"), 0.001)                    # a setting
+        self.assertEqual(sample(p, "milan_talker_send_errors_total", index="4"), 13)        # a count, of before
 
     def test_a_path_that_never_opened_counts_nothing(self):
         blocks("no-receive")
@@ -636,17 +637,49 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn("milan_listener_late_pdus_total", p)
         self.assertNotIn('milan_talker_send_errors_total{index="4"}', p)                    # no CRF output
 
+    def test_a_fifo_run_dry_is_shown(self):
+        """A run whose levels are all 0 is what the page is for: its zeros are readings. An output that streams or
+        a slot sent late tells it from a talker that never ran."""
+        for mode, late, wake in (("fifo-drained", 75e-6, 200e-6), ("fifo-resumed", 875e-6, 1e-3),
+                                 ("fifo-empty-aaf", 0, None), ("fifo-empty-crf", 0, None)):
+            with self.subTest(mode=mode):
+                blocks(mode)
+                p = self.page()
+                for index in "0123":
+                    levels = {stat: sample(p, "milan_talker_fifo_frames", index=index, stat=stat)
+                              for stat in ("target", "min", "max", "avg")}
+                    self.assertEqual(levels, {"target": 96, "min": 0, "max": 0, "avg": 0})
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), late)
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), late)
+                wakes = [value for labels, value in samples(p, "milan_talker_late_seconds").items()
+                         if dict(labels)["stat"] == "worst_wake"]
+                self.assertEqual(wakes, [] if wake is None else [wake] * 4)
+
+    def test_a_real_zero_is_shown(self):
+        """A path that works can read 0: slots on time, exact steps, no error on average. Never a gap then."""
+        blocks("true-zeros")
+        p = self.page()
+        for index in "0123":
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="min"), 0)
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="max"), 110 + int(index))
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), 0)
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), 0)
+            self.assertEqual(sample(p, "milan_listener_align_seconds", index=index, stat="avg"), 0)
+            self.assertEqual(sample(p, "milan_listener_margin_min_seconds", index=index), 0)
+        self.assertEqual(sample(p, "milan_playout_error_seconds", stat="avg"), 0)
+        self.assertEqual(sample(p, "milan_playout_queue_frames"), 0)
+        self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
+
     def test_uncertain_crf_stamps_give_no_step_error(self):
-        """Uncertain PDUs give a margin and no step: the 0 of their interval is left out. Once none came since the
-        last page, a 0 is measured."""
+        """Uncertain PDUs give a margin and no step: a 0 is left out, a step error measured beside them is shown.
+        test_units.c follows the reports one after the other."""
         blocks("crf-uncertain")
-        d = self.start()
-        _, _, p = get(d.port)
+        p = self.page()
         self.assertNotIn("milan_crf_step_error_max_seconds", p)
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
-        time.sleep(1.1)                                 # past the limiter's second: a new build
-        blocks("crf-uncertain")
-        self.assertEqual(sample(get(d.port)[2], "milan_crf_step_error_max_seconds"), 0)
+        blocks("fresh")
+        self.assertEqual(sample(self.page(), "milan_crf_step_error_max_seconds"), 120e-9)
 
     # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
 
