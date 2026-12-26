@@ -106,11 +106,15 @@ again="the port was opened again during the check"
 gives "a reopen during the check" check 1 "avb-phy: $again: REFUSED" "$again"
 wait
 
-# the last refusal of the boot, for S04watchdog, also from the rotated file
+# the last refusal of the boot, for S04watchdog, also from the rotated file: the port closed since
+board 0 0x2000a231 "$DP"
+rm "$NET/phydev"
 gives "no refusal" reason 0 ""
 echo "Jan  1 00:00:09 board daemon.err avb-phy: the first" > "$T/messages.0"
 gives "a refusal in the rotated syslog" reason 0 "the first"
 printf 'Jan  1 00:00:10 board daemon.err avb-phy: the second\nJan  1 00:00:11 board daemon.info other: x\n' > "$T/messages"
 gives "two refusals" reason 0 "the second"
+board 0 0x2000a231 "$DP"
+gives "a refusal, then an open with a match" reason 0 ""
 [ "$rc" = 0 ] && echo "PASS a reopen during the check, and the reason for S04watchdog"
 exit "$rc"

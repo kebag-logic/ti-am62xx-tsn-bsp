@@ -19,8 +19,9 @@
 # and fails the open without one (am65_cpsw_nuss_ndo_slave_open).
 #
 # id      prints the matching PHY's latency file name, for avb-gptp.sh
-# reason  prints this boot's last refusal, for S04watchdog: the port is closed
-#         by then, so it comes from syslog. Not from dmesg, which could hang
+# reason  prints this boot's last refusal, for S04watchdog, unless the open
+#         port's PHY matches by now. The refused port is closed, so the line
+#         comes from syslog. Not from dmesg, which could hang
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -103,8 +104,9 @@ id)
 	examine
 	[ -n "$refused" ] || echo "$file" ;;
 reason)
-	refused=
-	sed -n 's/.*avb-phy: //p' "$SYSLOG.0" "$SYSLOG" 2>/dev/null | tail -n 1 ;;
+	examine
+	[ -z "$refused" ] || sed -n 's/.*avb-phy: //p' "$SYSLOG.0" "$SYSLOG" 2>/dev/null | tail -n 1
+	refused= ;;
 *) echo "usage: $0 [check|status|id|reason]" >&2; exit 2 ;;
 esac
 [ -z "$refused" ]
