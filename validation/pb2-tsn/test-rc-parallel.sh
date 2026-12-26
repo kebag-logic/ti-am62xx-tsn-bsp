@@ -136,6 +136,11 @@ for call in 'S35nftables start' 'avb-link.sh train' 'avb-prio.sh start' 'avb-sha
 	! grep -Fxq 'S99zz-control-relay start' "$TRACE" || exit 1
 	grep -q '^[0-9.]* rcS: .* exited [1-9]' "$t/run/rcS.failures"
 done
+# a refused PHY closes the port alone: the USB gadget and the login still start
+reject boot 'avb-phy.sh check'
+no_stack
+grep -Fxq 'tdm8-uac2.sh gadget-up' "$TRACE"
+grep -Fxq 'S50sshd start' "$TRACE"
 for call in "$queue" "$settle"; do
 	reject boot "$call"
 	before 'milan-bridge.sh start' 'milan-bridge.sh stop'

@@ -19,7 +19,10 @@
 #   - avb-irq.sh pin failing (the control relay not placed): the same as napi;
 #   - a healthy boot of A: S95avb starts the stack, the slot is marked good
 #     (its attempts back to 3), no reboot;
-#   - a boot without rauc.slot= (not an A/B card): no deadline.
+#   - a boot without rauc.slot= (not an A/B card): no deadline;
+#   - a refused PHY (the real avb-phy.sh) fails a slot as napi does, and the
+#     deadline names the PHY: A boots three times, then B. With B's PHY right,
+#     B is marked good; refused in B too, the board stays up on B, unmarked.
 #
 # The evidence of a failed boot (S04watchdog, /data/log/failed-boot):
 #
@@ -111,6 +114,14 @@ printf '#!/bin/sh\necho "avb-gptp.sh $*" >> "%s/log"\n[ "$1" != start ] || echo 
 	"$T" "$T" > "$T/sbin/avb-gptp.sh"
 printf '#!/bin/sh\necho "milan-bridge.sh $*" >> "%s/log"\n[ "$1" != start ] || printf "milan-ctrld\\nmilan-mediad\\n" >> "%s/running"\n' \
 	"$T" "$T" > "$T/sbin/milan-bridge.sh"
+# the real avb-phy.sh, on what the kernel shows of the PHY: the device tree's ID and the chip's
+printf '#!/bin/sh\nAVB_SYSFS=%s/sysfs AVB_KMSG=%s/phylog AVB_SYSLOG=%s/phylog exec sh %s "$@"\n' \
+	"$T" "$T" "$T" "$OVL/usr/sbin/avb-phy.sh" > "$T/sbin/avb-phy.sh"
+CHIP=$T/sysfs/class/net/eth0/phydev/phy_id
+mkdir -p "${CHIP%/*}/of_node"
+printf 'ethernet-phy-id2000.a231\0' > "${CHIP%/*}/of_node/compatible"
+echo 0x2000a231 > "$CHIP"
+echo 1 > "$T/sysfs/class/net/eth0/avb_open_id"
 cat > "$T/sbin/avb-irq.sh" << EOF
 #!/bin/sh
 echo "avb-irq.sh \$*" >> "$T/log"
@@ -161,7 +172,8 @@ EOF
 printf '#!/bin/sh\n[ "$1" != -n ] || shift\n. "%s/uboot.env"\neval "echo \\${$1:-}"\n' "$T" > "$T/bin/fw_printenv"
 for s in usleep modprobe logger start-stop-daemon fw_setenv ip; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$s"; done
 chmod +x "$T/sbin"/* "$T/bin"/*
-printf '%s\n' AVB_INTERFACE=eth0 AVB_STACK=native AVB_ALLMULTI=no AVB_PRIO=yes "FAILED_BOOT_DATA=$T/data" > "$T/env"
+printf '%s\n' AVB_INTERFACE=eth0 AVB_STACK=native AVB_ALLMULTI=no AVB_PRIO=yes "FAILED_BOOT_DATA=$T/data" \
+	"AVB_RUN_DIR=$T/run/avb" > "$T/env"
 # the deadline the board has: avb.env's, or the scripts' defaults
 grep -E '^(BOOTGOOD_WAIT_S|BOOT_DEADLINE_S)=' "$OVL/etc/avb/avb.env" >> "$T/env"
 WAIT_S=$(. "$T/env"; echo "${BOOTGOOD_WAIT_S:-90}")
@@ -204,7 +216,7 @@ deadline_over() { # S04watchdog's background deadline: never started, or ended
 boot() {
 	: > "$T/log"
 	: > "$T/running"
-	rm -f "$T/run/avb.boot" "$T/run/bootgood" "$T/run/bootgood.why" "$T/run/bootdeadline.pid" "$T/run/avb/relay" \
+	rm -f "$T/run/avb.boot" "$T/run/bootgood" "$T/run/bootgood.why" "$T/run/bootdeadline.pid" "$T/run/avb/relay" "$T/phylog" \
 		"$T/run/failed-boot.done"
 	echo "1.00 rcS: ./S95avb exited 1 (the test)" > "$T/run/rcS.failures"
 	. "$T/uboot.env"
@@ -239,7 +251,8 @@ boot() {
 fresh() { # <A left> <B left>
 	printf 'BOOT_ORDER="A B"\nBOOT_A_LEFT=%s\nBOOT_B_LEFT=%s\n' "$1" "$2" > "$T/uboot.env"
 }
-failed_boot() { # <what failed>: this boot of A failed closed and was rebooted
+failed_boot() { # <what failed>: this boot of A failed closed and was rebooted; S04watchdog names no PHY but a refused one
+	case "$1" in *setting*) ;; *) ! grep -q "DP83867\|setting" "$T/wd.out" || return 1 ;; esac
 	[ "$slot" = A ] && [ "$s95" = 1 ] && [ "$gptp" = 0 ] && [ "$verdict" = unhealthy ] && [ "$marks" = 0 ] &&
 		[ "$sleeps" = "$DEADLINE_S" ] && [ "$reboots" = 1 ] && echo "$said" | grep -q "$1" &&
 		echo "$said" | grep -q "slot A not healthy $DEADLINE_S s into the boot (unhealthy: .*): rebooting, slot B has"
@@ -396,5 +409,33 @@ if [ "$s95" = 1 ] && [ -z "$sleeps" ] && [ "$reboots" = 0 ]; then
 else
 	bad "a boot without rauc.slot=: S95avb $s95, deadline '$sleeps', reboot $reboots; said: $said"
 fi
+
+# A refused PHY: the kernel shows another chip than the device tree names.
+REFUSAL="wrong setting: .* the board has the RTL8211F (001cc916)"
+refused_in_A() { # <attempts A has left>
+	failed_boot "$REFUSAL" && [ "$BOOT_A_LEFT" = "$1" ] && [ "$BOOT_B_LEFT" = 3 ] &&
+		grep -q "(unhealthy: AVB stack not started .*; $REFUSAL.*): rebooting" "$T/wd.out" &&
+		grep -q "^verdict: unhealthy: .*$REFUSAL" "$FB/${entries##* }/verdict"
+}
+refused_boot() { # <attempts A has left>
+	echo 0x001cc916 > "$CHIP"
+	boot 0 0
+	if refused_in_A "$1"; then ok "PHY refused in slot A: no gPTP, not marked good, rebooted, the PHY named; A has $1 left"
+	else bad "PHY refused in slot A, want $1 left: slot $slot, S95avb $s95, gPTP $gptp, marks $marks, A_LEFT $BOOT_A_LEFT; said: $said"; fi
+}
+fresh 3 3
+for left in 2 1 0; do refused_boot "$left"; done
+echo 0x2000a231 > "$CHIP"
+boot 0 0
+if [ "$slot" = B ] && [ "$verdict" = good ] && [ "$gptp" = 1 ] && [ "$marks" = 1 ] && [ "$reboots" = 0 ]; then
+	ok "the fourth boot takes slot B, whose PHY matches: marked good, not rebooted"
+else bad "slot B after A's refusals: slot $slot, gPTP $gptp, verdict '$verdict', marks $marks, reboot $reboots; said: $said"; fi
+fresh 3 3
+for left in 2 1 0; do refused_boot "$left"; done
+boot 0 0
+if [ "$slot" = B ] && [ "$s95" = 1 ] && [ "$gptp" = 0 ] && [ "$verdict" = unhealthy ] && [ "$marks" = 0 ] && [ "$reboots" = 0 ] &&
+	[ "$BOOT_B_LEFT" = 2 ] && grep -q "$REFUSAL.*, and slot A has no attempts left: staying up" "$T/wd.out"; then
+	ok "PHY refused in slot B too: the board stays up on B, not marked good, no more reboots"
+else bad "PHY refused in both slots: slot $slot, S95avb $s95, verdict '$verdict', marks $marks, reboot $reboots; said: $said"; fi
 
 [ "$FAILS" -eq 0 ] && exit 0 || exit 1

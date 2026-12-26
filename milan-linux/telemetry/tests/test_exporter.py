@@ -40,6 +40,8 @@ BLOCKS = BUILD / "fixture-blocks"
 PREFIX = f"/tmtest{os.getpid()}-"
 LAST_LINE = "milan_exporter_snapshot_age_seconds"
 TM_REQUEST_MAX = 1024                               # tm_request.h: a request's whole room
+# Under this, seconds from its own connect, a silent client's end is no deadline's: that comes 2 s after its taking.
+BEFORE_ANY_DEADLINE = 1.8
 # The wait before the next build, in a build's CPU time: 1 here, not the board's 50, unless a test names its own
 # (-F). A slow host's builds cost more: at 50 times that, a page over a second old was refused with 429 between two
 # steps of tests that are not about the limiter.
@@ -204,7 +206,8 @@ def read_to_end(s):
 
 
 def silent_end(s):
-    """How a connection that never asks ends: "closed" with nothing said, or a "503" for a full table."""
+    """How a connection that never asks ends: "closed" with nothing said, at its deadline or at once when not even
+    a spare slot was free, or a "503" for a full table."""
     data = read_to_end(s)
     if data == b"":
         return "closed"
@@ -633,6 +636,7 @@ class ExporterTest(unittest.TestCase):
                      "milan_crf_margin_min_seconds", "milan_listener_align_seconds"):
             self.assertNotIn(gone, p)
         self.assertEqual(sample(p, "milan_playout_post_seconds"), 0.001)                    # a setting
+        self.assertEqual(sample(p, "milan_talker_send_errors_total", index="4"), 13)        # a count, of before
 
     def test_a_path_that_never_opened_counts_nothing(self):
         blocks("no-receive")
@@ -640,17 +644,49 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn("milan_listener_late_pdus_total", p)
         self.assertNotIn('milan_talker_send_errors_total{index="4"}', p)                    # no CRF output
 
+    def test_a_fifo_run_dry_is_shown(self):
+        """A run whose levels are all 0 is what the page is for: its zeros are readings. An output that streams or
+        a slot sent late tells it from a talker that never ran."""
+        for mode, late, wake in (("fifo-drained", 75e-6, 200e-6), ("fifo-resumed", 875e-6, 1e-3),
+                                 ("fifo-empty-aaf", 0, None), ("fifo-empty-crf", 0, None)):
+            with self.subTest(mode=mode):
+                blocks(mode)
+                p = self.page()
+                for index in "0123":
+                    levels = {stat: sample(p, "milan_talker_fifo_frames", index=index, stat=stat)
+                              for stat in ("target", "min", "max", "avg")}
+                    self.assertEqual(levels, {"target": 96, "min": 0, "max": 0, "avg": 0})
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), late)
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), late)
+                wakes = [value for labels, value in samples(p, "milan_talker_late_seconds").items()
+                         if dict(labels)["stat"] == "worst_wake"]
+                self.assertEqual(wakes, [] if wake is None else [wake] * 4)
+
+    def test_a_real_zero_is_shown(self):
+        """A path that works can read 0: slots on time, exact steps, no error on average. Never a gap then."""
+        blocks("true-zeros")
+        p = self.page()
+        for index in "0123":
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="min"), 0)
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="max"), 110 + int(index))
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), 0)
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), 0)
+            self.assertEqual(sample(p, "milan_listener_align_seconds", index=index, stat="avg"), 0)
+            self.assertEqual(sample(p, "milan_listener_margin_min_seconds", index=index), 0)
+        self.assertEqual(sample(p, "milan_playout_error_seconds", stat="avg"), 0)
+        self.assertEqual(sample(p, "milan_playout_queue_frames"), 0)
+        self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
+
     def test_uncertain_crf_stamps_give_no_step_error(self):
-        """Uncertain PDUs give a margin and no step: the 0 of their interval is left out. Once none came since the
-        last page, a 0 is measured."""
+        """Uncertain PDUs give a margin and no step: a 0 is left out, a step error measured beside them is shown.
+        test_units.c follows the reports one after the other."""
         blocks("crf-uncertain")
-        d = self.start()
-        _, _, p = get(d.port)
+        p = self.page()
         self.assertNotIn("milan_crf_step_error_max_seconds", p)
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
-        time.sleep(1.1)                                 # past the limiter's second: a new build
-        blocks("crf-uncertain")
-        self.assertEqual(sample(get(d.port)[2], "milan_crf_step_error_max_seconds"), 0)
+        blocks("fresh")
+        self.assertEqual(sample(self.page(), "milan_crf_step_error_max_seconds"), 120e-9)
 
     # ---- the timing block (src/media_tm.h) --------------------------------------------
 
@@ -871,6 +907,32 @@ class ExporterTest(unittest.TestCase):
             s.close()
         time.sleep(0.2)
         self.assertEqual(get(d.port)[0], 200)
+
+    def test_a_flood_past_the_spare_slots(self):
+        """Refusals have a pace of their own and wait for it in the spare slots. An arrival that finds those busy
+        too is closed at once with nothing said, and counted with the 503s; a deadline's close is a timeout."""
+        d = self.start()
+        before = get(d.port)[2]
+        ends = []
+
+        def watch(s, opened):
+            with s:
+                ends.append((silent_end(s), time.monotonic() - opened))
+
+        watchers = []
+        for _ in range(48):                             # 8 slots, 4 spare ones, 14 refusals at once
+            s = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+            watchers.append(threading.Thread(target=watch, args=(s, time.monotonic()), daemon=True))
+            watchers[-1].start()
+        for w in watchers:
+            w.join(timeout=15)
+        after = get(d.port)[2]
+        full, timeouts = (sample(after, "milan_exporter_rejected_total", reason=why) -
+                          sample(before, "milan_exporter_rejected_total", reason=why) for why in ("full", "timeout"))
+        self.assertEqual(len(ends), 48)
+        self.assertLessEqual({end for end, _ in ends}, {"503", "closed"})
+        refused = sum(end == "503" or seconds < BEFORE_ANY_DEADLINE for end, seconds in ends)
+        self.assertEqual((full, timeouts), (refused, 48 - refused), sorted(ends))
 
     def test_silent_client_closed_after_2_s(self):
         d = self.start()
@@ -1602,7 +1664,8 @@ class ExporterTest(unittest.TestCase):
         stays in its budget, every page it answers goes out whole, and each silent client ends, closed at its
         deadline or refused. Its 2 s start when it is taken: before that it may wait in the backlog while the loop
         is paused. Each silent client is watched from its own connect, apart from the others, so one closed early
-        shows however long another waits. A close is a deadline's only if the timeout counter counts it."""
+        shows however long another waits. A close is a deadline's only if the timeout counter counts it, and one
+        before any deadline is a full table's, spare slots and all, only if the full counter does."""
         d = self.start("-F", "50")                      # the board's limiter: its builds are in the budget too
         stop = threading.Event()
         statuses = collections.Counter()
@@ -1626,6 +1689,7 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         paused0 = sample(page, "milan_exporter_cpu_paused_seconds_total")
         timeouts0 = sample(page, "milan_exporter_rejected_total", reason="timeout")
+        full0 = sample(page, "milan_exporter_rejected_total", reason="full")
         cpu0, t0 = d.cpu_seconds(), time.monotonic()
         ends = []                                       # (how it ended, seconds from its own connect)
         try:
@@ -1648,6 +1712,7 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         paused = sample(page, "milan_exporter_cpu_paused_seconds_total") - paused0
         timeouts = sample(page, "milan_exporter_rejected_total", reason="timeout") - timeouts0
+        full = sample(page, "milan_exporter_rejected_total", reason="full") - full0
         self.assertGreater(statuses["whole"], 0, statuses)
         # a 200 not whole is the daemon's cut: the client's own timeout is counted apart
         self.assertEqual(statuses["cut 200"] + statuses["garbled"], 0, f"pages cut short: {statuses}")
@@ -1658,9 +1723,10 @@ class ExporterTest(unittest.TestCase):
             self.assertIn(end, ("closed", "503"))
             # its 2 s, the time the loop was paused (the backlog's wait), and a second of slack
             self.assertLess(after, 2.0 + paused + 1.0, f"{end} after {after:.2f} s, {paused:.2f} s paused")
-            if end == "closed":                         # a deadline's close comes after the 2 s, not at once
-                self.assertGreater(after, 1.8, f"closed with nothing said after {after:.2f} s")
-        closed = sum(end == "closed" for end, _ in ends)
+        refused = sum(end == "503" or after < BEFORE_ANY_DEADLINE for end, after in ends)
+        self.assertGreaterEqual(full, refused + statuses[503],
+                                f"{refused} silent clients and {statuses[503]} scrapes refused, {full} counted: {ends}")
+        closed = len(ends) - refused
         self.assertGreaterEqual(timeouts, closed, f"{closed} silent clients closed, {timeouts} counted timeouts")
 
     def test_out_of_files_pauses_the_listener(self):

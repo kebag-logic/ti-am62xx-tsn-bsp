@@ -3,7 +3,8 @@
 //
 // test_units.c - the exporter's pure parts, without a socket or a fixture:
 // the page writer (exact decimals, caps, label text), the identity token, the
-// limiter's choices over time, the CPU budget's pauses and the request parser.
+// limiter's choices over time, the CPU budget's pauses, the request parser,
+// and the CRF input's step error over several reports.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 
 #include "tm_body.h"
 #include "tm_budget.h"
+#include "tm_collect.h"
 #include "tm_limit.h"
 #include "tm_pace.h"
 #include "tm_request.h"
@@ -294,10 +296,46 @@ static void test_request_bounds(void)
 	}
 }
 
+// Whether a page shows the CRF input's step error, from the report stamped
+// at sample_ns with this many uncertain PDUs in all.
+static bool step_shown(uint64_t sample_ns, uint64_t uncertain, int32_t step_ns)
+{
+	static struct tm_snap s;
+	static char page[65536];
+	s.up[TM_SRC_MEDIA] = true;
+	s.media.crf.active = 1;
+	s.media.crf.milan.sample_ns = sample_ns;
+	s.media.crf.timestamp_uncertain = uncertain;
+	s.media.crf.step_err_max_ns = step_ns;
+	struct tm_body b;
+	tm_body_init(&b, page, sizeof page, 1000);
+	tm_collect_media(&b, &s);
+	CHECK(!b.failed);
+	page[b.len] = '\0';
+	CHECK(strstr(page, "\nmilan_crf_margin_min_seconds ") != NULL);
+	return strstr(page, "\nmilan_crf_step_error_max_seconds ") != NULL;
+}
+
+// A step error of 0 with uncertain PDUs in its interval measured nothing.
+static void test_crf_step_error(void)
+{
+	CHECK(!step_shown(1, 45, 0));                   // uncertain PDUs before the first page
+	CHECK(!step_shown(1, 45, 0));                   // the same report again: the same answer
+	CHECK(step_shown(2, 45, 0));                    // none since: a real 0
+	CHECK(step_shown(2, 45, 0));
+	CHECK(!step_shown(3, 46, 0));
+	CHECK(step_shown(4, 47, 7));                    // an error above 0 was measured
+	CHECK(step_shown(5, 0, 0));                     // a new milan-mediad, no uncertain PDU yet
+	CHECK(!step_shown(6, 50, 0));
+	CHECK(!step_shown(7, 3, 0));                    // another one, its count already rising
+	CHECK(step_shown(8, 3, 0));
+}
+
 int main(void)
 {
 	test_body();
 	test_caps();
+	test_crf_step_error();
 	test_label_text();
 	test_token();
 	test_limiter();
