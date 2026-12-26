@@ -15,10 +15,24 @@
 //     the frames in order, none lost, the delay whole again;
 //   - full: past the delay and its room, the newest frames are dropped, counted;
 //   - each read of the counts starts the minimum level over.
+//
+// And the sink's recording (audio_sim_sink_open's `wav`), 32 channels as the
+// network tests record:
+//
+//   - more than the recording holds in memory, written at once: every sample is
+//     in the file, in order, and the header has their number;
+//   - a file that takes nothing, a pipe no one reads, as a disk that stalls:
+//     the sink still takes 100 ms of frames, and none is lost;
+//   - the same file read only after 300 ms, and more frames than the recording
+//     holds in memory: the sink waits, loses none, and says how long it waited.
 
 #define _GNU_SOURCE
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,6 +41,8 @@
 #define CHANNELS 2u
 #define DELAY 96u                       // 2 ms at 48 kHz, Milan's class A PTO
 #define ROOM 4096u                      // audio_sim.c LOOP_SLACK_FRAMES
+#define WAV_CHANNELS 32u
+#define WAV_HEADER 44u
 
 static int failures;
 static struct audio_sink *rec;          // what the simulated host records
@@ -214,6 +230,144 @@ static void case_full(void)
 	      n.dropped == 5 && n.level == DELAY + ROOM && silent == 0 && in_order, d);
 }
 
+static uint32_t le32(const uint8_t *b)
+{
+	return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+// Writes frames to the sink, 480 at a time: sample i of them all carries i + 1.
+static void record_ramp(struct audio_sink *snk, unsigned frames)
+{
+	static int32_t buf[480 * WAV_CHANNELS];
+	uint32_t v = 1;
+	for (unsigned done = 0; done < frames; done += 480) {
+		for (size_t i = 0; i < 480 * WAV_CHANNELS; ++i) {
+			buf[i] = (int32_t)v++;
+		}
+		snk->write(snk, buf, 480);
+	}
+}
+
+// The samples of record_ramp() read from f, up to the first wrong or missing one.
+static unsigned long ramp_length(FILE *f, unsigned long samples)
+{
+	uint8_t b[4];
+	unsigned long i = 0;
+	while (i < samples && fread(b, 1, sizeof b, f) == sizeof b && le32(b) == i + 1) {
+		i++;
+	}
+	return i;
+}
+
+// A path of its own for a case's file; the case removes it.
+static void temp_path(char *path, size_t size)
+{
+	const char *dir = getenv("TMPDIR");
+	snprintf(path, size, "%s/test_audio_sim.%ld", dir != NULL ? dir : "/tmp", (long)getpid());
+	unlink(path);
+}
+
+static void case_recording(void)
+{
+	char d[160], path[PATH_MAX];
+	const unsigned frames = 72000;  // 1.5 s: more than the recording holds in memory
+	const unsigned long samples = (unsigned long)frames * WAV_CHANNELS;
+	uint8_t header[WAV_HEADER] = {0};
+	temp_path(path, sizeof path);
+	struct audio_sink *snk = audio_sim_sink_open(WAV_CHANNELS, 48000, 0.0, path);
+	if (snk == NULL) {
+		check("recording: the sink opens", 0, path);
+		return;
+	}
+	record_ramp(snk, frames);
+	snk->close(snk);
+	FILE *f = fopen(path, "rb");
+	bool whole = f != NULL && fread(header, 1, sizeof header, f) == sizeof header;
+	unsigned long good = whole ? ramp_length(f, samples) : 0;
+	bool ended = whole && fgetc(f) == EOF;
+	snprintf(d, sizeof d, "%lu of %lu samples, header %u bytes of data, %s", good, samples, le32(&header[40]),
+		 ended ? "nothing after them" : "NOT the end of the file");
+	check("recording: 1.5 s written at once is whole in the file", good == samples && ended &&
+	      memcmp(header, "RIFF", 4) == 0 && le32(&header[40]) == samples * 4u, d);
+	if (f != NULL) {
+		fclose(f);
+	}
+	unlink(path);
+}
+
+static void case_recording_stalled(void)
+{
+	char d[160], path[PATH_MAX];
+	const unsigned frames = 4800;   // 100 ms, 600 KiB: a pipe holds 64
+	const unsigned long samples = (unsigned long)frames * WAV_CHANNELS;
+	uint8_t header[WAV_HEADER];
+	temp_path(path, sizeof path);
+	struct audio_sink *snk = mkfifo(path, 0600) == 0 ? audio_sim_sink_open(WAV_CHANNELS, 48000, 0.0, path) : NULL;
+	if (snk == NULL) {
+		check("stalled file: the sink opens", 0, path);
+		return;
+	}
+	alarm(20);                      // a sink that waits for the file never returns: the case ends here, failed
+	record_ramp(snk, frames);
+	FILE *f = fopen(path, "rb");
+	bool whole = f != NULL && fread(header, 1, sizeof header, f) == sizeof header;
+	unsigned long good = whole ? ramp_length(f, samples) : 0;
+	snprintf(d, sizeof d, "%lu of %lu samples once the file is read", good, samples);
+	check("stalled file: the sink takes 100 ms of frames, none lost", good == samples, d);
+	snk->close(snk);
+	if (f != NULL) {
+		fclose(f);
+	}
+	unlink(path);
+}
+
+// A process that reads the pipe `path` from 300 ms on: exits 0 when it holds the whole ramp.
+static pid_t late_reader(const char *path, unsigned long samples)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		uint8_t header[WAV_HEADER];
+		usleep(300000);
+		FILE *f = fopen(path, "rb");
+		bool whole = f != NULL && fread(header, 1, sizeof header, f) == sizeof header &&
+			     ramp_length(f, samples) == samples;
+		// the header again, from the sink's close: read, so that it does not stay in the pipe
+		_exit(whole && fread(header, 1, sizeof header, f) == sizeof header ? 0 : 1);
+	}
+	return pid;
+}
+
+static void case_recording_waits(void)
+{
+	char d[320], path[PATH_MAX], said[PATH_MAX + 8], line[256] = "";
+	const unsigned frames = 52800;  // 1.1 s, the recording holds 1 s
+	unsigned long times = 0;
+	long long ms = 0;
+	int status = -1;
+	temp_path(path, sizeof path);
+	snprintf(said, sizeof said, "%s.said", path);
+	alarm(20);
+	struct audio_sink *snk = mkfifo(path, 0600) == 0 && freopen(said, "w+", stderr) != NULL ?
+				 audio_sim_sink_open(WAV_CHANNELS, 48000, 0.0, path) : NULL;
+	if (snk == NULL) {
+		check("full recording: the sink opens", 0, path);
+		return;
+	}
+	pid_t reader = late_reader(path, (unsigned long)frames * WAV_CHANNELS);
+	record_ramp(snk, frames);
+	snk->close(snk);
+	waitpid(reader, &status, 0);
+	rewind(stderr);
+	const char *count = fgets(line, sizeof line, stderr) != NULL ? strstr(line, "waited ") : NULL;
+	bool told = count != NULL &&
+		    sscanf(count, "waited %lu times for a slow disk, %lld ms", &times, &ms) == 2;
+	snprintf(d, sizeof d, "the file %s; %lu waits, %lld ms", status == 0 ? "whole" : "NOT whole", times, ms);
+	check("full recording: the sink waits for the file, loses nothing and says so",
+	      status == 0 && told && times > 0 && ms >= 100, d);
+	unlink(said);
+	unlink(path);
+}
+
 // Runs a case in a child process: the loop is the process's own.
 static void run(void (*fn)(void))
 {
@@ -236,6 +390,9 @@ int main(void)
 	run(case_no_delay);
 	run(case_delay);
 	run(case_full);
+	run(case_recording);
+	run(case_recording_stalled);
+	run(case_recording_waits);
 	printf("test_audio_sim: %s\n", failures == 0 ? "PASS" : "FAIL");
 	return failures == 0 ? 0 : 1;
 }

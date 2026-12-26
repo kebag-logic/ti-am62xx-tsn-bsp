@@ -15,9 +15,12 @@
 // the ramp going on from its last frame.
 
 #define _GNU_SOURCE
+#include <endian.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,6 +271,162 @@ void audio_sim_src_gone_after(struct audio_src *src, unsigned long calls)
 	s->gone_in = calls;
 }
 
+// ---- the recording: what the sink was given, in a WAV file -------------------
+
+// The playout's thread hands its samples over in memory and a thread of the
+// recording's own writes them to the file. The playout must start the sink
+// within 1 ms of the clock read it places by (playout.c, RESET_NS), and keep a
+// queue of a few ms filled: it can wait for neither the formatting nor a disk.
+#define RECORD_SECONDS 1u               // what the ring holds: the longest disk stall seen on a busy host was 0.7 s
+#define RECORD_POLL_US 2000u            // the file trails the sink by about this
+#define RECORD_STACK (128u * 1024u)     // the thread's stack, locked whole under mlockall()
+
+struct recording {
+	FILE *file;
+	unsigned channels, rate;
+	uint32_t *ring;                 // samples, little-endian as in the file
+	uint64_t size;                  // samples the ring holds
+	_Atomic uint64_t head, tail;    // samples handed over (the playout), samples written (the thread)
+	atomic_bool closing;
+	pthread_t thread;
+	char *path;                     // named in the line at the close
+	unsigned long waits;            // calls that found the ring full
+	int64_t waited_ns;              // and how long they waited for the file, in all
+};
+
+static void put_le(FILE *f, uint32_t v, unsigned bytes)
+{
+	for (unsigned i = 0; i < bytes; ++i) {
+		fputc((int)((v >> (8 * i)) & 0xFFu), f);
+	}
+}
+
+static void record_header(const struct recording *r)
+{
+	uint32_t data = (uint32_t)(atomic_load(&r->tail) * 4u);
+	fseek(r->file, 0, SEEK_SET);
+	fwrite("RIFF", 1, 4, r->file);
+	put_le(r->file, 36u + data, 4);
+	fwrite("WAVEfmt ", 1, 8, r->file);
+	put_le(r->file, 16, 4);
+	put_le(r->file, 1, 2);                                  // PCM
+	put_le(r->file, r->channels, 2);
+	put_le(r->file, r->rate, 4);
+	put_le(r->file, r->rate * r->channels * 4u, 4);
+	put_le(r->file, r->channels * 4u, 2);
+	put_le(r->file, 32, 2);
+	fwrite("data", 1, 4, r->file);
+	put_le(r->file, data, 4);
+	fseek(r->file, 0, SEEK_END);
+}
+
+// Writes what was handed over, until the recording closes and all of it is in
+// the file. Flushed each time: the tests read the file's size while it grows
+static void *record_main(void *arg)
+{
+	struct recording *r = arg;
+	(void)pthread_setname_np(pthread_self(), "sim-record");
+	for (;;) {
+		// read before head: nothing is handed over once it is set
+		bool closing = atomic_load_explicit(&r->closing, memory_order_acquire);
+		uint64_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);
+		uint64_t n = atomic_load_explicit(&r->head, memory_order_acquire) - tail;
+		if (n == 0) {
+			if (closing) {
+				return NULL;
+			}
+			usleep(RECORD_POLL_US);
+			continue;
+		}
+		uint64_t at = tail % r->size;
+		n = n < r->size - at ? n : r->size - at;
+		fwrite(&r->ring[at], sizeof r->ring[0], n, r->file);
+		fflush(r->file);
+		atomic_store_explicit(&r->tail, tail + n, memory_order_release);
+	}
+}
+
+// Waits until the ring has room again, and counts it
+static void record_wait(struct recording *r, uint64_t head)
+{
+	int64_t from = tai_now();
+	while (head - atomic_load_explicit(&r->tail, memory_order_acquire) >= r->size) {
+		usleep(RECORD_POLL_US);
+	}
+	r->waited_ns += tai_now() - from;
+}
+
+// Hands n samples over. A full ring is waited for, not dropped into: a gap in
+// the recording would be blamed on the playout. The wait makes the playout
+// late all the same, so record_close() says it
+static void record_put(struct recording *r, const int32_t *buf, size_t n)
+{
+	uint64_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
+	bool waited = false;
+	for (size_t i = 0; i < n; ++i, ++head) {
+		if (head - atomic_load_explicit(&r->tail, memory_order_acquire) >= r->size) {
+			atomic_store_explicit(&r->head, head, memory_order_release);
+			record_wait(r, head);
+			waited = true;
+		}
+		r->ring[head % r->size] = htole32((uint32_t)buf[i]);
+	}
+	atomic_store_explicit(&r->head, head, memory_order_release);
+	r->waits += waited ? 1u : 0u;
+}
+
+static void record_free(struct recording *r)
+{
+	free(r->path);
+	free(r->ring);
+	free(r);
+}
+
+static void record_close(struct recording *r)
+{
+	atomic_store_explicit(&r->closing, true, memory_order_release);
+	pthread_join(r->thread, NULL);
+	record_header(r);
+	fclose(r->file);
+	// the network tests print this line beside their result
+	fprintf(stderr, "recording: %s: the simulated card waited %lu times for a slow disk, %lld ms in all\n", r->path,
+		r->waits, (long long)(r->waited_ns / 1000000));
+	record_free(r);
+}
+
+static struct recording *record_open(const char *path, unsigned channels, unsigned rate)
+{
+	struct recording *r = calloc(1, sizeof *r);
+	if (r == NULL) {
+		return NULL;
+	}
+	r->path = strdup(path);
+	r->channels = channels;
+	r->rate = rate;
+	r->size = (uint64_t)RECORD_SECONDS * rate * channels;
+	r->ring = calloc(r->size, sizeof r->ring[0]);
+	r->file = r->ring != NULL && r->path != NULL ? fopen(path, "w+b") : NULL;
+	if (r->file != NULL) {
+		record_header(r);
+		// the process's signals are its other threads' to take
+		sigset_t all, was;
+		sigfillset(&all);
+		pthread_sigmask(SIG_SETMASK, &all, &was);
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, RECORD_STACK);
+		int rc = pthread_create(&r->thread, &attr, record_main, r);
+		pthread_attr_destroy(&attr);
+		pthread_sigmask(SIG_SETMASK, &was, NULL);
+		if (rc == 0) {
+			return r;
+		}
+		fclose(r->file);
+	}
+	record_free(r);
+	return NULL;
+}
+
 // ---- the sink: a host taking the gadget's IN packets -------------------------
 
 struct sim_sink {
@@ -281,8 +440,7 @@ struct sim_sink {
 	uint64_t queued;                // frames written, not yet taken
 	unsigned latency;               // frames the delay counts beyond them while it runs
 	bool running;
-	FILE *wav;
-	uint64_t wav_frames;
+	struct recording *wav;          // NULL: not recorded
 };
 
 static int64_t sink_uframe(const struct sim_sink *k, int64_t t)
@@ -318,32 +476,6 @@ static long sink_delay(struct audio_sink *snk)
 	return (long)k->queued + (k->running ? (long)k->latency : 0);
 }
 
-static void put_le(FILE *f, uint32_t v, unsigned bytes)
-{
-	for (unsigned i = 0; i < bytes; ++i) {
-		fputc((int)((v >> (8 * i)) & 0xFFu), f);
-	}
-}
-
-static void wav_header(struct sim_sink *k)
-{
-	uint32_t data = (uint32_t)(k->wav_frames * k->snk.channels * 4u);
-	fseek(k->wav, 0, SEEK_SET);
-	fwrite("RIFF", 1, 4, k->wav);
-	put_le(k->wav, 36u + data, 4);
-	fwrite("WAVEfmt ", 1, 8, k->wav);
-	put_le(k->wav, 16, 4);
-	put_le(k->wav, 1, 2);                                   // PCM
-	put_le(k->wav, k->snk.channels, 2);
-	put_le(k->wav, (uint32_t)k->rate, 4);
-	put_le(k->wav, (uint32_t)k->rate * k->snk.channels * 4u, 4);
-	put_le(k->wav, k->snk.channels * 4u, 2);
-	put_le(k->wav, 32, 2);
-	fwrite("data", 1, 4, k->wav);
-	put_le(k->wav, data, 4);
-	fseek(k->wav, 0, SEEK_END);
-}
-
 static long sink_write(struct audio_sink *snk, const int32_t *buf, unsigned frames)
 {
 	struct sim_sink *k = (struct sim_sink *)snk;
@@ -353,10 +485,7 @@ static long sink_write(struct audio_sink *snk, const int32_t *buf, unsigned fram
 		loop_put(buf, frames);
 	}
 	if (k->wav != NULL) {
-		for (size_t i = 0; i < (size_t)frames * snk->channels; ++i) {
-			put_le(k->wav, (uint32_t)buf[i], 4);
-		}
-		k->wav_frames += frames;
+		record_put(k->wav, buf, (size_t)frames * snk->channels);
 	}
 	return frames;
 }
@@ -389,8 +518,7 @@ static void sink_close(struct audio_sink *snk)
 {
 	struct sim_sink *k = (struct sim_sink *)snk;
 	if (k->wav != NULL) {
-		wav_header(k);
-		fclose(k->wav);
+		record_close(k->wav);
 	}
 	free(k);
 }
@@ -417,12 +545,11 @@ struct audio_sink *audio_sim_sink_open(unsigned channels, unsigned rate, double 
 	k->pitch = 1000000;
 	k->t_start = tai_now();
 	if (wav != NULL) {
-		k->wav = fopen(wav, "w+b");
+		k->wav = record_open(wav, channels, rate);
 		if (k->wav == NULL) {
 			free(k);
 			return NULL;
 		}
-		wav_header(k);
 	}
 	return &k->snk;
 }
