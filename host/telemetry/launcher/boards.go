@@ -60,8 +60,10 @@ type tracker struct {
 	probedBack map[string]string
 	// the targets file failed to be written: the next scan tries again
 	targetsStale bool
-	// listAdapters, probe, startRelay and log.Printf; tests replace them
-	list  func() ([]adapter, error)
+	searchError  string       // the last search's error: told once, not at every scan
+	report       *trialReport // a trial's; else nil
+	// usbAdapters, probe, startRelay and log.Printf; tests replace them
+	list  func(context.Context) ([]adapter, error)
 	probe func(context.Context, boardAt) (probeResult, error)
 	relay func(int, boardAt) (*relay, error)
 	logf  func(string, ...any)
@@ -70,22 +72,40 @@ type tracker struct {
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
 		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{}, probedBack: map[string]string{},
-		list: listAdapters, probe: probe, relay: startRelay, logf: log.Printf}
+		list: usbAdapters, probe: probe, relay: startRelay, logf: log.Printf}
+}
+
+// boardAdapters returns every network adapter whose USB device has the
+// board's IDs. The IDs are a generic gadget's: the probe of /metrics, not
+// this list, says whether a board answers there. ok is false for a search that
+// failed with nothing to show, or that a stop cut short: it says nothing about
+// the adapters, so no board is dropped for it.
+func (t *tracker) boardAdapters(ctx context.Context) (found []adapter, ok bool) {
+	all, err := t.list(ctx)
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	t.report.searched(all, err)
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	if text != "" && text != t.searchError {
+		t.logf("adapter search: %v", err)
+	}
+	t.searchError = text
+	return boardsOf(all), err == nil || len(all) > 0
 }
 
 // candidates gives each adapter its one candidate. A settings.json address
 // replaces the computed one: a board answering at both is still one board,
 // with one alias and one target.
-func (t *tracker) candidates() []candidate {
-	adapters, err := t.list()
-	if err != nil {
-		t.logf("adapter search: %v", err)
-	}
+func (t *tracker) candidates(ctx context.Context) (found []candidate, ok bool) {
+	adapters, ok := t.boardAdapters(ctx)
 	given := map[string]netip.Addr{}
 	for _, b := range t.settings.Boards {
 		given[b.Adapter] = netip.MustParseAddr(b.Address)
 	}
-	var found []candidate
 	for _, a := range adapters {
 		addr, ok := given[a.MAC.String()]
 		switch {
@@ -100,7 +120,7 @@ func (t *tracker) candidates() []candidate {
 		}
 		found = append(found, t.candidate(a, netip.AddrPortFrom(addr, exporterPort)))
 	}
-	return found
+	return found, ok
 }
 
 func (t *tracker) candidate(a adapter, addr netip.AddrPort) candidate {
@@ -112,9 +132,12 @@ func (t *tracker) candidate(a adapter, addr netip.AddrPort) candidate {
 
 // scan brings the boards up to date; it reports whether the set changed.
 func (t *tracker) scan(ctx context.Context) bool {
+	found, ok := t.candidates(ctx)
+	if !ok {
+		return false
+	}
 	changed := false
 	seen := map[string]bool{}
-	found := t.candidates()
 	t.tellNone(len(found) == 0)
 	for _, c := range found {
 		seen[c.key] = true
@@ -160,6 +183,9 @@ func (t *tracker) scan(ctx context.Context) bool {
 // add probes c; a board there gets its alias and a relay.
 func (t *tracker) add(ctx context.Context, c candidate) bool {
 	found, err := t.probe(ctx, c.board)
+	if ctx.Err() != nil {
+		return false // a probe that a stop cut short says nothing about the board
+	}
 	if err != nil {
 		t.tell(c, err)
 		return false
@@ -176,9 +202,11 @@ func (t *tracker) add(ctx context.Context, c candidate) bool {
 	r, err := t.startRelay(c.board)
 	if err != nil {
 		t.logf("board %s: no relay: %v", alias, err)
+		t.report.refused(c.key, noRelayPort)
 		return false
 	}
 	t.boards[c.key] = &tracked{alias: alias, ident: c.ident, relay: r}
+	t.report.found(c.key)
 	t.logf("board %s: found on %s, served on 127.0.0.1:%d", alias, c.where, r.Port())
 	return true
 }
@@ -198,6 +226,11 @@ func (t *tracker) tell(c candidate, err error) {
 		return
 	}
 	t.told[c.key] = kind
+	code, ok := probeOutcome[kind]
+	if !ok {
+		code = otherOutcome
+	}
+	t.report.refused(c.key, code)
 	switch kind {
 	case noAnswer:
 		delete(t.returning, c.key) // the hint is given: no more grace
@@ -230,14 +263,14 @@ func (t *tracker) graced(c candidate, kind failure) bool {
 // unplugged, still booting, or with its USB gadget off.
 func (t *tracker) tellNone(none bool) {
 	if none && !t.toldNone {
-		t.logf("no adapter with the board's USB IDs %s:%s yet: is the board plugged in and booted?", usbVendor, usbProduct)
+		t.logf("no adapter with the board's USB IDs %s yet: is the board plugged in and booted?", boardUSB)
 	}
 	t.toldNone = none
 }
 
 func (t *tracker) drop(key, why string) {
 	b := t.boards[key]
-	b.relay.Close()
+	t.closeRelay(key, b)
 	delete(t.boards, key)
 	t.returning[key] = true
 	t.logf("board %s: %s", b.alias, why)
@@ -275,7 +308,15 @@ func (t *tracker) ports() map[string]int {
 
 // closeAll stops every relay.
 func (t *tracker) closeAll() {
-	for _, b := range t.boards {
-		b.relay.Close()
+	for key, b := range t.boards {
+		t.closeRelay(key, b)
 	}
+}
+
+// closeRelay stops b's relay and tells how its scrapes went.
+func (t *tracker) closeRelay(key string, b *tracked) {
+	b.relay.Close()
+	pages, failures := b.relay.pages.Load(), b.relay.failures.Load()
+	t.logf("board %s: %d pages served, %d scrapes failed", b.alias, pages, failures)
+	t.report.left(key, pages, failures)
 }

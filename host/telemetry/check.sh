@@ -9,6 +9,7 @@
 # The dashboards: the rules of dashboards/README.md (check_dashboards.py, and its
 # own tests), against the families a page of the merged exporter declares:
 # exporter_page.py builds it from milan-linux/telemetry with a C compiler.
+# The archives of pack.sh: what is in them, and what must not be.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -23,10 +24,12 @@ else
 	# Go marks its module cache read-only; only this script's own folder goes
 	trap 'chmod -R u+w "$W" 2>/dev/null; rm -rf "$W"' EXIT
 fi
-# before the cd: the helper's path is the caller's
+# before the cd: the helper's path is the caller's, and so is a relative KL_GO_CACHE, for pack.sh too
+caller=$(pwd)
+kit=$(cd "$(dirname "$0")" && pwd)
 root=$(sh "$(dirname "$0")/../../tools/go-toolchain.sh") || exit 1
 go=$root/bin/go
-cd "$(dirname "$0")/launcher"
+cd "$kit/launcher"
 
 # The pinned tools run by path in an environment of their own, so no Go
 # setting of the caller's (GOROOT, GOTOOLCHAIN, GOFLAGS, CGO_*, or one saved by
@@ -54,6 +57,23 @@ race=
 [ "$(pinned "$go" env CGO_ENABLED)" != 1 ] || race=-race
 pinned "$go" test $race -count=1 ./...
 echo "telemetry launcher: gofmt, vet (linux, darwin, windows) and tests passed${race:+ with the race detector}"
+# the archives for a trial: the launcher and the kit's files, and never
+# Prometheus or Grafana, which only the user's own download may bring
+(cd "$caller" && sh "$kit/pack.sh" check "$W/kits" windows/amd64 darwin/arm64) > "$W/kits.sums"
+(cd "$W/kits" && sha256sum --quiet -c "$W/kits.sums")
+for archive in "$W"/kits/*.zip; do
+	python3 -I - "$archive" <<'EOF'
+import re, sys, zipfile
+names = [n.split("/", 1)[1] for n in zipfile.ZipFile(sys.argv[1]).namelist()]
+missing = {"TRIAL.md", "LICENSE", "LICENSE.x-crypto", "versions.txt", "grafana.ini", "prometheus.yml",
+           "dashboards/overview.json", "provisioning/datasources/milan.yaml"} - set(names)
+programs = [n for n in names if re.fullmatch(r"(.*/)?(prometheus|promtool|grafana|grafana-server)(\.exe)?", n)]
+launchers = [n for n in names if n in ("milan-telemetry", "milan-telemetry.exe")]
+if missing or programs or len(launchers) != 1:
+    sys.exit(f"{sys.argv[1]}: missing {sorted(missing)}, programs of others {programs}, launchers {launchers}")
+EOF
+done
+echo "telemetry kits: a launcher and the kit's files, neither Prometheus nor Grafana"
 python3 -I ../dashboards/test_check_dashboards.py
 python3 -I ../dashboards/exporter_page.py "$W/exporter-page.prom"
 python3 -I ../dashboards/check_dashboards.py --page "$W/exporter-page.prom"
