@@ -172,7 +172,9 @@ static void windows(void)
 		generation += cut;
 		closed_since_cut = !cut;
 		if (!cut && rand() % 400 == 0) {
-			mtm_restart(t, 0, now - 1000);  // seen in the report's own slot, before its reading
+			// two seen in the report's own slot, before its reading: no bucket starts before that
+			mtm_restart(t, 0, now - 1000);
+			mtm_restart(t, 0, now - 900);
 			generation++;
 			closed_since_cut = false;
 			at_reports++;
@@ -217,6 +219,15 @@ static void two_cuts(void)
 	CHECK(atomic_load(&t->head) == before && got.stat[0].samples == 2u && got.stat[1].samples == 2u &&
 	      got.stat[0].missed == 0u && got.stat[0].generation == 2u,
 	      "two cuts between two reports: a series without a sample ends no bucket, the others two, none missed");
+	for (unsigned k = 0; k < 2u; ++k) {
+		mtm_sample(&t->series[0], 7);
+		now += MS;
+		mtm_restart_all(t, now);
+	}
+	pass(1);
+	roll();
+	CHECK(got.stat[0].samples == 4u && got.stat[0].missed == 0u && got.stat[0].end_ns == now,
+	      "two with no pass between them: the first one's bucket is handed over, not written over");
 }
 
 // ---- the ring ---------------------------------------------------------------------------------------------------------
@@ -427,15 +438,15 @@ static void clock_error(void)
 	clock_tick(&a);
 	CHECK(s->samples == 11u, "no new point of the reference: no sample");
 	static const char *const names[] = {"another run", "an epoch", "another reference", "no reference", "a lost reference",
-					    "another source set"};
+					    "another source set", "another source followed"};
 	for (unsigned k = 0; k < sizeof names / sizeof names[0]; ++k) {
 		struct media_clock other = clock_step(a, 400 * MS);
 		other.run += k == 0u;
 		other.epoch += k == 1u;
-		other.ref_source = k == 2u ? MEDIA_CLOCK_AAF0 : other.ref_source;
+		other.ref_source = k == 2u || k == 6u ? MEDIA_CLOCK_AAF0 : other.ref_source;
 		other.following = k != 3u;
 		other.locked = k != 4u;
-		other.source = k == 5u ? MEDIA_CLOCK_AAF0 : other.source;
+		other.source = k >= 5u ? MEDIA_CLOCK_AAF0 : other.source;
 		uint32_t generation = s->generation;
 		clock_tick(&other);
 		bool there = s->generation == generation + 1u;

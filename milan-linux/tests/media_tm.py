@@ -31,7 +31,8 @@ LATE, SKIPPED, SEND_ERROR = 1, 2, 4
 HAVE_PDU, SENT = 0x01, 0x08
 KEPT = 4
 REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
-SLOTS_PER_S = 8000
+SLOT_NS = 125_000
+SLOTS_PER_S = 10**9 // SLOT_NS
 LOG_LINES, LOG_SPAN_S = 8, 10   # media_tm.c's limit on the faults' lines
 WATCH_S = 0.02                  # milan-mediad publishes the block every 100 ms
 AAF, CRF = 0x02, 0x04
@@ -90,8 +91,10 @@ def wire(path: str) -> dict:
 
 
 def missing_before(pdus: list, at: int) -> int:
-    """How many sequence numbers are missing before pdus[at]."""
-    return (pdus[at][0] - pdus[at - 1][0] - 1) % 256
+    """How many PDUs are missing before pdus[at], one a slot: by the stamps, as a stop of over 32 ms is more than the
+    sequence numbers count. -1 if these say otherwise."""
+    missing = ((pdus[at][1] - pdus[at - 1][1]) % (1 << 32)) // SLOT_NS - 1
+    return missing if (pdus[at][0] - pdus[at - 1][0] - 1) % 256 == missing % 256 else -1
 
 
 def places(f: dict, streams: dict) -> list:
@@ -126,8 +129,9 @@ def check_skips(shown: list, streams: dict) -> None:
         at = places(f, streams)
         if f["kinds"] & SKIPPED and len(at) == 1 and at[0] > 0:
             gaps.append((f["slots"], missing_before(streams[f["stream"]], at[0])))
-    check("a skip's slots are the PDUs missing before it", bool(gaps) and all(said == is_ for said, is_ in gaps),
-          f"(recorded, on the wire): {gaps}, of {len(shown)} faults shown")
+    wrong = [(said, is_) for said, is_ in gaps if said != is_]
+    check("a skip's slots are the PDUs missing before it", bool(gaps) and not wrong,
+          f"{len(gaps)} skips of {len(shown)} faults shown; (recorded, on the wire) not the same: {wrong}")
 
 
 def check_faults(b: dict, shown: list, streams: dict) -> None:

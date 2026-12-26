@@ -96,9 +96,21 @@ With DIAG on, the talker runs a second build of its thread. It keeps timing wind
 
 `milan-mediad` says once which thread it runs: `media telemetry on` or `media telemetry off`, with the reason.
 
-A release has DIAG off, so it runs `talker.o`. `talker.c` keeps every added line inside `#if MEDIA_TM`, and the compiler gives the same object as without them.
+A release has DIAG off, so it runs `talker.o`. `talker.c` keeps the measuring code inside `#if MEDIA_TM`, and the compiler gives the same object as without it.
+
+With DIAG off the main thread logs that one line and removes an earlier run's block. It does nothing more for this, also not every 100 ms.
 
 Samples go into the thread's own memory. A full ring loses a bucket, never time: the totals go on, and the bucket's number shows the gap.
+
+**What ends the windows.** `talker.c` calls `mtm_restart` when the slots before and after are not one series:
+
+| Seen | Restarts |
+|---|---|
+| a step of gPTP time, at a wake or after a send | slack, wake |
+| an output that starts, stops or moves, a new media clock epoch, the loop taking or leaving its core | all of them |
+| the USB host starts or stops | FIFO |
+
+With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
 
 | File in `milan-linux/src` | What it holds |
 |---|---|
@@ -111,15 +123,17 @@ Samples go into the thread's own memory. A full ring loses a bucket, never time:
 
 A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
 
-Then run the tests below. The first also takes the loop's thread through a filter that catches every system call:
+Then run the tests below. `check-loop-syscalls` runs the loop's thread under a filter that catches every system call:
 
 ```sh
-make -C milan-linux check-media-tm check-loop-syscalls
+make -C milan-linux check-media-tm check-talker-step check-loop-syscalls
 milan-linux/tests/run-netns-media-tm.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```
 
-**Impact.** Each line runs 8000 times a second on the talker's core, with DIAG on. A change also needs `talker.o` compared with the one before it: they must be equal.
+**Impact.** With DIAG on, the sampling runs in each of the 8000 slots a second, on the talker's core.
+
+A change also needs `talker.o` compared with the one before it: they must be equal.
 
 ## How to change it
 

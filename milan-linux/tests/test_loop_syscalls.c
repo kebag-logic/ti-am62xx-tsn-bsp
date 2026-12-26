@@ -366,7 +366,8 @@ static void tm_roll(void)
 	media_tm_roll(&lp.prof, milan_mono_ns(), gptp_now(&clk));
 }
 
-// after the thread stopped: every slot it sent is in the block, and each of its six runs is a generation
+// after the thread stopped: every slot it sent is in the block, and each start of its six runs and each of the
+// five stops of its outputs is a generation
 static void tm_check(void)
 {
 	char name[96];
@@ -387,8 +388,8 @@ static void tm_check(void)
 	CHECK(work->samples > 0u && work->samples <= b.passes && fifo->samples > 0u, "and the work of %llu of %llu passes, "
 	      "%llu readings of the FIFO", (unsigned long long)work->samples, (unsigned long long)b.passes,
 	      (unsigned long long)fifo->samples);
-	CHECK(work->generation == 6u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
-	      "its 6 runs of slots: %u generations, %llu buckets missed", work->generation,
+	CHECK(work->generation == 6u + 5u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
+	      "its 6 runs of slots, 5 of them ended by its outputs: %u generations, %llu buckets missed", work->generation,
 	      (unsigned long long)work->missed);
 }
 #endif

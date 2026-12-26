@@ -295,6 +295,7 @@ struct tm_case {
 	const char *name;
 	struct scenario s;
 	bool crf_only;                  // the AAF outputs have no destination
+	bool starts_held;               // no output has one at first
 	bool loop_later;                // the loop does not own its core yet
 	bool ends;                      // with no output left the run ends (no -U), as milan-mediad starts it again
 	void (*at)(unsigned tick);      // what changes at a tick, after its roll
@@ -621,7 +622,7 @@ static void run_sim(const struct scenario *s, unsigned phase, const struct tm_ca
 	for (unsigned i = 0; i < OUTPUTS; ++i) {
 		sim.dp.sources[i].dest_mac_valid = 1;
 #if MEDIA_TM
-		sim.dp.sources[i].dest_mac_valid = c == NULL || !c->crf_only || i == CRF;
+		sim.dp.sources[i].dest_mac_valid = c == NULL || (!c->starts_held && (!c->crf_only || i == CRF));
 #endif
 		sim.dp.sources[i].dest_mac = 0x91e0f0000001ull + i;
 		sim.dp.sources[i].stream_id = i + 1u;
@@ -790,19 +791,24 @@ static void set_all(bool valid)
 	}
 }
 
-// Counted from what was offered: slots of which the interface took a PDU, and of them those over the late limit
-static unsigned slots_sent(bool late_only)
+// Counted from what was offered: slots of which the interface took a PDU over `limit_ns` after the slot's time
+static unsigned slots_over(int32_t limit_ns)
 {
 	unsigned n = 0;
 	for (unsigned i = 0; i < n_offered; ++i) {
 		const struct offered *o = &offered[i];
 		int32_t after = (int32_t)((uint32_t)(PHC_BASE + o->mono) - (o->stamp - (uint32_t)PTO_NS));
-		n += o->first && o->taken && (!late_only || after > 50000);
+		n += o->first && o->taken && after > limit_ns;
 	}
 	return n;
 }
 
 // Whether record f is of PDU o, as that went out
+static unsigned slots_sent(bool late_only)
+{
+	return slots_over(late_only ? 50000 : INT32_MIN);
+}
+
 static bool records(const struct mtm_fault *f, const struct offered *o)
 {
 	bool sure = !o->tu && (f->have & MTM_AFTER_STEP) == 0u;
@@ -828,6 +834,24 @@ static void at_one_away(unsigned tick)
 static void at_epoch(unsigned tick)
 {
 	sim.mc.epoch += tick == 16u;
+}
+
+static void at_first_output(unsigned tick)
+{
+	if (tick == 8u) {
+		set_all(true);
+	}
+	sim.stall_ns = tick == 4u ? 2 * MS : 0;
+}
+
+static bool check_first_output(void)
+{
+	const struct mtm_stat *slack = &shot[0].stat[MTM_TALKER_SLACK], *wake = &shot[0].stat[MTM_TALKER_WAKE];
+	expect(stat_at(8, MTM_TALKER_WAKE)->samples == 0u && wake->samples == slack->samples, "no wake before the first output",
+	       (long long)stat_at(8, MTM_TALKER_WAKE)->samples);
+	expect(shot[0].talker.by_kind[MTM_LATE_SEND] + shot[0].talker.by_kind[MTM_SKIPPED] == 0u, "nor a fault",
+	       (long long)shot[0].talker.by_kind[MTM_SKIPPED]);
+	return case_ok;
 }
 
 static bool check_one_cut(void)
@@ -1012,6 +1036,21 @@ static bool check_long_skip(void)
 	return case_ok;
 }
 
+// The slot's PDUs were due 125 us before its time: one goes 35 us after it, one 75 us
+static void at_two_lates(unsigned tick)
+{
+	sim.stall_ns = tick == 16u ? 160000 : tick == 20u ? 200000 : 0;
+}
+
+static bool check_late_limit(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	expect(slots_over(25000) == 2u && slots_sent(true) == 1u, "two slots after their time, one of them over the limit",
+	       slots_over(25000));
+	expect(f->by_kind[MTM_LATE_SEND] == 1u && f->delivered == 1u, "one late send", (long long)f->by_kind[MTM_LATE_SEND]);
+	return case_ok;
+}
+
 static void at_short_stalls(unsigned tick)
 {
 	sim.stall_ns = tick >= 16u && tick < 24u ? 5 * MS : 0;
@@ -1063,13 +1102,16 @@ static bool check_loop(void)
 	for (unsigned k = 0; k < MTM_TALKER_WORK; ++k) {
 		expect(whole(16, k) && !whole(17, k) && !whole(25, k) && whole(27, k), "a window of one kind of wait only, source", k);
 	}
-	expect(stat_at(16, MTM_TALKER_WORK)->samples == 0u && whole(27, MTM_TALKER_WORK), "the loop's work, once it runs",
+	expect(stat_at(16, MTM_TALKER_WORK)->samples == 0u, "no work before the loop runs",
 	       (long long)stat_at(16, MTM_TALKER_WORK)->samples);
+	expect(stat_at(27, MTM_TALKER_WORK)->window[MTM_1S].samples > 7900u, "then one of each pass",
+	       stat_at(27, MTM_TALKER_WORK)->window[MTM_1S].samples);
 	return case_ok;
 }
 #endif
 
 static const struct tm_case tm_cases[] = {
+	{.name = "no output for the first 0.8 s", .starts_held = true, .at = at_first_output, .check = check_first_output},
 	{.name = "a destination moves", .at = at_move, .check = check_one_cut},
 	{.name = "one output's destination away", .at = at_one_away, .check = check_one_cut},
 	{.name = "a new media clock epoch", .at = at_epoch, .check = check_one_cut},
@@ -1084,6 +1126,7 @@ static const struct tm_case tm_cases[] = {
 	{.name = "a CRF PDU not taken, the slot's only one", .crf_only = true, .accept = refuse_one, .check = check_refused},
 	{.name = "a send error after a step of +12 ms, before the time is certain again", .s = {.step_ns = 12 * MS},
 	 .accept = refuse_one, .check = check_refused},
+	{.name = "a send 35 us after its slot's time, and one 75 us", .at = at_two_lates, .check = check_late_limit},
 	{.name = "the thread stopped for 60 ms", .at = at_stall, .check = check_long_skip},
 	{.name = "the CRF output alone, the thread stopped for 5 ms", .crf_only = true, .at = at_short_stalls,
 	 .check = check_crf_only},

@@ -30,7 +30,8 @@ enum mtm_source {
 	MTM_TALKER_SLACK,       // the slot's time less the reading after its send and accounting; slots that sent a PDU
 	MTM_TALKER_WAKE,        // the slot's first wake after the time it was due, before any slot is skipped
 	MTM_TALKER_FIFO,        // frames of the USB host in the FIFO while it plays, not ns
-	MTM_TALKER_WORK,        // the loop's own work in a pass; with the loops only (milan-mediad -Z)
+	MTM_TALKER_WORK,        // the loop's pass from its wake to its accounting, with the pacing after a late wake; with the
+	                        // loops only (milan-mediad -Z)
 	MTM_CLOCK_ERROR,        // how far a tracking step of the media clock moved it, one a step
 	MTM_SOURCES
 };
