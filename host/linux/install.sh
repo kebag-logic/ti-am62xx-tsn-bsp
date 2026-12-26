@@ -278,5 +278,8 @@ fi
 [ "$installed" = 1 ] ||
     echo "install.sh: neither NetworkManager nor systemd-networkd runs; the udev rule alone names the interface" >&2
 
-echo "Next: unplug the board's USB cable and plug it back in (or reboot the board)."
-echo "Then run host/linux/check.sh: it prints the interface and the board's address."
+# never "unplug and plug back in": on a PocketBeagle 2 that cuts the power of a running board
+echo "Next: restart the board. Stop playback, log in (host/linux/check.sh prints the address) and run reboot on it."
+echo "Do not unplug it for that: a PocketBeagle 2 gets its power from the USB cable. Run poweroff before you unplug it."
+echo "Then run host/linux/check.sh --ping: it prints the interface's new name and whether the board answers."
+echo "The steps: docs/linux-hosts.md, \"Restart, do not unplug\"."
