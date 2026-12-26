@@ -112,6 +112,15 @@ value sys/fs/cgroup/sessions/memory.current 1048576
 value sys/fs/cgroup/system/memory.current 2097152
 value sys/fs/cgroup/bulk/memory.current 0
 value sys/fs/cgroup/telemetry/memory.current 3145728
+# events GROUP HIGH OOM_KILL
+events() {
+	printf 'low 0\nhigh %s\nmax 9\noom 8\noom_kill %s\noom_group_kill 0\nsock_throttled 0\n' "$2" "$3" |
+		put "sys/fs/cgroup/$1/memory.events"
+}
+events sessions 11 1
+events system 0 0
+events bulk 22 2
+events telemetry 33 0
 
 value sys/block/mmcblk1/stat "       1        2        3        4        5        6      777        8        9       10       11"
 
@@ -131,6 +140,8 @@ net() {
 	value "$d/carrier_down_count" "$2"
 }
 net eth0 1000 2000 10 20 1 2 3 4 5 4
+value sys/class/net/eth0/carrier 1
+value sys/class/net/eth0/speed 100
 net usb0 3000 4000 30 40 5 6 7 8 2 1
 value sys/kernel/config/usb_gadget/g/functions/ncm.usb0/bulk_mbps 50
 

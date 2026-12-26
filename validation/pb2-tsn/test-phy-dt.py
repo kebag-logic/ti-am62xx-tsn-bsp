@@ -6,6 +6,7 @@ Usage: python3 validation/pb2-tsn/test-phy-dt.py WORKDIR
 Runs res/tdm8-pb2/check-ethcap-dtb.sh on the shipped Ethernet Cap blob, and on that blob
 with one thing changed at a time: mistakes that once passed a check, then every property
 of every node the table lists. Last, a change made on purpose, in the tree and in the table.
+Then check-ethcap-trees.sh on the shipped trees of every cap, and with one missing or bad.
 Uses fdtput; retains fixtures. No kernel build, no hardware.
 """
 from pathlib import Path
@@ -21,6 +22,11 @@ work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 check = root / 'res/tdm8-pb2/check-ethcap-dtb.sh'
 cap_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dtb'
+revd_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dtb'
+# every cap's tree, by the list the build uses
+caps = [root / f'res/tdm8-pb2/{tree}.dtb' for tree in subprocess.run(
+    ['sh', str(root / 'tools/board-conf.sh'), 'pb2', 'ETHCAP_TREES'],
+    check=True, text=True, capture_output=True).stdout.split()]
 cap_table = root / 'res/dt-tables/k3-am62-pocketbeagle2-ethcap.table'
 
 spec = importlib.util.spec_from_file_location('checker', check.with_suffix('.py'))
@@ -31,6 +37,7 @@ CPSW = '/bus@f0000/ethernet@8000000'
 MDIO = f'{CPSW}/mdio@f00'
 PHY = f'{MDIO}/ethernet-phy@0'
 SECOND_PHY = f'{MDIO}/ethernet-phy@5'
+REVD_PHY = f'{MDIO}/ethernet-phy@1'
 PORT1, PORT2 = f'{CPSW}/ethernet-ports/port@1', f'{CPSW}/ethernet-ports/port@2'
 MDIO_PINS = '/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins'
 GPIO0, GPIO1 = '/bus@f0000/gpio@600000', '/bus@f0000/gpio@601000'
@@ -238,3 +245,48 @@ for dtb in (short, cap_table, work / 'none.dtb'):
     code, said = gate(dtb, cap_table)
     assert code == 1 and 'cannot check' in said and 'Traceback' not in said, said
 print('PASS refused: a cut tree, a file that is no tree, no file')
+
+
+def caps_gate(name, change=None):
+    """check-ethcap-trees.sh on a folder with the shipped trees, after a change to rev D's."""
+    folder = work / name
+    folder.mkdir()
+    for blob in caps:
+        shutil.copyfile(blob, folder / blob.name)
+    if change:
+        change(folder / revd_blob.name)
+    result = subprocess.run(['sh', str(root / 'res/tdm8-pb2/check-ethcap-trees.sh'), str(folder)],
+                            text=True, capture_output=True)
+    return result.returncode, result.stderr.strip()
+
+
+code, said = caps_gate('caps')
+assert code == 0 and said.count('PASS') == len(caps), f'caps: exit {code}: {said}'
+print('PASS accepted: the shipped tree of every cap')
+
+for name, change, reason in [
+    ('caps-revd-missing', Path.unlink, 'cannot check'),
+    # two strings: the RTL8211F's binding has the ID alone
+    ('caps-revd-c22', lambda dtb: apply(dtb, put(REVD_PHY, 'compatible', 's', RTL8211F_ID, C22)),
+     f'compatible is "{RTL8211F_ID}", "{C22}", wanted "{RTL8211F_ID}"'),
+    ('caps-revd-eee', lambda dtb: apply(dtb, drop(REVD_PHY, 'eee-broken-1000t')), 'lacks eee-broken-1000t'),
+    # rev B's tree under rev D's name: the PHY is not where rev D has it
+    ('caps-revd-is-revb', lambda dtb: shutil.copyfile(cap_blob, dtb), f'{REVD_PHY} is missing'),
+]:
+    code, said = caps_gate(name, change)
+    assert code == 1 and reason in said, f'{name}: exit {code}, expected "{reason}": {said}'
+    print('PASS refused:', name)
+
+
+def lines(blob):
+    """The tree as text, without the two caps' own lines: model, PHY node, its label and handle."""
+    text = subprocess.run(['dtc', '-I', 'dtb', '-O', 'dts', str(blob)], text=True, check=True,
+                          capture_output=True).stdout
+    head, rest = text.split('ethernet-phy@', 1)
+    rest = rest.split('};', 1)[1]
+    return [line for line in (head + rest).splitlines()
+            if not any(own in line for own in ('model = "Beagle', 'ethcap_phy', 'phandle', 'phy-handle'))]
+
+
+assert lines(cap_blob) == lines(revd_blob), "rev D's tree differs from rev B's outside the PHY"
+print("PASS rev D's tree is rev B's but for the PHY")

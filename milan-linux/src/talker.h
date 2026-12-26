@@ -218,6 +218,8 @@ struct talker {
 	struct talker_cfg cfg;
 	pthread_t thread;
 	atomic_bool stop;
+	atomic_bool held;               // no stream sent (talker_hold)
+	atomic_bool xsk_failed;         // AF_XDP asked for (cfg.xsk_queue) and not opened: the packet socket sends
 	struct talker_live live;
 	struct talker_uncertainty uncertainty;  // the talker thread's own
 	struct media_clock clock;       // the talker thread's view of the board's media clock
@@ -236,5 +238,9 @@ void talker_report(const struct talker *tk, struct milan_media *m);
 int64_t talker_pace_ns(uint64_t link_bps);
 // A new pace from the next slot on: the link's rate changed.
 void talker_set_pace(struct talker *tk, int64_t pace_ns);
+// Held, the talker sends no stream: each running output stops, as one taken away does, within DP_SLOTS slots
+// (10 ms), and starts again once released. A talker with a loop (cfg.loop) starts held: socket mode releases it
+// once class A's fallback NAPI thread is found placed, and holds it while it is not (rtc_poll_fallback_placed).
+void talker_hold(struct talker *tk, bool held);
 
 #endif // MILAN_TALKER_H

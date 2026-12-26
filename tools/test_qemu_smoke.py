@@ -392,6 +392,11 @@ class Qemu(unittest.TestCase):
         self.assertEqual(argv[argv.index('-monitor') + 1], f'unix:{self.tmp / "qemu-1.mon"},server=on,wait=off')
         self.assertNotIn('-monitor', smoke.machine(self.args, self.tmp / 'card.qcow2', None, 0))
 
+    def test_the_main_loop_wakes_and_the_guest_sees_no_network_for_it(self):
+        argv = smoke.machine(self.args, self.tmp / 'card.qcow2', self.tmp / 's.sock', 1)
+        self.assertIn(('-netdev', 'user,id=wake,restrict=on'), list(zip(argv, argv[1:])))
+        self.assertFalse([a for a in argv if 'netdev=wake' in a])
+
     def boot_with(self, qemu):
         self.args.qemu = str(qemu)
         lines = []

@@ -13,7 +13,8 @@ Each file must have:
     selector naming one; up only in the Overview's reporting and firmware queries;
   - every query read into its operands: each label a selector matches, an aggregation groups by, a binary
     operation matches on or a label function reads is one its operand carries, and each label a legend
-    names one the result keeps; the same for every variable and annotation query;
+    names one the result keeps; each value a selector asks for or excludes is one the page has; the same for
+    every variable and annotation query;
   - nothing that turns a missing family into zero; no rate window shorter than four scrapes; a stat, gauge or bar
     gauge read by instant queries only; a stacked panel repeated per board; a table cell with no reading shown
     as unknown, in no colour;
@@ -88,19 +89,22 @@ LINK_UID = re.compile(r"/d/([A-Za-z0-9_-]+)")
 
 
 SAMPLE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+\S+")
-LABEL_PAIR = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="(?:\\.|[^"\\])*"')
+LABEL_PAIR = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
 # the labels Prometheus adds to every series it scrapes from a board (the kit's file discovery)
 TARGET_LABELS = {"board", "instance", "job"}
 
 
 def page_families(page):
-    """{family: its label names} of a page of the exporter: a family is declared by its # TYPE line, so a name in
-    a help text or a comment is none; its labels are those its sample lines carry, and the target's."""
-    families = {name: set(TARGET_LABELS) for name in re.findall(r"^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) ", page, re.M)}
+    """{family: {label: its values}} of pages of the exporter, one after the other: a family is declared by its
+    # TYPE line, so a name in a help text or a comment is none; its labels are those its sample lines carry, and
+    the target's, whose values (None) the page cannot tell."""
+    families = {name: dict.fromkeys(TARGET_LABELS)
+                for name in re.findall(r"^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) ", page, re.M)}
     for line in page.splitlines():
         sample = SAMPLE.match(line)
         if sample and sample.group(1) in families:
-            families[sample.group(1)] |= set(LABEL_PAIR.findall(sample.group(2) or ""))
+            for label, value in LABEL_PAIR.findall(sample.group(2) or ""):
+                families[sample.group(1)].setdefault(label, set()).add(value)
     return families
 
 
@@ -511,10 +515,23 @@ def check_family(where, name, matchers, families, reporting=False):
         where_up = " (up only in the Overview's reporting and firmware queries)" if name in PROMETHEUS else ""
         findings.append(f"{where}: {name} is not a family the exporter publishes{where_up}")
         return findings
-    known = families.get(name, PROMETHEUS_LABELS) | {"__name__"}
+    known = set(families.get(name, PROMETHEUS_LABELS)) | {"__name__"}
     for label in sorted({label for label, _, _ in matchers} - known):
         findings.append(f"{where}: {name} has no label {label}")
+    for label, op, value in matchers:
+        values = families.get(name, {}).get(label)
+        for wanted in missing_values(op, value, values) if values is not None and "$" not in value else []:
+            findings.append(f"{where}: {name} never has {label} {wanted!r} on the page")
     return findings
+
+
+def missing_values(op, value, values):
+    """What a matcher asks for, or excludes, that none of values is: a misspelled one selects nothing, or excludes
+    nothing. Each alternative of a pattern counts by itself, unless it has groups."""
+    if op in ("=", "!="):
+        return [value] if value and value not in values else []
+    alternatives = [value] if "(" in value else value.split("|")
+    return [wanted for wanted in alternatives if not any(re.fullmatch(wanted, have) for have in values)]
 
 
 def variable_query(variable):

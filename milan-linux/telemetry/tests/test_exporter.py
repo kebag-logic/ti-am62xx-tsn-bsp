@@ -40,11 +40,33 @@ BLOCKS = BUILD / "fixture-blocks"
 PREFIX = f"/tmtest{os.getpid()}-"
 LAST_LINE = "milan_exporter_snapshot_age_seconds"
 TM_REQUEST_MAX = 1024                               # tm_request.h: a request's whole room
+# Under this, seconds from its own connect, a silent client's end is no deadline's: that comes 2 s after its taking.
+BEFORE_ANY_DEADLINE = 1.8
 # The wait before the next build, in a build's CPU time: 1 here, not the board's 50, unless a test names its own
 # (-F). A slow host's builds cost more: at 50 times that, a page over a second old was refused with 429 between two
 # steps of tests that are not about the limiter.
 BUILD_WAIT_FACTOR = ["-F", "1"]
 SANITIZER = re.compile(r"AddressSanitizer|LeakSanitizer|runtime error:")
+# The counters the board's switch driver has for each port (am65-cpsw-ethtool.c): p0_ before a name is the host port's.
+BOTH_PORTS = """
+    rx_good_frames rx_broadcast_frames rx_multicast_frames rx_crc_errors rx_oversized_frames rx_undersized_frames
+    ale_drop ale_overrun_drop rx_octets tx_good_frames tx_broadcast_frames tx_multicast_frames tx_octets tx_64B_frames
+    tx_65_to_127B_frames tx_128_to_255B_frames tx_256_to_511B_frames tx_512_to_1023B_frames tx_1024B_frames net_octets
+    rx_bottom_fifo_drop rx_port_mask_drop rx_top_fifo_drop ale_rate_limit_drop ale_vid_ingress_drop ale_da_eq_sa_drop
+    ale_block_drop ale_secure_drop ale_auth_drop ale_unknown_ucast ale_unknown_ucast_bytes ale_unknown_mcast
+    ale_unknown_mcast_bytes ale_unknown_bcast ale_unknown_bcast_bytes ale_pol_match ale_pol_match_red
+    ale_pol_match_yellow ale_mcast_sa_drop ale_dual_vlan_drop ale_len_err_drop ale_ip_next_hdr_drop
+    ale_ipv4_frag_drop tx_mem_protect_err""".split() + [f"tx_pri{q}{what}" for what in ("", "_bcnt", "_drop", "_drop_bcnt")
+                                     for q in range(8)]
+WIRE_PORT_ONLY = """
+    rx_pause_frames rx_align_code_errors rx_jabber_frames rx_fragments tx_pause_frames tx_deferred_frames
+    tx_collision_frames tx_single_coll_frames tx_mult_coll_frames tx_excessive_collisions tx_late_collisions rx_ipg_error
+    tx_carrier_sense_errors iet_rx_assembly_err iet_rx_assembly_ok iet_rx_smd_err iet_rx_frag iet_tx_hold
+    iet_tx_frag""".split()
+# What the page takes for a loss.
+LOSSES = {"rx_crc_errors", "rx_align_code_errors", "rx_oversized_frames", "rx_undersized_frames", "rx_jabber_frames",
+          "rx_fragments", "rx_bottom_fifo_drop", "rx_top_fifo_drop", "ale_overrun_drop", "tx_mem_protect_err",
+          "tx_carrier_sense_errors", "iet_rx_smd_err", "iet_rx_assembly_err"}
 
 
 def crc16(data):
@@ -184,7 +206,8 @@ def read_to_end(s):
 
 
 def silent_end(s):
-    """How a connection that never asks ends: "closed" with nothing said, or a "503" for a full table."""
+    """How a connection that never asks ends: "closed" with nothing said, at its deadline or at once when not even
+    a spare slot was free, or a "503" for a full table."""
     data = read_to_end(s)
     if data == b"":
         return "closed"
@@ -366,6 +389,16 @@ def get(port, path="/metrics", extra=""):
     return request(port, f"GET {path} HTTP/1.1\r\nHost: board\r\n{extra}\r\n")
 
 
+def samples(page, name):
+    """{labels: value} of a family's samples."""
+    return {labels: value for (family, labels), value in promtext.parse(page).items() if family == name}
+
+
+def scripted(counters):
+    """The driver's counters, {name: value}, as TM_SHORT_ETHTOOL takes them."""
+    return ",".join(f"{name}={value}" for name, value in counters.items())
+
+
 def sample(page, name, **labels):
     return promtext.parse(page)[(name, tuple(sorted(labels.items())))]
 
@@ -449,18 +482,26 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn('stage="S99bootgood"', p)      # begun, not ended
         self.assertEqual(sample(p, "board_usb_net_cap_bits_per_second"), 50e6)
         self.assertEqual(sample(p, "board_net_carrier_changes_total", dev="eth0", direction="down"), 4)
+        self.assertEqual(sample(p, "board_net_speed_bits_per_second", dev="eth0"), 100e6)
+        events = {(group, event): value for ((_, event), (_, group)), value
+                  in samples(p, "board_cgroup_memory_events_total").items()}
+        self.assertEqual(events, {("sessions", "high"): 11, ("sessions", "oom_kill"): 1, ("system", "high"): 0,
+                                  ("system", "oom_kill"): 0, ("bulk", "high"): 22, ("bulk", "oom_kill"): 2,
+                                  ("telemetry", "high"): 33, ("telemetry", "oom_kill"): 0})
         # the model, never "board": that label is the USB host's alias for the board
         self.assertEqual(sample(p, "milan_exporter_build_info", version="test", model="pocketbeagle2"), 1)
         self.assertIn('model="pocketbeagle2"', re.search(r"^board_build_info\{.*$", p, re.M).group(0))
         self.assertNotIn('board="', p)
 
     def variant_page(self, **files):
-        """One page from a copy of the fixture tree with these files replaced (name: text, '/' as '__')."""
+        """One page from a copy of the fixture tree with these files replaced (name: text, '/' as '__'), or
+        removed (None)."""
         root = self.tmp / "variant"
         shutil.rmtree(root, ignore_errors=True)
         shutil.copytree(self.root, root, symlinks=True)
         for name, text in files.items():
-            (root / name.replace("__", "/")).write_text(text)
+            path = root / name.replace("__", "/")
+            path.unlink() if text is None else path.write_text(text)
         run = subprocess.run([str(DAEMON), "-P", "-r", str(root), "-s", PREFIX],
                              capture_output=True, text=True, check=True)
         self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
@@ -474,6 +515,17 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "board_cpu_seconds_total", cpu="2", mode="user"), 10.02)
         cpus = set(re.findall(r'^board_cpu_seconds_total\{cpu="(\d+)"', p, re.M))
         self.assertEqual(cpus, {"0", "1", "2", "3"})
+
+    def speed_page(self, carrier, speed):
+        return self.variant_page(sys__class__net__eth0__carrier=carrier, sys__class__net__eth0__speed=speed)
+
+    def test_a_speed_only_with_a_carrier(self):
+        """With no link the PHY driver still gives a speed: 10 Mb/s, or that of the link before."""
+        for carrier, speed in (("0\n", "10\n"), ("0\n", "1000\n"), (None, "1000\n"), ("1\n", "-1\n"),
+                               ("1\n", "0\n")):
+            with self.subTest(carrier=carrier, speed=speed):
+                self.assertNotIn("board_net_speed", self.speed_page(carrier, speed))
+        self.assertEqual(sample(self.speed_page("1\n", "1000\n"), "board_net_speed_bits_per_second", dev="eth0"), 1e9)
 
     def test_file_over_its_buffer_is_counted(self):
         rows = "".join(f"{n:4}: {'0 ' * 4} GICv3 {n} Level  dev{n}\n" for n in range(1000))    # about 40 kB
@@ -503,9 +555,193 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_stream_output_counter_total", index="4", counter="FRAMES_TX"), 2004)
         self.assertEqual(sample(p, "milan_stream_input_binds_total", index="2"), 4)
         self.assertEqual(sample(p, "milan_stream_output_pto_seconds", index="4"), 0.0025)
+        # what SRP holds of the link for each output: AAF, a Talker Failed, CRF; the idle slope is their sum
+        reserved = [sample(p, "milan_stream_output_reserved_bits_per_second", index=str(k)) for k in range(5)]
+        self.assertEqual(reserved, [16576000, 16576000, 16576000, 0, 5632000])
+        self.assertEqual(sum(reserved), sample(p, "milan_class_a_idle_slope_bits_per_second"))
         self.assertEqual(sample(p, "milan_usb_rate_ratio", path="playout", index="0"), 1.00002)
         self.assertEqual(sample(p, "milan_gptp_offset_seconds"), -12e-9)
         self.assertEqual(sample(p, "milan_gptp_phc_steps_total"), 2)
+
+    def test_memory_events_cut_short(self):
+        """A group whose file ends early, or holds no whole number, shows the events it has and no zero for the
+        others: a number cut before its end of line may lack digits."""
+        for rest in ("ma", "oom_kill", "oom_kill ", "oom_kill 1", "oom_kill x\n", "oom_kill -1\n", "oom_kill 1x\n",
+                     "oom_kill 99999999999999999999999\n"):
+            with self.subTest(rest=rest):
+                p = self.variant_page(**{"sys__fs__cgroup__telemetry__memory.events": "low 0\nhigh 5\n" + rest})
+                self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="telemetry", event="high"), 5)
+                self.assertNotIn('board_cgroup_memory_events_total{group="telemetry",event="oom_kill"}', p)
+                self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="bulk", event="oom_kill"), 2)
+
+    def test_media_readings(self):
+        p = self.page()
+        self.assertEqual(sample(p, "milan_listener_late_pdus_total", index="3"), 903)
+        self.assertEqual(sample(p, "milan_listener_late_pdus_total", index="4"), 904)       # the CRF input
+        self.assertEqual(sample(p, "milan_talker_late_seconds", index="1", stat="worst_wake"), 30001e-9)
+        self.assertEqual(sample(p, "milan_playout_post_seconds"), 0.001)
+        self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 120e-9)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
+        self.assertEqual(sample(p, "milan_media_mode_info", mode="threads", why="bind"), 1)
+        self.assertEqual(sample(p, "milan_media_pto_short"), 1)
+        self.assertEqual(sample(p, "milan_talker_send_errors_total", index="3"), 403)
+        self.assertEqual(sample(p, "milan_talker_send_errors_total", index="4"), 13)        # the CRF output
+
+    def test_the_loops_mode(self):
+        blocks("loops")
+        p = self.page()
+        self.assertEqual(samples(p, "milan_media_mode_info"), {(("mode", "loops"), ("why", "none")): 1})
+        self.assertEqual(sample(p, "milan_media_pto_short"), 0)
+
+    def test_figures_without_samples_left_out(self):
+        """An interval with no sample holds INT32_MAX, or zeros where no stream ever ran: neither is a reading."""
+        blocks("no-samples")
+        p = self.page()
+        self.assertNotRegex(p, r"2\.14748|2147483")
+        self.assertEqual(sample(p, "milan_talker_fifo_frames", index="0", stat="target"), 96)
+        for gone in ('milan_talker_fifo_frames{index="0",stat="min"', 'milan_talker_fifo_frames{index="0",stat="avg"',
+                     'milan_listener_align_seconds{index="0"', 'milan_listener_align_seconds{index="1"',
+                     'milan_listener_margin_min_seconds{index="0"', 'milan_listener_margin_min_seconds{index="1"',
+                     "milan_playout_error_seconds", "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds",
+                     "milan_media_mode_info", "milan_media_pto_short"):
+            self.assertNotIn(gone, p)
+        self.assertEqual(sample(p, "milan_listener_align_seconds", index="2", stat="avg"), 2e-9)
+        self.assertEqual(sample(p, "milan_talker_fifo_frames", index="1", stat="avg"), 100.501)
+        # one that ran dry as the interval ended: its extrema, and no average of 0
+        self.assertEqual(sample(p, "milan_talker_fifo_frames", index="2", stat="min"), 92)
+        self.assertNotIn('milan_talker_fifo_frames{index="2",stat="avg"}', p)
+
+    def stats_shown(self, page, family):
+        return {dict(labels)["stat"] for labels in samples(page, family)}
+
+    def test_nothing_ran_yet(self):
+        """Before the first stream the block holds zeros: settings and counters are real, no measurement is."""
+        blocks("idle")
+        p = self.page()
+        self.assertEqual(self.stats_shown(p, "milan_talker_fifo_frames"), {"target"})
+        for gone in ("milan_talker_late_seconds", "milan_listener_align_seconds", "milan_listener_margin_min_seconds",
+                     "milan_playout_error_seconds", "milan_playout_post_seconds", "milan_playout_queue_frames",
+                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds"):
+            self.assertNotIn(gone, p)
+        # the receive paths are open and count: their 0 is a count
+        self.assertEqual(list(samples(p, "milan_listener_late_pdus_total").values()), [0] * 5)
+
+    def test_streams_that_stopped_leave_no_figure(self):
+        """The block keeps the last interval's values. The worst slot since the start is still that."""
+        blocks("stopped")
+        p = self.page()
+        self.assertEqual(self.stats_shown(p, "milan_talker_fifo_frames"), {"target"})
+        self.assertEqual(self.stats_shown(p, "milan_talker_late_seconds"), {"worst", "worst_wake"})
+        for gone in ("milan_playout_error_seconds", "milan_playout_queue_frames", "milan_crf_step_error_max_seconds",
+                     "milan_crf_margin_min_seconds", "milan_listener_align_seconds"):
+            self.assertNotIn(gone, p)
+        self.assertEqual(sample(p, "milan_playout_post_seconds"), 0.001)                    # a setting
+        self.assertEqual(sample(p, "milan_talker_send_errors_total", index="4"), 13)        # a count, of before
+
+    def test_a_path_that_never_opened_counts_nothing(self):
+        blocks("no-receive")
+        p = self.page()
+        self.assertNotIn("milan_listener_late_pdus_total", p)
+        self.assertNotIn('milan_talker_send_errors_total{index="4"}', p)                    # no CRF output
+
+    def test_a_fifo_run_dry_is_shown(self):
+        """A run whose levels are all 0 is what the page is for: its zeros are readings. An output that streams or
+        a slot sent late tells it from a talker that never ran."""
+        for mode, late, wake in (("fifo-drained", 75e-6, 200e-6), ("fifo-resumed", 875e-6, 1e-3),
+                                 ("fifo-empty-aaf", 0, None), ("fifo-empty-crf", 0, None)):
+            with self.subTest(mode=mode):
+                blocks(mode)
+                p = self.page()
+                for index in "0123":
+                    levels = {stat: sample(p, "milan_talker_fifo_frames", index=index, stat=stat)
+                              for stat in ("target", "min", "max", "avg")}
+                    self.assertEqual(levels, {"target": 96, "min": 0, "max": 0, "avg": 0})
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), late)
+                    self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), late)
+                wakes = [value for labels, value in samples(p, "milan_talker_late_seconds").items()
+                         if dict(labels)["stat"] == "worst_wake"]
+                self.assertEqual(wakes, [] if wake is None else [wake] * 4)
+
+    def test_a_real_zero_is_shown(self):
+        """A path that works can read 0: slots on time, exact steps, no error on average. Never a gap then."""
+        blocks("true-zeros")
+        p = self.page()
+        for index in "0123":
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="min"), 0)
+            self.assertEqual(sample(p, "milan_talker_fifo_frames", index=index, stat="max"), 110 + int(index))
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="interval_max"), 0)
+            self.assertEqual(sample(p, "milan_talker_late_seconds", index=index, stat="worst"), 0)
+            self.assertEqual(sample(p, "milan_listener_align_seconds", index=index, stat="avg"), 0)
+            self.assertEqual(sample(p, "milan_listener_margin_min_seconds", index=index), 0)
+        self.assertEqual(sample(p, "milan_playout_error_seconds", stat="avg"), 0)
+        self.assertEqual(sample(p, "milan_playout_queue_frames"), 0)
+        self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
+
+    def test_uncertain_crf_stamps_give_no_step_error(self):
+        """Uncertain PDUs give a margin and no step: a 0 is left out, a step error measured beside them is shown.
+        test_units.c follows the reports one after the other."""
+        blocks("crf-uncertain")
+        p = self.page()
+        self.assertNotIn("milan_crf_step_error_max_seconds", p)
+        self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0.0015)
+        blocks("fresh")
+        self.assertEqual(sample(self.page(), "milan_crf_step_error_max_seconds"), 120e-9)
+
+    # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
+
+    def switch_page(self, counters):
+        """One page with the driver's counters scripted (TM_SHORT_ETHTOOL)."""
+        run = subprocess.run([str(SHORT), "-P", "-r", str(self.root), "-s", PREFIX], capture_output=True, text=True,
+                             check=True, env={**os.environ, "TM_SHORT_ETHTOOL": counters})
+        self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
+        self.assertEqual(promtext.check(run.stdout), [])
+        return run.stdout
+
+    def test_every_switch_counter_on_its_series(self):
+        """Every counter of the board's driver, each with a value of its own, and only those the page takes."""
+        names = ["p0_" + name for name in BOTH_PORTS] + BOTH_PORTS + WIRE_PORT_ONLY
+        driver = {name: 1000 + k for k, name in enumerate(names)}
+        expected = {"frames": {}, "priority_frames": {}, "priority_drops": {}, "losses": {}}
+        for name, value in driver.items():
+            port, counter = ("host", name[3:]) if name.startswith("p0_") else ("wire", name)
+            if counter in ("rx_good_frames", "tx_good_frames"):
+                expected["frames"][(("direction", counter[:2]), ("port", port))] = value
+            elif match := re.fullmatch(r"tx_pri(\d)(_drop)?", counter):
+                family = "priority_drops" if match.group(2) else "priority_frames"
+                expected[family][(("port", port), ("priority", match.group(1)))] = value
+            elif counter in LOSSES:
+                expected["losses"][(("port", port), ("reason", counter))] = value
+        self.assertEqual([len(series) for series in expected.values()], [4, 16, 16, 20])
+        p = self.switch_page(scripted(driver))
+        for family, series in expected.items():
+            self.assertEqual(samples(p, f"board_eth_port_{family}_total"), series, family)
+            self.assertIn(f"# TYPE board_eth_port_{family}_total counter\n", p)
+
+    def test_switch_counters_absent_or_too_many(self):
+        """A driver without the names, one with more counters than the buffers hold, and one that refuses: no
+        family, no zero."""
+        for counters in ("other=1", "many", "fail", ""):
+            self.assertNotIn("board_eth_port", self.switch_page(counters), counters)
+
+    def test_switch_counters_read_afresh_for_each_page(self):
+        """One process, a page a second: a driver that then has another list, then refuses, then changes in the
+        middle of a reading, then is back. Never a value under another's name or from the reading before, and no
+        descriptor left open."""
+        first = {"rx_good_frames": 1, "tx_good_frames": 2}
+        second = {"rx_crc_errors": 3, "rx_good_frames": 4, "tx_good_frames": 5}
+        d = self.start(binary=SHORT, env={"TM_SHORT_ETHTOOL": ";".join(
+            (scripted(first), scripted(second), "fail", "no-names," + scripted(first), "no-values," + scripted(first),
+             scripted(first)))})
+        shown, opened = [], []
+        for _ in range(6):
+            _, _, p = get(d.port)
+            frames, losses = samples(p, "board_eth_port_frames_total"), samples(p, "board_eth_port_losses_total")
+            shown.append((sorted(frames.values()), sorted(losses.values())))
+            time.sleep(1.1)                             # past the limiter's second: a new build
+            opened.append(len(os.listdir(f"/proc/{d.proc.pid}/fd")))
+        self.assertEqual(shown, [([1, 2], []), ([4, 5], [3]), ([], []), ([], []), ([], []), ([1, 2], [])])
+        self.assertEqual(len(set(opened)), 1, opened)
 
     # ---- privacy (design 7.3) ---------------------------------------------------------
 
@@ -589,6 +825,32 @@ class ExporterTest(unittest.TestCase):
             s.close()
         time.sleep(0.2)
         self.assertEqual(get(d.port)[0], 200)
+
+    def test_a_flood_past_the_spare_slots(self):
+        """Refusals have a pace of their own and wait for it in the spare slots. An arrival that finds those busy
+        too is closed at once with nothing said, and counted with the 503s; a deadline's close is a timeout."""
+        d = self.start()
+        before = get(d.port)[2]
+        ends = []
+
+        def watch(s, opened):
+            with s:
+                ends.append((silent_end(s), time.monotonic() - opened))
+
+        watchers = []
+        for _ in range(48):                             # 8 slots, 4 spare ones, 14 refusals at once
+            s = socket.create_connection(("127.0.0.1", d.port), timeout=10)
+            watchers.append(threading.Thread(target=watch, args=(s, time.monotonic()), daemon=True))
+            watchers[-1].start()
+        for w in watchers:
+            w.join(timeout=15)
+        after = get(d.port)[2]
+        full, timeouts = (sample(after, "milan_exporter_rejected_total", reason=why) -
+                          sample(before, "milan_exporter_rejected_total", reason=why) for why in ("full", "timeout"))
+        self.assertEqual(len(ends), 48)
+        self.assertLessEqual({end for end, _ in ends}, {"503", "closed"})
+        refused = sum(end == "503" or seconds < BEFORE_ANY_DEADLINE for end, seconds in ends)
+        self.assertEqual((full, timeouts), (refused, 48 - refused), sorted(ends))
 
     def test_silent_client_closed_after_2_s(self):
         d = self.start()
@@ -1320,7 +1582,8 @@ class ExporterTest(unittest.TestCase):
         stays in its budget, every page it answers goes out whole, and each silent client ends, closed at its
         deadline or refused. Its 2 s start when it is taken: before that it may wait in the backlog while the loop
         is paused. Each silent client is watched from its own connect, apart from the others, so one closed early
-        shows however long another waits. A close is a deadline's only if the timeout counter counts it."""
+        shows however long another waits. A close is a deadline's only if the timeout counter counts it, and one
+        before any deadline is a full table's, spare slots and all, only if the full counter does."""
         d = self.start("-F", "50")                      # the board's limiter: its builds are in the budget too
         stop = threading.Event()
         statuses = collections.Counter()
@@ -1344,6 +1607,7 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         paused0 = sample(page, "milan_exporter_cpu_paused_seconds_total")
         timeouts0 = sample(page, "milan_exporter_rejected_total", reason="timeout")
+        full0 = sample(page, "milan_exporter_rejected_total", reason="full")
         cpu0, t0 = d.cpu_seconds(), time.monotonic()
         ends = []                                       # (how it ended, seconds from its own connect)
         try:
@@ -1366,6 +1630,7 @@ class ExporterTest(unittest.TestCase):
         _, _, page = get(d.port)
         paused = sample(page, "milan_exporter_cpu_paused_seconds_total") - paused0
         timeouts = sample(page, "milan_exporter_rejected_total", reason="timeout") - timeouts0
+        full = sample(page, "milan_exporter_rejected_total", reason="full") - full0
         self.assertGreater(statuses["whole"], 0, statuses)
         # a 200 not whole is the daemon's cut: the client's own timeout is counted apart
         self.assertEqual(statuses["cut 200"] + statuses["garbled"], 0, f"pages cut short: {statuses}")
@@ -1376,9 +1641,10 @@ class ExporterTest(unittest.TestCase):
             self.assertIn(end, ("closed", "503"))
             # its 2 s, the time the loop was paused (the backlog's wait), and a second of slack
             self.assertLess(after, 2.0 + paused + 1.0, f"{end} after {after:.2f} s, {paused:.2f} s paused")
-            if end == "closed":                         # a deadline's close comes after the 2 s, not at once
-                self.assertGreater(after, 1.8, f"closed with nothing said after {after:.2f} s")
-        closed = sum(end == "closed" for end, _ in ends)
+        refused = sum(end == "503" or after < BEFORE_ANY_DEADLINE for end, after in ends)
+        self.assertGreaterEqual(full, refused + statuses[503],
+                                f"{refused} silent clients and {statuses[503]} scrapes refused, {full} counted: {ends}")
+        closed = len(ends) - refused
         self.assertGreaterEqual(timeouts, closed, f"{closed} silent clients closed, {timeouts} counted timeouts")
 
     def test_out_of_files_pauses_the_listener(self):

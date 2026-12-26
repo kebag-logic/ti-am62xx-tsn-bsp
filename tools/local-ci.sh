@@ -96,6 +96,7 @@ part_kernel() {
     python3 validation/pb2-tsn/test-sk-phy-int-output.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/sk-phy-int-output"
     python3 validation/pb2-tsn/test-dp83867-mdio-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-mdio-check"
     python3 validation/pb2-tsn/test-dp83867-id-check.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/dp83867-id-check"
+    python3 validation/pb2-tsn/test-rtl8211f.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/rtl8211f"
     python3 validation/pb2-tsn/test-mdio-manual-timing.py "$PATCHED_KERNEL" "$CI_OUTPUT_DIR/mdio-manual-timing"
     sh validation/pb2-tsn/test-bridge-identify.sh
     python3 validation/pb2-tsn/test-management.py
@@ -129,6 +130,9 @@ part_media() {
         check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
         check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx \
         check-playout-stretch
+    # socket mode's check of the talker's fallback NAPI thread on a fake netdev family, and the talker's hold; no
+    # milan-fpga tree and no network namespace needed either
+    make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-loops check-loops-fallback check-talker-hold
     python3 validation/pb2-tsn/test-eight-channel-routes.py
     python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
     python3 validation/host-linux/test_host_kit.py

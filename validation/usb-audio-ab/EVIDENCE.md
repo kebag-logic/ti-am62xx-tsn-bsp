@@ -8,7 +8,7 @@ A run plays and captures USB audio while the network load changes in steps, the 
 
 One rule keeps the grader simple: the playback does not change during a run. It is open from before the first record to after the last, or there is none.
 
-`grade.py` reads the files of the run directory and PLAN, the plan the run was ordered with. PLAN comes from outside the run directory. The grader opens nothing else.
+`grade.py` reads the files of the run directory and PLAN, the plan the run was ordered with. PLAN comes from outside the run directory. Of `events.jsonl` it reads only the dropouts [before the lead](#what-makes-it-clean). The grader opens nothing else.
 
 Every record has exactly the keys below, and every key is required. Every integer is ≥ 0 unless said.
 
@@ -47,7 +47,7 @@ The capture is about 8 MB a second, and about 13 MB a second with playback.
 - The run is then INCOMPLETE, and says so: the evidence cannot be read again.
 - The runner sizes the cap for the run: 14 MB for each second of it, and 64 MB more.
 
-`events.jsonl` is a diagnostic for people. No verdict reads it.
+`events.jsonl` is a diagnostic for people. The verdict reads one thing in it, and it can only make the verdict worse: a dropout [before the lead](#what-makes-it-clean).
 
 ## `sec.jsonl`
 
@@ -159,7 +159,7 @@ Each slip is a frame that did not continue the ramp. Its gap runs from the last 
 
 ## `board.jsonl`
 
-`seq` (0, then + 1), `uptime` (a number: the bridge's seconds since boot), `boot_id` (a UUID) and 8 counters: `playout_underruns`, `playout_placements`, `playout_jumps`, `usb_in_missed`, `usb_out_missed`, `listener1_seq_mismatch`, `listener1_stream_interrupted`, `listener1_media_unlocked`.
+`seq` (0, then + 1), `uptime` (a number: the bridge's seconds since boot), `boot_id` (a UUID) and 10 counters: `playout_underruns`, `playout_placements`, `playout_jumps`, `usb_in_missed`, `usb_out_missed`, `listener1_seq_mismatch`, `listener1_stream_interrupted`, `listener1_media_unlocked`, `listener1_late_timestamp`, `listener1_underruns`.
 
 The sampler reads once in each second of uptime: sample `seq` n lies in second ⌊`uptime` of sample 0⌋ + n.
 
@@ -171,15 +171,15 @@ Every record has `seq` (0, then + 1) and `rec`.
   - `play` is `"held"` (playback open throughout the run) or `"none"`.
   - `load` is `"none"`, `"full"` or `"quiet"`.
   - `bursts` and `dose_us` are the burst count and length.
-- **`intent`:** `from`, `to`, `at` and `time` (a number), and `undo` (a string the runner restores from). The runner makes each transition in the whole second `at`: `at` ≤ `time` < `at` + 1.
-- **`result`:** `to`, `guard` and `readback`, each `"yes"`, `"no"` or `"unknown"`. It follows its intent.
+- **`intent`:** `from`, `to`, `at` and `time` (a number). The runner makes each transition in the whole second `at`: `at` ≤ `time` < `at` + 1.
+- **`result`:** `to` and `readback`: `"yes"`, `"no"` or `"unknown"`. It follows its intent.
 - **`anchor`:** `host_before`, `uptime`, `host_after` (numbers) and `boot_id`: the bridge's uptime, read between two host times.
 - **`probe`:** `phase`, `time` and `load`, the load the runner found: one of the plan's values, or `"unknown"`.
 - **`dose`:** `phase`, `bursts` and `dose_us`, from the burst's own end line.
 
-The transitions go to `RESERVED`, `SNAPSHOT`, `STAGED`, `STACK`, `SIM`, `FORMAT`, `BOUND`, `CAPTURE`, each phase of the plan in order, `END` and `RESTORED`. Each `from` is the previous `to`; the first is `"START"`.
+The transitions go to `READY`, `CAPTURE`, each phase of the plan in order, `END` and `SAVED`. Each `from` is the previous `to`; the first is `"START"`.
 
-A run is graded once both boards are restored. A journal that ends before is one the runner did not finish, or one cut short.
+`SAVED` says that nothing stopped the run and that both boards' evidence is saved whole. A journal that ends before is one of a stopped run, or one cut short.
 
 ## What validates
 
@@ -188,8 +188,8 @@ A run is graded once both boards are restored. A journal that ends before is one
 - **V3 Integrity.** The footer's counts are the records' sums. `usbiso-ramp` reads `evidence.pcap` and `evidence.drops` again, with the header's `dev`, `ramp_bits` and packets per URB, `t0` and `end`. It must exit 0, be the same reader (its `reader`), and write `sec.jsonl` and `slips.jsonl` byte for byte.
 - **V4 Slips.** In time order, each in a record, `step` not 0, only known flags, `gap_from` ≤ `t`. When its gap starts in the records, `gap_in_records` holds.
 - **V5 Samples.** `seq` and the uptime seconds as above, one `boot_id`, no counter decreasing.
-- **V6 Journal.** The transitions are in order up to `RESTORED`, each in its second, each read back `yes` twice. No time in the journal is before one in the lines above it.
-  - The second of a setup or restore transition is not fixed by anything else. If its `at` and `time` both move by a second and the order holds, the run is as valid.
+- **V6 Journal.** The transitions are in order up to `SAVED`, each in its second, each read back `yes`. No time in the journal is before one in the lines above it.
+  - The second of `READY`, `CAPTURE` and `SAVED` is not fixed by anything else. If its `at` and `time` both move by a second and the order holds, the run is as valid.
 - **V7 Anchors.** Both read the samples' boot, at most 0.4 s between their host times. Their offsets (host time minus uptime) differ by at most 0.4 s.
   - The first comes after CAPTURE and before the first phase.
   - The last comes right after END.
@@ -221,6 +221,8 @@ Otherwise the run is DEFECT when anything shows a failure, and INCOMPLETE when n
 - the records' and the footer's failures and stopped URBs, and a partial line's;
 - every line of `slips.jsonl`;
 - each counter's rises across the samples that hold it.
+
+A dropout before the lead counts as well. No record holds it, so it is read from `events.jsonl`: each silent run, slip, off-ramp frame, and empty, odd or failed packet or URB between the first ramp frame and the lead. Without that file, or with it cut short, the run is INCOMPLETE.
 
 `other_ep_stall` is not a failure of the bridge. Alone it makes the run INCOMPLETE, to be repeated, however often it happens. With any failure the run is DEFECT. The report gives the stalls and the packets missed after them, for each phase and for the run.
 
