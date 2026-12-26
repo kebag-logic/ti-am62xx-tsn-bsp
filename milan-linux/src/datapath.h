@@ -91,7 +91,10 @@ struct milan_dp_source {
 	uint8_t pad;
 	uint16_t reserved_octets; // SRP: what its Talker Advertise holds of the link in each class A
 				// interval, Ethernet overhead included; 0 with none, so with a Talker
-				// Failed too. The sources' add up to idle_slope_bps
+				// Failed too. The sources' add up to idle_slope_bps, and stay with it a
+				// moment longer than `declared` when the link goes. The writer and its
+				// readers come from one image: beside a daemon copied in by hand, one
+				// that never writes this word, a 0 means nothing
 	// The presentation time offset a controller set with SET_STREAM_INFO
 	// (Milan v1.2 5.3.7.6, 5.4.2.9), saved and restored at boot, valid with
 	// pto_set (0 ns is a value a controller may set). Without one the talker

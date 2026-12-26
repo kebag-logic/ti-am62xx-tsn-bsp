@@ -1,7 +1,7 @@
 {
   "uid": "milan-network",
   "title": "7. Network",
-  "description": "eth0 and usb0: traffic, drops and errors, class A against its idle slope, the shaper's queues, and usb0 against its cap.",
+  "description": "eth0 and usb0: traffic, drops and errors, the bandwidth reserved for the streams, the shaper's queues, and usb0 against its cap.",
   "tags": [
     "milan-board"
   ],
@@ -339,8 +339,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Class A reserved, each output",
-      "description": "What SRP holds of the link for each stream output, Ethernet overhead included, and their sum, the idle slope of class A (priority 7, the only shaped queue): the most it may send. An output at 0 with its declaration up got no bandwidth: its Talker is declared Failed. No limit: SRP's own admission, not a reading of what was sent.",
+      "title": "Bandwidth reserved by output and in total",
+      "description": "The bandwidth the network reserved for each stream output, and for all of them together. It is the room kept for a stream, not what it sends: the clock stream uses only a small part. An output that is declared (see Streams) but at 0 got none: the link has no room for it. No limit: the next panel shows the share of the link.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -375,7 +375,7 @@
             "uid": "milan-prometheus"
           },
           "expr": "milan_class_a_idle_slope_bits_per_second{board=~\"$board\"}",
-          "legendFormat": "{{board}} idle slope"
+          "legendFormat": "{{board}} all outputs"
         },
         {
           "refId": "C",
