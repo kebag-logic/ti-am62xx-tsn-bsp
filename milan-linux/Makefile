@@ -260,13 +260,15 @@ $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -Wl,--wrap=ioctl -o $@ tests/test_gptp.c src/gptp_time.c src/gptp_shm.c -lpthread -lrt
 
-# the PHC's measurement built with today's Linux headers and with those before 6.12, by the rules of a normal build
+# the PHC's measurement built with today's Linux headers and with those before 6.12, by the rules of a normal build:
+# from nothing each time, since no object depends on the headers, and with the made header ahead of any in CFLAGS
 .PHONY: check-gptp-headers
 check-gptp-headers:
+	rm -rf $(O)/gptp-old $(O)/gptp-new
 	tests/old-ptp-header.sh "$(CC)" $(O)/ptp-headers
-	$(MAKE) O=$(O)/gptp-old CFLAGS="$(CFLAGS) -I$(abspath $(O))/ptp-headers/old" $(O)/gptp-old/test_gptp
+	$(MAKE) O=$(O)/gptp-old CFLAGS="-I$(abspath $(O))/ptp-headers/old $(CFLAGS)" $(O)/gptp-old/test_gptp
 	$(O)/gptp-old/test_gptp
-	$(MAKE) O=$(O)/gptp-new CFLAGS="$(CFLAGS) -I$(abspath $(O))/ptp-headers/new" $(O)/gptp-new/test_gptp
+	$(MAKE) O=$(O)/gptp-new CFLAGS="-I$(abspath $(O))/ptp-headers/new $(CFLAGS)" $(O)/gptp-new/test_gptp
 	$(O)/gptp-new/test_gptp
 
 $(O)/test_xsk: tests/test_xsk.c src/xsk.c src/xsk.h
