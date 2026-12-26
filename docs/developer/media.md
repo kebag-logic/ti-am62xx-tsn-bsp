@@ -80,6 +80,93 @@ So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/chec
 
 The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
 
+## The threads that measure themselves
+
+With DIAG on, the talker and the listener run second builds of their threads. These keep timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+
+```text
+ talker.c, listener.c --+--> .o      the release's threads: none of the measuring code
+                        +--> _tm.o   the same sources with MEDIA_TM 1, started with DIAG on
+                               |
+                               |  each slot, each packet: a sum, a least, a greatest, a count
+                               v                           in memory the pass writes anyway
+                every 50 ms one report --> ring of 128 --> main thread, CPU 0, every 100 ms
+                a fault: one record    --> ring of 64  -->     |
+                                                               v
+                                     /dev/shm/milan-media-tm: windows, counts, faults
+```
+
+Each thread has its own sums and its own rings, also when one loop runs both.
+
+A release has DIAG off, so it runs `talker.o` and `listener.o`. The measuring code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
+
+With DIAG off the main thread logs that one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
+
+**Where the work is done.** Three places, by what they cost the audio:
+
+| Place | What it does |
+|---|---|
+| the pass or slot | adds to sums and extremes; a listener's fault is only noted |
+| after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report |
+| the main thread | windows, causes of late packets, clock steps, the block and the log |
+
+No sample takes a clock reading, a lock or a system call of its own. A report reads `CLOCK_MONOTONIC` once.
+
+A report never waits for the main thread, nor looks at it. One not taken in 6.3 s is written over.
+
+The next one's number shows the gap. The totals of the faults do not suffer.
+
+A fault's record is not written over, as the first ones tell most. With no place left it is dropped and counted.
+
+**Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
+
+`check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
+
+**What a report says of itself.** A report whose samples are not one series carries a mark, and the main thread leaves it out of the windows:
+
+| Seen | Left out |
+|---|---|
+| an output that starts, stops or moves, a new media clock epoch, a step that rebased the slots | the talker's slack and wake |
+| the USB host did not play in every slot | the FIFO |
+| another binding, or a toggled `mr` | that input's slack |
+| the loop took or left its core | all of the thread's |
+| gPTP time stepped between two reports: the main thread finds it | slack, wake and delay; the talker's for 1 s more |
+
+With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
+
+| File in `milan-linux/src` | What it holds |
+|---|---|
+| `media_tm.h` | the block's layout, which the exporter reads |
+| `media_tm_thread.h` | the media thread's side: the sums, the report, the rings |
+| `media_tm_roll.h` | what the main thread calls every 100 ms |
+| `media_tm.c` | the main thread's side: windows, faults, the block |
+| `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
+| `listener_tm.c`, `listener_tm_stats.c` | the listener's |
+
+**How to modify.** Add a source to `enum mtm_source`, and its sum to the thread's report. Add to it in `talker.c` or `listener.c` inside `#if MEDIA_TM`, and give it a name in `tm_timing.c`.
+
+A report has three cache lines and is full. A fourth costs its fetch: measure it first.
+
+A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
+
+Then run the tests below. `check-loop-syscalls` runs the loops' threads under a filter that catches every system call:
+
+```sh
+make -C milan-linux check-media-tm check-talker-step check-listener-tm check-listener-same check-listener-rx \
+	check-loop-syscalls
+milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
+make -C milan-linux/telemetry check
+```
+
+**Impact.** With DIAG on, the sums are added in each of the 8000 slots a second on the media threads' cores, in the listener once for each packet.
+
+On arm64 that is about 70 instructions in a listener's pass of four packets, and 47 in a talker's slot, 10 of them before its packets go out.
+
+Counting them again: `tests/bench_tm_pass.c` runs both builds of each thread through the same slots on a simulated clock.
+
+A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
+
 ## How to change it
 
 | Setting | Default | What it is |
@@ -87,6 +174,7 @@ The real-time threads see no change: they already use the vector registers to co
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
+| `AVB_MEDIA_TELEMETRY` | on with DIAG | `0` keeps the release's media threads with DIAG on |
 
 These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 

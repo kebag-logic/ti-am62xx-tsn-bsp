@@ -75,54 +75,57 @@ A report interval is 50 or 100 ms and a scrape comes every 5 s. A minimum or max
 
 ## The timing windows
 
-`milan-mediad` measures its talker, slot by slot, and its listener, packet by packet. Each closes a bucket normally every 50 ms. The newest whole buckets that cover 1 s and 5 s are its windows.
+`milan-mediad` measures its talker, slot by slot, and its listener, packet by packet. Each thread reports every 50 ms. The newest reports that reach back 1 s and 5 s are its windows.
 
 ```text
- slot 125 us     bucket 50 ms          window 1 s and 5 s           page
- slack, wake --> min, max, sum --ring--> min, max, avg, samples --> {window="1s",stat="min"}
- media thread, its own memory           main thread, CPU 0          this exporter
+ slot 125 us     report 50 ms            window 1 s and 5 s           page
+ slack, wake --> min, max, sum --ring--> min, max, avg, covered --> {window="1s",stat="min"}
+ media thread, its own memory            main thread, CPU 0          this exporter
 ```
 
-A 5 s window and a 5 s scrape see nearly every slot. A scrape that comes late can still miss a window's extreme.
+Windows do not join: a scrape comes every 5 s, and one that comes late misses what lies between. The totals and the fault records are the full history.
 
 | Family | Says |
 |---|---|
-| `milan_talker_slack_seconds` | time left when a slot's packets were handed over and counted; negative is after the slot's time |
-| `milan_talker_wake_late_seconds` | how late the thread woke for a slot |
+| `milan_talker_slack_seconds` | from the hand-over of a slot's packets to the slot's time; negative is after it |
+| `milan_talker_wake_late_seconds` | how late the thread woke for a slot, the latest |
 | `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays, less those that came in after a late wake was due |
 | `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative: that time was past |
-| `milan_listener_stamp_delay_seconds` | from the slot's tick to just after the listener's first receive reading in it; none on the packet socket, which has no tick |
+| `milan_listener_tick_to_drain_seconds` | from the slot's tick to the listener's first receive reading after it; none on the packet socket, which has no tick |
+| `milan_listener_drain_frames` | the packets that one pass found, of all its streams |
 | `milan_media_clock_error_seconds` | how far each 100 ms step moved the clock while it follows a stream |
 | `milan_loop_work_seconds`, `milan_loop_passes_over_total` | a pass from its wake to its accounting; passes over a threshold of lateness and work together (loops only) |
-| `milan_timing_window_seconds`, `_window_samples`, `milan_timing_age_seconds` | a window's true length, its samples, and its source's age |
-| `milan_timing_samples_left_out_total` | samples that lay across a clock step, in slots that caught up with one, or between two changes in one pass |
-| `milan_timing_buckets_missed_total` | buckets lost to a full ring, as the main thread came too late |
 
-The talker's slack ends after the send call and its accounting. It is not the time on the wire. Only a slot that sent a packet has one.
+Beside each window stands what it is made of:
+
+| Family | Says |
+|---|---|
+| `milan_timing_window_covered_seconds` | how much time its reports cover; 0 when there is no window |
+| `milan_timing_window_reports_left_out` | the reports of that time that are not in it |
+| `milan_timing_window_samples` | its slots, packets, passes or steps |
+| `milan_timing_age_seconds` | the age of the source's newest report |
+| `milan_timing_reports_left_out_total`, `milan_timing_reports_lost_total` | the same since the start, and those lost because the main thread came over 6 s late |
+
+A window is absent when its reports cover under half of it, when it held no sample, or when its source stood still for 2 s.
+
+A report is left out when its samples are not one series:
+
+- gPTP time stepped in it, or in the talker's second after that;
+- a stream started, stopped, moved or restarted its media clock;
+- the USB host did not play in all of it: of the FIFO only;
+- the loop took or left its core.
+
+A step of gPTP time is seen when flexptpd counts one, or when gPTP and the raw clock differ by more than 1.5 ms plus 0.1 % over a report. A smaller one shifts the slack by its own size.
+
+**Reading them.** The slack ends after the send call. It is not the time on the wire. Only a slot that sent a packet has one.
 
 A send is `late` once it is more than `milan_talker_late_limit_seconds` after the slot's time, 50 us by default. A slack just below zero is not yet a late send.
 
 A packet can be late at the listener with some slack left. If the playout could not take all its samples, a slack under `milan_listener_guard_seconds` makes it late.
 
-The listener's delay is read after its receive reading: a pause between the two is in the delay too.
-
-After a late wake the talker spaces its packets out. Its `milan_loop_work_seconds` holds that wait too: beside late wakes a high value can be the spacing, slow work, or both.
-
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
 
-After a change that ends a window, the next report starts a new one, or the one after it when the time of the change is not known exactly. Until it arrives, check the age of the last reading.
-
-An input has neither a window nor an age while the time of its last change is not known exactly. Its totals stay.
-
-A window is absent when its source just started, stood still for 2 s, crossed a missed bucket, or held no sample.
-
-It is also absent after a change that ends it: a clock step, an output that starts, stops or moves, a new media clock, a hold of the talker. The slots of a hold are not measured.
-
-For an input these are a clock step, another binding, and a media clock restart that its packets announce.
-
-A step of gPTP time is looked for from one slot's end, or one receive reading, to the next. It is seen when flexptpd counts one, or when gPTP and the raw clock advance by amounts that differ by more than 1.5 ms plus 0.1 % of the interval.
-
-A smaller one that was not counted is not seen. It shifts the slack, the wakes and the late sends by its own size until the slots are back on time.
+After a late wake the talker spaces its packets out. Its `milan_loop_work_seconds` holds that wait too: beside late wakes a high value can be the spacing, slow work, or both.
 
 **What the listener counts.** Each input has its own counts, by `index`:
 
@@ -132,7 +135,6 @@ A smaller one that was not counted is not seen. It shifts the slack, the wakes a
 | `milan_listener_sequence_back_total` | any other step: a repeated or older number, or 127 to 255 skipped |
 | `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
 | `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
-| `milan_listener_passes_by_pdus_total{pdus}` | the passes on a tick that read 0, 1, 2, or 3 and more of its packets; none on the packet socket |
 
 A skipped number is not always a lost packet: one that changed places with the next adds two numbers and a step back.
 
@@ -142,21 +144,19 @@ These counts run on over a new binding. The Milan counters start again there.
 
 `covers` means that the listener's own delay after its tick was at least as long as what the packet was short of. It does not prove that the packet was there at the tick.
 
-`short` means it was not that long, so the listener's delay alone does not explain it. It does not say where else the time went. `unknown` has no delay to compare.
+`short` means it was shorter by over 1 us, so the listener's delay alone does not explain it. It does not say where else the time went.
+
+`unknown` is between the two, or has no sure delay: a second read in one pass, a clock step in that report, a lost report, the packet socket.
 
 **The first and last faults.** A slot sent late, slots skipped and a refused packet each make a fault. Every slot with one is counted by kind in `milan_talker_fault_slots_total`.
 
 At the listener these are a gap, a step back, a late or early packet, and a stopped input: `milan_listener_faults_total`. The label `side` tells whose record it is.
 
-A run of late slots, or of late packets of an input, leaves one record, its first: there can be many. One of them with a fault of another kind, as a gap, leaves its own.
+A slot, or a pass of the listener, leaves one record at most, and a thread four between two reports. The other faults are only counted.
 
 The page keeps each side's first four records that reached the main thread since the start, and its last four: `rank` `first_1` to `last_4`.
 
-`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: over four in one bucket's time or two in one pass, or the ring was full.
-
-Four faults and a thread's buckets every 50 ms fill the ring in 0.8 s at the talker and 0.64 s at the listener.
-
-After handing over the buckets, or at the next report if cuts keep it busy, the thread publishes its counts and records together. So a fault's count and its record come to the page together.
+`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: one more than the above, or the main thread was too late to take them.
 
 A record names one packet: stream token, sequence number, and presentation time in seconds and nanoseconds. The talker's is the slot's first packet, for a skip the first after the gap.
 
@@ -168,7 +168,7 @@ If the interface refused a packet of that slot, the record names the first one r
 
 Only a talker's record has `sent`: the listener cannot know it.
 
-`milan_fault_after_time_step` is 1 when gPTP time stepped in that slot, or shortly before and the talker still catches up, for 1 s at most. `time_sure` is 0 then. A step in the slot itself leaves out the slack and the wake, and one before a listener's read of the ring the slack of what it reads.
+`milan_fault_after_time_step` is 1 when gPTP time stepped in the 50 ms report of the fault, or shortly before and the talker still catches up. `time_sure` is 0 then.
 
 A slot that sent nothing has a wake and no slack, in its record too.
 
