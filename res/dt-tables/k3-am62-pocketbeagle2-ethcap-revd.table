@@ -12,8 +12,9 @@ include pb2-ethcap.table;
 // No realtek,sysclk-ssc-enable or realtek,clkout-ssc-enable, as a precaution. No realtek,aldps-enable: with this power
 // saving the receive clock stops at times, as the driver's comment says.
 /bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@1 {
-	// With the ID the kernel creates the PHY without a read, while its reset is still held.
-	compatible = "ethernet-phy-id001c.c916", "ethernet-phy-ieee802.3-c22";
+	// With the ID the kernel creates the PHY without a read, while its reset is still held. No Clause 22 string beside
+	// it, as the DP83867 has: this chip's binding (realtek,rtl82xx.yaml) allows the ID alone.
+	compatible = "ethernet-phy-id001c.c916";
 	reg = <1>;
 	// PHYRSTB on GPIO1_14, active low. 20 ms low, then 100 ms, as rk3568-roc-pc.dts in Linux 7.3 gives this chip;
 	// to be confirmed with the vendor's data sheet.

@@ -40,10 +40,11 @@
 &cpsw3g_mdio {
 	ethcap_phy1: ethernet-phy@1 {
 		/*
-		 * The ID first: the kernel reads it from no other string, and
-		 * creates the PHY without MDIO while its reset is asserted.
+		 * The ID alone, as the chip's binding has it
+		 * (realtek,rtl82xx.yaml). With it the kernel creates the PHY
+		 * without MDIO, while its reset is asserted.
 		 */
-		compatible = "ethernet-phy-id001c.c916", "ethernet-phy-ieee802.3-c22";
+		compatible = "ethernet-phy-id001c.c916";
 		reg = <1>;
 
 		/*

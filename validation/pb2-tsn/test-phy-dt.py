@@ -23,6 +23,10 @@ work.mkdir(parents=True, exist_ok=True)
 check = root / 'res/tdm8-pb2/check-ethcap-dtb.sh'
 cap_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dtb'
 revd_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dtb'
+# every cap's tree, by the list the build uses
+caps = [root / f'res/tdm8-pb2/{tree}.dtb' for tree in subprocess.run(
+    ['sh', str(root / 'tools/board-conf.sh'), 'pb2', 'ETHCAP_TREES'],
+    check=True, text=True, capture_output=True).stdout.split()]
 cap_table = root / 'res/dt-tables/k3-am62-pocketbeagle2-ethcap.table'
 
 spec = importlib.util.spec_from_file_location('checker', check.with_suffix('.py'))
@@ -247,7 +251,7 @@ def caps_gate(name, change=None):
     """check-ethcap-trees.sh on a folder with the shipped trees, after a change to rev D's."""
     folder = work / name
     folder.mkdir()
-    for blob in (cap_blob, revd_blob):
+    for blob in caps:
         shutil.copyfile(blob, folder / blob.name)
     if change:
         change(folder / revd_blob.name)
@@ -257,11 +261,14 @@ def caps_gate(name, change=None):
 
 
 code, said = caps_gate('caps')
-assert code == 0 and said.count('PASS') == 2, f'caps: exit {code}: {said}'
+assert code == 0 and said.count('PASS') == len(caps), f'caps: exit {code}: {said}'
 print('PASS accepted: the shipped tree of every cap')
 
 for name, change, reason in [
     ('caps-revd-missing', Path.unlink, 'cannot check'),
+    # two strings: the RTL8211F's binding has the ID alone
+    ('caps-revd-c22', lambda dtb: apply(dtb, put(REVD_PHY, 'compatible', 's', RTL8211F_ID, C22)),
+     f'compatible is "{RTL8211F_ID}", "{C22}", wanted "{RTL8211F_ID}"'),
     ('caps-revd-eee', lambda dtb: apply(dtb, drop(REVD_PHY, 'eee-broken-1000t')), 'lacks eee-broken-1000t'),
     # rev B's tree under rev D's name: the PHY is not where rev D has it
     ('caps-revd-is-revb', lambda dtb: shutil.copyfile(cap_blob, dtb), f'{REVD_PHY} is missing'),
