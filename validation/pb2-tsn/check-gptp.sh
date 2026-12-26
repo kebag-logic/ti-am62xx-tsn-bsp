@@ -21,9 +21,10 @@
 #                      [--status-file FILE] [--watch-file FILE]
 #        check-gptp.sh --self-test
 #
-#   ID as 0a0000.fffe.000001 or 0a0000fffe000001. --window 0 checks the state
-#   only. --status-file judges a saved `milan-dp -g` output instead of the
-#   block, --watch-file a saved milan-gptp-watch output instead of the wire.
+#   ID as 0a0000.fffe.000001 or 0a0000fffe000001. Without --window it checks
+#   the state only, and its last line says so. --status-file judges a saved
+#   `milan-dp -g` output instead of the block, --watch-file a saved
+#   milan-gptp-watch output instead of the wire: it needs --window too.
 #
 # Exit 0 = pass, 1 = fail, 2 = usage error.
 
@@ -193,15 +194,19 @@ self_test() {
 	S=$HERE/samples
 	rc=0
 
-	run() { # <want> <label> <args...>
+	run() { # <want> <last line, or empty for any> <label> <args...>
 		want=$1
-		label=$2
-		shift 2
+		last=$2
+		label=$3
+		shift 3
 
-		"$SELF" "$@" >/dev/null 2>&1
+		out=$("$SELF" "$@" 2>/dev/null)
 		r=$?
 
-		if [ "$r" -eq "$want" ]; then
+		if [ -n "$last" ] && ! printf '%s\n' "$out" | tail -n 1 | grep -qxF "$last"; then
+			echo "check-gptp self-test: $label -> last line '$(printf '%s\n' "$out" | tail -n 1)', want '$last' WRONG"
+			rc=1
+		elif [ "$r" -eq "$want" ]; then
 			echo "check-gptp self-test: $label -> exit $r ok"
 		else
 			echo "check-gptp self-test: $label -> exit $r, want $want WRONG"
@@ -209,12 +214,14 @@ self_test() {
 		fi
 	}
 
-	run 0 "slave of the expected grandmaster" --status-file "$S/gptp-status-slave.txt" --expect-gm 0a0000.fffe.000001
-	run 1 "slave of another grandmaster" --status-file "$S/gptp-status-slave.txt" --expect-gm 0a0000.fffe.000002
-	run 1 "listening, not asCapable" --status-file "$S/gptp-status-listening.txt"
-	run 0 "the PB2 as grandmaster" --status-file "$S/gptp-status-master.txt" --role master
-	run 0 "a passing 10 min watch" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-pass.txt"
-	run 1 "a watch with offsets beyond 100 ns" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-fail.txt"
+	STATE_ONLY="RESULT: PASS (state only, no offsets)"
+	run 0 "$STATE_ONLY" "slave of the expected grandmaster" --status-file "$S/gptp-status-slave.txt" --expect-gm 0a0000.fffe.000001
+	run 1 "RESULT: FAIL" "slave of another grandmaster" --status-file "$S/gptp-status-slave.txt" --expect-gm 0a0000.fffe.000002
+	run 1 "RESULT: FAIL" "listening, not asCapable" --status-file "$S/gptp-status-listening.txt"
+	run 0 "$STATE_ONLY" "the PB2 as grandmaster" --status-file "$S/gptp-status-master.txt" --role master
+	run 0 "RESULT: PASS" "a passing 10 min watch" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-pass.txt"
+	run 1 "RESULT: FAIL" "a watch with offsets beyond 100 ns" --status-file "$S/gptp-status-slave.txt" --window 600 --watch-file "$S/gptp-watch-fail.txt"
+	run 2 "" "a saved watch without a window" --status-file "$S/gptp-status-slave.txt" --watch-file "$S/gptp-watch-fail.txt"
 
 	exit "$rc"
 }
@@ -244,13 +251,22 @@ slave|master) ;;
 *) usage ;;
 esac
 
+if [ -n "$WATCH_FILE" ] && [ "$WINDOW" -eq 0 ]; then
+	echo "check-gptp: --watch-file needs --window, or its offsets are not judged" >&2
+	usage
+fi
+
 [ -n "$NAME" ] || NAME="flexptpd.$IF"
 
 check_state
 state_rc=$?
 
 if [ "$WINDOW" -eq 0 ]; then
-	echo "RESULT: $([ "$state_rc" -eq 0 ] && echo PASS || echo FAIL)"
+	if [ "$state_rc" -eq 0 ]; then
+		echo "RESULT: PASS (state only, no offsets)"
+	else
+		echo "RESULT: FAIL"
+	fi
 	exit "$state_rc"
 fi
 

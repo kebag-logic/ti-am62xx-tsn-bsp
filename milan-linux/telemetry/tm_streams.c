@@ -156,6 +156,10 @@ static void source_family(struct tm_body *b, const struct milan_dp *dp, const ch
 
 static uint64_t source_declared(const struct milan_dp_source *s) { return s->declared; }
 static uint64_t source_licensed(const struct milan_dp_source *s) { return s->licensed; }
+static uint64_t source_reserved_bps(const struct milan_dp_source *s)
+{
+	return (uint64_t)s->reserved_octets * MILAN_DP_CLASS_A_BPS_PER_OCTET;
+}
 static uint64_t source_dest_valid(const struct milan_dp_source *s) { return s->dest_mac_valid; }
 
 // The input's format (Milan v1.2 5.4.2.7) and the talker it is bound to, as
@@ -211,6 +215,7 @@ void tm_collect_streams(struct tm_body *b, const struct tm_snap *s, const struct
 	sink_info(b, dp, cfg->identity);
 	source_family(b, dp, "milan_stream_output_declared", source_declared);
 	source_family(b, dp, "milan_stream_output_licensed", source_licensed);
+	source_family(b, dp, "milan_stream_output_reserved_bits_per_second", source_reserved_bps);
 	source_family(b, dp, "milan_stream_output_dest_valid", source_dest_valid);
 	interface_state(b, dp);
 }

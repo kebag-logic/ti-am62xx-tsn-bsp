@@ -106,9 +106,9 @@ int main(int argc, char **argv)
 	       s.maap_count);
 	for (unsigned i = 0; i < s.n_sources && i < MILAN_DP_MAX_SOURCES; ++i) {
 		const struct milan_dp_source *x = &s.sources[i];
-		printf("source%u=stream_id:%016llx dest_mac:%012llx vlan:%u dest_mac_valid:%u licensed:%u declared:%u", i,
+		printf("source%u=stream_id:%016llx dest_mac:%012llx vlan:%u dest_mac_valid:%u licensed:%u declared:%u reserved:%u", i,
 		       (unsigned long long)x->stream_id, (unsigned long long)x->dest_mac, x->vlan_id,
-		       x->dest_mac_valid, x->licensed, x->declared);
+		       x->dest_mac_valid, x->licensed, x->declared, x->reserved_octets * MILAN_DP_CLASS_A_BPS_PER_OCTET);
 		// the presentation time offset a controller set, or the talker's default
 		if (x->pto_set) {
 			printf(" pto:%u\n", x->pto_ns);
