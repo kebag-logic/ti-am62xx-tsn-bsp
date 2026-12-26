@@ -172,39 +172,48 @@ static void one_by_one(unsigned row, unsigned path, int64_t f, const struct play
 
 // --- one write by each, from the same ring ---
 
-// `bytes` that end where a page faults
-static void *guarded(size_t bytes)
+// `bytes` that end where a page faults, or (front) that start where one ends
+static void *guarded(size_t bytes, bool front)
 {
 	const size_t page = (size_t)sysconf(_SC_PAGESIZE), room = (bytes + page - 1) / page * page;
-	char *m = mmap(NULL, room + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (m == MAP_FAILED || mprotect(m + room, page, PROT_NONE) != 0) {
+	char *m = mmap(NULL, room + 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (m == MAP_FAILED || mprotect(m, page, PROT_NONE) != 0 || mprotect(m + page + room, page, PROT_NONE) != 0) {
 		perror("guarded");
 		exit(2);
 	}
-	return m + room - bytes;
+	return front ? m + page : m + page + room - bytes;
 }
 
 static void on_fault(int sig)
 {
 	(void)sig;
-	static const char tail[] = ": stored past the end of the ring or of the records\n";
+	static const char tail[] = ": stored outside the ring or the records\n";
 	(void)!write(STDOUT_FILENO, "[FAIL] ", 7);
 	(void)!write(STDOUT_FILENO, name, strlen(name));
 	(void)!write(STDOUT_FILENO, tail, sizeof tail - 1);
 	_exit(1);
 }
 
+// the arrays against a guard page after them, or (front, S4) before them
+static bool front;
+
 static void fresh(int64_t next, bool diagnostics)
 {
-	static atomic_llong *tags;
-	if (P.ring == NULL) {
+	static struct {
+		int32_t *ring;
+		struct playout_commit *commits;
+		atomic_llong *tags;
+	} at[2];
+	if (at[front].ring == NULL) {
 		P.cfg = (struct playout_cfg){.channels = CH, .guard_frames = PLAYOUT_GUARD};
 		P.ring_frames = RING;
-		P.ring = guarded(sizeof(int32_t) * RING * CH);
-		P.commits = guarded(sizeof(struct playout_commit) * RECORDS);
-		tags = guarded(sizeof *tags * RING * MILAN_MEDIA_MAX_AAF);
+		at[front].ring = guarded(sizeof(int32_t) * RING * CH, front);
+		at[front].commits = guarded(sizeof(struct playout_commit) * RECORDS, front);
+		at[front].tags = guarded(sizeof(atomic_llong) * RING * MILAN_MEDIA_MAX_AAF, front);
 	}
-	P.diag_tags = diagnostics ? tags : NULL;
+	P.ring = at[front].ring;
+	P.commits = at[front].commits;
+	P.diag_tags = diagnostics ? at[front].tags : NULL;
 	for (unsigned i = 0; i < RING * CH; ++i) {
 		last.ring[i] = P.ring[i] = -1 - (int32_t)i;
 	}
@@ -232,8 +241,9 @@ static bool same_log(unsigned n_new, unsigned n_old)
 	return same;
 }
 
-static void compare(unsigned path, int64_t f, unsigned frames, const struct playout_route *routes, unsigned n_routes,
-		    unsigned n, bool diagnostics)
+// One write of `frames` from f, of which the first `late` the take has claimed already (next = f + late - 1)
+static void compare(unsigned path, int64_t f, unsigned frames, unsigned late, const struct playout_route *routes,
+		    unsigned n_routes, unsigned n, bool diagnostics)
 {
 	static int32_t samples[RING * 8];
 	for (unsigned i = 0; i < RING * 8; ++i) {
@@ -243,7 +253,7 @@ static void compare(unsigned path, int64_t f, unsigned frames, const struct play
 	for (unsigned r = 0; r < n_routes; ++r) {
 		mask |= routes[r].channel < n && routes[r].out < CH ? 1ull << routes[r].out : 0;
 	}
-	fresh(f - 1, diagnostics);
+	fresh(f + (int64_t)late - 1, diagnostics);
 	logged = 0;
 	logging = log_new;
 	long w = playout_write_path(&P, path, f, routes, n_routes, n, samples, frames);
@@ -251,25 +261,28 @@ static void compare(unsigned path, int64_t f, unsigned frames, const struct play
 	const unsigned n_new = logged;
 
 	logging = NULL;
-	fresh(f - 1, diagnostics);
+	fresh(f + (int64_t)late - 1, diagnostics);
 	logged = 0;
 	logging = log_old;
-	one_by_one(path, path, f, routes, n_routes, n, mask, (struct run){f, f + (int64_t)frames}, samples);
+	one_by_one(path, path, f, routes, n_routes, n, mask, (struct run){f + (int64_t)late, f + (int64_t)frames}, samples);
 	seen_fence(memory_order_seq_cst);       // the write's own, before its load of `after`
 	look();
 	logging = NULL;
-	if ((w != (long)frames || !same_log(n_new, logged)) && !case_failed) {
-		fprintf(stderr, "FAIL %s: %u frames from slot %u, first output %u: credited %ld, %u stores against %u\n", name,
-			frames, (unsigned)((uint64_t)f % RING), routes[0].out, w, n_new, logged);
+	if ((w != (long)(frames - late) || !same_log(n_new, logged)) && !case_failed) {
+		fprintf(stderr, "FAIL %s: %u frames from slot %u, %u late, first output %u: credited %ld, %u stores against %u\n",
+			name, frames, (unsigned)((uint64_t)f % RING), late, routes[0].out, w, n_new, logged);
 		case_failed = true;
 	}
 }
 
-static void every_place(const struct playout_route *routes, unsigned n_routes, unsigned n, bool diagnostics)
+// every start slot and length; with `late` first frames claimed, the lengths past them
+static void every_place(const struct playout_route *routes, unsigned n_routes, unsigned n, bool diagnostics,
+			unsigned late)
 {
 	for (unsigned start = 0; start < RING; ++start) {
-		for (unsigned frames = 0; frames <= RING; ++frames) {
-			compare(start % MILAN_MEDIA_MAX_AAF, N0 + (int64_t)start, frames, routes, n_routes, n, diagnostics);
+		for (unsigned frames = late == 0 ? 0 : late + 1; frames <= RING; ++frames) {
+			compare(start % MILAN_MEDIA_MAX_AAF, N0 + (int64_t)start, frames, late, routes, n_routes, n,
+				diagnostics);
 		}
 	}
 }
@@ -287,7 +300,7 @@ static void verdict(void)
 	any_failed |= case_failed;
 }
 
-static void adjacent_maps(bool diagnostics)
+static void adjacent_maps(bool diagnostics, unsigned late)
 {
 	static const uint8_t firsts[] = {0, 3, 8, 24};
 	for (unsigned k = 0; k < sizeof firsts; ++k) {
@@ -295,7 +308,7 @@ static void adjacent_maps(bool diagnostics)
 		for (unsigned r = 0; r < 8; ++r) {
 			routes[r] = (struct playout_route){(uint8_t)r, (uint8_t)(firsts[k] + r)};
 		}
-		every_place(routes, 8, 8, diagnostics);
+		every_place(routes, 8, 8, diagnostics, late);
 	}
 }
 
@@ -305,11 +318,11 @@ static void other_maps(void)
 					  missing[2] = {{0, 1}, {7, 2}}, one[1] = {{0, 31}},
 					  reversed[8] = {{7, 0}, {6, 1}, {5, 2}, {4, 3}, {3, 4}, {2, 5}, {1, 6}, {0, 7}};
 	for (unsigned d = 0; d < 2; ++d) {
-		every_place(scattered, 3, 8, d);
-		every_place(repeated, 3, 2, d);
-		every_place(missing, 2, 2, d);
-		every_place(one, 1, 1, d);
-		every_place(reversed, 8, 8, d);
+		every_place(scattered, 3, 8, d, 0);
+		every_place(repeated, 3, 2, d, 0);
+		every_place(missing, 2, 2, d, 0);
+		every_place(one, 1, 1, d, 0);
+		every_place(reversed, 8, 8, d, 0);
 	}
 }
 
@@ -318,13 +331,23 @@ int main(void)
 	signal(SIGSEGV, on_fault);
 	signal(SIGBUS, on_fault);
 	begin("S1 8 adjacent outputs: every start slot and length, the stores of one slot at a time in their order");
-	adjacent_maps(false);
+	adjacent_maps(false, 0);
 	verdict();
 	begin("S2 8 adjacent outputs with diagnostics on: the same, with the diagnostics' tags");
-	adjacent_maps(true);
+	adjacent_maps(true, 0);
 	verdict();
 	begin("S3 other maps, diagnostics off and on: the same");
 	other_maps();
+	verdict();
+	begin("S4 8 adjacent outputs whose first 1, 2 or 5 frames are late, diagnostics off and on, the arrays after a guard page");
+	front = true;
+	for (unsigned d = 0; d < 2; ++d) {
+		static const unsigned lates[] = {1, 2, 5};
+		for (unsigned k = 0; k < sizeof lates / sizeof lates[0]; ++k) {
+			adjacent_maps(d, lates[k]);
+		}
+	}
+	front = false;
 	verdict();
 	printf("test_playout_stretch: %s\n", any_failed ? "FAIL" : "PASS");
 	return any_failed ? 1 : 0;

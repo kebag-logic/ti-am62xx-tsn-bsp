@@ -1054,7 +1054,7 @@ $(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c 
 
 # A write's stores into the ring (#179) against one slot at a time, in their
 # order, for every start slot and length of a small ring, with a guard page
-# after the ring and after the records
+# after the ring and after the records, and in S4 one before them
 $(O)/test_playout_stretch: tests/test_playout_stretch.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stretch.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm

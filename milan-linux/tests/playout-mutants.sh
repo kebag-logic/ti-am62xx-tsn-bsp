@@ -728,7 +728,7 @@ M
 
 # --- the mutants (#179): a write's stretches of slots ---
 # 63: a stretch goes on past the ring's end
-mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 .*stored past the end of the ring' <<'M'
+mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 .*stored outside the ring' <<'M'
 		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
 		int32_t *cell = &p->ring[slot(p, g) * ch + out];
 ----
@@ -742,6 +742,12 @@ mutant 73 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
 ----
 		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
 		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
+M
+# 74: a write whose first frames are late takes its samples from its first frame
+mutant 74 check-playout-stretch 'line:^\[FAIL\] S4 ' <<'M'
+			store_adjacent(p, row, routes[0].out, mask, e, &samples[(size_t)(e.lo - f) * 8]);
+----
+			store_adjacent(p, row, routes[0].out, mask, e, samples);
 M
 # 64: the next stretch takes up the cells at the ring's start, not the records
 mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
