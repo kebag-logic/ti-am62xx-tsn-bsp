@@ -406,19 +406,22 @@ def check_talker_failed(g, a, wire, mrp: Mrp, gptp_name: str, eid: int, mac: int
 def check_reservation_moves(g, a, wire, gptp_name: str, eid: int) -> None:
     """milan-ctrld on a 28 Mb/s link: its 21 Mb/s for class A hold one AAF output. Output 1, asked for first, holds
     it until output 0, which SRP admits before it, is asked for too. The idle slope stays as it was, so only each
-    source's own word tells which of the two holds the link."""
+    source's own word tells which of the two holds the link. In the end both are declared, output 1 as a Talker Failed:
+    one that was withdrawn would hold nothing either."""
     with slow_ctrld(a, gptp_name, 28) as shm:
-        for output, held in ((1, ("0", "16576000")), (0, ("16576000", "0"))):
+        for output, held, up in ((1, ("0", "16576000"), ("0", "1")), (0, ("16576000", "0"), ("1", "1"))):
             send_probe(wire, eid, output)
             end = time.monotonic() + 5.0
-            got = ()
-            while time.monotonic() < end and got != held:
+            got = decl = ()
+            while time.monotonic() < end and (got, decl) != (held, up):
                 time.sleep(0.05)
                 dp = peer.milan_dp(a.dp, shm)
-                got = tuple(dp.get(f"source{n}", "").partition(" reserved:")[2].split(" ")[0] for n in (0, 1))
+                got, decl = (tuple(dp.get(f"source{n}", "").partition(f" {word}:")[2].split(" ")[0] for n in (0, 1))
+                             for word in ("reserved", "declared"))
             g.check(f"datapath at 28 Mb/s: STREAM_OUTPUT {output} asked for, sources 0 and 1 hold {held} b/s, "
-                    "the idle slope 16576 kb/s", got == held and dp.get("idle_slope_bps") == "16576000",
-                    f"{got}, {dp.get('idle_slope_bps')}")
+                    f"declared {up}, the idle slope 16576 kb/s",
+                    (got, decl) == (held, up) and dp.get("idle_slope_bps") == "16576000",
+                    f"{got}, declared {decl}, {dp.get('idle_slope_bps')}")
 
 
 def output_notice(f: bytes, index: int) -> tuple[int, int] | None:
