@@ -103,8 +103,8 @@ void tm_collect_net(struct tm_body *b, struct tm_snap *s);
 void tm_collect_self(struct tm_body *b, const struct tm_snap *s, const struct tm_state *st,
 		     const struct tm_config *cfg);
 
-// Whether process pid is named comm now (/proc/<pid>/comm): how a block's
-// writer is checked alive without a signal.
+// Whether process pid is named comm and has not exited (/proc/<pid>/stat): how
+// a block's writer is checked alive without a signal.
 bool tm_pid_is(uint32_t pid, const char *comm);
 
 #endif // MILAN_TM_COLLECT_H

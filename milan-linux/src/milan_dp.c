@@ -3,20 +3,31 @@
 //
 // milan_dp.c - print the datapath block (datapath.h) as key=value lines, so
 // a shell, a test or a person can see what the control plane told the media
-// plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h).
+// plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h); or, with -t,
+// what the media threads measured of themselves (media_tm.h).
 //
 // usage: milan-dp [datapath block] [media block]
 //        milan-dp -g [gPTP status block, flexptpd.eth0]
+//        milan-dp -t [media block]
 
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
 #include "media_mode.h"
+#include "media_tm.h"
+#include "media_tm_print.h"
+#include "media_tm_read.h"
+#include "proc_runs.h"
+#include "shmblk.h"
 #include "usb_missed.h"
 
 static const char *const PORT_STATES[] = {
@@ -82,8 +93,80 @@ static int print_gptp(const char *name)
 	return 0;
 }
 
+// Whether process `pid` runs, under the name `comm`
+static bool pid_is(uint32_t pid, const char *comm)
+{
+	char path[32], stat[1024] = "";
+	snprintf(path, sizeof path, "/proc/%u/stat", pid);
+	FILE *f = fopen(path, "r");
+	if (f == NULL) {
+		return false;
+	}
+	bool ok = fgets(stat, sizeof stat, f) != NULL;
+	fclose(f);
+	return ok && proc_stat_runs(stat, comm);
+}
+
+static bool shm_exists(const char *name)
+{
+	int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0) {
+		return false;
+	}
+	close(fd);
+	return true;
+}
+
+// A copy of the timing block. One that is being written is tried again: that takes milan-mediad a few us.
+static bool read_timing(const char *name, struct media_tm *m)
+{
+	for (unsigned tries = 0; tries < 20u && shm_exists(name); ++tries) {
+		if (shmblk_read(name, m, sizeof *m, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) {
+			return true;
+		}
+		nanosleep(&(struct timespec){0, 1000000}, NULL);
+	}
+	return false;
+}
+
+static const char *const timing_faults[] = {
+	[MEDIA_TM_OTHER_SIZE] = "is of another milan-mediad's layout",
+	[MEDIA_TM_WRITER_GONE] = "was left by a milan-mediad that has ended",
+	[MEDIA_TM_UNPUBLISHED] = "has nothing in it yet",
+	[MEDIA_TM_AHEAD] = "is dated ahead of this board's clock",
+	[MEDIA_TM_STALE] = "is old: milan-mediad runs, and has not written it for over 2 s",
+};
+
+// The timing block beside the media block `media`, when what it holds is of now
+static int print_timing(const char *media)
+{
+	char name[96];
+	struct media_tm m;
+	int n = snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media);
+	if (n < 0 || (size_t)n >= sizeof name || !shm_exists(name)) {
+		fprintf(stderr, "milan-dp: no timing block of %s: milan-mediad writes one only with its media telemetry on\n", media);
+		return 1;
+	}
+	if (!read_timing(name, &m)) {
+		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or in the "
+				"middle of a write, which a milan-mediad that died in it never ends\n", media);
+		return 1;
+	}
+	int64_t now_ns = milan_mono_ns();       // after the copy, or a block written just now would be ahead of it
+	enum media_tm_state state = media_tm_state(&m, pid_is(m.writer_pid, "milan-mediad"), now_ns);
+	if (state != MEDIA_TM_CURRENT) {
+		fprintf(stderr, "milan-dp: the timing block of %s %s\n", media, timing_faults[state]);
+		return 1;
+	}
+	media_tm_print(stdout, &m, now_ns);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 1 && strcmp(argv[1], "-t") == 0) {
+		return print_timing(argc > 2 ? argv[2] : MILAN_MEDIA_NAME);
+	}
 	if (argc > 1 && strcmp(argv[1], "-g") == 0) {
 		return print_gptp(argc > 2 ? argv[2] : "flexptpd.eth0");
 	}

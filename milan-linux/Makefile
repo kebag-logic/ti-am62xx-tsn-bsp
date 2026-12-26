@@ -87,7 +87,8 @@ MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/
 	src/playout_stats.c src/crc32.c src/media_tm.c src/talker_tm.c src/talker_tm_stats.c \
 	src/listener_tm.c src/listener_tm_stats.c
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
-DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
+DP_SRCS := $(addprefix src/,milan_dp.c media_tm_print.c datapath.c media.c media_mode.c shmblk.c gptp_shm.c usb_missed.c)
+DP_OBJS := $(addprefix $(O)/,$(notdir $(DP_SRCS:.c=.o)))
 
 all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
 
@@ -421,10 +422,18 @@ $(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/media_tm.h src/me
 		src/media_clock.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(MEDIA_TM_SRCS) -lpthread -lm -lrt
+# milan-dp -t on that block, as the program and under the sanitizers
+$(O)/fixture-blocks: telemetry/tests/fixture_blocks.c src/shmblk.c src/*.h $(GEN)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ telemetry/tests/fixture_blocks.c src/shmblk.c -lrt
+$(O)/milan-dp-sanitized: $(DP_SRCS) src/*.h $(GEN)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $(DP_SRCS) -lrt
 check: check-media-tm
 .PHONY: check-media-tm
-check-media-tm: $(O)/test_media_tm
+check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
 	$(O)/test_media_tm
+	python3 -I tests/test_milan_dp_timing.py $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
 
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline

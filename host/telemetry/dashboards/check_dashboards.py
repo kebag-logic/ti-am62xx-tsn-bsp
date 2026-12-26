@@ -141,6 +141,7 @@ SELECTING = {"bottomk", "topk", "limitk", "limit_ratio"}      # these keep each 
 BINARY = ({"or"}, {"and", "unless"}, {"==", "!=", "<=", "<", ">=", ">"}, {"+", "-"}, {"*", "/", "%", "atan2"}, {"^"})
 SCALARS = {"time", "scalar", "pi"}
 MATCH_OPS = ("=", "!=", "=~", "!~")
+NEWEST = "milan_exporter_build_info"                    # on every page: its time is the board's newest scrape
 
 
 class Operand:
@@ -148,11 +149,12 @@ class Operand:
     its matchers). Those read over a window or at a past time are windowed while a later 'and' of the same
     selector may still guard them, sealed once nothing can: an aggregation, a match on other labels or the right
     side of and or unless ends each series' own labels. now are those read as they are now; guard is the one
-    selector the operand is, if it is a bare selector."""
+    selector the operand is, if it is a bare selector or one filtered by its sample's time; dated is the bare
+    selector whose samples' times it is."""
 
-    def __init__(self, labels, windowed=frozenset(), now=frozenset(), sealed=frozenset(), guard=None):
+    def __init__(self, labels, windowed=frozenset(), now=frozenset(), sealed=frozenset(), guard=None, dated=None):
         self.labels, self.windowed, self.now = labels, frozenset(windowed), frozenset(now)
-        self.sealed, self.guard = frozenset(sealed), guard
+        self.sealed, self.guard, self.dated = frozenset(sealed), guard, dated
 
 
 def joined(labels, operands, seal=False):
@@ -274,7 +276,8 @@ class Query:
     def combine(self, operator, matching, grouping, left, right):
         """The operand of left operator right. and keeps the left's series where the right has one: a right that
         is the very selector of a window, matched on all labels, guards that window, since a failed scrape or a
-        withdrawn reading ends its sample of now. Nothing else guards: not another series, family or board, not
+        withdrawn reading ends its sample of now. So does timestamp() of it where that is the time of its board's
+        newest build_info: a stricter one. Nothing else guards: not another series, family or board, not
         a choice of them by or. The right of and or unless decides which series show, so its own windows must
         be guarded inside it."""
         labels = self.combined_labels(operator, matching, grouping, left.labels, right.labels)
@@ -283,7 +286,11 @@ class Query:
             return Operand(labels, left.windowed - {guard}, left.now | right.now,
                            left.sealed | right.sealed | right.windowed)
         vectors = left.labels is not None and right.labels is not None
-        return joined(labels, (left, right), seal=vectors and operator != "or")
+        both = joined(labels, (left, right), seal=vectors and operator != "or")
+        if operator == "==" and matching == ("on", {"board"}) and grouping == ("group_left", set()) and \
+           {family for family, _ in right.now} == {NEWEST}:
+            both.guard = left.dated
+        return both
 
     def combined_labels(self, operator, matching, grouping, left, right):
         """The labels of left operator right, as Prometheus labels its result."""
@@ -472,7 +479,10 @@ class Query:
             return joined(None, read)
         if name == "histogram_quantile":
             return joined(vectors[0] - {"le"}, read, seal=True)
-        return joined(vectors[0], read, seal=len(vectors) > 1)  # rate, increase and the like keep each series
+        result = joined(vectors[0], read, seal=len(vectors) > 1)  # rate, increase and the like keep each series
+        if name == "timestamp":
+            result.dated = read[0].guard
+        return result
 
     def label_function(self, name, args):
         """label_replace(v, dst, replacement, src, regex), label_join(v, dst, separator, src...): each source

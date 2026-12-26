@@ -711,7 +711,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual((slack("5s", "min"), slack("5s", "max"), slack("5s", "avg")), (-1001e-9, 3001e-9, 1000e-9))
         self.assertEqual(sample(p, "milan_talker_wake_late_seconds", window="5s", stat="max"), 6001e-9)
         self.assertEqual(sample(p, "milan_talker_fifo_window_frames", window="1s", stat="min"), -3000)
-        self.assertEqual(sample(p, "milan_talker_fifo_window_frames", window="1s", stat="avg"), 3000.5)  # frames: decimals
+        self.assertEqual(sample(p, "milan_talker_fifo_window_frames", window="1s", stat="avg"), 3000.5)  # 3000.500875, cut
         self.assertEqual(sample(p, "milan_loop_work_seconds", loop="talker", window="1s", stat="max"), 12000e-9)
         self.assertEqual(sample(p, "milan_media_clock_error_seconds", window="1s", stat="avg"), 11000e-9)
         self.assertEqual(sample(p, "milan_timing_window_seconds", source="talker_wake", window="5s"), 5.0005)
@@ -734,7 +734,6 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(at("slack_seconds", rank), -(2000000 + k) / 1e9, rank)
             self.assertEqual(at("wake_late_seconds", rank), (1900000 + k) / 1e9, rank)
             self.assertEqual(at("sequence", rank), 240 + k, rank)
-            self.assertEqual(at("skipped_slots", rank), 10 + k if k % 2 else 0, rank)
             self.assertEqual(at("presentation_seconds", rank), 1700000000, rank)
             self.assertEqual(at("presentation_nanoseconds", rank), 123456789 + k, rank)
             self.assertAlmostEqual(at("age_seconds", rank), 100 - k, delta=2)
@@ -742,6 +741,9 @@ class ExporterTest(unittest.TestCase):
                                     stream=token_of(0x0200000000000000 + k % 4), sent="1", time_sure=str(int(k != 3))), 1)
             self.assertEqual(at("after_time_step", rank), int(k == 3), rank)
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="skipped"), 1)
+        # a count on the records of that kind only
+        self.assertEqual({dict(labels)["rank"]: n for labels, n in samples(p, "milan_fault_skipped_slots").items()},
+                         {"first_2": 11, "first_4": 13, "last_1": 17, "last_3": 19})
         self.assertNotIn('rank="first_1",kind="skipped"', p)
         self.assertEqual(sample(p, "milan_talker_fault_slots_total", kind="send_error"), 502)
         for state, n in (("kept", 8), ("left_out", 3), ("not_delivered", 6)):
@@ -793,6 +795,7 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn('rank="first_3",test="idle"', p)
         self.assertEqual(at("pdu_info", "first_3", index="2", stream=token_of(0x0200000000000102), time_sure="1"), 1)
         self.assertNotRegex(p, r'side="listener"[^}]*,sent=')      # the listener cannot know
+        self.assertRegex(p, r'\nmilan_fault_pdu_info\{side="listener",rank="last_1",index="1",stream="\w+"\} 1\n')      # a stop: no packet
         # each has what it has: another subtype no time stamp, a stop its stream alone, the last ones no delay
         for rank, gone in (("first_2", ("slack", "presentation_seconds", "stamp_delay", "deficit")),
                            ("last_1", ("sequence", "slack", "presentation_seconds", "deficit", "missing_sequence_numbers")),
@@ -841,7 +844,7 @@ class ExporterTest(unittest.TestCase):
             self.assertNotIn(gone, p)
         self.assertGreater(sample(p, "milan_timing_age_seconds", source="talker_slack"), 3)     # why it is not there
         self.assertNotIn('milan_timing_window_seconds{source="talker_slack"', p)
-        self.assertEqual(sample(p, "milan_timing_window_samples", source="talker_fifo", window="1s"), 0)
+        self.assertNotRegex(p, r'milan_timing_window_\w+\{source="talker_fifo"')           # it holds no sample
         self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_slack"), 1000000)
         # the second record has no PDU and no slack, only its wake
         self.assertEqual(sample(p, "milan_fault_wake_late_seconds", side="talker", rank="first_2"), 1900001e-9)
@@ -868,7 +871,8 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
 
     def test_dead_timing_left_out(self):
-        for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short"):
+        for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short",
+                     "timing-busy", "timing-unpublished", "timing-other-size", "timing-bad-publication"):
             blocks(mode)
             p = self.page()
             self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 0, mode)
@@ -876,6 +880,29 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1, mode)
         blocks("stale-timing")
         self.assertGreater(sample(self.page(), "milan_exporter_source_age_seconds", source="timing"), 4)
+
+    def test_an_exited_writer(self):
+        """One that its parent has not waited for keeps its PID and its name: its blocks are not of now, nor is it up."""
+        running = (self.root / "proc/4242/stat").read_text()
+        for state, up in (("S", 1), ("R", 1), ("D", 1), ("Z", 0), ("X", 0)):
+            blocks("fresh")
+            p = self.variant_page(proc__4242__stat=running.replace(") S ", f") {state} "))
+            for source in ("timing", "media"):
+                self.assertEqual(sample(p, "milan_exporter_source_up", source=source), up, (state, source))
+            self.assertEqual("milan_talker_slack_seconds{" in p, bool(up), state)
+            self.assertEqual('process="milan-mediad"' in p, bool(up), state)             # nor its threads
+            self.assertIn('process="milan-ctrld"', p)
+
+    def test_impossible_timing_figures(self):
+        """A bucket and a fault dated before any clock started have no age, its source totals only; nine inputs are four."""
+        blocks("timing-bad-figures")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 1)
+        self.assertNotRegex(p, r'milan_talker_wake_late_seconds\{|milan_timing_(age|window)_\w+\{source="talker_wake"')
+        self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_wake"), 1000001)
+        self.assertNotIn('milan_fault_age_seconds{side="talker",rank="first_2"}', p)
+        self.assertEqual(sample(p, "milan_fault_sequence", side="talker", rank="first_2"), 241)
+        self.assertEqual({dict(labels)["index"] for labels in samples(p, "milan_listener_sequence_back_total")}, set("0123"))
 
     # ---- the switch's own counters (tm_ethtool.h) --------------------------------------
 

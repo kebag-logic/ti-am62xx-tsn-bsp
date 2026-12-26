@@ -68,6 +68,13 @@ end() {
 	P=
 	check "$1: SIGTERM ends it cleanly" "$([ "$rc" = 0 ]; echo $?)" "exit status $rc"
 }
+# <case> <the reason>: milan-dp -t says it, prints nothing, and ends with status 1
+refuses() {
+	rc=0
+	"$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
+	check "$1: milan-dp -t refuses" "$([ "$rc" = 1 ] && [ ! -s "$TMP/dp" ] &&
+		[ "$(cat "$TMP/dp.err")" = "milan-dp: $2" ]; echo $?)" "status $rc, $(cat "$TMP/dp.err")"
+}
 # <case> <the reason said> <environment> <milan-mediad's options...>
 none() {
 	what=$1 why=$2
@@ -78,6 +85,7 @@ none() {
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
+	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"
 	end "$what"
 }
 none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
@@ -103,10 +111,18 @@ for ms in 1.5 1.5 1.5 12 12 12 12 12 12; do
 done
 sleep 1
 cp "$BLOCK" "$TMP/live"
+rc=0
+"$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
+# a busy host makes the buckets longer and the slack worse: only the least slack's sign and the magnitudes are certain
+check "milan-dp -t prints a 5 s window of the running talker" "$([ "$rc" = 0 ] && [ ! -s "$TMP/dp.err" ] &&
+	grep -qx "timing_writer_pid=$P" "$TMP/dp" &&
+	grep -qx 'talker_slack_5s=min:-[0-9]* avg:-\{0,1\}[0-9]* max:-\{0,1\}[0-9]* samples:[1-9][0-9]\{3,4\} length_us:[5-9][0-9]\{6\}' "$TMP/dp"
+	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_slack' "$TMP/dp")"
 kill "$WATCH"
 wait "$WATCH" || true
 WATCH=
 end "DIAG on"
+refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
 keys > "$TMP/keys"
