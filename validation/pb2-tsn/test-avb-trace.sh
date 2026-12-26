@@ -19,7 +19,8 @@
 #     re-armed and counted;
 #   - the record: on the "microSD" within a flush, kept through a kill -9;
 #     a restart in the same boot appends and copies no log line twice; a
-#     SIGTERM writes what is pending; two files of MAX_KB at most.
+#     SIGTERM writes what is pending, one inside a flush too; two files of
+#     MAX_KB at most.
 #
 # usage: test-avb-trace.sh [BSP root]
 # Exit 0 = pass, 1 = fail.
@@ -187,15 +188,18 @@ echo "1000 50000000 12" > "$P/202/task/203/schedstat"
 expect "a thread runnable and not run 50 ms of a second" \
 	" wait milan-ctrld tid 203 (aecp) runnable and not run for 50 ms of the last second"
 
-stat_line 202 milan-ctrld D 0 40 > "$P/202/task/202/stat"
+# where first, D after it: the trace names the place once, at its first look at a thread in D
 echo jbd2_log_wait_commit > "$P/202/task/202/wchan"
+stat_line 202 milan-ctrld D 0 40 > "$P/202/task/202/stat"
 expect "a thread in D, where it waits" " wait milan-ctrld tid 202 (milan-ctrld) in D, waiting in jbd2_log_wait_commit"
 sleep 0.6
 stat_line 202 milan-ctrld S 0 40 > "$P/202/task/202/stat"
 expect "out of D, and about how long" " wait milan-ctrld tid 202 (milan-ctrld) out of D after about [0-9]* ms"
 
 thread 111 111 flexptpd S 0 53 0
-echo 111 > "$T/run/flexptpd.pid"
+# whole at once: an empty pid file is a daemon gone
+echo 111 > "$T/run/flexptpd.pid.new"
+mv "$T/run/flexptpd.pid.new" "$T/run/flexptpd.pid"
 expect "flexptpd restarted under another pid" " daemon flexptpd pid 101 -> 111"
 
 # on the microSD within a flush: counted in the trace's own rounds, which a slow
@@ -247,6 +251,34 @@ stop_runner
 grep -q " log syslog Dec  3 05:03:00 bridge kernel: the last line" "$KEEP/trace.log" &&
 	grep -q " stop avb-trace " "$KEEP/trace.log" &&
 	ok "the last line and the stop, written at the SIGTERM" || bad "the SIGTERM: $(tail -n 3 "$KEEP/trace.log")"
+
+echo "--- a SIGTERM inside a flush ---"
+# an mv that, once it has moved this case's line aside, holds the flush until the SIGTERM is sent, 60 s at most
+mkdir "$T/slow"
+cat > "$T/slow/mv" <<EOF
+#!/bin/sh
+PATH=/usr/bin:/bin
+mv "\$@" || exit
+grep -qs "inside the flush" "\$2" || exit 0
+: > "$T/aside"
+i=0
+while [ ! -e "$T/sent" ] && [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+EOF
+chmod +x "$T/slow/mv"
+fast=$PATH
+PATH=$T/slow:$PATH
+start_runner
+PATH=$fast
+echo "Dec  3 05:03:30 bridge kernel: inside the flush" >> "$T/messages"
+await [ -e "$T/aside" ] || bad "the line never moved aside by a flush"
+kill "$RUNNER"
+: > "$T/sent"
+await runner_gone || bad "SIGTERM inside a flush did not stop the trace"
+wait "$RUNNER"
+RUNNER=
+grep -q " log syslog Dec  3 05:03:30 bridge kernel: inside the flush" "$KEEP/trace.log" &&
+	[ "$(tail -n 2 "$KEEP/trace.log" | grep -c " stop avb-trace ")" = 1 ] &&
+	ok "the lines of the flush, then the stop" || bad "the SIGTERM inside a flush: $(tail -n 3 "$KEEP/trace.log")"
 
 echo "--- two files of MAX_KB at most ---"
 i=0
