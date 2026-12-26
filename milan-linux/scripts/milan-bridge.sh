@@ -231,6 +231,12 @@ wait_dp() {
 	return 0
 }
 
+# in the background: a logger that a full log queue blocks holds up neither the
+# kill nor the rest of the stop
+log_err() { # <message>
+	logger -t milan-bridge -p daemon.err "$1" </dev/null >/dev/null 2>&1 &
+}
+
 halt() { # <name>
 	running "$1" || return 0
 
@@ -243,10 +249,24 @@ halt() { # <name>
 	done
 
 	# one that outlives its grace would keep the gadget's PCMs from the next
-	if running "$1"; then
-		pid=$(cat "$(pidf "$1")")
-		echo "milan-bridge: $1 did not stop in 3 s, killed" >&2
-		kill -9 "$pid" 2>/dev/null
+	pid=$(cat "$(pidf "$1")")
+	if ! kill -0 "$pid" 2>/dev/null; then
+		: # it stopped
+	elif ! kill -9 "$pid" 2>/dev/null; then
+		log_err "$1 (pid $pid) still present after 3 s: the SIGKILL could not be sent"
+	else
+		echo "milan-bridge: $1 still present after 3 s, SIGKILL sent" >&2
+		log_err "$1 (pid $pid) still present after 3 s: SIGKILL sent"
+		# until it is gone, at most 1 s: undo leaves the record of one that still runs
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			echo "milan-bridge: $1 is still there 1 s after the SIGKILL" >&2
+			log_err "$1 (pid $pid) is still there 1 s after the SIGKILL"
+		fi
 	fi
 
 	rm -f "$(pidf "$1")"
@@ -386,8 +406,15 @@ start() {
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+# milan-mediad -z without -s: it says what it does on stderr, which goes to the
+# log from the background, as log_err's lines do. That job keeps none of this
+# script's own output open, or a reader of it would wait for the log too
 undo() {
-	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+	[ -e "$RUN/loops-undo" ] && ! running milan-mediad || return 0
+	said=$(milan-mediad -z 2>&1)
+	if [ -n "$said" ]; then
+		{ printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning; } >/dev/null 2>&1 &
+	fi
 }
 
 stop() {

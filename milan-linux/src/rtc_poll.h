@@ -150,10 +150,14 @@ bool rtc_poll_fallback_placed(void);
 
 // What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
 // priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and
-// rtc_poll_undo, at the next one's start in any mode, puts them back from it (nothing while its owner runs).
+// rtc_poll_undo, at the next one's start in any mode, puts them back from it. While its owner still runs, or the file
+// cannot be read, nothing is put back, and rtc_poll_socket_prepare looks again: it puts them back if it can by then, or
+// refuses the loops. Either way the settings first found are kept.
 #define RTC_POLL_UNDO_FILE "/run/avb/loops-undo"
 void rtc_poll_undo(void (*log)(int level, const char *fmt, ...));
 
+// 0, or a negative errno (logged): then nothing is polled, and without sockets everything is put back; with sockets the
+// caller stops the loops first, then calls rtc_poll_stop.
 int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // Every 100 ms. Socket mode: every 10 s, each loop's work per slot (p50, p99.9, max) and passes, its involuntary
 // switches (preemptions) and its NAPI thread's voluntary ones (the fallback's runs), its passes over
@@ -163,8 +167,12 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // whether it prefetches. False once a socket's NAPI id no longer is its queue's (a driver that renumbers them at a
 // port reopen): the sockets must bind again, or their calls poll nothing and wake nobody.
 bool rtc_poll_tick(void);
-// Put back what socket mode changed; each loop's last lines of PROF_FILE, but those of a loop with stats
-// (AVB_LOOP_STATS=1), which end at rtc_poll_end.
+// Socket mode, at the stop request, before the loops are told to stop: each loop's last lines of PROF_FILE, but those
+// of a loop with stats (AVB_LOOP_STATS=1), its last graded bank, which end at rtc_poll_end.
+void rtc_poll_stopping(void);
+// Put back what the mode changed. Socket mode: only once both loops' threads have stopped and their AF_XDP sockets are
+// closed. A loop that still busy-polls a NAPI given back enables its interrupt a second time (the kernel's "Unbalanced
+// enable").
 void rtc_poll_stop(void);
 // After rtc_poll_stop, once both loops' threads have stopped: each loop with stats, the banks it handed over and its
 // own last one, its records, then the run's end line, "<loop> 10 s end: #N to pass P; records slow S, kept K", for

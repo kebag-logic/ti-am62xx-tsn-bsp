@@ -62,6 +62,12 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 - `milan-mediad` logs the mode its streams run in once per start, loops or threads, and why, in a `media-mode:` line ([media mode](docs/integrator/media-mode.md)).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
+- At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
+- It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
+- The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
+- Before, the next one took the settings the old one had changed as the original ones.
+- A full log queue holds up neither the kill nor what `milan-bridge.sh stop` puts back.
 - `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
