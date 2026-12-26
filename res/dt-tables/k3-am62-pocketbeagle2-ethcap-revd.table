@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// PocketBeagle 2 with the Ethernet Cap rev D: an RTL8211F at MDIO address 1. Untested on hardware.
+// How to read and change a table: docs/network/two-phys.md.
+include pb2-ethcap.table;
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@2 {
+	phy-handle = <&/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@1>;
+}
+
+// No interrupt: the PHY stays polled. No enet-phy-lane-swap: the driver ignores it, and rev D's pairs are straight.
+// No realtek,rxc-ssc-enable: spread spectrum may move the receive clock and the timestamps (not measured).
+// No realtek,sysclk-ssc-enable or realtek,clkout-ssc-enable, as a precaution. No realtek,aldps-enable: with this power
+// saving the receive clock stops at times, as the driver's comment says.
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@1 {
+	// With the ID the kernel creates the PHY without a read, while its reset is still held. No Clause 22 string beside
+	// it, as the DP83867 has: this chip's binding (realtek,rtl82xx.yaml) allows the ID alone.
+	compatible = "ethernet-phy-id001c.c916";
+	reg = <1>;
+	// PHYRSTB on GPIO1_14, active low. 20 ms low, then 100 ms, as rk3568-roc-pc.dts in Linux 7.3 gives this chip;
+	// to be confirmed with the vendor's data sheet.
+	reset-gpios = <&/bus@f0000/gpio@601000 14 1>;
+	reset-assert-us = <20000>;
+	reset-deassert-us = <100000>;
+	// Rev D does not connect CLKOUT.
+	realtek,clkout-disable;
+	// Energy Efficient Ethernet off: a wake-up delays class A and gPTP frames (docs/link-policy.md).
+	eee-broken-100tx;
+	eee-broken-1000t;
+}

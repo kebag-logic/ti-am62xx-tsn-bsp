@@ -47,6 +47,7 @@ A script that sources no conf reads one value with [`tools/board-conf.sh`](../..
 | `SSH_HOST` | the default of `BOARD`, the ssh name of a live board | the three `build-tdm8-uac2*.sh` scripts; for MYIR also `flash-uboot-sd.sh`, `build-am62-kernel.sh`, `validate-ab.sh` | next `deploy` or `config` |
 | `KERNEL_DTBS` | PB2 and SK: every device tree the kernel's `dtb` phase builds, in order | the PB2 script, which builds the SK's too; the SK script; `validation/pb2-tsn/test-built-dtb.py` | next `dtb` phase |
 | `DTB_*_NAME`, `DTB_STOCK` | the board's device trees, one name per tree | the board's `build-tdm8-uac2*.sh` script; the PocketBeagle 2's Ethernet Cap tree is also `res/sdcard/build-sdcard.py`'s default | next `dtb` phase |
+| `ETHCAP_TREES` | the PocketBeagle 2's Ethernet Cap trees, each with a table in `res/dt-tables` | `res/tdm8-pb2/check-ethcap-trees.sh`, `validation/pb2-tsn/test-built-dtb.py` | next `dtb` phase, card or bundle |
 | `DTB_BASE_NAME` | MYIR: the vendor tree the TDM8 tree is made from | `build-tdm8-uac2.sh`, `res/tdm8/mk-tdm8-dtb.py`, `build-am62-kernel.sh` | next `dtb` phase |
 | `DTB_SLOT_NAME` | MYIR: the vendor tree an A/B slot boots | `build-spare-sd-ab.sh`, `build-rauc-bundle.sh` | next A/B card or bundle |
 

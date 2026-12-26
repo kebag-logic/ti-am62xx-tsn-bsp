@@ -33,8 +33,12 @@
 #
 #   k3-am62-pocketbeagle2-ethcap.dtb      DP83867IR on CPSW3G port 2 -> eth0
 #
+# One more is for its rev D, untested on hardware:
+#
+#   k3-am62-pocketbeagle2-ethcap-revd.dtb RTL8211F on the same port and pins
+#
 # The cap's RGMII2/MDIO lines sit on P1.02/P1.04/P2.01/P2.03, the TDM8 pins, so
-# a board runs either the cap or the TDM8 link, never both.  All four trees go
+# a board runs either the cap or the TDM8 link, never both.  All five trees go
 # on every card; PB2_DEFAULT_LABEL=ethcap makes the cap's the one that boots.
 # See docs/network/pb2-ethcap.md.
 #
@@ -253,11 +257,11 @@ config() {
 		config_refuse CONFIG_DEBUG_FS CONFIG_FTRACE CONFIG_MAGIC_SYSRQ CONFIG_PERF_EVENTS CONFIG_PSTORE_RAM
 }
 
-# Build both TDM8 trees, the Ethernet Cap tree, and the stock tree used by the
+# Build both TDM8 trees, the Ethernet Cap trees, and the stock tree used by the
 # fallback entry.
 dtb() {
 	[ -f "$KSRC/.config" ] || { echo "run '$0 config' first" >&2; exit 1; }
-	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME"; do
+	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME" "$DTB_ETHCAP_REVD_NAME"; do
 		[ -f "$KSRC/arch/arm64/boot/dts/ti/$d.dts" ] || { echo "run '$0 dts' first" >&2; exit 1; }
 	done
 	M $(for d in $KERNEL_DTBS; do echo "ti/$d.dtb"; done)
@@ -267,7 +271,7 @@ dtb() {
 		# in the copy only: the kernel tree's own stays the release's
 		[ "$KL_DEVELOPER" = 0 ] || sh "$HERE/res/tdm8-pb2/apply-panic-log.sh" "$OUTDIR/$d.dtb"
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$OUTDIR"
 	ls -l "$OUTDIR"/*.dtb
 	# the SK-AM62B-P1's, for the same slots
 	M $(for d in $SK_DTBS; do echo "ti/$d.dtb"; done)
@@ -287,7 +291,7 @@ stage() {
 	local rel append existing
 	rel=$(M -s kernelrelease)
 	stage_boot_files "$rel"
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$BOOTDIR/ti"
 
 	# Inherit the cmdline ONLY from extlinux.conf.orig - a file that came off a
 	# real card and is worth preserving.  Deliberately NOT from our own
@@ -383,7 +387,7 @@ bootloader() {
 # dropped.  So don't pass them by hand.
 sdimage() {
 	local rel out roottar r5
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$BOOTDIR/ti"
 	rel=$(M -s kernelrelease)
 	# named after the label the staged extlinux.conf boots: pocketbeagle2-tdm8.img,
 	# pocketbeagle2-ethcap.img, ...  so a cap card and a TDM8 card never overwrite
@@ -655,7 +659,7 @@ ab_boot_vfat() {
 # Check what a slot is made of, and print the kernel release.
 ab_inputs() {
 	local rel roottar="$1" miss=0
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb" || return 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$OUTDIR" || return 1
 	rel=$(M -s kernelrelease)
 
 	for f in "$KSRC/arch/arm64/boot/Image.gz" "$roottar"; do
@@ -729,13 +733,13 @@ abcard() {
 	# p2, p3: the same slot twice; p4: an empty data file system
 	mkdir "$w/slot"
 	export -f ab_slot_tree
-	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS DTB_ETHCAP_NAME SK_OUTDIR SK_DTBS
+	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS SK_OUTDIR SK_DTBS
 	# ROOT_OVERLAY, as for a bundle: a board's own identity over both slots
 	fakeroot -- bash -c '
 		set -e
 		ab_slot_tree "$1/slot" "$2" "$3"
 		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$5"
-		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
+		sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$1/slot/boot"
 		mke2fs -q -t ext4 -L rootfs.A -d "$1/slot" "$1/rootfs.A.ext4" "${4}M"
 		mke2fs -q -t ext4 -L rootfs.B -d "$1/slot" "$1/rootfs.B.ext4" "${4}M"
 	' _ "$w" "$rel" "$roottar" "$AB_SLOT_MB" "${ROOT_OVERLAY:-}"
@@ -856,12 +860,12 @@ bundle() {
 	# stays out of this tree.
 	mkdir "$w/slot" "$w/content"
 	export -f ab_slot_tree
-	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS DTB_ETHCAP_NAME SK_OUTDIR SK_DTBS
+	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS SK_OUTDIR SK_DTBS
 	fakeroot -- bash -c '
 		set -e -o pipefail
 		ab_slot_tree "$1/slot" "$2" "$3"
 		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$4"
-		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
+		sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$1/slot/boot"
 		python3 "$HERE/tools/version.py" stamp --target "$1/slot"
 		# reproducible archive: name order, one date (SOURCE_DATE_EPOCH), and
 		# no name or date in the gzip header

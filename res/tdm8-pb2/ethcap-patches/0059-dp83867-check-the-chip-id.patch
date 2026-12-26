@@ -34,8 +34,8 @@ and 14, and suspend: phylib calls both after a refused attach.
 
 What this cannot tell: a chip that answers fewer than two of the six reads
 is still set up as a DP83867, and a DP83867 whose reads give the same wrong
-ID twice, unshifted, and never the right one is refused, until an attach reads it
-right.
+ID twice, unshifted, and never the right one is refused, until an attach
+reads it right.
 
 phylib itself still reads the abilities of any chip. For the MMD registers
 it writes the standard access pair, 13 and 14, which every such PHY has.

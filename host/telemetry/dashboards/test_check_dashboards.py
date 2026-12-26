@@ -9,6 +9,7 @@ Exit 0 = pass, 1 = fail.
 
 import ast
 import copy
+import itertools
 import json
 import re
 import sys
@@ -26,7 +27,7 @@ OVERVIEW = json.loads((HERE / "overview.json").read_text())
 LABELS = {
     "milan_exporter_scrape_duration_seconds": (), "milan_exporter_scrape_bytes": (),
     "milan_exporter_cpu_seconds_total": (), "milan_exporter_cpu_paused_seconds_total": (),
-    "board_cgroup_memory_bytes": ("group",),
+    "board_cgroup_memory_bytes": ("group",), "board_cgroup_memory_events_total": ("event", "group"),
     "milan_exporter_resident_bytes": (), "milan_exporter_restarts_total": (),
     "milan_exporter_source_up": ("source",), "milan_exporter_source_age_seconds": ("source",),
     "milan_exporter_read_retries_total": ("source",), "milan_exporter_rejected_total": ("reason",),
@@ -42,16 +43,23 @@ LABELS = {
     "milan_media_locked": ("descriptor", "index"), "milan_playout_underruns_total": (),
     "milan_stream_input_bound": ("index",),
 }
-FAMILIES = {name: set(labels) | cd.TARGET_LABELS for name, labels in LABELS.items()}
+# the values these labels have on the page, as far as the two dashboards ask for them; every other label has "x"
+VALUES = {"cpu": ("0", "1"), "descriptor": ("STREAM_INPUT", "STREAM_OUTPUT"), "dev": ("eth0", "usb0"),
+          "event": ("high", "oom_kill"), "group": ("system", "telemetry"), "mode": ("user", "idle", "iowait")}
 
 
 def page_of(names):
-    """A page declaring these families, each with one sample carrying its labels."""
+    """A page declaring these families, each with a sample for each set of its labels' values."""
     lines = []
     for name in sorted(names):
-        labels = ",".join(f'{label}="x"' for label in LABELS[name])
-        lines.append(f"# TYPE {name} gauge\n{name}{{{labels}}} 0\n" if labels else f"# TYPE {name} gauge\n{name} 0\n")
+        lines.append(f"# TYPE {name} gauge\n")
+        for values in itertools.product(*(VALUES.get(label, ("x",)) for label in LABELS[name])):
+            labels = ",".join(f'{label}="{value}"' for label, value in zip(LABELS[name], values))
+            lines.append(f"{name}{{{labels}}} 0\n" if labels else f"{name} 0\n")
     return "".join(lines)
+
+
+FAMILIES = cd.page_families(page_of(LABELS))
 
 
 def findings(*dashboards, families=FAMILIES):
@@ -92,7 +100,8 @@ def cell(properties, value):
 
 
 GPTP_SELECTOR = re.compile(r'(milan_gptp_\w+)\{board=~"\$board"\}')
-ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b}
+ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
+              ast.Div: lambda a, b: a / b}
 
 
 def arithmetic(node):
@@ -112,6 +121,30 @@ def one_boards_value(expr, gauges):
     body = re.fullmatch(r"max by \(board\) \((.*)\)", expr.strip()).group(1)
     body = GPTP_SELECTOR.sub(lambda m: repr(gauges[m.group(1).removeprefix("milan_gptp_")]), body)
     return arithmetic(ast.parse(body.replace("== bool", "=="), mode="eval").body)
+
+
+# an aggregation by board of one family's readings, or of its rates guarded by them
+OF_ONE_BOARD = re.compile(r"""(max|sum)\ by\ \(board\)\ \((?:
+    (?P<gauge>\w+)\{(?P<of>[^}]*)\}
+  | \(rate\((?P<counter>\w+)\{(?P<by>[^}]*)\}\[\$__rate_interval\]\)\ and\ (?P=counter)\{(?P=by)\}\)
+    )\)""", re.X)
+
+
+def one_boards_result(expr, readings):
+    """The value of a query for one board: readings holds each series' value now, or its rate for a counter, as
+    {(family, its labels): value}. A family with no series there makes the query empty: None."""
+    empty = False
+
+    def aggregated(match):
+        nonlocal empty
+        family, matchers = match["gauge"] or match["counter"], match["of"] or match["by"]
+        wanted = set(re.findall(r'(\w+)="([^"]*)"', matchers))
+        values = [value for (name, labels), value in readings.items() if name == family and wanted <= set(labels)]
+        empty = empty or not values
+        return repr({"max": max, "sum": sum}[match[1]](values)) if values else "0"
+
+    body = OF_ONE_BOARD.sub(aggregated, expr)
+    return None if empty else arithmetic(ast.parse(body, mode="eval").body)
 
 
 def with_expr(expr, description=None):
@@ -218,7 +251,8 @@ class QueryTest(unittest.TestCase):
         expr = ('sum by (board, mode) (rate(board_cpu_seconds_total{mode="milan_mode", board=~"$board"}'
                 '[$__rate_interval]) and board_cpu_seconds_total{mode="milan_mode", board=~"$board"}) * on (board) '
                 'group_left (instance) milan_exporter_restarts_total{board=~"$board"}')
-        self.assertEqual(findings(with_expr(expr)), "")
+        families = cd.page_families(page_of(LABELS).replace('mode="user"', 'mode="milan_mode"'))
+        self.assertEqual(findings(with_expr(expr), families=families), "")
 
     def test_up_is_read_by_the_overviews_reporting_query_only(self):
         reporting = next(t["expr"] for t in boards(OVERVIEW)["targets"] if t["refId"] == "A")
@@ -499,7 +533,68 @@ class AnyRateTest(unittest.TestCase):
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], one_a_day)[1],
                                      "orange")
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], 0)[1], "green")
-        self.assertEqual(said, 3)
+        self.assertEqual(said, 7)
+
+
+class PanelResultTest(unittest.TestCase):
+    """What a computed panel draws from readings whose result is known."""
+
+    def drawn(self, dashboard, panel_id, readings):
+        """{legend: value} of a panel's queries that reduce a board to one value."""
+        panels = json.loads((HERE / dashboard).read_text())["panels"]
+        panel = next(p for p in panels if p.get("id") == panel_id)
+        return {t["legendFormat"].removeprefix("{{board}} "): one_boards_result(t["expr"], readings)
+                for t in panel["targets"] if " by (board) " in t["expr"]}
+
+    LATENCY = {("milan_talker_fifo_frames", (("index", "0"), ("stat", "avg"))): 150,
+               ("milan_talker_fifo_frames", (("index", "0"), ("stat", "target"))): 144,
+               ("milan_talker_fifo_frames", (("index", "0"), ("stat", "max"))): 190,
+               ("milan_stream_output_pto_seconds", (("index", "0"),)): 0.002,
+               ("milan_stream_output_pto_seconds", (("index", "1"),)): 0.004,
+               ("milan_playout_post_seconds", ()): 0.001,
+               ("milan_playout_error_seconds", (("stat", "avg"),)): 0.0001,
+               ("milan_playout_error_seconds", (("stat", "max"),)): 0.0009}
+
+    def test_the_parts_of_the_latency(self):
+        drawn = self.drawn("streams.json", 19, self.LATENCY)
+        expected = {"FIFO": 0.003125, "fixed delay": 0.000125, "presentation offset, out 0": 0.002, "playout": 0.001,
+                    "playout error": 0.0001, "nominal": 0.006125}
+        self.assertEqual(set(drawn), set(expected))
+        for part, value in expected.items():
+            self.assertAlmostEqual(drawn[part], value, 9, part)
+
+    def test_no_nominal_latency_without_all_its_parts(self):
+        for family in ("milan_talker_fifo_frames", "milan_stream_output_pto_seconds", "milan_playout_post_seconds"):
+            readings = {series: value for series, value in self.LATENCY.items() if series[0] != family}
+            self.assertIsNone(self.drawn("streams.json", 19, readings)["nominal"], family)
+
+    def test_no_latency_line_but_the_nominal_series(self):
+        # the parts are settings of each board: a line drawn at a fixed time is right for one set of them only
+        panels = json.loads((HERE / "streams.json").read_text())["panels"]
+        self.assertFalse(cd.draws_a_limit(next(p for p in panels if p.get("id") == 19)))
+
+    def test_the_reserved_share_of_the_link(self):
+        slope = {("milan_class_a_idle_slope_bits_per_second", ()): 12345678}
+        speed = {("board_net_speed_bits_per_second", (("dev", "eth0"),)): 100000000}
+        self.assertEqual(set(self.drawn("network.json", 7, slope | speed).values()), {0.12345678})
+        self.assertEqual(set(self.drawn("network.json", 7, slope).values()), {None})        # no link, no share
+
+    def test_the_reserved_rate_of_each_output(self):
+        """Its own family, one line an output: another one of the same labels is no finding of the checker."""
+        panels = json.loads((HERE / "network.json").read_text())["panels"]
+        shown = {t["legendFormat"]: t["expr"] for t in next(p for p in panels if p.get("id") == 6)["targets"]}
+        self.assertEqual(shown, {
+            "{{board}} all outputs": 'milan_class_a_idle_slope_bits_per_second{board=~"$board"}',
+            "{{board}} output {{index}}": 'milan_stream_output_reserved_bits_per_second{board=~"$board"}'})
+
+    def test_the_talkers_side_of_a_lost_packet(self):
+        """The slots are one thread's, repeated for each output: once. Each output's refused sends are its own."""
+        rates = {(f"milan_talker_{what}_total", (("index", str(k)),)): rate
+                 for what, per_output in (("late", (5, 5, 5, 5)), ("skipped", (2, 2, 2, 2)),
+                                          ("send_errors", (1, 0, 3, 0, 13)))
+                 for k, rate in enumerate(per_output)}
+        self.assertEqual(self.drawn("streams.json", 17, rates),
+                         {"talker late": 5, "talker skipped": 2, "talker send errors": 17})
 
 
 class CurrentValueTest(unittest.TestCase):
@@ -575,6 +670,19 @@ class LabelTest(unittest.TestCase):
                      'milan_exporter_source_up{board=~"$board", reason="x"}'):
             with self.subTest(expr=expr):
                 self.assertIn("has no label", findings(with_expr(expr)))
+
+    def test_a_matcher_on_a_value_the_page_never_has(self):
+        for selector, wanted in (('group="telemetri"', "'telemetri'"), ('group!="telemetri"', "'telemetri'"),
+                                 ('group=~"system|telemetri"', "'telemetri'"), ('group=~"tele"', "'tele'"),
+                                 ('group=~"(tele|sys)"', "'(tele|sys)'")):
+            with self.subTest(selector=selector):
+                found = findings(with_expr(f'board_cgroup_memory_bytes{{{selector}, board=~"$board"}}'))
+                self.assertIn(f"board_cgroup_memory_bytes never has group {wanted} on the page", found)
+        for selector in ('group="telemetry"', 'group!="system"', 'group=~"system|telemetry"',
+                         'group=~"tele.*"', 'group=~"(tele|sys).*"', 'group=~"$group"'):
+            with self.subTest(selector=selector):
+                self.assertNotIn("never has", findings(with_expr(
+                    f'board_cgroup_memory_bytes{{{selector}, board=~"$board"}}')))
 
     def test_a_grouping_on_a_label_no_family_has(self):
         for expr in ('sum by (no_such_label) (milan_exporter_source_up{board=~"$board"})',
@@ -699,7 +807,8 @@ class FamiliesTest(unittest.TestCase):
                 "# HELP board_two_bytes only helped, never typed\nboard_two_bytes 2\n"
                 "# TYPE board_three_bytes gauge\nboard_three_bytes{x=\"milan_four\"} 3\n")
         self.assertEqual(set(cd.page_families(page)), {"milan_one_total", "board_three_bytes"})
-        self.assertEqual(cd.page_families(page)["board_three_bytes"], {"x"} | cd.TARGET_LABELS)
+        self.assertEqual(cd.page_families(page)["board_three_bytes"],
+                         {"x": {"milan_four"}, **dict.fromkeys(cd.TARGET_LABELS)})
 
     def test_a_family_the_page_lacks_fails(self):
         # every family exporter.json shows but one: its panel is named

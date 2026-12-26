@@ -754,6 +754,67 @@
           "legendFormat": "{{board}}"
         }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Slowed at the memory limit, per second",
+      "description": "How often the kernel slowed the exporter's group at its memory.high. Before the exporter stops answering, this rises. Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_cgroup_memory_events_total{group=\"telemetry\", event=\"high\", board=~\"$board\"}[$__rate_interval]) and board_cgroup_memory_events_total{group=\"telemetry\", event=\"high\", board=~\"$board\"})",
+          "legendFormat": "{{board}}"
+        }
+      ]
     }
   ]
 }

@@ -17,6 +17,7 @@ It is read-only. It never signals, waits for or reconfigures a Milan daemon, and
  milan-ctrld              --> /dev/shm/milan-datapath --+  copied, checked,
  flexptpd                 --> /dev/shm/flexptpd.eth0  --+  closed at each build
                                                          |
+ eth0's driver counters (ethtool) ----------------------+
  /proc, /sys, /run, /etc  ------------------------------+--> tm_snap --> collectors --> page
                                                                                           |
  USB host: Prometheus <-- usb0 (IPv6 link-local, port 9101) <-- one answer at a time <---+
@@ -44,6 +45,49 @@ A media report with no time (DIAG off in milan-mediad), or one dated after the b
 
 `milan_gptp_phc_steps_total` is half the block's step counter. flexptpd can take a refused step back, so it may fall by one: Prometheus reads that as a counter reset.
 
+## Readings to leave out
+
+A figure nothing measured is left out, never shown as 0. Each has its own evidence:
+
+| Left out | When |
+|---|---|
+| a minimum, maximum and average | the minimum is still `INT32_MAX`, where a media thread starts each report interval |
+| the talker's FIFO levels and interval lateness | its slots never ran: no output streams, no slot was late, the levels are all 0. Or its last report is over 2 s old |
+| the FIFO's average | it is 0 below a maximum that is not: the FIFO ran dry as the interval ended |
+| the worst slot's wake | no slot was late yet |
+| listener, CRF input and playout figures | that path is not active: the block keeps its last interval |
+| the playout's time after the presentation time | it is 0: the playout never ran |
+| the late packets of an input, the CRF output's send errors | the program does not count them: the counters' valid bits |
+| the link's speed | no carrier: the PHY driver then still gives one |
+
+A CRF step error of 0 is left out when uncertain timestamps came since the page before, as it can mean that none was measured: the first page after them can miss a real 0.
+
+A report interval is 50 or 100 ms and a scrape comes every 5 s. A minimum or maximum on the page is one interval's: it can miss a rare event.
+
+## Where a packet was late or lost
+
+Read the counters along its path, on both boards, over the same time:
+
+```text
+ talker thread --> eth0 "host" port --> "wire" port ==network==> "wire" port --> "host" port --> listener
+ late, skipped,     from the CPU         priority frames          losses         priority drops   late packets,
+ send errors                             and drops                                                sequence gaps
+```
+
+| Family | Says |
+|---|---|
+| `milan_talker_late_total`, `_skipped_total`, `_send_errors_total` | the talker sent late, left a slot out, or was refused by the kernel |
+| `board_eth_port_priority_frames_total`, `_drops_total` | what each port of eth0's switch sent, or dropped, by priority |
+| `board_eth_port_losses_total` | frames a port lost to damage or for want of room, by the driver's name for it |
+| `milan_listener_late_pdus_total` | every packet the listener judged late: its time was past, or too near for the playout |
+| `milan_stream_input_counter_total{counter="SEQ_NUM_MISMATCH"}` | intervals with a jump in the sequence |
+
+The Milan counters `LATE_TIMESTAMP` and `SEQ_NUM_MISMATCH` count class measurement intervals of 125 us, not packets (Milan v1.2 Table 5.6). Ten in one interval read as one. `milan_listener_late_pdus_total` counts all ten.
+
+Do not add up the losses of the two ports. Each counts by itself, and the driver does not say which frame it lost.
+
+The switch's counters hold 32 bits. Prometheus reads a wrap as a reset: the count from the last scrape up to the wrap is lost, what follows it counts.
+
 ## The answers
 
 | Request | Answer |
@@ -53,6 +97,7 @@ A media report with no time (DIAG off in milan-mediad), or one dated after the b
 | `GET /metrics` inside the limiter's wait | 429, no body |
 | `GET /metrics` when the page hits its cap | 503, no body: never a cut page |
 | a ninth connection | 503 at once from a spare slot, no body |
+| one more while the spare slots are busy too | closed, nothing said, counted as `full` |
 | no whole request in 2 s | closed |
 | a request over 1 kB | 400, then closed |
 | an answer not taken in its paced time plus 1 s | reset |
@@ -229,6 +274,7 @@ Host cases C5 to C15 of `validation/pb2-tsn/test-telemetry.sh` cover a kill, a s
 | `tm_snap.c` | the shared-memory snapshot and the freshness rules |
 | `tm_sys.c`, `tm_boot.c`, `tm_daemons.c` | the board's system families |
 | `tm_gptp.c`, `tm_streams.c`, `tm_media.c`, `tm_net.c` | the Milan and network families |
+| `tm_ethtool.c` | eth0's driver counters, by name |
 | `tm_self.c`, `tm_page.c` | the exporter's own families and the per-answer tail |
 | `tm_body.c`, `tm_token.c`, `tm_read.c` | the page writer, identity tokens, file reads |
 
@@ -245,6 +291,8 @@ A second build, `milan-telemetryd-short`, sends less than it is asked to (`tests
 The same build can script what a drain's reads find, read by read. A race between two reads then goes the same way each run.
 
 One such test lands a client's last ACK and FIN between the drain's two reads: a clean close must not count as `gone`.
+
+It can answer for a network driver (`TM_SHORT_ETHTOOL`): no build host has the board's switch.
 
 It can also give each socket a small send buffer (`TM_SHORT_SNDBUF`). An answer then stays in the middle of its sending while its client reads nothing.
 
@@ -272,9 +320,10 @@ Then extend `tests/make-fixture-root.sh` or `tests/fixture_blocks.c` with a know
 
 Impact to check before merging:
 
-- The page cap is 256 kB and 2000 lines, the tail's share kept free. Today's page is about 30 kB and 540 lines.
+- The page cap is 256 KiB and 2000 lines, the tail's share kept free.
 - A page over its cap is a 503, never a cut page.
 - Each file read costs CPU 0 time at every build. The limiter absorbs it, but the scrape rate it allows falls.
+- A measured figure needs its evidence, as in the table above: `tm_media.c` has the tests. Add its idle state to `tests/fixture_blocks.c`.
 - A new label must hold no identity. Use `tm_identity_text()`: a token by default, the full value only with `-I`.
 - A dashboard query names the family. Renaming one breaks the USB host's dashboards.
 
@@ -289,5 +338,5 @@ Never read a Milan daemon's `maps`, `smaps`, `cmdline` or `environ`: they take i
 | pacing | 2 Mbit/s in all, 4 % of usb0's cap | `TM_PACE_*` |
 | builds | one a second, then 50 x their CPU cost: 2 % | `tm_limit.h` |
 | process CPU | 2 % of CPU 0, 50 ms at once | `TM_CPU_*` |
-| page | 256 kB, 2000 lines, body and tail | `tm_page.h` |
+| page | 256 KiB, 2000 lines, body and tail | `tm_page.h` |
 | log | one line a minute, the last dropped one kept | `tm_log.c` |
