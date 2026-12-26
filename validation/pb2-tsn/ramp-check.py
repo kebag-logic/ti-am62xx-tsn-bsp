@@ -5,8 +5,12 @@
 """Check a recorded counting ramp bit for bit (checks F5.2, A3.4, A4.2, A5.2).
 
 Input is a WAV written by aaf-analyze.py --wav (payload pulled off the wire)
-or by arecord. Leading silence or garbage is skipped until the ramp is found;
-from there every frame must carry the next counter on every channel.
+or by arecord. Leading silence is skipped until the ramp is found; from there
+every frame must carry the next counter on every channel.
+
+A PASS needs 1 s of ramp, or --min-seconds, at most 1 s of silence before the
+ramp and after it, or --max-silence-seconds, and before it nothing but silence:
+a sound that is not the ramp is a defect there too.
 
 Reported per file: dropped frames, repeated frames, bit errors (per channel),
 silent frames inside the ramp, and the position of the first discontinuity.
@@ -24,7 +28,7 @@ from array import array
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import avtplib as A  # noqa: E402
-from ramplib import Ramp  # noqa: E402
+from ramplib import Ramp, add_coverage_options, coverage_failures  # noqa: E402
 
 CHUNK_FRAMES = 65536
 FIRST_RUN = 16  # frames compared at once after a bad one; doubled while they match
@@ -52,6 +56,8 @@ class Checker:
         self.e = 0
         self.good = 0
         self.leading = 0
+        self.leading_wrong = 0  # of these, the frames that are not silent
+        self.first_wrong = None
         self.dropped = 0
         self.repeated = 0
         self.silence = 0
@@ -189,6 +195,9 @@ class Checker:
                 nxt = self.frame_values(buf, off + block) if avail > 1 else None
                 if not self.try_sync(vals, nxt):
                     self.leading += 1
+                    if any(vals):
+                        self.leading_wrong += 1
+                        self.first_wrong = pos if self.first_wrong is None else self.first_wrong
                 off += block
                 pos += 1
                 continue
@@ -241,7 +250,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("wav")
     ap.add_argument("--shift", type=int, default=0, help="as given to ramp-gen.py")
-    ap.add_argument("--min-seconds", type=float, default=0.0, help="fail if less ramp than this was checked")
+    add_coverage_options(ap)
     ap.add_argument("--allow-silence", action="store_true", help="silent frames inside the ramp do not fail")
     ap.add_argument("--max-report", type=int, default=20, help="events listed in the report")
     ap.add_argument("--json", action="store_true")
@@ -262,10 +271,16 @@ def main():
         f.seek(info.data_offset)
         total, trailing = ck.run(f, info.data_len - info.data_len % ck.in_block)
 
-    checked_s = ck.good / info.rate if info.rate else 0.0
+    def seconds(frames):
+        return frames / info.rate if info.rate else 0.0
+
+    checked_s = seconds(ck.good)
     failures = []
     if not ck.synced:
         failures.append("no ramp found")
+    if ck.leading_wrong:
+        failures.append(f"{ck.leading_wrong} frames before the ramp are neither silent nor on it, "
+                        f"the first at frame {ck.first_wrong}")
     if ck.dropped:
         failures.append(f"{ck.dropped} dropped frames")
     if ck.repeated:
@@ -276,12 +291,12 @@ def main():
         failures.append(f"{ck.invalid} frames that are not ramp values")
     if ck.silence and not a.allow_silence:
         failures.append(f"{ck.silence} silent frames inside the ramp")
-    if checked_s < a.min_seconds:
-        failures.append(f"{checked_s:.3f} s of ramp checked < --min-seconds {a.min_seconds}")
+    failures += coverage_failures(a, checked_s, seconds(ck.leading - ck.leading_wrong), seconds(trailing))
 
     res = {
         "file": a.wav, "rate": info.rate, "channels": info.channels, "bits": info.bits, "shift": a.shift,
-        "frames_in_file": total, "leading_skipped": ck.leading, "trailing_silence": trailing,
+        "frames_in_file": total, "leading_skipped": ck.leading,
+        "leading_not_silent": ck.leading_wrong, "trailing_silence": trailing,
         "first_counter": ck.first_counter, "ramp_frames_checked": ck.good, "ramp_seconds_checked": checked_s,
         "dropped_frames": ck.dropped, "repeated_frames": ck.repeated, "silent_frames_inside": ck.silence,
         "invalid_frames": ck.invalid,
@@ -294,7 +309,8 @@ def main():
         print(json.dumps(res, indent=2))
     else:
         print(f"{a.wav}: {info.channels} ch, {info.bits}-bit, {info.rate} Hz, shift {a.shift}")
-        print(f"  frames {total}: skipped {ck.leading} leading, {trailing} trailing silent; "
+        print(f"  frames {total}: skipped {ck.leading} leading ({ck.leading_wrong} of them not silent), "
+              f"{trailing} trailing silent; "
               f"ramp from counter {ck.first_counter}, {ck.good} frames checked ({checked_s:.3f} s)")
         print(f"  dropped {ck.dropped}  repeated {ck.repeated}  silent-inside {ck.silence}  invalid {ck.invalid}"
               f"  bit errors {sum(ck.bit_errors)} (per channel {ck.bit_errors})")

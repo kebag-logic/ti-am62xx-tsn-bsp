@@ -18,7 +18,8 @@ The same check on Linux and on Windows, for a soak of the board's USB audio path
 
 The ramp: frame n carries, on channel c, the 32-bit value (n mod W) * C + c, W = 2^32 / C (ramplib.py's, shift 0).
 A path that is bit-exact returns every frame unchanged, in order, once. The check skips the leading silence (the
-loop's latency), then holds every recorded frame to the next counter on every channel:
+loop's latency), then holds every recorded frame to the next counter on every channel. A sound before the ramp that
+is not the ramp counts as off it:
     a discontinuity: a frame whose counter is not the next one (frames lost or repeated);
     off the ramp: a frame with a sample that is not its channel's (a changed sample: gain, dither, a conversion);
     silence inside: zero frames between ramp frames (a gap the board or the host filled with silence).
@@ -78,9 +79,11 @@ class Checker:
         i = 0
         if self.started is None:
             idx = np.flatnonzero(ok)
-            if idx.size == 0:
+            i = int(idx[0]) if idx.size else n
+            for j in np.flatnonzero(~silent[:i]):
+                self._defect(t, base + int(j), "frames_off_ramp", (1 << self.C) - 1)    # no counter yet: every channel
+            if i == n:
                 return
-            i = int(idx[0])
             self.started, self.start_time = base + i, t
             self.expect = int(k0[i])
         m = n - i
@@ -124,6 +127,11 @@ class Checker:
                 "trailing_silent_frames": self.pending_silence,
                 "bit_exact": self.started is not None and not any(self.counts.values()),
                 "defects": self.defects}
+
+
+def passed(s, xruns, seconds):
+    """The verdict on a summary of a ramp of `seconds`: its last second may still be on the way when the run ends."""
+    return s["bit_exact"] and not any(xruns.values()) and s["checked_seconds"] >= seconds - min(1.0, seconds / 10)
 
 
 def ramp_chunks(seconds, C, rate, chunk):
@@ -310,8 +318,7 @@ def main():
     s.update(xruns)
     s.update({"backend": a.backend, "device": a.device, "seconds_asked": a.seconds, "started": t0,
               "latency_s": round(s["ramp_start_frame"] / a.rate, 3) if s["ramp_start_frame"] is not None else None})
-    s["pass"] = s["bit_exact"] and not xruns["host_underruns"] and not xruns["host_overruns"] \
-        and s["checked_seconds"] >= a.seconds - 1.0
+    s["pass"] = passed(s, xruns, a.seconds)
     text = json.dumps(s, indent=1)
     if a.out:
         with open(a.out, "w") as f:

@@ -8,6 +8,8 @@
 #
 #   V1.1  every script gives the expected verdict on the committed samples,
 #         including one failing sample per script
+#         and the audio checkers give no PASS on recordings with too little
+#         ramp, or with more than silence round it
 #   V1.2  latency-peer.py reports known injected latencies within 1 us
 #         (nanosecond and microsecond captures, across a 32-bit AVTP wrap)
 #   V1.3  ramp-check.py finds one dropped frame, one repeated frame and one
@@ -235,19 +237,21 @@ if unshare -rnm true 2>/dev/null; then
 else
 	echo "  skip  the traffic order on a veth: no unprivileged user namespaces (unshare -rnm)"
 fi
-expect 0 "aaf-analyze pass sample (A3.1/A3.2 criteria)" $PY "$HERE/aaf-analyze.py" "$S/aaf-pass.pcap" \
+# the samples are short: each names its length, so that a failing one fails for its own fault
+expect 0 "aaf-analyze pass sample (A3.1/A3.2 criteria)" $PY "$HERE/aaf-analyze.py" "$S/aaf-pass.pcap" --min-seconds 0.04 \
 	--stream 020000fffe000012 --expect-rate 8000 --rate-tol-ppm 2000 --expect-step-ns 125000 \
 	--expect-format INT_32BIT --expect-channels 8 --expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 \
 	--expect-vid 2 --expect-pcp 3 --max-arrival-dev-us 5 --wav "$T/pass.wav"
-expect 1 "aaf-analyze fail sample (gap, tv=0, step)" $PY "$HERE/aaf-analyze.py" "$S/aaf-fail.pcap" \
+expect 1 "aaf-analyze fail sample (gap, tv=0, step)" $PY "$HERE/aaf-analyze.py" "$S/aaf-fail.pcap" --min-seconds 0.04 \
 	--expect-step-ns 125000 --wav "$T/fail.wav" --stream 020000fffe000013
 expect 1 "aaf-analyze pass sample against the wrong format" $PY "$HERE/aaf-analyze.py" "$S/aaf-pass.pcap" \
-	--expect-channels 2
+	--min-seconds 0.04 --expect-channels 2
+expect 1 "aaf-analyze pass sample, 0.05 s, without its length named" $PY "$HERE/aaf-analyze.py" "$S/aaf-pass.pcap"
 expect 2 "aaf-analyze usage error" $PY "$HERE/aaf-analyze.py" "$T/missing.pcap"
-expect 0 "ramp-check on the payload of the pass capture" $PY "$HERE/ramp-check.py" "$T/pass.wav"
-expect 1 "ramp-check on the payload of the fail capture" $PY "$HERE/ramp-check.py" "$T/fail.wav"
+expect 0 "ramp-check on the payload of the pass capture" $PY "$HERE/ramp-check.py" "$T/pass.wav" --min-seconds 0.04
+expect 1 "ramp-check on the payload of the fail capture" $PY "$HERE/ramp-check.py" "$T/fail.wav" --min-seconds 0.04
 expect 0 "ramp-check pass sample" $PY "$HERE/ramp-check.py" "$S/ramp-pass.wav" --min-seconds 0.09
-expect 1 "ramp-check fail sample" $PY "$HERE/ramp-check.py" "$S/ramp-fail.wav"
+expect 1 "ramp-check fail sample" $PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --min-seconds 0.09
 expect 2 "ramp-check usage error" $PY "$HERE/ramp-check.py" "$S/aaf-pass.pcap"
 $PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --json > "$T/rf.json" 2>&1
 if $PY -c 'import json,sys; r=json.load(open(sys.argv[1])); e=r["events"][0]
@@ -260,11 +264,41 @@ if $PY -c 'import json,sys; r=json.load(open(sys.argv[1]))
 sys.exit(0 if (r["result"], r["dropped_frames"], r["events_total"], r["first_discontinuity"]["frame"]) == ("FAIL", 3991, 3991, 100) else 1)' "$T/bad.json"
 then ok "ramp-check counts 3991 drops in 1 s of 32 channels within 20 s"; else bad "ramp-check on a badly broken recording"; tail -n 5 "$T/bad.json"; fi
 rm -f "$T/bad.wav"
+# a PASS needs ramp to stand on: recordings of 2 channels, each wrong in one way, for the checkers that promise the
+# same verdict; those of numpy are skipped without it
+$PY "$HERE/samples/make-coverage.py" "$T/cov"
+NUMPY=no
+$PY -c 'import numpy' 2>/dev/null && NUMPY=yes || echo "  skip  ramp-fast, ramp-stream and usb-ramp on the same recordings: no numpy"
+covered() { # <want rc> <recording> <what is wrong> [option...]
+	want=$1; f=$T/cov/$2.wav; wrong=$3; shift 3
+	expect "$want" "ramp-check: $wrong" $PY "$HERE/ramp-check.py" "$f" "$@"
+	[ "$NUMPY" = no ] || expect "$want" "ramp-fast: $wrong" $PY "$HERE/ramp-fast.py" "$f" "$@"
+}
+covered 0 good "0.5 s of silence, 1.5 s of ramp, 0.5 s of silence"
+covered 1 wrong "every frame wrong, but the last two"
+covered 1 silent "nothing but silence"
+covered 1 short "0.5 s of ramp at the end"
+covered 0 short "0.5 s of ramp, asked for" --min-seconds 0.5
+covered 1 sound "one frame before the ramp that is not on it"
+covered 1 late "1.5 s of silence before the ramp"
+covered 0 late "1.5 s of silence before the ramp, allowed" --max-silence-seconds 1.5
+covered 1 lost "1.5 s of silence after the ramp"
+if [ "$NUMPY" = yes ]; then
+	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound"; do
+		f=$T/cov/${c#* }.raw
+		expect "${c% *}" "ramp-stream: ${c#* }" sh -c 'exec "$@" < "$0"' "$f" $PY "$HERE/ramp-stream.py" check 2
+		expect "${c% *}" "usb-ramp's checker: ${c#* }" $PY "$HERE/samples/make-coverage.py" --usb-ramp "$f" 1.5
+	done
+	expect 0 "ramp-stream: 0.5 s of ramp, asked for" \
+		sh -c 'exec "$@" < "$0"' "$T/cov/short.raw" $PY "$HERE/ramp-stream.py" check 2 0.5
+fi
+rm -rf "$T/cov"
 $PY "$HERE/ramp-gen.py" "$T/regen.wav" --channels 2 --frames 4800 --lead-silence 64 > /dev/null
 if cmp -s "$T/regen.wav" "$S/ramp-pass.wav"; then ok "ramp-gen reproduces ramp-pass.wav byte for byte"; else bad "ramp-gen output differs from ramp-pass.wav"; fi
 expect 2 "ramp-gen usage error" $PY "$HERE/ramp-gen.py" "$T/x.wav" --channels 0
-expect 0 "latency-peer pass sample" $PY "$HERE/latency-peer.py" "$S/latency-pass.pcap"
-expect 1 "latency-peer fail sample (one 2.5 ms frame)" $PY "$HERE/latency-peer.py" "$S/latency-fail.pcap"
+expect 0 "latency-peer pass sample" $PY "$HERE/latency-peer.py" "$S/latency-pass.pcap" --min-seconds 0.04
+expect 1 "latency-peer pass sample, 0.05 s, without its length named" $PY "$HERE/latency-peer.py" "$S/latency-pass.pcap"
+expect 1 "latency-peer fail sample (one 2.5 ms frame)" $PY "$HERE/latency-peer.py" "$S/latency-fail.pcap" --min-seconds 0.04
 expect 2 "latency-peer usage error" $PY "$HERE/latency-peer.py" "$T/missing.pcap"
 
 echo "V1.2 latency-peer.py against known injected latencies"
@@ -282,11 +316,11 @@ sys.exit(0 if max(err) <= 1000 and seq else 1)' "$T/v12/known.csv" "$T/v12/got-$
 	then ok "$res capture: $(cat "$T/cmp")"; else bad "$res capture: $(cat "$T/cmp")"; fi
 done
 expect 1 "latency-peer fails on the negative latency without --allow-negative" \
-	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --max-us 1e9
+	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --min-seconds 0.1 --max-us 1e9
 expect 0 "latency-peer takes the -5 us frame within a talker's --lead-ns 5000" \
-	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --max-us 1e9 --lead-ns 5000
+	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --min-seconds 0.1 --max-us 1e9 --lead-ns 5000
 expect 1 "latency-peer fails on the -5 us frame past a talker's --lead-ns 4999" \
-	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --max-us 1e9 --lead-ns 4999
+	$PY "$HERE/latency-peer.py" "$T/v12/known-ns.pcap" --min-seconds 0.1 --max-us 1e9 --lead-ns 4999
 
 if [ "$SKIP_V13" = yes ]; then
 	echo "V1.3 skipped (--skip-v13)"

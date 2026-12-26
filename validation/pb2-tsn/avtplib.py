@@ -274,6 +274,11 @@ def iter_avtp(path):
         yield ts, fr, p
 
 
+def measured_seconds(frames, all_frames, first_ns, last_ns):
+    """The time `frames` of a stream's `all_frames`, received from first_ns to last_ns, stand for."""
+    return frames * (last_ns - first_ns) / (all_frames - 1) / 1e9 if all_frames > 1 else 0.0
+
+
 def s32(x):
     """Interpret a 32-bit value modulo 2^32 as signed."""
     x &= 0xFFFFFFFF

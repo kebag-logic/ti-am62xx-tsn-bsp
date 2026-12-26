@@ -114,7 +114,7 @@ python3 -I "$KIT/aaf-analyze.py" "$TMP/talker.pcap" --stream 0200000000010000 --
 	--expect-step-ns 125000 --step-tol-ns 1 --expect-format INT_32BIT --expect-channels 8 \
 	--expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 --wav "$TMP/talker.wav" || fail=1
 echo "--- ramp-check ---"
-python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" || fail=1
+python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" --min-seconds "$((SECS - 1))" || fail=1
 # milan-mediad's -F default: each PDU's presentation time is the time it is sent for plus this plus the PTO
 FIXED=125000
 echo "--- sent-for time to wire (latency-peer; the spread is the host's: no SCHED_FIFO here) ---"

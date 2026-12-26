@@ -38,14 +38,14 @@ every recorded frame to the next counter on every channel:
 | Defect | Meaning |
 |---|---|
 | discontinuity | a frame whose counter is not the next one: frames lost or repeated on every channel |
-| off the ramp | a frame where some channels are not their expected sample; the defect keeps the mask of those channels, which names the stream |
+| off the ramp | a frame where some channels are not their expected sample, or a sound before the ramp; the defect keeps the mask of those channels, which names the stream |
 | silence inside | zero frames between ramp frames |
 
 Each defect is kept with its wall-clock time, to lay against the events of the soak.
 
 The host's own xruns are counted apart: they are the host's, not the board's.
 
-Exit 0 means the checked ramp was bit-exact with no host xrun. The checker accepts `checked_seconds` up to one second short of the requested duration.
+Exit 0 means the checked ramp was bit-exact with no host xrun. The checker accepts `checked_seconds` up to one second short of the requested duration, and up to a tenth of it in a run under 10 s.
 
 The summary (`--out soak.json`) has the counts, the loop's latency, and up to 10000 defects as
 `[time, recorded frame, kind, detail]`.

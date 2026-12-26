@@ -12,6 +12,9 @@ payload of one stream as a little-endian PCM WAV for ramp-check.py.
     python3 -I aaf-analyze.py cap.pcap --expect-rate 8000 --expect-step-ns 125000 \
         --expect-format INT_32BIT --expect-channels 8 --expect-nsr 48000 --expect-spf 6
 
+A PASS needs 1 s of each stream, or --min-seconds; --min-frames and
+--expect-frames give the length in frames instead.
+
 Exit 0 = every requested check passed, 1 = a check failed, 2 = usage error.
 """
 
@@ -97,7 +100,9 @@ def main():
     ap.add_argument("--stream", action="append", default=[], help="stream ID (hex); repeatable; default every AAF stream")
     ap.add_argument("--wav", help="extract the payload of the (single) selected stream to this WAV file")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
-    ap.add_argument("--min-frames", type=int, default=1)
+    ap.add_argument("--min-seconds", type=float,
+                    help="fail on less of a stream than this (default 1, or none with a number of frames)")
+    ap.add_argument("--min-frames", type=int)
     ap.add_argument("--expect-rate", type=float, help="frames/s on the capture clock")
     ap.add_argument("--rate-tol-ppm", type=float, default=100.0)
     ap.add_argument("--expect-frames", type=int, help="exact frame count, e.g. 28800000 for 1 h")
@@ -115,6 +120,8 @@ def main():
     ap.add_argument("--max-seq-gaps", type=int, default=0)
     ap.add_argument("--allow-tv0", action="store_true", help="do not require tv=1 on every frame")
     a = ap.parse_args()
+    if a.min_seconds is None:
+        a.min_seconds = 1.0 if a.min_frames is None and a.expect_frames is None else 0.0
 
     try:
         want = {parse_sid(s) for s in a.stream}
@@ -286,8 +293,11 @@ def summarize(st, a, failures):
     def fail(msg):
         failures.append(f"stream {sid}: {msg}")
 
-    if st.frames < a.min_frames:
+    if a.min_frames is not None and st.frames < a.min_frames:
         fail(f"{st.frames} frames < --min-frames {a.min_frames}")
+    seconds = A.measured_seconds(st.frames, st.frames, st.first_ts, st.last_ts)
+    if seconds < a.min_seconds:
+        fail(f"{seconds:.3f} s of the stream, less than {a.min_seconds} s (--min-seconds)")
     if st.gaps > a.max_seq_gaps:
         fail(f"{st.gaps} sequence gaps ({st.missing} frames missing) > {a.max_seq_gaps}")
     if st.dups:

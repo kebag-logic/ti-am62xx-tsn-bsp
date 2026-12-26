@@ -137,6 +137,10 @@ Use a quiet bench. Disconnect loudspeakers and headphones before playing a full-
 | `python3 validation/pb2-tsn/ramp-stream.py gen 1 32 \| python3 validation/pb2-tsn/ramp-stream.py check 32` | `"checked_frames": 48000` | Raw stream self-check, `"ok": true`. | Missing or corrupt frames. |
 | `python3 milan-linux/tests/loopback_map.py --selftest` | `[PASS] selftest: a clean recording passes` | Also rejects an early replay. | Either assertion fails. |
 
+A PASS needs 1 s of ramp (`--min-seconds`), and nothing but silence before it.
+
+`ramp-check.py` and `ramp-fast.py` also fail on more than 1 s of silence before the ramp or after it. If you start the recorder by hand, allow more with `--max-silence-seconds`.
+
 For physical playback, follow the [isolated bench procedure](../../validation/pb2-tsn/USB-SOAK.md#prepare-and-restore-the-bench). A file check alone exercises no USB hardware.
 
 ## Did the error reach the wire?
@@ -150,4 +154,4 @@ Use a host capture with VLAN tags intact. Replace `capture.pcap` with that file 
 | `python3 -I validation/pb2-tsn/ramp-check.py payload.wav` | `bit errors 0` | Known ramp counters and channel order survive. | Drops, repeats or changed bits. Match the ramp width to the stream being checked. |
 | `python3 -I validation/pb2-tsn/latency-peer.py capture.pcap` | `RESULT: PASS` | On a synchronized peer with hardware timestamps and matching presentation offset, delays fit the budget. | Check clock domain and offset before attributing delay to the sender. |
 
-Examples use the [capture fixtures](../../validation/pb2-tsn/samples). For live scheduling and queue checks see the [board scripts](../../validation/pb2-tsn/README.md#on-the-board).
+Examples use the [capture fixtures](../../validation/pb2-tsn/samples). These last 0.05 s, and each checker wants 1 s: add `--min-seconds 0.04`. For live scheduling and queue checks see the [board scripts](../../validation/pb2-tsn/README.md#on-the-board).

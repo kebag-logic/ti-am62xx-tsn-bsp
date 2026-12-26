@@ -21,6 +21,9 @@ lead; --lead-ns names it, and only a frame earlier still is negative.
 
     python3 -I latency-peer.py cap.pcap --pto-ns 2000000 --lead-ns 125000 --max-us 2000
 
+A PASS needs 1 s of frames with a valid timestamp (tv=1) of each stream, or
+--min-seconds; --min-frames gives the length in frames instead.
+
 Exit 0 = max <= --max-us and no negative latency, 1 = fail, 2 = usage error.
 """
 
@@ -57,7 +60,9 @@ def main():
     ap.add_argument("--transit-ns", type=int, default=0, help="measured wire/switch transit to subtract")
     ap.add_argument("--stream", action="append", default=[], help="stream ID (hex); default every AAF stream")
     ap.add_argument("--max-us", type=float, default=2000.0, help="pass if every latency is <= this")
-    ap.add_argument("--min-frames", type=int, default=1)
+    ap.add_argument("--min-seconds", type=float,
+                    help="fail on fewer measured seconds of a stream (default 1, or none with --min-frames)")
+    ap.add_argument("--min-frames", type=int)
     ap.add_argument("--lead-ns", type=int, default=0,
                     help="the talker sends each frame up to this long before its slot (milan-mediad -w)")
     ap.add_argument("--allow-negative", action="store_true", help="do not fail on negative latencies")
@@ -65,6 +70,8 @@ def main():
     ap.add_argument("--csv", help="write per-frame latencies (stream,seq,rx_ns,avtp_ts,latency_ns) here")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if a.min_seconds is None:
+        a.min_seconds = 1.0 if a.min_frames is None else 0.0
 
     if not os.path.isfile(a.pcap):
         A.die_usage(f"latency-peer: no such file {a.pcap}")
@@ -77,6 +84,7 @@ def main():
     n = neg = tv0 = 0
     lo = hi = None
     per_stream = {}
+    seen = {}  # stream: [frames with and without tv, the first one's time, the last one's]
     csv = open(a.csv, "w") if a.csv else None
     if csv:
         csv.write("stream_id,seq,rx_ns,avtp_ts,latency_ns\n")
@@ -87,6 +95,9 @@ def main():
                 continue
             if want and p.stream_id not in want:
                 continue
+            span = seen.setdefault(p.stream_id, [0, ts, ts])
+            span[0] += 1
+            span[2] = ts
             if not p.tv:
                 tv0 += 1
                 continue
@@ -110,8 +121,13 @@ def main():
     res_ns = A.pcap_resolution_ns(a.pcap)
     pct = {q: hist_percentile(hist, n, q) for q in (50.0, 99.0, 99.9)} if n else {}
     failures = []
-    if n < a.min_frames:
-        failures.append(f"{n} AAF frames with tv=1 < --min-frames {a.min_frames}")
+    if n < (a.min_frames or 1):
+        failures.append(f"{n} AAF frames with tv=1 < --min-frames {a.min_frames or 1}")
+    for sid, (frames, first, last) in sorted(seen.items()):
+        seconds = A.measured_seconds(per_stream.get(sid, 0), frames, first, last)
+        if seconds < a.min_seconds:
+            failures.append(f"stream {sid:016x}: {seconds:.3f} s measured, less than {a.min_seconds} s "
+                            "(--min-seconds)")
     if hi is not None and hi > a.max_us * 1000:
         failures.append(f"max latency {hi / 1000:.3f} us > {a.max_us} us")
     if neg and not a.allow_negative:

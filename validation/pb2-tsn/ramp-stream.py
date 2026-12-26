@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Usage: ramp-stream.py gen SECONDS CHANNELS > RAMP.raw
-#        ramp-stream.py check CHANNELS < RAMP.raw
+#        ramp-stream.py check CHANNELS [MIN_SECONDS] < RAMP.raw
 # No devices required; reads/writes raw S32_LE and reports defects.
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
@@ -8,15 +8,17 @@
 """Play and check the counting ramp as a stream, for soaks too long to record.
 
     ramp-stream.py gen SECONDS CHANNELS   > raw S32_LE frames of the ramp (ramplib.py, shift 0)
-    ramp-stream.py check CHANNELS         < raw S32_LE frames: checked as they come
+    ramp-stream.py check CHANNELS [MIN_SECONDS]   < raw S32_LE frames: checked as they come
 
     python3 -I ramp-stream.py gen 3600 32 | aplay -D hw:N,0 -f S32_LE -c 32 -r 48000 -t raw
-    arecord -D hw:N,0 -f S32_LE -c 32 -r 48000 -t raw | python3 -I ramp-stream.py check 32
+    arecord -D hw:N,0 -f S32_LE -c 32 -r 48000 -t raw | python3 -I ramp-stream.py check 32 3600
 
 check skips the leading silence, then holds every frame to the next counter on
-every channel; silence after the last ramp frame is the end, not a defect. It
+every channel; silence after the last ramp frame is the end, not a defect. A
+sound before the ramp that is not the ramp is a defect. It
 prints a line every 10 s of stream and a JSON summary at the end of its input
-(or on SIGINT/SIGTERM). Exit 0 = bit-exact, 1 = a defect or no ramp.
+(or on SIGINT/SIGTERM). Exit 0 = bit-exact for MIN_SECONDS of ramp at least (1 without
+it), 1 = a defect or less ramp.
 """
 
 import json
@@ -77,9 +79,13 @@ class Checker:
         i = 0
         if self.started is None:
             idx = np.flatnonzero(ok)
-            if idx.size == 0:
+            i = int(idx[0]) if idx.size else n
+            wrong = np.flatnonzero(~silent[:i])
+            if wrong.size:
+                self.off += int(wrong.size)
+                self.defect(base + int(wrong[0]))
+            if i == n:
                 return
-            i = int(idx[0])
             self.started = base + i
             self.expect = int(k0[i])
         # vectorised over the rest: expected counters from i on
@@ -115,15 +121,16 @@ class Checker:
             self.expect = (int(seg_k[j]) + 1) % self.wrap
             self.checked += 1
 
-    def summary(self):
+    def summary(self, min_seconds):
         return {"channels": self.C, "frames_read": self.frames, "ramp_start_frame": self.started,
                 "checked_frames": self.checked, "checked_seconds": self.checked / RATE,
                 "discontinuities": self.disc, "frames_off_ramp": self.off, "silent_inside": self.silent_inside,
                 "trailing_silent_frames": self.pending_silence, "first_defect_frame": self.first_defect,
-                "ok": self.started is not None and not (self.disc or self.off or self.silent_inside)}
+                "min_seconds": min_seconds,
+                "ok": self.checked / RATE >= min_seconds and not (self.disc or self.off or self.silent_inside)}
 
 
-def check(C):
+def check(C, min_seconds):
     c = Checker(C)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
@@ -141,11 +148,11 @@ def check(C):
         c.feed(np.frombuffer(b[: n * width], dtype="<u4").reshape(n, C).astype(np.uint64))
         if c.frames - c.last_report >= 10 * RATE:
             c.last_report = c.frames
-            s = c.summary()
+            s = c.summary(min_seconds)
             print(f"t {c.frames / RATE:.0f} s: checked {s['checked_seconds']:.1f} s, discontinuities "
                   f"{s['discontinuities']}, off {s['frames_off_ramp']}, silent inside {s['silent_inside']}",
                   file=sys.stderr, flush=True)
-    s = c.summary()
+    s = c.summary(min_seconds)
     print(json.dumps(s), flush=True)
     return 0 if s["ok"] else 1
 
@@ -153,8 +160,8 @@ def check(C):
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "gen":
         return gen(float(sys.argv[2]), int(sys.argv[3]))
-    if len(sys.argv) == 3 and sys.argv[1] == "check":
-        return check(int(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "check":
+        return check(int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) == 4 else 1.0)
     print(__doc__, file=sys.stderr)
     return 2
 

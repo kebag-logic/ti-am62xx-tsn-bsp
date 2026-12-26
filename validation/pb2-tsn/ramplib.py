@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 
-"""The counting ramp shared by ramp-gen.py and ramp-check.py.
+"""The counting ramp shared by ramp-gen.py, ramp-check.py and ramp-fast.py, and what the two
+checkers ask of a recording beside its ramp.
 
 Sample (n, c) of an interleaved C-channel ramp is
 
@@ -17,6 +18,32 @@ import sys
 from array import array
 
 assert array("I").itemsize == 4, "array('I') must be 32-bit"
+
+
+# Without a length from the caller, less ramp than this is no ground for a PASS
+MIN_SECONDS = 1.0
+# A recorder starts before the player and stops after it. Silence longer than this, on either side, is lost audio
+# until the caller says otherwise
+MAX_SILENCE_SECONDS = 1.0
+
+
+def add_coverage_options(ap):
+    ap.add_argument("--min-seconds", type=float, default=MIN_SECONDS,
+                    help="fail if less ramp than this was checked (default %(default)s)")
+    ap.add_argument("--max-silence-seconds", type=float, default=MAX_SILENCE_SECONDS,
+                    help="fail on a longer silence before the ramp, or after it (default %(default)s)")
+
+
+def coverage_failures(a, checked, before, after):
+    """Why a recording without a defect in its ramp is still no PASS; the lengths in seconds."""
+    failures = []
+    if checked < a.min_seconds:
+        failures.append(f"{checked:.3f} s of ramp checked, less than {a.min_seconds} s (--min-seconds)")
+    for silence, where in ((before, "before"), (after, "after")):
+        if silence > a.max_silence_seconds:
+            failures.append(f"{silence:.3f} s of silence {where} the ramp, more than {a.max_silence_seconds} s "
+                            "(--max-silence-seconds)")
+    return failures
 
 
 class Ramp:
