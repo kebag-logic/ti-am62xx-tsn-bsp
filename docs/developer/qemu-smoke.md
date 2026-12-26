@@ -67,6 +67,18 @@ The decompressed card is a read-only file and the backing file of a qcow2 overla
 
 The kernel's command line is the release's, with QEMU's PL011 as `earlycon` and without `rauc.slot=`. That argument arms `S04watchdog`'s A/B deadline, which would reboot a boot that is not healthy.
 
+**QEMU's main loop.** QEMU's main thread fires the guest's timers and moves the console's bytes. It sleeps until the next timer is due, or until another thread wakes it.
+
+QEMU 11.2 can lose such a wake-up while the guest reads its SD card. The main thread then sleeps on, past a timer that is due.
+
+The guest idles, its console is silent, and no `login:` comes. The card's software is not at fault.
+
+`smoke.py` therefore gives QEMU a user network named `wake` that no device uses. With it the main thread sleeps 1 s at most.
+
+A lost wake-up then costs about 1 s instead of the boot.
+
+The guest cannot see that network. QEMU's log says `netdev wake has no peer`, as intended. A boot without a login still fails.
+
 **DIAG off, then on.** Boot 1 is the card as shipped: its data partition is empty, so DIAG is off. At its end, `check.sh` runs the image's own `avb-diag on`.
 
 Boot 1 powers off cleanly before boot 2 starts from the same overlay, with DIAG on. Nothing of the release image is changed to get there.
@@ -110,7 +122,7 @@ Nothing repeats it: a hang is a defect to find, not a flake to pass.
 
 The console is still scanned: `c0` names its first panic, Oops or BUG line. It tells a kernel that died from a silent one.
 
-One boot in 18 of a review stopped before `login:`, its console silent. 340 more boots, from the card and from boot 1's state, all logged in.
+If the guest prints nothing at all from some point on, and every CPU is idle, first ask whether QEMU's main thread slept past a timer, as above.
 
 `c1` sees the failures `rcS` reports: a step that exits non-zero. A step that hangs keeps `login:` away, as above.
 
@@ -148,6 +160,8 @@ The bites run in every job, so each run shows that its checks still fail when th
 **A QEMU device.** Add its symbol to `qemu-virt.config` and to `FRAGMENT_ALLOWED` in `smoke.py`. A symbol the release decides never goes there.
 
 **QEMU.** [`qemu.pin`](../../tools/qemu-smoke/qemu.pin) holds the host package's version and the sha256 of `qemu-system-aarch64` and `qemu-img`. Moving it is a reviewed change, with a signed run on the new QEMU.
+
+The network `wake` stays until a QEMU is shown to need it no more.
 
 **The card.** Until a release publishes it, the pin names a candidate card built with `make sd` and placed by hand in the tool cache, as `kl-bsp-card/SHA256.img.xz`.
 
