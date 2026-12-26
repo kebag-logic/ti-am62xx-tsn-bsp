@@ -28,7 +28,7 @@ By task:
 | Build the kernel and root | [Build your own card](../developer/build-image.md), [Buildroot external tree](../build/buildroot.md) |
 | Update and recover | [Update safely](../build/safe-update.md), [Recover](../entry/recover.md) |
 | Audio per board | [PocketBeagle 2](../audio/tdm8-pb2.md), [SK-AM62B-P1](../audio/tdm8-sk-am62b.md), [MYIR](../audio/tdm8-uac2.md), [MYIR hardware facts](../boards/myir-am62x.md) |
-| Network | [Ethernet Cap](../network/pb2-ethcap.md), [Traffic priority](../traffic-priority.md), [Link policy](../link-policy.md) |
+| Network | [Ethernet Cap](../network/pb2-ethcap.md), [Two PHYs, one image](../network/two-phys.md), [Traffic priority](../traffic-priority.md), [Link policy](../link-policy.md) |
 | Publish a release | [Versioning](../versioning.md), [Release notes template](../release-notes-template.md) |
 
 Other guides:

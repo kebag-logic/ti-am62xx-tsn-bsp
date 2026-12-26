@@ -7,13 +7,14 @@
 #   1. the boot's own check: /run/avb/link-check exists, ends "avb-link: RESULT: PASS"; no "avb-link" error in the
 #      kernel log (each FAIL of the boot check is one there)
 #   2. now: avb-link.sh status passes (pause settings, register 4, MMD 7.60, MMD 3.1, --show-eee, PAUSE counters)
-#   3. the image carries the policy: the PHY's device tree node has eee-broken-100tx and eee-broken-1000t;
+#   3. the image carries the policy: the PHY of the port in use, found from the port's phy-handle, is a DP83867 or an
+#      RTL8211F and has eee-broken-100tx and eee-broken-1000t;
 #      milan-phyreg and avb-link.sh are installed, avb-link.sh executable; S95avb runs avb-link.sh check
 #   4. the Ethernet Cap's MDC pad: its device tree word for pad 0x160 is 0x00090000 (slow drive), and the pad register
 #      0x000f4160 reads the same (devmem, read only). A tree without the cap's MDIO pin group (the SK) is skipped
-#   5. the Ethernet Cap's INT pin: each PHY node of 3 names its line, kebag-logic,int-poll-gpios = <phandle 13 1>,
+#   5. the Ethernet Cap's INT pin: a DP83867 in 3 names its line, kebag-logic,int-poll-gpios = <phandle 13 1>,
 #      the phandle gpio@601000's (GPIO1_13, active low; docs/link-policy.md, "The INT pin"), and has no interrupts
-#      or interrupts-extended (the PHY stays polled). Skipped as 4 is
+#      or interrupts-extended (the PHY stays polled). Skipped as 4 is, and for another PHY
 #
 # usage: sh board-linkpol-check.sh       (the bench: ssh bridge 'sh -s' < board-linkpol-check.sh)
 # Exit 0 = every check passed; 1 = one failed (each line says which).
@@ -56,22 +57,42 @@ else
 fi
 
 # 3. the image
-# /proc/device-tree is a symlink to /sys/firmware/devicetree/base. A trailing
-# slash follows the root on both BusyBox and GNU find, without following
-# arbitrary links below it. DT booleans are empty files: use -e, never -s.
-nodes=$(find "$DT/" -name eee-broken-1000t 2>/dev/null)
-n=0
-phys=
-for p in $nodes; do
-	d=$(dirname "$p")
-	if [ -e "$d/eee-broken-100tx" ] &&
-	   tr '\0' '\n' < "$d/compatible" 2>/dev/null | grep -qx 'ethernet-phy-id2000.a231'; then
-		n=$((n + 1))
-		phys="$phys $d"
-		pass "3. ${d#"$DT"}: eee-broken-100tx and eee-broken-1000t ($(tr '\0' ' ' < "$d/compatible" 2>/dev/null))"
+# The PHY of the port in use, as the kernel finds it: the port's phy-handle is a PHY node's phandle. Another PHY in the
+# tree, disabled or not, says nothing about eth0. DT booleans are empty files: use -e, never -s.
+ETH=$DT/bus@f0000/ethernet@8000000
+hex() { od -An -v -tx1 "$1" 2>/dev/null | tr -d ' \n'; }
+enabled() { [ ! -e "$1/status" ] || [ "$(tr -d '\0' < "$1/status")" = okay ]; }
+active_phys() {
+	for port in "$ETH"/ethernet-ports/port@*; do
+		handle=$(hex "$port/phy-handle")
+		[ -n "$handle" ] && enabled "$port" || continue
+		for node in "$ETH"/mdio@f00/ethernet-phy@*; do
+			[ "$(hex "$node/phandle")" = "$handle" ] && enabled "$node" && echo "$node"
+		done
+	done
+}
+# the PHY a node names by its ID, alone or with the Clause 22 string; empty for one this image does not support
+phy_chip() {
+	case "$(tr '\0' '|' < "$1/compatible" 2>/dev/null)" in
+	'ethernet-phy-id001c.c916|' | 'ethernet-phy-id001c.c916|ethernet-phy-ieee802.3-c22|') echo RTL8211F ;;
+	'ethernet-phy-id2000.a231|' | 'ethernet-phy-id2000.a231|ethernet-phy-ieee802.3-c22|') echo DP83867 ;;
+	esac
+}
+phy=$(active_phys)	# two of them would be two lines, and no directory
+chip=
+if [ -d "$phy" ]; then
+	chip=$(phy_chip "$phy")
+	if [ -n "$chip" ]; then
+		pass "3. ${phy#"$DT"}, the PHY of the port in use, is a $chip"
+	else
+		bad "3. ${phy#"$DT"} is no DP83867 or RTL8211F ($(tr '\0' ' ' < "$phy/compatible" 2>/dev/null))"
 	fi
-done
-[ "$n" -ge 1 ] || bad "3. no PHY node in the device tree with eee-broken-100tx and eee-broken-1000t"
+	for prop in eee-broken-100tx eee-broken-1000t; do
+		if [ -e "$phy/$prop" ]; then pass "3. ${phy#"$DT"}: $prop"; else bad "3. ${phy#"$DT"} lacks $prop"; fi
+	done
+else
+	bad "3. the device tree does not give one enabled port with one enabled PHY"
+fi
 for f in /usr/sbin/milan-phyreg /usr/sbin/avb-link.sh; do
 	if [ -x "$R$f" ]; then pass "3. $f installed, executable"; else bad "3. $f missing or not executable"; fi
 done
@@ -92,6 +113,8 @@ dt_mdc_word() {
 		shift 8
 	done
 }
+# /proc/device-tree is a symlink to /sys/firmware/devicetree/base. A trailing slash follows the root on both BusyBox and
+# GNU find, without following arbitrary links below it.
 grp=$(find "$DT/" -type d -name main-mdio0-ethcap-default-pins 2>/dev/null | head -n 1)
 if [ -z "$grp" ]; then
 	echo "SKIP 4. no Ethernet Cap MDIO pin group in the device tree (not a PocketBeagle 2 with the cap)"
@@ -116,23 +139,23 @@ fi
 # 5. the INT pin's line
 if [ -z "$grp" ]; then
 	echo "SKIP 5. no Ethernet Cap MDIO pin group in the device tree (not a PocketBeagle 2 with the cap)"
+elif [ "$chip" != DP83867 ]; then
+	echo "SKIP 5. no DP83867 on the port in use: only its INT pin is read"
 else
 	g=$(find "$DT/" -type d -name gpio@601000 2>/dev/null | head -n 1)
-	g=$(od -An -v -tx1 "${g:-/nonexistent}/phandle" 2>/dev/null | tr -d ' \n')
+	g=$(hex "${g:-/nonexistent}/phandle")
 	[ ${#g} = 8 ] || bad "5. no phandle for gpio@601000 (main_gpio1) in the device tree"
-	for d in $phys; do
-		w=$(od -An -v -tx1 "$d/kebag-logic,int-poll-gpios" 2>/dev/null | tr -d ' \n')
-		if [ ${#g} = 8 ] && [ "$w" = "${g}0000000d00000001" ]; then
-			pass "5. ${d#"$DT"}: kebag-logic,int-poll-gpios = 0x$w, gpio@601000's GPIO 13 active low"
-		else
-			bad "5. ${d#"$DT"}: kebag-logic,int-poll-gpios = ${w:+0x}${w:-missing}, expected <0x${g:-?} 13 1>"
-		fi
-		for prop in interrupts interrupts-extended; do
-			[ ! -e "$d/$prop" ] || bad "5. ${d#"$DT"} has $prop: the PHY would not be polled, the pin not read"
-		done
-		[ ! -e "$d/ti,int-pwdn-output" ] ||
-			bad "5. ${d#"$DT"} has ti,int-pwdn-output: a shared line, the pin not read"
+	w=$(hex "$phy/kebag-logic,int-poll-gpios")
+	if [ ${#g} = 8 ] && [ "$w" = "${g}0000000d00000001" ]; then
+		pass "5. ${phy#"$DT"}: kebag-logic,int-poll-gpios = 0x$w, gpio@601000's GPIO 13 active low"
+	else
+		bad "5. ${phy#"$DT"}: kebag-logic,int-poll-gpios = ${w:+0x}${w:-missing}, expected <0x${g:-?} 13 1>"
+	fi
+	for prop in interrupts interrupts-extended; do
+		[ ! -e "$phy/$prop" ] || bad "5. ${phy#"$DT"} has $prop: the PHY would not be polled, the pin not read"
 	done
+	[ ! -e "$phy/ti,int-pwdn-output" ] ||
+		bad "5. ${phy#"$DT"} has ti,int-pwdn-output: a shared line, the pin not read"
 fi
 
 [ "$fail" = 0 ] && echo "board-linkpol-check: all passed" || echo "board-linkpol-check: FAILED"
