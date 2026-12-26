@@ -46,7 +46,8 @@
 //                                 direct link, no MSRP bridge), its talker also
 //                                 counts as registered, so the sink holds
 //                                 SETTLED_RSV_OK instead of re-probing every
-//                                 TMR_NO_TK
+//                                 TMR_NO_TK, until ADP shows the talker gone or
+//                                 started again (WITHOUT SRP, below)
 //   acmp_env.persist              the binding's record posted to the binding
 //                                 log's writer, which writes it, synced,
 //                                 behind the response: on the medium within
@@ -160,6 +161,40 @@ static char gptp_default[64];
 // sinks whose talker attribute the no-SRP mode owes the ACMP core, delivered
 // from the main loop: a port never calls back into a core (milan-fpga #678)
 static bool tk_owed[ACMP_MAX_SINKS];
+
+// WITHOUT SRP (-n), a talker that comes back. Nothing unregisters a talker
+// here, and Milan v1.2 5.5.3 leaves SETTLED_RSV_OK by that event alone: a
+// talker that came back on another address stayed unheard until an UNBIND_RX
+// (#269). So a talker that ADP shows departed or started again (5.6.4) counts as
+// unregistered (5.5.3.5.48): the sink probes it once it is there, and takes the
+// answer's stream.
+//
+// `left` is that event, noted at the ADPDU that is it or that came after the
+// talker's valid_time (on_adp), since one loop pass takes several and the next
+// can hide it. With no such ADPDU, the look finds the valid_time run out
+// (watch_talkers). It belongs to one settled binding: env_srp clears it whenever
+// the sink settles or leaves SETTLED, and a binding to another talker output
+// starts the whole watch new (watch_binding).
+//
+// Until the answer the media plane keeps the stream it receives. An answer with
+// the same stream then changes nothing there, and the audio has no gap of ours.
+// The kept stream ends with its binding, before the UNBIND_RX or the BIND_RX to
+// another talker output is answered (env_persist).
+static struct talker_watch {
+	uint64_t entity_id;             // the talker output the rest is about
+	uint16_t unique_id;
+	bool discovered;                // ADP showed the talker there
+	bool left;                      // departed or started again, to be probed again
+	bool stream_kept;               // probing again, the stream before still received
+} talker_watch[ACMP_MAX_SINKS];
+
+static struct ctrl_loop_rx adp_next;    // the ADP channel's handler behind on_adp
+
+// The fields of an ADPDU's frame that on_adp reads (IEEE 1722.1-2021 Figure 6-1)
+#define ADP_FRAME_MESSAGE (ADP_HEADER_BYTES + 1u)
+#define ADP_FRAME_ENTITY_ID (ADP_HEADER_BYTES + 4u)
+#define ADP_FRAME_AVAILABLE_INDEX (ADP_HEADER_BYTES + 36u)
+#define ADP_FRAME_INTERFACE_INDEX (ADP_HEADER_BYTES + 54u)
 
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t dump_requested;
@@ -285,12 +320,9 @@ static void env_source(void *ctx, unsigned index, struct acmp_source_state *out)
 	}
 }
 
-static void env_srp(void *ctx, unsigned sink, const struct acmp_stream *stream)
+// The stream a sink receives into the datapath block, NULL for none
+static void publish_stream(unsigned sink, const struct acmp_stream *stream)
 {
-	(void)ctx;
-	if (sink >= MILAN_DP_MAX_SINKS) {
-		return;
-	}
 	milan_dp_begin(dp);
 	struct milan_dp_sink *k = &dp->sinks[sink];
 	k->listening = stream != NULL;
@@ -298,14 +330,112 @@ static void env_srp(void *ctx, unsigned sink, const struct acmp_stream *stream)
 	k->dest_mac = stream != NULL ? stream->dest_mac : 0u;
 	k->vlan_id = stream != NULL ? stream->vlan_id : 0u;
 	milan_dp_end(dp);
-	if (sink < ACMP_MAX_SINKS) {
-		tk_owed[sink] = opt.no_srp && stream != NULL;
-	}
 	if (stream != NULL) {
 		say(LOG_INFO, "sink %u: listening to stream %016llx at %012llx, VLAN %u", sink,
 		    (unsigned long long)stream->stream_id, (unsigned long long)stream->dest_mac, stream->vlan_id);
 	} else {
 		say(LOG_INFO, "sink %u: stopped", sink);
+	}
+}
+
+static void env_srp(void *ctx, unsigned sink, const struct acmp_stream *stream)
+{
+	(void)ctx;
+	if (sink >= MILAN_DP_MAX_SINKS) {
+		return;
+	}
+	if (sink < ACMP_MAX_SINKS) {
+		tk_owed[sink] = opt.no_srp && stream != NULL;
+		talker_watch[sink].left = false;
+		if (stream == NULL && talker_watch[sink].stream_kept) {
+			return;
+		}
+		talker_watch[sink].stream_kept = false;
+	}
+	publish_stream(sink, stream);
+}
+
+static bool settled(const struct acmp_sink *s)
+{
+	return s->state == ACMP_SETTLED_NO_RSV || s->state == ACMP_SETTLED_RSV_OK;
+}
+
+// Whether this ADPDU shows a settled sink's talker departed (Milan v1.2
+// 5.6.4.5.3), started again, its available_index not above the last one
+// (5.6.4.5.2), or heard only after its valid_time had run out (5.6.4.5.4): the
+// core takes the pass's frames first, so that one's renewal hides the expiry.
+// Read before the core takes the frame, and the index and the deadline with it.
+static bool shows_talker_left(const struct mbx_frame *f, const struct acmp_sink *s)
+{
+	if (!settled(s) || !s->discovered || f->interface != s->interface ||
+	    wire_be64(f->bytes + ADP_FRAME_ENTITY_ID) != s->binding.talker_entity_id ||
+	    wire_be16(f->bytes + ADP_FRAME_INTERFACE_INDEX) != s->disc_interface_index) {
+		return false;
+	}
+	unsigned message = f->bytes[ADP_FRAME_MESSAGE] & 0x0Fu;
+	bool restarted = wire_be32(f->bytes + ADP_FRAME_AVAILABLE_INDEX) <= s->disc_available_index;
+	bool expired = s->adp_armed && (int32_t)(f->arrival_ms - s->adp_deadline) >= 0;
+	return message == ADP_MSG_ENTITY_DEPARTING ||
+	       (message == ADP_MSG_ENTITY_AVAILABLE && (restarted || expired));
+}
+
+// Each ADPDU on its way to ACMP's discovery, which takes it as without this
+// handler. What ACMP refuses (adp_ignored: malformed, or no bound talker's)
+// shows nothing.
+static void on_adp(void *ctx, const struct mbx_frame *f)
+{
+	(void)ctx;
+	const struct acmp *a = &app.acmp.acmp;
+	bool left[ACMP_MAX_SINKS] = {false};
+	for (unsigned k = 0; k < acmp_cfg.n_sinks && k < ACMP_MAX_SINKS; ++k) {
+		left[k] = shows_talker_left(f, &a->sinks[k]);
+	}
+	const uint32_t ignored = a->adp_ignored;
+	adp_next.fn(adp_next.ctx, f);
+	for (unsigned k = 0; k < acmp_cfg.n_sinks && k < ACMP_MAX_SINKS; ++k) {
+		talker_watch[k].left |= left[k] && a->adp_ignored == ignored;
+	}
+}
+
+// Each sink whose talker left (WITHOUT SRP, above) told so, once: from the main
+// loop, since a port never calls back into a core. A talker no longer discovered
+// with no ENTITY_DEPARTING ran out its valid_time (Milan v1.2 5.6.4.5.4).
+// Returns the sinks told.
+static unsigned watch_talkers(void)
+{
+	unsigned told = 0;
+	for (unsigned k = 0; k < acmp_cfg.n_sinks && k < ACMP_MAX_SINKS; ++k) {
+		const struct acmp_sink *s = &app.acmp.acmp.sinks[k];
+		struct talker_watch *w = &talker_watch[k];
+		bool lost = w->discovered && !s->discovered;
+		w->entity_id = s->binding.talker_entity_id;
+		w->unique_id = s->binding.talker_unique_id;
+		w->discovered = s->discovered;
+		if (!settled(s) || !(w->left || lost)) {
+			continue;
+		}
+		say(LOG_INFO, "sink %u: its talker departed or started again, to be probed again", k);
+		w->stream_kept = true;
+		acmp_tk_unregistered(&app.acmp.acmp, k);
+		told++;
+	}
+	return told;
+}
+
+// The sink's binding changed. For another talker output (entity ID 0: none) the
+// watch starts new, and the stream kept for the one before ends. New flags for
+// the same output leave both.
+static void watch_binding(unsigned sink)
+{
+	struct talker_watch *w = &talker_watch[sink];
+	const struct acmp_binding *b = &app.acmp.acmp.sinks[sink].binding;
+	if (b->talker_entity_id == w->entity_id && b->talker_unique_id == w->unique_id) {
+		return;
+	}
+	bool kept = w->stream_kept;
+	*w = (struct talker_watch){.entity_id = b->talker_entity_id, .unique_id = b->talker_unique_id};
+	if (kept) {
+		publish_stream(sink, NULL);
 	}
 }
 
@@ -334,6 +464,7 @@ static int64_t mono_us(void)
 static void env_persist(void *ctx, unsigned sink)
 {
 	(void)ctx;
+	watch_binding(sink);
 	uint8_t record[ACMP_BINDING_BYTES];
 	if (acmp_binding_latch(&app.acmp.acmp, sink, record)) {
 		binding_log_post(&blog, sink, record);
@@ -1173,6 +1304,11 @@ static bool compose(void)
 		say(LOG_ERR, "the firmware refused its composition");
 		return false;
 	}
+	if (opt.no_srp) {
+		// in front of ACMP's, which the composition bound (acmp_mbx_attach)
+		adp_next = app.loop.rx[MBX_CH_ADP];
+		(void)ctrl_loop_bind_rx(&app.loop, MBX_CH_ADP, on_adp, NULL);
+	}
 	struct aecp_far_config fc = {.media_name = opt.media_name, .vlan = opt.vlan, .class_a_priority = CLASS_A_PCP};
 	far_formats(&fc);
 	aecp_far_init(&far, &fab, dp, &fc);
@@ -1237,6 +1373,22 @@ static uint32_t link_rate_bps(void)
 	return mbps <= 0 ? 10000000u : mbps > 4000 ? 4000000000u : (uint32_t)mbps * 1000000u;
 }
 
+// The rate SRP admits against, with the class A idle slope: the shaper's where
+// -Q names one, and what SRP admits where that differs, as in the hold before a
+// lower slope (shaper_follow)
+static void say_link_rate(uint32_t rate)
+{
+	char slope[64] = "";
+	if (cbs.fd >= 0) {
+		snprintf(slope, sizeof slope, ", class A idle slope %u b/s", shaper.set_bps);
+	}
+	char admitted[64] = "";
+	if (cbs.fd < 0 || shaper.set_bps != srp_pub.idle_slope_bps) {
+		snprintf(admitted, sizeof admitted, ", %u b/s admitted", srp_pub.idle_slope_bps);
+	}
+	say(LOG_INFO, "SRP: link %s, %u Mb/s%s%s", fab.link_up ? "up" : "down", rate / 1000000u, slope, admitted);
+}
+
 static void refresh_link_rate(void)
 {
 	if (opt.no_srp || opt.link_mbps)
@@ -1253,6 +1405,7 @@ static void refresh_link_rate(void)
 		srp.config.link_rate_bps = srp_cfg.link_rate_bps = rate;
 		if (cbs.fd >= 0 && fab.link_up)
 			shaper_set(shaper.set_bps);
+		say_link_rate(rate);
 	}
 }
 
@@ -1630,6 +1783,9 @@ int main(int argc, char **argv)
 				acmp_tk_registered(&app.acmp.acmp, k, false);
 				handled++;
 			}
+		}
+		if (opt.no_srp) {
+			handled += watch_talkers();
 		}
 		publish_started();
 		softfab_pump(&fab, handled == 0u);

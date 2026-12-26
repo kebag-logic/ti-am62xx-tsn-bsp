@@ -220,6 +220,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-maap-reprobe.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-srp-leaveall.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
+	tests/run-netns-talker-return.sh $(O) config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
@@ -945,6 +946,16 @@ check-gm-changed: $(O)/test_gm_changed
 
 check: check-gm-changed
 .PHONY: check-gm-changed
+
+# without SRP: an ENTITY_AVAILABLE at the edge of valid_time, and a binding changed in the same pass
+$(O)/test_talker_watch: tests/test_talker_watch.c src/milan_ctrld.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter-out src/milan_ctrld.c,$^) -lpthread -lrt
+
+check-talker-watch: $(O)/test_talker_watch
+	$(O)/test_talker_watch
+
+check: check-talker-watch
+.PHONY: check-talker-watch
 
 # Expiry must revalidate a binding changed during the receive wait.
 check: check-crf-unbind
