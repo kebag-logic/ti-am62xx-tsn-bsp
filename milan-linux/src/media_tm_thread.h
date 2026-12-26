@@ -189,23 +189,21 @@ static inline void mtm_end(struct mtm_thread *t)
 }
 
 // A discontinuity of series k, seen at `now`: no window spans it. The bucket
-// that ends there goes out as a report's does, one a pass. A bucket that holds
-// nothing yet ends nowhere: it starts at `now`. So a cut beside a report closes
-// nothing a second time.
+// that ends there goes out as a report's does, one a pass. One with no sample
+// ends nowhere, it starts at `now`: so a cut beside a report closes nothing a
+// second time.
 static inline void mtm_restart(struct mtm_thread *t, unsigned k, int64_t now)
 {
 	struct mtm_series *s = &t->series[k];
-	if (s->samples == 0u && s->cut_serial == s->closed.serial) {
-		s->start_ns = now;      // since the last discontinuity
-		return;
-	}
-	if (s->samples != 0u || s->left_out != 0u) {
+	if (s->samples != 0u) {
 		mtm_close(t, k, now);
 	} else {
 		s->start_ns = now;
 	}
-	s->generation++;
-	s->cut_serial = s->closed.serial;
+	if (s->cut_serial != s->closed.serial) {        // a bucket went out since the last discontinuity
+		s->generation++;
+		s->cut_serial = s->closed.serial;
+	}
 }
 
 // The same for all the thread measures: its streams or their clock changed. A

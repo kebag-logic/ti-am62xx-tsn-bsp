@@ -996,13 +996,14 @@ static const struct offered *refused(unsigned n)
 	return &none;
 }
 
+// Of the slot in which the time stepped, the first PDU alone is taken
 static unsigned fail_in_step(unsigned n, uint8_t seq)
 {
 	(void)seq;
 	static uint32_t jumps;
 	uint32_t before = jumps;
 	jumps = gptp_time_jumps(&sim.clk);
-	return jumps > before ? 0u : n;
+	return jumps > before ? 1u : n;
 }
 
 static bool check_step_error(void)
@@ -1279,7 +1280,7 @@ static const struct tm_case tm_cases[] = {
 	 .accept = never_ahead, .check = check_never_caught_up},
 	{.name = "a slot late right before a step of +12 ms, and one right after", .s = {.step_ns = 12 * MS},
 	 .accept = late_around_step, .read = to_the_step, .check = check_late_around_step},
-	{.name = "a step +12 ms during a send that fails", .s = {.step_ns = 12 * MS, .slow_send = true},
+	{.name = "a step +12 ms during a send that fails in part", .s = {.step_ns = 12 * MS, .slow_send = true},
 	 .accept = fail_in_step, .check = check_step_error},
 	{.name = "slots taken in part", .accept = accept_part, .check = check_part},
 	{.name = "a CRF PDU not taken, the slot's only one", .crf_only = true, .accept = refuse_one, .check = check_refused},
