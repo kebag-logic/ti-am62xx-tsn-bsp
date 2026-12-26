@@ -561,10 +561,19 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_talker_step`: the talker, as its thread and as its loop, on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
+- `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
 
 Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
 
 Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
+
+A script that records what the simulated host was given prints what the disk did to the recording, beside its result.
+
+- The recording has a thread of its own and 1 s of memory (`src/audio_sim.c`). A disk that stalls for less costs the streams nothing.
+- `waited 0 times`: the disk did not hold the playout up. Any other count can make it late, whatever the code under test does.
+- `the file was N ms behind at most`: some tests read the file's size to know how much is recorded by now. They are wrong by up to that time.
+- `the disk refused a write` fails the script. The recording ends there, and the line says why and how many samples are missing.
+- A full disk fails the script too: it cuts the logs and counts as well.
 
 The scripts that stream at the board's rates check the host first: `run-netns-talker.sh`, `run-netns-4x4.sh`, `run-netns-roundtrip.sh` and `run-netns-jack.sh`.
 

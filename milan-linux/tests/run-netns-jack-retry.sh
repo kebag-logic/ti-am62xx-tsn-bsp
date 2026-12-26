@@ -53,12 +53,15 @@ TMP=$(mktemp -d)
 DP=/milan-dp-jr-$$; MD=/milan-media-jr-$$
 PIDS=""
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MD"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -159,5 +162,7 @@ check "10 lost-after: let go once running, opened again and attached" \
 n=$(gained_after lost-after "the codec's capture lost its device")
 check "11 lost-after: then its frames reach the talker again" "$([ "$n" -gt 0 ]; echo $?)" "$n frames"
 
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 [ "$fail" = 0 ] && echo "jack-retry: PASS" || echo "jack-retry: FAIL"
 exit "$fail"
