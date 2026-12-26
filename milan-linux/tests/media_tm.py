@@ -5,14 +5,21 @@
 
 run-netns-media-tm.sh stopped milan-mediad a few ms at a time while it streamed, and then ended it. The block
 it left must agree with its own counters, which end at its last report, up to 50 ms before: every slot sent has
-its slack, every late one is counted. None of that needs a host that wakes threads in time. Each fault it kept whose PDU was sent is found on the wire by its stream, sequence number
-and 32-bit time stamp, and the PDUs missing before it are the slots it says were skipped.
+its slack, every late one is counted. None of that needs a host that wakes threads in time. Each fault it kept whose
+PDU was sent is found on the wire by its stream, sequence number and 32-bit time stamp, and the PDUs missing before it
+are the slots it says were skipped.
 
-usage: media_tm.py BLOCK_AT_THE_END BLOCK_WHILE_IT_RAN MILAN_DP_KEYS PCAP LOG
+A busy host makes talker faults of its own, which push a skip out of the last four. `watch` therefore keeps every
+fault that the block showed from the stops on, one a line, and the skips are looked for in those.
+
+usage: media_tm.py watch BLOCK FAULTS (until it is killed, or the block is gone)
+       media_tm.py BLOCK_AT_THE_END BLOCK_WHILE_IT_RAN MILAN_DP_KEYS PCAP LOG FAULTS
 """
 
+import json
 import struct
 import sys
+import time
 
 HEAD = struct.Struct("<4s5I2q3q3q4Q")
 STAT = struct.Struct("<qQqQQII")
@@ -24,6 +31,9 @@ LATE, SKIPPED, SEND_ERROR = 1, 2, 4
 HAVE_PDU, SENT = 0x01, 0x08
 KEPT = 4
 REPORT_SLOTS = 400              # milan-mediad's own counters are its last report's
+SLOTS_PER_S = 8000
+LOG_LINES, LOG_SPAN_S = 8, 10   # media_tm.c's limit on the faults' lines
+WATCH_S = 0.02                  # milan-mediad publishes the block every 100 ms
 AAF, CRF = 0x02, 0x04
 
 failures = 0
@@ -84,19 +94,48 @@ def missing_before(pdus: list, at: int) -> int:
     return (pdus[at][0] - pdus[at - 1][0] - 1) % 256
 
 
-def check_faults(b: dict, streams: dict) -> None:
-    sent = [f for f in b["faults"] if f["have"] & HAVE_PDU and f["have"] & SENT]
-    found = skipped = owed = 0
-    for f in sent:
-        pdus = streams.get(f["stream"], [])
-        at = [k for k, p in enumerate(pdus) if p == (f["seq"], f["stamp"])]
-        found += len(at) == 1
+def places(f: dict, streams: dict) -> list:
+    """Where the fault's PDU is in its stream on the wire."""
+    return [k for k, p in enumerate(streams.get(f["stream"], [])) if p == (f["seq"], f["stamp"])]
+
+
+def sent(faults: list) -> list:
+    return [f for f in faults if f["have"] & HAVE_PDU and f["have"] & SENT]
+
+
+def watch(path: str, out: str) -> None:
+    """Each fault the block shows, once. A copy counts when the block did not change while it was made."""
+    seen = set()
+    with open(out, "w") as lines:
+        while True:
+            try:
+                before, b, after = open(path, "rb").read(), block(path), open(path, "rb").read()
+            except (OSError, struct.error):
+                return
+            if before == after and b["seq"] % 2 == 0:
+                for f in b["faults"]:
+                    if (key := tuple(f.values())) not in seen:
+                        seen.add(key)
+                        print(json.dumps(f), file=lines, flush=True)
+            time.sleep(WATCH_S)
+
+
+def check_skips(shown: list, streams: dict) -> None:
+    gaps = []
+    for f in sent(shown):
+        at = places(f, streams)
         if f["kinds"] & SKIPPED and len(at) == 1 and at[0] > 0:
-            owed += 1
-            skipped += missing_before(pdus, at[0]) == f["slots"]
-    check("each fault's PDU is on the wire, once", len(sent) >= KEPT and found == len(sent),
-          f"{found} of {len(sent)} by stream, sequence number and stamp")
-    check("a skip's slots are the PDUs missing before it", owed >= 1 and skipped == owed, f"{skipped} of {owed} skips")
+            gaps.append((f["slots"], missing_before(streams[f["stream"]], at[0])))
+    check("a skip's slots are the PDUs missing before it", bool(gaps) and all(said == is_ for said, is_ in gaps),
+          f"(recorded, on the wire): {gaps}, of {len(shown)} faults shown")
+
+
+def check_faults(b: dict, shown: list, streams: dict) -> None:
+    of_a_pdu = sent(b["faults"])
+    found = sum(len(places(f, streams)) == 1 for f in of_a_pdu)
+    check("each fault's PDU is on the wire, once", len(of_a_pdu) >= KEPT and found == len(of_a_pdu),
+          f"{found} of {len(of_a_pdu)} by stream, sequence number and stamp")
+    check_skips(shown, streams)
     late = [f for f in b["faults"] if f["kinds"] & LATE]
     check("a late send's slack says so", bool(late) and all(f["slack"] < -b["late"] for f in late),
           f"{len(late)} kept, slack {[f['slack'] // 1000 for f in late]} us")
@@ -105,6 +144,9 @@ def check_faults(b: dict, streams: dict) -> None:
 
 
 def main() -> int:
+    if sys.argv[1] == "watch":
+        watch(sys.argv[2], sys.argv[3])
+        return 0
     end, live = block(sys.argv[1]), block(sys.argv[2])
     keys = dict(line.strip().split("=", 1) for line in open(sys.argv[3]) if "=" in line)
     log = open(sys.argv[5]).read()
@@ -139,9 +181,12 @@ def main() -> int:
           f"{level[0]} to {level[1]} frames, {level[2] / max(level[3], 1):.1f} on average")
     check("no loop here: no work, no error of a clock of its own", end["stats"]["work"]["samples"] == 0 and
           end["stats"]["clock"]["samples"] == 0 and end["loops"] == 0, "none")
-    check_faults(end, streams)
-    lines = log.count("\ntalker: ")
-    check("the first faults are in the log, 8 in 10 s at most", 0 < lines <= 16, f"{lines} lines")
+    check_faults(end, [json.loads(line) for line in open(sys.argv[6])], streams)
+    lines = log.count(" us after the slot's time")
+    # its length in slots, sent and skipped: a busy host makes it longer
+    spans = 1 + (slots + int(keys["talker_skipped"])) // (LOG_SPAN_S * SLOTS_PER_S)
+    check("the first faults are in the log, 8 in 10 s at most", 0 < lines <= LOG_LINES * spans,
+          f"{lines} lines in {spans} spans of 10 s")
     return 1 if failures else 0
 
 

@@ -24,9 +24,9 @@ B=$2
 TMP=$(mktemp -d)
 DP=/milan-dp-tm-$$; MED=/milan-media-tm-$$
 BLOCK=/dev/shm$MED-tm
-CTRLD= P= CAPTURE=
+CTRLD= P= CAPTURE= WATCH=
 cleanup() {
-	kill $CAPTURE $P $CTRLD 2>/dev/null || true
+	kill $CAPTURE $WATCH $P $CTRLD 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "$BLOCK"
 	rm -rf "$TMP"
@@ -90,9 +90,11 @@ begin "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1" -B 1000
 check "DIAG on: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 	grep -q '^media telemetry on: ' "$TMP/log"; echo $?)" "$(grep '^media telemetry' "$TMP/log")"
 sleep 4
-# three stops short of a skip, then three past the presentation offset, whose slots are skipped; paced as on the
+python3 -I "$HERE/media_tm.py" watch "$BLOCK" "$TMP/faults" &
+WATCH=$!
+# three stops short of a skip, then six past the presentation offset, whose slots are skipped; paced as on the
 # board's 1 Gb/s link (-B), so that it catches up in between
-for ms in 1.5 1.5 1.5 12 12 12; do
+for ms in 1.5 1.5 1.5 12 12 12 12 12 12; do
 	kill -STOP "$P"
 	sleep "$(awk -v m="$ms" 'BEGIN { print m / 1000 }')"
 	kill -CONT "$P"
@@ -100,11 +102,14 @@ for ms in 1.5 1.5 1.5 12 12 12; do
 done
 sleep 1
 cp "$BLOCK" "$TMP/live"
+kill "$WATCH"
+wait "$WATCH" || true
+WATCH=
 end "DIAG on"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
 keys > "$TMP/keys"
-python3 -I "$HERE/media_tm.py" "$BLOCK" "$TMP/live" "$TMP/keys" "$TMP/wire.pcap" "$TMP/log" || fail=1
+python3 -I "$HERE/media_tm.py" "$BLOCK" "$TMP/live" "$TMP/keys" "$TMP/wire.pcap" "$TMP/log" "$TMP/faults" || fail=1
 
 if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/log"
