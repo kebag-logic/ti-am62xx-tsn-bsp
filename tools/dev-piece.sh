@@ -142,7 +142,7 @@ if [[ $1 == dev-* ]]; then
 			"$script" dts
 			M -j"$jobs" "ti/$dt"
 			cp "linux/arch/arm64/boot/dts/ti/$dt" "$DTB_DIR/"
-			sh res/tdm8-pb2/check-ethcap-dtb.sh "$DTB_DIR/$dt" "$DEV_PHY"
+			sh res/tdm8-pb2/check-ethcap-dtb.sh "$DTB_DIR/$dt"
 		fi
 		;;
 	pkg|milan|flexptpd)
@@ -179,7 +179,7 @@ kernel|dtb|slot)
 		exec env BOARD="$HOST" "$script" deploy
 	fi
 	if [[ $piece == slot ]]; then remote </dev/null; exit; fi
-	sh res/tdm8-pb2/check-ethcap-dtb.sh "$DTB_DIR/$dt" "$DEV_PHY"
+	sh res/tdm8-pb2/check-ethcap-dtb.sh "$DTB_DIR/$dt"
 	args=(-C "$root/$DTB_DIR" "$dt")
 	if [[ $piece == kernel ]]; then
 		rel=$(cat linux/include/config/kernel.release)
