@@ -2,7 +2,7 @@
 
 These tools grade how cleanly the bridge delivers USB audio under load, from a run's evidence.
 
-Run the same ladder and load on two images: the verdict is the A/B between the two runs.
+Run the same plan on two images: the verdict is the A/B between the two runs.
 
 `run-ab.py` makes a run on the bench and writes its evidence. `usbiso-ramp` and `grade.py` read and grade it, with no board.
 
@@ -109,164 +109,105 @@ This is the host's view only.
 
 ## The run
 
+`run-ab.py` makes one run: playback held, an optional control without load, then at most one full load. It stops at the first anomaly.
+
+The operator sets the boards up and restores them, by the lists below. The tool changes nothing on a board but its own load on the bridge.
+
 ### The bench
 
 - **The bridge:** a PocketBeagle 2 on this BSP's image, the board under test. The host reaches it only over its USB network link.
 - **The partner:** a second board on this BSP's image, wired to the bridge's eth0. Its `milan-mediad -S 0` sends the test stream.
-- **The host:** Linux with usbmon, a systemd user manager, ALSA's `arecord` and `aplay`, an iperf3 with `--timestamps`, and Python 3.
+- **The host:** Linux with usbmon, a systemd user manager, ALSA's `arecord` and `aplay`, bash, an iperf3 with `--timestamps`, and Python 3.
 
-The host needs passwordless `sudo` for `true`, for `chrt -f PRIO taskset -c CPUS` before `usbiso-ramp`, `arecord` and `aplay`, and for `timeout N python3 -I .../aecp-ctl.py`.
+Both boards need `iperf3`, `ethtool`, `tc` and `milan-dp`. The bridge also needs `stress-ng`, `setsid`, `awk` and the `bulk` cgroup.
 
-Both boards need `iperf3`, `stress-ng`, `start-stop-daemon`, `setsid`, `chrt`, `awk` and `milan-dp`. The bridge needs the `bulk` cgroup.
+The host needs passwordless `sudo` for three commands: `true`, `chrt -f PRIO` before `usbiso-ramp`, `arecord` and `aplay`, and `timeout N python3 -I .../aecp-ctl.py`.
 
-Copy `bench.env.example` outside the tree and fill in the bench's values. Both boards are reached as root by the ssh host names it gives.
+Build the reader as above. Copy `bench.env.example` outside the tree and fill it in. Its `LOCK_CHECK` is an executable that prints both entity IDs only while both boards are reserved for you.
 
-Its `LOCK_CHECK` is required: the path of an executable that exits 0 and prints both entity IDs only while both boards are reserved for you.
+A filled bench file, `out/` and every run directory hold the bench's serial, entity IDs and addresses. Keep them private.
 
-A filled bench file, `out/` and every run directory hold the bench's serial, entity IDs and addresses. Keep them private: `.gitignore` leaves them out.
+### Set up
 
-### Building
+`board BRIDGE state` below stands for `ssh BRIDGE sh -s -- state < board.sh`, and `aecp` for `sudo python3 aecp-ctl.py HOST_IF OUTDIR`. `BRIDGE` and `PARTNER` are the ssh names, `BE` and `PE` the entity IDs.
 
-On the host:
+| Step | Do | Check |
+|---|---|---|
+| 1 | Reserve both boards. | `LOCK_CHECK` prints both IDs; each board's `state` answers, its `id` the right one, `missing-tools none` |
+| 2 | Note what you found: `board BRIDGE state`, `board PARTNER state`, `aecp getfmt BE in 1`, `aecp rx BE 1`. Keep the partner's `milan-mediad` arguments. | input 1 is unbound; `run_processes 0` on both |
+| 3 | `board BRIDGE stage`, then `ssh BRIDGE 'cat > /tmp/usb-audio-ab/board.sh' < board.sh`. | `AVB_SRP_DOMAIN=none`; `state` gives `staged` with the hash of `board.sh` |
+| 4 | `board BRIDGE stack staged`: the bridge's stack on the staged `avb.env`, without SRP. | `state`: `loops-refused no`, and gPTP `locked=1` or a master |
+| 5 | `board PARTNER stage serve`: the iperf3 server for the relay's load. | `iperf3 -s running` |
+| 6 | `board PARTNER mediad-halt`, then `board PARTNER mediad-start ARGS -S 0`, with the arguments of step 2. | `stopped`; then the command line it prints |
+| 7 | `aecp setfmt BE in 1 FMT` | exit 0: it reads the format back |
+| 8 | `aecp bind PE 0 BE 1` right after step 7. For another try, repeat step 7 first. | `aecp rx BE 1` names `PE`; `state` on the bridge gives `listener1_locked=1` |
+
+### Run
 
 ```sh
-mkdir -p build
-cc -O2 -Wall -Wextra -DREADER_SRC="\"$(sha256sum usbiso-ramp.c | cut -c1-16)\"" -o build/usbiso-ramp usbiso-ramp.c
-aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static -o build/fifo-burst-arm64 fifo-burst.c
+./run-ab.py --check ~/my-bench.env               # READY alone, read only
+./run-ab.py ~/my-bench.env control CONTROL.json  # first in a session: the control only
+./run-ab.py ~/my-bench.env LABEL [PLAN]          # 20 s without load, then 900 s of full load
 ```
 
-The run stages `board.sh` and `fifo-burst-arm64` on the bridge, and removes them at the end.
+- **READY** reads the bench. Anything not as the list leaves it is "not ready", with its step, and nothing is started.
+- **CAPTURE** starts the reader, `arecord`, `aplay` and the bridge's counter sampler. It needs a ramp and two samples before the lead.
+- **The phases** each start in their own second. The full load is the only start after CAPTURE. It must be read back within 4 s.
+- **END** ends the reader in its second, **SAVED** follows once both boards' evidence is saved whole.
 
-### Running
+The exit status is the verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. 2 means not ready, nothing started.
 
-```sh
-./run-ab.py ~/my-bench.env before
-./run-ab.py ~/my-bench.env after
+PLAN is JSON with `play` and `phases`, as in the journal's plan record: at most one phase with load `none`, then at most one with `full`. For the control only:
+
+```json
+{"play": "held", "phases": [{"name": "control", "secs": 20, "load": "none", "bursts": 0, "dose_us": 0}]}
 ```
 
-The run directory is `out/LABEL`. `run.log` tells the run as it goes, and `STATUS_FILE`, when set, gets the start, a stop and the verdict.
+A `LABEL` is used once. To grade a run again: `./grade.py run out/LABEL out/LABEL.plan.json`.
 
-The exit status is the verdict once both boards are restored: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE.
+### The first anomaly
 
-- 1: the run stopped, or the boards are not as found.
-- 2: the bench refused it.
-- 3: it stopped before it changed anything.
+After the first ramp frame, the tool reads what the reader and the sampler write, every 0.1 s in every wait. It stops on:
 
-A run directory holds one attempt. A `LABEL` whose directory exists is refused: retry with a new one.
+- an event of the reader other than its timing notes, a slip, or a failed count in a record;
+- a rise of any of the bridge's 10 counters, another boot, or a missing sample;
+- no new second or sample for 3 s, or a process of the run that ended;
+- a failed answer to any command, a probe that does not find the load, `grade.py live`, or a signal.
 
-A third argument names a plan file, JSON with `play` and `phases` as in the journal's plan record. Without it the plan is `PLAN` in `run-ab.py`, the phases below.
+From then on nothing starts. A stop and a clean end leave in the same order:
 
-The run writes its plan to `out/LABEL.plan.json`, outside the run directory, and grades against that file. To grade a finished run again: `./grade.py run out/LABEL out/LABEL.plan.json`.
+1. `stop.txt` gets the time and the first anomaly.
+2. The reader ends and writes its footer. Playback and load still run.
+3. `save-bridge.txt`, then `save-partner.txt`: counters, gPTP, `ethtool -S`, queues and logs. If one fails, the other is still made.
+4. The tool's own processes end: on the host, then the load on the bridge. Then the run is graded.
 
-### Transitions
+The partner gets two commands, one in READY and one in the save. Both read; the save also leaves a mark in the staged directory. A command there can make its stream late, and the run would grade that. A rise of its late, underrun or send error counters between the two makes the run INCOMPLETE.
 
-The run is a fixed list of transitions. Each one goes through the same steps:
-
-1. The reservation check: `LOCK_CHECK` must exit 0 and name both boards. It also runs before every command that reaches a board, and once a second while a phase runs.
-2. The intent goes into `journal.jsonl`, with the undo that reverses it. The write is synced and its size checked.
-3. The change is made and read back. The check runs again.
-4. The result goes into the journal: the check's answer and the read back's, each `yes`, `no` or `unknown`.
-
-Anything but `yes` stops the run. A command that fails, hangs, prints nothing or prints something else answers `unknown`.
-
-| State | The change | Read back | Undo |
-|---|---|---|---|
-| `RESERVED` | none | both boards answer, and the reservation check | none |
-| `SNAPSHOT` | none: both boards, the bridge's inputs and the host's USB device recorded | as expected: no other run, every input's format and binding read, input 1 unbound | none |
-| `STAGED` | the recovery note and the guard unit; the run's directory on the bridge | the guard active, the directory staged, each file's hash | stop the run's processes, remove the directory |
-| `STACK` | the bridge's `S95avb restart` on the run's `avb.env`, without SRP | the loops running, gPTP locked or master | `S95avb restart` as found |
-| `SIM` | the partner's `milan-mediad` restarted with `-S 0`; its iperf3 server for the relay started, and the server's log followed over one login | its arguments, the found ones plus `-S 0`; the server listening, the log's unit active | the server stopped, `milan-mediad` restarted with the found arguments |
-| `FORMAT` | SET_STREAM_FORMAT `FMT` on input 1 | GET_STREAM_FORMAT equal | the found format set back |
-| `BOUND` | each bind right after a SET and an equal GET; up to 3 binds | GET_RX_STATE names the partner's output 0, the listener locked | UNBIND_RX |
-| `CAPTURE` | `usbiso-ramp`, `arecord`, `aplay`, the counter sampler | the capture's header and a ramp, the units active, samples | the units stopped |
-| each phase | the phase's load and bursts | the load probe, the bursts running | the load or the bursts stopped |
-| `END` | TERM to `usbiso-ramp` in END's second | the footer ends at that second | none |
-
-The USB gadget is never touched. No transition powers a board off, reboots it or sets an ALSA control.
-
-### Phases
-
-Each phase starts at its whole second: the first at the capture's `t0`, each next one its planned seconds later. Each capture second belongs to one phase.
-
-| Phase | Seconds | Load | Bursts |
-|---|---|---|---|
-| `control` | 20 | none | |
-| `load-start` | 40 | full | |
-| `B0` | 900 | full | |
-| `B0.3`, `B0.6` | 250 each | full | 240 of 0.3 and 0.6 ms |
-| `B1.0` | 610 | full | 600 of 1.0 ms |
-| `quiet-start` | 20 | quiet | |
-| `quiet-B1.0` | 250 | quiet | 240 of 1.0 ms |
-
-- **Playback:** the plan's `play` is `held`. `aplay` holds the bridge's card open from `CAPTURE` until the reader has exited, at the end and in a restore.
-- **Bursts:** `fifo-burst` spins on the bridge's CPU 1 at SCHED_FIFO 65 once a second. Its own lines give the dose, which must equal the plan's.
-
-On this BSP the USB interrupt threads run at FIFO 68 and 67 and the playout at 69, all on CPU 1. The burst preempts none of them.
-
-It holds off what runs below 65 on CPU 1, such as the gadget's network worker `u_ether` (FIFO 1) and softirq work.
+After a KILL of the tool, its processes end at their time limits. To end them sooner: `systemctl --user stop 'usb-audio-ab-*'` and `board BRIDGE stop`.
 
 ### The load
 
-| Item | What runs |
+| Part | What runs |
 |---|---|
-| CPU | four SCHED_OTHER spinners in the bulk cgroup, not pinned, and `stress-ng --cpu 1 --taskset 0` |
-| Journal and storage | `logger` 10 lines a second, and a 4 KiB fsync'd write to the run's file in `/data` each second |
-| ssh | a login every 10 s |
-| usb0 | iperf3 `--bidir` TCP at `NCM_MBPS` each way, host to the bridge |
-| The relay | iperf3 UDP at `RELAY_MBPS`, 1200-byte datagrams, host to the partner's iperf3 server, which `SIM` starts |
-| AECP | GET_STREAM_FORMAT and GET_COUNTERS every 2 s |
+| CPU | four SCHED_OTHER spinners in the bulk cgroup, not pinned, and `stress-ng` on CPU 0 |
+| Log and storage | `logger` 10 lines a second, and a 4 KiB fsync'd write in `/data` each second |
+| usb0 | iperf3 TCP at `NCM_MBPS` each way, host to the bridge |
+| The relay | iperf3 UDP at `RELAY_MBPS`, host to the partner |
+| Logins and AECP | an ssh login every 10 s; GET_STREAM_FORMAT and GET_COUNTERS every 2 s |
 
-The quiet load is the same without usb0's traffic and the relay's. It separates usb0 from the rest.
+A probe every 5 s finds the full load only with all workers alive, usb0 at `NCM_MIN_MBPS` or more each way, and the relay's client sending. The [control relay](../../docs/control-relay.md) passes at most 1 Mb/s of it, so the partner's save must only show that some arrived.
 
-A probe finds the load only when every part answers: the bridge's workers, both host pollers running with a recent success, and, for the full load, the relay's traffic. The phase's read back must find it within 4 s of the phase's start.
+### Restore
 
-The relay's traffic must show at both ends, in the last 5 s: the host sending at least 90 % of `RELAY_MBPS`, and some of it arriving at the partner. Most of it does not arrive, by design: the bridge's [control relay](../../docs/control-relay.md) passes at most 1 Mb/s of such traffic. On the bench 0.5 to 1 Mb/s of 5 arrived.
-
-The full load starts with the relay's client: on the bench it took 3 s to connect once the bridge was loaded. One login to the bridge then starts its workers and its iperf3 server.
-
-The runner sends the partner no command from `CAPTURE` until the restore. In bench trials, short commands on the partner made packets of its stream late: the bridge then plays silence, and the run would grade its own doing. One that would go there stops the run instead, and a stopped run is never CLEAN. What arrives at the partner is read on the host, from the log that `SIM` follows over a login already open.
-
-The spinners stay off CPUs 1 to 3 on purpose: a SCHED_OTHER task there gets 50 ms a second from the fair server, even over the media loops.
-
-### Probes and stop rules
-
-Each phase journals load probes: `none`, `full`, `quiet` or `unknown`. Each must equal the plan's load.
-
-Probe 0 comes after the phase's read back, before the phase's 5th second and before its end. Probe n, n ≥ 1, comes in the phase's second 5 n. A probe not made by then stops the run.
-
-It then checks the capture, `arecord`, the sampler and the playback, and runs `grade.py live`. Anything else stops the run.
-
-### Clock anchors and counter samples
-
-`board.sh sample` reads the bridge's counters once in each second of uptime. `run-ab.py` writes `board.jsonl` from them.
-
-An anchor reads the bridge's uptime between two host times, over a session already open. One comes right before the first phase, one right after END.
-
-`board.jsonl` starts at the last sample before the first phase and ends at the first after END, by the anchors' worst offsets. `board-raw.txt` keeps every sample.
-
-### Changes and recovery
-
-Each board and host change is appended to `CHANGE_LOG` before it is made. A change whose log line fails is not made.
-
-Every stop restores: each intent's undo, newest first, then both boards against what `SNAPSHOT` found. TERM, INT and HUP stop the run; during the restore they are ignored.
-
-The restore compares both boards with their found state and the bridge's input formats and bindings. It also checks that no host unit of the run is left.
-
-The board state holds the daemons, threads, refused loops, `local.env`, the run's processes and any run directory. Each answer must be `yes`.
-
-Only then does the restore say `restored` and remove `RECOVERY`. Otherwise it says `NOT RESTORED` and posts it, and the note stays.
-
-A run that reached END journals the restore as the transition to `RESTORED`. `restore.jsonl` holds each undo's answer and the final check.
-
-The restore runs the reservation check first. If the reservation has lapsed it touches no board and keeps `RECOVERY`.
-
-A guard unit, `usb-audio-ab-guard-RUN`, waits for the runner. If the runner dies before it restores, as on SIGKILL, the guard restores from the journal.
-
-The runner and every command it starts run in one host scope, `usb-audio-ab-scope-RUN`. The guard and `--restore` end that scope, and wait for it to empty, before any undo.
-
-`run.json` binds the journal to its run: the run's ID, the bench file's hash, the journal's first line, and each board's ID and boot. `--restore` refuses another bench file or another journal. If either board is not the one found, or is in another boot, it makes no undo.
-
-After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A run already restored has nothing to restore: it exits 0 and contacts no board.
+| Step | Do | Check |
+|---|---|---|
+| 1 | Read `stop.txt`, `save-bridge.txt` and `save-partner.txt`. After a stop, report it and wait for a yes: the next steps clear the boards' counters. | both end in `saved whole`, or you know why not |
+| 2 | `aecp unbind PE 0 BE 1` | `aecp rx BE 1` names no talker |
+| 3 | `aecp setfmt BE in 1` with the format of step 2 above, if it was another. | exit 0 |
+| 4 | `board PARTNER stop`, `board PARTNER mediad-halt`, `board PARTNER mediad-start` with the arguments found. | `left 0`, `stopped`, the command line found |
+| 5 | `board BRIDGE stop`, then `board BRIDGE stack` | `left 0`; `state` as in step 4 above |
+| 6 | `board BRIDGE unstage` and `board PARTNER unstage` | each path `gone` |
+| 7 | Compare both boards' `state` with your notes. Then release the reservation. | equal but for the counters; `systemctl --user list-units 'usb-audio-ab-*'` is empty |
 
 ## Desk tests
 
@@ -281,10 +222,10 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
-| `board-test.sh` | `board.sh stop` on a made-up process tree: a run's process it cannot read is never taken as gone. A TERM to the load leaves none of its processes. `board.sh state` answers whole on an image with no BUILD_ID. |
-| `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again |
-| `runner-faults.py` | `run-ab.py` on a fake bench: a fault in each state, then no forward transition, both boards restored, and the call log clean; a run with playback and one without CLEAN to their end. The fake clock gives each command time: 0.25 s for one that reaches a board, 0.02 s for a host's. Slower boards make probe 0 late, then too late. A runner changed to send the partner a command under grading stops before it goes out. |
-| `runner-mutants.py` | `run-ab.py` with any one of its rules removed fails `runner-faults.py`. The rules include an undo, a read back, the reservation check before each command, a bind's SET and GET, the run's binding, the scope, the load's pollers and the probe times. |
+| `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. `state` answers on an image with no BUILD_ID. No load starts once the run is saved. `unstage` says what is gone. |
+| `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again; a SUCCESS without all its fields is no answer |
+| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 25 anomalies at 7 moments stops it, and nothing starts after. Each command fails, hangs, answers empty or garbled. TERM in each state, and KILL. With any one of 12 rules removed, a row fails. |
+| `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN, one stops at a dropout with both boards saved, and no process is left. |
 
 `fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.
 
@@ -292,11 +233,9 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 
 - on the relations alone, what only the replay fixes: `dev` and `ramp_bits`, how to read the capture; `events`, how many it holds; and the OUT `urbs`, in how many URBs the playback's packets went;
 - probe 0 moved inside its window;
-- a transition of the setup or the restore made one second later, its `at` and `time` both.
+- a transition before or after the phases made one second later, its `at` and `time` both.
 
-`fake.py` is the fake bench: both boards, aecp-ctl, the host's units, ALSA, iperf3 and the capture. It logs every call.
-
-`calls.py` checks that log: each bind right after a matching SET and GET, and no gadget, power or ALSA control call.
+`desk.py` is the scripted bench. Its answers were recorded on the real one, their IDs replaced.
 
 ## Files
 
@@ -306,9 +245,9 @@ After a host crash, follow `RECOVERY`: `./run-ab.py --restore BENCH LABEL`. A ru
 | `grade.py` | the grader |
 | `EVIDENCE.md` | the evidence's records and keys |
 | `synth-usbmon.py` | synthetic captures with known defects |
-| `run-ab.py` | the run: its transitions, probes, journal and restore |
+| `run-ab.py` | the run: its checks, its first anomaly, its journal and what it saves |
 | `board.sh` | the board side, on the bridge and on the partner |
+| `host-load.sh` | the host's half of the load |
 | `aecp-ctl.py` | one AECP or ACMP operation from the host |
-| `fifo-burst.c` | the burst on the bridge's CPU 1 |
 | `bench.env.example` | the bench file's keys |
 | `test/` | the desk tests |

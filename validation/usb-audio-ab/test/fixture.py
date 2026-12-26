@@ -25,6 +25,9 @@ PRE = 1600                       # IN URBs before it: the reader's lead record a
 UPTIME = 1000.0                  # the bridge's uptime at T0
 BOOT = "6d1e2c3a-0000-4000-8000-0123456789ab"
 STATES = ("READY", "CAPTURE")
+COUNTERS = ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
+            "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked",
+            "listener1_late_timestamp", "listener1_underruns")
 
 
 def phase(name, secs, load="full", bursts=0, dose_us=0):
@@ -91,10 +94,8 @@ def board(p):
     """1 Hz samples from 0.7 s before the first phase to 0.3 s after END, every counter 0: the last sample before
     the first phase and the first after END, whatever the anchors' offset."""
     n = starts(p)[-1] - T0 + 2
-    return [{"seq": i, "uptime": round(UPTIME - 0.7 + i, 3), "boot_id": BOOT, **dict.fromkeys(
-        ("playout_underruns", "playout_placements", "playout_jumps", "usb_in_missed", "usb_out_missed",
-         "listener1_seq_mismatch", "listener1_stream_interrupted", "listener1_media_unlocked",
-         "listener1_late_timestamp", "listener1_underruns"), 0)} for i in range(n)]
+    return [{"seq": i, "uptime": round(UPTIME - 0.7 + i, 3), "boot_id": BOOT, **dict.fromkeys(COUNTERS, 0)}
+            for i in range(n)]
 
 
 def evidence(d, p):
@@ -139,10 +140,10 @@ def patched(rec, offset, fmt, value):
     return [rec[0], bytes(b)]
 
 
-def capture(d, p, extra=(), damage=None, check=True, reader_opts=()):
+def capture(d, p, extra=(), damage=None, check=True, reader_opts=(), truncate=True):
     """synth-usbmon.py's capture of the plan P (EXTRA: more of its options; its --no-play in place of the plan's),
     read by usbiso-ramp into D (READER_OPTS: more of its options). DAMAGE: a function that changes the capture's
-    list of records first. CHECK: usbiso-ramp must succeed."""
+    list of records first. CHECK: usbiso-ramp must succeed. TRUNCATE: the capture is not kept."""
     os.makedirs(d, exist_ok=True)
     reader = os.environ.get("USBISO_RAMP") or f"{d}/usbiso-ramp"
     end = starts(p)[-1]
@@ -159,7 +160,8 @@ def capture(d, p, extra=(), damage=None, check=True, reader_opts=()):
     subprocess.run([reader, "--pcap", f"{d}/usb.pcap", "--pcap-drops", f"{d}/usb.drops", "--dev", "14", "--ramp-bits",
                     "3", "--end", str(end), *reader_opts, "--out", d], check=check, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
-    os.truncate(f"{d}/usb.pcap", 0)               # read: the grader needs only what usbiso-ramp wrote
+    if truncate:
+        os.truncate(f"{d}/usb.pcap", 0)           # read: the grader needs only what usbiso-ramp wrote
 
 
 def main():

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# The USB audio A/B reader, grader and runner's desk tests, no board, usbmon or sudo
+# The desk tests of the USB audio A/B's reader, grader and runner, no board, usbmon or sudo
 # needed (README.md#desk-tests). The parts do not depend on each other and run
 # at the same time, each with its log in the work directory; the logs of those
 # that failed are printed.
@@ -31,10 +31,10 @@ part attribution python3 -I "$H/test/attribution.py"
 for t in faults regress reader-closure live; do part $t python3 -I "$H/test/$t.py" "$W/$t"; done
 part mutate-held mutate held
 part mutate-none mutate none
-part board-test sh "$H/test/board-test.sh" "$W/board-test"
+part board-test bash "$H/test/board-test.sh" "$W/board-test"
 part aecp-ctl-test python3 -I "$H/test/aecp-ctl-test.py"
-part runner-faults python3 -I "$H/test/runner-faults.py" "$W/runner-faults" -j 16
-part runner-mutants python3 -I "$H/test/runner-mutants.py" "$W/runner-mutants" -j 4
+part runner-test python3 -I "$H/test/runner-test.py" "$W/runner-test"
+for how in clean dropout; do part smoke-$how python3 -I "$H/test/smoke.py" "$W/smoke-$how" $how; done
 
 fail=()
 for p in "${parts[@]}"; do
