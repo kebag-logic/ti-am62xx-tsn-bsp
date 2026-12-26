@@ -313,16 +313,16 @@ stubborn() {
 	check "stop, $1: ended by SIGKILL" "signal 9" "$(cat "$TMP/$1.end" 2>&1)"
 	check "stop, $1: the blocked logger holds up nothing" "under 10 s" "$([ "$t" -lt 10 ] && echo "under 10 s" || echo "$t s")"
 }
-killed='milan-mediad did not stop in 3 s, SIGKILL sent'
+killed='milan-mediad still present after 3 s, SIGKILL sent'
 stubborn late 0.3 1
 check "stop, late: an error in the log" \
-	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: SIGKILL sent" "$(cat "$TMP/late.log" 2>&1)"
+	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) still present after 3 s: SIGKILL sent" "$(cat "$TMP/late.log" 2>&1)"
 check "stop, late: said" "milan-bridge: $killed" "$(cat "$TMP/late.err")"
 check "stop, late: the record put back once it is gone" "-z after it" "$(cat "$TMP/late.undone" 2>&1)"
 stubborn stuck 5 2
 check "stop, stuck: both errors in the log" \
-	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: SIGKILL sent
--t milan-bridge -p daemon.err milan-mediad (pid $pid) is still there 1 s after the SIGKILL" "$(sort "$TMP/stuck.log" 2>&1)"
+	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) is still there 1 s after the SIGKILL
+-t milan-bridge -p daemon.err milan-mediad (pid $pid) still present after 3 s: SIGKILL sent" "$(sort "$TMP/stuck.log" 2>&1)"
 check "stop, stuck: said" "milan-bridge: $killed
 milan-bridge: milan-mediad is still there 1 s after the SIGKILL" "$(cat "$TMP/stuck.err")"
 exit "$fail"

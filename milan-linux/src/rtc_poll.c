@@ -201,7 +201,8 @@ static struct {
 	int flag_bit;           // the combined-napi bit, -1 when the driver has none
 	bool flag_set;          // set by this, to clear at stop
 	char map_was[64];       // combined_napi_flows as found, "" when not changed
-	bool undo_waits;        // the record's owner still ran at the last look: nothing put back yet
+	int undo_waits;         // why the record is not put back yet: -EBUSY, its owner still ran at the last look, or
+				// the error of its read; 0: none waits
 	const char *undo_file;
 	bool undo;              // undo_file is this process's
 	unsigned tick;
@@ -993,12 +994,12 @@ static bool owner_runs(int owner)
 	       strcmp(comm, "milan-mediad") == 0;
 }
 
-// The record of a milan-mediad that is gone, into S. False: none, or its owner still runs. A line that does not read
-// is left out.
+// The record of a milan-mediad that is gone, into S. False: none, or one that waits (S.undo_waits). A line that is not
+// understood is left out.
 static bool undo_load(char ifname[IFNAMSIZ])
 {
-	S.undo_waits = false;
 	FILE *f = fopen(S.undo_file, "re");
+	S.undo_waits = f != NULL || errno == ENOENT ? 0 : -errno;
 	if (f == NULL) {
 		return false;
 	}
@@ -1023,9 +1024,9 @@ static bool undo_load(char ifname[IFNAMSIZ])
 			memcpy(S.hk[S.n_hk++].comm, comm, sizeof comm);
 		}
 	}
+	S.undo_waits = ferror(f) ? -EIO : owner_runs(owner) ? -EBUSY : 0;
 	fclose(f);
-	S.undo_waits = owner_runs(owner);
-	if (S.undo_waits) {
+	if (S.undo_waits != 0) {
 		S.map_was[0] = '\0';
 		S.flag_set = false;
 		S.n_napi = S.n_hk = 0;
@@ -1191,13 +1192,14 @@ int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int leve
 {
 	// one that outlived its kill still ran at the start's rtc_poll_undo. It may have ended while this one waited for the
 	// sound devices it held: put back now. Otherwise its changes would be taken, and recorded here, as the settings found
-	if (S.undo_waits) {
+	if (S.undo_waits != 0) {
 		rtc_poll_undo(log);
 	}
 	S.cfg.ifname = ifname;
 	S.cfg.log = log;
-	if (S.undo_waits) {
-		return fail("the loops of a milan-mediad that still runs", -EBUSY);
+	if (S.undo_waits != 0) {
+		return fail(S.undo_waits == -EBUSY ? "the loops of a milan-mediad that still runs"
+						   : "the record of the last loops' changes", S.undo_waits);
 	}
 	S.flag_bit = flag_bit();
 	if (S.flag_bit < 0) {

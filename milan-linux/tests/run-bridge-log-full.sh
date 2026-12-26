@@ -97,7 +97,7 @@ check "nobody has read the log yet" no "$([ -e "$TMP/lines" ] && echo yes || ech
 : > "$TMP/read"
 wait_for "$TMP/lines"
 said() { grep -c -- "$1" "$TMP/lines" || true; }
-check "in the log: the kill" 1 "$(said "milan-bridge: milan-mediad (pid $deaf) did not stop in 3 s: SIGKILL sent")"
+check "in the log: the kill" 1 "$(said "milan-bridge: milan-mediad (pid $deaf) still present after 3 s: SIGKILL sent")"
 check "in the log: what was put back" 1 "$(said "milan-mediad: rtc-poll: the last milan-mediad left its loops' changes")"
 [ "$fail" = 0 ] || sed 's/^/    /' "$TMP/lines" "$TMP/err"
 exit "$fail"

@@ -253,10 +253,10 @@ halt() { # <name>
 	if ! kill -0 "$pid" 2>/dev/null; then
 		: # it stopped
 	elif ! kill -9 "$pid" 2>/dev/null; then
-		log_err "$1 (pid $pid) did not stop in 3 s, and was gone before the SIGKILL"
+		log_err "$1 (pid $pid) still present after 3 s: the SIGKILL could not be sent"
 	else
-		echo "milan-bridge: $1 did not stop in 3 s, SIGKILL sent" >&2
-		log_err "$1 (pid $pid) did not stop in 3 s: SIGKILL sent"
+		echo "milan-bridge: $1 still present after 3 s, SIGKILL sent" >&2
+		log_err "$1 (pid $pid) still present after 3 s: SIGKILL sent"
 		# until it is gone, at most 1 s: undo leaves the record of one that still runs
 		i=0
 		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do

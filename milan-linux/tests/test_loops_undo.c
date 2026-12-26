@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -228,6 +229,32 @@ static void owned_by(pid_t owner)
 	}
 }
 
+// run(quiet) with every file descriptor of this process taken
+static void without_fds(void (*run)(void (*log)(int level, const char *fmt, ...)))
+{
+	int fds[64], n = 0;
+	struct rlimit was, few;
+	CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0);
+	few = was;
+	few.rlim_cur = 32;
+	CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+	while (n < 64 && (fds[n] = dup(0)) >= 0) {
+		++n;
+	}
+	CHECK(errno == EMFILE);
+	run(quiet);
+	while (n > 0) {
+		close(fds[--n]);
+	}
+	CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+}
+
+static int prepared;
+static void prepare(void (*log)(int level, const char *fmt, ...))
+{
+	prepared = rtc_poll_socket_prepare("eth9", 3, log);
+}
+
 int main(void)
 {
 	char dir[] = "/tmp/test-loops-undo.XXXXXX", map[64], ifname[IFNAMSIZ];
@@ -261,6 +288,11 @@ int main(void)
 	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == -EBUSY);
 	rtc_poll_stop();
 	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
+	// the same when the start's look had no file descriptor for the record
+	without_fds(rtc_poll_undo);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == -EBUSY);
+	rtc_poll_stop();
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 
 	// it was killed: the flag, the map and the thread are back, the other flags stay, the record is gone
 	end(owner);
@@ -287,6 +319,20 @@ int main(void)
 	CHECK(kernel_napi.id == 8202u && kernel_napi.defer == 1u && kernel_napi.gro == 12345678901ull);
 	rtc_poll_stop();
 	CHECK(file_read(map_file, map, sizeof map) == 0 && strcmp(map, "-1,-1,-1,2,-1,-1,-1,-1") == 0);
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+
+	// no file descriptor for the record at either look: not taken for none, no loops start, and it stays
+	CHECK(sched_setscheduler(thread, SCHED_OTHER, &zero) == 0);
+	killed_run(thread);
+	owned_by(owner);
+	without_fds(rtc_poll_undo);
+	without_fds(prepare);
+	CHECK(prepared == -EMFILE);
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
+	// one at the second look: put back, and what was found is recorded
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	CHECK(strcmp(S.map_was, "-1,-1,-1,2,-1,-1,-1,-1") == 0 && sched_getscheduler(thread) == SCHED_BATCH);
+	rtc_poll_stop();
 	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
 
 	// killed, then the port went down: the record keeps the NAPI alone until a start finds the port up
