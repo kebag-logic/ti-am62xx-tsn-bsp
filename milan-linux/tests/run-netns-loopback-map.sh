@@ -70,11 +70,14 @@ TMP=$(mktemp -d)
 DPB=/milan-dp-loopmap-$$; MDB=/milan-media-loopmap-$$
 PIDS=
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -149,8 +152,8 @@ PIDS="$!"
 sleep 1
 python3 -I "$HERE/loopback_map.py" restored "$TMP/maps.json" || fail=1
 
-# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
-grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 60 "$f"; done
 	echo "loopback-map ($MODEL): FAIL"

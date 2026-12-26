@@ -17,6 +17,7 @@
 #define _GNU_SOURCE
 #include <endian.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -143,6 +144,14 @@ static int64_t tai_now(void)
 {
 	struct timespec ts;
 	clock_gettime(CLOCK_TAI, &ts);
+	return ts_ns(&ts);
+}
+
+// For a length of time: CLOCK_TAI can step
+static int64_t mono_now(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ts_ns(&ts);
 }
 
@@ -282,46 +291,86 @@ void audio_sim_src_gone_after(struct audio_src *src, unsigned long calls)
 #define RECORD_STACK (128u * 1024u)     // the thread's stack, locked whole under mlockall()
 
 struct recording {
-	FILE *file;
+	int fd;
 	unsigned channels, rate;
 	uint32_t *ring;                 // samples, little-endian as in the file
 	uint64_t size;                  // samples the ring holds
-	_Atomic uint64_t head, tail;    // samples handed over (the playout), samples written (the thread)
+	_Atomic uint64_t head, tail;    // samples handed over (the playout), samples dealt with (the thread)
 	atomic_bool closing;
 	pthread_t thread;
-	char *path;                     // named in the line at the close
+	char *path;                     // named in the lines at the close
 	unsigned long waits;            // calls that found the ring full
 	int64_t waited_ns;              // and how long they waited for the file, in all
+	uint64_t behind_max;            // the most samples handed over and not in the file yet
+	uint64_t written;               // samples in the file
+	int error;                      // errno of the first write the disk refused, 0 for none
 };
 
-static void put_le(FILE *f, uint32_t v, unsigned bytes)
+// Writes all of it, or what the disk takes: the bytes written. The first refusal is kept.
+static size_t record_write(struct recording *r, const void *data, size_t bytes)
 {
-	for (unsigned i = 0; i < bytes; ++i) {
-		fputc((int)((v >> (8 * i)) & 0xFFu), f);
+	size_t done = 0;
+	while (done < bytes) {
+		ssize_t n = write(r->fd, (const uint8_t *)data + done, bytes - done);
+		if (n < 0 && errno == EINTR) {
+			continue;
+		}
+		if (n <= 0) {
+			int why = n < 0 ? errno : EIO;
+			r->error = r->error != 0 ? r->error : why;
+			break;
+		}
+		done += (size_t)n;
 	}
+	return done;
 }
 
-static void record_header(const struct recording *r)
+static uint8_t *put_le(uint8_t *p, uint32_t v, unsigned bytes)
 {
-	uint32_t data = (uint32_t)(atomic_load(&r->tail) * 4u);
-	fseek(r->file, 0, SEEK_SET);
-	fwrite("RIFF", 1, 4, r->file);
-	put_le(r->file, 36u + data, 4);
-	fwrite("WAVEfmt ", 1, 8, r->file);
-	put_le(r->file, 16, 4);
-	put_le(r->file, 1, 2);                                  // PCM
-	put_le(r->file, r->channels, 2);
-	put_le(r->file, r->rate, 4);
-	put_le(r->file, r->rate * r->channels * 4u, 4);
-	put_le(r->file, r->channels * 4u, 2);
-	put_le(r->file, 32, 2);
-	fwrite("data", 1, 4, r->file);
-	put_le(r->file, data, 4);
-	fseek(r->file, 0, SEEK_END);
+	for (unsigned i = 0; i < bytes; ++i) {
+		*p++ = (uint8_t)(v >> (8 * i));
+	}
+	return p;
+}
+
+#define WAV_HEADER 44u
+
+// The header at the file's start, with the samples that are in the file so far
+static void record_header(struct recording *r)
+{
+	uint8_t h[WAV_HEADER], *p = h;
+	uint32_t data = (uint32_t)(r->written * 4u);
+	p = mempcpy(p, "RIFF", 4);
+	p = put_le(p, WAV_HEADER - 8u + data, 4);
+	p = mempcpy(p, "WAVEfmt ", 8);
+	p = put_le(p, 16, 4);
+	p = put_le(p, 1, 2);                                    // PCM
+	p = put_le(p, r->channels, 2);
+	p = put_le(p, r->rate, 4);
+	p = put_le(p, r->rate * r->channels * 4u, 4);
+	p = put_le(p, r->channels * 4u, 2);
+	p = put_le(p, 32, 2);
+	p = mempcpy(p, "data", 4);
+	put_le(p, data, 4);
+	(void)lseek(r->fd, 0, SEEK_SET);                        // a pipe has no start: there it follows the samples
+	(void)record_write(r, h, sizeof h);                     // a refusal is in r->error
+}
+
+// The n samples of the ring from `tail` on, into the file. After a refused write
+// nothing more is written: a recording that went on past the lost samples would
+// look like a playout that skipped them
+static void record_samples(struct recording *r, uint64_t tail, uint64_t n)
+{
+	if (r->error != 0) {
+		return;
+	}
+	r->written += record_write(r, &r->ring[tail % r->size], n * sizeof r->ring[0]) / sizeof r->ring[0];
+	uint64_t behind = atomic_load_explicit(&r->head, memory_order_relaxed) - tail;
+	r->behind_max = behind > r->behind_max ? behind : r->behind_max;
 }
 
 // Writes what was handed over, until the recording closes and all of it is in
-// the file. Flushed each time: the tests read the file's size while it grows
+// the file. At once, not through a buffer: the tests read the file's size while it grows
 static void *record_main(void *arg)
 {
 	struct recording *r = arg;
@@ -338,10 +387,9 @@ static void *record_main(void *arg)
 			usleep(RECORD_POLL_US);
 			continue;
 		}
-		uint64_t at = tail % r->size;
-		n = n < r->size - at ? n : r->size - at;
-		fwrite(&r->ring[at], sizeof r->ring[0], n, r->file);
-		fflush(r->file);
+		uint64_t to_end = r->size - tail % r->size;
+		n = n < to_end ? n : to_end;
+		record_samples(r, tail, n);
 		atomic_store_explicit(&r->tail, tail + n, memory_order_release);
 	}
 }
@@ -349,11 +397,11 @@ static void *record_main(void *arg)
 // Waits until the ring has room again, and counts it
 static void record_wait(struct recording *r, uint64_t head)
 {
-	int64_t from = tai_now();
+	int64_t from = mono_now();
 	while (head - atomic_load_explicit(&r->tail, memory_order_acquire) >= r->size) {
 		usleep(RECORD_POLL_US);
 	}
-	r->waited_ns += tai_now() - from;
+	r->waited_ns += mono_now() - from;
 }
 
 // Hands n samples over. A full ring is waited for, not dropped into: a gap in
@@ -382,15 +430,29 @@ static void record_free(struct recording *r)
 	free(r);
 }
 
+// The network tests print these lines beside their result, and fail on the second
+// (tests/recording.sh)
+static void record_tell(const struct recording *r)
+{
+	uint64_t given = atomic_load(&r->head);
+	fprintf(stderr, "recording: %s: the simulated card waited %lu times for a slow disk, %lld ms in all; "
+		"the file was %llu ms behind at most\n", r->path, r->waits, (long long)(r->waited_ns / 1000000),
+		(unsigned long long)(r->behind_max / r->channels * 1000u / r->rate));
+	if (r->error != 0) {
+		fprintf(stderr, "recording: %s: the disk refused a write: %s; %llu of %llu samples are not in the file\n",
+			r->path, strerror(r->error), (unsigned long long)(given - r->written), (unsigned long long)given);
+	}
+}
+
 static void record_close(struct recording *r)
 {
 	atomic_store_explicit(&r->closing, true, memory_order_release);
 	pthread_join(r->thread, NULL);
 	record_header(r);
-	fclose(r->file);
-	// the network tests print this line beside their result
-	fprintf(stderr, "recording: %s: the simulated card waited %lu times for a slow disk, %lld ms in all\n", r->path,
-		r->waits, (long long)(r->waited_ns / 1000000));
+	if (close(r->fd) != 0 && r->error == 0) {
+		r->error = errno;
+	}
+	record_tell(r);
 	record_free(r);
 }
 
@@ -405,8 +467,8 @@ static struct recording *record_open(const char *path, unsigned channels, unsign
 	r->rate = rate;
 	r->size = (uint64_t)RECORD_SECONDS * rate * channels;
 	r->ring = calloc(r->size, sizeof r->ring[0]);
-	r->file = r->ring != NULL && r->path != NULL ? fopen(path, "w+b") : NULL;
-	if (r->file != NULL) {
+	r->fd = r->ring != NULL && r->path != NULL ? open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0666) : -1;
+	if (r->fd >= 0) {
 		record_header(r);
 		// the process's signals are its other threads' to take
 		sigset_t all, was;
@@ -421,7 +483,7 @@ static struct recording *record_open(const char *path, unsigned channels, unsign
 		if (rc == 0) {
 			return r;
 		}
-		fclose(r->file);
+		close(r->fd);
 	}
 	record_free(r);
 	return NULL;

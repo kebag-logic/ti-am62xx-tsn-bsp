@@ -46,14 +46,17 @@ DPA=/milan-dp-ja-$$; MDA=/milan-media-ja-$$
 DPB=/milan-dp-jb-$$; MDB=/milan-media-jb-$$
 PIDS=""
 cleanup() {
+	status=$?
 	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"
+. "$HERE/recording.sh"
 trap cleanup EXIT
 # the host through the run, reported beside a failure (tests/host_watch.sh)
 start_watch jack
@@ -119,8 +122,8 @@ if ! python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" 
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM" --latency-us "$JLAT"; then
 	fail=1
 fi
-# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
-grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 	report_watch jack

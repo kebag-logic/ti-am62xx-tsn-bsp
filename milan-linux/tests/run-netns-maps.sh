@@ -33,11 +33,14 @@ DPA=/milan-dp-ma-$$; MDA=/milan-media-ma-$$
 DPB=/milan-dp-mb-$$; MDB=/milan-media-mb-$$
 PIDS=""
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -106,8 +109,8 @@ fail=0
 python3 -I "$HERE/maps.py" --a-mac 02:00:00:00:00:01 --b-mac 02:00:00:00:00:02 --milan-dp "$B/milan-dp" \
 	--dp-a "$DPA" --media-a "$MDA" --dp-b "$DPB" --media-b "$MDB" --wav "$TMP/b.wav" --mediad-b "$MEDIAD_B" \
 	--ramp-dir "$KIT" || fail=1
-# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
-grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -40 "$f"; done
 	exit 1

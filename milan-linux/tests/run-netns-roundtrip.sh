@@ -55,13 +55,16 @@ TMP=$(mktemp -d)
 DPA=/milan-dp-4a-$$; MDA=/milan-media-4a-$$
 DPB=/milan-dp-4b-$$; MDB=/milan-media-4b-$$
 cleanup() {
+	status=$?
 	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"
+. "$HERE/recording.sh"
 trap cleanup EXIT
 # the host through the run, reported beside a failure (tests/host_watch.sh)
 start_watch roundtrip
@@ -189,8 +192,8 @@ PY
 echo "--- ramp-check of the last $((SECS - 1)) s of A's 32-channel recording, after the loop ---"
 python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" || fail=1
 
-# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
-grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
 	report_watch roundtrip

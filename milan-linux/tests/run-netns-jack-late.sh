@@ -48,12 +48,15 @@ DPA=/milan-dp-jla-$$; MDA=/milan-media-jla-$$
 DPB=/milan-dp-jlb-$$; MDB=/milan-media-jlb-$$
 PIDS=""
 cleanup() {
+	status=$?
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
 trap cleanup EXIT
 
 ip link set lo up
@@ -167,8 +170,8 @@ if [ "$JAPPEAR" -gt 0 ]; then
 		"$(grep -q "jack on sim:.*: the codec's playback attached, [0-9.]* s after the start" "$TMP/mediad-b.log"; echo $?)" \
 		"$(grep "the codec's playback attached" "$TMP/mediad-b.log" | head -1)"
 fi
-# how long a slow disk held the simulated card up, if it did (src/audio_sim.c)
-grep -h '^recording: ' "$TMP"/*.log | sed 's/^/[INFO] /'
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
 fi
