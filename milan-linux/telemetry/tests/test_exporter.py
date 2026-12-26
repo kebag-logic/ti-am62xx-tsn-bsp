@@ -488,22 +488,32 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(events, {("sessions", "high"): 11, ("sessions", "oom_kill"): 1, ("system", "high"): 0,
                                   ("system", "oom_kill"): 0, ("bulk", "high"): 22, ("bulk", "oom_kill"): 2,
                                   ("telemetry", "high"): 33, ("telemetry", "oom_kill"): 0})
+        self.assertEqual(self.groups_up(p), {"sessions": 1, "system": 1, "bulk": 1, "telemetry": 1})
         # the model, never "board": that label is the USB host's alias for the board
         self.assertEqual(sample(p, "milan_exporter_build_info", version="test", model="pocketbeagle2"), 1)
         self.assertIn('model="pocketbeagle2"', re.search(r"^board_build_info\{.*$", p, re.M).group(0))
         self.assertNotIn('board="', p)
 
-    def variant_page(self, **files):
+    def groups_up(self, page):
+        return {dict(labels)["group"]: value for labels, value in samples(page, "board_cgroup_memory_up").items()}
+
+    def variant_page(self, closed=None, **files):
         """One page from a copy of the fixture tree with these files replaced (name: text, '/' as '__'), or
-        removed (None)."""
+        removed (None). closed: a folder of the tree the daemon's user may not enter."""
         root = self.tmp / "variant"
         shutil.rmtree(root, ignore_errors=True)
         shutil.copytree(self.root, root, symlinks=True)
         for name, text in files.items():
             path = root / name.replace("__", "/")
             path.unlink() if text is None else path.write_text(text)
-        run = subprocess.run([str(DAEMON), "-P", "-r", str(root), "-s", PREFIX],
-                             capture_output=True, text=True, check=True)
+        if closed:
+            (root / closed).chmod(0)
+        try:
+            run = subprocess.run([str(DAEMON), "-P", "-r", str(root), "-s", PREFIX],
+                                 capture_output=True, text=True, check=True)
+        finally:
+            if closed:
+                (root / closed).chmod(0o755)
         self.assertIsNone(SANITIZER.search(run.stderr), run.stderr)
         self.assertEqual(promtext.check(run.stdout), [])
         return run.stdout
@@ -573,6 +583,27 @@ class ExporterTest(unittest.TestCase):
                 self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="telemetry", event="high"), 5)
                 self.assertNotIn('board_cgroup_memory_events_total{group="telemetry",event="oom_kill"}', p)
                 self.assertEqual(sample(p, "board_cgroup_memory_events_total", group="bulk", event="oom_kill"), 2)
+
+    def assert_group_down(self, page, group, families):
+        """The group's own row says 0, these families have none for it, and the other groups are untouched."""
+        self.assertEqual(self.groups_up(page), {name: int(name != group)
+                                                for name in ("sessions", "system", "bulk", "telemetry")})
+        for family in families:
+            shown = {dict(labels)["group"] for labels in samples(page, family)}
+            self.assertEqual(shown, {"sessions", "system", "bulk", "telemetry"} - {group}, family)
+
+    @unittest.skipIf(os.geteuid() == 0, "root enters every folder")
+    def test_a_group_closed_to_the_exporter(self):
+        """A group's folder that its maker left closed to the exporter's user shows as such: it does not vanish."""
+        p = self.variant_page(closed="sys/fs/cgroup/telemetry")
+        self.assert_group_down(p, "telemetry", ("board_cgroup_memory_bytes", "board_cgroup_memory_events_total"))
+
+    def test_a_group_with_a_file_missing(self):
+        for name, family in (("memory.current", "board_cgroup_memory_bytes"),
+                             ("memory.events", "board_cgroup_memory_events_total")):
+            with self.subTest(name=name):
+                p = self.variant_page(**{f"sys__fs__cgroup__bulk__{name}": None})
+                self.assert_group_down(p, "bulk", (family,))
 
     def test_media_readings(self):
         p = self.page()
