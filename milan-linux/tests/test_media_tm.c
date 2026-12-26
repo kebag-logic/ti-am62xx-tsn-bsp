@@ -680,6 +680,31 @@ static void the_block(void)
 	CHECK(shmblk_open(tm_name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION) == NULL, "removed, there is no block");
 }
 
+// At the limit itself gPTP time did not step, one nanosecond beyond it did: ahead and behind, after a slot and after a
+// long stop, which widens the limit
+static void step_limit(void)
+{
+	static const struct {
+		int64_t raw_ns, limit_ns;
+	} after[] = {{125000, 1500125}, {1900 * MS, 3400000}};
+	const struct gptp_reading from = {.gptp = 5000 * MS, .mono_raw = 1000 * MS, .jumps = 3};
+	for (unsigned i = 0; i < sizeof after / sizeof after[0]; ++i) {
+		for (int64_t off = -1; off <= 1; ++off) {
+			int64_t apart = after[i].limit_ns + off;
+			struct gptp_reading ahead = {.gptp = from.gptp + after[i].raw_ns + apart,
+						     .mono_raw = from.mono_raw + after[i].raw_ns, .jumps = from.jumps};
+			struct gptp_reading behind = ahead;
+			behind.gptp -= 2 * apart;
+			CHECK(mtm_stepped(&from, &ahead) == (off > 0) && mtm_stepped(&from, &behind) == (off > 0),
+			      "%lld ns after %lld ns, ahead or behind: %s", (long long)apart, (long long)after[i].raw_ns,
+			      off > 0 ? "a step" : "no step");
+		}
+	}
+	struct gptp_reading counted = from;
+	counted.jumps++;
+	CHECK(mtm_stepped(&from, &counted), "a step that was counted is one, however small");
+}
+
 // A name that leaves no room for the suffix: cut short, it would be the media block's own
 static void name_too_long(void)
 {
@@ -719,6 +744,7 @@ int main(void)
 	serial_wrap();
 	quiet_source();
 	faults();
+	step_limit();
 	clock_error();
 	clock_followed(false);
 	clock_followed(true);

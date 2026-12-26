@@ -108,13 +108,15 @@ After a late wake the talker spaces its packets out. Its `milan_loop_work_second
 
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
 
+After a change that ends a window, the next report starts a new one. Until it arrives, check the age of the last reading.
+
 A window is absent when its source just started, stood still for 2 s, crossed a missed bucket, or held no sample.
 
 It is also absent after a change that ends it: a clock step, an output that starts, stops or moves, a new media clock, a hold of the talker. The slots of a hold are not measured.
 
 For an input these are a clock step, another binding, and a media clock restart that its packets announce.
 
-A step of gPTP time is seen when flexptpd counted it, or when it moved the time by over 1.5 ms from one slot's end, or one receive reading, to the next. After a long stop the limit is wider, by 1 ms for each second between the two.
+A step of gPTP time is looked for from one slot's end, or one receive reading, to the next. It is seen when flexptpd counts one, or when gPTP and the raw clock advance by amounts that differ by more than 1.5 ms plus 0.1 % of the interval.
 
 A smaller one that was not counted is not seen. It shifts the slack, the wakes and the late sends by its own size until the slots are back on time.
 
