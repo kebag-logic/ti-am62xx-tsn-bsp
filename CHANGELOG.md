@@ -44,11 +44,16 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware, and no board's device tree names it yet ([two PHYs](docs/network/two-phys.md)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
+- The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
+- One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
 
 ### Ethernet PHY and gPTP
 
 - At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
 - A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
+- With a device tree for the DP83867 on an RTL8211F board, eth0 stays closed too. If the chip answers at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
+- If no chip answers there, no second ID is known: look for `PHY ID 0x2000a231 not read at probe` in `dmesg`.
+- A device tree for the RTL8211F on a DP83867 board is not found yet.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
 
@@ -90,6 +95,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Building and developing
 
+- The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 
 ### Known issues

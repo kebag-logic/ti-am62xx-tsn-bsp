@@ -421,6 +421,9 @@ def machine(args, overlay: Path, sock: Path | None, boot: int) -> list[str]:
         '-netdev', 'hubport,id=n1,hubid=1', '-device', 'virtio-net-pci,netdev=n1,addr=0x9',
         '-netdev', 'hubport,id=n2,hubid=1', '-device', 'virtio-net-pci,netdev=n2,addr=0xa',
         '-netdev', 'hubport,id=n3,hubid=0', '-device', 'virtio-net-pci,netdev=n3,addr=0xb',
+        # no device uses this network: with it QEMU's main loop sleeps 1 s at most. QEMU 11.2 can lose the wake-up for
+        # a new guest timer while it reads the SD card; without the limit the guest then stands still, with no login
+        '-netdev', 'user,id=wake,restrict=on',
     ] + monitor
 
 
