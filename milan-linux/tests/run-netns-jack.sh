@@ -95,7 +95,9 @@ check "1 the SK model's 71 cluster names, the jack's after their port's 32 and t
 	"$(wc -l < "$TMP/cluster-names" 2>/dev/null) lines; $(sed -n '32p;33p;34p;35p;36p;37p;68p;69p;70p;71p' "$TMP/cluster-names" 2>/dev/null | tr '\n' '|')"
 
 # as run-netns-maps.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 -e 200000000 -Q 20000000 \

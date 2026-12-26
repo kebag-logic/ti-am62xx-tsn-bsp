@@ -607,9 +607,10 @@ def main() -> int:
              {**frames, "UNSUPPORTED_FORMAT": (2, 3)}, [(aaf, "other", 3), (crf, "other", 3)])
         # a Stream Data AVTPDU of the bound stream in another subtype is in a format other than the input's
         # (Milan v1.2 Table 5.6, UNSUPPORTED_FORMAT); its sequence_num, common to every stream header, keeps the
-        # sequence
-        step("three PDUs of the other subtype", 1.5, {**frames, "UNSUPPORTED_FORMAT": (2, 3)},
-             {**frames, "UNSUPPORTED_FORMAT": (2, 3)}, [(aaf, "alien", 3), (crf, "alien", 3)])
+        # sequence. It has no stamp of the input's format, so it counts in the interval it is received in (src/media.h):
+        # on a busy host the three may be taken at once, and share one. The raw counts below see each of them
+        step("three PDUs of the other subtype", 1.5, {**frames, "UNSUPPORTED_FORMAT": (1, 3)},
+             {**frames, "UNSUPPORTED_FORMAT": (1, 3)}, [(aaf, "alien", 3), (crf, "alien", 3)])
         # a late backlog stamped on schedule lands where the stream left off; should the AAF listener jump it
         # back on time, that one interruption of its playback is one unlock, and one lock again
         # the backlog arrives at once: its late PDUs share few intervals
@@ -634,6 +635,8 @@ def main() -> int:
                 and raw["unsupported_format"] == "6" and int(raw["late_timestamp"] or 0) >= 1
                 and raw["early_timestamp"] == "3" and raw["stream_interrupted"] == "1" and raw["grid_breaks"] == "0",
                 str(raw))
+        g.check("milan-dp: the AAF path's raw count: 3 PDUs of another format and 3 of the other subtype",
+                x.get("listener_unsupported_format") == "6", str(x.get("listener_unsupported_format")))
         # the sender's gPTP time steps against the listener's: the stream is placed once on the new time
         for ns, way in ((12_000_000, "12 ms ahead"), (0, "back by 12 ms")):
             step(f"the talker's time stepped {way}, mr toggled", 1.5, {**frames, **aaf_placed, "MEDIA_RESET": (1, 1)},
