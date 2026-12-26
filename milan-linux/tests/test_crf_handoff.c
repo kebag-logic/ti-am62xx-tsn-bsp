@@ -29,25 +29,41 @@ int fixture_open(struct rxsock_state *st, const char *name,
 static struct crf_rx_others box;
 static const uint8_t dst[6] = {0x91,0xe0,0xf0,0,0xfe,1};
 static const uint8_t src[6] = {2,0,0,0,0,1};
-static struct milan_media_crf exercise(bool shared)
+static struct gptp_time clk;
+static struct milan_dp dp;
+static struct media_ref ref;
+static struct crf_rx x;
+
+// the CRF input bound to stream 1, its thread running
+static void start(void)
 {
     memset(&box, 0, sizeof box);
+    memset(&dp, 0, sizeof dp);
+    memset(&ref, 0, sizeof ref);
     assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, pair) == 0);
-    struct gptp_time clk;
     gptp_time_init(&clk);
-    struct milan_dp dp = {0};
     dp.n_sinks = 5;
     dp.sinks[4] = (struct milan_dp_sink){.stream_id=1,.dest_mac=0x91e0f000fe01ULL,
         .vlan_id=2,.listening=1,.bound=1,.binds=1,.format=CRF_MILAN_FORMAT,.started=1};
-    struct media_ref ref = {0};
-    struct crf_rx x;
     struct crf_rx_cfg cfg = {.ifname="fixture",.sink=4,.early_ns=1000000000,
         .interrupt_ns=1000000000,.cpu=-1,.clk=&clk,.dp=&dp,.ref=&ref,.others=&box};
-    uint64_t diag_before=media_diag_read(4,MEDIA_RX_SEQ_GAP).count;
-    int64_t mono_before=milan_mono_ns();
     assert(crf_rx_start(&x,&cfg)==0);
     for (unsigned i=0; !atomic_load(&box.stream_id) && i<1000; i++) usleep(1000);
     assert(atomic_load(&box.stream_id)==1);
+}
+
+static void stop(void)
+{
+    crf_rx_stop(&x);
+    close(pair[0]);
+    assert(box.wake==0);
+}
+
+static struct milan_media_crf exercise(bool shared)
+{
+    uint64_t diag_before=media_diag_read(4,MEDIA_RX_SEQ_GAP).count;
+    int64_t mono_before=milan_mono_ns();
+    start();
     int64_t base=gptp_now(&clk)+2000000;
     for (unsigned i=0;i<80;i++) {
         struct crf_pdu p={.sv=true,.stream_id=1,.seq=(uint8_t)i,
@@ -75,10 +91,27 @@ static struct milan_media_crf exercise(bool shared)
     assert(diag.count==diag_before+2 && diag.last_ns>=(uint64_t)mono_before);
     assert(r.media_locked>=1 && ref.run>0);
     assert(atomic_load(&box.dropped)==0);
-    crf_rx_stop(&x);
-    close(pair[0]);
-    assert(box.wake==0);
+    stop();
     return r;
+}
+
+// Three PDUs of the stream in another subtype, received 500 us apart: UNSUPPORTED_FORMAT adds one for
+// each 125 us interval with such a PDU (media.h), however late this thread takes them
+static void other_subtype(void)
+{
+    start();
+    int64_t base=(gptp_now(&clk)/MILAN_OBS_CLASS_A_NS+80)*MILAN_OBS_CLASS_A_NS;
+    for (unsigned i=0;i<3;i++) crf_rx_post_other(&box,1,0x91e0f000fe01ULL,(uint8_t)i,base+i*500000LL);
+    struct milan_media_crf r={0};
+    for (unsigned i=0; r.unsupported_format<3 && i<1000; i++) {
+        usleep(1000);
+        crf_rx_report(&x,&r);
+    }
+    usleep(120000);     // the report that closes the last interval
+    crf_rx_report(&x,&r);
+    stop();
+    assert(r.unsupported_format==3);
+    assert(r.milan.value[MILAN_SI_UNSUPPORTED_FORMAT]==3);
 }
 int main(void)
 {
@@ -88,6 +121,7 @@ int main(void)
     assert(socket.unsupported_format==shared.unsupported_format);
     assert(socket.timestamp_uncertain==shared.timestamp_uncertain);
     assert(socket.media_restarts==shared.media_restarts);
+    other_subtype();
     memset(&box,0,sizeof box);
     atomic_store(&box.stream_id,1);
     atomic_store(&box.dest_mac,0x91e0f000fe01ULL);
@@ -106,6 +140,6 @@ int main(void)
     atomic_store(&box.generation,9);
     crf_rx_post_frame(&box,f,n,1235);
     assert(box.e[0].generation==9 && box.e[0].at==1235);
-    puts("PASS CRF handoff: actual socket/shared state machines; 80 PDUs, counters, clock lock, wakeup, UMEM lifetime, bounded overflow, wrap/generation");
+    puts("PASS CRF handoff: actual socket/shared state machines; 80 PDUs, counters, clock lock, wakeup, another subtype by interval, UMEM lifetime, bounded overflow, wrap/generation");
     return 0;
 }
