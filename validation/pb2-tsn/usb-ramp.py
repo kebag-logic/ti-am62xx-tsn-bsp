@@ -19,7 +19,7 @@ The same check on Linux and on Windows, for a soak of the board's USB audio path
 The ramp: frame n carries, on channel c, the 32-bit value (n mod W) * C + c, W = 2^32 / C (ramplib.py's, shift 0).
 A path that is bit-exact returns every frame unchanged, in order, once. The check skips the leading silence (the
 loop's latency), then holds every recorded frame to the next counter on every channel. A sound before the ramp that
-is not the ramp counts as off it:
+is not the ramp counts as off it, with the mask of every channel: which one was wrong is not known there:
     a discontinuity: a frame whose counter is not the next one (frames lost or repeated);
     off the ramp: a frame with a sample that is not its channel's (a changed sample: gain, dither, a conversion);
     silence inside: zero frames between ramp frames (a gap the board or the host filled with silence).
@@ -27,12 +27,17 @@ Each defect is kept with its wall-clock time, so it can be laid against the even
 xruns (aplay and arecord's underrun/overrun, PortAudio's status flags) are counted apart: one there is the host's,
 not the board's.
 
-Exit 0 when the ramp came back bit-exact with no host xrun; 1 otherwise; 2 on a setup error.
+The played ramp must come back, not just a ramp: from its first 10 ms (first_counter in the summary) to its last frame,
+and 1 s of it at least. Only a recording that ends before the silence after the ramp may miss up to its last second.
+
+Exit 0 when the ramp came back bit-exact with no host xrun; 1 otherwise, with the failures in the summary; 2 on a
+setup error. Run it from the kit's folder: it needs avtplib.py and ramplib.py beside it.
 Needs numpy; the sounddevice backend also needs sounddevice (pip install numpy sounddevice).
 """
 
 import argparse
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -41,7 +46,13 @@ import time
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import avtplib as A  # noqa: E402
+from ramplib import Ramp  # noqa: E402
+
 CHUNK_S = 0.1
+# The first frames of a playback start do not come back: 18 of them in every bit-exact bench run so far
+MAX_START_LOSS_S = 0.010
 
 
 class Checker:
@@ -49,17 +60,19 @@ class Checker:
 
     def __init__(self, channels, rate):
         self.C, self.rate = channels, rate
-        self.wrap = (1 << 32) // channels
+        self.wrap = Ramp(channels).N
         self.chan = np.arange(channels, dtype=np.uint64)
         self.frames = 0
         self.started = None
         self.start_time = None
+        self.first_counter = None
         self.expect = None
         self.checked = 0
         self.counts = {"discontinuities": 0, "frames_off_ramp": 0, "silent_inside": 0}
         self.defects = []        # [wall time, recorded frame, kind, detail]
         self.pending_silence = 0
         self.pending_at = None
+        self.partial_bytes = 0   # of a last frame that did not come whole
 
     def _defect(self, t, at, kind, detail):
         # discontinuities: detail is the step; off the ramp: the mask of the channels off; silence: its frames
@@ -81,11 +94,12 @@ class Checker:
             idx = np.flatnonzero(ok)
             i = int(idx[0]) if idx.size else n
             for j in np.flatnonzero(~silent[:i]):
-                self._defect(t, base + int(j), "frames_off_ramp", (1 << self.C) - 1)    # no counter yet: every channel
+                # no counter yet, so which channel is wrong is not known: all of them
+                self._defect(t, base + int(j), "frames_off_ramp", (1 << self.C) - 1)
             if i == n:
                 return
             self.started, self.start_time = base + i, t
-            self.expect = int(k0[i])
+            self.expect = self.first_counter = int(k0[i])
         m = n - i
         exp = (self.expect + np.arange(m, dtype=np.int64)) % self.wrap
         good = ok[i:] & (k0[i:] == exp)
@@ -122,16 +136,39 @@ class Checker:
 
     def summary(self):
         return {"channels": self.C, "rate": self.rate, "frames_recorded": self.frames,
-                "ramp_start_frame": self.started, "checked_frames": self.checked,
+                "ramp_start_frame": self.started, "first_counter": self.first_counter, "checked_frames": self.checked,
                 "checked_seconds": round(self.checked / self.rate, 3), **self.counts,
-                "trailing_silent_frames": self.pending_silence,
+                "trailing_silent_frames": self.pending_silence, "partial_frame_bytes": self.partial_bytes,
                 "bit_exact": self.started is not None and not any(self.counts.values()),
                 "defects": self.defects}
 
 
-def passed(s, xruns, seconds):
-    """The verdict on a summary of a ramp of `seconds`: its last second may still be on the way when the run ends."""
-    return s["bit_exact"] and not any(xruns.values()) and s["checked_seconds"] >= seconds - min(1.0, seconds / 10)
+def range_failures(s, seconds):
+    """What a bit-exact recording misses of the `seconds` that were played, or has beyond them."""
+    first, rate = s["first_counter"], s["rate"]
+    played, end = int(seconds * rate), first + s["checked_frames"]
+    failures = []
+    if first > MAX_START_LOSS_S * rate:
+        failures.append(f"the ramp came back from counter {first}, more than {MAX_START_LOSS_S} s after its start")
+    if end > played:
+        failures.append(f"{end - played} frames came back that were not played")
+    # without silence after the ramp its end may still have been on the way
+    if played - end > (0 if s["trailing_silent_frames"] else rate):
+        failures.append(f"the last {played - end} frames played did not come back")
+    return failures
+
+
+def failures_of(s, xruns, seconds):
+    """Why the summary of a ramp of `seconds` is no pass; empty if it is one."""
+    failures = A.coverage_failures("ramp", s["checked_frames"], s["rate"])
+    failures += [f"{n} {kind}" for kind, n in xruns.items() if n]
+    if s["partial_frame_bytes"]:
+        failures.append(f"the recording ends inside a frame: {s['partial_frame_bytes']} bytes of it")
+    if s["bit_exact"]:
+        failures += range_failures(s, seconds)
+    else:
+        failures.append("not bit-exact" if s["ramp_start_frame"] is not None else "no ramp found")
+    return failures
 
 
 def ramp_chunks(seconds, C, rate, chunk):
@@ -188,6 +225,7 @@ def run_alsa(a, chk, report):
         rest = b[n * width:]
         chk.feed(np.frombuffer(b[: n * width], dtype="<u4").reshape(n, a.channels), time.time())
         report()
+    chk.partial_bytes = len(rest)
     # the counts while the recording was read: arecord may overrun between the last read and its end
     seen = dict(xruns)
     started.wait(timeout=5)
@@ -268,7 +306,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     r = sub.add_parser("run")
-    r.add_argument("--seconds", type=float, default=60.0)
+    r.add_argument("--seconds", type=A.seconds_to_check, default=60.0,
+                   help="ramp played (default %(default)s); more than 1, for 1 s at least must come back")
     r.add_argument("--tail", type=float, default=2.0, help="seconds recorded after the ramp ends (the latency)")
     r.add_argument("--channels", type=int, default=32)
     r.add_argument("--rate", type=int, default=48000)
@@ -284,7 +323,10 @@ def main():
         print(sd.query_hostapis())
         print(sd.query_devices())
         return 0
-    chk = Checker(a.channels, a.rate)
+    try:
+        chk = Checker(a.channels, a.rate)
+    except ValueError as e:
+        ap.error(str(e))
     if a.dump:
         dump, feed = {"f": open(a.dump, "wb"), "left": 2 * a.rate}, chk.feed
 
@@ -318,7 +360,8 @@ def main():
     s.update(xruns)
     s.update({"backend": a.backend, "device": a.device, "seconds_asked": a.seconds, "started": t0,
               "latency_s": round(s["ramp_start_frame"] / a.rate, 3) if s["ramp_start_frame"] is not None else None})
-    s["pass"] = passed(s, xruns, a.seconds)
+    s["failures"] = failures_of(s, xruns, a.seconds)
+    s["pass"] = not s["failures"]
     text = json.dumps(s, indent=1)
     if a.out:
         with open(a.out, "w") as f:

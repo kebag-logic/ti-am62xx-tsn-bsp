@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 
-"""The counting ramp shared by ramp-gen.py, ramp-check.py and ramp-fast.py, and what the two
-checkers ask of a recording beside its ramp.
+"""The counting ramp shared by ramp-gen.py and ramp-check.py.
 
 Sample (n, c) of an interleaved C-channel ramp is
 
@@ -12,6 +11,9 @@ with N = 2^(32 - shift) // C, so the interleaved stream counts up by one
 (times 2^shift) from sample to sample, every channel carries its own index
 in value mod C, and a frame's counter n is value >> shift // C. shift = 8
 keeps the ramp in the top 24 bits, for a path that is 24-bit inside.
+
+One channel is refused: its frame 0 is one zero sample, which no checker can
+tell from silence.
 """
 
 import sys
@@ -20,41 +22,17 @@ from array import array
 assert array("I").itemsize == 4, "array('I') must be 32-bit"
 
 
-# Without a length from the caller, less ramp than this is no ground for a PASS
-MIN_SECONDS = 1.0
-# A recorder starts before the player and stops after it. Silence longer than this, on either side, is lost audio
-# until the caller says otherwise
-MAX_SILENCE_SECONDS = 1.0
-
-
-def add_coverage_options(ap):
-    ap.add_argument("--min-seconds", type=float, default=MIN_SECONDS,
-                    help="fail if less ramp than this was checked (default %(default)s)")
-    ap.add_argument("--max-silence-seconds", type=float, default=MAX_SILENCE_SECONDS,
-                    help="fail on a longer silence before the ramp, or after it (default %(default)s)")
-
-
-def coverage_failures(a, checked, before, after):
-    """Why a recording without a defect in its ramp is still no PASS; the lengths in seconds."""
-    failures = []
-    if checked < a.min_seconds:
-        failures.append(f"{checked:.3f} s of ramp checked, less than {a.min_seconds} s (--min-seconds)")
-    for silence, where in ((before, "before"), (after, "after")):
-        if silence > a.max_silence_seconds:
-            failures.append(f"{silence:.3f} s of silence {where} the ramp, more than {a.max_silence_seconds} s "
-                            "(--max-silence-seconds)")
-    return failures
-
-
 class Ramp:
     def __init__(self, channels, shift=0):
-        if not 1 <= channels <= 1023:
-            raise ValueError("channels must be 1..1023")
+        if not 2 <= channels <= 1023:
+            raise ValueError("channels must be 2..1023 (a mono ramp has a silent frame)")
         if not 0 <= shift <= 24:
             raise ValueError("shift must be 0..24")
         self.C = channels
         self.shift = shift
         self.N = (1 << (32 - shift)) // channels
+        if self.N < 2:
+            raise ValueError(f"{channels} channels leave no room for a counter in {32 - shift} bits")
         self.low_mask = (1 << shift) - 1
 
     def value(self, n, c):

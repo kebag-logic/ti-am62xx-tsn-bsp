@@ -253,15 +253,17 @@ expect 1 "ramp-check on the payload of the fail capture" $PY "$HERE/ramp-check.p
 expect 0 "ramp-check pass sample" $PY "$HERE/ramp-check.py" "$S/ramp-pass.wav" --min-seconds 0.09
 expect 1 "ramp-check fail sample" $PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --min-seconds 0.09
 expect 2 "ramp-check usage error" $PY "$HERE/ramp-check.py" "$S/aaf-pass.pcap"
-$PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --json > "$T/rf.json" 2>&1
-if $PY -c 'import json,sys; r=json.load(open(sys.argv[1])); e=r["events"][0]
+$PY "$HERE/ramp-check.py" "$S/ramp-fail.wav" --min-seconds 0.09 --json > "$T/rf.json" 2>&1
+rc=$?
+if [ "$rc" -eq 1 ] && $PY -c 'import json,sys; r=json.load(open(sys.argv[1])); e=r["events"][0]
 sys.exit(0 if (r["dropped_frames"], e["kind"], e["frame"], e["first_missing_counter"]) == (1, "drop", 1064, 1000) else 1)' "$T/rf.json"
 then ok "ramp-check names the planted drop: file frame 1064, counter 1000"; else bad "ramp-check drop position"; cat "$T/rf.json"; fi
 # a badly broken recording, as from a starved host: every defect counted, in seconds, not in minutes
-$PY "$HERE/ramp-gen.py" "$T/bad.wav" --channels 32 --frames 48000 $(seq -f '--drop-frame %.0f' 100 10 40000) > /dev/null
+$PY "$HERE/ramp-gen.py" "$T/bad.wav" --channels 32 --frames 52000 $(seq -f '--drop-frame %.0f' 100 10 40000) > /dev/null
 timeout 20 $PY "$HERE/ramp-check.py" "$T/bad.wav" --json > "$T/bad.json" 2>&1
-if $PY -c 'import json,sys; r=json.load(open(sys.argv[1]))
-sys.exit(0 if (r["result"], r["dropped_frames"], r["events_total"], r["first_discontinuity"]["frame"]) == ("FAIL", 3991, 3991, 100) else 1)' "$T/bad.json"
+rc=$?
+if [ "$rc" -eq 1 ] && $PY -c 'import json,sys; r=json.load(open(sys.argv[1]))
+sys.exit(0 if (r["failures"], r["dropped_frames"], r["events_total"], r["first_discontinuity"]["frame"]) == (["3991 dropped frames"], 3991, 3991, 100) else 1)' "$T/bad.json"
 then ok "ramp-check counts 3991 drops in 1 s of 32 channels within 20 s"; else bad "ramp-check on a badly broken recording"; tail -n 5 "$T/bad.json"; fi
 rm -f "$T/bad.wav"
 # a PASS needs ramp to stand on: recordings of 2 channels, each wrong in one way, for the checkers that promise the
@@ -278,24 +280,65 @@ covered 0 good "0.5 s of silence, 1.5 s of ramp, 0.5 s of silence"
 covered 1 wrong "every frame wrong, but the last two"
 covered 1 silent "nothing but silence"
 covered 1 short "0.5 s of ramp at the end"
-covered 0 short "0.5 s of ramp, asked for" --min-seconds 0.5
+covered 0 short "0.49 s of ramp, asked for" --min-seconds 0.49
+covered 2 good "a length of 0" --min-seconds 0
+covered 2 good "a length that is no number" --min-seconds nan
 covered 1 sound "one frame before the ramp that is not on it"
 covered 1 late "1.5 s of silence before the ramp"
 covered 0 late "1.5 s of silence before the ramp, allowed" --max-silence-seconds 1.5
 covered 1 lost "1.5 s of silence after the ramp"
+covered 2 partial "a last frame that is not whole"
+covered 0 streamed "a streamed WAV, with arecord's size in its header"
+covered 0 tagged "another chunk after the audio"
+covered 1 outside "1 s of the ramp outside the data chunk"
+covered 2 promised "0.5 s less than the header promises"
+covered 2 float "samples that are not PCM"
 if [ "$NUMPY" = yes ]; then
-	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound"; do
-		f=$T/cov/${c#* }.raw
-		expect "${c% *}" "ramp-stream: ${c#* }" sh -c 'exec "$@" < "$0"' "$f" $PY "$HERE/ramp-stream.py" check 2
-		expect "${c% *}" "usb-ramp's checker: ${c#* }" $PY "$HERE/samples/make-coverage.py" --usb-ramp "$f" 1.5
+	streamed() { # <want rc> <recording> <what is wrong> [argument...]
+		want=$1; f=$T/cov/$2.raw; wrong=$3; shift 3
+		expect "$want" "ramp-stream: $wrong" sh -c 'exec "$@" < "$0"' "$f" $PY "$HERE/ramp-stream.py" check 2 "$@"
+	}
+	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound" "1 late" "1 lost" "1 partial"; do
+		streamed "${c% *}" "${c#* }" "${c#* }"
 	done
-	expect 0 "ramp-stream: 0.5 s of ramp, asked for" \
-		sh -c 'exec "$@" < "$0"' "$T/cov/short.raw" $PY "$HERE/ramp-stream.py" check 2 0.5
+	streamed 0 short "0.49 s of ramp, asked for" 0.49
+	streamed 2 silent "a length of 0" 0
+	streamed 0 late "1.5 s of silence before the ramp, allowed" --max-silence-seconds 1.5
+	# the USB loop knows what was played: 1.5 s, and the silence round it is its own. In "endless" more comes back
+	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound" "0 late" "0 lost" "1 partial" "1 endless" "1 tailless"; do
+		expect "${c% *}" "usb-ramp's checker: ${c#* }" \
+			$PY "$HERE/samples/make-coverage.py" --usb-ramp "$T/cov/${c#* }.raw" 1.5
+	done
+	expect 1 "usb-ramp's checker: the first second lost" \
+		$PY "$HERE/samples/make-coverage.py" --usb-ramp "$T/cov/headless.raw" 2.5
 fi
+# the capture tools count the audio in the packets, not the time between them
+captured() { # <want rc> <capture> <what is wrong> [option...]
+	want=$1; f=$T/cov/$2.pcap; wrong=$3; shift 3
+	expect "$want" "aaf-analyze: $wrong" $PY "$HERE/aaf-analyze.py" "$f" "$@"
+	expect "$want" "latency-peer: $wrong" $PY "$HERE/latency-peer.py" "$f" "$@"
+}
+captured 0 second "1 s of audio, the last packet 1 us early"
+captured 1 under "one packet less than 1 s, the last one late"
+captured 1 few "two packets 0.5 s apart"
+captured 1 untimed "two packets 1 s apart, one without a time"
+captured 1 headers "1 s of packets cut to their headers"
+captured 1 second "a stream asked for that is not there" --stream 1 --stream 2
+captured 1 two "a second stream without a time" --stream 1 --stream 2 --min-frames 8000
+captured 2 torn "a capture that ends inside a packet"
+captured 2 second "a length of 0" --min-seconds 0
+expect 0 "latency-peer: the headers alone, their number asked for" \
+	$PY "$HERE/latency-peer.py" "$T/cov/headers.pcap" --min-frames 8000
+echo old > "$T/cut.wav"
+expect 1 "aaf-analyze: no WAV of packets cut to their headers" \
+	$PY "$HERE/aaf-analyze.py" "$T/cov/headers.pcap" --stream 1 --min-frames 8000 --wav "$T/cut.wav"
+if [ -e "$T/cut.wav" ]; then bad "aaf-analyze left a WAV without audio"; else ok "aaf-analyze leaves no WAV there, nor an older one"; fi
 rm -rf "$T/cov"
 $PY "$HERE/ramp-gen.py" "$T/regen.wav" --channels 2 --frames 4800 --lead-silence 64 > /dev/null
 if cmp -s "$T/regen.wav" "$S/ramp-pass.wav"; then ok "ramp-gen reproduces ramp-pass.wav byte for byte"; else bad "ramp-gen output differs from ramp-pass.wav"; fi
 expect 2 "ramp-gen usage error" $PY "$HERE/ramp-gen.py" "$T/x.wav" --channels 0
+expect 2 "ramp-gen: one channel, whose first frame is silence" $PY "$HERE/ramp-gen.py" "$T/x.wav" --channels 1
+expect 2 "ramp-gen: 256 channels in 8 bits, no room for a counter" $PY "$HERE/ramp-gen.py" "$T/x.wav" --channels 256 --shift 24
 expect 0 "latency-peer pass sample" $PY "$HERE/latency-peer.py" "$S/latency-pass.pcap" --min-seconds 0.04
 expect 1 "latency-peer pass sample, 0.05 s, without its length named" $PY "$HERE/latency-peer.py" "$S/latency-pass.pcap"
 expect 1 "latency-peer fail sample (one 2.5 ms frame)" $PY "$HERE/latency-peer.py" "$S/latency-fail.pcap" --min-seconds 0.04
@@ -304,8 +347,10 @@ expect 2 "latency-peer usage error" $PY "$HERE/latency-peer.py" "$T/missing.pcap
 echo "V1.2 latency-peer.py against known injected latencies"
 $PY "$S/make-samples.py" --v12 "$T/v12"
 for res in ns us; do
-	$PY "$HERE/latency-peer.py" "$T/v12/known-$res.pcap" --allow-negative --max-us 1e9 --csv "$T/v12/got-$res.csv" > /dev/null
-	if $PY -c 'import sys
+	$PY "$HERE/latency-peer.py" "$T/v12/known-$res.pcap" --min-seconds 0.1 --allow-negative --max-us 1e9 \
+		--csv "$T/v12/got-$res.csv" > /dev/null
+	rc=$?
+	if [ "$rc" -eq 0 ] && $PY -c 'import sys
 k = [l.split(",") for l in open(sys.argv[1]).read().split()[1:]]
 g = [l.split(",") for l in open(sys.argv[2]).read().split()[1:]]
 if len(k) != len(g): print(f"{len(g)} frames reported, {len(k)} injected"); sys.exit(1)
@@ -329,7 +374,8 @@ else
 	$PY "$HERE/ramp-gen.py" "$T/r10.wav" --channels 8 --rate 48000 --seconds 600 \
 		--drop-frame 5000000 --repeat-frame 12000000 --flip 20000000:5:17 > /dev/null
 	$PY "$HERE/ramp-check.py" "$T/r10.wav" --json > "$T/r10.json"
-	if $PY -c 'import json, sys
+	rc=$?
+	if [ "$rc" -eq 1 ] && $PY -c 'import json, sys
 r = json.load(open(sys.argv[1]))
 ev = {e["kind"]: e for e in r["events"]}
 want = [

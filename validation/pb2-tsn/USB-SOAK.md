@@ -6,7 +6,7 @@ A host plays a 32-channel counting ramp to the board's USB audio device, records
 
 Meanwhile the board's own glitch counters are read.
 
-The same checker, `usb-ramp.py`, runs on Linux and on Windows.
+The same checker, `usb-ramp.py`, runs on Linux and on Windows. Copy the whole folder: it needs `avtplib.py` and `ramplib.py` beside it.
 
 ## Prepare and restore the bench
 
@@ -38,16 +38,20 @@ every recorded frame to the next counter on every channel:
 | Defect | Meaning |
 |---|---|
 | discontinuity | a frame whose counter is not the next one: frames lost or repeated on every channel |
-| off the ramp | a frame where some channels are not their expected sample, or a sound before the ramp; the defect keeps the mask of those channels, which names the stream |
+| off the ramp | a frame where some channels are not their expected sample, or a sound before the ramp; the defect keeps the mask of those channels, which names the stream. Before the ramp the channel is not known, and the mask has them all |
 | silence inside | zero frames between ramp frames |
 
 Each defect is kept with its wall-clock time, to lay against the events of the soak.
 
 The host's own xruns are counted apart: they are the host's, not the board's.
 
-Exit 0 means the checked ramp was bit-exact with no host xrun. The checker accepts `checked_seconds` up to one second short of the requested duration, and up to a tenth of it in a run under 10 s.
+Exit 0 means the played ramp came back bit-exact, with no host xrun:
 
-The summary (`--out soak.json`) has the counts, the loop's latency, and up to 10000 defects as
+- `first_counter`, the first frame that came back, is within 10 ms of the start. In the bench runs so far it was 18: a playback loses its first 0.375 ms.
+- The last frame played came back, and no frame that was not played. Only a recording that ends before the silence after the ramp may miss up to 1 s.
+- At least 1 s of ramp was checked. As the start loses some frames, ask for 2 s or more.
+
+The summary (`--out soak.json`) has the counts, the loop's latency, each reason for a FAIL in `failures`, and up to 10000 defects as
 `[time, recorded frame, kind, detail]`.
 
 ## Linux

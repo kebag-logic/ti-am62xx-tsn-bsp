@@ -102,9 +102,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
-- The audio checkers of `validation/pb2-tsn` give no PASS on less than 1 s of audio, and only silence may stand before the ramp ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253)).
-- `ramp-check.py` and `ramp-fast.py` also fail on more than 1 s of silence before the ramp or after it. `--max-silence-seconds` allows more.
-- `ramp-check.py` grades a badly broken recording in seconds, not minutes, with every defect still counted.
+- The audio checkers of `validation/pb2-tsn` give no PASS on less than 1 s of audio, unless you ask for less. Only silence may stand before the ramp ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253)).
+- `ramp-check.py`, `ramp-fast.py` and `ramp-stream.py` also fail on more than 1 s of silence before the ramp or after it. `--max-silence-seconds` allows more.
+- A WAV or a capture that was cut short fails, and so does a stream you asked for that is not in the capture.
+- `usb-ramp.py` fails unless the ramp comes back from its first 10 ms to its last frame.
+- `ramp-check.py` grades a badly broken recording in seconds, not minutes.
 
 ### Known issues
 

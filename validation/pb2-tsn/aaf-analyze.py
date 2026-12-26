@@ -12,8 +12,10 @@ payload of one stream as a little-endian PCM WAV for ramp-check.py.
     python3 -I aaf-analyze.py cap.pcap --expect-rate 8000 --expect-step-ns 125000 \
         --expect-format INT_32BIT --expect-channels 8 --expect-nsr 48000 --expect-spf 6
 
-A PASS needs 1 s of each stream, or --min-seconds; --min-frames and
---expect-frames give the length in frames instead.
+A PASS needs 1 s of audio in each stream, or --min-seconds: the sample frames
+its packets carried, at the stream's nominal rate. --min-frames and
+--expect-frames give the length in packets instead. Every --stream must be
+there, and every packet must carry its whole audio: capture whole packets.
 
 Exit 0 = every requested check passed, 1 = a check failed, 2 = usage error.
 """
@@ -30,10 +32,39 @@ DEV_BIN_NS = 100          # arrival deviation histogram resolution
 DEV_BINS = 20000          # +/- 2 ms of deviation, then the overflow bins
 
 
+class WavOut:
+    """The audio of one stream as a WAV, or no file: audio missing from the capture would look like audio not sent."""
+
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "wb")  # at once: a file of an earlier run must not stand for this one
+        self.format = None
+        self.bytes = 0
+
+    def add(self, p, pdu_format):
+        """Append a PDU that carries whole audio. ValueError: its format differs from the first one's."""
+        if self.format is None:
+            self.width = A.AAF_FORMAT_BYTES[p.format]
+            A.write_wav_header(self.f, A.AAF_NSR_HZ[p.nsr], p.channels, self.width * 8, 0)
+            self.format = pdu_format
+        elif pdu_format != self.format:
+            raise ValueError("stream format changed mid-capture; cannot write one WAV")
+        self.f.write(be_to_le(p.data, self.width))
+        self.bytes += len(p.data)
+
+    def close(self, keep):
+        if keep:
+            A.patch_wav_sizes(self.f, self.bytes)
+        self.f.close()
+        if not keep and os.path.isfile(self.path):
+            os.unlink(self.path)
+
+
 class StreamState:
     def __init__(self, sid):
         self.sid = sid
         self.frames = 0
+        self.audio = A.AudioCount()
         self.first_ts = self.last_ts = None
         self.dst = self.vid = self.pcp = None
         self.prev_seq = None
@@ -52,7 +83,6 @@ class StreamState:
         self.dev_over = 0
         self.formats = {}
         self.vlans = {}
-        self.wav_bytes = 0
 
     def deviation_percentile(self, q):
         total = sum(self.dev_hist) + self.dev_over
@@ -100,12 +130,12 @@ def main():
     ap.add_argument("--stream", action="append", default=[], help="stream ID (hex); repeatable; default every AAF stream")
     ap.add_argument("--wav", help="extract the payload of the (single) selected stream to this WAV file")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
-    ap.add_argument("--min-seconds", type=float,
-                    help="fail on less of a stream than this (default 1, or none with a number of frames)")
-    ap.add_argument("--min-frames", type=int)
+    ap.add_argument("--min-seconds", type=A.seconds_to_check,
+                    help="fail on less audio of a stream than this (default 1, or none with a number of packets)")
+    ap.add_argument("--min-frames", type=A.frames_to_check, help="fail on fewer packets of a stream than this")
     ap.add_argument("--expect-rate", type=float, help="frames/s on the capture clock")
     ap.add_argument("--rate-tol-ppm", type=float, default=100.0)
-    ap.add_argument("--expect-frames", type=int, help="exact frame count, e.g. 28800000 for 1 h")
+    ap.add_argument("--expect-frames", type=A.frames_to_check, help="exact frame count, e.g. 28800000 for 1 h")
     ap.add_argument("--frames-tol", type=int, default=1)
     ap.add_argument("--expect-step-ns", type=int, help="AVTP timestamp step between consecutive frames")
     ap.add_argument("--step-tol-ns", type=int, default=1)
@@ -120,8 +150,8 @@ def main():
     ap.add_argument("--max-seq-gaps", type=int, default=0)
     ap.add_argument("--allow-tv0", action="store_true", help="do not require tv=1 on every frame")
     a = ap.parse_args()
-    if a.min_seconds is None:
-        a.min_seconds = 1.0 if a.min_frames is None and a.expect_frames is None else 0.0
+    if a.min_seconds is None and a.min_frames is None and a.expect_frames is None:
+        a.min_seconds = A.MIN_SECONDS
 
     try:
         want = {parse_sid(s) for s in a.stream}
@@ -135,11 +165,11 @@ def main():
 
     streams = {}
     other_subtypes = {}
-    wav_f = None
-    wav_fmt = None
+    wav = None
     nominal = a.expect_step_ns
 
     try:
+        wav = WavOut(a.wav) if a.wav else None
         for ts, fr, p in A.iter_avtp(a.pcap):
             if p.subtype != A.AVTP_SUBTYPE_AAF:
                 other_subtypes[p.subtype] = other_subtypes.get(p.subtype, 0) + 1
@@ -152,6 +182,7 @@ def main():
                 st.dst = A.mac_str(fr.dst)
                 st.nominal = nominal
             st.frames += 1
+            st.audio.add(p)
             if st.first_ts is None:
                 st.first_ts = ts
             st.last_ts = ts
@@ -196,24 +227,11 @@ def main():
                     _dev_add(st, iv)
             st.prev_arrival = ts
 
-            if a.wav:
-                if wav_f is None:
-                    width = A.AAF_FORMAT_BYTES.get(p.format)
-                    rate = A.AAF_NSR_HZ.get(p.nsr, 0)
-                    if not width or not rate or not p.channels:
-                        A.die_usage("aaf-analyze: stream format cannot be written as PCM WAV")
-                    wav_fmt = key
-                    wav_f = open(a.wav, "wb")
-                    A.write_wav_header(wav_f, rate, p.channels, width * 8, 0)
-                    st.wav_width = width
-                elif key != wav_fmt:
-                    wav_f.close()
-                    A.die_usage("aaf-analyze: stream format changed mid-capture; cannot write one WAV")
-                block = p.channels * st.wav_width
-                usable = len(p.data) - len(p.data) % block
-                wav_f.write(be_to_le(p.data[:usable], st.wav_width))
-                st.wav_bytes += usable
-    except A.PcapError as e:
+            if wav and not st.audio.without:
+                wav.add(p, key)
+    except (A.PcapError, OSError, ValueError) as e:
+        if wav:
+            wav.close(keep=False)
         A.die_usage(f"aaf-analyze: {e}")
 
     for st in streams.values():
@@ -224,14 +242,13 @@ def main():
                 _dev_add(st, w)
             st.warm = []
 
-    if wav_f is not None:
-        A.patch_wav_sizes(wav_f, next(iter(streams.values())).wav_bytes)
-        wav_f.close()
+    if wav:
+        wav.close(keep=wav.bytes and not any(st.audio.without for st in streams.values()))
 
-    failures = []
+    failures = [f"stream {sid:016x}: not in the capture" for sid in sorted(want - set(streams))]
     report = []
-    if not streams:
-        failures.append("no AAF stream in the capture" + (" matching --stream" if want else ""))
+    if not streams and not want:
+        failures.append("no AAF stream in the capture")
     for sid, st in sorted(streams.items()):
         r = summarize(st, a, failures)
         report.append(r)
@@ -270,6 +287,7 @@ def summarize(st, a, failures):
         "stream_id": sid, "dst": st.dst,
         "vlan": [{"vid": v, "pcp": p, "frames": n} for (v, p), n in st.vlans.items()],
         "frames": st.frames, "duration_s": dur_ns / 1e9,
+        "sample_frames": st.audio.frames, "frames_without_audio": st.audio.without,
         "rate_capture_fps": rate, "rate_avtp_fps": rate_gptp,
         "seq_gaps": st.gaps, "seq_missing": st.missing, "seq_duplicates": st.dups,
         "tv0_frames": st.tv0,
@@ -295,9 +313,11 @@ def summarize(st, a, failures):
 
     if a.min_frames is not None and st.frames < a.min_frames:
         fail(f"{st.frames} frames < --min-frames {a.min_frames}")
-    seconds = A.measured_seconds(st.frames, st.frames, st.first_ts, st.last_ts)
-    if seconds < a.min_seconds:
-        fail(f"{seconds:.3f} s of the stream, less than {a.min_seconds} s (--min-seconds)")
+    if st.audio.without:
+        fail(f"{st.audio.without} frames do not carry their whole audio at one rate (cut short by the capture?)")
+    if a.min_seconds is not None:
+        for reason in A.coverage_failures("audio", st.audio.frames, st.audio.rate, a.min_seconds):
+            fail(reason)
     if st.gaps > a.max_seq_gaps:
         fail(f"{st.gaps} sequence gaps ({st.missing} frames missing) > {a.max_seq_gaps}")
     if st.dups:

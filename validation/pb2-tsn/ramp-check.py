@@ -28,7 +28,7 @@ from array import array
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import avtplib as A  # noqa: E402
-from ramplib import Ramp, add_coverage_options, coverage_failures  # noqa: E402
+from ramplib import Ramp  # noqa: E402
 
 CHUNK_FRAMES = 65536
 FIRST_RUN = 16  # frames compared at once after a bad one; doubled while they match
@@ -250,7 +250,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("wav")
     ap.add_argument("--shift", type=int, default=0, help="as given to ramp-gen.py")
-    add_coverage_options(ap)
+    A.add_coverage_options(ap)
     ap.add_argument("--allow-silence", action="store_true", help="silent frames inside the ramp do not fail")
     ap.add_argument("--max-report", type=int, default=20, help="events listed in the report")
     ap.add_argument("--json", action="store_true")
@@ -269,12 +269,9 @@ def main():
     ck = Checker(ramp, info.bits // 8, a.max_report)
     with open(a.wav, "rb") as f:
         f.seek(info.data_offset)
-        total, trailing = ck.run(f, info.data_len - info.data_len % ck.in_block)
+        total, trailing = ck.run(f, info.data_len)
 
-    def seconds(frames):
-        return frames / info.rate if info.rate else 0.0
-
-    checked_s = seconds(ck.good)
+    checked_s = ck.good / info.rate
     failures = []
     if not ck.synced:
         failures.append("no ramp found")
@@ -291,7 +288,8 @@ def main():
         failures.append(f"{ck.invalid} frames that are not ramp values")
     if ck.silence and not a.allow_silence:
         failures.append(f"{ck.silence} silent frames inside the ramp")
-    failures += coverage_failures(a, checked_s, seconds(ck.leading - ck.leading_wrong), seconds(trailing))
+    failures += A.coverage_failures("ramp", ck.good, info.rate, a.min_seconds,
+                                    {"before": ck.leading - ck.leading_wrong, "after": trailing}, a.max_silence_seconds)
 
     res = {
         "file": a.wav, "rate": info.rate, "channels": info.channels, "bits": info.bits, "shift": a.shift,
@@ -318,7 +316,7 @@ def main():
             print(f"  events ({ck.n_events}, first {len(ck.events)} listed; frame = index in the file):")
             for ev in ck.events:
                 rest = " ".join(f"{k}={v}" for k, v in ev.items() if k not in ("frame", "kind"))
-                t = ev["frame"] / info.rate if info.rate else 0
+                t = ev["frame"] / info.rate
                 print(f"    frame {ev['frame']} ({t:.6f} s) {ev['kind']} {rest}")
         print("RESULT: " + ("PASS" if not failures else "FAIL"))
         for x in failures:

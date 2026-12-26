@@ -23,45 +23,28 @@ Exit 0 = bit-exact, 1 = a defect (or too little ramp), 2 = usage error.
 import argparse
 import json
 import os
-import struct
 import sys
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ramplib import add_coverage_options, coverage_failures  # noqa: E402
+import avtplib as A  # noqa: E402
+from ramplib import Ramp  # noqa: E402
 
 
 def wav_samples(path):
-    with open(path, "rb") as f:
-        head = f.read(12)
-        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
-            raise ValueError("not a RIFF/WAVE file")
-        ch = rate = bits = None
-        while True:
-            h = f.read(8)
-            if len(h) < 8:
-                raise ValueError("no data chunk")
-            cid, size = h[:4], struct.unpack("<I", h[4:])[0]
-            if cid == b"fmt ":
-                fmt = f.read(size)
-                ch, rate = struct.unpack_from("<HI", fmt, 2)
-                bits = struct.unpack_from("<H", fmt, 14)[0]
-            elif cid == b"data":
-                if bits != 32:
-                    raise ValueError(f"{bits}-bit samples: this checker takes 32-bit")
-                # arecord leaves the size at its maximum when stopped early: read what is there
-                data = np.fromfile(f, dtype="<u4")
-                n = data.size // ch
-                return data[: n * ch].reshape(n, ch), ch, rate
-            else:
-                f.seek(size + (size & 1), 1)
+    info = A.read_wav_info(path)
+    if info.bits != 32:
+        raise ValueError(f"{info.bits}-bit samples: this checker takes 32-bit")
+    Ramp(info.channels)
+    x = np.fromfile(path, dtype="<u4", count=info.data_len // 4, offset=info.data_offset)
+    return x.reshape(-1, info.channels), info.channels, info.rate
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("wav")
-    add_coverage_options(ap)
+    A.add_coverage_options(ap)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     try:
@@ -107,7 +90,8 @@ def main():
         where = np.concatenate((np.flatnonzero(~ramp & ~silent)[:1],
                                 first + 1 + np.flatnonzero((good_pair & (steps != 1)) | ~seg_ramp[1:])[:1]))
         res["first_defect_frame"] = int(where.min())
-    res["failures"] = coverage_failures(a, checked / rate, silent_before / rate, silent_after / rate)
+    res["failures"] = A.coverage_failures("ramp", checked, rate, a.min_seconds,
+                                          {"before": silent_before, "after": silent_after}, a.max_silence_seconds)
     res["ok"] = not bad and not res["failures"]
     if a.json:
         print(json.dumps(res))
