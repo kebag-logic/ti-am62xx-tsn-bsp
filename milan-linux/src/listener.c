@@ -18,6 +18,7 @@
 #include <sys/eventfd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -82,6 +83,7 @@ struct tm_input {
 };
 
 struct tm_pass {
+	bool on;                        // the loop owns its core
 	struct gptp_reading stamp;      // the last receive stamp
 	bool stepped;                   // gPTP time stepped before a receive stamp of this pass: its slacks are left out
 	bool drained;                   // the ring's first receive stamp of this pass is taken
@@ -337,10 +339,21 @@ static struct mtm_series *tm_series(enum mtm_source source)
 	return &mtm_listener.series[source - MTM_LISTENER_SLACK];
 }
 
-// The input's PDUs come on another clock, or from another stream: no window of its slack spans that
+// The input's PDUs come on another clock, or from another stream: no window of its slack spans that, and a late PDU
+// before it says nothing of one after it
 static void tm_cut(const struct input *in)
 {
 	mtm_restart(&mtm_listener, tm_index(in), milan_mono_ns());
+	mtm_listener.lasting[tm_index(in)] = 0;
+}
+
+// The loop spins now, or sleeps: its passes before and after are not one series
+static void tm_loop(struct state *st, bool on)
+{
+	if (on != st->tm.on) {
+		st->tm.on = on;
+		mtm_restart_all(&mtm_listener, milan_mono_ns());
+	}
 }
 
 // A receive stamp, gPTP time now. Where that stepped since the last one, the senders' stamps and this board's may be
@@ -432,7 +445,7 @@ static struct mtm_fault tm_fault(const struct input *in, int64_t now)
 	const struct tm_pass *pass = &in->owner->tm;
 	struct mtm_fault f = {
 		.gptp_ns = now, .stream_id = in->stream_id, .index = (uint8_t)tm_index(in), .kinds = (uint8_t)tm->kinds,
-		.have = MTM_HAVE_STREAM, .pass_pdus = tm->pdus,
+		.have = (uint16_t)(MTM_HAVE_STREAM | (pass->stepped ? MTM_AFTER_STEP : 0u)), .pass_pdus = tm->pdus,
 	};
 	if ((tm->kinds & (1u << MTM_MISSING | 1u << MTM_BACK)) != 0u) {
 		f.have |= MTM_HAVE_LAST_SEQ;
@@ -469,8 +482,9 @@ static void tm_pdu_done(struct input *in, const struct aaf_pdu *pdu, uint8_t seq
 		f.slack_ns = (int32_t)(pdu->avtp_timestamp - (uint32_t)now);
 		f.presentation_ns = now + f.slack_ns;
 		f.stamp = pdu->avtp_timestamp;
-		f.have |= (uint16_t)(MTM_HAVE_STAMP | MTM_HAVE_SLACK |
-				     (pdu->tu || in->owner->tm.stepped ? 0u : MTM_TIME_SURE));
+		bool stepped = in->owner->tm.stepped;
+		f.have |= (uint16_t)(MTM_HAVE_STAMP | (stepped ? 0u : MTM_HAVE_SLACK) |
+				     (pdu->tu || stepped ? 0u : MTM_TIME_SURE));
 	}
 	mtm_fault(&mtm_listener, &f);
 	tm->kinds = 0;
@@ -893,7 +907,6 @@ static unsigned follow(struct listener *ls, struct state *st)
 		playout_diag_bind(c->out, i);
 #if MEDIA_TM
 		tm_cut(in);
-		mtm_listener.lasting[i] = 0;
 #endif
 		in->state = L_NONE;
 		in->stream_id = 0;
@@ -1406,10 +1419,7 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		crf_rx_lines(c->crf, ps);
 	}
 #if MEDIA_TM
-	// the open buckets, each on a line of its own, and the counts
-	for (unsigned k = 0; k < mtm_listener.n_series; ++k) {
-		pf_add(ps, &mtm_listener.series[k], MTM_LINE, true);
-	}
+	pf_add(ps, &mtm_listener, MTM_THREAD_WRITES, true);
 	pf_add(ps, mtm_input_counts, c->n_streams * sizeof mtm_input_counts[0], true);
 #endif
 }
@@ -1471,6 +1481,14 @@ static void *listener_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_rx_open(c->ifname, (unsigned)c->xsk_queue, &step);
+		if (xs == NULL) {
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "listener: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "receives alone (media_fault_listener_xsk)", c->ifname, c->xsk_queue, step,
+				       strerror(errno));
+			}
+			atomic_store(&ls->xsk_failed, true);
+		}
 		for (unsigned i = 0; i < c->n_streams; ++i) {
 			st.in[i].rep.transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 					       : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;
@@ -1555,6 +1573,9 @@ static void *listener_main(void *arg)
 			}
 			// milan-mediad -Z: the thread owns its core and spins to the tick instead (loop.h)
 			bool on = loop_follow(c->loop, xs);
+#if MEDIA_TM
+			tm_loop(&st, on);
+#endif
 			if (on) {
 				int64_t due = ts_ns(&tick);
 				struct loop_prof *pq = &c->loop->prof;

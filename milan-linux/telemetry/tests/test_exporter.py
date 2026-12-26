@@ -707,7 +707,8 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_timing_samples_left_out_total", source="talker_wake"), 21)
         self.assertEqual(sample(p, "milan_timing_buckets_missed_total", source="talker_work"), 33)
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="talker"), 70000)
-        self.assertEqual(sample(p, "milan_loop_passes_over_total", loop="talker", threshold_us="60"), 69)
+        over = {t: sample(p, "milan_loop_passes_over_total", loop="talker", threshold_us=t) for t in ("60", "100", "150")}
+        self.assertEqual(over, {"60": 140, "100": 100, "150": 50})
         self.assertEqual(sample(p, "milan_talker_lead_seconds"), 0.003)
         self.assertEqual(sample(p, "milan_talker_late_limit_seconds"), 50e-6)
 
@@ -724,7 +725,8 @@ class ExporterTest(unittest.TestCase):
             self.assertEqual(at("presentation_nanoseconds", rank), 123456789 + k, rank)
             self.assertAlmostEqual(at("age_seconds", rank), 100 - k, delta=2)
             self.assertEqual(sample(p, "milan_fault_pdu_info", side="talker", rank=rank, index=str(k % 4),
-                                    stream=token_of(0x0200000000000000 + k % 4), sent="1", time_sure="1"), 1)
+                                    stream=token_of(0x0200000000000000 + k % 4), sent="1", time_sure=str(int(k != 3))), 1)
+            self.assertEqual(at("after_time_step", rank), int(k == 3), rank)
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="skipped"), 1)
         self.assertNotIn('rank="first_1",kind="skipped"', p)
         self.assertEqual(sample(p, "milan_talker_fault_slots_total", kind="send_error"), 502)
@@ -746,7 +748,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_loop_work_seconds", loop="listener", window="1s", stat="max"), 30000e-9)
         self.assertEqual(p.count("# TYPE milan_loop_work_seconds "), 1)
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="listener"), 70001)
-        self.assertEqual(sample(p, "milan_loop_passes_over_total", loop="listener", threshold_us="90"), 78)
+        self.assertEqual(sample(p, "milan_loop_passes_over_total", loop="listener", threshold_us="100"), 110)
         self.assertEqual(sample(p, "milan_listener_guard_seconds"), 20833e-9)
         self.assertEqual(sample(p, "milan_listener_stop_seconds"), 0.01)
         for k, (name, labels) in enumerate((
@@ -783,6 +785,9 @@ class ExporterTest(unittest.TestCase):
             for name in gone:
                 self.assertNotRegex(p, rf'\nmilan_fault_{name}\w*\{{side="listener",rank="{rank}"\}}', name)
         self.assertEqual(at("sequence", "first_2"), 101)
+        # gPTP time stepped in the last one's pass: its slack is not known, and its time is not sure
+        self.assertEqual((at("after_time_step", "last_4"), at("after_time_step", "last_3")), (1, 0))
+        self.assertNotIn('milan_fault_slack_seconds{side="listener",rank="last_4"}', p)
         # what only the other side has
         self.assertNotRegex(p, r'milan_fault_(wake_late_seconds|skipped_slots)\{side="listener"')
         self.assertNotRegex(p, r'milan_fault_(stamp_delay|deficit|missing|frames|last)\w*\{side="talker"')
@@ -817,6 +822,16 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn('milan_fault_slack_seconds{side="talker",rank="first_2"}', p)
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="send_error"), 1)
         self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state="left_out"), 0)
+
+    def test_equal_thresholds_once(self):
+        """The slow pass set to a fixed threshold: one series for both (page() finds a doubled one)."""
+        for slow in ("100", "150"):
+            blocks("timing-slow-" + slow)
+            self.assertEqual(samples(self.page(), "milan_loop_passes_over_total"),
+                             {(("loop", loop), ("threshold_us", t)): 200 - int(t) + more
+                              for loop, more in (("talker", 0), ("listener", 10)) for t in ("100", "150")}, slow)
+        blocks("timing-loop-starts")
+        self.assertNotIn("milan_loop_passes", self.page())
 
     def test_timing_off_is_not_down(self):
         """A run without the block has no up flag for it, or every board with it off would read as missing one."""

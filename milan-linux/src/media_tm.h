@@ -33,12 +33,13 @@ enum mtm_source {
 	MTM_TALKER_SLACK,       // the slot's time less the reading after its send and accounting; slots that sent a PDU
 	MTM_TALKER_WAKE,        // the slot's first wake after the time it was due, before any slot is skipped
 	MTM_TALKER_FIFO,        // frames of the USB host in the FIFO while it plays, not ns
-	MTM_TALKER_WORK,        // the loop's own work in a pass; with the loops only (milan-mediad -Z)
+	MTM_TALKER_WORK,        // the loop's pass from its wake to its accounting, with the pacing after a late wake; with the
+	                        // loops only (milan-mediad -Z)
 	MTM_LISTENER_SLACK,     // the first input's, the others' after it: a PDU's presentation time less its receive
 				// stamp, for the PDUs the input is placed and steered by (tv, not tu)
 	MTM_LISTENER_DELAY = MTM_LISTENER_SLACK + MTM_INPUTS, // from the tick to a reading right after the pass's first
 				// receive stamp, so never too short
-	MTM_LISTENER_WORK,      // as the talker's
+	MTM_LISTENER_WORK,      // the loop's pass, as the talker's
 	MTM_CLOCK_ERROR,        // how far a tracking step of the media clock moved it, one a step
 	MTM_SOURCES
 };
@@ -59,13 +60,14 @@ struct mtm_stat {
 	int64_t sum;
 	uint64_t left_out;      // samples that lay across a discontinuity seen
 	uint64_t missed;        // buckets a full ring lost; the two totals above hold them all the same
-	uint32_t generation;    // counts the discontinuities: a window never spans one
+	uint32_t generation;    // counts the discontinuities seen (a step, another stream, a hold, another clock): a window
+	                        // never spans one
 	uint32_t pad;
 	struct mtm_window window[MTM_WINDOWS];
 };
 
 enum mtm_fault_kind {
-	MTM_LATE_SEND,          // the slot's PDUs were with the interface over late_ns after its time
+	MTM_LATE_SEND,          // a PDU of the slot was given to the interface over late_ns after the slot's time
 	MTM_SKIPPED,            // slots not sent, owed after a wake too late for them
 	MTM_SEND_ERROR,         // the interface did not take a PDU
 	MTM_TALKER_KINDS,
@@ -103,16 +105,18 @@ enum mtm_late_test {
 #define MTM_HAVE_STREAM 0x001u  // stream_id and index
 #define MTM_HAVE_PDU 0x002u     // seq
 #define MTM_HAVE_STAMP 0x004u   // stamp and presentation_ns
-#define MTM_HAVE_SLACK 0x008u
+#define MTM_HAVE_SLACK 0x008u   // the talker's only of a slot that sent a PDU
 #define MTM_HAVE_WAKE 0x010u
 #define MTM_HAVE_DELAY 0x020u
 #define MTM_HAVE_LAST_SEQ 0x040u // last_seq and missed: a step in the sequence
 #define MTM_HAVE_LATE 0x080u    // deficit_ns, tests and written
 #define MTM_SENT 0x100u         // that PDU was given to the interface
-#define MTM_TIME_SURE 0x200u    // the PDU did not carry tu, and this board's gPTP time had held
+#define MTM_TIME_SURE 0x200u    // the PDU did not carry tu, and no step is in the times beside it: gPTP time had held
+#define MTM_AFTER_STEP 0x400u   // gPTP time stepped in this slot or pass, or in a slot before it that the talker still
+                                // catches up from
 
 struct mtm_fault {
-	int64_t taken_ns;       // CLOCK_MONOTONIC when the main thread took it, up to 100 ms after it
+	int64_t taken_ns;       // CLOCK_MONOTONIC when the main thread took it, at a tick after it
 	int64_t gptp_ns;        // the reading after the slot's send; the PDU's receive stamp
 	int64_t presentation_ns;
 	uint64_t stream_id;

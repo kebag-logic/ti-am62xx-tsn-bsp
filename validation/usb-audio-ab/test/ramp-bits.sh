@@ -35,7 +35,9 @@ while read -r s want; do
 		"$R" --pcap "$D/usb.pcap" --dev 14 --ramp-bits $b --end $END --out "$D/usb" > /dev/null 2>&1 || {
 			echo "FAIL $s (ramp-bits $b): usbiso-ramp rc=$?"; fail=1; continue; }
 		got=$(summary "$D/usb/events.jsonl")
-		if [ "$got" = "$want" ]; then echo "ok   $s (ramp-bits $b): $got"
+		if [ "$got" = "$want" ]; then
+			echo "ok   $s (ramp-bits $b): $got"
+			case $s in clean | devlate) ;; *) rm -f "$D/usb.pcap" "$D/usb/evidence.pcap" ;; esac  # those two are read again
 		else echo "FAIL $s (ramp-bits $b): $got, want $want"; fail=1; fi
 	done
 done << 'EOF'

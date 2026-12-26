@@ -202,6 +202,20 @@ def six_reads(new, old):
     assert ends[DP83867, 'right'] and not ends[RTL8211F, 'right'], ends
 
 
+def two_words_and_noise(new, old):
+    """What the six reads above do not mix: several wrong IDs at once, and one word right, the other a bit late."""
+    for chip, faults, end in ((RTL8211F, 'lerxxr', 'result -19 phy_id 001cc916'),
+                              (RTL8211F, 'brrxxx', 'result -19 phy_id 001cc916'),
+                              ('20004463', 'rxxxxr', 'result 0 phy_id 2000a231'),
+                              ('4001a231', 'rxxxxr', 'result 0 phy_id 2000a231')):
+        t = run(new, chip, faults, 'pa', *CAP)
+        assert seen(t, 'result')[1] == end, (chip, faults, seen(t, 'result'))
+        assert not seen(step(t, 'probe'), 'write', 'sleep'), (chip, faults)
+        refused, errors = '-19' in end, [line for line in t if 'wrong device tree' in line]
+        assert bool(seen(t, 'write')) != refused, (chip, faults, seen(t, 'write'))
+        assert [f'the chip has 0x{chip}:' in line for line in errors] == [True] * refused, (chip, faults, errors)
+
+
 def refused_then_right(new, old):
     t = run(new, DP83867, 'bbbbbb', 'paao', *CAP)
     assert seen(t, 'result') == ['result 0 phy_id 2000a231', 'result -19 phy_id 01410cc2', 'result 0 phy_id 2000a231']
@@ -265,6 +279,7 @@ CASES = {
     bad_reads_then_right: 'one or two bad reads, then the right ID: the same as no bad read',
     other_chip: 'another chip: no write at probe, at two opens or after them; its ID in phy_id, one error line',
     six_reads: 'any six reads: one right ID opens the port, another one twice refuses it, else as without 0059',
+    two_words_and_noise: 'the RTL8211F named among other wrong IDs, and one ID word a bit late is no other chip',
     refused_then_right: 'a DP83867 refused by bad reads opens at the next right one, its ID back in phy_id',
     no_answer_at_probe: 'no right ID at probe: no write there, asked again at the attach',
     no_id_at_all: 'no answers, errors, half answers, or its own ID a bit late or early: attached as without 0059',
@@ -302,6 +317,19 @@ MUTANTS = {
     'one other ID refuses': ('\tfor (i = 0; i < ARRAY_SIZE(dp83867->stray_ids)', '\tdp83867->foreign_id = id;\n'
                              '\tfor (i = 0; i < ARRAY_SIZE(dp83867->stray_ids)', six_reads),
     'only the last other ID kept': ('dp83867->strays++ % ARRAY_SIZE(dp83867->stray_ids)', '0', six_reads),
+    'only the first two other IDs compared': ('dp83867->stray_ids[i] == id', 'dp83867->stray_ids[i] == id && i < 2',
+                                              two_words_and_noise),
+    'no repeat found after three other IDs': ('dp83867->stray_ids[i] == id', 'dp83867->stray_ids[i] == id && '
+                                              'dp83867->strays < 3', two_words_and_noise),
+    'the first other ID reported': ('dp83867->foreign_id = id;', 'dp83867->foreign_id = dp83867->stray_ids[0];',
+                                    two_words_and_noise),
+    'a slip counts if both words have it': ('\treturn got == want || dp83867_bit_slip',
+                                            '\tif (got == want)\n\t\treturn false;\n\treturn dp83867_bit_slip',
+                                            two_words_and_noise),
+    'a slip counts if the high word has it': ('\treturn (dp83867_id_word_slipped(id >> 16, want >> 16, true)',
+                                              '\treturn (id >> 16 != want >> 16 && '
+                                              'dp83867_id_word_slipped(id >> 16, want >> 16, true)',
+                                              two_words_and_noise),
     'the probe forgotten at the attach': ('\tif (!dp83867->id_right) {\n', '\tif (!dp83867->id_right) {\n'
                                           '\t\tdp83867->strays = dp83867->foreign_id = 0;\n'
                                           '\t\tmemset(dp83867->stray_ids, 0, sizeof(dp83867->stray_ids));\n',

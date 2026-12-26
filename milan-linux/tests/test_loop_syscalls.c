@@ -405,7 +405,8 @@ static void tm_start(const struct talker_cfg *c)
 				       .late_ns = c->late_ns, .loops = true});
 }
 
-// after the thread stopped: every slot it sent is in the block, and each of its six runs is a generation
+// after the thread stopped: every slot it sent is in the block, and each start of its six runs and each of the
+// five stops of its outputs is a generation
 static void tm_check(void)
 {
 	struct media_tm b = tm_close();
@@ -422,8 +423,8 @@ static void tm_check(void)
 	      (unsigned long long)b.loop[MTM_LOOP_TALKER].passes,
 	      (unsigned long long)fifo->samples);
 	CHECK(work->samples == worked(), "and the loop's own count of its work goes on: %llu", (unsigned long long)worked());
-	CHECK(work->generation == 6u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
-	      "its 6 runs of slots: %u generations, %llu buckets missed", work->generation,
+	CHECK(work->generation == 6u + 5u && work->missed == 0u && b.talker.by_kind[MTM_SEND_ERROR] == 0u,
+	      "its 6 runs of slots, 5 of them ended by its outputs: %u generations, %llu buckets missed", work->generation,
 	      (unsigned long long)work->missed);
 }
 #endif
@@ -458,6 +459,7 @@ static void run_talker(unsigned pitch_poll_ms)
 	tm_start(&cfg);
 #endif
 	assert(talker_start(&tk, &cfg) == 0);
+	talker_hold(&tk, false); // as milan-mediad, once socket mode's check finds the fallback placed
 	loop_start();
 
 	// streaming; the servo, the report and the datapath block's reads each 10 to 50 ms

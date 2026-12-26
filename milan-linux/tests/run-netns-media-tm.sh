@@ -15,6 +15,8 @@
 # usage: run-netns-media-tm.sh <build dir>
 
 set -e
+# make check runs it with both set: each daemon here is given its own
+unset AVB_DIAGNOSTICS AVB_MEDIA_TELEMETRY
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm.sh <build dir>}")

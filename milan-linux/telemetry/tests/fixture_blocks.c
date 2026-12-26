@@ -47,6 +47,9 @@
 //                      whole window, its FIFO an empty one; two faults, one of no PDU;
 //                      no listener
 //   timing-no-talker   a listener with four inputs, no talker and no loops
+//   timing-slow-100, timing-slow-150
+//                      the loops' slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
+//   timing-loop-starts the loops have set no thresholds yet
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -106,6 +109,9 @@ enum fixture_mode {
 	MODE_TIMING_SHORT,
 	MODE_TIMING_QUIET,
 	MODE_TIMING_NO_TALKER,
+	MODE_TIMING_SLOW_100,
+	MODE_TIMING_SLOW_150,
+	MODE_TIMING_LOOP_STARTS,
 	MODES
 };
 
@@ -114,7 +120,8 @@ static const char *const mode_names[MODES] = {
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "gptp-moved", "media-short", "no-timing", "stale-timing", "timing-future",
-	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
+	"timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker", "timing-slow-100",
+	"timing-slow-150", "timing-loop-starts",
 };
 
 static void usage(void)
@@ -478,7 +485,8 @@ static struct mtm_fault timing_fault(unsigned k, int64_t now)
 		.stamp = (uint32_t)(1700000000123456789LL + k),
 		.missed = k % 2u != 0u ? 10u + k : 0u,
 		.kinds = (uint8_t)(1u << MTM_LATE_SEND | (k % 2u != 0u ? 1u << MTM_SKIPPED : 0u)),
-		.have = MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT | MTM_TIME_SURE,
+		.have = (uint16_t)(MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | MTM_HAVE_SLACK | MTM_HAVE_WAKE | MTM_SENT |
+				   (k == 3u ? MTM_AFTER_STEP : MTM_TIME_SURE)),
 		.index = (uint8_t)(k % 4u),
 		.seq = (uint8_t)(240u + k),
 	};
@@ -512,7 +520,8 @@ static struct mtm_fault listener_fault(unsigned k, int64_t now)
 	const uint16_t have[8] = {stamp | MTM_HAVE_LAST_SEQ | MTM_HAVE_DELAY | MTM_TIME_SURE, pdu | MTM_HAVE_LAST_SEQ,
 				  stamp | MTM_HAVE_LAST_SEQ | MTM_HAVE_DELAY | MTM_HAVE_LATE | MTM_TIME_SURE,
 				  stamp | MTM_HAVE_DELAY | MTM_TIME_SURE, MTM_HAVE_STREAM | MTM_HAVE_DELAY,
-				  stamp | MTM_HAVE_LATE | MTM_TIME_SURE, stamp | MTM_HAVE_LATE, stamp | MTM_HAVE_LATE};
+				  stamp | MTM_HAVE_LATE | MTM_TIME_SURE, stamp | MTM_HAVE_LATE,
+				  (stamp & ~MTM_HAVE_SLACK) | MTM_HAVE_LATE | MTM_AFTER_STEP};
 	return (struct mtm_fault){
 		.taken_ns = now - 1000000000LL * (50 - (int64_t)k), .gptp_ns = 1700000100000000000LL + k,
 		.presentation_ns = 1700000100000020000LL + k, .stream_id = 0x0200000000000100ULL + k % 3u, .slack_ns = 20000 - (int64_t)k,
@@ -537,6 +546,20 @@ static void timing_listener(struct media_tm *m, int64_t now)
 	for (unsigned k = 0; k < MTM_KEPT; ++k) {
 		m->listener.first[k] = listener_fault(k, now);
 		m->listener.last[k] = listener_fault(MTM_KEPT + k, now);
+	}
+}
+
+// The loops' thresholds as loop_prof.c sets them, the first a setting: equal ones count the same passes
+static void timing_thresholds(struct media_tm *m, enum fixture_mode mode)
+{
+	int64_t slow_us = mode == MODE_TIMING_SLOW_100 ? 100 : mode == MODE_TIMING_SLOW_150 ? 150 : 60;
+	const int64_t us[MTM_OVER] = {slow_us, 100, 150};
+	for (unsigned l = 0; l < MTM_LOOPS && mode != MODE_TIMING_LOOP_STARTS; ++l) {
+		m->loop[l].passes = 70000 + l;
+		for (unsigned k = 0; k < MTM_OVER; ++k) {
+			m->loop[l].over_ns[k] = us[k] * 1000;
+			m->loop[l].passes_over[k] = (uint64_t)(200 - us[k]) + 10u * l;
+		}
 	}
 }
 
@@ -571,13 +594,7 @@ static int write_timing(const char *name, enum fixture_mode mode)
 	m->late_ns = 50000;
 	m->guard_ns = 20833;
 	m->stop_ns = 10000000;
-	for (unsigned l = 0; l < MTM_LOOPS; ++l) {
-		m->loop[l].passes = 70000 + l;
-		for (unsigned k = 0; k < MTM_OVER; ++k) {
-			m->loop[l].over_ns[k] = 30000 * (int64_t)(k + 1u);
-			m->loop[l].passes_over[k] = 70 - k + 10u * l;
-		}
-	}
+	timing_thresholds(m, mode);
 	if (mode == MODE_TIMING_SHORT) {
 		shmblk_end(m);
 		return 0;

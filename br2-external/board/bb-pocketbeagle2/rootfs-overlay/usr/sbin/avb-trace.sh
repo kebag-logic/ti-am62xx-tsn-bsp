@@ -329,7 +329,7 @@ run() {
 		probes="$probes $!"
 	done
 	trap 'finish; exit 0' TERM INT
-	was_pids= minute=0 gptp_gone= second=0 obs_s=$OBS_S obs_save=$OBS_SAVE_S obs_unsaved=0
+	stopping= was_pids= minute=0 gptp_gone= second=0 obs_s=$OBS_S obs_save=$OBS_SAVE_S obs_unsaved=0
 	while :; do
 		follow_pids
 		i=0
@@ -345,7 +345,11 @@ run() {
 		second=$((second + 1))
 		if [ "$second" -ge "$FLUSH_S" ]; then
 			observer
+			# a TERM inside flush waits for its end: finish's own flush would overwrite the lines moved aside
+			trap 'stopping=1' TERM INT
 			flush
+			trap 'finish; exit 0' TERM INT
+			[ -z "$stopping" ] || { finish; exit 0; }
 			second=0
 		fi
 	done

@@ -8,6 +8,7 @@
 #define LOOP_STATS 1
 #define talker_start talker_start_unused_tm_stats
 #define talker_main_stats talker_main_tm_stats
+#define talker_hold talker_hold_unused_tm_stats
 #define talker_pace_ns talker_pace_ns_unused_tm_stats
 #define talker_report talker_report_unused_tm_stats
 #define talker_set_pace talker_set_pace_unused_tm_stats
