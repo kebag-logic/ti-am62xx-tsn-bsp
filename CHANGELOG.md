@@ -57,6 +57,12 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`, and compare the cap with the setting.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
+- gPTP sends a Pdelay_Req no sooner than one whole request interval after the last one left (IEEE 802.1AS-2020 11.2.19.2.1) ([#275](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/275)).
+- Before, about half of the 1 s intervals could be up to 3 ms short, in a model.
+- After a request that left 850 ms late, the next came after 150 ms.
+- A port reset, a link change and a change of the interval keep that spacing. Not yet measured on a board.
+- A Pdelay_Req the network stack does not send goes again with its sequenceId, not too early either. Each whole interval without one counts as one unanswered request.
+- flexptpd counts a message it could not send as a transmit drop, no longer as a lost timestamp.
 
 ### Media plane
 

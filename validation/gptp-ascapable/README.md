@@ -18,6 +18,8 @@ Milan v1.2 4.2.6.2.6 permits an implementation choice for late responses. This p
 
 A port reset does not restart the Pdelay_Req sequenceId, and no answer is taken between a reset and the first request after it. An answer to a request from before the reset completes no newer exchange and is not counted. Each run of flexptpd starts the sequenceId from a different value.
 
+The stub clock steps two intervals at each reading, so no request here waits for its interval to end. The fork's `test_pdelay_negative` tests that wait, and `tools/test_flexptp.py` runs it on the patched source.
+
 A duplicate invalidates its exchange. It counts as one loss, including duplicates arriving after completion. Three successive requests answered by different clocks start the configured cease.
 
 The link delay floor clears asCapable when the median of the last seven exchanges falls below -150 ns. Milan v1.2 4.2.6.2.7 asks that a delay down to -80 ns not clear it; -150 ns keeps that with a margin. From a full history the fourth exchange below the floor clears asCapable, and the fourth back at or above it recovers. Exchanges below the floor are still answered. The checks read the floor from the installed configuration, -150 ns otherwise.
