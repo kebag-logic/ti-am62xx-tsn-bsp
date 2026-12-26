@@ -74,19 +74,37 @@ void *listener_main_stats(void *arg) __attribute__((weak));
 #define TM_NO_DELAY INT64_MIN
 #define TM_COLD __attribute__((noinline, cold))         // a fault's, out of the pass's own lines
 
+// What a pass keeps of a fault, copied as it stands. All that needs no haste is made of it at the loop's next top, out of
+// the pass (tm_settle)
+struct tm_note {
+	struct input *in;
+	int64_t now;                    // the PDU's receive stamp
+	int64_t delay_ns;               // struct tm_pass's, at that time
+	uint32_t stamp;                 // the PDU's
+	int32_t written;                // of its `frames`, those the playout took; -1: idle
+	uint16_t frames;
+	uint8_t kind;                   // enum mtm_fault_kind
+	uint8_t seq, last_seq;
+	bool tv, tu;                    // the PDU's, tv false too for one in another subtype
+	bool held;                      // it was late by the test of a held one
+};
+#define TM_NOTES 16u                    // two faults of a PDU of each input, twice; more, after a stall, are settled at once
+
 // The thread's figures since its last report, less each input's slack (struct input)
 struct tm_pass {
 	_Alignas(MTM_LINE) struct mtm_drains drains;
 	int64_t delay_ns;               // from the tick to the receive stamp of the PDU in hand, or TM_NO_DELAY
-	struct mtm_quota quota;
 	uint16_t cuts;                  // MTM_CUT_*
+	uint8_t notes;                  // in note[]
 	bool on;                        // the loop owns its core
 	bool held_late;                 // the last PDU held on the media clock (struct input) was late by that test
-	// only a late PDU, and the report
+	// only a pass with a fault, and the report
+	_Alignas(MTM_LINE) struct tm_note note[TM_NOTES];
+	struct mtm_quota quota;
 	uint32_t late[MTM_INPUTS];      // since the thread's start
 	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
 };
-_Static_assert(offsetof(struct tm_pass, late) <= MTM_LINE, "one line in a pass without a fault");
+_Static_assert(offsetof(struct tm_pass, note) == MTM_LINE, "one line in a pass without a fault");
 #endif
 
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
@@ -333,92 +351,74 @@ static unsigned tm_index(const struct input *in)
 	return (unsigned)(in - in->owner->in);
 }
 
-// A fault of input `in`, counted; its record, to be completed and given (mtm_fault_done), if the pass may still make one
-static struct mtm_fault *tm_fault(struct input *in, enum mtm_fault_kind kind)
+// A fault's record, counted; to be completed and given (mtm_fault_done), if the pass may still make one
+static struct mtm_fault *tm_record(struct state *st, const struct tm_note *n, enum mtm_fault_kind kind)
 {
 	struct mtm_faults *faults = &mtm_listener.faults;
 	mtm_count(&faults->by_kind[kind], 1);
-	struct mtm_fault *f = mtm_fault_place(faults, &in->owner->tm.quota);
-	if (f != NULL) {
-		*f = (struct mtm_fault){.stream_id = in->stream_id, .index = (uint8_t)tm_index(in),
-					.kinds = (uint8_t)(1u << kind), .have = MTM_HAVE_STREAM, .report = mtm_serial(&mtm_listener.reports)};
+	struct mtm_fault *f = mtm_fault_place(faults, &st->tm.quota);
+	if (f == NULL) {
+		return NULL;
+	}
+	*f = (struct mtm_fault){.stream_id = n->in->stream_id, .index = (uint8_t)tm_index(n->in), .kinds = (uint8_t)(1u << kind),
+				.have = MTM_HAVE_STREAM, .gptp_ns = n->now, .report = mtm_serial(&mtm_listener.reports)};
+	if (kind != MTM_STOPPED) {
+		f->have |= MTM_HAVE_PDU;
+		f->seq = n->seq;
+		if (n->delay_ns != TM_NO_DELAY) {
+			f->have |= MTM_HAVE_DELAY;
+			f->delay_ns = n->delay_ns;
+		}
+	}
+	if (n->tv) {
+		f->have |= (uint16_t)(MTM_HAVE_STAMP | MTM_HAVE_SLACK | (n->tu ? 0u : MTM_TIME_SURE));
+		f->stamp = n->stamp;
+		f->slack_ns = (int32_t)(n->stamp - (uint32_t)n->now);
+		f->presentation_ns = n->now + f->slack_ns;
 	}
 	return f;
 }
 
-// What the record says of the PDU `seq`, received at `now`. `pdu` is NULL for one in another subtype, whose stamp is not
-// read
-static void tm_fault_pdu(struct mtm_fault *f, const struct input *in, const struct aaf_pdu *pdu, uint8_t seq, int64_t now)
+// The step from the last sequence number to the PDU's was not 1
+static void tm_sequence(struct state *st, const struct tm_note *n)
 {
-	const int64_t delay = in->owner->tm.delay_ns;
-	f->gptp_ns = now;
-	f->seq = seq;
-	f->have |= MTM_HAVE_PDU;
-	if (delay != TM_NO_DELAY) {
-		f->have |= MTM_HAVE_DELAY;
-		f->delay_ns = delay;
-	}
-	if (pdu != NULL && pdu->tv) {
-		f->have |= (uint16_t)(MTM_HAVE_STAMP | MTM_HAVE_SLACK | (pdu->tu ? 0u : MTM_TIME_SURE));
-		f->stamp = pdu->avtp_timestamp;
-		f->slack_ns = (int32_t)(pdu->avtp_timestamp - (uint32_t)now);
-		f->presentation_ns = now + f->slack_ns;
-	}
-	mtm_fault_done(&mtm_listener.faults);
-}
-
-// The step from the last sequence number to `seq` was not 1
-static TM_COLD void tm_sequence(struct input *in, const struct aaf_pdu *pdu, uint8_t seq, int64_t now)
-{
-	_Atomic uint64_t *n = mtm_listener.faults.input[tm_index(in)];
-	const uint8_t step = (uint8_t)(seq - in->last_seq);
+	const uint8_t step = (uint8_t)(n->seq - n->last_seq);
 	const uint32_t missed = step >= 2u && step < 128u ? step - 1u : 0u;
-	mtm_count(&n[missed > 0u ? MTM_T_MISSING : MTM_T_BACK], missed > 0u ? missed : 1u);
-	struct mtm_fault *f = tm_fault(in, missed > 0u ? MTM_MISSING : MTM_BACK);
+	mtm_count(&mtm_listener.faults.input[tm_index(n->in)][missed > 0u ? MTM_T_MISSING : MTM_T_BACK], missed > 0u ? missed : 1u);
+	struct mtm_fault *f = tm_record(st, n, missed > 0u ? MTM_MISSING : MTM_BACK);
 	if (f != NULL) {
 		f->have |= MTM_HAVE_LAST_SEQ;
-		f->last_seq = in->last_seq;
+		f->last_seq = n->last_seq;
 		f->missed = missed;
-		tm_fault_pdu(f, in, pdu, seq, now);
+		mtm_fault_done(&mtm_listener.faults);
 	}
 }
 
-static TM_COLD void tm_early(struct input *in, const struct aaf_pdu *pdu, int64_t now)
-{
-	struct mtm_fault *f = tm_fault(in, MTM_EARLY);
-	if (f != NULL) {
-		tm_fault_pdu(f, in, pdu, pdu->seq, now);
-	}
-}
-
-// Whether this pass's delay is as long as what the late PDU was short of. The delay can be measured a little short, so
+// Whether the pass's delay is as long as what the late PDU was short of. The delay can be measured a little short, so
 // between the two answers there is none
-static void tm_cause(struct input *in, int64_t deficit)
+static void tm_cause(struct tm_pass *tm, const struct tm_note *n, int64_t deficit)
 {
-	struct tm_pass *pass = &in->owner->tm;
-	const unsigned i = tm_index(in);
-	pass->late[i]++;
-	if (pass->delay_ns == TM_NO_DELAY) {
+	const unsigned i = tm_index(n->in);
+	tm->late[i]++;
+	if (n->delay_ns == TM_NO_DELAY) {
 		return;
 	}
-	if (pass->delay_ns >= deficit) {
-		pass->covers[i]++;
-	} else if (pass->delay_ns + MTM_DELAY_UNSURE_NS < deficit) {
-		pass->shorter[i]++;
+	if (n->delay_ns >= deficit) {
+		tm->covers[i]++;
+	} else if (n->delay_ns + MTM_DELAY_UNSURE_NS < deficit) {
+		tm->shorter[i]++;
 	}
 }
 
-// A late PDU of `frames`, `margin` ahead of its receive stamp: the tests of pdu_in that found it, by how much it missed
-// each. `w`: what the write took
-static TM_COLD void tm_late(const struct listener_cfg *c, struct input *in, const struct aaf_pdu *pdu,
-			    int64_t margin, long w, size_t frames)
+// A late PDU: the tests of pdu_in that found it, by how much it missed each
+static void tm_late(const struct listener_cfg *c, struct state *st, const struct tm_note *n)
 {
-	const int64_t now = in->last_rx;        // its own: handed over, it would be kept through every PDU's calls
-	const bool held = in->held && in->owner->tm.held_late;
+	const int64_t margin = (int32_t)(n->stamp - (uint32_t)n->now);
+	const bool idle = n->written < 0;
 	const int64_t missed_by[MTM_LATE_TESTS] = {
-		[MTM_TEST_HELD] = held ? -margin : 0,
-		[MTM_TEST_IDLE] = w < 0 && pdu->tv && !pdu->tu ? -PLAYOUT_HOLD_MAX_NS - margin : 0,
-		[MTM_TEST_SHORT] = w >= 0 && (size_t)w < frames && pdu->tv ? playout_lead_ns(&c->out->cfg) - margin : 0,
+		[MTM_TEST_HELD] = n->held ? -margin : 0,
+		[MTM_TEST_IDLE] = idle && n->tv && !n->tu ? -PLAYOUT_HOLD_MAX_NS - margin : 0,
+		[MTM_TEST_SHORT] = !idle && n->written < n->frames && n->tv ? playout_lead_ns(&c->out->cfg) - margin : 0,
 	};
 	uint8_t tests = 0;
 	int64_t deficit = 0;
@@ -426,35 +426,100 @@ static TM_COLD void tm_late(const struct listener_cfg *c, struct input *in, cons
 		if (missed_by[k] > 0) {
 			tests |= (uint8_t)(1u << k);
 			deficit = missed_by[k] > deficit ? missed_by[k] : deficit;
-			mtm_count(&mtm_listener.faults.input[tm_index(in)][MTM_T_TEST + k], 1);
+			mtm_count(&mtm_listener.faults.input[tm_index(n->in)][MTM_T_TEST + k], 1);
 		}
 	}
-	tm_cause(in, deficit);
-	struct mtm_fault *f = tm_fault(in, MTM_LATE);
+	tm_cause(&st->tm, n, deficit);
+	struct mtm_fault *f = tm_record(st, n, MTM_LATE);
 	if (f != NULL) {
 		f->have |= MTM_HAVE_LATE;
 		f->tests = tests;
 		f->deficit_ns = deficit;
-		f->written = (int32_t)w;
-		tm_fault_pdu(f, in, pdu, pdu->seq, now);
-	}
-}
-
-static TM_COLD void tm_stopped(const struct listener *ls, struct input *in)
-{
-	struct mtm_fault *f = tm_fault(in, MTM_STOPPED);
-	if (f != NULL) {
-		f->gptp_ns = gptp_now(ls->cfg.clk);     // its caller's own reading is a few ns old
+		f->written = n->written;
 		mtm_fault_done(&mtm_listener.faults);
 	}
 }
 
+// The faults noted since the last time: counted, and the first one's record made
+static TM_COLD void tm_settle(const struct listener_cfg *c, struct state *st)
+{
+	for (unsigned k = 0; k < st->tm.notes; ++k) {
+		const struct tm_note *n = &st->tm.note[k];
+		if (n->kind == MTM_MISSING) {
+			tm_sequence(st, n);
+		} else if (n->kind == MTM_LATE) {
+			tm_late(c, st, n);
+		} else if (tm_record(st, n, (enum mtm_fault_kind)n->kind) != NULL) {
+			mtm_fault_done(&mtm_listener.faults);
+		}
+	}
+	st->tm.notes = 0;
+}
+
+// The note itself. The settling when there is no place for the next one comes last, so that its callers save no register
+static inline __attribute__((always_inline)) void tm_note(const struct listener *ls, struct input *in, enum mtm_fault_kind kind,
+							  const struct aaf_pdu *pdu, uint8_t seq, int64_t now, long w, size_t frames)
+{
+	struct tm_pass *tm = &in->owner->tm;
+	struct tm_note *n = &tm->note[tm->notes];
+	n->in = in;
+	n->now = now;
+	n->delay_ns = tm->delay_ns;
+	n->stamp = pdu != NULL ? pdu->avtp_timestamp : 0u;
+	n->tv = pdu != NULL && pdu->tv;
+	n->tu = pdu != NULL && pdu->tu;
+	n->written = (int32_t)w;
+	n->frames = (uint16_t)frames;
+	n->held = in->held && tm->held_late;
+	n->kind = (uint8_t)kind;
+	n->seq = seq;
+	n->last_seq = in->last_seq;
+	if (++tm->notes == TM_NOTES) {
+		tm_settle(&ls->cfg, in->owner);
+	}
+}
+
+// MTM_MISSING, for any step that was not 1; MTM_EARLY
+static TM_COLD void tm_note_pdu(const struct listener *ls, struct input *in, enum mtm_fault_kind kind, const struct aaf_pdu *pdu,
+				int64_t now)
+{
+	tm_note(ls, in, kind, pdu, pdu->seq, now, 0, 0);
+}
+
+// MTM_MISSING, of a PDU in another subtype, whose stamp is not read
+static TM_COLD void tm_note_other(const struct listener *ls, struct input *in, uint8_t seq, int64_t now)
+{
+	tm_note(ls, in, MTM_MISSING, NULL, seq, now, 0, 0);
+}
+
+// `w`: what the write of its `frames` took. The receive stamp is the input's own: handed over, it would be kept through
+// every PDU's calls
+static TM_COLD void tm_note_late(const struct listener *ls, struct input *in, const struct aaf_pdu *pdu, long w, size_t frames)
+{
+	tm_note(ls, in, MTM_LATE, pdu, pdu->seq, in->last_rx, w, frames);
+}
+
+static TM_COLD void tm_note_stopped(const struct listener *ls, struct input *in)
+{
+	// its caller's own reading is a few ns old
+	tm_note(ls, in, MTM_STOPPED, NULL, 0u, gptp_now(ls->cfg.clk), 0, 0);
+}
+
+// The last pass's faults, all of them
+static TM_COLD void tm_pass_settle(const struct listener_cfg *c, struct state *st)
+{
+	tm_settle(c, st);
+	st->tm.quota.pass_has_one = false;
+}
+
 // At the loop's top. Until the ring's first receive stamp no delay is known: not for what came on the packet socket, nor
 // for the PDUs that waited over a change of the bindings
-static inline void tm_pass_begin(struct tm_pass *tm)
+static inline void tm_pass_begin(const struct listener_cfg *c, struct state *st)
 {
-	tm->quota.pass_has_one = false;
-	tm->delay_ns = TM_NO_DELAY;
+	if (st->tm.notes != 0u) {
+		tm_pass_settle(c, st);
+	}
+	st->tm.delay_ns = TM_NO_DELAY;
 }
 
 // Nothing is measured yet
@@ -494,7 +559,7 @@ static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t
 // The lines the telemetry adds to the tick's pass, and `report`: to the report that may follow it
 static void tm_lines(const struct state *st, bool report, struct pf_set *ps)
 {
-	pf_add(ps, &st->tm, report ? sizeof st->tm : MTM_LINE, true);
+	pf_add(ps, &st->tm, report ? sizeof st->tm : offsetof(struct tm_pass, note) + MTM_LINE, true);  // a first fault's too
 	if (report) {
 		pf_add(ps, &mtm_listener.reports.head, sizeof mtm_listener.reports.head, true);
 		pf_add(ps, mtm_next(&mtm_listener.reports), sizeof(struct mtm_listener_report), true);
@@ -516,7 +581,7 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->held = false;
 	media_track_end(&in->track, in->ref);
 #if MEDIA_TM
-	tm_stopped(ls, in);
+	tm_note_stopped(ls, in);
 #endif
 }
 
@@ -955,7 +1020,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_SEQ_NUM_MISMATCH, at);
 		gap = (uint8_t)(pdu->seq - in->last_seq - 1u);
 #if MEDIA_TM
-		tm_sequence(in, pdu, pdu->seq, now);
+		tm_note_pdu(ls, in, MTM_MISSING, pdu, now);
 #endif
 	}
 	in->last_seq = pdu->seq;
@@ -995,7 +1060,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		rep->early_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_EARLY_TIMESTAMP, at);
 #if MEDIA_TM
-		tm_early(in, pdu, now);
+		tm_note_pdu(ls, in, MTM_EARLY, pdu, now);
 #endif
 	}
 	// the input's current format (Milan v1.2 Table 5.6, UNSUPPORTED_FORMAT: a
@@ -1182,7 +1247,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
 #if MEDIA_TM
-		tm_late(c, in, pdu, margin, w, frames);
+		tm_note_late(ls, in, pdu, w, frames);
 #endif
 #if LOOP_STATS
 		prof_key(loop_st, (unsigned)(in - in->owner->in));
@@ -1233,7 +1298,7 @@ static void pdu_other(struct listener *ls, struct input *in, uint8_t seq, int64_
 		media_diag_note(in->diag_path, MEDIA_RX_SEQ_GAP, 1);
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_SEQ_NUM_MISMATCH, now);
 #if MEDIA_TM
-		tm_sequence(in, NULL, seq, now);
+		tm_note_other(ls, in, seq, now);
 #endif
 	}
 	in->last_seq = seq;
@@ -1489,7 +1554,7 @@ static void *listener_main(void *arg)
 #if MEDIA_TM
 		top = gptp_read(c->clk);
 		int64_t now = top.gptp;
-		tm_pass_begin(&st.tm);
+		tm_pass_begin(c, &st);
 #else
 		int64_t now = gptp_now(c->clk);
 #endif
@@ -1698,6 +1763,7 @@ static void *listener_main(void *arg)
 	}
 	drained(c, 0);
 #if MEDIA_TM
+	tm_pass_settle(c, &st);
 	top = gptp_read(c->clk);
 	tm_report(&st, &top, 0);
 #endif

@@ -90,6 +90,7 @@ static void look(void)
 {
 	char name[96];
 	before = got;
+	tm_pass_settle(&ls.cfg, &st);
 	tm_report(&st, &clock_now, 0);
 	assert(mtm_take(&mtm_listener.reports, mtm_serial(&mtm_listener.reports) - 1u, &last_report, sizeof last_report));
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
@@ -179,7 +180,7 @@ static unsigned found;
 static void pass_begin(int64_t late)
 {
 	advance(TICK - mono_now % TICK);
-	tm_pass_begin(&st.tm);
+	tm_pass_begin(&ls.cfg, &st);
 	advance(late);
 	stamp = clock_now.gptp;
 	st.tm.delay_ns = delay = late;
@@ -191,6 +192,7 @@ static void pass_end(void)
 	mtm_delay(&st.tm.drains, delay);
 	mtm_drain(&st.tm.drains, found);
 	interruptions(&ls, &st, stamp);
+	tm_pass_settle(&ls.cfg, &st);
 }
 
 struct pdu {
@@ -665,7 +667,7 @@ static void no_delay(void)
 	st.in[0].on_clock = st.in[1].on_clock = 0;
 	write_takes = 0;
 	advance(TICK);
-	tm_pass_begin(&st.tm);          // and no drain of the ring: a change of the bindings, or the packet socket
+	tm_pass_begin(&ls.cfg, &st);          // and no drain of the ring: a change of the bindings, or the packet socket
 	stamp = clock_now.gptp;
 	struct pdu p = next(10 * US);
 	receive(&p);
