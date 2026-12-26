@@ -34,11 +34,13 @@ For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, the PHY
 
 Check the cap's seat, with the power off. Then compare the cap's revision with the table below: the setting must name that cap's file.
 
-**3. Look for your board's file in the slot:**
+With a 4.1.0 boot script the line also says how the device tree was chosen: named in U-Boot, the fitted cap's, or the default ([which tree](two-phys.md#which-tree-a-card-boots)).
 
-```sh
-ls /boot/*.dtb
-```
+On a PocketBeagle 2 it also gives the PHY ID the script read from the cap, such as `2000:a231`.
+
+If the slot could not load the tree you named, the board runs with the default one. That goes to the system log as a warning.
+
+**3. Look for your board's file in both slots**, with [these commands](two-phys.md#name-a-tree-by-hand). One setting counts for both.
 
 | Board | U-Boot variable | File |
 |---|---|---|
@@ -46,7 +48,11 @@ ls /boot/*.dtb
 | PocketBeagle 2 with the RTL8211F cap (rev D) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-**4. Set it, only if the file is there.** U-Boot cannot start a slot without it. For the PocketBeagle 2 with rev B:
+**4. Set it, only if both slots hold the file.** If one does not, or you are unsure, write a new 4.1.0 card instead.
+
+A card written before 4.1.0 cannot start a slot without the file, even after an update. One written with 4.1.0 or later takes the default tree.
+
+For the PocketBeagle 2 with rev B:
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb

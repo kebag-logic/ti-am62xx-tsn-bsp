@@ -60,7 +60,6 @@ mmcrootfstype=ext4 rootwait
 name_fit=fitImage
 name_kern=Image
 partitions=name=rootfs,start=0,size=-,uuid=${uuid_gpt_rootfs}
-pb2_dtb=k3-am62-pocketbeagle2-ethcap.dtb
 prefix=/
 pxefile_addr_r=0x80100000
 ramdisk_addr_r=0x88080000

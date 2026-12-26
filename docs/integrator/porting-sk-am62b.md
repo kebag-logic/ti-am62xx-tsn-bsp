@@ -147,7 +147,7 @@ The SK boots exactly as the PocketBeagle 2 does: [boot path and A/B slots](image
 | `bootmeths` | `script extlinux efi pxe` | the same |
 | `boot.scr` | FIT, [`pb2-mkscr.sh`](../../res/ab/pb2-mkscr.sh) | the same wrapper |
 | Bootchooser | `BOOT_ORDER="A B"`, three attempts each | the same |
-| Device tree | `/boot/${pb2_dtb}` | `/boot/${sk_dtb}`, default `k3-am625-sk-usb.dtb` |
+| Device tree | `/boot/${pb2_dtb}`, else [the fitted cap's](../network/two-phys.md#which-tree-a-card-boots) | `/boot/${sk_dtb}`, default `k3-am625-sk-usb.dtb`, also when the named file does not load or has a wrong header |
 | Watchdog | RTI0, 60 s, from the script | the same |
 | Deadline | `S04watchdog`, evidence in `log/failed-boot` on the persistent partition | the same |
 | Card layout | [`layout.json`](../../res/sdcard/layout.json) | the same |
@@ -159,7 +159,7 @@ Every path through the script ends in `booti` or `reset`. A power-up runs one `b
 
 A crash of a second `bootflow scan` came from mainline v2026.04. The one-stack card runs the PocketBeagle 2's U-Boot instead.
 
-To boot another of the slot's trees: `fw_setenv sk_dtb k3-am625-sk-tdm8.dtb`.
+To boot another of the slot's trees, first check that [both slots hold the file](../network/two-phys.md#name-a-tree-by-hand). Then: `fw_setenv sk_dtb k3-am625-sk-tdm8.dtb`.
 
 With `bootdelay=0` U-Boot boots at once, but first reads its console once. A key waiting there stops it at the prompt: the recovery path, on the SK's J15 console only.
 

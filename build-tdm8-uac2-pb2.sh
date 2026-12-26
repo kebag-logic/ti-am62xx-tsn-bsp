@@ -33,12 +33,13 @@
 #
 #   k3-am62-pocketbeagle2-ethcap.dtb      DP83867IR on CPSW3G port 2 -> eth0
 #
-# One more is for its rev D, untested on hardware:
+# Two more are for its other revisions, untested on hardware:
 #
+#   k3-am62-pocketbeagle2-ethcap-revc.dtb DP83867CR, cable pairs straight
 #   k3-am62-pocketbeagle2-ethcap-revd.dtb RTL8211F on the same port and pins
 #
 # The cap's RGMII2/MDIO lines sit on P1.02/P1.04/P2.01/P2.03, the TDM8 pins, so
-# a board runs either the cap or the TDM8 link, never both.  All five trees go
+# a board runs either the cap or the TDM8 link, never both.  All six trees go
 # on every card; PB2_DEFAULT_LABEL=ethcap makes the cap's the one that boots.
 # See docs/network/pb2-ethcap.md.
 #
@@ -261,7 +262,7 @@ config() {
 # fallback entry.
 dtb() {
 	[ -f "$KSRC/.config" ] || { echo "run '$0 config' first" >&2; exit 1; }
-	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME" "$DTB_ETHCAP_REVD_NAME"; do
+	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME" "$DTB_ETHCAP_REVC_NAME" "$DTB_ETHCAP_REVD_NAME"; do
 		[ -f "$KSRC/arch/arm64/boot/dts/ti/$d.dts" ] || { echo "run '$0 dts' first" >&2; exit 1; }
 	done
 	M $(for d in $KERNEL_DTBS; do echo "ti/$d.dtb"; done)

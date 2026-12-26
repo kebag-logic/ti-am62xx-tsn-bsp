@@ -10,6 +10,7 @@
   runs boot.scr.
 - The two files differ in the variables the boards need apart and in nothing else that boots: same bootdelay,
   bootmeths, kernel_comp_addr_r/kernel_comp_size.
+- The PocketBeagle 2's names no device tree: the boot script picks the fitted Ethernet Cap's.
 """
 import importlib.util
 from pathlib import Path
@@ -68,5 +69,7 @@ pb2, sk = envs["factory-env.txt"], envs["sk-factory-env.txt"]
 same = ["bootdelay", "bootmeths", "kernel_comp_addr_r", "kernel_comp_size", "BOOT_ORDER", "BOOT_A_LEFT", "BOOT_B_LEFT"]
 differ = [k for k in same if pb2.get(k) != sk.get(k)]
 check("both boards boot alike: " + ", ".join(same), not differ, f"differ: {differ}")
+# a named tree is a user's setting, and boot.scr then does not look which Ethernet Cap is fitted
+check("factory-env.txt names no device tree", "pb2_dtb" not in pb2, f"pb2_dtb={pb2.get('pb2_dtb')}")
 print(f"test-factory-env: {'FAIL (%d)' % failures if failures else 'PASS'}")
 sys.exit(1 if failures else 0)

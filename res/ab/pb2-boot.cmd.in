@@ -86,9 +86,6 @@ fi
 test -n "${BOOT_A_LEFT}" || setenv BOOT_A_LEFT 3
 test -n "${BOOT_B_LEFT}" || setenv BOOT_B_LEFT 3
 
-# the device tree: the Ethernet Cap's unless the environment says otherwise
-test -n "${pb2_dtb}" || setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
-
 # the "ethcap" label's arguments, and a reboot 5 s after a panic, so a kernel
 # that dies uses up an attempt instead of the board
 setenv cargs "@APPEND@ panic=5 pb2.boot=@BOOTVER@"
@@ -134,10 +131,141 @@ fi
 
 echo "BOOTCHOOSER: slot ${bootslot} (mmcblk1p${rootpart}), A_LEFT=${BOOT_A_LEFT} B_LEFT=${BOOT_B_LEFT}"
 
-ext4load mmc 1:${rootpart} ${kernel_addr_r} /boot/Image.gz
-ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/${pb2_dtb}
-
+# After the last saveenv, so that nothing below is ever stored. The command
+# line first: an environment full of names refuses a new one, not a new value.
 setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot}"
+setenv cargs
+
+# The device tree: the file the environment names (pb2_dtb), a user's setting;
+# without one, the fitted cap's; else the default, rev B's. bc_dtb_by, on the
+# kernel command line, tells Linux which of these it was.
+setenv bc_dtb "${pb2_dtb}"
+setenv bc_dtb_by setting
+if test -z "${bc_dtb}"; then
+	setenv bc_dtb k3-am62-pocketbeagle2-ethcap.dtb
+	setenv bc_dtb_by default
+fi
+
+# cap: begin (sk-boot.sed drops this block: the SK's PHY is on the board)
+#
+# Which Ethernet Cap is fitted? Its PHY's ID tells: rev D has the RTL8211F at
+# MDIO address 1, rev B the DP83867 at 0. This U-Boot has no Ethernet driver,
+# so the script clocks MDC and MDIO itself, as GPIOs. It only reads, and puts
+# the pads back for Linux. Nothing else may drive these two pins meanwhile.
+# The PHY's reset is P1.08, an input here that the cap pulls up: not in reset.
+#
+#   MDC   P2.01, ball AD24, pad f4160, GPIO0_86: bit 400000 \ of GPIO0's pins
+#   MDIO  P2.03, ball AB22, pad f415c, GPIO0_85: bit 200000 / 64 to 91:
+#   600060 direction (1 = input), 600068 set, 60006c clear, 600070 read
+#
+# Only the ID of rev D's PHY, read twice where rev D's tree has it, changes the
+# tree. No cap, no answer, a wrong read or an unknown PHY leave the default.
+#
+# bc_cap_id tells Linux the ID; "none": no answer; "unread": a setting, or no room
+# in the environment for the names below.
+setenv bc_cap_id unread
+if test "${bc_dtb_by}" = default; then
+	# loop names: a stored variable of the same name would come first
+	setenv cap_bit
+	setenv cap_try
+	setenv cap_name
+	# what the reads change gets its place now, and no old value counts
+	for cap_name in mdio_addr mdio_reg mdio_bits mdio_in mdio_word mdio_id cap_ask cap_seen; do
+		setenv ${cap_name} 0
+	done
+	# one MDC pulse
+	setenv mdio_tick 'mw.l 600068 400000; mw.l 60006c 400000'
+	setenv mdio_send 'for cap_bit in ${mdio_bits}; do if test "${cap_bit}" = 1; then mw.l 600068 200000; else mw.l 60006c 200000; fi; run mdio_tick; done'
+	# 16 bits, the first one the highest: the PHY sets each at MDC's rising
+	# edge. / and % take bit 200000 out: hush cannot keep an & for run.
+	setenv mdio_receive 'setenv mdio_word 0; for cap_bit in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do run mdio_tick; setexpr.l mdio_in *600070; setexpr mdio_in ${mdio_in} / 200000; setexpr mdio_in ${mdio_in} % 2; setexpr mdio_word ${mdio_word} + ${mdio_word}; setexpr mdio_word ${mdio_word} + ${mdio_in}; done'
+	# a read: 32 ones, start 01, read 10, the address, register 2 or 3; then
+	# the PHY has MDIO, and one pulse later its first bit follows. The last
+	# pulse makes it let go of MDIO, before the next read drives it.
+	setenv mdio_ones '1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+	setenv mdio_read 'setenv mdio_bits ${mdio_ones} 0 1 1 0 0 0 0 0 ${mdio_addr} 0 0 0 1 ${mdio_reg}; mw.l 600060 ${mdio_dir_out}; run mdio_send; mw.l 600060 ${mdio_dir_in}; run mdio_tick; run mdio_receive; run mdio_tick'
+	# the ID, registers 2 and 3, as "2000:a231"; no answer is "ffff:ffff"
+	setenv mdio_get_id 'setenv mdio_reg 0; run mdio_read; setenv mdio_id ${mdio_word}; setenv mdio_reg 1; run mdio_read; setenv mdio_id ${mdio_id}:${mdio_word}'
+
+	# what to put back, read last: in a full environment these are the names
+	# that are missing, and then no pin is touched
+	setexpr.l cap_dir *600060
+	setexpr mdio_dir_out ${cap_dir} \& ff9fffff
+	setexpr mdio_dir_in ${mdio_dir_out} + 200000
+	setexpr.l cap_mdc *f4160
+	setexpr.l cap_mdio *f415c
+	if test -n "${mdio_dir_in}" && test -n "${cap_mdc}" && test -n "${cap_mdio}"; then
+		# MDC low before its pad drives; slow drive, as Linux sets it
+		mw.l 60006c 400000
+		mw.l 600060 ${mdio_dir_in}
+		mw.l f4160 90007
+		# MDIO with the pad's own pull-up: without a cap it reads as no answer
+		mw.l f415c 64007
+		setenv bc_cap_id none
+
+		# address 1: a second read only if the first one got an answer, and
+		# a third for a wrong one among them
+		setenv mdio_addr 1
+		setenv cap_ask yes
+		for cap_try in 1 2 3; do
+			if test "${cap_ask}" = yes; then
+				run mdio_get_id
+				if test "${mdio_id}" = ffff:ffff; then
+					setenv cap_ask no
+				else
+					setenv bc_cap_id ${mdio_id}
+				fi
+				if test "${mdio_id}" = 1c:c916; then
+					if test "${cap_seen}" = yes; then
+						setenv cap_ask no
+						setenv bc_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
+						setenv bc_dtb_by cap
+					fi
+					setenv cap_seen yes
+				fi
+			fi
+		done
+		# address 0, only to name it: rev B's PHY, or what else is there
+		if test "${bc_dtb_by}" = default; then
+			setenv mdio_addr 0
+			run mdio_get_id
+			if test "${mdio_id}" != ffff:ffff; then
+				setenv bc_cap_id ${mdio_id}
+			fi
+		fi
+
+		mw.l f415c ${cap_mdio}
+		mw.l f4160 ${cap_mdc}
+		mw.l 600060 ${cap_dir}
+	fi
+	for cap_name in mdio_addr mdio_reg mdio_bits mdio_in mdio_word mdio_id cap_ask cap_seen mdio_tick mdio_send mdio_receive mdio_ones mdio_read mdio_get_id cap_dir mdio_dir_out mdio_dir_in cap_mdc cap_mdio; do
+		setenv ${cap_name}
+	done
+fi
+echo "BOOTCHOOSER: PHY ID of the Ethernet Cap: ${bc_cap_id}"
+# cap: end
+
+ext4load mmc 1:${rootpart} ${kernel_addr_r} /boot/Image.gz
+
+# A tree counts if it loads and "fdt addr" finds a device tree's header. The
+# name in quotes: a space in it must not become ext4load's next argument.
+# Else the default: without a tree booti fails at every attempt, and USB, the
+# way to repair the setting, never comes up.
+if ext4load mmc 1:${rootpart} ${fdt_addr_r} "/boot/${bc_dtb}" && fdt addr ${fdt_addr_r}; then
+	echo "BOOTCHOOSER: device tree ${bc_dtb} (${bc_dtb_by})"
+else
+	echo "BOOTCHOOSER: slot ${bootslot} has no device tree ${bc_dtb}: taking the default"
+	setenv bc_dtb_by fallback
+	if ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/k3-am62-pocketbeagle2-ethcap.dtb && fdt addr ${fdt_addr_r}; then
+		echo "BOOTCHOOSER: device tree k3-am62-pocketbeagle2-ethcap.dtb (fallback)"
+	else
+		# never booti with what an earlier load left in memory
+		echo "BOOTCHOOSER: slot ${bootslot} has no default device tree either; resetting"
+		reset
+	fi
+fi
+
+setenv bootargs "${bootargs} pb2.dtb_by=${bc_dtb_by} pb2.cap_id=${bc_cap_id}"
 
 # the hardware watchdog (RTI0), from here on: a kernel that hangs before
 # Linux takes it over (rti_wdt, then S04watchdog) resets the board, which

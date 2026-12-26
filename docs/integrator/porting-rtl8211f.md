@@ -53,13 +53,16 @@ It includes rev B's tree and replaces the PHY node only. Both caps use the same 
 
 Both caps read and drive the same way on every pin. So the wrong cap's tree makes no two outputs meet.
 
-Set the tree by hand, then reboot. Both slots must hold the file: a slot without it cannot boot.
+| Card with rev D | What to do |
+|---|---|
+| New 4.1.0 card | nothing: the boot script reads the PHY's ID and takes this tree |
+| Card updated from an older release | write a new card, or one setting by hand once both slots hold this tree |
 
-```sh
-fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
-```
+**Before the setting, look into both slots** ([how](../network/two-phys.md#name-a-tree-by-hand)). If one lacks the tree, or you are unsure, write a new card.
 
-`fw_setenv pb2_dtb`, without a value, goes back to rev B's.
+A card written before 4.1.0 cannot start a slot without the named tree. One written with 4.1.0 or later takes rev B's instead.
+
+How the script finds the cap: [two PHYs](../network/two-phys.md#how-the-boot-script-finds-the-cap).
 
 ## The PHY node
 
@@ -170,9 +173,11 @@ So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-th
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
 3. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
 4. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
-5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
+5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, close and open eth0 once, then try another cable and partner.
 6. An MDIO soak under load, before the board is called supported.
 7. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
+
+If the errors go away after eth0 is opened again, a write to the chip may have been lost: note it for [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
@@ -199,7 +204,8 @@ ip link set eth0 down && ip link set eth0 up
 **What the read-back cannot see** lasts until eth0 is closed and opened, on a board with a reset line:
 
 - a read shifted by a bit, which left a wrong value in a bit nobody names;
-- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong.
+- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong;
+- a page select lost just before the RGMII delays are written: they stay unset, and the port has CRC errors.
 
 ## Impact of a change
 
