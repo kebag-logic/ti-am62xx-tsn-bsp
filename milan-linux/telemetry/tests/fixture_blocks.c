@@ -46,6 +46,7 @@
 //   no-timing          no timing block (AVB_MEDIA_TELEMETRY=0): the source is off, not down
 //   stale-timing, timing-future, timing-wrong-writer, timing-old-version, timing-short
 //                      as the media block's
+//   timing-recent      published 1.5 s ago: still a reading of now
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no
 //                      whole window, its FIFO an empty one; two faults, one of no PDU;
 //                      no listener
@@ -115,6 +116,7 @@ enum fixture_mode {
 	MODE_MEDIA_SHORT,
 	MODE_NO_TIMING,
 	MODE_STALE_TIMING,
+	MODE_TIMING_RECENT,
 	MODE_TIMING_FUTURE,
 	MODE_TIMING_WRONG_WRITER,
 	MODE_TIMING_OLD_VERSION,
@@ -138,7 +140,8 @@ static const char *const mode_names[MODES] = {
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
-	"timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
+	"timing-recent", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
+	"timing-no-talker",
 	"timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-busy",
 	"timing-unpublished", "timing-other-size", "timing-bad-publication", "timing-bad-figures",
 };
@@ -606,6 +609,21 @@ static void timing_no_tick(struct media_tm *m)
 }
 
 // What no milan-mediad writes, and no reader may compute with
+// How far from now the block is dated
+static int64_t timing_shift(enum fixture_mode mode)
+{
+	switch (mode) {
+	case MODE_STALE_TIMING:
+		return -5000000000LL;
+	case MODE_TIMING_RECENT:
+		return -1500000000LL;
+	case MODE_TIMING_FUTURE:
+		return 10000000000LL;
+	default:
+		return 0;
+	}
+}
+
 static void timing_bad(struct media_tm *m, enum fixture_mode mode)
 {
 	if (mode == MODE_TIMING_OTHER_SIZE) {
@@ -649,7 +667,7 @@ static int write_timing(const char *name, enum fixture_mode mode, uint32_t write
 	m->talks = !alone;
 	m->loops = !alone;
 	m->inputs = mode == MODE_TIMING_QUIET ? 0 : alone ? 4 : 3;
-	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
+	m->published_ns = now + timing_shift(mode);
 	m->lead_ns = 3000000;
 	m->fixed_delay_ns = 125000;
 	m->late_ns = 50000;
@@ -677,6 +695,8 @@ static int write_timing(const char *name, enum fixture_mode mode, uint32_t write
 		}
 	}
 	m->stat[MTM_TALKER_SLACK].window[MTM_1S].sum = -7 * 8000;
+	m->stat[MTM_TALKER_FIFO].window[MTM_1S].sum += 7;       // a mean of 3000.500875
+	m->stat[MTM_TALKER_FIFO].window[MTM_5S].sum += 39;      // and 3000.500975
 	for (unsigned k = 0; k < MTM_TALKER_KINDS; ++k) {
 		m->talker.by_kind[k] = 500 + k;
 	}

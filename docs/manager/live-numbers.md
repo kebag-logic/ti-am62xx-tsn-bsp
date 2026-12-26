@@ -154,7 +154,7 @@ Both are far below the 50 Mbit/s cap: normal.
 
 | Source |
 |---|
-| [milan-dp source: gPTP fields](../../milan-linux/src/milan_dp.c#L62) |
+| [milan-dp source: gPTP fields](../../milan-linux/src/milan_dp.c#L63) |
 | [milan-dp source: stream fields](../../milan-linux/src/milan_dp.c#L262) |
 | [flexPTP lock limit, 100 ns](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144) |
 | [Lock rule after a grandmaster change, flexPTP](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |

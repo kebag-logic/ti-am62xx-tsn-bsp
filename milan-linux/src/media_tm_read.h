@@ -78,15 +78,24 @@ static inline bool media_tm_measured(const struct media_tm *m, unsigned source)
 	return source == MTM_CLOCK_ERROR || m->inputs != 0u;
 }
 
-// Window `at` of a source, NULL when it has none now: a discontinuity cut it, it held no sample, or the source's
-// newest bucket is old or ended at a time not known
+// Window `at` of a source, NULL when it has none now: a discontinuity cut it, it holds no sample, or the
+// source's newest bucket is old or ended at a time not known
 static inline const struct mtm_window *media_tm_window(const struct media_tm *m, unsigned source, unsigned at, int64_t now_ns)
 {
 	const struct mtm_stat *s = &m->stat[source];
 	if (!media_tm_measured(m, source) || !media_tm_past(s->end_ns, now_ns) || now_ns - s->end_ns > MEDIA_TM_STALE_NS) {
 		return NULL;
 	}
-	return s->window[at].length_us != 0u ? &s->window[at] : NULL;
+	const struct mtm_window *w = &s->window[at];
+	return w->length_us != 0u && w->samples != 0u ? w : NULL;
+}
+
+// A window's mean in 1/scale of the samples' unit, cut to a whole number as C does.
+// Whole and rest apart: the sum of 5 s times the scale could overflow.
+static inline int64_t media_tm_mean(const struct mtm_window *w, int64_t scale)
+{
+	int64_t n = (int64_t)w->samples;
+	return w->sum / n * scale + w->sum % n * scale / n;
 }
 
 // Whether this run has the loop, and it counts already
@@ -105,6 +114,12 @@ static inline bool media_tm_threshold_repeats(const struct mtm_loop *l, unsigned
 		}
 	}
 	return false;
+}
+
+// Whether a talker's record counts skipped slots: only one of that kind does
+static inline bool media_tm_skipped(const struct mtm_fault *f)
+{
+	return (f->kinds & 1u << MTM_SKIPPED) != 0u;
 }
 
 // Whether input count k is one this run makes

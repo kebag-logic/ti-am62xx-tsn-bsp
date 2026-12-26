@@ -31,9 +31,11 @@ static void print_window(FILE *out, const struct mtm_window *w, unsigned source,
 {
 	fprintf(out, "%s_%s=min:%" PRId64, mtm_source_names[source], mtm_window_names[at], w->min);
 	if (source == MTM_TALKER_FIFO) {
-		fprintf(out, " avg:%.3f", (double)w->sum / w->samples);
+		int64_t mean = media_tm_mean(w, 1000);
+		uint64_t size = mean < 0 ? (uint64_t)0 - (uint64_t)mean : (uint64_t)mean;
+		fprintf(out, " avg:%s%" PRIu64 ".%03u", mean < 0 ? "-" : "", size / 1000u, (unsigned)(size % 1000u));
 	} else {
-		fprintf(out, " avg:%" PRId64, w->sum / (int64_t)w->samples);
+		fprintf(out, " avg:%" PRId64, media_tm_mean(w, 1));
 	}
 	fprintf(out, " max:%" PRId64 " samples:%u length_us:%u\n", w->max, w->samples, w->length_us);
 }
@@ -48,7 +50,7 @@ static void print_source(FILE *out, const struct media_tm *m, unsigned source, i
 	fprintf(out, "\n");
 	for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
 		const struct mtm_window *w = media_tm_window(m, source, at, now_ns);
-		if (w != NULL && w->samples != 0u) {
+		if (w != NULL) {
 			print_window(out, w, source, at);
 		}
 	}
@@ -124,7 +126,7 @@ static void print_fault(FILE *out, const struct mtm_fault *f, bool talker, int64
 	if ((f->have & MTM_HAVE_WAKE) != 0u) {
 		fprintf(out, " wake_late_ns:%" PRId64, f->wake_late_ns);
 	}
-	if ((f->kinds & 1u << MTM_SKIPPED) != 0u) {
+	if (media_tm_skipped(f)) {
 		fprintf(out, " skipped_slots:%u", f->missed);
 	}
 	if ((f->have & MTM_HAVE_DELAY) != 0u) {

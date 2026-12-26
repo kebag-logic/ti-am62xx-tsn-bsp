@@ -393,6 +393,15 @@ class FreshTest(unittest.TestCase):
                       "and rate(" + x + "[$__rate_interval])", "and (" + x + " > 0)", "and sum(" + x + ")"):
             with self.subTest(guard=guard):
                 self.assertTrue(self.guard_finding(f"increase({x}[1h]) {guard}"))
+        newest = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
+        self.assertFalse(self.guard_finding(f"rate({x}[1h]) and (timestamp({x}) == on (board) group_left () {newest})"))
+        for guard in (f"(timestamp({Y}) == on (board) group_left () {newest})", f"(timestamp({x}) == on (board) {newest})",
+                      f"(timestamp({x}) != on (board) group_left () {newest})", f"timestamp({x})",
+                      f"(timestamp({x}) == on (board) group_left () max by (board) (timestamp({Y})))",
+                      f"(timestamp(rate({x}[1h])) == on (board) group_left () {newest})",
+                      f"(timestamp({x} offset 1h) == on (board) group_left () {newest})"):
+            with self.subTest(guard=guard):
+                self.assertTrue(self.guard_finding(f"increase({x}[1h]) and {guard}"))
         # guarded after an aggregation or a match: its series are no longer the window's
         self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and {x}"))
         self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and on (board) {x}"))
@@ -608,8 +617,15 @@ FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "sequence": "milan_fault_sequ
                  "presentation s": "milan_fault_presentation_seconds",
                  "presentation ns": "milan_fault_presentation_nanoseconds",
                  "after a time step": "milan_fault_after_time_step"}
-ONE_SCRAPE = (' * on (board) group_left (scrape) count_values by (board) ("scrape", '
-              'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"})))')
+NEWEST = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
+ONE_SCRAPE = f' * on (board) group_left (scrape) count_values by (board) ("scrape", {NEWEST})'
+# a selector, or a rate or an increase of it, only where its sample of now is of the board's newest scrape
+OF_NOW = re.compile(r'(?:(?P<rate>rate|increase)\((?P<over>milan_\w+\{[^{}]*\})\[[^\]]*\]\)|(?P<alone>milan_\w+\{[^{}]*\}))'
+                    r' and \(timestamp\((?P<dated>milan_\w+\{[^{}]*\})\) == on \(board\) group_left \(\) '
+                    + re.escape(NEWEST) + r"\)")
+# what a caption says of a label's value, and the name a setting is drawn by
+SAID = {"covers": "covers: the listener looked at least as late", "short": "short: its delay alone does not explain it"}
+SETTINGS = {"milan_listener_guard_seconds": "guard", "milan_talker_lead_seconds": "lead"}
 
 
 def unit_of(expr):
@@ -618,6 +634,13 @@ def unit_of(expr):
     if "rate(" in expr:
         return "suffix:/s"
     return "s" if family.endswith("_seconds") else "none"
+
+
+def old_readings(expr):
+    """What a query can still show of an earlier scrape. A series that only a board's earlier relay port had stays in
+    reach for the datasource's lookback, beside the new port's."""
+    rest = OF_NOW.sub(lambda m: "" if (m["over"] or m["alone"]) == m["dated"] else m[0], expr)
+    return re.findall(r"\bmilan_\w+", rest.replace(ONE_SCRAPE, ""))
 
 
 def graph_findings(panel):
@@ -633,9 +656,19 @@ def graph_findings(panel):
         said = {stat for stat, words in STATS.items() if words in caption}
         if read is not None and read != said:
             found.append(f"stats {sorted(read)}, the caption says {sorted(said)}")
+        for family, name in SETTINGS.items():
+            if family in expr and not target["legendFormat"].endswith(name):
+                found.append(f"{family} is named {target['legendFormat']}")
+        over = {"rate": "$__rate_interval", "increase": "1h"}
+        if any(length != over[f] for f, length in re.findall(r"(rate|increase)\(milan_\w+\{[^{}]*\}\[([^\]]*)\]", expr)):
+            found.append(f"a count over another time: {expr}")
         windows = re.findall(r'window="(\d+)s"', expr)
         if any(f"over the last {w} s" not in caption for w in windows):
             found.append(f"window {windows}")
+    if "min" in defaults and ("The line is 0" in caption or "clock_error" in panel["targets"][0]["expr"]):
+        found.append("an axis from 0 hides what is below it")
+    if "by_delay" in panel["targets"][0]["expr"] and not all(words in caption for words in SAID.values()):
+        found.append("the caption says something else of a label")
     steps = [(s["color"], s["value"]) for s in defaults.get("thresholds", {}).get("steps", [])]
     if panel["type"] == "timeseries" and steps != next((v for k, v in LIMITS.items() if k in caption), []):
         found.append(f"thresholds {steps}")
@@ -651,13 +684,15 @@ def table_findings(table):
         expr = target["expr"]
         if not expr.endswith(ONE_SCRAPE):
             found.append(f"{target['refId']} names no scrape")
+        if (target.get("instant"), target.get("range")) != (True, False):
+            found.append(f"{target['refId']} is not of one instant")
         shown[names.get(f"Value #{target['refId']}")] = re.search(r"\bmilan_fault_\w+", expr)[0]
     shown.pop(None, None)
     if shown != FAULT_COLUMNS:
         found.append(f"columns {shown}")
     if not options["excludeByName"].get("scrape"):
         found.append("the scrape is shown")
-    labels = re.search(r"max by \(([^)]*)\) \(milan_fault_pdu_info", " ".join(t["expr"] for t in table["targets"]))
+    labels = re.search(r"max by \(([^)]*)\) \(milan_fault_pdu_info\{", " ".join(t["expr"] for t in table["targets"]))
     if labels is None or set(labels[1].split(", ")) != {"board", "side", "rank", "index", "stream", "sent", "time_sure"}:
         found.append("a label of the packet is missing")
     seconds = {o["matcher"]["options"] for o in table["fieldConfig"]["overrides"]
@@ -673,6 +708,7 @@ def timing_findings(dashboard):
     found = [] if len(panels) == 15 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
     for panel in panels:
         found += table_findings(panel) if panel["type"] == "table" else graph_findings(panel)
+        found += [f"{panel['title']}: {name} of any scrape" for t in panel["targets"] for name in old_readings(t["expr"])]
     return found
 
 
@@ -717,6 +753,22 @@ class TimingTest(unittest.TestCase):
                 ("the last sequence for the sequence", table, expr("milan_fault_sequence", "milan_fault_last_sequence", 3)),
                 ("a query of any scrape", table, expr(ONE_SCRAPE, "", 3)),
                 ("no sent", table, expr("sent, ", "", 1)),
+                ("any sample in reach", "Talker slack", lambda p, _: p["targets"][0].update(
+                    expr=p["targets"][0]["expr"].split(" and (")[0])),
+                ("any sample in reach, of a count", "Packets a pass reads", lambda p, _: p["targets"][0].update(
+                    expr=p["targets"][0]["expr"].split(" and (")[0])),
+                ("any sample in reach, in the table", table, lambda p, _: p["targets"][4].update(
+                    expr=re.sub(r" and \(timestamp\(.*?\{.*?\}\)\)\)(?=\) \*)", "", p["targets"][4]["expr"]))),
+                ("another family's time", "Listener delay after its tick",
+                 expr("(timestamp(milan_listener_stamp_delay_seconds", "(timestamp(milan_listener_slack_seconds")),
+                ("ten minutes for the hour", "Fault records left out in the last hour", expr("[1h]", "[10m]")),
+                ("an axis from 0", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(min=0)),
+                ("the guard named lead", "Listener slack",
+                 lambda p, _: p["targets"][1].update(legendFormat="{{board}} lead")),
+                ("covers and short changed over", "Late packets per second, by the listener's own delay",
+                 lambda p, _: p.update(description=p["description"].replace("covers:", "x:").replace(
+                     "short:", "covers:").replace("x:", "short:"))),
+                ("a table's query over a range", table, lambda p, _: p["targets"][3].update(instant=False, range=True)),
                 ("no table", table, lambda p, panels: panels.remove(p))):
             with self.subTest(name):
                 self.assertNotEqual(self.broken(title, change), [])

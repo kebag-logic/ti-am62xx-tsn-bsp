@@ -26,6 +26,7 @@
 #include "media_tm.h"
 #include "media_tm_print.h"
 #include "media_tm_read.h"
+#include "proc_runs.h"
 #include "shmblk.h"
 #include "usb_missed.h"
 
@@ -95,16 +96,15 @@ static int print_gptp(const char *name)
 // Whether process `pid` runs, under the name `comm`
 static bool pid_is(uint32_t pid, const char *comm)
 {
-	char path[32], name[32] = "";
-	snprintf(path, sizeof path, "/proc/%u/comm", pid);
+	char path[32], stat[1024] = "";
+	snprintf(path, sizeof path, "/proc/%u/stat", pid);
 	FILE *f = fopen(path, "r");
 	if (f == NULL) {
 		return false;
 	}
-	bool ok = fgets(name, sizeof name, f) != NULL;
+	bool ok = fgets(stat, sizeof stat, f) != NULL;
 	fclose(f);
-	name[strcspn(name, "\n")] = '\0';
-	return ok && strcmp(name, comm) == 0;
+	return ok && proc_stat_runs(stat, comm);
 }
 
 static bool shm_exists(const char *name)
@@ -148,8 +148,8 @@ static int print_timing(const char *media)
 		return 1;
 	}
 	if (!read_timing(name, &m)) {
-		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or always being "
-				"written\n", media);
+		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or in the "
+				"middle of a write, which a milan-mediad that died in it never ends\n", media);
 		return 1;
 	}
 	int64_t now_ns = milan_mono_ns();       // after the copy, or a block written just now would be ahead of it

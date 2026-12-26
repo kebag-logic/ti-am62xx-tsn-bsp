@@ -43,7 +43,7 @@ The USB audio and control-plane dashboards come with the daemons' publications t
 | `editable` false, `refresh` 5s, the tag `milan-board` | the files are the source; the tag fills the links bar |
 | a table cell with no reading shows `unknown`, in no colour: the table's default value mappings, and each column's own, start with it | a missing reading must not look normal, nor be a blank read as no news |
 | a reading only from a sample of now: the datasource sends `lookback_delta=10s`, two scrape intervals | Prometheus's default 5 min showed a failed board's last reading for 5 min |
-| a family read over a window (`rate`, `increase`, `max_over_time`) or at a past time (`offset`, `@`) is also `and` its very selector, as it is now, before any aggregation; nothing else counts | the window keeps the samples of before a failed scrape, or a withdrawn reading, for its whole length |
+| a family read over a window (`rate`, `increase`, `max_over_time`) or at a past time (`offset`, `@`) is also `and` its very selector, as it is now, before any aggregation; nothing else counts, but for the Timing dashboard's form below | the window keeps the samples of before a failed scrape, or a withdrawn reading, for its whole length |
 
 Every query reads only families the board's exporter publishes, with the labels it gives them. The one exception is Prometheus's `up`, in the Overview's reporting and firmware queries only.
 
@@ -77,7 +77,13 @@ Each query is read where Grafana reads it. An annotation sends `target.expr`, el
 
 An operand that reads a selector over a window carries it until `and` that selector as it is now. Only a bare selector, same matchers, matched on all labels, counts.
 
-An `on`, `ignoring` or group modifier, an `or` in the guard, an aggregation or a label function first: each ends that chance. A window carried to the end fails.
+The Timing dashboard's form counts too, and is stricter: `X and (timestamp(X) == on (board) group_left () ...)`, with the time of the board's newest `milan_exporter_build_info`.
+
+When a board's relay port changes, a series that only the old port had stays in reach for the lookback of 10 s.
+
+By its own time it is left out at once.
+
+Else an `on`, `ignoring` or group modifier, an `or` in the guard, an aggregation or a label function first: each ends that chance. A window carried to the end fails.
 
 The right side of `and` or `unless` picks the series shown, so a window there needs its own guard inside it.
 
@@ -87,7 +93,13 @@ The `up` of those two queries is the one exception: its window keeps a gone boar
 
 The Timing dashboard has a test of its own there: each panel's unit, stats, window and limit against its caption, and each column of its fault table against its family.
 
+That test demands the form above in every query of the dashboard.
+
 With `--prometheus URL` it also runs every query on that Prometheus, with the datasource's `lookback_delta`. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
+
+`test_port_change.py PROMETHEUS` runs the Timing dashboard's queries on a real Prometheus while the relay port changes. No figure of the old port may show.
+
+It takes a minute and needs the kit's Prometheus, so no CI runs it. Run it by hand after a change of a query there.
 
 ## How to change one
 

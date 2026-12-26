@@ -109,7 +109,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_talker_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}",
+          "expr": "milan_talker_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"} and (timestamp(milan_talker_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{stat}}"
         }
       ]
@@ -169,7 +169,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_listener_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}",
+          "expr": "milan_listener_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"} and (timestamp(milan_listener_slack_seconds{window=\"5s\", stat=~\"min|avg\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} in {{index}} {{stat}}"
         },
         {
@@ -178,7 +178,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_listener_guard_seconds{board=~\"$board\"}",
+          "expr": "milan_listener_guard_seconds{board=~\"$board\"} and (timestamp(milan_listener_guard_seconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} guard"
         }
       ]
@@ -220,7 +220,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_talker_wake_late_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "expr": "milan_talker_wake_late_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"} and (timestamp(milan_talker_wake_late_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{stat}}"
         },
         {
@@ -229,7 +229,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_talker_lead_seconds{board=~\"$board\"}",
+          "expr": "milan_talker_lead_seconds{board=~\"$board\"} and (timestamp(milan_talker_lead_seconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} lead"
         }
       ]
@@ -271,7 +271,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_listener_stamp_delay_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "expr": "milan_listener_stamp_delay_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"} and (timestamp(milan_listener_stamp_delay_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{stat}}"
         }
       ]
@@ -332,7 +332,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_loop_work_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}",
+          "expr": "milan_loop_work_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"} and (timestamp(milan_loop_work_seconds{window=\"5s\", stat=~\"max|avg\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{loop}} {{stat}}"
         }
       ]
@@ -375,7 +375,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_loop_passes_over_total{board=~\"$board\"}[$__rate_interval]) and milan_loop_passes_over_total{board=~\"$board\"})",
+          "expr": "(rate(milan_loop_passes_over_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_loop_passes_over_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} {{loop}} over {{threshold_us}} us"
         }
       ]
@@ -418,7 +418,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_talker_fifo_window_frames{window=\"5s\", board=~\"$board\"}",
+          "expr": "milan_talker_fifo_window_frames{window=\"5s\", board=~\"$board\"} and (timestamp(milan_talker_fifo_window_frames{window=\"5s\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{stat}}"
         }
       ]
@@ -460,7 +460,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "milan_media_clock_error_seconds{window=\"5s\", board=~\"$board\"}",
+          "expr": "milan_media_clock_error_seconds{window=\"5s\", board=~\"$board\"} and (timestamp(milan_media_clock_error_seconds{window=\"5s\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "legendFormat": "{{board}} {{stat}}"
         }
       ]
@@ -521,7 +521,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_late_by_delay_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_late_by_delay_total{board=~\"$board\"})",
+          "expr": "(rate(milan_listener_late_by_delay_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_late_by_delay_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} in {{index}} {{delay}}"
         }
       ]
@@ -582,7 +582,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_missing_sequence_numbers_total{board=~\"$board\"})",
+          "expr": "(rate(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} in {{index}} missing"
         },
         {
@@ -591,7 +591,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_sequence_back_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_sequence_back_total{board=~\"$board\"})",
+          "expr": "(rate(milan_listener_sequence_back_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_sequence_back_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} in {{index}} back"
         }
       ]
@@ -652,7 +652,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_talker_fault_slots_total{board=~\"$board\"}[$__rate_interval]) and milan_talker_fault_slots_total{board=~\"$board\"})",
+          "expr": "(rate(milan_talker_fault_slots_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_talker_fault_slots_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} talker {{kind}}"
         },
         {
@@ -661,7 +661,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_faults_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_faults_total{board=~\"$board\"})",
+          "expr": "(rate(milan_listener_faults_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_faults_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} listener {{kind}}"
         }
       ]
@@ -704,7 +704,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_passes_by_pdus_total{board=~\"$board\"}[$__rate_interval]) and milan_listener_passes_by_pdus_total{board=~\"$board\"})",
+          "expr": "(rate(milan_listener_passes_by_pdus_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_passes_by_pdus_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} in {{index}}, {{pdus}}"
         }
       ]
@@ -713,7 +713,7 @@
       "id": 13,
       "type": "table",
       "title": "The first and the last faults",
-      "description": "The first four and the last four of each side since the daemon started; a fault of two kinds has two rows. A scrape in the middle of a refresh splits a row, until the next refresh. Two boards' rows show the same packet only if stream, sequence and both presentation times match in no other row, sent is 1, and time_sure is 1 on both. After a time step (1), the slack is left out or holds a part of the step.",
+      "description": "The first four and the last four records of each side since the daemon started. A run of late packets leaves its first only; a fault of two kinds has two rows. A scrape in the middle of a refresh splits a row, until the next refresh. Two boards' rows show the same packet only if stream, sequence and both presentation times match in no other row, sent is 1, and time_sure is 1 on both. The stream token has 16 bits: for certainty compare the full IDs. After a time step (1), the slack is left out or holds a part of the step.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -781,7 +781,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank, kind) (milan_fault_kind{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank, kind) (milan_fault_kind{board=~\"$board\"} and (timestamp(milan_fault_kind{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -792,7 +792,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank, index, stream, sent, time_sure) (milan_fault_pdu_info{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank, index, stream, sent, time_sure) (milan_fault_pdu_info{board=~\"$board\"} and (timestamp(milan_fault_pdu_info{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -803,7 +803,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_age_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_age_seconds{board=~\"$board\"} and (timestamp(milan_fault_age_seconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -814,7 +814,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_sequence{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_sequence{board=~\"$board\"} and (timestamp(milan_fault_sequence{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -825,7 +825,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_slack_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_slack_seconds{board=~\"$board\"} and (timestamp(milan_fault_slack_seconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -836,7 +836,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_skipped_slots{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_skipped_slots{board=~\"$board\"} and (timestamp(milan_fault_skipped_slots{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -847,7 +847,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_missing_sequence_numbers{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_missing_sequence_numbers{board=~\"$board\"} and (timestamp(milan_fault_missing_sequence_numbers{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -858,7 +858,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_presentation_seconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_presentation_seconds{board=~\"$board\"} and (timestamp(milan_fault_presentation_seconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -869,7 +869,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_presentation_nanoseconds{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_presentation_nanoseconds{board=~\"$board\"} and (timestamp(milan_fault_presentation_nanoseconds{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -880,7 +880,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "max by (board, side, rank) (milan_fault_after_time_step{board=~\"$board\"}) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
+          "expr": "max by (board, side, rank) (milan_fault_after_time_step{board=~\"$board\"} and (timestamp(milan_fault_after_time_step{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) * on (board) group_left (scrape) count_values by (board) (\"scrape\", max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))",
           "format": "table",
           "instant": true,
           "range": false
@@ -986,7 +986,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(increase(milan_fault_records_total{state!=\"kept\", board=~\"$board\"}[1h]) and milan_fault_records_total{state!=\"kept\", board=~\"$board\"})",
+          "expr": "(increase(milan_fault_records_total{state!=\"kept\", board=~\"$board\"}[1h]) and (timestamp(milan_fault_records_total{state!=\"kept\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
           "legendFormat": "{{board}} {{side}} {{state}}",
           "instant": true,
           "range": false
@@ -1047,7 +1047,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board) ((increase(milan_timing_buckets_missed_total{board=~\"$board\"}[1h]) and milan_timing_buckets_missed_total{board=~\"$board\"}))",
+          "expr": "sum by (board) ((increase(milan_timing_buckets_missed_total{board=~\"$board\"}[1h]) and (timestamp(milan_timing_buckets_missed_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))))",
           "legendFormat": "{{board}} buckets missed",
           "instant": true,
           "range": false
@@ -1058,7 +1058,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "sum by (board) ((increase(milan_timing_samples_left_out_total{board=~\"$board\"}[1h]) and milan_timing_samples_left_out_total{board=~\"$board\"}))",
+          "expr": "sum by (board) ((increase(milan_timing_samples_left_out_total{board=~\"$board\"}[1h]) and (timestamp(milan_timing_samples_left_out_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))))",
           "legendFormat": "{{board}} samples left out",
           "instant": true,
           "range": false

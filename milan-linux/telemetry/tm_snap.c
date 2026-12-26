@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "media_tm_read.h"
+#include "proc_runs.h"
 #include "shmblk.h"
 #include "tm_read.h"
 #include "tm_time.h"
@@ -104,8 +105,8 @@ static bool read_gptp(const char *base, struct gptp_status *out, uint32_t *steps
 
 bool tm_pid_is(uint32_t pid, const char *comm)
 {
-	char name[32];
-	return pid != 0u && tm_read_linef(name, sizeof name, "/proc/%u/comm", pid) && strcmp(name, comm) == 0;
+	char stat[1024];
+	return pid != 0u && tm_read_linef(stat, sizeof stat, "/proc/%u/stat", pid) && proc_stat_runs(stat, comm);
 }
 
 // The media block is current while its writer lives and its diagnostic

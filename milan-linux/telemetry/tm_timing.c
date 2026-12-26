@@ -50,7 +50,7 @@ static void window_figures(struct tm_body *b, unsigned k, unsigned at, const str
 	int64_t mean_scale = decimals == 0u ? 1000 : 1;
 	tm_fixed(b, w->min, decimals, "%swindow=\"%s\",stat=\"min\"", labels, window);
 	tm_fixed(b, w->max, decimals, "%swindow=\"%s\",stat=\"max\"", labels, window);
-	tm_fixed(b, w->sum * mean_scale / (int64_t)w->samples, decimals == 0u ? 3u : decimals,
+	tm_fixed(b, media_tm_mean(w, mean_scale), decimals == 0u ? 3u : decimals,
 		 "%swindow=\"%s\",stat=\"avg\"", labels, window);
 }
 
@@ -58,7 +58,7 @@ static void source_windows(struct tm_body *b, const struct tm_snap *s, unsigned 
 {
 	for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
 		const struct mtm_window *w = media_tm_window(&s->timing, k, at, s->now_ns);
-		if (w != NULL && w->samples != 0u) {
+		if (w != NULL) {
 			window_figures(b, k, at, w);
 		}
 	}
@@ -317,7 +317,8 @@ static void fault_ages(struct tm_body *b, const struct tm_snap *s)
 
 // Which PDU: the same one in two boards' records has the same stream,
 // presentation time and sequence number, the talker sent it, and both clocks
-// were sure. Only the talker knows whether it was sent.
+// were sure. Only the talker knows whether it was sent. A stopped input has a
+// stream and no PDU, so nothing to be sure of.
 // A double cannot hold that time in nanoseconds: it is given in two parts.
 static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identity)
 {
@@ -330,8 +331,9 @@ static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identit
 		}
 		tm_identity_text(stream, f->stream_id, identity);
 		const char *sent = r >= 2u * MTM_KEPT ? "" : (f->have & MTM_SENT) != 0u ? ",sent=\"1\"" : ",sent=\"0\"";
-		tm_u64(b, 1, "%s,index=\"%u\",stream=\"%s\"%s,time_sure=\"%u\"", who, f->index, stream, sent,
-		       (f->have & MTM_TIME_SURE) != 0u);
+		const char *sure = (f->have & MTM_TIME_SURE) != 0u ? ",time_sure=\"1\"" : ",time_sure=\"0\"";
+		tm_u64(b, 1, "%s,index=\"%u\",stream=\"%s\"%s%s", who, f->index, stream, sent,
+		       (f->have & MTM_HAVE_PDU) != 0u ? sure : "");
 	}
 	record_family(b, m, "milan_fault_sequence", MTM_HAVE_PDU, 0, fault_seq);
 	record_family(b, m, "milan_fault_last_sequence", MTM_HAVE_LAST_SEQ, 0, fault_last_seq);
@@ -339,14 +341,13 @@ static void fault_pdus(struct tm_body *b, const struct media_tm *m, bool identit
 	record_family(b, m, "milan_fault_presentation_nanoseconds", MTM_HAVE_STAMP, 0, fault_time_ns);
 }
 
-// A talker's record always says how many slots were skipped, 0 also in a slot whose times a step took
 static void skipped_slots(struct tm_body *b, const struct media_tm *m)
 {
 	tm_family(b, "milan_fault_skipped_slots", "gauge");
 	for (unsigned r = 0; r < 2u * MTM_KEPT; ++r) {
 		char who[48];
 		const struct mtm_fault *f = record(m, r, who);
-		if (f != NULL) {
+		if (f != NULL && media_tm_skipped(f)) {
 			tm_fixed(b, f->missed, 0, "%s", who);
 		}
 	}

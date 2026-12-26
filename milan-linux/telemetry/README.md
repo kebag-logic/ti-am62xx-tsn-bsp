@@ -162,7 +162,9 @@ A record names one packet: stream token, sequence number, and presentation time 
 
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
-`milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle. A stop has no packet: its record names the stream alone.
+`milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle. A stop has no packet: its record names the stream alone, and has no `time_sure`.
+
+`milan_fault_skipped_slots` is on the talker's records of skipped slots only.
 
 If the interface refused a packet of that slot, the record names the first one refused, and `sent` is 0. A skip in a slot with no packet names none.
 

@@ -13,7 +13,7 @@ Each observability tool in the image, with its command.
 | udev events | each port reopen to admit | `udevadm monitor --kernel --property --subsystem-match=net` | no | [`81-avb-resume.rules`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/udev/rules.d/81-avb-resume.rules) |
 | `milan-dp` | control-to-media handover, stream state, counters | `milan-dp` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L262) |
 | `milan-dp -t` | what the media threads measured of themselves | `milan-dp -t` | yes | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L141) |
-| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L62) |
+| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L63) |
 | `flexptpd-status` | the same block, flexPTP's names | `flexptpd-status flexptpd.eth0` | no | [flexptpd README](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
 | flexptpd log | with diagnostics on: lock changes, grandmaster changes. With them off the file exists, but its optional channels, `locked` and `bmca` among them, are silenced: read `milan-dp -g` first | `tail -f /var/log/flexptpd.log` | for lock and grandmaster events | [`AVB_GPTP_LOG`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L24), [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
 | `milan-gptp-watch` | PHC offset judged from the wire | `milan-gptp-watch -i eth0` | no | [`gptp_watch.c`](../../milan-linux/src/gptp_watch.c#L246) |
@@ -104,6 +104,8 @@ Without a block of now it prints a reason on stderr, nothing on stdout, and ends
 
 The block outlives its writer: after a stop or a crash the reason is that `milan-mediad` has ended.
 
+If it died in the middle of a write, the block cannot be read, and the reason names that too.
+
 `milan-mediad` writes the block with the diagnostics on only, unless `AVB_MEDIA_TELEMETRY` is 0. The figures of a run that has ended are in Prometheus, if it scraped the board.
 
 ## `milan-dp -g` and `flexptpd-status`
@@ -119,7 +121,7 @@ The block outlives its writer: after a stop or a crash the reason is that `milan
 | `sync_timeouts` | `syncTimeouts` | Syncs not received in time |
 | (none) | `steps` | clock steps since start |
 
-Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L62), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
+Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L63), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
 
 ## `avb-trace.sh`: the persistent record
 

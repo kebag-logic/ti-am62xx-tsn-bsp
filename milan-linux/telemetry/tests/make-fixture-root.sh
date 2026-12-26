@@ -35,6 +35,7 @@ thread() {
 # process PID NAME RESIDENT_PAGES: the process files; its threads follow
 process() {
 	value "proc/$1/comm" "$2"
+	value "proc/$1/stat" "$1 ($2) S 1 $1 $1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0"
 	value "proc/$1/statm" "2000 $3 300 40 0 600 0"
 }
 
