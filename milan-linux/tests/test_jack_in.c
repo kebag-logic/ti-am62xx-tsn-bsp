@@ -26,6 +26,9 @@
 //     drops no frame and leaves the pitch where the crystal holds it; after
 //     skipped slots (talker_tap skipped) their frames go at once, as the USB
 //     channels' do, and the pitch stays;
+//   - a talker late for longer than a report takes, more than max frames: the
+//     frames and the overruns reported stay at most two reports of 50 ms behind
+//     the tap's own, and no slot adds a report of its own;
 //   - a tap made before its codec registered (jack_in_detached): silence, no
 //     prime counted, while it has none; the capture handed over
 //     (jack_in_attach) is taken up at the next slot, what the codec captured
@@ -299,6 +302,48 @@ static void late_talker(double ppm)
 	jack_in_close(j);
 }
 
+// A talker 10 ms late, past what the tap holds: its slots steer nothing, the report goes on.
+#define REPORT_SLOTS 400u               // jack_in.c SERVO_SLOTS: a report every 50 ms
+static void late_report(double ppm)
+{
+	char d[240];
+	struct jack_in *j = jack_in_open(codec_open(ppm), TARGET, MAX);
+	if (j == NULL) {
+		check("jack_in_open", 0, "NULL");
+		return;
+	}
+	j->tap.restart(&j->tap);
+	struct late_run L = {.r = {.lo = 0, .hi = 0}};
+	late_slots(j, &L, SLOTS_PER_S, 0, 0, false);
+	struct jack_in_counts a, n;
+	jack_in_report(j, &a);
+
+	uint32_t reports = shmblk_seq(&j->live);
+	late_slots(j, &L, SLOTS_PER_S, 10e6, 0, false);
+	reports = (shmblk_seq(&j->live) - reports) / 2u;        // two steps of the counter each
+	jack_in_report(j, &n);
+	snprintf(d, sizeof d, "%+.0f ppm: %llu frames taken in 1 s, %llu of them not reported yet, %u reports", ppm,
+		 (unsigned long long)(j->n.frames - a.frames), (unsigned long long)(j->n.frames - n.frames), reports);
+	check("late for 1 s: the frames reported go on, a report every 50 ms", j->n.frames - a.frames >= 47000u &&
+	      j->n.frames - n.frames <= 2u * REPORT_SLOTS * FPP && reports == SLOTS_PER_S / REPORT_SLOTS, d);
+
+	// late again and again: 100 slots late, then the 80 owed skipped, their frames dropped, and 10 slots on time
+	uint64_t dropped = j->n.overruns;
+	for (unsigned k = 0; k < 16u; ++k) {
+		late_slots(j, &L, 100u, 10e6, 0, false);
+		L.r.f += 80 * FPP;
+		L.t_ns += 10e6;
+		late_slots(j, &L, 10u, 0, 0, true);
+	}
+	dropped = j->n.overruns - dropped;
+	jack_in_report(j, &n);
+	uint64_t each = dropped / 16u, behind = j->n.overruns - n.overruns;
+	snprintf(d, sizeof d, "%+.0f ppm: %llu frames dropped in 16 goes, %llu of them not reported yet", ppm,
+		 (unsigned long long)dropped, (unsigned long long)behind);
+	check("late again and again: the overruns reported go on", each >= 470u && behind <= 5u * each, d);
+	jack_in_close(j);
+}
+
 static void drift(double ppm)
 {
 	char d[200];
@@ -568,6 +613,8 @@ int main(void)
 	drift(-150.0);
 	late_talker(150.0);
 	late_talker(-150.0);
+	late_report(150.0);
+	late_report(-150.0);
 	late(150.0);
 	late(-150.0);
 	held(150.0);

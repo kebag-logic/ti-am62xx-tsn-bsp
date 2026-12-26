@@ -25,7 +25,8 @@
 // no excess and do not steer the pitch, and after skipped slots (talker_tap
 // skipped) their frames go at once, as the talker does for the USB channels.
 // A talker later than max frames leaves the level unjudged: its slots are
-// served, nothing dropped or steered.
+// served, nothing dropped or steered. The frames, overruns and the other counts
+// go on in jack_in_report all the same; pitch and level stay the servo's last.
 //
 // The codec's channel 0 is the microphone (the codec's left ADC; the board's
 // mixer set routes the jack's microphone there).
@@ -83,11 +84,12 @@ struct jack_in {
 	struct servo servo;
 	double level_sum;
 	unsigned level_n;
+	unsigned late_n;                // slots served unjudged since the last of them that published
 	struct jack_in_counts n;        // the talker thread's
 	struct jack_in_live {
 		struct shmblk_hdr hdr;
 		struct jack_in_counts n;
-	} live;                         // a copy for jack_in_report, at each servo update
+	} live;                         // a copy for jack_in_report, at each servo update, and as often while late
 };
 
 // The tap on `raw`, a capture of fixed pitch (the codec's PCM, or a simulated
