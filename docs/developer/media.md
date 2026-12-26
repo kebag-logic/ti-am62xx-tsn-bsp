@@ -163,7 +163,7 @@ make -C milan-linux/telemetry check
 
 On arm64 that is about 70 instructions in a listener's pass of four packets, and 47 in a talker's slot, 10 of them before its packets go out.
 
-Counting them again: `tests/bench_tm_pass.c` runs both builds of each thread through the same slots on a simulated clock.
+`make -C milan-linux tm-cost` counts them again, with an arm64 compiler and `qemu-aarch64` ([`run-tm-cost.sh`](../../milan-linux/tests/run-tm-cost.sh)).
 
 A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
 

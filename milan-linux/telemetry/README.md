@@ -435,7 +435,7 @@ Then extend `tests/make-fixture-root.sh` or `tests/fixture_blocks.c` with a know
 
 Impact to check before merging:
 
-- The page cap is 256 KiB and 2000 lines, the tail's share kept free. The tests' full page, with three inputs, is about 55 kB and 970 lines.
+- The page cap is 256 KiB and 2000 lines, the tail's share kept free. The tests' full page, with three inputs, is about 58 kB and 1020 lines.
 - A page over its cap is a 503, never a cut page.
 - Each file read costs CPU 0 time at every build. The limiter absorbs it, but the scrape rate it allows falls.
 - A measured figure needs its evidence, as in the table above: `tm_media.c` has the tests. Add its idle state to `tests/fixture_blocks.c`.

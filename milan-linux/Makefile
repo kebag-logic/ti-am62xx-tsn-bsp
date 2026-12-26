@@ -481,6 +481,21 @@ check: check-loop-prefetch
 check-loop-prefetch: $(O)/test_loop_prefetch
 	$(O)/test_loop_prefetch
 
+# What the media telemetry adds to a pass, counted: for an arm64 CC and its emulator, not part of check
+# (tests/run-tm-cost.sh). The loops' code gets sections of its own there, to be told from all else
+TM_COST_LOOPS := listener listener_tm talker talker_tm
+TM_COST_SRCS := $(addprefix src/,media_tm.c aaf.c crf.c crf_rx.c pace.c servo.c talker_fifo.c cushion.c playout.c media_clock.c \
+	media.c datapath.c shmblk.c gptp_time.c gptp_shm.c loop_prof.c loopback.c)
+$(O)/bench_tm_pass: tests/bench_tm_pass.c $(TM_COST_LOOPS:%=$(O)/%.o) $(TM_COST_SRCS) src/*.h
+	for l in $(TM_COST_LOOPS); do \
+		$$($(CC) -print-prog-name=objcopy) --rename-section .text=$${l}code --rename-section .text.unlikely=$${l}cold \
+			$(O)/$$l.o $(O)/bench_$$l.o || exit 1; done
+	$(CC) $(OWN_CFLAGS) -no-pie -Wl,--wrap=clock_gettime,--wrap=socket,--wrap=bind,--wrap=gptp_spin_until -o $@ $< \
+		$(TM_COST_LOOPS:%=$(O)/bench_%.o) $(TM_COST_SRCS) -lpthread -lm -lrt
+.PHONY: tm-cost
+tm-cost: $(O)/bench_tm_pass
+	sh tests/run-tm-cost.sh $(O)/bench_tm_pass $$($(CC) -print-prog-name=objdump) $(QEMU)
+
 $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c src/servo.h src/talker_fifo.c src/talker_fifo.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_cushion.c src/cushion.c src/servo.c src/talker_fifo.c -lm
