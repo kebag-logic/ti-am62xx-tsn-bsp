@@ -7,17 +7,14 @@ package main
 
 import "syscall"
 
-// diskUsedPercent is the data folder's file system use, as df counts it:
-// the blocks reserved for root are not the user's to fill.
-func diskUsedPercent(path string) (float64, error) {
+// diskSpace is the free space and the size of the data folder's file system in
+// bytes, as df counts them: the blocks reserved for root are not the user's.
+func diskSpace(path string) (free, size uint64, err error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	used := float64(st.Blocks - st.Bfree)
-	usable := used + float64(st.Bavail)
-	if usable == 0 {
-		return 100, nil
-	}
-	return 100 * used / usable, nil
+	block := uint64(st.Bsize)
+	free = uint64(st.Bavail) * block
+	return free, uint64(st.Blocks-st.Bfree)*block + free, nil
 }

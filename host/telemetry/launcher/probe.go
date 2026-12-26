@@ -22,23 +22,12 @@ import (
 
 // The board's USB IDs (docs/windows-hosts.md), and the exporter's port.
 const (
-	usbVendor    = "1d6b"
-	usbProduct   = "0104"
+	boardUSB     = "1d6b:0104"
 	exporterPort = 9101
 	probeTimeout = 3 * time.Second
 	// a page is about 30 kB; the build line comes near its end
 	probeMaxBytes = 512 << 10
 )
-
-// adapter is one of the computer's network adapters with the board's USB IDs.
-// Zone is what a scoped address names it by: its index on Linux and
-// Windows, its name on macOS. Index tells a replugged adapter from the old one.
-type adapter struct {
-	Name  string
-	Zone  string
-	Index int
-	MAC   net.HardwareAddr
-}
 
 // boardAt is a place a board may answer: an address behind one adapter, and
 // the token that board wants, if the user gave one for that adapter.
@@ -140,7 +129,7 @@ func probe(ctx context.Context, b boardAt) (probeResult, error) {
 // dialFailure tells an adapter remade under the probe (its old index or
 // name no longer leads to it) from a board that does not answer.
 func dialFailure(err error) failure {
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO) {
+	if errors.Is(err, errNoAdapter) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENXIO) {
 		return adapterChanged
 	}
 	return noAnswer

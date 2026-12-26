@@ -104,8 +104,6 @@ Its receipts go to a new folder that it names first: `Local CI receipts: DIR`. K
 
 Some fixtures need root. They run through `sudo -n`, which never asks for a password, so they fail on a host without passwordless sudo.
 
-The telemetry launcher's tests fail when the disk of the temporary folder is over 87 % full: the launcher refuses such a disk, and one test then sees that refusal first.
-
 `make check` takes `../flexptp` unless `FLEXPTP_TREE` names another clone. The test applies this tree's patches to the pinned revision itself.
 
 It takes `../buildroot` unless `BR_SRC` names another checkout at `buildroot.pin`. Only its Kconfig runs, once per defconfig, so nothing is built there.

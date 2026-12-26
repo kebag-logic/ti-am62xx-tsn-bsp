@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -25,7 +26,7 @@ var procRoot = "/proc"
 const tcpListen = "0A"
 
 // listeners returns the addresses pid listens on over TCP.
-func listeners(pid int) ([]netip.AddrPort, error) {
+func listeners(_ context.Context, pid int) ([]netip.AddrPort, error) {
 	inodes, err := socketInodes(pid)
 	if err != nil {
 		return nil, err
@@ -102,20 +103,4 @@ func procAddr(s string) (netip.AddrPort, error) {
 	}
 	addr, _ := netip.AddrFromSlice(raw)
 	return netip.AddrPortFrom(addr.Unmap(), uint16(port)), nil
-}
-
-// onlyLoopback says whether pid listens somewhere, and only on loopback. A
-// listener elsewhere is errNotLoopback; other errors may pass (a socket
-// closing while it is read).
-func onlyLoopback(pid int) (bool, error) {
-	list, err := listeners(pid)
-	if err != nil || len(list) == 0 {
-		return false, err
-	}
-	for _, a := range list {
-		if !a.Addr().IsLoopback() {
-			return false, fmt.Errorf("pid %d %w: %s", pid, errNotLoopback, a)
-		}
-	}
-	return true, nil
 }
