@@ -8,8 +8,9 @@
 # starts again without them, in the same process (the
 # pid milan-bridge.sh knows), with the reason in its environment (shared-poll,
 # options; src/media_mode.h), tells the board once (AVB_LOOPS_HELPER), and ends
-# on SIGTERM. Without milan-ctrld it waits for the datapath block, short of the
-# threads that need SCHED_FIFO.
+# on SIGTERM. It keeps the CPUs it was started on, which S95avb chooses clear
+# of the loops'. Without milan-ctrld it waits for the datapath block, short of
+# the threads that need SCHED_FIFO.
 # Runs in a private user and network namespace (unshare -rn).
 #
 # usage: run-netns-loops-refused.sh <build dir>
@@ -54,11 +55,13 @@ ip link set veth1 up
 printf '#!/bin/sh\necho "$*" >> "%s/helper"\ngrep SigBlk /proc/self/status > "%s/blocked"\n' "$TMP" "$TMP" > "$TMP/board"
 chmod +x "$TMP/board"
 
+# one CPU of those this may run on
+cpu=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*\([0-9]*\).*/\1/p' /proc/self/status)
 for case in 3:shared-poll 1:options; do
 rt_cpu=${case%%:*} why=${case#*:}
 : > "$TMP/log"
 rm -f "$TMP/helper"
-AVB_LOOPS_HELPER="$TMP/board" "$B/milan-mediad" -i veth0 -S 0 -x 3,2 -Z -a "$rt_cpu" -b 2 -A 1 -P 70 \
+AVB_LOOPS_HELPER="$TMP/board" taskset -c "$cpu" "$B/milan-mediad" -i veth0 -S 0 -x 3,2 -Z -a "$rt_cpu" -b 2 -A 1 -P 70 \
 	-d "/milan-dp-refused-$$" -m "/milan-media-refused-$$" 2> "$TMP/log" &
 P=$!
 wait_log 1 "starting again without the loops"
@@ -68,6 +71,8 @@ wait_log 1 "waiting for milan-ctrld's datapath block"
 tr '\0' ' ' < "/proc/$P/cmdline" | grep -q -- ' -Z ' || fail "another command line"
 got=$(tr '\0' '\n' < "/proc/$P/environ" | sed -n 's/^MILAN_MEDIAD_LOOPS_REFUSED=//p')
 [ "$got" = "$why" ] || fail "-a $rt_cpu: started again for '$got', not '$why'"
+got=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/"$P"/task/*/status | sort -u)
+[ "$got" = "$cpu" ] || fail "started again on CPU $got, not on the one it was started on ($cpu)"
 [ "$(cat "$TMP/helper")" = "loops-refused $P" ] || fail "the board's helper got: $(cat "$TMP/helper" 2>&1)"
 grep -q '[[:space:]]0*$' "$TMP/blocked" || fail "the board's helper runs with signals blocked: $(cat "$TMP/blocked" 2>&1)"
 kill "$P"
@@ -82,5 +87,5 @@ wait "$P" || rc=$?
 [ "$rc" = 0 ] || fail "stopped while it waited for the datapath block: exit status $rc"
 P=
 done
-echo "PASS loops refused: started again without them in the same process and for the reason, the board told once," \
+echo "PASS loops refused: started again without them in the same process, on its CPUs and for the reason, the board told once," \
 	"SIGTERM ends it cleanly"
