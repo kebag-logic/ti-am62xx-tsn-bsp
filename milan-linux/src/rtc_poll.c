@@ -201,6 +201,7 @@ static struct {
 	int flag_bit;           // the combined-napi bit, -1 when the driver has none
 	bool flag_set;          // set by this, to clear at stop
 	char map_was[64];       // combined_napi_flows as found, "" when not changed
+	bool undo_waits;        // the record's owner still ran at the last look: nothing put back yet
 	const char *undo_file;
 	bool undo;              // undo_file is this process's
 	unsigned tick;
@@ -996,6 +997,7 @@ static bool owner_runs(int owner)
 // is left out.
 static bool undo_load(char ifname[IFNAMSIZ])
 {
+	S.undo_waits = false;
 	FILE *f = fopen(S.undo_file, "re");
 	if (f == NULL) {
 		return false;
@@ -1022,7 +1024,8 @@ static bool undo_load(char ifname[IFNAMSIZ])
 		}
 	}
 	fclose(f);
-	if (owner_runs(owner)) {
+	S.undo_waits = owner_runs(owner);
+	if (S.undo_waits) {
 		S.map_was[0] = '\0';
 		S.flag_set = false;
 		S.n_napi = S.n_hk = 0;
@@ -1186,16 +1189,14 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 
 int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int level, const char *fmt, ...))
 {
+	// one that outlived its kill still ran at the start's rtc_poll_undo. It may have ended while this one waited for the
+	// sound devices it held: put back now. Otherwise its changes would be taken, and recorded here, as the settings found
+	if (S.undo_waits) {
+		rtc_poll_undo(log);
+	}
 	S.cfg.ifname = ifname;
 	S.cfg.log = log;
-	// one that outlived its kill: its changes would be taken, and recorded here, as the settings found
-	FILE *f = fopen(S.undo_file, "re");
-	int owner = 0;
-	if (f != NULL) {
-		(void)!fscanf(f, "owner %d", &owner);
-		fclose(f);
-	}
-	if (owner_runs(owner)) {
+	if (S.undo_waits) {
 		return fail("the loops of a milan-mediad that still runs", -EBUSY);
 	}
 	S.flag_bit = flag_bit();

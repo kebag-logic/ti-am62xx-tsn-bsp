@@ -253,10 +253,10 @@ halt() { # <name>
 	if ! kill -0 "$pid" 2>/dev/null; then
 		: # it stopped
 	elif ! kill -9 "$pid" 2>/dev/null; then
-		log_err "$1 (pid $pid) stopped by itself after 3 s, before it was killed"
+		log_err "$1 (pid $pid) did not stop in 3 s, and was gone before the SIGKILL"
 	else
-		echo "milan-bridge: $1 did not stop in 3 s, killed" >&2
-		log_err "$1 (pid $pid) did not stop in 3 s: killed"
+		echo "milan-bridge: $1 did not stop in 3 s, SIGKILL sent" >&2
+		log_err "$1 (pid $pid) did not stop in 3 s: SIGKILL sent"
 		# until it is gone, at most 1 s: undo leaves the record of one that still runs
 		i=0
 		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
@@ -264,8 +264,8 @@ halt() { # <name>
 			i=$((i + 1))
 		done
 		if kill -0 "$pid" 2>/dev/null; then
-			echo "milan-bridge: $1 is still there 1 s after the kill" >&2
-			log_err "$1 (pid $pid) is still there 1 s after the kill"
+			echo "milan-bridge: $1 is still there 1 s after the SIGKILL" >&2
+			log_err "$1 (pid $pid) is still there 1 s after the SIGKILL"
 		fi
 	fi
 
@@ -406,8 +406,14 @@ start() {
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+# milan-mediad -z without -s: it says what it does on stderr, which goes to the
+# log from the background, as log_err's lines do
 undo() {
-	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+	[ -e "$RUN/loops-undo" ] && ! running milan-mediad || return 0
+	said=$(milan-mediad -z 2>&1)
+	[ -z "$said" ] || {
+		printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning
+	} >/dev/null 2>&1 &
 }
 
 stop() {

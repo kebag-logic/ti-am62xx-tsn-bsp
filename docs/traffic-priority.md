@@ -131,8 +131,9 @@ Each start logs the mode in a `media-mode:` line, and `S95avb status` prints it.
 - `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
 - The loops stay off until the next `S95avb restart` or boot, which tries them again.
 - At a stop, both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
-- A `milan-mediad` still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`did not stop in 3 s: killed`).
-- One still there 1 s after that is logged too (`is still there 1 s after the kill`). While it is there, the next start runs without the loops, so that the settings first found stay recorded.
+- A `milan-mediad` still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`did not stop in 3 s: SIGKILL sent`).
+- One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`).
+- The next start puts its changes back once it has ended. While it is still there, that start runs without the loops, and the settings first found stay recorded.
 - `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
 - What cannot be put back then, because the port is down or a call fails, stays recorded for the start after it.
 

@@ -17,8 +17,8 @@
 # tests/rtc_poll_fake_start.c stands in for the driver, notes each thread's
 # create and join, and looks at them and at the sockets at each of these. On a
 # veth only the talker has an AF_XDP socket: that the listener's is closed in time
-# too shows on a board alone. Runs in a private user and network namespace
-# (unshare -rn), no SCHED_FIFO.
+# is not tested. Runs in a private user and network namespace (unshare -rn), no
+# SCHED_FIFO.
 #
 # usage: run-netns-loops-stop.sh <build dir>
 

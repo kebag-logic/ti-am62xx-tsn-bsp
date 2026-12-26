@@ -905,8 +905,9 @@ check-process-exit:
 # the daemons' command lines milan-bridge.sh builds
 .PHONY: check-bridge-args
 check: check-bridge-args
-check-bridge-args:
+check-bridge-args: $(O)/milan-mediad
 	tests/run-bridge-args.sh
+	tests/run-bridge-log-full.sh $(O)
 
 # Exercise the real media seqlock, face poller and mailbox event publisher.
 $(O)/test_aecp_snapshot: tests/test_aecp_snapshot.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
