@@ -17,6 +17,8 @@ static const uint64_t ENTITY_ID = 0x020000fffe000001u, MAC = 0x020000000001u;
 
 static struct aecp a;
 static uint32_t clock_ms, last_cookie;
+static bool timer_armed;        // the wake the core last asked for
+static uint32_t timer_at;
 static unsigned notices;
 static bool rounds;             // the passes try what waits, as the daemon's loop does
 static bool retry_hold;         // a notice waits for a round, as aecp_mbx sets it; else the poll sends it
@@ -42,7 +44,7 @@ static bool send(void *ctx, unsigned interface, const uint8_t *frame, size_t byt
 }
 static uint32_t now_ms(void *ctx) { (void)ctx; return clock_ms; }
 static uint32_t random_word(void *ctx) { (void)ctx; return 0; }
-static void timer(void *ctx, bool armed, uint32_t deadline) { (void)ctx; (void)armed; (void)deadline; }
+static void timer(void *ctx, bool armed, uint32_t deadline) { (void)ctx; timer_armed = armed; timer_at = deadline; }
 static bool applied(void *ctx) { (void)ctx; return true; }
 static bool counters(void *ctx, unsigned interface, uint16_t type, uint16_t index, struct aecp_counters *c)
 {
@@ -139,11 +141,12 @@ static void check(bool ok, const char *what, uint32_t from, uint32_t days)
 
 // ---- the checks -----------------------------------------------------------------
 
-static const uint32_t FROM[] = {5000u, UINT32_MAX - 400u};      // the clock wraps within the second after the last one
+// the clock at the last one: also at zero, wrapping within the second after it, and at zero as that second ends
+static const uint32_t FROM[] = {5000u, 0u, UINT32_MAX - 400u, 0u - 1000u};
 
 static void test_an_old_notification_holds_nothing_back(uint32_t from)
 {
-	static const uint32_t DAYS[] = {1, 20, 26, 45, 49};
+	static const uint32_t DAYS[] = {1, 20, 26, 45, 49, 51};
 	for (unsigned k = 0; k < sizeof DAYS / sizeof DAYS[0]; ++k) {
 		start(from);
 		bool first = change(from, 0) == 1u;
@@ -157,8 +160,10 @@ static void test_a_second_between_two(uint32_t from, uint32_t left_late_ms)
 	start(from);
 	bool first = change(from, left_late_ms) == 1u;
 	uint32_t second = from + left_late_ms + 1000u;
-	check(first && change(from + PACE_MS + 1u, 0) == 0u && later(second - 1u) == 0u,
-	      "the next one waits for the end of the second", from, 0);
+	bool held = change(from + PACE_MS + 1u, 0) == 0u;
+	check(first && held && timer_armed && timer_at == second, "the next one sets the wake to the end of the second",
+	      from, 0);
+	check(later(second - 1u) == 0u, "it waits until then", from, 0);
 	check(later(second) == 1u && later(second + 1u) == 0u, "then it goes, once", from, 0);
 }
 
@@ -180,7 +185,7 @@ static void test_an_old_round_holds_no_retry_back(uint32_t from)
 
 int main(void)
 {
-	for (unsigned k = 0; k < 2u; ++k) {
+	for (unsigned k = 0; k < sizeof FROM / sizeof FROM[0]; ++k) {
 		for (unsigned hold = 0; hold < 2u; ++hold) {
 			retry_hold = hold != 0u;
 			test_an_old_notification_holds_nothing_back(FROM[k]);
