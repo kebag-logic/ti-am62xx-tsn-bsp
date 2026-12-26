@@ -60,17 +60,22 @@ flowchart LR
     Job --> Tool[tools/go-toolchain.sh]
     Tool --> Cached[DIR/kl-bsp-go/go1.22.12.linux-ARCH]
     Tool -->|missing| Fetch[Fetched once, sha256 checked] --> Cached
+    Job --> Schema[tools/dt-schema.sh]
+    Schema --> Kept[DIR/kl-bsp-dtschema/dtschema-VERSION-KEY]
+    Schema -->|missing| Pypi[Fetched once, each sha256 checked] --> Kept
     Job --> Smoke[tools/qemu-smoke/smoke.py]
     Smoke --> Card[DIR/kl-bsp-card/SHA256.img.xz]
 ```
 
-*Where a job finds Go and the QEMU smoke test's card.*
+*Where a job finds Go, the device tree schema checker and the QEMU smoke test's card.*
 
 The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_TOOL_CACHE`, a folder that outlives its jobs, to each job.
 
 Then Go is fetched once per runner. Without it, each job fetches it into its own `HOME`, about 2 s and 70 MB.
 
-Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go and without internet fails `make check`, saying why.
+[`tools/dt-schema.sh`](../../tools/dt-schema.sh) keeps the kernel's schema checker the same way, about 7 MB from PyPI in 12 s. It needs pip and a C compiler.
+
+Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go or the checker and without internet fails `make check`, saying why.
 
 `qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. Until a release publishes the card, `card.pin` has no URL.
 
