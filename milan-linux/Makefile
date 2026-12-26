@@ -703,6 +703,17 @@ check-listener-rx: $(O)/test_listener_rx $(O)/test_listener_rx_tm
 	$(O)/test_listener_rx
 	$(O)/test_listener_rx_tm
 
+# its loop with and without MEDIA_TM (listener_tm.c, listener.c) on the same PDUs: the same decisions, line by line
+LISTENER_SAME := $(O)/test_listener_same $(O)/test_listener_same_tm
+$(LISTENER_SAME): tests/test_listener_same.c src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1 src/media_tm.c) -o $@ tests/test_listener_same.c \
+		$(filter-out src/xsk.c src/rxsock.c,$(LISTENER_RX_SRCS)) -lm -lpthread -lrt
+check: check-listener-same
+.PHONY: check-listener-same
+check-listener-same: $(LISTENER_SAME)
+	tests/run-listener-same.sh $(O)
+
 # what its thread measures with MEDIA_TM (listener_tm.c): the sequence, the slack, the late PDUs, the records
 $(O)/test_listener_tm: tests/test_listener_tm.c src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)

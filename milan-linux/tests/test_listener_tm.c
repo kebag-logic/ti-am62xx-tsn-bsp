@@ -11,6 +11,9 @@
 //   4. A discontinuity: a step of gPTP time cuts every input's windows, a new binding or an mr toggle its own only.
 //   5. The records: which PDU, one for a run of late or early ones, two a pass at most, one of a stop without a PDU.
 //   6. How many PDUs a pass found.
+//   7. The PDUs that waited over a change of the bindings: in no pass, and nothing of the pass before in their records.
+//   8. The main thread in the middle of a PDU: it sees all of it later, or nothing yet.
+//   9. A burst in one pass costs one reading of the clock and one bucket an input, however long it is.
 
 #define _GNU_SOURCE
 #include "../src/gptp_time.h"
@@ -19,6 +22,7 @@
 
 static struct gptp_reading clock_now;   // what the listener's clock reads
 static int64_t mono_now;                // and CLOCK_MONOTONIC
+static unsigned mono_reads;
 static long write_takes;                // what the playout takes of a PDU's frames, -1: it is idle
 
 static struct gptp_reading test_gptp_read(const struct gptp_time *g)
@@ -36,12 +40,13 @@ static long test_write_map(struct playout *p, unsigned path, int64_t f, const st
 
 #define gptp_read test_gptp_read
 #define gptp_now(g) (test_gptp_read(g).gptp)
-#define milan_mono_ns() (mono_now)
+#define milan_mono_ns() (mono_reads++, mono_now)
 #define playout_write_map test_write_map
 #define MEDIA_TM 1
 #include "../src/listener.c"
 #undef milan_mono_ns
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -84,10 +89,7 @@ static void look(void)
 	char name[96];
 	before = got;
 	mtm_listener.report_ns = mono_now;
-	mtm_report(&mtm_listener);
-	while (mtm_listener.owed != 0u) {
-		mtm_hand_over(&mtm_listener, (unsigned)__builtin_ctz(mtm_listener.owed));
-	}
+	mtm_end(&mtm_listener);
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
 	snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media_name);
 	const struct media_tm *shm = shmblk_open(name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION);
@@ -193,6 +195,7 @@ struct pdu {
 	int64_t slack;
 	bool tv, tu, mr;
 	unsigned channels;
+	unsigned stream;                // of SID(0) on
 };
 
 static uint8_t seq;
@@ -203,7 +206,7 @@ static void receive(const struct pdu *p)
 {
 	static const int32_t samples[FRAMES * 8];
 	uint8_t frame[1600];
-	struct aaf_params a = {.stream_id = SID, .vlan_tci = 3u << 13 | 2u, .mr = p->mr, .tu = p->tu, .channels = p->channels,
+	struct aaf_params a = {.stream_id = SID + p->stream, .vlan_tci = 3u << 13 | 2u, .mr = p->mr, .tu = p->tu, .channels = p->channels,
 			       .frames = FRAMES};
 	for (int b = 5; b >= 0; --b) {
 		a.dst[5 - b] = (uint8_t)(DMAC >> (8 * b));
@@ -347,6 +350,29 @@ static void slack(void)
 	      "none of a PDU without tv, with tu, in another format, or too early, which is a fault of its own");
 }
 
+// Four inputs on four streams: each one's slack is its own
+static void slack_of_each(void)
+{
+	setup(4, 0);
+	for (unsigned i = 1; i < 4u; ++i) {
+		bind_input(i, SID + i);
+	}
+	look();
+	pass_begin(10 * US);
+	for (unsigned i = 0; i < 4u; ++i) {
+		struct pdu p = {.seq = 7, .slack = AHEAD + 1000 * i + 7, .tv = true, .channels = 8, .stream = i};
+		receive(&p);
+	}
+	pass_end();
+	look();
+	bool own = true;
+	for (unsigned i = 0; i < 4u; ++i) {
+		const struct mtm_stat *s = slack_of(&got, i), *b = slack_of(&before, i);
+		own = own && s->samples - b->samples == 1u && s->sum - b->sum == AHEAD + 1000 * i + 7;
+	}
+	CHECK(own, "4 inputs on 4 streams, to the ns: the slack of each is its own PDU's");
+}
+
 // ---- 3. a late PDU ---------------------------------------------------------------------------------------------------
 
 struct late_case {
@@ -435,13 +461,14 @@ static void late(void)
 	CHECK(added(0, MTM_N_LATE_COVERS) == 1u && added(0, MTM_N_LATE_UNKNOWN) == 1u &&
 	      got.stat[MTM_LISTENER_DELAY].samples - before.stat[MTM_LISTENER_DELAY].samples == 1u,
 	      "a second drain in one pass: its delay is not known, and not measured");
+	tm_backlog(&ls.cfg, &st);       // no tick drains these
 	p.seq = seq;
-	receive(&p);                    // as from the queues at a change of the bindings: in no pass
+	receive(&p);
 	clock_now.jumps++;
 	p.seq = (uint8_t)(p.seq + 2u);  // a loss before it: it leaves a record, though the one before was late too
 	one_pass(&p, 50 * US);
 	look();
-	CHECK(added(0, MTM_N_LATE_UNKNOWN) == 2u, "nor outside a pass, nor when gPTP time stepped in it");
+	CHECK(added(0, MTM_N_LATE_UNKNOWN) == 2u, "nor over a change of the bindings, nor when gPTP time stepped in it");
 	CHECK(newest()->seq == p.seq && (newest()->have & (MTM_HAVE_STAMP | MTM_TIME_SURE)) == MTM_HAVE_STAMP,
 	      "and that one's time is not sure");
 }
@@ -480,6 +507,26 @@ static void cuts(void)
 		      "%s: %llu slacks left out, the inputs' windows %s, the delay's go on", steps[k].what,
 		      (unsigned long long)out_of, steps[k].cut ? "cut" : "go on");
 	}
+
+	// a full read of the ring, a step, and the next read in the same pass
+	look();
+	pass_begin(10 * US);
+	struct pdu full = next(AHEAD);
+	for (unsigned k = 0; k < 64u; ++k) {
+		receive(&full);
+		full.seq = seq;
+	}
+	clock_now.gptp += 30 * US;
+	clock_now.jumps++;
+	stamp = tm_stamp(&ls.cfg, &st);
+	tm_drain(&st, mono_now);
+	receive(&full);
+	pass_end();
+	look();
+	CHECK(slack_of(&got, 0)->samples - slack_of(&before, 0)->samples == 64u &&
+	      slack_of(&got, 0)->left_out - slack_of(&before, 0)->left_out == 1u &&
+	      slack_of(&got, 0)->generation - slack_of(&before, 0)->generation == 1u,
+	      "a step between two reads of one pass: the 64 slacks before it stay, the one after it is left out");
 
 	ordinary(3);
 	look();
@@ -663,16 +710,141 @@ static void pass_pdus(void)
 	CHECK(added(1, MTM_N_PASS) + added(1, MTM_N_PASS + 1u) == 0u, "none for an input that is not bound");
 }
 
+// ---- 7. over a change of the bindings ---------------------------------------------------------------------------------
+
+static void backlog(void)
+{
+	static const char *const steps[] = {"no step since", "a step since"};
+	for (unsigned step = 0; step < 2u; ++step) {
+		setup(2, 0);
+		ordinary(3);
+		clock_now.jumps++;
+		ordinary(1);            // in the pass before, gPTP time stepped
+		look();
+		mtm_pass(&mtm_listener);
+		stamp = clock_now.gptp; // the loop's own reading, by which the thread judges what waited
+		bind_input(1, SID);
+		advance(10 * US);
+		clock_now.jumps += step;
+		tm_backlog(&ls.cfg, &st);
+		struct pdu p = next(AHEAD);
+		p.seq += 2u;
+		receive(&p);
+		look();
+		const struct mtm_fault *f = newest();
+		const unsigned of_time = MTM_HAVE_SLACK | MTM_TIME_SURE | MTM_AFTER_STEP;
+		bool bins = true;
+		for (unsigned k = 0; k < 4u; ++k) {
+			bins = bins && added(0, MTM_N_PASS + k) == 0u;
+		}
+		CHECK(got.listener.by_kind[MTM_MISSING] == 1u && f->pass_pdus == 1u && (f->have & MTM_HAVE_DELAY) == 0u && bins &&
+		      (f->have & of_time) == (step != 0u ? MTM_AFTER_STEP : MTM_HAVE_SLACK | MTM_TIME_SURE) &&
+		      f->gptp_ns == clock_now.gptp - 10 * US && slack_of(&got, 0)->left_out - slack_of(&before, 0)->left_out == step,
+		      "a PDU that waited over a change of the bindings, %s: the first of no pass, its times %s", steps[step],
+		      step != 0u ? "not sure" : "its own");
+	}
+}
+
+// ---- 8. the main thread in the middle of a PDU -------------------------------------------------------------------------
+
+static void roll_only(void)
+{
+	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
+	char name[96];
+	snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media_name);
+	assert(shmblk_read(name, &got, sizeof got, MEDIA_TM_MAGIC, MEDIA_TM_VERSION));
+}
+
+static bool late_nowhere(void)
+{
+	return added(0, MTM_N_LATE_COVERS) == 0u && added(0, MTM_N_TEST + MTM_TEST_SHORT) == 0u &&
+	       got.listener.by_kind[MTM_LATE] == before.listener.by_kind[MTM_LATE] &&
+	       got.listener.delivered == before.listener.delivered;
+}
+
+static void in_the_middle(void)
+{
+	setup(1, 0);
+	ordinary(20);
+	look();
+	before = got;
+	st.in[0].on_clock = 0;
+	write_takes = 0;
+	pass_begin(50 * US);
+	static const int32_t samples[FRAMES * 8];
+	struct aaf_pdu pdu = {.stream_id = SID, .seq = seq, .tv = true, .avtp_timestamp = (uint32_t)(stamp + 10 * US),
+			      .format = AAF_FORMAT_INT_32BIT, .nsr = AAF_NSR_48KHZ, .channels = 8, .data_len = sizeof samples,
+			      .data = (const uint8_t *)samples};
+	pdu_in(&ls, &st.in[0], &pdu, stamp);
+	roll_only();
+	bool nothing = late_nowhere();
+	tm_pdu_done(&st.in[0], &pdu, pdu.seq, stamp);
+	roll_only();
+	nothing = nothing && late_nowhere();
+	pass_end();
+	mtm_end(&mtm_listener);
+	roll_only();
+	write_takes = FRAMES;
+	CHECK(nothing && added(0, MTM_N_LATE_COVERS) == 1u && added(0, MTM_N_TEST + MTM_TEST_SHORT) == 1u &&
+	      got.listener.by_kind[MTM_LATE] == 1u && got.listener.delivered == 1u,
+	      "a late PDU, looked for twice in its midst and after the report: nothing of it, then its test, its kind and its "
+	      "record together");
+}
+
+// ---- 9. a burst -------------------------------------------------------------------------------------------------------
+
+static void burst(void)
+{
+	setup(4, 0);
+	ordinary(20);
+	look();
+	ordinary(1);                    // in the open buckets
+	uint64_t handed = mtm_listener.counts.handed;
+	uint32_t closed = 0;
+	for (unsigned i = 0; i < 4u; ++i) {
+		closed -= mtm_listener.series[i].closed.serial;
+	}
+	write_takes = 0;
+	pass_begin(10 * US);
+	mono_reads = 0;
+	for (unsigned k = 0; k < 300u; ++k) {
+		struct pdu p = next(10 * US);
+		p.mr = !p.mr;
+		p.seq = (uint8_t)(p.seq + 1u);
+		if (k % 64u == 63u) {
+			clock_now.jumps++;
+			stamp = tm_stamp(&ls.cfg, &st);
+		}
+		receive(&p);
+	}
+	pass_end();
+	write_takes = FRAMES;
+	for (unsigned i = 0; i < 4u; ++i) {
+		closed += mtm_listener.series[i].closed.serial;
+	}
+	unsigned reads = mono_reads;
+	handed = mtm_listener.counts.handed - handed;
+	look();
+	CHECK(reads == 1u && closed == 4u && handed == MTM_FAULTS_A_PASS && got.listener.not_delivered == 1200u - MTM_FAULTS_A_PASS &&
+	      got.listener.by_kind[MTM_LATE] == 1200u,
+	      "300 PDUs of 4 inputs in a pass, each with a gap, an mr toggle and late, and 4 steps: %u reading of the clock, %llu "
+	      "entries in the ring, %u buckets closed", reads, (unsigned long long)handed, closed);
+}
+
 int main(void)
 {
 	media_diagnostics = true;
 	snprintf(media_name, sizeof media_name, "/milan-listener-tm-%d", (int)getpid());
 	sequence();
 	slack();
+	slack_of_each();
 	late();
 	cuts();
 	records();
 	pass_pdus();
+	backlog();
+	in_the_middle();
+	burst();
 	media_tm_remove(media_name);
 	printf("test_listener_tm: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

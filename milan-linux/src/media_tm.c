@@ -18,12 +18,12 @@
 #include "media.h"
 #include "shmblk.h"
 
+#define COUNT_TRIES 100u                // for a whole copy of a thread's counts, which it writes in well under 1 us
 #define HISTORY 128u                    // buckets kept of a source: 6.4 s of 50 ms ones
 #define LOG_FAULTS 8u                   // lines in LOG_SPAN_NS at most
 #define LOG_SPAN_NS 10000000000LL
 
 struct mtm_thread mtm_talker, mtm_listener;
-_Alignas(MTM_LINE) _Atomic uint64_t mtm_input_counts[MTM_INPUTS][MTM_INPUT_COUNTS];
 _Static_assert(MTM_INPUTS == MILAN_MEDIA_MAX_AAF, "counts for every input");
 static struct mtm_thread own;           // the main thread's own source: the media clock's error
 
@@ -60,10 +60,11 @@ static bool block_name(char *out, size_t len, const char *media_name)
 
 // The sources of thread t, series 0 on, and its memory touched here, before
 // the thread runs
-static void thread_init(struct mtm_thread *t, enum mtm_source first, unsigned n)
+static void thread_init(struct mtm_thread *t, enum mtm_source first, unsigned n, unsigned inputs)
 {
 	memset(t, 0, sizeof *t);
 	t->n_series = n;
+	t->n_inputs = inputs;
 	for (unsigned k = 0; k < n; ++k) {
 		t->series[k].closed.source = first + k;
 		mtm_open(&t->series[k], 0);
@@ -79,10 +80,9 @@ bool media_tm_start(const char *media_name, const struct mtm_settings *set, void
 	}
 	say = log;
 	media_clock_init(&clock_was);
-	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_LISTENER_SLACK - MTM_TALKER_SLACK);
-	thread_init(&mtm_listener, MTM_LISTENER_SLACK, MTM_CLOCK_ERROR - MTM_LISTENER_SLACK);
-	memset(mtm_input_counts, 0, sizeof mtm_input_counts);
-	thread_init(&own, MTM_CLOCK_ERROR, 1);
+	thread_init(&mtm_talker, MTM_TALKER_SLACK, MTM_LISTENER_SLACK - MTM_TALKER_SLACK, 0);
+	thread_init(&mtm_listener, MTM_LISTENER_SLACK, MTM_CLOCK_ERROR - MTM_LISTENER_SLACK, set->inputs);
+	thread_init(&own, MTM_CLOCK_ERROR, 1, 0);
 	mtm_begin(&own, milan_mono_ns());
 	memset(history, 0, sizeof history);
 	memset(&report, 0, sizeof report);
@@ -217,13 +217,29 @@ static void take_fault(struct mtm_side *side, const struct mtm_fault *f, int64_t
 	log_fault(to, side == &report.talker ? log_talker : log_listener);
 }
 
-// What thread t handed over since the last time, and its counts by kind. Its
-// faults go to `side`, NULL for a thread that has none
-static void take_thread(struct mtm_thread *t, struct mtm_side *side, int64_t now)
+// Thread t's counts as it last published them. False if it was writing each time: the next tick takes them
+static bool read_counts(struct mtm_thread *t, struct mtm_counts *out)
 {
-	uint32_t head = atomic_load_explicit(&t->head, memory_order_acquire);
-	uint32_t tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
-	for (; tail != head; ++tail) {
+	uint64_t *to = (uint64_t *)out;
+	for (unsigned tries = 0; tries < COUNT_TRIES; ++tries) {
+		uint32_t before = atomic_load_explicit(&t->seq, memory_order_acquire);
+		for (unsigned k = 0; k < MTM_WORDS(MTM_INPUTS); ++k) {
+			to[k] = atomic_load_explicit(&t->published[k], memory_order_relaxed);
+		}
+		atomic_thread_fence(memory_order_acquire);
+		if ((before & 1u) == 0u && atomic_load_explicit(&t->seq, memory_order_relaxed) == before) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The entries that belong to the counts, from where the last ones ended. Faults
+// go to `side`, NULL for a thread that has none
+static void take_ring(struct mtm_thread *t, uint64_t handed, struct mtm_side *side, int64_t now)
+{
+	uint64_t tail = atomic_load_explicit(&t->tail, memory_order_relaxed);
+	for (; tail != handed; ++tail) {
 		const struct mtm_entry *e = &t->ring[tail % MTM_RING];
 		if (e->is_fault) {
 			take_fault(side, &e->fault, now);
@@ -233,21 +249,23 @@ static void take_thread(struct mtm_thread *t, struct mtm_side *side, int64_t now
 	}
 	// the places are the thread's again
 	atomic_store_explicit(&t->tail, tail, memory_order_release);
-	if (side == NULL) {
-		return;
-	}
-	for (unsigned k = 0; k < MTM_FAULT_KINDS; ++k) {
-		side->by_kind[k] = atomic_load_explicit(&t->by_kind[k], memory_order_relaxed);
-	}
-	side->not_delivered = atomic_load_explicit(&t->not_delivered, memory_order_relaxed);
 }
 
-static void take_inputs(void)
+// What thread t published since the last time: its counts, and what it put into
+// the ring up to them
+static void take_thread(struct mtm_thread *t, struct mtm_side *side, int64_t now)
 {
-	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
-		for (unsigned k = 0; k < MTM_INPUT_COUNTS; ++k) {
-			report.input[i][k] = atomic_load_explicit(&mtm_input_counts[i][k], memory_order_relaxed);
-		}
+	struct mtm_counts counts;
+	if (!read_counts(t, &counts)) {
+		return;
+	}
+	take_ring(t, counts.handed, side, now);
+	if (side != NULL) {
+		memcpy(side->by_kind, counts.by_kind, sizeof side->by_kind);
+		side->not_delivered = counts.not_delivered;
+	}
+	if (t == &mtm_listener) {
+		memcpy(report.input, counts.input, sizeof report.input);
 	}
 }
 
@@ -329,7 +347,6 @@ void media_tm_roll(const struct loop_prof *talker_loop, const struct loop_prof *
 	take_thread(&own, NULL, now);
 	take_thread(&mtm_talker, &report.talker, now);
 	take_thread(&mtm_listener, &report.listener, now);
-	take_inputs();
 	for (unsigned s = 0; s < MTM_SOURCES; ++s) {
 		roll_source(&history[s], &report.stat[s]);
 	}

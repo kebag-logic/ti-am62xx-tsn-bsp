@@ -89,7 +89,7 @@ enum mtm_input_count {
 	MTM_N_LATE_UNKNOWN,     // no delay known: not from the pass's first drain of the ring, or gPTP time stepped in it
 	// and by the test that found them (enum mtm_late_test); one PDU may be in more than one
 	MTM_N_TEST,
-	MTM_N_PASS = MTM_N_TEST + 3u,   // passes that found 0, 1, 2 and 3 or more of its PDUs
+	MTM_N_PASS = MTM_N_TEST + 3u,   // passes on a tick that found 0, 1, 2 and 3 or more of its PDUs
 	MTM_INPUT_COUNTS = MTM_N_PASS + 4u
 };
 
@@ -110,7 +110,7 @@ enum mtm_late_test {
 #define MTM_HAVE_DELAY 0x020u
 #define MTM_HAVE_LAST_SEQ 0x040u // last_seq and missed: a step in the sequence
 #define MTM_HAVE_LATE 0x080u    // deficit_ns, tests and written
-#define MTM_SENT 0x100u         // that PDU was given to the interface
+#define MTM_SENT 0x100u         // that PDU was given to the interface; the talker's only
 #define MTM_TIME_SURE 0x200u    // the PDU did not carry tu, and no step is in the times beside it: gPTP time had held
 #define MTM_AFTER_STEP 0x400u   // gPTP time stepped in this slot or pass, or in a slot before it that the talker still
                                 // catches up from
