@@ -141,7 +141,11 @@ A PASS needs 1 s of ramp, and nothing but silence before it. Ask for another len
 
 More than 1 s of silence before the ramp or after it fails too. If you start the recorder by hand, allow more with `--max-silence-seconds`.
 
-A WAV that holds less than its header promises fails: the recording was cut short. The sizes `arecord`, `sox` and `ffmpeg` leave in a header they cannot correct are known.
+A WAV that holds less than its header promises fails: the recording was cut short.
+
+Some headers give no length, as `arecord`, `sox` and `ffmpeg` leave them when they cannot correct them. Then only a last frame that is not whole shows a cut.
+
+Known limits: the checkers trust the sample rate in the header, and `aaf-analyze.py` marks extracted float samples as integer PCM. Give it `--expect-format INT_32BIT` for a ramp.
 
 The ramp needs two channels or more. The first frame of one channel is a zero, which looks like silence.
 
@@ -162,6 +166,8 @@ Examples use the [capture fixtures](../../validation/pb2-tsn/samples). These las
 
 The two capture tools count the audio in the packets of each stream, at its nominal rate.
 
-Capture whole packets. A packet cut to its headers counts for nothing, and `aaf-analyze.py` then writes no WAV. `latency-peer.py` can still time such packets. Give it their number with `--min-frames`.
+Capture whole packets. A packet cut to its headers counts for nothing, and `aaf-analyze.py` then writes no WAV. An older file of that name stays.
+
+`latency-peer.py` can still time such packets. Give it their number with `--min-frames`.
 
 For live scheduling and queue checks see the [board scripts](../../validation/pb2-tsn/README.md#on-the-board).

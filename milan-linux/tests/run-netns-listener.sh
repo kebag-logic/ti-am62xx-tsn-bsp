@@ -13,7 +13,7 @@
 #
 # Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
 #
-# usage: run-netns-listener.sh <build dir> [seconds]
+# usage: run-netns-listener.sh <build dir> [seconds], 3 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -23,6 +23,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 3 ] || { echo "run-netns-listener.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-listener.sh <build dir> [seconds]}")
 	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi

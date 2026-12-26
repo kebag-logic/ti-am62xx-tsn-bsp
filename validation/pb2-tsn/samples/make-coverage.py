@@ -33,12 +33,12 @@ FIRST = 18  # the counter a board's USB loop comes back from: the frames before 
 
 
 def silence(seconds):
-    return bytes(int(seconds * RATE) * BLOCK)
+    return bytes(round(seconds * RATE) * BLOCK)
 
 
 def ramp(seconds, first=FIRST):
     """What comes back of a ramp of `seconds`: its frames from `first` on."""
-    return RAMP.chunk_le_bytes(first, int(seconds * RATE) - first)
+    return RAMP.chunk_le_bytes(first, round(seconds * RATE) - first)
 
 
 def every_second_frame(seconds):
@@ -60,6 +60,8 @@ RECORDINGS = {
     "headless": silence(0.5) + ramp(2.5, first=RATE) + silence(0.5),
     "endless": silence(0.5) + ramp(1.6) + silence(0.5),
     "tailless": silence(0.5) + ramp(1.4) + silence(0.5),
+    "stopped": silence(0.5) + ramp(1.4),
+    "edge": silence(1.16) + ramp(1.5),
     "partial": silence(0.5) + ramp(1.5) + b"\xff" * (BLOCK - 1),
 }
 
@@ -77,6 +79,7 @@ def wav(body, size=None, tag=1):
 
 WAVS = {
     "streamed": wav(ramp(1.5), size=0x80000000),                    # as arecord leaves it when it is killed
+    "torn": wav(ramp(1.5) + b"\xff" * (BLOCK - 1), size=0x80000000),
     "tagged": wav(ramp(1.5)) + chunk(b"LIST", b"INFO" + bytes(range(64))),
     "outside": wav(ramp(0.5)) + chunk(b"junk", ramp(1.5, first=RATE // 2)),
     "promised": wav(ramp(1.5), size=2 * RATE * BLOCK),

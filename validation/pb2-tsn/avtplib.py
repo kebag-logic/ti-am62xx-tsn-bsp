@@ -11,6 +11,7 @@ Python 3 standard library only, so it runs on any tap or peer host.
 import math
 import struct
 import sys
+from fractions import Fraction
 
 ETH_P_8021Q = 0x8100
 ETH_P_8021AD = 0x88A8
@@ -316,20 +317,24 @@ MIN_SECONDS = 1.0
 MAX_SILENCE_SECONDS = 1.0
 
 
+def frames_in(seconds, rate):
+    """The sample frames that fill `seconds`, exactly: as floats, 0.29 * 48000 is a hair under 13920."""
+    return Fraction(str(seconds)) * rate
+
+
 def coverage_failures(what, frames, rate, min_seconds=MIN_SECONDS, silence=None, max_silence=MAX_SILENCE_SECONDS):
     """Was enough measured for a PASS? The reasons why not; none if it was.
 
     `frames` is what was checked, in whole sample frames at the nominal `rate`. Never a time between arrivals: a
     gap makes that longer. `silence` is {"before": frames, "after": frames} of a recording."""
     failures = []
-    # the product is rounded first: 0.07 * 48000 is a hair over 3360, and must not ask for one frame more
-    need = max(1, math.ceil(round(min_seconds * rate, 6)))
+    need = math.ceil(frames_in(min_seconds, rate))
     if not frames:
         failures.append(f"no {what} checked")
     elif frames < need:
         failures.append(f"{frames} frames of {what} checked, less than {min_seconds} s: {need} at {rate} Hz")
     for where, silent in (silence or {}).items():
-        if silent > max_silence * rate:
+        if silent > frames_in(max_silence, rate):
             failures.append(f"{silent} frames of silence {where} the {what}, more than {max_silence} s at {rate} Hz")
     return failures
 
@@ -423,8 +428,8 @@ def patch_wav_sizes(f, data_len):
     f.write(struct.pack("<I", data_len))
 
 
-# The sizes a writer leaves in a WAV's header when it cannot go back to write the real one. Only these may differ
-# from what is in the file: 0 is this kit's own header before patch_wav_sizes
+# The sizes a writer leaves in a WAV's header when it cannot go back to write the real one. With them the length is
+# unknown, and the samples go on to the end of the file: 0 is this kit's own header before patch_wav_sizes
 WAV_STREAMED = {0: "unpatched", 0x80000000: "arecord", 0x7FFFF000: "sox", 0xFFFFFFFF: "ffmpeg"}
 
 
@@ -465,14 +470,11 @@ def read_wav_info(path):
                 info.data_offset = f.tell()
                 avail = size - info.data_offset
                 block = info.channels * (info.bits // 8)
-                if clen in WAV_STREAMED:
-                    info.data_len = avail - avail % block
-                elif clen > avail:
+                info.data_len = avail if clen in WAV_STREAMED else clen
+                if info.data_len > avail:
                     raise ValueError(f"cut short: {avail} of the {clen} bytes its header promises")
-                elif clen % block:
-                    raise ValueError(f"{clen} bytes are no whole number of {block}-byte frames")
-                else:
-                    info.data_len = clen
+                if info.data_len % block:
+                    raise ValueError(f"cut short: {info.data_len} bytes are no whole number of {block}-byte frames")
                 return info
             else:
                 f.seek(clen + (clen & 1), 1)

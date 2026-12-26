@@ -286,9 +286,12 @@ covered 2 good "a length that is no number" --min-seconds nan
 covered 1 sound "one frame before the ramp that is not on it"
 covered 1 late "1.5 s of silence before the ramp"
 covered 0 late "1.5 s of silence before the ramp, allowed" --max-silence-seconds 1.5
+covered 0 edge "1.16 s of silence before the ramp, exactly what is allowed" --max-silence-seconds 1.16
+covered 1 edge "1.16 s of silence before the ramp, 1.159 s allowed" --max-silence-seconds 1.159
 covered 1 lost "1.5 s of silence after the ramp"
 covered 2 partial "a last frame that is not whole"
 covered 0 streamed "a streamed WAV, with arecord's size in its header"
+covered 2 torn "a streamed WAV with a last frame that is not whole"
 covered 0 tagged "another chunk after the audio"
 covered 1 outside "1 s of the ramp outside the data chunk"
 covered 2 promised "0.5 s less than the header promises"
@@ -304,8 +307,10 @@ if [ "$NUMPY" = yes ]; then
 	streamed 0 short "0.49 s of ramp, asked for" 0.49
 	streamed 2 silent "a length of 0" 0
 	streamed 0 late "1.5 s of silence before the ramp, allowed" --max-silence-seconds 1.5
+	streamed 0 edge "1.16 s of silence before the ramp, exactly what is allowed" --max-silence-seconds 1.16
 	# the USB loop knows what was played: 1.5 s, and the silence round it is its own. In "endless" more comes back
-	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound" "0 late" "0 lost" "1 partial" "1 endless" "1 tailless"; do
+	for c in "0 good" "1 wrong" "1 silent" "1 short" "1 sound" "0 late" "0 lost" "1 partial" "1 endless" "1 tailless" \
+		"1 stopped"; do
 		expect "${c% *}" "usb-ramp's checker: ${c#* }" \
 			$PY "$HERE/samples/make-coverage.py" --usb-ramp "$T/cov/${c#* }.raw" 1.5
 	done
@@ -329,10 +334,26 @@ captured 2 torn "a capture that ends inside a packet"
 captured 2 second "a length of 0" --min-seconds 0
 expect 0 "latency-peer: the headers alone, their number asked for" \
 	$PY "$HERE/latency-peer.py" "$T/cov/headers.pcap" --min-frames 8000
-echo old > "$T/cut.wav"
+# --wav: only a good WAV takes its place. No failure touches what is there, least of all the capture
+mkdir "$T/wav"
 expect 1 "aaf-analyze: no WAV of packets cut to their headers" \
-	$PY "$HERE/aaf-analyze.py" "$T/cov/headers.pcap" --stream 1 --min-frames 8000 --wav "$T/cut.wav"
-if [ -e "$T/cut.wav" ]; then bad "aaf-analyze left a WAV without audio"; else ok "aaf-analyze leaves no WAV there, nor an older one"; fi
+	$PY "$HERE/aaf-analyze.py" "$T/cov/headers.pcap" --stream 1 --min-frames 8000 --wav "$T/wav/new.wav"
+echo old > "$T/wav/old.wav"
+expect 1 "aaf-analyze: the same, over an older file" \
+	$PY "$HERE/aaf-analyze.py" "$T/cov/headers.pcap" --stream 1 --min-frames 8000 --wav "$T/wav/old.wav"
+cp "$T/cov/second.pcap" "$T/wav/a.pcap"
+ln "$T/wav/a.pcap" "$T/wav/hard.wav"
+ln -s a.pcap "$T/wav/soft.wav"
+for f in a.pcap hard.wav soft.wav; do
+	expect 2 "aaf-analyze --wav onto the capture itself, as $f" \
+		$PY "$HERE/aaf-analyze.py" "$T/wav/a.pcap" --stream 2 --wav "$T/wav/$f"
+done
+if [ "$(ls "$T/wav" | tr '\n' ' ')" = "a.pcap hard.wav old.wav soft.wav " ] && [ "$(cat "$T/wav/old.wav")" = old ] &&
+	cmp -s "$T/cov/second.pcap" "$T/wav/a.pcap"
+then ok "aaf-analyze: the capture and the older file whole, nothing left beside them"; else bad "aaf-analyze --wav changed what was there"; ls -l "$T/wav"; fi
+expect 0 "aaf-analyze: a good WAV takes the older file's place" \
+	$PY "$HERE/aaf-analyze.py" "$T/wav/a.pcap" --stream 1 --wav "$T/wav/old.wav"
+expect 0 "ramp-check on it" $PY "$HERE/ramp-check.py" "$T/wav/old.wav"
 rm -rf "$T/cov"
 $PY "$HERE/ramp-gen.py" "$T/regen.wav" --channels 2 --frames 4800 --lead-silence 64 > /dev/null
 if cmp -s "$T/regen.wav" "$S/ramp-pass.wav"; then ok "ramp-gen reproduces ramp-pass.wav byte for byte"; else bad "ramp-gen output differs from ramp-pass.wav"; fi

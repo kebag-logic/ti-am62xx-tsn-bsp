@@ -15,7 +15,7 @@
 # Runs in a private user and network namespace (unshare -rn): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
-# usage: run-netns-talker.sh <build dir> [seconds]
+# usage: run-netns-talker.sh <build dir> [seconds], 2 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -25,6 +25,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 2 ] || { echo "run-netns-talker.sh: 2 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-talker.sh <build dir> [seconds]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)

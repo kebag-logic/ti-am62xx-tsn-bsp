@@ -48,7 +48,7 @@ The host's own xruns are counted apart: they are the host's, not the board's.
 Exit 0 means the played ramp came back bit-exact, with no host xrun:
 
 - `first_counter`, the first frame that came back, is within 10 ms of the start. In the bench runs so far it was 18: a playback loses its first 0.375 ms.
-- The last frame played came back, and no frame that was not played. Only a recording that ends before the silence after the ramp may miss up to 1 s.
+- The last frame played came back, and no frame that was not played. A recording that ends sooner fails: give a slow loop more time with `--tail`.
 - At least 1 s of ramp was checked. As the start loses some frames, ask for 2 s or more.
 
 The summary (`--out soak.json`) has the counts, the loop's latency, each reason for a FAIL in `failures`, and up to 10000 defects as

@@ -28,7 +28,7 @@ xruns (aplay and arecord's underrun/overrun, PortAudio's status flags) are count
 not the board's.
 
 The played ramp must come back, not just a ramp: from its first 10 ms (first_counter in the summary) to its last frame,
-and 1 s of it at least. Only a recording that ends before the silence after the ramp may miss up to its last second.
+and 1 s of it at least. A recording that ends before the last frame is back fails: --tail gives a slow loop more time.
 
 Exit 0 when the ramp came back bit-exact with no host xrun; 1 otherwise, with the failures in the summary; 2 on a
 setup error. Run it from the kit's folder: it needs avtplib.py and ramplib.py beside it.
@@ -152,8 +152,7 @@ def range_failures(s, seconds):
         failures.append(f"the ramp came back from counter {first}, more than {MAX_START_LOSS_S} s after its start")
     if end > played:
         failures.append(f"{end - played} frames came back that were not played")
-    # without silence after the ramp its end may still have been on the way
-    if played - end > (0 if s["trailing_silent_frames"] else rate):
+    if end < played:
         failures.append(f"the last {played - end} frames played did not come back")
     return failures
 
