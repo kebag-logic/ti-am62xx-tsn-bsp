@@ -60,8 +60,8 @@ struct mtm_stat {
 	int64_t sum;
 	uint64_t left_out;      // samples that lay across a discontinuity seen
 	uint64_t missed;        // buckets a full ring lost; the two totals above hold them all the same
-	uint32_t generation;    // counts the discontinuities seen (a step, another stream, a hold, another clock): a window
-	                        // never spans one
+	uint32_t generation;    // names a continuous series: a window never spans two. A step, another stream, a hold or another
+	                        // clock starts the next, and several before its first sample start one
 	uint32_t pad;
 	struct mtm_window window[MTM_WINDOWS];
 };
