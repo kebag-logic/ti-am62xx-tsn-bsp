@@ -58,7 +58,17 @@ Patch 0011 changes the USB controller's driver. Switching an endpoint off ends i
 
 The host sets this off when it leaves the network interface, and so does `ip link set usb0 down` on the board. An endpoint without traffic waits as well: its transfer is started when it is enabled.
 
-On a controller of revision 3.10a or later, the wait now ends when the command has completed, and after 1 ms at the latest. Others wait the full 1 ms. The board's revision and the time that is left are not measured yet ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+On a DWC_usb3 controller of revision 3.10a or later, the wait now ends when the command has completed, or after 1 ms. The AM62x has 3.30b by TI's manual (SPRUIV7D, `GSNPSID`). Others wait the full 1 ms.
+
+The command's end shows only while the mode bit `GUCTL2.Rst_actbitlater` is set. Each connect to a host resets the controller and clears it, so the driver now sets it after every reset. If it reads 0 all the same, the wait is the full 1 ms.
+
+Limits:
+
+- A Setup packet not taken yet can hold the command back for more than 1 ms. The driver then gives the network's buffers back too early, as it did before. The kernel log now names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
+- A more urgent thread can preempt the wait and lengthen it.
+- Neither the bit after a connect, nor the command's duration, nor the effect on the audio is measured on a board yet ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+
+Kernels after 7.3 change this path (`e616d91e0288`, `1338410c21a5`): a move of the kernel pin must move the wait too. `test-end-transfer.py` fails if it does not.
 
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
@@ -110,7 +120,14 @@ It checks short and oversized reads, wrong recipient/direction/index/value, func
 
 The Python parser checks the resulting bytes independently and rejects eight mutations.
 
-`test-end-transfer.py` compiles the driver's own command function against a model of the controller. It checks that the wait of patch 0011 is never too short, and no longer than it needs to be.
+`test-end-transfer.py` compiles the driver's reset and endpoint-disable functions against a model of the controller, for an OUT and an IN endpoint. After a connect, it checks:
+
+- no buffer is given back before the controller is done, unless 1 ms is over;
+- the wait is no longer than the command, if the mode bit is set;
+- the wait is the full 1 ms if the bit reads 0;
+- the warning comes when it should, and only then.
+
+The model has no lock, no second CPU and no real timing.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 
