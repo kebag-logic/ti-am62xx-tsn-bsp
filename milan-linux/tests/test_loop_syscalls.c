@@ -974,6 +974,8 @@ static void tm_check(const struct listener *ls)
 		      "%u stalls: %llu late PDUs that the delay covers, %llu that it does not; %u of the last %u records tell "
 		      "them apart", stalls, (unsigned long long)covers, (unsigned long long)is_short, told, MTM_KEPT);
 	}
+	CHECK(b.loop[MTM_LOOP_LISTENER].passes == atomic_load(&lp.prof.passes) && b.loop[MTM_LOOP_TALKER].passes == 0u,
+	      "the passes are the listener's loop's: %llu", (unsigned long long)b.loop[MTM_LOOP_LISTENER].passes);
 	const struct mtm_stat *work = &b.stat[MTM_LISTENER_WORK], *delay = &b.stat[MTM_LISTENER_DELAY];
 	CHECK(packet ? work->samples == 0u && delay->samples == 0u
 		     : work->samples > 0u && work->samples <= delay->samples && delay->sum > 0,

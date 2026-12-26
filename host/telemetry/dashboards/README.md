@@ -22,7 +22,7 @@ The launcher's file gives each board its alias as the `board` label. Every query
 | `overview.json` | `milan-overview` | one row per board: reporting, in time, time error, audio inputs, interruptions, missing readings, CPU 0 and 1, usb0, heat, firmware |
 | `system.json` | `milan-system` | CPUs by mode, the loops, threads, memory, cgroups and their limits met, heat, clock, throttling, interrupts, SD writes, free space, boot stages, how the streams run |
 | `gptp.json` | `milan-gptp` | port state, offset, path delay, rate ratios, tuning, the grandmaster as a token, link and lock, messages lost |
-| `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs, the latency budget, a late or lost packet seen from talker and listener |
+| `streams.json` | `milan-streams` | each STREAM_INPUT and STREAM_OUTPUT: Milan counters, binding, declarations, formats, lock, timing, FIFOs, the board's parts of the latency, a late or lost packet seen from talker and listener |
 | `timing.json` | `milan-timing` | with the media telemetry on: the time left at the talker and at each input, wakes, loop work, late packets by the listener's own delay, losses, the first and last faults |
 | `network.json` | `milan-network` | eth0 and usb0 traffic, packets, drops and errors, carrier, usb0 against its cap, class A reserved in bits a second and as a share of the link, frames and drops by priority, frames lost in the switch |
 | `exporter.json` | `milan-exporter` | the exporter itself: page build time, page size, CPU and memory against its caps, sources, rejections, memory limit met |
@@ -59,7 +59,11 @@ The firmware column reads `up` only to keep its own column: a board with no buil
 
 `exporter_page.py` makes that page. It builds the exporter's test daemon, serves the fixtures of the exporter's own tests on loopback, and saves `/metrics`.
 
+It saves one page for each fixture state in `MODES`, one after the other. A label value only another state shows needs that state there.
+
 It reads each query as Prometheus evaluates it, operand by operand. Each selector names one family on the page: by its name, or by one `__name__="..."`.
+
+A value a selector names must be on the page too, each alternative of a pattern by itself: a misspelled one leaves the panel empty for good.
 
 A label must be one its operand carries: in a selector, `by`, `without`, `on`, `ignoring`, `group_left` or a `label_replace` source. A legend names only labels the result keeps.
 

@@ -1,0 +1,127 @@
+# Two Ethernet PHYs, one image
+
+**Level: Developer**
+
+One kernel image has the drivers for two Ethernet PHYs: TI's DP83867 and Realtek's RTL8211F.
+
+The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap of today, rev B, and the SK-AM62B-P1 both have the DP83867.
+
+The RTL8211F is untested on hardware. No device tree in this repository names it yet.
+
+```mermaid
+flowchart TD
+    Set[U-Boot setting pb2_dtb or sk_dtb] --> Boot[The boot script loads that tree from the slot]
+    Boot --> ID{PHY ID in the tree}
+    ID -->|2000.a231| DP[DP83867 driver]
+    ID -->|001c.c916| RT[RTL8211F driver]
+```
+
+*The setting picks the tree, the tree names the PHY, and the PHY's ID picks the driver.*
+
+## Why the tree names the PHY
+
+With an ID in the tree, the kernel creates the PHY without reading it. It then holds the PHY's own reset line and gives it the delays that PHY needs.
+
+Without one, the kernel reads the ID before it drives that line, so the PHY may still be in reset.
+
+It reads the ID from the first `compatible` string only.
+
+## The setting
+
+| Board | U-Boot variable | Default |
+|---|---|---|
+| PocketBeagle 2 | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
+| SK-AM62B-P1 | `sk_dtb` | `k3-am625-sk-usb.dtb` |
+
+It names a file in the slot's `/boot` ([boot script](../../res/ab/pb2-boot.cmd.in)). Both slots must hold that file: a slot without it cannot boot.
+
+## What the build checks
+
+Each tree with Ethernet has a table in [`res/dt-tables`](../../res/dt-tables), named after the tree. [`check-ethcap-dtb.sh`](../../res/tdm8-pb2/check-ethcap-dtb.sh) compares the compiled tree with it, byte for byte.
+
+```mermaid
+flowchart LR
+    DTS[Device tree source] --> DTB[Compiled tree that ships]
+    DTB --> Check{Same nodes, properties and bytes?}
+    Table[The tree's table] --> Check
+    Common[am62-cpsw.table, common rows] --> Table
+    Check -->|yes| Image[Image]
+    Check -->|no| Stop[Build stops: row, found, wanted]
+```
+
+*The tree and its table must agree, so a change to one alone stops the build.*
+
+The table lists these nodes in full:
+
+- the Ethernet switch (CPSW) with both ports and its clock unit;
+- the MDIO bus and the PHYs on it;
+- the pin groups these nodes use.
+
+A few other nodes have one row each, such as the GPIO controller of the reset line. The SoC's own nodes behind them are not checked.
+
+A tree that passes is the tree we decided on. Only a board shows that it works.
+
+### Read a table
+
+A table looks like device tree source. This is part of the Ethernet Cap's:
+
+```dts
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0 {
+	reg = <0>;
+	// RESET_N on GPIO1_14, active low: at least 1 us low, then 195 us before the first MDIO access.
+	reset-gpios = <&/bus@f0000/gpio@601000 14 1>;
+```
+
+| In the table | Meaning |
+|---|---|
+| `name = value;` | the property has exactly these bytes |
+| `name;` | the property is there, without a value |
+| `no name;` | the property is not there |
+| `&/path/of/node` | that node's phandle |
+| `...;` | the node's other properties and child nodes are not checked |
+| `include FILE;` | the rows of another table |
+
+Without `...;`, a property or a child node that has no row is refused.
+
+### Change a value on purpose
+
+1. Change the device tree source and build. The build stops and names the row, what it found and what it wanted.
+2. Change that row. If you chose the value, say why in the comment above it.
+3. Build again, and commit the tree and the table together.
+
+## Add another PHY or board
+
+1. For a new PHY, build its driver in: [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config), and the PHY driver list in [`build-tdm8-uac2-pb2.sh`](../../build-tdm8-uac2-pb2.sh).
+2. Give the board's tree a table of its own. Start from a copy of the closest one, and check each row against the board.
+3. For a new PHY, add its ID to `phy_chip` in [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh). On the board, this script checks the PHY of the port in use.
+
+Every table needs the PHY's ID as the first `compatible` string, `eee-broken-100tx`, `eee-broken-1000t` and no interrupt.
+
+For an RTL8211F, these values are decided too:
+
+| In the table | Why |
+|---|---|
+| `reset-assert-us = <20000>;`, `reset-deassert-us = <100000>;` | as [`rk3568-roc-pc.dts`](https://github.com/torvalds/linux/blob/v7.3/arch/arm64/boot/dts/rockchip/rk3568-roc-pc.dts#L191) in Linux 7.3; to be confirmed with the vendor's data sheet |
+| MDC pad at slow drive (`0x00090000`) | nominal drive gave wrong reads on the Ethernet Cap ([MDC drive strength](../link-policy.md#the-mdc-pads-drive-strength)) |
+| No `realtek,rxc-ssc-enable` | spread spectrum may move the receive clock and the gPTP timestamps; not measured |
+| No `realtek,sysclk-ssc-enable`, no `realtek,clkout-ssc-enable` | kept off as a precaution |
+| No `realtek,aldps-enable` | with this power saving the receive clock can stop, as the driver's comment says |
+| No `enet-phy-lane-swap` | its driver ignores the property: route the cable pairs straight |
+
+## Impact of a change
+
+**What can break.** A wrong value put in both the tree and the table ships. It can set up the wrong chip, stop eth0 or bring EEE back.
+
+A change to `am62-cpsw.table` concerns every board. A tree without a table stops the build.
+
+**What to retest.** Each command needs its own new `NEWDIR`:
+
+```sh
+python3 validation/pb2-tsn/test-phy-dt.py NEWDIR
+python3 validation/pb2-tsn/test-linkpol-dt.py NEWDIR
+python3 validation/pb2-tsn/test-built-dtb.py NEWDIR
+```
+
+Then test the board: link, PAUSE and EEE with [`board-linkpol-check.sh`](../../validation/pb2-tsn/board-linkpol-check.sh).
+
+**How to undo.** Revert the tree and its table together.

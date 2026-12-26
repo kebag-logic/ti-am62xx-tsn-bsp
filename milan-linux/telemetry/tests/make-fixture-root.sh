@@ -140,6 +140,7 @@ net() {
 	value "$d/carrier_down_count" "$2"
 }
 net eth0 1000 2000 10 20 1 2 3 4 5 4
+value sys/class/net/eth0/carrier 1
 value sys/class/net/eth0/speed 100
 net usb0 3000 4000 30 40 5 6 7 8 2 1
 value sys/kernel/config/usb_gadget/g/functions/ncm.usb0/bulk_mbps 50

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the cap's MDC pad and INT pin checks.
+"""Desk regression: /proc/device-tree is a symlink, DT booleans are empty; the PHY of the port in use and the PHYs it
+knows; the cap's MDC pad and INT pin checks.
 
 Usage: python3 validation/pb2-tsn/test-linkpol-dt.py WORKDIR
 Fixtures are retained in WORKDIR for inspection.
 """
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,8 +16,16 @@ import sys
 root = Path(__file__).resolve().parents[2]
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True, exist_ok=True)
-phy = work / 'sys/firmware/devicetree/base/bus/ethernet/mdio/ethernet-phy@0'
+cpsw = work / 'sys/firmware/devicetree/base/bus@f0000/ethernet@8000000'
+phy = cpsw / 'mdio@f00/ethernet-phy@0'
 phy.mkdir(parents=True)
+(phy / 'phandle').write_bytes(struct.pack('>I', 0x2b))
+# as in the cap's tree: port 1 off, port 2 in use with this PHY
+port1, port2 = cpsw / 'ethernet-ports/port@1', cpsw / 'ethernet-ports/port@2'
+port1.mkdir(parents=True)
+port2.mkdir()
+(port1 / 'status').write_bytes(b'disabled\0')
+(port2 / 'phy-handle').write_bytes(struct.pack('>I', 0x2b))
 for prop in ('eee-broken-100tx', 'eee-broken-1000t'):
     (phy / prop).touch()
 (phy / 'compatible').write_bytes(b'ethernet-phy-id2000.a231\0')
@@ -70,6 +80,15 @@ def run(mdc, value):
     return result.returncode, lines, reads
 
 
+def check3():
+    """The exit code and check 3's lines with the cap's pad right."""
+    (group / 'pinctrl-single,pins').write_bytes(struct.pack('>2I', 0x160, 0x90000))
+    result = subprocess.run(['sh', check], env=dict(env, LINKPOL_DT=str(work / 'proc/device-tree'),
+                                                     DEVMEM_VALUE='0x00090000', DEVMEM_CALLS=str(calls)),
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return result.returncode, '\n'.join(line for line in result.stdout.splitlines() if ' 3. ' in line)
+
+
 rc, lines, reads = run(0x90000, '0x00090000')
 assert rc == 0 and [line[:7] for line in lines] == ['PASS 4.', 'PASS 4.', 'PASS 5.'] and reads, lines
 print('PASS cap: MDC slow in the device tree and in the pad register; the INT pin\'s line named')
@@ -99,7 +118,7 @@ for prop, value, why in (('interrupts-extended', struct.pack('>3I', 0x23, 13, 2)
     rc, lines, reads = run(0x90000, '0x00090000')
     (phy / prop).unlink()
     assert rc == 1 and [line for line in lines if line.startswith('FAIL')] == \
-        [f'FAIL 5. /bus/ethernet/mdio/ethernet-phy@0 has {prop}: {why}'], (prop, lines)
+        [f'FAIL 5. /{phy.relative_to(dt)} has {prop}: {why}'], (prop, lines)
     print('PASS cap rejected: the PHY with', prop)
 gp = work / 'sys/firmware/devicetree/base/bus/gpio@601000/phandle'
 gp.unlink()
@@ -107,6 +126,49 @@ rc, lines, reads = run(0x90000, '0x00090000')
 gp.write_bytes(struct.pack('>I', 0x23))
 assert rc == 1 and any(line.startswith('FAIL 5. no phandle for gpio@601000') for line in lines), lines
 print('PASS cap rejected: no phandle for gpio@601000')
+# 3 is about the PHY of the port in use, each EEE property on its own
+for prop in ('eee-broken-100tx', 'eee-broken-1000t'):
+    (phy / prop).unlink()
+    rc, out = check3()
+    assert rc == 1 and f'FAIL 3. /{phy.relative_to(dt)} lacks {prop}' in out, out
+    print('PASS rejected: the PHY without', prop)
+    # a disabled RTL8211F beside it with both properties does not help
+    other = phy.with_name('ethernet-phy@1')
+    other.mkdir()
+    for name, value in (('phandle', struct.pack('>I', 0x2c)), ('status', b'disabled\0'), ('eee-broken-100tx', b''),
+                        ('eee-broken-1000t', b''), ('compatible', b'ethernet-phy-id001c.c916\0')):
+        (other / name).write_bytes(value)
+    rc, out = check3()
+    assert rc == 1 and f'FAIL 3. /{phy.relative_to(dt)} lacks {prop}' in out and 'RTL8211F' not in out, out
+    print('PASS rejected: the same beside a disabled PHY that has it')
+    shutil.rmtree(other)
+    (phy / prop).touch()
+for node, name, value, what in ((phy, 'status', b'disabled\0', 'the PHY disabled'),
+                                (port2, 'status', b'disabled\0', 'no port in use'),
+                                (port2, 'phy-handle', struct.pack('>I', 0x2c), "the port's phy-handle names no PHY")):
+    before = (node / name).read_bytes() if (node / name).exists() else None
+    (node / name).write_bytes(value)
+    rc, out = check3()
+    assert rc == 1 and 'FAIL 3. the device tree does not give one enabled port with one enabled PHY' in out, (what, out)
+    print('PASS rejected:', what)
+    (node / name).unlink() if before is None else (node / name).write_bytes(before)
+# 3 and 5 by the PHY the tree names: an RTL8211F has no INT pin to check, an unknown PHY is refused
+DP83867, C22 = b'ethernet-phy-id2000.a231\0', b'ethernet-phy-ieee802.3-c22\0'
+C45 = b'ethernet-phy-ieee802.3-c45\0'
+RTL8211F, RTL8211F_VD = b'ethernet-phy-id001c.c916\0', b'ethernet-phy-id001c.c878\0'
+(phy / 'kebag-logic,int-poll-gpios').unlink()
+for compatible, known, what in ((RTL8211F + C22, True, 'an RTL8211F'), (RTL8211F_VD + C22, False, 'an RTL8211F-VD'),
+                                (C22 + RTL8211F, False, 'the RTL8211F ID second, where the kernel does not read it'),
+                                (RTL8211F_VD + DP83867, False, 'the DP83867 ID second'),
+                                (RTL8211F + C45, False, 'a Clause 45 string, with which the kernel does not use the ID'),
+                                (RTL8211F[:-1] + b' ' + C22, False, 'the two strings in one'),
+                                (C22, False, 'no PHY ID')):
+    (phy / 'compatible').write_bytes(compatible)
+    rc, lines, reads = run(0x90000, '0x00090000')
+    assert rc == (0 if known else 1) and lines[-1].startswith('SKIP 5. no DP83867'), (what, rc, lines)
+    print('PASS', 'accepted:' if known else 'rejected:', what)
+(phy / 'compatible').write_bytes(DP83867)
+(phy / 'kebag-logic,int-poll-gpios').write_bytes(struct.pack('>3I', 0x23, 13, 1))
 # the SK: no cap pin group, nothing read
 (group / 'pinctrl-single,pins').unlink()
 group.rmdir()
