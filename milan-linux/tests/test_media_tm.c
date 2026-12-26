@@ -94,12 +94,12 @@ static void send(uint32_t cuts)
 
 static void pdu(unsigned input, int32_t slack)
 {
-	struct mtm_sums s = {heard.sum[input], heard.min[input], heard.max[input], heard.n[input]};
+	struct mtm_sums s = {.sum = heard.sum[input], .n = heard.n[input], .min = heard.min[input], .max = heard.max[input]};
 	mtm_pdu(&s, slack);
 	heard.sum[input] = s.sum;
 	heard.min[input] = s.min;
 	heard.max[input] = s.max;
-	heard.n[input] = s.n;
+	heard.n[input] = (uint32_t)s.n;
 }
 
 static void tick(void)
@@ -289,7 +289,8 @@ static void left_out(void)
 		now += REPORT;
 		mtm_slot(&sent.slots, 100, 10);
 		send(MTM_CUT_FIFO);
-		mtm_drain(&heard.drains, 5, 4);
+		mtm_delay(&heard.drains, 5);
+		mtm_drain(&heard.drains, 4);
 		pdu(1, 9);
 		hear(0);
 	}
@@ -303,7 +304,8 @@ static void left_out(void)
 		now += REPORT;
 		mtm_slot(&sent.slots, 100, 10);
 		send(0);
-		mtm_drain(&heard.drains, 5, 4);
+		mtm_delay(&heard.drains, 5);
+		mtm_drain(&heard.drains, 4);
 		pdu(1, 9);
 		hear(0);
 	}

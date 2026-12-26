@@ -188,7 +188,8 @@ static void pass_begin(int64_t late)
 
 static void pass_end(void)
 {
-	mtm_drain(&st.tm.drains, delay, found);
+	mtm_delay(&st.tm.drains, delay);
+	mtm_drain(&st.tm.drains, found);
 	interruptions(&ls, &st, stamp);
 }
 

@@ -533,17 +533,19 @@ static void ring_on(struct talker *tk)
 #if MEDIA_TM
 // The thread's figures since its last report, less the FIFO's level, which the loop keeps itself
 struct tm_run {
-	struct mtm_slots slots;
+	_Alignas(MTM_LINE) struct mtm_slots slots;
+	uint64_t from;                  // the first slot of the next report
 	struct mtm_quota quota;
 	uint32_t cuts;                  // MTM_CUT_*
 	bool on;                        // the loop owns its core
-	uint64_t from;                  // the first slot of the next report
-};
-
-// What went wrong in a slot, for its one record
-struct tm_slot {
-	unsigned kinds;                 // a bit an enum mtm_fault_kind
+	uint8_t kinds;                  // what went wrong in the slot in hand, a bit an enum mtm_fault_kind
+	// only a slot with a fault
 	uint32_t skipped;               // slots skipped before it
+};
+_Static_assert(offsetof(struct tm_run, skipped) <= MTM_LINE, "one line in a slot without a fault");
+
+// A slot with a fault, for its one record
+struct tm_slot {
 	int64_t woke;                   // the first wake after the time it was due, by how much
 	int64_t t, t_pres;              // the slot's time; its presentation time, without an output's PTO
 	bool tu;
@@ -556,22 +558,26 @@ static __attribute__((noinline, cold)) void tm_fault(struct tm_run *run, const s
 {
 	struct mtm_faults *faults = &mtm_talker.faults;
 	for (unsigned k = 0; k < MTM_TALKER_KINDS; ++k) {
-		if ((w->kinds & 1u << k) != 0u) {
+		if ((run->kinds & 1u << k) != 0u) {
 			mtm_count(&faults->by_kind[k], 1);
 		}
 	}
+	const uint8_t kinds = run->kinds;
+	const uint32_t skipped = run->skipped;
+	run->kinds = 0;
+	run->skipped = 0;
 	run->quota.pass_has_one = false;        // a slot comes here once
 	struct mtm_fault *f = mtm_fault_place(faults, &run->quota);
 	if (f == NULL) {
 		return;
 	}
 	*f = (struct mtm_fault){
-		.kinds = (uint8_t)w->kinds,
+		.kinds = kinds,
 		.have = (uint16_t)(MTM_HAVE_WAKE | (ok == 0u ? 0u : MTM_HAVE_SLACK) | (w->tu ? 0u : MTM_TIME_SURE)),
 		.gptp_ns = now,
 		.slack_ns = w->t - now,
 		.wake_late_ns = w->woke,
-		.missed = w->skipped,
+		.missed = skipped,
 		.report = mtm_serial(&mtm_talker.reports),
 	};
 	if (np > 0u) {
@@ -607,7 +613,7 @@ static void tm_report(struct tm_run *run, const struct gptp_reading *now, uint32
 // The lines the telemetry adds to the slot's pass, and `report`: to the report at its end
 static void tm_lines(const struct tm_run *run, bool report, struct pf_set *ps)
 {
-	pf_add(ps, run, sizeof *run, true);
+	pf_add(ps, run, MTM_LINE, true);
 	if (report) {
 		pf_add(ps, &mtm_talker.reports.head, sizeof mtm_talker.reports.head, true);
 		pf_add(ps, mtm_next(&mtm_talker.reports), sizeof(struct mtm_talker_report), true);
@@ -871,7 +877,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		}
 		bool skip = woke > keep && woke >= SLOT_NS && (any || woke > RESTART_LATE_NS);
 #if MEDIA_TM
-		struct tm_slot w = {.woke = woke};
+		const int64_t first_woke = woke;
 #endif
 		if (skip) {
 			// down to a lag of keep, never past the current slot
@@ -892,8 +898,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			f += (int64_t)k_skip * MEDIA_CLOCK_SLOT_FRAMES;
 			skipped += k_skip;
 #if MEDIA_TM
-			w.kinds = any ? 1u << MTM_SKIPPED : 0u;         // no output, and nothing was lost
-			w.skipped = (uint32_t)k_skip;
+			tm.kinds = any ? 1u << MTM_SKIPPED : 0u;        // no output, and nothing was lost
+			tm.skipped = (uint32_t)k_skip;
 #endif
 			t = media_clock_time_of(mc, f);
 			woke = gptp_now(c->clk) - (t - c->lead_ns);
@@ -1066,7 +1072,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			bool is_crf = o == &crf;
 			if ((int)j >= ok) {
 #if MEDIA_TM
-				w.kinds |= 1u << MTM_SEND_ERROR;
+				tm.kinds |= 1u << MTM_SEND_ERROR;
 #endif
 				if (is_crf) {
 					rep->x.send_errors++;
@@ -1108,15 +1114,13 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		done = gptp_read(c->clk);
 		const int64_t handed = done.gptp - t;
 		if (ok > 0) {
-			mtm_slot(&tm.slots, handed, w.woke);
+			mtm_slot(&tm.slots, handed, first_woke);
 			if (handed > c->late_ns && !mtm_stepped(&wake, &done)) {
-				w.kinds |= 1u << MTM_LATE_SEND;
+				tm.kinds |= 1u << MTM_LATE_SEND;
 			}
 		}
-		if (w.kinds != 0u) {
-			w.t = t;
-			w.t_pres = t_pres;
-			w.tu = tu;
+		if (tm.kinds != 0u) {
+			const struct tm_slot w = {.woke = first_woke, .t = t, .t_pres = t_pres, .tu = tu};
 			tm_fault(&tm, &w, done.gptp, sent, np, (unsigned)ok, outs, &crf, n);
 		}
 #endif

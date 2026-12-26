@@ -81,6 +81,7 @@ struct tm_pass {
 	struct mtm_quota quota;
 	uint16_t cuts;                  // MTM_CUT_*
 	bool on;                        // the loop owns its core
+	bool held_late;                 // the last PDU held on the media clock (struct input) was late by that test
 	// only a late PDU, and the report
 	uint32_t late[MTM_INPUTS];      // since the thread's start
 	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
@@ -408,10 +409,12 @@ static void tm_cause(struct input *in, int64_t deficit)
 }
 
 // A late PDU of `frames`, `margin` ahead of its receive stamp: the tests of pdu_in that found it, by how much it missed
-// each. `held`: before its write. `w`: what the write took
-static TM_COLD void tm_late(const struct listener_cfg *c, struct input *in, const struct aaf_pdu *pdu, int64_t now,
-			    int64_t margin, bool held, long w, size_t frames)
+// each. `w`: what the write took
+static TM_COLD void tm_late(const struct listener_cfg *c, struct input *in, const struct aaf_pdu *pdu,
+			    int64_t margin, long w, size_t frames)
 {
+	const int64_t now = in->last_rx;        // its own: handed over, it would be kept through every PDU's calls
+	const bool held = in->held && in->owner->tm.held_late;
 	const int64_t missed_by[MTM_LATE_TESTS] = {
 		[MTM_TEST_HELD] = held ? -margin : 0,
 		[MTM_TEST_IDLE] = w < 0 && pdu->tv && !pdu->tu ? -PLAYOUT_HOLD_MAX_NS - margin : 0,
@@ -478,7 +481,7 @@ static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t
 		r.sum[i] = s->sum;
 		r.min[i] = s->min;
 		r.max[i] = s->max;
-		r.n[i] = s->n;
+		r.n[i] = (uint32_t)s->n;
 		r.late[i] = tm->late[i];
 		r.covers[i] = tm->covers[i];
 		r.shorter[i] = tm->shorter[i];
@@ -491,7 +494,7 @@ static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t
 // The lines the telemetry adds to the tick's pass, and `report`: to the report that may follow it
 static void tm_lines(const struct state *st, bool report, struct pf_set *ps)
 {
-	pf_add(ps, &st->tm, sizeof st->tm, true);
+	pf_add(ps, &st->tm, report ? sizeof st->tm : MTM_LINE, true);
 	if (report) {
 		pf_add(ps, &mtm_listener.reports.head, sizeof mtm_listener.reports.head, true);
 		pf_add(ps, mtm_next(&mtm_listener.reports), sizeof(struct mtm_listener_report), true);
@@ -1100,6 +1103,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		       atomic_load_explicit(&c->out->running, memory_order_acquire) &&
 		       f < atomic_load_explicit(&c->out->next, memory_order_acquire) +
 				   (int64_t)playout_guard(&c->out->cfg);
+#if MEDIA_TM
+		in->owner->tm.held_late = late;
+#endif
 		f = in->next_f + missed * (int64_t)frames;
 		held = true;
 	} else {
@@ -1150,9 +1156,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	if (c->loopback != NULL && in->n_loop > 0 && rep->locked) {
 		loop_write(ls, in->owner, in, f, samples, ch, (unsigned)frames);
 	}
-#if MEDIA_TM
-	const bool held_late = late;
-#endif
 	if (w < 0) {
 		// the playout is idle, between two placements (its back-off after the
 		// USB host stopped taking frames), and has no position to judge by.
@@ -1179,7 +1182,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
 #if MEDIA_TM
-		tm_late(c, in, pdu, now, margin, held_late, w, frames);
+		tm_late(c, in, pdu, margin, w, frames);
 #endif
 #if LOOP_STATS
 		prof_key(loop_st, (unsigned)(in - in->owner->in));
@@ -1611,15 +1614,17 @@ static void *listener_main(void *arg)
 			unsigned n;
 #if MEDIA_TM
 			unsigned found = 0;
-			int64_t delay = 0;
 #endif
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
 				now = gptp_now(c->clk);
 #if MEDIA_TM
-				// those of a second look may have come since the tick
-				delay = found == 0u ? late + (now - drain) : delay;
-				st.tm.delay_ns = found == 0u ? delay : TM_NO_DELAY;
+				if (found == 0u) {
+					st.tm.delay_ns = late + (now - drain);
+					mtm_delay(&st.tm.drains, st.tm.delay_ns);
+				} else {
+					st.tm.delay_ns = TM_NO_DELAY;   // these may have come since the tick
+				}
 				found += n;
 #endif
 				for (unsigned j = 0; j < n; ++j) {
@@ -1628,7 +1633,7 @@ static void *listener_main(void *arg)
 				xsk_rx_release(xs, n);
 			} while (n == 64);
 #if MEDIA_TM
-			mtm_drain(&st.tm.drains, delay, found);
+			mtm_drain(&st.tm.drains, found);
 #endif
 			prof_mark(pf);  // "ring": the AF_XDP ring's PDUs
 			crf_inline_step(c);

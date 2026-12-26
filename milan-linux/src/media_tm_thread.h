@@ -39,8 +39,8 @@
 // What a report holds of one stream's slack. All of it from the same PDUs, so min <= mean <= max
 struct mtm_sums {
 	int64_t sum;
+	uint64_t n;                     // as wide as the sum: the two are loaded, and stored, as a pair
 	int32_t min, max;
-	uint32_t n;
 };
 #define MTM_NO_SUMS ((struct mtm_sums){.min = INT32_MAX, .max = INT32_MIN})
 
@@ -48,9 +48,9 @@ struct mtm_sums {
 static inline void mtm_pdu(struct mtm_sums *s, int32_t slack)
 {
 	s->sum += slack;
+	s->n++;
 	s->min = slack < s->min ? slack : s->min;
 	s->max = slack > s->max ? slack : s->max;
-	s->n++;
 }
 
 // The listener's passes over its ring
@@ -60,10 +60,14 @@ struct mtm_drains {
 };
 #define MTM_NO_DRAINS ((struct mtm_drains){.delay_max = INT64_MIN, .least = UINT32_MAX})
 
-static inline void mtm_drain(struct mtm_drains *d, int64_t delay, uint32_t pdus)
+static inline void mtm_delay(struct mtm_drains *d, int64_t delay)
 {
 	d->delay_sum += delay;
 	d->delay_max = delay > d->delay_max ? delay : d->delay_max;
+}
+
+static inline void mtm_drain(struct mtm_drains *d, uint32_t pdus)
+{
 	d->passes++;
 	d->pdus += pdus;
 	d->least = pdus < d->least ? pdus : d->least;
@@ -72,19 +76,20 @@ static inline void mtm_drain(struct mtm_drains *d, int64_t delay, uint32_t pdus)
 
 // The talker's slots that sent a PDU
 struct mtm_slots {
-	int64_t late_sum, late_min, late_max;   // the hand-over after the slot's time: the slack's negative
+	int64_t late_sum;                       // the hand-over after the slot's time: the slack's negative
+	uint64_t n;                             // loaded and stored with it
+	int64_t late_min, late_max;
 	int64_t wake_max;
-	uint32_t n;
 };
 #define MTM_NO_SLOTS ((struct mtm_slots){.late_min = INT64_MAX, .late_max = INT64_MIN, .wake_max = INT64_MIN})
 
 static inline void mtm_slot(struct mtm_slots *s, int64_t late, int64_t woke)
 {
 	s->late_sum += late;
+	s->n++;
 	s->late_min = late < s->late_min ? late : s->late_min;
 	s->late_max = late > s->late_max ? late : s->late_max;
 	s->wake_max = woke > s->wake_max ? woke : s->wake_max;
-	s->n++;
 }
 
 // ---- the report ---------------------------------------------------------------------------------
