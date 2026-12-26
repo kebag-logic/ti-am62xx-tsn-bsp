@@ -169,9 +169,11 @@ So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-th
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
 3. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
 4. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
-5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
+5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, close and open eth0 once, then try another cable and partner.
 6. An MDIO soak under load, before the board is called supported.
 7. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
+
+If the errors go away after eth0 is opened again, a write to the chip may have been lost: note it for [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
@@ -198,7 +200,8 @@ ip link set eth0 down && ip link set eth0 up
 **What the read-back cannot see** lasts until eth0 is closed and opened, on a board with a reset line:
 
 - a read shifted by a bit, which left a wrong value in a bit nobody names;
-- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong.
+- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong;
+- a page select lost just before the RGMII delays are written: they stay unset, and the port has CRC errors.
 
 ## Impact of a change
 
