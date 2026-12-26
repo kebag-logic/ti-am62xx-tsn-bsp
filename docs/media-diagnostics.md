@@ -67,7 +67,7 @@ No audio sample, servo or reset decision depends on them.
 
 | Event | Unit and meaning |
 |---|---|
-| rx_ring_under | Frames absent when consuming a primed input path. Initial silence and stopped/unbound inputs excluded. |
+| rx_ring_under | Frames absent when consuming a primed input path. Initial silence and stopped/unbound inputs excluded. A frame played while its write still stores the diagnostics' tags, which come after the run's own, counts here too; that write counts it late. |
 | rx_ring_over | Frames rejected beyond the ring's far edge. |
 | rx_seq_gap | PDUs with a nonconsecutive sequence number, including duplicates/reordering; not inferred packet loss. |
 | rx_late_drop | Frames rejected behind the playout guard, actually discarded. |

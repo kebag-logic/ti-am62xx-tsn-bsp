@@ -27,7 +27,7 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-horizon check-playout-map check-listener-rx; do
+	check-playout-publish check-playout-horizon check-playout-map check-listener-rx check-playout-stretch; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -437,11 +437,13 @@ mutant 30 check-playout-retry 'line:^FAIL .* heard -?[0-9]+ us after its present
 M
 
 # --- the mutants (#151): a frame whole or silent ---
-# 31: the commit's tag stored relaxed
-mutant 31 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
-	atomic_store_explicit(&c->tag, g, memory_order_release);
+# 31: no release fence before a run's tags (#179's A'), so nothing orders
+# its cells before them
+mutant 31 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)' <<'M'
+	atomic_thread_fence(memory_order_release);
+#if defined(__SANITIZE_THREAD__)
 ----
-	atomic_store_explicit(&c->tag, g, memory_order_relaxed);
+#if 0
 M
 # 32: the take's load of a commit relaxed
 mutant 32 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
@@ -449,13 +451,27 @@ mutant 32 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
 ----
 		if (atomic_load_explicit(&c->tag, memory_order_relaxed) != frame) {
 M
-# 33: the outputs stored after the tag
-mutant 33 check-playout-publish 'race:(commit|routed),(take|take_frame)' <<'M'
-	c->mask = mask;
-	atomic_store_explicit(&c->tag, g, memory_order_release);
+# 33: the fence before the run's cells and outputs, not after them
+mutant 33 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)' <<'M'
+	int64_t g = e.lo;
+	while (g < e.hi) {
+		const int64_t ring_end = g + (int64_t)(p->ring_frames - slot(p, g));
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		int32_t *cell = &p->ring[slot(p, g) * ch + out];
 ----
-	atomic_store_explicit(&c->tag, g, memory_order_release);
-	c->mask = mask;
+	publish_fence(p, row, e);
+	int64_t g = e.lo;
+	while (g < e.hi) {
+		const int64_t ring_end = g + (int64_t)(p->ring_frames - slot(p, g));
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		int32_t *cell = &p->ring[slot(p, g) * ch + out];
+====
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+}
+----
+	store_tags(p, row, e);
+}
 M
 # 34: no row horizon: a repeat on other outputs of the row commits again
 mutant 34 check-playout-torn 'line:^\[FAIL\] B1b ' <<'M'
@@ -503,8 +519,8 @@ mutant 39 check-playout-publish 'race:routed,(take|take_frame)' <<'M'
 	late += (unsigned)(e.hi - e.lo - written);
 	for (int64_t g = e.lo; g < first && g < e.hi; ++g)
 		for (unsigned r = 0; r < n_routes; ++r)
-			if (routes[r].channel < n && routes[r].out < ch)
-				p->ring[slot(p, g) * ch + routes[r].out] = 0;
+			if (routes[r].channel < n && routes[r].out < p->cfg.channels)
+				p->ring[slot(p, g) * p->cfg.channels + routes[r].out] = 0;
 M
 # 40: the take still clears the cells it copied
 mutant 40 check-playout-torn 'line:^\[FAIL\] A2 ' <<'M'
@@ -708,6 +724,111 @@ mutant 62 check-listener-rx 'line:^\[FAIL\] the maps after a change' src/listene
 	unsigned sel[LOOPBACK_CLUSTERS]
 ----
 	unsigned sel[LOOPBACK_CLUSTERS]
+M
+
+# --- the mutants (#179): a write's stretches of slots ---
+# 63: a stretch goes on past the ring's end
+mutant 63 check-playout-stretch 'line:^\[FAIL\] S1 .*stored outside the ring' <<'M'
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		int32_t *cell = &p->ring[slot(p, g) * ch + out];
+----
+		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
+		int32_t *cell = &p->ring[slot(p, g) * ch + out];
+M
+# 73: the tags' stretch goes on past the ring's end, into the next row's records
+mutant 73 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+		const int64_t end = e.hi < ring_end ? e.hi : ring_end;
+		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
+----
+		const int64_t end = e.hi <= ring_end ? e.hi : ring_end + 1;
+		for (struct playout_commit *c = record_of(p, row, g); g < end; ++g, ++c) {
+M
+# 74: a write whose first frames are late takes its samples from its first frame
+mutant 74 check-playout-stretch 'line:^\[FAIL\] S4 ' <<'M'
+			store_adjacent(p, row, routes[0].out, mask, e, &samples[(size_t)(e.lo - f) * 8]);
+----
+			store_adjacent(p, row, routes[0].out, mask, e, samples);
+M
+# 64: the next stretch takes up the cells at the ring's start, not the records
+mutant 64 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+		struct playout_commit *c = record_of(p, row, g);
+		for (; g < end;
+----
+		struct playout_commit *c = record_of(p, row, e.lo);
+		for (; g < end;
+M
+# 65: each stretch from the write's first samples again
+mutant 65 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+		for (; g < end; ++g, ++c, cell += ch, in += 8) {
+			memcpy(cell, in, 8 * sizeof(*in));
+----
+		const int32_t *from = in;
+		for (; g < end; ++g, ++c, cell += ch, from += 8) {
+			memcpy(cell, from, 8 * sizeof(*in));
+M
+# 66: a frame's tag stored with its cells, before the fence
+mutant 66 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+			memcpy(cell, in, 8 * sizeof(*in));
+			c->mask = mask;
+----
+			memcpy(cell, in, 8 * sizeof(*in));
+			c->mask = mask;
+			atomic_store_explicit(&c->tag, g, memory_order_relaxed);
+M
+# 68: the tags before the fence
+mutant 68 check-playout-stretch 'line:^\[FAIL\] S1 ' <<'M'
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+}
+----
+	store_tags(p, row, e);
+	publish_fence(p, row, e);
+}
+M
+# 69: the routed write's fence after its tags (store_routed, the diagnostics' path)
+mutant 69 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
+----
+	store_tags(p, row, e);
+	publish_fence(p, row, e);
+	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
+M
+# 70: a span's fence after its tags (T9)
+mutant 70 check-playout-publish 'race:(span|playout_write_span),(take|take_frame)' <<'M'
+		publish_fence(p, PLAYOUT_ROW_UNTAGGED, e);
+		store_tags(p, PLAYOUT_ROW_UNTAGGED, e);
+----
+		store_tags(p, PLAYOUT_ROW_UNTAGGED, e);
+		publish_fence(p, PLAYOUT_ROW_UNTAGGED, e);
+M
+# 71: 68 seen by ThreadSanitizer: the take acquires a tag stored before the
+# fence, while the write is paused there (T8)
+mutant 71 check-playout-publish 'race:(routed|store_adjacent),(take|take_frame)' <<'M'
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+}
+----
+	store_tags(p, row, e);
+	publish_fence(p, row, e);
+}
+M
+# 72: 69 seen by ThreadSanitizer (T7)
+mutant 72 check-playout-publish 'race:(routed|store_routed),(take|take_frame)' <<'M'
+	publish_fence(p, row, e);
+	store_tags(p, row, e);
+	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
+----
+	store_tags(p, row, e);
+	publish_fence(p, row, e);
+	if (p->diag_tags == NULL || path >= MILAN_MEDIA_MAX_AAF || n_routes == 0) {
+M
+# 67: the stretches with diagnostics on too, which then lose their tags
+mutant 67 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
+	if (adjacent && p->diag_tags == NULL) {
+----
+	if (adjacent) {
 M
 
 if $self_test; then
