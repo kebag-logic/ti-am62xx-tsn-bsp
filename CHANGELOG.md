@@ -100,8 +100,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### Building and developing
 
 - `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
+- A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
+- `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
+- The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
 
 ### Known issues
 
