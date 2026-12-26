@@ -18,6 +18,26 @@
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
 //   media-old-version  the media block of the version before this one
 //   partial-valid      FRAMES_TX of talker 0 and FRAMES_RX of listener 1 not valid
+//   no-samples         a report interval without a sample: talker 0, listener 0, the
+//                      CRF input and the playout; listener 1 never had a stream;
+//                      talker 2's FIFO ran dry at the interval's end;
+//                      no media mode, as from an older milan-mediad
+//   idle               what a milan-mediad leaves that never had a stream: the talker's
+//                      slots never ran, the inputs receive nothing, no playout
+//   stopped            its streams have stopped: the last interval's values stay, the
+//                      talker's report 3 s old, the playout not active
+//   no-receive         no receive path opened, no CRF output: none of their counters valid
+//   fifo-drained       the host stopped: the interval's one level is 0, after a late wake;
+//                      outputs stream
+//   fifo-resumed       the host came back at the interval's last slot, a late one: one
+//                      level of 0; no output streams, the slots run on
+//   fifo-empty-aaf     levels of 0 and no slot late: only that output 1 streams tells a run
+//   fifo-empty-crf     the same with only the CRF output
+//   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
+//   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
+//                      steps exact, average errors and the gadget's queue of 0, a FIFO
+//                      that ran low
+//   loops              the streams run in the loops mode
 //   gptp-moved         flexptpd's update counter moved by one
 //   media-short        a media block that ends before its talkers
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
@@ -41,6 +61,7 @@
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
+#include "media_mode.h"
 #include "shmblk.h"
 
 enum fixture_mode {
@@ -56,6 +77,17 @@ enum fixture_mode {
 	MODE_DP_WRONG_WRITER,
 	MODE_MEDIA_OLD_VERSION,
 	MODE_PARTIAL_VALID,
+	MODE_NO_SAMPLES,
+	MODE_IDLE,
+	MODE_STOPPED,
+	MODE_NO_RECEIVE,
+	MODE_FIFO_DRAINED,
+	MODE_FIFO_RESUMED,
+	MODE_FIFO_EMPTY_AAF,
+	MODE_FIFO_EMPTY_CRF,
+	MODE_CRF_UNCERTAIN,
+	MODE_TRUE_ZEROS,
+	MODE_LOOPS,
 	MODE_GPTP_MOVED,
 	MODE_MEDIA_SHORT
 };
@@ -93,6 +125,147 @@ static int unlink_name(const char *name)
 		return -1;
 	}
 	return 0;
+}
+
+// What the media threads leave in the block when an interval had no sample.
+static void no_samples(struct milan_media *m)
+{
+	m->talker[0].level_min = INT32_MAX;
+	m->talker[0].level_max = INT32_MIN;
+	m->talker[2].level_avg_milli = 0;
+	m->listener[0].align_min_ns = INT32_MAX;
+	m->listener[0].align_max_ns = INT32_MIN;
+	m->listener[0].margin_min_ns = INT32_MAX;
+	memset(&m->listener[1], 0, sizeof m->listener[1]);
+	m->crf.margin_min_ns = INT32_MAX;
+	m->crf.step_err_max_ns = 0;
+	m->playout.err_min_ns = INT32_MAX;
+	m->playout.err_max_ns = INT32_MIN;
+	m->mode = MEDIA_MODE_UNSET;
+}
+
+// A milan-mediad that never had a stream: only its settings and what it can
+// count are set.
+static void idle(struct milan_media *m)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		*t = (struct milan_media_talker){
+			.pitch = 1000000, .level_target = 96, .pto_ns = 2000000,
+			.milan = {.valid = MILAN_SO_VALID, .sample_ns = t->milan.sample_ns},
+		};
+		m->listener[k] = (struct milan_media_listener){.milan = {.valid = MILAN_SI_VALID}};
+	}
+	m->crf = (struct milan_media_crf){.margin_min_ns = INT32_MAX, .milan = {.valid = MILAN_SI_VALID}};
+	m->crf_tx = (struct milan_media_crf_tx){.milan = {.valid = MILAN_SO_VALID}};
+	m->playout = (struct milan_media_playout){0};
+}
+
+static void stopped(struct milan_media *m, uint64_t now)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		m->talker[k].active = 0;
+		m->talker[k].milan.sample_ns = now - 3000000000ULL;
+		m->listener[k].active = 0;
+	}
+	m->crf.active = 0;
+	m->crf_tx.active = 0;
+	m->playout.active = 0;
+}
+
+static void no_receive(struct milan_media *m)
+{
+	memset(m->listener, 0, sizeof m->listener);
+	memset(&m->crf, 0, sizeof m->crf);
+	m->crf.margin_min_ns = INT32_MAX;
+	memset(&m->crf_tx, 0, sizeof m->crf_tx);
+}
+
+// The FIFO's levels all 0 in a talker that runs, its slots late by late_ns
+// at most after a wake late by wake_ns.
+static void fifo_at_zero(struct milan_media *m, int32_t late_ns, int32_t wake_ns)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		t->level_min = 0;
+		t->level_max = 0;
+		t->level_avg_milli = 0;
+		t->late_max_ns = late_ns;
+		t->late_worst_ns = late_ns;
+		t->late_worst_wake_ns = wake_ns;
+	}
+}
+
+// The outputs that stream: talker number only alone, or none past the last.
+static void one_output(struct milan_media *m, unsigned only, bool crf)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		m->talker[k].active = k == only;
+	}
+	m->crf_tx.active = crf;
+}
+
+static void true_zeros(struct milan_media *m)
+{
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		m->talker[k].level_min = 0;
+		m->talker[k].late_max_ns = 0;
+		m->talker[k].late_worst_ns = 0;
+		m->listener[k].align_avg_ns = 0;
+		m->listener[k].margin_min_ns = 0;
+	}
+	m->crf.step_err_max_ns = 0;
+	m->crf.margin_min_ns = 0;
+	m->crf.timestamp_uncertain = 0;
+	m->playout.err_avg_ns = 0;
+	m->playout.queue_frames = 0;
+}
+
+// What a mode changes in the figures of the fresh block.
+static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64_t now)
+{
+	switch (mode) {
+	case MODE_NO_SAMPLES:
+		no_samples(m);
+		break;
+	case MODE_IDLE:
+		idle(m);
+		break;
+	case MODE_STOPPED:
+		stopped(m, now);
+		break;
+	case MODE_NO_RECEIVE:
+		no_receive(m);
+		break;
+	case MODE_FIFO_DRAINED:
+		fifo_at_zero(m, 75000, 200000);
+		break;
+	case MODE_FIFO_RESUMED:
+		fifo_at_zero(m, 875000, 1000000);
+		one_output(m, MILAN_MEDIA_MAX_AAF, false);
+		break;
+	case MODE_FIFO_EMPTY_AAF:
+		fifo_at_zero(m, 0, 0);
+		one_output(m, 1, false);
+		break;
+	case MODE_FIFO_EMPTY_CRF:
+		fifo_at_zero(m, 0, 0);
+		one_output(m, MILAN_MEDIA_MAX_AAF, true);
+		break;
+	case MODE_CRF_UNCERTAIN:
+		m->crf.step_err_max_ns = 0;
+		break;
+	case MODE_TRUE_ZEROS:
+		true_zeros(m);
+		break;
+	case MODE_LOOPS:
+		m->mode = MEDIA_MODE_LOOPS;
+		m->mode_why = MEDIA_WHY_NONE;
+		m->pto_short = 0;
+		break;
+	default:
+		break;
+	}
 }
 
 static int write_media(const char *name, enum fixture_mode mode)
@@ -182,8 +355,10 @@ static int write_media(const char *name, enum fixture_mode mode)
 		t->level_avg_milli = 100500 + k;
 		t->late_max_ns = 20000 + k;
 		t->late_worst_ns = 40000 + k;
+		t->late_worst_wake_ns = 30000 + k;
 		t->pto_ns = 2000000;
 		t->milan.valid = MILAN_SO_VALID;
+		t->milan.sample_ns = now;
 		t->milan.binds = 0;
 		for (unsigned q = 0; q < 5; ++q) {
 			t->milan.value[q] = 10 * k + q;
@@ -202,6 +377,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 		l->jumps = 600 + k;
 		l->underruns = 700 + k;
 		l->xsk_drops = 800 + k;
+		l->late_timestamp = 900 + k;
 		l->align_min_ns = -1000 - (int32_t)k;
 		l->align_max_ns = 1000 + (int32_t)k;
 		l->align_avg_ns = (int32_t)k;
@@ -220,13 +396,19 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->crf.stream_id = 0x0200000000000200ULL;
 	m->crf.grid_breaks = 7;
 	m->crf.rate_ppb = 33;
+	m->crf.late_timestamp = 904;
+	m->crf.timestamp_uncertain = 45;
+	m->crf.step_err_max_ns = 120;
+	m->crf.margin_min_ns = 1500000;
 	m->crf.milan.valid = MILAN_SI_VALID;
+	m->crf.milan.sample_ns = now;
 	m->crf.milan.binds = 9;
 	for (unsigned q = 0; q < MILAN_COUNTERS; ++q) {
 		m->crf.milan.value[q] = 1000 + q;
 	}
 	m->crf_tx.active = 1;
 	m->crf_tx.stream_id = 0x0200000000000300ULL;
+	m->crf_tx.send_errors = 13;
 	m->crf_tx.milan.valid = MILAN_SO_VALID;
 	for (unsigned q = 0; q < 5; ++q) {
 		m->crf_tx.milan.value[q] = 2000 + q;
@@ -246,6 +428,11 @@ static int write_media(const char *name, enum fixture_mode mode)
 	m->playout.err_max_ns = 250;
 	m->playout.err_avg_ns = 5;
 	m->playout.queue_frames = 192;
+	m->playout.post_ns = 1000000;
+	m->mode = MEDIA_MODE_THREADS;
+	m->mode_why = MEDIA_WHY_BIND;
+	m->pto_short = 1;
+	change_figures(m, mode, now);
 	m->crf_tx_pto_ns = 2500000;
 	// busy-media deliberately remains inside the update and leaves seq odd.
 	if (mode != MODE_BUSY_MEDIA) {
@@ -428,6 +615,28 @@ int main(int argc, char **argv)
 		mode = MODE_MEDIA_OLD_VERSION;
 	} else if (strcmp(argv[2], "partial-valid") == 0) {
 		mode = MODE_PARTIAL_VALID;
+	} else if (strcmp(argv[2], "no-samples") == 0) {
+		mode = MODE_NO_SAMPLES;
+	} else if (strcmp(argv[2], "idle") == 0) {
+		mode = MODE_IDLE;
+	} else if (strcmp(argv[2], "stopped") == 0) {
+		mode = MODE_STOPPED;
+	} else if (strcmp(argv[2], "no-receive") == 0) {
+		mode = MODE_NO_RECEIVE;
+	} else if (strcmp(argv[2], "fifo-drained") == 0) {
+		mode = MODE_FIFO_DRAINED;
+	} else if (strcmp(argv[2], "fifo-resumed") == 0) {
+		mode = MODE_FIFO_RESUMED;
+	} else if (strcmp(argv[2], "fifo-empty-aaf") == 0) {
+		mode = MODE_FIFO_EMPTY_AAF;
+	} else if (strcmp(argv[2], "fifo-empty-crf") == 0) {
+		mode = MODE_FIFO_EMPTY_CRF;
+	} else if (strcmp(argv[2], "crf-uncertain") == 0) {
+		mode = MODE_CRF_UNCERTAIN;
+	} else if (strcmp(argv[2], "true-zeros") == 0) {
+		mode = MODE_TRUE_ZEROS;
+	} else if (strcmp(argv[2], "loops") == 0) {
+		mode = MODE_LOOPS;
 	} else if (strcmp(argv[2], "gptp-moved") == 0) {
 		mode = MODE_GPTP_MOVED;
 	} else if (strcmp(argv[2], "media-short") == 0) {

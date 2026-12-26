@@ -9,8 +9,22 @@
 //
 // Index is the stream: talker k is STREAM_OUTPUT k, listener k STREAM_INPUT k,
 // and the CRF input the STREAM_INPUT after the AAF inputs.
+//
+// A figure is shown only with evidence that something was measured, else it
+// is left out: a gap in the graph, never a 0. A media thread starts each
+// report interval's minimum at INT32_MAX: one still there had no sample, and
+// neither did the maximum and average beside it. A thread that never ran
+// leaves zeros, and one that stopped leaves its last interval: each figure
+// below names what tells them from a reading.
 
 #include "tm_collect.h"
+
+#include "media_mode.h"
+
+static bool sampled(int32_t interval_min)
+{
+	return interval_min != INT32_MAX;
+}
 
 static unsigned n_talkers(const struct milan_media *m)
 {
@@ -39,33 +53,88 @@ static uint64_t t_late(const struct milan_media_talker *t) { return t->late; }
 static uint64_t t_skipped(const struct milan_media_talker *t) { return t->skipped; }
 static uint64_t t_send_errors(const struct milan_media_talker *t) { return t->send_errors; }
 
-// The talker's FIFO of host frames (talker_fifo.h) and how late its slots go
-// out: the last report interval, and the worst since the talker started.
-static void talker_levels(struct tm_body *b, const struct milan_media *m)
+// The sends the kernel refused, each output's own: the CRF output's too, once
+// a talker with one counts it.
+static void send_errors(struct tm_body *b, const struct milan_media *m)
 {
-	tm_family(b, "milan_talker_fifo_frames", "gauge");
-	for (unsigned k = 0; k < n_talkers(m); ++k) {
-		const struct milan_media_talker *t = &m->talker[k];
-		tm_i64(b, t->level_target, "index=\"%u\",stat=\"target\"", k);
-		tm_i64(b, t->level_min, "index=\"%u\",stat=\"min\"", k);
-		tm_i64(b, t->level_max, "index=\"%u\",stat=\"max\"", k);
-		tm_fixed(b, t->level_avg_milli, 3, "index=\"%u\",stat=\"avg\"", k);
-	}
-	tm_family(b, "milan_talker_late_seconds", "gauge");
-	for (unsigned k = 0; k < n_talkers(m); ++k) {
-		tm_fixed(b, m->talker[k].late_max_ns, 9, "index=\"%u\",stat=\"interval_max\"", k);
-		tm_fixed(b, m->talker[k].late_worst_ns, 9, "index=\"%u\",stat=\"worst\"", k);
+	talker_counter(b, m, "milan_talker_send_errors_total", t_send_errors);
+	if (m->crf_tx.milan.valid != 0u) {
+		tm_u64(b, m->crf_tx.send_errors, "index=\"%u\"", m->n_talkers);
 	}
 }
 
-static void talkers(struct tm_body *b, const struct milan_media *m)
+// Whether the talker's slots ever ran. One thread sends for every output, so
+// one that streams, or one slot sent late, shows it. So do extrema that are
+// not 0: a run starts its first interval with them at the sentinels, and the
+// slots can run without a stream (talker.h run_always).
+static bool slots_ran(const struct milan_media *m)
 {
+	bool ran = m->crf_tx.active;
+	for (unsigned k = 0; k < n_talkers(m); ++k) {
+		const struct milan_media_talker *t = &m->talker[k];
+		ran |= t->active || t->late_worst_ns > 0 || t->level_min != 0 || t->level_max != 0;
+	}
+	return ran;
+}
+
+// Whether t's last interval is one of now: the talker reports every 50 ms
+// while its slots run, and not after, though the block lives on.
+static bool slots_run(const struct tm_snap *s, const struct milan_media_talker *t)
+{
+	return slots_ran(&s->media) && s->now_ns - (int64_t)t->milan.sample_ns <= TM_MEDIA_STALE_NS;
+}
+
+// The talker's FIFO of host frames (talker_fifo.h), one for all outputs: its
+// target, a setting, and the last report interval's levels. A FIFO that ran
+// dry reads 0 there. An average of 0 below a maximum is no average: the
+// talker writes it when the interval ends dry.
+static void talker_fifo(struct tm_body *b, const struct tm_snap *s)
+{
+	tm_family(b, "milan_talker_fifo_frames", "gauge");
+	for (unsigned k = 0; k < n_talkers(&s->media); ++k) {
+		const struct milan_media_talker *t = &s->media.talker[k];
+		tm_i64(b, t->level_target, "index=\"%u\",stat=\"target\"", k);
+		if (!slots_run(s, t) || !sampled(t->level_min)) {
+			continue;
+		}
+		tm_i64(b, t->level_min, "index=\"%u\",stat=\"min\"", k);
+		tm_i64(b, t->level_max, "index=\"%u\",stat=\"max\"", k);
+		if (t->level_avg_milli > 0 || t->level_max == 0) {
+			tm_fixed(b, t->level_avg_milli, 3, "index=\"%u\",stat=\"avg\"", k);
+		}
+	}
+}
+
+// How late the slots go out: the last report interval, and the worst since
+// the talker started, with how late the thread woke for that slot: a late
+// wake or slow work. With no slot late yet there is no such wake.
+static void talker_lateness(struct tm_body *b, const struct tm_snap *s)
+{
+	tm_family(b, "milan_talker_late_seconds", "gauge");
+	for (unsigned k = 0; k < n_talkers(&s->media); ++k) {
+		const struct milan_media_talker *t = &s->media.talker[k];
+		if (slots_run(s, t)) {
+			tm_fixed(b, t->late_max_ns, 9, "index=\"%u\",stat=\"interval_max\"", k);
+		}
+		if (slots_ran(&s->media)) {
+			tm_fixed(b, t->late_worst_ns, 9, "index=\"%u\",stat=\"worst\"", k);
+		}
+		if (t->late_worst_ns > 0) {
+			tm_fixed(b, t->late_worst_wake_ns, 9, "index=\"%u\",stat=\"worst_wake\"", k);
+		}
+	}
+}
+
+static void talkers(struct tm_body *b, const struct tm_snap *s)
+{
+	const struct milan_media *m = &s->media;
 	talker_counter(b, m, "milan_talker_underruns_total", t_underruns);
 	talker_counter(b, m, "milan_talker_overruns_total", t_overruns);
 	talker_counter(b, m, "milan_talker_late_total", t_late);
 	talker_counter(b, m, "milan_talker_skipped_total", t_skipped);
-	talker_counter(b, m, "milan_talker_send_errors_total", t_send_errors);
-	talker_levels(b, m);
+	send_errors(b, m);
+	talker_fifo(b, s);
+	talker_lateness(b, s);
 }
 
 // ---- listeners ---------------------------------------------------------------------------
@@ -83,6 +152,27 @@ static uint64_t l_underruns(const struct milan_media_listener *l) { return l->un
 static uint64_t l_jumps(const struct milan_media_listener *l) { return l->jumps; }
 static uint64_t l_xsk_drops(const struct milan_media_listener *l) { return l->xsk_drops; }
 
+static bool counts_late(const struct milan_counters *c)
+{
+	return (c->valid & 1u << MILAN_SI_LATE_TIMESTAMP) != 0u;
+}
+
+// Every PDU the listener judged late, the CRF input's too. The Milan
+// LATE_TIMESTAMP counts intervals that had one (media.h), not PDUs. An input
+// with no receive path counts neither: its 0 would read as a healthy one.
+static void late_pdus(struct tm_body *b, const struct milan_media *m)
+{
+	tm_family(b, "milan_listener_late_pdus_total", "counter");
+	for (unsigned k = 0; k < n_listeners(m); ++k) {
+		if (counts_late(&m->listener[k].milan)) {
+			tm_u64(b, m->listener[k].late_timestamp, "index=\"%u\"", k);
+		}
+	}
+	if (counts_late(&m->crf.milan)) {
+		tm_u64(b, m->crf.late_timestamp, "index=\"%u\"", m->n_listeners);
+	}
+}
+
 // Presentation error of the last report interval (when a frame reaches USB
 // minus its presentation time) and the least margin of arrival.
 static void listener_alignment(struct tm_body *b, const struct milan_media *m)
@@ -90,13 +180,18 @@ static void listener_alignment(struct tm_body *b, const struct milan_media *m)
 	tm_family(b, "milan_listener_align_seconds", "gauge");
 	for (unsigned k = 0; k < n_listeners(m); ++k) {
 		const struct milan_media_listener *l = &m->listener[k];
+		if (!l->active || !sampled(l->align_min_ns)) {
+			continue;
+		}
 		tm_fixed(b, l->align_min_ns, 9, "index=\"%u\",stat=\"min\"", k);
 		tm_fixed(b, l->align_max_ns, 9, "index=\"%u\",stat=\"max\"", k);
 		tm_fixed(b, l->align_avg_ns, 9, "index=\"%u\",stat=\"avg\"", k);
 	}
 	tm_family(b, "milan_listener_margin_min_seconds", "gauge");
 	for (unsigned k = 0; k < n_listeners(m); ++k) {
-		tm_fixed(b, m->listener[k].margin_min_ns, 9, "index=\"%u\"", k);
+		if (m->listener[k].active && sampled(m->listener[k].margin_min_ns)) {
+			tm_fixed(b, m->listener[k].margin_min_ns, 9, "index=\"%u\"", k);
+		}
 	}
 }
 
@@ -105,6 +200,7 @@ static void listeners(struct tm_body *b, const struct milan_media *m)
 	listener_counter(b, m, "milan_listener_underruns_total", l_underruns);
 	listener_counter(b, m, "milan_listener_jumps_total", l_jumps);
 	listener_counter(b, m, "milan_listener_xsk_drops_total", l_xsk_drops);
+	late_pdus(b, m);
 	listener_alignment(b, m);
 }
 
@@ -123,17 +219,27 @@ static void rate_ratios(struct tm_body *b, const struct milan_media *m)
 	tm_fixed(b, m->playout.pitch, 6, "path=\"playout\",index=\"0\"");
 }
 
+// A playout that stopped keeps its last figures in the block, and one that
+// never ran has a post of 0.
 static void playout(struct tm_body *b, const struct milan_media_playout *p)
 {
 	tm_scalar_u64(b, "milan_playout_underruns_total", "counter", p->underruns);
 	tm_scalar_u64(b, "milan_playout_frames_total", "counter", p->frames);
 	tm_scalar_u64(b, "milan_playout_placements_total", "counter", p->placements);
 	tm_scalar_u64(b, "milan_playout_jumps_total", "counter", p->jumps);
-	tm_family(b, "milan_playout_error_seconds", "gauge");
-	tm_fixed(b, p->err_min_ns, 9, "stat=\"min\"");
-	tm_fixed(b, p->err_max_ns, 9, "stat=\"max\"");
-	tm_fixed(b, p->err_avg_ns, 9, "stat=\"avg\"");
-	tm_scalar_i64(b, "milan_playout_queue_frames", p->queue_frames);
+	if (p->active && sampled(p->err_min_ns)) {
+		tm_family(b, "milan_playout_error_seconds", "gauge");
+		tm_fixed(b, p->err_min_ns, 9, "stat=\"min\"");
+		tm_fixed(b, p->err_max_ns, 9, "stat=\"max\"");
+		tm_fixed(b, p->err_avg_ns, 9, "stat=\"avg\"");
+	}
+	// from a frame's presentation time to the USB host, held constant
+	if (p->post_ns > 0) {
+		tm_scalar_seconds(b, "milan_playout_post_seconds", p->post_ns);
+	}
+	if (p->active) {
+		tm_scalar_i64(b, "milan_playout_queue_frames", p->queue_frames);
+	}
 }
 
 // ---- events, lock, clocks ----------------------------------------------------------------
@@ -167,6 +273,41 @@ static void locks(struct tm_body *b, const struct milan_media *m)
 	tm_u64(b, m->crf.locked, "descriptor=\"STREAM_INPUT\",index=\"%u\"", m->n_listeners);
 }
 
+// The CRF input's last report interval. Each PDU gives it a margin, and a
+// step error too, unless its timestamp is marked uncertain: an interval of
+// those alone reads as a step error of 0. So a 0 is left out when the count
+// of uncertain PDUs rose since the report judged before.
+//
+// Judged once for each report, by its stamp: a page built again from the same
+// report says the same. A count that went back is a new milan-mediad's, or a
+// new receive path's: it rose from 0.
+static bool step_measured(const struct milan_media_crf *crf)
+{
+	static struct {
+		uint64_t sample_ns, uncertain;
+		bool rose;
+	} judged;
+	if (crf->milan.sample_ns != judged.sample_ns) {
+		uint64_t before = crf->timestamp_uncertain < judged.uncertain ? 0u : judged.uncertain;
+		judged.rose = crf->timestamp_uncertain != before;
+		judged.uncertain = crf->timestamp_uncertain;
+		judged.sample_ns = crf->milan.sample_ns;
+	}
+	return crf->step_err_max_ns != 0 || !judged.rose;
+}
+
+static void crf_timing(struct tm_body *b, const struct milan_media_crf *crf)
+{
+	bool measured = step_measured(crf);     // for each report, one that shows no figure too
+	if (!crf->active || !sampled(crf->margin_min_ns)) {
+		return;
+	}
+	if (measured) {
+		tm_scalar_seconds(b, "milan_crf_step_error_max_seconds", crf->step_err_max_ns);
+	}
+	tm_scalar_seconds(b, "milan_crf_margin_min_seconds", crf->margin_min_ns);
+}
+
 static void clocks(struct tm_body *b, const struct milan_media *m)
 {
 	tm_scalar_u64(b, "milan_media_clock_locked", "gauge", m->clock.locked);
@@ -174,6 +315,20 @@ static void clocks(struct tm_body *b, const struct milan_media *m)
 	tm_scalar_u64(b, "milan_media_clock_restarts_total", "counter", m->clock.restarts);
 	tm_scalar_i64(b, "milan_crf_rate_ppb", m->crf.rate_ppb);
 	tm_scalar_u64(b, "milan_crf_grid_breaks_total", "counter", m->crf.grid_breaks);
+	crf_timing(b, &m->crf);
+}
+
+// How the streams run, and why (media_mode.h): a fallback to the threads must
+// not pass unseen. A daemon that predates the field says nothing.
+static void media_mode(struct tm_body *b, const struct milan_media *m)
+{
+	if (m->mode == MEDIA_MODE_UNSET) {
+		return;
+	}
+	tm_family(b, "milan_media_mode_info", "gauge");
+	tm_u64(b, 1, "mode=\"%s\",why=\"%s\"", media_mode_name((enum media_mode)m->mode),
+	       media_mode_why_name((enum media_mode_why)m->mode_why));
+	tm_scalar_u64(b, "milan_media_pto_short", "gauge", m->pto_short);
 }
 
 void tm_collect_media(struct tm_body *b, const struct tm_snap *s)
@@ -182,11 +337,12 @@ void tm_collect_media(struct tm_body *b, const struct tm_snap *s)
 		return;
 	}
 	const struct milan_media *m = &s->media;
-	talkers(b, m);
+	talkers(b, s);
 	listeners(b, m);
 	rate_ratios(b, m);
 	playout(b, &m->playout);
 	events(b, m);
 	locks(b, m);
 	clocks(b, m);
+	media_mode(b, m);
 }

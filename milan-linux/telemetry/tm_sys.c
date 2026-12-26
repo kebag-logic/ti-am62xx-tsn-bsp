@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #include "tm_collect.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,15 +96,33 @@ static const struct meminfo_row meminfo_rows[] = {
 	{"Slab", "slab"},      {"Shmem", "shmem"},
 };
 
-static bool meminfo_value(const char *text, const char *field, uint64_t *out)
+// The whole number after a field's name: digits and then the end of the field.
+// A text cut in or before it has none.
+static bool whole_number(const char *text, uint64_t *out)
+{
+	char *end;
+	text += strspn(text, " ");
+	if (*text < '0' || *text > '9') {
+		return false;
+	}
+	errno = 0;
+	unsigned long long v = strtoull(text, &end, 10);
+	if (errno != 0 || (*end != ' ' && *end != '\n')) {
+		return false;
+	}
+	*out = v;
+	return true;
+}
+
+// A line "field<end> number" of a text of such lines.
+static bool keyed_value(const char *text, const char *field, char end, uint64_t *out)
 {
 	size_t n = strlen(field);
 	const char *line = text;
 	while (*line != '\0') {
 		// the name at the start of a line: "Cached" must not match "SwapCached"
-		if (strncmp(line, field, n) == 0 && line[n] == ':') {
-			*out = strtoull(line + n + 1, NULL, 10);
-			return true;
+		if (strncmp(line, field, n) == 0 && line[n] == end) {
+			return whole_number(line + n + 1, out);
 		}
 		const char *eol = strchr(line, '\n');
 		if (eol == NULL) {
@@ -122,29 +141,53 @@ static void collect_memory(struct tm_body *b)
 	tm_family(b, "board_memory_bytes", "gauge");
 	uint64_t kb;
 	for (unsigned k = 0; k < sizeof meminfo_rows / sizeof meminfo_rows[0]; ++k) {
-		if (meminfo_value(big, meminfo_rows[k].field, &kb)) {
+		if (keyed_value(big, meminfo_rows[k].field, ':', &kb)) {
 			tm_u64(b, kb * 1024u, "kind=\"%s\"", meminfo_rows[k].kind);
 		}
 	}
 	// huge pages are counted in pages of Hugepagesize
 	uint64_t pages, page_kb;
-	if (meminfo_value(big, "HugePages_Free", &pages) && meminfo_value(big, "Hugepagesize", &page_kb)) {
+	if (keyed_value(big, "HugePages_Free", ':', &pages) && keyed_value(big, "Hugepagesize", ':', &page_kb)) {
 		tm_u64(b, pages * page_kb * 1024u, "kind=\"huge_free\"");
 	}
 }
 
 // The groups avb-cgroup.sh makes, and ours.
 static const char *const cgroups[] = {"sessions", "system", "bulk", "telemetry"};
+#define CGROUPS (sizeof cgroups / sizeof cgroups[0])
+
+// How often a group was slowed at its memory.high, and how many OOM victims it
+// had, whichever limit was met. A new group starts from 0: the telemetry group
+// is made again for each run of the exporter, so what ended the last run shows
+// in milan_exporter_restarts_total, not here.
+static void collect_cgroup_events(struct tm_body *b)
+{
+	static const char *const events[] = {"high", "oom_kill"};
+	tm_family(b, "board_cgroup_memory_events_total", "counter");
+	for (unsigned k = 0; k < CGROUPS; ++k) {
+		char text[256];
+		if (tm_readf(text, sizeof text, "/sys/fs/cgroup/%s/memory.events", cgroups[k]) < 0) {
+			continue;
+		}
+		for (unsigned e = 0; e < sizeof events / sizeof events[0]; ++e) {
+			uint64_t n;
+			if (keyed_value(text, events[e], ' ', &n)) {
+				tm_u64(b, n, "group=\"%s\",event=\"%s\"", cgroups[k], events[e]);
+			}
+		}
+	}
+}
 
 static void collect_cgroups(struct tm_body *b)
 {
 	tm_family(b, "board_cgroup_memory_bytes", "gauge");
-	for (unsigned k = 0; k < sizeof cgroups / sizeof cgroups[0]; ++k) {
+	for (unsigned k = 0; k < CGROUPS; ++k) {
 		uint64_t bytes;
 		if (tm_read_u64f(&bytes, "/sys/fs/cgroup/%s/memory.current", cgroups[k])) {
 			tm_u64(b, bytes, "group=\"%s\"", cgroups[k]);
 		}
 	}
+	collect_cgroup_events(b);
 }
 
 // ---- temperature, clock, throttle ------------------------------------------------

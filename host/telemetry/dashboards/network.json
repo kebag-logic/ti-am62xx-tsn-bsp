@@ -378,6 +378,181 @@
           "legendFormat": "{{board}} idle slope"
         }
       ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Class A reserved, share of the link",
+      "description": "The bandwidth SRP admitted for this board's streams, Ethernet overhead included, over eth0's speed. The line is 75 %, the most IEEE 802.1Q-2018 34.3.1 gives class A by default. No data while the link is down.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.75
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_class_a_idle_slope_bits_per_second{board=~\"$board\"}) / max by (board) (board_net_speed_bits_per_second{dev=\"eth0\", board=~\"$board\"})",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Frames sent on the wire, by priority",
+      "description": "The switch's own count for each transmit priority of eth0's port. The streams leave at the highest one. No limit: the streams' rate is what the outputs declare, the rest is the board's use.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_eth_port_priority_frames_total{port=\"wire\", board=~\"$board\"}[$__rate_interval]) and board_eth_port_priority_frames_total{port=\"wire\", board=~\"$board\"})",
+          "legendFormat": "{{board}} priority {{priority}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Frames lost in the switch, per second",
+      "description": "wire: the port on the network. host: the port to the CPU. The rx and ale reasons are frames coming into that port: at wire from the cable, at host from the CPU. The tx reasons and the priority drops are frames going out of it: at wire to the network, at host to the CPU. Any rate above 0 is orange.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_eth_port_losses_total{board=~\"$board\"}[$__rate_interval]) and board_eth_port_losses_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{port}} {{reason}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(board_eth_port_priority_drops_total{board=~\"$board\"}[$__rate_interval]) and board_eth_port_priority_drops_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} {{port}} priority {{priority}} dropped"
+        }
+      ]
     }
   ]
 }
