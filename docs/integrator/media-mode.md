@@ -83,25 +83,35 @@ It warns because a refusal could only stop the audio or change a latency the con
 
 ## Faults
 
-A fault is a state in which the streams cannot run as configured. Each one is a key in the media block and an ERROR line in `S95avb status`. The log names the cause in an error line when the check could read it.
+A fault is a state in which the streams cannot run as configured. Each one is a key in the media block and an ERROR line in `S95avb status`.
+
+The log names the cause in an error line when the check could read it.
 
 ### Class A's fallback NAPI thread not placed
 
-With the loops, the talker's loop polls class A's queue itself. When the loop is away for 2 ms, the queue's NAPI thread takes it: that thread is the fallback. `avb-irq.sh napi` places it on CPU 0 at class A's priority. `S95avb start` places it before `milan-mediad` starts: at the port's admission (`admit_port`), or checks it with `avb-irq.sh napi-verify` when the port is already admitted.
+With the loops, the talker's loop polls class A's queue itself. When the loop is away for 2 ms, the queue's NAPI thread takes it: that thread is the fallback.
 
-The driver makes a NAPI thread anew at SCHED_OTHER when it deletes and adds its NAPIs again, for example after `ethtool -L` or a change of threaded NAPI. On CPU 0 at SCHED_OTHER, any time-shared task holds class A's queue for one scheduler slice, 2.1 ms on the board.
+`avb-irq.sh napi` places it on CPU 0 at class A's priority. `S95avb start` does so before `milan-mediad` starts: at the port's admission (`admit_port`), or with `avb-irq.sh napi-verify` when already admitted.
 
-`milan-mediad` checks the thread at the start and every second after. A check reads the NAPI that class A's queue has, that NAPI's thread, and the thread's policy and priority against the listener's. The talker's streams follow the last check:
+The driver makes a NAPI thread anew at SCHED_OTHER when it deletes and adds its NAPIs again, for example after `ethtool -L` or a change of threaded NAPI.
+
+On CPU 0 at SCHED_OTHER, any time-shared task holds class A's queue for one scheduler slice, 2.1 ms on the board.
+
+`milan-mediad` checks the thread at the start and every second after. A check reads the NAPI on class A's queue, its thread, and that thread's priority against the listener's.
+
+The talker's streams follow the last check:
 
 - The talker starts held. The first check that finds the thread placed releases it.
-- A check that finds it not placed holds the streams: each running output stops, as one a controller takes away does. When the checks can read the thread, a loss is found and the streams stopped within about 1 s. The talker is held before the line is logged. The log gets one error line, `media_fault_napi` is `1`, and `S95avb status` prints:
+- A check that finds it not placed holds the streams: each running output stops, as one a controller takes away does. The talker is held before the line is logged.
+- When the checks can read the thread, a loss is found and the streams stopped within about 1 s. The log gets one error line, `media_fault_napi` is `1`, and `S95avb status` prints:
 
   ```text
   milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement unconfirmed (/etc/init.d/S95avb restart places it)
   ```
 
 - A check that finds it placed again releases them. The log gets one notice line, `placed again, the talker's streams run`.
-- A check that cannot read the thread, or finds no NAPI on the queue because the port is closed, changes nothing. When no check has read the thread 5 s after the start, the log gets one error line that names the read that failed; the streams stay held.
+- A check that cannot read the thread, or finds no NAPI on the queue because the port is closed, changes nothing.
+- When no check has read the thread 5 s after the start, the log gets one error line that names the read that failed. The streams stay held.
 - A placement needs both NAPIs threaded. When the listener's NAPI has no thread, the talker's thread is not placed.
 - A port closed at the start: the start finds no NAPI on class A's queue and refuses the loops. `S95avb status` prints the FALLBACK mode line, not this fault.
 
@@ -115,7 +125,9 @@ grep "talker NAPI thread" /var/log/messages | tail -n 1
 
 ### AF_XDP asked for and not opened
 
-With `-x` (`AVB_XSK`), the talker and the listener open AF_XDP sockets on class A's queues. When one does not open, that side runs on its packet socket. A talker's frames then pass the qdisc, the shaper and the driver's queue limits, and wait behind whatever holds them.
+With `-x` (`AVB_XSK`), the talker and the listener open AF_XDP sockets on class A's queues. When one does not open, that side runs on its packet socket.
+
+A talker's frames then pass the qdisc, the shaper and the driver's queue limits, and wait behind whatever holds them.
 
 Each side logs one error line that names the queue, the step that failed and the key. For example:
 
@@ -144,7 +156,11 @@ The PTO: set `AVB_PTO_NS` in `/data/etc/avb/local.env`, or have the controller s
 
 ## Other software on the board
 
-Class A's queue is the talker's alone. A program on the board that sends a frame with socket priority 3 (`SO_PRIORITY`, no privilege needed) that leaves tagged with PCP 3, for example on the stream VLAN's interface, goes to class A's queue: it shares the shaper's credit and the driver's queue with the talker's PDUs. Run no such sender on the board.
+Class A's queue is the talker's alone. Run no other sender of class A's frames on the board.
+
+A program that sends with socket priority 3 (`SO_PRIORITY`, no privilege needed), tagged with PCP 3, for example on the stream VLAN's interface, goes to class A's queue.
+
+It then shares the shaper's credit and the driver's queue with the talker's PDUs.
 
 NTP leaves the streams alone:
 
@@ -159,7 +175,8 @@ NTP leaves the streams alone:
 - The mode, the reason and the PTO check run on `milan-mediad`'s main thread, at its existing report. No media thread does any of it.
 - The loops' threads, their CPUs and their priorities are unchanged.
 - The media block keeps its size and version: the mode keys and the faults use bytes that were padding.
-- The fallback's check runs on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
+- The fallback's check runs on `milan-mediad`'s main thread, once a second.
+- The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
 
 ## References
 
