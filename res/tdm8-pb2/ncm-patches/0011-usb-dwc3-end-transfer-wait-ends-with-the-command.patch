@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Sat, 26 Dec 2026 18:20:00 +0100
+Subject: [PATCH] usb: dwc3: gadget: End Transfer's wait ends with the command
+
+Disabling an endpoint sends End Transfer without CMDIOC, then waits 1ms
+under dwc->lock, whatever the controller does. Bulk and interrupt
+endpoints have a transfer started from their enable on, so an idle one
+waits too. A gadget with isochronous endpoints beside them cannot refill
+those meanwhile: with four requests at one per microframe, they run dry.
+
+The driver stopped reading CmdAct here with commit b353eb6dc285 ("usb:
+dwc3: gadget: Skip waiting for CMDACT cleared during endxfer"), and
+commit 1d26ba0944d3 ("usb: dwc3: Wait unconditionally after issuing
+EndXfer command") made the 1ms hold for every core. But from DWC_usb3
+3.10a on, dwc3 sets GUCTL2.Rst_actbitlater, with which CmdAct clears when
+the command has completed. Read it there, and wait until it clears, for
+1ms at most: a Setup packet not taken yet still holds the command back.
+Older cores and DWC_usb31 wait the full 1ms as before.
+---
+ drivers/usb/dwc3/gadget.c | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index ee83723..51e633e 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -283,6 +283,29 @@ int dwc3_send_gadget_generic_command(struct dwc3 *dwc, unsigned int cmd,
+ 	return ret;
+ }
+ 
++/*
++ * Under dwc->lock: wait until the controller is done with an End Transfer sent
++ * without CMDIOC, before its requests are unmapped. With
++ * GUCTL2.Rst_actbitlater, set from DWC_usb3 3.10a on, CmdAct clears when the
++ * command has completed. Other cores give no sign of it, and a Setup packet
++ * not taken yet holds the command back: 1ms, as before.
++ */
++static void dwc3_wait_end_transfer(struct dwc3 *dwc, u8 epnum)
++{
++	ktime_t end = ktime_add_ms(ktime_get(), 1);
++
++	if (!DWC3_VER_IS_WITHIN(DWC3, 310A, ANY)) {
++		mdelay(1);
++		return;
++	}
++
++	while (dwc3_readl(dwc, DWC3_DEPCMD(epnum)) & DWC3_DEPCMD_CMDACT) {
++		if (!ktime_before(ktime_get(), end))
++			break;
++		udelay(1);
++	}
++}
++
+ /**
+  * dwc3_send_gadget_ep_cmd - issue an endpoint command
+  * @dep: the endpoint to which the command is going to be issued
+@@ -445,7 +468,7 @@ skip_status:
+ 
+ 	if (DWC3_DEPCMD_CMD(cmd) == DWC3_DEPCMD_ENDTRANSFER &&
+ 	    !(cmd & DWC3_DEPCMD_CMDIOC))
+-		mdelay(1);
++		dwc3_wait_end_transfer(dwc, epnum);
+ 
+ 	if (saved_config) {
+ 		reg = dwc3_readl(dwc, DWC3_GUSB2PHYCFG(0));
+@@ -4112,6 +4135,7 @@ void dwc3_stop_active_transfer(struct dwc3_ep *dep, bool force,
+ 	 * after issuing the EndTransfer command.  This allows for the
+ 	 * controller to handle the command completely before DWC3
+ 	 * remove requests attempts to unmap USB request buffers.
++	 * dwc3_wait_end_transfer() does both.
+ 	 */
+ 
+ 	__dwc3_stop_active_transfer(dep, force, interrupt);
+-- 
+2.56.1
+

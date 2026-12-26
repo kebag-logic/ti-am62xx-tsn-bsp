@@ -41,6 +41,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
 - The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
 - usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
+- Switching a USB network endpoint off no longer holds the USB controller's lock for a fixed 1 ms on a controller of revision 3.10a or later ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+- The host does this when it leaves the network interface. The audio's refill waited for it. Not measured on a board yet.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).

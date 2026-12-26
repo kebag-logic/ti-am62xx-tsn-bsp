@@ -54,6 +54,12 @@ Each request then costs CPU 1 one wakeup of that thread: up to about 12 k a seco
 
 The thread stops with the net device. Removing the function frees both.
 
+Patch 0011 changes the USB controller's driver. Switching an endpoint off ends its transfer, and the driver then waited 1 ms with the controller's lock held. The audio's refill, which has about 375 us, waited too.
+
+The host sets this off when it leaves the network interface, and so does `ip link set usb0 down` on the board. An endpoint without traffic waits as well: its transfer is started when it is enabled.
+
+On a controller of revision 3.10a or later, the wait now ends when the command has completed, and after 1 ms at the latest. Others wait the full 1 ms. The board's revision and the time that is left are not measured yet ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
 The PocketBeagle build's `shim` step applies both.
@@ -103,6 +109,8 @@ The C test compiles the actual kernel descriptor serializer with ASan/UBSan and 
 It checks short and oversized reads, wrong recipient/direction/index/value, function scope, invalid configuration and buffer limits.
 
 The Python parser checks the resulting bytes independently and rejects eight mutations.
+
+`test-end-transfer.py` compiles the driver's own command function against a model of the controller. It checks that the wait of patch 0011 is never too short, and no longer than it needs to be.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 
