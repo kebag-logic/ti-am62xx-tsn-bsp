@@ -20,6 +20,10 @@ void ptp_gptp_takeover_response_ingress(const TimestampI *t4) { (void)t4; }
 void ptp_gptp_takeover_rate_point(const TimestampI *t3, double cf3, const TimestampI *t4) { (void)t3; (void)cf3; (void)t4; }
 void ptp_invoke_user_event_cb(PtpUserEventCode event) { (void)event; }
 uint32_t ptp_gptp_log_to_ticks(int8_t interval) { (void)interval; return 32; }
+int64_t ptp_gptp_log_to_ns(int8_t interval) { (void)interval; return 1000000000; }
+/* every reading is two intervals after the one before: no request is held */
+int64_t ptp_monotonic_ns(void) { static int64_t t; return t += 2000000000; }
+bool ptp_pdelay_timer_set(int64_t at) { (void)at; return true; }
 void ptp_gptp_fill_header(PtpHeader *h, PtpMessageType type, uint16_t length,
                           uint8_t domain, uint16_t seq, int8_t interval) {
     memset(h, 0, sizeof(*h));

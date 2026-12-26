@@ -62,6 +62,19 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`, and compare the cap with the setting.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
 - The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
+- gPTP sends a Pdelay_Req no sooner than one whole request interval after the last one left (IEEE 802.1AS-2020 11.2.19.2.1) ([#275](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/275)).
+- Before, about half of the 1 s intervals could be up to 3 ms short, in a model.
+- After a request that left 850 ms late, the next came after 150 ms.
+- A port reset, a link change and a change of the interval keep that spacing. Not yet measured on a board.
+- The limit: a request the network stack holds for more than 687.5 ms after its timestamp was reported lost is not seen, and the next can follow it early.
+- Nothing on the PocketBeagle 2 holds one that long: gPTP has [a transmit queue of its own](docs/traffic-priority.md#gptps-frames-must-leave-within-6875-ms), and PAUSE is off.
+- After a request whose timestamp is lost, the next now comes 0.7 s later than usual, and up to 1.4 s later if its message expired unreported.
+- So with every timestamp lost, a neighbour is given up after 8.5 s, not 5 s. With no answers it stays 5 s.
+- A Pdelay_Req the network stack does not send goes again with its sequenceId, not too early either. Each whole interval without one counts as one unanswered request.
+- flexptpd counts a message it could not send as a transmit drop, no longer as a lost timestamp. Only its log shows them yet ([#281](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/281)).
+- The exporter's `milan_gptp_tx_timestamps_lost_total` no longer rises for them.
+- flexptpd takes a waiting tick, link change or reset on every pass, so steady traffic no longer holds them up.
+- So they can come before a message that arrived at the same time.
 
 ### Media plane
 
