@@ -41,8 +41,8 @@ static bool request(int fd, const char *dev, void *data)
 	return ioctl(fd, SIOCETHTOOL, &ifr) == 0;
 }
 
-// How many counters the driver has: asked before each reading, since the
-// kernel writes them all, whatever room there is.
+// How many counters the driver has. Asked before each reading: the kernel
+// gives none to a request for another number of them.
 static uint32_t count(int fd, const char *dev)
 {
 	memset(&set_size, 0, sizeof set_size);

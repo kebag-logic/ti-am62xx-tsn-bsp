@@ -128,7 +128,7 @@ One kernel runs on the PocketBeagle 2 and the SK. `build-tdm8-uac2-pb2.sh config
 | File | What it holds |
 |---|---|
 | [`bosphorus_am62x_defconfig`](../../res/kernel/bosphorus_am62x_defconfig) | what every AM62x board needs, with the user of each group |
-| [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config) | what these two boards add: PHY, expander, codec, power button, USB-C controller |
+| [`board-pb2-sk.config`](../../res/kernel/board-pb2-sk.config) | what these two boards add: the two [Ethernet PHYs](../network/two-phys.md), expander, codec, power button, USB-C controller |
 | [`developer.config`](../../res/kernel/developer.config) | tracers, perf, debugfs and the panic log, only with `KL_DEVELOPER=1`; never in a release |
 
 A board's drivers are built in. Only the M4F's and the PRUs' drivers, the SK's USB-C controller and USB host network adapters are modules.

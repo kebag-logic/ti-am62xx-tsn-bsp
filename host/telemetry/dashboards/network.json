@@ -497,7 +497,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Frames lost in the switch, per second",
-      "description": "wire: the port on the network, whose receive errors come from the cable or the other end. host: the port to the CPU, whose drops are frames the board received and did not take. Any rate above 0 is orange.",
+      "description": "wire: the port on the network. host: the port to the CPU. The rx and ale reasons are frames coming into that port: at wire from the cable, at host from the CPU. The tx reasons and the priority drops are frames going out of it: at wire to the network, at host to the CPU. Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

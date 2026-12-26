@@ -9,9 +9,10 @@
 #                                     init script and its nft table (init/)
 #
 # It needs no milan-fpga tree: it is built from this directory, two readers of
-# ../src (shmblk.c, gptp_shm.c) and the media mode's names (media_mode.c). datapath.h sizes its maps by the board's
-# shape header; any board's will do, as only the part of the block before the
-# maps is read (tm_snap.c), so one binary serves both boards.
+# ../src (shmblk.c, gptp_shm.c) and the media mode's names (media_mode.c).
+# datapath.h sizes its maps by the board's shape header; any board's will do, as
+# only the part of the block before the maps is read (tm_snap.c), so one binary
+# serves both boards.
 
 O ?= build
 CC ?= cc

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""Write a page that the merged exporter serves, for check_dashboards.py --page: its families, not a copy of them.
+"""Write pages that the merged exporter serves, for check_dashboards.py --page: its families, not a copy of them.
 
 It builds the exporter's host-test daemon from milan-linux/telemetry, gives it the fixture tree and blocks of the
 exporter's own tests, and asks its /metrics on the loopback device, as Prometheus would. Every source is up on the
-fixtures, so the page holds every family the exporter can serve, its own server families included.
+fixtures, so a page holds every family the exporter can serve, its own server families included. There is a page for
+each state of MODES, one after the other in OUT, so that each label value a board can show is on one of them.
 
 usage: exporter_page.py OUT        (host/telemetry/check.sh runs it; it needs a C compiler, HOSTCC or cc)
 Exit 0 = OUT written, 1 = the build, the daemon or the page failed (the daemon's own errors follow), 2 = usage.
@@ -23,6 +24,7 @@ from pathlib import Path
 
 EXPORTER = Path(__file__).resolve().parents[3] / "milan-linux" / "telemetry"
 PREFIX = f"/tmdash{os.getpid()}-"           # the fixture blocks' names, this run's own
+MODES = ("fresh", "loops")                  # the streams run in the threads mode, then in the loops mode
 # The board's switch driver counters, which no build host has: the test daemon with a scripted kernel serves these
 # (milan-linux/telemetry/tests/short_send.c, TM_SHORT_ETHTOOL).
 SWITCH_COUNTERS = ",".join(f"{port}{name}=1" for port in ("", "p0_") for name in (
@@ -63,12 +65,10 @@ def fetch(port, seconds=10.0):
     return body.decode()
 
 
-def serve_page(work):
+def serve_page(work, root, mode):
     """The daemon on lo with the fixtures, one page, then SIGTERM; the fixture blocks are removed either way."""
-    root = work / "root"
-    subprocess.run(["sh", str(EXPORTER / "tests/make-fixture-root.sh"), str(root)], check=True)
     blocks = str(work / "fixture-blocks")
-    subprocess.run([blocks, PREFIX, "fresh"], check=True)
+    subprocess.run([blocks, PREFIX, mode], check=True)
     port = free_port()
     daemon = subprocess.Popen([str(work / "milan-telemetryd-short"), "-i", "lo", "-L", "-a", "127.0.0.1",
                                "-p", str(port), "-r", str(root), "-s", PREFIX], stderr=subprocess.PIPE,
@@ -94,14 +94,16 @@ def main(argv):
     work = Path(tempfile.mkdtemp(prefix="exporter-page-"))
     try:
         build(work)
-        page = serve_page(work)
+        root = work / "root"
+        subprocess.run(["sh", str(EXPORTER / "tests/make-fixture-root.sh"), str(root)], check=True)
+        pages = "".join(serve_page(work, root, mode) for mode in MODES)
     except (OSError, subprocess.SubprocessError, RuntimeError) as error:
         print(f"exporter_page: {error}", file=sys.stderr)
         return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    Path(argv[0]).write_text(page)
-    families = sum(line.startswith("# TYPE ") for line in page.splitlines())
+    Path(argv[0]).write_text(pages)
+    families = len({line for line in pages.splitlines() if line.startswith("# TYPE ")})
     print(f"exporter_page: {argv[0]}: {families} families from the merged exporter")
     return 0
 
