@@ -61,15 +61,16 @@ while kill -0 $! 2> /dev/null; do wait $!; done
 
 
 def pace(w, how, shift):
-    """The capture's events, SHIFT s later, each when it is due; for a dropout, 20 ms of silent IN frames."""
-    head, recs = fixture.records(w / "cap/usb.pcap")
-    sys.stdout.buffer.write(head)
-    for hdr, b in recs:
+    """The capture's events, SHIFT s later, each when it is due; for a dropout, 20 ms of silent IN frames. Read one by
+    one: the first must be there within the 4 s that CAPTURE gives the reader, also on a slow host."""
+    f = open(w / "cap/usb.pcap", "rb")
+    sys.stdout.buffer.write(f.read(24))
+    while hdr := f.read(16):
         sec, usec, *n = struct.unpack("<IIII", hdr)
+        b = bytearray(f.read(n[0]))
         if (left := sec + shift + usec / 1e6 - time.time()) > 0:
             sys.stdout.buffer.flush()
             time.sleep(left)
-        b = bytearray(b)
         struct.pack_into("<q", b, 16, sec + shift)
         if how == "dropout" and sec == desk.T0 + 5 and 500000 <= usec < 520000 and b[8] == ord("C") and b[10] == 0x82:
             b[192:] = bytes(len(b) - 192)

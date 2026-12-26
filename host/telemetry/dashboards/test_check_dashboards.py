@@ -162,6 +162,11 @@ class TemplateTest(unittest.TestCase):
     def test_the_template_passes(self):
         self.assertEqual(findings(TEMPLATE), "")
 
+    def test_a_dashboard_without_a_panel_fails(self):
+        bare = copy.deepcopy(TEMPLATE)
+        bare["panels"] = []
+        self.assertIn("no panel with a query", findings(bare))
+
     def test_an_empty_folder_fails(self):
         self.assertIn("no dashboard", findings())
 

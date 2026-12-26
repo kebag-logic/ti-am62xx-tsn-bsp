@@ -123,8 +123,8 @@ part_media() {
     make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
     # the PHC's measurement builds with Linux headers from before 6.12 too, and asks for the same clock
     make -C milan-linux O="$CI_OUTPUT_DIR/ptp" check-gptp-headers
-    # the received samples' decode: its values, its bounds, and vectorized on arm64. The CI image has no arm64
-    # emulator: where one is installed, AARCH64_RUN names it and REQUIRE_ARM64_RUN=1 makes the arm64 run a must
+    # the received samples' decode: its values, its bounds, and vectorized on arm64. GitHub's job installs
+    # an arm64 emulator and runs that object too; REQUIRE_ARM64_RUN=1 makes the run a must, AARCH64_RUN names another
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64
     # milan-linux's playout unit tests: a virtual clock, and ThreadSanitizer on real threads,
     # which must be present; no milan-fpga tree and no network namespace needed
@@ -133,10 +133,14 @@ part_media() {
         check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
         check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
         check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx \
-        check-playout-stretch
+        check-listener-lock check-listener-isolation check-receive-trace check-playout-stretch
     # socket mode's check of the talker's fallback NAPI thread on a fake netdev family, and the talker's hold; no
     # milan-fpga tree and no network namespace needed either
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-loops check-loops-fallback check-talker-hold
+    # the journals of other entity models and the Identify button: built with the firmware's own sources, the
+    # milan-fpga tree at its pin, which is fetched into milan-linux/.milan-fpga unless it is there already
+    sh milan-linux/tools/fetch-milan-fpga.sh
+    JOURNAL_TEST_DIR="$CI_OUTPUT_DIR" make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-journal check-identify
     python3 validation/pb2-tsn/test-eight-channel-routes.py
     python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
     python3 validation/host-linux/test_host_kit.py

@@ -15,7 +15,7 @@
 #
 # Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
 #
-# usage: run-netns-loop.sh <build dir> [seconds]
+# usage: run-netns-loop.sh <build dir> [seconds], 3 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -24,15 +24,23 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
+SPARE=170       # s a run may take besides the seconds it measures; a good one needs about 20
+
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 3 ] || { echo "run-netns-loop.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-loop.sh <build dir> [seconds]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" loop || exit $?
+	# a run that hangs is a FAIL too, and does not hold make check up
+	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" unshare -rn sh "$0" --inside "$B" "${2:-10}"
 fi
-B=$2; SECS=$3
+B=$2; SECS=$3; LIMIT=$((SECS + SPARE))
 TMP=$(mktemp -d)
 DPB=/milan-dp-loop-$$; MDB=/milan-media-loop-$$
 cleanup() {
 	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	report_early "$status"
@@ -40,7 +48,11 @@ cleanup() {
 	rm -rf "$TMP"
 }
 . "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+trap 'echo "[FAIL] not done after $LIMIT s, stopped"; report_watch loop; exit 1' TERM
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch loop
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -55,7 +67,9 @@ grep -q '^talker_stream_sources=0x5$' "$E" || { echo "loop: the config is not th
 "$B/milan-ctrld" -i veth0 -e "$E" -g none -n -d "$DPB" -N "$TMP/b.bin" > "$TMP/ctrld.log" 2>&1 &
 PIDS="$!"
 # -e 4 x PTO: the test's 50 ms PTO is far above Milan's 2 ms maximum, beyond the default window (2.126 ms)
-"$B/milan-mediad" -i veth0 -X -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 80 -W "$TMP/b.wav" -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -X -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 80 -W "$TMP/b.wav" -P 0 -M 2400 -B 1000 -o 50000000 \
 	-e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" > "$TMP/mediad.log" 2>&1 &
 MEDIAD_B=$!
 PIDS="$PIDS $MEDIAD_B"
@@ -121,7 +135,7 @@ python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" ||
 report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "loop: FAIL"
+	report_watch loop
 	exit 1
 fi
 echo "loop: PASS"

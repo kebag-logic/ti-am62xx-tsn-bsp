@@ -81,6 +81,8 @@ def limits() -> str:
 
 def watch(path: str) -> int:
     def stop(_sig, _frame):
+        # once: a script past its time limit has two of them sent here, its own stop_watch and the limit's
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise Stop
     signal.signal(signal.SIGTERM, stop)
     p99, worst, line = summary(wakeups(None, WATCH_PERIOD_NS), WATCH_PERIOD_NS)

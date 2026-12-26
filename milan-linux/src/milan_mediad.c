@@ -932,6 +932,9 @@ static bool loop_answered(struct loop *l)
 // (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
 static bool loops_refused(enum media_mode_why code, const char *why)
 {
+	if (stop_requested) {
+		return false; // a stop during the start: no check failed, and nothing starts again
+	}
 	media_mode_refused_set(code);
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
@@ -1225,6 +1228,11 @@ static int run(int argc, char **argv)
 	// -Z: the talker loop and the listener loop, or none (loop.h)
 	static struct loop lp[2] = {{.name = "talker"}, {.name = "listener"}};
 	bool loops = opt.loops;
+	if (loops && !rtc_poll_isolated(opt.cpu, opt.rx_cpu, say)) {
+		(void)loops_refused(MEDIA_WHY_ISOLATION, "their CPUs are not isolated (above)");
+		then = START_WITHOUT_LOOPS;
+		return 1;
+	}
 	if (loops) {
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);
@@ -1509,6 +1517,9 @@ static int run(int argc, char **argv)
 		rc = talker_start(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
+			if (opt.listener) {
+				listener_stop(&ls); // before the exit gives its interrupts back (rtc_poll_stop)
+			}
 			return 1;
 		}
 		say(LOG_INFO, "talker on %s: %u AAF outputs of %s channels%s, PTO %u ns, fixed delay %u ns, sent %lld ns ahead, "
@@ -1698,8 +1709,18 @@ static int run(int argc, char **argv)
 		}
 	}
 	loop_report();
-	if (opt.rtc_cpu >= 0 || loops) {
-		rtc_poll_stop();
+	if (loops) {
+		rtc_poll_stopping();
+	} else if (opt.rtc_cpu >= 0) {
+		rtc_poll_stop(); // -Y: it polls on a thread of its own, which this stops first
+	}
+	// both asked before either is joined: the close of the talker's AF_XDP socket waits for an RCU grace period, and no
+	// listener is to spin on through it
+	if (need_src) {
+		atomic_store(&tk.stop, true);
+	}
+	if (opt.listener) {
+		atomic_store(&ls.stop, true);
 	}
 	if (need_src && opt.pace_ns < 0 && !opt.link_mbps) {
 		atomic_store(&link_stop, true);
@@ -1711,6 +1732,11 @@ static int run(int argc, char **argv)
 	}
 	if (opt.listener) {
 		listener_stop(&ls);
+	}
+	if (loops) {
+		rtc_poll_stop(); // both loops have stopped, their sockets are closed
+	}
+	if (opt.listener) {
 		listener_report(&ls, m.listener);
 		playout_stop(&po);
 		playout_report(&po, &m.playout);

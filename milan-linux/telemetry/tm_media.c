@@ -318,6 +318,15 @@ static void clocks(struct tm_body *b, const struct milan_media *m)
 	crf_timing(b, &m->crf);
 }
 
+// What keeps the streams from running as configured (media.h MEDIA_FAULT_*), one series each: 0 is a reading.
+static void media_faults(struct tm_body *b, uint8_t faults)
+{
+	tm_family(b, "milan_media_fault", "gauge");
+	tm_u64(b, (faults & MEDIA_FAULT_NAPI) != 0u, "fault=\"napi\"");
+	tm_u64(b, (faults & MEDIA_FAULT_TALKER_XSK) != 0u, "fault=\"talker_xsk\"");
+	tm_u64(b, (faults & MEDIA_FAULT_LISTENER_XSK) != 0u, "fault=\"listener_xsk\"");
+}
+
 // How the streams run, and why (media_mode.h): a fallback to the threads must
 // not pass unseen. A daemon that predates the field says nothing.
 static void media_mode(struct tm_body *b, const struct milan_media *m)
@@ -329,6 +338,7 @@ static void media_mode(struct tm_body *b, const struct milan_media *m)
 	tm_u64(b, 1, "mode=\"%s\",why=\"%s\"", media_mode_name((enum media_mode)m->mode),
 	       media_mode_why_name((enum media_mode_why)m->mode_why));
 	tm_scalar_u64(b, "milan_media_pto_short", "gauge", m->pto_short);
+	media_faults(b, m->faults);
 }
 
 void tm_collect_media(struct tm_body *b, const struct tm_snap *s)

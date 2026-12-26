@@ -15,6 +15,10 @@ the Listener leaves and the probes' answers age out (15 s, acmp.c acmp_declaring
 and the published slope falls to 0. The qdisc's must fall about 1 s later, not at once: the withdrawn streams' last
 frames leave at the slope that carries them first (milan-ctrld SHAPER_DECREASE_HOLD_MS).
 
+milan-ctrld then runs once more without -L, so it reads the link rate itself, and the link goes down and up with all
+five declared. The line it logs for the return must name the slope the qdisc has then, which it still holds, and beside
+it the 0 b/s SRP admits.
+
 usage: shaper.py --dut IF --peer IF --ctrld PATH --dp PATH --entity PATH --tmp DIR [--no-shaper]
 --no-shaper runs milan-ctrld without -Q: the plant. The qdisc then keeps its marker rate, and every qdisc
 check must fail.
@@ -23,6 +27,7 @@ Prints "shaper: PASS" or "shaper: FAIL (n failed)"; the exit status is 0 only fo
 import argparse
 import json
 import os
+import re
 import socket
 import struct
 import runpy
@@ -81,6 +86,46 @@ def check_link_loss(g, a, shm: str, wire, eid: int) -> None:
     g.check("the link is lost with all five declared: each reading's reservations are its slope, at 0 all are gone",
             before == full and all(sum(held) == slope for held, slope in readings) and
             readings[-1] == ([0] * len(full), 0), f"{before}, then {len(readings)} readings to {readings[-1]}")
+
+
+def check_rate_line(g, a, args: list, shm: str, wire, eid: int) -> None:
+    """The slope in the line for a changed link rate, against the qdisc's, while the two slopes milan-ctrld knows differ:
+    the link is back inside the hold before the lower one."""
+    path = os.path.join(a.tmp, "ctrld-rate.log")
+
+    def lines() -> list:
+        return re.findall(r"^SRP: link (up|down), (\d+) Mb/s, class A idle slope (\d+) b/s(?:, (\d+) b/s admitted)?$",
+                          open(path).read(), re.M)
+
+    def wait_lines(n: int) -> None:
+        end = time.monotonic() + 3.0
+        while time.monotonic() < end and len(lines()) < n:
+            time.sleep(0.01)
+
+    full = sum(SOURCE_KBPS)
+    with open(path, "w") as log:
+        proc = subprocess.Popen(args, stdout=log, stderr=log)
+        try:
+            for _ in range(200):
+                if peer.milan_dp(a.dp, shm).get("maap_valid") == "1":
+                    break
+                time.sleep(0.05)
+            probe_outputs(wire, eid, len(SOURCE_KBPS), 0x7280)
+            wait_cbs(a.dut, expected(full))
+            subprocess.run(["ip", "link", "set", a.peer, "down"], check=True)
+            wait_lines(1)
+            time.sleep(0.15)                # SRP withdraws the declarations; the qdisc holds their slope for 1 s
+            subprocess.run(["ip", "link", "set", a.peer, "up"], check=True)
+            wait_lines(2)
+            at_return = cbs_of(a.dut)
+        finally:
+            proc.terminate()
+            wait_exit(proc, 5)
+    said = lines()
+    g.check("the link is back within the hold: one line for the loss, at 10 Mb/s, and one for the return, with the "
+            "qdisc's slope and the 0 b/s admitted",
+            [x[:2] for x in said] == [("down", "10"), ("up", "1000")] and at_return is not None
+            and at_return["idleslope"] == full and said[1][2:] == (str(full * 1000), "0"), f"{said}, {at_return}")
 
 
 def cbs_of(dev: str) -> dict | None:
@@ -217,6 +262,9 @@ def main() -> int:
             os.unlink("/dev/shm" + shm)
         except OSError:
             pass
+    if not a.no_shaper:
+        check_rate_line(g, a, [x for x in args if x not in ("-L", "1000")], shm, wire, eid)
+        os.unlink("/dev/shm" + shm)
     if g.failed:
         print(open(log_path).read()[-2000:], end="")
     print(f"shaper: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")

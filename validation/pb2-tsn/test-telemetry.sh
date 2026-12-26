@@ -867,9 +867,10 @@ cleanup_s98
 
 # --- Part C: telemetry-supervise ---
 # The loop reads its exporter's beats with read -t and -n, which a POSIX sh
-# such as dash lacks. The board's sh is bash.
-SUP_SH=${BUSYBOX:+$BUSYBOX ash}
-SUP_SH=${SUP_SH:-bash}
+# such as dash lacks. The board's sh is bash (BR2_SYSTEM_BIN_SH_BASH), so bash
+# runs it here too, never BusyBox's ash: ash leaves without the SIGTERM trap
+# when the signal ends its open of the pipe, and the child stays behind (C14).
+SUP_SH=bash
 
 # The group is a file of PIDs: exec adds the exporter, remove kills what is
 # in it and takes the file away, make needs it gone.
@@ -955,7 +956,7 @@ start_sup() {
 	: > "$T/sup.group"
 	echo 0 > "$T/runs"
 	rm -f "$T"/exporter-*.pid
-	# shellcheck disable=SC2086 # two words with BUSYBOX
+	# shellcheck disable=SC2086 # C14 puts taskset and nice before it
 	TELEMETRY_BIN="$T/fake-exporter" AVB_CGROUP_HELPER="$T/bin/sup-cgroup" TELEMETRY_CHRT="$T/bin/chrt" \
 		TELEMETRY_SSD="$T/bin/sup-ssd" TELEMETRY_BEATS="$T/beats" TELEMETRY_SILENCE_S="$1" \
 		TELEMETRY_LAST_LOOK_S="${LOOK_S:-1}" \

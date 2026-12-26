@@ -16,6 +16,7 @@ Start with the product page, then your task.
 | [Bring-up checklist](bring-up-sk-am62b.md) | verify every rule on the new board |
 | [USB network on Windows: RNDIS](usb-rndis.md) | select RNDIS for a Windows host without NCM, and check it by hand |
 | [Media mode: loops or threads](media-mode.md) | see which mode the streams run in, why, and how to get the loops back |
+| [A direct link without SRP](direct-link.md) | connect a peer without SRP, and know when an input must be bound again |
 
 By task:
 

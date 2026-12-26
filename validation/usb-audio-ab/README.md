@@ -155,7 +155,7 @@ A filled bench file, `out/` and every run directory hold the bench's serial, ent
 - **The phases** each start in their own second. The full load is the only start after CAPTURE. It must be read back within 4 s.
 - **END** ends the reader in its second, **SAVED** follows once both boards' evidence is saved whole.
 
-The exit status is the verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. 1 means CLEAN, but the last line names what may still run. 2 means not ready, nothing started.
+The last line, also in `run.log`, is the verdict that `grade.py` wrote to `grade.txt`. Without one the run is INCOMPLETE. The exit status says the same: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. 1 means CLEAN, but the last line names what may still run. 2 means not ready, nothing started.
 
 PLAN is JSON with `play` and `phases`, as in the journal's plan record: one phase with load `none`, then at most one with `full`. For the control only:
 
@@ -187,7 +187,7 @@ The partner gets two commands, one in READY and one in the save. Both read; the 
 
 Keep the evidence before you stop or restart anything:
 
-1. Find RUN: `systemctl --user list-units 'usb-audio-ab-*'` names units `usb-audio-ab-RUN-PART`. The directory in `/tmp/usb-audio-ab` on the bridge has the same name.
+1. Find RUN: `systemctl --user list-units 'usb-audio-ab-*'` names units `usb-audio-ab-RUN-PART`. Once the load has started, the directory in `/tmp/usb-audio-ab` on the bridge has the same name.
 2. `board BRIDGE save RUN > save-bridge.txt` and `board PARTNER save RUN > save-partner.txt`, in a new directory for each try: a save the run made stays as it is. Each must end in `saved whole`.
 3. Then end what still runs, or wait for its time limit: `systemctl --user stop 'usb-audio-ab-*'` and `board BRIDGE stop`.
 
@@ -231,7 +231,7 @@ Every sample must show all workers alive. A probe every 5 s, and one at the end,
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
 | `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. A save with an empty section is not whole, and no load starts after it. With `host-load.sh`, no client starts after a stop, and when one part ends the other goes on. `unstage` says what is gone. |
 | `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again; a SUCCESS without all its fields is no answer |
-| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 26 anomalies at 7 moments stops it, and nothing starts after. Each command that must succeed fails and hangs; those whose answer counts also answer empty and garbled. TERM in each state. An end as by KILL in the hold, and a closed terminal. With any one of 12 rules removed, a row fails. |
+| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 26 anomalies at 7 moments stops it, and nothing starts after. Each command that must succeed fails and hangs; those whose answer counts also answer empty and garbled. TERM in each state. An end as by KILL in the hold, and a closed terminal. A grade with no verdict, or with one its exit status denies, is INCOMPLETE. With any one of 13 rules removed, a row fails. |
 | `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN. One stops at a dropout, one because the reader had no room to log a bad frame, each with both boards saved. No host unit and none of the board processes it started is left. One board's image has no BUILD_ID. |
 
 `fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.

@@ -81,7 +81,9 @@ PIDS="$CTRLD"
 
 # <name> <-j spec>: one milan-mediad, its log $TMP/mediad-<name>.log, its PID in $MEDIAD
 start_case() {
-	"$B/milan-mediad" -i veth0 -r talker,listener -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 0 -P 0 -M 2400 -o 50000000 \
+	# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+	# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+	"$B/milan-mediad" -i veth0 -r talker,listener -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 0 -P 0 -M 2400 -B 1000 -o 50000000 \
 		-e 200000000 -Q 20000000 -T 100000000 -j "$2" -d "$DP" -m "$MD" > "$TMP/mediad-$1.log" 2>&1 &
 	MEDIAD=$!
 	PIDS="$CTRLD $MEDIAD"

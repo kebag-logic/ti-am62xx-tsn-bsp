@@ -37,11 +37,24 @@ A parser can rely on the `media-mode:` prefix and the `mode=`, `why=` and `pto_n
 | `socket-checks` | the socket mode's checks failed; the lines before say which |
 | `busy-mode` | a loop's socket did not go into busy mode |
 | `earlier` | the loops failed at an earlier start since boot; that start's line says why |
+| `isolation` | the boot loader's command line does not isolate the loops' CPUs; see [below](#what-the-loops-need-from-the-boot-loader) |
 | `unknown` | a reason this build has no name for |
+
+### What the loops need from the boot loader
+
+A system update keeps the old boot loader. Where its command line does not isolate CPUs 2 and 3, a loop could stall the kernel, so threads run instead.
+
+| Question | Answer |
+|---|---|
+| What is needed? | the loops' CPUs, 2 and 3 by default, in both `isolcpus=` and `nohz_full=`. The kernel then also takes them off RCU callbacks, as `rcu_nocbs=` does |
+| Which boot loaders have it? | every released one since 3.96.0 |
+| How do I see it? | `cat /sys/devices/system/cpu/isolated /sys/devices/system/cpu/nohz_full` prints `1-3` twice under a released boot loader |
+| What does the board say? | `FALLBACK (isolation)` in `S95avb status`. An earlier log line of that start, with `isolated "`, has both lists |
+| What do I do? | flash the card from a release image ([Recover](../entry/recover.md#no-slot-starts)). A restart with `taskset` does not help. If one of the two files is missing, check the kernel first |
 
 ## Where to read it
 
-The same state is in the media block. `milan-dp` prints it, and the telemetry exporter is to read it from there.
+The same state is in the media block. `milan-dp` prints it, and the [telemetry exporter](../../milan-linux/telemetry/README.md) reads it from there.
 
 | Key | Values |
 |---|---|
@@ -52,6 +65,8 @@ The same state is in the media block. `milan-dp` prints it, and the telemetry ex
 | `media_fault_napi` | `1` while the talker's streams are held: class A's fallback NAPI thread is not found placed; see [Faults](#faults) |
 | `media_fault_talker_xsk` | `1` when the talker asked for AF_XDP (`-x`) and sends on its packet socket |
 | `media_fault_listener_xsk` | `1` when the listener asked for AF_XDP (`-x`) and receives on its packet socket |
+
+On the exporter's page the faults are `milan_media_fault{fault="napi"}`, `"talker_xsk"` and `"listener_xsk"`: `1` while it lasts, else `0`.
 
 The block stays after `milan-mediad` stops. Its mode is the board's only while `media_writer_pid` is the running `milan-mediad`.
 
@@ -185,5 +200,5 @@ NTP leaves the streams alone:
 | [`media_mode.h`](../../milan-linux/src/media_mode.h): the names, reasons and log lines |
 | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c): the start-up checks and the start again without the loops |
 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh): the status line and the earlier refusal |
-| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the fallback's check and the talker's hold |
+| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the check of the CPUs' isolation, the fallback's check and the talker's hold |
 | [Traffic priority](../traffic-priority.md): the CPU layout of each mode |

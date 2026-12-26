@@ -110,7 +110,8 @@ struct milan_dp_sink {
 	uint64_t stream_id;
 	uint64_t dest_mac;      // 48 bits
 	uint16_t vlan_id;
-	uint8_t listening;      // ACMP settled: receive this stream
+	uint8_t listening;      // ACMP settled: receive this stream (without SRP, also while the
+				// sink probes a talker that came back: milan_ctrld.c)
 	uint8_t bound;          // ACMP's bound state (Milan v1.2 5.3.8.2), settled or not
 	uint32_t binds;         // times it went from not bound to bound, or was re-patched
 				// to another talker while bound (milan_ctrld.c), which zeroes

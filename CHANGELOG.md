@@ -62,9 +62,17 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 - `milan-mediad` logs the mode its streams run in once per start, loops or threads, and why, in a `media-mode:` line ([media mode](docs/integrator/media-mode.md)).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
+- At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
+- It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
+- The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
+- Before, the next one took the settings the old one had changed as the original ones.
+- A full log queue holds up neither the kill nor what `milan-bridge.sh stop` puts back.
 - `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
+- Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
+- The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
 
 ### Audio and streams
 
@@ -92,6 +100,12 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A stream placed back within frames it wrote ahead is silent per output until past the last one written, at most a ring past the playout. It overwrote them before.
 - A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
 - On the jack's playout, each input also commits on its own row.
+- With `AVB_SRP_DOMAIN=none`, an input follows a talker that restarts on a new stream address ([#269](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/269)). It stayed silent until it was unbound and bound again.
+- An input whose address did not change plays on through the talker's restart ([a direct link without SRP](docs/integrator/direct-link.md)). With SRP nothing changes.
+- `milan-ctrld` logs the link rate SRP uses when it changes, with the class A idle slope ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
+- SRP looks at refused outputs again when the reported link rate rises, and admits those that fit ([#272](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/272)). Before, they could stay refused.
+- After a quick link loss, `milan-ctrld` reads the link rate and weighs its outputs again. All could stay admitted on a slower link.
+- `milan-ctrld` keeps reading a 10 Mb/s link's rate past 49.7 days of uptime. The wrap of its millisecond clock could end that.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
 - A write into 8 adjacent outputs now stores its frames in stretches of the ring ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
 - A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
@@ -103,8 +117,18 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
 - `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
+- The audio checkers of `validation/pb2-tsn` give no PASS on less than 1 s of audio, unless you ask for less. Only silence may stand before the ramp ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253)).
+- `ramp-check.py`, `ramp-fast.py` and `ramp-stream.py` also fail on more than 1 s of silence before the ramp or after it. `--max-silence-seconds` allows more.
+- Detectable truncation of a WAV or a capture fails, and so does a stream you asked for that is not in the capture.
+- `usb-ramp.py` fails unless the ramp comes back from its first 10 ms to its last frame.
+- `ramp-check.py` grades a badly broken recording in seconds, not minutes.
+- The other checks of `validation/pb2-tsn` and the dashboards fail too when there is nothing to grade: no samples, a missing counter, a watch shorter than its window ([#255](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/255)).
+- In CI, a check that the board scripts' self-test cannot run is a failure, no longer a skip ([#255](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/255)).
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
+- `make check` refuses six more streaming tests on a host that wakes threads late, and runs all ten such tests last (#216).
+- A self-loop test that hangs is stopped after 180 s and fails (#216).
+- `make check` at the top level, and so CI, also runs milan-linux's tests of the input lock, stream isolation, receive trace, journals and Identify button (#216).
 
 ### Known issues
 
