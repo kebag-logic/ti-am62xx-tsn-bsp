@@ -555,6 +555,10 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_stream_output_counter_total", index="4", counter="FRAMES_TX"), 2004)
         self.assertEqual(sample(p, "milan_stream_input_binds_total", index="2"), 4)
         self.assertEqual(sample(p, "milan_stream_output_pto_seconds", index="4"), 0.0025)
+        # what SRP holds of the link for each output: AAF, a Talker Failed, CRF; the idle slope is their sum
+        reserved = [sample(p, "milan_stream_output_reserved_bits_per_second", index=str(k)) for k in range(5)]
+        self.assertEqual(reserved, [16576000, 16576000, 16576000, 0, 5632000])
+        self.assertEqual(sum(reserved), sample(p, "milan_class_a_idle_slope_bits_per_second"))
         self.assertEqual(sample(p, "milan_usb_rate_ratio", path="playout", index="0"), 1.00002)
         self.assertEqual(sample(p, "milan_gptp_offset_seconds"), -12e-9)
         self.assertEqual(sample(p, "milan_gptp_phc_steps_total"), 2)

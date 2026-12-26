@@ -468,6 +468,8 @@ static int write_datapath(const char *name, enum fixture_mode mode)
 		s->dest_mac_valid = 1;
 		s->licensed = (k % 2 == 0);
 		s->declared = 1;
+		// three AAF outputs of 8 channels, a Talker Failed, and the CRF output
+		s->reserved_octets = k < 3 ? 259 : k == 3 ? 0 : 88;
 		s->pto_ns = 2000000;
 		s->pto_set = 0;
 	}
@@ -490,7 +492,7 @@ static int write_datapath(const char *name, enum fixture_mode mode)
 	}
 	dp->clock_source = 1;
 	dp->clock_changes = 5;
-	dp->idle_slope_bps = 12345678;
+	dp->idle_slope_bps = (3 * 259 + 88) * MILAN_DP_CLASS_A_BPS_PER_OCTET;
 	dp->sr_vid = 2;
 	dp->sr_priority = 3;
 	dp->sr_adopted = 0;

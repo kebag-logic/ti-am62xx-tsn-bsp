@@ -579,6 +579,14 @@ class PanelResultTest(unittest.TestCase):
         self.assertEqual(set(self.drawn("network.json", 7, slope | speed).values()), {0.12345678})
         self.assertEqual(set(self.drawn("network.json", 7, slope).values()), {None})        # no link, no share
 
+    def test_the_reserved_rate_of_each_output(self):
+        """Its own family, one line an output: another one of the same labels is no finding of the checker."""
+        panels = json.loads((HERE / "network.json").read_text())["panels"]
+        shown = {t["legendFormat"]: t["expr"] for t in next(p for p in panels if p.get("id") == 6)["targets"]}
+        self.assertEqual(shown, {
+            "{{board}} all outputs": 'milan_class_a_idle_slope_bits_per_second{board=~"$board"}',
+            "{{board}} output {{index}}": 'milan_stream_output_reserved_bits_per_second{board=~"$board"}'})
+
     def test_the_talkers_side_of_a_lost_packet(self):
         """The slots are one thread's, repeated for each output: once. Each output's refused sends are its own."""
         rates = {(f"milan_talker_{what}_total", (("index", str(k)),)): rate
