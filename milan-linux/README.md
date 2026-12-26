@@ -458,6 +458,10 @@ An AVB switch forwards a stream only for a registered talker and listener, so th
 
 The main loop calls `acmp_tk_registered()`. Ports never call back into a core (milan-fpga #678).
 
+There, a talker that ADP shows departed or restarted counts as unregistered: `watch_talkers()` calls `acmp_tk_unregistered()`, and the sink probes again ([a direct link without SRP](../docs/integrator/direct-link.md)).
+
+The media plane keeps the old stream until the answer, so an unchanged address costs no gap.
+
 ## Saved state (#13)
 
 `milan-ctrld -N "$AVB_JOURNAL"` runs the unchanged Mark II store (`sw/firmware/ctrl_nvm`). AECP's `aecp_nvm` owns its state port; `acmp_nvm` owns bindings.
@@ -769,6 +773,20 @@ MAAP must send four PROBEs for the range it held and ANNOUNCE it again, and ever
 
 A second loss follows, and the peer DEFENDs the range against the first PROBE. MAAP must take a new range, and its Talkers wait out the hold-off: 20 to 31 s after the loss (patch `0009`).
 
+The log must name the link rate SRP uses once for the loss and once for the return.
+
+`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds five inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
+
+Without SRP each input must probe again and follow. An input whose address stayed must show no unlock, interruption or missing PDU.
+
+Two ADP frames taken in one pass must not hide a departure or a restart. A frame that ACMP ignores must probe nothing, and the next good one must.
+
+A binding made anew, or to another output, must end the old stream at once.
+
+With SRP, a restart in ADP alone must probe nothing.
+
+`tests/test_talker_watch.c` runs the same code on a clock of its own: an ENTITY_AVAILABLE 1 ms before the end of `valid_time`, at it, and 1 ms after.
+
 `tests/run-netns-shaper.sh` (with `tests/shaper.py`) checks `milan-ctrld -Q`.
 
 veth0 gets two TX queues, a software mqprio and a `cbs` qdisc on class A's queue, `100:2` (the board's is `100:4`: `avb-shaper.sh`).
@@ -780,6 +798,8 @@ Then a Listener Ready licenses source 0 under that slope, which milan-ctrld rais
 Finally, the Listener leaves and probe responses expire after 15 s, withdrawing all talkers.
 
 The qdisc slope must fall 0.8-2.5 s after the publication, never immediately.
+
+The link's rate line must name the slope that `tc` shows, and the bandwidth SRP admits where the two differ.
 
 Its plant runs milan-ctrld without `-Q`, which must fail it.
 
