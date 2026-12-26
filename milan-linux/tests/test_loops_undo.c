@@ -350,6 +350,9 @@ int main(void)
 	names_fail = 1;
 	CHECK(rtc_poll_start(&cfg) != 0);       // no loop threads here
 	names_fail = 0;
+	// the loops' sockets are bound by then: nothing goes back until the loops have stopped
+	CHECK(driver_flags == (1u | 1u << FLAG) && access(undo_file, F_OK) == 0);
+	rtc_poll_stop();
 	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
 
 	// one call that fails while a killed run's changes go back leaves its part on the record, for the next start

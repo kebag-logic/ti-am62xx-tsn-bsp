@@ -226,6 +226,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-loops-fallback.sh $(O)
+	tests/run-netns-loops-stop.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
@@ -340,7 +341,8 @@ check-loops-undo: $(O)/test_loops_undo
 $(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests/rtc_poll_fake_start.c \
 		tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h | $(O)/aaf.checked
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.o,$^) tests/rtc_poll_fake_start.c \
-		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched -lasound -lpthread -lm -lrt
+		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=xsk_close \
+		-lasound -lpthread -lm -lrt
 check: $(O)/milan-mediad-fake-start
 
 # milan-mediad -Z: the check of the talker's fallback NAPI thread, on a fake netdev family (rtc_poll.c fallback_check)

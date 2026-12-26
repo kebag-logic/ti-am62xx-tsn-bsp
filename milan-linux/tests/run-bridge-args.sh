@@ -10,7 +10,9 @@
 # names where the USB gadget reads them (-C, docs/usb-names.md). milan-mediad
 # runs the loops (-Z) with AVB_LOOPS, not once they were refused or without
 # AF_XDP, and is told why when they were refused; what one killed with its
-# loops on left is put back at undo and stop. status says the mode it runs in.
+# loops on left is put back at undo and stop. One that outlives SIGTERM by 3 s is
+# killed, logged as an error, and gone before its record is put back. status says
+# the mode it runs in.
 # start-stop-daemon and chrt are stubs that record each daemon's command line;
 # private user and mount namespaces give the script a /run of its own.
 #
@@ -265,4 +267,36 @@ if [ -s "$TMP/undone" ]; then echo "FAIL undo while milan-mediad runs"; fail=1
 else echo "PASS undo: nothing while milan-mediad runs"; fi
 bridge stop
 check "stop: the record put back" "-z -s" "$(cat "$TMP/undone")"
+
+# a milan-mediad that ignores SIGTERM, reaped 0.3 s after it dies: until then its record's owner runs
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$TMP/syslog" > "$TMP/bin/logger"
+cat > "$TMP/bin/milan-mediad" <<'EOF'
+#!/bin/sh
+if kill -0 "$(cat "$STUBBORN")" 2>/dev/null; then echo "$* while it runs"; else echo "$* after it"; fi >> "$UNDONE"
+EOF
+chmod +x "$TMP/bin/logger"
+python3 - "$TMP/stubborn" <<'EOF' &
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pid = os.fork()
+if pid == 0:
+    time.sleep(30)
+    os._exit(0)
+with open(sys.argv[1] + ".new", "w") as f:
+    f.write(str(pid))
+os.rename(sys.argv[1] + ".new", sys.argv[1])
+os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+time.sleep(0.3)
+os.waitpid(pid, 0)
+EOF
+i=0
+while [ ! -s "$TMP/stubborn" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+cp "$TMP/stubborn" /run/avb/milan-mediad.pid
+: > /run/avb/loops-undo
+STUBBORN=$TMP/stubborn UNDONE=$TMP/gone bridge stop 2> "$TMP/err"
+pid=$(cat "$TMP/stubborn")
+check "stop, SIGTERM ignored: an error in the log" \
+	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: killed" "$(cat "$TMP/syslog" 2>&1)"
+check "stop, SIGTERM ignored: said" "milan-bridge: milan-mediad did not stop in 3 s, killed" "$(cat "$TMP/err")"
+check "stop, SIGTERM ignored: the record put back once it is gone" "-z -s after it" "$(cat "$TMP/gone" 2>&1)"
 exit "$fail"

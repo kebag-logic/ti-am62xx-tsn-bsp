@@ -1048,24 +1048,29 @@ static void prof_log(unsigned i, bool stop, const uint64_t *late);
 enum { BANK_TICK, BANK_STOP, BANK_END };
 static bool bank_log(unsigned i, unsigned at);
 
+void rtc_poll_stopping(void)
+{
+	if (!S.on || !S.sockets) {
+		return;
+	}
+	// the slow passes since the last 10 s line. A loop with stats: its last graded bank now, at the stop request, while
+	// it still passes; the teardown's and its end once it has stopped (rtc_poll_end)
+	for (unsigned i = 0; i < 2u; ++i) {
+		struct loop *l = S.cfg.loops[i];
+		struct prof_stats *st = prof_stats_of(&l->prof);
+		if (st == NULL) {
+			prof_log(i, true, NULL);
+			continue;
+		}
+		if (atomic_load_explicit(&l->prof.ready, memory_order_acquire)) {
+			(void)bank_log(i, BANK_STOP);
+		}
+		S.ending = true;
+	}
+}
+
 void rtc_poll_stop(void)
 {
-	if (S.on && S.sockets) {
-		// the slow passes since the last 10 s line. A loop with stats: its last graded bank now, at the stop request,
-		// before any of socket mode is put back below; the teardown's and its end once it has stopped (rtc_poll_end)
-		for (unsigned i = 0; i < 2u; ++i) {
-			struct loop *l = S.cfg.loops[i];
-			struct prof_stats *st = prof_stats_of(&l->prof);
-			if (st == NULL) {
-				prof_log(i, true, NULL);
-				continue;
-			}
-			if (atomic_load_explicit(&l->prof.ready, memory_order_acquire)) {
-				(void)bank_log(i, BANK_STOP);
-			}
-			S.ending = true;
-		}
-	}
 	if (!S.ending) {
 		prof_file_close(&S.slow);
 	}
@@ -1138,8 +1143,10 @@ void rtc_poll_end(const uint64_t *late, unsigned n)
 
 static int fail(const char *what, int rc)
 {
-	say(LOG_ERR, "%s: %s; not polling, the interrupt path as it was", what, strerror(rc < 0 ? -rc : rc));
-	rtc_poll_stop();
+	say(LOG_ERR, "%s: %s; not polling", what, strerror(rc < 0 ? -rc : rc));
+	if (!S.sockets) {
+		rtc_poll_stop();
+	} // else rtc_poll_start's, the loops' sockets bound: the caller's rtc_poll_stop, once they have stopped
 	return rc;
 }
 
@@ -1491,8 +1498,8 @@ static int64_t mono_ns(void)
 //   its end[0], end[1]. A bank the loop does not hand over in STOP_WAIT_MS (no pass: held off its core, or stopped):
 //   said, end[0] 0, since a bank it hands over later holds passes of the teardown.
 // - Once the loop's thread has stopped (BANK_END): any bank it handed over since, then its own (prof_bank_final), all
-//   the teardown's, the passes while socket mode was put back, in no graded window: the last's number and last pass
-//   in end[2], end[3].
+//   the teardown's, the passes since the stop's bank, in no graded window: the last's number and last pass in end[2],
+//   end[3].
 // Each bank taken or closed: its number in its `seq`.
 // True when the stop's bank (BANK_STOP) or the last (BANK_END) is in the file.
 static bool bank_log(unsigned i, unsigned at)
