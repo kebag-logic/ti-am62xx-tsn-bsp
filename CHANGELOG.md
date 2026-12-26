@@ -100,6 +100,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
 - `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
+- The audio checkers of `validation/pb2-tsn` give no PASS on less than 1 s of audio, unless you ask for less. Only silence may stand before the ramp ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253)).
+- `ramp-check.py`, `ramp-fast.py` and `ramp-stream.py` also fail on more than 1 s of silence before the ramp or after it. `--max-silence-seconds` allows more.
+- Detectable truncation of a WAV or a capture fails, and so does a stream you asked for that is not in the capture.
+- `usb-ramp.py` fails unless the ramp comes back from its first 10 ms to its last frame.
+- `ramp-check.py` grades a badly broken recording in seconds, not minutes.
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
 - The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
 - `make check` refuses six more streaming tests on a host that wakes threads late, and runs all ten such tests last (#216).

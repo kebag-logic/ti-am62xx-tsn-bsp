@@ -11,6 +11,9 @@ with N = 2^(32 - shift) // C, so the interleaved stream counts up by one
 (times 2^shift) from sample to sample, every channel carries its own index
 in value mod C, and a frame's counter n is value >> shift // C. shift = 8
 keeps the ramp in the top 24 bits, for a path that is 24-bit inside.
+
+One channel is refused: its frame 0 is one zero sample, which no checker can
+tell from silence.
 """
 
 import sys
@@ -21,13 +24,15 @@ assert array("I").itemsize == 4, "array('I') must be 32-bit"
 
 class Ramp:
     def __init__(self, channels, shift=0):
-        if not 1 <= channels <= 1023:
-            raise ValueError("channels must be 1..1023")
+        if not 2 <= channels <= 1023:
+            raise ValueError("channels must be 2..1023 (a mono ramp has a silent frame)")
         if not 0 <= shift <= 24:
             raise ValueError("shift must be 0..24")
         self.C = channels
         self.shift = shift
         self.N = (1 << (32 - shift)) // channels
+        if self.N < 2:
+            raise ValueError(f"{channels} channels leave no room for a counter in {32 - shift} bits")
         self.low_mask = (1 << shift) - 1
 
     def value(self, n, c):

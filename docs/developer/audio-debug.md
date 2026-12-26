@@ -137,6 +137,18 @@ Use a quiet bench. Disconnect loudspeakers and headphones before playing a full-
 | `python3 validation/pb2-tsn/ramp-stream.py gen 1 32 \| python3 validation/pb2-tsn/ramp-stream.py check 32` | `"checked_frames": 48000` | Raw stream self-check, `"ok": true`. | Missing or corrupt frames. |
 | `python3 milan-linux/tests/loopback_map.py --selftest` | `[PASS] selftest: a clean recording passes` | Also rejects an early replay. | Either assertion fails. |
 
+A PASS needs 1 s of ramp, and nothing but silence before it. Ask for another length with `--min-seconds`. `ramp-stream.py check` takes it after the channels.
+
+More than 1 s of silence before the ramp or after it fails too. If you start the recorder by hand, allow more with `--max-silence-seconds`.
+
+A WAV that holds less than its header promises fails: the recording was cut short.
+
+Some headers give no length, as `arecord`, `sox` and `ffmpeg` leave them when they cannot correct them. Then only a last frame that is not whole shows a cut.
+
+Known limits: the checkers trust the sample rate in the header, and `aaf-analyze.py` marks extracted float samples as integer PCM. Give it `--expect-format INT_32BIT` for a ramp.
+
+The ramp needs two channels or more. The first frame of one channel is a zero, which looks like silence.
+
 For physical playback, follow the [isolated bench procedure](../../validation/pb2-tsn/USB-SOAK.md#prepare-and-restore-the-bench). A file check alone exercises no USB hardware.
 
 ## Did the error reach the wire?
@@ -145,9 +157,17 @@ Use a host capture with VLAN tags intact. Replace `capture.pcap` with that file 
 
 | Host command | Example output | Normal | Investigate |
 |---|---|---|---|
-| `python3 -I validation/pb2-tsn/aaf-analyze.py capture.pcap` | `sequence: gaps 0 (missing 0), duplicates 0` | Expected payload format and timestamp steps. | Gaps, duplicates or an unexpected rate. Verify the capture itself. |
+| `python3 -I validation/pb2-tsn/aaf-analyze.py capture.pcap --expect-rate 8000 --expect-step-ns 125000 --expect-format INT_32BIT --expect-channels 8 --expect-nsr 48000 --expect-spf 6` | `sequence: gaps 0 (missing 0), duplicates 0` | Expected rate, payload format and timestamp steps. Without the `--expect` options it reports them and checks none. | Gaps, duplicates or an unexpected rate. Verify the capture itself. |
 | `python3 -I validation/pb2-tsn/aaf-analyze.py capture.pcap --stream STREAM --wav payload.wav` | `RESULT: PASS` | One PCM stream extracted. | Unsupported or changing format. |
 | `python3 -I validation/pb2-tsn/ramp-check.py payload.wav` | `bit errors 0` | Known ramp counters and channel order survive. | Drops, repeats or changed bits. Match the ramp width to the stream being checked. |
 | `python3 -I validation/pb2-tsn/latency-peer.py capture.pcap` | `RESULT: PASS` | On a synchronized peer with hardware timestamps and matching presentation offset, delays fit the budget. | Check clock domain and offset before attributing delay to the sender. |
 
-Examples use the [capture fixtures](../../validation/pb2-tsn/samples). For live scheduling and queue checks see the [board scripts](../../validation/pb2-tsn/README.md#on-the-board).
+Examples use the [capture fixtures](../../validation/pb2-tsn/samples). These last 0.05 s, and each checker wants 1 s: add `--min-seconds 0.04`.
+
+The two capture tools count the audio in the packets of each stream, at its nominal rate.
+
+Capture whole packets. A packet cut to its headers counts for nothing, and `aaf-analyze.py` then writes no WAV. An older file of that name stays.
+
+`latency-peer.py` can still time such packets. Give it their number with `--min-frames`.
+
+For live scheduling and queue checks see the [board scripts](../../validation/pb2-tsn/README.md#on-the-board).
