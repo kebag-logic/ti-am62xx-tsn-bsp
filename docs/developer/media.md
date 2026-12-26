@@ -110,6 +110,10 @@ With DIAG off the main thread logs that one line and removes an earlier run's bl
 | after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report |
 | the main thread | windows, causes of late packets, clock steps, the block and the log |
 
+**What it leaves out.** The plain listener records every packet for the diagnostics (`RX_TRACE`). The one that measures itself does not.
+
+Those records go to memory that no cache holds, and writing them is more work than the measuring.
+
 No sample takes a clock reading, a lock or a system call of its own. A report reads `CLOCK_MONOTONIC` once.
 
 A report never waits for the main thread, nor looks at it. One not taken in 6.3 s is written over.
