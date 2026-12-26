@@ -661,8 +661,23 @@ static void shaper_poll(void)
 	}
 }
 
+// Source n's reserved_octets (datapath.h), as declare_sources (srp_mbx.c) counts
+// an admitted source into the idle slope: its frame with header, tag and FCS, at
+// least the shortest one, then the preamble and the gap between frames
+static uint16_t reserved_octets(unsigned n)
+{
+	const struct srp_interface *i = &srp.ifs[0];
+	if (!i->admitted[n]) {
+		return 0;
+	}
+	const struct msrp_talker_adv *v = &i->sources[n].value;
+	unsigned frame = v->max_frame_size + 22u;
+	return (uint16_t)(((frame < 68u ? 68u : frame) + 20u) * v->max_interval_frames);
+}
+
 // The publication block's SRP words into the datapath block, when they change:
-// each source's declaration, the admitted idle slope and the Domain. An adopted
+// each source's declaration, the admitted idle slope and the Domain. The two tell
+// which sources hold the link, so their reservations change with them. An adopted
 // Domain's VID is the one SRP declares the Talkers on (srp_mbx.c change_domain),
 // so the streams and ACMP's answers (env_source) carry it too.
 static void publish_srp(void)
@@ -677,6 +692,7 @@ static void publish_srp(void)
 	milan_dp_begin(dp);
 	for (unsigned n = 0; n < dp->n_sources && n < MILAN_DP_MAX_SOURCES; ++n) {
 		dp->sources[n].declared = (p.talker_decl >> n) & 1u;
+		dp->sources[n].reserved_octets = n < CTRL_SRP_SOURCES ? reserved_octets(n) : 0u;
 		dp->sources[n].vlan_id = vid;
 	}
 	dp->idle_slope_bps = p.idle_slope_bps;
