@@ -57,7 +57,7 @@ reboot
 
 The two caps' PHYs have different addresses, so with the other cap's tree nothing answers.
 
-That still shows a match, on a port that does not work.
+With rev B's tree, a port that is still open then shows a match and does not work.
 
 ## The slot after a refusal
 
