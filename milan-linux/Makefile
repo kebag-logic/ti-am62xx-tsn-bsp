@@ -958,6 +958,16 @@ check-talker-watch: $(O)/test_talker_watch
 check: check-talker-watch
 .PHONY: check-talker-watch
 
+# the link rate read again: at the mailbox clock's wrap, and after a loss that was over before a look
+$(O)/test_link_rate: tests/test_link_rate.c src/milan_ctrld.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter-out src/milan_ctrld.c,$^) -lpthread -lrt
+
+check-link-rate: $(O)/test_link_rate
+	$(O)/test_link_rate
+
+check: check-link-rate
+.PHONY: check-link-rate
+
 # Expiry must revalidate a binding changed during the receive wait.
 check: check-crf-unbind
 .PHONY: check-crf-unbind

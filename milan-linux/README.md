@@ -807,6 +807,12 @@ Its plant runs milan-ctrld without `-Q`, which must fail it.
 
 Within 3 s each must be a Talker Advertise under the full slope, with no link loss. One run has a single output and a waiting Listener, so nothing else makes SRP look again.
 
+Then the daemon is stopped for a moment. The link is lost and comes back at 10 Mb/s before it runs again, so it never sees the link down.
+
+The audio outputs must be refused again, under the slopes of a 10 Mb/s port.
+
+`tests/test_link_rate.c` sets the clock itself. A rate of 10 Mb/s must still be read again where the 32-bit millisecond clock wraps, after 49.7 days.
+
 The speed is a file of the test's own, mounted in its namespace.
 
 Both need the kernel's `sch_mqprio` and `sch_cbs`.
