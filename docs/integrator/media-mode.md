@@ -49,7 +49,7 @@ The same state is in the media block. `milan-dp` prints it, and the telemetry ex
 | `media_mode` | `loops`, `threads`, `unset` before the first report, or `unknown` from a newer `milan-mediad` |
 | `media_mode_why` | `none`, `one-role`, a reason from the table above, or `unset` while the mode is |
 | `media_pto_short` | `1` while the threads run with a presentation time offset under 2 ms |
-| `media_fault_napi` | `1` while the talker's streams are held: class A's fallback NAPI thread is not placed; see [Faults](#faults) |
+| `media_fault_napi` | `1` while the talker's streams are held: class A's fallback NAPI thread is not found placed; see [Faults](#faults) |
 | `media_fault_talker_xsk` | `1` when the talker asked for AF_XDP (`-x`) and sends on its packet socket |
 | `media_fault_listener_xsk` | `1` when the listener asked for AF_XDP (`-x`) and receives on its packet socket |
 
@@ -87,29 +87,28 @@ A fault is a state in which the streams cannot run as configured. Each one is an
 
 ### Class A's fallback NAPI thread not placed
 
-With the loops, the talker's loop polls class A's queue itself. When the loop is away for 2 ms, the queue's NAPI thread takes it: that thread is the fallback. `avb-irq.sh napi` places it on CPU 0 at class A's priority.
+With the loops, the talker's loop polls class A's queue itself. When the loop is away for 2 ms, the queue's NAPI thread takes it: that thread is the fallback. `avb-irq.sh napi` places it on CPU 0 at class A's priority. `S95avb start` places it before `milan-mediad` starts: at the port's admission (`admit_port`), or checks it with `avb-irq.sh napi-verify` when the port is already admitted.
 
 The driver makes a NAPI thread anew at SCHED_OTHER when it deletes and adds its NAPIs again, for example after `ethtool -L` or a change of threaded NAPI. On CPU 0 at SCHED_OTHER, any time-shared task holds class A's queue for one scheduler slice, 2.1 ms on the board.
 
-`milan-mediad` reads the thread back at the start and every second after. When it is not placed:
+`milan-mediad` checks the thread at the start and every second after. A check reads the NAPI that class A's queue has, that NAPI's thread, and the thread's policy and priority against the listener's. The talker's streams follow the last check:
 
-1. The talker's streams are held at once: each running output stops, as one a controller takes away does.
-2. `milan-mediad` runs `S95avb place-napi PID`, which runs `avb-irq.sh napi` again under the admission lock. The log gets one warning line.
-3. Once the thread reads back as placed, the streams run again. The log gets one notice line, `placed, the talker's streams run`.
-4. When the helper fails, or has not ended in 10 s, the log gets one error line with the helper's exit status. The streams stay held until the thread is placed, `media_fault_napi` is `1`, and `S95avb status` prints:
+- The talker starts held. The first check that finds the thread placed releases it.
+- A check that finds it not placed holds the streams: each running output stops, as one a controller takes away does. A loss is found and the streams stopped within about 1 s. The log gets one error line, `media_fault_napi` is `1`, and `S95avb status` prints:
 
-```text
-milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed (avb-management.sh setup places it; the log says why)
-```
+  ```text
+  milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed (/etc/init.d/S95avb restart places it; the log says why)
+  ```
 
-Class A never streams with its fallback at SCHED_OTHER, or with NAPI not threaded, where CPU 0's ksoftirqd is the fallback.
+- A check that finds it placed again releases them. The log gets one notice line, `placed again, the talker's streams run`.
+- A check that cannot read the thread, or finds no NAPI on the queue because the port is closed, changes nothing.
 
-To place the thread by hand, and see the streams run again:
+`milan-mediad` does not place the thread itself. To place it, and see the streams run:
 
 ```sh
 ssh TARGET
-/usr/sbin/avb-management.sh setup
-grep "the talker's streams" /var/log/messages | tail -n 2
+/etc/init.d/S95avb restart
+grep "talker NAPI thread" /var/log/messages | tail -n 1
 ```
 
 ### AF_XDP asked for and not opened
@@ -149,7 +148,7 @@ NTP leaves the streams alone:
 
 - `NTP_SERVERS` in `etc/avb/local.env` starts BusyBox `ntpd` (`S49ntp`); empty, the default, runs none. It runs at SCHED_IDLE and nice 19, below every other task.
 - It steers the wall clock, CLOCK_REALTIME, only: the log's times and file times. `flexptpd` alone steers the port's hardware clock, which is gPTP time.
-- Each PDU's sending time and presentation time is a gPTP time. The talker sleeps towards it on CLOCK_MONOTONIC, reads gPTP time again and spins the last 20 µs, so an NTP slew does not move it. No media path reads the wall clock.
+- Each PDU's sending time and presentation time is a gPTP time. No media path reads the wall clock.
 - On a port without a hardware clock, gPTP time falls back to CLOCK_TAI, which NTP moves. Both supported boards have the hardware clock.
 
 ## Impact
@@ -158,8 +157,7 @@ NTP leaves the streams alone:
 - The mode, the reason and the PTO check run on `milan-mediad`'s main thread, at its existing report. No media thread does any of it.
 - The loops' threads, their CPUs and their priorities are unchanged.
 - The media block keeps its size and version: the mode keys and the faults use bytes that were padding.
-- The fallback's read back, the helper and the faults run on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
-- The helper runs through `posix_spawn`, so `milan-mediad`'s pages are not copied while the loops write them.
+- The fallback's check and the faults run on `milan-mediad`'s main thread, once a second. The talker reads its hold in its existing read of the datapath block, every 80th slot (10 ms) and at the block's updates. Its other slots are unchanged.
 
 ## References
 
@@ -168,5 +166,5 @@ NTP leaves the streams alone:
 | [`media_mode.h`](../../milan-linux/src/media_mode.h): the names, reasons and log lines |
 | [`milan_mediad.c`](../../milan-linux/src/milan_mediad.c): the start-up checks and the start again without the loops |
 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh): the status line and the earlier refusal |
-| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the fallback's read back and the talker's hold |
+| [`rtc_poll.h`](../../milan-linux/src/rtc_poll.h): the fallback's check and the talker's hold |
 | [Traffic priority](../traffic-priority.md): the CPU layout of each mode |

@@ -1,53 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// test_loops_fallback.c - socket mode's read back of the talker's fallback NAPI thread (rtc_poll.c fallback_check,
-// rtc_poll.h rtc_poll_fallback_step), with the board's helper (AVB_LOOPS_HELPER place-napi PID) a script:
-//   - placed at the start: its place said, no helper, nothing held;
-//   - not placed, and the helper places it: held at once, the helper run once, with this process's pid, in a session
-//     of its own and no signal blocked; the streams run again at the next read back, one warning and one notice said;
-//   - the helper exits 3 and it is still not placed: one error, with the status, the streams held after it;
-//   - no helper, or one that cannot start: one error at once, no warning before it;
-//   - NAPI not threaded (pid 0): not placed, CPU 0's ksoftirqd named.
-// The two NAPI threads are children named as the kernel's, their policies stand-ins.
+// test_loops_fallback.c - socket mode's check of the talker's fallback NAPI thread (rtc_poll.c fallback_check,
+// rtc_poll.h rtc_poll_fallback_placed), on the netdev family and the threads of fake_netdev.h:
+//   - placed or not follows each check: one error when it is lost, naming the repair and the fault, one notice
+//     when it is placed again, nothing while it stays as it is;
+//   - placed only by a check that read the queue's NAPI, its thread and both priorities: a NAPI or scheduler read
+//     that fails changes nothing, and no NAPI on the queue (the port closed) neither;
+//   - a NAPI threaded again is read on its new thread; not threaded is not placed; the listener's priority above
+//     the talker's thread is not placed; a renumbered queue is not placed, the restart's line its own;
+//   - tick_sockets checks once a second, after its queue read.
 
 #define _GNU_SOURCE
-#include <sched.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/prctl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-
-static pid_t talker_thread, listener_thread;
-static char placed_file[96];            // the helper's placement, made: the talker's thread FIFO 68
-
-static int fake_getscheduler(pid_t pid);
-static int fake_getparam(pid_t pid, struct sched_param *sp);
-#define sched_getscheduler fake_getscheduler
-#define sched_getparam fake_getparam
+#include "fake_netdev.h"
 #include "../src/rtc_poll.c"
-#undef sched_getscheduler
-#undef sched_getparam
 
-static bool placed_now(pid_t pid)
-{
-	return pid == listener_thread || (pid == talker_thread && access(placed_file, F_OK) == 0);
-}
-
-static int fake_getscheduler(pid_t pid)
-{
-	return placed_now(pid) ? SCHED_FIFO : SCHED_OTHER;
-}
-
-static int fake_getparam(pid_t pid, struct sched_param *sp)
-{
-	sp->sched_priority = placed_now(pid) ? 68 : 0;
-	return 0;
-}
+#include <stdarg.h>
+#include <stdio.h>
 
 static int failures;
 #define CHECK(cond) \
@@ -58,185 +27,130 @@ static int failures;
 		} \
 	} while (0)
 
-// what was said: each line with its level
-static char said[8][512];
-static int said_level[8];
+static char said[512];
+static int said_level;
 static unsigned n_said;
 
 static void keep(int level, const char *fmt, ...)
 {
-	if (n_said >= 8u) {
-		return;
-	}
 	va_list ap;
 	va_start(ap, fmt);
-	vsnprintf(said[n_said], sizeof said[n_said], fmt, ap);
+	vsnprintf(said, sizeof said, fmt, ap);
 	va_end(ap);
-	said_level[n_said++] = level;
+	said_level = level;
+	n_said++;
 }
 
-// how many lines at level have text
-static unsigned lines(int level, const char *text)
+// one check with the queue's NAPI `has`: placed after it, and the one line it said (level, text) or none (-1)
+static void check(const char *what, uint32_t has, bool placed, int level, const char *text)
 {
-	unsigned n = 0;
-	for (unsigned i = 0; i < n_said; ++i) {
-		n += said_level[i] == level && strstr(said[i], text) != NULL;
-	}
-	return n;
+	unsigned before = n_said;
+	fallback_check(has);
+	bool ok = rtc_poll_fallback_placed() == placed && (level < 0 ? n_said == before
+		  : n_said == before + 1u && said_level == level && strstr(said, text) != NULL);
+	printf("%s %s: placed %d, %u line(s)%s%s\n", ok ? "ok  " : "FAIL", what, rtc_poll_fallback_placed(),
+	       n_said - before, n_said != before ? ": " : "", n_said != before ? said : "");
+	failures += !ok;
 }
 
-static pid_t child(const char *name)
+static void thread(unsigned i, pid_t pid, int policy, int prio)
 {
-	pid_t pid = fork();
-	if (pid == 0) {
-		(void)prctl(PR_SET_NAME, name);
-		pause();
-		_exit(0);
-	}
-	char comm[20];
-	while (comm_of(pid, comm, sizeof comm) != 0 || strcmp(comm, name) != 0) {
-		usleep(1000);
-	}
-	return pid;
-}
-
-// a helper that records how it was run and exits with status; with place, it places the thread first
-static void helper(const char *path, const char *record, bool place, int status)
-{
-	FILE *f = fopen(path, "w");
-	CHECK(f != NULL);
-	if (f == NULL) {
-		return;
-	}
-	fprintf(f, "#!/bin/sh\n{ echo \"$*\"; echo \"$$ $(cut -d' ' -f6 /proc/$$/stat)\"; grep SigBlk /proc/self/status; } > %s\n",
-		record);
-	if (place) {
-		fprintf(f, ": > %s\n", placed_file);
-	}
-	fprintf(f, "exit %d\n", status);
-	fclose(f);
-	CHECK(chmod(path, 0700) == 0);
-}
-
-// a start with the loops on, as start_sockets leaves it, the talker's thread placed or not
-static void start(const char *helper_path, pid_t pid, bool placed)
-{
-	static struct loop talker = {.name = "talker"};
-	S.cfg = (struct rtc_poll_cfg){.sockets = true, .loop_prio = 70, .log = keep, .helper = helper_path,
-				      .loops = {&talker, &talker}};
-	S.on = S.sockets = true;
-	S.nl = -1;              // no netlink: each second's read back keeps the threads it has
-	S.fb = (struct rtc_poll_fallback){0};
-	S.sl[0].napi_pid = pid;
-	S.sl[1].napi_pid = listener_thread;
-	n_said = 0;
-	if (placed) {
-		(void)close(creat(placed_file, 0600));
-	} else {
-		(void)unlink(placed_file);
-	}
-	fallback_check(true);
-}
-
-// read backs, one every 50 ms, until one says a line at level or 5 s have passed
-static void until_said(int level)
-{
-	for (unsigned i = 0; i < 100u && lines(level, "") == 0u; ++i) {
-		usleep(50000);
-		fallback_check(false);
-	}
+	F.q[i].pid = pid;
+	F.q[i].policy = policy;
+	F.q[i].prio = prio;
 }
 
 int main(void)
 {
-	char dir[] = "/tmp/test-loops-fallback.XXXXXX", path[96], record[96], line[128], want[64];
-	if (mkdtemp(dir) == NULL) {
-		perror(dir);
-		return 1;
+	static struct loop loops[2] = {{.name = "talker"}, {.name = "listener"}};
+	S.cfg = (struct rtc_poll_cfg){.xsk_tx = 3, .xsk_rx = 2, .loop_prio = 70, .log = keep,
+				      .loops = {&loops[0], &loops[1]}};
+	S.on = S.sockets = true;
+	F.q[0] = (struct fake_napi){.id = 11, .pid = 9000101, .policy = SCHED_FIFO, .prio = 68};
+	F.q[1] = (struct fake_napi){.id = 12, .pid = 9000102, .policy = SCHED_FIFO, .prio = 68};
+	S.sl[0].napi = 11;
+	S.sl[1].napi = 12;
+	S.sl[0].napi_pid = 9000101;
+	S.sl[1].napi_pid = 9000102;     // above any pid_max: no such thread to name
+
+	CHECK(!rtc_poll_fallback_placed());
+	check("the start, placed: its place said", 11, true, LOG_INFO, "talker NAPI thread 9000101");
+	check("placed still: nothing said", 11, true, -1, NULL);
+	thread(0, 9000101, SCHED_OTHER, 0);
+	check("time-shared: one error, the repair and the fault named", 11, false, LOG_ERR,
+	      "(/etc/init.d/S95avb restart; media_fault_napi)");
+	check("still time-shared: nothing more said", 11, false, -1, NULL);
+	thread(0, 9000101, SCHED_FIFO, 68);
+	check("placed again: one notice", 11, true, LOG_NOTICE, "placed again, the talker's streams run");
+	thread(1, 9000102, SCHED_FIFO, 70);
+	check("the listener's thread above it: not placed", 11, false, LOG_ERR, "media_fault_napi");
+	thread(1, 9000102, SCHED_FIFO, 68);
+	check("at the listener's priority again", 11, true, LOG_NOTICE, "placed again");
+
+	// a read that fails changes nothing, either way
+	F.napi_err = -EIO;
+	thread(0, 9000101, SCHED_OTHER, 0);
+	check("placed, its NAPI read fails: no change", 11, true, -1, NULL);
+	F.napi_err = 0;
+	check("read again, time-shared", 11, false, LOG_ERR, "media_fault_napi");
+	thread(0, 9000101, SCHED_FIFO, 68);
+	F.napi_err = -EIO;
+	check("not placed, its NAPI read fails: still not placed", 11, false, -1, NULL);
+	F.napi_err = 0;
+	F.sched_err = -ESRCH;
+	check("not placed, its scheduler read fails: still not placed", 11, false, -1, NULL);
+	F.sched_err = 0;
+	check("both read: placed", 11, true, LOG_NOTICE, "placed again");
+	thread(0, 9000101, SCHED_OTHER, 0);
+	check("the port closed (no NAPI on the queue): no change", 0, true, -1, NULL);
+	check("open again, time-shared", 11, false, LOG_ERR, "media_fault_napi");
+
+	// threaded off, then on: another thread
+	thread(0, 0, SCHED_OTHER, 0);
+	check("not threaded: not placed, nothing more said", 11, false, -1, NULL);
+	CHECK(S.sl[0].napi_pid == 0);
+	thread(0, 9000103, SCHED_FIFO, 68);
+	check("threaded again, the new thread placed", 11, true, LOG_NOTICE, "talker NAPI thread 9000103");
+	CHECK(S.sl[0].napi_pid == 9000103);
+	thread(0, 0, SCHED_OTHER, 0);
+	check("threaded off while placed: one error", 11, false, LOG_ERR, "talker NAPI thread 0 (not threaded)");
+	thread(0, 9000103, SCHED_FIFO, 68);
+	check("on again", 11, true, LOG_NOTICE, "placed again");
+	check("renumbered: not placed, tick_sockets' line alone", 13, false, -1, NULL);
+
+	// a start that finds it not placed says so at once; outside socket mode never placed
+	S.fb_known = S.fb_placed = false;
+	thread(0, 9000103, SCHED_OTHER, 0);
+	check("the start, time-shared: the error at once", 11, false, LOG_ERR, "media_fault_napi");
+	thread(0, 9000103, SCHED_FIFO, 68);
+	check("then placed", 11, true, LOG_NOTICE, "placed again");
+	S.sockets = false;
+	CHECK(!rtc_poll_fallback_placed());
+	S.sockets = true;
+
+	// tick_sockets: a check each tenth tick (1 s), on its own queue read; the queue read failing changes nothing
+	thread(0, 9000103, SCHED_OTHER, 0);
+	unsigned before = n_said;
+	for (unsigned t = 1; t < 10u; ++t) {
+		tick_sockets();
 	}
-	snprintf(placed_file, sizeof placed_file, "%s/placed", dir);
-	snprintf(path, sizeof path, "%s/S95avb", dir);
-	snprintf(record, sizeof record, "%s/ran", dir);
-	talker_thread = child("napi/eth9-8");
-	listener_thread = child("napi/eth9-6");
-	// as milan-mediad's threads have them: the helper runs with none blocked all the same
-	sigset_t stop;
-	sigemptyset(&stop);
-	sigaddset(&stop, SIGTERM);
-	sigaddset(&stop, SIGINT);
-	(void)sigprocmask(SIG_BLOCK, &stop, NULL);
-
-	// placed at the start: said, nothing held, no helper
-	helper(path, record, true, 0);
-	start(path, talker_thread, true);
-	CHECK(n_said == 1u && lines(LOG_INFO, "talker NAPI thread") == 1u && !rtc_poll_fallback_held());
-	CHECK(access(record, F_OK) != 0 && S.fb_helper == 0);
-
-	// not placed: held, the helper places it, the streams run again
-	start(path, talker_thread, false);
-	CHECK(rtc_poll_fallback_held() && S.fb_helper > 0);
-	CHECK(lines(LOG_WARNING, "(napi/eth9-8): policy 0 priority 0") == 1u &&
-	      lines(LOG_WARNING, "the talker's streams are held while") == 1u);
-	until_said(LOG_NOTICE);
-	CHECK(lines(LOG_NOTICE, "placed, the talker's streams run") == 1u && !rtc_poll_fallback_held());
-	CHECK(n_said == 2u && S.fb_helper == 0);
-	FILE *f = fopen(record, "r");
-	CHECK(f != NULL);
-	if (f != NULL) {
-		snprintf(want, sizeof want, "place-napi %d\n", (int)getpid());
-		CHECK(fgets(line, sizeof line, f) != NULL && strcmp(line, want) == 0);
-		int pid = 0, sid = -1;
-		CHECK(fgets(line, sizeof line, f) != NULL && sscanf(line, "%d %d", &pid, &sid) == 2 && pid == sid);
-		CHECK(fgets(line, sizeof line, f) != NULL && strcmp(line, "SigBlk:\t0000000000000000\n") == 0);
-		fclose(f);
+	CHECK(n_said == before && rtc_poll_fallback_placed());
+	F.queue_err = -EIO;
+	tick_sockets();
+	CHECK(n_said == before && rtc_poll_fallback_placed());
+	F.queue_err = 0;
+	for (unsigned t = 1; t < 10u; ++t) {
+		tick_sockets();
 	}
-	(void)unlink(record);
+	CHECK(n_said == before && rtc_poll_fallback_placed());
+	tick_sockets();
+	CHECK(n_said == before + 1u && said_level == LOG_ERR && !rtc_poll_fallback_placed());
+	printf("%s tick_sockets: a check each second, none on a failed queue read\n", failures ? "...." : "ok  ");
 
-	// the helper exits 3, nothing placed: one error, held after it
-	helper(path, record, false, 3);
-	start(path, talker_thread, false);
-	until_said(LOG_ERR);
-	CHECK(lines(LOG_ERR, "place-napi exited with status 3: the talker's streams stop until it is placed") == 1u);
-	for (unsigned i = 0; i < 3u; ++i) {
-		fallback_check(false);
-	}
-	CHECK(n_said == 2u && rtc_poll_fallback_held() && access(record, F_OK) == 0);
-	// placed by hand after it: the streams run
-	(void)close(creat(placed_file, 0600));
-	fallback_check(false);
-	CHECK(n_said == 3u && lines(LOG_NOTICE, "placed, the talker's streams run") == 1u && !rtc_poll_fallback_held());
-
-	// no helper, or one that cannot start: the error at once, alone
-	start(NULL, talker_thread, false);
-	CHECK(n_said == 1u && lines(LOG_ERR, "no helper places it (AVB_LOOPS_HELPER)") == 1u && rtc_poll_fallback_held());
-	snprintf(path, sizeof path, "%s/none", dir);
-	start(path, talker_thread, false);
-	CHECK(n_said == 1u && lines(LOG_ERR, "place-napi could not start: No such file or directory") == 1u);
-	CHECK(rtc_poll_fallback_held() && S.fb_helper == 0);
-
-	// NAPI not threaded: not placed, the softirq named
-	start(NULL, 0, false);
-	CHECK(lines(LOG_ERR, "NAPI thread 0 (not threaded: CPU 0's ksoftirqd)") == 1u && rtc_poll_fallback_held());
-
-	// stopped: nothing held
-	S.on = false;
-	CHECK(!rtc_poll_fallback_held());
-
-	(void)kill(talker_thread, SIGKILL);
-	(void)kill(listener_thread, SIGKILL);
-	(void)waitpid(talker_thread, NULL, 0);
-	(void)waitpid(listener_thread, NULL, 0);
-	snprintf(path, sizeof path, "%s/S95avb", dir);
-	(void)unlink(path);
-	(void)unlink(record);
-	(void)unlink(placed_file);
-	(void)rmdir(dir);
 	if (failures != 0) {
-		for (unsigned i = 0; i < n_said; ++i) {
-			printf("    %d %s\n", said_level[i], said[i]);
-		}
+		printf("%d failure(s)\n", failures);
 		return 1;
 	}
-	printf("test_loops_fallback: OK\n");
+	printf("test_loops_fallback: PASS\n");
 	return 0;
 }

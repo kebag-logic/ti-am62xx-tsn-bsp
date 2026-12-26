@@ -11,8 +11,7 @@
 //     napi_enable and by an RX restart on a zero-copy bind, which no host interface (veth) has; the board checks it;
 //   - rtc_poll_fallback_prio: the priority the talker's NAPI thread is read back against (avb-irq.sh places it),
 //     the listener's or under the listener loop, 0 at or above it; RTC_POLL_SOCKET_HOLDOFF_NS past a send period
-//     and a tick's ktimers burst, many times over; rtc_poll_fallback_step: a thread not placed holds the talker's
-//     streams, is placed again once, and its helper's failure or hang is one error, the hold kept until placed;
+//     and a tick's ktimers burst, many times over;
 //   - loop_work / loop_stats: p50, p99.9 and max of the work per slot, per interval;
 //   - loop_follow: no loop, or a loop not on, leaves the thread as it is; on without a socket fails, with errno;
 //   - gptp_spin_until: returns at its time, and at once for a time past.
@@ -270,36 +269,6 @@ static void fallback(void)
 	CHECK(rtc_poll_fallback_prio(SCHED_FIFO, 50, SCHED_FIFO, 68, 70) == 68, "FIFO 50: 68 wanted");
 	CHECK(rtc_poll_fallback_prio(SCHED_FIFO, 68, SCHED_FIFO, 68, 70) == 0, "already at 68: left");
 	CHECK(rtc_poll_fallback_prio(SCHED_FIFO, 71, SCHED_FIFO, 68, 70) == 0, "FIFO 71: above, nothing wanted");
-	CHECK(rtc_poll_fallback_placed(673, SCHED_FIFO, 68, SCHED_FIFO, 68, 70), "the board's: placed");
-	CHECK(!rtc_poll_fallback_placed(673, SCHED_OTHER, 0, SCHED_FIFO, 68, 70), "SCHED_OTHER: not placed");
-	CHECK(!rtc_poll_fallback_placed(0, SCHED_FIFO, 68, SCHED_FIFO, 68, 70), "not threaded (ksoftirqd): not placed");
-
-	// placed at the start: nothing held, nothing done
-	struct rtc_poll_fallback f = {0};
-	CHECK(rtc_poll_fallback_step(&f, true, false) == 0u && !f.held, "placed: nothing");
-	// not placed: held at once, the helper started once; placed by it: the streams run again
-	CHECK(rtc_poll_fallback_step(&f, false, false) == RTC_POLL_FB_PLACE && f.held, "not placed: held, placed again");
-	CHECK(rtc_poll_fallback_step(&f, false, false) == 0u && f.held, "the helper runs: held, nothing more");
-	CHECK(rtc_poll_fallback_step(&f, true, true) == RTC_POLL_FB_RUN && !f.held, "placed by it: the streams run");
-	// the helper ends and it is still not placed: one error, held until it is placed by hand
-	CHECK(rtc_poll_fallback_step(&f, false, false) == RTC_POLL_FB_PLACE && f.held, "a new episode: placed again");
-	CHECK(rtc_poll_fallback_step(&f, false, true) == RTC_POLL_FB_ERROR && f.held, "the helper failed: the error");
-	CHECK(rtc_poll_fallback_step(&f, false, false) == 0u && f.held, "said once, the helper not started again");
-	CHECK(rtc_poll_fallback_step(&f, true, false) == RTC_POLL_FB_RUN && !f.held, "placed by hand: the streams run");
-	// a helper that does not end: the error after RTC_POLL_PLACE_S read backs, once, and still reaped after
-	unsigned act = rtc_poll_fallback_step(&f, false, false), errors = 0;
-	CHECK(act == RTC_POLL_FB_PLACE, "a helper that hangs: started");
-	for (unsigned s = 1; s <= RTC_POLL_PLACE_S + 5u; ++s) {
-		act = rtc_poll_fallback_step(&f, false, false);
-		errors += act == RTC_POLL_FB_ERROR;
-		CHECK(act == (s == RTC_POLL_PLACE_S ? RTC_POLL_FB_ERROR : 0u) && f.held, "second %u: %u", s, act);
-	}
-	CHECK(errors == 1u && f.placing, "one error, the helper still waited for");
-	CHECK(rtc_poll_fallback_step(&f, true, false) == RTC_POLL_FB_RUN && f.placing, "placed: run, still reaped");
-	CHECK(rtc_poll_fallback_step(&f, true, true) == 0u && !f.placing, "reaped");
-	// no helper to start (none configured, or the spawn failed): the error at once
-	CHECK(rtc_poll_fallback_step(&f, false, false) == RTC_POLL_FB_PLACE, "not placed again");
-	CHECK(rtc_poll_fallback_step(&f, false, true) == RTC_POLL_FB_ERROR && f.held, "no helper: the error at once");
 
 	// the hold-off: a send every 125 us, a tick's ktimers burst up to 70 us, with room for many
 	const unsigned send_ns = 125000u, burst_ns = 70000u;

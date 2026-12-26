@@ -126,8 +126,8 @@ part_media() {
         check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
         check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
         check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx
-    # socket mode's read back of the talker's fallback NAPI thread, placed again by the board's helper, and the talker
-    # held meanwhile; no milan-fpga tree and no network namespace needed either
+    # socket mode's check of the talker's fallback NAPI thread on a fake netdev family, and the talker's hold; no
+    # milan-fpga tree and no network namespace needed either
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-loops check-loops-fallback check-talker-hold
     python3 validation/pb2-tsn/test-eight-channel-routes.py
     python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"

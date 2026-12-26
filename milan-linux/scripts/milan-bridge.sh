@@ -419,7 +419,7 @@ mode_line() {
 	fi
 	if printf '%s\n' "$1" | grep -qx 'media_fault_napi=1'; then
 		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread is not placed" \
-			"(avb-management.sh setup places it; the log says why)"
+			"(/etc/init.d/S95avb restart places it; the log says why)"
 	fi
 	if printf '%s\n' "$1" | grep -qx 'media_fault_talker_xsk=1'; then
 		echo "milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket, through the qdisc"

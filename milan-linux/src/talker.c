@@ -140,14 +140,14 @@ static void mac_bytes(uint8_t out[6], uint64_t mac)
 	}
 }
 
-// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block; nothing while held.
+// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block; none valid while held.
 static void streams_of(const struct talker *tk, const struct milan_dp *dp, struct stream *s, unsigned n)
 {
 	bool held = atomic_load_explicit(&tk->held, memory_order_relaxed);
 	for (unsigned i = 0; i < n; ++i) {
 		memset(&s[i], 0, sizeof s[i]);
 		s[i].pto_ns = tk->cfg.pto_ns;
-		if (held || i >= dp->n_sources || i >= MILAN_DP_MAX_SOURCES) {
+		if (i >= dp->n_sources || i >= MILAN_DP_MAX_SOURCES) {
 			continue;
 		}
 		const struct milan_dp_source *src = &dp->sources[i];
@@ -160,7 +160,7 @@ static void streams_of(const struct talker *tk, const struct milan_dp *dp, struc
 		if (!src->dest_mac_valid || (dp->srp && !src->licensed)) {
 			continue;
 		}
-		s[i].valid = true;
+		s[i].valid = !held;
 		s[i].stream_id = src->stream_id;
 		s[i].dest_mac = src->dest_mac;
 		// tagged here, not by a VLAN device, so the frame leaves exactly as built
@@ -1052,13 +1052,23 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// of the block is read at the end of the slot it comes in, so no PDU goes
 		// to a destination milan-ctrld took away (a MAAP range lost, a licence
 		// closed) after the next slot; the block is read every DP_SLOTS slots
-		// all the same, for the time model's steps uncertain() follows
-		if ((milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u) && milan_dp_snapshot(c->dp, &dp)) {
+		// all the same, for the time model's steps uncertain() follows. Held (talker_hold), the outputs stop
+		// at that read even when milan-ctrld is writing the block
+		bool due = milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u;
+		bool fresh = due && milan_dp_snapshot(c->dp, &dp);
+		bool hold = due && !fresh && atomic_load_explicit(&tk->held, memory_order_relaxed);
+		if (fresh) {
 			streams_of(tk, &dp, now, n + 1u);
 			routes_of(c, &dp, offset, route);
 			follow_taps(c, &dp);
 			report_settings(rep, now, n, dp.map_seq);
 			tu = uncertain(tk, &dp);
+		} else if (hold) {
+			for (unsigned i = 0; i <= n; ++i) {
+				now[i].valid = false;
+			}
+		}
+		if (fresh || hold) {
 			bool any = false;
 			for (unsigned i = 0; i <= n; ++i) {
 				bool is_crf = i == n;
@@ -1148,9 +1158,9 @@ static void *talker_main(void *arg)
 		xs = xsk_tx_open(c->ifname, (unsigned)c->xsk_queue, &step);
 		if (xs == NULL) {
 			if (c->say != NULL) {
-				c->say(LOG_ERR, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket sends, "
-				       "every frame through the qdisc (media_fault_talker_xsk)", c->ifname, c->xsk_queue,
-				       step, strerror(errno));
+				c->say(LOG_ERR, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "sends, every frame through the qdisc (media_fault_talker_xsk)", c->ifname,
+				       c->xsk_queue, step, strerror(errno));
 			}
 			atomic_store(&tk->xsk_failed, true);
 		}
@@ -1224,6 +1234,7 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 	memset(tk, 0, sizeof *tk);
 	tk->cfg = *cfg;
 	atomic_init(&tk->pace_ns, cfg->pace_ns);
+	atomic_init(&tk->held, cfg->loop != NULL);
 	media_clock_init(&tk->clock);
 	unsigned sum = 0;
 	for (unsigned i = 0; i < cfg->n_streams; ++i) {

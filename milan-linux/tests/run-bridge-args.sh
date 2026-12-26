@@ -229,7 +229,8 @@ dp_says "a newer writer's mode" "milan-mediad: mode unknown to this status" \
 	'media_mode=unknown\nmedia_mode_why=none\nmedia_pto_short=0\n'
 dp_says "a block of another milan-mediad" "milan-mediad: mode not reported yet" \
 	'media_writer_pid=1\nmedia_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=1\nmedia_fault_napi=1\n'
-case "$(bridge_out status)" in *FALLBACK* | *WARNING* | *ERROR*) echo "FAIL status: another writer's mode shown"; fail=1 ;;
+case "$(bridge_out status)" in
+*FALLBACK* | *WARNING* | *ERROR*) echo "FAIL status: another writer's mode shown"; fail=1 ;;
 *) echo "PASS status, a block of another milan-mediad: its mode not shown" ;; esac
 dp_says "media_pto_short=0" "milan-mediad: mode threads, FALLBACK (earlier)" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=0\n'

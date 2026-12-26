@@ -239,8 +239,8 @@ int64_t talker_pace_ns(uint64_t link_bps);
 // A new pace from the next slot on: the link's rate changed.
 void talker_set_pace(struct talker *tk, int64_t pace_ns);
 // Held, the talker sends no stream: each running output stops, as one taken away does, within DP_SLOTS slots
-// (10 ms), and starts again once released. Socket mode holds it while class A's fallback NAPI thread is
-// not placed (rtc_poll_fallback_held).
+// (10 ms), and starts again once released. A talker with a loop (cfg.loop) starts held: socket mode releases it
+// once class A's fallback NAPI thread is found placed, and holds it while it is not (rtc_poll_fallback_placed).
 void talker_hold(struct talker *tk, bool held);
 
 #endif // MILAN_TALKER_H

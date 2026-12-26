@@ -113,6 +113,7 @@ struct listener_cfg {
 	struct loop *loop;
 	// -Z: the CRF input the thread steps inline (crf_rx.h cfg.loop); NULL for none
 	struct crf_rx *crf;
+	void (*say)(int level, const char *fmt, ...); // where a failed AF_XDP open is logged, NULL for nowhere
 };
 
 struct listener_live {
@@ -132,11 +133,7 @@ struct listener {
 	atomic_uint map_seq;            // the datapath block's map_seq the inputs route by
 	struct listener_live live;
 	struct media_clock clock;       // the listener thread's view of the board's media clock
-	// AF_XDP asked for (cfg.xsk_queue) and not opened: the packet socket receives alone; its step and errno are
-	// set before it. Last, so the receive path's offsets stay as they are
-	atomic_bool xsk_failed;
-	const char *xsk_step;
-	int xsk_err;
+	atomic_bool xsk_failed; // AF_XDP asked for (cfg.xsk_queue) and not opened: the packet socket receives alone
 };
 
 int listener_start(struct listener *ls, const struct listener_cfg *cfg);

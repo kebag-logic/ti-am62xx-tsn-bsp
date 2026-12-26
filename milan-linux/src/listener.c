@@ -18,6 +18,7 @@
 #include <sys/eventfd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1210,9 +1211,12 @@ static void *listener_main(void *arg)
 		const char *step = "";
 		xs = xsk_rx_open(c->ifname, (unsigned)c->xsk_queue, &step);
 		if (xs == NULL) {
-			ls->xsk_step = step;
-			ls->xsk_err = errno;
-			atomic_store_explicit(&ls->xsk_failed, true, memory_order_release);
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "listener: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "receives alone (media_fault_listener_xsk)", c->ifname, c->xsk_queue, step,
+				       strerror(errno));
+			}
+			atomic_store(&ls->xsk_failed, true);
 		}
 		for (unsigned i = 0; i < c->n_streams; ++i) {
 			st.in[i].rep.transport = xs == NULL ? MILAN_TRANSPORT_PACKET

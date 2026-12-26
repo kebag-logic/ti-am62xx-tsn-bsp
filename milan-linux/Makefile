@@ -223,6 +223,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
+	tests/run-netns-loops-fallback.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
@@ -321,10 +322,17 @@ check: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
 
-# milan-mediad -Z: the talker's fallback NAPI thread read back, placed again by the board's helper (a script here),
-# the talker held meanwhile and after a helper that fails (rtc_poll.c fallback_check)
-$(O)/test_loops_fallback: tests/test_loops_fallback.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c \
-		src/loop_prof.c src/loop_prof.h src/crc32.c
+# milan-mediad -Z on a veth in a user namespace (tests/run-netns-loops-fallback.sh): rtc_poll.c but the driver's part
+# of the start, the netdev family's answers from a file (tests/rtc_poll_fake_start.c)
+$(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests/rtc_poll_fake_start.c \
+		tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h | $(O)/aaf.checked
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.o,$^) tests/rtc_poll_fake_start.c \
+		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched -lasound -lpthread -lm -lrt
+check: $(O)/milan-mediad-fake-start
+
+# milan-mediad -Z: the check of the talker's fallback NAPI thread, on a fake netdev family (rtc_poll.c fallback_check)
+$(O)/test_loops_fallback: tests/test_loops_fallback.c tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h src/loop.h \
+		src/xsk.c src/loop_prof.c src/loop_prof.h src/crc32.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_fallback.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread
 check: check-loops-fallback
@@ -738,7 +746,8 @@ check-talker-taps: $(O)/test_talker_taps
 
 check: check-talker-taps
 
-# a held talker sends no stream, and sends again once released (talker.c streams_of, talker_hold)
+# a held talker sends no stream, its outputs stopped within DP_SLOTS slots or at once with no snapshot, and sends
+# again once released (talker.c streams_of, run, talker_hold)
 $(O)/test_talker_hold: tests/test_talker_hold.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt

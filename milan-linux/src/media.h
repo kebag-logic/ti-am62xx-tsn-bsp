@@ -321,7 +321,7 @@ struct milan_media {
 	uint8_t pto_short;
 	uint8_t faults;
 };
-// The talker's streams are held: class A's fallback NAPI thread is not placed (rtc_poll.h rtc_poll_fallback_step)
+// The talker's streams are held: class A's fallback NAPI thread is not found placed (rtc_poll_fallback_placed)
 #define MEDIA_FAULT_NAPI 0x01u
 // AF_XDP asked for (-x) and not opened: the talker sends on its packet socket, through the qdisc
 #define MEDIA_FAULT_TALKER_XSK 0x02u
