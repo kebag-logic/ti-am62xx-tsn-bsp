@@ -63,8 +63,8 @@ stat_line() {
 
 # a process: <pid> <comm> <ppid> <session> <cgroup> <cpus> [<tid>:<policy> ...]
 # (no threads given: one, SCHED_OTHER); run as uid $MKP_UID, root by default.
-# Its files are written beside and renamed: a check that runs meanwhile finds
-# each one whole, as the kernel's always are
+# Its files, but not its threads' stat, are written beside and renamed: a check
+# that runs meanwhile finds each one whole, as the kernel's always are
 mkp() {
 	p=$1 c=$2 pp=$3 sid=$4 g=$5 cpus=$6
 	shift 6
