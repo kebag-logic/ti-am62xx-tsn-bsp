@@ -793,13 +793,20 @@ static void in_the_middle(void)
 
 // ---- 9. a burst -------------------------------------------------------------------------------------------------------
 
-static void burst(void)
+static void burst(bool full)
 {
 	setup(4, 0);
 	ordinary(20);
 	look();
+	for (unsigned k = 0; full && k < MTM_RING; ++k) {
+		ordinary(1);            // the main thread takes nothing in all these reports
+		mtm_listener.report_ns = mono_now;
+		mtm_report(&mtm_listener);
+	}
+	ordinary(12);
 	ordinary(1);                    // in the open buckets
 	uint64_t handed = mtm_listener.counts.handed;
+	uint64_t lost = mtm_listener.counts.not_delivered;
 	uint32_t closed = 0;
 	for (unsigned i = 0; i < 4u; ++i) {
 		closed -= mtm_listener.series[i].closed.serial;
@@ -822,13 +829,104 @@ static void burst(void)
 	for (unsigned i = 0; i < 4u; ++i) {
 		closed += mtm_listener.series[i].closed.serial;
 	}
-	unsigned reads = mono_reads;
+	unsigned reads = mono_reads, made = mtm_listener.pass_faults;
 	handed = mtm_listener.counts.handed - handed;
+	lost = mtm_listener.counts.not_delivered - lost;
 	look();
-	CHECK(reads == 1u && closed == 4u && handed == MTM_FAULTS_A_PASS && got.listener.not_delivered == 1200u - MTM_FAULTS_A_PASS &&
-	      got.listener.by_kind[MTM_LATE] == 1200u,
-	      "300 PDUs of 4 inputs in a pass, each with a gap, an mr toggle and late, and 4 steps: %u reading of the clock, %llu "
-	      "entries in the ring, %u buckets closed", reads, (unsigned long long)handed, closed);
+	CHECK(reads == 1u && closed == 4u && made == MTM_FAULTS_A_PASS && handed == (full ? 0u : MTM_FAULTS_A_PASS) &&
+	      lost == 1200u - handed && got.listener.by_kind[MTM_LATE] == 1200u,
+	      "300 PDUs of 4 inputs in a pass, each with a gap, an mr toggle and late, and 4 steps, the ring %s: %u reading of the "
+	      "clock, %u records made, %llu entries in the ring, %u buckets closed", full ? "full" : "free", reads, made,
+	      (unsigned long long)handed, closed);
+}
+
+// ---- 10. where a window starts ----------------------------------------------------------------------------------------
+
+// Passes up to `until`, of one PDU each, then the report that is due there
+static void up_to(int64_t until)
+{
+	while (mono_now + TICK <= until) {
+		ordinary(1);
+	}
+	advance(until - mono_now);
+	mtm_listener.report_ns = mono_now;
+	mtm_report(&mtm_listener);
+	for (unsigned k = 0; k < mtm_listener.n_series + 1u; ++k) {
+		mtm_pass(&mtm_listener);
+	}
+	look();
+}
+
+// Input 1 is bound anew, and 4 ms later input 0's sender restarts its media clock: `waited`, the thread waited in
+// between; else both are of one drain. Then 20 reports.
+static void window_start(bool waited, int64_t every)
+{
+	setup(2, 0);
+	ordinary(80);
+	mtm_pass(&mtm_listener);
+	int64_t bound = mono_now;
+	if (waited) {
+		bind_input(1, SID);
+		advance(4 * MS);
+		tm_pass_begin(&ls.cfg, &st);
+		stamp = tm_stamp(&ls.cfg, &st);
+	} else {
+		pass_begin(0);
+		bind_input(1, SID);
+		advance(4 * MS);
+	}
+	int64_t restart = mono_now;
+	struct pdu p = next(AHEAD);
+	p.mr = !p.mr;
+	receive(&p);
+	pass_end();
+	for (int64_t k = 1; k <= 20; ++k) {
+		up_to(bound + k * every);
+	}
+	uint32_t since = (uint32_t)((mono_now - restart) / 1000), length = slack_of(&got, 0)->window[MTM_1S].length_us;
+	CHECK(length == (waited && since >= 1000000u ? since : 0u), "%u us after a restart that came 4 ms after another input's, %s: "
+	      "a 1 s window of %u us", since, waited ? "and after a wait" : "in one drain", length);
+}
+
+// Just after a report and in one drain, input 1 is bound anew, a PDU comes with little slack, and then the sender's media
+// clock restarts: the bucket that ends there has the PDU, which came after the end it says.
+static void window_end(void)
+{
+	setup(2, 0);
+	int64_t from = mono_now;
+	for (int64_t k = 1; k <= 20; ++k) {
+		up_to(from + k * 50 * MS);
+	}
+	struct mtm_stat was = *slack_of(&got, 0);
+	ordinary(1);
+	mtm_listener.report_ns = mono_now;
+	mtm_report(&mtm_listener);
+	pass_begin(0);
+	bind_input(1, SID);
+	advance(2 * US);
+	struct pdu p = next(300 * US);
+	receive(&p);
+	advance(2 * US);
+	p = next(AHEAD);
+	p.mr = !p.mr;
+	receive(&p);
+	pass_end();
+	for (unsigned k = 0; k < mtm_listener.n_series + 1u; ++k) {
+		mtm_pass(&mtm_listener);
+	}
+	roll_only();
+	struct mtm_stat is = *slack_of(&got, 0);
+	CHECK(was.window[MTM_1S].length_us == 1000000u && is.samples == was.samples + 2u && is.window[MTM_1S].length_us == 0u &&
+	      is.end_ns == 0, "a PDU after the end that its bucket says, %u us of slack: counted, in no window, and no age (%u us, end "
+	      "%lld)", 300u, is.window[MTM_1S].length_us, (long long)is.end_ns);
+	from = mono_now;
+	for (int64_t k = 1; k <= 21; ++k) {
+		up_to(from + k * 50 * MS);
+	}
+	is = *slack_of(&got, 0);
+	CHECK(is.window[MTM_1S].length_us == 1000000u && is.window[MTM_1S].min > 1 * MS && is.end_ns == mono_now,
+	      "a second after the next report it has both again, without that PDU: a least slack of %lld us",
+	      (long long)is.window[MTM_1S].min / 1000);
 }
 
 int main(void)
@@ -844,7 +942,12 @@ int main(void)
 	pass_pdus();
 	backlog();
 	in_the_middle();
-	burst();
+	burst(false);
+	burst(true);
+	window_start(true, 50 * MS);
+	window_start(true, 52 * MS);
+	window_start(false, 52 * MS);
+	window_end();
 	media_tm_remove(media_name);
 	printf("test_listener_tm: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

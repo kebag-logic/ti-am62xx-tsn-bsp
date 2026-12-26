@@ -517,7 +517,7 @@ static void timing_quiet(struct media_tm *m, int64_t now)
 		m->stat[MTM_TALKER_FIFO].window[w].min = INT64_MAX;
 		m->stat[MTM_TALKER_FIFO].window[w].max = INT64_MIN;
 	}
-	m->stat[MTM_CLOCK_ERROR].end_ns = 0;    // no bucket yet
+	memset(&m->stat[MTM_CLOCK_ERROR], 0, sizeof m->stat[0]);        // no bucket yet
 	m->talker.delivered = 2;
 	m->talker.not_delivered = 0;
 	m->talker.first[1].have = MTM_HAVE_WAKE;
@@ -578,7 +578,8 @@ static void timing_thresholds(struct media_tm *m, enum fixture_mode mode)
 	}
 }
 
-// The buckets of the delay close all the same, with no sample in them
+// The buckets of the delay close all the same, with no sample in them. Input 1's newest one ended at a time not known
+// exactly
 static void timing_no_tick(struct media_tm *m)
 {
 	struct mtm_stat *delay = &m->stat[MTM_LISTENER_DELAY];
@@ -587,6 +588,8 @@ static void timing_no_tick(struct media_tm *m)
 	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
 		memset(&m->input[i][MTM_N_PASS], 0, sizeof m->input[i] - MTM_N_PASS * sizeof m->input[i][0]);
 	}
+	m->stat[MTM_LISTENER_SLACK + 1].end_ns = 0;
+	memset(m->stat[MTM_LISTENER_SLACK + 1].window, 0, sizeof m->stat[0].window);
 }
 
 static int write_timing(const char *name, enum fixture_mode mode)

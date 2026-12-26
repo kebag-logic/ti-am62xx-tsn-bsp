@@ -820,6 +820,10 @@ class ExporterTest(unittest.TestCase):
         p = self.page()
         self.assertNotRegex(p, r'\nmilan_listener_(passes_by_pdus|stamp_delay)|source="listener_delay"')
         self.assertEqual(sample(p, "milan_listener_sequence_back_total", index="3"), 4001)
+        # input 1's newest bucket ended at a time not known: no age and no window, but its totals
+        self.assertNotRegex(p, r'milan_timing_age_seconds\{source="listener_slack_1"|milan_listener_slack_seconds\{index="1"')
+        self.assertIn('milan_timing_age_seconds{source="listener_slack_0"', p)
+        self.assertGreater(sample(p, "milan_timing_samples_total", source="listener_slack_1"), 0)
         blocks("timing-quiet")
         p = self.page()
         self.assertNotRegex(p, r'milan_listener_(slack|guard|stop|faults|missing|late_by|passes)|side="listener"|milan_loop_\w+\{loop="listener"')

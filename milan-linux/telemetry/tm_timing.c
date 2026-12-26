@@ -53,7 +53,7 @@ static bool ticks(const struct media_tm *m)
 // loops, a slack for each of its inputs, a delay only with a tick
 static bool measured(const struct media_tm *m, unsigned k)
 {
-	if (m->stat[k].end_ns == 0 || ((k == MTM_TALKER_WORK || k == MTM_LISTENER_WORK) && m->loops == 0u)) {
+	if (m->stat[k].generation == 0u || ((k == MTM_TALKER_WORK || k == MTM_LISTENER_WORK) && m->loops == 0u)) {
 		return false;
 	}
 	if (k < MTM_LISTENER_SLACK) {
@@ -146,7 +146,7 @@ static void window_grounds(struct tm_body *b, const struct tm_snap *s)
 	}
 	tm_family(b, "milan_timing_age_seconds", "gauge");
 	for (unsigned k = 0; k < MTM_SOURCES; ++k) {
-		if (measured(&s->timing, k) && s->timing.stat[k].end_ns <= s->now_ns) {
+		if (measured(&s->timing, k) && s->timing.stat[k].end_ns != 0 && s->timing.stat[k].end_ns <= s->now_ns) {
 			tm_fixed(b, s->now_ns - s->timing.stat[k].end_ns, 9, "source=\"%s\"", mtm_source_names[k]);
 		}
 	}

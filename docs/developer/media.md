@@ -106,13 +106,15 @@ Samples go into the thread's own memory. A full ring loses a bucket, never time:
 
 The main thread gets a copy of the counts, made in a pass of its own after a report's buckets.
 
-The copy also says up to where the ring belongs to it. The main thread never reads what a slot or a pass writes.
+The copy also says up to where the ring belongs to it.
+
+Of the telemetry's own counts, the main thread reads that copy only, never those that a slot or a pass writes.
 
 **Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
 
 `check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
 
-**What ends the windows.** `talker.c` and `listener.c` call `mtm_restart` when what comes before and after is not one series:
+**What ends the windows.** `talker.c` calls `mtm_restart`, and `listener.c` `mtm_cut`, when what comes before and after is not one series:
 
 | Seen | Restarts |
 |---|---|
@@ -123,13 +125,27 @@ The copy also says up to where the ring belongs to it. The main thread never rea
 | at the listener: another binding, or a toggled `mr` | that input's slack |
 | at the listener: its loop taking or leaving its core | all of its own |
 
-Most slots and passes cut nothing. All cuts of one listener pass share one reading of `CLOCK_MONOTONIC`, and a series closes one bucket for them.
+Most slots and passes cut nothing. The listener's cuts between two waits or reads of the ring share one reading of `CLOCK_MONOTONIC`.
 
-So a burst costs what one cut does.
+All but the first of them came later than it says. So no window counts the bucket that such a cut ends, nor the one it opens.
 
-In the same pass, what came between two cuts of a series is left out, and counted as such.
+A series closes one bucket for its cuts before a report of the same pass, and one for those after it.
 
-A report has its own reading. A slot with neither reads no clock for it: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
+What comes between two such cuts is left out, and counted as such.
+
+At most, a listener pass with four inputs does this:
+
+| What | At most | Which |
+|---|---|---|
+| buckets closed | 14 | 4 before the report, 6 at it, 4 after it |
+| entries for the ring | 16 | 6 buckets that wait from before, the first 8 of these, 2 faults |
+| own readings of `CLOCK_MONOTONIC` | 5, and 1 for each read of the ring | new bindings, their backlog, the loop's core, the socket's packets, the delay |
+
+A read of the ring takes up to 64 packets. The backlog of new bindings also takes one reading of gPTP time.
+
+A report uses the reading that the plain build takes too.
+
+A slot with neither a cut nor a report reads no clock for them: `mono_raw` in a `gptp_reading` is another clock and never a bucket's time.
 
 With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
 

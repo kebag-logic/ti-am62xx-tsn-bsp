@@ -110,7 +110,9 @@ After a late wake the talker spaces its packets out. Its `milan_loop_work_second
 
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
 
-After a change that ends a window, the next report starts a new one. Until it arrives, check the age of the last reading.
+After a change that ends a window, the next report starts a new one, or the one after it when the time of the change is not known exactly. Until it arrives, check the age of the last reading.
+
+An input has neither a window nor an age while the time of its last change is not known exactly. Its totals stay.
 
 A window is absent when its source just started, stood still for 2 s, crossed a missed bucket, or held no sample.
 
@@ -154,7 +156,7 @@ The page keeps each side's first four records that reached the main thread since
 
 Four faults and a thread's buckets every 50 ms fill the ring in 0.8 s at the talker and 0.64 s at the listener.
 
-A thread hands over its counts and its records as one set, right after each report. So a fault's count and its record come to the page together.
+After handing over the buckets, or at the next report if cuts keep it busy, the thread publishes its counts and records together. So a fault's count and its record come to the page together.
 
 A record names one packet: stream token, sequence number, and presentation time in seconds and nanoseconds. The talker's is the slot's first packet, for a skip the first after the gap.
 

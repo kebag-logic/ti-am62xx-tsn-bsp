@@ -14,8 +14,9 @@
 // it: a late PDU, its tests and its record are seen together or not yet.
 //
 // What a pass may add besides a fixed part for each packet has a limit, however
-// often a stream changes in it: a series closes one bucket for all its cuts, and
-// they share one reading of the clock.
+// often a stream changes in it: a series closes one bucket for all its cuts on
+// either side of a report, the cuts between two reads of the ring share one
+// reading of the clock, and two faults at most are made a record of.
 
 #ifndef MILAN_MEDIA_TM_THREAD_H
 #define MILAN_MEDIA_TM_THREAD_H
@@ -40,7 +41,8 @@
 
 // A closed bucket, as it leaves the thread
 struct mtm_closed {
-	uint32_t source;                // enum mtm_source
+	uint16_t source;                // enum mtm_source
+	bool unsure;                    // it began or ended later than it says, by an unknown time: no window counts it
 	uint32_t serial;                // counts this source's closed buckets
 	uint32_t generation;
 	uint32_t samples;
@@ -89,7 +91,8 @@ struct mtm_thread {
 	unsigned pass_faults;           // and in this pass
 	unsigned cut;                   // bit k: series k was cut in this pass
 	unsigned lasting[MTM_INPUTS];   // the lasting kinds of each input's PDU before; the talker's slot before in [0]
-	int64_t cut_ns;                 // the time of this pass's cuts, 0 before the first
+	unsigned unsure;                // bit k: series k's open bucket is (struct mtm_closed)
+	int64_t cut_ns;                 // the time that cuts share, 0 before the first of them
 	int64_t report_ns;              // the last report's own CLOCK_MONOTONIC reading
 	struct mtm_counts counts;
 	struct mtm_series series[MTM_SERIES];
@@ -153,11 +156,17 @@ static inline void mtm_hand_over(struct mtm_thread *t, unsigned k)
 	}
 }
 
-// The next cut may close a bucket, and reads the clock
+// The next cut reads the clock: the thread has waited, or reads its ring anew
+static inline void mtm_new_time(struct mtm_thread *t)
+{
+	t->cut_ns = 0;
+}
+
+// The next cut may close a bucket too
 static inline void mtm_allow_cuts(struct mtm_thread *t)
 {
 	t->cut = 0;
-	t->cut_ns = 0;
+	mtm_new_time(t);
 }
 
 // A new pass. One closed bucket goes into the ring, if there is any, and after
@@ -194,6 +203,7 @@ static inline void mtm_close(struct mtm_thread *t, unsigned k, int64_t now)
 	}
 	c->serial++;
 	c->generation = s->generation;
+	c->unsure = (t->unsure & 1u << k) != 0u;
 	c->samples = s->samples;
 	c->start_ns = s->start_ns;
 	c->end_ns = now;
@@ -204,6 +214,7 @@ static inline void mtm_close(struct mtm_thread *t, unsigned k, int64_t now)
 	c->total_sum += s->sum;
 	c->total_left_out += s->left_out;
 	t->owed |= 1u << k;
+	t->unsure &= ~(1u << k);
 	mtm_open(s, now);
 }
 
@@ -232,6 +243,7 @@ static inline void mtm_begin(struct mtm_thread *t, int64_t now)
 		s->generation++;
 		s->cut_serial = s->closed.serial;
 	}
+	t->unsure = 0;
 	memset(t->lasting, 0, sizeof t->lasting);
 }
 
@@ -242,15 +254,6 @@ static inline void mtm_end(struct mtm_thread *t)
 	while (t->owed != 0u || t->counts_owed != 0u) {
 		mtm_pass(t);
 	}
-}
-
-// The time of a cut: one reading for all of a pass, however many there are
-static inline int64_t mtm_cut_ns(struct mtm_thread *t)
-{
-	if (t->cut_ns == 0) {
-		t->cut_ns = milan_mono_ns();
-	}
-	return t->cut_ns;
 }
 
 // The open bucket starts again at `now`, its samples left out
@@ -293,6 +296,24 @@ static inline void mtm_restart_all(struct mtm_thread *t, int64_t now)
 	memset(t->lasting, 0, sizeof t->lasting);
 }
 
+// The same for series `first` to `end` - 1, at a time that all cuts share up to
+// the next mtm_new_time, however many there are. Those after the first of them
+// came later than that time, so it is not known what the buckets on either side
+// of them cover.
+static inline void mtm_cut(struct mtm_thread *t, unsigned first, unsigned end)
+{
+	bool later = t->cut_ns != 0;
+	if (!later) {
+		t->cut_ns = milan_mono_ns();
+	}
+	const unsigned these = (1u << end) - (1u << first), unsure = later ? these : 0u;
+	t->unsure |= unsure;
+	for (unsigned k = first; k < end; ++k) {
+		mtm_restart(t, k, t->cut_ns);
+	}
+	t->unsure = (t->unsure & ~these) | unsure;
+}
+
 // Whether one more record is within the quota. One that is not costs no more
 // than its count
 static inline bool mtm_quota(struct mtm_thread *t)
@@ -319,16 +340,17 @@ static inline bool mtm_faults(struct mtm_thread *t, unsigned in, unsigned kinds)
 	return record && mtm_quota(t);
 }
 
-// The record that mtm_faults asked for, to the main thread
+// The record that mtm_faults asked for, to the main thread. It is of the quota
+// with a full ring too: making it is what takes the time.
 static inline void mtm_fault(struct mtm_thread *t, const struct mtm_fault *f)
 {
+	t->faults++;
+	t->pass_faults++;
 	struct mtm_entry *e = mtm_place(t);
 	if (e == NULL) {
 		t->counts.not_delivered++;
 		return;
 	}
-	t->faults++;
-	t->pass_faults++;
 	e->is_fault = true;
 	e->fault = *f;
 	t->counts.handed++;

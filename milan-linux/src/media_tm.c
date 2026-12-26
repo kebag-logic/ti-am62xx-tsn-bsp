@@ -270,7 +270,7 @@ static void take_thread(struct mtm_thread *t, struct mtm_side *side, int64_t now
 }
 
 // The windows end at the newest bucket and grow back while the buckets are of
-// its generation and follow one another
+// its generation, follow one another and cover all of the time they say
 static void roll_windows(const struct history *h, struct mtm_window *w)
 {
 	const struct mtm_closed *newest = &h->b[(h->n - 1u) % HISTORY];
@@ -278,7 +278,7 @@ static void roll_windows(const struct history *h, struct mtm_window *w)
 	unsigned at = 0;
 	for (uint64_t back = 0; back < h->n && back < HISTORY && at < MTM_WINDOWS; ++back) {
 		const struct mtm_closed *c = &h->b[(h->n - 1u - back) % HISTORY];
-		if (c->generation != newest->generation || c->serial != newest->serial - (uint32_t)back) {
+		if (c->unsure || c->generation != newest->generation || c->serial != newest->serial - (uint32_t)back) {
 			return;
 		}
 		sum.sum += c->sum;
@@ -300,7 +300,7 @@ static void roll_source(const struct history *h, struct mtm_stat *s)
 	}
 	const struct mtm_closed *newest = &h->b[(h->n - 1u) % HISTORY];
 	memset(s, 0, sizeof *s);
-	s->end_ns = newest->end_ns;
+	s->end_ns = newest->unsure ? 0 : newest->end_ns;
 	s->samples = newest->total_samples;
 	s->sum = newest->total_sum;
 	s->left_out = newest->total_left_out;
