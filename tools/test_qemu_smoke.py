@@ -153,6 +153,20 @@ class Bites(unittest.TestCase):
         self.assertFalse(self.bite('bite-rule', 'b2', 'nft insert rule', other + ' } }')[0])
         self.assertFalse(self.bite('bite-rule', 'b2', 'nft insert rule', absent)[0])
 
+    def test_the_supervisors_bites_need_its_pid_and_its_fault(self):
+        started = 'a supervisor started as telemetry, PID 812'
+        owner = "supervisor 812 has the uids '990 990 990 990', not root's"
+        self.assertTrue(self.bite('bite-owner', 'b1', started, owner)[0])
+        for seen in (owner.replace('812', '813'), "supervisor 812, exporters ''", "exporter 812 is not the supervisor's child"):
+            with self.subTest(seen=seen):
+                self.assertFalse(self.bite('bite-owner', 'b1', started, seen)[0])
+        moved = 'supervisor moved to cgroup telemetry, PID 812'
+        group = "cgroup telemetry holds '812 820', not the exporter '820' alone; the supervisor is '812'"
+        self.assertTrue(self.bite('bite-group', 'b5', moved, group)[0])
+        for seen in (group.replace("holds '812 820'", "holds '820 821'"), "supervisor 812 is in cgroup '/bulk', not /system"):
+            with self.subTest(seen=seen):
+                self.assertFalse(self.bite('bite-group', 'b5', moved, seen)[0])
+
     def test_another_checks_lines_fail(self):
         self.assertFalse(smoke.judge_bite('bite-on', BITE + END)[0])
 
@@ -250,8 +264,8 @@ class Console(unittest.TestCase):
 
 class Totals(unittest.TestCase):
     def test_every_line_a_passing_run_prints(self):
-        # per boot c0-c3; a0-a5, d1 and two bites; b1-b6 and two bites; then c4
-        self.assertEqual(smoke.expected_lines(), 4 + 6 + 1 + 2 + 4 + 6 + 2 + 1)
+        # per boot c0-c3; a0-a5, d1 and two bites; b1-b6 and four bites; then c4
+        self.assertEqual(smoke.expected_lines(), 4 + 6 + 1 + 2 + 4 + 6 + 4 + 1)
 
 
 class Cmdline(unittest.TestCase):
@@ -531,7 +545,7 @@ class Run(unittest.TestCase):
     def test_two_clean_boots_pass(self):
         rc, out = self.run_with(['clean', 'clean'])
         self.assertEqual(rc, 0, out)
-        self.assertIn('qemu-smoke: PASS 2 boots, 26 lines', out)
+        self.assertIn('qemu-smoke: PASS 2 boots, 28 lines', out)
 
     def test_boot_2_never_starts_after_an_unclean_boot_1(self):
         rc, out = self.run_with(['failed', 'clean'])
@@ -630,6 +644,7 @@ STUBS = {
             [ "$n" != "$STUB_GREP_BROKEN_AT" ] || { echo "grep: (standard input): Input/output error" >&2; exit 2; }
         fi
         PATH=${PATH#*:} exec grep "$@"'''),
+    'avb-cgroup.sh': 'exit "${STUB_CGROUP_RC:-0}"',
     'inetd': 'mkdir -p "$QS_ROOT/proc/$$"; printf "inetd\\0" > "$QS_ROOT/proc/$$/cmdline"; exec sleep 30',
     # the reference namespace loads what -f names, as nft lists it here: without comments, the port set
     'nft': textwrap.dedent('''\
@@ -712,11 +727,12 @@ class CheckSh(unittest.TestCase):
         path.write_text(text)
         path.chmod(mode)
 
-    def proc(self, pid, *argv, ppid=1, uid=0, uids=None):
+    def proc(self, pid, *argv, ppid=1, uid=0, uids=None, group='/system'):
         self.write(f'proc/{pid}/cmdline', ''.join(a + '\0' for a in argv))
         uids = uids or (uid,) * 4
         self.write(f'proc/{pid}/status', f'PPid:\t{ppid}\nUid:\t' + '\t'.join(map(str, uids)) + '\n'
                                          'Cpus_allowed_list:\t0\n')
+        self.write(f'proc/{pid}/cgroup', f'0::{group}\n')
 
     def check(self, mode, **env):
         r = subprocess.run(['bash', str(CHECK), mode], env={**self.env, **env}, capture_output=True, text=True,
@@ -832,15 +848,40 @@ class CheckSh(unittest.TestCase):
         self.write('stub/live', IPV6_ONLY)
         self.assertEqual(self.b('expected_table'), 1)
 
-    def test_b1_the_supervisor_and_its_exporter_as_telemetry(self):
-        self.proc(300, '/bin/sh', '/usr/sbin/telemetry-supervise', uid=990)
-        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uid=990)
+    def telemetry(self, supervisor=None, exporter=None, members='301\n'):
+        """The two processes as S98telemetry runs them: supervisor and exporter change what proc() is given."""
+        self.proc(300, '/bin/sh', '/usr/sbin/telemetry-supervise', **(supervisor or {}))
+        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101',
+                  **{'ppid': 300, 'uid': 990, 'group': '/telemetry', **(exporter or {})})
+        self.write('sys/fs/cgroup/telemetry/cgroup.procs', members)
+        self.write('sys/fs/cgroup/telemetry/cpuset.cpus.effective', '0\n')
+
+    def test_b1_the_supervisor_as_root_and_its_exporter_as_telemetry(self):
+        self.telemetry()
         self.assertEqual(self.b('supervised'), 0)
-        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uids=(990, 0, 0, 0))
+        for name, wrong in (('the supervisor as telemetry', {'supervisor': {'uid': 990}}),
+                            ('the supervisor with one uid of another', {'supervisor': {'uids': (0, 0, 990, 0)}}),
+                            ('the exporter as root', {'exporter': {'uid': 0}}),
+                            ('the exporter with a saved root uid', {'exporter': {'uids': (990, 990, 0, 990)}}),
+                            ('an exporter of another parent', {'exporter': {'ppid': 1}})):
+            with self.subTest(name):
+                self.telemetry(**wrong)
+                self.assertEqual(self.b('supervised'), 1)
+        self.telemetry()
+        self.proc(302, '/bin/sh', '/usr/sbin/telemetry-supervise')
         self.assertEqual(self.b('supervised'), 1)
-        self.proc(301, '/usr/sbin/milan-telemetryd', '-p', '9101', ppid=300, uid=990)
-        self.proc(302, '/bin/sh', '/usr/sbin/telemetry-supervise', uid=990)
-        self.assertEqual(self.b('supervised'), 1)
+
+    def test_b5_the_exporter_alone_in_its_group_and_the_supervisor_in_system(self):
+        self.telemetry()
+        self.assertEqual(self.b('pinned_cgroup'), 0)
+        self.assertEqual(self.b('pinned_cgroup', STUB_CGROUP_RC='1'), 1)
+        for name, wrong in (('the supervisor in the group', {'members': '300\n301\n'}),
+                            ('a stranger in the group', {'members': '301\n400\n'}),
+                            ('an empty group', {'members': ''}),
+                            ('the supervisor in another group', {'supervisor': {'group': '/bulk'}})):
+            with self.subTest(name):
+                self.telemetry(**wrong)
+                self.assertEqual(self.b('pinned_cgroup'), 1)
 
     def test_b3_one_slow_answer_is_tried_again(self):
         self.write('stub/ss', 'LISTEN 0 8 [fe80::a]%usb0:9101 [::]:* users:(("milan-telemetry",pid=301,fd=4))\n')
