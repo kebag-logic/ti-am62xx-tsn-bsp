@@ -76,7 +76,7 @@ _Static_assert(ATOMIC_LONG_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2 && ATOM
 // gPTP time, read once.
 struct gptp_reading {
 	int64_t gptp;                   // ns
-	int64_t mono;                   // CLOCK_MONOTONIC_RAW at that time (ns)
+	int64_t mono_raw;               // CLOCK_MONOTONIC_RAW at that time (ns), which is not CLOCK_MONOTONIC's
 	uint32_t jumps;                 // the model's jumps in it, 0 without a PHC
 };
 
@@ -237,13 +237,13 @@ static inline struct gptp_reading gptp_read(const struct gptp_time *g)
 		clock_gettime(CLOCK_TAI, &ts);
 		r.gptp = ts_ns(&ts);
 		clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
-		r.mono = ts_ns(&ts);
+		r.mono_raw = ts_ns(&ts);
 		return r;
 	}
 
 	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
-	r.mono = ts_ns(&ts);
-	r.gptp = gptp_at_jumps(g, r.mono, &r.jumps);
+	r.mono_raw = ts_ns(&ts);
+	r.gptp = gptp_at_jumps(g, r.mono_raw, &r.jumps);
 	return r;
 }
 
@@ -257,7 +257,7 @@ static inline int64_t gptp_now(const struct gptp_time *g)
 // Without a PHC a reading's two times are not read at once, and this is false.
 static inline bool gptp_went_back(const struct gptp_time *g, const struct gptp_reading *from, const struct gptp_reading *to)
 {
-	int64_t mono = to->mono - from->mono;
+	int64_t mono = to->mono_raw - from->mono_raw;
 	return g->phc_fd >= 0 && mono - (to->gptp - from->gptp) > GPTP_BACK_NS + mono / 1000;
 }
 

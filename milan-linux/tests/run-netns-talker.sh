@@ -39,7 +39,7 @@ cleanup() {
 	stop_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
-	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
+	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p" "/dev/shm$MED-tm" "/dev/shm$MED-p-tm"
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"

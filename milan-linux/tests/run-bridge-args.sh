@@ -23,6 +23,7 @@ if [ "${1:-}" != --inside ]; then
 	exec unshare -rm sh "$0" --inside "${1:-sh}"
 fi
 RUNSH=$2
+unset AVB_MEDIA_TELEMETRY      # make check exports it: here only avb.env gives it
 mount -t tmpfs none /run
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -30,8 +31,8 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin"
 cat > "$TMP/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
-# -S ... -p PIDFILE -x EXE -- ARGS: the command line and the loops' refusal in
-# the environment to $STUB_LOG, a stand-in's PID to PIDFILE; -K ... -p PIDFILE:
+# -S ... -p PIDFILE -x EXE -- ARGS: the command line, and the loops' refusal and
+# the telemetry's setting in the environment, to $STUB_LOG, a stand-in's PID to PIDFILE; -K ... -p PIDFILE:
 # the stand-in ends
 mode=$1; pidfile=; exe=
 while [ $# -gt 0 ]; do
@@ -50,6 +51,7 @@ fi
 	printf '%s' "${exe##*/}"
 	for a in "$@"; do printf ' [%s]' "$a"; done
 	[ -z "${MILAN_MEDIAD_LOOPS_REFUSED+set}" ] || printf ' {MILAN_MEDIAD_LOOPS_REFUSED=%s}' "$MILAN_MEDIAD_LOOPS_REFUSED"
+	[ -z "${AVB_MEDIA_TELEMETRY+set}" ] || printf ' {AVB_MEDIA_TELEMETRY=%s}' "$AVB_MEDIA_TELEMETRY"
 	echo
 } >> "$STUB_LOG"
 sleep 30 &
@@ -189,6 +191,15 @@ told "AVB_LOOPS=1 after loops-refused" earlier
 loops "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" no AVB_LOOPS=1 AVB_RTC_POLL_CPU=1
 told "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" earlier
 rm /run/avb/loops-refused
+
+# the media telemetry's setting reaches milan-mediad, which decides (src/media_tm.c); empty is not set
+loops "AVB_MEDIA_TELEMETRY=0" no AVB_MEDIA_TELEMETRY=0
+check "AVB_MEDIA_TELEMETRY=0: told to milan-mediad" " {AVB_MEDIA_TELEMETRY=0}" "$(grep '^milan-mediad ' "$TMP/log")"
+loops "AVB_MEDIA_TELEMETRY empty" no AVB_MEDIA_TELEMETRY=
+case "$(cat "$TMP/log")" in
+*AVB_MEDIA_TELEMETRY*) echo "FAIL AVB_MEDIA_TELEMETRY empty: told"; fail=1 ;;
+*) echo "PASS AVB_MEDIA_TELEMETRY empty: not told" ;;
+esac
 
 # status: the mode line, from milan-dp's keys, only for the milan-mediad that runs and wrote them. The stand-in
 # ignores status's SIGUSR1.
