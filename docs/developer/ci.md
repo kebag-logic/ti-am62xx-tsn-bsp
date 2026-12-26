@@ -125,7 +125,7 @@ A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on eve
 
 | Job | When | What |
 |---|---|---|
-| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
+| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. The `media` part also fetches the milan-fpga tree at its pin. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
 | `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
