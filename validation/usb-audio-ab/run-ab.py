@@ -6,8 +6,8 @@
     run-ab.py BENCH LABEL [PLAN]   a run, its evidence in OUT/LABEL (a new one), its plan in OUT/LABEL.plan.json
     run-ab.py --check BENCH        READY alone, read only: is the bench as README's list leaves it?
 
-Exit: grade.py's verdict, 0 CLEAN, 4 DEFECT, 5 INCOMPLETE; 1 CLEAN, but something of the run may still run; 2 not ready,
-nothing started. BENCH: KEY=VALUE lines (bench.env.example). PLAN: JSON, play and phases as in EVIDENCE.md.
+Exit: the verdict in grade.txt, 0 CLEAN, 4 DEFECT, 5 INCOMPLETE or none; 1 CLEAN, but something of the run may still
+run; 2 not ready, nothing started. BENCH: KEY=VALUE lines (bench.env.example). PLAN: JSON, as in EVIDENCE.md.
 
 latch() finds the first anomaly; start() alone launches anything, and nothing after a stop; finish() is the one way out,
 both boards' evidence first. On the boards this script changes nothing but its own load on the bridge (README).
@@ -40,6 +40,7 @@ NO_LOAD, FULL = ("0", "0"), ("7", "1")       # the bridge's workers and its iper
 BAD_COUNTS = [(d, [k for k in spec if k not in grade.GOOD]) for d, spec in (("in", grade.IN), ("out", grade.DIR))]
 BAD_FLAT = (*grade.OTHER_FAILED, *grade.HOST_STALL, "usbmon_dropped")
 UUID = grade.UUID.pattern
+VERDICTS = {0: "CLEAN", 4: "DEFECT", 5: "INCOMPLETE"}      # grade.py's exit status and its word
 ANCHOR = ('coproc "$@"; for i in 1 2 3 4 5; do a=$EPOCHREALTIME; echo >&"${COPROC[1]}"; '
           'read -t 20 -r x <&"${COPROC[0]}" || exit 1; echo "$a $x $EPOCHREALTIME"; done')
 PLAN = {"play": "held", "phases": [{"name": "control", "secs": 20, "load": "none", "bursts": 0, "dose_us": 0},
@@ -136,7 +137,7 @@ class Run:
     # ---- what the run writes ----
     def write(self, name, text, mode="w"):
         with open(self.o / name, mode, encoding="utf-8") as f:
-            f.write(text)
+            return f.write(text)
 
     def say(self, text):
         try:
@@ -464,11 +465,15 @@ class Run:
                        lambda out: out.endswith("left 0\n"), self.board_sh)
         left = [u for u, state in self.unit_states(self.units) if state != "inactive"] + ["bridge load"] * (not bridge)
         tried(self.say, f"the load's mean Mb/s: {self.rates()}")
-        rc, out = self.bench.cmd(["python3", "-I", str(H / "grade.py"), "run", str(self.o), self.plan_path], 3600)
-        tried(self.write, "grade.txt", out)
-        verdict = (out.strip().splitlines() or ["RUN INCOMPLETE: the grader said nothing"])[-1]
+        grader = ["python3", "-I", str(H / "grade.py"), "run", str(self.o), self.plan_path]
+        rc, out = tried(self.bench.cmd, grader, 3600) or (None, "")
+        written = out if tried(self.write, "grade.txt", out) else ""
+        verdict = (written.strip().splitlines() or ["nothing written"])[-1]
+        if not verdict.startswith(f"RUN {VERDICTS.get(rc)}: "):    # no exit status counts without its written verdict
+            how = "no answer" if rc is None else f"exit {rc}"
+            rc, verdict = 5, f"RUN INCOMPLETE: grade.py gave no verdict ({how}): {verdict}"
         tried(self.say, verdict + f"; MAY STILL RUN: {', '.join(left)}" * bool(left))
-        return rc if rc in (4, 5) else 5 if rc else 1 if left else 0
+        return rc or (1 if left else 0)
 
 
 def main(args, bench):
