@@ -552,7 +552,7 @@ def capture(w, group, base):
         for f in grade.FILES + ("plan.json",):
             if os.path.exists(f"{base}/{f}"):
                 shutil.copy(f"{base}/{f}", d)
-        for f in ("evidence.pcap", "evidence.drops"):
+        for f in ("evidence.pcap", "evidence.drops", "events.jsonl"):
             if not os.path.lexists(f"{d}/{f}"):
                 os.symlink(os.path.abspath(f"{base}/{f}"), f"{d}/{f}")
 
