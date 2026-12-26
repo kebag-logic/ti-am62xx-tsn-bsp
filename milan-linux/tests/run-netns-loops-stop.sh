@@ -5,18 +5,20 @@
 
 # milan-mediad -Z gives the interface back (rtc_poll_stop: the interrupts, the
 # NAPIs' settings, the flag, the map, the RCU housekeeping's priority) only once
-# both loops' threads have ended and their AF_XDP sockets are closed, and the
-# talker closes its socket while no listener spins on. Whatever ends the loops:
+# both loops' threads are joined and their AF_XDP sockets are closed, and asks
+# both to stop before it joins either: the talker's close waits for the RCU, which
+# a listener that spins on can hold up. Whatever ends the loops:
 #   - SIGTERM while both run;
 #   - a check of the socket mode that fails, or a socket that takes no busy
 #     mode: it starts again without the loops;
 #   - the talker's NAPI under another id: it starts again with the loops;
 #   - SIGTERM during the start: it ends, and does not say it starts again;
 #   - no talker thread: it exits 1.
-# tests/rtc_poll_fake_start.c stands in for the driver and looks at the threads
-# and the sockets at each of these. On a veth only the talker has an
-# AF_XDP socket. Runs in a private user and network namespace (unshare -rn), no
-# SCHED_FIFO.
+# tests/rtc_poll_fake_start.c stands in for the driver, notes each thread's
+# create and join, and looks at them and at the sockets at each of these. On a
+# veth only the talker has an AF_XDP socket: that the listener's is closed in time
+# too shows on a board alone. Runs in a private user and network namespace
+# (unshare -rn), no SCHED_FIFO.
 #
 # usage: run-netns-loops-stop.sh <build dir>
 
@@ -109,7 +111,7 @@ wait_log 1 "$on"
 sleep 1
 kill "$P"
 ended 0
-lines "$what: the talker's socket" "^talker's socket closed after the loops" 1
+lines "$what: both asked, then joined" "^first join with both asked" 1
 lines "$what: the RCU housekeeping" "^housekeeping lowered after the loops" 1
 
 for f in checks:"a check that fails" busy:"no busy mode"; do

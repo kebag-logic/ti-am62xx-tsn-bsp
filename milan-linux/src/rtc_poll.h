@@ -150,7 +150,8 @@ bool rtc_poll_fallback_placed(void);
 
 // What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
 // priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and
-// rtc_poll_undo, at the next one's start in any mode, puts them back from it (nothing while its owner runs).
+// rtc_poll_undo, at the next one's start in any mode, puts them back from it. While its owner still runs, nothing is
+// put back, and rtc_poll_socket_prepare refuses the loops, so that the record keeps the settings first found.
 #define RTC_POLL_UNDO_FILE "/run/avb/loops-undo"
 void rtc_poll_undo(void (*log)(int level, const char *fmt, ...));
 

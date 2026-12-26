@@ -252,12 +252,15 @@ int main(void)
 	S.map_was[0] = '\0';
 	S.flag_set = false;
 
-	// the owner still runs: nothing changes
+	// the owner still runs: nothing changes, and no loops start on what it changed
 	pid_t owner = child("milan-mediad");
 	owned_by(owner);
 	rtc_poll_undo(quiet);
 	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 	CHECK(S.n_napi == 0u && S.n_hk == 0u && !S.flag_set);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == -EBUSY);
+	rtc_poll_stop();
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 
 	// it was killed: the flag, the map and the thread are back, the other flags stay, the record is gone
 	end(owner);

@@ -341,7 +341,8 @@ check-loops-undo: $(O)/test_loops_undo
 $(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests/rtc_poll_fake_start.c \
 		tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h | $(O)/aaf.checked
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.o,$^) tests/rtc_poll_fake_start.c \
-		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=xsk_close \
+		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=listener_start \
+		-Wl,--wrap=pthread_create,--wrap=pthread_join \
 		-lasound -lpthread -lm -lrt
 check: $(O)/milan-mediad-fake-start
 

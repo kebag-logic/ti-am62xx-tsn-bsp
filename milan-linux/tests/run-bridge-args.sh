@@ -268,14 +268,19 @@ else echo "PASS undo: nothing while milan-mediad runs"; fi
 bridge stop
 check "stop: the record put back" "-z -s" "$(cat "$TMP/undone")"
 
-# a milan-mediad that ignores SIGTERM, reaped 0.3 s after it dies: until then its record's owner runs
-printf '#!/bin/sh\necho "$*" >> "%s"\n' "$TMP/syslog" > "$TMP/bin/logger"
+# a milan-mediad that ignores SIGTERM, with a logger that a full log queue blocks. Its parent reaps it some time after it
+# dies: until then it is there, and its record's owner runs
+cat > "$TMP/bin/logger" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$SYSLOG"
+exec sleep 20
+EOF
 cat > "$TMP/bin/milan-mediad" <<'EOF'
 #!/bin/sh
 if kill -0 "$(cat "$STUBBORN")" 2>/dev/null; then echo "$* while it runs"; else echo "$* after it"; fi >> "$UNDONE"
 EOF
 chmod +x "$TMP/bin/logger"
-python3 - "$TMP/stubborn" <<'EOF' &
+cat > "$TMP/stubborn.py" <<'EOF'
 import os, signal, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 pid = os.fork()
@@ -285,18 +290,39 @@ if pid == 0:
 with open(sys.argv[1] + ".new", "w") as f:
     f.write(str(pid))
 os.rename(sys.argv[1] + ".new", sys.argv[1])
-os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-time.sleep(0.3)
+end = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+with open(sys.argv[1] + ".end", "w") as f:
+    f.write(f"signal {end.si_status}" if end.si_code == os.CLD_KILLED else f"exit {end.si_status}")
+time.sleep(float(sys.argv[2]))
 os.waitpid(pid, 0)
 EOF
-i=0
-while [ ! -s "$TMP/stubborn" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-cp "$TMP/stubborn" /run/avb/milan-mediad.pid
-: > /run/avb/loops-undo
-STUBBORN=$TMP/stubborn UNDONE=$TMP/gone bridge stop 2> "$TMP/err"
-pid=$(cat "$TMP/stubborn")
-check "stop, SIGTERM ignored: an error in the log" \
-	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: killed" "$(cat "$TMP/syslog" 2>&1)"
-check "stop, SIGTERM ignored: said" "milan-bridge: milan-mediad did not stop in 3 s, killed" "$(cat "$TMP/err")"
-check "stop, SIGTERM ignored: the record put back once it is gone" "-z -s after it" "$(cat "$TMP/gone" 2>&1)"
+# <name> <seconds until it is reaped>: stop with it, its answers in $TMP/<name>.*
+stubborn() {
+	python3 "$TMP/stubborn.py" "$TMP/$1" "$2" &
+	i=0
+	while [ ! -s "$TMP/$1" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+	pid=$(cat "$TMP/$1")
+	cp "$TMP/$1" /run/avb/milan-mediad.pid
+	: > /run/avb/loops-undo
+	t=$(date +%s)
+	SYSLOG=$TMP/$1.log STUBBORN=$TMP/$1 UNDONE=$TMP/$1.undone bridge stop 2> "$TMP/$1.err"
+	t=$(($(date +%s) - t))
+	# the background loggers' lines, in either order
+	i=0
+	while [ "$(wc -l 2> /dev/null < "$TMP/$1.log" || echo 0)" -lt "$3" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+	check "stop, $1: ended by SIGKILL" "signal 9" "$(cat "$TMP/$1.end" 2>&1)"
+	check "stop, $1: the blocked logger holds up nothing" "under 10 s" "$([ "$t" -lt 10 ] && echo "under 10 s" || echo "$t s")"
+}
+killed='milan-mediad did not stop in 3 s, killed'
+stubborn late 0.3 1
+check "stop, late: an error in the log" \
+	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: killed" "$(cat "$TMP/late.log" 2>&1)"
+check "stop, late: said" "milan-bridge: $killed" "$(cat "$TMP/late.err")"
+check "stop, late: the record put back once it is gone" "-z -s after it" "$(cat "$TMP/late.undone" 2>&1)"
+stubborn stuck 5 2
+check "stop, stuck: both errors in the log" \
+	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) did not stop in 3 s: killed
+-t milan-bridge -p daemon.err milan-mediad (pid $pid) is still there 1 s after the kill" "$(sort "$TMP/stuck.log" 2>&1)"
+check "stop, stuck: said" "milan-bridge: $killed
+milan-bridge: milan-mediad is still there 1 s after the kill" "$(cat "$TMP/stuck.err")"
 exit "$fail"

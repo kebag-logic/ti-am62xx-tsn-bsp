@@ -984,6 +984,14 @@ static int undo_save(void)
 	return 0;
 }
 
+// another milan-mediad that still runs
+static bool owner_runs(int owner)
+{
+	char comm[20];
+	return owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
+	       strcmp(comm, "milan-mediad") == 0;
+}
+
 // The record of a milan-mediad that is gone, into S. False: none, or its owner still runs. A line that does not read
 // is left out.
 static bool undo_load(char ifname[IFNAMSIZ])
@@ -1014,8 +1022,7 @@ static bool undo_load(char ifname[IFNAMSIZ])
 		}
 	}
 	fclose(f);
-	if (owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
-	    strcmp(comm, "milan-mediad") == 0) {
+	if (owner_runs(owner)) {
 		S.map_was[0] = '\0';
 		S.flag_set = false;
 		S.n_napi = S.n_hk = 0;
@@ -1181,6 +1188,16 @@ int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int leve
 {
 	S.cfg.ifname = ifname;
 	S.cfg.log = log;
+	// one that outlived its kill: its changes would be taken, and recorded here, as the settings found
+	FILE *f = fopen(S.undo_file, "re");
+	int owner = 0;
+	if (f != NULL) {
+		(void)!fscanf(f, "owner %d", &owner);
+		fclose(f);
+	}
+	if (owner_runs(owner)) {
+		return fail("the loops of a milan-mediad that still runs", -EBUSY);
+	}
 	S.flag_bit = flag_bit();
 	if (S.flag_bit < 0) {
 		return fail("the driver's " FLAG_NAME " flag", -EOPNOTSUPP);
