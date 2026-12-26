@@ -35,7 +35,8 @@ board() { # as device: a new board, its port open with that PHY, open 7
 }
 phy() { # <command>: its output in out, what it logged in syslog and kmsg
 	: > "$T/syslog"; : > "$T/kmsg"
-	env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_SYSLOG="$T/messages" \
+	# a broken check may wait for ever at the FIFO below
+	timeout 20 env PATH="$T/bin:$PATH" AVB_ENV=/dev/null AVB_SYSFS="$T/sys" AVB_KMSG="$T/kmsg" AVB_SYSLOG="$T/messages" \
 		sh "$PHY" "$1" > "$T/out" 2>&1
 }
 rc=0
