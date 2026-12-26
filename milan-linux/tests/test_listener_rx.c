@@ -158,6 +158,8 @@ static void setup(unsigned n, const unsigned *runs)
 	ls.cfg.dp = &dpb;
 	ls.cfg.refs = &refs[1];
 	ls.cfg.mc = &mc;
+	static struct gptp_time clk = {.phc_fd = -1};
+	ls.cfg.clk = &clk;              // its thread's own readings, none of a PDU's times here
 	media_clock_init(&mc);
 	media_clock_init(&ls.clock);
 	clock_source = MEDIA_CLOCK_INTERNAL;

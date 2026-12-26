@@ -441,7 +441,7 @@ static TM_COLD void tm_stopped(const struct listener *ls, struct input *in)
 {
 	struct mtm_fault *f = tm_fault(in, MTM_STOPPED);
 	if (f != NULL) {
-		f->gptp_ns = gptp_now(ls->cfg.clk);
+		f->gptp_ns = gptp_now(ls->cfg.clk);     // its caller's own reading is a few ns old
 		mtm_fault_done(&mtm_listener.faults);
 	}
 }
@@ -1611,13 +1611,15 @@ static void *listener_main(void *arg)
 			unsigned n;
 #if MEDIA_TM
 			unsigned found = 0;
+			int64_t delay = 0;
 #endif
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
 				now = gptp_now(c->clk);
 #if MEDIA_TM
 				// those of a second look may have come since the tick
-				st.tm.delay_ns = found == 0u ? late + (now - drain) : TM_NO_DELAY;
+				delay = found == 0u ? late + (now - drain) : delay;
+				st.tm.delay_ns = found == 0u ? delay : TM_NO_DELAY;
 				found += n;
 #endif
 				for (unsigned j = 0; j < n; ++j) {
@@ -1626,7 +1628,7 @@ static void *listener_main(void *arg)
 				xsk_rx_release(xs, n);
 			} while (n == 64);
 #if MEDIA_TM
-			mtm_drain(&st.tm.drains, late + (now - drain), found);
+			mtm_drain(&st.tm.drains, delay, found);
 #endif
 			prof_mark(pf);  // "ring": the AF_XDP ring's PDUs
 			crf_inline_step(c);

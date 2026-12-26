@@ -88,15 +88,15 @@ static void advance(int64_t ns)
 
 static int64_t due;                     // the slot's tick
 static bool peeked, first_peek;         // the ring was looked at since the last reading; for the first time in this slot
-static int64_t delays;                  // the sum of what the telemetry is to measure from the tick to after the stamp
+static int64_t delays;                  // the sum of what the telemetry is to measure from the tick to the stamp
 
 static struct gptp_reading test_gptp_read(const struct gptp_time *g)
 {
 	(void)g;
 	struct gptp_reading now = clock_now;
 	if (peeked) {
-		mono_now += STAMP_NS;
 		delays += first_peek ? mono_now - due : 0;
+		mono_now += STAMP_NS;
 		peeked = first_peek = false;
 	}
 	return now;
