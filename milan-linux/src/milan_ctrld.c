@@ -1354,8 +1354,9 @@ static void srp_licence(void *ctx, unsigned interface, unsigned source, bool act
 // Read the negotiated rate once per link transition. A delayed or unplugged
 // PHY must not block the USB endpoint. Use the lowest supported rate while
 // sysfs has no speed, and retry a transient 10 Mb/s startup reading.
-static bool rate_link_up;
-static uint64_t rate_next_ms;
+static uint32_t rate_link_changes;      // fab.link_changes at the last reading
+static uint32_t rate_next_ms;           // on the mailbox clock, which wraps after 49.7 days
+static uint32_t rate_weighed_bps;       // SRP's outputs were weighed at it; 0 after a lost link: weigh them again
 
 static uint32_t link_rate_bps(void)
 {
@@ -1389,21 +1390,44 @@ static void say_link_rate(uint32_t rate)
 	say(LOG_INFO, "SRP: link %s, %u Mb/s%s%s", fab.link_up ? "up" : "down", rate / 1000000u, slope, admitted);
 }
 
+// SRP weighs every declared source again (srp_mbx.c change_domain) and swaps Talker
+// Advertise and Talker Failed where the answer changed (#272). tx_due: without it
+// the pass can wait 1 s for lwSRP's periodic timer.
+static void reweigh_sources(void)
+{
+	srp.ifs[0].sources_owed = true;
+	srp.tx_due |= 1u;
+}
+
+// The link changed since the last reading, also where it is up as before: a loss
+// can be over before the loop looks. Or a second has passed at 10 Mb/s.
+static bool link_rate_due(uint32_t now)
+{
+	if (rate_link_changes != fab.link_changes)
+		return true;
+	return fab.link_up && srp_cfg.link_rate_bps <= 10000000u && (int32_t)(now - rate_next_ms) >= 0;
+}
+
 static void refresh_link_rate(void)
 {
 	if (opt.no_srp || opt.link_mbps)
 		return;
-	uint64_t now = fab.model.now_ms;
-	if (rate_link_up == fab.link_up &&
-	    (!fab.link_up || srp_cfg.link_rate_bps > 10000000u || now < rate_next_ms))
+	uint32_t now = fab.model.now_ms;
+	if (!link_rate_due(now))
 		return;
 
-	rate_link_up = fab.link_up;
-	rate_next_ms = now + 1000;
+	rate_link_changes = fab.link_changes;
+	rate_next_ms = now + 1000u;
 	uint32_t rate = fab.link_up ? link_rate_bps() : 10000000u;
+	// SRP may not hear of a loss: mbx_model.c reports the link's level, and only
+	// if it changed since the last report
+	if (fab.link_up && rate != rate_weighed_bps)
+		reweigh_sources();
+	rate_weighed_bps = fab.link_up ? rate : 0u;
 	if (rate != srp_cfg.link_rate_bps) {
 		srp.config.link_rate_bps = srp_cfg.link_rate_bps = rate;
-		if (cbs.fd >= 0 && fab.link_up)
+		// a slope above the new rate stays as it is until SRP's lower one
+		if (cbs.fd >= 0 && fab.link_up && shaper.set_bps <= rate)
 			shaper_set(shaper.set_bps);
 		say_link_rate(rate);
 	}

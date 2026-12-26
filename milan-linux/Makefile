@@ -222,6 +222,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-talker-return.sh $(O) config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
+	tests/run-netns-rate-readmit.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
@@ -956,6 +957,16 @@ check-talker-watch: $(O)/test_talker_watch
 
 check: check-talker-watch
 .PHONY: check-talker-watch
+
+# the link rate read again: at the mailbox clock's wrap, and after a loss that was over before a look
+$(O)/test_link_rate: tests/test_link_rate.c src/milan_ctrld.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter-out src/milan_ctrld.c,$^) -lpthread -lrt
+
+check-link-rate: $(O)/test_link_rate
+	$(O)/test_link_rate
+
+check: check-link-rate
+.PHONY: check-link-rate
 
 # Expiry must revalidate a binding changed during the receive wait.
 check: check-crf-unbind
