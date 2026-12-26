@@ -109,7 +109,7 @@ This is the host's view only.
 
 ## The run
 
-`run-ab.py` makes one run: playback held, an optional control without load, then at most one full load. It stops at the first anomaly.
+`run-ab.py` makes one run: playback held, a control without load, then at most one full load. It stops at the first anomaly.
 
 The operator sets the boards up and restores them, by the lists below. The tool changes nothing on a board but its own load on the bridge.
 
@@ -123,18 +123,18 @@ Both boards need `iperf3`, `ethtool`, `tc` and `milan-dp`. The bridge also needs
 
 The host needs passwordless `sudo` for three commands: `true`, `chrt -f PRIO` before `usbiso-ramp`, `arecord` and `aplay`, and `timeout N python3 -I .../aecp-ctl.py`.
 
-Build the reader as above. Copy `bench.env.example` outside the tree and fill it in. Its `LOCK_CHECK` is an executable that prints both entity IDs only while both boards are reserved for you.
+Build the reader as above, after `mkdir -p build`. Copy `bench.env.example` outside the tree and fill it in. Its `LOCK_CHECK` is an executable that prints both entity IDs only while both boards are reserved for you.
 
 A filled bench file, `out/` and every run directory hold the bench's serial, entity IDs and addresses. Keep them private.
 
 ### Set up
 
-`board BRIDGE state` below stands for `ssh BRIDGE sh -s -- state < board.sh`, and `aecp` for `sudo python3 aecp-ctl.py HOST_IF OUTDIR`. `BRIDGE` and `PARTNER` are the ssh names, `BE` and `PE` the entity IDs.
+`board BRIDGE state` below stands for `ssh BRIDGE sh -s -- state < board.sh`, and `aecp` for `sudo -n timeout 30 python3 -I aecp-ctl.py HOST_IF OUTDIR`. `BRIDGE` and `PARTNER` are the ssh names, `BE` and `PE` the entity IDs.
 
 | Step | Do | Check |
 |---|---|---|
 | 1 | Reserve both boards. | `LOCK_CHECK` prints both IDs; each board's `state` answers, its `id` the right one, `missing-tools none` |
-| 2 | Note what you found: `board BRIDGE state`, `board PARTNER state`, `aecp getfmt BE in 1`, `aecp rx BE 1`. Keep the partner's `milan-mediad` arguments. | input 1 is unbound; `run_processes 0` on both |
+| 2 | Note what you found: `board BRIDGE state`, `board PARTNER state`, `aecp getfmt BE in 1`, `aecp rx BE 1`. Keep the partner's `milan-mediad` arguments, without the program's path. | input 1 is unbound; `run_processes 0` on both |
 | 3 | `board BRIDGE stage`, then `ssh BRIDGE 'cat > /tmp/usb-audio-ab/board.sh' < board.sh`. | `AVB_SRP_DOMAIN=none`; `state` gives `staged` with the hash of `board.sh` |
 | 4 | `board BRIDGE stack staged`: the bridge's stack on the staged `avb.env`, without SRP. | `state`: `loops-refused no`, and gPTP `locked=1` or a master |
 | 5 | `board PARTNER stage serve`: the iperf3 server for the relay's load. | `iperf3 -s running` |
@@ -155,9 +155,9 @@ A filled bench file, `out/` and every run directory hold the bench's serial, ent
 - **The phases** each start in their own second. The full load is the only start after CAPTURE. It must be read back within 4 s.
 - **END** ends the reader in its second, **SAVED** follows once both boards' evidence is saved whole.
 
-The exit status is the verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. 2 means not ready, nothing started.
+The exit status is the verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE. 1 means CLEAN, but the last line names what may still run. 2 means not ready, nothing started.
 
-PLAN is JSON with `play` and `phases`, as in the journal's plan record: at most one phase with load `none`, then at most one with `full`. For the control only:
+PLAN is JSON with `play` and `phases`, as in the journal's plan record: one phase with load `none`, then at most one with `full`. For the control only:
 
 ```json
 {"play": "held", "phases": [{"name": "control", "secs": 20, "load": "none", "bursts": 0, "dose_us": 0}]}
@@ -169,21 +169,29 @@ A `LABEL` is used once. To grade a run again: `./grade.py run out/LABEL out/LABE
 
 After the first ramp frame, the tool reads what the reader and the sampler write, every 0.1 s in every wait. It stops on:
 
-- an event of the reader other than its timing notes, a slip, or a failed count in a record;
-- a rise of any of the bridge's 10 counters, another boot, or a missing sample;
-- no new second or sample for 3 s, or a process of the run that ended;
+- an event of the reader other than its timing notes, events it left out, a slip, or a failed count in a record;
+- a rise of any of the bridge's 10 counters, another boot, a missing sample, or one without the full load;
+- no new second or sample for 3 s, or a process of the run that ended. When a part of the host's load ends, the rest goes on until both boards are saved;
 - a failed answer to any command, a probe that does not find the load, `grade.py live`, or a signal.
 
 From then on nothing starts. A stop and a clean end leave in the same order:
 
 1. `stop.txt` gets the time and the first anomaly.
 2. The reader ends and writes its footer. Playback and load still run.
-3. `save-bridge.txt`, then `save-partner.txt`: counters, gPTP, `ethtool -S`, queues and logs. If one fails, the other is still made.
+3. `save-bridge.txt`, then `save-partner.txt`: counters, gPTP, `ethtool -S`, queues and logs. With one of these empty the save is "unavailable". The other is still made. The bridge's 10 counters must be as in the first sample.
 4. The tool's own processes end: on the host, then the load on the bridge. Then the run is graded.
 
-The partner gets two commands, one in READY and one in the save. Both read; the save also leaves a mark in the staged directory. A command there can make its stream late, and the run would grade that. A rise of its late, underrun or send error counters between the two makes the run INCOMPLETE.
+The partner gets two commands, one in READY and one in the save. Both read; the save also leaves a mark in the staged directory. A command there can make its stream late, and the run would grade that. A rise of its late, underrun or send error counters between the two makes the run INCOMPLETE. The save's own login could cause one: look at `talker_late` in the first control run, before you spend 15 minutes on the full load.
 
-After a KILL of the tool, its processes end at their time limits. To end them sooner: `systemctl --user stop 'usb-audio-ab-*'` and `board BRIDGE stop`.
+### After a KILL, or a save that failed
+
+Keep the evidence before you stop or restart anything:
+
+1. Find RUN: `systemctl --user list-units 'usb-audio-ab-*'` names units `usb-audio-ab-RUN-PART`. The directory in `/tmp/usb-audio-ab` on the bridge has the same name.
+2. `board BRIDGE save RUN > save-bridge.txt` and `board PARTNER save RUN > save-partner.txt`, into the run's directory. Each must end in `saved whole`.
+3. Then end what still runs, or wait for its time limit: `systemctl --user stop 'usb-audio-ab-*'` and `board BRIDGE stop`.
+
+Review such a run before you start another, even without a `stop.txt`. A terminal that closes does not end the saves: `run.log` has what it would have shown.
 
 ### The load
 
@@ -193,25 +201,24 @@ After a KILL of the tool, its processes end at their time limits. To end them so
 | Log and storage | `logger` 10 lines a second, and a 4 KiB fsync'd write in `/data` each second |
 | usb0 | iperf3 TCP at `NCM_MBPS` each way, host to the bridge |
 | The relay | iperf3 UDP at `RELAY_MBPS`, host to the partner |
-| Logins and AECP | an ssh login every 10 s; GET_STREAM_FORMAT and GET_COUNTERS every 2 s |
 
-A probe every 5 s finds the full load only with all workers alive, usb0 at `NCM_MIN_MBPS` or more each way, and the relay's client sending. The [control relay](../../docs/control-relay.md) passes at most 1 Mb/s of it, so the partner's save must only show that some arrived.
+Every sample must show all workers alive. A probe every 5 s, and one at the end, also needs usb0 at `NCM_MIN_MBPS` or more each way and the relay's client sending, both at most 3 s old. The [control relay](../../docs/control-relay.md) passes at most 1 Mb/s of it, so the partner's save must only show that some arrived.
 
 ### Restore
 
 | Step | Do | Check |
 |---|---|---|
-| 1 | Read `stop.txt`, `save-bridge.txt` and `save-partner.txt`. After a stop, report it and wait for a yes: the next steps clear the boards' counters. | both end in `saved whole`, or you know why not |
-| 2 | `aecp unbind PE 0 BE 1` | `aecp rx BE 1` names no talker |
+| 1 | Read `stop.txt`, `save-bridge.txt` and `save-partner.txt`. After a stop, report it and wait for a yes: the next steps clear the boards' counters. | the last line of both is `as READY read it`, or you know why not |
+| 2 | `board BRIDGE stop`, then `aecp unbind PE 0 BE 1` | `left 0`; `aecp rx BE 1` names no talker |
 | 3 | `aecp setfmt BE in 1` with the format of step 2 above, if it was another. | exit 0 |
 | 4 | `board PARTNER stop`, `board PARTNER mediad-halt`, `board PARTNER mediad-start` with the arguments found. | `left 0`, `stopped`, the command line found |
-| 5 | `board BRIDGE stop`, then `board BRIDGE stack` | `left 0`; `state` as in step 4 above |
+| 5 | `board BRIDGE stack` | `state` as in step 4 above; `aecp getfmt BE in 1` and `aecp rx BE 1` as in your notes |
 | 6 | `board BRIDGE unstage` and `board PARTNER unstage` | each path `gone` |
 | 7 | Compare both boards' `state` with your notes. Then release the reservation. | equal but for the counters; `systemctl --user list-units 'usb-audio-ab-*'` is empty |
 
 ## Desk tests
 
-`bash test/run.sh NEWDIR` builds the reader and runs them all at the same time, with no board, usbmon or sudo. It takes about a minute on 12 or more CPUs. Each part leaves its log in NEWDIR.
+`bash test/run.sh NEWDIR` builds the reader and runs them all at the same time, with no board, usbmon or sudo. It takes about a minute on 16 CPUs and two on 8, with up to 5 GB or 3 GB in NEWDIR meanwhile. Each part leaves its log there, and no capture if it passed.
 
 | Test | What it proves |
 |---|---|
@@ -222,10 +229,10 @@ A probe every 5 s finds the full load only with all workers alive, usb0 at `NCM_
 | `attribution.py` | each zero or nonzero combination of a gap's evidence gets the stated class |
 | `regress.py` | each run an earlier grader passed, or a review found graded wrong, is now graded as stated |
 | `live.py` | the live stop rule on a run cut short: it goes on, or stops on invalid, unclean or old evidence |
-| `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. `state` answers on an image with no BUILD_ID. No load starts once the run is saved. `unstage` says what is gone. |
+| `board-test.sh` | `board.sh stop` never takes a process of the run that it cannot read as gone. A save with an empty section is not whole, and no load starts after it. When one part of `host-load.sh` ends, the other goes on. `unstage` says what is gone. |
 | `aecp-ctl-test.py` | with no response, a BIND_RX is sent once, the other commands again; a SUCCESS without all its fields is no answer |
-| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 25 anomalies at 7 moments stops it, and nothing starts after. Each command fails, hangs, answers empty or garbled. TERM in each state, and KILL. With any one of 12 rules removed, a row fails. |
-| `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN, one stops at a dropout with both boards saved, and no process is left. |
+| `runner-test.py` | `run-ab.py` on a scripted bench with its own clock: whole runs are CLEAN by a fixed list of commands. Each of 26 anomalies at 7 moments stops it, and nothing starts after. Each command fails, hangs, answers empty or garbled. TERM in each state, an end as by KILL, a closed terminal. With any one of 12 rules removed, a row fails. |
+| `smoke.py` | the same with real processes: the reader on a paced capture, `board.sh` and `host-load.sh`. One run is CLEAN. One stops at a dropout, one because the reader had no room to log a bad frame, each with both boards saved. No process is left. One board's image has no BUILD_ID. |
 
 `fixture.py` makes the CLEAN runs they start from. `synth-usbmon.py` makes the captures.
 

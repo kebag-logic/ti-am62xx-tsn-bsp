@@ -52,7 +52,7 @@ load_state() {
 	case $(args "$(cat "$R/iperf3.pid" 2> /dev/null)") in *usb-audio-ab*) i=1 ;; esac
 	echo "load=$n iperf3=$i"
 }
-part() { echo "== $*"; "$@" 2>&1 || { echo "unavailable: $*"; bad=1; }; }
+part() { echo "== $*"; o=$("$@" 2>&1) && [ -n "$o" ] || { o="$o unavailable: $*"; bad=1; }; echo "$o"; }
 
 case ${1:-} in
 state)
@@ -96,7 +96,7 @@ load)
 	for c in 0 1 2 3; do sh -c 'while :; do :; done' usb-audio-ab-load & pids="$pids $!"; done
 	stress-ng --cpu 1 --taskset 0 --timeout "$3" --quiet --keep-name --temp-path "$R" & pids="$pids $!"
 	(while :; do logger -t usb-audio-ab-load "tick $(cut -d' ' -f1 "$PROC/uptime")"; sleep 0.1; done) & pids="$pids $!"
-	(while :; do dd if=/dev/zero of="$F" bs=4096 count=1 conv=fsync 2> /dev/null; sleep 1; done) & pids="$pids $!"
+	(while dd if=/dev/zero of="$F" bs=4096 count=1 conv=fsync 2> /dev/null; do sleep 1; done) & pids="$pids $!"
 	echo "$pids" > "$R/workers"
 	end=$(($(cut -d. -f1 "$PROC/uptime") + $3))
 	while [ "$(cut -d. -f1 "$PROC/uptime")" -lt "$end" ]; do sleep 1; done
@@ -111,7 +111,7 @@ save)
 	part ethtool -S eth0
 	part tc -s qdisc show dev eth0
 	part load_state
-	for f in "$R/load.log" "$R/iperf3.log" "$D/iperf3.log"; do if [ -e "$f" ]; then part cat "$f"; fi; done
+	for f in "$R/load.log" "$R/iperf3.log" "$D/iperf3.log"; do if [ -s "$f" ]; then part cat "$f"; fi; done
 	part tail -n 300 "$LOG"
 	[ $bad = 0 ] && echo "saved whole" ;;
 stop)

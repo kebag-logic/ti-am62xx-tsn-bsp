@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
-"""smoke.py WORK_DIR clean|dropout: run-ab.py with real processes and the real clock; exit 0: CLEAN, or stopped at the
-dropout; both boards saved, no process left.
+"""smoke.py WORK_DIR clean|dropout|unlogged: run-ab.py with real processes and the real clock; exit 0: CLEAN, stopped
+at a dropout, or stopped as the reader had no room to log a bad frame; both boards saved, no process left.
 
 Real: run-ab.py, host-load.sh, board.sh on both boards, usbiso-ramp and grade.py. The reader reads a synthetic capture,
 moved to the present and paced; the rest are stand-ins on PATH. board.sh's stop ends all that names usb-audio-ab, so it
 sees a /proc of this test's own processes only: those with SMOKE_BOARD in their environment.
 """
 import json
-import multiprocessing
 import os
 import pathlib
 import struct
@@ -21,15 +20,18 @@ sys.path[:0] = [str(d) for d in pathlib.Path(__file__).resolve().parents[:2]]
 import desk  # noqa: E402
 import fixture  # noqa: E402
 
+LOST = ["--offramp=-3000", *(f"--zlp={u}:{p}" for u in range(-6000, -5975) for p in range(8))]    # a bad frame before
+MODES = {"clean": ([], 0, ""), "dropout": ([], 4, "silent_start"), "unlogged": (LOST, 5, '"suppressed":1')}  # the lead
 PLAN = fixture.plan("held", fixture.phase("control", 6, load="none"), fixture.phase("full", 7))
 BOARDS = {"bridge": 2, "partner": 3}
 STAND_INS = {
-    "ssh": """b=$W/$2; [ "$1" = -n ] && b=$W/$3
+    "ssh": """b=$W/$2
 export SMOKE_BOARD=$b D=$b/usb-audio-ab PROC=$b/proc DATA=$b CGROUP=$b OSREL=$b/os-release LOG=$b/log SYS=$b/sys
-ln -sfn /proc/$$ $b/proc/$$
-case "$*" in *loadavg) exec cat /proc/loadavg ;; *"sh -s"*) shift 5; exec sh -s -- "$@" ;; esac
+for p in /proc/$$/environ $(grep -lz "^SMOKE_BOARD=$b$" /proc/[0-9]*/environ 2> /dev/null); do
+ln -sfn ${p%/environ} $b/proc/; done
+case "$*" in *"sh -s"*) shift 5; exec sh -s -- "$@" ;; esac
 shift 4; exec sh $b/usb-audio-ab/board.sh "$@" """,
-    "systemd-run": """out=/dev/null
+    "systemd-run": """out=/dev/null; mkdir -p $W/units
 while :; do case $1 in --unit) u=$2; shift 2 ;; -E) export "$2"; shift 2 ;; --*|-q) shift ;;
     -p) case $2 in StandardOutput=file:*) out=${2#*file:} ;; esac; shift 2 ;; *) break ;; esac; done
 setsid "$@" < /dev/null > "$out" 2>> $W/units.log & echo $! > $W/units/$u""",
@@ -39,13 +41,14 @@ is-active) for u; do kill -0 $(pid $u) 2> /dev/null && echo active || echo inact
     "sudo": f"""case "$*" in *chrt*) shift 4; exec "$@" ;; *" rx "*) echo '{desk.ANSWERS["rx"]}' ;;
 *" getfmt "*) echo '{desk.ANSWERS["getfmt"]}' ;; esac""",
     "iperf3": """for a; do case $a in -s) s=1 ;; -u) u=1 ;; */iperf3.pid) p=$a ;; *.log|*.txt) l=$a ;; esac; done
-[ -z "${s:-}" ] || { setsid bash -c 'exec -a usb-audio-ab sleep 60' > /dev/null 2>&1 & echo $! > $p; exit; }
+if [ -n "${s:-}" ]; then setsid bash -c 'exec -a usb-audio-ab sleep 60' > /dev/null 2>&1 &
+echo $! > $p; ln -s /proc/$! $PROC; exit; fi
 say() { echo "$(date +%s)[  6]$1   0.00-1.00   sec  2.75 MBytes  $2 Mbits/sec   59   23.7 KBytes" >> $l; }
 while sleep 1; do if [ -n "${u:-}" ]; then say "" 5.00; else say '[TX-C]' 23.1; say '[RX-C]' 12.1; fi; done""",
     "milan-dp": "[ $# = 0 ] && cat $W/counts || echo locked=1",
     "pidof": "case $1 in milan-mediad) echo 7000001 ;; iperf3) [ ${D%/*} = $W/partner ] ;; *) false ;; esac",
-    "lock": f"echo {desk.BRIDGE} {desk.PARTNER}",
-    **dict.fromkeys(("aplay", "arecord", "stress-ng"), "exec sleep 60"), "tc": "", "ethtool": "", "logger": ""}
+    "lock": f"echo {desk.BRIDGE} {desk.PARTNER}", "logger": "",
+    **dict.fromkeys(("aplay", "arecord", "stress-ng"), "exec sleep 60"), **dict.fromkeys(("tc", "ethtool"), "echo x")}
 READER = """#!/bin/bash
 [ "$1" = --live ] || exec {w}/reader "$@"
 while [ $# -gt 0 ]; do case $1 in --t0) t0=$2 ;; --out) out=$2 ;; esac; shift; done
@@ -74,32 +77,19 @@ def pace(w, how, shift):
     sys.stdout.buffer.flush()
 
 
-def view(w):
-    """Each board's /proc: a link for each process that has the board in its environment."""
-    while True:
-        for p in pathlib.Path("/proc").glob("[0-9]*"):
-            for b in BOARDS:
-                try:
-                    if f"SMOKE_BOARD={w / b}".encode() in (p / "environ").read_bytes().split(b"\0"):
-                        (w / b / "proc" / p.name).symlink_to(p)
-                except OSError:                           # it ended, is not ours, or has its link
-                    continue
-        time.sleep(0.1)
-
-
 def main():
     if len(sys.argv) == 4:                                # called by READER
         return pace(pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]))
     w, how = desk.tool(sys.argv[1]), sys.argv[2]
     os.rename(w / "tool/build/usbiso-ramp", w / "reader")
-    fixture.capture(w / "cap", PLAN, ["--pre=6000"], truncate=False)
+    fixture.capture(w / "cap", PLAN, ["--pre=6000", *MODES[how][0]], truncate=False)
     script = READER.format(w=w, how=how, python=sys.executable, me=__file__, t0=desk.T0)
     files = {f"bin/{f}": f"#!/bin/bash\n{text}\n" for f, text in STAND_INS.items()} | {
         "tool/build/usbiso-ramp": script, "plan.json": json.dumps(PLAN),
         "counts": "".join(f"{c}=0\n" for c in (*fixture.COUNTERS, *desk.SENT)) + "listener1_locked=1\n"}
     for b, n in BOARDS.items():
         files |= {f"{b}/{f}": text for f, text in {
-            "os-release": "BUILD_ID=smoke\n", "log": "a line\n", "bulk/cgroup.procs": "",
+            "os-release": f"{'VERSION' if n == 3 else 'BUILD_ID'}=x\n", "log": "a line\n", "bulk/cgroup.procs": "",
             "proc/sys/kernel/random/boot_id": fixture.BOOT, "proc/7000001/cmdline": "milan-mediad\0-S\0" + "0\0",
             "proc/net/tcp": " 0: 00000000:1451 00000000:0000 0A \n", "usb-audio-ab/iperf3.log": desk.ARRIVED,
             "sys/class/net/eth0/address": f"02:00:00:00:00:0{n}\n",
@@ -110,16 +100,15 @@ def main():
         (w / f).parent.mkdir(parents=True, exist_ok=True)
         (w / f).write_text(text)
         (w / f).chmod(0o755)
-    (w / "units").mkdir()
     os.environ["W"] = str(w)
-    multiprocessing.get_context("fork").Process(target=view, args=(w,), daemon=True).start()
     p = subprocess.run([sys.executable, "-I", w / "tool/run-ab.py", w / "bench.env", "run", w / "plan.json"],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     pids = [f.read_text().strip() for f in w.glob("units/*")] + [
         x.name for x in w.glob("*/proc/[0-9]*") if x.is_symlink()]
     left = [pid for pid in pids if os.path.exists(f"/proc/{pid}")]
-    ok = (p.returncode, (w / "out/run/stop.txt").exists()) == {"clean": (0, False), "dropout": (4, True)}[how] and (
-        not left) and all("saved whole" in (w / f"out/run/save-{b}.txt").read_text() for b in BOARDS)
+    stop = (w / "out/run/stop.txt").read_text() if (w / "out/run/stop.txt").exists() else ""
+    ok = (p.returncode, bool(stop), left) == (MODES[how][1], how != "clean", []) and MODES[how][2] in stop and all(
+        "saved whole" in (w / f"out/run/save-{b}.txt").read_text() for b in BOARDS)
     print(f"smoke {how}: " + ("as stated" if ok else f"FAILED: exit {p.returncode}, left {left}\n{p.stdout}"))
     return 0 if ok else 1
 

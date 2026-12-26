@@ -6,13 +6,11 @@
     run-ab.py BENCH LABEL [PLAN]   a run, its evidence in OUT/LABEL (a new one), its plan in OUT/LABEL.plan.json
     run-ab.py --check BENCH        READY alone, read only: is the bench as README's list leaves it?
 
-A run exits with grade.py's verdict: 0 CLEAN, 4 DEFECT, 5 INCOMPLETE; 2 when the bench is not ready and nothing
-was started. BENCH: KEY=VALUE lines (bench.env.example). PLAN: JSON, play and phases as in EVIDENCE.md.
+Exit: grade.py's verdict, 0 CLEAN, 4 DEFECT, 5 INCOMPLETE; 1 CLEAN, but something of the run may still run; 2 not ready,
+nothing started. BENCH: KEY=VALUE lines (bench.env.example). PLAN: JSON, play and phases as in EVIDENCE.md.
 
-The run stops at the first anomaly. latch() finds it in what the reader and the bridge's sampler write, every
-0.1 s in every wait; start() alone launches anything, and nothing after a stop. A stop and a clean end leave by one
-way, finish(): both boards' evidence is saved first, then the run's own processes end. The operator sets the
-boards up and puts them back (README); this script changes nothing on a board but its own load on the bridge.
+latch() finds the first anomaly; start() alone launches anything, and nothing after a stop; finish() is the one way out,
+both boards' evidence first. On the boards this script changes nothing but its own load on the bridge (README).
 """
 import contextlib
 import hashlib
@@ -38,10 +36,10 @@ STAGED = "/tmp/usb-audio-ab/board.sh"      # board.sh on the bridge, for what ru
 ENTRY = 4.0                        # the load read back within this much of its phase's start
 FRESH = 3.0                        # the oldest the reader's newest second and the newest sample may be
 NOTES = ("second", "end", "cgap", "busctx", "sf_step")    # events.jsonl's lines that report no lost packet
+NO_LOAD, FULL = ("0", "0"), ("7", "1")       # the bridge's workers and its iperf3 server, as a sample names them
 BAD_COUNTS = [(d, [k for k in spec if k not in grade.GOOD]) for d, spec in (("in", grade.IN), ("out", grade.DIR))]
 BAD_FLAT = (*grade.OTHER_FAILED, *grade.HOST_STALL, "usbmon_dropped")
 UUID = grade.UUID.pattern
-# Five questions to the bridge's uptime on one login, each between two host times: "BEFORE UPTIME BOOT_ID AFTER".
 ANCHOR = ('coproc "$@"; for i in 1 2 3 4 5; do a=$EPOCHREALTIME; echo >&"${COPROC[1]}"; '
           'read -t 20 -r x <&"${COPROC[0]}" || exit 1; echo "$a $x $EPOCHREALTIME"; done')
 PLAN = {"play": "held", "phases": [{"name": "control", "secs": 20, "load": "none", "bursts": 0, "dose_us": 0},
@@ -49,7 +47,7 @@ PLAN = {"play": "held", "phases": [{"name": "control", "secs": 20, "load": "none
 BENCH_KEYS = {                     # the bench file's keys: None is required
     "HOST_IF": None, "BRIDGE_LL": None, "PARTNER_LL": None, "BRIDGE_USB_SERIAL": None, "BRIDGE_EID": None,
     "PARTNER_EID": None, "FMT": None, "BRIDGE_SSH": None, "PARTNER_SSH": None, "CPU_CAP": None,
-    "CPUS_AUDIO": None, "CPUS_GEN": None, "LOCK_CHECK": None, "CONTROLLER_ID": "", "CHANGE_LOG": "",
+    "CPUS_AUDIO": None, "CPUS_GEN": None, "LOCK_CHECK": None, "CHANGE_LOG": "",
     "OUT": str(H / "out"), "SSH": "ssh", "IPERF3": "iperf3", "SYSFS": "/sys", "NCM_MBPS": "40",
     "NCM_MIN_MBPS": "5", "RELAY_MBPS": "5", "CMD_SECS": "60", "LEAD_SECS": "30",
 }
@@ -70,21 +68,17 @@ def read_bench(path):
     odd = [x[:60] for x in lines if x.split("=")[0] not in BENCH_KEYS or "=" not in x]
     got = {k: v.strip().strip("'\"") for k, v in (x.split("=", 1) for x in lines if x not in odd)}
     b = {k: got.get(k) or default for k, default in BENCH_KEYS.items()}
-    empty = [k for k, v in b.items() if v is None]
-    check(not odd and not empty, f"{path}: not bench keys: {odd}; empty: {empty}")
-    eid = "[0-9a-f]{6}fffe[0-9a-f]{6}"
-    for k, form in (("FMT", "[0-9a-f]{16}"), ("BRIDGE_EID", eid), ("PARTNER_EID", eid)):
-        check(re.fullmatch(form, b[k]), f"{path}: {k} is not {form}")
+    check(not odd and None not in b.values(), f"{path}: not bench keys: {odd}; empty: {[k for k in b if b[k] is None]}")
     return b
 
 
 def check_plan(plan):
-    """At most two phases: a control without load, then one full load."""
+    """A control without load, then at most one full load."""
     check(not (why := grade.mismatch(plan, grade.PLAN, "the plan")), why)
     ph = plan["phases"]
-    check([p["load"] for p in ph] in (["none"], ["full"], ["none", "full"]) and len({p["name"] for p in ph}) == len(ph)
+    check([p["load"] for p in ph] in (["none"], ["none", "full"]) and len({p["name"] for p in ph}) == len(ph)
           and all(p["secs"] > grade.PROBE_EVERY and not p["bursts"] and not p["dose_us"] for p in ph),
-          "the plan: a phase with load none, one with load full, or both in this order; each over 5 s, no bursts")
+          "the plan: a phase with load none, then at most one with load full; each over 5 s, no bursts")
     return plan
 
 
@@ -125,16 +119,15 @@ class Run:
         self.bench, self.plan, self.label, self.b = bench, check_plan(plan), label, read_bench(bench_path)
         self.o = pathlib.Path(self.b["OUT"]).resolve() / label
         self.id = f"{time.strftime('%Y%m%d%H%M%S')}-{os.getpid()}"
-        self.cid = self.b["CONTROLLER_ID"] or "02" + os.urandom(7).hex()       # locally administered
         self.secs = int(self.b["LEAD_SECS"]) + sum(p["secs"] for p in plan["phases"])
         self.evidence_mb = 14 * (self.secs + 60) + 64    # about 13 MB a second with playback (EVIDENCE.md)
         self.stopped = self.signal = None                # the first anomaly; a signal that came
-        self.over = self.deaf = self.ending = self.loading = False
+        self.over = self.deaf = self.ending = False
         self.state, self.seq, self.t0 = "START", 0, 0
-        self.units = {}                                  # the host units started, each watched: name, systemd's name
-        self.was = {"bridge": {}, "partner": {}}         # what READY read and the save must find again
+        self.units, self.was = {}, {"bridge": {}, "partner": {}}   # host units: systemd's names; what a save must find
         self.read, self.ramp, self.second, self.record = {}, False, 0, None      # latch()'s place in the files
-        self.samples, self.sampled, self.load, self.looked, self.anchors = [], 0, None, 0, []
+        self.samples, self.sampled, self.looked, self.anchors = [], 0, 0, []
+        self.load, self.want = None, NO_LOAD             # the newest sample's; what each must show, None in the start
         self.board_sh = (H / "board.sh").read_bytes()
         self.o.mkdir(parents=True)                       # a LABEL used before is refused here
         self.plan_path = f"{self.o}.plan.json"           # PLAN, outside the run directory (EVIDENCE.md)
@@ -146,7 +139,10 @@ class Run:
             f.write(text)
 
     def say(self, text):
-        print(text, flush=True)
+        try:
+            print(text, flush=True)
+        except (OSError, ValueError):                    # the terminal is gone: the run and its saves go on
+            sys.stdout = io.StringIO()
         self.write("run.log", f"{time.strftime('%FT%T')} {text}\n", "a")
 
     def journal(self, rec, **keys):
@@ -158,8 +154,9 @@ class Run:
         """Stop once anything written since the last call, a process of the run or a signal gives a reason."""
         if self.over:
             return
-        looks = (self.new_events, self.new_samples, self.new_records, self.old_or_dead) if self.units else ()
-        self.stopped = self.stopped or self.signal or next(filter(None, (look() for look in looks)), None)
+        for look in (self.old_or_dead, self.new_events, self.new_samples, self.new_records) if self.units else ():
+            self.stopped = self.stopped or look()
+        self.stopped = self.stopped or self.signal       # last: a signal may come while a look waits
         check(not self.stopped, self.stopped)
 
     def new_lines(self, name):
@@ -170,10 +167,10 @@ class Run:
         return data.decode(errors="replace").splitlines()
 
     def new_events(self):
-        """events.jsonl: after the first ramp frame, any line that is not one of NOTES."""
+        """events.jsonl: after the first ramp frame, any line not of NOTES, or that says the reader left some out."""
         for line in self.new_lines("events.jsonl"):
             e = grade.parsed(line) or {}
-            if self.ramp and e.get("ev") not in NOTES:
+            if self.ramp and (e.get("ev") not in NOTES or e.get("suppressed")):
                 return f"events.jsonl: {line[:300]}"
             self.ramp = self.ramp or e.get("ev") == "ramp_start"
             self.second = e["t"] if e.get("ev") == "second" else self.second
@@ -182,17 +179,20 @@ class Run:
         """board-raw.txt: a line not whole, a second missing, another boot, a counter not as in the first sample."""
         for line in self.new_lines("board-raw.txt"):
             m = re.fullmatch(rf"(\d+\.\d+) ({UUID})((?: \w+=\d+)+) ?", line)
-            got = dict(x.split("=") for x in m.group(3).split()) if m else {}
-            if set(got) != {*grade.COUNTERS, "load", "iperf3"}:
+            fields = [x.split("=") for x in m.group(3).split()] if m else []
+            if sorted(k for k, _ in fields) != sorted([*grade.COUNTERS, "load", "iperf3"]):
                 return f"board-raw.txt: not a whole sample: {line[:300]!r}"
+            got = dict(fields)
             s = {"uptime": float(m.group(1)), "boot_id": m.group(2), **{c: int(got[c]) for c in grade.COUNTERS}}
             self.samples.append(s)
-            self.sampled, self.load = self.bench.now(), (got["load"], got["iperf3"])
-            first = self.samples[0]
-            due = math.floor(first["uptime"]) + len(self.samples) - 1
-            moved = [f"{c} {first[c]} then {s[c]}" for c in grade.COUNTERS if s[c] != first[c]]
-            if s["boot_id"] != self.was["bridge"]["boot"] or math.floor(s["uptime"]) != due or moved:
-                return f"board-raw.txt: {', '.join(moved) or f'another boot, or not second {due}'}: {line[:60]}"
+            self.sampled, self.load, first = self.bench.now(), (got["load"], got["iperf3"]), self.samples[0]
+            self.was["bridge"] |= {c: str(first[c]) for c in grade.COUNTERS}      # its save must find them again
+            wrong = [f"{c} {first[c]} then {s[c]}" for c in grade.COUNTERS if s[c] != first[c]]
+            wrong += ["another boot"] * (s["boot_id"] != self.was["bridge"]["boot"])
+            wrong += ["a second missing"] * (int(s["uptime"]) - int(first["uptime"]) != len(self.samples) - 1)
+            wrong += [f"load and server {self.load}, not {self.want}"] * (self.want not in (None, self.load))
+            if wrong:
+                return f"board-raw.txt: {', '.join(wrong)}: {line[:60]}"
 
     def new_records(self):
         """sec.jsonl, slips.jsonl: a count that C1 to C3 (EVIDENCE.md) want 0, a line not a record, a slip."""
@@ -202,11 +202,12 @@ class Run:
             if bad or r is None:
                 return f"sec.jsonl: {bad or 'not a record'}: {line[:100]}"
             self.record = r
-        for line in self.new_lines("slips.jsonl"):
-            return f"slips.jsonl: {line[:300]}"
+        for name in ("slips.jsonl", "load-ended"):       # load-ended: host-load.sh's
+            for line in self.new_lines(name):
+                return f"{name}: {line[:300]}"
 
     def old_or_dead(self):
-        """Once a second: a unit that ended, or no new second or sample for FRESH s."""
+        """Once a second: a unit that ended, no new second or sample for FRESH s. The first look: it may take 10 s."""
         now = self.bench.now()
         if now < self.looked + 1:
             return None
@@ -237,11 +238,11 @@ class Run:
         return out
 
     def start(self, what, argv, want=lambda out: True, stdin=None):
-        """The only launcher: never after a stop, and each launch is logged before it is made."""
-        self.latch()
-        check(not self.stopped and not self.over, f"{what}: not started")
+        """The only launcher: never after a stop, the latch right before the launch. It is logged before that."""
         with open(self.b["CHANGE_LOG"] or self.o / "changes.log", "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%FT%T%z')} {what}: {shlex.join(argv)[:300]} (usb-audio-ab {self.label})\n")
+        self.latch()
+        check(not self.stopped and not self.over, f"{what}: not started")
         self.need(what, argv, want, stdin)
 
     def unit(self, name, cpus, argv, *opts):
@@ -256,7 +257,8 @@ class Run:
     def unit_states(self, names):
         """Each unit of NAMES with its state, as systemctl names it."""
         out = self.bench.cmd(["systemctl", "--user", "is-active", *(self.units[n] for n in names)], 10)[1].split()
-        return list(zip(names, out if len(out) == len(names) else ["unknown"] * len(names)))
+        known = len(out) == len(names) and {*out} <= {"active", "inactive", "failed", "activating", "deactivating"}
+        return list(zip(names, out if known else ["unknown"] * len(names)))
 
     def on_board(self, host, *args):
         return [self.b["SSH"], "-T", host, "sh", "-s", "--", *args]
@@ -264,9 +266,8 @@ class Run:
     # ---- READY: is the bench as README's list leaves it? Read only ----
     def ready(self):
         b = self.b
-        for c in ("aplay", "arecord", b["IPERF3"], "systemd-run", "systemctl", "sudo", "bash", b["SSH"]):
+        for c in (H / "build/usbiso-ramp", "aplay", "arecord", b["IPERF3"], "systemd-run", "sudo", "bash", b["SSH"]):
             check(shutil.which(c), f"building: {c} not found")
-        check((H / "build/usbiso-ramp").is_file(), "building: build/usbiso-ramp missing")
         check(shutil.disk_usage(self.o).free >= self.evidence_mb << 20, f"{self.o}: under {self.evidence_mb} MB free")
         self.need("sudo -n", ["sudo", "-n", "true"])
         self.need("a unit of another run", ["systemctl", "--user", "list-units", "--plain", "--no-legend",
@@ -279,8 +280,8 @@ class Run:
             "loops-refused": (4, "no"), "listener1_locked": (8, "1")})
         for step, op, want in ((7, ["getfmt", b["BRIDGE_EID"], "in", "1"], {"st": 0, "fmt": b["FMT"]}),
                                (8, ["rx", b["BRIDGE_EID"], "1"], {"st": 0, "tk": b["PARTNER_EID"], "tu": 0})):
-            tool = ["sudo", "-n", "timeout", "30", "python3", "-I", str(H / "aecp-ctl.py"), "--controller"]
-            self.need(f"step {step}, {op[0]} of input 1", [*tool, self.cid, b["HOST_IF"], str(self.o / "aecp"), *op],
+            tool = ["sudo", "-n", "timeout", "30", "python3", "-I", str(H / "aecp-ctl.py")]
+            self.need(f"step {step}, {op[0]} of input 1", [*tool, b["HOST_IF"], str(self.o / "aecp"), *op],
                       lambda out: want.items() <= (grade.parsed(out) or {}).items())
         # the partner last: from here to its save no command goes to it, for one can make its stream late (README)
         self.board_ready("partner", b["PARTNER_SSH"], ("boot", *SENDER), {
@@ -291,7 +292,7 @@ class Run:
         eid = self.b[f"{who.upper()}_EID"]
         st = facts(self.need(f"the {who}'s state", self.on_board(host, "state"), stdin=self.board_sh))
         want = {"id": (1, ":".join(eid[i:i + 2] for i in (0, 2, 4, 10, 12, 14))), "boot": (1, UUID), "build": (1, ".+"),
-                "missing-tools": (1, "none"), "gptp": (4, ".*(port_state=MASTER|locked=1).*"), **want}
+                "missing-tools": (1, "none"), "gptp": (4, "(.* )?(port_state=MASTER|locked=1)( .*)?"), **want}
         wrong = [f"step {n}: {k} is {st.get(k)!r}, not {v}" for k, (n, v) in want.items()
                  if not re.fullmatch(v, st.get(k, ""))]
         check(not wrong, f"the {who}: {'; '.join(wrong)}")
@@ -323,10 +324,10 @@ class Run:
               "no header, no ramp or no two counter samples 3 s before the lead")
 
     def anchor(self):
-        """The bridge's uptime between two host times, the narrowest of five, journaled."""
-        login = [self.b["SSH"], "-T", self.b["BRIDGE_SSH"], "sh", STAGED, "uptimes"]
-        out = self.need("the bridge's uptime", ["bash", "-c", ANCHOR, "anchor", *login],
-                        lambda out: re.fullmatch(rf"(\d+\.\d+ \d+\.\d+ {UUID} \d+\.\d+\n){{5}}", out))
+        """Journals the narrowest of five answers on one login: "BEFORE UPTIME BOOT_ID AFTER", outer ones the host's."""
+        argv = ["bash", "-c", ANCHOR, "anchor", self.b["SSH"], "-T", self.b["BRIDGE_SSH"], "sh", STAGED, "uptimes"]
+        good = rf"(\d+\.\d+ \d+\.\d+ {UUID} \d+\.\d+\n){{5}}"
+        out = self.need("the bridge's uptime", argv, lambda out: re.fullmatch(good, out))
         a, up, boot, z = min(map(str.split, out.splitlines()), key=lambda w: float(w[3]) - float(w[0]))
         self.anchors.append((float(a) - float(up), float(z) - float(up)))
         self.journal("anchor", host_before=float(a), uptime=float(up), host_after=float(z), boot_id=boot)
@@ -354,35 +355,32 @@ class Run:
     def start_load(self):
         """The one start of the load: the host's half as one unit, then the bridge's by one login, then both read back.
         The relay's client connects before the bridge is loaded: after it, that took 3 s on the bench."""
-        at, b, self.loading = self.bench.now(), self.b, True
-        env = {**b, "OUT": self.o, "SECS": self.secs + 300, "CID": self.cid}
-        self.unit("load", b["CPUS_GEN"], ["bash", str(H / "host-load.sh")],
-                  *(x for k, v in env.items() for x in ("-E", f"{k}={v}")))
+        at, b, self.want = self.bench.now(), self.b, None
+        self.unit("load", b["CPUS_GEN"], ["bash", str(H / "host-load.sh")], *(
+            x for k, v in {**b, "OUT": self.o, "SECS": self.secs + 300}.items() for x in ("-E", f"{k}={v}")))
         self.start("the bridge: its load", self.on_board(b["BRIDGE_SSH"], "start-load", self.id, str(self.secs + 60)),
                    lambda out: out == "iperf3 -s running\n", self.board_sh)
-        found = self.wait(at + ENTRY, lambda: self.load_found() == "full")
-        check(found and self.bench.now() < at + ENTRY + 0.5,
+        check(self.wait(at + ENTRY, lambda: self.load_found() == "full") and self.bench.now() < at + ENTRY + 0.5,
               f"the load not read back in {ENTRY:.0f} s: {self.load}, Mb/s {self.rates(1)}")
+        self.want = FULL
 
     def rates(self, newest=0):
         """[usb0 out, usb0 in, the relay's client] in Mb/s: of each one's NEWEST interval, 0 when old, or the mean."""
-        got = []
+        got = []                                         # rounded down: none reaches a floor by it
         for name, way in (("iperf-ncm.txt", r"\[TX-C\]"), ("iperf-ncm.txt", r"\[RX-C\]"), ("iperf-relay.txt", "")):
             log = self.o / name
             rows = re.findall(rf"^(\d+) ?\[ *\d+\]{way} .* ([\d.]+) ([KMG]?)bits/sec(?!.*er *$)",
                               log.read_text(encoding="utf-8") if log.exists() else "", re.M)[-newest:]
-            fresh = rows and (not newest or self.bench.now() - int(rows[-1][0]) < 5)
+            fresh = rows and (not newest or self.bench.now() - int(rows[-1][0]) <= FRESH)
             mbps = [float(v) * {"": 1e-6, "K": 1e-3, "M": 1, "G": 1e3}[u] for _, v, u in rows]
-            got.append(round(sum(mbps) / len(mbps), 1) if fresh else 0)
+            got.append(math.floor(sum(mbps) / len(mbps) * 10) / 10 if fresh else 0)
         return got
 
     def load_found(self):
         """none or full when every part of the load answers as one of them, else unknown."""
-        if not self.loading:
-            return "none" if self.load == ("0", "0") else "unknown"
         *usb0, relay = self.rates(1)
-        ok = self.load == ("7", "1") and min(usb0) >= float(self.b["NCM_MIN_MBPS"]) and relay > 0
-        return "full" if ok else "unknown"
+        full = self.load == FULL and min(usb0) >= float(self.b["NCM_MIN_MBPS"]) and relay > 0
+        return "none" if self.want == NO_LOAD == self.load else "full" if full else "unknown"
 
     def hold(self, p, at):
         """The phase P from AT: a probe at once and in each second AT + 5 n, each with the load, then grade.py live."""
@@ -390,13 +388,14 @@ class Run:
             self.wait(at + n * grade.PROBE_EVERY)
             load, now = self.load_found(), self.bench.now()
             self.journal("probe", phase=p["name"], time=round(now, 6), load=load)
-            due = at + n * grade.PROBE_EVERY + (1 if n else grade.PROBE_EVERY)
-            check(load == p["load"] and now < due,
+            check(load == p["load"] and now - at < (n * grade.PROBE_EVERY + 1 if n else grade.PROBE_EVERY),
                   f"{p['name']}: probe {n} at {now - at:.1f} s found {load}: {self.load}, Mb/s {self.rates(1)}")
             self.write_board()
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 rc = grade.live(self.o, self.plan, self.bench.now())
             check(rc == 0, out.getvalue().strip()[:400])
+        self.wait(at + p["secs"])
+        check(self.load_found() == p["load"], f"{p['name']}: at its end: {self.load}, Mb/s {self.rates(1)}")
 
     def go(self):
         self.journal("plan", schema=4, **self.plan)
@@ -422,9 +421,11 @@ class Run:
         if not self.ending:
             self.ending = True
             self.need("TERM to the reader", ["systemctl", "--user", "kill", "-s", "TERM", self.units["cap"]])
-        gone = self.wait(self.bench.now() + 15, lambda: self.unit_states(["cap"])[0][1] == "inactive")
+        state = lambda: self.unit_states(["cap"])[0][1]
+        ended = self.wait(self.bench.now() + 15, lambda: state() in ("inactive", "unknown" if not self.over else ""))
+        self.looked = 0                                  # the other units once more, now that the footer is written
         self.latch()
-        check(gone and (self.record or {}).get("rc") == 0, "the reader did not end with a good footer")
+        check(ended and state() == "inactive" and (self.record or {}).get("rc") == 0, "no good footer of the reader")
 
     def save(self, who, host):
         """WHO's evidence in save-WHO.txt: whether it is whole, and its boot and counters as READY read them."""
@@ -433,7 +434,7 @@ class Run:
         why = [f"{k} was {v}, is {now.get(k)}" for k, v in self.was[who].items() if now.get(k) != v]
         if rc != 0 or not out.endswith("\nsaved whole\n"):
             why.insert(0, f"unavailable, {'no answer' if rc is None else f'exit {rc}'}")
-        elif who == "partner" and self.loading:          # what the relay brought, by the partner's iperf3 server
+        elif who == "partner" and self.want != NO_LOAD:  # what the relay brought, by the partner's iperf3 server
             got = [float(x) for x in re.findall(r" ([\d.]+) [KMG]?bits/sec", out.rsplit("Accepted connection", 1)[-1])]
             why += [] if any(got) else ["nothing of the relay's load arrived"]
         self.write(f"save-{who}.txt", f"{out}\n{'; '.join(why) or 'as READY read it'}\n")
@@ -446,7 +447,8 @@ class Run:
             try:
                 return do(*args)
             except Exception as e:
-                print(f"{do.__name__}: {e}", flush=True)
+                with contextlib.suppress(OSError):
+                    self.say(f"{do.__name__}: {e}")
         self.over = self.deaf = True
         if self.stopped:
             tried(self.write, "stop.txt", f"{self.bench.now():.3f} {self.state}: {self.stopped}\n")
@@ -458,14 +460,15 @@ class Run:
             tried(self.move, "SAVED")
         for name in [u for u, state in self.unit_states(self.units) if state != "inactive"]:
             tried(self.need, f"stop {name}", ["systemctl", "--user", "stop", self.units[name]])
-        tried(self.need, "the bridge's load", self.on_board(self.b["BRIDGE_SSH"], "stop"), lambda out: "left 0" in out,
-              self.board_sh)
-        left = [u for u, state in self.unit_states(self.units) if state != "inactive"]
-        tried(self.say, f"host units left: {', '.join(left) or 'none'}; the load's mean Mb/s: {self.rates()}")
+        bridge = tried(self.need, "the bridge's load", self.on_board(self.b["BRIDGE_SSH"], "stop"),
+                       lambda out: out.endswith("left 0\n"), self.board_sh)
+        left = [u for u, state in self.unit_states(self.units) if state != "inactive"] + ["bridge load"] * (not bridge)
+        tried(self.say, f"the load's mean Mb/s: {self.rates()}")
         rc, out = self.bench.cmd(["python3", "-I", str(H / "grade.py"), "run", str(self.o), self.plan_path], 3600)
         tried(self.write, "grade.txt", out)
-        tried(self.say, (out.strip().splitlines() or ["RUN INCOMPLETE: the grader said nothing"])[-1])
-        return rc if rc in (0, 4, 5) else 5
+        verdict = (out.strip().splitlines() or ["RUN INCOMPLETE: the grader said nothing"])[-1]
+        tried(self.say, verdict + f"; MAY STILL RUN: {', '.join(left)}" * bool(left))
+        return rc if rc in (4, 5) else 5 if rc else 1 if left else 0
 
 
 def main(args, bench):
@@ -473,7 +476,6 @@ def main(args, bench):
     if not only_check and (len(args) not in (2, 3) or args[0].startswith("-")):
         print(__doc__, file=sys.stderr)
         return 2
-
     def on_signal(number, _frame):
         if run and not run.deaf:
             run.signal = signal.Signals(number).name
@@ -483,9 +485,7 @@ def main(args, bench):
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, on_signal)
         if only_check:
-            run.ready()
-            print("ready")
-            return 0
+            return run.ready() or print("ready") or 0
         run.go()
     except Exception as e:                               # a fault of the script's own stops the run as any other
         why = str(e) if isinstance(e, Stop) else repr(e)

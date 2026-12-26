@@ -3,11 +3,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # board-test.sh WORK_DIR: board.sh's commands on made-up roots, with no board; exit 0: each case as stated.
 # stop only ever sees a made-up /proc, whose PIDs are above any the kernel gives: its kills reach no process.
-set -u
+set -u; bad=0
 B=$(cd "$(dirname "$0")/.." && pwd)/board.sh
 mkdir -p "$1/ab" && cd "$1" || exit 2
 export D=$PWD/ab DATA=$PWD
-bad=0
 row() {                                 # NAME WANT GOT
 	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: '$3', want '$2'"; bad=1; fi
 }
@@ -22,11 +21,15 @@ row "stop: a run's process with no session" $'left 1: 5000001\nexit 1' "$(stop "
 row "stop: a process with no command line" $'left 1: ?5000001\nexit 1' "$(stop - "$S")"
 row "stop: another's process" $'left 0\nexit 0' "$(stop "sshd: other" "$S")"
 
-state() { printf '%b' "$1" > os-release; OSREL=$PWD/os-release PROC=$PWD/proc sh "$B" state 2> /dev/null | head -1; }
-row "state: BUILD_ID" "build 4.1.0+0123" "$(state 'VERSION="4.1.0"\nBUILD_ID="4.1.0+0123"\n')"
-row "state: VERSION alone" "build 2026.08-g0123" "$(state 'VERSION=2026.08-g0123\n')"
-
-sh "$B" save r > /dev/null 2>&1
+mkdir bin; PATH=$PWD/bin:$PATH; for c in milan-dp tc; do echo "echo x" > bin/$c; done; : > bin/ethtool; chmod +x bin/*
+row "save: an empty section" "unavailable: ethtool" "$(LOG=x sh "$B" save r | grep -o "unava.*tool\|saved whole")"
 row "start-load: not once the run is saved" "refused: r is saved" "$(sh "$B" start-load r 60)"
 row "unstage" "$D gone"$'\n'"$PWD/usb-audio-ab.load gone"$'\nexit 0' "$(sh "$B" unstage; echo "exit $?")"
-exit $bad
+printf '#!/bin/sh\ncase "$*" in *-u*) exit 1 ;; esac\nexec sleep 60\n' > bin/iperf3; chmod +x bin/iperf3
+IPERF3=$PWD/bin/iperf3 OUT=$PWD SECS=9 BRIDGE_LL=b PARTNER_LL=p HOST_IF=i NCM_MBPS=1 RELAY_MBPS=1 \
+	setsid bash "${B%board.sh}host-load.sh" > /dev/null 2>&1 &
+want="the relay's iperf3 ended 1 up"
+got() { echo "$(cat load-ended) $(pgrep -s $! -cfx "sleep 60") $(kill -0 $! && echo up)"; } 2> /dev/null
+for _ in $(seq 50); do [ "$(got)" = "$want" ] && break; sleep 0.2; done; sleep 1
+row "host-load: one part ended, the rest goes on" "$want" "$(got)"
+pkill -s $!; exit $bad

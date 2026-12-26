@@ -17,19 +17,19 @@ import grade
 T0, UPTIME, LEAD = fixture.T0, fixture.UPTIME, 8
 H = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE, PARTNER = "020000fffe000002", "020000fffe000003"
+SENT = {"talker_late": 5, "talker_underruns": 0, "talker_send_errors": 0}
 STATE = """build 4.1.0+938995fc3c90
 boot {boot}
 id 02:00:00:00:00:0{n}
 milan-mediad: /usr/sbin/milan-mediad -i eth0 -o 2000000 -L 48 -M 192 -R 500000 -P 70 -a 3 -s{sim}\x20
 loops-refused no
 missing-tools none
-iperf3 {iperf3}
+iperf3 {server}
 run_processes {procs}
-staged {staged}
+staged {sha}
 gptp port_state=SLAVE locked=1\x20
 listener1_locked=1
-"""
-SENT = {"talker_late": 5, "talker_underruns": 0, "talker_send_errors": 0}
+""" + "".join(f"{k}={v}\n" for k, v in SENT.items())
 RISEN = {"playout_placements": 65, "playout_jumps": 64, "usb_in_missed": 550, "usb_out_missed": 34}  # before the run
 ARRIVED = ("Accepted connection from fe80::1, port 52568\n"
            "[  6]   0.00-0.50   sec  63.3 KBytes  1.04 Mbits/sec  0.288 ms  201/255 (79%)\n")
@@ -44,10 +44,9 @@ def tool(w):
     """run-ab.py's files and what READY looks for on the host, in W: the tool's directory, bench.env, /sys and PATH."""
     w = pathlib.Path(w).resolve()
     usb = w / "sys/bus/usb/devices/3-1"
+    shutil.copytree(H, w / "tool", ignore=lambda _, names: [x for x in names if "." not in x])
     for d in (w / "tool/build", w / "bin", usb / "3-1:1.0/sound/card1"):
         d.mkdir(parents=True)
-    for f in H.glob("*.*"):
-        shutil.copy(f, w / "tool")
     shutil.copy(os.environ["USBISO_RAMP"], w / "tool/build/usbiso-ramp")
     for c in ("aplay", "arecord", "iperf3", "systemd-run", "systemctl", "sudo", "ssh"):
         (w / "bin" / c).touch(0o755)
@@ -66,7 +65,7 @@ class Desk:
         self.base, self.o, self.end = base, out, fixture.starts(plan)[-1]
         self.t = T0 - LEAD - 2                        # READY takes 2.3 s: CAPTURE's t0 is the fixture's
         self.calls, self.due, self.n, self.units, self.held = [], [], 0, {}, set()    # held: units that write no more
-        self.faults, self.ill = {}, ("", 0, "")       # {command: {nth: how}}; a command that fails from a time on, how
+        self.faults, self.ill = {}, ("", 0, "")       # {command: {nth: how}}; a command, from when on, how
         self.counters, self.load, self.boot = dict.fromkeys(fixture.COUNTERS, 0) | RISEN, (0, 0), fixture.BOOT
         self.sampled, self.mbps = 0.5, {"[TX-C]": 23.1, "[RX-C]": 12.1, "": 5.0}    # when in a second; Mb/s
         self.facts, self.saved, self.arrived = {"bridge": {}, "partner": {}}, {}, ARRIVED    # the boards' answers
@@ -86,7 +85,7 @@ class Desk:
             self.t = max(self.t, first[0])
             if first[3] is None or self.units.get(first[3]) and first[3] not in self.held:
                 first[2]()
-        self.t = until
+        self.t = max(self.t, until)
 
     def add(self, name, text):
         with open(self.o / name, "a", encoding="utf-8") as f:
@@ -146,12 +145,11 @@ class Desk:
         return f"{who} {what}", 0.9 if what == "state" else 0.3, lambda: getattr(self, what.replace("-", "_"))(who)
 
     def state(self, who):
-        up, staged = int(who == "partner"), hashlib.sha256((H / "board.sh").read_bytes()).hexdigest()
-        text = STATE.format(boot=self.boot, n=2 + up, sim=" -S 0" * up, iperf3=("none", "running")[up], procs=up,
-                            staged=staged)
-        lines = (text + "".join(f"{k}={v}\n" for k, v in SENT.items())).splitlines(keepends=True)
+        up, server = (1, "running") if who == "partner" else (0, "none")
+        sha = hashlib.sha256((H / "board.sh").read_bytes()).hexdigest()
+        text = STATE.format(boot=self.boot, n=2 + up, sim=" -S 0" * up, procs=up, sha=sha, server=server)
         key = lambda line: line.replace("=", " ").replace(":", " ").split()[0]
-        return "".join(self.facts[who].get(key(x), x) for x in lines)
+        return "".join(self.facts[who].get(key(x), x) for x in text.splitlines(keepends=True))
 
     def start_load(self, _who):
         self.load = (7, 1)
@@ -159,7 +157,8 @@ class Desk:
     stop = lambda self, _who: setattr(self, "load", (0, 0)) or "left 0\n"
 
     def save(self, who):
-        sent = "".join(f"{k}={v}\n" for k, v in (SENT | self.saved).items() if v is not None)
+        counters = {k: self.saved.get(k, v) for k, v in (self.counters if who == "bridge" else SENT).items()}
+        sent = "".join(f"{k}={v}\n" for k, v in counters.items() if v is not None)
         log = f"== cat iperf3.log\n{self.arrived}" if self.load[0] else ""
         return f"boot {self.boot}\n== milan-dp\n{sent}{log}saved whole\n"
 
@@ -171,10 +170,11 @@ class Desk:
         self.calls.append((self.t, name))
         how = self.faults.get(name, {}).get(sum(x == name for _, x in self.calls)) or (
             name == self.ill[0] and self.t >= self.ill[1] and self.ill[2])
+        secs, how = (how[0], self.at(self.t + 0.02, lambda do=how[1]: do(self))) if type(how) is tuple else (secs, how)
         until = self.t + (timeout if how == "hangs" else secs)
         while self.t < until:
             self.sleep(min(until - self.t, 0.1))
             if self.t < until:                        # as Bench.cmd: not once the command has ended
                 watch()
-        return {"fails": (1, ""), "hangs": (None, ""), "empty": (0, ""), "garbled": (0, "?!\n")}[how] if how else (
-            0, effect() or "")
+        said = {"fails": (1, ""), "hangs": (None, ""), "empty": (0, "")}
+        return said.get(how, (0, f"{how}\n")) if how else (0, effect() or "")
