@@ -108,6 +108,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - With `AVB_SRP_DOMAIN=none`, an input follows a talker that restarts on a new stream address ([#269](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/269)). It stayed silent until it was unbound and bound again.
 - An input whose address did not change plays on through the talker's restart ([a direct link without SRP](docs/integrator/direct-link.md)). With SRP nothing changes.
 - `milan-ctrld` logs the link rate SRP uses when it changes, with the class A idle slope ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
+- SRP looks at refused outputs again when the reported link rate rises, and admits those that fit ([#272](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/272)). Before, they could stay refused.
+- After a quick link loss, `milan-ctrld` reads the link rate and weighs its outputs again. All could stay admitted on a slower link.
+- `milan-ctrld` keeps reading a 10 Mb/s link's rate past 49.7 days of uptime. The wrap of its millisecond clock could end that.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
 
 ### Building and developing
