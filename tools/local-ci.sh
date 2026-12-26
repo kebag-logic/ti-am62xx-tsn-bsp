@@ -121,6 +121,8 @@ part_media() {
     # the loops' profile and its settings line, with diagnostics on and off
     make -C milan-linux O="$CI_OUTPUT_DIR/loop-prof" check-loop-prof
     make -C milan-linux/telemetry O="$CI_OUTPUT_DIR/telemetry" check
+    # the PHC's measurement builds with Linux headers from before 6.12 too, and asks for the same clock
+    make -C milan-linux O="$CI_OUTPUT_DIR/ptp" check-gptp-headers
     # the received samples' decode: its values, its bounds, and vectorized on arm64. The CI image has no arm64
     # emulator: where one is installed, AARCH64_RUN names it and REQUIRE_ARM64_RUN=1 makes the arm64 run a must
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux-decode" check-aaf-decode check-aaf-decode-arm64
