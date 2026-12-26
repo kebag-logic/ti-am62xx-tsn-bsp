@@ -96,3 +96,11 @@ func TestTokensInAFileOthersMayReadAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The message is on the screen, and in what a user may paste somewhere.
+func TestATokenInTheWrongPlaceIsNotPrinted(t *testing.T) {
+	_, err := loadText(t, `{"tokens": {"S3cretToken": "02:aa:bb:cc:dd:01"}}`)
+	if err == nil || strings.Contains(err.Error(), "S3cret") {
+		t.Fatalf("loadSettings = %v", err)
+	}
+}

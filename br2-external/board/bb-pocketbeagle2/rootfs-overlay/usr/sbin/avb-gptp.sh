@@ -21,6 +21,8 @@ if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
 
 IF=${AVB_INTERFACE:-eth0}
 CONF=${AVB_GPTP_CONF:-/etc/avb/flexptpd.conf}
+# one file per PHY, <PHY ID>.conf: its latency at each link speed
+PHY_CONFS=${AVB_GPTP_PHY_DIR:-/etc/avb/phy}
 PRIO=${AVB_GPTP_PRIO:-60}
 LOG=${AVB_GPTP_LOG:-/var/log/flexptpd.log}
 
@@ -37,6 +39,34 @@ die() {
 
 running() {
 	[ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null
+}
+
+warn() {
+	echo "avb-gptp: $*" >&2
+	logger -t avb-gptp -p daemon.warning "$*" 2>/dev/null || true
+}
+
+# CONF in a new file, the PHY's latency file read in after its "#@phy-latency"
+# line. Without that line CONF is an owner's, taken as it is. The new file is
+# then checked: one made for the PHY has to hold both latencies, or flexptpd
+# would start without; any latency that is not the measured one is logged.
+configure() { # NEW_FILE
+	phy=$(/usr/sbin/avb-phy.sh id) || die "no matching PHY on $IF (avb-phy.sh status): gPTP not started"
+	latency=$PHY_CONFS/$phy.conf
+	sed "/^#@phy-latency\$/r $latency" "$CONF" > "$1" || die "$1 not written"
+	note=$(awk -v phy="$phy" '
+		FILENAME == ARGV[1] { if ($0 == "#@phy-latency") managed = 1; next }
+		/^#@measured (yes|no)$/ { measured = $2 }
+		/^[ \t]*ptp[ \t]+latency[ \t]/ { latencies++ }
+		/^ptp latency [0-9]+ [0-9]+$/ { gigabit = 1 }
+		/^ptp latency [0-9]+ [0-9]+ 100$/ { fast = 1 }
+		END {
+			if (managed && !(measured && gigabit && fast)) exit 1
+			if (!latencies) print ARGV[1] " sets no PHY latency: expect a time offset"
+			else if (!managed || latencies > 2) print ARGV[1] " sets a latency of its own, not that of PHY " phy
+			else if (measured == "no") print "the latency of PHY " phy " is not measured: expect a time offset"
+		}' "$CONF" "$1") || die "$latency needs a measured line and a latency for each speed: gPTP not started"
+	[ -z "$note" ] || warn "$note"
 }
 
 start() {
@@ -58,14 +88,18 @@ start() {
 	fresh=
 	[ -e "$SHM" ] || fresh=1
 
+	# renamed once complete: CONF may be a link to the old file
+	new=$(mktemp "$RUN/flexptpd.XXXXXX") || return 1
+	trap 'rm -f "$new"' EXIT
+	configure "$new"
 	if ! "${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled; then
-		# Apply the protocol configuration, then silence its optional log channels.
-		cat "$CONF" > "$RUN/flexptpd.conf" || return 1
+		# The protocol configuration applied, silence its optional log channels.
 		for channel in def corr ts info locked bmca logid; do
 			printf '\nptp log %s off\n' "$channel"
-		done >> "$RUN/flexptpd.conf" || return 1
-		CONF=$RUN/flexptpd.conf
+		done >> "$new" || return 1
 	fi
+	mv "$new" "$RUN/flexptpd.conf" || return 1
+	CONF=$RUN/flexptpd.conf
 
 	# the shell execs flexptpd, so the pid file names the daemon; -P puts
 	# every thread of it on SCHED_FIFO

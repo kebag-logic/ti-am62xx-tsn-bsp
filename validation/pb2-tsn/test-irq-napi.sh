@@ -1128,7 +1128,7 @@ envwith
 # --- S95avb: no stack when napi fails ---
 mkdir -p "$T/sbin"
 echo 1 > "$T/sys/class/net/eth0/avb_open_id"
-for s in ip avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-gptp.sh; do
+for s in ip avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-phy.sh avb-gptp.sh; do
 	printf '#!/bin/sh\necho "%s $*" >> "%s/s95.log"\n' "$s" "$T" > "$T/sbin/$s"
 done
 printf '#!/bin/sh\necho "avb-irq.sh $*" >> "%s/s95.log"\n[ "$1" != napi ] || exit "$(cat %s/napi-rc)"\n[ "$1" != pin ] || exit "$(cat %s/pin-rc)"\n' "$T" "$T" "$T" > "$T/sbin/avb-irq.sh"

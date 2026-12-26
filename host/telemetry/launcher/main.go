@@ -15,17 +15,18 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
 )
 
 // version is set at build time: -ldflags "-X main.version=..."
 var version = "dev"
 
-const usage = `usage: milan-telemetry [-kit DIR] [-data DIR] [setup [-from DIR] | run | version]
+const usage = `usage: milan-telemetry [-kit DIR] [-data DIR] [-trial] [setup [-from DIR] | run | version]
   setup    download Prometheus and Grafana, check them against versions.txt;
            -from DIR takes the archives from DIR instead, with no internet
   run      find the boards and start the dashboards (the default)
   version  print the launcher's version
+  -trial   run on a system the kit has not been proven on, and write a report
+           to send back (TRIAL.md)
 `
 
 func main() {
@@ -45,18 +46,22 @@ func launch(args []string) error {
 	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	kit := flags.String("kit", "", "the kit's folder (default: the launcher's own)")
 	data := flags.String("data", "", "the data folder (default: the user's, per OS)")
+	trial := flags.Bool("trial", false, "run on a system the kit has not been proven on")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	dirs, err := folders(*kit, *data)
+	dirs, err := folders(*kit, *data, *trial)
 	if err != nil {
-		return err
+		return lastWord(*trial, err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	cmd, rest := "run", flags.Args()
 	if len(rest) > 0 {
 		cmd, rest = rest[0], rest[1:]
+	}
+	if *trial && cmd != "run" {
+		return fmt.Errorf("-trial goes with run, not with %s: a trial installs the programs itself", cmd)
 	}
 	switch cmd {
 	case "setup":
@@ -65,7 +70,7 @@ func launch(args []string) error {
 		if len(rest) > 0 {
 			return fmt.Errorf("run takes no arguments, not %q", rest)
 		}
-		return run(ctx, dirs.kit, dirs.data)
+		return lastWord(*trial, run(ctx, dirs.kit, dirs.data, *trial))
 	case "version":
 		if len(rest) > 0 {
 			return fmt.Errorf("version takes no arguments, not %q", rest)
@@ -103,7 +108,7 @@ func setupCommand(ctx context.Context, dirs paths, args []string) error {
 // folders resolves the kit and data folders. The kit is where versions.txt,
 // the configurations and the dashboards are: by default, beside the
 // launcher's program file.
-func folders(kit, data string) (paths, error) {
+func folders(kit, data string, trial bool) (paths, error) {
 	var err error
 	if kit == "" {
 		var self string
@@ -116,7 +121,7 @@ func folders(kit, data string) (paths, error) {
 		return paths{}, fmt.Errorf("no versions.txt in %s: give the kit's folder with -kit", kit)
 	}
 	if data == "" {
-		if data, err = dataFolder(); err != nil {
+		if data, err = dataFolder(trial); err != nil {
 			return paths{}, err
 		}
 	}
