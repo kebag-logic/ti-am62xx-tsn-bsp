@@ -25,9 +25,19 @@ PHY that an attach must start (dp83867_mdio_wedge). This one has none.
 
 phylib reads the page select before each paged access and writes the value
 back. After one bad read the chip would stay on a wrong page: the set-up
-and the link's speed would then use other registers. So the driver reads
-the page with the first right ID, twice alike, and read_page returns that
-value from then on.
+and the link's speed would then use other registers. So at each attach,
+after the reset, the driver notes the page, two equal ones of three reads,
+and read_page returns that value. If the page cannot be read, the attach
+fails and the log says so.
+
+Two equal bad reads there are not noticed; the next attach notes the page
+again. Without a reset line the page is what the loader or the last use
+left.
+
+No reset lies between a good probe and the first attach, so a page select
+lost at the probe would be noted as the chip's page. The probe therefore
+writes nothing: the wake-up events, which mainline disables there, are
+disabled at the first attach.
 
 For an audio port, the chip must not save power by itself. At each
 set-up, after mainline's:
@@ -43,7 +53,9 @@ set-up, after mainline's:
   clock output if the tree switches it off. A bit-banged write reports no
   error, and a bad read before a write puts wrong bits into it. If three
   read-backs find a difference, the attach fails. On a board with a reset
-  line the next one starts from a reset chip.
+  line the next one starts from a reset chip. Without one, a loader's
+  spread spectrum stays and is refused at each attach.
+- Check the page once more after config_intr, the last paged access.
 
 No public source says whether the EEE bit needs a soft reset to take
 effect, or whether one restores it. So the driver makes one after a
@@ -57,19 +69,22 @@ against bad reads of a polled PHY.
 ---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
-@@ -338,6 +338,8 @@ struct rtl821x_priv {
+@@ -338,6 +338,10 @@ struct rtl821x_priv {
  	struct clk *clk;
  	/* rtl8211f */
  	u16 iner;
 +	bool id_right;		/* the chip gave an RTL8211F's ID */
-+	u16 page;		/* its page select, read with that ID */
++	bool page_known;	/* page is its page select after the reset */
++	u16 page;
++	bool pme_off;		/* the wake-up events are disabled */
  };
  
  struct rtl8261x_priv {
-@@ -738,18 +740,122 @@ static int rtl821x_probe(struct phy_device *phydev)
+@@ -738,21 +742,152 @@ static int rtl821x_probe(struct phy_device *phydev)
  	return 0;
  }
  
+-static int rtl8211f_probe(struct phy_device *phydev)
 +/* A device tree that names the PHY's ID binds this driver to whatever chip is
 + * there. On another chip its writes hit other registers: the page select is
 + * the reset register of a DP83867. So the chip's own ID is read before the
@@ -81,7 +96,8 @@ against bad reads of a polled PHY.
 +
 +/* The chip's ID, 0 for no answer: a read nobody answers is all ones. */
 +static u32 rtl8211f_read_id(struct phy_device *phydev)
-+{
+ {
+-	struct device *dev = &phydev->mdio.dev;
 +	int high = phy_read(phydev, MII_PHYSID1);
 +	int low = phy_read(phydev, MII_PHYSID2);
 +
@@ -90,20 +106,41 @@ against bad reads of a polled PHY.
 +	return (u32)high << 16 | low;
 +}
 +
-+/* The page the chip is on before the driver's first paged access: two reads
-+ * that agree. False without them.
++/* The page the chip is on after its reset, before the first paged access of
++ * each attach: two equal ones of three reads. Without a reset line it is the
++ * page that a loader, or the last use, left.
 + */
-+static bool rtl8211f_note_page(struct phy_device *phydev)
++static int rtl8211f_note_page(struct phy_device *phydev)
 +{
 +	struct rtl821x_priv *priv = phydev->priv;
 +	int page = phy_read(phydev, RTL821x_PAGE_SELECT);
++	int again = phy_read(phydev, RTL821x_PAGE_SELECT);
++	int third;
 +
-+	if (page < 0 || page == 0xffff ||
-+	    page != phy_read(phydev, RTL821x_PAGE_SELECT))
-+		return false;
-+
++	if (page != again) {
++		third = phy_read(phydev, RTL821x_PAGE_SELECT);
++		page = third == page || third == again ? third : -EIO;
++	}
++	priv->page_known = page >= 0 && page != 0xffff;
++	if (!priv->page_known) {
++		phydev_err(phydev, "page register not readable: nothing written\n");
++		return -EIO;
++	}
 +	priv->page = page;
-+	return true;
++	return 0;
++}
++
++/* Whether the chip is on that page, which a lost write can prevent. One bad
++ * read is asked again.
++ */
++static int rtl8211f_check_page(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	if (phy_read(phydev, RTL821x_PAGE_SELECT) == priv->page ||
++	    phy_read(phydev, RTL821x_PAGE_SELECT) == priv->page)
++		return 0;
++	return -EIO;
 +}
 +
 +/* phylib asks for the page before each paged access, and selects it again
@@ -128,13 +165,13 @@ against bad reads of a polled PHY.
 +
 +	for (i = 0; i < RTL8211F_READS; i++) {
 +		id = rtl8211f_read_id(phydev);
-+		if (id == phydev->drv->phy_id && rtl8211f_note_page(phydev)) {
++		if (id == phydev->drv->phy_id) {
 +			priv->id_right = true;
 +			/* another one's after a refusal */
 +			phydev->phy_id = id;
 +			return 0;
 +		}
-+		if (id == last && id != phydev->drv->phy_id)
++		if (id == last)
 +			other = id;
 +		last = id;
 +	}
@@ -157,24 +194,40 @@ against bad reads of a polled PHY.
 +	return -ENODEV;
 +}
 +
++/* The wake-up events a loader left. Once: later on they are the user's. */
 +static int rtl8211f_disable_pme(struct phy_device *phydev)
 +{
-+	return phy_write_paged(phydev, RTL8211F_WOL_PAGE,
-+			       RTL8211F_WOL_SETTINGS_EVENTS, 0);
-+}
-+
- static int rtl8211f_probe(struct phy_device *phydev)
- {
- 	struct device *dev = &phydev->mdio.dev;
-+	struct rtl821x_priv *priv;
++	struct rtl821x_priv *priv = phydev->priv;
  	int ret;
  
- 	ret = rtl821x_probe(phydev);
+-	ret = rtl821x_probe(phydev);
+-	if (ret < 0)
+-		return ret;
+-
+-	/* Disable all PME events */
++	if (priv->pme_off)
++		return 0;
+ 	ret = phy_write_paged(phydev, RTL8211F_WOL_PAGE,
+ 			      RTL8211F_WOL_SETTINGS_EVENTS, 0);
++	priv->pme_off = !ret;
++	return ret;
++}
++
++static int rtl8211f_probe(struct phy_device *phydev)
++{
++	struct device *dev = &phydev->mdio.dev;
++	struct rtl821x_priv *priv;
++	int ret;
++
++	ret = rtl821x_probe(phydev);
  	if (ret < 0)
  		return ret;
  
 +	/* Not refused yet: the attach asks again. The driver stays bound to
 +	 * another chip, or the attach takes the Generic PHY, which writes.
++	 * Mainline disables the wake-up events here. That waits for the first
++	 * attach: no reset lies between the two, so a page select lost here
++	 * would be taken for the chip's page there.
 +	 */
 +	rtl8211f_check_id(phydev);
 +	priv = phydev->priv;
@@ -184,14 +237,10 @@ against bad reads of a polled PHY.
 +		return 0;
 +	}
 +
- 	/* Disable all PME events */
--	ret = phy_write_paged(phydev, RTL8211F_WOL_PAGE,
--			      RTL8211F_WOL_SETTINGS_EVENTS, 0);
-+	ret = rtl8211f_disable_pme(phydev);
- 	if (ret < 0)
- 		return ret;
- 
-@@ -1315,11 +1421,121 @@ static int rtl821x_suspend(struct phy_device *phydev)
+ 	/* Mark this PHY as wakeup capable and register the interrupt as a
+ 	 * wakeup IRQ if the PHY is marked as a wakeup source in firmware,
+ 	 * and the interrupt is valid.
+@@ -1315,11 +1450,136 @@ static int rtl821x_suspend(struct phy_device *phydev)
  	return ret;
  }
  
@@ -235,9 +284,9 @@ against bad reads of a polled PHY.
 +	u16 want = 0;
 +	int ret;
 +
-+	ret = phy_read(phydev, RTL821x_PAGE_SELECT);
-+	if (ret != priv->page)
-+		return ret < 0 ? ret : -EIO;
++	ret = rtl8211f_check_page(phydev);
++	if (ret)
++		return ret;
 +
 +	if (priv->disable_clk_out)
 +		known |= RTL8211F_CLKOUT_EN;
@@ -267,11 +316,13 @@ against bad reads of a polled PHY.
 +		other = rtl8211f_check_id(phydev);
 +		if (!priv->id_right)
 +			return rtl8211f_refuse(phydev, other);
-+		/* what the probe left out */
-+		ret = rtl8211f_disable_pme(phydev);
-+		if (ret < 0)
-+			return ret;
 +	}
++	ret = rtl8211f_note_page(phydev);
++	if (ret)
++		return ret;
++	ret = rtl8211f_disable_pme(phydev);
++	if (ret < 0)
++		return ret;
 +
 +	ret = rtl8211f_config_init(phydev);
 +	if (ret)
@@ -287,17 +338,30 @@ against bad reads of a polled PHY.
 +		}
 +	}
 +	if (ret)
-+		phydev_err(phydev, "EEE, ALDPS, spread spectrum or clock output not as the device tree asks: %pe\n",
++		phydev_err(phydev, "set-up not confirmed (page, EEE, ALDPS, spread spectrum, clock output): %pe\n",
 +			   ERR_PTR(ret));
 +	return ret;
 +}
 +
-+/* phylib runs this after the probe of any chip (rtl8211f_check_id) */
++/* phylib runs this after the probe too, where nothing is written. At an
++ * attach it is the last paged access of the set-up, so the page is checked
++ * once more: the link's speed is read from it.
++ */
 +static int rtl8211f_checked_config_intr(struct phy_device *phydev)
 +{
 +	struct rtl821x_priv *priv = phydev->priv;
++	int ret;
 +
-+	return priv->id_right ? rtl8211f_config_intr(phydev) : 0;
++	if (!priv->page_known)
++		return 0;
++
++	ret = rtl8211f_config_intr(phydev);
++	if (ret)
++		return ret;
++	ret = rtl8211f_check_page(phydev);
++	if (ret)
++		phydev_err(phydev, "not on its page 0x%x after the set-up\n", priv->page);
++	return ret;
 +}
 +
  static int rtl8211f_suspend(struct phy_device *phydev)
@@ -307,13 +371,13 @@ against bad reads of a polled PHY.
  	int ret;
  
 +	/* a refused attach ends here too (rtl8211f_check_id) */
-+	if (!priv->id_right)
++	if (!priv->page_known)
 +		return 0;
 +
  	ret = rtl821x_suspend(phydev);
  	if (ret < 0)
  		return ret;
-@@ -3160,15 +3376,15 @@ static struct phy_driver realtek_drvs[] = {
+@@ -3160,15 +3420,15 @@ static struct phy_driver realtek_drvs[] = {
  		PHY_ID_MATCH_EXACT(0x001cc916),
  		.name		= "RTL8211F Gigabit Ethernet",
  		.probe		= rtl8211f_probe,

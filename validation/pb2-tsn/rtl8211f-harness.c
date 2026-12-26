@@ -84,13 +84,19 @@ static u32 chip_id;
 static bool silent;
 static char faults[16];                 // the next ID reads: x no answer, l a bit late, h half an answer, E error
 static int fault_at;
-static int bad_page_read, bad_phycr2_read;      // which read of that register goes wrong, from 1; 0 for none
+// what goes wrong, counted from 1; 0 for nothing
+static int bad_page_read, bad_page_reads = 1;   // that read of the page register, or so many running
+static unsigned int bad_page_value = 0x8000;
+static int bad_phycr2_read;                     // that read of PHYCR2 is all ones
+static int lost_home;                           // that write of the home page to the page register has no effect
+// bits of PHYCR1 and PHYCR2 that stay as they are, whatever is written; also at power on
+static unsigned int high1, low1, high2, low2;
 static bool reset_line = true, in_reset;
 static int page = HOME_PAGE;
 static u16 low[16];                     // registers 0 to 15, the same on each page
 static struct { int page; u32 reg; u16 value; } paged[64];
 static int paged_count;
-static bool reset_restores_eee, eee_stuck, aldps_stuck;
+static bool reset_restores_eee;
 static char properties[256];            // the device tree's, each between spaces
 
 static u16 *cell(int at, u32 r)
@@ -127,6 +133,15 @@ static bool goes_wrong(int *countdown)
 	return *countdown && !--*countdown;
 }
 
+static bool bad_page(void)
+{
+	if (bad_page_read > 1) {
+		bad_page_read--;
+		return false;
+	}
+	return bad_page_read && bad_page_reads && bad_page_reads--;
+}
+
 static int read_reg(u32 r)
 {
 	if (in_reset)
@@ -140,10 +155,21 @@ static int read_reg(u32 r)
 	if (silent)
 		return 0xffff;
 	if (r == PAGE_SELECT)
-		return goes_wrong(&bad_page_read) ? 0x8000 : page;
-	if (r == RTL8211F_PHYCR2_REG && page == HOME_PAGE && goes_wrong(&bad_phycr2_read))
-		return 0xffff;
+		return bad_page() ? (int)bad_page_value : page;
+	if (r == RTL8211F_PHYCR2_REG && page == HOME_PAGE) {
+		puts("phycr2-read");
+		if (goes_wrong(&bad_phycr2_read))
+			return 0xffff;
+	}
 	return *cell(page, r);
+}
+
+static void stuck_bits(void)
+{
+	u16 *phycr1 = cell(HOME_PAGE, RTL8211F_PHYCR1_REG), *phycr2 = cell(HOME_PAGE, RTL8211F_PHYCR2_REG);
+
+	*phycr1 = (*phycr1 | high1) & ~low1;
+	*phycr2 = (*phycr2 | high2) & ~low2;
 }
 
 static int write_reg(u32 r, u16 v)
@@ -152,7 +178,7 @@ static int write_reg(u32 r, u16 v)
 		puts("access in reset");
 	if (r == PAGE_SELECT) {
 		printf("page %x\n", v);
-		if (!silent)
+		if (!silent && !(v == HOME_PAGE && goes_wrong(&lost_home)))
 			page = v;
 		return 0;
 	}
@@ -164,11 +190,8 @@ static int write_reg(u32 r, u16 v)
 		if (reset_restores_eee)
 			*cell(HOME_PAGE, RTL8211F_PHYCR2_REG) |= PHY_EEE_BIT;
 	}
-	if (page == HOME_PAGE && r == RTL8211F_PHYCR2_REG && eee_stuck)
-		v |= PHY_EEE_BIT;
-	if (page == HOME_PAGE && r == RTL8211F_PHYCR1_REG && aldps_stuck)
-		v |= ALDPS_BIT;
 	*cell(page, r) = v;
+	stuck_bits();
 	return 0;
 }
 
@@ -245,7 +268,7 @@ static bool of_property_read_bool(void *node, const char *name)
 
 static void power_on_values(void);
 
-// phylib asserts the reset line after a detach and releases it before an attach
+// phylib asserts the reset line after a detach and releases it before an attach: no reset between probe and attach
 static void phy_device_reset(struct phy_device *p, int value)
 {
 	(void)p;
@@ -269,6 +292,7 @@ static void power_on_values(void)
 	*cell(RTL8211F_RGMII_PAGE, RTL8211F_RXCR) = 0;
 	*cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS) = 0;
 	*cell(INTERRUPT_PAGE, RTL821x_INER) = RTL8211F_INER_LINK_STATUS;
+	stuck_bits();
 }
 
 // ---- phylib's steps around the driver
@@ -333,18 +357,23 @@ int main(int argc, char **argv)
 	chip_id = strtoul(argv[1], NULL, 16);
 	strncpy(faults, argv[2], sizeof(faults) - 1);
 	strcpy(properties, " ");
+	for (int i = 4; i < argc; i++) {
+		reset_restores_eee |= !strcmp(argv[i], "reset-restores-eee");
+		reset_line &= !!strcmp(argv[i], "no-reset-line");
+		sscanf(argv[i], "bad-page=%d", &bad_page_read);
+		sscanf(argv[i], "bad-page-reads=%d", &bad_page_reads);
+		sscanf(argv[i], "bad-page-value=%x", &bad_page_value);
+		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);
+		sscanf(argv[i], "lost-home=%d", &lost_home);
+		sscanf(argv[i], "phycr1-high=%x", &high1);
+		sscanf(argv[i], "phycr1-low=%x", &low1);
+		sscanf(argv[i], "phycr2-high=%x", &high2);
+		sscanf(argv[i], "phycr2-low=%x", &low2);
+		strcat(strcat(properties, argv[i]), " ");
+	}
 	power_on_values();
 	// a wake-up event a loader left, which the driver clears once, after its first right read of the ID
 	*cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS) = RTL8211F_WOL_EVENT_MAGIC;
-	for (int i = 4; i < argc; i++) {
-		reset_restores_eee |= !strcmp(argv[i], "reset-restores-eee");
-		eee_stuck |= !strcmp(argv[i], "eee-stuck");
-		aldps_stuck |= !strcmp(argv[i], "aldps-stuck");
-		reset_line &= !!strcmp(argv[i], "no-reset-line");
-		sscanf(argv[i], "bad-page=%d", &bad_page_read);
-		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);
-		strcat(strcat(properties, argv[i]), " ");
-	}
 	registers();
 	for (const char *s = argv[3]; *s; s++) {
 		switch (*s) {
