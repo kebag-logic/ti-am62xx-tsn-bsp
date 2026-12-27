@@ -13,6 +13,8 @@
 #     started; one that exits after its block fails it too, and the
 #     milan-mediad started takes nothing with it, as none was there before;
 #   - a milan-mediad that exits at once fails the start;
+#   - both daemons inherit the out-of-memory score, and the script keeps its own
+#     (on a copy that sets 1000 for -1000: only root may lower a score);
 #   - a milan-ctrld that makes no block still has milan-mediad started, 3 s on;
 #   - milan-mediad's -R: with AVB_USB_IN_FLIGHT_NS empty, the gadget profile's
 #     IN requests (4 x 125 us: 500000; 8 x 125 us: 1000000; bInterval 2,
@@ -69,6 +71,7 @@ FAKE
 # once), late-die (after its block) or noblock
 cat > "$T/bin/milan-ctrld" << 'FAKE'
 #!/bin/sh
+echo "ctrld-score $(cat /proc/self/oom_score_adj)" >> "$FAKE_LOG"
 echo "ctrld $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
 [ "$FAKE_CTRLD" = die ] && exit 1
 sleep "$FAKE_DP_DELAY"
@@ -82,6 +85,7 @@ FAKE
 # milan-mediad: FAKE_MEDIAD is ok or die
 cat > "$T/bin/milan-mediad" << 'FAKE'
 #!/bin/sh
+echo "mediad-score $(cat /proc/self/oom_score_adj)" >> "$FAKE_LOG"
 echo "mediad $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
 echo "args $*" >> "$FAKE_LOG"
 [ "$FAKE_MEDIAD" = die ] && exit 1
@@ -89,6 +93,7 @@ exec sleep 30
 FAKE
 cat > "$T/bin/chrt" << 'FAKE'
 #!/bin/sh
+echo "script-score $(cat /proc/self/oom_score_adj)" >> "$FAKE_LOG"
 echo "chrt $* $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
 FAKE
 chmod +x "$T/bin/"*
@@ -126,6 +131,17 @@ if [ "$r" -eq 0 ] && [ -n "$b" ] && [ -n "$p" ] && [ -n "$m" ] && [ "$p" -ge "$b
 else
 	bad "start: exit $r, block $b chrt $p mediad $m"
 fi
+stop
+
+sets=$(grep -c 'echo -1000 > /proc/self/oom_score_adj' "$BRIDGE")
+sed 's/echo -1000 >/echo 1000 >/' "$BRIDGE" > "$T/milan-bridge.sh"
+shipped=$BRIDGE BRIDGE=$T/milan-bridge.sh
+run ok ok; r=$?
+BRIDGE=$shipped
+scores="$(at ctrld-score) $(at mediad-score) $(at script-score)"
+if [ "$r" -eq 0 ] && [ "$sets" = 1 ] && [ "$scores" = "1000 1000 $(cat /proc/self/oom_score_adj)" ]; then
+	ok "out-of-memory score: ctrld and mediad inherit it, the script keeps its own"
+else bad "out-of-memory score: exit $r, -1000 set in $sets places, ctrld, mediad and script have '$scores'"; fi
 stop
 
 run die ok; r=$?
