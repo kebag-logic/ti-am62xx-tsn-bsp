@@ -596,11 +596,10 @@ $(O)/test_audio_sim_pitch_tsan: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ $(SIM_PITCH) -lm -lpthread
 
-.PHONY: check-audio-sim-pitch
-check-audio-sim-pitch: $(O)/test_audio_sim_pitch $(O)/test_audio_sim_pitch_tsan
+.PHONY: check-audio-sim-pitch check-audio-sim-pitch-race
+check-audio-sim-pitch: $(O)/test_audio_sim_pitch
 	$(O)/test_audio_sim_pitch
-	$(O)/test_audio_sim_pitch_tsan
-check: check-audio-sim-pitch
+check: check-audio-sim-pitch check-audio-sim-pitch-race
 
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
 $(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
@@ -1080,6 +1079,8 @@ $(O)/test_loop_prof_race: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 ifeq ($(TSAN_OK),1)
+check-audio-sim-pitch-race: $(O)/test_audio_sim_pitch_tsan
+	$(O)/test_audio_sim_pitch_tsan
 check-playout-attach-race: $(O)/test_playout_attach_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
@@ -1088,6 +1089,9 @@ check-loop-prof-race: $(O)/test_loop_prof_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_loop_prof_race
 else
 # REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
+check-audio-sim-pitch-race:
+	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-audio-sim-pitch-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
+	@echo "check-audio-sim-pitch-race: SKIP, $(CC) has no ThreadSanitizer"
 check-playout-attach-race:
 	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-playout-attach-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
