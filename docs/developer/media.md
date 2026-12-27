@@ -172,7 +172,7 @@ milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```
 
-`check-tm-writer` counts the instructions of the writer: they must stay under a limit, and be as many whatever it writes. A small increase can pass.
+`check-tm-writer` counts the instructions of the writer: it limits the largest number and allows a spread of eight. A small increase can pass.
 
 `check-loop-syscalls` runs the threads under a filter that catches every system call.
 
@@ -186,7 +186,7 @@ Only a board can show this: an instruction count says nothing of the caches. Mea
 
 Measured on 27 December 2026 with commit `c29f6f18`, three windows of 60 s each way, in turns.
 
-Both builds had two more clock readings in each loop, to time the pass, and left the pacing wait out alike.
+Both builds timed the pass between waits, with clock readings of their own, and excluded the talker's pacing wait.
 
 The load was 32 channels and four streams each way. The target was 3700 small USB network packets a second each way.
 
@@ -212,7 +212,7 @@ While it is on, the listener's ring takes 8 MB of locked memory and the talker's
 
 The first three are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 
-The last one counts as `avb.env` gives it when a program starts.
+The last one is set in `avb.env` itself, then the board is rebooted.
 
 [Latency](../medium/latency.md) changes the USB side's buffer depth, the Medium way. A code change is in [`milan-linux/src`](../../milan-linux/src): `talker.c`, `listener.c`, `playout.c`, `servo.c` and `media_clock.h`.
 

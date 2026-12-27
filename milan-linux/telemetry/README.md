@@ -100,7 +100,7 @@ Windows do not join: a scrape comes every 5 s, and one that comes late misses wh
 | Family | Says |
 |---|---|
 | `milan_talker_slack_seconds` | from the end of a slot's send to the slot's time; negative is after it (loops only) |
-| `milan_talker_wake_late_seconds` | how late the thread woke for a slot, the latest |
+| `milan_talker_wake_late_seconds` | how late the thread woke for a slot, the latest; a slot after skipped ones is not in it |
 | `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays |
 | `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative: that time was past |
 | `milan_listener_tick_to_drain_seconds` | from the slot's tick to the listener's first receive reading after it; none on the packet socket, which has no tick |
@@ -112,7 +112,7 @@ Beside each window stands what it is made of:
 
 | Family | Says |
 |---|---|
-| `milan_timing_window_covered_seconds` | how much time its records are of; 0 when that is under half of the window, and there is none |
+| `milan_timing_window_covered_seconds` | how much time its records are of; 0 when that is under half of the window or over 71 minutes, and there is none |
 | `milan_timing_window_reports_left_out` | the reports of that time that are not in it |
 | `milan_timing_window_samples` | its slots, packets, passes or steps |
 | `milan_timing_age_seconds` | the age of the source's newest report; it grows while the thread gives no record |
@@ -126,7 +126,7 @@ A report is left out of the slack, the wake and the delay when gPTP time stepped
 A step of gPTP time is seen when flexptpd counts one. Each side also looks for one that nobody counted:
 
 - the listener, when gPTP and the raw clock moved apart by over 1.5 ms plus 0.1 % between two passes, each pass reading both at once;
-- the talker, when the slots' times do not agree with its count of skipped slots.
+- the talker, when a slot does not come 125 us after the last one, and it says it skipped none.
 
 A smaller step shifts the slack by its own size.
 
@@ -182,6 +182,10 @@ The board's log names up to eight faults in a span of 10 s, which begins with a 
 A listener's record names its packet: `milan_fault_input`, `milan_fault_sequence` and the presentation time in seconds and nanoseconds.
 
 A talker's record names its slot by the time alone: the presentation time without any output's offset. Add the output's presentation time offset, and it is the time in the packet.
+
+`milan_fault_skipped_slots` counts the slots left out just before it. 4294967295 means at least that many.
+
+That count tells how long the talker did not run, 125 us a slot. Such a record has no wake.
 
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
@@ -326,7 +330,7 @@ When the supervisor or a task is left, stop fails and keeps the table, so the po
 
 The settings live in `/etc/avb/avb.env`. A board changes them in `/data/etc/avb/local.env`.
 
-`AVB_MEDIA_TELEMETRY` counts as `avb.env` gives it when a program starts.
+`AVB_MEDIA_TELEMETRY` is the exception: set it in `avb.env` itself, then reboot.
 
 | Setting | Default | Effect |
 |---|---|---|

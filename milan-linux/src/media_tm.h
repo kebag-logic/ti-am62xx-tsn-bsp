@@ -34,8 +34,8 @@
 enum mtm_source {
 	MTM_TALKER_SLACK,       // the slot's time less the end of its send's accounting; with the loops only (milan-mediad
 				// -Z), of slots that sent a PDU
-	MTM_TALKER_WAKE,        // of the same slots, how late the first wake was for the first slot it found due, skipped or not:
-				// its max alone
+	MTM_TALKER_WAKE,        // of the same slots, how late the wake was: its max alone. Not of one after skipped slots, whose
+				// count tells how long the talker did not run
 	MTM_TALKER_FIFO,        // frames of the USB host in the FIFO while it plays, not ns
 	MTM_TALKER_WORK,        // the loop's pass from its wake to its accounting; with the loops only (milan-mediad -Z). From
 				// bins of 1 us: min and max are their edges, the mean takes their middles. A pass over 255 us
@@ -59,7 +59,7 @@ struct mtm_window {
 	int64_t min, max, sum;  // of the reports that are in it
 	uint32_t samples;       // 0: min, max and sum say nothing
 	uint32_t covered_us;    // the time their records are of, more than the window's length when the main thread came
-				// late; 0: under half of it, so no window, whatever samples there are
+				// late; 0: under half of it, or over an hour, so no window, whatever samples there are
 	uint32_t left_out;      // reports of that time that are not in it
 	uint32_t pad;
 };
@@ -124,7 +124,7 @@ struct mtm_fault {
 	int64_t gptp_ns;        // the end of the slot's send; the PDU's receive stamp
 	int64_t presentation_ns; // the PDU's. Of a talker's slot, without the output's presentation time offset
 	int64_t slack_ns;
-	int64_t wake_late_ns;   // the talker's
+	int64_t wake_late_ns;   // the talker's, when it skipped no slot
 	int64_t delay_ns;       // the listener's, from its tick to the PDU's stamp
 	int64_t deficit_ns;     // how much sooner the PDU was needed, by the test that it missed by most
 	uint32_t missed;        // slots the talker skipped, UINT32_MAX: so many or more; or sequence numbers missing before the PDU

@@ -261,7 +261,7 @@ static void add_own(enum mtm_source source, const struct sums *of, bool out)
 }
 
 // A window ends at the newest part and goes back to the one that makes it long enough. With less than half of its length
-// covered there is none
+// covered there is none, nor when the time is over its field: the program stood still for over an hour
 static void roll_window(const struct history *h, int64_t length_ns, struct mtm_window *w)
 {
 	const int64_t end = h->p[(h->n - 1u) % HISTORY].end_ns;
@@ -282,7 +282,7 @@ static void roll_window(const struct history *h, int64_t length_ns, struct mtm_w
 		w->min = p->of.min < w->min ? p->of.min : w->min;
 		w->max = p->of.max > w->max ? p->of.max : w->max;
 	}
-	w->covered_us = 2 * covered >= length_ns ? (uint32_t)(covered / 1000) : 0u;
+	w->covered_us = 2 * covered >= length_ns && covered / 1000 <= UINT32_MAX ? (uint32_t)(covered / 1000) : 0u;
 }
 
 static void roll_source(const struct history *h, struct mtm_stat *s)
@@ -313,9 +313,9 @@ static const char *stepped_near(const struct mtm_fault *f)
 
 static void log_talker(const struct mtm_fault *f)
 {
-	char skipped[32] = "", woke[48] = "", done[64] = "";
+	char skipped[48] = "", woke[48] = "", done[64] = "";
 	if (happened(f, MTM_SKIPPED)) {
-		snprintf(skipped, sizeof skipped, " skipped %u slots;", f->missed);
+		snprintf(skipped, sizeof skipped, " skipped %s%u slots;", f->missed == UINT32_MAX ? "at least " : "", f->missed);
 	}
 	if ((f->have & MTM_HAVE_WAKE) != 0u) {
 		snprintf(woke, sizeof woke, " woke %lld us late;", (long long)f->wake_late_ns / 1000);
@@ -394,37 +394,37 @@ static void found(struct mtm_side *side, struct mtm_fault f)
 struct slot_is {
 	bool stepped;                   // gPTP time did between them, or the media clock started over
 	int64_t slack;                  // from the end of its send to its own time, whatever was skipped before it
-	int64_t first_wake;             // the wake after the time that the first slot skipped was due, or this one
 	int64_t covers_ns;              // since the one before
 };
 
-// A time or a count cut to its field says only that the program was stopped for long: over 2 s, or 6 days of slots
+// A time cut to its field says only that it was over 2 s: the program was stopped
 static bool slot_timed(const struct mtm_slot *s)
 {
 	return s->woke != INT32_MAX && s->work != INT32_MAX;
 }
 
+// After skipped slots the wake is of a slot that has no record, and its time is not known here: their count says how long it
+// was. The wake after the time of the slot that was sent would look like a small one
 static bool wake_known(const struct mtm_slot *s)
 {
-	return slot_timed(s) && s->skipped != UINT32_MAX;
+	return slot_timed(s) && s->skipped == 0u;
 }
 
-// Between two records there are as many slots by their times as the second one says it skipped, or the slots started over.
-// The first of a run has none before it that is its own, and after lost records only the steps' count tells
+// A slot that skipped none comes one after the last, or the slots started over: the talker counts no skip for that. The
+// first of a run has none before it that is its own, and after lost records only the steps' count tells
 static bool slot_stepped(const struct mtm_slot *s, const struct mtm_slot *last)
 {
 	if ((s->flags & MTM_SLOT_FIRST) != 0u || talker_feed.taken == 0u) {
 		return false;
 	}
-	const int64_t between = (s->t - last->t + SLOT_NS / 2) / SLOT_NS - 1;
-	return s->jumps != last->jumps || (talker_feed.follows && mtm_count((uint64_t)between) != s->skipped);
+	const bool next = (s->t - last->t + SLOT_NS / 2) / SLOT_NS == 1;
+	return s->jumps != last->jumps || (talker_feed.follows && s->skipped == 0u && !next);
 }
 
 static struct slot_is slot_since(const struct mtm_slot *s, const struct mtm_slot *last)
 {
-	const int64_t skipped_ns = (int64_t)s->skipped * SLOT_NS;
 	return (struct slot_is){.stepped = slot_stepped(s, last), .slack = report.lead_ns - s->woke - s->work,
-				.first_wake = s->woke + skipped_ns, .covers_ns = skipped_ns + SLOT_NS};
+				.covers_ns = ((int64_t)s->skipped + 1) * SLOT_NS};
 }
 
 static uint8_t slot_kinds(const struct mtm_slot *s, const struct slot_is *is, bool sure)
@@ -445,7 +445,7 @@ static struct mtm_fault slot_fault(const struct mtm_slot *s, const struct slot_i
 	const bool slack = timed && (s->flags & MTM_SLOT_LOOPS) != 0u && s->sent != 0u;
 	return (struct mtm_fault){
 		.gptp_ns = s->t - is->slack, .presentation_ns = s->t - report.lead_ns + report.fixed_delay_ns, .slack_ns = is->slack,
-		.wake_late_ns = is->first_wake, .missed = s->skipped,
+		.wake_late_ns = s->woke, .missed = s->skipped,
 		.have = (uint16_t)(MTM_HAVE_STAMP | (slack ? MTM_HAVE_SLACK : 0u) | (wake ? MTM_HAVE_WAKE : 0u) |
 				   (recovers ? MTM_AFTER_STEP : tu ? 0u : MTM_TIME_SURE))};
 }
@@ -454,7 +454,7 @@ static void slot_figures(const struct mtm_slot *s, const struct slot_is *is)
 {
 	const bool sent = s->sent != 0u && slot_timed(s);
 	if (sent && wake_known(s)) {
-		sum(&talker_tick.wake, is->first_wake);
+		sum(&talker_tick.wake, s->woke);
 	}
 	if (sent && (s->flags & MTM_SLOT_LOOPS) != 0u) {
 		sum(&talker_tick.slack, is->slack);

@@ -4,7 +4,7 @@
 """media_tm.py - milan-mediad's telemetry block (src/media_tm.h) against its counters and the wire.
 
 run-netns-media-tm.sh stopped milan-mediad a few ms at a time while it streamed, and then ended it. The block
-it left must agree with its own counters: every slot sent has its wake, every skipped slot is counted. None of that
+it left must agree with its own counters: every slot sent has its wake or the slots skipped before it. None of that
 needs a host that wakes threads in time. A talker's fault names its slot by the presentation time, without the
 output's offset: with it, the PDU of that time is on the wire, and the PDUs missing before it are the slots it says
 were skipped.
@@ -38,7 +38,7 @@ FAULT = struct.Struct("<7qIiH5Bx")
 SOURCES = ("slack", "wake", "fifo", "work", "in0", "in1", "in2", "in3", "delay", "drain", "listener_work", "clock")
 KINDS = ("late_send", "skipped", "send_error", "missing", "back", "late", "early")
 LATE_SEND, SKIPPED, SEND_ERROR, MISSING = (1 << KINDS.index(k) for k in ("late_send", "skipped", "send_error", "missing"))
-HAVE_PDU, HAVE_STAMP = 0x001, 0x002
+HAVE_PDU, HAVE_STAMP, HAVE_WAKE = 0x001, 0x002, 0x008
 KEPT = 4
 REPORT_SLOTS = 800              # in one report, a tick of the main thread; one of a stopped milan-mediad holds more
 REPORT_US = 100_000
@@ -188,11 +188,12 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
     end, live, keys, log = block(at_end), block(while_it_ran), keys_of(keys_path), open(log_path).read()
     faults, wake, slots = end["talker"], end["stats"]["wake"], int(keys["talker_frames_tx"])
     layout(end)
-    check("every slot sent has its wake", all_there(wake["samples"], slots) and wake["left_out"] == 0,
-          f"{wake['samples']}, and {wake['left_out']} reports left out, of {slots} PDUs of output 0")
+    told = wake["samples"] + faults["skipped"]
+    check("every slot sent has its wake, or slots skipped before it", all_there(told, slots) and wake["left_out"] == 0,
+          f"{wake['samples']} and {faults['skipped']}, {wake['left_out']} reports left out, of {slots} PDUs of output 0")
     # a stream has one PDU a slot; the recording may have lost some, the block none, up to the last slot of the run
     pdus = wire(pcap).get(stream_of(keys, "source0"), [])
-    check("up to the last slot", 0 < len(pdus) <= wake["samples"] + 1, f"{len(pdus)} PDUs of output 0 recorded")
+    check("up to the last slot", 0 < len(pdus) <= told + 1, f"{len(pdus)} PDUs of output 0 recorded")
     check("no record lost", all(s["lost"] == 0 for s in end["stats"].values()), str({k: s["lost"] for k, s in end["stats"].items()}))
     check("every send error counted", (faults["send_error"] > 0) == (int(keys["talker_send_errors"]) > 0),
           f"{faults['send_error']}, milan-mediad's own {keys['talker_send_errors']}")
@@ -200,11 +201,10 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
           f"{faults['skipped']} wakes skipped slots, {keys['talker_skipped']} slots")
     check("a record of each fault", max(faults["skipped"], faults["late_send"]) <= faults["found"] <=
           faults["skipped"] + faults["late_send"] + faults["send_error"], f"{faults['found']}")
-    # the stops of 12 ms are in the 5 s before the copy that was made while it ran
+    # a tick covers its own time at most, and the slots before and after it may be of the next one
     one, five = live["stats"]["wake"]["windows"]
-    check("the windows while it ran", 1_000_000 <= one.covered_us < five.covered_us >= 5_000_000 and one.samples < five.samples and
-          five.max >= 11_000_000, f"1 s: {one.covered_us} us; 5 s: {five.covered_us} us, {five.samples} slots, latest wake "
-          f"{five.max / 1e6:.1f} ms")
+    check("the windows while it ran", 800_000 <= one.covered_us < five.covered_us >= 4_500_000 and 0 < one.samples < five.samples,
+          f"1 s: {one.covered_us} us; 5 s: {five.covered_us} us, {five.samples} slots, latest wake {five.max / 1e6:.1f} ms")
     level = live["stats"]["fifo"]["windows"][1]
     check("the FIFO's window", level.samples > 0 and level.min <= level.sum / max(level.samples, 1) <= level.max,
           f"{level.min} to {level.max} frames, {level.sum / max(level.samples, 1):.1f} on average")
@@ -213,6 +213,8 @@ def grade_talker(at_end: str, while_it_ran: str, keys_path: str, pcap: str, log_
     seen = [f for f in shown(shown_path) if not f["kinds"] & SEND_ERROR]
     check_on_the_wire(seen, pdus)
     check_gaps(seen, SKIPPED, pdus, 1 << 32)
+    check("a count of skipped slots or a wake, never both", all(bool(f["missed"]) != bool(f["have"] & HAVE_WAKE) for f in seen),
+          f"{sum(bool(f['missed']) for f in seen)} with a count, of {len(seen)}")
     # each span of 10 s from a first fault: its lines, then how many more there were
     lines = [len(re.findall(r"^talker: (?:late|skipped|a PDU)", part, re.M)) for part in log.split(" more faults, not logged")]
     seconds = (slots + int(keys["talker_skipped"])) / SLOTS_PER_S

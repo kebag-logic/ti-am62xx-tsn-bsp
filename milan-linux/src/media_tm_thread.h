@@ -104,7 +104,7 @@ struct mtm_ring_is {
 	uint32_t records;
 };
 #define MTM_PASSES_MAGIC 0x31504D54u            // "TMP1"
-#define MTM_SLOTS_MAGIC 0x31534D54u             // "TMS1"
+#define MTM_SLOTS_MAGIC 0x32534D54u             // "TMS2"
 
 struct mtm_passes {
 	_Alignas(MTM_LINE) _Atomic uint64_t head;               // records given
