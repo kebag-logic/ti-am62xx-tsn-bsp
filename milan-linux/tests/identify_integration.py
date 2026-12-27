@@ -61,12 +61,15 @@ def command(cmd, payload=b"", controller=a.peer.CONTROLLER):
     return r
 def get():
     return command(a.GET_CONTROL, struct.pack(">HH", a.D_CONTROL, 0))["payload"][4]
-def wait(pred):
-    until = time.monotonic() + 3
+def wait(pred, seconds=20):     # a busy host is no fault, and a wait ends as soon as it has what it waits for
+    until = time.monotonic() + seconds
     while time.monotonic() < until:
         if pred(): return
         time.sleep(.02)
     raise AssertionError("condition timed out")
+def led_is(**want):
+    """The LED's files as wanted, all of them: the worker writes one after the other."""
+    return all((led / name).read_text() == value for name, value in want.items())
 def event(value):
     stamp = time.monotonic_ns()
     os.write(fd, struct.pack("@llHHi", stamp // 1_000_000_000, (stamp // 1000) % 1_000_000, 1, 148, value))
@@ -117,8 +120,7 @@ try:
     time.sleep(.3); assert get() == 0, "Identify acts when the button is let go"
     event(0)
     wait(lambda: get() == 255)
-    wait(lambda: (led / "delay_on").read_text() == "126")
-    assert (led / "trigger").read_text() == "timer" and (led / "delay_off").read_text() == "126"
+    wait(lambda: led_is(trigger="timer", delay_on="126", delay_off="126"))
     event(1); time.sleep(.5); event(2); time.sleep(1.5); event(0); time.sleep(.2)
     notices(t, 255, c.ids)
     print("PASS: real evdev read path, debounce, exact unsolicited fan-out, LED on; 2 s held: nothing", flush=True)
@@ -126,8 +128,7 @@ try:
     event(1); time.sleep(.2); t = time.monotonic(); event(0)
     wait(lambda: get() == 0)
     off = time.monotonic()
-    wait(lambda: (led / "trigger").read_text() == "none")
-    assert (led / "brightness").read_text() == "0"
+    wait(lambda: led_is(trigger="none", brightness="0"))
     notices(t, 0, c.ids)
     rows = announced(on, t)
     time.sleep(1.5)
@@ -158,17 +159,15 @@ try:
     command(a.SET_CONTROL, struct.pack(">HHB", a.D_CONTROL, 0, 255))
     notices(t, 255, ())
     command(a.SET_CONTROL, struct.pack(">HHB", a.D_CONTROL, 0, 0))
-    wait(lambda: (led / "trigger").read_text() == "heartbeat")
-    assert (led / "invert").read_text() == "1"
+    wait(lambda: led_is(trigger="heartbeat", invert="1"))
     # No OFF command: timeout must notify both controllers and restore the LED.
     (led / "trigger").write_text("none [heartbeat] timer")
     command(a.SET_CONTROL, struct.pack(">HHB", a.D_CONTROL, 0, 255))
     wait(lambda: (led / "trigger").read_text() == "timer")
     t = time.monotonic()
     time.sleep(5.5)
-    wait(lambda: get() == 0)
-    wait(lambda: (led / "trigger").read_text() == "heartbeat")
-    assert (led / "invert").read_text() == "1"
+    wait(lambda: get() == 0, 3)     # the 6 s are what is tested
+    wait(lambda: led_is(trigger="heartbeat", invert="1"))
     notices(t, 0, c.ids)
     # a controller's SET_CONTROL ended the batched press's identification; the controller's own, since, has none
     assert not identifications(off + 0.05), ("a controller's identification is not announced", identifications(off))

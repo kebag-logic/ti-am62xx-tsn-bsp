@@ -39,7 +39,7 @@ for s in usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-link.sh usr/sb
 call="${0##*/} $*"
 if [ "$call" = "avb-shaper.sh admit 1" ]; then call="avb-shaper.sh admit"; fi
 echo "$call" >> "$TRACE"
-[ "$call" != "${FAIL_CALL:-}" ] || exit 1
+[ "$call" != "${FAIL_CALL:-}" ] || exit "${FAIL_RC:-1}"
 # a check that cannot read the PHY: PENDING, kept as avb-link.sh keeps it
 if [ "$call" = "${PENDING_CALL:-}" ]; then
 	echo "avb-link: RESULT: PENDING" > "$AVB_RUN_DIR/link-check"

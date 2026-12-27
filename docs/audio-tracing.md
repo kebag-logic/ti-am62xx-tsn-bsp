@@ -37,7 +37,7 @@ The PocketBeagle 2 has a USER button. Its fourth LED, LED4, shows what the butto
 
 The blinking goes on until the media service is back. That takes a few seconds, longer if another start is under way. After 60 s LED4 stops waiting for it.
 
-When LED4 then shows the new state, it is saved, also if the power fails right after.
+When LED4 then shows the new state, it is saved, also if the power fails right after. If LED4 had to stop waiting, the saving may still be under way.
 
 Afterwards LED4 shows the state, until the next press:
 
@@ -45,14 +45,16 @@ Afterwards LED4 shows the state, until the next press:
 |---|---|
 | dark | tracing is off |
 | a brief flash every 3 s | tracing is on |
-| slowly on and off, 1.5 s each | **the media service did not come back: no sound** |
+| slowly on and off, 1.5 s each, for longer than a few seconds | **the media service did not come back: no sound** |
 
-In the last case hold the button for 5 s again. It turns the switch back and tries to start the service. If LED4 still blinks slowly, reboot the board.
+A change from the command line can show the last look for a few seconds. That is normal.
+
+If it stays, hold the button for 5 s again. It turns the switch back and tries to start the service. If LED4 still blinks slowly, reboot the board.
 
 In two cases nothing is switched:
 
 - With the [diagnostics mode](runtime-diagnostics.md) on, LED4 goes dark at 5 s instead of blinking.
-- During an update, and in the first 2 minutes after a start, it blinks as usual. After you let go it shows the old state again.
+- During an update, and as long as the board has not found its start healthy, it blinks as usual. After you let go it shows the old state again.
 
 Let go too early or changed your mind? Before 5 s nothing is switched. After that, hold on until 30 s are over.
 
@@ -78,12 +80,13 @@ On the **board**, over SSH:
 | Turn it on | `avb-tracing on` |
 | Turn it off | `avb-tracing off` |
 
-`on` when it is on already, and `off` when it is off, change nothing, and the sound goes on.
+`on` when it is on already, and `off` when it is off, change nothing, and the sound goes on. On a board without the media service each call restarts the telemetry exporter.
 
-The command refuses, says why and changes nothing in three cases:
+The command refuses, says why and changes nothing in four cases:
 
 - An update is being installed. Try again after it.
-- The board has just started and has not marked this start as good. That takes up to 2 minutes.
+- The board has just started and is still checking its health. That takes up to 2 minutes.
+- The check found the start [unhealthy](entry/recover.md#unhealthy-boot). Waiting does not help: `grep bootgood /var/log/messages` says why.
 - The [diagnostics mode](runtime-diagnostics.md) is on. It excludes audio tracing. Turn it off and reboot first: the running services keep that mode until they start again.
 
 The button is refused in the same cases. The reason is in the log: `grep -E 'avb-tracing|button:' /var/log/messages`.
@@ -101,6 +104,8 @@ Do not compare a reading from before a change with one from after it.
 **No sound afterwards?** If the media service does not come back, the command says so and fails. The switch is set all the same.
 
 Give the same command again: it tries to start the service once more. If that fails too, or the sound stays away, reboot the board.
+
+If only the telemetry exporter did not come back, the same command starts that alone. The sound goes on.
 
 "Back" means that the service runs. Whether every stream runs as before, `/etc/init.d/S95avb status` tells.
 
@@ -126,7 +131,7 @@ After writing, the command runs `S95avb restart-media` and `S98telemetry restart
 
 `milan-ctrld`, time sync and the Ethernet port go on, so controllers keep the board in their lists.
 
-A `milan-mediad` that somebody has stopped stays stopped, and without a running `milan-ctrld` nothing is restarted. The command then says so and fails.
+A `milan-mediad` that somebody has stopped stays stopped, and without a running `milan-ctrld` nothing is restarted. The command then says so and fails. `/etc/init.d/S95avb restart` starts them all again.
 
 | Part | Where |
 |---|---|

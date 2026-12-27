@@ -32,8 +32,8 @@ stand_in "$T/diag" "[ -e '$T/diag-on' ]"
 stand_in "$T/bin/pidof" "[ -e '$T/rauc' ] && cat '$T/rauc'"
 stand_in "$T/bin/logger" "echo \"\$*\" >> '$T/syslog'"
 # what goes to the card, and with which switch in place
-stand_in "$T/bin/sync" "echo \"sync \$(cat '$FILE') before \$(wc -l < '$T/calls') calls\" >> '$T/card'"
-stand_in "$T/bin/dd" "echo \"dd \${2:-}\" >> '$T/card'; exec $(command -v dd) \"\$@\""
+stand_in "$T/bin/sync" "echo 'sync of every disk' >> '$T/card'"
+stand_in "$T/bin/dd" "echo \"\${*##*/} over \$(cat '$FILE' 2>/dev/null), \$(wc -l < '$T/calls') calls\" >> '$T/card'; exec $(command -v dd) \"\$@\""
 echo $MEDIA > "$T/run/milan-mediad.pid"
 echo 43 > "$T/run/milan-ctrld.pid"
 printf 'AVB_DIAGNOSTICS=0\0PATH=/bin\0' > "$T/proc/43/environ"
@@ -77,8 +77,8 @@ both() { printf 'media restart-media %s\nexporter restart %s' "$1" "$1"; }
 check "no file: off" 1 - "" enabled
 check "off without a file: nothing restarts" 0 - "" off
 check "on: written first, then the media service and the exporter restart" 0 $ON "$(both $ON)" on
-if [ "$(cat "$T/card")" = "dd conv=fsync
-sync $ON before 0 calls" ]; then
+if [ "$(cat "$T/card")" = "tracing.env.new conv=fsync over , 0 calls
+null tracing.env conv=notrunc,fsync over $ON, 0 calls" ]; then
 	echo "PASS on: the file, then its new name on the card, before anything restarts"
 else
 	echo "FAIL on: to the card: $(cat "$T/card")"
@@ -100,8 +100,14 @@ check "diagnostics off, but the daemons still have them: refused, nothing change
 printf 'AVB_DIAGNOSTICS=0\0PATH=/bin\0' > "$T/proc/43/environ"
 echo 'root=/dev/mmcblk1p2 rauc.slot=A rw' > "$T/proc/cmdline"
 check "a slot without a verdict: refused, nothing changed" 1 $OFF "" on
+grep -q 'up to 2 minutes' "$T/out" || { echo "FAIL a slot without a verdict: not said how long"; rc=1; }
 echo unhealthy > "$T/bootgood"
-check "a slot not marked good: refused, nothing changed" 1 $OFF "" on
+check "an unhealthy slot: refused, nothing changed" 1 $OFF "" on
+grep -q 'found unhealthy, the log says why' "$T/out" ||
+	{ echo "FAIL an unhealthy slot: not said that waiting does not help"; rc=1; }
+echo uncommitted > "$T/bootgood"
+check "a healthy slot that nothing could mark: switched" 0 $ON "$(both $ON)" on
+check "and off" 0 $OFF "$(both $OFF)" off
 echo good > "$T/bootgood"
 echo 41 > "$T/rauc"
 check "rauc status is no update" 0 $ON "$(both $ON)" on
@@ -111,8 +117,9 @@ rm "$T/rauc"
 
 echo 1 > "$T/service-fails"
 check "the media service does not restart: said, the switch stays set" 1 $OFF "media restart-media $OFF" off
-# the same word tries again, until the service is back
-rm "$T/run/milan-mediad.pid"
+# the same word tries again, until the service is back; a program that died
+# leaves its PID file
+sh -c 'echo $$' > "$T/run/milan-mediad.pid"
 check "the same again, the service still down: tried again, no success told" 1 $OFF "media restart-media $OFF" off
 rm "$T/service-fails"
 check "the same again, the service comes back" 0 $OFF "$(both $OFF)" off
@@ -124,7 +131,10 @@ rm "$T/service-fails"
 check "off again" 0 $OFF "$(both $OFF)" off
 touch "$T/exporter-fails"
 check "the exporter does not restart: said, the switch stays set" 1 $ON "$(both $ON)" on
+check "the same again, the exporter still down: it alone is tried, no success told" 1 $ON "exporter restart $ON" on
 rm "$T/exporter-fails"
+check "the same again, the exporter comes back" 0 $ON "exporter restart $ON" on
+check "and once more: nothing restarts" 0 $ON "" on
 EXPORTER=$T/none check "an image without the exporter" 0 $OFF "media restart-media $OFF" off
 
 cp "$T/bin/dd" "$T/dd.was"
