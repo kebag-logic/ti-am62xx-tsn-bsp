@@ -1,0 +1,208 @@
+Subject: [PATCH] status: publish which clock was the first grandmaster
+
+A reader that polls the status block and counts grandmaster changes needs to
+know what the first counted one was. The start counts as a change, from no
+grandmaster to this clock. When a better clock takes over after the port was
+MASTER for less than one poll, that is a real change, but the block then looks
+the same as on a port that followed the other clock from the start.
+
+The BMCA now notes the first settled role since start: MASTER, so this clock
+was the first grandmaster, or SLAVE, so another one was. gmIdentity cannot
+tell, as it names this clock also while the port is down or listening. A reset
+of the BMCA starts it over, as it does gmChanges.
+
+It is published as firstGm in the status block's spare byte 15, which was 0.
+The layout stays 3: an earlier reader does not look at the byte, and a new
+reader takes the 0 of an earlier flexptpd for "not told". flexptpd-status
+prints it.
+
+tests/linux/test_lock_gm_change covers both roles, a port down or listening, a
+later change and a reset. test_pdelay_negative covers the byte's place and
+what is published.
+
+--- a/linux/flexptpd_status.c
++++ b/linux/flexptpd_status.c
+@@ -72,6 +72,7 @@ int main(int argc, char *argv[]) {
+     printf("stepsRemoved %u\n", st.stepsRemoved);
+     printf("gmTimeBaseIndicator %u\n", st.gmTimeBaseIndicator);
+     printf("gmChanges %" PRIu32 "\n", st.gmChanges);
++    printf("firstGm %u\n", st.firstGm);
+     printf("meanLinkDelay_ns %" PRId64 "\n", st.meanLinkDelay_ns);
+     printf("neighborRateRatio %.9f\n", st.neighborRateRatio);
+     printf("rateRatio %.9f\n", st.rateRatio);
+--- a/src/flexptp/gptp_bmca.c
++++ b/src/flexptp/gptp_bmca.c
+@@ -174,6 +174,22 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
+     mp->timeSource = B.infoValid ? B.timeSource : S.capabilities.timeSource;
+ }
+ 
++/**
++ * The first settled role since start tells the first grandmaster. gmIdentity
++ * does not: it names this clock also while the port is down or listening.
++ */
++static void note_first_grandmaster(PtpBmcaFsmState state) {
++    if (B.firstGm != PTP_GPTP_FIRST_GM_NONE) {
++        return;
++    }
++
++    if (state == PTP_BMCA_MASTER) {
++        B.firstGm = PTP_GPTP_FIRST_GM_OWN;
++    } else if (state == PTP_BMCA_SLAVE) {
++        B.firstGm = PTP_GPTP_FIRST_GM_OTHER;
++    }
++}
++
+ // ---- role selection ----
+ 
+ void ptp_gptp_bmca_reselect(void) {
+@@ -223,6 +239,8 @@ void ptp_gptp_bmca_reselect(void) {
+         break;
+     }
+ 
++    note_first_grandmaster(state);
++
+     ptp_gptp_set_port_state(state);
+ }
+ 
+--- a/src/flexptp/gptp_status.c
++++ b/src/flexptp/gptp_status.c
+@@ -91,6 +91,7 @@ void ptp_gptp_publish_status(void) {
+     st.domain = S.profile.domainNumber;
+     st.gmPresent = (bm->gmIdentity != 0);
+     st.locked = S.stats.locked;
++    st.firstGm = bm->firstGm;
+     st.ownIdentity = FLEXPTP_ntohll(S.hwoptions.clockIdentity);
+ 
+     // ---- grandmaster: the master's when slave, ours when we are it ----
+--- a/src/flexptp/gptp_status.h
++++ b/src/flexptp/gptp_status.h
+@@ -42,7 +42,7 @@ typedef struct {
+     uint8_t domain;           ///< domainNumber
+     uint8_t gmPresent;        ///< a grandmaster is known (us included)
+     uint8_t locked;           ///< the servo holds the time error within the lock limit
+-    uint8_t _r0;
++    uint8_t firstGm;          ///< PtpGptpFirstGm; 0 from an earlier flexptpd
+ 
+     uint64_t ownIdentity; ///< our clockIdentity
+ 
+--- a/src/flexptp/ptp_types.h
++++ b/src/flexptp/ptp_types.h
+@@ -648,6 +648,16 @@ typedef struct {
+     uint16_t senderPort;     ///< port number of the Announce's sender
+ } PtpGptpPriorityVector;
+ 
++/**
++ * @brief Which clock was the first grandmaster since start. While the port is
++ * down or listening, this clock only stands in for a grandmaster.
++ */
++typedef enum {
++    PTP_GPTP_FIRST_GM_NONE = 0,  ///< none yet
++    PTP_GPTP_FIRST_GM_OWN = 1,   ///< this clock: the port was MASTER first
++    PTP_GPTP_FIRST_GM_OTHER = 2, ///< another: the port was SLAVE first
++} PtpGptpFirstGm;
++
+ /**
+  * @brief The 802.1AS BMCA of a one-port end station (IEEE 802.1AS-2020 10.3).
+  */
+@@ -672,6 +682,7 @@ typedef struct {
+     uint32_t listenTmr;            ///< ticks spent in LISTENING
+     uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
+     uint32_t gmChanges;            ///< grandmaster changes since start
++    PtpGptpFirstGm firstGm;        ///< the first grandmaster since start
+     uint32_t announceRx;           ///< Announce messages accepted
+     uint32_t announceTimeouts;     ///< announce receipt timeouts
+     uint32_t syncRx;               ///< Sync/Follow_Up pairs from the master
+--- a/tests/conformance/status.py
++++ b/tests/conformance/status.py
+@@ -61,7 +61,7 @@ class PtpGptpStatus(ctypes.Structure):
+         ("domain", ctypes.c_uint8),
+         ("gmPresent", ctypes.c_uint8),
+         ("locked", ctypes.c_uint8),
+-        ("_r0", ctypes.c_uint8),
++        ("firstGm", ctypes.c_uint8),
+ 
+         ("ownIdentity", ctypes.c_uint64),
+ 
+--- a/tests/linux/test_lock_gm_change.c
++++ b/tests/linux/test_lock_gm_change.c
+@@ -140,6 +140,35 @@ static unsigned follow(const int *ns, unsigned n, unsigned hold_s, const char *n
+     return at;
+ }
+ 
++/* The first grandmaster is the first of a settled role; a reset starts over. The port alone decides: this clock is
++ * named as grandmaster while it listens too. */
++static void first_grandmaster(uint64_t own, uint64_t other)
++{
++    ptp_gptp_bmca_reset();
++    set_link(false);
++    check(B.gmIdentity == own && B.firstGm == PTP_GPTP_FIRST_GM_NONE, "first grandmaster: one with the port down");
++    set_link(true);
++    check(S.bmca.state == PTP_BMCA_LISTENING && B.firstGm == PTP_GPTP_FIRST_GM_NONE,
++          "first grandmaster: one while listening");
++    announce(other, 0);
++    check(B.firstGm == PTP_GPTP_FIRST_GM_OTHER, "first grandmaster: not the other station, SLAVE first");
++    B.infoValid = false;
++    ptp_gptp_bmca_reselect();
++    check(S.bmca.state == PTP_BMCA_MASTER && B.firstGm == PTP_GPTP_FIRST_GM_OTHER,
++          "first grandmaster: moved as this clock took over");
++
++    ptp_gptp_bmca_reset();
++    set_link(false);
++    set_link(true);
++    for (uint32_t i = 0; i < listen_ticks(); ++i)
++        ptp_gptp_bmca_tick();
++    check(S.bmca.state == PTP_BMCA_MASTER && B.firstGm == PTP_GPTP_FIRST_GM_OWN,
++          "first grandmaster: not this clock, MASTER first");
++    announce(other, 0);
++    check(S.bmca.state == PTP_BMCA_SLAVE && B.firstGm == PTP_GPTP_FIRST_GM_OWN,
++          "first grandmaster: moved as a better one took over");
++}
++
+ int main(void)
+ {
+     static const int loaded[] = {-570, -348, -243, -171, -110, -75, -52, -37, -24, -15, -13};
+@@ -248,6 +277,8 @@ int main(void)
+     ptp_gptp_bmca_reselect();
+     check(!locked() && losses == 5, "not asCapable: still locked");
+ 
++    first_grandmaster(own, other);
++
+     if (failures) {
+         printf("FAIL %u checks\n", failures);
+         return 1;
+--- a/tests/linux/test_pdelay_negative.c
++++ b/tests/linux/test_pdelay_negative.c
+@@ -50,6 +50,8 @@ static int failures = 0;
+ 
+ // a reader of status layout 3 takes the link delay as a signed 64-bit value at offset 48
+ _Static_assert(offsetof(PtpGptpStatus, meanLinkDelay_ns) == 48, "meanLinkDelay_ns at 48 of layout 3");
++// and the first grandmaster in the byte that was 0 before
++_Static_assert(offsetof(PtpGptpStatus, firstGm) == 15, "firstGm at 15 of layout 3");
+ _Static_assert((__typeof__(((PtpGptpStatus *)0)->meanLinkDelay_ns))-1 < 0, "meanLinkDelay_ns is signed");
+ _Static_assert((__typeof__(PD.meanLinkDelay))-1 < 0, "meanLinkDelay is signed");
+ _Static_assert((__typeof__(S.gptp.neighborPropDelayThresh_ns))-1 < 0, "the threshold is signed: no unsigned compare");
+@@ -353,6 +355,16 @@ static void test_median_of_signed_samples(void) {
+     check_path("median of {3, -80, -1, 0, -263, 2, -5}", -1);
+ }
+ 
++// the status block says which clock was the first grandmaster, as the BMCA noted it
++static void test_first_grandmaster_published(void) {
++    start();
++    S.gptp.bmca.firstGm = PTP_GPTP_FIRST_GM_OTHER;
++    ptp_gptp_publish_status();
++    PtpGptpStatus st;
++    ptp_gptp_get_status(&st);
++    CHECK(st.firstGm == PTP_GPTP_FIRST_GM_OTHER, "status block firstGm %u, the BMCA's", (unsigned)st.firstGm);
++}
++
+ // the judgement alone (Milan v1.2 4.2.6.1.1, 4.2.6.2.7; IEEE 802.1AS-2020 11.2.2): only above the threshold (below
+ // the floor: test_pdelay_floor.c)
+ static void test_judge(void) {
+@@ -1679,6 +1691,7 @@ int main(void) {
+     test_raw_exchanges();
+     test_median_of_signed_samples();
+     test_judge();
++    test_first_grandmaster_published();
+     test_response_deadline();
+     test_reset_stale_answer();
+     test_reset_gap();

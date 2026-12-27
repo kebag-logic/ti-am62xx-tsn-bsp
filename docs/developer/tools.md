@@ -85,6 +85,7 @@ Sources: [kernel patch 0037](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-ho
 | `locked` | `locked` | filtered absolute error under 100 ns, with a grandmaster |
 | `gm_identity` | `gmIdentity` | the grandmaster's clock identity |
 | `gm_changes` | `gmChanges` | grandmaster changes since start |
+| (none) | `firstGm` | the first grandmaster since start: 0 none yet, 1 this clock, 2 another |
 | `time_error_ns` | `timeError_ns` | the last measured error |
 | `sync_timeouts` | `syncTimeouts` | Syncs not received in time |
 | (none) | `steps` | clock steps since start |
