@@ -15,7 +15,7 @@ flowchart LR
   ov --> b1
   b1 -- avb-diag on, poweroff --> b2[boot 2: the same overlay, DIAG on]
   b1 --> r1[c0-c3, a0-a5, d1, bite-off, bite-listen]
-  b2 --> r2[c0-c3, b1-b6, bite-on, bite-rule, bite-owner, bite-group]
+  b2 --> r2[c0-c3, b1-b7, bite-on, bite-rule, bite-owner, bite-group, bite-closed]
   r2 --> c4[c4: card.img unchanged]
 ```
 
@@ -89,7 +89,7 @@ It moves `eth0`'s peer `eth3` into a namespace `lan`. BusyBox `wget` then reache
 
 ## The checks
 
-Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 28 lines` or a `FAIL` summary and exit 1.
+Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 30 lines` or a `FAIL` summary and exit 1.
 
 A probe that cannot look, such as a failing `nft`, `ss` or `grep`, prints `QS ERROR` and fails its check. An absence, and a fault, are only reported when they were seen.
 
@@ -112,6 +112,7 @@ A probe that cannot look, such as a failing `nft`, `ss` or `grep`, prints `QS ER
 | `b4` | 2 | over `eth0` nothing answers in 3 s, and the drop counter rises |
 | `b5` | 2 | the exporter is alone in the `telemetry` cgroup, on CPU 0, the supervisor is in `system`, and `avb-cgroup.sh check` exits 0 |
 | `b6` | 2 | every listener on the port is the exporter's, on `usb0`'s address, never a wildcard |
+| `b7` | 2 | a new page has the memory and the memory events of all four groups, `telemetry`, the exporter's own, among them, and says it read each |
 | `c4` | end | the card's sha256 is the one it had before the boots |
 
 **A boot with no login.** A boot with no `login:` within 180 s fails `c0`, and the next boot does not start.
@@ -146,6 +147,7 @@ The middle line must show that fault. A probe that could not look, or another fa
 | `bite-rule` | 2 | an IPv4 accept rule ahead of the drop | `b2` |
 | `bite-owner` | 2 | a stand-in supervisor and its exporter, both as `telemetry` | `b1` |
 | `bite-group` | 2 | the supervisor moved into the exporter's group | `b5` |
+| `bite-closed` | 2 | the exporter's group closed to its user, mode 0750 | `b7`, on the page's 0 for that group alone |
 
 The bites run in every job, so each run shows that its checks still fail when they should.
 

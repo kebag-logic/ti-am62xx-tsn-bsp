@@ -31,16 +31,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXPECTED = HERE / 'expected-failures'
-CHECKS = {'off': ('a0', 'a1', 'a2', 'a3', 'a4', 'a5'), 'on': ('b1', 'b2', 'b3', 'b4', 'b5', 'b6'),
+CHECKS = {'off': ('a0', 'a1', 'a2', 'a3', 'a4', 'a5'), 'on': ('b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'),
           'diag-on': ('d1',), 'rcs': ()}
 # each bite: the check that must pass, fail once planted, and pass again once restored
 BITES = {'bite-off': 'a1', 'bite-listen': 'a2', 'bite-on': 'b2', 'bite-rule': 'b2',
-         'bite-owner': 'b1', 'bite-group': 'b5'}
+         'bite-owner': 'b1', 'bite-group': 'b5', 'bite-closed': 'b7'}
 PLANTED = {'bite-off': 'with an exporter started by hand', 'bite-listen': 'with a listener on the port',
            'bite-on': 'with the nft table deleted', 'bite-rule': 'with an accept rule ahead of the drop',
-           'bite-owner': 'with a supervisor that is not root\'s', 'bite-group': 'with the supervisor in the exporter\'s group'}
+           'bite-owner': 'with a supervisor that is not root\'s', 'bite-group': 'with the supervisor in the exporter\'s group',
+           'bite-closed': 'with the exporter\'s group closed to it'}
 BOOTS = (('off', ('rcs', 'off', 'bite-off', 'bite-listen', 'diag-on')),
-         ('on', ('rcs', 'on', 'bite-on', 'bite-rule', 'bite-owner', 'bite-group')))
+         ('on', ('rcs', 'on', 'bite-on', 'bite-rule', 'bite-owner', 'bite-group', 'bite-closed')))
 # the agreed bound (design, 12-24). Seen: 19 to 23 s on the local runner's CPUs, up to 146 s on a loaded host
 LOGIN_BOUND_S = 180
 # a mode's bound: on waits up to 20 s for the listener and 40 s for two answers
@@ -153,6 +154,8 @@ def planted(mode: str, plant: str, seen: str) -> str | None:
     elif mode == 'bite-rule' and not (seen.startswith('b2 nft table inet telemetry is not the expected one:')
                                       and 'meta nfproto ipv4 accept' in seen):
         return 'the inserted rule is not seen in the table'
+    elif mode == 'bite-closed' and seen != "b7 the page lacks the memory of: telemetry(up '0')":
+        return 'the closed group, and no other, is not seen as one the exporter cannot read'
     return None
 
 

@@ -105,7 +105,7 @@ class Checks(unittest.TestCase):
         self.assertTrue(failed(smoke.judge_checks('diag-on', 'QS PASS x1 DIAG=1\n' + END)))
 
     def test_b0_fails_every_b_check(self):
-        self.assertEqual(len(failed(smoke.judge_checks('on', 'QS FAIL b0 no stand-in\n' + END))), 7)
+        self.assertEqual(len(failed(smoke.judge_checks('on', 'QS FAIL b0 no stand-in\n' + END))), 8)
 
     def test_a_probe_error_fails_its_check(self):
         text = OFF_PASS.replace('QS PASS a2 fine', 'QS ERROR a2 ss failed: x')
@@ -166,6 +166,13 @@ class Bites(unittest.TestCase):
         for seen in (group.replace("holds '812 820'", "holds '820 821'"), "supervisor 812 is in cgroup '/bulk', not /system"):
             with self.subTest(seen=seen):
                 self.assertFalse(self.bite('bite-group', 'b5', moved, seen)[0])
+
+    def test_the_closed_groups_bite_needs_that_group_alone_and_its_0(self):
+        lacks = 'the page lacks the memory of: '
+        for seen, bites in (("telemetry(up '0')", True), ("telemetry(up '')", False), ("telemetry(up '1')", False),
+                            ("bulk(up '0')", False), ("bulk(up '0') telemetry(up '0')", False)):
+            with self.subTest(seen=seen):
+                self.assertEqual(self.bite('bite-closed', 'b7', 'chmod 0750 telemetry', lacks + seen)[0], bites)
 
     def test_another_checks_lines_fail(self):
         self.assertFalse(smoke.judge_bite('bite-on', BITE + END)[0])
@@ -265,7 +272,7 @@ class Console(unittest.TestCase):
 class Totals(unittest.TestCase):
     def test_every_line_a_passing_run_prints(self):
         # per boot c0-c3; a0-a5, d1 and two bites; b1-b6 and four bites; then c4
-        self.assertEqual(smoke.expected_lines(), 4 + 6 + 1 + 2 + 4 + 6 + 4 + 1)
+        self.assertEqual(smoke.expected_lines(), 4 + 6 + 1 + 2 + 4 + 7 + 5 + 1)
 
 
 class Cmdline(unittest.TestCase):
@@ -545,7 +552,7 @@ class Run(unittest.TestCase):
     def test_two_clean_boots_pass(self):
         rc, out = self.run_with(['clean', 'clean'])
         self.assertEqual(rc, 0, out)
-        self.assertIn('qemu-smoke: PASS 2 boots, 28 lines', out)
+        self.assertIn('qemu-smoke: PASS 2 boots, 30 lines', out)
 
     def test_boot_2_never_starts_after_an_unclean_boot_1(self):
         rc, out = self.run_with(['failed', 'clean'])
@@ -671,16 +678,17 @@ STUBS = {
         "-6 -o addr show dev eth0 scope link -tentative")
             echo "3: if0    inet6 fe80::a/64 scope link \\\\       valid_lft forever" ;;
         esac'''),
-    # each call counts; it answers from the STUB_WGET_OK_AT-th on; STUB_DROP: the drop counter counts the try
+    # each call counts; it answers from the STUB_WGET_OK_AT-th on, with stub/page after the first line; STUB_DROP: the drop counter counts the try
     'wget': textwrap.dedent('''\
         n=$(( $(cat "$QS_ROOT/stub/wget-n" 2> /dev/null || echo 0) + 1 )); echo $n > "$QS_ROOT/stub/wget-n"
         if [ -n "$STUB_DROP" ]; then
             c=$(sed -n 's/.*counter packets \\([0-9]*\\) .*/\\1/p' "$QS_ROOT/stub/counted")
             sed -i "s/counter packets $c /counter packets $((c + 1)) /" "$QS_ROOT/stub/counted"
         fi
-        [ "$n" -ge "${STUB_WGET_OK_AT:-1}" ] || { echo "wget: download timed out" >&2; exit 1; }
+        [ "$n" -ge "${STUB_WGET_OK_AT:-1}" ] || { echo "wget: ${STUB_WGET_ERR:-download timed out}" >&2; exit 1; }
         while [ $# -gt 0 ]; do [ "$1" = -O ] && out=$2; shift; done
-        echo "  HTTP/1.1 200 OK" >&2; echo 'milan_exporter_build_info{version="t"} 1' > "$out"'''),
+        echo "  HTTP/1.1 200 OK" >&2; echo 'milan_exporter_build_info{version="t"} 1' > "$out"
+        cat "$QS_ROOT/stub/page" >> "$out" 2> /dev/null; exit 0'''),
     # STUB_BLIND: the planted exporter leaves the process list unreadable until it is stopped
     'start-stop-daemon': textwrap.dedent('''\
         p=; while [ $# -gt 0 ]; do [ "$1" = -p ] && p=$2; [ "$1" = -- ] && break; shift; done
@@ -907,6 +915,35 @@ class CheckSh(unittest.TestCase):
             with self.subTest(other=other):
                 self.write('stub/ss', mine + other)
                 self.assertEqual(self.b('usb0_listeners'), 1)
+
+    def groups(self, gone=(), **up):
+        """b7 on a page with every group's rows but those gone, each group up unless named with another value."""
+        rows = []
+        for group in ('sessions', 'system', 'bulk', 'telemetry'):
+            rows += [f'board_cgroup_memory_bytes{{group="{group}"}} 4096',
+                     f'board_cgroup_memory_events_total{{group="{group}",event="high"}} 0',
+                     f'board_cgroup_memory_events_total{{group="{group}",event="oom_kill"}} 0',
+                     f'board_cgroup_memory_up{{group="{group}"}} {up.get(group, 1)}']
+        self.write('stub/page', '\n'.join(row for row in rows if not any(g in row for g in gone)) + '\n')
+        return self.b('sleep() { :; }; memory_groups')
+
+    def test_b7_every_groups_memory_on_the_page(self):
+        self.assertEqual(self.groups(), 0)
+        self.assertEqual(self.groups(telemetry=0), 1)
+        for gone in ('bytes{group="telemetry"', 'total{group="telemetry",event="high"',
+                     'total{group="bulk",event="oom_kill"', 'up{group="sessions"', '"telemetry"'):
+            with self.subTest(gone=gone):
+                self.assertEqual(self.groups(gone=(gone,)), 1)
+
+    def test_b7_waits_for_the_limiter_and_never_judges_without_a_page(self):
+        self.groups()
+        for tries, error, rc in ((3, 'server returned error: HTTP/1.1 429 Too Many Requests', 0),
+                                 (99, 'server returned error: HTTP/1.1 429 Too Many Requests', 2),
+                                 (3, 'server returned error: HTTP/1.1 503 Service Unavailable', 2)):
+            with self.subTest(tries=tries, error=error):
+                (self.root / 'stub/wget-n').unlink(missing_ok=True)
+                self.assertEqual(self.b('sleep() { :; }; memory_groups', STUB_WGET_OK_AT=str(tries),
+                                        STUB_WGET_ERR=error), rc)
 
 
 if __name__ == '__main__':

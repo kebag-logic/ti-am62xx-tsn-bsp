@@ -24,11 +24,12 @@
 #   bite-off     a1 before, with an exporter started by hand, and after
 #   bite-listen  a2 before, with a listener on the port, and after
 #   diag-on      avb-diag on: the next boot has DIAG on
-#   on           DIAG on: the usb0 stand-in, then b1-b6
+#   on           DIAG on: the usb0 stand-in, then b1-b7
 #   bite-on      b2 before, with the table deleted, and after
 #   bite-rule    b2 before, with an accept rule ahead of the drop, and after
 #   bite-owner   b1 before, with a supervisor that is not root's, and after
 #   bite-group   b5 before, with the supervisor in the exporter's group, and after
+#   bite-closed  b7 before, with the exporter's group closed to it, and after
 #   rcs          the lines of /run/rcS.failures
 # Env (the host tests): QS_ROOT, the root the paths are under (""); QS_DIR,
 # where telemetry-expected.nft is (this script's folder); the commands are
@@ -281,6 +282,11 @@ net_up() {
 		ip link set eth0 up
 }
 
+# One GET of the page by the USB host's stand-in, into $TMP/page
+get_page() { # USB0'S ADDRESS
+	ip netns exec "$HOST_NS" wget -S -q -T 20 -O "$TMP/page" "http://[$1%eth2]:$PORT/metrics" 2> "$TMP/err"
+}
+
 # The exporter runs at nice 19 on CPU 0, which emulates every other task too:
 # on a loaded host one answer can take more than a try's 20 s.
 answers_on_usb0() {
@@ -294,7 +300,7 @@ answers_on_usb0() {
 		n=$((n + 1))
 	done
 	for try in 1 2; do
-		ip netns exec "$HOST_NS" wget -S -q -T 20 -O "$TMP/page" "http://[$usb%eth2]:$PORT/metrics" 2> "$TMP/err"
+		get_page "$usb"
 		rc=$?
 		if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' "$TMP/err" && grep -q '^milan_exporter_build_info' "$TMP/page"; then
 			MSG="GET /metrics over usb0: HTTP 200, milan_exporter_build_info, try $try"
@@ -375,6 +381,41 @@ usb0_listeners() {
 	[ -n "$bad" ] || bad=" none is the exporter's"
 	MSG="listeners on port $PORT beside usb0's:$bad"
 	return 1
+}
+
+# A page built after the call: one under 1 s old would be served again, and
+# until the limiter's wait after the last build is over the answer is 429.
+fresh_page() {
+	local usb n=0
+	usb=$(link_local "" usb0) || { MSG="usb0 has no link-local address"; return 2; }
+	sleep 2
+	until get_page "$usb"; do
+		n=$((n + 1))
+		[ "$n" -lt 8 ] && grep -q ' 429' "$TMP/err" ||
+			{ MSG="GET /metrics over usb0, try $n: $(head -c 200 "$TMP/err")"; return 2; }
+		sleep 3
+	done
+}
+
+# The page's value of a family for a group and what follows it in the braces
+group_value() { # FAMILY GROUP [LABELS]
+	awk -v row="$1{group=\"$2\"${3:-}}" '$1 == row { print $2 }' "$TMP/page"
+}
+
+# The exporter, as its own user, reads the memory of all four groups, its own
+# too, and says so in the row that each group always has.
+memory_groups() {
+	local g up missing=
+	fresh_page || return
+	for g in sessions system bulk telemetry; do
+		up=$(group_value board_cgroup_memory_up "$g")
+		[ "$up" = 1 ] && [ -n "$(group_value board_cgroup_memory_bytes "$g")" ] &&
+			[ -n "$(group_value board_cgroup_memory_events_total "$g" ',event="high"')" ] &&
+			[ -n "$(group_value board_cgroup_memory_events_total "$g" ',event="oom_kill"')" ] ||
+			missing="$missing $g(up '$up')"
+	done
+	[ -z "$missing" ] || { MSG="the page lacks the memory of:$missing"; return 1; }
+	MSG="the page has the memory of sessions, system, bulk and telemetry, the exporter's own"
 }
 
 # ---- the bites: the check before (it must pass), the plant, the check
@@ -485,6 +526,12 @@ move_supervisor() { # GROUP
 plant_group() { move_supervisor telemetry; }
 restore_group() { move_supervisor system; }
 
+group_mode() { # MODE
+	MSG=$(chmod "$1" "$CG" 2>&1) && MSG="chmod $1 $CG"
+}
+plant_closed() { group_mode 0750; }
+restore_closed() { group_mode 0755; }
+
 case "$1" in
 off)
 	check a0 diag_off_state
@@ -512,6 +559,7 @@ on)
 		check b4 dropped_on_eth0
 		check b5 pinned_cgroup
 		check b6 usb0_listeners
+		check b7 memory_groups
 	else
 		fail b0 "the usb0 stand-in did not come up: $(ip -br link | tr '\n' ' ')"
 	fi
@@ -520,6 +568,7 @@ bite-on) bite b2 expected_table delete_table load_table ;;
 bite-rule) bite b2 expected_table insert_accept remove_accept ;;
 bite-owner) bite b1 supervised plant_owner restore_owner ;;
 bite-group) bite b5 pinned_cgroup plant_group restore_group ;;
+bite-closed) bite b7 memory_groups plant_closed restore_closed ;;
 rcs)
 	[ ! -e "$R/run/rcS.failures" ] || sed 's/^/QS RCS /' "$R/run/rcS.failures"
 	;;
