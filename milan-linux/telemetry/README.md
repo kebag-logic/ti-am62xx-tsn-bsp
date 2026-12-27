@@ -187,6 +187,10 @@ A talker's record names its slot by the time alone: the presentation time withou
 
 That count tells how long the talker did not run, 125 us a slot. Such a record has no wake.
 
+A stall with a step of gPTP time in it has no count: look at the reports left out.
+
+A step forward that flexptpd did not count, up to 50 ms, shows as skipped slots.
+
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
 `milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle.
