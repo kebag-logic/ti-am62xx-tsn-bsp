@@ -25,9 +25,9 @@ Everything acts at the release. So a long press is never also a short one, and a
 
 The gap from 1 s to 5 s is there for a long press let go too early: it must not start Identify.
 
-LED4 shows a press from its start and, from 5 s on, what letting go will do. LED3 is Identify's alone.
+LED4 shows a press from its start and, from 5 s on, what letting go will do. How long a press was, the kernel's time stamps decide. LED3 is Identify's alone.
 
-The worker runs `avb-tracing on` or `off` for a long press, as a process of its own, and does not wait for it.
+The worker runs `avb-tracing on` or `off` for a long press, as a process of its own, and does not wait for it. After 60 s it no longer shows it as at work.
 
 ## Identify
 
@@ -121,7 +121,7 @@ on each activation, not at worker startup.
 LED1/GPIO0_6 keeps heartbeat and LED2/GPIO0_5 keeps mmc1.
 
 LED4, GPIO0_3, active high, `/leds/led-4`, is the audio tracing's, with the label `kl:tracing`. The kernel's tree sets it off with no trigger, and nothing else in this BSP uses it.
-It is found, saved and restored as LED3 is: dark, or as something else had set it, while the tracing is off and the button is not held.
+It is found, saved and restored as LED3 is. `milan-ctrld` also puts it off at its start: one that was killed while tracing was on left it blinking.
 
 No link/USB/stream/clock LED status scheme is added.
 
@@ -182,7 +182,7 @@ The pin itself is unchanged.
 make MILAN_FPGA=/path/to/patched-firmware all check-identify check-identify2 check-identify-integration
 ```
 
-`test_identify_button.c` has one case for each length of a press, for chatter, a stuck button, one held at the start and lost records, each also read late in one batch.
+`test_identify_button.c` has one case for each length of a press, for chatter, a stuck button, one held at the start, lost records, records from before a resync and a release read late, each also read late in one batch.
 `test_tracing_switch.c` checks what a long press runs and what LED4 shows.
 
 `test_identify.c` exercises actual AECP receive/fan-out with two registered controllers, simulated Linux input events, debounce/hold/repeat, GET and controller SET, no-op SET, local lock behavior, face acknowledgement and transmit backpressure.

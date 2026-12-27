@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
-static unsigned led_errors, waiting, input_scans;
+static unsigned led_errors, tracing_led_errors, waiting, input_scans;
 static void fixture_syslog(int priority, const char *format, ...)
 {
     (void)priority;
@@ -19,6 +19,7 @@ static void fixture_syslog(int priority, const char *format, ...)
     vsnprintf(line, sizeof line, format, ap);
     va_end(ap);
     if (strstr(line, "LED3 unavailable") || strstr(line, "LED3 update failed")) ++led_errors;
+    if (strstr(line, "LED4 unavailable")) ++tracing_led_errors;
     if (strstr(line, "waiting for")) ++waiting;
 }
 static const char *root;
@@ -66,6 +67,15 @@ int main(int argc, char **argv)
             atomic_store(&stopping, true);
             assert(pthread_join(thread, NULL) == 0);
             assert(led_errors == 1 && "FAIL: missing LED must log exactly once at startup");
+            assert(tracing_led_errors == 1);
+            // a key without a long press has nothing to do with LED4
+            source = identify_source_find("tps65219-pwrbutton");
+            atomic_store(&stopping, false);
+            assert(pthread_create(&thread, NULL, run, NULL) == 0);
+            usleep(300000);
+            atomic_store(&stopping, true);
+            assert(pthread_join(thread, NULL) == 0);
+            assert(tracing_led_errors == 1 && "FAIL: the power key looks for LED4");
         }
         puts("PASS: no LED3, never select another indicator; missing LED diagnostic is not repeated"); return 0;
     }
@@ -87,6 +97,20 @@ int main(int argc, char **argv)
     assert(attribute(l.path, key, value, sizeof value, false) == 0 && strcmp(value, expected) == 0);
     if (strcmp(argv[3], "timer") == 0)
         assert(attribute(l.path, "delay_off", value, sizeof value, false) == 0 && strcmp(value, "777") == 0);
+    // an LED that is this program's alone, left blinking by a killed one: off,
+    // and off again after the next look
+    const struct led_place alone = {identify_led_place.name, identify_led_place.label, identify_led_place.node, true};
+    struct led left;
+    assert(put(l.path, "trigger", "none [timer] heartbeat") == 0 && put(l.path, "brightness", "1") == 0);
+    led_open(&left, led_path, &alone);
+    assert(attribute(l.path, "trigger", value, sizeof value, false) == 0 && strcmp(value, "none") == 0);
+    assert(attribute(l.path, "brightness", value, sizeof value, false) == 0 && strcmp(value, "0") == 0);
+    assert(put(l.path, "trigger", "[none] timer heartbeat") == 0);      // as sysfs shows it
+    led_follow(&left, &identify_look, 0);
+    led_follow(&left, NULL, 0);
+    assert(attribute(l.path, "trigger", value, sizeof value, false) == 0 && strcmp(value, "none") == 0);
+    assert(attribute(l.path, "brightness", value, sizeof value, false) == 0 && strcmp(value, "0") == 0);
+    puts("PASS: an LED of this program alone, left blinking, is put off at the open");
     if (strcmp(argv[3], "heartbeat") == 0) {
         // -B none, a board without an identify key (SK-AM62B-P1): AVDECC IDENTIFY
         // blinks the LED; no evdev device is looked for, no wait is logged

@@ -58,8 +58,12 @@ restart_media() { "$t/etc/init.d/S95avb" restart-media; }
 trace_is() { sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -; }
 reset_boot; echo armed > "$TRACE.gate"
 printf '%s\n' 'avb-cgroup.sh daemons' 'milan-bridge.sh restart-media' > "$t/expected"
+state() { ls "$t/run"; cat "$t/run/avb.boot" "$t/run/avb.stopped" 2>&1 || :; }
+was=$(state)
 restart_media
 trace_is
+[ "$(state | grep -v avb.admit)" = "$(echo "$was" | grep -v avb.admit)" ] ||
+	{ echo "FAIL: restart-media changed the port's boot state" >&2; state >&2; exit 1; }
 # it waits for a start or an ifup under way, which holds the admission lock
 : > "$TRACE"
 flock "$t/run/avb.admit" sleep 1 &

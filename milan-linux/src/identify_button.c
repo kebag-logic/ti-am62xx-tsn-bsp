@@ -48,16 +48,18 @@ void identify_button_event(struct identify_button *b, const struct input_event *
 	}
 }
 
-// The key was let go: what the press it ends came to
+// The key was let go: what the press it ends came to, by the kernel's stamps.
+// `hold` may be ahead of them: it goes by the clock, also while the release is
+// still unread.
 static enum identify_action released(struct identify_button *b)
 {
 	enum identify_hold hold = b->hold;
 	b->hold = IDENTIFY_UP;
-	if (hold == IDENTIFY_LONG) {
+	uint64_t ms = b->since - b->pressed_at;
+	if (hold == IDENTIFY_LONG && ms >= IDENTIFY_LONG_MS) {
 		return IDENTIFY_LONG_PRESS;
 	}
-	bool quick = b->since - b->pressed_at < IDENTIFY_SHORT_MS;
-	return hold == IDENTIFY_DOWN && quick ? IDENTIFY_SHORT_PRESS : IDENTIFY_NOTHING;
+	return hold != IDENTIFY_UP && ms < IDENTIFY_SHORT_MS ? IDENTIFY_SHORT_PRESS : IDENTIFY_NOTHING;
 }
 
 // The key is held on: whether that makes the press long, or stuck
