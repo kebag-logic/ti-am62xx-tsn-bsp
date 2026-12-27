@@ -29,7 +29,6 @@
 // with exit 68: neither is a pass nor a race.
 #define _GNU_SOURCE
 #include <pthread.h>
-#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -37,6 +36,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 static void hook(const volatile void *x);
@@ -110,12 +111,21 @@ static bool weak(const volatile void *x)
 	return control && P.commits && c >= r && c < r + sizeof *P.commits * (size_t)PLAYOUT_ROWS * RING;
 }
 
+// A waiting thread sleeps, by the raw system call. ThreadSanitizer keeps a short
+// history of each thread; a parked writer that spun on sched_yield pushed its
+// own stores out of it, and a race with them could go unreported.
+static void nap(void)
+{
+	const struct timespec t = {.tv_nsec = 200000};
+	(void)syscall(SYS_nanosleep, &t, NULL);
+}
+
 static void park(int at)
 {
 	SET(go, 0);
 	SET(parked, at);
 	while (!GET(go))
-		sched_yield();
+		nap();
 	SET(parked, AT_NONE);
 }
 
@@ -151,7 +161,7 @@ static void *h_memcpy(void *d, const void *s, size_t n)
 static void wait_parked(int at)
 {
 	while (GET(parked) != at)
-		sched_yield();
+		nap();
 }
 
 static void resume(void)
@@ -159,7 +169,7 @@ static void resume(void)
 	int at = GET(parked);
 	SET(go, 1);
 	while (GET(parked) == at)
-		sched_yield();
+		nap();
 }
 
 // --- the threads ---
@@ -180,7 +190,7 @@ static void *writer_thread(void *arg)
 	for (int cmd = 1;; ++cmd) {
 		int c;
 		while ((c = GET(w_cmd)) >= 0 && c < cmd)
-			sched_yield();
+			nap();
 		if (c < 0)
 			return NULL;
 		int64_t f = GET(w_f);
@@ -202,7 +212,7 @@ static void *take_thread(void *arg)
 	for (int cmd = 1;; ++cmd) {
 		int c;
 		while ((c = GET(t_cmd)) >= 0 && c < cmd)
-			sched_yield();
+			nap();
 		if (c < 0)
 			return NULL;
 		if (GET(t_skip)) {
@@ -226,7 +236,7 @@ static long write_start(int row, int64_t f)
 static long write_wait(void)
 {
 	while (GET(w_done) != w_n)
-		sched_yield();
+		nap();
 	return GET(w_ret);
 }
 // The writer parked at its release fence, or false if it wrote without one
@@ -237,7 +247,7 @@ static bool wait_fence(void)
 			SET(arm_fence, 0);
 			return false;
 		}
-		sched_yield();
+		nap();
 	}
 	return true;
 }
@@ -251,7 +261,7 @@ static void take_start(int64_t to, bool skipping)
 static void take_wait(void)
 {
 	while (GET(t_done) != t_n)
-		sched_yield();
+		nap();
 }
 
 static unsigned fails;
