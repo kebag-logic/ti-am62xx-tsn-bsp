@@ -146,7 +146,7 @@ check-phyreg: $(O)/test_phy_reg
 # the cluster names milan-ctrld leaves for the USB gadget (docs/usb-names.md)
 $(O)/test_cluster_names: tests/test_cluster_names.c src/cluster_names.c src/cluster_names.h
 	@mkdir -p $(O)
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -o $@ tests/test_cluster_names.c src/cluster_names.c -lpthread
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -Wl,--wrap=clock_gettime -o $@ tests/test_cluster_names.c src/cluster_names.c -lpthread
 
 check-cluster-names: $(O)/test_cluster_names
 	$(O)/test_cluster_names
