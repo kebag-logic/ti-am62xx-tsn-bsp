@@ -41,7 +41,7 @@ The file names no stream, address or board. It has times since its own start onl
 | In the viewer | Is |
 |---|---|
 | lane `talker` | a block from each slot's wake to the end of its send |
-| lane `listener` | a block from each wake to the read that found packets; the pass itself goes on after it |
+| lane `listener` | a block from each wake to the read that found packets; the pass itself goes on after it. A pass that found none has no block |
 | curve `talker: time left` | from the end of the send to the slot's time; below 0 is after it |
 | curve `listener: time left, input N` | from the read to the packet's presentation time, the least of a pass |
 | a mark | a fault: click it for the input, the sequence number and the time left |
