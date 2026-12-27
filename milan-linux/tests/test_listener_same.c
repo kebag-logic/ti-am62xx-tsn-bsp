@@ -127,6 +127,7 @@ struct arrival {
 #define STEP_AT 60u                     // gPTP time steps, by nothing: only the telemetry looks for it
 #define STEP_CHANGE 3u                  // and once more while this change of the bindings is applied
 #define BURST_AT 1050u                  // more PDUs than one read of the ring takes
+#define BURST_PDUS (3u * 41u)           // which the three inputs take: 40 more of each stream
 #define IDLE_FROM 700u                  // the playout is idle from here to IDLE_TO
 #define IDLE_TO 900u
 #define CORE_FROM 200u                  // the loop owns its core from here to CORE_TO, in another report
@@ -436,7 +437,7 @@ static void check_passes(void)
 {
 	const int64_t apart = clock_now.gptp - clock_now.mono;
 	int64_t measured = 0, last_now = 0;
-	unsigned cut = 0, other = 0, jumps = 0, late = 0;
+	unsigned cut = 0, other = 0, jumps = 0, late = 0, bursts = 0;
 	bool loops = false, in_order = true;
 	struct mtm_pass p, last = {0};
 	struct mtm_pdu pdu[MTM_PDUS];
@@ -453,6 +454,8 @@ static void check_passes(void)
 		in_order = in_order && p.now > last_now && p.mono > last.mono;
 		const bool reads = (p.flags & MTM_PASS_READS) != 0u;
 		other += reads;
+		bursts += p.pdus >= BURST_PDUS;
+		assert(p.pdus < BURST_PDUS || packet || reads);         // the ring gave them in two reads
 		for (unsigned j = 0; j < p.pdus && j < MTM_PDUS; ++j) {
 			late += (pdu[j].flags & MTM_PDU_LATE) != 0u;
 			assert(reads || (pdu[j].flags & MTM_PDU_TV) == 0u ||
@@ -464,6 +467,7 @@ static void check_passes(void)
 	assert(measured == (packet ? 0 : delays));      // from the tick to the ring's first read, as this test's clocks made it
 	assert(cut == (packet ? 0u : 2u));              // the loop took its core, and left it
 	assert(jumps == 2u);
+	assert(packet || bursts == 1u);
 	assert(in_order && other > 0u && late > 0u);    // what waits while a binding changes is of a read before the pass's
 }
 #endif

@@ -92,7 +92,7 @@ The main thread makes all figures of them, on CPU 0: the timing windows and the 
                                |
                                |  every pass: one record of raw values, nothing judged, nothing added up
                                v
-                a ring of 65536 records, 8 s, for each thread   /dev/shm/milan-media-tm-talker, -tm-listener
+                a ring of 65536 records, 8 s at 8000 passes a second, for each thread   /dev/shm/milan-media-tm-talker, -tm-listener
                                |
                                v  every 100 ms, on CPU 0
                 main thread: windows, counts, faults, the log --> /dev/shm/milan-media-tm --> exporter
@@ -120,7 +120,7 @@ The lines of a record are fetched two passes before.
 
 | Record | Size | Holds |
 |---|---|---|
-| a talker's slot | 32 bytes | the slot's time, the wake after it was due, the work, the FIFO's level, slots skipped, PDUs made and sent |
+| a talker's slot | 32 bytes | the slot's time, the wake after it was due, the work, the FIFO's level, slots skipped just before it, PDUs made and sent |
 | a listener's pass | 64 bytes, and 64 more past four PDUs | the read's gPTP and raw time, the wake, the drain, and of each PDU its margin, sequence number and what the playout took |
 
 A pass records twelve PDUs one by one. Any more come after a stall: they are only counted, as `unseen`.
@@ -172,19 +172,23 @@ milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```
 
-`check-tm-writer` counts the instructions of the writer and fails when it grows. `check-loop-syscalls` runs the threads under a filter that catches every system call.
+`check-tm-writer` counts the instructions of the writer: they must stay under a limit, and be as many whatever it writes. A small increase can pass.
+
+`check-loop-syscalls` runs the threads under a filter that catches every system call.
 
 A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
 
-**Impact.** The limit is on the longest pass, from its wake to its end.
+**Impact.** The limit is on the longest pass, from its wake to its end, without the talker's pacing wait.
 
 With the records on, it may be at most 20 % longer than the longest pass without them, in windows of the same load and length.
 
 Only a board can show this: an instruction count says nothing of the caches. Measure it again after a change of the writer.
 
-Measured on 27 December 2026, three windows of 60 s each way, in turns.
+Measured on 27 December 2026 with commit `c29f6f18`, three windows of 60 s each way, in turns.
 
-The load was 32 channels and four streams each way, and 3700 small USB network packets a second each way.
+Both builds had two more clock readings in each loop, to time the pass, and left the pacing wait out alike.
+
+The load was 32 channels and four streams each way. The target was 3700 small USB network packets a second each way.
 
 | Loop | Longest pass without the records | With them | Change |
 |---|---|---|---|
@@ -192,6 +196,8 @@ The load was 32 channels and four streams each way, and 3700 small USB network p
 | listener | 59.9 us | 61.5 us | +2.7 % |
 
 The three windows without them already differ by 12 % for the talker, and by 16 % for the listener. Both changes are smaller than that.
+
+Two windows more each way, on the next commit, `e1d0ce9f`: -10.1 % for the talker and +8.7 % for the listener.
 
 While it is on, the listener's ring takes 8 MB of locked memory and the talker's 2 MB. Off, there is no ring.
 
@@ -204,7 +210,9 @@ While it is on, the listener's ring takes 8 MB of locked memory and the talker's
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
 | `AVB_MEDIA_TELEMETRY` | off | `1` runs the media threads that measure themselves; only with DIAG off |
 
-These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
+The first three are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
+
+The last one counts as `avb.env` gives it when a program starts.
 
 [Latency](../medium/latency.md) changes the USB side's buffer depth, the Medium way. A code change is in [`milan-linux/src`](../../milan-linux/src): `talker.c`, `listener.c`, `playout.c`, `servo.c` and `media_clock.h`.
 

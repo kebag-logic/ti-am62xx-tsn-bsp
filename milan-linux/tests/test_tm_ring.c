@@ -77,9 +77,9 @@ static void roll(void)
 
 static struct mtm_slot slot_of(uint64_t v)
 {
-	return (struct mtm_slot){.t = (int64_t)v, .woke = (int32_t)v, .work = (int32_t)~v, .level = (uint16_t)v, .skipped = (uint16_t)~v,
+	return (struct mtm_slot){.t = (int64_t)v, .woke = (int32_t)v, .work = (int32_t)~v, .level = (uint16_t)v, .skipped = (uint32_t)~v,
 				 .pdus = (uint8_t)v, .sent = (uint8_t)(v >> 1), .jumps = (uint8_t)(v >> 2), .flags = (uint8_t)(v >> 3),
-				 .pad = (uint32_t)~v};      // its number is the ring's to give
+				 .pad = (uint16_t)~v};      // its number is the ring's to give
 }
 
 static void give_slots(uint64_t n)

@@ -646,6 +646,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
 #if MEDIA_TM
 	unsigned begun = MTM_SLOT_FIRST;
+	uint64_t skipped_was = 0;       // when the last record was made
 #endif
 	unsigned np_last = 0;           // the last slot's PDUs, in frames[] and iov[]: the next prefetch's guide
 
@@ -986,11 +987,12 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		const int64_t work = on ? milan_mono_ns() - work0 : 0;
 		mtm_slot_end(mtm_slots, (struct mtm_slot){
 			.t = t, .woke = mtm_ns(wake.gptp - (t - c->lead_ns)), .work = mtm_ns(work), .level = (uint16_t)seen,
-			.skipped = (uint16_t)skipped,
+			.skipped = mtm_count(skipped - skipped_was),
 			.pdus = (uint8_t)np, .sent = (uint8_t)ok, .jumps = (uint8_t)wake.jumps,
 			.flags = (uint8_t)((on ? MTM_SLOT_LOOPS : 0u) | (any ? MTM_SLOT_OUTPUT : 0u) | (tu ? MTM_SLOT_TU : 0u) |
 					   (fifo.state == TFIFO_RUNNING ? MTM_SLOT_PLAYS : 0u) | begun)});
 		begun = 0u;
+		skipped_was = skipped;
 		if (on) {
 			loop_work(c->loop, work);
 		}

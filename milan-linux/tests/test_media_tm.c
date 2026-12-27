@@ -9,6 +9,8 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +20,13 @@
 #include <time.h>
 #include <unistd.h>
 
+// The kernel's answer to a full memory, when a test asks for it
+static bool no_space;
+static int fallocate_or_none(int fd, off_t at, off_t size)
+{
+	return no_space ? ENOSPC : posix_fallocate(fd, at, size);
+}
+#define posix_fallocate fallocate_or_none
 #include "../src/media_tm.c"
 
 #define MS 1000000LL
@@ -63,7 +72,7 @@ static const struct mtm_settings settings = {.talks = true, .inputs = 2, .lead_n
 // ---- a media thread's side ----------------------------------------------------------------------
 
 static struct mtm_pass_writer passes;
-static struct mtm_slot slot;            // the next one's record; .t and .skipped go on by themselves
+static struct mtm_slot slot;            // the next one's record; .t goes on by itself
 
 static struct mtm_pdu pdu_of(unsigned input, int32_t margin)
 {
@@ -98,10 +107,9 @@ static const struct mtm_slot sent_well = {.woke = 300, .work = 20000, .level = 9
 // The slot after the last one, `skipped` more between them
 static void send(struct mtm_slot s, uint32_t skipped)
 {
-	slot.t += (int64_t)(skipped + 1u) * SLOT_NS;
-	slot.skipped = (uint16_t)(slot.skipped + skipped);
+	slot.t += ((int64_t)skipped + 1) * SLOT_NS;
 	s.t = slot.t;
-	s.skipped = slot.skipped;
+	s.skipped = skipped;
 	s.jumps = jumps;
 	mtm_slot_end(mtm_slots, s);
 }
@@ -262,13 +270,18 @@ static void stands_still(void)
 		send(sent_well, 0);
 		tick();
 	}
+	static struct loop loop;
+	atomic_store(&loop.bins[20], 800);
+	roll(&loop, now);
 	const int64_t last = now;
 	const struct mtm_window then = slack0()->window[MTM_1S];
 	for (unsigned k = 0; k < 30u; ++k) {
 		now += TICK;
-		tick();
+		roll(&loop, now);
 	}
-	CHECK(slack0()->end_ns == last && got.stat[MTM_LISTENER_DELAY].end_ns == last && got.stat[MTM_TALKER_SLACK].end_ns == last &&
+	see();
+	CHECK(slack0()->end_ns == last && got.stat[MTM_TALKER_WORK].end_ns == last &&
+	      got.stat[MTM_LISTENER_DELAY].end_ns == last && got.stat[MTM_TALKER_SLACK].end_ns == last &&
 	      memcmp(&slack0()->window[MTM_1S], &then, sizeof then) == 0 && then.covered_us == 600000u && got.published_ns == now,
 	      "no record for 3 s: the newest report is 3 s old, and covers what it did");
 }
@@ -314,6 +327,61 @@ static void away(void)
 	CHECK(got.talker.found == 0u && got.listener.found == 0u, "and no fault is made of the ones that are gone");
 }
 
+// What the first slot after a hold speaks for was no part of its tick, and does not fill in for ticks left out later
+static void held_then_stepped(void)
+{
+	start();
+	now = tick_was;
+	const uint32_t slots = TICK / SLOT_NS;
+	const struct mtm_window *w = &got.stat[MTM_TALKER_SLACK].window[MTM_1S];
+	for (unsigned k = 0; k < 9u; ++k) {
+		now += k == 0u ? 3000 * MS : 0;
+		tick();                         // the main thread was not held
+		now += TICK;
+		jumps += k == 1u;
+		send(sent_well, k == 0u ? 23984 : 0);
+		for (uint32_t j = 1; j < slots; ++j) {
+			send(sent_well, 0);
+		}
+		tick();
+	}
+	CHECK(w->left_out == 8u && w->samples == slots + 1u && w->covered_us == 0u,
+	      "held for 3 s, then a gPTP step: 0.1 s of figures make no "
+	      "window (%u left out, %u us covered, %u samples)", w->left_out, w->covered_us, w->samples);
+}
+
+// Slots skipped are time that the talker did not run: the record after them covers it. Lost passes cover nothing, also when
+// some were taken before them
+static void covers(void)
+{
+	start();
+	now = tick_was;
+	for (unsigned k = 0; k < 10u; ++k) {
+		now += TICK;
+		send(sent_well, TICK / SLOT_NS - 1);
+		tick();
+	}
+	CHECK(got.stat[MTM_TALKER_SLACK].window[MTM_1S].covered_us == 1000000u, "one slot sent of each 800: the whole second is covered");
+	start();
+	now = tick_was;
+	hear_nothing();
+	for (uint32_t k = 0; k < 800u; ++k) {
+		now += SLOT_NS;
+		hear_nothing();
+	}
+	tick();
+	const uint32_t given = MTM_RING + 40000u;
+	for (uint32_t k = 0; k < given; ++k) {
+		now += SLOT_NS;
+		hear_nothing();
+	}
+	tick();
+	const uint32_t covered = got.stat[MTM_LISTENER_DELAY].window[MTM_1S].covered_us;
+	CHECK(got.stat[MTM_LISTENER_DELAY].lost == 40001u && covered == (MTM_RING - 2u) * 125u,
+	      "passes lost after others were taken: %u us "
+	      "covered by those that are left", covered);
+}
+
 // ---- the talker ---------------------------------------------------------------------------------
 
 static bool talker_window(enum mtm_source s, int64_t min, int64_t max, uint32_t n)
@@ -356,16 +424,21 @@ static void talker_faults(void)
 		uint8_t sent, flags;
 		uint8_t kinds;
 		int64_t slack;                  // `woke` is after the time of the slot sent, the skipped ones not in it
+		int64_t wake;                   // but they are in this one
 	} t[] = {
-		{"as late as is allowed", LEAD + LATE_NS - 20000, 20000, 0, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 0, 0},
-		{"1 ns later", LEAD + LATE_NS - 19999, 20000, 0, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_LATE_SEND, -LATE_NS - 1},
-		{"a late wake, its slots skipped", 0, 20000, 40, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SKIPPED, LEAD - 20000},
-		{"70000 slots skipped, over the count's 16 bits", 0, 20000, 70000, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SKIPPED,
-		 LEAD - 20000},
-		{"slots skipped that no output had", 40 * SLOT_NS, 20000, 40, 0, MTM_SLOT_LOOPS, 0, 0},
-		{"a PDU not taken", 300, 20000, 0, 4, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SEND_ERROR, LEAD - 20300},
+		{"as late as is allowed", LEAD + LATE_NS - 20000, 20000, 0, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 0, 0, 0},
+		{"1 ns later", LEAD + LATE_NS - 19999, 20000, 0, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_LATE_SEND, -LATE_NS - 1,
+		 LEAD + LATE_NS - 19999},
+		{"a late wake, its slots skipped", 0, 20000, 40, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SKIPPED,
+		 LEAD - 20000, 5000000},
+		{"held for 5 s", 1877999, 2000, 39984, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SKIPPED,
+		 LEAD - 1879999, 4999877999},
+		{"70000 slots skipped", 0, 20000, 70000, 5, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SKIPPED,
+		 LEAD - 20000, 8750000000},
+		{"slots skipped that no output had", 40 * SLOT_NS, 20000, 40, 0, MTM_SLOT_LOOPS, 0, 0, 0},
+		{"a PDU not taken", 300, 20000, 0, 4, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT, 1u << MTM_SEND_ERROR, LEAD - 20300, 300},
 		{"all three", LEAD + LATE_NS, 20000, 2, 4, MTM_SLOT_LOOPS | MTM_SLOT_OUTPUT,
-		 1u << MTM_LATE_SEND | 1u << MTM_SKIPPED | 1u << MTM_SEND_ERROR, -LATE_NS - 20000},
+		 1u << MTM_LATE_SEND | 1u << MTM_SKIPPED | 1u << MTM_SEND_ERROR, -LATE_NS - 20000, LEAD + LATE_NS + 250000},
 	};
 	for (unsigned k = 0; k < sizeof t / sizeof t[0]; ++k) {
 		start();
@@ -376,7 +449,7 @@ static void talker_faults(void)
 		const struct mtm_fault *f = &got.talker.first[0];
 		const bool none_ = t[k].kinds == 0u;
 		CHECK(got.talker.found == !none_ && (none_ || (f->kinds == t[k].kinds && f->missed == t[k].skipped &&
-		      f->slack_ns == t[k].slack && f->wake_late_ns == t[k].woke + t[k].skipped * SLOT_NS && f->gptp_ns == slot.t - t[k].slack &&
+		      f->slack_ns == t[k].slack && f->wake_late_ns == t[k].wake && f->gptp_ns == slot.t - t[k].slack &&
 		      f->presentation_ns == slot.t - LEAD + 125000 &&
 		      f->have == (MTM_HAVE_STAMP | MTM_HAVE_WAKE | MTM_HAVE_SLACK | MTM_TIME_SURE))), "the talker, %s", t[k].what);
 	}
@@ -389,7 +462,7 @@ static const struct mtm_fault *last_fault(const struct mtm_side *side)
 				       : &side->last[side->found <= 2u * MTM_KEPT ? side->found - MTM_KEPT - 1u : MTM_KEPT - 1u];
 }
 
-// The talker's loop ends when no output streams, and begins again on the same ring: its count of skipped slots too
+// The talker's loop ends when no output streams, and begins again on the same ring
 static void talker_runs(void)
 {
 	start();
@@ -399,17 +472,28 @@ static void talker_runs(void)
 	struct mtm_slot first = sent_well;
 	first.flags |= MTM_SLOT_FIRST;
 	slot.t += 150 * MS;
-	slot.skipped = 0;
 	send(first, 0);
 	send(sent_well, 0);
 	now += TICK;
 	tick();
 	CHECK(skips == 1u && got.talker.found == 1u && got.stat[MTM_TALKER_SLACK].left_out == 0u, "a new run of the talker's loop is no "
 	      "skip and no step");
-	slot.skipped = 0;
-	send(first, 3);
+	static const struct {
+		uint32_t skipped;
+		int64_t wake;
+	} held[] = {{3, 375300}, {65536, 8192000300}, {80000, 10000000300}};
+	for (unsigned k = 0; k < 3u; ++k) {
+		send(first, held[k].skipped);
+		tick();
+		const struct mtm_fault *f = last_fault(&got.talker);
+		CHECK(got.talker.found == 2u + k && f->missed == held[k].skipped && f->wake_late_ns == held[k].wake &&
+		      (f->have & MTM_HAVE_WAKE) != 0u, "a run held before its first slot: %u skipped, awake %lld ns late", f->missed,
+		      (long long)f->wake_late_ns);
+	}
+	send(sent_well, UINT32_MAX);
 	tick();
-	CHECK(got.talker.found == 2u && last_fault(&got.talker)->missed == 3u, "and what its first record skipped is told");
+	CHECK(last_fault(&got.talker)->missed == UINT32_MAX && (last_fault(&got.talker)->have & (MTM_HAVE_WAKE | MTM_AFTER_STEP)) == 0u,
+	      "a count at its end has no wake with it");
 }
 
 // What a record says of itself does not need the one before it
@@ -426,13 +510,13 @@ static void refused_alone(void)
 	CHECK(got.talker.by_kind[MTM_SEND_ERROR] == 1u, "a refused PDU in a run's first slot is told");
 	for (uint32_t k = 0; k < MTM_RING + 2u; ++k) {
 		now += SLOT_NS;
-		send(k == 3u ? refused : sent_well, k < 3u ? 7 : 0);
+		send(k == 3u ? refused : sent_well, k < 3u ? 7 : k == 3u ? 64 : 0);
 	}
 	tick();
 	const struct mtm_fault *f = last_fault(&got.talker);
-	CHECK(got.stat[MTM_TALKER_SLACK].lost == 3u && got.talker.found == 2u && f->kinds == 1u << MTM_SEND_ERROR &&
-	      (f->have & (MTM_HAVE_WAKE | MTM_HAVE_SLACK)) == MTM_HAVE_SLACK, "and in the first one after lost records, without the slots "
-	      "that the lost ones skipped");
+	CHECK(got.stat[MTM_TALKER_SLACK].lost == 3u && got.talker.found == 2u && f->kinds == (1u << MTM_SEND_ERROR | 1u << MTM_SKIPPED) &&
+	      f->missed == 64u && f->wake_late_ns == 8000300 && (f->have & MTM_HAVE_WAKE) != 0u,
+	      "and in the first one after lost records, with the slots that it skipped itself: %u", f->missed);
 }
 
 // The program stopped for seconds: the slots are skipped down to one that is late still, or the wake is over its field
@@ -943,6 +1027,21 @@ static int ring_open(const char *suffix, struct stat *st)
 	return fd;
 }
 
+// Memory that is not there now would be missed in a pass: at the start it is an answer
+static void no_memory(void)
+{
+	struct stat st;
+	media_tm_remove(media_name);
+	rings_unmap();
+	no_space = true;
+	errno = 0;
+	const bool started = media_tm_start(media_name, &settings, to_log);
+	const int why = errno;
+	no_space = false;
+	CHECK(!started && why == ENOSPC && ring_open(MTM_TALKER_RING, &st) < 0 && ring_open(MTM_LISTENER_RING, &st) < 0,
+	      "without the memory for the rings it does not start, and leaves none: %s", strerror(why));
+}
+
 // A tool that copies a ring has a whole one, also when milan-mediad starts again meanwhile
 static void rings(void)
 {
@@ -1000,6 +1099,8 @@ int main(void)
 	stands_still();
 	passes_of_any_rate();
 	away();
+	held_then_stepped();
+	covers();
 	talker_figures();
 	talker_faults();
 	talker_runs();
@@ -1023,6 +1124,7 @@ int main(void)
 	the_block();
 	requested();
 	no_page_fault();
+	no_memory();
 	rings();
 	name_too_long();
 	printf("test_media_tm: %s\n", failures ? "FAIL" : "OK");

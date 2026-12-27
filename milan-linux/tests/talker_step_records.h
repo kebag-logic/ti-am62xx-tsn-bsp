@@ -50,11 +50,19 @@ static void expect_slot(const struct mmsghdr *msgs, unsigned made, unsigned sent
 		.sent = sent, .tu = (pdu[3] & 1u) != 0, .other_model = sim.mono - sim.measured < 40 * READ_NS};
 }
 
+// As fail(), of a slot
+static void fail_slot(const char *what, unsigned k, long long value)
+{
+	if (sim.failures++ < 10u) {
+		printf("  %s: slot %u: %lld\n", what, k, value);
+	}
+}
+
 static void check_times(unsigned k, const struct mtm_slot *s, const struct expected *e)
 {
 	// lead_ns and the fixed delay are the same here: the stamp less the PTO is the slot's time
 	if ((uint32_t)s->t != e->t) {
-		fail("a record's slot time", k, (int32_t)((uint32_t)s->t - e->t));
+		fail_slot("a record's slot time", k, (int32_t)((uint32_t)s->t - e->t));
 	}
 	if (e->other_model) {
 		return;
@@ -62,10 +70,10 @@ static void check_times(unsigned k, const struct mtm_slot *s, const struct expec
 	// the wake after the time the slot sent was due: just before the send
 	const int64_t due = s->t - 125000;
 	if (e->wake - (due + s->woke) < 0 || e->wake - (due + s->woke) > 60 * READ_NS) {
-		fail("a record's wake", k, e->wake - (due + s->woke));
+		fail_slot("a record's wake", k, e->wake - (due + s->woke));
 	}
 	if (s->jumps != (uint8_t)e->jumps) {
-		fail("a record's jumps", k, s->jumps);
+		fail_slot("a record's jumps", k, s->jumps);
 	}
 }
 
@@ -74,17 +82,17 @@ static void check_level(unsigned k, const struct mtm_slot *s, const struct expec
 	const bool plays = (s->flags & MTM_SLOT_PLAYS) != 0u;
 	const bool drops = e->read > 6;
 	if (plays != (e->read != 0)) {
-		fail("a record's host", k, e->read);
+		fail_slot("a record's host", k, e->read);
 	}
 	if (drops ? s->level != 96u : s->woke < 20000 && s->level != e->level) {
-		fail("a record's level", k, s->level);
+		fail_slot("a record's level", k, s->level);
 	}
 	plays_seen += plays;
 	level_seen += s->level != 0u;
 	drops_seen += drops;
 }
 
-static void check_records(void)
+static void check_records(uint64_t talker_skipped)
 {
 	struct mtm_slot s, last = {0};
 	const uint64_t n = atomic_load(&mtm_slots->head) - first_record;
@@ -95,51 +103,56 @@ static void check_records(void)
 	const bool loops = false;
 #endif
 	unsigned with_pdus = 0;
+	uint64_t skipped = 0, first_skipped = 0;
 	for (unsigned k = 0; k < n; ++k) {
 		const struct expected *e = &expected[k];
 		if (!mtm_take_slot(mtm_slots, first_record + k, &s) || s.serial != (uint32_t)(first_record + k)) {
-			fail("a record's number", k, s.serial);
+			fail_slot("a record's number", k, s.serial);
 			return;
 		}
 		if (s.pdus != e->pdus || s.sent != e->sent) {
-			fail("a record's PDUs", k, s.pdus * 100 + s.sent);
+			fail_slot("a record's PDUs", k, s.pdus * 100 + s.sent);
 		}
 		if (((s.flags & MTM_SLOT_LOOPS) != 0u) != loops || ((s.flags & MTM_SLOT_OUTPUT) != 0u) != (e->pdus != 0u)) {
-			fail("a record's flags", k, s.flags);
+			fail_slot("a record's flags", k, s.flags);
 		}
 		if (((s.flags & MTM_SLOT_FIRST) != 0u) != (k == 0u)) {  // each phase is a run of its own on the one ring
-			fail("the first record of a run", k, s.flags);
+			fail_slot("the first record of a run", k, s.flags);
 		}
+		first_skipped = k == 0u ? s.skipped : first_skipped;
 		idle_seen += (s.flags & MTM_SLOT_OUTPUT) == 0u && k != 0u;
 #ifdef TALKER_BUSY
 		bins[(uint64_t)s.work / LOOP_BIN_NS < LOOP_BINS ? (uint64_t)s.work / LOOP_BIN_NS : LOOP_BINS - 1u]++;
 #else
 		if (s.work != 0) {
-			fail("a record's work, where the loop sleeps", k, s.work);
+			fail_slot("a record's work, where the loop sleeps", k, s.work);
 		}
 #endif
 		if (e->pdus != 0u && k != 0u) {
-			const uint16_t skipped = (uint16_t)(s.skipped - last.skipped);
 			with_pdus++;
 			check_times(k, &s, e);
 			check_level(k, &s, e);
 			if (((s.flags & MTM_SLOT_TU) != 0u) != e->tu) {
-				fail("a record's tu", k, s.flags);
+				fail_slot("a record's tu", k, s.flags);
 			}
-			skips_seen += skipped != 0u;
+			skips_seen += s.skipped != 0u;
 			tu_seen += e->tu;
 			refused_seen += s.sent < s.pdus;
 			jumps_seen += s.jumps != last.jumps;
 		}
+		skipped += s.skipped;
 		last = s;
 	}
+	if (skipped != talker_skipped || (sim.s->held_ns != 0) != (first_skipped > UINT16_MAX)) {
+		fail_slot("the slots skipped, against the talker's own count", 0, (long long)(skipped - talker_skipped));
+	}
 	if (with_pdus + 1u != sim.sends) {
-		fail("records of the slots sent", 0, with_pdus);
+		fail_slot("records of the slots sent", 0, with_pdus);
 	}
 #ifdef TALKER_BUSY
 	for (unsigned b = 0; b < LOOP_BINS; ++b) {
 		if (bins[b] != atomic_load(&busy.bins[b])) {
-			fail("the records' work, against the loop's own", b, bins[b]);
+			fail_slot("the records' work, against the loop's own", b, bins[b]);
 		}
 	}
 #endif

@@ -324,7 +324,9 @@ When the supervisor or a task is left, stop fails and keeps the table, so the po
 
 `S98telemetry stop` ends the exporter at once. A `start` with DIAG on but no reboot serves without the media and datapath blocks: the bridge makes them only when it starts.
 
-The settings live in `/etc/avb/avb.env`, overridden by `/data/etc/avb/local.env`:
+The settings live in `/etc/avb/avb.env`. A board changes them in `/data/etc/avb/local.env`.
+
+`AVB_MEDIA_TELEMETRY` counts as `avb.env` gives it when a program starts.
 
 | Setting | Default | Effect |
 |---|---|---|

@@ -23,7 +23,7 @@ static struct mtm_pass_writer writer;
 static __attribute__((noinline)) void slot(uint32_t v)
 {
 	mtm_slot_end(&slot_ring, (struct mtm_slot){.t = v, .woke = mtm_ns((int64_t)v << 8), .work = mtm_ns(v), .level = (uint16_t)v,
-						   .skipped = (uint16_t)v, .pdus = (uint8_t)v, .sent = (uint8_t)(v >> 1),
+						   .skipped = v, .pdus = (uint8_t)v, .sent = (uint8_t)(v >> 1),
 						   .jumps = (uint8_t)v, .flags = (uint8_t)v});
 }
 

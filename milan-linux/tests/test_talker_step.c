@@ -32,8 +32,9 @@
 // With MEDIA_TM, as talker_tm.c builds it, each case compares the record of each
 // slot (media_tm_thread.h) with what the simulated send and USB host saw of it.
 // One case more, whose host plays, stalls the thread for longer than the slots
-// keep, and has the interface refuse a PDU now and then. In another the outputs
-// leave while the talker runs on: its slots go on without one.
+// keep, and has the interface refuse a PDU now and then. In another the process
+// stops for longer than 16 bits count slots, before the first. In a third the
+// outputs leave while the talker runs on: its slots go on without one.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -58,6 +59,10 @@ static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const si
 #define xsk_tx_poll(x) ((void)(x))
 #define xsk_tx_lines(x, l, n, s) ((void)(x), (void)(l))
 #endif
+#include "../src/talker_fifo.h"
+// Between the run's clock reading and its first wait
+static void hold(void);
+#define tfifo_init(...) (tfifo_init(__VA_ARGS__), hold())
 #include "../src/talker.c"
 #if MEDIA_TM
 #include "../src/media_tm_roll.h"
@@ -68,7 +73,7 @@ static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const si
 #define OUTPUTS 3u                      // AAF 0, AAF 1 and the CRF output: stream IDs 1 to 3
 #define CRF 2u
 #define PTO_NS 2000000
-#define EVENT_NS (1500 * MS + 40000)    // the event, inside a slot's wait
+#define EVENT_NS (1500 * MS + 40000)    // the event, inside a slot's wait: so long after a hold (held_ns)
 #define TICK_NS (100 * MS)
 #define PHASES 16u
 #define PHASE_NS (125000 - 10)          // over two CRF PDUs, and 10 ns nearer to the slots each time
@@ -95,6 +100,7 @@ struct scenario {
 	unsigned toggles[OUTPUTS];      // expected of each output
 	int64_t tu_ns;                  // how long the PDUs carry tu
 	int64_t stall_ns;               // one send takes this long, the host plays, and some PDUs are refused
+	int64_t held_ns;                // the process stopped so long, just before the run's first wait
 	bool leaves;                    // the event: the outputs leave, and the talker runs on (run_always)
 };
 
@@ -140,6 +146,7 @@ static const struct scenario scenarios[] = {
 	{.name = "slew at -460 ppm", .slew = -460e-6},
 #if MEDIA_TM
 	{.name = "a stall of 10 ms, a host that plays", .stall_ns = 10 * MS},
+	{.name = "held for 8.2 s before the first slot", .held_ns = 65553 * 125000ll},
 	{.name = "the outputs leave, the talker runs on", .leaves = true},
 #endif
 };
@@ -165,7 +172,7 @@ static struct {
 	bool asked;                     // in this slot, how many it has:
 	long level;                     // so many,
 	int64_t read_before;            // after so many read
-} sim;
+} sim = {.s = scenarios};                // the clock is read before the first run too
 
 // What one output sent.
 static struct seen {
@@ -187,11 +194,13 @@ static void fail(const char *what, unsigned output, long long value)
 	}
 }
 
+static int64_t event_ns(void) { return EVENT_NS + sim.s->held_ns; }
+
 static int64_t phc(void)
 {
 	int64_t t = PHC_BASE + sim.mono;
 	if (sim.happened) {
-		t += sim.s->step_ns + (int64_t)((double)(sim.mono - EVENT_NS) * sim.s->slew);
+		t += sim.s->step_ns + (int64_t)((double)(sim.mono - event_ns()) * sim.s->slew);
 	}
 	if (sim.again) {
 		t += sim.s->again_ns;
@@ -202,7 +211,7 @@ static int64_t phc(void)
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
-	if (sim.s->leaves && sim.mono >= EVENT_NS + 300 * MS) {
+	if (sim.s->leaves && sim.mono >= event_ns() + 300 * MS) {
 		atomic_store(&sim.tk->stop, true);      // no send is there to do it
 	}
 	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
@@ -215,9 +224,9 @@ static void tick(void)
 static int64_t next_event(void)
 {
 	if (!sim.happened) {
-		return EVENT_NS;
+		return event_ns();
 	}
-	return sim.s->again_ns != 0 && !sim.again ? EVENT_NS + sim.s->again_after : INT64_MAX;
+	return sim.s->again_ns != 0 && !sim.again ? event_ns() + sim.s->again_after : INT64_MAX;
 }
 
 static void event(void)
@@ -258,6 +267,11 @@ static void advance(int64_t to)
 			event();
 		}
 	}
+}
+
+static void hold(void)
+{
+	advance(sim.mono + sim.s->held_ns);
 }
 
 // Every clock is the simulated one. The time model never reads another than the monotonic ones here.
@@ -315,7 +329,7 @@ static void check_pdu(const uint8_t *frame)
 		o->gap_ns = sim.mono - o->last_ns;
 	}
 
-	int64_t since = sim.mono - EVENT_NS;
+	int64_t since = sim.mono - event_ns();
 	// the block is read within 10 ms of a change; a step is measured within a tick, and the hold starts over there
 	int64_t late = sim.s->handover ? 11 * MS : sim.s->uncounted ? 500 * MS : 0;
 	if (sim.s->tu_ns != 0) {
@@ -330,7 +344,8 @@ static void check_pdu(const uint8_t *frame)
 	// the presentation time: the fixed delay and the PTO after the PDU's send, on the PHC's 125 us grid, but for
 	// the PDUs between the step and its measurement, or in a slot that woke before it, which tu marks
 	bool woke_before = sim.mono - sim.measured < 40 * READ_NS;
-	if (sim.s->slew == 0 && sim.s->stall_ns == 0 && !gptp_time_step_due(&sim.clk) && !woke_before && (!sim.happened || since >= late)) {
+	bool on_time = sim.s->slew == 0 && sim.s->stall_ns == 0 && sim.s->held_ns == 0;
+	if (on_time && !gptp_time_step_due(&sim.clk) && !woke_before && (!sim.happened || since >= late)) {
 		int64_t due = phc() + 125000 + PTO_NS;
 		int64_t stamp = crf ? (int64_t)be(p + 20, 8) : due + (int32_t)((uint32_t)be(p + 12, 4) - (uint32_t)due);
 		if (stamp % 125000 != 0) {
@@ -410,7 +425,7 @@ static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 	if (sim.s->stall_ns != 0 && sim.sends == 5000u) {
 		advance(sim.mono + sim.s->stall_ns);
 	}
-	if (sim.mono >= EVENT_NS + 2500 * MS) {
+	if (sim.mono >= event_ns() + 2500 * MS) {
 		atomic_store(&sim.tk->stop, true);
 	}
 	return (int)n;
@@ -499,7 +514,7 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 	run(&tk, -1, NULL, &rep);
 #endif
 #if MEDIA_TM
-	check_records();
+	check_records(rep.t[0].skipped);
 #endif
 
 	for (unsigned i = 0; i < OUTPUTS; ++i) {

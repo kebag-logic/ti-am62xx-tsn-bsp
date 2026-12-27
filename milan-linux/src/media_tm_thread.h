@@ -74,12 +74,12 @@ struct mtm_slot {
 	int32_t woke;                   // the wake after the time this slot was due: slots skipped before it are not in it
 	int32_t work;                   // from the wake to the end of the send's accounting; 0 where the loop sleeps
 	uint16_t level;                 // frames in the FIFO, as the wake saw it
-	uint16_t skipped;               // slots skipped in this run, the low half: the one before tells how many came between
+	uint16_t pad;
 	uint8_t pdus, sent;             // made, and taken by the interface
 	uint8_t jumps;                  // gPTP time's steps so far, the low byte
 	uint8_t flags;                  // MTM_SLOT_*
 	uint32_t serial;                // the record's number, its low half
-	uint32_t pad;
+	uint32_t skipped;               // slots skipped just before this one; UINT32_MAX: so many, 6 days of them, or more
 };
 
 #define MTM_SLOT_LOOPS 0x01u            // the loop owns its core
@@ -130,6 +130,11 @@ extern struct mtm_slots *mtm_slots;
 static inline int32_t mtm_ns(int64_t ns)
 {
 	return ns > INT32_MAX ? INT32_MAX : ns < INT32_MIN ? INT32_MIN : (int32_t)ns;
+}
+
+static inline uint32_t mtm_count(uint64_t n)
+{
+	return n < UINT32_MAX ? (uint32_t)n : UINT32_MAX;
 }
 
 // A record's word. The head orders them; atomic only for a reader that comes a ring's length late, which may meet the

@@ -127,7 +127,7 @@ struct mtm_fault {
 	int64_t wake_late_ns;   // the talker's
 	int64_t delay_ns;       // the listener's, from its tick to the PDU's stamp
 	int64_t deficit_ns;     // how much sooner the PDU was needed, by the test that it missed by most
-	uint32_t missed;        // slots the talker skipped, or sequence numbers missing before the PDU
+	uint32_t missed;        // slots the talker skipped, UINT32_MAX: so many or more; or sequence numbers missing before the PDU
 	int32_t written;        // of the late PDU's frames, those the playout still took; -1: it was idle
 	uint16_t have;          // MTM_HAVE_*
 	uint8_t kinds;          // what happened to this slot, or with this PDU: bit k, enum mtm_fault_kind k
