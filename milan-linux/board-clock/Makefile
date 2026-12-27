@@ -18,7 +18,8 @@ PREFIX ?= /usr
 DESTDIR ?=
 
 OWN_CFLAGS = -std=gnu11 -Wall -Wextra -Werror -I. -I../telemetry
-TEST_CFLAGS = $(OWN_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+# -U_FORTIFY_SOURCE: some compilers set it by themselves, and call __syslog_chk past the tests' --wrap=syslog
+TEST_CFLAGS = $(OWN_CFLAGS) -U_FORTIFY_SOURCE -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
 RULES := clock_request.c clock_rule.c ../telemetry/tm_request.c
 SRCS := board_clockd.c $(RULES) ../telemetry/tm_listen.c
 HDRS := $(wildcard *.h) ../telemetry/tm_listen.h ../telemetry/tm_request.h ../telemetry/tm_time.h
