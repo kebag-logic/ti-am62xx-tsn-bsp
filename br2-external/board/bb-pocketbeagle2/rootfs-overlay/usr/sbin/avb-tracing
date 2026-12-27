@@ -30,6 +30,10 @@ proc=${AVB_PROC:-/proc}
 bootgood=${AVB_BOOTGOOD:-/run/bootgood}
 exporter_due=$run/exporter-due  # there until the exporter has taken the switch over
 
+# The button starts this from milan-ctrld, which the kernel never ends when
+# memory runs out: that is not for this script, nor for the exporter it starts
+{ echo 0 > /proc/self/oom_score_adj; } 2>/dev/null
+
 line_for() { # on|off
 	case "$1" in
 	on) echo AVB_MEDIA_TELEMETRY=1 ;;
