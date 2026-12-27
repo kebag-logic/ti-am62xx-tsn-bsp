@@ -46,6 +46,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The host does this when it leaves the network interface. The audio's refill waited for it. Not measured on a board yet.
 - When the host stops its playback or its recording, the driver now holds that lock until the controller has ended the transfer. How long that takes is not measured.
 - The wait can still last 1 ms. If the controller is not done by then, and its mode bit is set, the kernel log names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
+- The USB controller now fetches the data of isochronous and interrupt endpoints before that of bulk and control ones, as TI's manual demands ([#302](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/302)).
+- It is no cure for the lost packet of [#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301). Not run on a board yet.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
