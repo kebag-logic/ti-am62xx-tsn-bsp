@@ -1132,6 +1132,7 @@ for s in ip avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-phy.sh avb-g
 	printf '#!/bin/sh\necho "%s $*" >> "%s/s95.log"\n' "$s" "$T" > "$T/sbin/$s"
 done
 printf '#!/bin/sh\necho "avb-irq.sh $*" >> "%s/s95.log"\n[ "$1" != napi ] || exit "$(cat %s/napi-rc)"\n[ "$1" != pin ] || exit "$(cat %s/pin-rc)"\n' "$T" "$T" "$T" > "$T/sbin/avb-irq.sh"
+echo 'cat /proc/self/oom_score_adj > "$0.score"' >> "$T/sbin/avb-shaper.sh"
 echo 0 > "$T/pin-rc"
 chmod +x "$T/sbin"/*
 printf '%s\n' AVB_INTERFACE=eth0 AVB_STACK=none AVB_ALLMULTI=no AVB_PRIO=yes > "$T/s95.env"
@@ -1171,6 +1172,11 @@ if s95 loops-refused "$asked" && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^a
 else
 	bad "S95avb loops-refused: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
 fi
+# a copy that sets 1000 for 0: only root may lower a score
+sed 's/echo 0 > \/proc\/self\/oom_score_adj/echo 1000 > \/proc\/self\/oom_score_adj/' "$T/S95avb" > "$T/S95avb-score"
+env PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" AVB_ADMIT_LOCKED=1 sh "$T/S95avb-score" loops-refused "$asked" > "$T/out" 2>&1
+score=$(cat "$T/sbin/avb-shaper.sh.score")
+if [ "$score" = 1000 ]; then ok "S95avb loops-refused: sets its own out-of-memory score, not milan-mediad's"; else bad "S95avb loops-refused: runs at out-of-memory score '$score', output: $(out)"; fi
 kill "$asked"
 # a daemon the start leaves has no mark of the start's lock, so its request for loops-refused waits for it
 printf '#!/bin/sh\necho "bridge $* locked=${AVB_ADMIT_LOCKED:-}" >> "%s/s95.log"\n' "$T" > "$T/sbin/milan-bridge.sh"

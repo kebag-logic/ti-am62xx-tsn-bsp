@@ -102,9 +102,14 @@ start() {
 	CONF=$RUN/flexptpd.conf
 
 	# the shell execs flexptpd, so the pid file names the daemon; -P puts
-	# every thread of it on SCHED_FIFO
-	start-stop-daemon -S -b -m -p "$PIDF" -x /bin/sh -- -c \
-		"exec /usr/sbin/flexptpd -i $IF -c $CONF -P $PRIO -q >> $LOG 2>&1"
+	# every thread of it on SCHED_FIFO. The kernel's out-of-memory kill never
+	# takes it: it inherits the subshell's score
+	(
+		{ echo -1000 > /proc/self/oom_score_adj; } 2>/dev/null ||
+			echo "avb-gptp: flexptpd starts without protection from an out-of-memory kill" >&2
+		start-stop-daemon -S -b -m -p "$PIDF" -x /bin/sh -- -c \
+			"exec /usr/sbin/flexptpd -i $IF -c $CONF -P $PRIO -q >> $LOG 2>&1"
+	)
 
 	# a second to fail in, or, with a fresh block, until flexptpd has made
 	# it: past its start-up, it only stops for a signal

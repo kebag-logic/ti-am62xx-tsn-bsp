@@ -78,6 +78,22 @@ The kernel command line isolates CPUs 1 to 3. They poll while they are idle; CPU
 
 See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
 
+## Out of memory
+
+When the whole board runs out of memory, the kernel ends one process, by its `oom_score_adj`.
+
+| Order | Process | Score | Set by |
+|---|---|---|---|
+| first | the telemetry exporter, while telemetry is on | 1000 | [`telemetry-supervise`](../../milan-linux/telemetry/init/telemetry-supervise) |
+| then | the one that holds the most memory: a login's, bulk work, another service | 0 | nobody |
+| never | `milan-mediad`, `milan-ctrld` | -1000 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh) |
+| never | `flexptpd` | -1000 | [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
+| never | `udevd`, and `sshd` that waits for logins | -1000 | themselves |
+
+A daemon gets its score at every start. A script it runs sets its own score back to 0.
+
+If a protected daemon itself takes all the memory, the kernel ends everything else first.
+
 ## Impact of a change
 
 **What can break.** A rule broken in a script or patch: a port that is refused at every open, or one admitted without its checks.

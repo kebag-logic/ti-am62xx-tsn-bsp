@@ -11,6 +11,8 @@
 #   - with a block left by an earlier flexptpd (a restart), it waits the
 #     second, as before;
 #   - a flexptpd that exits at once fails the start, with or without a block;
+#   - flexptpd inherits the out-of-memory score (the copy sets 1000 for -1000:
+#     only root may lower a score);
 #   - the commands in the file flexptpd is given: for the DP83867 those of
 #     releases 4.0.x, for the RTL8211F its own latency and a warning, for an
 #     owner's file its own commands and a warning, the file unchanged;
@@ -33,7 +35,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 mkdir -p "$T/bin" "$T/run"
 sed -e "s|/usr/sbin/avb-cgroup.sh|$T/bin/avb-cgroup.sh|" -e "s|/usr/sbin/flexptpd|$T/bin/flexptpd|" \
-	-e "s|/usr/sbin/avb-phy.sh|$T/bin/avb-phy.sh|" "$GPTP" > "$T/avb-gptp.sh"
+	-e "s|/usr/sbin/avb-phy.sh|$T/bin/avb-phy.sh|" -e 's/echo -1000 >/echo 1000 >/' "$GPTP" > "$T/avb-gptp.sh"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/avb-cgroup.sh"
 : > "$T/flexptpd.conf"
 # the optional logs on (FAKE_DIAG=on) or silenced
@@ -70,6 +72,7 @@ cat > "$T/bin/flexptpd" << 'FAKE'
 [ "$FAKE_PTP" = die ] && exit 1
 while [ "$1" != -c ]; do shift; done
 cat "$2" > "$FAKE_GIVEN"
+cat /proc/self/oom_score_adj > "$FAKE_GIVEN.score"
 sleep 0.2
 : > "$FAKE_SHM"
 exec sleep 30
@@ -92,6 +95,8 @@ t0=$(ms); gptp start ok; r=$?; t=$(($(ms) - t0))
 if [ "$r" -eq 0 ] && [ -e "$T/shm" ] && [ "$t" -lt 700 ] && grep -q 'flexptpd pid' "$T/out"; then
 	ok "start at boot: back $t ms after, once flexptpd made its status block"
 else bad "start at boot: exit $r after $t ms"; fi
+score=$(cat "$T/given.score")
+if [ "$score" = 1000 ]; then ok "out-of-memory score: flexptpd inherits it"; else bad "out-of-memory score: flexptpd has '$score'"; fi
 gptp stop ok
 
 t0=$(ms); gptp start ok; r=$?; t=$(($(ms) - t0))
