@@ -8,8 +8,10 @@
 //     exit status 1;
 //   - the same writer, going on 30 ms later: the whole page;
 //   - a media block of another version, or cut short: no page, its name, exit status 1. In the first microseconds of
-//     a first start the block has no version yet: the same.
+//     a first start the block has no version yet: the same;
+//   - the datapath block alone named: its page alone, whatever is under the media block's default name.
 //
+// The last one puts a block of its own under that name, so run this in a /dev/shm of its own (make check-milan-dp).
 // usage: test_milan_dp <milan-dp>
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -26,6 +28,7 @@
 #include "../src/media.h"
 
 static int fails;
+static bool alone;            // milan-dp is given the datapath block's name only
 static const char *program;
 static char dp_name[64], media_name[64];
 
@@ -48,7 +51,7 @@ static int run(char *page, size_t page_room, char *message, size_t message_room)
 	if (pid == 0) {
 		dup2(out, STDOUT_FILENO);
 		dup2(err, STDERR_FILENO);
-		execl(program, program, dp_name, media_name, (char *)NULL);
+		execl(program, program, dp_name, alone ? NULL : media_name, (char *)NULL);
 		_exit(127);
 	}
 	int status = 0;
@@ -141,6 +144,16 @@ int main(int argc, char **argv)
 	}
 	close(fd);
 	expect("a media block cut short: no page", false, media_name);
+
+	fd = shm_open(MILAN_MEDIA_NAME, O_RDWR | O_CREAT | O_EXCL, 0600);
+	if (fd < 0 || ftruncate(fd, 64) != 0) {
+		perror(MILAN_MEDIA_NAME);
+		return 1;
+	}
+	close(fd);
+	alone = true;
+	expect("the datapath block alone named, another block under the default name: its page alone", false, NULL);
+	shm_unlink(MILAN_MEDIA_NAME);
 
 	printf("test_milan_dp: %s\n", fails == 0 ? "PASS" : "FAIL");
 	return fails != 0;

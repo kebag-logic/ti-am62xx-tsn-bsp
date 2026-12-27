@@ -69,7 +69,7 @@ Sources: [kernel patch 0037](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-ho
 
 A page is whole or not printed. If a block is there but cannot be read whole within 100 ms, `milan-dp` names it on stderr and exits with status 1.
 
-Without a media block, before the first start of `milan-mediad`, the page holds the control plane's lines only. A counter that is not there is not a zero.
+Before the first start of `milan-mediad` the page holds the control plane's lines only, as it does for `milan-dp BLOCK`. A counter that is not there is not a zero.
 
 | Field | Meaning | Source |
 |---|---|---|

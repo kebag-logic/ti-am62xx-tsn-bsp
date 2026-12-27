@@ -326,7 +326,7 @@ $(O)/test_milan_dp: tests/test_milan_dp.c src/datapath.c src/datapath.h src/medi
 check: check-milan-dp
 .PHONY: check-milan-dp
 check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
-	$(O)/test_milan_dp $(O)/milan-dp
+	unshare -rm sh -c 'mount -t tmpfs none /dev/shm && exec "$$@"' _ $(O)/test_milan_dp $(O)/milan-dp
 
 # how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
 $(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h

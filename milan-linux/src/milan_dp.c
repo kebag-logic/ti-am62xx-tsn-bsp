@@ -5,10 +5,10 @@
 // a shell, a test or a person can see what the control plane told the media
 // plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h).
 // A page is whole or not printed: a block that is there and cannot be read
-// is named on stderr, exit status 1. Without a media block, before
-// milan-mediad's first start, the page is the datapath block's alone.
+// is named on stderr, exit status 1. Before milan-mediad's first start, or
+// with the datapath block alone named, the page is the datapath block's alone.
 //
-// usage: milan-dp [datapath block] [media block]
+// usage: milan-dp [datapath block [media block]]
 //        milan-dp -g [gPTP status block, flexptpd.eth0]
 
 #define _GNU_SOURCE
@@ -118,11 +118,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	// milan-mediad's block, when there is one
-	const char *media_name = argc > 2 ? argv[2] : MILAN_MEDIA_NAME;
+	const char *media_name = argc > 2 ? argv[2] : argc > 1 ? NULL : MILAN_MEDIA_NAME;
 	errno = 0;
-	const struct milan_media *mb = milan_media_open(media_name);
+	const struct milan_media *mb = media_name != NULL ? milan_media_open(media_name) : NULL;
 	struct milan_media m;
-	if (mb == NULL && errno != ENOENT) {
+	if (mb == NULL && media_name != NULL && errno != ENOENT) {
 		fprintf(stderr, "milan-dp: %s is not a media block of version %u\n", media_name, MILAN_MEDIA_VERSION);
 		return 1;
 	}
