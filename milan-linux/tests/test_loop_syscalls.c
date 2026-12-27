@@ -975,7 +975,10 @@ static void tm_check(const struct listener *ls)
 		uint64_t by_test = n[MTM_N_TEST] + n[MTM_N_TEST + 1u] + n[MTM_N_TEST + 2u];
 		slack = slack && s->samples > 0u && s->samples <= heard.n[i] && heard.n[i] - l[i].frames_rx <= ahead;
 		late = late && by_delay - l[i].late_timestamp <= ahead;
-		tests = tests && by_test >= by_delay && (packet ? n[MTM_N_LATE_UNKNOWN] == by_delay : true);
+		// a pass may find more late PDUs than it notes: those are in no test, their delay is unknown, and each is
+		// among the records not delivered
+		tests = tests && by_test >= by_delay - n[MTM_N_LATE_UNKNOWN] &&
+			by_test + b.listener.not_delivered >= by_delay && (packet ? n[MTM_N_LATE_UNKNOWN] == by_delay : true);
 		steps = steps && n[MTM_N_MISSING] + n[MTM_N_BACK] >= l[i].seq_mismatch;
 		whole = whole && s->lost == 0u;
 		n_late += by_delay;
@@ -986,8 +989,8 @@ static void tm_check(const struct listener *ls)
 	CHECK(slack && whole, "%s, the telemetry: a slack for each PDU, %llu, no report lost", name,
 	      (unsigned long long)n_slack);
 	CHECK(late && tests && (late_every == 0u || n_late > 0u) &&
-	      b.listener.by_kind[MTM_LATE] == n_late, "each late PDU counted once by the delay, and by a test at least: %llu",
-	      (unsigned long long)n_late);
+	      b.listener.by_kind[MTM_LATE] == n_late,
+	      "each late PDU counted once by the delay, and each one noted by a test at least: %llu", (unsigned long long)n_late);
 	CHECK(steps, "its steps of the sequence");
 	if (stall_every != 0u) {
 		// a preemption of 10 ms may cover one of those that nothing should, and its record says so

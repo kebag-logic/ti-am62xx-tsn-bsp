@@ -148,7 +148,7 @@ struct mtm_fault {
 // thread are kept.
 struct mtm_side {
 	uint64_t by_kind[MTM_FAULT_KINDS];
-	uint64_t not_delivered; // faults with no record: over the thread's quota, or a full ring
+	uint64_t not_delivered; // faults with no record: over a pass's notes or the thread's quota, or a full ring
 	uint64_t delivered;     // of these, those past the first and last four are not in this block
 	struct mtm_fault first[MTM_KEPT];
 	struct mtm_fault last[MTM_KEPT];        // oldest first, without those in first[]
