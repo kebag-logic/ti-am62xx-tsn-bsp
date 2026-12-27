@@ -131,10 +131,15 @@
 	 * Never drive this boot strap. Boot ROM still owns its power-up role.
 	 * https://github.com/beagleboard/pocketbeagle-2/blob/main/pocketbeagle2_sch.pdf
 	 */
-	/* Schematic LED3: GPIO0_4. LED class names otherwise depend on probe order. */
+	/* Schematic LED3, GPIO0_4, and LED4, GPIO0_3: Identify, and the audio
+	 * tracing's switch. LED class names otherwise depend on probe order.
+	 */
 	leds {
 		led-3 {
 			label = "kl:identify";
+		};
+		led-4 {
+			label = "kl:tracing";
 		};
 	};
 

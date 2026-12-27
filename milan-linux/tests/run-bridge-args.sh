@@ -12,7 +12,8 @@
 # AF_XDP, and is told why when they were refused; what one killed with its
 # loops on left is put back at undo and stop. One that outlives SIGTERM by 3 s is
 # killed, logged as an error, and gone before its record is put back. status says
-# the mode it runs in.
+# the mode it runs in. restart-media starts milan-mediad alone again, with the
+# profile as it is then, and starts none that was stopped.
 # start-stop-daemon and chrt are stubs that record each daemon's command line;
 # private user and mount namespaces give the script a /run of its own.
 #
@@ -78,7 +79,7 @@ check() { # <what> <expected> <milan-ctrld's command line>
 	esac
 }
 
-bridge() { # <start|stop>
+bridge() { # <start|stop|restart-media>
 	PATH=$TMP/bin:$PATH AVB_ENV=$TMP/avb.env STUB_LOG=$TMP/log "$RUNSH" "$HERE/../scripts/milan-bridge.sh" "$1" > /dev/null
 }
 
@@ -191,6 +192,32 @@ told "AVB_LOOPS=1 after loops-refused" earlier
 loops "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" no AVB_LOOPS=1 AVB_RTC_POLL_CPU=1
 told "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" earlier
 rm /run/avb/loops-refused
+
+# restart-media: milan-mediad again with the changed profile, milan-ctrld the same one
+pid_of() { cat "/run/avb/$1.pid" 2>/dev/null; }
+says() { # <what> <expected> <got>
+	if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: '$3', not '$2'"; fail=1; fi
+}
+: > "$TMP/log"
+bridge start
+ctrld=$(pid_of milan-ctrld) mediad=$(pid_of milan-mediad)
+cp "$TMP/avb.env" "$TMP/avb.env.was"
+echo AVB_TALKER_LEVEL=77 >> "$TMP/avb.env"
+bridge restart-media
+says "restart-media: milan-ctrld goes on" "$ctrld" "$(pid_of milan-ctrld)"
+says "restart-media: started once each, milan-mediad twice" "milan-ctrld milan-mediad milan-mediad " \
+	"$(sed 's/ .*//' "$TMP/log" | tr '\n' ' ')"
+if [ "$(pid_of milan-mediad)" != "$mediad" ] && ! kill -0 "$mediad" 2>/dev/null; then
+	echo "PASS restart-media: the old milan-mediad is gone"
+else
+	echo "FAIL restart-media: milan-mediad $mediad is still there"; fail=1
+fi
+check "restart-media: with the profile as it is now" " [-L] [77] " "$(tail -n 1 "$TMP/log")"
+bridge stop
+: > "$TMP/log"
+bridge restart-media
+says "restart-media with the bridge stopped: nothing starts" "" "$(cat "$TMP/log")"
+mv "$TMP/avb.env.was" "$TMP/avb.env"
 
 # status: the mode line, from milan-dp's keys, only for the milan-mediad that runs and wrote them. The stand-in
 # ignores status's SIGUSR1.

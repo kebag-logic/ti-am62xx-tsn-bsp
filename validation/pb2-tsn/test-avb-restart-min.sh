@@ -3,6 +3,7 @@
 # S95avb restart: the RX steering is installed after the PHY attach (the boot
 # order), so the PHY trains during it; admission comes after the PHY readback
 # and the policy verify; every failure ends with the port closed and no stack.
+# S95avb restart-media: the media service alone, the port and gPTP untouched.
 set -eu
 . "$(dirname "$0")/avb-early-fixture.sh"
 restart() { "$t/etc/init.d/S95avb" restart; }
@@ -52,3 +53,23 @@ for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-phy.sh check' 
 	[ "$(cat "$TRACE.gate")" = held ]
 done
 echo "PASS every start failure closes the port, no stack"
+
+restart_media() { "$t/etc/init.d/S95avb" restart-media; }
+trace_is() { sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -; }
+reset_boot; echo armed > "$TRACE.gate"
+printf '%s\n' 'avb-cgroup.sh daemons' 'milan-bridge.sh restart-media' > "$t/expected"
+restart_media
+trace_is
+# it waits for a start or an ifup under way, which holds the admission lock
+: > "$TRACE"
+flock "$t/run/avb.admit" sleep 1 &
+sleep 0.3
+restart_media &
+sleep 0.3
+[ ! -s "$TRACE" ] || { echo "FAIL: restart-media did not wait for the admission lock" >&2; exit 1; }
+wait
+trace_is
+export FAIL_CALL='milan-bridge.sh restart-media'
+reject restart_media
+unset FAIL_CALL
+echo "PASS restart-media: the media service alone, after a start under way; its failure is told"
