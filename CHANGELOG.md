@@ -48,6 +48,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The wait can still last 1 ms. If the controller is not done by then, and its mode bit is set, the kernel log names the endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
 - The USB controller now fetches the data of isochronous and interrupt endpoints before that of bulk and control ones, as TI's manual demands ([#302](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/302)).
 - It is no cure for the lost packet of [#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301). Not run on a board yet.
+- The USB controller is now ready for the host's next control request much sooner: as a rule as soon as the last one ends, if that is within 50 µs.
+- Requests in quick succession found it unprepared, and that could cost the USB audio a packet in either direction ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)).
+- For this the driver waits up to 50 µs at the end of each control request, with its lock held. Tried with one computer only.
+- With a slower computer the wait can cost an audio packet, if the playout is late too: 386 µs at worst by calculation, where 375 µs are allowed.
+- That is 276 µs without the wait, and 308 µs with the computer tried.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
