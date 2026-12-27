@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +42,8 @@ static const char *shows(const struct tracing_switch *t, enum identify_hold hold
 {
 	const struct led_look *look = tracing_switch_look(t, hold);
 	return look == NULL ? "nothing" : look->delay_on == NULL ? "lit" :
-		strcmp(look->delay_on, "100") == 0 ? "quick" : strcmp(look->delay_on, "500") == 0 ? "slow" : "flash";
+		strcmp(look->delay_on, "100") == 0 ? "quick" : strcmp(look->delay_on, "500") == 0 ? "slow" :
+		strcmp(look->delay_on, "1500") == 0 ? "down" : "flash";
 }
 
 static void expect(const struct tracing_switch *t, enum identify_hold hold, const char *want, const char *when)
@@ -55,7 +57,7 @@ static void expect(const struct tracing_switch *t, enum identify_hold hold, cons
 
 static void wait_done(struct tracing_switch *t)
 {
-	for (int k = 0; k < 500 && t->child > 0; ++k) {
+	for (int k = 0; k < 3000 && t->child > 0; ++k) {        // 30 s: a busy host is no fault
 		usleep(10000);
 		tracing_switch_poll(t, 0);
 	}
@@ -77,6 +79,7 @@ int main(int argc, char **argv)
 	snprintf(command, sizeof command, "%s/avb-tracing", argv[1]);
 	setenv("AVB_TRACING_FILE", file, 1);
 	setenv("AVB_TRACING_BIN", command, 1);
+	setenv("AVB_RUN_DIR", argv[1], 1);
 	setenv("AVB_DIAGNOSTICS", "0", 1);
 	struct tracing_switch t;
 	tracing_switch_open(&t);
@@ -84,8 +87,17 @@ int main(int argc, char **argv)
 	expect(&t, IDENTIFY_UP, "nothing", "no file");
 
 	// on, then off, each by the command alone. It runs in a session of its
-	// own, with nothing of this process's environment.
-	stand_in("[ -z \"${AVB_TRACING_FILE:-}\" ] && [ \"$(ps -o sid= -p $$ | tr -d ' ')\" = $$ ] || exit 9\n"
+	// own, with nothing of this process's environment, and no signal
+	// blocked or ignored, as this process has SIGHUP and SIGINT (the last
+	// digits), and none of its output.
+	sigset_t blocked;
+	sigemptyset(&blocked);
+	sigaddset(&blocked, SIGHUP);
+	assert(sigprocmask(SIG_BLOCK, &blocked, NULL) == 0);
+	assert(signal(SIGINT, SIG_IGN) != SIG_ERR);
+	stand_in("grep -q '^SigBlk:.*0$' /proc/$$/status && grep -q '^SigIgn:.*[014589cd]$' /proc/$$/status || exit 9\n"
+		 "[ \"$(readlink /proc/$$/fd/1 /proc/$$/fd/2 | sort -u)\" = /dev/null ] || exit 9\n"
+		 "[ -z \"${AVB_TRACING_FILE:-}\" ] && [ \"$(ps -o sid= -p $$ | tr -d ' ')\" = $$ ] || exit 9\n"
 		 "sleep 0.2; echo AVB_MEDIA_TELEMETRY=$([ \"$1\" = on ] && echo 1 || echo 0) > \"$f\"");
 	long_press(&t, "quick");
 	expect(&t, IDENTIFY_UP, "quick", "the command at work");
@@ -100,6 +112,65 @@ int main(int argc, char **argv)
 	wait_done(&t);
 	expect(&t, IDENTIFY_UP, "nothing", "tracing off");
 	puts("PASS: a long press switches on, the next one off, by the command alone; the LED follows the file");
+
+	// a second long press while the command is at work: once it has ended, the
+	// LED shows what letting go will do from there
+	long_press(&t, "quick");
+	tracing_switch_offer(&t);
+	wait_done(&t);
+	expect(&t, IDENTIFY_LONG, "slow", "held on when the command ended");
+	tracing_switch_run(&t);
+	wait_done(&t);
+	expect(&t, IDENTIFY_UP, "nothing", "off by the second press");
+	puts("PASS: a press held while the last change ends switches from what that change made");
+
+	// a press that becomes long after the command has written the file, but is
+	// still at work: the LED goes on saying what the command does
+	stand_in("echo AVB_MEDIA_TELEMETRY=1 > \"$f\"; sleep 1");
+	long_press(&t, "quick");
+	for (int k = 0; k < 3000 && !t.on; ++k) {
+		usleep(1000);
+		t.read_at = 0;
+		tracing_switch_poll(&t, 0);
+	}
+	assert(t.on && t.child > 0);
+	tracing_switch_offer(&t);
+	expect(&t, IDENTIFY_LONG, "quick", "held while the command for on is at work");
+	wait_done(&t);
+
+	// a command that hangs is given up after 60 s, and the next press counts
+	stand_in("sleep 3");
+	long_press(&t, "slow");
+	pid_t hung = t.child;
+	tracing_switch_poll(&t, 1000);
+	tracing_switch_poll(&t, 60999);
+	assert(t.child == hung);
+	tracing_switch_poll(&t, 61000);
+	assert(t.child == 0 && t.late == hung);
+	expect(&t, IDENTIFY_UP, "flash", "the hung command given up: as the file says");
+	stand_in("echo AVB_MEDIA_TELEMETRY=0 > \"$f\"");
+	long_press(&t, "slow");
+	wait_done(&t);
+	expect(&t, IDENTIFY_UP, "nothing", "off by the press after a hung command");
+	for (int k = 0; k < 3000 && t.late > 0; ++k) {
+		usleep(10000);
+		tracing_switch_poll(&t, 0);
+	}
+	assert(t.late == 0 && kill(hung, 0) != 0 && "the hung command is not left a zombie");
+	puts("PASS: a command that hangs is given up after 60 s and blocks nothing");
+
+	// the media service did not come back: shown until it does
+	write_text(t.down_mark, "");
+	tracing_switch_poll(&t, 0);
+	t.read_at = 0;
+	tracing_switch_poll(&t, 0);
+	expect(&t, IDENTIFY_UP, "down", "the media service is down");
+	expect(&t, IDENTIFY_DOWN, "lit", "the media service is down, the button too");
+	assert(unlink(t.down_mark) == 0);
+	t.read_at = 0;
+	tracing_switch_poll(&t, 0);
+	expect(&t, IDENTIFY_UP, "nothing", "the media service is back");
+	puts("PASS: LED4 shows that the media service did not come back");
 
 	// a user's command line changes the file: seen within a second
 	write_text(file, "AVB_MEDIA_TELEMETRY=1\n");

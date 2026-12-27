@@ -10,8 +10,9 @@ usage: identify_long_press.py <milan-ctrld> <identify_evdev.so> <entity.conf> <d
 
 The key events and the LEDs are identify_integration.py's: a FIFO and directories of regular files. The command that
 the button runs is the board's avb-tracing itself, with its file and the services it restarts replaced. Checked:
-LED4 through a long press, the file, one restart of each service, nothing from a press let go early, Identify
-untouched by a long press, a failed restart, and LED4's own settings back at the end."""
+LED4 through a long press, the file, one restart of each service and none before the button is let go, nothing from a
+press let go early, Identify alone from a tap and untouched by a long press, a failed restart, and LED4's own settings
+back at the end and after a kill."""
 import os
 from pathlib import Path
 import runpy
@@ -31,7 +32,7 @@ os.mkfifo(fifo)
 fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
 
 LED_FILES = {"trigger": "[none] timer heartbeat", "brightness": "0", "delay_on": "0", "delay_off": "0"}
-HELD, TO_ON, TO_OFF, ON, OWN = "lit", "100/100", "500/500", "50/2950", "own settings"
+HELD, TO_ON, TO_OFF, ON, DOWN, OWN = "lit", "100/100", "500/500", "50/2950", "1500/1500", "own settings"
 
 
 def make_led(name):
@@ -68,6 +69,22 @@ def daemon_log():
     return (out / "daemon.log").read_text()
 
 
+def as_sysfs(led):
+    """The trigger with the one in use in brackets, as sysfs shows it: these files keep only what was written."""
+    (led / "trigger").write_text(LED_FILES["trigger"])
+
+
+def tap():
+    # LED4 is lit meanwhile, and put back
+    as_sysfs(led)
+    key(1)
+    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held", 1)
+    time.sleep(.2)
+    key(0)
+    wait(lambda: shown(led) == OWN, "LED4 is still lit after a tap", 1)
+    as_sysfs(led)
+
+
 def key(value):
     stamp = time.monotonic_ns()
     os.write(fd, struct.pack("@llHHi", stamp // 1_000_000_000, (stamp // 1000) % 1_000_000, 1, 148, value))
@@ -77,11 +94,16 @@ identify_led, led = make_led("led3"), make_led("led4")
 state, calls = out / "tracing.env", out / "calls"
 calls.write_text("")
 fail = out / "fail"
-service = executable(out / "S95avb", f'echo "media $1" >> "{calls}"\nsleep 0.5\n[ ! -e "{fail}" ]\n')
+run = out / "run"
+run.mkdir()
+# with milan-bridge.sh's mark while it has not come back
+service = executable(out / "S95avb", f'echo "media $1" >> "{calls}"\ntouch "{run}/media-down"\nsleep 0.5\n'
+                     f'[ ! -e "{fail}" ] && rm "{run}/media-down"\n')
 exporter = executable(out / "S98telemetry", f'echo "exporter $1" >> "{calls}"\n')
 diag = executable(out / "avb-diag", "exit 1\n")
 # the board runs avb-tracing with a clean environment; the wrapper gives it the replacements
 command = executable(out / "command", f'''AVB_TRACING_FILE="{state}" AVB_DIAG_BIN="{diag}" AVB_SERVICE="{service}" \\
+AVB_RUN_DIR="{run}" \\
 AVB_TELEMETRY_SERVICE="{exporter}" exec sh "{switch}" "$@"
 ''')
 RESTARTED = "media restart-media\nexporter restart\n"
@@ -91,9 +113,22 @@ shm = "/identify-long-" + str(os.getpid())
 log = (out / "daemon.log").open("w")
 # without diagnostics: with them the tracing cannot be switched
 env = dict(os.environ, LD_PRELOAD=str(shim), IDENTIFY_TEST_FIFO=str(fifo), AVB_DIAGNOSTICS="0",
-           AVB_TRACING_FILE=str(state), AVB_TRACING_BIN=str(command), AVB_TRACING_LED=str(led))
-proc = subprocess.Popen([str(ctrld), "-i", "veth0", "-e", str(entity), "-g", "none", "-N", "none", "-d", shm, "-n",
-                         "-B", str(fifo), "-I", str(identify_led)], env=env, stdout=log, stderr=log)
+           AVB_RUN_DIR=str(run), AVB_TRACING_FILE=str(state), AVB_TRACING_BIN=str(command), AVB_TRACING_LED=str(led))
+
+
+def start():
+    p = subprocess.Popen([str(ctrld), "-i", "veth0", "-e", str(entity), "-g", "none", "-N", "none", "-d", shm, "-n",
+                          "-B", str(fifo), "-I", str(identify_led)], env=env, stdout=log, stderr=log)
+    wait(lambda: any(t.read_text().strip() == "milan-identify" for t in Path(f"/proc/{p.pid}/task").glob("*/comm")),
+         "no worker")
+    # LED4 is put off at the start
+    wait(lambda: (led / "trigger").read_text() == "none", "LED4 is not put off at the start")
+    as_sysfs(led)
+    time.sleep(.3)
+    return p
+
+
+proc = start()
 
 
 def long_press(pattern, after):
@@ -102,7 +137,10 @@ def long_press(pattern, after):
     time.sleep(4.6)
     assert shown(led) == HELD, "FAIL: LED4 changes before 5 s"
     wait(lambda: shown(led) == pattern, f"LED4 does not show {pattern} at 5 s", 1)
-    assert calls.read_text() == "", "FAIL: something was switched before the button was let go"
+    before = state.read_text() if state.exists() else None
+    time.sleep(1)
+    assert calls.read_text() == "" and (state.read_text() if state.exists() else None) == before, \
+        "FAIL: something was switched before the button was let go"
     key(0)
     wait(lambda: calls.read_text() == RESTARTED, "the services were not each restarted once", 5)
     wait(lambda: shown(led) == after, f"LED4 does not show {after} afterwards")
@@ -110,10 +148,15 @@ def long_press(pattern, after):
 
 
 try:
-    wait(lambda: any(p.read_text().strip() == "milan-identify"
-                     for p in Path(f"/proc/{proc.pid}/task").glob("*/comm")), "no worker")
-    time.sleep(.3)
     assert shown(led) == OWN
+    tap()
+    wait(lambda: shown(identify_led) == "126/126", "a tap does not start Identify")
+    time.sleep(1)
+    assert calls.read_text() == "" and not state.exists() and shown(led) == OWN, "FAIL: a tap switched the tracing"
+    tap()
+    wait(lambda: shown(identify_led) == OWN, "the next tap does not end Identify")
+    as_sysfs(identify_led)
+    print("PASS: a tap is Identify alone", flush=True)
     long_press(TO_ON, ON)
     assert state.read_text() == "AVB_MEDIA_TELEMETRY=1\n"
     wait(lambda: "button: audio tracing on\n" in daemon_log(), "the switch to on is not logged")
@@ -131,20 +174,35 @@ try:
     assert shown(identify_led) == OWN and (identify_led / "trigger").read_text() == LED_FILES["trigger"], \
         "FAIL: a long press started Identify"
     print("PASS: the next long press switches it off; none of them started Identify", flush=True)
-    # as sysfs shows it, with the trigger in use in brackets: these files keep only what was written
-    (led / "trigger").write_text(LED_FILES["trigger"])
-    # the restart fails: the switch stays set, for the next start, and LED4 shows what the file says
+    as_sysfs(led)
+    # the restart fails: the switch stays set, for the next start, and LED4 says that something is wrong
     fail.write_text("")
     key(1)
     wait(lambda: shown(led) == TO_ON, "LED4 does not show the pattern for on", 6)
     key(0)
-    wait(lambda: shown(led) == ON, "LED4 does not follow the file after a failed restart", 5)
+    wait(lambda: shown(led) == DOWN, "LED4 does not show that the media service did not come back", 5)
     wait(lambda: f"button: {command} on failed;" in daemon_log(), "a failed restart is not logged")
-    print("PASS: a failed restart is logged, and LED4 shows the file's state", flush=True)
+    print("PASS: a failed restart is logged, and LED4 shows it", flush=True)
+    fail.unlink()
+    calls.write_text("")
+    long_press(TO_OFF, OWN)
+    print("PASS: the next long press brings the service back", flush=True)
+    as_sysfs(led)
+    long_press(TO_ON, ON)
     proc.terminate()
     assert wait_exit(proc, 5) == 0
     assert (led / "trigger").read_text() == "none" and shown(led) == OWN
     print("PASS: LED4 has its own settings back after SIGTERM", flush=True)
+    # killed while tracing is on, and switched off before the next start: nothing blinks on
+    proc = start()
+    wait(lambda: shown(led) == ON, "LED4 does not show at the start that tracing is on")
+    proc.kill()
+    proc.wait()
+    assert shown(led) == ON
+    state.write_text("AVB_MEDIA_TELEMETRY=0\n")
+    proc = start()
+    assert shown(led) == OWN, "FAIL: LED4 blinks on after a kill"
+    print("PASS: LED4 left blinking by a killed milan-ctrld is off after the next start", flush=True)
 finally:
     if proc.poll() is None:
         proc.terminate()

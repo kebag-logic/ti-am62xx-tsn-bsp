@@ -15,8 +15,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 OVERLAY=$HERE/../../br2-external/board/bb-pocketbeagle2/rootfs-overlay
 SHELL_UNDER_TEST=${1:-sh}
 T=$(mktemp -d) || exit 1
-trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/proc/41" "$T/proc/42"
+sleep 1000 &
+MEDIA=$!        # stands in for the media service that runs
+trap 'kill $MEDIA 2>/dev/null; rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/run" "$T/proc/41" "$T/proc/42" "$T/proc/43"
 FILE=$T/data/etc/avb/tracing.env
 
 stand_in() { # <path> <body>
@@ -24,11 +26,18 @@ stand_in() { # <path> <body>
 	chmod 0755 "$1"
 }
 # each service notes the switch it would read at its start
-stand_in "$T/service" "echo \"media \$1 \$(cat '$FILE')\" >> '$T/calls'; [ ! -e '$T/service-fails' ]"
+stand_in "$T/service" "echo \"media \$1 \$(cat '$FILE')\" >> '$T/calls'; [ ! -e '$T/service-fails' ] || exit \$(cat '$T/service-fails')"
 stand_in "$T/exporter" "echo \"exporter \$1 \$(cat '$FILE')\" >> '$T/calls'; [ ! -e '$T/exporter-fails' ]"
 stand_in "$T/diag" "[ -e '$T/diag-on' ]"
 stand_in "$T/bin/pidof" "[ -e '$T/rauc' ] && cat '$T/rauc'"
 stand_in "$T/bin/logger" "echo \"\$*\" >> '$T/syslog'"
+# what goes to the card, and with which switch in place
+stand_in "$T/bin/sync" "echo \"sync \$(cat '$FILE') before \$(wc -l < '$T/calls') calls\" >> '$T/card'"
+stand_in "$T/bin/dd" "echo \"dd \${2:-}\" >> '$T/card'; exec $(command -v dd) \"\$@\""
+echo $MEDIA > "$T/run/milan-mediad.pid"
+echo 43 > "$T/run/milan-ctrld.pid"
+printf 'AVB_DIAGNOSTICS=0\0PATH=/bin\0' > "$T/proc/43/environ"
+echo 'root=/dev/mmcblk1p2 rw' > "$T/proc/cmdline"
 printf 'rauc\0status\0' > "$T/proc/41/cmdline"
 printf 'rauc\0install\0/data/x.raucb\0' > "$T/proc/42/cmdline"
 
@@ -39,8 +48,9 @@ check() {
 	shift 4
 	: > "$T/calls"
 	: > "$T/syslog"
+	: > "$T/card"
 	PATH="$T/bin:$PATH" AVB_TRACING_FILE=$FILE AVB_DIAG_BIN="$T/diag" AVB_SERVICE="$T/service" \
-		AVB_TELEMETRY_SERVICE=${EXPORTER:-$T/exporter} AVB_PROC="$T/proc" \
+		AVB_TELEMETRY_SERVICE=${EXPORTER:-$T/exporter} AVB_PROC="$T/proc" AVB_RUN_DIR="$T/run" AVB_BOOTGOOD="$T/bootgood" \
 		"$SHELL_UNDER_TEST" "$OVERLAY/usr/sbin/avb-tracing" "$@" > "$T/out" 2>&1
 	got_rc=$?
 	got_file=$(cat "$FILE" 2>/dev/null || echo -)
@@ -65,7 +75,15 @@ OFF=AVB_MEDIA_TELEMETRY=0
 both() { printf 'media restart-media %s\nexporter restart %s' "$1" "$1"; }
 
 check "no file: off" 1 - "" enabled
+check "off without a file: nothing restarts" 0 - "" off
 check "on: written first, then the media service and the exporter restart" 0 $ON "$(both $ON)" on
+if [ "$(cat "$T/card")" = "dd conv=fsync
+sync $ON before 0 calls" ]; then
+	echo "PASS on: the file, then its new name on the card, before anything restarts"
+else
+	echo "FAIL on: to the card: $(cat "$T/card")"
+	rc=1
+fi
 check "on is read back" 0 $ON "" enabled
 check "without a word: enabled" 0 $ON ""
 check "on again: nothing restarts" 0 $ON "" on
@@ -77,26 +95,65 @@ grep -q '^usage: ' "$T/out" || { echo "FAIL another word: no usage line"; rc=1; 
 touch "$T/diag-on"
 check "diagnostics on: refused, nothing changed" 1 $OFF "" on
 rm "$T/diag-on"
+printf 'PATH=/bin\0AVB_DIAGNOSTICS=1\0' > "$T/proc/43/environ"
+check "diagnostics off, but the daemons still have them: refused, nothing changed" 1 $OFF "" on
+printf 'AVB_DIAGNOSTICS=0\0PATH=/bin\0' > "$T/proc/43/environ"
+echo 'root=/dev/mmcblk1p2 rauc.slot=A rw' > "$T/proc/cmdline"
+check "a slot without a verdict: refused, nothing changed" 1 $OFF "" on
+echo unhealthy > "$T/bootgood"
+check "a slot not marked good: refused, nothing changed" 1 $OFF "" on
+echo good > "$T/bootgood"
 echo 41 > "$T/rauc"
 check "rauc status is no update" 0 $ON "$(both $ON)" on
 echo 41 42 > "$T/rauc"
 check "an update being installed: refused, nothing changed" 1 $ON "" off
 rm "$T/rauc"
 
-touch "$T/service-fails"
+echo 1 > "$T/service-fails"
 check "the media service does not restart: said, the switch stays set" 1 $OFF "media restart-media $OFF" off
+# the same word tries again, until the service is back
+rm "$T/run/milan-mediad.pid"
+check "the same again, the service still down: tried again, no success told" 1 $OFF "media restart-media $OFF" off
 rm "$T/service-fails"
+check "the same again, the service comes back" 0 $OFF "$(both $OFF)" off
+echo $MEDIA > "$T/run/milan-mediad.pid"
+echo 3 > "$T/service-fails"
+check "the media service was not running: no success told" 1 $ON "media restart-media $ON" on
+grep -q 'was not running and is not started' "$T/out" || { echo "FAIL the media service was not running: not said"; rc=1; }
+rm "$T/service-fails"
+check "off again" 0 $OFF "$(both $OFF)" off
 touch "$T/exporter-fails"
 check "the exporter does not restart: said, the switch stays set" 1 $ON "$(both $ON)" on
 rm "$T/exporter-fails"
 EXPORTER=$T/none check "an image without the exporter" 0 $OFF "media restart-media $OFF" off
 
+cp "$T/bin/dd" "$T/dd.was"
 stand_in "$T/bin/dd" "head -c 5 > \"\${1#of=}\"; exit 1"
 check "a full card: the old switch stays whole, nothing restarts" 1 $OFF "" on
-rm "$T/bin/dd"
+mv "$T/dd.was" "$T/bin/dd"
 stand_in "$T/bin/mv" "exit 1"
 check "the new file cannot take the old one's place: the same" 1 $OFF "" on
 rm "$T/bin/mv"
+
+# two calls at once: the second waits for the first, and what they start does not keep the lock
+stand_in "$T/service" "echo \"media begins\" >> '$T/calls'; sleep 0.5; echo \"media ends\" >> '$T/calls'; sleep 20 &"
+: > "$T/calls"
+began=$(date +%s)
+for word in on off; do
+	PATH="$T/bin:$PATH" AVB_TRACING_FILE=$FILE AVB_DIAG_BIN="$T/diag" AVB_SERVICE="$T/service" AVB_PROC="$T/proc" \
+		AVB_TELEMETRY_SERVICE="$T/none" AVB_RUN_DIR="$T/run" AVB_BOOTGOOD="$T/bootgood" \
+		"$SHELL_UNDER_TEST" "$OVERLAY/usr/sbin/avb-tracing" $word > /dev/null 2>&1 &
+	eval "$word=\$!"
+	sleep 0.2
+done
+wait "$on" "$off"
+if [ "$(cat "$T/calls")" = "$(printf 'media begins\nmedia ends\nmedia begins\nmedia ends')" ] && [ "$(cat "$FILE")" = $OFF ] &&
+	[ $(($(date +%s) - began)) -lt 15 ]; then
+	echo "PASS two calls at once: one after the other"
+else
+	echo "FAIL two calls at once: $(tr '\n' ',' < "$T/calls") $(cat "$FILE")"
+	rc=1
+fi
 
 # avb.env gives the switch to all, whatever local.env says
 profile() { # <local.env's text>
@@ -105,6 +162,14 @@ profile() { # <local.env's text>
 		"$OVERLAY/etc/avb/avb.env" > "$T/avb.env"
 	"$SHELL_UNDER_TEST" -c '. "$1"; echo "${AVB_MEDIA_TELEMETRY:-unset}"' sh "$T/avb.env"
 }
+rm -f "$FILE"
+got=$(profile "AVB_MEDIA_TELEMETRY=1")
+if [ "$got" = 0 ]; then
+	echo "PASS avb.env: off without the switch's file, over local.env"
+else
+	echo "FAIL avb.env: without the switch's file it reads '$got'"
+	rc=1
+fi
 for value in 0 1; do
 	echo "AVB_MEDIA_TELEMETRY=$value" > "$FILE"
 	got=$(profile "AVB_MEDIA_TELEMETRY=$((1 - value))")

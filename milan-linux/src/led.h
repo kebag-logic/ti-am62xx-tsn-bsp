@@ -18,6 +18,7 @@ struct led_place {
 	const char *name;               // the schematic's, for the log
 	const char *label;
 	const char *node;
+	bool ours;                      // nothing else uses it: its own settings are off
 };
 
 // What an LED shows. Blinking is the kernel's (the timer trigger), so a busy
@@ -44,7 +45,8 @@ struct led {
 };
 
 // Find the LED: at `path`, a sysfs directory, or with "auto" at `place`. A
-// missing one is logged once here, and led_follow leaves it alone.
+// missing one is logged once here, and led_follow leaves it alone. One of
+// `ours` is put off: a killed process may have left it blinking.
 void led_open(struct led *l, const char *path, const struct led_place *place);
 // Show `want`, or with NULL give the LED its own settings back. Called every
 // turn: it writes only on a change, and a failed write is tried again after a

@@ -50,7 +50,7 @@ static atomic_bool desired;             // the control loop's IDENTIFY, for the 
 static atomic_uint presses;             // the worker's short presses the control loop has not toggled yet
 
 // The LED of Identify: schematic LED3, on a tree without the label its node
-static const struct led_place identify_led_place = {"LED3", "kl:identify", "/sys/firmware/devicetree/base/leds/led-3"};
+static const struct led_place identify_led_place = {"LED3", "kl:identify", "/sys/firmware/devicetree/base/leds/led-3", false};
 static const struct led_look identify_look = {BLINK_HALF_MS, BLINK_HALF_MS};
 
 // What the worker thread alone holds

@@ -9,6 +9,7 @@
 #ifndef MILAN_TRACING_SWITCH_H
 #define MILAN_TRACING_SWITCH_H
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -20,10 +21,14 @@ struct tracing_switch {
 	const char *file;               // AVB_TRACING_FILE, or the board's
 	const char *command;            // AVB_TRACING_BIN, or the board's
 	bool blocked;                   // DIAG is on: the threads cannot trace, nothing is changed
+	char down_mark[PATH_MAX];       // milan-bridge.sh's: there while the media service has not come back
 	bool on;                        // the file's word, read each second
+	bool down;                      // the mark is there, looked for each second
 	uint64_t read_at;               // when to read it again, ms
 	bool target;                    // what the long press under way switches to
 	pid_t child;                    // the command at work, or 0
+	uint64_t give_up_at;            // when it is no longer waited for, ms; 0: just started
+	pid_t late;                     // the last one given up, until it ends
 };
 
 // The LED of the switch, LED4, which nothing else on the board uses

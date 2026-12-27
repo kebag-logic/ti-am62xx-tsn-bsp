@@ -13,7 +13,7 @@
 
 #include "identify.h"
 
-enum { UP = 0, DOWN = 1, REPEAT = 2, DROPPED = 100, RESYNC_UP, RESYNC_DOWN };
+enum { UP = 0, DOWN = 1, REPEAT = 2, DROPPED = 100, RESYNC_UP, RESYNC_DOWN, LOOK };
 
 struct record {
 	uint64_t at;
@@ -57,6 +57,9 @@ static const struct press_case cases[] = {
 	{"held since before the start", {{100, RESYNC_DOWN}, {9000, UP}}, 12000, ""},
 	{"the same, then a tap", {{100, RESYNC_DOWN}, {9000, UP}, {10000, DOWN}, {10200, UP}}, 12000, "I"},
 	{"records lost in a long press", {{100, DOWN}, {6000, DROPPED}, {6010, RESYNC_DOWN}, {7000, UP}}, 9000, "h"},
+	{"a press and a release from before a resync", {{5000, RESYNC_UP}, {4000, DOWN}, {4200, UP}}, 9000, ""},
+	{"a tap, its release read after 5 s", {{100, DOWN}, {5200, LOOK}, {300, UP}}, 9000, "hI"},
+	{"a press of 3 s, its release read after 5 s", {{100, DOWN}, {5200, LOOK}, {3100, UP}}, 9000, "h"},
 	{"the release lost", {{100, DOWN}, {3000, DROPPED}, {3010, RESYNC_UP}}, 40000, ""},
 };
 
@@ -68,6 +71,8 @@ static void give(struct identify_button *b, const struct record *r)
 		e = (struct input_event){.type = EV_SYN, .code = SYN_DROPPED};
 		identify_button_event(b, &e, r->at);
 		assert(b->hold == IDENTIFY_UP);         // at once: the LED must not wait for the resync
+		break;
+	case LOOK:              // the worker goes by the clock while a record is still unread
 		break;
 	case RESYNC_UP:
 	case RESYNC_DOWN:

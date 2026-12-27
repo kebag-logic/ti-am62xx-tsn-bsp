@@ -35,7 +35,7 @@ cat > "$TMP/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
 # -S ... -p PIDFILE -x EXE -- ARGS: the command line and the loops' refusal in
 # the environment to $STUB_LOG, a stand-in's PID to PIDFILE; -K ... -p PIDFILE:
-# the stand-in ends
+# the stand-in ends. With a file "dies" beside the log milan-mediad ends at once
 mode=$1; pidfile=; exe=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -55,7 +55,10 @@ fi
 	[ -z "${MILAN_MEDIAD_LOOPS_REFUSED+set}" ] || printf ' {MILAN_MEDIAD_LOOPS_REFUSED=%s}' "$MILAN_MEDIAD_LOOPS_REFUSED"
 	echo
 } >> "$STUB_LOG"
-sleep 30 &
+case "$exe" in
+*milan-mediad) [ ! -e "${STUB_LOG%/*}/dies" ] || { true & echo $! > "$pidfile"; wait; exit 0; } ;;
+esac
+sleep 120 &     # longer than this test, also on a busy host
 echo $! > "$pidfile"
 EOF
 printf '#!/bin/sh\n' > "$TMP/bin/chrt"
@@ -203,7 +206,15 @@ bridge start
 ctrld=$(pid_of milan-ctrld) mediad=$(pid_of milan-mediad)
 cp "$TMP/avb.env" "$TMP/avb.env.was"
 echo AVB_TALKER_LEVEL=77 >> "$TMP/avb.env"
+# the old one killed with its loops on: its record is put back before the new one starts
+printf '#!/bin/sh\necho "$* after $(wc -l < "%s") starts" >> "%s"\nrm /run/avb/loops-undo\n' "$TMP/log" "$TMP/undone" \
+	> "$TMP/bin/milan-mediad"
+chmod +x "$TMP/bin/milan-mediad"
+: > /run/avb/loops-undo
 bridge restart-media
+says "restart-media: a killed milan-mediad's record put back first" "-z after 2 starts" "$(cat "$TMP/undone" 2>&1)"
+rm -f "$TMP/bin/milan-mediad" "$TMP/undone" /run/avb/loops-undo
+says "restart-media: no mark left" "" "$(ls /run/avb/media-down 2>/dev/null)"
 says "restart-media: milan-ctrld goes on" "$ctrld" "$(pid_of milan-ctrld)"
 says "restart-media: started once each, milan-mediad twice" "milan-ctrld milan-mediad milan-mediad " \
 	"$(sed 's/ .*//' "$TMP/log" | tr '\n' ' ')"
@@ -213,9 +224,35 @@ else
 	echo "FAIL restart-media: milan-mediad $mediad is still there"; fail=1
 fi
 check "restart-media: with the profile as it is now" " [-L] [77] " "$(tail -n 1 "$TMP/log")"
+# one that does not come back leaves a mark, and the next restart-media tries again
+rc_of() { bridge "$1" 2>/dev/null && echo 0 || echo $?; }
+: > "$TMP/dies"
+says "restart-media, milan-mediad ends at once: told" 1 "$(rc_of restart-media)"
+: > "$TMP/log"
+says "restart-media again, it still ends at once: told" 1 "$(rc_of restart-media)"
+says "restart-media again: it was tried" "milan-mediad " "$(sed 's/ .*//' "$TMP/log" | tr '\n' ' ')"
+rm "$TMP/dies"
+says "restart-media once more, it stays" 0 "$(rc_of restart-media)"
+says "restart-media once more: no mark left" "" "$(ls /run/avb/media-down 2>/dev/null)"
+# without milan-ctrld: refused, and the milan-mediad that runs goes on
+mediad=$(pid_of milan-mediad)
+mv /run/avb/milan-ctrld.pid "$TMP/ctrld.pid"
+: > "$TMP/log"
+says "restart-media without milan-ctrld: refused" 1 "$(rc_of restart-media)"
+says "restart-media without milan-ctrld: nothing starts, milan-mediad goes on" " $mediad" "$(cat "$TMP/log") $(pid_of milan-mediad)"
+mv "$TMP/ctrld.pid" /run/avb/milan-ctrld.pid
+# ended by itself, or by hand: not started, and told apart
+kill "$(pid_of milan-mediad)"
+: > "$TMP/log"
+says "restart-media, milan-mediad gone before: exit code" 3 "$(rc_of restart-media)"
+says "restart-media, milan-mediad gone before: nothing starts" "" "$(cat "$TMP/log")"
+: > "$TMP/dies"
+rc_of start > /dev/null
+rm "$TMP/dies"
+: > /run/avb/media-down
 bridge stop
 : > "$TMP/log"
-bridge restart-media
+says "restart-media with the bridge stopped: exit code" 3 "$(rc_of restart-media)"
 says "restart-media with the bridge stopped: nothing starts" "" "$(cat "$TMP/log")"
 mv "$TMP/avb.env.was" "$TMP/avb.env"
 

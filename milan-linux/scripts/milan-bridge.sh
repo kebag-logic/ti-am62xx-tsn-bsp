@@ -66,7 +66,10 @@
 #
 # "restart-media" starts milan-mediad alone again, with avb.env as it is now:
 # milan-ctrld goes on, so the entity stays and its bindings too. One that does
-# not run is not started: whoever stopped it wants it so.
+# not run is not started, and the exit code is 3: whoever stopped it wants it
+# so. One that the last "restart-media" did not bring back is tried again.
+# Exit 0 says that it outlived its first second, not that it runs its loops:
+# "status" tells.
 #
 # usage: milan-bridge.sh {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}
 
@@ -191,6 +194,8 @@ RUN_ON=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] && . "$AVB_
 DP_SHM=${AVB_DP_SHM:-/dev/shm/milan-datapath}
 
 pidf() { echo "$RUN/$1.pid"; }
+# there from restart-media's stop of milan-mediad until it runs again
+MEDIA_DOWN=$RUN/media-down
 running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null; }
 
 # daemon <name> <args...>: started in the background, unless it runs already
@@ -405,6 +410,7 @@ start() {
 		return 1
 	fi
 	alive milan-mediad || return 1
+	rm -f "$MEDIA_DOWN"
 	pid=$(cat "$(pidf milan-mediad)")
 	echo "milan-bridge: milan-mediad pid $pid on hw:CARD=$CARD ($USBCH channels each way): talkers" \
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
@@ -424,6 +430,7 @@ undo() {
 stop() {
 	halt milan-mediad
 	undo
+	rm -f "$MEDIA_DOWN"
 	# SIGTERM: ADP sends ENTITY_DEPARTING before milan-ctrld exits
 	halt milan-ctrld
 }
@@ -486,10 +493,16 @@ status() {
 }
 
 restart_media() {
-	if ! running milan-mediad; then
-		echo "milan-bridge: milan-mediad is not running: not started"
-		return 0
+	if ! running milan-mediad && [ ! -e "$MEDIA_DOWN" ]; then
+		echo "milan-bridge: milan-mediad is not running: not started" >&2
+		return 3
 	fi
+	# start would start it too, and controllers would see the board leave
+	if ! running milan-ctrld; then
+		echo "milan-bridge: milan-ctrld is not running: milan-mediad is left as it is" >&2
+		return 1
+	fi
+	: > "$MEDIA_DOWN"
 	halt milan-mediad
 	undo
 	start

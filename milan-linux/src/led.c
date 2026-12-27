@@ -181,6 +181,8 @@ void led_open(struct led *l, const char *path, const struct led_place *place)
 	if (!l->present) {
 		syslog(LOG_ERR, "identify: %s unavailable (%s; expected %s or DT %s): %s", place->name, path,
 		       place->label, place->node, strerror(errno));
+	} else if (place->ours && (put(l->path, "trigger", "none") != 0 || put(l->path, "brightness", "0") != 0)) {
+		syslog(LOG_ERR, "identify: %s cannot be put off (%s): %s", place->name, l->path, strerror(errno));
 	}
 }
 

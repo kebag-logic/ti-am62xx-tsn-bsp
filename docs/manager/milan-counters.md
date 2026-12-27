@@ -8,6 +8,8 @@ A controller app reads them with the GET_COUNTERS command. They only count up, s
 
 Read them before and after a change. An input's counters restart at each new connection, and some output counters at each start. Compare within one connection or one run.
 
+Switching the [audio tracing](../audio-tracing.md) starts the counters of streams again too, while the connection goes on. Do not compare across such a change.
+
 [Live numbers](live-numbers.md#how-the-clocks-fit) shows how the clocks fit.
 
 ## Where to read them
