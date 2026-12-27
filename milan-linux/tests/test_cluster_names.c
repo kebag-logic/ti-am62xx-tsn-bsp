@@ -4,11 +4,28 @@
 #include "../src/cluster_names.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+// The wall clock as the code under test reads it: ahead by this much, as if the computer set the date back right after
+// the reading (#315). The kernel's own clock, which ends the waits, stays as it is.
+static time_t wall_clock_ahead_s;
+
+int __real_clock_gettime(clockid_t clock, struct timespec *now);
+int __wrap_clock_gettime(clockid_t clock, struct timespec *now);
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *now)
+{
+	int rc = __real_clock_gettime(clock, now);
+	if (clock == CLOCK_REALTIME) now->tv_sec += wall_clock_ahead_s;
+	return rc;
+}
 
 static uint8_t names[CLUSTER_NAMES_MAX][CLUSTER_NAME_BYTES];
 static unsigned warnings;
@@ -107,6 +124,17 @@ int main(void)
 	assert(slurp(path) != NULL);
 	puts("PASS writer: an unwritable path is a warning");
 
+	// a card that holds the writer (a FIFO nobody reads) and a date set back meanwhile: the close still ends in time
+	assert(mkfifo(temp, 0600) == 0);
+	assert(cluster_names_start(path, say) == 0);
+	cluster_names_post((const uint8_t (*)[CLUSTER_NAME_BYTES])names, 64u);
+	wall_clock_ahead_s = 3600;
+	alarm(10);      // a close that waits for the wall clock ends the test here
+	assert(cluster_names_close_within(50) == -ETIMEDOUT);
+	alarm(0);
+	puts("PASS close: a date set back does not hold it");
+
+	unlink(temp);
 	unlink(path);
 	rmdir(dir);
 	return 0;

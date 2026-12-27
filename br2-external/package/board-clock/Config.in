@@ -1,0 +1,14 @@
+config BR2_PACKAGE_BOARD_CLOCK
+	bool "board-clock (the computer sets the board's date)"
+	depends on BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS # chrt
+	help
+	  board-clockd, from milan-linux/board-clock/ in this BSP: it
+	  takes the date from the computer at the USB cable, on usb0
+	  only, and sets the wall clock alone.
+
+	  S98board-clock starts it, unless NTP_SERVERS is set. Its
+	  network side has no right at all, the other only that of
+	  setting the clock.
+
+comment "board-clock needs util-linux's scheduling tools"
+	depends on !BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS
