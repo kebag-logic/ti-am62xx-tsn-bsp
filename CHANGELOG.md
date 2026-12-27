@@ -106,8 +106,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
 - The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
 
-- When the board runs out of memory, the kernel no longer ends `milan-mediad`, `milan-ctrld` or `flexptpd` ([#326](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/326)).
-- It takes the telemetry exporter first, then the process that holds the most memory ([order](docs/integrator/invariants.md#out-of-memory)).
+- When the board runs out of memory, the kernel is asked to spare `milan-mediad`, `milan-ctrld` and `flexptpd` ([#326](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/326)).
+- It normally takes the telemetry exporter first, then the process that holds the most memory ([out of memory](docs/integrator/invariants.md#out-of-memory)).
 
 ### Controllers
 

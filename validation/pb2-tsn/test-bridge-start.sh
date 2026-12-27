@@ -133,14 +133,15 @@ else
 fi
 stop
 
+sets=$(grep -c 'echo -1000 > /proc/self/oom_score_adj' "$BRIDGE")
 sed 's/echo -1000 >/echo 1000 >/' "$BRIDGE" > "$T/milan-bridge.sh"
 shipped=$BRIDGE BRIDGE=$T/milan-bridge.sh
 run ok ok; r=$?
 BRIDGE=$shipped
 scores="$(at ctrld-score) $(at mediad-score) $(at script-score)"
-if [ "$r" -eq 0 ] && [ "$scores" = "1000 1000 $(cat /proc/self/oom_score_adj)" ]; then
+if [ "$r" -eq 0 ] && [ "$sets" = 1 ] && [ "$scores" = "1000 1000 $(cat /proc/self/oom_score_adj)" ]; then
 	ok "out-of-memory score: ctrld and mediad inherit it, the script keeps its own"
-else bad "out-of-memory score: exit $r, ctrld, mediad and script have '$scores'"; fi
+else bad "out-of-memory score: exit $r, -1000 set in $sets places, ctrld, mediad and script have '$scores'"; fi
 stop
 
 run die ok; r=$?

@@ -191,8 +191,8 @@ running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null
 
 # daemon <name> <args...>: started in the background, unless it runs already
 # (launched then says which); alive <name> afterwards tells whether it
-# outlived its first second. The kernel's out-of-memory kill never takes it: it
-# inherits the subshell's score
+# outlived its first second. The kernel's out-of-memory kill is asked to spare
+# it: it inherits the subshell's score
 daemon() {
 	n=$1; shift
 	launched=

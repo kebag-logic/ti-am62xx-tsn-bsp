@@ -102,8 +102,8 @@ start() {
 	CONF=$RUN/flexptpd.conf
 
 	# the shell execs flexptpd, so the pid file names the daemon; -P puts
-	# every thread of it on SCHED_FIFO. The kernel's out-of-memory kill never
-	# takes it: it inherits the subshell's score
+	# every thread of it on SCHED_FIFO. The kernel's out-of-memory kill is
+	# asked to spare it: it inherits the subshell's score
 	(
 		{ echo -1000 > /proc/self/oom_score_adj; } 2>/dev/null ||
 			echo "avb-gptp: flexptpd starts without protection from an out-of-memory kill" >&2

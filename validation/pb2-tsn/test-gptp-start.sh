@@ -96,7 +96,9 @@ if [ "$r" -eq 0 ] && [ -e "$T/shm" ] && [ "$t" -lt 700 ] && grep -q 'flexptpd pi
 	ok "start at boot: back $t ms after, once flexptpd made its status block"
 else bad "start at boot: exit $r after $t ms"; fi
 score=$(cat "$T/given.score")
-if [ "$score" = 1000 ]; then ok "out-of-memory score: flexptpd inherits it"; else bad "out-of-memory score: flexptpd has '$score'"; fi
+sets=$(grep -c 'echo -1000 > /proc/self/oom_score_adj' "$GPTP")
+if [ "$sets" = 1 ] && [ "$score" = 1000 ]; then ok "out-of-memory score: flexptpd inherits it"
+else bad "out-of-memory score: -1000 set in $sets places, flexptpd has '$score'"; fi
 gptp stop ok
 
 t0=$(ms); gptp start ok; r=$?; t=$(($(ms) - t0))

@@ -80,19 +80,23 @@ See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
 
 ## Out of memory
 
-When the whole board runs out of memory, the kernel ends one process, by its `oom_score_adj`.
+When the whole board runs out of memory, the kernel ends the process with the most memory, corrected by its `oom_score_adj`.
 
-| Order | Process | Score | Set by |
-|---|---|---|---|
-| first | the telemetry exporter, while telemetry is on | 1000 | [`telemetry-supervise`](../../milan-linux/telemetry/init/telemetry-supervise) |
-| then | the one that holds the most memory: a login's, bulk work, another service | 0 | nobody |
-| never | `milan-mediad`, `milan-ctrld` | -1000 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh) |
-| never | `flexptpd` | -1000 | [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
-| never | `udevd`, and `sshd` that waits for logins | -1000 | themselves |
+| Process | Score | Set by |
+|---|---|---|
+| the telemetry exporter, normally the first to go | 1000 | [`telemetry-supervise`](../../milan-linux/telemetry/init/telemetry-supervise) |
+| logins, bulk work, the other services | 0 | nobody |
+| `milan-mediad`, `milan-ctrld`, spared | -1000 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh) |
+| `flexptpd`, spared | -1000 | [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
+| `udevd`, and `sshd` that waits for logins, spared | -1000 | themselves |
 
-A daemon gets its score at every start. A script it runs sets its own score back to 0.
+The start scripts ask for the score at every start. If the kernel refuses it, they warn and start the daemon without it.
 
-If a protected daemon itself takes all the memory, the kernel ends everything else first.
+A script that a daemon runs sets its own score back to 0.
+
+If a spared daemon itself takes all the memory, the kernel ends everything else first, logins and the watchdog's feeder too.
+
+With nothing left to end it panics, and the board restarts. The log in `/var/log` is then lost.
 
 ## Impact of a change
 

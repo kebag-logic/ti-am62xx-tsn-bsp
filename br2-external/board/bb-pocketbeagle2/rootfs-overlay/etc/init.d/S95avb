@@ -16,7 +16,7 @@ ADMIT_LOCK=${BOOT_STATE%/*}/avb.admit
 VERIFIER=${AVB_RUN_DIR:-/run/avb}/link-verify
 # the loops did not start since the last stop (avb-irq.sh, milan-bridge.sh)
 REFUSED=${AVB_RUN_DIR:-/run/avb}/loops-refused
-
+[ "${1:-}" != loops-refused ] || { echo 0 > /proc/self/oom_score_adj; } 2>/dev/null    # milan-mediad runs this: not at its score
 ENV_FILE=/etc/avb/avb.env
 AVB_INTERFACE=eth0
 AVB_STACK=native
@@ -73,10 +73,10 @@ undo_loops() {
 
 # milan-mediad could not start its loops and runs its threads (src/loop.h):
 # the NAPI threads to their places for those, now and at every later admission,
-# until S95avb stops. Under the admission lock, after the start that asked, and
-# only while the milan-mediad that asked (its pid) runs: a new one asks itself.
+# until S95avb stops. Under the admission lock, after the start that asked,
+# and only while the milan-mediad that asked (its pid) runs: after a restart
+# the new one has the loops, or asks itself.
 loops_refused() { # PID
-	{ echo 0 > /proc/self/oom_score_adj; } 2>/dev/null    # milan-mediad runs this: not at its score
 	[ -n "${AVB_LOOPS:-}" ] && have_if || return 0
 	[ "$(cat "/proc/${1:-none}/comm" 2>/dev/null)" = milan-mediad ] || return 0
 	mkdir -p "${REFUSED%/*}" && : > "$REFUSED" || return 1

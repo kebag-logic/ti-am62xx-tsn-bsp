@@ -1172,11 +1172,22 @@ if s95 loops-refused "$asked" && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^a
 else
 	bad "S95avb loops-refused: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
 fi
-# a copy that sets 1000 for 0: only root may lower a score
-sed 's/echo 0 > \/proc\/self\/oom_score_adj/echo 1000 > \/proc\/self\/oom_score_adj/' "$T/S95avb" > "$T/S95avb-score"
-env PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" AVB_ADMIT_LOCKED=1 sh "$T/S95avb-score" loops-refused "$asked" > "$T/out" 2>&1
-score=$(cat "$T/sbin/avb-shaper.sh.score")
-if [ "$score" = 1000 ]; then ok "S95avb loops-refused: sets its own out-of-memory score, not milan-mediad's"; else bad "S95avb loops-refused: runs at out-of-memory score '$score', output: $(out)"; fi
+# milan-mediad's out-of-memory score is not for the script it runs, nor for the flock that waits for a start in
+# flight: on a copy that sets 1000 for 0, as only root may lower a score
+sets=$(grep -c 'echo 0 > /proc/self/oom_score_adj' "$T/S95avb")
+sed 's|echo 0 > /proc/self/oom_score_adj|echo 1000 > /proc/self/oom_score_adj|' "$T/S95avb" > "$T/S95avb-score"
+mkfifo "$T/start-ends"
+flock "$T/avb.admit" sh -c ': > "$1"; read -r _ < "$2"' _ "$T/start-holds" "$T/start-ends" &
+while [ ! -e "$T/start-holds" ]; do sleep 0.1; done
+env -u AVB_ADMIT_LOCKED PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" sh "$T/S95avb-score" loops-refused "$asked" > "$T/out" 2>&1 &
+waiter=$!
+i=0
+while [ "$(cat "/proc/$waiter/comm")" != flock ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+scores="$(cat "/proc/$waiter/comm") $(cat "/proc/$waiter/oom_score_adj")"
+echo > "$T/start-ends"
+wait "$waiter"
+scores="$scores, then $(cat "$T/sbin/avb-shaper.sh.score")"
+if [ "$sets" = 1 ] && [ "$scores" = "flock 1000, then 1000" ]; then ok "S95avb loops-refused: its own out-of-memory score, while it waits for the lock too"; else bad "S95avb loops-refused: score set in $sets places, '$scores', output: $(out)"; fi
 kill "$asked"
 # a daemon the start leaves has no mark of the start's lock, so its request for loops-refused waits for it
 printf '#!/bin/sh\necho "bridge $* locked=${AVB_ADMIT_LOCKED:-}" >> "%s/s95.log"\n' "$T" > "$T/sbin/milan-bridge.sh"
