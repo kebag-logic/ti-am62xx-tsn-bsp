@@ -1,6 +1,5 @@
 config BR2_PACKAGE_BOARD_CLOCK
 	bool "board-clock (the computer sets the board's date)"
-	depends on BR2_PACKAGE_NFTABLES # its guard table
 	depends on BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS # chrt
 	help
 	  board-clockd, from milan-linux/board-clock/ in this BSP: it
@@ -11,5 +10,5 @@ config BR2_PACKAGE_BOARD_CLOCK
 	  network side has no right at all, the other only that of
 	  setting the clock.
 
-comment "board-clock needs nftables and util-linux's scheduling tools"
-	depends on !BR2_PACKAGE_NFTABLES || !BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS
+comment "board-clock needs util-linux's scheduling tools"
+	depends on !BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS

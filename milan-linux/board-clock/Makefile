@@ -5,7 +5,7 @@
 #
 #   make IMAGE_DATE_S=... [O=dir]     the service; CC=<target cc> for the board
 #   make [O=dir] check                host tests: the rules, then the service on a clock of its own
-#   make install DESTDIR=...          /usr/sbin/board-clockd, its init script and its nft table
+#   make install DESTDIR=...          /usr/sbin/board-clockd and its init script
 #
 # Two sources are the telemetry exporter's, as they are: the check of a request and its token, and the sockets that
 # listen on usb0 alone.
@@ -53,7 +53,6 @@ check: $(O)/test-rules $(O)/board-clockd-test
 install: $(O)/board-clockd
 	install -D -m 0755 $(O)/board-clockd $(DESTDIR)$(PREFIX)/sbin/board-clockd
 	install -D -m 0755 init/S98board-clock $(DESTDIR)/etc/init.d/S98board-clock
-	install -D -m 0644 init/board-clock.nft $(DESTDIR)/etc/avb/board-clock.nft
 
 clean:
 	rm -rf $(O)

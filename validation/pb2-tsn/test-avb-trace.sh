@@ -222,6 +222,8 @@ expect "the wall clock with each flush" " clock 20[0-9-]*T[0-9:]*Z"
 for i in 01 02 03 04 05 06 07 08 09 10; do
 	touch -d '2099-01-01 10:00' "$KEEP/obs-0000$i-50.00.txt"
 done
+# and one of an older release, whose names had no number
+touch -d '2099-01-01 10:00' "$KEEP/obs-8000.00.txt"
 touch "$T/obsrun/found"
 expect "the observer's summary while it runs" " obs recorder state=armed records=12"
 expect "each line of it" " obs chan cpu2.timer runs=5"
@@ -233,7 +235,7 @@ echo frozen > "$T/obs.state"
 expect "frozen again within OBS_SAVE_S: re-armed, counted, not saved" \
 	" obs 1 frozen recorder(s) re-armed unsaved (one save per 3600 s)"
 [ "$(cd "$KEEP" && echo obs-*)" = "$(cd "$KEEP" && echo obs-00000[2-9]-* obs-00001[01]-*)" ] &&
-	ok "the oldest of eleven went, whatever the files' dates" || bad "kept: $(cd "$KEEP" && echo obs-*)"
+	ok "the one without a number and the lowest number went, whatever the files' dates" || bad "kept: $(cd "$KEEP" && echo obs-*)"
 [ "$(grep -c '^dump' "$T/obs.calls")" = 1 ] && [ "$(grep -c '^rearm' "$T/obs.calls")" = 2 ] &&
 	ok "one dump for two triggers" || bad "dumps: $(grep -c '^dump' "$T/obs.calls"), want 1"
 rm -f "$T/obsrun/found"

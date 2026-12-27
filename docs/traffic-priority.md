@@ -448,7 +448,7 @@ Without NTP, [the computer at the USB cable sets the date](../milan-linux/board-
 
 The optional BusyBox NTP client disciplines CLOCK_REALTIME only; flexptpd continues to discipline the PHC only.
 
-Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S49ntp restart`.
+Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S98board-clock restart` and `/etc/init.d/S49ntp restart`.
 
 No peers means a clean disabled service.
 

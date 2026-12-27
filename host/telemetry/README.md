@@ -6,7 +6,7 @@ This kit shows a board's telemetry on the computer at the other end of its USB c
 
 The kit finds each board by itself: nobody types an address.
 
-The board's side is `milan-telemetryd`, which runs only with the diagnostics switch on. This kit only reads it.
+The board's side is `milan-telemetryd`, which runs only with the diagnostics switch on. This kit only reads it, and [sends the board the date](#the-boards-date).
 
 ## The data path
 

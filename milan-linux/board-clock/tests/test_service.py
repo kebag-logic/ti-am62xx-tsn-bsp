@@ -21,7 +21,6 @@ import time
 from pathlib import Path
 
 DAEMON = Path(sys.argv[1]).resolve() / "board-clockd-test"
-RULES = Path(__file__).resolve().parents[1] / "init/board-clock.nft"
 IMAGE_DATE_S = int(sys.argv[2])
 NOW_S = IMAGE_DATE_S + 1_000_000
 failed = 0
@@ -169,26 +168,9 @@ def test_token(computer, folder):
     (Path(folder) / "long").write_text("x" * 256)
     (Path(folder) / "two").write_text("two words\n")
     (Path(folder) / "empty").write_text("")
-    for name in ("dangling", "long", "two", "empty", "."):
+    for name in ("dangling", "long", "two", "empty", ".", "two/below-a-file"):
         service = Service(folder, "-t", str(Path(folder) / name))
         check(service.process.wait(5) == 1 and "no usable token" in service.text(), f"an unusable token file ({name}): not started")
-
-
-def test_table(computer):
-    """The nft table alone, in front of a socket that is bound to no device."""
-    if shutil.which("nft") is None:
-        check(os.environ.get("CI") != "true", "the nft table: SKIPPED, no nft here (a failure in CI)")
-        return
-    listener = socket.create_server(("::", 9102), family=socket.AF_INET6)
-    connect = ("import socket,sys\ns=socket.socket(socket.AF_INET6); s.settimeout(1)\n"
-               "try:\n s.connect((sys.argv[1],9102,0,socket.if_nametoindex(sys.argv[2]))); print('in')\n"
-               "except OSError: print('out')")
-    ways = (("fe80::2", "usbh"), ("fe80::12", "ethh"))
-    check([computer.run(connect, *way) for way in ways] == ["in", "in"], "without the table both cables reach such a socket")
-    subprocess.run(["nft", "-f", str(RULES)], check=True)
-    check([computer.run(connect, *way) for way in ways] == ["in", "out"], "with it only usb0's does")
-    subprocess.run(["nft", "delete", "table", "inet", "board_clock"], check=True)
-    listener.close()
 
 
 def test_ends(computer, folder):
@@ -219,7 +201,6 @@ def main():
         cable("usb0", "fe80::2", "usbh", "fe80::3", holder.pid)
         cable("eth0", "fe80::12", "ethh", "fe80::13", holder.pid)
         computer = Computer(holder.pid)
-        test_table(computer)
         for test in (test_dates, test_rate, test_token, test_ends):
             test(computer, folder)
     finally:

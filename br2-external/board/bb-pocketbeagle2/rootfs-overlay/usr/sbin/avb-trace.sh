@@ -294,6 +294,16 @@ next_obs() { # <uptime>
 	printf 'obs-%06d-%s.txt' $((${last:-0} + 1)) "$1"
 }
 
+# The newest OBS_KEEP stay. Older releases named theirs obs-<uptime>.txt: without
+# a number they count as the oldest, or they would push out every new one.
+drop_old_obs() {
+	# shellcheck disable=SC2012 # its own names, of one length up to the uptime: the highest number first
+	{
+		ls -1r "$DIR"/obs-*-*.txt 2>/dev/null
+		ls -1 "$DIR"/obs-*.txt 2>/dev/null | grep -v '/obs-[0-9]*-[^/]*$'
+	} | tail -n +$((OBS_KEEP + 1)) | xargs -r rm -f
+}
+
 observer() {
 	[ -e "$OBS_RUN/found" ] || return 0
 	obs_save=$((obs_save + FLUSH_S))
@@ -310,8 +320,7 @@ observer() {
 			"$OBS" rearm
 			say obs "$first; saved as $file, re-armed$(obs_unsaved_said)"
 			obs_save=0 obs_unsaved=0
-			# shellcheck disable=SC2012 # its own names, of one length up to the uptime: the highest number first
-			ls -1r "$DIR"/obs-*.txt 2>/dev/null | tail -n +$((OBS_KEEP + 1)) | xargs -r rm -f
+			drop_old_obs
 		fi
 		;;
 	esac

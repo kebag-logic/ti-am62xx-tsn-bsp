@@ -8,8 +8,6 @@
 #
 # One source of the date at a time: with NTP_SERVERS set in /data/etc/avb/local.env, S49ntp's client has it and this
 # service stays off. AVB_CLOCK_FROM_USB=no there keeps it off too.
-#
-# The nft table comes first and goes last: no moment in which the service runs and the port is open to eth0.
 
 AVB_ENV=${AVB_ENV:-/etc/avb/avb.env}
 [ ! -r "$AVB_ENV" ] || . "$AVB_ENV"
@@ -17,9 +15,7 @@ AVB_ENV=${AVB_ENV:-/etc/avb/avb.env}
 CGROUP=${AVB_CGROUP_HELPER:-/usr/sbin/avb-cgroup.sh}
 CHRT=${BOARD_CLOCK_CHRT:-chrt}
 DAEMON=${BOARD_CLOCK_DAEMON:-/usr/sbin/board-clockd}
-NFT=${BOARD_CLOCK_NFT:-nft}
 PIDF=${BOARD_CLOCK_PIDFILE:-/run/board-clockd.pid}
-RULES=${BOARD_CLOCK_RULES:-/etc/avb/board-clock.nft}
 SSD=${BOARD_CLOCK_SSD:-start-stop-daemon}
 TOKEN=${TELEMETRY_TOKEN:-/data/etc/avb/telemetry.token}
 
@@ -57,8 +53,7 @@ start() {
 		echo "board-clock: running already"
 		return 0
 	fi
-	"$NFT" delete table inet board_clock 2> /dev/null
-	if "$NFT" -f "$RULES" && launch && stays; then
+	if launch && stays; then
 		echo "board-clock: started on usb0"
 		return 0
 	fi
@@ -72,11 +67,10 @@ stop() {
 	n=0
 	while any_left; do
 		n=$((n + 1))
-		[ "$n" -lt 30 ] || { echo "board-clock: it does not stop: its nft table stays" >&2; return 1; }
+		[ "$n" -lt 30 ] || { echo "board-clock: it does not stop" >&2; return 1; }
 		sleep 0.1
 	done
 	rm -f "$PIDF"
-	"$NFT" delete table inet board_clock 2> /dev/null
 	echo "board-clock: stopped"
 }
 
