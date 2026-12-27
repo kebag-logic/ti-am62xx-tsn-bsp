@@ -82,7 +82,8 @@ Patch 0012 changes the same driver. The controller fetches the data of all IN en
 
 - Only DWC_usb3 controllers are changed; TI's manual covers no other.
 - It is no cure for the lost packet of [#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301): on a board, one came with the audio's bit set.
-- The patch itself has not run on a board yet.
+- It has run on a board in a 4.1.0 test image, together with patch 0013: no packet was lost there. What this patch adds by itself is not measured.
+- Known, and older than the patch: after a failed start, the driver keeps an endpoint marked as enabled ([#306](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/306)). The next try then reports success without setting it up. Not seen on a board.
 
 Patch 0013 prepares the controller for the host's next control request sooner ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)). Before, the driver handled the end of a request only after two threads had woken, and only then prepared for the next one. A host's next request can come 13 to 17 µs later.
 
@@ -100,13 +101,14 @@ flowchart LR
 Limits:
 
 - The time is `DWC3_EP0_STATUS_WAIT_US` in the patch. A longer wait serves slower hosts; the driver's lock is held longer.
-- **A slow host can cost an audio packet.** If it ends its requests after 50 µs or later, each request costs the full 50 µs. If one turn of the audio playout is late as well, the audio's next packet can miss its time.
+- **A slow host can cost an audio packet.** If it ends its requests after about 40 µs or later, and one turn of the audio playout is late as well, the audio's next packet can miss its time. Beyond 50 µs, each request also costs the full wait and gains almost nothing.
 - By calculation, the driver then comes to it after 386 µs at worst, and it has 375 µs. Without the patch it is 276 µs; with a host whose ends come within 32 µs, as on the computer tried, 308 µs.
 - The wait makes an unprepared controller rare, not impossible: the playout can cut in. In the runs, 0.3 % of the requests still found it unprepared for 100 µs or more; without the patch it was 43 %.
+- On a 4.1.0 test image, 0 audio packets were lost in 1951 bursts of control requests and 1163 openings of the playback. An image without the patch lost 11 packets in 2020 bursts the same day. Those losses came in only 4 events, so these runs alone do not prove the difference.
 - Tried with one computer, at high speed. Not shown: a second host, a hub, a bus reset, suspend, full speed, SuperSpeed.
 - The wait runs at every speed. At full speed the ends probably come too late for it.
 - On a kernel without PREEMPT_RT the wait runs with interrupts off on that CPU. This project ships PREEMPT_RT only.
-- Tracing changes what it shows: with dwc3's trace events on, each look of the wait writes a line. An end handled early appears in the trace only at its turn.
+- Tracing changes what it shows: with dwc3's trace events on, each look of the wait writes a line. The event of an end handled early appears in the trace only at its turn; what is done for it appears before that.
 
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
