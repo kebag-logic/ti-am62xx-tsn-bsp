@@ -136,7 +136,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
 - Fetching a file from the bridge with `ssh` no longer breaks the USB audio ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)). It lost over 100 audio packets within seconds.
-- `sshd` held up to 3 MB back and copied it all again at each step. The kernel now takes that data at once: a TCP connection starts with a send buffer of 4 MB (`net.ipv4.tcp_wmem`).
+- `sshd` held up to 3 MB back and copied it all again at each step. The kernel now takes that data at once.
+- For this, a TCP connection starts with a send buffer of 4 MB, not 16 KB (`net.ipv4.tcp_wmem`).
 - On the board: 512 MB in three fetches without a lost packet, and 108 lost after 8 MB with the old value.
 - The listener now converts received samples four at a time, not one by one ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). The samples are the same.
 - An arm64 build of `milan-mediad` now stops if the compiler did not do so. It needs GCC 12 or later.
