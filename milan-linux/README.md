@@ -568,7 +568,9 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 - `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
 
-Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
+Network tests then use a veth pair in namespaces of their own (`tests/in-netns.sh`), needing neither root nor a physical interface.
+
+- Each has its own `/dev/shm` too. The daemons' shared memory has fixed names, so two runs on one computer would read each other's.
 
 Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
 

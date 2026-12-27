@@ -7,7 +7,7 @@
 # and milan-mediad (talker with the CRF output, AAF listener and CRF input, on a
 # simulated USB host) on veth0; a talker whose media clock runs 100 ppm slow,
 # and the controller, on veth1. In a private user and network namespace
-# (unshare -rn), so it needs no root and touches no real interface.
+# (in-netns.sh), so it needs no root and touches no real interface.
 #
 # usage: run-netns-clock.sh <build dir> [entity.conf]
 
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-clock.sh <build dir> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$B" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "$ENTITY"
 fi
 B=$2; ENTITY=$3
 TMP=$(mktemp -d)

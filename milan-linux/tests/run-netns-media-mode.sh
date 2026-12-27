@@ -15,7 +15,7 @@
 # On threads a presentation time offset under 2 ms (-o), 0 included, and the
 # CRF output's alone (-r crfout), is warned of once, and media_pto_short is 1;
 # at 2 ms there is no warning.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-mode.sh <build dir>
 
@@ -26,7 +26,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-mode.sh <build dir>}")
-	exec timeout --kill-after=5s 120s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

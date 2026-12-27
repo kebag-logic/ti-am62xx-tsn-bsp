@@ -30,7 +30,7 @@ SHIM=$(realpath "${2:?identify_evdev.so}")
 ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/milan-identify.XXXXXX")
 rc=0
-unshare -rn "$0" --inside "$CTRLD" "$SHIM" "$ENTITY" "$OUT" || rc=$?
+sh "$(dirname "$0")/in-netns.sh" "$0" --inside "$CTRLD" "$SHIM" "$ENTITY" "$OUT" || rc=$?
 if [ "$rc" -ne 0 ]; then
 	echo "identify: FAIL (rc $rc); its log, LED files and datapath block are kept: $OUT $(cat "$OUT/shm-path" 2>/dev/null)"
 	exit "$rc"

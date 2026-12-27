@@ -17,7 +17,7 @@
 # A's four outputs must stream while it is absent, and its capture is attached
 # once it appears, before the mapping.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack-in.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (JPPM=-150 for a slow crystal; JAPPEAR=MS a late codec; KEEP=DIR keeps the logs and B's recording there)
@@ -37,7 +37,7 @@ if [ "${1:-}" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" jack-in || exit $?
-	exec timeout --kill-after=10s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

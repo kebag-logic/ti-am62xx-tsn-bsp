@@ -12,7 +12,7 @@
 # paced at what veth's own rate gives is stopped a few ms at a time, and the
 # slots each late wake owes go out no closer than the pace (tests/pace.py).
 #
-# Runs in a private user and network namespace (unshare -rn): no root, no real
+# Runs in a private user and network namespace (in-netns.sh): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
 # usage: run-netns-talker.sh <build dir> [seconds], 2 at least
@@ -30,7 +30,7 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" talker || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
