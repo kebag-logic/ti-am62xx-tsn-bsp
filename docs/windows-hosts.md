@@ -82,6 +82,25 @@ The controller then lists the bridge as `Kebag-logic - Bosphorus bridge`, even w
 
 Go on to [First sound](entry/first-sound.md).
 
+## Give the board its date
+
+The board has no battery clock and starts in 1970. In PowerShell, these lines work out the board's address from its USB adapter and send it the PC's date:
+
+```powershell
+$a = Get-NetAdapter | Where-Object PnPDeviceID -like '*VID_1D6B&PID_0104*'
+$m = $a.MacAddress -split '-'
+$b = 'fe80::{0:x2}{1}:{2}ff:fe{3}:{4}00' -f ([Convert]::ToInt32($m[0], 16) -bxor 2), $m[1], $m[2], $m[3], $m[4]
+curl.exe -f -X PUT "http://[$b%$($a.ifIndex)]:9102/clock/$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+```
+
+No output means that it worked. An error 403 means that the PC's own date is wrong ([all answers](../milan-linux/board-clock/README.md#the-request)).
+
+The lines are for one board at a time, with its default USB addresses.
+
+The audio and the network's time do not depend on this date.
+
+> **To be verified on hardware:** these lines on Windows 10 and 11.
+
 ## What crosses the USB network link
 
 AVDECC control crosses between the PC and the board's Ethernet. IPv4, ARP and IPv6 frames are copied too, within a budget: the PC can get addresses from that network.

@@ -1,0 +1,83 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+# Usage: S98board-clock {start|stop|restart|status}.
+# board-clockd: the computer at the USB cable sets the board's date (its README.md).
+#
+# One source of the date at a time: with NTP_SERVERS set in /data/etc/avb/local.env, S49ntp's client has it and this
+# service stays off. AVB_CLOCK_FROM_USB=no there keeps it off too.
+
+AVB_ENV=${AVB_ENV:-/etc/avb/avb.env}
+[ ! -r "$AVB_ENV" ] || . "$AVB_ENV"
+# the tools and paths, which the host test replaces
+CGROUP=${AVB_CGROUP_HELPER:-/usr/sbin/avb-cgroup.sh}
+CHRT=${BOARD_CLOCK_CHRT:-chrt}
+DAEMON=${BOARD_CLOCK_DAEMON:-/usr/sbin/board-clockd}
+PIDF=${BOARD_CLOCK_PIDFILE:-/run/board-clockd.pid}
+SSD=${BOARD_CLOCK_SSD:-start-stop-daemon}
+TOKEN=${TELEMETRY_TOKEN:-/data/etc/avb/telemetry.token}
+
+running() {
+	"$SSD" -K -t -q -p "$PIDF" -x "$DAEMON" 2> /dev/null
+}
+
+# either of its two processes: the reader ends with the setter, but in the idle class that can take a moment
+any_left() {
+	"$SSD" -K -t -q -x "$DAEMON" 2> /dev/null
+}
+
+# In the group "system", on CPU 0, below every other task: SCHED_IDLE and nice 19, as the NTP client.
+launch() {
+	"$CGROUP" exec-required system "$CHRT" -i 0 \
+		"$SSD" -S -q -b -m -p "$PIDF" -N 19 -x "$DAEMON" -- -t "$TOKEN"
+}
+
+# start-stop-daemon -b returns 0 before the service has looked at its token: started is once it still runs then
+stays() {
+	sleep 0.3
+	running
+}
+
+start() {
+	if [ -n "${NTP_SERVERS:-}" ]; then
+		echo "board-clock: off, the date comes from NTP_SERVERS"
+		return 0
+	fi
+	if [ "${AVB_CLOCK_FROM_USB:-yes}" != yes ]; then
+		echo "board-clock: AVB_CLOCK_FROM_USB=$AVB_CLOCK_FROM_USB, off"
+		return 0
+	fi
+	if running; then
+		echo "board-clock: running already"
+		return 0
+	fi
+	if launch && stays; then
+		echo "board-clock: started on usb0"
+		return 0
+	fi
+	stop > /dev/null
+	echo "board-clock: not started" >&2
+	return 1
+}
+
+stop() {
+	"$SSD" -K -q -o -p "$PIDF" -x "$DAEMON"
+	n=0
+	while any_left; do
+		n=$((n + 1))
+		[ "$n" -lt 30 ] || { echo "board-clock: it does not stop" >&2; return 1; }
+		sleep 0.1
+	done
+	rm -f "$PIDF"
+	echo "board-clock: stopped"
+}
+
+case "${1:-}" in
+start) start ;;
+stop) stop ;;
+restart) stop && start ;;
+status) if running; then echo "board-clock: running"; else echo "board-clock: not running"; exit 3; fi ;;
+*) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac

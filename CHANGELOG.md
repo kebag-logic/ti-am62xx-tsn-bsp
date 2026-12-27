@@ -162,6 +162,14 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
 - So the frames the playout reaches during such a hold are silent and count as late. Before, those stored up to the hold were played.
 
+### The board's date
+
+- The computer at the USB cable can set the board's date, which is 1970 after each start: one `curl` line, no setting ([Linux and macOS](docs/linux-hosts.md#give-the-board-its-date), [Windows](docs/windows-hosts.md#give-the-board-its-date)).
+- The telemetry launcher sends it by itself, at the first contact and every ten minutes, also to a board with its telemetry off.
+- Only the USB network can, never the audio network, and a telemetry token is asked for here too. With `NTP_SERVERS` set, NTP has the date ([how it works](milan-linux/board-clock/README.md)).
+- A step of the date no longer holds up `milan-ctrld` as it stops, and `avb-trace` keeps its newest recordings whatever the date.
+- Not run on a board yet.
+
 ### Building and developing
 
 - `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
