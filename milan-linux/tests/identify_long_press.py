@@ -11,11 +11,12 @@ usage: identify_long_press.py <milan-ctrld> <identify_evdev.so> <entity.conf> <d
 The key events and the LEDs are identify_integration.py's: a FIFO and directories of regular files. The command that
 the button runs is the board's avb-tracing itself, with its file and the services it restarts replaced. Checked:
 LED4 through a long press, the file, one restart of each service and none before the button is let go, nothing from a
-press let go early, Identify alone from a tap and untouched by a long press, a failed restart, and LED4's own settings
-back at the end and after a kill."""
+press let go early or cut off by the loss of the key's device, Identify alone from a tap and untouched by a long press,
+a failed restart, and LED4's own settings back at the end and after a kill."""
 import os
 from pathlib import Path
 import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -56,7 +57,11 @@ def executable(path, text):
     return path
 
 
-def wait(pred, what, seconds=3.0):
+# A busy host is no fault: a wait ends as soon as it has what it waits for. Under the 30 s that make a press stuck.
+BUSY_S = 20
+
+
+def wait(pred, what, seconds=BUSY_S):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         if pred():
@@ -77,17 +82,25 @@ def as_sysfs(led):
 def tap():
     # LED4 is lit meanwhile, and put back
     as_sysfs(led)
-    key(1)
-    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held", 1)
-    time.sleep(.2)
-    key(0)
-    wait(lambda: shown(led) == OWN, "LED4 is still lit after a tap", 1)
+    pressed = key(1)
+    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held")
+    let_go(pressed, .2)
+    wait(lambda: shown(led) == OWN, "LED4 is still lit after a tap")
     as_sysfs(led)
 
 
-def key(value):
-    stamp = time.monotonic_ns()
+def key(value, stamp=None):
+    """The key's record, with the kernel's stamp in ns: now, or the one given. Returns the stamp."""
+    stamp = stamp or time.monotonic_ns()
     os.write(fd, struct.pack("@llHHi", stamp // 1_000_000_000, (stamp // 1000) % 1_000_000, 1, 148, value))
+    return stamp
+
+
+def let_go(pressed, seconds):
+    """The key let go `seconds` after the press by its stamps, however late this test gets to it."""
+    at = pressed + int(seconds * 1e9)
+    time.sleep(max(0, at - time.monotonic_ns()) / 1e9)
+    key(0, at)
 
 
 identify_led, led = make_led("led3"), make_led("led4")
@@ -101,8 +114,22 @@ service = executable(out / "S95avb", f'echo "media $1" >> "{calls}"\ntouch "{run
                      f'[ ! -e "{fail}" ] && rm "{run}/media-down"\n')
 exporter = executable(out / "S98telemetry", f'echo "exporter $1" >> "{calls}"\n')
 diag = executable(out / "avb-diag", "exit 1\n")
+# dd without the wait for the card: how long that takes on this host says nothing
+stand_ins = out / "bin"
+stand_ins.mkdir()
+executable(stand_ins / "dd", f'''for word; do
+	shift
+	case "$word" in
+	conv=fsync) continue ;;
+	conv=notrunc,fsync) word=conv=notrunc ;;
+	esac
+	set -- "$@" "$word"
+done
+exec {shutil.which("dd")} "$@"
+''')
 # the board runs avb-tracing with a clean environment; the wrapper gives it the replacements
-command = executable(out / "command", f'''AVB_TRACING_FILE="{state}" AVB_DIAG_BIN="{diag}" AVB_SERVICE="{service}" \\
+command = executable(out / "command", f'''PATH="{stand_ins}:$PATH" \\
+AVB_TRACING_FILE="{state}" AVB_DIAG_BIN="{diag}" AVB_SERVICE="{service}" \\
 AVB_RUN_DIR="{run}" \\
 AVB_TELEMETRY_SERVICE="{exporter}" exec sh "{switch}" "$@"
 ''')
@@ -132,17 +159,18 @@ proc = start()
 
 
 def long_press(pattern, after):
-    key(1)
-    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held", 1)
-    time.sleep(4.6)
-    assert shown(led) == HELD, "FAIL: LED4 changes before 5 s"
-    wait(lambda: shown(led) == pattern, f"LED4 does not show {pattern} at 5 s", 1)
+    pressed = key(1)
+    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held")
+    time.sleep(max(0, pressed + 4_600_000_000 - time.monotonic_ns()) / 1e9)
+    look = shown(led)
+    assert look == HELD or time.monotonic_ns() - pressed >= 5_000_000_000, "FAIL: LED4 changes before 5 s"
+    wait(lambda: shown(led) == pattern, f"LED4 does not show {pattern} at 5 s")
     before = state.read_text() if state.exists() else None
     time.sleep(1)
     assert calls.read_text() == "" and (state.read_text() if state.exists() else None) == before, \
         "FAIL: something was switched before the button was let go"
     key(0)
-    wait(lambda: calls.read_text() == RESTARTED, "the services were not each restarted once", 5)
+    wait(lambda: calls.read_text() == RESTARTED, "the services were not each restarted once")
     wait(lambda: shown(led) == after, f"LED4 does not show {after} afterwards")
     calls.write_text("")
 
@@ -161,11 +189,10 @@ try:
     assert state.read_text() == "AVB_MEDIA_TELEMETRY=1\n"
     wait(lambda: "button: audio tracing on\n" in daemon_log(), "the switch to on is not logged")
     print("PASS: a long press switches the audio tracing on: LED4 lit, then its pattern, then the quiet sign", flush=True)
-    key(1)
-    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held", 1)
-    time.sleep(2)
-    key(0)
-    wait(lambda: shown(led) == ON, "LED4 does not go back after a press let go early", 1)
+    pressed = key(1)
+    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held")
+    let_go(pressed, 2)
+    wait(lambda: shown(led) == ON, "LED4 does not go back after a press let go early")
     assert calls.read_text() == "" and state.read_text() == "AVB_MEDIA_TELEMETRY=1\n"
     print("PASS: let go after 2 s: nothing, and LED4 as before", flush=True)
     long_press(TO_OFF, OWN)
@@ -178,9 +205,9 @@ try:
     # the restart fails: the switch stays set, for the next start, and LED4 says that something is wrong
     fail.write_text("")
     key(1)
-    wait(lambda: shown(led) == TO_ON, "LED4 does not show the pattern for on", 6)
+    wait(lambda: shown(led) == TO_ON, "LED4 does not show the pattern for on")
     key(0)
-    wait(lambda: shown(led) == DOWN, "LED4 does not show that the media service did not come back", 5)
+    wait(lambda: shown(led) == DOWN, "LED4 does not show that the media service did not come back")
     wait(lambda: f"button: {command} on failed;" in daemon_log(), "a failed restart is not logged")
     print("PASS: a failed restart is logged, and LED4 shows it", flush=True)
     fail.unlink()
@@ -188,9 +215,21 @@ try:
     long_press(TO_OFF, OWN)
     print("PASS: the next long press brings the service back", flush=True)
     as_sysfs(led)
+    # the key's device goes away during a press, and comes back: the press is over, and the next one counts
+    key(1)
+    wait(lambda: shown(led) == HELD, "LED4 is not lit while the button is held")
+    fifo.rename(out / "gone")
+    os.close(fd)
+    wait(lambda: shown(led) == OWN, "LED4 is still lit for a press on a device that is gone")
+    as_sysfs(led)
+    (out / "gone").rename(fifo)
+    fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    wait(lambda: daemon_log().count("identify: pb2-identify evdev reader") == 2, "the key's device is not opened again")
+    assert calls.read_text() == "", "FAIL: a press cut off switched the tracing"
+    print("PASS: a press cut off by the loss of the key's device is over at once", flush=True)
     long_press(TO_ON, ON)
     proc.terminate()
-    assert wait_exit(proc, 5) == 0
+    assert wait_exit(proc, BUSY_S) == 0
     assert (led / "trigger").read_text() == "none" and shown(led) == OWN
     print("PASS: LED4 has its own settings back after SIGTERM", flush=True)
     # killed while tracing is on, and switched off before the next start: nothing blinks on

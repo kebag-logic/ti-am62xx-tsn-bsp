@@ -92,13 +92,35 @@ static void reap(struct tracing_switch *t)
 	tracing_switch_offer(t);
 }
 
+// The commands given up are still this process's to collect once they end
+static void reap_late(struct tracing_switch *t)
+{
+	for (size_t k = 0; k < TRACING_LATE_MAX; ++k) {
+		if (t->late[k] > 0 && waitpid(t->late[k], NULL, WNOHANG) != 0) {
+			t->late[k] = 0;
+		}
+	}
+}
+
+// With no place left it is not collected: a finished process's entry stays
+// until this service ends, and does no harm.
+static void remember_late(struct tracing_switch *t, pid_t pid)
+{
+	for (size_t k = 0; k < TRACING_LATE_MAX; ++k) {
+		if (t->late[k] == 0) {
+			t->late[k] = pid;
+			return;
+		}
+	}
+}
+
 // Without an end to the wait, a command that hangs would block the button for
 // good. It is left alone: it may be in the middle of a restart.
 static void give_up(struct tracing_switch *t)
 {
 	syslog(LOG_ERR, "button: %s %s is still at work after %u s: no longer waited for", t->command,
 	       t->target ? "on" : "off", GIVE_UP_MS / 1000u);
-	t->late = t->child;
+	remember_late(t, t->child);
 	t->child = 0;
 	t->read_at = 0;
 	tracing_switch_offer(t);
@@ -106,9 +128,7 @@ static void give_up(struct tracing_switch *t)
 
 void tracing_switch_poll(struct tracing_switch *t, uint64_t now)
 {
-	if (t->late > 0 && waitpid(t->late, NULL, WNOHANG) != 0) {
-		t->late = 0;
-	}
+	reap_late(t);
 	if (t->child > 0) {
 		reap(t);
 	}

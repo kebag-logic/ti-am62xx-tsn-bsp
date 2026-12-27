@@ -75,5 +75,10 @@ wait
 trace_is
 export FAIL_CALL='milan-bridge.sh restart-media'
 reject restart_media
-unset FAIL_CALL
+# avb-tracing tells "was not running" by the bridge's own exit code
+export FAIL_RC=3
+got=0
+restart_media || got=$?
+[ "$got" = 3 ] || { echo "FAIL: restart-media: the bridge's exit 3 arrives as $got" >&2; exit 1; }
+unset FAIL_CALL FAIL_RC
 echo "PASS restart-media: the media service alone, after a start under way; its failure is told"

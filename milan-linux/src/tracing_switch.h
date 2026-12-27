@@ -17,6 +17,8 @@
 #include "identify.h"
 #include "led.h"
 
+#define TRACING_LATE_MAX 4u             // commands given up and still at work, each after a wait of its own
+
 struct tracing_switch {
 	const char *file;               // AVB_TRACING_FILE, or the board's
 	const char *command;            // AVB_TRACING_BIN, or the board's
@@ -28,7 +30,7 @@ struct tracing_switch {
 	bool target;                    // what the long press under way switches to
 	pid_t child;                    // the command at work, or 0
 	uint64_t give_up_at;            // when it is no longer waited for, ms; 0: just started
-	pid_t late;                     // the last one given up, until it ends
+	pid_t late[TRACING_LATE_MAX];   // the ones given up, each until it ends, or 0
 };
 
 // The LED of the switch, LED4, which nothing else on the board uses

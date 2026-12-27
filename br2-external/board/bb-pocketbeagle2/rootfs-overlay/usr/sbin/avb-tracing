@@ -14,10 +14,11 @@
 # enabled   exit 0 when the switch is on
 # on, off   write the switch, then restart the media service and the exporter,
 #           which take it over: the audio stops for a moment. Already so, with
-#           the media service up: nothing. Exit 1
+#           the media service up: nothing, or the exporter alone if it has not
+#           taken the switch over yet. Exit 1
 #           - with nothing changed: an update is being installed; this start's
-#             slot is not marked good yet; or DIAG is on, or still in the
-#             running daemons, whose audio threads cannot trace
+#             slot is not found healthy; or DIAG is on, or still in the running
+#             daemons, whose audio threads cannot trace
 #           - with the switch set: a service did not come back
 
 file=${AVB_TRACING_FILE:-/data/etc/avb/tracing.env}
@@ -27,6 +28,7 @@ exporter=${AVB_TELEMETRY_SERVICE:-/etc/init.d/S98telemetry}
 run=${AVB_RUN_DIR:-/run/avb}
 proc=${AVB_PROC:-/proc}
 bootgood=${AVB_BOOTGOOD:-/run/bootgood}
+exporter_due=$run/exporter-due  # there until the exporter has taken the switch over
 
 line_for() { # on|off
 	case "$1" in
@@ -63,10 +65,17 @@ updating() {
 	return 1
 }
 
-# On an A/B card, until S99bootgood has marked the slot good: a media service
-# that did not come back would leave it unmarked, and the board would restart
-slot_unproven() {
-	grep -qs 'rauc\.slot=' "$proc/cmdline" && [ "$(cat "$bootgood" 2>/dev/null)" != good ]
+# On an A/B card, not before S99bootgood has found the start healthy: a media
+# service that did not come back would spoil that, and S04watchdog would restart
+# the board. "uncommitted", healthy but not to be marked, is enough for
+# S04watchdog and so for this. A verdict stays until the next start.
+refuse_unproven_slot() {
+	grep -qs 'rauc\.slot=' "$proc/cmdline" || return 0
+	case "$(cat "$bootgood" 2>/dev/null)" in
+	good | uncommitted) ;;
+	'') fail "this start is not marked good yet, that takes up to 2 minutes: nothing changed" ;;
+	*) fail "this start was found unhealthy, the log says why (bootgood): nothing changed" ;;
+	esac
 }
 
 # The daemons take DIAG at their start: after "avb-diag off" they keep it
@@ -81,14 +90,24 @@ media_runs() {
 }
 
 # Whole or not at all, also through a power cut: on the card before it takes
-# the old file's place. The new name is on the card too before anything
-# restarts, so what LED4 shows afterwards is saved. A file left by a power cut
-# in between is written over the next time.
+# the old file's place. A file left by a power cut in between is written over
+# the next time.
 write_switch() { # on|off
 	mkdir -p "${file%/*}" || return 1
-	line_for "$1" | dd of="$file.new" conv=fsync 2>/dev/null && mv -f "$file.new" "$file" && { sync; return 0; }
+	if line_for "$1" | dd of="$file.new" conv=fsync 2>/dev/null && mv -f "$file.new" "$file"; then
+		save_name
+		return 0
+	fi
 	rm -f "$file.new"
 	return 1
+}
+
+# The file's new name on the card too, before anything restarts: what LED4
+# shows afterwards is saved. dd writes nothing here, it is this image's only
+# fsync of one file; "sync" would wait for all that is unwritten, an update's
+# bundle too. On ext4, which /data is, it saves the file's last rename as well.
+save_name() {
+	dd if=/dev/null of="$file" conv=notrunc,fsync 2>/dev/null
 }
 
 # The media service with the switch as it is now
@@ -96,9 +115,15 @@ restart_media() { # on|off
 	"$service" restart-media
 	case $? in
 	0) ;;
-	3) fail "set to $1, but the media service was not running and is not started: reboot the board" ;;
+	3) fail "set to $1, but the media service was not running and is not started: run $service restart, or reboot the board" ;;
 	*) fail "set to $1, but the media service did not restart: reboot the board" ;;
 	esac
+}
+
+restart_exporter() { # on|off
+	[ ! -x "$exporter" ] || "$exporter" restart ||
+		fail "set to $1, but the telemetry exporter did not restart: give the command again, or reboot the board"
+	rm -f "$exporter_due"
 }
 
 change() { # on|off
@@ -111,19 +136,18 @@ change() { # on|off
 	if updating; then
 		fail "an update is being installed: nothing changed"
 	fi
-	if slot_unproven; then
-		fail "this start is not marked good yet, that takes up to 2 minutes: nothing changed"
-	fi
+	refuse_unproven_slot
 	if [ "$(current)" != "$(line_for "$1")" ]; then
 		write_switch "$1" || fail "cannot write $file: nothing changed"
 	elif media_runs; then
+		[ ! -e "$exporter_due" ] || restart_exporter "$1"
 		echo "avb-tracing: already $1"
 		return 0
 	fi
 	echo "avb-tracing: $1; the media service restarts, the audio stops for a moment"
+	touch "$exporter_due"
 	restart_media "$1"
-	[ ! -x "$exporter" ] || "$exporter" restart ||
-		fail "set to $1, but the telemetry exporter did not restart: reboot the board"
+	restart_exporter "$1"
 }
 
 case "${1:-enabled}" in
