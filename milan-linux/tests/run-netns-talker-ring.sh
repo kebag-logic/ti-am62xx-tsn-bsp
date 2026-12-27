@@ -6,9 +6,7 @@
 # The talker on AF_XDP across its outputs stopping and starting again (tests/talker-ring.py
 # says what is graded), in a private user and network namespace (in-netns.sh)
 # on a veth pair with eight queues each way: ring<pid> is the bridge, veth1 the
-# observer. The bridge's end is named for the run: milan-mediad follows
-# flexptpd's block by flexptpd's own name for it, flexptpd.<interface>, and
-# /dev/shm is the host's.
+# observer.
 #
 # usage: run-netns-talker-ring.sh <build dir>
 

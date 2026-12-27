@@ -54,7 +54,6 @@ shm = "/identify-test-" + str(os.getpid())
 env = dict(os.environ, LD_PRELOAD=str(shim), IDENTIFY_TEST_FIFO=str(fifo))
 proc = subprocess.Popen([str(ctrld), "-i", "veth0", "-e", str(entity), "-g", "none", "-N", "none",
                          "-d", shm, "-n", "-B", str(fifo), "-I", str(led)], env=env, stdout=log, stderr=log)
-(out / "shm-path").write_text("/dev/shm" + shm + "\n")
 def command(cmd, payload=b"", controller=a.peer.CONTROLLER):
     r, _ = c.command(cmd, payload, controller=controller)
     assert r and r["status"] == a.SUCCESS, (cmd, r)

@@ -7,9 +7,6 @@
 # the PHC, a grandmaster lost and found again and a link loss (tests/tu.py says
 # what is graded), in a private user and network namespace (in-netns.sh) on a
 # veth pair: tu<pid> is the bridge, veth1 the observer.
-# The bridge's end is named for the run: milan-mediad follows flexptpd's block
-# by flexptpd's own name for it, flexptpd.<interface>, and /dev/shm is the
-# host's.
 #
 # usage: run-netns-tu.sh <build dir>
 
