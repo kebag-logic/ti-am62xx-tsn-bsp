@@ -20,7 +20,7 @@
 #   clock   the wall clock at each flush, for the uptimes before it
 #   obs     the outside observer (milan-obs, when S97milan-obs runs it): its
 #           summary every OBS_S; its flight recorder, once frozen on a
-#           trigger, saved next to the record as obs-<uptime>.txt (the
+#           trigger, saved next to the record as obs-<number>-<uptime>.txt (the
 #           newest OBS_KEEP) and re-armed; one save every OBS_SAVE_S at most,
 #           a recorder frozen sooner re-armed unsaved and counted
 #
@@ -282,10 +282,18 @@ probe() { # name
 # ---- the outside observer --------------------------------------------------------
 
 # At each flush, while milan-obs runs: its recorder, if a trigger froze it,
-# kept as obs-<uptime>.txt and re-armed; its summary every OBS_S. A dump reads
+# kept as obs-<number>-<uptime>.txt and re-armed; its summary every OBS_S. A dump reads
 # uncached memory on CPU 0, so a trigger storm (PAGE every few seconds) gets
 # one save every OBS_SAVE_S; the recorders frozen in between are re-armed
 # unsaved and counted, the count said with the next save or summary.
+#
+# The number says which is the newest. The files' dates do not: the board has
+# no battery clock, and may get its date late in one run and never in the next.
+next_obs() { # <uptime>
+	last=$(ls -1 "$DIR" | sed -n 's/^obs-0*\([0-9]*\)-.*\.txt$/\1/p' | sort -n | tail -n 1)
+	printf 'obs-%06d-%s.txt' $((${last:-0} + 1)) "$1"
+}
+
 observer() {
 	[ -e "$OBS_RUN/found" ] || return 0
 	obs_save=$((obs_save + FLUSH_S))
@@ -297,12 +305,13 @@ observer() {
 			obs_unsaved=$((obs_unsaved + 1))
 		else
 			up=$(cut -d " " -f 1 "$PROC/uptime")
-			"$OBS" dump -w 1 > "$DIR/obs-$up.txt" 2>&1
+			file=$(next_obs "$up")
+			"$OBS" dump -w 1 > "$DIR/$file" 2>&1
 			"$OBS" rearm
-			say obs "$first; saved as obs-$up.txt, re-armed$(obs_unsaved_said)"
+			say obs "$first; saved as $file, re-armed$(obs_unsaved_said)"
 			obs_save=0 obs_unsaved=0
-			# shellcheck disable=SC2012 # its own names, obs-<uptime>.txt; newest first
-			ls -1t "$DIR"/obs-*.txt 2>/dev/null | tail -n +$((OBS_KEEP + 1)) | xargs -r rm -f
+			# shellcheck disable=SC2012 # its own names, of one length up to the uptime: the highest number first
+			ls -1r "$DIR"/obs-*.txt 2>/dev/null | tail -n +$((OBS_KEEP + 1)) | xargs -r rm -f
 		fi
 		;;
 	esac
