@@ -71,6 +71,8 @@ milan-dp | grep -e '^usb_in_missed=' -e 'underruns='
 tdm8-uac2.sh status | grep 'req_number'
 ```
 
+Take both readings while the PC records, and compare the two. Closing a recording adds some 40 to `usb_in_missed`, though [no audio is lost](../media-diagnostics.md#missed-usb-packets-in-every-image).
+
 The `usb_in_missed` line must be there: without it, the kernel does not count, and only the recording can judge. `uac2.req_number = 4` is the depth in use.
 
 Then set 8. On the **board**, with `env_set` from [Settings files](settings.md#change-one-value). Run it over SSH, or on the SK's J15 console.
