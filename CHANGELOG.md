@@ -133,6 +133,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - After a quick link loss, `milan-ctrld` reads the link rate and weighs its outputs again. All could stay admitted on a slower link.
 - `milan-ctrld` keeps reading a 10 Mb/s link's rate past 49.7 days of uptime. The wrap of its millisecond clock could end that.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
+- A write into 8 adjacent outputs now stores its frames in stretches of the ring ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
+- A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
+- So the frames the playout reaches during such a hold are silent and count as late. Before, those stored up to the hold were played.
 
 ### Building and developing
 

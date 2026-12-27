@@ -133,7 +133,7 @@ part_media() {
         check-playout-backoff check-playout-attach check-playout-attach-race check-playout-latency check-playout-pitch \
         check-playout-retry check-playout-gate check-playout-gate-race check-playout-stress check-playout-asm \
         check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-listener-rx \
-        check-listener-lock check-listener-isolation check-receive-trace
+        check-listener-lock check-listener-isolation check-receive-trace check-playout-stretch
     # what the media threads measure of themselves with the diagnostics on
     make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-media-tm check-talker-step check-listener-tm
     # socket mode's check of the talker's fallback NAPI thread on a fake netdev family, and the talker's hold; no
