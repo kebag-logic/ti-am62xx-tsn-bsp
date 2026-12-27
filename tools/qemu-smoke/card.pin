@@ -5,9 +5,9 @@
 # reviewed change.
 #
 # Until 4.1.0 is published this is a candidate: make sd at the release
-# branch with the telemetry, kept in the local runner's cache. It has no URL.
+# branch, f6cec483, kept in the local runner's cache. It has no URL.
 # At the release the pin moves to the published card and its URL.
 CARD_VERSION=4.1.0-candidate
 CARD_NAME=sdcard-4.1.0.img.xz
-CARD_SHA256=0cf581cdd8cba97461c3ee0eb89ec91ddf0e458359c351a1afb8a1fbd7ae137b
+CARD_SHA256=8724dcc898ea070042c8b552e208d8bb10fa20e7096d2c51c55c5c0b89ac091f
 CARD_URL=

@@ -223,37 +223,45 @@ struct trace_request { atomic_uint requested; unsigned magic; };
 static struct trace_request *trace_request;
 static char trace_request_name[256];
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "cross-process request must be lock-free");
+// A path's receive ring, or the first exceptional records it kept, a line each. A stop ends it: nobody waits for the rest.
+static void trace_print(unsigned path, bool kept)
+{
+	const char *const name = kept ? "RX_FAULT" : "RX_TRACE";
+	uint64_t end = kept ? media_trace_fault_head(path) : media_trace_head(path);
+	uint64_t begin = !kept && end > MEDIA_TRACE_SLOTS ? end - MEDIA_TRACE_SLOTS : 0;
+	fprintf(stderr, "%s_BEGIN pid=%ld path=%u begin=%llu end=%llu\n", name, (long)getpid(), path,
+		(unsigned long long)begin, (unsigned long long)end);
+	for (uint64_t i = begin; i < end && !atomic_load(&trace_exit); ++i) {
+		struct media_trace_record r;
+		if (!(kept ? media_trace_fault_read(path, i, &r) : media_trace_read(path, i, &r))) {
+			continue;
+		}
+		fprintf(stderr, "%s %ld %u %llu %016llx %llu %llu %llu %lld %lld %llu %llu %llu %llu %llu %llu\n", name,
+			(long)getpid(), path, (unsigned long long)i, (unsigned long long)r.word[0], (unsigned long long)r.word[1],
+			(unsigned long long)r.word[2], (unsigned long long)r.word[3], (long long)r.word[4], (long long)r.word[5],
+			(unsigned long long)r.word[6], (unsigned long long)r.word[7], (unsigned long long)r.word[8],
+			(unsigned long long)r.word[9], (unsigned long long)r.word[10], (unsigned long long)r.word[11]);
+	}
+}
+
+// Prints on request only, never at the stop: full rings are more than 100000 lines, which on a busy board take longer than
+// the 3 s milan-bridge.sh gives a stop before it kills
 static void *trace_main(void *arg)
 {
 	(void)arg;
 	thread_make_best_effort("milan-rx-trace");
-	for (;;) {
-		bool done = atomic_load(&trace_exit);
+	while (!atomic_load(&trace_exit)) {
 		bool requested = trace_request && atomic_exchange(&trace_request->requested, 0);
-		if (atomic_exchange(&trace_dump, false) || requested || done) {
-			for (unsigned which = 0; which < 2; ++which)
-			for (unsigned p = 0; p < MILAN_MEDIA_DIAG_PATHS; ++p) {
-				uint64_t end = which ? media_trace_fault_head(p) : media_trace_head(p);
-				uint64_t begin = !which && end > MEDIA_TRACE_SLOTS ? end - MEDIA_TRACE_SLOTS : 0;
-				fprintf(stderr, "%s_BEGIN pid=%ld path=%u begin=%llu end=%llu\n",
-					which ? "RX_FAULT" : "RX_TRACE", (long)getpid(), p, (unsigned long long)begin, (unsigned long long)end);
-				for (uint64_t i = begin; i < end; ++i) {
-					struct media_trace_record r;
-					if (!(which ? media_trace_fault_read(p, i, &r) : media_trace_read(p, i, &r))) continue;
-					fprintf(stderr, "%s %ld %u %llu %016llx %llu %llu %llu %lld %lld %llu %llu %llu %llu %llu %llu\n",
-						which ? "RX_FAULT" : "RX_TRACE", (long)getpid(), p, (unsigned long long)i,
-						(unsigned long long)r.word[0], (unsigned long long)r.word[1],
-						(unsigned long long)r.word[2], (unsigned long long)r.word[3],
-						(long long)r.word[4], (long long)r.word[5],
-						(unsigned long long)r.word[6], (unsigned long long)r.word[7],
-						(unsigned long long)r.word[8], (unsigned long long)r.word[9],
-						(unsigned long long)r.word[10], (unsigned long long)r.word[11]);
+		if (atomic_exchange(&trace_dump, false) || requested) {
+			for (unsigned kept = 0; kept < 2; ++kept) {
+				for (unsigned p = 0; p < MILAN_MEDIA_DIAG_PATHS && !atomic_load(&trace_exit); ++p) {
+					trace_print(p, kept != 0);
 				}
 			}
 		}
-		if (done) return NULL;
 		usleep(100000);
 	}
+	return NULL;
 }
 
 int media_trace_start(const char *media_name)

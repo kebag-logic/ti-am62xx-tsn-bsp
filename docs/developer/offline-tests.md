@@ -98,7 +98,7 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 | Older Linux headers | `make -C milan-linux check-gptp-headers` | yes | the PHC's measurement builds with the headers before and since Linux 6.12, and each asks for the same clock in the same word | [`old-ptp-header.sh`](../../milan-linux/tests/old-ptp-header.sh) |
 | USB audio A/B grader and runner | `bash validation/usb-audio-ab/test/run.sh NEWDIR` | yes | each fault of the grader's failure model gets its verdict; a CLEAN run with any line, key or byte damaged, or any capture damage, is never CLEAN; nor is any earlier counterexample; each slip's class; a run stops at its first anomaly, starts nothing after it and saves both boards' evidence first | [desk tests](../../validation/usb-audio-ab/README.md#desk-tests) |
 | Control and media | `make -C milan-linux check` | no | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
-| gPTP | `make -C ../flexptp/tests/linux unit` | yes, inside flexptpd as built | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/linux/README.md#tests) |
+| gPTP | `make -C ../flexptp/tests/linux unit` | yes, inside flexptpd as built | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/a1a45c7afaf0899ee284c26b81d1d67a8ebe44a0/linux/README.md#tests) |
 | gPTP conformance | `(cd ../flexptp && tests/conformance/run.sh --selftest-only)` | no | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
 
 `KERNEL_DIR`, `FLEXPTP_DIR` and `NEWDIR` are in the [placeholders table](../README.md#placeholders); `NEWDIR` must not exist yet, the test creates it.
@@ -155,7 +155,7 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 | [Board script self-test: the expect helper](../../validation/pb2-tsn/selftest.sh#L36) |
 | [Board script self-test: the resume burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
-| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1067) |
+| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1281) |
 | [Image build: the admission test runs here](../../build-tdm8-uac2-pb2.sh#L175) |
-| [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/416189564224f2e02a6d6fcab7c7f71d7aebb5f7/tests/linux/Makefile#L33) |
+| [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/a1a45c7afaf0899ee284c26b81d1d67a8ebe44a0/tests/linux/Makefile#L33) |
 | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
