@@ -76,8 +76,12 @@ echo "ctrld $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
 [ "$FAKE_CTRLD" = die ] && exit 1
 sleep "$FAKE_DP_DELAY"
 if [ "$FAKE_CTRLD" != noblock ]; then
-	python3 -c 'import struct, sys; open(sys.argv[1], "wb").write(struct.pack("<4I", 0x4d445031, 1, 2, int(sys.argv[2])) + bytes(64))' "$AVB_DP_SHM" $$
-	echo "block $(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" >> "$FAKE_LOG"
+	# the time goes into the log before the block is there: the script may see
+	# the block, and call chrt, before this one gets to its next line
+	python3 -c 'import struct, sys
+now = float(open("/proc/uptime").read().split()[0])
+with open(sys.argv[3], "a") as log: log.write("block %d\n" % int(now * 1000))
+open(sys.argv[1], "wb").write(struct.pack("<4I", 0x4d445031, 1, 2, int(sys.argv[2])) + bytes(64))' "$AVB_DP_SHM" $$ "$FAKE_LOG"
 fi
 [ "$FAKE_CTRLD" = late-die ] && { sleep 0.2; exit 1; }
 exec sleep 30
