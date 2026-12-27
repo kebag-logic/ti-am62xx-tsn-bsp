@@ -22,6 +22,8 @@ Either the board queued the request late, or the host did not service that inter
 
 `usb_in_missed`: requests to the host (the board's playback). While the playback runs, their frames do not reach the host.
 
+It grows by some 40 each time the computer closes a recording: no audio is lost. Growth while a recording runs is lost audio.
+
 `usb_out_missed`: requests from the host (the board's capture). What such a request reports received is taken as usual, normally nothing.
 
 It is not a count of empty packets. An interval with no request queued completes nothing and is not counted.
