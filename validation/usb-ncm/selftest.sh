@@ -22,6 +22,7 @@ done
 python3 "$HERE/test-ntb.py" "$KERNEL" "$OUT"
 python3 "$HERE/test-paced-functions.py" "$KERNEL"
 python3 "$HERE/test-end-transfer.py" "$KERNEL" "$OUT"
+python3 "$HERE/test-tx-priority.py" "$KERNEL" "$OUT"
 sh "$HERE/test-bcd-device.sh" "$OUT/bcd-device"
 python3 "$HERE/test-gadget.py" --out "$OUT/gadget"
 python3 "$HERE/test-net-function.py" --out "$OUT/net-function"

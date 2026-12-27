@@ -54,7 +54,8 @@ struct dwc3 {
 };
 struct dwc3_request { bool queued; };
 struct dwc3_ep {
-	struct usb_ep endpoint; struct dwc3 *dwc; u32 flags; u8 number, type, resource_index; bool stream_capable;
+	struct usb_ep endpoint; struct dwc3 *dwc; u32 flags; u8 number, type, resource_index;
+	bool stream_capable, direction;
 	const char *name; struct dwc3_request started_list, pending_list, cancelled_list;
 };
 struct dwc3_gadget_ep_cmd_params { u32 param2, param1, param0; };
@@ -252,16 +253,17 @@ def main():
     header = (dwc3 / "core.h").read_text() + (dwc3 / "gadget.h").read_text()
     # the constants as the driver has them, a continued line whole
     names = ("DWC3_DEPCMD", "DWC3_DEP_BASE", "DEPEVT_TRANSFER_", "DWC3_GUSB2PHYCFG", "DWC3_GUCTL2", "DWC3_DCTL",
-             "DWC3_DALEPENA", "DWC3_GCTL_PRTCAP", "DWC3_IP", "DWC31_IP", "DWC32_IP", "DWC3_VER_IS", "DWC3_REVISION_",
-             "DWC31_REVISION_", "DWC3_EP_")
+             "DWC3_DALEPENA", "DWC3_GTXFIFOPRIDEV", "DWC3_GCTL_PRTCAP", "DWC3_IP", "DWC31_IP", "DWC32_IP", "DWC3_VER_IS",
+             "DWC3_REVISION_", "DWC31_REVISION_", "DWC3_EP_")
     defines = "\n".join(re.findall(rf"^#define (?:{'|'.join(names)})(?:.*\\\n)*.*$", header, re.M))
-    # the driver's functions, each before its first caller; the first two only where the tree has them
+    # the driver's functions, each before its first caller; the first three only where the tree has them
     parts = (("core.c", "dwc3_enable_endxfer_polling"), ("gadget.c", "dwc3_wait_end_transfer"),
+             ("gadget.c", "dwc3_gadget_set_tx_priority"),
              ("core.c", "dwc3_core_soft_reset"), ("gadget.c", "dwc3_send_gadget_ep_cmd"),
              ("gadget.c", "__dwc3_stop_active_transfer"), ("gadget.c", "dwc3_stop_active_transfer"),
              ("gadget.c", "dwc3_remove_requests"), ("gadget.c", "__dwc3_gadget_ep_disable"))
     bodies = [function((dwc3 / name).read_text(), part) for name, part in parts]
-    missing = [part for (_, part), body in list(zip(parts, bodies))[2:] if not body]
+    missing = [part for (_, part), body in list(zip(parts, bodies))[3:] if not body]
     assert not missing, f"dwc3: not found: {', '.join(missing)}"
     c, program = out / "end-transfer.c", out / "end-transfer"
     c.write_text(MODEL.replace("@DEFINES@", defines).replace("@CODE@", "\n".join(bodies)))

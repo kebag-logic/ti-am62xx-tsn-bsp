@@ -72,6 +72,18 @@ Limits:
 
 Kernels after 7.3 change this path (`e616d91e0288`, `1338410c21a5`): with a kernel that has them, both the wait and `test-end-transfer.py` must be adapted. The test fails until then.
 
+Patch 0012 changes the same driver. The controller fetches the data of all IN endpoints over one path to memory, in turn. TI's manual (SPRUIV7D, `GTXFIFOPRIDEV`) demands that isochronous and interrupt endpoints go first; the driver never did that. It now sets their bit when they are enabled and clears it when they are disabled. With the board's gadget:
+
+| Bit | Endpoint |
+|---|---|
+| 1 (`0x02`) | audio feedback, while the host plays |
+| 2 (`0x04`) | audio to the host, while the host records |
+| 4 (`0x10`) | the network's notifications |
+
+- Only DWC_usb3 controllers are changed; TI's manual covers no other.
+- It is no cure for the lost packet of [#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301): on a board, one came with the audio's bit set.
+- The patch itself has not run on a board yet.
+
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
 The PocketBeagle build's `shim` step applies both.
@@ -131,6 +143,8 @@ The Python parser checks the resulting bytes independently and rejects eight mut
 - a stop with the completion interrupt holds the lock no longer than the command, or 5000 register reads.
 
 The model has no lock, no second CPU and no real timing.
+
+`test-tx-priority.py` compiles the driver's functions that enable and disable an endpoint. Through a host's connect, recording, playback and reconnect, it checks that exactly the periodic IN endpoints have their priority bit, by the number of their FIFO, and that other cores' register is left alone. It cannot show what the controller does with the bits.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 
