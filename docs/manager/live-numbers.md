@@ -117,7 +117,7 @@ usb_out_missed=0
 | `listener_seq_mismatch` | packets missing or out of order | does not grow |
 | `listener_stream_interrupted` | the incoming stream paused | does not grow |
 | `listener_underruns`, `talker_underruns` | audio arrived too late to play | does not grow |
-| `usb_in_missed` | USB audio requests to the computer that missed their time slot: late on the board, or skipped by the computer | does not grow |
+| `usb_in_missed` | USB audio requests to the computer that missed their time slot: late on the board, or skipped by the computer | does not grow while the computer records; some 40 more each time it closes a recording |
 | `usb_out_missed` | USB audio requests from the computer that missed their time slot | does not grow |
 | `talker_late`, `talker_late_worst_ns` | with diagnostics on: slots sent over 50 us late, and the worst delay since start, in ns | does not grow; worst under 50 000 |
 
