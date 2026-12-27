@@ -124,8 +124,7 @@ The next one's number shows the gap. The totals of the faults do not suffer.
 
 A fault's record is not written over, as the first ones tell most. With no place left it is dropped and counted.
 
-A listener's pass notes 16 faults at most (`TM_NOTES`). After a stall it can meet more, and it only counts those.
-Looking into one costs more than its note, and that time would delay the packets behind it.
+A listener's pass notes up to sixteen faults (`TM_NOTES`) and only counts the others, which come after a stall. Looking into more would delay the packets behind them.
 
 **Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
 
