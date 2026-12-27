@@ -96,14 +96,24 @@ _Static_assert(sizeof(struct mtm_pass) == MTM_LINE && sizeof(struct mtm_slot) ==
 #define MTM_PASS_HEAD (offsetof(struct mtm_pass, pdu) / sizeof(uint64_t))
 #define MTM_SLOT_WORDS (sizeof(struct mtm_slot) / sizeof(uint64_t))
 
+// What a ring in shared memory is, for a tool that copies it: the main thread's to write
+struct mtm_ring_is {
+	uint32_t magic;
+	uint32_t records;
+};
+#define MTM_PASSES_MAGIC 0x31504D54u            // "TMP1"
+#define MTM_SLOTS_MAGIC 0x31534D54u             // "TMS1"
+
 struct mtm_passes {
 	_Alignas(MTM_LINE) _Atomic uint64_t head;               // records given
+	struct mtm_ring_is is;
 	_Alignas(MTM_LINE) _Atomic uint64_t first[MTM_RING][MTM_WORDS];
 	_Atomic uint64_t more[MTM_RING][MTM_WORDS];             // of the same record
 };
 
 struct mtm_slots {
 	_Alignas(MTM_LINE) _Atomic uint64_t head;
+	struct mtm_ring_is is;
 	_Alignas(MTM_LINE) _Atomic uint64_t slot[MTM_RING][MTM_SLOT_WORDS];
 };
 

@@ -45,12 +45,19 @@ static int failures;
 } while (0)
 
 static char media_name[64];
+static struct media_clock no_clock;
+
+// The records are made up, so are the faults in them
+static void no_log(int level, const char *fmt, ...)
+{
+	(void)level, (void)fmt;
+}
 
 static void start(void)
 {
 	const struct mtm_settings set = {.talks = true, .inputs = 4};
 	rings_unmap();
-	if (!media_tm_start(media_name, &set, NULL)) {
+	if (!media_tm_start(media_name, &set, no_log)) {
 		perror("the rings");
 		exit(1);
 	}
@@ -58,7 +65,7 @@ static void start(void)
 
 static void roll(void)
 {
-	media_tm_roll(NULL, NULL, 1, 1);
+	media_tm_roll(&(struct mtm_tick){.now = 1, .gptp_now = 1, .clock = &no_clock});
 }
 
 // ---- a media thread's side: every field says the record's serial ----------------------------------
@@ -249,7 +256,7 @@ static void wrong_number(void)
 	give_slots(9);
 	((_Atomic uint32_t *)&mtm_slots->slot[4])[offsetof(struct mtm_slot, serial) / sizeof(uint32_t)] = 77;
 	roll();
-	CHECK(talker_feed.taken == 9u && talker_feed.wrong == 1u && talker_feed.lost == 0u && report.stat[MTM_TALKER_SLACK].left_out == 1u,
+	CHECK(talker_feed.taken == 8u && talker_feed.wrong == 1u && report.stat[MTM_TALKER_SLACK].lost == 1u,
 	      "a record with a wrong number: %llu told of 9", (unsigned long long)talker_feed.wrong);
 }
 

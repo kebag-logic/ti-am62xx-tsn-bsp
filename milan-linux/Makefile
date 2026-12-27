@@ -430,7 +430,15 @@ check-loop-prof: $(O)/test_loop_prof
 
 # the media telemetry's rings (media_tm_thread.h) between a media thread's side and the main thread's; and with
 # ThreadSanitizer, which does not know the fence that only a reader a ring's length late needs
-MEDIA_TM_SRCS := src/media_tm.c src/shmblk.c src/media.c
+MEDIA_TM_SRCS := src/media_tm.c src/media_clock.c src/shmblk.c src/media.c
+# both tests include src/media_tm.c
+$(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
+check: check-media-tm
+.PHONY: check-media-tm
+check-media-tm: $(O)/test_media_tm
+	$(O)/test_media_tm
 $(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h \
 		src/media_tm_roll.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)

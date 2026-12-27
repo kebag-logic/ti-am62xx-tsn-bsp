@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "loop.h"
+#include "media_clock.h"
 #include "media_tm.h"
 #include "media_tm_thread.h"
 
@@ -20,23 +21,25 @@ struct mtm_settings {
 	bool talks;                                     // a talker measures
 	int64_t lead_ns, fixed_delay_ns, late_ns;       // talker.h struct talker_cfg's
 	unsigned inputs;                                // the listener's, 0 without one
-	int64_t guard_ns, stop_ns;                      // playout.h playout_lead_ns, listener.h interrupt_ns
+	int64_t guard_ns, early_ns;                     // playout.h playout_lead_ns, listener.h early_ns
 	bool loops;                                     // milan-mediad -Z
 };
 
 // AVB_MEDIA_TELEMETRY is 1. The caller starts none with the diagnostics on: the threads that measure lack their code
 bool media_tm_requested(void);
-// Before the media threads start: their rings mapped, and the block
-// made beside the media block `media_name`. False when there is none (errno,
-// also for a name too long for the suffix); the plain threads run then. `log`
-// takes the faults' lines.
+// Before the media threads start: their rings, and the block beside the media
+// block `media_name`. False when there is none (errno, also for a name too long
+// for the suffixes); the plain threads run then. `log` takes the faults' lines.
 bool media_tm_start(const char *media_name, const struct mtm_settings *set, void (*log)(int, const char *, ...));
-// No telemetry in this run, also with the diagnostics off: a block that an
-// earlier run left goes, or a reader would take it for this run's
+// No telemetry in this run: the block and the rings that an earlier run left
+// go, or a reader would take them for this run's
 void media_tm_remove(const char *media_name);
-// Every 100 ms, and once after both media threads have ended: their last
-// records are in the rings. A loop is NULL without the loops or without its
-// thread; `now` is CLOCK_MONOTONIC.
-void media_tm_roll(struct loop *talker_loop, struct loop *listener_loop, int64_t now, int64_t gptp_now);
+struct mtm_tick {
+	int64_t now, gptp_now;                          // CLOCK_MONOTONIC, gPTP
+	const struct media_clock *clock;                // after media_clock_follow
+	struct loop *talker_loop, *listener_loop;       // NULL without the loops, or without the thread
+};
+// Every 100 ms, and once after both media threads have ended: their last records are in the rings
+void media_tm_roll(const struct mtm_tick *t);
 
 #endif // MILAN_MEDIA_TM_ROLL_H

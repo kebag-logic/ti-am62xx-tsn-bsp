@@ -62,6 +62,7 @@ static long test_write_map(struct playout *p, unsigned path, int64_t f, const st
 
 #if MEDIA_TM
 #include "../src/media_tm_roll.h"
+#include "../src/shmblk.h"
 #endif
 
 #define FRAMES 6
@@ -402,7 +403,7 @@ static void say(int level, const char *fmt, ...) { (void)level; (void)fmt; }
 static void tm_start(char name[64])
 {
 	snprintf(name, 64, "/milan-listener-same-%d", (int)getpid());
-	struct mtm_settings set = {.inputs = INPUTS, .guard_ns = playout_lead_ns(&out.cfg), .stop_ns = ls.cfg.interrupt_ns};
+	struct mtm_settings set = {.inputs = INPUTS, .guard_ns = playout_lead_ns(&out.cfg), .early_ns = EARLY};
 	assert(media_tm_start(name, &set, say));
 }
 #endif
@@ -440,6 +441,35 @@ static void check_passes(void)
 }
 #endif
 
+#if MEDIA_TM
+// Whether the main thread found what the listener counted itself, but for the PDUs that had no place in their record
+static bool found(uint64_t is, uint64_t counted, uint64_t unseen)
+{
+	return is > 0u && is <= counted && counted - is <= unseen;
+}
+
+static void check_report(const char *name)
+{
+	char block[80];
+	struct media_tm tm;
+	struct milan_media_listener l[MILAN_MEDIA_MAX_AAF] = {0};
+	uint64_t early = 0, late = 0, steps = 0;
+	const struct media_clock no_clock = {0};
+	media_tm_roll(&(struct mtm_tick){.now = mono_now, .gptp_now = clock_now.gptp, .clock = &no_clock});
+	snprintf(block, sizeof block, "%s" MEDIA_TM_SUFFIX, name);
+	assert(shmblk_read(block, &tm, sizeof tm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION));
+	listener_report(&ls, l);
+	for (unsigned i = 0; i < INPUTS; ++i) {
+		early += l[i].early_timestamp;
+		late += l[i].late_timestamp;
+		steps += l[i].seq_mismatch;
+	}
+	const uint64_t *kind = tm.listener.by_kind, unseen = tm.listener.unseen;
+	assert(found(kind[MTM_LATE], late, unseen) && found(kind[MTM_EARLY], early, unseen));
+	assert(found(kind[MTM_MISSING] + kind[MTM_BACK], steps, unseen));
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -464,7 +494,7 @@ int main(int argc, char **argv)
 	listener_main(&ls);
 #if MEDIA_TM
 	check_passes();
-	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
+	check_report(name);
 	media_tm_remove(name);
 #endif
 	print_counters();

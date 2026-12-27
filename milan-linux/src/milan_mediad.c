@@ -1054,7 +1054,7 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 	if (l != NULL) {
 		set.inputs = l->n_streams;
 		set.guard_ns = playout_lead_ns(p);
-		set.stop_ns = l->interrupt_ns;
+		set.early_ns = l->early_ns;
 	}
 	const char *off = !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
 			  : media_diagnostics ? "the diagnostics are on, and their code is not in those threads"
@@ -1679,8 +1679,8 @@ static int run(int argc, char **argv)
 		m.gptp_calibrated = clk.calibrated;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
 		if (telemetry) {
-			int64_t mono = milan_mono_ns();
-			media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
+			media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+							 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
 		}
 		m.clock.source = mclock.source;
 		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
@@ -1785,9 +1785,9 @@ static int run(int argc, char **argv)
 		playout_report(&po, &m.playout);
 	}
 	if (telemetry) {
-		// both threads have stopped: their last reports
-		int64_t mono = milan_mono_ns();
-		media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
+		// both threads have stopped: their last records
+		media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+						 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
 	}
 	if (opt.rtc_cpu >= 0 || loops) {
 		// both loops have stopped: with their stats, each one's last bank, records and end line
