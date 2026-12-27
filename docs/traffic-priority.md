@@ -444,9 +444,11 @@ python3 validation/pb2-tsn/prio_bpf.py --list '4,32 0 0 4294963220,69 1 0 107374
 
 ## Fresh-card clock and recovery checks
 
+Without NTP, [the computer at the USB cable sets the date](../milan-linux/board-clock/README.md). With `NTP_SERVERS` set, only NTP does.
+
 The optional BusyBox NTP client disciplines CLOCK_REALTIME only; flexptpd continues to discipline the PHC only.
 
-Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S49ntp restart`.
+Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S98board-clock restart` and `/etc/init.d/S49ntp restart`.
 
 No peers means a clean disabled service.
 

@@ -139,7 +139,8 @@ mediad-halt) # TERM, 3 s, KILL, as milan-bridge.sh halt: "stopped" or "alive"
 	if kill -0 "$p" 2> /dev/null; then echo alive; else rm -f $PIDFILE; echo stopped; fi ;;
 mediad-start) # ARGS: start milan-mediad as milan-bridge.sh does; prints its command line
 	shift
-	start-stop-daemon -S -b -m -p $PIDFILE -x /usr/sbin/milan-mediad -- "$@"
+	( echo -1000 > /proc/self/oom_score_adj
+	start-stop-daemon -S -b -m -p $PIDFILE -x /usr/sbin/milan-mediad -- "$@" )
 	sleep 1
 	args "$(cat $PIDFILE)"; echo ;;
 unstage) # remove $D and the load's file; exits with rm's status

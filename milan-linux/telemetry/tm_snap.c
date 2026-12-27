@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// tm_snap.c - one snapshot of the three shared-memory blocks, and the
+// tm_snap.c - one snapshot of the four shared-memory blocks, and the
 // freshness rules that decide whether each is shown (design 3.2, 3.6).
 //
 // Every block is opened, copied and closed at each build; no mapping is kept,
@@ -24,7 +24,7 @@
 #include "tm_read.h"
 #include "tm_time.h"
 
-const char *const tm_source_names[TM_SOURCES] = {"gptp", "media", "datapath", "system", "net"};
+const char *const tm_source_names[TM_SOURCES] = {"gptp", "media", "timing", "datapath", "system", "net"};
 
 // The datapath block's size depends on the board's model (its input maps
 // have one row per cluster: 34 on the PocketBeagle 2, 36 on the SK). Nothing
@@ -126,6 +126,24 @@ static void judge_media(struct tm_snap *s, bool read)
 	s->up[TM_SRC_MEDIA] = s->age_ns[TM_SRC_MEDIA] <= TM_MEDIA_STALE_NS;
 }
 
+// The timing block is there only while milan-mediad runs the threads that
+// measure themselves (AVB_MEDIA_TELEMETRY); without it that is no fault.
+static void judge_timing(struct tm_snap *s, bool read)
+{
+	const struct media_tm *m = &s->timing;
+	char name[96];
+	if (!read) {
+		s->off[TM_SRC_TIMING] = tm_shm_name(name, sizeof name, "milan-media" MEDIA_TM_SUFFIX) && !shm_exists(name);
+		return;
+	}
+	if (!tm_pid_is(m->writer_pid, "milan-mediad") || m->size < sizeof *m || m->published_ns <= 0 ||
+	    m->published_ns > s->now_ns) {
+		return;
+	}
+	s->age_ns[TM_SRC_TIMING] = s->now_ns - m->published_ns;
+	s->up[TM_SRC_TIMING] = s->age_ns[TM_SRC_TIMING] <= TM_MEDIA_STALE_NS;
+}
+
 // The datapath block changes only when the control plane does, so it has no
 // age; it is current while milan-ctrld, its writer, lives.
 static void judge_datapath(struct tm_snap *s, bool read)
@@ -157,6 +175,8 @@ void tm_snap_take(struct tm_snap *s, struct tm_state *st, const struct tm_config
 	}
 	bool media = read_block("milan-media", &s->media, sizeof s->media, MILAN_MEDIA_MAGIC,
 				MILAN_MEDIA_VERSION, &st->read_retries[TM_SRC_MEDIA]);
+	bool timing = read_block("milan-media" MEDIA_TM_SUFFIX, &s->timing, sizeof s->timing, MEDIA_TM_MAGIC,
+				 MEDIA_TM_VERSION, &st->read_retries[TM_SRC_TIMING]);
 	bool dp = read_block("milan-datapath", &s->dp, TM_DP_READ_BYTES, MILAN_DP_MAGIC, MILAN_DP_VERSION,
 			     &st->read_retries[TM_SRC_DATAPATH]);
 	bool gptp = read_gptp(cfg->gptp_name, &s->gptp, &s->gptp_steps, &st->read_retries[TM_SRC_GPTP]);
@@ -165,6 +185,7 @@ void tm_snap_take(struct tm_snap *s, struct tm_state *st, const struct tm_config
 	s->now_ns = tm_mono_ns();
 
 	judge_media(s, media);
+	judge_timing(s, timing);
 	judge_datapath(s, dp);
 	judge_gptp(s, st, cfg, gptp);
 }

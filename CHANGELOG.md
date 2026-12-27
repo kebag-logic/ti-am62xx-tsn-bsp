@@ -2,6 +2,16 @@
 
 **Level: Entry**
 
+## 4.1.1 (unreleased)
+
+### The Ethernet Cap's device tree
+
+- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). Untested on hardware.
+- A card written with 4.1.0 or older keeps its boot script when it is updated.
+- For rev D, write such a card anew, or set `pb2_dtb` by hand once both slots hold that tree ([how](docs/network/two-phys.md#name-a-tree-by-hand)).
+- A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
+- A device tree for the Ethernet Cap rev C, which was never built: named by hand.
+
 ## 4.1.0 (unreleased)
 
 Hosts see USB device revision 41.00 (`0x4100`).
@@ -54,12 +64,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - With a slower computer the wait can cost an audio packet, if the playout is late too: 386 µs at worst by calculation, where 375 µs are allowed.
 - That is 276 µs without the wait, and 308 µs with the computer tried.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
-- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
-- A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
-- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)).
-- An updated card with rev D needs `pb2_dtb` set by hand, once both slots hold that tree ([how](docs/network/two-phys.md#name-a-tree-by-hand)).
-- A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
-- A device tree for the Ethernet Cap rev C, which was never built: named by hand.
+- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F. It is in the image and untested on hardware; support comes with 4.1.1 ([two PHYs](docs/network/two-phys.md)).
+- A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
 - One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
@@ -96,6 +102,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
 - At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
 - It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- With the [audio tracing](docs/audio-tracing.md) on, the exporter shows how close each pass of the media threads came to its deadline ([timing windows](milan-linux/telemetry/README.md#the-timing-windows), [#208](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/208)). It is off by default.
+- It then also saves what the media threads did around a fault, [a file for a trace viewer](milan-linux/telemetry/README.md#a-file-at-a-fault), the last five on the card.
 - With diagnostics on, a stop no longer prints the receive trace, which took longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
 - `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
 - The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
@@ -110,10 +118,26 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
 - The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
 
+- When the board runs out of memory, the kernel is asked to spare `milan-mediad`, `milan-ctrld` and `flexptpd` ([#326](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/326)).
+- It normally takes the telemetry exporter first, then the process that holds the most memory ([out of memory](docs/integrator/invariants.md#out-of-memory)).
+
 ### Controllers
 
 - A controller is told of a changed counter however long ago the last such message was ([#282](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/282)).
 - Before, once that message was 25 days old, the next one could stay away for up to 25 days more. Counters read by command were right.
+
+### The USER button and the audio tracing's switch
+
+- On the PocketBeagle 2, holding the USER button for 5 s and letting go switches the audio tracing on or off ([#314](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/314)).
+- The command `avb-tracing on` or `off` does the same, on every board ([audio tracing](docs/audio-tracing.md)).
+- What it records shows on the telemetry page as [timing windows](milan-linux/telemetry/README.md#the-timing-windows).
+- The setting is kept in `/data`, after a restart and an update. The sound stops for a moment at each change.
+- A line `AVB_MEDIA_TELEMETRY=1` in a board's own `local.env` has no effect. Run `avb-tracing on` once instead.
+- LED4 lights while the button is held, blinks from 5 s on, and flashes every 3 s while tracing is on.
+- LED4 slowly on and off, 1.5 s each, means that the media service did not come back.
+- Identify now starts when the button is let go, and only after a press under 1 s. It started at the press before, however long that was.
+- A press of 1 to 5 s does nothing. A button held for 30 s or more counts as stuck and does nothing.
+- `S95avb restart-media` starts the media service alone again, and fails when the services do not run. The Ethernet port, time sync and the controllers' view of the board go on.
 
 ### Audio and streams
 
@@ -151,6 +175,14 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A write into 8 adjacent outputs now stores its frames in stretches of the ring ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
 - A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
 - So the frames the playout reaches during such a hold are silent and count as late. Before, those stored up to the hold were played.
+
+### The board's date
+
+- The computer at the USB cable can set the board's date, which is 1970 after each start: one `curl` line, no setting ([Linux and macOS](docs/linux-hosts.md#give-the-board-its-date), [Windows](docs/windows-hosts.md#give-the-board-its-date)).
+- The telemetry launcher sends it by itself, at the first contact and every ten minutes, also to a board with its telemetry off.
+- Only the USB network can, never the audio network, and a telemetry token is asked for here too. With `NTP_SERVERS` set, NTP has the date ([how it works](milan-linux/board-clock/README.md)).
+- A step of the date no longer holds up `milan-ctrld` as it stops, and `avb-trace` keeps its newest recordings whatever the date.
+- Not run on a board yet.
 
 ### Building and developing
 

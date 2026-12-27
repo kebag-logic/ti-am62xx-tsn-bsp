@@ -22,7 +22,7 @@
 #      first frames when the stream came first; each input probes after a
 #      random delay of its own, 0 to 1 s), with its drift absorbed
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack-late.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (JAPPEAR=MS, 20000 by default; KEEP=DIR keeps the logs and the codec's recording there)
@@ -43,7 +43,7 @@ if [ "${1:-}" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" jack-late || exit $?
-	exec timeout --kill-after=10s 240s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 240s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

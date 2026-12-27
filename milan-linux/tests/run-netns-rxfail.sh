@@ -5,7 +5,7 @@
 
 # Run tests/rxfail.py: milan-ctrld on veth0, milan-mediad started again for
 # each receive setup failure rxfail.so injects, the controller on veth1, in a
-# private user and network namespace (unshare -rn), so it needs no root and
+# private user and network namespace (in-netns.sh), so it needs no root and
 # touches no real interface.
 #
 # usage: run-netns-rxfail.sh <build dir> [entity.conf]
@@ -19,7 +19,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-rxfail.sh <build dir> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$B" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "$ENTITY"
 fi
 B=$2; ENTITY=$3
 TMP=$(mktemp -d)

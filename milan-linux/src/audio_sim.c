@@ -5,7 +5,7 @@
 //
 // Frames arrive whole microframes at a time, on the host's bus clock, which
 // runs host_ppm fast against CLOCK_TAI (the tests' gPTP time). The rate
-// follows the pitch from the moment it is set, as the host follows the
+// follows the pitch from the next avail on, as the host follows the
 // gadget's feedback. The content is the counting ramp, so a capture of the
 // stream can be checked bit for bit; or, looped (audio_sim_loop), what the
 // simulated host recorded from the sink, so a peer plays back what it receives.
@@ -125,7 +125,8 @@ struct sim {
 	struct audio_src src;
 	double rate;
 	double bus;                     // 1 + host_ppm * 1e-6
-	long pitch;
+	_Atomic long asked;             // the pitch set_pitch asked for, by the talker's thread
+	long pitch;                     // the pitch the host sends at. This and all below are of the thread that calls avail and read
 	int64_t t_start;                // CLOCK_TAI ns of microframe 0 of the bus clock
 	double frames_at_change;        // frames sent up to the last pitch change
 	int64_t uframe_at_change;       // the microframe of that change
@@ -169,6 +170,20 @@ static double sent_by(const struct sim *s, int64_t t)
 	       (double)(uframe_at(s, t) - s->uframe_at_change) * (s->rate * (double)s->pitch / 1e6) / 8000.0;
 }
 
+// The pitch asked for last, from `now` on. With the loops one thread sets the pitch and another takes the frames
+// (audio_ring.h), so only the taker changes what the frames are counted by: a look between two of these fields would
+// count the time since the last change twice
+static void follow_pitch(struct sim *s, int64_t now)
+{
+	long pitch = atomic_load_explicit(&s->asked, memory_order_relaxed);
+	if (pitch == s->pitch) {
+		return;
+	}
+	s->frames_at_change = sent_by(s, now);
+	s->uframe_at_change = uframe_at(s, now);
+	s->pitch = pitch;
+}
+
 #define PAUSE_POLL_NS 10000000
 
 static long sim_avail(struct audio_src *src)
@@ -181,6 +196,7 @@ static long sim_avail(struct audio_src *src)
 		return 0;
 	}
 	int64_t now = tai_now();
+	follow_pitch(s, now);
 	double sent = floor(sent_by(s, now));
 	if (s->pause != NULL && now - s->pause_seen >= PAUSE_POLL_NS) {
 		s->pause_seen = now;
@@ -224,10 +240,7 @@ static int sim_set_pitch(struct audio_src *src, long pitch)
 	} else if (pitch > src->pitch_max) {
 		pitch = src->pitch_max;
 	}
-	int64_t now = tai_now();
-	s->frames_at_change = sent_by(s, now);
-	s->uframe_at_change = uframe_at(s, now);
-	s->pitch = pitch;
+	atomic_store_explicit(&s->asked, pitch, memory_order_relaxed);
 	return 0;
 }
 
@@ -253,7 +266,7 @@ struct audio_src *audio_sim_open(unsigned channels, unsigned rate, double host_p
 	};
 	s->rate = rate;
 	s->bus = 1.0 + host_ppm * 1e-6;
-	s->pitch = 1000000;
+	s->asked = s->pitch = 1000000;
 	s->t_start = tai_now();
 	s->ramp_wrap = (uint32_t)((1ull << 32) / channels);
 	s->pause = getenv("AUDIO_SIM_HOST_PAUSE");

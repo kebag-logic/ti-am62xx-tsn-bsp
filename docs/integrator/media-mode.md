@@ -177,7 +177,7 @@ A program that sends with socket priority 3 (`SO_PRIORITY`, no privilege needed)
 
 It then shares the shaper's credit and the driver's queue with the talker's PDUs.
 
-NTP leaves the streams alone:
+Neither NTP nor [the computer's date](../../milan-linux/board-clock/README.md) touches the streams. For NTP:
 
 - `NTP_SERVERS` in `etc/avb/local.env` starts BusyBox `ntpd` (`S49ntp`); empty, the default, runs none. It runs at SCHED_IDLE and nice 19, below every other task.
 - It steers the wall clock, CLOCK_REALTIME, only: the log's times and file times. `flexptpd` alone steers the port's hardware clock, which is gPTP time.

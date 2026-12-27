@@ -177,7 +177,7 @@ Tested on a host, with no codec:
 | Target | Checks |
 |---|---|
 | `make -C milan-linux check-asrc` | the converter on a fake codec: rate at ±1000 ppm, response, delay, errors |
-| `make -C milan-linux check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
+| `make -C milan-linux check-sk-jack` | [`run-netns-jack.sh`](../../milan-linux/tests/run-netns-jack.sh): two SK-model bridges on a veth pair; the cluster names, the default map, ADD and REMOVE on STREAM_PORT_INPUT 0; silence before and after; R - L constant, no frame skipped or repeated; a simulated codec 150 ppm fast (or `JPPM=-300`) followed to within 5 ppm, with 8 ms of queue in place of the default 4, as a PC wakes the playout up to 5 ms late. [`run-netns-jack-in.sh`](../../milan-linux/tests/run-netns-jack-in.sh) at +150 and -150 ppm: the microphone, its checks in [The jack input](#the-jack-input) |
 
 ## The jack input
 

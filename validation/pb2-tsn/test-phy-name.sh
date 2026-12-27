@@ -69,7 +69,7 @@ RTL="ethernet-phy-id001c.c916 $C22"
 VD="ethernet-phy-id001c.c878 $C22"
 KNOWN="by the device tree, no other chip reported"
 READ="read from the chip, the device tree names none"
-SUPPORTED="this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
+SUPPORTED="this image knows 2000a231 (DP83867) and 001cc916 (RTL8211F, untested)"
 SET="Set U-Boot's pb2_dtb or sk_dtb to this board's device tree"
 
 board 0 0x2000a231 "$DP"

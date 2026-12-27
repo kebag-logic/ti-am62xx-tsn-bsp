@@ -97,7 +97,7 @@ static void event(struct identify_button *b, int v, uint64_t at)
 }
 static bool tick(struct identify_button *b, uint64_t at)
 {
-	if (!identify_button_tick(b, at)) return false;
+	if (identify_button_tick(b, at) != IDENTIFY_SHORT_PRESS) return false;
 	assert(aecp_identify_toggle != NULL && "FAIL: no local IDENTIFY owner API");
 	assert(aecp_identify_toggle(&core, 0));
 	pump(); return true;
@@ -115,15 +115,17 @@ int main(void)
 	command(0x19, 0x100, 0); assert(response_value == 0);
 	struct identify_button b = {.code = KEY_PROG1};
 	event(&b, 1, 100); event(&b, 0, 105); event(&b, 1, 110);
-	assert(!tick(&b, 159)); assert(tick(&b, 160));
+	assert(!tick(&b, 159) && !tick(&b, 160)); // the press itself does nothing yet
+	event(&b, 0, 300); assert(!tick(&b, 349)); assert(tick(&b, 350)); // let go: Identify
 	assert(core.identify == 255 && last_value == 255 && changes == 1);
 	assert(notices[0] == 1 && notices[1] == 1);
 	assert(identifies == 1 && "FAIL: a press that starts identification sent no IDENTIFY_NOTIFICATION");
 	assert(notices_before_identify == 2); // after the SET_CONTROL fan-out, which is unchanged
 	unsigned before = responses; pump(); assert(responses == before); // local has no solicited reply
-	event(&b, 2, 200); assert(!tick(&b, 4200)); // >3 s hold: no extra action
-	event(&b, 0, 4210); assert(!tick(&b, 4260));
-	event(&b, 1, 4300); assert(tick(&b, 4350));
+	event(&b, 1, 400); event(&b, 2, 600); assert(!tick(&b, 4400)); // held on, with repeats
+	event(&b, 0, 4410); assert(!tick(&b, 4460) && core.identify == 255); // let go after 4 s: nothing
+	event(&b, 1, 4500); event(&b, 0, 4600); assert(!tick(&b, 4600)); // stable for no 50 ms before the release's own
+	event(&b, 1, 4700); assert(!tick(&b, 4750)); event(&b, 0, 4800); assert(tick(&b, 4850));
 	assert(core.identify == 0 && notices[0] == 2 && notices[1] == 2);
 	assert(identifies == 1); // ending it is not announced: la_avdecc reads any notification as identifying
 	command(0x19, 0x100, 0); assert(response_value == 0);
@@ -160,23 +162,24 @@ int main(void)
 	assert(aecp_identify_toggle(&core, 0)); pump();
 	assert(core.identify == 0 && notices[0] == 7 && notices[1] == 8 && identifies == 3);
 	struct input_event dropped = {.type = EV_SYN, .code = SYN_DROPPED};
-	identify_button_event(&b, &dropped, 5000); event(&b, 0, 5001); event(&b, 1, 5100);
-	assert(!tick(&b, 5200));
+	event(&b, 1, 4900); assert(!tick(&b, 4950));
+	identify_button_event(&b, &dropped, 5000); event(&b, 0, 5001);
+	assert(!tick(&b, 5200)); // the press under way is gone with the records
 	// the board's key by its evdev name: PB2's USER gpio-key, a TPS65219 PMIC's push button
 	const struct identify_source *pb2 = identify_source_find("pb2-identify");
 	const struct identify_source *pmic = identify_source_find("tps65219-pwrbutton");
-	assert(pb2 != NULL && pb2->code == KEY_PROG1);
-	assert(pmic != NULL && pmic->code == KEY_POWER);
+	assert(pb2 != NULL && pb2->code == KEY_PROG1 && pb2->long_press);
+	assert(pmic != NULL && pmic->code == KEY_POWER && !pmic->long_press);
 	assert(identify_source_find("gpio-keys") == NULL && identify_source_find("") == NULL);
 	struct identify_button sw5 = {.code = pmic->code};
 	struct input_event prog1 = {.type = EV_KEY, .code = KEY_PROG1, .value = 1};
 	identify_button_event(&sw5, &prog1, 6000);
-	assert(!identify_button_tick(&sw5, 6100)); // not this board's key
+	assert(!identify_button_tick(&sw5, 6100) && sw5.hold == IDENTIFY_UP); // not this board's key
 	struct input_event power = {.type = EV_KEY, .code = KEY_POWER, .value = 1};
 	identify_button_event(&sw5, &power, 6200);
-	assert(!identify_button_tick(&sw5, 6249) && identify_button_tick(&sw5, 6250));
+	assert(!identify_button_tick(&sw5, 6250));
 	power.value = 0; identify_button_event(&sw5, &power, 6300);
-	assert(!identify_button_tick(&sw5, 6400)); // a release is no action
+	assert(!identify_button_tick(&sw5, 6349) && identify_button_tick(&sw5, 6350) == IDENTIFY_SHORT_PRESS);
 	puts("PASS: identify sources: pb2-identify KEY_PROG1, tps65219-pwrbutton KEY_POWER, other keys ignored");
 	puts("PASS: debounced presses, hold/repeat, GET/SET, exact fan-out, backpressure, resync suppression, "
 	     "IDENTIFY_NOTIFICATION on a press that starts identification only");

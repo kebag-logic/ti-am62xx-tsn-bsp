@@ -6,7 +6,9 @@ One kernel image has the drivers for two Ethernet PHYs: TI's DP83867 and Realtek
 
 The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap rev B and the SK-AM62B-P1 both have the DP83867.
 
-The Ethernet Cap rev D has the RTL8211F. It is untested on hardware ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
+The Ethernet Cap rev D has the RTL8211F ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
+
+**In 4.1.0 only the DP83867 is supported.** The RTL8211F's driver and rev D's tree are in the image, untested on hardware. Support comes with 4.1.1.
 
 ```mermaid
 flowchart TD

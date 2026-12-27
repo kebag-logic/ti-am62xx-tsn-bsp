@@ -80,6 +80,132 @@ So an arm64 build runs [`check-decode-vector.sh`](../../milan-linux/scripts/chec
 
 The real-time threads see no change: they already use the vector registers to copy samples, and the kernel saves those registers for each thread.
 
+## The threads that measure themselves
+
+With the [audio tracing](../audio-tracing.md) on (`AVB_MEDIA_TELEMETRY=1`) and DIAG off, the talker and the listener run second builds of their threads. These store one raw record of every pass.
+
+The main thread makes all figures of them, on CPU 0: the timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+
+```text
+ talker.c, listener.c --+--> .o      the release's threads: none of the recording code
+                        +--> _tm.o   the same sources with MEDIA_TM 1, started when asked for
+                               |
+                               |  every pass: one record of raw values, nothing judged, nothing added up
+                               v
+                a ring of 65536 records, 8 s at 8000 passes a second, for each thread   /dev/shm/milan-media-tm-talker, -tm-listener
+                               |
+                               v  every 100 ms, on CPU 0
+                main thread: windows, counts, faults, the log --> /dev/shm/milan-media-tm --> exporter
+```
+
+It is off by default. A release then runs `talker.o` and `listener.o`: the recording code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
+
+Not asked for, the main thread logs that in one line and removes what an earlier run left.
+
+Every 100 ms it tests one flag for this, and does nothing more.
+
+DIAG goes first: with DIAG on the plain threads run, and one line in the log says why. The second builds leave out the code of the diagnostics.
+
+**Why every pass does the same work.** A fault comes rarely, so code only for faults is not in the caches when it is needed.
+
+It would run slowest in the pass that is already late.
+
+So the record is the same store of the same values each time, with a fault or without.
+
+The work grows with the packets alone: two stores for each that an input takes, one if it is not played.
+
+Past the twelfth they go to a spare place, at the same cost.
+
+The lines of a record are fetched two passes before.
+
+| Record | Size | Holds |
+|---|---|---|
+| a talker's slot | 32 bytes | the slot's time, the wake after it was due, the work, the FIFO's level, slots skipped just before it, PDUs made and sent |
+| a listener's pass | 64 bytes, and 64 more past four PDUs | the read's gPTP and raw time, the wake, the drain, and of each PDU its margin, sequence number and what the playout took |
+
+A pass records twelve PDUs one by one. Any more come after a stall: they are only counted, as `unseen`.
+
+A PDU's margin is against its own read. A pass that read more than once says so, and the main thread then gives none of its PDUs a time.
+
+A thread never waits for the main thread, nor looks at it. A record not taken within 65536 passes is written over, and the reader counts it as lost.
+
+**Recording decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
+
+`check-listener-same` runs the listener's loop in both builds on the same packets, and compares every write and counter.
+
+**What the main thread leaves out.** What it takes at one 100 ms tick is a report.
+
+A report whose records are not one series is left out of the windows:
+
+| Seen | Left out |
+|---|---|
+| gPTP time stepped between two records | slack, wake and delay; the talker's for 1 s more |
+| records were lost | the time that they would have covered |
+| no record at all | that tick gives no report, and the source's age grows |
+
+What a record says of itself, a refused PDU too, is counted even when the one before it is lost.
+
+The rings are shared memory, for root only. Another program can copy them while the threads run, as `mtm_take_slot` and `mtm_take_pass` do.
+
+On a computer, [`record.sh`](../../host/telemetry/trace/README.md) makes a file of them for a trace viewer.
+
+The board can also keep them itself [when a fault comes](../../milan-linux/telemetry/README.md#a-file-at-a-fault).
+
+| File in `milan-linux/src` | What it holds |
+|---|---|
+| `media_tm.h` | the block's layout, which the exporter reads |
+| `media_tm_thread.h` | the records, the rings, the writer, and how to read one record |
+| `media_tm_roll.h` | what the main thread calls every 100 ms |
+| `media_tm.c` | the main thread's side: windows, faults, the block, the log |
+| `tm_save.h`, `tm_save_*.c`, `avb_tm_save.c` | the program that keeps the records at a fault |
+| `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
+| `listener_tm.c`, `listener_tm_stats.c` | the listener's |
+
+**How to modify.** First see whether the main thread can work the figure out from what a record holds. Then only `media_tm.c` changes, and no media thread.
+
+A new raw value goes into the record in `media_tm_thread.h`, and is given in `talker.c` or `listener.c` inside `#if MEDIA_TM`. Never add a branch that only a fault takes.
+
+A new source goes into `enum mtm_source`, with a name in `tm_timing.c`. A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
+
+Then run the tests:
+
+```sh
+make -C milan-linux check-media-tm check-tm-ring check-tm-writer check-talker-step check-listener-tm \
+	check-listener-same check-listener-rx check-loop-syscalls
+milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
+make -C milan-linux/telemetry check
+```
+
+`check-tm-writer` counts the instructions of the writer: it limits the largest number and allows a spread of eight. A small increase can pass.
+
+`check-loop-syscalls` runs the threads under a filter that catches every system call.
+
+A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
+
+**Impact.** The limit is on the longest pass, from its wake to its end, without the talker's pacing wait.
+
+With the records on, it may be at most 20 % longer than the longest pass without them, in windows of the same load and length.
+
+Only a board can show this: an instruction count says nothing of the caches. Measure it again after a change of the writer.
+
+Measured on 27 December 2026 with commit `c29f6f18`, three windows of 60 s each way, in turns.
+
+Both builds timed the pass between waits, with clock readings of their own, and excluded the talker's pacing wait.
+
+The load was 32 channels and four streams each way. The target was 3700 small USB network packets a second each way.
+
+| Loop | Longest pass without the records | With them | Change |
+|---|---|---|---|
+| talker | 47.7 us | 45.1 us | -5.5 % |
+| listener | 59.9 us | 61.5 us | +2.7 % |
+
+The three windows without them already differ by 12 % for the talker, and by 16 % for the listener. Both changes are smaller than that.
+
+Two windows more each way, on the next commit, `e1d0ce9f`: -10.1 % for the talker and +8.7 % for the listener.
+
+While it is on, the listener's ring takes 8 MB of locked memory and the talker's 2 MB. Off, there is no ring.
+
 ## How to change it
 
 | Setting | Default | What it is |
@@ -87,8 +213,11 @@ The real-time threads see no change: they already use the vector registers to co
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
+| `AVB_MEDIA_TELEMETRY` | off | `1` runs the media threads that measure themselves; only with DIAG off. [`avb-tracing`](../audio-tracing.md) alone sets it |
 
-These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
+The first three are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
+
+The last one is set in `avb.env` itself, then the board is rebooted.
 
 [Latency](../medium/latency.md) changes the USB side's buffer depth, the Medium way. A code change is in [`milan-linux/src`](../../milan-linux/src): `talker.c`, `listener.c`, `playout.c`, `servo.c` and `media_clock.h`.
 

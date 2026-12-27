@@ -5,7 +5,7 @@
 
 # Run tests/rate-readmit.py (outputs refused at a low link rate are admitted
 # when the rate rises) against milan-ctrld across a veth pair, in a private
-# user, network and mount namespace (unshare -rnm), so it needs no root and
+# user, network and mount namespace (in-netns.sh), so it needs no root and
 # touches no real interface. The queues are run-netns-shaper.sh's. A veth has
 # no speed to change, so a tmpfs over /sys/class/net holds a file in its place,
 # in this namespace only.
@@ -20,7 +20,7 @@ if [ "${1:-}" != --inside ]; then
 	CTRLD=$(realpath "${1:?usage: run-netns-rate-readmit.sh <milan-ctrld> [milan-dp] [entity.conf]}")
 	DP=$(realpath "${2:-$(dirname "$CTRLD")/milan-dp}")
 	ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
-	exec unshare -rnm sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
 fi
 CTRLD=$2; DP=$3; ENTITY=$4
 TMP=$(mktemp -d)

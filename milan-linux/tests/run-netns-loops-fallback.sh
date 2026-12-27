@@ -22,7 +22,7 @@
 #   - a new start, placed at the start and every read after it failing: the
 #     start's own check releases it, the first frame within FIRST s (before
 #     the first check of the second after), no fault.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-loops-fallback.sh <build dir>
 
@@ -33,7 +33,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loops-fallback.sh <build dir>}")
-	exec timeout --kill-after=5s 120s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 LIMIT=2.5       # s: a check each second, a tick of 100 ms, a read of the datapath block each 10 ms; and a loaded host

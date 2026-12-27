@@ -35,7 +35,7 @@ KMSG=${AVB_KMSG:-/dev/kmsg}
 SYSLOG=${AVB_SYSLOG:-/var/log/messages}
 CMDLINE=${AVB_CMDLINE:-/proc/cmdline}
 
-# Sets name and file, its latency file's name, for a PHY this image supports.
+# Sets name and file, its latency file's name, for a PHY this image knows.
 # As the DP83867's driver, any revision of it (the last digit).
 name_of() {
 	name= file=
@@ -91,7 +91,7 @@ examine() {
 	open=$value
 	read_phy "$NET/phydev"
 	[ -n "$chip" ] || read_refused_phy
-	supported="this image supports 2000a231 (DP83867) and 001cc916 (RTL8211F)"
+	supported="this image knows 2000a231 (DP83867) and 001cc916 (RTL8211F, untested)"
 	refused=": REFUSED"
 	read_value "$NET/avb_open_id"
 	if [ "$value" != "$open" ]; then

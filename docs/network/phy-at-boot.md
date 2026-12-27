@@ -4,7 +4,9 @@
 
 The PHY is the Ethernet chip that drives the cable. On a PocketBeagle 2 it sits on the cap, the plug-in Ethernet board; on an SK, on the board itself.
 
-One image supports two PHYs: TI's DP83867 and Realtek's RTL8211F. The RTL8211F is untested on hardware.
+The image knows two PHYs: TI's DP83867 and Realtek's RTL8211F. In 4.1.0 only the DP83867 is supported.
+
+The RTL8211F is untested on hardware. Its support comes with 4.1.1.
 
 At each boot the board compares the PHY that Linux reports with the device tree, the file that describes the board. The Ethernet audio port opens only on a match.
 
@@ -45,7 +47,7 @@ If the slot could not load the tree you named, the board runs with the default o
 | Board | U-Boot variable | File |
 |---|---|---|
 | PocketBeagle 2 with the DP83867 cap (rev B) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap.dtb` |
-| PocketBeagle 2 with the RTL8211F cap (rev D) | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
+| PocketBeagle 2 with the RTL8211F cap (rev D), untested on hardware | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
 **4. Set it, only if both slots hold the file.** If one does not, or you are unsure, write a new 4.1.0 card instead.

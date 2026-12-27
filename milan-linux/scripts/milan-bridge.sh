@@ -44,6 +44,9 @@
 # second "prof:" line a loop every 10 s, a bank of every pass's times in the
 # slow file, and each playout's copy time (src/loop_prof.h prof_stats,
 # prof_copy).
+# AVB_MEDIA_TELEMETRY=1 (avb-tracing sets it; else off): with DIAG off, the media threads are the
+# builds that keep a record of each pass (src/media_tm.h). With DIAG on they
+# are always the plain ones, whose code DIAG needs.
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
 # that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
 # kernel with CONFIG_IO_URING, which the boards' kernels leave out.
@@ -64,7 +67,14 @@
 # "status" logs both daemons' state to syslog (SIGUSR1) and prints the
 # datapath and media blocks (milan-dp).
 #
-# usage: milan-bridge.sh {start|stop|restart|status|undo|journal-path|cluster-names-path}
+# "restart-media" starts milan-mediad alone again, with avb.env as it is now:
+# milan-ctrld goes on, so the entity stays and its bindings too. One that does
+# not run is not started, and the exit code is 3: whoever stopped it wants it
+# so. One that the last "restart-media" did not bring back is tried again.
+# Exit 0 says that it outlived its first second, not that it runs its loops:
+# "status" tells.
+#
+# usage: milan-bridge.sh {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -187,11 +197,14 @@ RUN_ON=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] && . "$AVB_
 DP_SHM=${AVB_DP_SHM:-/dev/shm/milan-datapath}
 
 pidf() { echo "$RUN/$1.pid"; }
+# there from restart-media's stop of milan-mediad until it runs again
+MEDIA_DOWN=$RUN/media-down
 running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null; }
 
 # daemon <name> <args...>: started in the background, unless it runs already
 # (launched then says which); alive <name> afterwards tells whether it
-# outlived its first second
+# outlived its first second. The kernel's out-of-memory kill is asked to spare
+# it: it inherits the subshell's score
 daemon() {
 	n=$1; shift
 	launched=
@@ -199,7 +212,11 @@ daemon() {
 		echo "milan-bridge: $n already running (pid $(cat "$(pidf "$n")"))"
 		return 0
 	fi
-	start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	(
+		{ echo -1000 > /proc/self/oom_score_adj; } 2>/dev/null ||
+			echo "milan-bridge: $n starts without protection from an out-of-memory kill" >&2
+		start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	)
 	launched=$n
 }
 
@@ -276,6 +293,9 @@ start() {
 	AVB_DIAGNOSTICS=0
 	"${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled && AVB_DIAGNOSTICS=1
 	export AVB_DIAGNOSTICS
+	if [ -n "${AVB_MEDIA_TELEMETRY:-}" ]; then
+		export AVB_MEDIA_TELEMETRY
+	fi
 	if [ -n "$CGROUP_HELPER" ]; then
 		"$CGROUP_HELPER" daemons $$ || return 1
 	fi
@@ -401,6 +421,7 @@ start() {
 		return 1
 	fi
 	alive milan-mediad || return 1
+	rm -f "$MEDIA_DOWN"
 	pid=$(cat "$(pidf milan-mediad)")
 	echo "milan-bridge: milan-mediad pid $pid on hw:CARD=$CARD ($USBCH channels each way): talkers" \
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
@@ -420,6 +441,7 @@ undo() {
 stop() {
 	halt milan-mediad
 	undo
+	rm -f "$MEDIA_DOWN"
 	# SIGTERM: ADP sends ENTITY_DEPARTING before milan-ctrld exits
 	halt milan-ctrld
 }
@@ -481,13 +503,30 @@ status() {
 	fi
 }
 
+restart_media() {
+	if ! running milan-mediad && [ ! -e "$MEDIA_DOWN" ]; then
+		echo "milan-bridge: milan-mediad is not running: not started" >&2
+		return 3
+	fi
+	# start would start it too, and controllers would see the board leave
+	if ! running milan-ctrld; then
+		echo "milan-bridge: milan-ctrld is not running: milan-mediad is left as it is" >&2
+		return 1
+	fi
+	: > "$MEDIA_DOWN"
+	halt milan-mediad
+	undo
+	start
+}
+
 case "${1:-status}" in
 start)   start ;;
 stop)    stop ;;
 restart) stop; start ;;
+restart-media) restart_media ;;
 status)  status ;;
 undo)    undo ;;
 journal-path) printf '%s\n' "$JOURNAL" ;;
 cluster-names-path) printf '%s\n' "$CLUSTER_NAMES" ;;
-*) echo "usage: $0 {start|stop|restart|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
 esac

@@ -5,7 +5,7 @@
 
 # Run tests/shaper.py (the class A cbs qdisc's idle slope follows what SRP
 # admits) against milan-ctrld across a veth pair, in a private user and network
-# namespace (unshare -rn), so it needs no root and touches no real interface.
+# namespace (in-netns.sh), so it needs no root and touches no real interface.
 # veth0, the DUT, gets two TX queues, a software mqprio (class A on queue 1,
 # 100:2) and a cbs qdisc there at a 1000 kb/s marker, as avb-shaper.sh lays
 # out the board's. Then the plant: milan-ctrld without -Q must fail it.
@@ -23,7 +23,7 @@ if [ "${1:-}" != --inside ]; then
 	CTRLD=$(realpath "${1:?usage: run-netns-shaper.sh <milan-ctrld> [milan-dp] [entity.conf]}")
 	DP=$(realpath "${2:-$(dirname "$CTRLD")/milan-dp}")
 	ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
 fi
 CTRLD=$2; DP=$3; ENTITY=$4
 TMP=$(mktemp -d)

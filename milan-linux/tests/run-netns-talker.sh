@@ -12,15 +12,15 @@
 # paced at what veth's own rate gives is stopped a few ms at a time, and the
 # slots each late wake owes go out no closer than the pace (tests/pace.py).
 #
-# Runs in a private user and network namespace (unshare -rn): no root, no real
+# Runs in a private user and network namespace (in-netns.sh): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
 # usage: run-netns-talker.sh <build dir> [seconds], 2 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
-# the checks read (src/diagnostics.h)
-export AVB_DIAGNOSTICS=1
+# the checks read (src/diagnostics.h); 0 for the runs with the media telemetry, which has the diagnostics off
+export AVB_DIAGNOSTICS="${AVB_DIAGNOSTICS:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
@@ -30,7 +30,7 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" talker || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
@@ -41,6 +41,7 @@ cleanup() {
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
+	rm -f "/dev/shm$MED-tm" "/dev/shm$MED-tm-"* "/dev/shm$MED-p-tm" "/dev/shm$MED-p-tm-"*
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"

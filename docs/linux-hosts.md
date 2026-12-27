@@ -61,6 +61,20 @@ ssh root@USB0_ADDRESS
 
 Until the host kit below is installed, NetworkManager can remove the link-local address after a few minutes. Log in again after installing the kit if that happens.
 
+## Give the board its date
+
+The board has no battery clock and starts in 1970. Send it the computer's date, with the same address, and the log gets the right dates from then on:
+
+```sh
+curl -f -X PUT "http://[USB0_ADDRESS]:9102/clock/$(date +%s)"
+```
+
+No output means that it worked. The same line works on macOS, where the part after `%` is the interface's name there, such as `en5`.
+
+If the board has a token file, add `-H "Authorization: Bearer TOKEN"`. An error 403 means that the computer's own date is wrong ([all answers](../milan-linux/board-clock/README.md#the-request)).
+
+The audio and the network's time do not depend on this date.
+
 ## The controller on Linux
 
 A controller lists the entities and connects their streams. Hive's [releases page](https://github.com/christophe-calmejane/Hive/releases) has installers for Windows and macOS only. On Linux, build Hive from source.

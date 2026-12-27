@@ -6,7 +6,9 @@ Use the [PB2 release card](../FLASH.md). Its [boot script](../../res/ab/pb2-boot
 
 The cap shares P1.02, P1.04, P2.01 and P2.03 with [McASP0](../audio/tdm8-pb2.md). Remove the cap before wiring TDM8.
 
-This page is about rev B. Rev D uses the same pins with another PHY, untested on hardware: [rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d).
+This page is about rev B.
+
+Rev D uses the same pins with another PHY ([its tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)). It is untested on hardware; support comes with 4.1.1.
 
 Rev C was never built. Its cable pairs are straight, so it needs [its own tree](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revc.dts), [named by hand](two-phys.md#which-tree-a-card-boots).
 

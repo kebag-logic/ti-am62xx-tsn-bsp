@@ -10,20 +10,20 @@
 # datapath block before it withdraws them from SRP, so the bound is the
 # talker's: it re-reads the block within a slot of an update.
 #
-# Runs in a private user and network namespace (unshare -rn): no root, no real
+# Runs in a private user and network namespace (in-netns.sh): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
 # usage: run-netns-talker-stop.sh <build dir> [rounds [limit_ms]]
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
-# the checks read (src/diagnostics.h)
-export AVB_DIAGNOSTICS=1
+# the checks read (src/diagnostics.h); 0 for the runs with the media telemetry, which has the diagnostics off
+export AVB_DIAGNOSTICS="${AVB_DIAGNOSTICS:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-stop.sh <build dir> [rounds [limit_ms]]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-8}" "${3:-3}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-8}" "${3:-3}"
 fi
 B=$2; ROUNDS=$3; LIMIT_MS=$4
 TMP=$(mktemp -d)
@@ -32,7 +32,7 @@ MED=/milan-media-talker-stop-$$
 cleanup() {
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
-	rm -f "/dev/shm$DP" "/dev/shm$MED"
+	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$MED-tm" "/dev/shm$MED-tm-"*
 	rm -rf "$TMP"
 }
 trap cleanup EXIT

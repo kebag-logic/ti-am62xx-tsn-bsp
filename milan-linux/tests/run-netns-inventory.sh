@@ -24,7 +24,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-inventory.sh <build dir>}")
-	exec unshare -rn sh "$0" --inside "$B"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 CHECK=$HERE/../../validation/control-relay/host_check.py
