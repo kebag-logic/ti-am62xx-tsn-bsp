@@ -39,6 +39,8 @@ The blinking goes on until the media service is back. That takes a few seconds, 
 
 When LED4 then shows the new state, it is saved, also if the power fails right after. If LED4 had to stop waiting, the saving may still be under way.
 
+If the card does not confirm the saving, the command and the log say so.
+
 Afterwards LED4 shows the state, until the next press:
 
 | LED4 | Meaning |
