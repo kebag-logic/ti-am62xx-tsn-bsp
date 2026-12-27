@@ -136,7 +136,6 @@ AVB_TELEMETRY_SERVICE="{exporter}" exec sh "{switch}" "$@"
 RESTARTED = "media restart-media\nexporter restart\n"
 
 shm = "/identify-long-" + str(os.getpid())
-(out / "shm-path").write_text("/dev/shm" + shm + "\n")
 log = (out / "daemon.log").open("w")
 # without diagnostics: with them the tracing cannot be switched
 env = dict(os.environ, LD_PRELOAD=str(shim), IDENTIFY_TEST_FIFO=str(fifo), AVB_DIAGNOSTICS="0",
