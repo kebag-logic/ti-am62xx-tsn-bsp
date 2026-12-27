@@ -98,7 +98,7 @@ void tm_collect_daemons(struct tm_body *b);
 void tm_collect_gptp(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
 void tm_collect_streams(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
 void tm_collect_media(struct tm_body *b, const struct tm_snap *s);
-void tm_collect_timing(struct tm_body *b, const struct tm_snap *s, const struct tm_config *cfg);
+void tm_collect_timing(struct tm_body *b, const struct tm_snap *s);
 void tm_collect_net(struct tm_body *b, struct tm_snap *s);
 void tm_collect_self(struct tm_body *b, const struct tm_snap *s, const struct tm_state *st,
 		     const struct tm_config *cfg);

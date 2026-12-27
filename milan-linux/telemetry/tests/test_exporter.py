@@ -753,7 +753,7 @@ class ExporterTest(unittest.TestCase):
         self.assertTrue(0.04 <= sample(p, "milan_timing_age_seconds", source="talker_slack") < 2)
         self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_fifo"), 1000002)
         self.assertEqual(sample(p, "milan_timing_reports_left_out_total", source="talker_wake"), 21)
-        self.assertEqual(sample(p, "milan_timing_reports_lost_total", source="talker_work"), 33)
+        self.assertEqual(sample(p, "milan_timing_records_lost_total", source="talker_work"), 33)
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="talker"), 70000)
         over = {t: sample(p, "milan_loop_passes_over_total", loop="talker", threshold_us=t) for t in ("60", "100", "150")}
         self.assertEqual(over, {"60": 140, "100": 100, "150": 50})
@@ -767,21 +767,17 @@ class ExporterTest(unittest.TestCase):
         for rank, k in (("first_1", 0), ("first_4", 3), ("last_1", 7), ("last_4", 10)):
             self.assertEqual(at("slack_seconds", rank), -(2000000 + k) / 1e9, rank)
             self.assertEqual(at("wake_late_seconds", rank), (1900000 + k) / 1e9, rank)
-            self.assertEqual(at("sequence", rank), 240 + k, rank)
             self.assertEqual(at("skipped_slots", rank), 10 + k if k % 2 else 0, rank)
             self.assertEqual(at("presentation_seconds", rank), 1700000000, rank)
             self.assertEqual(at("presentation_nanoseconds", rank), 123456789 + k, rank)
             self.assertAlmostEqual(at("age_seconds", rank), 100 - k, delta=2)
-            self.assertEqual(sample(p, "milan_fault_pdu_info", side="talker", rank=rank, index=str(k % 4),
-                                    stream=token_of(0x0200000000000000 + k % 4), sent="1", time_sure=str(int(k != 3))), 1)
+            self.assertEqual(at("time_sure", rank), int(k != 3), rank)
             self.assertEqual(at("after_time_step", rank), int(k == 3), rank)
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="skipped"), 1)
         self.assertNotIn('rank="first_1",kind="skipped"', p)
         self.assertEqual(sample(p, "milan_talker_fault_slots_total", kind="send_error"), 502)
-        for state, n in (("kept", 8), ("left_out", 3), ("not_delivered", 6)):
+        for state, n in (("kept", 8), ("left_out", 3)):
             self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state=state), n)
-        blocks("fresh")                                 # over 2 s old by now on a busy host
-        self.assertIn('stream="0200000000000003"', self.page("-I"))
 
     def test_listener_timing(self):
         p = self.page()
@@ -795,14 +791,14 @@ class ExporterTest(unittest.TestCase):
         delay = {stat: sample(p, "milan_listener_tick_to_drain_seconds", window="5s", stat=stat) for stat in ("max", "avg")}
         self.assertEqual(delay, {"max": 27001e-9, "avg": 9000e-9})
         self.assertNotIn('milan_listener_tick_to_drain_seconds{window="5s",stat="min"', p)
-        self.assertEqual(sample(p, "milan_listener_drain_frames", window="1s", stat="max"), 30000)
-        self.assertEqual(sample(p, "milan_listener_drain_frames", window="1s", stat="avg"), 10000.5)
+        self.assertEqual(sample(p, "milan_listener_drain_pdus", window="1s", stat="max"), 30000)
+        self.assertEqual(sample(p, "milan_listener_drain_pdus", window="1s", stat="avg"), 10000.5)
         self.assertEqual(sample(p, "milan_loop_work_seconds", loop="listener", window="1s", stat="max"), 33000e-9)
         self.assertEqual(p.count("# TYPE milan_loop_work_seconds "), 1)
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="listener"), 70001)
         self.assertEqual(sample(p, "milan_loop_passes_over_total", loop="listener", threshold_us="100"), 110)
         self.assertEqual(sample(p, "milan_listener_guard_seconds"), 20833e-9)
-        self.assertEqual(sample(p, "milan_listener_stop_seconds"), 0.01)
+        self.assertEqual(sample(p, "milan_listener_early_limit_seconds"), 0.01)
         for k, (name, labels) in enumerate((
                 ("missing_sequence_numbers", {}), ("sequence_back", {}),
                 ("late_by_delay", {"delay": "covers"}), ("late_by_delay", {"delay": "short"}), ("late_by_delay", {"delay": "unknown"}),
@@ -813,10 +809,10 @@ class ExporterTest(unittest.TestCase):
     def test_listener_faults(self):
         p = self.page()
         at = lambda name, rank, **more: sample(p, "milan_fault_" + name, side="listener", rank=rank, **more)  # noqa: E731
-        for kind, n in (("missing", 603), ("back", 604), ("late", 605), ("early", 606), ("stopped", 607)):
+        for kind, n in (("missing", 603), ("back", 604), ("late", 605), ("early", 606)):
             self.assertEqual(sample(p, "milan_listener_faults_total", kind=kind), n)
         self.assertNotIn('milan_listener_faults_total{kind="skipped"', p)
-        self.assertEqual(sample(p, "milan_fault_records_total", side="listener", state="not_delivered"), 2)
+        self.assertEqual(sample(p, "milan_listener_unseen_pdus_total"), 2)
         # the third: late, after a loss, found by two tests, and the listener's own delay was long enough for it
         for name, value in (("slack_seconds", 19998e-9), ("tick_to_drain_seconds", 80002e-9), ("deficit_seconds", 835e-9),
                             ("frames_taken", -4), ("missing_sequence_numbers", 42), ("sequence", 102), ("last_sequence", 52),
@@ -827,11 +823,10 @@ class ExporterTest(unittest.TestCase):
             for name in names:
                 self.assertEqual(at(family, "first_3", **{label: name}), 1)
         self.assertNotIn('rank="first_3",test="idle"', p)
-        self.assertEqual(at("pdu_info", "first_3", index="2", stream=token_of(0x0200000000000102), time_sure="1"), 1)
-        self.assertNotRegex(p, r'side="listener"[^}]*,sent=')      # the listener cannot know
-        # each has what it has: another subtype no time stamp, a stop its stream alone, the last ones no delay
+        self.assertEqual((at("input", "first_3"), at("time_sure", "first_3")), (2, 1))
+        # each has what it has: another subtype no time stamp, the last ones no delay
         for rank, gone in (("first_2", ("slack", "presentation_seconds", "tick_to_drain", "deficit")),
-                           ("last_1", ("sequence", "slack", "presentation_seconds", "deficit", "missing_sequence_numbers")),
+                           ("last_1", ("missing_sequence_numbers", "last_sequence")),
                            ("last_2", ("tick_to_drain", "missing_sequence_numbers")), ("first_1", ("deficit", "frames_taken"))):
             for name in gone:
                 self.assertNotRegex(p, rf'\nmilan_fault_{name}\w*\{{side="listener",rank="{rank}"\}}', name)
@@ -841,7 +836,7 @@ class ExporterTest(unittest.TestCase):
         self.assertNotIn('milan_fault_slack_seconds{side="listener",rank="last_4"}', p)
         # what only the other side has
         self.assertNotRegex(p, r'milan_fault_(wake_late_seconds|skipped_slots)\{side="listener"')
-        self.assertNotRegex(p, r'milan_fault_(tick_to_drain|deficit|missing|frames|last)\w*\{side="talker"')
+        self.assertNotRegex(p, r'milan_fault_(tick_to_drain|deficit|missing|frames|input|sequence|last)\w*\{side="talker"')
 
     def test_timing_of_one_side(self):
         """A side that a run does not have is absent, not zero."""
@@ -864,7 +859,7 @@ class ExporterTest(unittest.TestCase):
         self.assertGreater(sample(p, "milan_timing_samples_total", source="listener_slack_1"), 0)
         blocks("timing-quiet")
         p = self.page()
-        self.assertNotRegex(p, r'milan_listener_(slack|guard|stop|faults|missing|late_by|drain|tick)|side="listener"|milan_loop_\w+\{loop="listener"')
+        self.assertNotRegex(p, r'milan_listener_(slack|guard|early|unseen|faults|missing|late_by|drain|tick)|side="listener"|milan_loop_\w+\{loop="listener"')
         self.assertNotIn('source="listener_', p)
         self.assertEqual(sample(p, "milan_talker_lead_seconds"), 0.003)
 
@@ -875,13 +870,13 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 1)
         for gone in ("milan_talker_slack_seconds", "milan_talker_wake_late_seconds", "milan_talker_fifo_window_frames",
                      "milan_loop_work_seconds", "milan_loop_passes", "milan_media_clock_error_seconds", "9223372036",
-                     'source="talker_work"', 'source="media_clock"', 'rank="first_3"', 'rank="last_', 'rank="first_2",index'):
+                     'source="talker_work"', 'source="media_clock"', 'rank="first_3"', 'rank="last_'):
             self.assertNotIn(gone, p)
         self.assertGreater(sample(p, "milan_timing_age_seconds", source="talker_slack"), 3)     # why it is not there
         self.assertNotIn('milan_timing_window_covered_seconds{source="talker_slack"', p)
         self.assertEqual(sample(p, "milan_timing_window_samples", source="talker_fifo", window="1s"), 0)
         self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_slack"), 1000000)
-        # the second record has no PDU and no slack, only its wake
+        # the second record has no slack, only its wake
         self.assertEqual(sample(p, "milan_fault_wake_late_seconds", side="talker", rank="first_2"), 1900001e-9)
         self.assertNotIn('milan_fault_slack_seconds{side="talker",rank="first_2"}', p)
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="send_error"), 1)
