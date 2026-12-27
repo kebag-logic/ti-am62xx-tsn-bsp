@@ -24,7 +24,8 @@ struct audio_src {
 	long (*avail)(struct audio_src *s);
 	// Take `frames` frames; returns the frames taken, or a negative errno.
 	long (*read)(struct audio_src *s, int32_t *buf, unsigned frames);
-	// Ask the host for 48 000 * pitch / 1e6 frames/s (clamped by the source).
+	// Ask the host for 48 000 * pitch / 1e6 frames/s (clamped by the source). Another thread may call it than the one
+	// that calls avail and read.
 	int (*set_pitch)(struct audio_src *s, long pitch);
 	void (*close)(struct audio_src *s);
 	unsigned channels;
