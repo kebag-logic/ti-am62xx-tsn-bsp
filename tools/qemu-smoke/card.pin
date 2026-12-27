@@ -4,10 +4,11 @@
 # CARD_URL; a sha256 that differs fails the job. Moving the pin is a
 # reviewed change.
 #
-# Until 4.1.0 is published this is a candidate: make sd at the release
-# branch with the telemetry, kept in the local runner's cache. It has no URL.
+# Until 4.1.0 is published this is a candidate: make sd at facd61c0, the
+# release branch 1c4493ec with readable memory groups (#293), kept in the
+# local runner's cache. It has no URL.
 # At the release the pin moves to the published card and its URL.
 CARD_VERSION=4.1.0-candidate
 CARD_NAME=sdcard-4.1.0.img.xz
-CARD_SHA256=0cf581cdd8cba97461c3ee0eb89ec91ddf0e458359c351a1afb8a1fbd7ae137b
+CARD_SHA256=81af1d86c4d69e79d37c32552e8399a18e66afe6b6f4e021a62a51eebc6a95f1
 CARD_URL=

@@ -4,7 +4,7 @@
 """Boot the release card twice under QEMU and judge it (docs/developer/qemu-smoke.md).
 
 Boot 1 is the card as shipped, DIAG off: rcS's failures, checks a0-a5, two bites, then avb-diag on.
-Boot 2 starts from the same overlay, DIAG on: rcS's failures, checks b1-b6, two bites.
+Boot 2 starts from the same overlay, DIAG on: rcS's failures, checks b1-b6, four bites.
 The card is a read-only file behind a qcow2 overlay: every write of both boots lands in the overlay, and its sha256
 is compared at the end.
 
@@ -31,14 +31,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 EXPECTED = HERE / 'expected-failures'
-CHECKS = {'off': ('a0', 'a1', 'a2', 'a3', 'a4', 'a5'), 'on': ('b1', 'b2', 'b3', 'b4', 'b5', 'b6'),
+CHECKS = {'off': ('a0', 'a1', 'a2', 'a3', 'a4', 'a5'), 'on': ('b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'),
           'diag-on': ('d1',), 'rcs': ()}
 # each bite: the check that must pass, fail once planted, and pass again once restored
-BITES = {'bite-off': 'a1', 'bite-listen': 'a2', 'bite-on': 'b2', 'bite-rule': 'b2'}
+BITES = {'bite-off': 'a1', 'bite-listen': 'a2', 'bite-on': 'b2', 'bite-rule': 'b2',
+         'bite-owner': 'b1', 'bite-group': 'b5', 'bite-closed': 'b7'}
 PLANTED = {'bite-off': 'with an exporter started by hand', 'bite-listen': 'with a listener on the port',
-           'bite-on': 'with the nft table deleted', 'bite-rule': 'with an accept rule ahead of the drop'}
+           'bite-on': 'with the nft table deleted', 'bite-rule': 'with an accept rule ahead of the drop',
+           'bite-owner': 'with a supervisor that is not root\'s', 'bite-group': 'with the supervisor in the exporter\'s group',
+           'bite-closed': 'with the exporter\'s group closed to it'}
 BOOTS = (('off', ('rcs', 'off', 'bite-off', 'bite-listen', 'diag-on')),
-         ('on', ('rcs', 'on', 'bite-on', 'bite-rule')))
+         ('on', ('rcs', 'on', 'bite-on', 'bite-rule', 'bite-owner', 'bite-group', 'bite-closed')))
 # the agreed bound (design, 12-24). Seen: 19 to 23 s on the local runner's CPUs, up to 146 s on a loaded host
 LOGIN_BOUND_S = 180
 # a mode's bound: on waits up to 20 s for the listener and 40 s for two answers
@@ -131,7 +134,7 @@ def judge_checks(mode: str, text: str) -> list[tuple[bool, str]]:
 
 def planted(mode: str, plant: str, seen: str) -> str | None:
     """What is wrong with the middle check's line: it must show the fault the plant made, not any failure."""
-    if mode in ('bite-off', 'bite-listen'):
+    if mode in ('bite-off', 'bite-listen', 'bite-owner', 'bite-group'):
         pid = re.search(r'PID (\d+)$', plant)
         if not pid:
             return f'the plant names no PID: {plant}'
@@ -140,11 +143,19 @@ def planted(mode: str, plant: str, seen: str) -> str | None:
             return f'the planted exporter, PID {pid[1]}, is not the one seen'
         if mode == 'bite-listen' and f'pid={pid[1]},' not in seen:
             return f'the planted listener, PID {pid[1]}, is not the one seen'
+        if mode == 'bite-owner' and not re.match(rf"b1 supervisor {pid[1]} has the uids '[^']*', not root's$", seen):
+            return f'the planted supervisor, PID {pid[1]}, is not seen with its wrong owner'
+        if mode == 'bite-group':
+            held = re.match(r"b5 cgroup telemetry holds '([^']*)', not the exporter ", seen)
+            if not (held and pid[1] in held[1].split()):
+                return f'the supervisor, PID {pid[1]}, is not seen in the exporter\'s group'
     elif mode == 'bite-on' and not seen.startswith('b2 nft table inet telemetry is absent:'):
         return 'the table is not seen absent'
     elif mode == 'bite-rule' and not (seen.startswith('b2 nft table inet telemetry is not the expected one:')
                                       and 'meta nfproto ipv4 accept' in seen):
         return 'the inserted rule is not seen in the table'
+    elif mode == 'bite-closed' and seen != "b7 the page lacks the memory of: telemetry(up '0')":
+        return 'the closed group, and no other, is not seen as one the exporter cannot read'
     return None
 
 

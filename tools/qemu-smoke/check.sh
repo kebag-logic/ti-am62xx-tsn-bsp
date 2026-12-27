@@ -24,9 +24,12 @@
 #   bite-off     a1 before, with an exporter started by hand, and after
 #   bite-listen  a2 before, with a listener on the port, and after
 #   diag-on      avb-diag on: the next boot has DIAG on
-#   on           DIAG on: the usb0 stand-in, then b1-b6
+#   on           DIAG on: the usb0 stand-in, then b1-b7
 #   bite-on      b2 before, with the table deleted, and after
 #   bite-rule    b2 before, with an accept rule ahead of the drop, and after
+#   bite-owner   b1 before, with a supervisor that is not root's, and after
+#   bite-group   b5 before, with the supervisor in the exporter's group, and after
+#   bite-closed  b7 before, with the exporter's group closed to it, and after
 #   rcs          the lines of /run/rcS.failures
 # Env (the host tests): QS_ROOT, the root the paths are under (""); QS_DIR,
 # where telemetry-expected.nft is (this script's folder); the commands are
@@ -92,6 +95,10 @@ pids_of() {
 
 status_of() { # PID FIELD: a field of /proc/PID/status
 	awk -v f="$2:" '$1 == f { print $2; exit }' "$PROC/$1/status" 2> /dev/null
+}
+
+group_of() { # PID: its cgroup, as /system
+	sed -n 's/^0:://p' "$PROC/$1/cgroup" 2> /dev/null
 }
 
 uids_of() { # PID: its real, effective, saved and file system UIDs
@@ -193,21 +200,24 @@ supervisor() {
 	[ -n "$SUP" ] && [ "$(echo "$SUP" | wc -w)" = 1 ] || { MSG="telemetry-supervise runs as '$SUP'"; return 1; }
 }
 
+# The supervisor is root's, so that it alone can remove the exporter's group
+# and make it again. The exporter, which answers the network, is telemetry's.
 supervised() {
-	local exp want all
+	local exp want
 	supervisor || return
 	pids_of milan-telemetryd
 	exp=$PIDS
 	want=$(awk -F: '$1 == "telemetry" { print $3 }' "$R/etc/passwd")
-	all="$want $want $want $want"
-	if [ "$(echo "$exp" | wc -w)" != 1 ]; then
+	if [ "$(uids_of "$SUP")" != "0 0 0 0" ]; then
+		MSG="supervisor $SUP has the uids '$(uids_of "$SUP")', not root's"
+	elif [ "$(echo "$exp" | wc -w)" != 1 ]; then
 		MSG="supervisor $SUP, exporters '$exp'"
 	elif [ "$(status_of "$exp" PPid)" != "$SUP" ]; then
 		MSG="exporter $exp is not the supervisor's child"
-	elif [ -z "$want" ] || [ "$(uids_of "$SUP")" != "$all" ] || [ "$(uids_of "$exp")" != "$all" ]; then
-		MSG="real, effective, saved and fs uids: supervisor '$(uids_of "$SUP")', exporter '$(uids_of "$exp")', telemetry '$want'"
+	elif [ -z "$want" ] || [ "$(uids_of "$exp")" != "$want $want $want $want" ]; then
+		MSG="exporter $exp has the uids '$(uids_of "$exp")', not telemetry's, '$want'"
 	else
-		MSG="supervisor $SUP and its exporter $exp run as telemetry, every uid"
+		MSG="supervisor $SUP runs as root, its exporter $exp as telemetry, every uid"
 		return 0
 	fi
 	return 1
@@ -272,6 +282,11 @@ net_up() {
 		ip link set eth0 up
 }
 
+# One GET of the page by the USB host's stand-in, into $TMP/page
+get_page() { # USB0'S ADDRESS
+	ip netns exec "$HOST_NS" wget -S -q -T 20 -O "$TMP/page" "http://[$1%eth2]:$PORT/metrics" 2> "$TMP/err"
+}
+
 # The exporter runs at nice 19 on CPU 0, which emulates every other task too:
 # on a loaded host one answer can take more than a try's 20 s.
 answers_on_usb0() {
@@ -285,7 +300,7 @@ answers_on_usb0() {
 		n=$((n + 1))
 	done
 	for try in 1 2; do
-		ip netns exec "$HOST_NS" wget -S -q -T 20 -O "$TMP/page" "http://[$usb%eth2]:$PORT/metrics" 2> "$TMP/err"
+		get_page "$usb"
 		rc=$?
 		if [ "$rc" = 0 ] && grep -q 'HTTP/1.[01] 200' "$TMP/err" && grep -q '^milan_exporter_build_info' "$TMP/page"; then
 			MSG="GET /metrics over usb0: HTTP 200, milan_exporter_build_info, try $try"
@@ -312,6 +327,8 @@ dropped_on_eth0() {
 	return 1
 }
 
+# The exporter alone is in its group: the group's end, out of memory or
+# removed, must leave the supervisor, which then makes the next one.
 pinned_cgroup() {
 	local exp procs cpus allowed
 	supervisor || return
@@ -320,14 +337,16 @@ pinned_cgroup() {
 	procs=$(cat "$CG/cgroup.procs" 2> /dev/null) || { MSG="no cgroup $CG"; return 1; }
 	cpus=$(cat "$CG/cpuset.cpus.effective" 2> /dev/null)
 	allowed=$(status_of "$exp" Cpus_allowed_list)
-	if [ -z "$exp" ] || ! echo "$procs" | grep -qx "$SUP" || ! echo "$procs" | grep -qx "$exp"; then
-		MSG="cgroup telemetry holds '$(echo $procs)', not supervisor '$SUP' and exporter '$exp'"
+	if [ -z "$exp" ] || [ "$procs" != "$exp" ]; then
+		MSG="cgroup telemetry holds '$(echo $procs)', not the exporter '$exp' alone; the supervisor is '$SUP'"
+	elif [ "$(group_of "$SUP")" != /system ]; then
+		MSG="supervisor $SUP is in cgroup '$(group_of "$SUP")', not /system"
 	elif [ "$cpus" != 0 ] || [ "$allowed" != 0 ]; then
 		MSG="cgroup telemetry on CPUs '$cpus', the exporter allowed on '$allowed'"
 	elif ! avb-cgroup.sh check > "$TMP/out" 2>&1; then
 		MSG="avb-cgroup.sh check: $(tail -n 3 "$TMP/out")"
 	else
-		MSG="cgroup telemetry: both PIDs in it, cpuset.cpus.effective 0, avb-cgroup.sh check exits 0"
+		MSG="cgroup telemetry: the exporter alone in it, the supervisor in /system, cpuset.cpus.effective 0, avb-cgroup.sh check exits 0"
 		return 0
 	fi
 	return 1
@@ -362,6 +381,41 @@ usb0_listeners() {
 	[ -n "$bad" ] || bad=" none is the exporter's"
 	MSG="listeners on port $PORT beside usb0's:$bad"
 	return 1
+}
+
+# A page built after the call: one under 1 s old would be served again, and
+# until the limiter's wait after the last build is over the answer is 429.
+fresh_page() {
+	local usb n=0
+	usb=$(link_local "" usb0) || { MSG="usb0 has no link-local address"; return 2; }
+	sleep 2
+	until get_page "$usb"; do
+		n=$((n + 1))
+		[ "$n" -lt 8 ] && grep -q ' 429' "$TMP/err" ||
+			{ MSG="GET /metrics over usb0, try $n: $(head -c 200 "$TMP/err")"; return 2; }
+		sleep 3
+	done
+}
+
+# The page's value of a family for a group and what follows it in the braces
+group_value() { # FAMILY GROUP [LABELS]
+	awk -v row="$1{group=\"$2\"${3:-}}" '$1 == row { print $2 }' "$TMP/page"
+}
+
+# The exporter, as its own user, reads the memory of all four groups, its own
+# too, and says so in the row that each group always has.
+memory_groups() {
+	local g up missing=
+	fresh_page || return
+	for g in sessions system bulk telemetry; do
+		up=$(group_value board_cgroup_memory_up "$g")
+		[ "$up" = 1 ] && [ -n "$(group_value board_cgroup_memory_bytes "$g")" ] &&
+			[ -n "$(group_value board_cgroup_memory_events_total "$g" ',event="high"')" ] &&
+			[ -n "$(group_value board_cgroup_memory_events_total "$g" ',event="oom_kill"')" ] ||
+			missing="$missing $g(up '$up')"
+	done
+	[ -z "$missing" ] || { MSG="the page lacks the memory of:$missing"; return 1; }
+	MSG="the page has the memory of sessions, system, bulk and telemetry, the exporter's own"
 }
 
 # ---- the bites: the check before (it must pass), the plant, the check
@@ -433,6 +487,51 @@ remove_accept() {
 	MSG=$(nft delete rule inet telemetry input handle "$h" 2>&1) && MSG="rule handle $h deleted"
 }
 
+# The design before the supervisor was root's: a stand-in for it, which starts
+# the real exporter, both as the user telemetry.
+plant_owner() {
+	"$INIT" stop > "$TMP/out" 2>&1 || { MSG="S98telemetry stop: $(tail -n 1 "$TMP/out")"; return 1; }
+	printf '#!/bin/sh\n%s -p %s &\nwait\n' "$EXPORTER" "$PORT" > "$TMP/telemetry-supervise"
+	start-stop-daemon -S -b -m -p "$TMP/owner.pid" -c telemetry -x /bin/sh -- "$TMP/telemetry-supervise" ||
+		{ MSG="start-stop-daemon exited $?"; return 1; }
+	exporter_seen || { MSG="the stand-in supervisor started no exporter"; return 1; }
+	MSG="a supervisor started as telemetry, PID $(cat "$TMP/owner.pid")"
+}
+
+restore_owner() {
+	pids_of milan-telemetryd
+	kill $PIDS "$(cat "$TMP/owner.pid")" 2> "$TMP/err" || { MSG="kill: $(cat "$TMP/err")"; return 1; }
+	sleep 1
+	rm -f "$TMP/owner.pid" "$TMP/telemetry-supervise"
+	"$INIT" start > "$TMP/out" 2>&1 || { MSG="S98telemetry start: $(tail -n 1 "$TMP/out")"; return 1; }
+	exporter_seen || { MSG="S98telemetry started no exporter"; return 1; }
+	MSG="S98telemetry start"
+}
+
+# within 10 s: a start returns before the exporter runs
+exporter_seen() {
+	local n=0
+	until pids_of milan-telemetryd && [ -n "$PIDS" ]; do
+		[ "$n" -lt 50 ] || return 1
+		sleep 0.2
+		n=$((n + 1))
+	done
+}
+
+move_supervisor() { # GROUP
+	supervisor || return
+	echo "$SUP" > "${CG%/*}/$1/cgroup.procs" || { MSG="cgroup $1 refuses PID $SUP"; return 1; }
+	MSG="supervisor moved to cgroup $1, PID $SUP"
+}
+plant_group() { move_supervisor telemetry; }
+restore_group() { move_supervisor system; }
+
+group_mode() { # MODE
+	MSG=$(chmod "$1" "$CG" 2>&1) && MSG="chmod $1 $CG"
+}
+plant_closed() { group_mode 0750; }
+restore_closed() { group_mode 0755; }
+
 case "$1" in
 off)
 	check a0 diag_off_state
@@ -460,12 +559,16 @@ on)
 		check b4 dropped_on_eth0
 		check b5 pinned_cgroup
 		check b6 usb0_listeners
+		check b7 memory_groups
 	else
 		fail b0 "the usb0 stand-in did not come up: $(ip -br link | tr '\n' ' ')"
 	fi
 	;;
 bite-on) bite b2 expected_table delete_table load_table ;;
 bite-rule) bite b2 expected_table insert_accept remove_accept ;;
+bite-owner) bite b1 supervised plant_owner restore_owner ;;
+bite-group) bite b5 pinned_cgroup plant_group restore_group ;;
+bite-closed) bite b7 memory_groups plant_closed restore_closed ;;
 rcs)
 	[ ! -e "$R/run/rcS.failures" ] || sed 's/^/QS RCS /' "$R/run/rcS.failures"
 	;;
