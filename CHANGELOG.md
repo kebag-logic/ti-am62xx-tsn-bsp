@@ -91,6 +91,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - Before, the next one took the settings the old one had changed as the original ones.
 - A full log queue holds up neither the kill nor what `milan-bridge.sh stop` puts back.
 - `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
+- `milan-dp` prints a whole page or none ([#288](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/288)).
+- When it could not copy the media block, it left the block's lines out and still exited with status 0.
+- It now waits up to 100 ms, then names the block on stderr and exits with status 1. `milan-bridge.sh status` shows that line.
 - With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
@@ -143,6 +146,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
 - A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
 - `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
+- The update guide's `install_bundle` works on a PocketBeagle 2 ([safe update](docs/build/safe-update.md#4-check-and-install), [#290](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/290)). It stopped there before the install: `rauc info` asks for more memory than the board has.
 - The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
 - The audio checkers of `validation/pb2-tsn` give no PASS on less than 1 s of audio, unless you ask for less. Only silence may stand before the ramp ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253)).
 - `ramp-check.py`, `ramp-fast.py` and `ramp-stream.py` also fail on more than 1 s of silence before the ramp or after it. `--max-silence-seconds` allows more.

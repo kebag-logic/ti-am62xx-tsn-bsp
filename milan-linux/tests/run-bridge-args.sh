@@ -241,8 +241,16 @@ dp_says "media_pto_short=0" "milan-mediad: mode threads, FALLBACK (earlier)" \
 	'media_mode=threads\nmedia_mode_why=earlier\nmedia_pto_short=0\n'
 case "$(bridge_out status)" in *WARNING*) echo "FAIL status: a warning with media_pto_short=0"; fail=1 ;;
 *) echo "PASS status, media_pto_short=0: no warning" ;; esac
+# milan-dp could not read a block whole: status says why, and no mode
+printf '#!/bin/sh\necho "milan-dp: /milan-media is being written without end" >&2\nexit 1\n' > "$TMP/bin/milan-dp"
+check "status, no page from milan-dp: the reason" "milan-dp: /milan-media is being written without end" "$(bridge_out status)"
+case "$(bridge_out status)" in *"milan-mediad: mode"*) echo "FAIL status: a mode without a page"; fail=1 ;;
+*) echo "PASS status, no page from milan-dp: no mode line" ;; esac
 # stopped: its block stays, its mode is no longer the board's
 rm /run/avb/milan-mediad.pid
+case "$(bridge_out status)" in *"written without end"*) echo "FAIL status: milan-dp's error with both stopped"; fail=1 ;;
+*) echo "PASS status, both stopped: milan-dp's error not shown" ;; esac
+dp_stub 'media_writer_pid=1\nmedia_mode=threads\nmedia_mode_why=bind\nmedia_pto_short=1\n'
 case "$(bridge_out status)" in *"milan-mediad: mode"* | *WARNING*) echo "FAIL status: a stopped milan-mediad's mode shown"; fail=1 ;;
 *) echo "PASS status, milan-mediad stopped: no mode line" ;; esac
 kill "$LIVE"
