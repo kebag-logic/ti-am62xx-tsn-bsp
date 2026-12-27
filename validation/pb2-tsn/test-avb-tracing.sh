@@ -31,9 +31,10 @@ stand_in "$T/exporter" "echo \"exporter \$1 \$(cat '$FILE')\" >> '$T/calls'; [ !
 stand_in "$T/diag" "[ -e '$T/diag-on' ]"
 stand_in "$T/bin/pidof" "[ -e '$T/rauc' ] && cat '$T/rauc'"
 stand_in "$T/bin/logger" "echo \"\$*\" >> '$T/syslog'"
-# what goes to the card, and with which switch in place
+# what goes to the card, and with which switch in place; word by word, as
+# dash would shorten "${*##*/}" as one text
 stand_in "$T/bin/sync" "echo 'sync of every disk' >> '$T/card'"
-stand_in "$T/bin/dd" "echo \"\${*##*/} over \$(cat '$FILE' 2>/dev/null), \$(wc -l < '$T/calls') calls\" >> '$T/card'; exec $(command -v dd) \"\$@\""
+stand_in "$T/bin/dd" "for word; do printf '%s ' \"\${word##*/}\" >> '$T/card'; done; echo \"over \$(cat '$FILE' 2>/dev/null), \$(wc -l < '$T/calls') calls\" >> '$T/card'; exec $(command -v dd) \"\$@\""
 echo $MEDIA > "$T/run/milan-mediad.pid"
 echo 43 > "$T/run/milan-ctrld.pid"
 printf 'AVB_DIAGNOSTICS=0\0PATH=/bin\0' > "$T/proc/43/environ"
