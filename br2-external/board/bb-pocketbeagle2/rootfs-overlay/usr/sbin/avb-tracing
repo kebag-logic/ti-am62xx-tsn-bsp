@@ -47,9 +47,13 @@ enabled() {
 }
 
 # to the log too: the button has no terminal to read it on
-fail() { # <why>
+complain() { # <what>
 	echo "avb-tracing: $1" >&2
 	logger -t avb-tracing -p daemon.err "$1" 2>/dev/null
+}
+
+fail() { # <why>
+	complain "$1"
 	exit 1
 }
 
@@ -95,7 +99,7 @@ media_runs() {
 write_switch() { # on|off
 	mkdir -p "${file%/*}" || return 1
 	if line_for "$1" | dd of="$file.new" conv=fsync 2>/dev/null && mv -f "$file.new" "$file"; then
-		save_name
+		save_name || complain "set to $1, but the card did not confirm it: a power cut may undo it"
 		return 0
 	fi
 	rm -f "$file.new"

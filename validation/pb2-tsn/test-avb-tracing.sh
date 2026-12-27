@@ -140,7 +140,16 @@ EXPORTER=$T/none check "an image without the exporter" 0 $OFF "media restart-med
 cp "$T/bin/dd" "$T/dd.was"
 stand_in "$T/bin/dd" "head -c 5 > \"\${1#of=}\"; exit 1"
 check "a full card: the old switch stays whole, nothing restarts" 1 $OFF "" on
+stand_in "$T/bin/dd" "[ \"\${1#if=}\" = \"\$1\" ] || exit 1; exec $(command -v dd) \"\$@\""
+check "the new name is not confirmed by the card: switched all the same" 0 $ON "$(both $ON)" on
+if grep -q 'did not confirm' "$T/out" && grep -q 'did not confirm' "$T/syslog"; then
+	echo "PASS and said, on the terminal and in the log"
+else
+	echo "FAIL the card's missing confirmation is not said"
+	rc=1
+fi
 mv "$T/dd.was" "$T/bin/dd"
+check "off again" 0 $OFF "$(both $OFF)" off
 stand_in "$T/bin/mv" "exit 1"
 check "the new file cannot take the old one's place: the same" 1 $OFF "" on
 rm "$T/bin/mv"
