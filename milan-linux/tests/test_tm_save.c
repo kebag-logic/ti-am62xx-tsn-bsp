@@ -244,7 +244,7 @@ static void board_gone(void)
 static void saver_starts(bool to_card)
 {
 	is = (struct options){.media = media, .gptp = "no-such-gptp", .sysfs = sys, .ram = ram, .card = card, .meminfo = meminfo, .lock = lock_file, .to_card = to_card,
-			      .ram_pace = 1500000, .card_pace = 1000000};
+			      .ram_pace = 1500000, .card_pace = 850000};
 	s = saver_of(&is);
 	logged[0] = '\0';
 }
@@ -928,7 +928,7 @@ static void test_steady(void)
 	CHECK(steady(&s) && s.in_ram.files == 1u && s.on_card.files >= 5u && save_files_in(card).n == files &&
 	      access(a, F_OK) != 0 && access(b, F_OK) != 0, "a test of the card: its own files, and none of them stays");
 	const double pace = (double)s.on_card.bytes * 1e9 / (double)s.on_card.ns;
-	CHECK(pace > 0.95e6 && pace < 1.05e6, "at the pace asked for: %.2f MB/s", pace / 1e6);
+	CHECK(pace > 0.81e6 && pace < 0.89e6, "at the pace asked for: %.2f MB/s", pace / 1e6);
 	s = saver_of(&is);
 	meanwhile = little_memory;
 	CHECK(!steady(&s) && s.in_ram.files == 1u && s.on_card.files == 0u, "with too little memory left the test ends");

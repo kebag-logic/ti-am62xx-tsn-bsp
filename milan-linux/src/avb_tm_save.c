@@ -674,7 +674,7 @@ static bool options_of(int argc, char **argv, struct options *is)
 {
 	*is = (struct options){.media = "milan-media", .gptp = "flexptpd.eth0", .sysfs = "/sys", .meminfo = "/proc/meminfo",
 			       .ram = "/run/avb-traces", .card = "/data/log/avb-traces", .lock = "/run/avb-tm-save.lock",
-			       .ram_pace = 1500000, .card_pace = 1000000};
+			       .ram_pace = 1500000, .card_pace = 850000};
 	bool ok = true;
 	for (int o; ok && (o = getopt(argc, argv, "1DR:C:T:")) != -1;) {
 		switch (o) {
