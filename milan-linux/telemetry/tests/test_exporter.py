@@ -39,6 +39,8 @@ SHORT = BUILD / "milan-telemetryd-short"         # the same, with short sends (t
 BLOCKS = BUILD / "fixture-blocks"
 PREFIX = f"/tmtest{os.getpid()}-"
 LAST_LINE = "milan_exporter_snapshot_age_seconds"
+TIMING_SOURCES = ("talker_slack", "talker_wake", "talker_fifo", "talker_work", "listener_slack_0", "listener_slack_1",
+                  "listener_slack_2", "listener_slack_3", "listener_delay", "listener_drain", "listener_work", "media_clock")
 TM_REQUEST_MAX = 1024                               # tm_request.h: a request's whole room
 # Under this, seconds from its own connect, a silent client's end is no deadline's: that comes 2 s after its taking.
 BEFORE_ANY_DEADLINE = 1.8
@@ -753,7 +755,8 @@ class ExporterTest(unittest.TestCase):
         self.assertTrue(0.04 <= sample(p, "milan_timing_age_seconds", source="talker_slack") < 2)
         self.assertEqual(sample(p, "milan_timing_samples_total", source="talker_fifo"), 1000002)
         self.assertEqual(sample(p, "milan_timing_reports_left_out_total", source="talker_wake"), 21)
-        self.assertEqual(sample(p, "milan_timing_records_lost_total", source="talker_work"), 33)
+        lost = {(("source", source),): 30 + k for k, source in enumerate(TIMING_SOURCES) if source != "listener_slack_3"}
+        self.assertEqual(samples(p, "milan_timing_records_lost_total"), lost)       # each its own; this run has three inputs
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="talker"), 70000)
         over = {t: sample(p, "milan_loop_passes_over_total", loop="talker", threshold_us=t) for t in ("60", "100", "150")}
         self.assertEqual(over, {"60": 140, "100": 100, "150": 50})

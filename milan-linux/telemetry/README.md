@@ -112,18 +112,27 @@ Beside each window stands what it is made of:
 
 | Family | Says |
 |---|---|
-| `milan_timing_window_covered_seconds` | how much time its records are of; 0 when there is no window |
+| `milan_timing_window_covered_seconds` | how much time its records are of; 0 when that is under half of the window, and there is none |
 | `milan_timing_window_reports_left_out` | the reports of that time that are not in it |
 | `milan_timing_window_samples` | its slots, packets, passes or steps |
-| `milan_timing_age_seconds` | the age of the source's newest report |
+| `milan_timing_age_seconds` | the age of the source's newest report; it grows while the thread gives no record |
 | `milan_timing_reports_left_out_total` | the reports left out since the start |
-| `milan_timing_records_lost_total` | the records written over because the main thread came over 8 s late |
+| `milan_timing_records_lost_total` | the records written over because the main thread came too late: after 8 s at 8000 passes a second |
 
 A window is absent when its records cover under half of it, when it held no sample, or when its source stood still for 2 s.
 
 A report is left out of the slack, the wake and the delay when gPTP time stepped in it. The talker's are left out for 1 s more, while its slots catch up.
 
-A step of gPTP time is seen when flexptpd counts one, or when gPTP and the raw clock differ by more than 1.5 ms plus 0.1 % between two passes. A smaller one shifts the slack by its own size.
+A step of gPTP time is seen when flexptpd counts one. Each side also looks for one that nobody counted:
+
+- the listener, when gPTP and the raw clock moved apart by over 1.5 ms plus 0.1 % between two passes, each pass reading both at once;
+- the talker, when the slots' times do not agree with its count of skipped slots.
+
+A smaller step shifts the slack by its own size.
+
+**What the totals count.** Every count of faults, packets and steps here is of the records that the main thread read. A record written over is in none of them.
+
+So look at `milan_timing_records_lost_total` over the same time first. A thread's records feed several sources, and each shows the same loss: do not add them up.
 
 **Reading them.** The slack ends after the send call. It is not the time on the wire. Only a slot that sent a packet has one.
 
@@ -144,27 +153,31 @@ After a late wake the talker spaces its packets out. Its `milan_loop_work_second
 | `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
 | `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
 
-A record has places for twelve packets. The others of a pass, which come after a stall, are in `milan_listener_unseen_pdus_total` and in none of the counts above.
+A record has places for twelve packets. The others of a pass, which come after a stall, are in `milan_listener_unseen_pdus_total` and in none of the counts above. Records that were lost are not in it either.
 
 A skipped number is not always a lost packet: one that changed places with the next adds two numbers and a step back.
 
 Nor is every loss in it. The numbers start again after 256, and an input that stopped begins a new sequence.
 
+A packet of another subtype moves the sequence on without a record here. `SEQ_NUM_MISMATCH` counts a step at it, these families do not.
+
 These counts run on over a new binding. The Milan counters start again there.
 
-`covers` means that the listener's own delay after its tick was at least as long as what the packet was short of. It does not prove that the packet was there at the tick.
+`covers` means that the listener's own delay after its tick was as long as what the packet was short of, or longer. It does not prove that the packet was there at the tick.
 
 `short` means it was shorter by over 1 us, so the listener's delay alone does not explain it. It does not say where else the time went.
 
-`unknown` is between the two, or has no sure delay: a clock step in that pass, or the packet socket.
+The 1 us is on this side only: a delay can be measured a little too short, never too long.
+
+`unknown` is between the two, or has no sure delay: a clock step in that pass, the packet socket, or a pass that read more than once.
 
 **The first and last faults.** A slot sent late, slots skipped and a refused packet each make a fault: `milan_talker_fault_slots_total` counts the slots by kind.
 
 At the listener these are a gap, a step back, and a late or early packet: `milan_listener_faults_total`. The label `side` tells whose record it is.
 
-The page keeps each side's first four faults since the start, and its last four: `rank` `first_1` to `last_4`. `milan_fault_records_total` says how many are `kept`, or `left_out` between them.
+The page keeps each side's first four faults since the start, and its last four: `rank` `first_1` to `last_4`. `milan_fault_records_total` says how many are `kept`, or `left_out` between them. Those were seen and counted, unlike lost records.
 
-The board's log names the first eight faults in any 10 s, and counts the others.
+The board's log names up to eight faults in a span of 10 s, which begins with a fault. How many more there were it says with the first fault after that span.
 
 A listener's record names its packet: `milan_fault_input`, `milan_fault_sequence` and the presentation time in seconds and nanoseconds.
 
@@ -174,11 +187,13 @@ A listener's record of a late packet adds how much it was short of, the tests th
 
 `milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle.
 
-`milan_fault_after_time_step` is 1 when gPTP time stepped just before, or the talker still catches up. `milan_fault_time_sure` is 0 then.
+`milan_fault_after_time_step` is 1 when gPTP time stepped just before, or the talker still catches up. `milan_fault_time_sure` is 0 then, and for a packet whose sender was not sure of its time.
+
+The listener can read twice in one pass: after a stall, for a packet from the packet socket, or while a binding changes. No packet of that pass has a presentation time in its record.
 
 Two boards' records can be of the same packet when the times match with the offset added, and both are sure of their time.
 
-**Turning it on.** Set `AVB_MEDIA_TELEMETRY=1` in `local.env`, with DIAG off, and reboot. Without it the media threads are a release's own, and the page has none of these figures.
+**Turning it on.** The switch is `AVB_MEDIA_TELEMETRY=1` in the board's [settings](#on-the-board), with DIAG off, read at boot. Without it the media threads are a release's own, and the page has none of these figures.
 
 ## Where a packet was late or lost
 

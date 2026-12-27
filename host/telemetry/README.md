@@ -6,7 +6,7 @@ This kit shows a board's telemetry on the computer at the other end of its USB c
 
 The kit finds each board by itself: nobody types an address.
 
-The board's side is `milan-telemetryd`, which runs only with the diagnostics switch on. This kit only reads it.
+The board's side is `milan-telemetryd`. It runs with the diagnostics switch on, or with `AVB_MEDIA_TELEMETRY=1`. This kit only reads it.
 
 ## The data path
 
@@ -68,7 +68,7 @@ You need:
 - Linux 5.7 or later, for a socket bound to an adapter without root.
 - Go 1.22 or later, to build the launcher. Its checks take the pinned release in `go.pin`: see [The Go toolchain](#the-go-toolchain).
 - The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
-- A board firmware with the telemetry service, BSP 4.1.0 or later, and its diagnostics switch on: see [the diagnostics switch](../../docs/developer/diag-switch.md).
+- A board firmware with the telemetry service, BSP 4.1.0 or later, and its [diagnostics switch](../../docs/developer/diag-switch.md) on, or `AVB_MEDIA_TELEMETRY=1` for the [timing windows](../../milan-linux/telemetry/README.md#the-timing-windows).
 
 The host kit's `sudo host/linux/install.sh` is the one step that needs root. It enrols the boards plugged in; restart each board after it.
 

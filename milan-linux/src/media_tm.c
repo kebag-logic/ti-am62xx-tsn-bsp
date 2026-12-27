@@ -40,9 +40,10 @@ struct sums {
 
 // What one tick of the main thread says of a source: a report
 struct part {
-	int64_t start_ns, end_ns;
+	int64_t from_ns, end_ns;        // the tick before, and its own
+	int64_t covered_ns;             // the time that its records speak for
 	struct sums of;
-	uint32_t lost;                  // records of that time that were written over
+	uint32_t lost;                  // records written over before it could take them
 	bool out;                       // its times are not one series
 };
 
@@ -66,15 +67,18 @@ static struct mtm_pass last_pass;
 static int64_t recovers_until;          // gPTP time: until then the talker's times still hold a part of a step
 
 // This tick's, of the records taken so far
+struct tick {
+	uint64_t taken_before, lost_before;
+	int64_t covered_ns;
+	bool out;
+};
 static struct {
 	struct sums slack, wake, level;
-	uint64_t lost_before;
-	bool out;
+	struct tick is;
 } talker_tick;
 static struct {
 	struct sums slack[MTM_INPUTS], delay, drain;
-	uint64_t lost_before;
-	bool out;
+	struct tick is;
 } listener_tick;
 
 static struct history history[MTM_SOURCES];
@@ -109,8 +113,9 @@ static bool name_of(char out[96], const char *media_name, unsigned which)
 	return n > 0 && n < 96;
 }
 
-// A new object each time: a reader of an old one keeps that one whole. Every page is there before the thread runs, or a
-// page fault would be in its pass; milan-mediad's mlockall keeps them
+// A new object each time: a reader of an old one keeps that one whole. No page fault may be in a thread's pass, not at the
+// first store to a page either: posix_fallocate makes every page, and as pages written to, so that MAP_POPULATE, which
+// only reads, maps them for stores too. milan-mediad's mlockall keeps them
 static void *ring_map(const char *media_name, unsigned which, size_t size)
 {
 	char name[96];
@@ -165,14 +170,12 @@ static const struct sums none = {.min = INT64_MAX, .max = INT64_MIN};
 static void begin_tick(void)
 {
 	talker_tick.slack = talker_tick.wake = talker_tick.level = none;
-	talker_tick.lost_before = talker_feed.lost;
-	talker_tick.out = false;
+	talker_tick.is = (struct tick){.taken_before = talker_feed.taken, .lost_before = talker_feed.lost};
 	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
 		listener_tick.slack[i] = none;
 	}
 	listener_tick.delay = listener_tick.drain = none;
-	listener_tick.lost_before = listener_feed.lost;
-	listener_tick.out = false;
+	listener_tick.is = (struct tick){.taken_before = listener_feed.taken, .lost_before = listener_feed.lost};
 }
 
 static void begin(const struct mtm_settings *set)
@@ -237,31 +240,31 @@ static void add(enum mtm_source source, const struct part *p)
 	h->samples += p->out ? 0u : p->of.n;
 }
 
-// This tick's part of a source
-static struct part part_of(const struct sums *s, uint64_t lost, bool out)
+// This tick's part of one of a ring's sources. Without a new record there is none: the source stands still, and its age
+// grows. What was lost leaves its time uncovered
+static void add_records(enum mtm_source source, const struct sums *of, const struct feed *f, const struct tick *is, bool out)
 {
-	return (struct part){.start_ns = tick_was, .end_ns = tick_now, .of = *s, .lost = (uint32_t)lost, .out = out};
+	const struct part p = {.from_ns = tick_was, .end_ns = tick_now, .covered_ns = is->covered_ns, .of = *of,
+			       .lost = (uint32_t)(f->lost - is->lost_before), .out = out};
+	if (f->taken != is->taken_before || p.lost != 0u) {
+		add(source, &p);
+	}
 }
 
-static void add_records(enum mtm_source source, const struct sums *s, uint64_t lost, bool out)
+// And of one that the main thread measures itself, over the time since its last tick
+static void add_own(enum mtm_source source, const struct sums *of, bool out)
 {
-	const struct part p = part_of(s, lost, out);
+	const struct part p = {.from_ns = tick_was, .end_ns = tick_now, .covered_ns = tick_now - tick_was, .of = *of, .out = out};
 	add(source, &p);
 }
 
-// The time that a part's records speak for
-static int64_t covered_ns(const struct part *p)
-{
-	const int64_t covered = p->end_ns - p->start_ns - (int64_t)p->lost * SLOT_NS;
-	return p->out || covered < 0 ? 0 : covered;
-}
-
 // A window ends at the newest part and goes back to the one that makes it long enough. With less than half of its length
-// covered there is none
+// covered there is none. It covers no more than its ticks' time: after an hour without a PDU, the packet socket's next pass
+// speaks for all of the hour
 static void roll_window(const struct history *h, int64_t length_ns, struct mtm_window *w)
 {
 	const int64_t end = h->p[(h->n - 1u) % HISTORY].end_ns;
-	int64_t covered = 0;
+	int64_t covered = 0, from = end;
 	*w = (struct mtm_window){.min = INT64_MAX, .max = INT64_MIN};
 	for (uint64_t back = 1; back <= h->n && back <= HISTORY; ++back) {
 		const struct part *p = &h->p[(h->n - back) % HISTORY];
@@ -269,7 +272,8 @@ static void roll_window(const struct history *h, int64_t length_ns, struct mtm_w
 			break;
 		}
 		w->left_out += p->out;
-		covered += covered_ns(p);
+		covered += p->out ? 0 : p->covered_ns;
+		from = p->from_ns;
 		if (p->out || p->of.n == 0u) {
 			continue;
 		}
@@ -278,6 +282,7 @@ static void roll_window(const struct history *h, int64_t length_ns, struct mtm_w
 		w->min = p->of.min < w->min ? p->of.min : w->min;
 		w->max = p->of.max > w->max ? p->of.max : w->max;
 	}
+	covered = covered < end - from ? covered : end - from;
 	w->covered_us = 2 * covered >= length_ns ? (uint32_t)(covered / 1000) : 0u;
 }
 
@@ -389,9 +394,34 @@ static void found(struct mtm_side *side, struct mtm_fault f)
 // A slot against the one before it
 struct slot_is {
 	uint32_t skipped;               // slots skipped between them
+	bool follows;                   // that is known: no record is lost between them
 	bool stepped;                   // gPTP time did, or the media clock started over
-	int64_t slack;
+	int64_t slack;                  // from the end of its send to its own time, whatever was skipped before it
+	int64_t covers_ns;              // since the one before
 };
+
+static int64_t slot_slack(const struct mtm_slot *s)
+{
+	return report.lead_ns - s->woke - s->work;
+}
+
+// A time cut to its field says only that it was over 2 s: the program was stopped
+static bool slot_timed(const struct mtm_slot *s)
+{
+	return s->woke != INT32_MAX && s->work != INT32_MAX;
+}
+
+// The first of a run has skipped what it counts, and nothing before it is its own
+static struct slot_is slot_begins(const struct mtm_slot *s)
+{
+	return (struct slot_is){.skipped = s->skipped, .follows = true, .slack = slot_slack(s), .covers_ns = SLOT_NS};
+}
+
+static struct slot_is slot_after_lost(const struct mtm_slot *s, const struct mtm_slot *last)
+{
+	const bool stepped = talker_feed.taken != 0u && s->jumps != last->jumps;
+	return (struct slot_is){.stepped = stepped, .slack = slot_slack(s), .covers_ns = SLOT_NS};
+}
 
 // The slots between two records, by their times: the count's low half must say the same, or the slots started over
 static struct slot_is slot_since(const struct mtm_slot *s, const struct mtm_slot *last)
@@ -400,8 +430,8 @@ static struct slot_is slot_since(const struct mtm_slot *s, const struct mtm_slot
 	const int64_t between = (s->t - last->t + SLOT_NS / 2) / SLOT_NS - 1;
 	const bool stepped = s->jumps != last->jumps || between < 0 || (uint16_t)between != counted;
 	const int64_t skipped = stepped ? counted : between;
-	return (struct slot_is){.skipped = (uint32_t)skipped, .stepped = stepped,
-				.slack = report.lead_ns + skipped * SLOT_NS - s->woke - s->work};
+	return (struct slot_is){.skipped = (uint32_t)skipped, .follows = true, .stepped = stepped, .slack = slot_slack(s),
+				.covers_ns = (skipped + 1) * SLOT_NS};
 }
 
 static uint8_t slot_kinds(const struct mtm_slot *s, const struct slot_is *is, bool sure)
@@ -416,22 +446,30 @@ static uint8_t slot_kinds(const struct mtm_slot *s, const struct slot_is *is, bo
 	return kinds | (s->sent < s->pdus ? 1u << MTM_SEND_ERROR : 0u);
 }
 
+// The first wake after the time that the first of them was due
+static int64_t first_wake(const struct mtm_slot *s, const struct slot_is *is)
+{
+	return s->woke + is->skipped * SLOT_NS;
+}
+
 static struct mtm_fault slot_fault(const struct mtm_slot *s, const struct slot_is *is, bool recovers)
 {
-	const bool loops = (s->flags & MTM_SLOT_LOOPS) != 0u, tu = (s->flags & MTM_SLOT_TU) != 0u;
-	const unsigned times = MTM_HAVE_WAKE | (loops && s->sent != 0u ? MTM_HAVE_SLACK : 0u);
+	const bool timed = !is->stepped && slot_timed(s), tu = (s->flags & MTM_SLOT_TU) != 0u;
+	const bool slack = timed && (s->flags & MTM_SLOT_LOOPS) != 0u && s->sent != 0u;
 	return (struct mtm_fault){
 		.gptp_ns = s->t - is->slack, .presentation_ns = s->t - report.lead_ns + report.fixed_delay_ns, .slack_ns = is->slack,
-		.wake_late_ns = s->woke, .missed = is->skipped,
-		.have = (uint16_t)(MTM_HAVE_STAMP | (is->stepped ? 0u : times) | (recovers ? MTM_AFTER_STEP : tu ? 0u : MTM_TIME_SURE))};
+		.wake_late_ns = first_wake(s, is), .missed = is->skipped,
+		.have = (uint16_t)(MTM_HAVE_STAMP | (slack ? MTM_HAVE_SLACK : 0u) | (timed && is->follows ? MTM_HAVE_WAKE : 0u) |
+				   (recovers ? MTM_AFTER_STEP : tu ? 0u : MTM_TIME_SURE))};
 }
 
 static void slot_figures(const struct mtm_slot *s, const struct slot_is *is)
 {
-	if (s->sent != 0u) {
-		sum(&talker_tick.wake, s->woke);
+	const bool sent = s->sent != 0u && slot_timed(s);
+	if (sent && is->follows) {
+		sum(&talker_tick.wake, first_wake(s, is));
 	}
-	if (s->sent != 0u && (s->flags & MTM_SLOT_LOOPS) != 0u) {
+	if (sent && (s->flags & MTM_SLOT_LOOPS) != 0u) {
 		sum(&talker_tick.slack, is->slack);
 	}
 	if ((s->flags & MTM_SLOT_PLAYS) != 0u) {
@@ -439,22 +477,20 @@ static void slot_figures(const struct mtm_slot *s, const struct slot_is *is)
 	}
 }
 
-// The first record has none before it to tell what came between, nor has the first after lost ones: it tells of a step only
+// What a slot says of itself, a refused PDU too, does not need the one before it
 static void judge_slot(const struct mtm_slot *s)
 {
-	const bool first = talker_feed.taken == 0u, follows = talker_feed.follows;
-	const struct slot_is is = slot_since(s, &last_slot);
-	const bool stepped = follows ? is.stepped : !first && s->jumps != last_slot.jumps;
+	const bool first = (s->flags & MTM_SLOT_FIRST) != 0u;
+	const struct slot_is is = first ? slot_begins(s)
+				  : talker_feed.follows ? slot_since(s, &last_slot) : slot_after_lost(s, &last_slot);
 	last_slot = *s;
 	talker_feed.follows = true;
-	if (stepped || first) {
-		recovers_until = stepped ? s->t + RECOVERS_NS : INT64_MIN;
+	if (is.stepped || first) {
+		recovers_until = is.stepped ? s->t + RECOVERS_NS : INT64_MIN;
 	}
-	const bool recovers = stepped || s->t < recovers_until;
-	talker_tick.out |= recovers;
-	if (!follows) {
-		return;
-	}
+	const bool recovers = is.stepped || s->t < recovers_until;
+	talker_tick.is.out |= recovers;
+	talker_tick.is.covered_ns += is.covers_ns;
 	slot_figures(s, &is);
 	struct mtm_fault f = slot_fault(s, &is, recovers);
 	f.kinds = slot_kinds(s, &is, !recovers);
@@ -465,11 +501,11 @@ static void judge_slot(const struct mtm_slot *s)
 
 // ---- the listener's records ---------------------------------------------------------------------
 
+// Both clocks of a pass are of one reading, so what they moved apart is a step
 static bool pass_stepped(const struct mtm_pass *p, const struct mtm_pass *last)
 {
 	const int64_t raw = p->mono - last->mono, apart = p->now - last->now - raw, limit = GPTP_BACK_NS + raw / 1000;
-	const bool timed = (p->flags & last->flags & MTM_PASS_TICK) != 0u;
-	return p->jumps != last->jumps || (timed && (apart > limit || apart < -limit));
+	return p->jumps != last->jumps || apart > limit || apart < -limit;
 }
 
 static int64_t pass_delay(const struct mtm_pass *p)
@@ -481,12 +517,11 @@ static int64_t pass_delay(const struct mtm_pass *p)
 // an idle playout, and the last for a write that came short
 static void missed_by(const struct mtm_pdu *d, int64_t by[MTM_LATE_TESTS])
 {
-	const bool held = (d->flags & MTM_PDU_HELD_LATE) != 0u, idle = d->written < 0;
+	const bool held = (d->flags & MTM_PDU_HELD_LATE) != 0u, idle = d->written < 0, part = (d->flags & MTM_PDU_SHORT) != 0u;
 	const bool judged = (d->flags & (MTM_PDU_TV | MTM_PDU_TU)) == MTM_PDU_TV;
-	const bool short_write = !idle && (!held || d->written < (int)MEDIA_CLOCK_SLOT_FRAMES);
 	by[MTM_TEST_HELD] = held ? -(int64_t)d->margin : 0;
 	by[MTM_TEST_IDLE] = idle && judged ? -PLAYOUT_HOLD_MAX_NS - (int64_t)d->margin : 0;
-	by[MTM_TEST_SHORT] = short_write ? report.guard_ns - d->margin : 0;
+	by[MTM_TEST_SHORT] = part ? report.guard_ns - d->margin : 0;
 }
 
 // Whether the listener's own delay is as long as what the late PDU was short of. It can be measured a little short, so
@@ -528,12 +563,13 @@ static void sequence(struct mtm_fault *f, const struct mtm_pdu *d)
 
 static struct mtm_fault pdu_fault(const struct mtm_pass *p, const struct mtm_pdu *d, bool stepped)
 {
-	const bool tv = (d->flags & MTM_PDU_TV) != 0u, sure = tv && (d->flags & MTM_PDU_TU) == 0u && !stepped;
-	const bool delay = !stepped && (p->flags & (MTM_PASS_TICK | MTM_PASS_BEFORE)) == MTM_PASS_TICK;
+	const bool tv = (d->flags & MTM_PDU_TV) != 0u, here = (p->flags & MTM_PASS_READS) == 0u;
+	const bool sure = tv && here && (d->flags & MTM_PDU_TU) == 0u && !stepped;
+	const bool delay = here && !stepped && (p->flags & MTM_PASS_TICK) != 0u;
 	return (struct mtm_fault){
 		.gptp_ns = p->now, .presentation_ns = p->now + d->margin, .slack_ns = d->margin, .delay_ns = pass_delay(p),
-		.have = (uint16_t)(MTM_HAVE_PDU | (tv ? MTM_HAVE_STAMP | MTM_HAVE_SLACK : 0u) | (delay ? MTM_HAVE_DELAY : 0u) |
-				   (sure ? MTM_TIME_SURE : 0u) | (stepped ? MTM_AFTER_STEP : 0u)),
+		.have = (uint16_t)(MTM_HAVE_PDU | (tv ? MTM_HAVE_SLACK : 0u) | (tv && here ? MTM_HAVE_STAMP : 0u) |
+				   (delay ? MTM_HAVE_DELAY : 0u) | (sure ? MTM_TIME_SURE : 0u) | (stepped ? MTM_AFTER_STEP : 0u)),
 		.index = d->flags & MTM_PDU_INPUT, .seq = d->seq};
 }
 
@@ -560,8 +596,12 @@ static void judge_pdu(const struct mtm_pass *p, const struct mtm_pdu *d, bool st
 static void judge_pass(const struct mtm_pass *p, const struct mtm_pdu pdu[MTM_PDUS])
 {
 	const bool stepped = listener_feed.taken != 0u && pass_stepped(p, &last_pass);
+	if (listener_feed.follows) {
+		listener_tick.is.covered_ns += p->mono - last_pass.mono;
+	}
 	last_pass = *p;
-	listener_tick.out |= stepped;
+	listener_feed.follows = true;
+	listener_tick.is.out |= stepped;
 	if ((p->flags & MTM_PASS_TICK) != 0u) {
 		sum(&listener_tick.delay, pass_delay(p));
 		sum(&listener_tick.drain, p->pdus);
@@ -641,21 +681,21 @@ static void take_ring(const _Atomic uint64_t *ring_head, struct feed *f, enum ta
 static void take_talker(void)
 {
 	take_ring(&mtm_slots->head, &talker_feed, take_slot);
-	const uint64_t lost = talker_feed.lost - talker_tick.lost_before;
-	add_records(MTM_TALKER_SLACK, &talker_tick.slack, lost, talker_tick.out);
-	add_records(MTM_TALKER_WAKE, &talker_tick.wake, lost, talker_tick.out);
-	add_records(MTM_TALKER_FIFO, &talker_tick.level, lost, false);
+	const struct tick *is = &talker_tick.is;
+	add_records(MTM_TALKER_SLACK, &talker_tick.slack, &talker_feed, is, is->out);
+	add_records(MTM_TALKER_WAKE, &talker_tick.wake, &talker_feed, is, is->out);
+	add_records(MTM_TALKER_FIFO, &talker_tick.level, &talker_feed, is, false);
 }
 
 static void take_listener(void)
 {
 	take_ring(&mtm_passes->head, &listener_feed, take_pass);
-	const uint64_t lost = listener_feed.lost - listener_tick.lost_before;
+	const struct tick *is = &listener_tick.is;
 	for (unsigned i = 0; i < report.inputs && i < MTM_INPUTS; ++i) {
-		add_records(MTM_LISTENER_SLACK + i, &listener_tick.slack[i], lost, listener_tick.out);
+		add_records(MTM_LISTENER_SLACK + i, &listener_tick.slack[i], &listener_feed, is, is->out);
 	}
-	add_records(MTM_LISTENER_DELAY, &listener_tick.delay, lost, listener_tick.out);
-	add_records(MTM_LISTENER_DRAIN, &listener_tick.drain, lost, false);
+	add_records(MTM_LISTENER_DELAY, &listener_tick.delay, &listener_feed, is, is->out);
+	add_records(MTM_LISTENER_DRAIN, &listener_tick.drain, &listener_feed, is, false);
 }
 
 // ---- what the main thread measures itself -------------------------------------------------------
@@ -675,7 +715,7 @@ static void take_clock(const struct media_clock *is)
 	if (!other && tracks(is) && is->anchor_p != was->anchor_p) {
 		sum(&error, is->anchor_ts - media_clock_time_of(was, is->anchor_f));
 	}
-	add_records(MTM_CLOCK_ERROR, &error, 0, other);
+	add_own(MTM_CLOCK_ERROR, &error, other);
 	clock_was = *is;
 }
 
@@ -694,7 +734,9 @@ static void take_work(enum mtm_source source, struct loop *l, uint32_t was[LOOP_
 			work.n += n;
 		}
 	}
-	add_records(source, &work, 0, false);
+	if (work.n != 0u) {             // else the loop stands still, and its age grows
+		add_own(source, &work, false);
+	}
 }
 
 static void take_passes(struct mtm_loop *l, const struct loop_prof *p)

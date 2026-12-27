@@ -15,8 +15,7 @@
 # usage: run-netns-media-tm.sh <build dir>
 
 set -e
-# make check runs it with both set: each daemon here is given its own
-unset AVB_DIAGNOSTICS AVB_MEDIA_TELEMETRY
+# make check sets both: each daemon here is given its own
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm.sh <build dir>}")
@@ -82,7 +81,7 @@ none() {
 		"$(grep '^media telemetry' "$TMP/log")"
 	end "$what"
 }
-none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" AVB_DIAGNOSTICS=0
+none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=0"
 none "DIAG on" "the diagnostics are on, and their code is not in those threads" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1"
 
 # recorded from before its first PDU to after its last: any of its faults may be one that is kept
@@ -91,7 +90,7 @@ CAPTURE=$!
 sleep 1.5
 # A presentation offset of 0.3 ms (media_tm.py's PTO_NS): after a skip only two slots are left to be sent late, so the
 # skip is still among the last faults the block keeps.
-begin AVB_MEDIA_TELEMETRY=1 -B 1000 -o 300000
+begin "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1" -B 1000 -o 300000
 check "asked for: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 	grep -q '^media telemetry on: ' "$TMP/log"; echo $?)" "$(grep '^media telemetry' "$TMP/log")"
 sleep 4

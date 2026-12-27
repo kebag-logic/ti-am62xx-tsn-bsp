@@ -206,11 +206,11 @@ struct milan_media_listener {
 	struct milan_counters milan;    // its STREAM_INPUT
 };
 
-// Whether the last report interval has a presentation error: the input's thread
-// receives (its counters are valid), and it sampled one
+// Whether the last report interval has a presentation error: the input plays,
+// and sampled one. Before it first plays the figures are 0, which is no error
 static inline bool milan_listener_aligned(const struct milan_media_listener *l)
 {
-	return l->milan.valid != 0u && l->align_min_ns != INT32_MAX;
+	return l->active != 0u && l->align_min_ns != INT32_MAX;
 }
 
 // The CRF input's receive path (crf_rx.h): it counts the CRF stream bound to

@@ -32,7 +32,8 @@
 // With MEDIA_TM, as talker_tm.c builds it, each case compares the record of each
 // slot (media_tm_thread.h) with what the simulated send and USB host saw of it.
 // One case more, whose host plays, stalls the thread for longer than the slots
-// keep, and has the interface refuse a PDU now and then.
+// keep, and has the interface refuse a PDU now and then. In another the outputs
+// leave while the talker runs on: its slots go on without one.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -94,6 +95,7 @@ struct scenario {
 	unsigned toggles[OUTPUTS];      // expected of each output
 	int64_t tu_ns;                  // how long the PDUs carry tu
 	int64_t stall_ns;               // one send takes this long, the host plays, and some PDUs are refused
+	bool leaves;                    // the event: the outputs leave, and the talker runs on (run_always)
 };
 
 static const struct scenario scenarios[] = {
@@ -138,6 +140,7 @@ static const struct scenario scenarios[] = {
 	{.name = "slew at -460 ppm", .slew = -460e-6},
 #if MEDIA_TM
 	{.name = "a stall of 10 ms, a host that plays", .stall_ns = 10 * MS},
+	{.name = "the outputs leave, the talker runs on", .leaves = true},
 #endif
 };
 
@@ -199,6 +202,9 @@ static int64_t phc(void)
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
+	if (sim.s->leaves && sim.mono >= EVENT_NS + 300 * MS) {
+		atomic_store(&sim.tk->stop, true);      // no send is there to do it
+	}
 	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
 		gptp_time_feed(&sim.clk, sim.mono, phc(), gptp_phc_steps(&sim.clk));
 		sim.measured = sim.mono;
@@ -224,6 +230,10 @@ static void event(void)
 	sim.happened = true;
 	if (sim.s->step_ns != 0 && !sim.s->uncounted) {
 		sim.flexptpd.steps += 2u;
+	}
+	if (sim.s->leaves) {
+		sim.dp.n_sources = 0;
+		sim.dp.seq += 2u;
 	}
 	if (sim.s->handover) {
 		sim.dp.gm_id = GM_B;
@@ -472,7 +482,8 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 	struct talker tk = {.cfg = {.src = &src, .dp = &sim.dp, .clk = &sim.clk, .mc = &sim.mc, .crf = true,
 				    .n_streams = 2, .channels = {1, 1}, .usb_channels = 2, .frames_per_pdu = 6,
 				    .lead_ns = 125000, .fixed_delay_ns = 125000, .pto_ns = PTO_NS,
-				    .level_target = s->stall_ns != 0 ? 96 : 0, .level_max = 288}};
+				    .level_target = s->stall_ns != 0 ? 96 : 0, .level_max = 288,
+				    .run_always = s->leaves}};
 	struct report rep;
 	memset(&rep, 0, sizeof rep);
 	media_clock_init(&sim.mc);

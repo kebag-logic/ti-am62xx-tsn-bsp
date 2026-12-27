@@ -23,7 +23,8 @@ if [ "$1" != --inside ]; then
 	exec timeout --kill-after=5s 180s unshare -rn sh "$0" --inside "$B"
 fi
 B=$2
-export AVB_MEDIA_TELEMETRY=1
+# with the diagnostics on, as make check sets them, there would be none
+export AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1
 TMP=$(mktemp -d)
 DPA=/milan-dp-tma-$$; MDA=/milan-media-tma-$$
 DPB=/milan-dp-tmb-$$; MDB=/milan-media-tmb-$$

@@ -19,7 +19,7 @@ static struct expected {
 static uint64_t first_record;
 static char records_name[64];
 // Over all cases, or a check that never applied would pass
-static unsigned skips_seen, tu_seen, refused_seen, plays_seen, level_seen, drops_seen, jumps_seen;
+static unsigned skips_seen, tu_seen, refused_seen, plays_seen, level_seen, drops_seen, jumps_seen, idle_seen;
 
 static void records_map(void)
 {
@@ -50,7 +50,7 @@ static void expect_slot(const struct mmsghdr *msgs, unsigned made, unsigned sent
 		.sent = sent, .tu = (pdu[3] & 1u) != 0, .other_model = sim.mono - sim.measured < 40 * READ_NS};
 }
 
-static void check_times(unsigned k, const struct mtm_slot *s, uint16_t skipped, const struct expected *e)
+static void check_times(unsigned k, const struct mtm_slot *s, const struct expected *e)
 {
 	// lead_ns and the fixed delay are the same here: the stamp less the PTO is the slot's time
 	if ((uint32_t)s->t != e->t) {
@@ -59,8 +59,8 @@ static void check_times(unsigned k, const struct mtm_slot *s, uint16_t skipped, 
 	if (e->other_model) {
 		return;
 	}
-	// back from the slot sent to the one that was due, the first wake was that late: just before the send
-	const int64_t due = s->t - 125000 - 125000ll * skipped;
+	// the wake after the time the slot sent was due: just before the send
+	const int64_t due = s->t - 125000;
 	if (e->wake - (due + s->woke) < 0 || e->wake - (due + s->woke) > 60 * READ_NS) {
 		fail("a record's wake", k, e->wake - (due + s->woke));
 	}
@@ -107,6 +107,10 @@ static void check_records(void)
 		if (((s.flags & MTM_SLOT_LOOPS) != 0u) != loops || ((s.flags & MTM_SLOT_OUTPUT) != 0u) != (e->pdus != 0u)) {
 			fail("a record's flags", k, s.flags);
 		}
+		if (((s.flags & MTM_SLOT_FIRST) != 0u) != (k == 0u)) {  // each phase is a run of its own on the one ring
+			fail("the first record of a run", k, s.flags);
+		}
+		idle_seen += (s.flags & MTM_SLOT_OUTPUT) == 0u && k != 0u;
 #ifdef TALKER_BUSY
 		bins[(uint64_t)s.work / LOOP_BIN_NS < LOOP_BINS ? (uint64_t)s.work / LOOP_BIN_NS : LOOP_BINS - 1u]++;
 #else
@@ -117,7 +121,7 @@ static void check_records(void)
 		if (e->pdus != 0u && k != 0u) {
 			const uint16_t skipped = (uint16_t)(s.skipped - last.skipped);
 			with_pdus++;
-			check_times(k, &s, skipped, e);
+			check_times(k, &s, e);
 			check_level(k, &s, e);
 			if (((s.flags & MTM_SLOT_TU) != 0u) != e->tu) {
 				fail("a record's tu", k, s.flags);
@@ -144,10 +148,10 @@ static void check_records(void)
 static bool records_seen(void)
 {
 	const bool all = skips_seen != 0u && tu_seen != 0u && refused_seen != 0u && plays_seen != 0u && level_seen != 0u &&
-			 drops_seen != 0u && jumps_seen != 0u;
+			 drops_seen != 0u && jumps_seen != 0u && idle_seen > 1000u;
 	media_tm_remove(records_name);
 	printf("%s the records: %u slots after skipped ones, %u with tu, %u with a PDU refused, %u of a host that plays, %u "
-	       "that dropped frames, %u steps\n", all ? "[PASS]" : "[FAIL]", skips_seen, tu_seen, refused_seen, plays_seen,
-	       drops_seen, jumps_seen);
+	       "that dropped frames, %u steps, %u without an output\n", all ? "[PASS]" : "[FAIL]", skips_seen, tu_seen, refused_seen,
+	       plays_seen, drops_seen, jumps_seen, idle_seen);
 	return all;
 }

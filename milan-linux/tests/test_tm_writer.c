@@ -23,18 +23,18 @@ static struct mtm_pass_writer writer;
 static __attribute__((noinline)) void slot(uint32_t v)
 {
 	mtm_slot_end(&slot_ring, (struct mtm_slot){.t = v, .woke = mtm_ns((int64_t)v << 8), .work = mtm_ns(v), .level = (uint16_t)v,
-						   .skipped = (uint16_t)v, .pdus = (uint8_t)v, .sent = (uint8_t)v,
+						   .skipped = (uint16_t)v, .pdus = (uint8_t)v, .sent = (uint8_t)(v >> 1),
 						   .jumps = (uint8_t)v, .flags = (uint8_t)v});
 }
 
 static __attribute__((noinline)) void pass(uint32_t v, unsigned pdus)
 {
-	mtm_pass_read(&writer, v, 0, v);
+	mtm_pass_read(&writer, v, (int64_t)v << 8, 0, v);
 	for (unsigned k = 0; k < pdus; ++k) {
 		mtm_pdu_in(&writer, (struct mtm_pdu){.margin = (int32_t)v, .seq = (uint8_t)v, .gap = (uint8_t)v});
-		mtm_pdu_played(&writer, (long)(v & 7u), (uint8_t)v);
+		mtm_pdu_played(&writer, (long)(v & 7u) - 1, (uint8_t)v);
 	}
-	mtm_pass_end(&writer, v, (int64_t)v << 8, MTM_PASS_TICK);
+	mtm_pass_end(&writer, (int64_t)v << 8, MTM_PASS_TICK);
 }
 
 static __attribute__((noinline)) void nothing(uint32_t v) { __asm__ volatile("" : : "r"(v)); }
@@ -49,7 +49,7 @@ static const struct {
 	long limit;
 } writers[] = {
 	{"nothing", nothing, 0},        // what the stops themselves take, off each of the others
-	{"the talker's slot", slot, 80},
+	{"the talker's slot", slot, 90},
 	{"the listener's pass without a PDU", empty_pass, 110},
 	{"the listener's pass of 4 PDUs", four, 225},
 	{"the listener's pass of 12 PDUs", twelve, 500},
@@ -57,7 +57,9 @@ static const struct {
 };
 #define SPREAD 8L                       // a number cut to its field may take a branch
 #define WRITERS (sizeof writers / sizeof writers[0])
-static const uint32_t values[] = {0, 1, 127, 255, 0x7FFFFFFF, 0xFFFFFFFF};
+// A slot takes half as many PDUs as it made, or all, at 0 and the last two; the lowest three bits are frames
+// played of a PDU, from an idle playout's -1 to all 6
+static const uint32_t values[] = {0, 1, 2, 4, 100, 127, 255, 0x7FFFFFFF, 0xFFFFFFFF};
 #define VALUES (sizeof values / sizeof values[0])
 
 // The child stops itself before and after each run

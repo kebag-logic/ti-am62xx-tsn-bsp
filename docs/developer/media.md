@@ -110,18 +110,24 @@ DIAG goes first: with DIAG on the plain threads run, and one line in the log say
 
 It would run slowest in the pass that is already late.
 
-So the record is the same store of the same values each time, and a fault costs its thread nothing more.
+So the record is the same store of the same values each time, with a fault or without.
+
+The work grows with the packets alone: two stores for each that an input takes, one if it is not played.
+
+Past the twelfth they go to a spare place, at the same cost.
 
 The lines of a record are fetched two passes before.
 
 | Record | Size | Holds |
 |---|---|---|
-| a talker's slot | 32 bytes | the slot's time, the wake after it, the work, the FIFO's level, slots skipped, PDUs made and sent |
-| a listener's pass | 64 bytes, and 64 more past four PDUs | the time of the read, the wake, the drain, and of each PDU its margin, sequence number and what the playout took |
+| a talker's slot | 32 bytes | the slot's time, the wake after it was due, the work, the FIFO's level, slots skipped, PDUs made and sent |
+| a listener's pass | 64 bytes, and 64 more past four PDUs | the read's gPTP and raw time, the wake, the drain, and of each PDU its margin, sequence number and what the playout took |
 
 A pass records twelve PDUs one by one. Any more come after a stall: they are only counted, as `unseen`.
 
-A thread never waits for the main thread, nor looks at it. A record not taken in 8 s is written over, and the reader counts it as lost.
+A PDU's margin is against its own read. A pass that read more than once says so, and the main thread then gives none of its PDUs a time.
+
+A thread never waits for the main thread, nor looks at it. A record not taken within 65536 passes is written over, and the reader counts it as lost.
 
 **Recording decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
 
@@ -135,6 +141,9 @@ A report whose records are not one series is left out of the windows:
 |---|---|
 | gPTP time stepped between two records | slack, wake and delay; the talker's for 1 s more |
 | records were lost | the time that they would have covered |
+| no record at all | that tick gives no report, and the source's age grows |
+
+What a record says of itself, a refused PDU too, is counted even when the one before it is lost.
 
 The rings are shared memory, for root only. Another program can copy them while the threads run, as `mtm_take_slot` and `mtm_take_pass` do.
 
@@ -172,6 +181,17 @@ A change also needs `talker.o` and `listener.o` compared with the ones before it
 With the records on, it may be at most 20 % longer than the longest pass without them, in windows of the same load and length.
 
 Only a board can show this: an instruction count says nothing of the caches. Measure it again after a change of the writer.
+
+Measured on 27 December 2026, three windows of 60 s each way, in turns.
+
+The load was 32 channels and four streams each way, and 3700 small USB network packets a second each way.
+
+| Loop | Longest pass without the records | With them | Change |
+|---|---|---|---|
+| talker | 47.7 us | 45.1 us | -5.5 % |
+| listener | 59.9 us | 61.5 us | +2.7 % |
+
+The three windows without them already differ by 12 % for the talker, and by 16 % for the listener. Both changes are smaller than that.
 
 While it is on, the listener's ring takes 8 MB of locked memory and the talker's 2 MB. Off, there is no ring.
 

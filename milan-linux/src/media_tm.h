@@ -34,8 +34,8 @@
 enum mtm_source {
 	MTM_TALKER_SLACK,       // the slot's time less the end of its send's accounting; with the loops only (milan-mediad
 				// -Z), of slots that sent a PDU
-	MTM_TALKER_WAKE,        // of the same slots, the first wake after the time it was due, before any slot is skipped: its
-				// max alone
+	MTM_TALKER_WAKE,        // of the same slots, how late the first wake was for the first slot it found due, skipped or not:
+				// its max alone
 	MTM_TALKER_FIFO,        // frames of the USB host in the FIFO while it plays, not ns
 	MTM_TALKER_WORK,        // the loop's pass from its wake to its accounting; with the loops only (milan-mediad -Z). From
 				// bins of 1 us: min and max are their edges, the mean takes their middles. A pass over 255 us
@@ -59,13 +59,13 @@ struct mtm_window {
 	int64_t min, max, sum;  // of the reports that are in it
 	uint32_t samples;       // 0: min, max and sum say nothing
 	uint32_t covered_us;    // the time their records are of, more than the window's length when the main thread came
-				// late; 0: under half of it, so no window
+				// late; 0: under half of it, so no window, whatever samples there are
 	uint32_t left_out;      // reports of that time that are not in it
 	uint32_t pad;
 };
 
 struct mtm_stat {
-	int64_t end_ns;         // the newest report's end, CLOCK_MONOTONIC; 0 before the first
+	int64_t end_ns;         // the newest report's end, CLOCK_MONOTONIC; 0 before the first. A tick without a record is none
 	uint64_t samples;       // in all reports taken, since the thread's start
 	uint64_t left_out;      // reports left out
 	uint64_t lost;          // records written over before the main thread took them
@@ -92,7 +92,8 @@ enum mtm_input_count {
 	// late PDUs, by whether the listener's own delay was as long as what they were short of
 	MTM_N_LATE_COVERS,
 	MTM_N_LATE_SHORT,       // shorter by over MTM_DELAY_UNSURE_NS, as the delay can be measured a little short
-	MTM_N_LATE_UNKNOWN,     // between the two, or no delay known: from the packet socket, or a gPTP step in the pass
+	MTM_N_LATE_UNKNOWN,     // between the two, or no delay known: from the packet socket, a gPTP step in the pass, or a
+				// pass that read more than once
 	// and by the test that found them (enum mtm_late_test); one PDU may be in more than one
 	MTM_N_TEST,
 	MTM_INPUT_COUNTS = MTM_N_TEST + 3u
@@ -109,7 +110,7 @@ enum mtm_late_test {
 
 // Which of a fault's fields hold something
 #define MTM_HAVE_PDU 0x001u     // index and seq: the listener's
-#define MTM_HAVE_STAMP 0x002u   // presentation_ns
+#define MTM_HAVE_STAMP 0x002u   // presentation_ns: not in a listener's pass that read more than once
 #define MTM_HAVE_SLACK 0x004u   // the talker's only of a slot that sent a PDU, and with the loops
 #define MTM_HAVE_WAKE 0x008u
 #define MTM_HAVE_DELAY 0x010u

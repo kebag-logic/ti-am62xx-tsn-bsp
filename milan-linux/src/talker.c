@@ -644,6 +644,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	struct pace pk = {0};           // the pace's schedule and window (pace.h). A skip or a rebase keeps it: a slot after
 	                                // either still leaves the pace after the PDUs before
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
+#if MEDIA_TM
+	unsigned begun = MTM_SLOT_FIRST;
+#endif
 	unsigned np_last = 0;           // the last slot's PDUs, in frames[] and iov[]: the next prefetch's guide
 
 	for (uint64_t k = 0; !atomic_load(&tk->stop); ++k, f += MEDIA_CLOCK_SLOT_FRAMES) {
@@ -765,9 +768,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			keep = 0;
 		}
 		bool skip = woke > keep && woke >= SLOT_NS && (any || woke > RESTART_LATE_NS);
-#if MEDIA_TM
-		const int64_t first_woke = woke;
-#endif
 		if (skip) {
 			// down to a lag of keep, never past the current slot
 			uint64_t k_skip = (uint64_t)((woke - keep + SLOT_NS - 1) / SLOT_NS);
@@ -985,10 +985,12 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 #if MEDIA_TM
 		const int64_t work = on ? milan_mono_ns() - work0 : 0;
 		mtm_slot_end(mtm_slots, (struct mtm_slot){
-			.t = t, .woke = mtm_ns(first_woke), .work = mtm_ns(work), .level = (uint16_t)seen, .skipped = (uint16_t)skipped,
+			.t = t, .woke = mtm_ns(wake.gptp - (t - c->lead_ns)), .work = mtm_ns(work), .level = (uint16_t)seen,
+			.skipped = (uint16_t)skipped,
 			.pdus = (uint8_t)np, .sent = (uint8_t)ok, .jumps = (uint8_t)wake.jumps,
 			.flags = (uint8_t)((on ? MTM_SLOT_LOOPS : 0u) | (any ? MTM_SLOT_OUTPUT : 0u) | (tu ? MTM_SLOT_TU : 0u) |
-					   (fifo.state == TFIFO_RUNNING ? MTM_SLOT_PLAYS : 0u))});
+					   (fifo.state == TFIFO_RUNNING ? MTM_SLOT_PLAYS : 0u) | begun)});
+		begun = 0u;
 		if (on) {
 			loop_work(c->loop, work);
 		}

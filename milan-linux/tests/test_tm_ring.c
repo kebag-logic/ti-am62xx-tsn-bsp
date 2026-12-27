@@ -11,7 +11,8 @@
 //      counted, and no other.
 //   4. A writer that comes round while a record is copied: the record is not taken.
 //   5. A record with another number than its place's: counted.
-//   6. Both at once. The reader asks for the oldest record there may still be, where the writer comes round: every one it
+//   6. A record's lines are asked for MTM_AHEAD records before it, so that no pass waits for them.
+//   7. Both at once. The reader asks for the oldest record there may still be, where the writer comes round: every one it
 //      takes is whole. Built with ThreadSanitizer (test_tm_ring_tsan) it keeps up, and a record's words are plain memory:
 //      a word that the head does not order is reported.
 
@@ -27,6 +28,10 @@
 #define MTM_STORE_WORD(to, word) (*(uint64_t *)(uintptr_t)(to) = (word))
 #define MTM_LOAD_WORD(from) (*(const uint64_t *)(uintptr_t)(from))
 #endif
+// The lines the writer asks for
+static _Thread_local const void *fetched[2];
+static _Thread_local unsigned n_fetched;
+#define __builtin_prefetch(at, ...) (fetched[n_fetched++ % 2u] = (at), __builtin_prefetch(at, __VA_ARGS__))
 #include "../src/media_tm_thread.h"
 
 static bool take_late(const struct mtm_slots *ring, uint64_t serial, struct mtm_slot *s);
@@ -108,14 +113,14 @@ static struct mtm_pdu played(struct mtm_pdu p, unsigned k)
 static void give_pass(struct mtm_pass_writer *w, unsigned pdus)
 {
 	const uint64_t v = w->serial;
-	mtm_pass_read(w, (int64_t)v, (int64_t)v - 77, (uint32_t)v);
+	mtm_pass_read(w, (int64_t)v, (int64_t)~v, (int64_t)v - 77, (uint32_t)v);
 	for (unsigned k = 0; k < pdus; ++k) {
 		mtm_pdu_in(w, pdu_of(v, k));
 		if (k % 2u == 1u) {
 			mtm_pdu_played(w, k % 7u, MTM_PDU_LATE);
 		}
 	}
-	mtm_pass_end(w, (int64_t)~v, (int32_t)(v & 0xFFFFu), MTM_PASS_TICK);
+	mtm_pass_end(w, (int32_t)(v & 0xFFFFu), MTM_PASS_TICK);
 }
 
 static bool pass_whole(const struct mtm_pass *p, const struct mtm_pdu *pdu, uint64_t v, unsigned pdus)
@@ -180,13 +185,22 @@ static void pdus_of_a_pass(void)
 		same = same && mtm_take_pass(mtm_passes, k, &p, pdu) && pass_whole(&p, pdu, k, n[k] < UINT16_MAX ? n[k] : UINT16_MAX);
 	}
 	CHECK(same, "0 to 70000 PDUs in a pass: the first 12 as they were, and all counted up to 65535");
-	give_pass(&w, 0);
+	const uint64_t from = w.serial;
 	mtm_pdu_in(&w, pdu_of(1, 0));
-	mtm_pass_read(&w, 0, 0, 0);
-	mtm_pass_end(&w, 0, 0, 0);
-	struct mtm_pass p;
+	mtm_pass_read(&w, 2000, 0, 0, 0);
+	mtm_pass_end(&w, 0, 0);
+	mtm_pass_read(&w, 3000, 0, 0, 0);
+	mtm_pdu_in(&w, pdu_of(1, 0));
+	mtm_pass_read_again(&w);
+	mtm_pass_end(&w, 0, 0);
+	give_pass(&w, 1);
+	struct mtm_pass p[3];
 	struct mtm_pdu pdu[MTM_PDUS];
-	CHECK(mtm_take_pass(mtm_passes, 9, &p, pdu) && p.pdus == 1u && p.flags == MTM_PASS_BEFORE, "a PDU before the ring's read is told");
+	for (unsigned k = 0; k < 3u; ++k) {
+		same = same && mtm_take_pass(mtm_passes, from + k, &p[k], pdu) && p[k].pdus == 1u;
+	}
+	CHECK(same && p[0].flags == MTM_PASS_READS && p[1].flags == MTM_PASS_READS && p[2].flags == MTM_PASS_TICK,
+	      "a PDU before the pass's read, or a second read, is told of that pass alone");
 }
 
 // ---- 3. a reader that stays away -------------------------------------------------------------------
@@ -260,7 +274,27 @@ static void wrong_number(void)
 	      "a record with a wrong number: %llu told of 9", (unsigned long long)talker_feed.wrong);
 }
 
-// ---- 6. both at once -------------------------------------------------------------------------------
+// ---- 6. the lines asked for -----------------------------------------------------------------------
+
+static void lines_ahead(void)
+{
+	begin_at(MTM_RING - 20u);       // and over its end
+	struct mtm_pass_writer w;
+	mtm_passes_begin(&w, mtm_passes);
+	bool slots = true, passes = true;
+	for (unsigned k = 0; k < 40u; ++k) {
+		const uint64_t then = (w.serial + 1u + MTM_AHEAD) % MTM_RING;
+		n_fetched = 0;
+		give_slots(1);
+		slots = slots && n_fetched == 1u && fetched[0] == mtm_slots->slot[then];
+		n_fetched = 0;
+		give_pass(&w, k % 13u);
+		passes = passes && n_fetched == 2u && fetched[0] == mtm_passes->first[then] && fetched[1] == mtm_passes->more[then];
+	}
+	CHECK(slots && passes, "each record's lines are asked for %u records before it", MTM_AHEAD);
+}
+
+// ---- 7. both at once -------------------------------------------------------------------------------
 
 #ifdef __SANITIZE_THREAD__
 #define LIVE_RECORDS 200000u
@@ -345,6 +379,7 @@ int main(void)
 	reader_away();
 	writer_comes_round();
 	wrong_number();
+	lines_ahead();
 	live();
 	media_tm_remove(media_name);
 	printf("test_tm_ring: %s\n", failures ? "FAIL" : "OK");

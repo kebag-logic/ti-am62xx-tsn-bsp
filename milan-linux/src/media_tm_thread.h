@@ -28,7 +28,7 @@
 #include <string.h>
 
 #define MTM_LINE 64u
-#define MTM_RING 65536u                 // records: 8 s, at one every 125 us
+#define MTM_RING 65536u                 // records: 8 s, at one every 125 us. The packet socket's passes come as its PDUs do
 #define MTM_AHEAD 2u                    // the record whose lines a pass fetches, after its own
 #define MTM_FIRST_PDUS 4u               // PDUs in a pass's first line
 #define MTM_PDUS 12u                    // with those in its second; the ones past them are only counted
@@ -37,7 +37,7 @@
 
 // A PDU as one input took it: a stream bound to two inputs makes two
 struct mtm_pdu {
-	int32_t margin;                 // its presentation time less its receive stamp; without tv it says nothing
+	int32_t margin;                 // its presentation time less the time of its read; without tv it says nothing
 	uint8_t seq;
 	uint8_t gap;                    // sequence numbers from the one before to it, less 1: 0 in order, 255 the same again
 	int8_t written;                 // of its frames, those the playout took; -1: it was idle; MTM_NOT_PLAYED
@@ -48,14 +48,13 @@ struct mtm_pdu {
 #define MTM_PDU_INPUT 0x03u
 #define MTM_PDU_TV 0x04u
 #define MTM_PDU_TU 0x08u
-#define MTM_PDU_MR 0x10u
-#define MTM_PDU_HELD 0x20u              // off the media clock, played where the last one left off
-#define MTM_PDU_HELD_LATE 0x40u         // and late by its own stamp there
+#define MTM_PDU_SHORT 0x10u             // the playout took some of its frames, not all
+#define MTM_PDU_HELD_LATE 0x40u         // off the media clock, played where the last one left off, and late by its own stamp
 #define MTM_PDU_LATE 0x80u              // counted as LATE_TIMESTAMP
 
 struct mtm_pass {
-	int64_t now;                    // gPTP time of the first read of the ring, the receive stamp of the PDUs it found
-	int64_t mono;                   // CLOCK_MONOTONIC at the wake
+	int64_t now;                    // gPTP time of the pass's first read, the receive stamp of the PDUs it found
+	int64_t mono;                   // CLOCK_MONOTONIC_RAW of the same reading
 	int32_t wake_late;              // after the tick
 	int32_t drained;                // from the first gPTP reading after the wake to `now`
 	uint32_t serial;                // the pass's number, its low half
@@ -65,16 +64,17 @@ struct mtm_pass {
 	struct mtm_pdu pdu[MTM_FIRST_PDUS];
 };
 
-#define MTM_PASS_TICK 0x01u             // it waited for a tick. Else (the packet socket) mono, wake_late and drained are 0
+#define MTM_PASS_TICK 0x01u             // it waited for a tick. Else (the packet socket) wake_late and drained are 0
 #define MTM_PASS_LOOPS 0x02u            // the loop owns its core
-#define MTM_PASS_BEFORE 0x04u           // its first PDUs came before `now`: from the packet socket, or as an input was bound
+#define MTM_PASS_READS 0x04u            // some of its PDUs may be of another read than `now`: their margins are right, and no
+                                        // PDU's own time is told. A mark on each PDU would cost every pass
 
 struct mtm_slot {
 	int64_t t;                      // the slot's gPTP time
-	int32_t woke;                   // the first wake after the time it was due, by how much
+	int32_t woke;                   // the wake after the time this slot was due: slots skipped before it are not in it
 	int32_t work;                   // from the wake to the end of the send's accounting; 0 where the loop sleeps
 	uint16_t level;                 // frames in the FIFO, as the wake saw it
-	uint16_t skipped;               // slots skipped so far, the low half: the one before tells how many came between
+	uint16_t skipped;               // slots skipped in this run, the low half: the one before tells how many came between
 	uint8_t pdus, sent;             // made, and taken by the interface
 	uint8_t jumps;                  // gPTP time's steps so far, the low byte
 	uint8_t flags;                  // MTM_SLOT_*
@@ -86,6 +86,7 @@ struct mtm_slot {
 #define MTM_SLOT_OUTPUT 0x02u           // an output streams: a skipped slot lost something
 #define MTM_SLOT_TU 0x04u
 #define MTM_SLOT_PLAYS 0x08u            // the USB host plays: the level is one
+#define MTM_SLOT_FIRST 0x10u            // the talker's loop began with it: nothing of an earlier run goes on
 
 _Static_assert(sizeof(struct mtm_pdu) == sizeof(uint64_t), "one store");
 _Static_assert(sizeof(struct mtm_pass) == MTM_LINE && sizeof(struct mtm_slot) == MTM_LINE / 2u, "a record's lines");
@@ -94,6 +95,7 @@ _Static_assert(sizeof(struct mtm_pass) == MTM_LINE && sizeof(struct mtm_slot) ==
 
 #define MTM_WORDS (MTM_LINE / sizeof(uint64_t))
 #define MTM_PASS_HEAD (offsetof(struct mtm_pass, pdu) / sizeof(uint64_t))
+#define MTM_PASS_READ (offsetof(struct mtm_pass, wake_late) / sizeof(uint64_t))         // the words of the pass's read
 #define MTM_SLOT_WORDS (sizeof(struct mtm_slot) / sizeof(uint64_t))
 
 // What a ring in shared memory is, for a tool that copies it: the main thread's to write
@@ -164,10 +166,10 @@ struct mtm_pass_writer {
 	uint64_t serial;
 	_Atomic uint64_t *at;           // the entry of the PDU in hand
 	struct mtm_pdu pdu;             // and what is in it
-	int64_t now;
 	uint32_t pdus;                  // in this pass so far
 	int32_t drained;
-	uint8_t jumps, flags;
+	uint8_t jumps;
+	uint8_t reads;                  // MTM_PASS_READS, or 0
 	_Atomic uint64_t spare;         // the entry of every PDU past the last place
 };
 _Static_assert(sizeof(struct mtm_pass_writer) <= MTM_LINE, "a line of the thread's own");
@@ -199,23 +201,31 @@ static inline void mtm_pdu_played(struct mtm_pass_writer *w, long written, uint8
 	mtm_store(w->at, &w->pdu, 1u);
 }
 
-// The pass's first read of the ring
-static inline void mtm_pass_read(struct mtm_pass_writer *w, int64_t now, int64_t drain, uint32_t jumps)
+// The pass's first read of the ring: its gPTP time and the raw clock's, `drain` the gPTP time after its wake. What the
+// inputs took already, from the socket or while a binding changed, is of a read before it
+static inline void mtm_pass_read(struct mtm_pass_writer *w, int64_t now, int64_t mono, int64_t drain, uint32_t jumps)
 {
-	w->now = now;
+	const int64_t read[] = {now, mono};
+	mtm_store(w->ring->first[w->serial % MTM_RING], read, MTM_PASS_READ);
 	w->drained = mtm_ns(now - drain);
 	w->jumps = (uint8_t)jumps;
-	w->flags = w->pdus != 0u ? MTM_PASS_BEFORE : 0u;
+	w->reads = w->pdus != 0u ? MTM_PASS_READS : 0u;
 }
 
-static inline void mtm_pass_end(struct mtm_pass_writer *w, int64_t mono, int64_t wake_late, uint8_t flags)
+// One more read in the same pass: the first one found as much as it takes
+static inline void mtm_pass_read_again(struct mtm_pass_writer *w)
+{
+	w->reads = MTM_PASS_READS;
+}
+
+static inline void mtm_pass_end(struct mtm_pass_writer *w, int64_t wake_late, uint8_t flags)
 {
 	struct mtm_passes *ring = w->ring;
 	const uint64_t serial = w->serial;
-	const struct mtm_pass p = {.now = w->now, .mono = mono, .wake_late = mtm_ns(wake_late), .drained = w->drained,
-				   .serial = (uint32_t)serial, .pdus = (uint16_t)(w->pdus < UINT16_MAX ? w->pdus : UINT16_MAX),
-				   .jumps = w->jumps, .flags = w->flags | flags};
-	mtm_store(ring->first[serial % MTM_RING], &p, MTM_PASS_HEAD);
+	const struct mtm_pass p = {.wake_late = mtm_ns(wake_late), .drained = w->drained, .serial = (uint32_t)serial,
+				   .pdus = (uint16_t)(w->pdus < UINT16_MAX ? w->pdus : UINT16_MAX), .jumps = w->jumps,
+				   .flags = (uint8_t)(flags | w->reads)};
+	mtm_store(&ring->first[serial % MTM_RING][MTM_PASS_READ], &p.wake_late, MTM_PASS_HEAD - MTM_PASS_READ);
 	mtm_give(&ring->head, serial);
 	w->serial = serial + 1u;
 	w->pdus = 0;

@@ -159,13 +159,13 @@ static void pass_begin(void)
 {
 	clock_now.gptp += TICK;
 	clock_now.mono += TICK;
-	mtm_pass_read(&st.tm, clock_now.gptp, clock_now.gptp - 700, clock_now.jumps);
+	mtm_pass_read(&st.tm, clock_now.gptp, clock_now.mono, clock_now.gptp - 700, clock_now.jumps);
 }
 
 static void pass_end(void)
 {
 	const uint64_t serial = st.tm.serial;
-	mtm_pass_end(&st.tm, 1, 2, MTM_PASS_TICK);
+	mtm_pass_end(&st.tm, 2, MTM_PASS_TICK);
 	assert(mtm_take_pass(mtm_passes, serial, &got, got_pdu));
 }
 
@@ -193,7 +193,7 @@ struct way {
 	long takes;                     // the playout
 	bool waits, toggles;            // the input's first PDU; a toggled mr
 	int8_t written;
-	uint8_t flags;                  // less tv, tu, mr and the input
+	uint8_t flags;                  // less tv, tu and the input
 	enum { NONE, FORMAT, EARLY, LATE, JUMP } counts;      // what the listener counts of it
 };
 
@@ -214,17 +214,17 @@ static void ways_out(void)
 		{"the first one, without tv", {.margin = AHEAD, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
 		{"the first one, with tu", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
 		{"without tv, behind the last", {.margin = AHEAD, .channels = 8}, 6, .written = 6},
-		{"with tu, behind the last", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 5, .written = 5},
-		{"off the clock and in time", {.margin = AHEAD - 400 * US, .tv = true, .channels = 8}, 6, .written = 6, .flags = MTM_PDU_HELD},
+		{"with tu, behind the last", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 5, .written = 5, .flags = MTM_PDU_SHORT},
+		{"off the clock and in time", {.margin = AHEAD - 400 * US, .tv = true, .channels = 8}, 6, .written = 6},
 		{"off the clock and past", {.margin = -40 * US, .tv = true, .channels = 8}, 6, .written = 6,
-		 .flags = MTM_PDU_HELD | MTM_PDU_HELD_LATE | MTM_PDU_LATE, .counts = LATE},
+		 .flags = MTM_PDU_HELD_LATE | MTM_PDU_LATE, .counts = LATE},
 		{"off the clock, past and cut", {.margin = -40 * US, .tv = true, .channels = 8}, 0, .written = 0,
-		 .flags = MTM_PDU_HELD | MTM_PDU_HELD_LATE | MTM_PDU_LATE, .counts = LATE},
+		 .flags = MTM_PDU_HELD_LATE | MTM_PDU_SHORT | MTM_PDU_LATE, .counts = LATE},
 		{"off the clock, within the guard and cut", {.margin = 10 * US, .tv = true, .channels = 8}, 2, .written = 2,
-		 .flags = MTM_PDU_HELD | MTM_PDU_LATE, .counts = LATE},
+		 .flags = MTM_PDU_SHORT | MTM_PDU_LATE, .counts = LATE},
 		{"past, the playout idle", {.margin = -300 * US, .tv = true, .channels = 8}, -1, .written = -1,
-		 .flags = MTM_PDU_HELD | MTM_PDU_HELD_LATE | MTM_PDU_LATE, .counts = LATE},
-		{"cut, stamped well ahead", {.margin = AHEAD, .tv = true, .channels = 8}, 3, .written = 3},
+		 .flags = MTM_PDU_HELD_LATE | MTM_PDU_LATE, .counts = LATE},
+		{"cut, stamped well ahead", {.margin = AHEAD, .tv = true, .channels = 8}, 3, .written = 3, .flags = MTM_PDU_SHORT},
 	};
 	for (unsigned k = 0; k < sizeof ways / sizeof ways[0]; ++k) {
 		const struct way *w = &ways[k];
@@ -239,7 +239,7 @@ static void ways_out(void)
 		const uint64_t before = counted(w->counts);
 		clock_reads = 0;
 		one_pass(&p);
-		const uint8_t flags = (uint8_t)(w->flags | (p.tv ? MTM_PDU_TV : 0u) | (p.tu ? MTM_PDU_TU : 0u) | (p.mr ? MTM_PDU_MR : 0u));
+		const uint8_t flags = (uint8_t)(w->flags | (p.tv ? MTM_PDU_TV : 0u) | (p.tu ? MTM_PDU_TU : 0u));
 		const struct mtm_pdu *e = &got_pdu[0];
 		CHECK(got.pdus == 1u && e->margin == p.margin && e->seq == p.seq && e->gap == 0u && e->written == w->written && e->flags == flags &&
 		      counted(w->counts) == before + (w->counts != NONE) && clock_reads == 0u,
@@ -252,7 +252,7 @@ static void ways_out(void)
 	one_pass(&p);
 	p = next(AHEAD - 400 * US);
 	one_pass(&p);
-	CHECK((got_pdu[0].flags & MTM_PDU_HELD) == 0u && got_pdu[0].written == 6 && counted(JUMP) == 1u, "the second one off the clock: placed "
+	CHECK(got_pdu[0].written == 6 && counted(JUMP) == 1u, "the second one off the clock: placed "
 	      "afresh, not held");
 }
 

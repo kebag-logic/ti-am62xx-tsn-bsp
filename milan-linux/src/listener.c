@@ -784,7 +784,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	const unsigned index = (unsigned)(in - in->owner->in);
 	mtm_pdu_in(&in->owner->tm, (struct mtm_pdu){
 		.margin = (int32_t)margin, .seq = pdu->seq, .gap = (uint8_t)gap,
-		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u) | (pdu->mr ? MTM_PDU_MR : 0u))});
+		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u))});
 #endif
 	bool early = pdu->tv && margin > (c->early_ns > 0 ? c->early_ns : 4 * (int64_t)c->pto_ns);
 	if (early) {
@@ -907,7 +907,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->on_clock = 0;
 	}
 #if MEDIA_TM
-	const uint8_t tm_held = (uint8_t)((held ? MTM_PDU_HELD : 0u) | (late ? MTM_PDU_HELD_LATE : 0u));
+	const uint8_t tm_held = late ? MTM_PDU_HELD_LATE : 0u;
 #endif
 	in->held = held;
 	in->next_f = f + (int64_t)frames;
@@ -966,7 +966,8 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		late |= pdu->tv && margin < playout_lead_ns(&c->out->cfg);
 	}
 #if MEDIA_TM
-	mtm_pdu_played(&in->owner->tm, w, (uint8_t)(tm_held | (late ? MTM_PDU_LATE : 0u)));
+	const bool part = w >= 0 && (size_t)w < frames;
+	mtm_pdu_played(&in->owner->tm, w, (uint8_t)(tm_held | (part ? MTM_PDU_SHORT : 0u) | (late ? MTM_PDU_LATE : 0u)));
 #endif
 	if (late) {
 		// once for the PDU, however it was found late
@@ -1386,7 +1387,9 @@ static void *listener_main(void *arg)
 				const struct gptp_reading read = gptp_read(c->clk);
 				now = read.gptp;
 				if (first) {
-					mtm_pass_read(&st.tm, now, drain, read.jumps);
+					mtm_pass_read(&st.tm, now, read.mono, drain, read.jumps);
+				} else {
+					mtm_pass_read_again(&st.tm);
 				}
 				first = false;
 #else
@@ -1403,7 +1406,7 @@ static void *listener_main(void *arg)
 			drained(c, drain);
 			interruptions(ls, &st, now);
 #if MEDIA_TM
-			mtm_pass_end(&st.tm, work0, late, (uint8_t)(MTM_PASS_TICK | (on ? MTM_PASS_LOOPS : 0u)));
+			mtm_pass_end(&st.tm, late, (uint8_t)(MTM_PASS_TICK | (on ? MTM_PASS_LOOPS : 0u)));
 #endif
 			if (on) {
 				loop_work(c->loop, milan_mono_ns() - work0);
@@ -1450,7 +1453,7 @@ static void *listener_main(void *arg)
 		prof_did_clear(loop_st);
 #endif
 #if MEDIA_TM
-		mtm_pass_read(&st.tm, now, now, read.jumps);
+		mtm_pass_read(&st.tm, now, read.mono, now, read.jumps);
 #endif
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
@@ -1464,7 +1467,7 @@ static void *listener_main(void *arg)
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
 #if MEDIA_TM
-		mtm_pass_end(&st.tm, 0, 0, 0);
+		mtm_pass_end(&st.tm, 0, 0);
 #endif
 	}
 	for (unsigned i = 0; i < c->n_streams; ++i) {

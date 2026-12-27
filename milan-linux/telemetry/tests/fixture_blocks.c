@@ -573,7 +573,7 @@ static void timing_thresholds(struct media_tm *m, enum fixture_mode mode)
 }
 
 // The reports have no delay and no drain, their windows no sample. Of input 1's reports the newest are left out: too
-// little of its last second is covered for a window, not of its last 5 s
+// little of its last second is covered for a window, samples or not, not of its last 5 s
 static void timing_no_tick(struct media_tm *m)
 {
 	for (unsigned k = MTM_LISTENER_DELAY; k <= MTM_LISTENER_DRAIN; ++k) {
@@ -582,7 +582,8 @@ static void timing_no_tick(struct media_tm *m)
 								       {INT64_MAX, INT64_MIN, 0, 0, 5000500, 0, 0}}};
 	}
 	struct mtm_window *one = m->stat[MTM_LISTENER_SLACK + 1].window;
-	one[MTM_1S] = (struct mtm_window){.left_out = 12};
+	one[MTM_1S].covered_us = 0;
+	one[MTM_1S].left_out = 12;
 	one[MTM_5S].covered_us = 4400000;
 	one[MTM_5S].left_out = 12;
 }

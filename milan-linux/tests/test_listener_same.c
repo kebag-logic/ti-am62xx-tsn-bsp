@@ -169,6 +169,13 @@ static void empty(void)
 	in_ring.n = in_ring.taken = in_socket.n = in_socket.taken = 0;
 }
 
+// Every PDU as it was sent: what the telemetry says of one must be one of them
+static struct {
+	int64_t stamp;
+	uint8_t stream, seq;
+} sent[4 * SLOTS];
+static unsigned n_sent;
+
 static void put(const struct arrival *a, int64_t from)
 {
 	static const int32_t samples[FRAMES * 8];
@@ -181,6 +188,10 @@ static void put(const struct arrival *a, int64_t from)
 	for (int b = 5; b >= 0; --b) {
 		p.dst[5 - b] = (uint8_t)(DMAC >> (8 * b));
 	}
+	assert(n_sent < sizeof sent / sizeof sent[0]);
+	sent[n_sent].stamp = from + a->ahead;
+	sent[n_sent].stream = (uint8_t)a->stream;
+	sent[n_sent++].seq = seq[a->stream];
 	struct queue *q = packet || a->by_socket ? &in_socket : &in_ring;
 	assert(q->n < sizeof q->pdu / sizeof q->pdu[0]);
 	q->pdu[q->n].len = aaf_build(q->pdu[q->n].frame, sizeof q->pdu[0].frame, &p, seq[a->stream]++, !a->no_tv,
@@ -409,11 +420,23 @@ static void tm_start(char name[64])
 #endif
 
 #if MEDIA_TM
-// What only the loop itself can get wrong: the values of the pass
+// Input 1 has stream 1, the others stream 0
+static bool was_sent(unsigned input, uint8_t seq, int64_t stamp)
+{
+	for (unsigned k = 0; k < n_sent; ++k) {
+		if (sent[k].stream == (input == 1u) && sent[k].seq == seq && sent[k].stamp == stamp) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// What only the loop itself can get wrong: the values of the pass, and which of its PDUs are of its read
 static void check_passes(void)
 {
+	const int64_t apart = clock_now.gptp - clock_now.mono;
 	int64_t measured = 0, last_now = 0;
-	unsigned cut = 0, before = 0, jumps = 0, late = 0;
+	unsigned cut = 0, other = 0, jumps = 0, late = 0;
 	bool loops = false, in_order = true;
 	struct mtm_pass p, last = {0};
 	struct mtm_pdu pdu[MTM_PDUS];
@@ -421,15 +444,19 @@ static void check_passes(void)
 	for (uint64_t k = 0; k < n; ++k) {
 		assert(mtm_take_pass(mtm_passes, k, &p, pdu) && p.serial == k);
 		assert(((p.flags & MTM_PASS_TICK) != 0u) == !packet);
-		assert(packet ? p.mono == 0 && p.wake_late == 0 && p.drained == 0 : p.mono % TICK_NS == p.wake_late && p.wake_late >= 0);
+		assert(p.now - p.mono == apart);        // both of one reading
+		assert(packet ? p.wake_late == 0 && p.drained == 0 : p.wake_late >= 0 && p.drained > 0);
 		measured += p.wake_late + p.drained;
 		cut += ((p.flags & MTM_PASS_LOOPS) != 0u) != loops;
 		loops = (p.flags & MTM_PASS_LOOPS) != 0u;
-		before += (p.flags & MTM_PASS_BEFORE) != 0u;
 		jumps += k != 0u && p.jumps != last.jumps;
-		in_order = in_order && (p.now > last_now || p.jumps != last.jumps) && (packet || k == 0u || p.mono > last.mono);
+		in_order = in_order && p.now > last_now && p.mono > last.mono;
+		const bool reads = (p.flags & MTM_PASS_READS) != 0u;
+		other += reads;
 		for (unsigned j = 0; j < p.pdus && j < MTM_PDUS; ++j) {
 			late += (pdu[j].flags & MTM_PDU_LATE) != 0u;
+			assert(reads || (pdu[j].flags & MTM_PDU_TV) == 0u ||
+			       was_sent(pdu[j].flags & MTM_PDU_INPUT, pdu[j].seq, p.now + pdu[j].margin));
 		}
 		last_now = p.now;
 		last = p;
@@ -437,7 +464,7 @@ static void check_passes(void)
 	assert(measured == (packet ? 0 : delays));      // from the tick to the ring's first read, as this test's clocks made it
 	assert(cut == (packet ? 0u : 2u));              // the loop took its core, and left it
 	assert(jumps == 2u);
-	assert(in_order && before > 0u && late > 0u);
+	assert(in_order && other > 0u && late > 0u);    // what waits while a binding changes is of a read before the pass's
 }
 #endif
 
@@ -446,6 +473,17 @@ static void check_passes(void)
 static bool found(uint64_t is, uint64_t counted, uint64_t unseen)
 {
 	return is > 0u && is <= counted && counted - is <= unseen;
+}
+
+// A fault whose time is sure is of a PDU that was sent, with that number and that stamp
+static unsigned sure_and_sent(const struct mtm_fault *f, unsigned n)
+{
+	unsigned sure = 0;
+	for (; n > 0u; --n, ++f) {
+		sure += (f->have & MTM_TIME_SURE) != 0u;
+		assert((f->have & MTM_TIME_SURE) == 0u || was_sent(f->index, f->seq, f->presentation_ns));
+	}
+	return sure;
 }
 
 static void check_report(const char *name)
@@ -467,6 +505,7 @@ static void check_report(const char *name)
 	const uint64_t *kind = tm.listener.by_kind, unseen = tm.listener.unseen;
 	assert(found(kind[MTM_LATE], late, unseen) && found(kind[MTM_EARLY], early, unseen));
 	assert(found(kind[MTM_MISSING] + kind[MTM_BACK], steps, unseen));
+	assert(sure_and_sent(tm.listener.first, MTM_KEPT) + sure_and_sent(tm.listener.last, MTM_KEPT) > 0u);
 }
 #endif
 
