@@ -174,6 +174,23 @@ else
 	rc=1
 fi
 
+# what it starts does not get the out-of-memory score of whoever called it. On
+# a copy that sets 1000 for 0: only root may lower a score
+sed 's|echo 0 > /proc/self/oom_score_adj|echo 1000 > /proc/self/oom_score_adj|' \
+	"$OVERLAY/usr/sbin/avb-tracing" > "$T/avb-tracing-score"
+stand_in "$T/service" "cat /proc/self/oom_score_adj > '$T/score.media'"
+stand_in "$T/exporter" "cat /proc/self/oom_score_adj > '$T/score.exporter'"
+PATH="$T/bin:$PATH" AVB_TRACING_FILE=$FILE AVB_DIAG_BIN="$T/diag" AVB_SERVICE="$T/service" AVB_PROC="$T/proc" \
+	AVB_TELEMETRY_SERVICE="$T/exporter" AVB_RUN_DIR="$T/run" AVB_BOOTGOOD="$T/bootgood" \
+	"$SHELL_UNDER_TEST" "$T/avb-tracing-score" on > "$T/out" 2>&1
+got="$(cat "$T/score.media" "$T/score.exporter" 2>&1 | tr '\n' ' ')"
+if [ "$got" = "1000 1000 " ]; then
+	echo "PASS an out-of-memory score of its own, for what it starts too"
+else
+	echo "FAIL the out-of-memory score of what it starts: '$got'"
+	rc=1
+fi
+
 # avb.env gives the switch to all, whatever local.env says
 profile() { # <local.env's text>
 	printf '%s\n' "$1" > "$T/local.env"
