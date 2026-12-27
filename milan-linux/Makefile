@@ -450,6 +450,15 @@ check-tm-ring: $(O)/test_tm_ring $(O)/test_tm_ring_tsan
 	$(O)/test_tm_ring
 	$(O)/test_tm_ring_tsan
 
+# and what a record costs its thread, in instructions
+$(O)/test_tm_writer: tests/test_tm_writer.c src/media_tm_thread.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $<
+check: check-tm-writer
+.PHONY: check-tm-writer
+check-tm-writer: $(O)/test_tm_writer
+	$(O)/test_tm_writer
+
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline
 LOOP_SYSCALLS_SRCS := $(addprefix src/,aaf.c crf.c pace.c servo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c \

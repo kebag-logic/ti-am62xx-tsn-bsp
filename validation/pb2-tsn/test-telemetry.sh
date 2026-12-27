@@ -14,7 +14,8 @@
 #     it stays, and passes with no group; running is root's supervisor in the
 #     system group; exec runs in the group on CPU 0 or not at all; a group
 #     is made readable to the exporter's user under any umask;
-#   - S98telemetry starts nothing with DIAG off or AVB_TELEMETRY=no; fails
+#   - S98telemetry starts nothing with neither DIAG nor AVB_MEDIA_TELEMETRY
+#     on, or with AVB_TELEMETRY=no; fails
 #     closed, in order, without a valid port, an installed exporter, the
 #     cgroup, the nft table, a usable token of at most 255 bytes or a
 #     supervisor seen running, and undoes what it made; starts the
@@ -525,16 +526,45 @@ else
 	bad "B1: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
 fi
 
+for value in 0 '' 2; do
+	reset_s98
+	echo "AVB_MEDIA_TELEMETRY=$value" > "$T/s98.env"
+	run_s98 start
+	rc=$?
+	if [ "$rc" -eq 0 ] && no_service_lines && grep -q 'diagnostics off' "$T/out"; then
+		ok "B1: AVB_MEDIA_TELEMETRY='$value' starts nothing"
+	else
+		bad "B1: AVB_MEDIA_TELEMETRY='$value': exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
+	fi
+done
+
 reset_s98
-: > "$T/diag-on"
-echo AVB_TELEMETRY=no > "$T/s98.env"
+echo AVB_MEDIA_TELEMETRY=1 > "$T/s98.env"
 run_s98 start
 rc=$?
-if [ "$rc" -eq 0 ] && no_service_lines; then
-	ok "B2: AVB_TELEMETRY=no starts nothing with diagnostics on"
+p=$(cat "$T/supervise.pid" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ -n "$p" ] && pid_is_sleep "$p" && grep -q 'started on usb0' "$T/out"; then
+	ok "B1: AVB_MEDIA_TELEMETRY=1 starts it with diagnostics off"
 else
-	bad "B2: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
+	bad "B1: AVB_MEDIA_TELEMETRY=1: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
 fi
+
+for on in diag-on media; do
+	reset_s98
+	echo AVB_TELEMETRY=no > "$T/s98.env"
+	if [ "$on" = media ]; then
+		echo AVB_MEDIA_TELEMETRY=1 >> "$T/s98.env"
+	else
+		: > "$T/diag-on"
+	fi
+	run_s98 start
+	rc=$?
+	if [ "$rc" -eq 0 ] && no_service_lines; then
+		ok "B2: AVB_TELEMETRY=no starts nothing, $on"
+	else
+		bad "B2: $on: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
+	fi
+done
 
 reset_s98
 : > "$T/diag-on"
