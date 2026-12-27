@@ -945,6 +945,7 @@ saver_want="ssd -S -b -m -p $T/saver.pid -N 19 -x $T/bin/avb-tm-save --"
 mount_want="mount -t tmpfs -o size=40m,mode=0750,nosuid,nodev,noexec tmpfs $T/save-ram"
 started() { [ "$rc" -eq 0 ] && grep -q 'started on usb0' "$T/out"; }
 saver_env() { printf 'AVB_MEDIA_TELEMETRY=1\nAVB_MEDIA_TELEMETRY_SAVE=%s\n' "$1" > "$T/s98.env"; }
+card_is() { if [ "$1" = card ]; then [ -d "$T/save-card" ]; else [ ! -e "$T/save-card" ]; fi; }      # files in RAM touch nothing on it
 is_saver() { pid_alive "$1" && [ "$(readlink "/proc/$1/exe")" = "$T/bin/avb-tm-save" ]; }
 for to in ram card; do
 	reset_s98
@@ -954,7 +955,7 @@ for to in ram card; do
 	want=$saver_want
 	[ "$to" = ram ] || want="$saver_want -D"
 	p=$(cat "$T/saver.pid" 2>/dev/null)
-	if started && grep -qxF "$want" "$T/ops.log" && grep -qxF "$mount_want" "$T/ops.log" && [ -d "$T/save-card" ] &&
+	if started && grep -qxF "$want" "$T/ops.log" && grep -qxF "$mount_want" "$T/ops.log" && card_is "$to" &&
 	   grep -qxF "cgroup exec-required system $T/bin/chrt -o 0 $T/bin/$want" "$T/ops.log" && is_saver "$p"; then
 		ok "B21: AVB_MEDIA_TELEMETRY_SAVE=$to starts avb-tm-save, in the system group, best effort, at nice 19"
 	else
@@ -962,12 +963,14 @@ for to in ram card; do
 	fi
 	run_s98 status
 	if grep -qx 'telemetry: avb-tm-save running' "$T/out"; then ok "B21: $to: status says so"; else bad "B21: $to: status: $(say)"; fi
+	left=1                  # on the card, when that is not this one's place
+	[ "$to" = ram ] || left=0
 	: > "$T/save-ram/fault-000001.mtf.part"
-	: > "$T/save-card/fault-000001.mtf"
+	mkdir -p "$T/save-card" && : > "$T/save-card/fault-000001.mtf" && : > "$T/save-card/fault-000002.mtf.part"
 	run_s98 stop
 	rc=$?
 	if [ "$rc" -eq 0 ] && wait_gone "$p" && [ ! -e "$T/saver.pid" ] && [ ! -e "$T/save-ram/fault-000001.mtf.part" ] &&
-	   [ -e "$T/save-card/fault-000001.mtf" ]; then
+	   [ -e "$T/save-card/fault-000001.mtf" ] && [ "$(ls "$T/save-card" | grep -c part)" = "$left" ]; then
 		ok "B21: $to: stop ends it, and its unfinished file goes"
 	else
 		bad "B21: $to: stop: exit $rc, PID $p: $(say)"

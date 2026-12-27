@@ -48,7 +48,7 @@ The file names no stream, address or board, and its times count from its start.
 
 Both lanes are on the board's raw clock, which nothing sets. gPTP time is among a block's details, from the lane's start.
 
-Where gPTP time stepped there is a mark `clock changed`. The curves end there and others begin.
+Where gPTP time stepped there is a mark `clock changed`. The curves end there and others begin. A block that says `its time is uncertain` is in its order, not at its exact time.
 
 The time left is missing where nobody measured it, and where a packet's own time is not certain.
 

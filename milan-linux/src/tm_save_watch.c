@@ -4,7 +4,11 @@
 // tm_save_watch.c - whether something went wrong since the last look, from
 // counts that are kept anyway (tm_save.h). No line of a ring is read for it.
 
+#include <fcntl.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "shmblk.h"
 #include "tm_save.h"
@@ -63,6 +67,28 @@ bool save_block_read(const char *media_name, struct media_tm *tm)
 	       shmblk_read(block, tm, sizeof *tm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION) && tm->published_ns != 0;
 }
 
+bool save_same_run(const struct save_run *a, const struct save_run *b)
+{
+	return a->pid == b->pid && a->ring == b->ring;
+}
+
+// A start makes the talker's ring first: with that one, the listener's may still be the last run's, but never the other way
+struct save_run save_run_of(const char *media_name, const struct media_tm *tm)
+{
+	struct save_run run = {.pid = tm->writer_pid};
+	char name[96];
+	struct stat s;
+	if (snprintf(name, sizeof name, "/%s%s", media_name, tm->talks != 0u ? MTM_TALKER_RING : MTM_LISTENER_RING) >= (int)sizeof name) {
+		return run;
+	}
+	const int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
+	if (fd >= 0) {
+		run.ring = fstat(fd, &s) == 0 ? (uint64_t)s.st_ino : 0u;
+		close(fd);
+	}
+	return run;
+}
+
 bool save_watch_look(struct save_watch *w, int64_t now_ns, struct save_counts *c)
 {
 	static struct milan_media media;
@@ -73,8 +99,9 @@ bool save_watch_look(struct save_watch *w, int64_t now_ns, struct save_counts *c
 	}
 	long long in = 0, out = 0;
 	const bool usb = usb_missed_read(w->sysfs, &in, &out) == 0;
-	if (tm.writer_pid != w->pid) {
-		w->pid = tm.writer_pid;
+	const struct save_run run = save_run_of(w->media_name, &tm);
+	if (!save_same_run(&run, &w->run)) {
+		w->run = run;
 		w->since_ns = now_ns;
 	}
 	if (now_ns - w->since_ns >= SAVE_SETTLE_NS) {

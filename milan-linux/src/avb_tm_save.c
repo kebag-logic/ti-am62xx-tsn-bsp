@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -36,6 +37,8 @@
 #define GAP_FIRST_NS (60 * SECOND)
 #define GAP_MOST_NS (3600 * SECOND)
 #define QUIET_NS (3600 * SECOND)
+#define OLDEST_NS (6 * SECOND)          // a fault at its file's start: the rings hold 8 s, and what came before it goes first
+#define PUBLISHED_NS (2 * SECOND)       // older settings are of a milan-mediad that has ended, or hangs
 #define SYNC_EACH (256u * 1024u)        // bytes: the card writes a little at a time, not all of it at the end
 #define LARGEST_FILE (12u * 1024u * 1024u)
 #define MEMORY_LEFT_KB (64L * 1024L)    // with less, no file: memory that the audio's programs may need is not for it
@@ -61,6 +64,8 @@ struct saver {
 	int64_t due_ns;                 // when it is made, 0: no fault waits
 	int64_t gap_ns, next_ns;        // from the last file to the next, at least
 	int64_t fault_ns;               // the last one
+	int64_t looked_ns;              // the last look, 0: none yet
+	int64_t after_ns;               // the fault to come into a file came after this look
 	uint64_t not_saved;
 	struct tally in_ram, on_card;
 };
@@ -80,6 +85,13 @@ static int64_t time_of(clockid_t clock)
 	return t.tv_sec * SECOND + t.tv_nsec;
 }
 
+// Whoever read it has ended: nobody wants the rest
+static bool reader_gone(int fd)
+{
+	struct pollfd p = {.fd = fd};
+	return fd >= 0 && poll(&p, 1, 0) > 0;
+}
+
 static void sleep_ns(int64_t ns)
 {
 	const struct timespec t = {.tv_sec = ns / SECOND, .tv_nsec = ns % SECOND};
@@ -94,12 +106,13 @@ struct paced {
 	int64_t begun_ns;
 	uint64_t bytes, synced;
 	bool card;
+	int reader;                     // of the recording, -1: a file
 };
 
 static struct paced paced(int fd, long pace, bool card)
 {
 	const int64_t now = time_of(CLOCK_MONOTONIC);
-	return (struct paced){.fd = fd, .period_ns = SECOND * SAVE_PIECE / pace, .next_ns = now, .begun_ns = now, .card = card};
+	return (struct paced){.fd = fd, .period_ns = SECOND * SAVE_PIECE / pace, .next_ns = now, .begun_ns = now, .card = card, .reader = -1};
 }
 
 static int new_file(const char *path)
@@ -110,6 +123,9 @@ static int new_file(const char *path)
 static bool put(void *ctx, const void *bytes, uint32_t n)
 {
 	struct paced *f = ctx;
+	if (reader_gone(f->reader)) {
+		return false;
+	}
 	for (uint32_t done = 0; done < n;) {
 		const ssize_t k = write(f->fd, (const char *)bytes + done, n - done);
 		if (k < 0 && errno != EINTR) {
@@ -186,12 +202,22 @@ static struct save_rings map_rings(const char *media)
 		.passes = map_ring(media, MTM_LISTENER_RING, sizeof(struct mtm_passes), MTM_PASSES_MAGIC, offsetof(struct mtm_passes, is))};
 }
 
-// Whether the rings are of the milan-mediad that the last look saw. Its start makes the rings, then the block with its PID,
-// then the threads: so a ring that has a record is of a run whose PID is in the block
+// What milan-mediad leaves behind at its end would be taken for the present
+static bool writer_lives(const struct media_tm *tm)
+{
+	return time_of(CLOCK_MONOTONIC) - tm->published_ns <= PUBLISHED_NS && (kill((pid_t)tm->writer_pid, 0) == 0 || errno == EPERM);
+}
+
+// Whether the rings are of the milan-mediad that the last look saw, and it runs. Its start makes the rings, then the block,
+// then the threads: so a ring that has a record is of a run that the block tells
 static bool same_run(const struct saver *s)
 {
 	struct media_tm tm;
-	return save_block_read(s->is->media, &tm) && tm.writer_pid == s->watch.pid;
+	if (!save_block_read(s->is->media, &tm) || !writer_lives(&tm)) {
+		return false;
+	}
+	const struct save_run run = save_run_of(s->is->media, &tm);
+	return save_same_run(&run, &s->watch.run);
 }
 
 static void first_word(char *to, size_t size, const char *path, const char *format)
@@ -215,14 +241,17 @@ static enum save_gptp gptp_is(const char *name)
 	struct gptp_shm g;
 	struct gptp_status s;
 	if (gptp_shm_open(&g, name) != 0) {
-		return SAVE_GPTP_UNLOCKED;
+		return SAVE_GPTP_UNKNOWN;
 	}
 	const bool known = gptp_shm_read(&g, &s);
 	gptp_shm_close(&g);
-	if (known && s.port_state == GPTP_PORT_MASTER) {
+	if (!known) {
+		return SAVE_GPTP_UNKNOWN;
+	}
+	if (s.port_state == GPTP_PORT_MASTER) {
 		return SAVE_GPTP_GRANDMASTER;
 	}
-	return known && s.locked != 0u ? SAVE_GPTP_LOCKED : SAVE_GPTP_UNLOCKED;
+	return s.locked != 0u ? SAVE_GPTP_LOCKED : SAVE_GPTP_UNLOCKED;
 }
 
 // The wall clock says something only once it was set
@@ -256,7 +285,7 @@ static bool record(const struct saver *s, struct paced *f, struct save_head *h)
 	static const struct save_head none;
 	const struct save_sink to = {.put = put, .pause = pause_after, .ctx = f};
 	const struct save_rings rings = map_rings(s->is->media);
-	const bool copied = (rings.slots != NULL || rings.passes != NULL) && same_run(s) && put(f, &none, sizeof none) &&
+	const bool copied = same_run(s) && (rings.slots != NULL || rings.passes != NULL) && put(f, &none, sizeof none) &&
 			    save_copy(&rings, h->ring, &to);
 	unmap_rings(&rings);
 	h->size = f->bytes;
@@ -268,7 +297,7 @@ static bool record(const struct saver *s, struct paced *f, struct save_head *h)
 
 static struct save_place ram_place(const struct options *is)
 {
-	return (struct save_place){.dir = is->ram, .keep = is->to_card ? 1u : 2u, .spare_bytes = 4u << 20};
+	return (struct save_place){.dir = is->ram, .keep = 2u, .spare_bytes = 4u << 20};
 }
 
 static struct save_place card_place(const struct options *is)
@@ -276,15 +305,29 @@ static struct save_place card_place(const struct options *is)
 	return (struct save_place){.dir = is->card, .keep = 5u, .spare_bytes = 50u << 20, .spare_percent = 10u};
 }
 
-// Held while this program reads the rings or has a file in hand: another one of it waits, or tries again. -1: it is held
-static int lock_all(const struct options *is, bool wait)
+// Held while this program reads the rings or has a file in hand: another one of it waits, or tries again. -1: not taken
+static int try_lock(const struct options *is)
 {
 	const int fd = open(is->lock, O_WRONLY | O_CREAT | O_CLOEXEC, 0640);
-	if (fd >= 0 && flock(fd, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0) {
+	if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) {
 		close(fd);
+		errno = EWOULDBLOCK;
 		return -1;
 	}
 	return fd;
+}
+
+// -1: there is no lock to be had, or nobody wants it any more. Then nothing is touched
+static int wait_lock(const struct options *is, int reader)
+{
+	while (!stop && !reader_gone(reader)) {
+		const int fd = try_lock(is);
+		if (fd >= 0 || errno != EWOULDBLOCK) {
+			return fd;
+		}
+		sleep_ns(LOOK_NS);
+	}
+	return -1;
 }
 
 static bool finished(struct paced *f, const char *dir, const struct save_id *id, bool written, struct tally *all)
@@ -299,6 +342,16 @@ static bool finished(struct paced *f, const char *dir, const struct save_id *id,
 	return ok;
 }
 
+// A file that the card never took goes when RAM needs its place
+static void tell_lost(const struct options *is)
+{
+	const struct save_files left = save_files_in(is->ram);
+	char name[SAVE_PATH];
+	if (is->to_card && left.n >= ram_place(is).keep && save_name(name, is->ram, &left.oldest, false)) {
+		syslog(LOG_WARNING, "%s: lost, the card did not take it and a newer one needs its place", name);
+	}
+}
+
 static bool save_to_ram(struct saver *s, struct save_id *id)
 {
 	const struct save_place place = ram_place(s->is);
@@ -306,6 +359,7 @@ static bool save_to_ram(struct saver *s, struct save_id *id)
 	struct save_head h = head_of(s, save_next_number(s->is->ram, s->is->card));
 	*id = (struct save_id){.number = h.number};
 	memcpy(id->boot, h.boot_id, sizeof id->boot - 1u);
+	tell_lost(s->is);
 	if (h.number == 0u || !save_make_room(&place, LARGEST_FILE) || !save_name(part, place.dir, id, true)) {
 		return false;
 	}
@@ -348,6 +402,19 @@ static bool move_to_card(struct saver *s, const struct save_id *id)
 {
 	char name[SAVE_PATH];
 	return copy_to_card(s, id) && save_name(name, s->is->ram, id, false) && unlink(name) == 0;
+}
+
+// All that RAM holds, the oldest first; once it has to stop, one more at most. Whether none is left
+static bool move_left(struct saver *s)
+{
+	struct save_files left = save_files_in(s->is->ram);
+	while (left.n != 0u && move_to_card(s, &left.oldest)) {
+		left = save_files_in(s->is->ram);
+		if (stop) {
+			break;
+		}
+	}
+	return left.n == 0u;
 }
 
 // ---- the faults ---------------------------------------------------------------------------------
@@ -395,16 +462,22 @@ static bool save(struct saver *s)
 		none_kept(s, "no room, or no recording");
 		return false;
 	}
-	const bool moved = s->is->to_card && move_to_card(s, &id);
+	const bool moved = s->is->to_card && move_left(s);
 	if (s->is->to_card && !moved) {
-		syslog(LOG_WARNING, "%s takes no file, or has too little room: the next one stays in RAM", s->is->card);
+		syslog(LOG_WARNING, "%s takes no file, or has too little room: this one stays in RAM until the next save", s->is->card);
 	}
 	tell(s, &id, moved ? s->is->card : s->is->ram);
 	s->not_saved = 0;
 	return true;
 }
 
-static void on_fault(struct saver *s, const struct save_counts *c, int64_t now)
+static void done_with(struct saver *s)
+{
+	s->causes = (struct save_counts){{0}};
+	s->due_ns = 0;
+}
+
+static void on_fault(struct saver *s, const struct save_counts *c, int64_t now, int64_t looked_ns)
 {
 	if (now - s->fault_ns >= QUIET_NS) {
 		s->gap_ns = GAP_FIRST_NS;
@@ -416,20 +489,20 @@ static void on_fault(struct saver *s, const struct save_counts *c, int64_t now)
 	}
 	if (s->due_ns == 0) {
 		s->due_ns = now + GATHER_NS;
+		s->after_ns = looked_ns;
 	}
 	save_counts_add(&s->causes, c);
-}
-
-static void done_with(struct saver *s)
-{
-	s->causes = (struct save_counts){{0}};
-	s->due_ns = 0;
 }
 
 // Only a file makes the next one wait longer
 static void when_due(struct saver *s, int64_t now)
 {
-	const int lock = lock_all(s->is, false);
+	if (now - s->after_ns > OLDEST_NS) {
+		none_kept(s, "it waited too long, and may be written over");
+		done_with(s);
+		return;
+	}
+	const int lock = try_lock(s->is);
 	if (lock < 0) {
 		return;                 // at the next look
 	}
@@ -446,29 +519,49 @@ static void look(struct saver *s)
 {
 	struct save_counts c;
 	const int64_t now = time_of(CLOCK_MONOTONIC);
-	const uint32_t pid = s->watch.pid;
+	const struct save_run run = s->watch.run;
+	const int64_t looked_ns = s->looked_ns != 0 ? s->looked_ns : now;
+	s->looked_ns = now;
 	const bool seen = save_watch_look(&s->watch, now, &c);
-	if (s->due_ns != 0 && s->watch.pid != pid) {
+	if (s->due_ns != 0 && !save_same_run(&s->watch.run, &run)) {
 		none_kept(s, "milan-mediad started again");
 		done_with(s);
 	}
 	if (seen && faults_of(&c) != 0u) {
-		on_fault(s, &c, now);
+		on_fault(s, &c, now, looked_ns);
 	}
 	if (s->due_ns != 0 && now >= s->due_ns) {
 		when_due(s, now);
 	}
 }
 
+// At the stop. A fault that still waits gets its file, or a line in the log; and the card may take files again
+static void last_try(struct saver *s)
+{
+	if (s->due_ns != 0) {
+		when_due(s, time_of(CLOCK_MONOTONIC));
+	}
+	if (s->due_ns != 0) {
+		none_kept(s, "avb-tm-save was stopped");
+	}
+	const int lock = s->is->to_card ? try_lock(s->is) : -1;
+	if (lock >= 0) {
+		move_left(s);
+		close(lock);
+	}
+}
+
 // What an earlier one had no time to move, before a next file takes its place
 static void take_over(struct saver *s)
 {
-	const int lock = lock_all(s->is, true);
+	const int lock = wait_lock(s->is, -1);
+	if (lock < 0) {
+		return;
+	}
 	save_tidy(s->is->ram);
-	save_tidy(s->is->card);
-	struct save_files left = save_files_in(s->is->ram);
-	while (s->is->to_card && !stop && left.n != 0u && move_to_card(s, &left.oldest)) {
-		left = save_files_in(s->is->ram);
+	if (s->is->to_card) {
+		save_tidy(s->is->card);
+		move_left(s);
 	}
 	close(lock);
 }
@@ -501,27 +594,38 @@ static bool steady(struct saver *s)
 {
 	struct save_counts none;
 	struct save_id id;
-	const int lock = lock_all(s->is, true);
-	const int64_t end = time_of(CLOCK_MONOTONIC) + s->is->steady_s * SECOND;
+	const int lock = wait_lock(s->is, -1);
+	if (lock < 0) {
+		return false;
+	}
 	mkdir(s->is->ram, 0750);
-	mkdir(s->is->card, 0750);
-	bool ok = save_watch_look(&s->watch, time_of(CLOCK_MONOTONIC), &none) && save_to_ram(s, &id);
+	if (s->is->to_card) {
+		mkdir(s->is->card, 0750);
+	}
+	bool ok = save_watch_look(&s->watch, time_of(CLOCK_MONOTONIC), &none) && memory_left(s->is) && save_to_ram(s, &id);
+	const int64_t end = time_of(CLOCK_MONOTONIC) + s->is->steady_s * SECOND;
 	while (ok && time_of(CLOCK_MONOTONIC) < end) {
-		ok = s->is->to_card ? copy_to_card(s, &id) : save_to_ram(s, &id);
+		ok = memory_left(s->is) && (s->is->to_card ? copy_to_card(s, &id) : save_to_ram(s, &id));
 	}
 	tell_pace("RAM", &s->in_ram);
 	tell_pace("card", &s->on_card);
 	empty(s->is->ram);
-	empty(s->is->card);
+	if (s->is->to_card) {
+		empty(s->is->card);
+	}
 	close(lock);
 	return ok;
 }
 
 // For a recording by hand: what the threads did up to now. It has no name, so nothing stays on the board whenever this ends
-static int made_by_hand(struct saver *s)
+static int made_by_hand(struct saver *s, int reader)
 {
 	struct save_counts none;
-	const int lock = lock_all(s->is, true);
+	const int lock = wait_lock(s->is, reader);
+	if (lock < 0) {
+		fprintf(stderr, "avb-tm-save: no lock at %s\n", s->is->lock);
+		return -1;
+	}
 	if (!save_watch_look(&s->watch, time_of(CLOCK_MONOTONIC), &none)) {
 		fputs("avb-tm-save: no recording: is AVB_MEDIA_TELEMETRY=1 and the diagnostics off?\n", stderr);
 		close(lock);
@@ -529,10 +633,11 @@ static int made_by_hand(struct saver *s)
 	}
 	struct paced f = paced(memory_left(s->is) ? memfd_create("media-trace", MFD_CLOEXEC) : -1, s->is->ram_pace, false);
 	struct save_head h = head_of(s, 0);
+	f.reader = reader;
 	const bool ok = f.fd >= 0 && record(s, &f, &h) && lseek(f.fd, 0, SEEK_SET) == 0;
 	close(lock);
 	if (!ok) {
-		fputs("avb-tm-save: too little memory is left, or milan-mediad has just started\n", stderr);
+		fputs("avb-tm-save: too little memory is left, or milan-mediad has just started, or ended\n", stderr);
 		close(f.fd);
 	}
 	return ok ? f.fd : -1;
@@ -540,8 +645,8 @@ static int made_by_hand(struct saver *s)
 
 static bool once(struct saver *s, int to)
 {
-	const int made = made_by_hand(s);
-	struct paced out = {.fd = to};
+	const int made = made_by_hand(s, to);
+	struct paced out = {.fd = to, .reader = -1};
 	const bool ok = made >= 0 && copy_paced(made, &out);
 	if (made >= 0) {
 		close(made);
@@ -623,8 +728,6 @@ int main(int argc, char **argv)
 		look(&s);
 		sleep_ns(LOOK_NS);
 	}
-	if (s.due_ns != 0) {
-		when_due(&s, time_of(CLOCK_MONOTONIC));
-	}
+	last_try(&s);
 	return 0;
 }

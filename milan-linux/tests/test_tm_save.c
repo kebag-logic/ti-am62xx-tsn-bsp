@@ -26,11 +26,13 @@ static int64_t now_ns = 100000000000;
 static int fake_clock(clockid_t clock, struct timespec *t);
 static int fake_sleep(const struct timespec *t, struct timespec *left);
 static void fake_log(int level, const char *format, ...);
+static int fake_kill(pid_t pid, int signal);
 static int cut_fsync(int fd), counted_fdatasync(int fd), cut_rename(const char *from, const char *to), cut_unlink(const char *path);
 
 #define clock_gettime fake_clock
 #define nanosleep fake_sleep
 #define syslog fake_log
+#define kill fake_kill
 #define fsync cut_fsync
 #define fdatasync counted_fdatasync
 #define rename cut_rename
@@ -43,6 +45,7 @@ static int cut_fsync(int fd), counted_fdatasync(int fd), cut_rename(const char *
 #undef clock_gettime
 #undef nanosleep
 #undef syslog
+#undef kill
 #undef fsync
 #undef fdatasync
 #undef rename
@@ -65,6 +68,7 @@ static struct media_tm *tb;
 static struct options is;
 static struct saver s;
 static bool threads_run = true;
+static bool mediad_lives = true;
 static int64_t given_ns;                // the writers have come to here
 static unsigned pdus_each = 5;          // a pass: the second line too
 static unsigned stall;                  // records that the threads are ahead by after the next sleep, once
@@ -103,6 +107,16 @@ static int fake_clock(clockid_t clock, struct timespec *t)
 	return 0;
 }
 
+static int fake_kill(pid_t pid, int signal)
+{
+	(void)pid;
+	(void)signal;
+	errno = ESRCH;
+	return mediad_lives ? 0 : -1;
+}
+
+static void (*meanwhile)(void);         // once, after the next sleep
+
 static int fake_sleep(const struct timespec *t, struct timespec *left)
 {
 	(void)left;
@@ -112,6 +126,14 @@ static int fake_sleep(const struct timespec *t, struct timespec *left)
 	most_in_ram = in_ram > most_in_ram ? in_ram : most_in_ram;
 	while (threads_run && given_ns < now_ns) {
 		give_one();
+	}
+	if (threads_run && tb->published_ns != 0) {
+		tb->published_ns = now_ns;
+	}
+	if (meanwhile != NULL) {
+		void (*const what)(void) = meanwhile;
+		meanwhile = NULL;
+		what();
 	}
 	return 0;
 }
@@ -130,7 +152,8 @@ static void *ring(const char *suffix, size_t size, uint32_t magic, size_t is_at)
 {
 	char name[96];
 	snprintf(name, sizeof name, "/%s%s", media, suffix);
-	const int fd = shm_open(name, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	shm_unlink(name);
+	const int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
 	assert(fd >= 0 && ftruncate(fd, (off_t)size) == 0);
 	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	assert(p != MAP_FAILED);
@@ -177,7 +200,8 @@ static void mediad(void)
 	mb->listener[0].active = 1;
 	mb->listener[0].stream_id = 7;
 	tb->lead_ns = 125000;
-	tb->published_ns = 1;
+	tb->talks = 1;
+	tb->published_ns = now_ns;
 	given_ns = now_ns;
 }
 
@@ -469,6 +493,14 @@ static void test_pace(void)
 
 // ---- 4. places ----------------------------------------------------------------------------------
 
+static void none_in(const char *dir)
+{
+	char path[SAVE_PATH];
+	for (struct save_files f; (f = save_files_in(dir)).n != 0u;) {
+		assert(save_name(path, dir, &f.oldest, false) && unlink(path) == 0);
+	}
+}
+
 static uint64_t fault_and_wait(int64_t ns)
 {
 	tb->talker.found++;
@@ -492,7 +524,7 @@ static void test_places(void)
 	take_over(&s);
 	CHECK(save_files_in(ram).n == 0u && read_number(card, second).whole, "a start moves what was left in RAM");
 	saver_starts(false);
-	const int by_hand = lock_all(&is, false);
+	const int by_hand = try_lock(&is);
 	run(SAVE_SETTLE_NS + SECOND);
 	tb->talker.found++;
 	run(3 * SECOND);
@@ -500,6 +532,68 @@ static void test_places(void)
 	close(by_hand);
 	run(6 * SECOND);
 	CHECK(save_files_in(ram).newest == second + 1u && s.not_saved == 0u, "and then makes its file");
+}
+
+static bool in_log(const char *what)
+{
+	return strstr(logged, what) != NULL;
+}
+
+// The card takes no files for a while. RAM holds two; each save moves all it can, and so does a stop
+static void test_card_again(void)
+{
+	saver_starts(true);
+	none_in(ram);
+	is.card = "/proc/no-such-place";
+	run(SAVE_SETTLE_NS + SECOND);
+	const uint64_t first = fault_and_wait(70 * SECOND);
+	is.card = card;
+	const uint64_t second = fault_and_wait(130 * SECOND);
+	CHECK(second == first + 1u && save_files_in(ram).n == 0u && read_number(card, first).whole && read_number(card, second).whole,
+	      "the card takes files again: the next save moves the one left in RAM too");
+	is.card = "/proc/no-such-place";
+	const uint64_t lost = fault_and_wait(250 * SECOND), kept = fault_and_wait(500 * SECOND);
+	char name[SAVE_PATH];
+	const struct save_id id = id_with(lost);
+	assert(save_name(name, ram, &id, false));
+	CHECK(kept == lost + 1u && save_files_in(ram).n == 2u && !in_log(": lost"), "it takes none for longer: RAM holds two");
+	const uint64_t last = fault_and_wait(8 * SECOND);
+	CHECK(in_log(name) && in_log(": lost") && access(name, F_OK) != 0 && read_number(ram, last).whole,
+	      "a third needs the place of the first, and the log names the one that goes");
+	is.card = card;
+	last_try(&s);
+	CHECK(save_files_in(ram).n == 0u && read_number(card, kept).whole && read_number(card, last).whole, "a stop moves them");
+}
+
+// Someone else reads the rings longer than they hold a fault
+static void test_waits_no_longer(void)
+{
+	saver_starts(false);
+	run(SAVE_SETTLE_NS + SECOND);
+	const uint64_t newest = save_files_in(ram).newest;
+	const int other = try_lock(&is);
+	fault_and_wait(10 * SECOND);
+	close(other);
+	run(10 * SECOND);
+	CHECK(save_files_in(ram).newest == newest && s.due_ns == 0 && s.not_saved == 1u && in_log("waited too long"),
+	      "the recording is in use for 10 s: no file that lacks its fault, and the log says so");
+	tb->talker.found++;
+	now_ns += 5 * SECOND;
+	run(10 * SECOND);
+	CHECK(save_files_in(ram).newest == newest && s.not_saved == 2u, "a look that comes late: the same");
+	tb->talker.found++;
+	now_ns += 3 * SECOND;
+	look(&s);
+	const int longer = try_lock(&is);
+	run(3 * SECOND);
+	close(longer);
+	run(SECOND);
+	CHECK(save_files_in(ram).newest == newest && s.not_saved == 3u, "a bit of both: the same");
+	const int again = try_lock(&is);
+	fault_and_wait(2 * SECOND);
+	last_try(&s);
+	CHECK(s.not_saved == 4u && in_log("was stopped"), "stopped while a fault waits: the log says so");
+	close(again);
 }
 
 // The most a file can hold: every pass with packets in its second line. The oldest file goes before a new one is begun
@@ -571,6 +665,52 @@ static void test_new_mediad(void)
 	      "it starts anew before a fault's file is made: none, as the new rings do not have that fault");
 }
 
+// The process stays, as with milan-mediad's own restart
+static void same_process(void)
+{
+	const uint32_t pid = tb->writer_pid;
+	const bool ran = threads_run;
+	mediad();
+	tb->writer_pid = pid;
+	threads_run = ran;
+}
+
+static void test_same_process(void)
+{
+	struct save_id id;
+	saver_starts(false);
+	run(SAVE_SETTLE_NS + SECOND);
+	same_process();
+	give_one();
+	CHECK(!save_to_ram(&s, &id), "started again in the same process: no file of its rings with the settings of before");
+	run(SAVE_SETTLE_NS + SECOND);
+	const uint64_t newest = save_files_in(ram).newest;
+	fault_and_wait(SECOND / 5);
+	same_process();
+	run(5 * SECOND);
+	CHECK(save_files_in(ram).newest == newest && s.due_ns == 0 && in_log("started again"), "nor of a fault that waited for its file then");
+}
+
+// What it leaves behind at its end
+static void test_dead_mediad(void)
+{
+	struct save_counts c;
+	struct save_id id;
+	saver_starts(false);
+	run(SECOND);
+	assert(save_watch_look(&s.watch, now_ns, &c));
+	mediad_lives = false;
+	CHECK(!save_to_ram(&s, &id), "milan-mediad has ended: no file");
+	mediad_lives = true;
+	threads_run = false;
+	run(PUBLISHED_NS + SECOND);
+	CHECK(!save_to_ram(&s, &id), "nor when it has published nothing for 2 s");
+	threads_run = true;
+	given_ns = now_ns;
+	run(SECOND / 2);
+	CHECK(save_to_ram(&s, &id), "and one when it does again");
+}
+
 // ---- 5. the power goes --------------------------------------------------------------------------
 
 static int steps_left = -1;             // to the power cut; -1: none comes
@@ -620,14 +760,6 @@ static bool every_file_whole(const char *dir)
 	}
 	closedir(d);
 	return whole;
-}
-
-static void none_in(const char *dir)
-{
-	char path[SAVE_PATH];
-	for (struct save_files f; (f = save_files_in(dir)).n != 0u;) {
-		assert(save_name(path, dir, &f.oldest, false) && unlink(path) == 0);
-	}
 }
 
 // The file in RAM: fsync, rename, the folder's fsync; the same on the card; then the one in RAM goes. One step less is one
@@ -696,7 +828,47 @@ static void test_by_hand(void)
 	memory_is(200000);
 	tb->published_ns = 0;
 	CHECK(!by_hand(to), "not from a milan-mediad that has published nothing yet");
-	tb->published_ns = 1;
+	tb->published_ns = now_ns;
+}
+
+static int reader[2];
+
+static void reader_goes(void)
+{
+	close(reader[0]);
+}
+
+static void test_no_lock(void)
+{
+	char part[128];
+	snprintf(part, sizeof part, "%s/fault-000001-0123abcd.mtf.part", card);
+	saver_starts(true);
+	run(SECOND);
+	const int other = try_lock(&is);
+	FILE *f = fopen(part, "w");
+	assert(other >= 0 && f != NULL && fclose(f) == 0);
+	stop = 1;
+	take_over(&s);
+	stop = 0;
+	CHECK(access(part, F_OK) == 0, "stopped while it waits for the lock: the part of the one that has it stays");
+	const int64_t asked = now_ns;
+	assert(pipe(reader) == 0);
+	meanwhile = reader_goes;
+	CHECK(!once(&s, reader[1]) && now_ns - asked <= SECOND, "by hand: its reader goes while it waits for the lock, and so does it");
+	close(reader[1]);
+	close(other);
+	assert(pipe(reader) == 0);
+	meanwhile = reader_goes;
+	const int64_t copied_from = now_ns;
+	CHECK(!once(&s, reader[1]) && now_ns - copied_from <= SECOND, "or while it copies");
+	close(reader[1]);
+	is.lock = "/proc/no-such-lock";
+	CHECK(!by_hand("/dev/null") && !steady(&s), "no lock to be had: no copy without it");
+	is.lock = lock_file;
+	is.to_card = false;
+	take_over(&s);
+	CHECK(access(part, F_OK) == 0, "files that stay in RAM: nothing on the card is touched");
+	unlink(part);
 }
 
 // A start makes the talker's ring, the listener's, the block, then the threads. Whatever the saver sees of it, no two runs
@@ -724,6 +896,11 @@ static void test_two_runs(void)
 	threads_run = true;
 }
 
+static void little_memory(void)
+{
+	memory_is(MEMORY_LEFT_KB - 1);
+}
+
 // Two copies, of which the second goes to the card again and again; the last one may end after the time
 static void test_steady(void)
 {
@@ -735,11 +912,20 @@ static void test_steady(void)
 	const unsigned files = save_files_in(card).n;
 	is.ram = a;
 	is.card = b;
+	is.steady_s = 1;
+	CHECK(steady(&s) && s.on_card.files == 1u, "its time begins when the file to copy is there");
+	s = saver_of(&is);
 	is.steady_s = 60;
 	CHECK(steady(&s) && s.in_ram.files == 1u && s.on_card.files >= 5u && save_files_in(card).n == files &&
 	      access(a, F_OK) != 0 && access(b, F_OK) != 0, "a test of the card: its own files, and none of them stays");
 	const double pace = (double)s.on_card.bytes * 1e9 / (double)s.on_card.ns;
 	CHECK(pace > 0.95e6 && pace < 1.05e6, "at the pace asked for: %.2f MB/s", pace / 1e6);
+	s = saver_of(&is);
+	meanwhile = little_memory;
+	CHECK(!steady(&s) && s.in_ram.files == 1u && s.on_card.files == 0u, "with too little memory left the test ends");
+	s = saver_of(&is);
+	CHECK(!steady(&s) && s.in_ram.files == 0u, "or does not begin");
+	memory_is(200000);
 }
 
 static void test_comes_last(void)
@@ -771,9 +957,13 @@ static void test_gptp(void)
 		assert(fd >= 0 && pwrite(fd, &b, sizeof b, 0) == (ssize_t)sizeof b);
 		CHECK(gptp_is(name) == cases[k].is, "gPTP: %s", cases[k].name);
 	}
+	const struct gptp_shm_block busy = {.magic = GPTP_SHM_MAGIC, .layout = GPTP_SHM_LAYOUT, .size = sizeof busy.status, .seq = 1,
+					    .status = {.port_state = GPTP_PORT_MASTER}};
+	assert(pwrite(fd, &busy, sizeof busy, 0) == (ssize_t)sizeof busy);
+	CHECK(gptp_is(name) == SAVE_GPTP_UNKNOWN, "gPTP: not known while the status is being written");
 	close(fd);
 	shm_unlink(path);
-	CHECK(gptp_is(name) == SAVE_GPTP_UNLOCKED, "gPTP: no flexptpd");
+	CHECK(gptp_is(name) == SAVE_GPTP_UNKNOWN, "gPTP: not known without flexptpd");
 }
 
 int main(void)
@@ -784,10 +974,15 @@ int main(void)
 	test_causes();
 	test_pace();
 	test_places();
+	test_card_again();
+	test_waits_no_longer();
 	test_memory();
 	test_new_mediad();
+	test_same_process();
+	test_dead_mediad();
 	test_power();
 	test_by_hand();
+	test_no_lock();
 	test_two_runs();
 	test_steady();
 	test_comes_last();

@@ -205,7 +205,7 @@ Two boards' records can be of the same packet when the times match with the offs
 
 ## A file at a fault
 
-The page says that a packet was late. A file shows what the threads did around it, pass by pass: about 6.5 s before the fault, and a second after.
+The page says that a packet was late. A file shows what the threads did around it, pass by pass: about 6.5 s before the fault, and a second after. It is less before when a recording by hand ran at that moment.
 
 `avb-tm-save` makes it: a program of its own on CPU 0, at the lowest priority. No media thread waits for it.
 
@@ -243,6 +243,8 @@ Faults in the wait make no file and no line in the log. The next file says how m
 - `/run/avb-traces` is a file system of its own of 40 MB, in RAM.
 - With less than 64 MB of memory available, no file is made.
 - A tenth of `/data` stays free, and 50 MB at least. Without that room the file stays in RAM.
+- RAM holds two. Each save, a start and a stop move them to the card. A third takes the place of the oldest, and the log names it.
+- A fault that waits over 6 s for its file has none: the recording may no longer hold it.
 - Out of memory, the kernel ends this program among the first.
 
 The log says where each file is, and why there is none. `S98telemetry status` says whether the program runs. It is not started again when it dies.
@@ -378,7 +380,7 @@ A failed step undoes the earlier ones and starts nothing. The exporter never wri
 
 Last, with `AVB_MEDIA_TELEMETRY_SAVE` set, `start` mounts `/run/avb-traces` and starts `avb-tm-save` in the group `system`. The exporter runs on when that fails.
 
-`S98telemetry stop` ends `avb-tm-save` first, and waits up to 12 s for a file on its way. Then it ends the supervisor: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
+`S98telemetry stop` ends `avb-tm-save` first, and waits up to 18 s for a file on its way. Then it ends the supervisor: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
 
 Then `stop` sends SIGTERM to what is left in the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
 

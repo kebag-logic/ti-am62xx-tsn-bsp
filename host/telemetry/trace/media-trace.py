@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """media-trace.py - what the media threads did, pass by pass, as a file for a trace viewer.
 
-usage: media-trace.py [--note TEXT] [--now BOOT_ID UPTIME_S] RECORDING.mtf OUT.json
+usage: media-trace.py [--note TEXT] [--now BOOT_ID UPTIME_S TIME_S] RECORDING.mtf OUT.json
 
 RECORDING is what avb-tm-save made on the board (milan-linux/src/tm_save.h): at a fault, or by hand (record.sh). --now, the
-board's boot and uptime at this moment, dates it by this computer's clock, when the board has not started again since.
+board's boot and uptime and this computer's time at one moment, dates it when the board has not started again since.
 
 The file has the Trace Event Format (JSON): a lane for each thread with a block for each pass, a curve for how much time
 was left, and marks. It shows what the records say and judges nothing anew. It names no stream, address or board."""
@@ -37,7 +37,9 @@ TALKER, LISTENER = 1, 2                         # the lanes
 
 CAUSES = ("a slot sent late, skipped or refused", "a packet missing, out of order, late or early",
           "too few frames from the USB host", "an input lost its lock or its stream", "a USB audio packet missed")
-GPTP_IS = ("not locked", "locked", "from this board")      # enum save_gptp
+GPTP_IS = ("not locked", "locked", "from this board", "not known")     # enum save_gptp
+
+UNSURE = {"its time is uncertain": True}
 
 Slot = namedtuple("Slot", "t woke work level pad pdus sent jumps flags serial skipped")
 Pass = namedtuple("Pass", "now mono wake_late drained serial pdus jumps flags seen")
@@ -61,12 +63,13 @@ class Recording:
         if f[4] != len(blob) or zlib.crc32(blob[:8] + bytes(4) + blob[12:HEAD.size]) != f[2]:
             damaged()
         self.number, gptp_is, _, self.uptime, _, self.wall = f[9:15]
-        self.gptp_is = GPTP_IS[gptp_is] if gptp_is < len(GPTP_IS) else "not known"
+        self.gptp_is = GPTP_IS[min(gptp_is, len(GPTP_IS) - 1)]
         self.settings, self.causes, self.not_saved = Settings(*f[15:20]), f[20:25], f[25]
         self.gone = f[28] + f[31]
         self.empty = [name for name, last in (("talker", f[27]), ("listener", f[30])) if last == 0]
         self.boot = f[32].rstrip(b"\0").decode("ascii", "replace")
         self.slots, self.passes = {}, {}        # by number
+        self.ends = f[26:28], f[29:31]          # of each ring: the first record's number, and the one after the last's
         at = HEAD.size
         while at < len(blob):
             at = self.part(blob, at)
@@ -84,20 +87,27 @@ class Recording:
         return end
 
     def slot(self, blob: bytes, at: int) -> int:
-        keep(self.slots, Slot(*SLOT.unpack_from(blob, at)))
+        self.keep(self.slots, self.ends[0], Slot(*SLOT.unpack_from(blob, at)))
         return at + SLOT.size
 
     def listener_pass(self, blob: bytes, at: int) -> int:
         fields = PASS.unpack_from(blob, at)
         n, at = min(fields[5], PDUS), at + PASS.size
-        keep(self.passes, Pass(*fields, [Pdu(*PDU.unpack_from(blob, at + k * PDU.size)) for k in range(n)]))
+        self.keep(self.passes, self.ends[1], Pass(*fields, [Pdu(*PDU.unpack_from(blob, at + k * PDU.size)) for k in range(n)]))
         return at + (PDUS if fields[5] > FIRST_PDUS else FIRST_PDUS) * PDU.size
+
+    def keep(self, records: dict, ends: tuple, record) -> None:
+        """A record has its number's low half. Out of order, or not of the file's numbers: of another recording."""
+        number = ends[0] + (record.serial - ends[0]) % (1 << 32)
+        if number >= ends[1] or (records and number <= next(reversed(records))):
+            damaged()
+        records[number] = record
 
     def date(self, now: list) -> str:
         if self.wall:
             at = self.wall / 1e9
         elif now and now[0] == self.boot:
-            at = time.time() - (float(now[1]) - self.uptime / 1e9)
+            at = float(now[2]) - (float(now[1]) - self.uptime / 1e9)
         else:
             return "date unknown"
         return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(at))
@@ -109,12 +119,6 @@ class Recording:
         more = f"; {self.not_saved} faults before it have no trace" if self.not_saved else ""
         none = "".join(f"; no recording of the {thread}" for thread in self.empty)
         return f"{name}: {self.date(now)}{why}; gPTP {self.gptp_is}{none}{lost}{more}"
-
-
-def keep(records: dict, record) -> None:
-    # a record has its number's low half: the numbers of a file lie within 65536 of each other, but may pass 2**32
-    first = next(iter(records), record.serial)
-    records[first + (record.serial - first) % (1 << 32)] = record
 
 
 class Trace:
@@ -157,13 +161,16 @@ class Lane:
 
 
 class Clock:
-    """gPTP time on the raw clock, from the passes, which have both. Where the two moved apart, another stretch begins."""
+    """gPTP time on the raw clock, from the passes, which have both. Where gPTP time was set, or the two moved apart, another
+    stretch begins. Both threads read one clock, so its count of steps names the stretch of a slot too."""
 
     def __init__(self, passes: dict):
         self.stretches = []                     # of (gPTP time, raw time), each in order
+        self.jumps = []                         # the count in each
         for p in passes.values():
-            if not self.stretches or self.apart(p.now, p.mono):
+            if not self.stretches or p.jumps != self.jumps[-1] or self.apart(p.now, p.mono):
                 self.stretches.append(([], []))
+                self.jumps.append(p.jumps)
             self.stretches[-1][0].append(p.now)
             self.stretches[-1][1].append(p.mono)
         self.at = 0                             # the stretch that the talker has come to
@@ -177,16 +184,18 @@ class Clock:
         k = min(bisect.bisect_left(gptps, gptp), len(gptps) - 1)
         return raws[k] + gptp - gptps[k]
 
-    def place(self, gptp: int, after: int) -> int:
-        """A slot's time, which has gPTP alone: in the first stretch that holds it after the slot before."""
+    def place(self, gptp: int, jumps: int, after: int) -> tuple:
+        """A slot's time, which has gPTP alone, and whether it is known: in the first stretch of its count that holds it after
+        the slot before. Where no pass has its count, only the order is known."""
         if not self.stretches:
-            return gptp if after is None else max(gptp, after)
-        for k in range(self.at, len(self.stretches)):
-            at, last = self.raw(k, gptp), k == len(self.stretches) - 1
-            if (after is None or at > after - APART_NS) and (last or at < self.stretches[k][1][-1] + SLOT_NS):
+            return (gptp if after is None else max(gptp, after)), True
+        may = [k for k in range(self.at, len(self.stretches)) if self.jumps[k] == jumps]
+        for k in may:
+            at = self.raw(k, gptp)
+            if (after is None or at > after - APART_NS) and (k == may[-1] or at < self.stretches[k][1][-1] + SLOT_NS):
                 self.at = k
-                return at
-        return after
+                return at, True
+        return (self.stretches[0][1][0] if after is None else after + SLOT_NS), False
 
 
 def slot_marks(s: Slot, late: bool) -> list:
@@ -200,7 +209,7 @@ def add_talker(trace: Trace, slots: dict, clock: Clock, is_: Settings) -> None:
     at, before, first = None, None, next(iter(slots.values())).t
     for s in slots.values():
         stretch = clock.at
-        at = clock.place(s.t - is_.lead + s.woke, at)
+        at, known = clock.place(s.t - is_.lead + s.woke, s.jumps, at)
         if before and (s.jumps != before.jumps or clock.at != stretch):
             lane.clock_changed(at)
         slack = is_.lead - s.woke - s.work
@@ -209,7 +218,8 @@ def add_talker(trace: Trace, slots: dict, clock: Clock, is_: Settings) -> None:
         left = {"time left us": slack / 1000} if measured else {}
         # after skipped slots the wake was for one of those: their count tells how long it was
         woke = {"slots skipped": s.skipped} if s.skipped else {"woke late us": s.woke / 1000}
-        lane.block("slot", at, s.work, {"packets": s.sent, **woke, "in the FIFO": s.level, "gPTP us": (s.t - first) / 1000})
+        unsure = {} if known else UNSURE
+        lane.block("slot", at, s.work, {"packets": s.sent, **woke, "in the FIFO": s.level, "gPTP us": (s.t - first) / 1000, **unsure})
         if measured:
             lane.curve("", at + s.work, slack)
         for mark in slot_marks(s, measured and slack < -is_.late):
@@ -225,7 +235,7 @@ def pdu_marks(p: Pdu, early: int) -> list:
 
 def pdu_says(p: Pdu) -> dict:
     left = {"time left us": p.margin / 1000} if p.flags & PDU_TV else {}
-    unsure = {"its time is uncertain": True} if p.flags & PDU_TU else {}
+    unsure = UNSURE if p.flags & PDU_TU else {}
     played = {"samples played": p.written} if p.written >= 0 else {"samples played": "none: the playout was idle"} if p.written == -1 else {}
     return {"input": p.flags & PDU_INPUT, "sequence": p.seq, **left, **unsure, **played}
 
@@ -234,15 +244,16 @@ def add_listener(trace: Trace, passes: dict, clock: Clock, is_: Settings) -> Non
     lane = Lane(trace, LISTENER, "listener", "wake to the first read")
     first = next(iter(passes.values())).now
     begins = {raw[0] for _, raw in clock.stretches[1:]}
-    before = None
     for p in passes.values():
-        if p.mono in begins or (before and p.jumps != before.jumps):
+        changed = p.mono in begins
+        if changed:
             lane.clock_changed(p.mono)
-        before = p
         if p.pdus:
             woke = {"woke late us": p.wake_late / 1000} if p.flags & PASS_TICK else {}
-            lane.block("read", p.mono - p.drained, p.drained, {"packets": p.pdus, **woke, "read again": bool(p.flags & PASS_READS),
-                                                               "gPTP us": (p.now - first) / 1000})
+            # from one gPTP reading to another: across a change of the clock it is no duration
+            lasted, unsure = (0, UNSURE) if changed or p.drained < 0 else (p.drained, {})
+            lane.block("read", p.mono - lasted, lasted, {"packets": p.pdus, **woke, "read again": bool(p.flags & PASS_READS),
+                                                         "gPTP us": (p.now - first) / 1000, **unsure})
         if p.pdus > PDUS:
             lane.mark(f"{p.pdus - PDUS} packets more, not recorded", p.mono, {})
         left = {}
@@ -259,7 +270,7 @@ def add_listener(trace: Trace, passes: dict, clock: Clock, is_: Settings) -> Non
 def main() -> None:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--note", help="what the viewer calls it")
-    args.add_argument("--now", nargs=2, metavar=("BOOT_ID", "UPTIME_S"), help="the board's, for the date")
+    args.add_argument("--now", nargs=3, metavar=("BOOT_ID", "UPTIME_S", "TIME_S"), help="for the date")
     args.add_argument("recording")
     args.add_argument("out")
     a = args.parse_args()

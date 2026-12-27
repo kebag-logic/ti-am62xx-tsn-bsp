@@ -19,12 +19,13 @@ usage() {
 
 on_board() { ssh "$BOARD" "$@"; }
 
-convert() { python3 -I "$HERE/media-trace.py" --now "$BOOT" "$UPTIME" "$@"; }
+convert() { python3 -I "$HERE/media-trace.py" --now "$BOOT" "$UPTIME" "$HERE_NOW" "$@"; }
 
-# The board's, for the date of a recording
+# The board's, and this computer's at the same moment, for the date of every recording
 clock() {
 	BOOT=$(on_board 'cat /proc/sys/kernel/random/boot_id')
 	UPTIME=$(on_board 'cut -d" " -f1 /proc/uptime')
+	HERE_NOW=$(date +%s)
 }
 
 now() {
@@ -49,7 +50,7 @@ fetch() { # <file on the board>
 
 faults() {
 	mkdir -p "$OUT"
-	on_board 'pidof avb-tm-save > /dev/null' ||
+	on_board '/etc/init.d/S98telemetry status' | grep -qx 'telemetry: avb-tm-save running' ||
 		echo "record.sh: avb-tm-save does not run on this board: its next fault leaves no file" >&2
 	files=$(on_board 'ls /data/log/avb-traces/fault-*.mtf /run/avb-traces/fault-*.mtf 2> /dev/null || :')
 	rc=0

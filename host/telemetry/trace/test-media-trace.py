@@ -42,17 +42,23 @@ def a_pass(number: int, now: int, mono: int, pdus: list = (FINE,), drained: int 
     return head + b"".join(words + [bytes(mt.PDU.size)] * (places - len(words)))
 
 
+def number_of(record: bytes) -> int:
+    return mt.PASS.unpack_from(record)[4] if len(record) != mt.SLOT.size else mt.SLOT.unpack(record)[9]
+
+
 def recording(slots: list = (), passes: list = (), **is_) -> bytes:
-    f = dict(number=42, gptp_is=1, pad=0, uptime=500 * 10**9, gptp=T0, wall=0, causes=(0, 3, 0, 0, 0), not_saved=7, gone=0) | is_
+    f = dict(number=42, gptp_is=1, pad=0, uptime=500 * 10**9, gptp=T0, wall=0, causes=(0, 3, 0, 0, 0), not_saved=7, gone=0, boot=BOOT) | is_
     parts = b""
     for ring, records in enumerate((slots, passes)):
         if records:
             blob = b"".join(records)
             crc = zlib.crc32(mt.PART.pack(ring, len(blob), 0, 0) + blob)
             parts += mt.PART.pack(ring, len(blob), crc, 0) + blob
-    causes, not_saved, gone = f.pop("causes"), f.pop("not_saved"), f.pop("gone")
+    causes, not_saved, gone, boot = (f.pop(name) for name in ("causes", "not_saved", "gone", "boot"))
+    ends = [(numbers[0], numbers[0] + len(numbers)) if (numbers := [number_of(r) for r in records]) else (0, 0)
+            for records in (slots, passes)]
     head = [b"MTF1", 1, 0, mt.HEAD.size, mt.HEAD.size + len(parts), mt.SLOT.size, mt.LINE, mt.PDU.size, mt.FIRST_PDUS, *f.values(),
-            LEAD, 125_000, LATE, 83_333, EARLY, *causes, not_saved, 0, len(slots), gone, 0, len(passes), 0, BOOT, b"4.1.0"]
+            LEAD, 125_000, LATE, 83_333, EARLY, *causes, not_saved, *ends[0], gone, *ends[1], 0, boot, b"4.1.0"]
     head[2] = zlib.crc32(mt.HEAD.pack(*head))
     return mt.HEAD.pack(*head) + parts
 
@@ -152,6 +158,33 @@ def test_one_clock() -> None:
             assert len(curves) == 2 * (len(steps) + 1), curves
 
 
+def test_clock_set_between() -> None:
+    """The slot's count says which clock its time is of. Set back by a slot, a time fits the clock of before as well."""
+    at = [T0 + k * SLOT_NS for k in range(8)]
+    for back in (SLOT_NS, 3 * SLOT_NS):
+        slots = [slot(k, t + LEAD - (back if k >= 5 else 0), woke=0, jumps=int(k >= 5)) for k, t in enumerate(at)]
+        passes = [a_pass(k, t - (back if k >= 5 else 0) + 10_000, RAW0 + k * SLOT_NS + 10_000, jumps=int(k >= 5)) for k, t in enumerate(at)]
+        events = trace_of(slots, passes)
+        assert [b["ts"] for b in blocks(events, mt.TALKER)] == [k * 125 for k in range(8)], blocks(events, mt.TALKER)
+        assert [m for m in marks(events) if m[0] == mt.TALKER] == [(mt.TALKER, "clock changed")], marks(events)
+
+
+def test_clock_not_known() -> None:
+    """No pass has the count of the last two slots: they come after the others, and say that their time is uncertain."""
+    slots = [slot(k, T0 + k * SLOT_NS + LEAD - (900_000 if k > 1 else 0), woke=0, jumps=int(k > 1)) for k in range(4)]
+    made = blocks(trace_of(slots, [a_pass(0, T0, RAW0), a_pass(1, T0 + SLOT_NS, RAW0 + SLOT_NS)]), mt.TALKER)
+    assert [(b["ts"], b["args"].get("its time is uncertain")) for b in made] == [(3, None), (128, None), (253, True), (378, True)], made
+
+
+def test_clock_set_in_a_read() -> None:
+    """The time before the read is of one clock, the read's of another: what lies between is no duration."""
+    for step, drained in ((2_000_000, 2_003_000), (-2_000_000, -1_997_000)):
+        made = blocks(trace_of(passes=[a_pass(0, T0, RAW0), a_pass(1, T0 + SLOT_NS + step, RAW0 + SLOT_NS, drained=drained, jumps=1)]),
+                      mt.LISTENER)
+        told = [(b["ts"], b["dur"], b["args"].get("its time is uncertain")) for b in made]
+        assert told == [(0, 3, None), (128, 0, True)], told
+
+
 def test_talker_alone() -> None:
     events = trace_of([slot(0, T0), slot(1, T0 + SLOT_NS), slot(2, T0 - 10 * SLOT_NS, jumps=1), slot(3, T0 - 9 * SLOT_NS, jumps=1)])
     at = [b["ts"] for b in blocks(events, mt.TALKER)]
@@ -186,7 +219,8 @@ def test_layout() -> None:
                                                        "MTM_PDU_INPUT", "MTM_PDU_TV", "MTM_PDU_TU", "MTM_PDU_SHORT", "MTM_PDU_LATE",
                                                        "MTM_FIRST_PDUS", "MTM_PDUS")}
     values |= {"sizeof(struct save_head)": mt.HEAD.size, "sizeof(struct save_part)": mt.PART.size, "SAVE_FORMAT": 1,
-               "SAVE_CAUSES": len(mt.CAUSES), "SAVE_GPTP_UNLOCKED": 0, "SAVE_GPTP_LOCKED": 1, "SAVE_GPTP_GRANDMASTER": 2}
+               "SAVE_CAUSES": len(mt.CAUSES), "SAVE_GPTP_UNLOCKED": 0, "SAVE_GPTP_LOCKED": 1, "SAVE_GPTP_GRANDMASTER": 2,
+               "SAVE_GPTP_UNKNOWN": 3}
     asks = [f"offsetof({place})" for place in here] + list(values)
     source = '#include <stdio.h>\n#include "tm_save.h"\nint main(void)\n{\n' + "".join(
         f'\tprintf("%zu\\n", (size_t)({ask}));\n' for ask in asks) + "}\n"
@@ -206,10 +240,10 @@ def test_note() -> None:
                            "7 faults before it have no trace", r.note(None)
     alone = mt.Recording(recording([slot(0, T0)], number=0, causes=(0,) * 5, not_saved=0, gone=5, gptp_is=2)).note(None)
     assert alone == "by hand: date unknown; gPTP from this board; no recording of the listener; 5 records written over", alone
-    assert [mt.Recording(recording(gptp_is=n)).gptp_is for n in range(4)] == ["not locked", "locked", "from this board", "not known"]
-    assert r.date([BOOT.decode(), "560"]) in [time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() - 60 - k)) for k in (0, 1)]
-    assert r.date(["another", "560"]) == "date unknown"
-    assert mt.Recording(recording(wall=1_800_000_000 * 10**9)).date(["another", "560"]) == "2027-01-15 08:00:00 UTC"
+    assert [mt.Recording(recording(gptp_is=n)).gptp_is for n in range(5)] == ["not locked", "locked", "from this board", "not known", "not known"]
+    assert r.date([BOOT.decode(), "560", "1800000060"]) == "2027-01-15 08:00:00 UTC"
+    assert r.date(["another", "560", "1800000060"]) == "date unknown"
+    assert mt.Recording(recording(wall=1_800_000_000 * 10**9)).date(["another", "560", "1"]) == "2027-01-15 08:00:00 UTC"
 
 
 def refused(blob: bytes) -> str:
@@ -225,6 +259,10 @@ def test_damaged() -> None:
     assert not refused(whole)
     for at in range(len(whole)):
         assert refused(whole[:at]) and refused(whole[:at] + bytes([whole[at] ^ 1]) + whole[at + 1:]), f"taken, wrong at byte {at}"
+    for wrong in ([1, 0], [0, 0]):
+        assert refused(recording([slot(k, T0) for k in wrong])), "out of order"
+    mine, foreign = recording([slot(2048 + k, T0) for k in range(2)]), recording([slot(k, T0) for k in range(2)])
+    assert not refused(mine) and refused(mine[:mt.HEAD.size] + foreign[mt.HEAD.size:]), "a part of another recording"
     other = bytearray(whole)
     other[4] = 2
     assert "another format" in refused(bytes(other)) and "not a recording" in refused(bytes(1000))
@@ -235,7 +273,7 @@ SSH = """#!/bin/sh
 shift
 printf '%s\\n' "$*" >> "$BOARD_ROOT/asked"
 case "$*" in *avb-tm-save\\ -1) [ ! -e "$BOARD_ROOT/cut" ] || { avb-tm-save -1; exit 255; } ;; esac
-exec sh -c "$(printf '%s' "$*" | sed "s|/run/|$BOARD_ROOT/memory/|g; s|/data/log/|$BOARD_ROOT/data/|g")"
+exec sh -c "$(printf '%s' "$*" | sed "s|/run/|$BOARD_ROOT/memory/|g; s|/data/log/|$BOARD_ROOT/data/|g; s|/etc/init.d/|$BOARD_ROOT/bin/|g")"
 """
 
 
@@ -247,11 +285,14 @@ class Board:
         for name in ("memory/avb-traces", "data/avb-traces", "bin", "tmp"):
             (self.root / name).mkdir(parents=True)
         self.program("ssh", SSH)
-        self.program("pidof", "#!/bin/sh\nexit 1\n")
+        self.saver_runs(False)
 
     def program(self, name: str, text: str) -> None:
         (self.root / "bin" / name).write_text(text)
         (self.root / "bin" / name).chmod(0o755)
+
+    def saver_runs(self, it_does: bool) -> None:
+        self.program("S98telemetry", f"#!/bin/sh\necho 'telemetry: avb-tm-save {'' if it_does else 'not '}running'\n")
 
     def record(self, *args) -> subprocess.CompletedProcess:
         env = os.environ | {"PATH": f"{self.root}/bin:{os.environ['PATH']}", "BOARD_ROOT": str(self.root),
@@ -291,11 +332,26 @@ def test_faults() -> None:
         (on_card / "fault-000043-0123abcd.mtf").unlink()
         (on_card / "fault-000042-89efcdab.mtf").write_bytes(recording([slot(0, T0)]))
         (board.root / "asked").unlink()
-        board.program("pidof", "#!/bin/sh\necho 7\n")
+        board.saver_runs(True)
         done = board.record("--faults", "board", out)
         assert done.returncode == 0 and "does not run" not in done.stderr, done
         assert (out / "fault-000042-89efcdab.json").exists(), "the same number, of another start or board"
         assert "fault-000042-0123abcd" not in (board.root / "asked").read_text(), "a file is fetched once"
+
+
+def test_one_date() -> None:
+    """However long the fetch takes: the time of every file comes from one look at both clocks."""
+    with tempfile.TemporaryDirectory() as d:
+        board, boot = Board(d), Path("/proc/sys/kernel/random/boot_id").read_bytes().strip()
+        slow = SSH.replace("shift\n", 'shift\ncase "$*" in *"nice -n 19 cat "*) sleep 1.1 ;; esac\n', 1)
+        board.program("ssh", slow.replace('exec sh', 'case "$*" in *uptime*) echo 560; exit ;; esac\nexec sh', 1))
+        for n in (1, 2):
+            (board.root / f"data/avb-traces/fault-00000{n}-0123abcd.mtf").write_bytes(recording([slot(0, T0)], number=n, boot=boot))
+        before = time.time()
+        said = board.record("--faults", "board", Path(d, "mine")).stdout
+        dates = {line.split(": ")[2].split(";")[0] for line in said.splitlines()}
+        near = {time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(before - 60 + k)) for k in (0, 1)}
+        assert len(dates) == 1 and dates <= near and said.count("fault ") == 2, said
 
 
 def test_no_identity() -> None:

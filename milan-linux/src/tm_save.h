@@ -37,13 +37,22 @@ struct save_counts {
 	uint64_t n[SAVE_CAUSES];        // since the last look, or gathered over some
 };
 
+// One start of milan-mediad. It can start again in the same process, so the PID alone does not tell: each start makes new
+// rings
+struct save_run {
+	uint32_t pid;
+	uint64_t ring;                  // the first ring's file, by its inode; 0: there is none
+};
+bool save_same_run(const struct save_run *a, const struct save_run *b);
+struct save_run save_run_of(const char *media_name, const struct media_tm *tm);
+
 struct save_watch {
 	const char *media_name, *sysfs;
 	struct milan_media media;       // as the last look found them
 	struct media_tm tm;
 	long long usb_in, usb_out;
 	bool usb;                       // the two counts were there
-	uint32_t pid;                   // milan-mediad's, 0 before the first look at it
+	struct save_run run;            // whose counts these are, 0 before the first look
 	int64_t since_ns;               // that look's time
 };
 // What came since the last look. Nothing in the first SAVE_SETTLE_NS after milan-mediad started, and no lock lost by an
@@ -62,9 +71,10 @@ void save_counts_add(struct save_counts *to, const struct save_counts *c);
 enum { SAVE_SLOTS, SAVE_PASSES, SAVE_RINGS };
 
 enum save_gptp {
-	SAVE_GPTP_UNLOCKED,             // or no flexptpd
+	SAVE_GPTP_UNLOCKED,
 	SAVE_GPTP_LOCKED,               // to another board's clock
-	SAVE_GPTP_GRANDMASTER           // this board's clock is the network's: there is nothing to lock to
+	SAVE_GPTP_GRANDMASTER,          // this board's clock is the network's: there is nothing to lock to
+	SAVE_GPTP_UNKNOWN               // no flexptpd, or its status could not be read
 };
 
 struct save_ring {

@@ -46,7 +46,7 @@ SAVE_RAM=${TELEMETRY_SAVE_RAM:-/run/avb-traces}
 SAVE_CARD=${TELEMETRY_SAVE_CARD:-/data/log/avb-traces}
 MOUNT=${TELEMETRY_MOUNT:-mount}
 MOUNTS=${TELEMETRY_MOUNTS:-/proc/mounts}
-SAVER_ENDS=${TELEMETRY_SAVER_ENDS:-120}           # tenths of a second: a file on its way to the card takes 10 s
+SAVER_ENDS=${TELEMETRY_SAVER_ENDS:-180}           # tenths of a second: a file takes 5 s to RAM and 12 s to the card
 SSD=${TELEMETRY_SSD:-start-stop-daemon}
 CHRT=${TELEMETRY_CHRT:-chrt}
 CHOWN=${TELEMETRY_CHOWN:-chown}
@@ -174,7 +174,8 @@ saver_pid() {
 
 # A file system of its own, once and never taken away: it holds the files to 40 MB of RAM, whatever writes them
 save_folder() {
-	mkdir -p "$SAVE_RAM" "$SAVE_CARD" 2> /dev/null
+	mkdir -p "$SAVE_RAM"
+	[ "$AVB_MEDIA_TELEMETRY_SAVE" != card ] || mkdir -p "$SAVE_CARD" 2> /dev/null
 	grep -q " $SAVE_RAM tmpfs " "$MOUNTS" ||
 		"$MOUNT" -t tmpfs -o size=40m,mode=0750,nosuid,nodev,noexec tmpfs "$SAVE_RAM"
 }
@@ -211,7 +212,8 @@ end_saver() {
 		done
 		p=$(saver_pid) && kill -KILL "$p"
 	fi
-	rm -f "$SAVER_PIDF" "$SAVE_RAM"/*.part "$SAVE_CARD"/*.part
+	rm -f "$SAVER_PIDF" "$SAVE_RAM"/*.part
+	[ "${AVB_MEDIA_TELEMETRY_SAVE:-}" != card ] || rm -f "$SAVE_CARD"/*.part
 }
 
 # It is not started again when it dies: the page and the audio go on, and here it is said
