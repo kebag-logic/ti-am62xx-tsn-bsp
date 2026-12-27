@@ -135,6 +135,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1).
 - Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
+- Copying a file with `ssh` or `scp` no longer breaks the USB audio ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)). A fetch by `ssh` lost over 100 audio packets within seconds.
+- `sshd`'s buffer grew to about 3 MB and was copied again at each step. The kernel now takes that data at once.
+- For this, a TCP connection starts with a send buffer of 4 MB, not 16 KB (`net.ipv4.tcp_wmem`).
+- On one board, `ssh` and `scp` from it and `scp` to it ran for 58 s each without a lost packet, some 165 MB each.
+- With the old value, 108 packets were lost after 8 MB.
 - The listener now converts received samples four at a time, not one by one ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). The samples are the same.
 - An arm64 build of `milan-mediad` now stops if the compiler did not do so. It needs GCC 12 or later.
 - A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
@@ -201,6 +206,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 ### Known issues
 
+- A program on the bridge that writes much memory still breaks the USB audio, for milliseconds at a time ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)). Stop the audio before an update.
 - On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.
 - usb0 carried about 25 Mbit/s to the board and 18 Mbit/s from it then, not its 50 Mbit/s cap.
 - Both versions silenced frames, each time when the board took a stream packet after its presentation time:
