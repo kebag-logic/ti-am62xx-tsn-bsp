@@ -73,6 +73,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A Pdelay_Req the network stack does not send goes again with its sequenceId, not too early either. Each whole interval without one counts as one unanswered request.
 - flexptpd counts a message it could not send as a transmit drop, no longer as a lost timestamp. Only its log shows them yet ([#281](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/281)).
 - The exporter's `milan_gptp_tx_timestamps_lost_total` no longer rises for them.
+- The gPTP grandmaster change counter that controllers read could stay one too low from boot on ([#97](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/97)).
+- That took a board that was grandmaster for less than 100 ms before a better clock took over, as when two devices start together.
+- flexptpd now tells which clock was the first grandmaster, and `milan-ctrld` counts that change.
 - flexptpd takes a waiting tick, link change or reset on every pass, so steady traffic no longer holds them up.
 - So they can come before a message that arrived at the same time.
 
@@ -82,6 +85,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
 - At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
 - It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- With diagnostics on, a stop no longer prints the receive trace, which took longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
 - `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
 - The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
 - Before, the next one took the settings the old one had changed as the original ones.
@@ -91,6 +95,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
 - Under a boot loader that does not isolate the loops' CPUs, the mode line and `S95avb status` name that cause and its cure ([what the loops need](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader)).
 - The loops then never start, not even by hand on CPU 0: there they could stall the kernel and hang at a stop ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
+
+### Controllers
+
+- A controller is told of a changed counter however long ago the last such message was ([#282](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/282)).
+- Before, once that message was 25 days old, the next one could stay away for up to 25 days more. Counters read by command were right.
 
 ### Audio and streams
 
@@ -125,6 +134,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - After a quick link loss, `milan-ctrld` reads the link rate and weighs its outputs again. All could stay admitted on a slower link.
 - `milan-ctrld` keeps reading a 10 Mb/s link's rate past 49.7 days of uptime. The wrap of its millisecond clock could end that.
 - An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
+- A write into 8 adjacent outputs now stores its frames in stretches of the ring ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
+- A write now publishes its frames together, after one barrier, not each after its own. A write held before that barrier has published none of its frames.
+- So the frames the playout reaches during such a hold are silent and count as late. Before, those stored up to the hold were played.
 
 ### Building and developing
 

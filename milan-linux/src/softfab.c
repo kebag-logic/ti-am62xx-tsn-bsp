@@ -271,13 +271,15 @@ static bool went_back(uint32_t earlier, uint32_t later)
 // The first grandmaster since boot replaces none. Until then, this clock named
 // by a port that is down, not asCapable or listening only stands in: it is the
 // grandmaster once the port is MASTER (IEEE 802.1AS-2011 10.3.12). So boot
-// counts none, whichever clock is grandmaster.
+// counts none, whichever clock is grandmaster. flexptpd says whether this clock
+// was (first_gm), also when its port was MASTER only between two reads.
 //
 // Limits, from what one read every 100 ms can see. In each case the count is off
 // from then until milan-ctrld restarts or the board reboots; each later change
 // still counts 1.
-// - The board MASTER for less than a poll as the first grandmaster since boot,
-//   then a better one: it looks like an ordinary boot beside that one, 1 too few.
+// - An earlier flexptpd, without first_gm: the board MASTER for less than a poll as
+//   the first grandmaster, then a better one, looks like an ordinary boot beside
+//   that one, 1 too few.
 // - A restart of flexptpd together with changes inside one poll: fewer.
 // - milan-ctrld started beside the block of a stopped flexptpd, read once before
 //   it expires, then flexptpd restarted in its place: the new start counts, 2 too
@@ -319,8 +321,9 @@ static void count_gm_changes(struct softfab *sf, const struct gptp_status *st, b
 
 	if (!sf->gm_elected) {
 		if (n > 0u) {
-			sf->gm_elected = true;  // the first change out of this clock standing in
-			n--;
+			// the first change out of this clock standing in, unless it was the first grandmaster
+			sf->gm_elected = true;
+			n -= st->first_gm != GPTP_FIRST_GM_OWN;
 		} else {
 			sf->gm_elected = gm != st->own_identity || st->port_state == GPTP_PORT_MASTER;
 		}

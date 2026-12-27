@@ -46,6 +46,10 @@ Read `milan-dp` for `MEDIA_DIAG v=1` rows and `DIAG_CLOCK`.
 
 SIGUSR1 also asks mediad to log its counters from the housekeeping thread.
 
+It also prints the receive trace to standard error: the last 32768 packets of each input.
+
+A stop prints no trace, and ends one that still runs. Ask for the trace before the stop.
+
 Check [MILAN_MEDIA_VERSION](../milan-linux/src/media.h) for the block version. Install milan-ctrld, milan-mediad and milan-dp together.
 
 Older readers reject the new layout.
@@ -67,7 +71,7 @@ No audio sample, servo or reset decision depends on them.
 
 | Event | Unit and meaning |
 |---|---|
-| rx_ring_under | Frames absent when consuming a primed input path. Initial silence and stopped/unbound inputs excluded. |
+| rx_ring_under | Frames absent when consuming a primed input path. Initial silence and stopped/unbound inputs excluded. A frame played while its write still stores the diagnostics' tags, which come after the run's own, counts here too; that write counts it late. |
 | rx_ring_over | Frames rejected beyond the ring's far edge. |
 | rx_seq_gap | PDUs with a nonconsecutive sequence number, including duplicates/reordering; not inferred packet loss. |
 | rx_late_drop | Frames rejected behind the playout guard, actually discarded. |

@@ -1,0 +1,83 @@
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Subject: [PATCH] AECP: a wait that is over stays over after 24.8 days
+
+A counters notification keeps a second to the last one of its descriptor
+(Milan v1.2 5.4.5.2, Table 5.22). The core keeps the end of that second,
+counter_at, for good, and compared it by the signed difference of the 32-bit
+millisecond clock. From 2^31 ms on, 24.8 days, an old end looks like one to
+come: the next notification was held back for up to 24.8 days. The pace of
+the retry rounds, retry_pace, was compared the same way.
+
+Neither wait is longer than a second. So waits() takes an end that is more
+than two seconds ahead for an old one. That is wrong for two seconds in
+49.7 days, and then only by waiting them out.
+
+due() stays for the deadlines that are looked at only while they are armed.
+The two scripts that look for the changed lines follow.
+
+--- a/sw/firmware/ctrl/aecp/aecp.c
++++ b/sw/firmware/ctrl/aecp/aecp.c
+@@ -48,6 +48,14 @@
+ 	return (uint32_t)(time - deadline) < 0x80000000u;
+ }
+ 
++// Whether a wait of at most a second, until deadline, still holds. For a deadline that is kept after its wait is over:
++// due() takes one for a time to come again once it is 2^31 ms (24.8 days) old. Here one further ahead than two seconds
++// is an old one; the second above the longest wait is for one that starts after the time the core last read.
++static bool waits(uint32_t time, uint32_t deadline)
++{
++	return (uint32_t)(deadline - time - 1u) < 2000u;
++}
++
+ _Static_assert(AECP_REGISTRATIONS == 16u, "16 per AVB Interface (Milan v1.2 5.3.4.2), a bit each in aecp.used");
+ 
+ // Whether registry[i][n] is used, off aecp.used (#665).
+@@ -218,7 +226,7 @@
+ 			}
+ 		}
+ 		if ((e->pending & 8u) != 0u && (e->retry_pending & 8u) == 0u && !e->awaiting_output) {
+-			if (e->counter_sent && !due(a->now, e->counter_at)) {
++			if (e->counter_sent && waits(a->now, e->counter_at)) {
+ 				if (!armed || due(deadline, e->counter_at)) {
+ 					deadline = e->counter_at;
+ 					armed = true;
+@@ -958,7 +966,7 @@
+ 		for (unsigned bit = 0; bit < 4u; ++bit) {
+ 			if ((e->pending & (1u << bit)) == 0u ||
+ 			    (e->retry_pending & (1u << bit)) != 0u ||
+-			    (bit == 3u && (e->awaiting_output || (e->counter_sent && !due(a->now, e->counter_at))))) {
++			    (bit == 3u && (e->awaiting_output || (e->counter_sent && waits(a->now, e->counter_at))))) {
+ 				continue;
+ 			}
+ 			// A port that refused this round refuses the rest of it: one attempt a port (AECP_ROUND_PORTS), and what it
+@@ -1117,7 +1125,7 @@
+ bool aecp_retry_aged(struct aecp *a, uint32_t pace_ms)
+ {
+ 	// only a held notice, as arm left it, and only when the round would try it now
+-	if (!aecp_enter(a) || !a->retry_held || round_waits(a) || !due(now(a), a->retry_pace)) {
++	if (!aecp_enter(a) || !a->retry_held || round_waits(a) || waits(now(a), a->retry_pace)) {
+ 		return false;
+ 	}
+ 	a->retry_pace = a->now + pace_ms;
+--- a/sw/firmware/ctrl/test/aecp_retry_mutants.py
++++ b/sw/firmware/ctrl/test/aecp_retry_mutants.py
+@@ -119,7 +119,7 @@
+      ('Core.HeldRetryIsAgedAtTheRoundsPaceWhenTheRoundCouldTakeIt',
+       'no retry is aged while a response is owed')),
+     ('retry-aged-without-the-pace', 'aecp.c',
+-     ' || !due(now(a), a->retry_pace)',
++     ' || waits(now(a), a->retry_pace)',
+      '',
+      ('Core.HeldRetryIsAgedAtTheRoundsPaceWhenTheRoundCouldTakeIt',
+       'an aged round sets the pace, which holds the next off')),
+--- a/tb/verilator/ctrl_service_hooks/hooks.py
++++ b/tb/verilator/ctrl_service_hooks/hooks.py
+@@ -224,7 +224,7 @@
+                  '\tif (e->type == MBX_EV_TYPE_COUNTERS_CHANGED && !e->every) {\n',
+                  '\tif (e->type == MBX_EV_TYPE_COUNTERS_CHANGED && !e->every) {\n' + SPIN),),
+                'hooks-counters', 'LATE H-COUNTERS', 'answering', 'counters.first.if0'),
+-         Plant((('aecp/aecp.c', '(bit == 3u && (e->awaiting_output || (e->counter_sent && !due(a->now, '
++         Plant((('aecp/aecp.c', '(bit == 3u && (e->awaiting_output || (e->counter_sent && waits(a->now, '
+                  'e->counter_at)))))', '(bit == 3u && e->awaiting_output))'),),
+                'hooks-counters', 'ORDER H-COUNTERS', 'answering')),
+     Hook('H-MAAP', ('maap',), 'IEEE 1722-2016 B.3.4.2, B.3.6.6, Table B.8; Milan v1.2 4.3.3.1',

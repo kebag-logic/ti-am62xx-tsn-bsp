@@ -471,11 +471,12 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # long a withdrawn Talker waits before a changed destination; 0026 adds the
 # builder's one-port layout, which PREVIOUS_REV's configurations do not select;
 # 0027 only tests; 0028 only when the AECP core's IDENTIFY deadline reads the
-# clock.
+# clock; 0029 only when its waits count as over.
 PREVIOUS_REV ?= bd78b147d9394ca48b24c1a6343acc250d7cb473
 PREVIOUS_DROPPED :=
 PREVIOUS_ADDED := 0025-srp-redeclare-hold-off-margin.patch 0026-builder-single-stream-port.patch \
-	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch
+	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch \
+	0029-aecp-waits-end-for-good.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
@@ -921,6 +922,16 @@ check-aecp-snapshot: $(O)/test_aecp_snapshot
 check: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
 
+# the AECP core's waits against a last time weeks ago (patches/milan-fpga/0029): the core alone, on the test's clock
+$(O)/test_aecp_notice_clock: tests/test_aecp_notice_clock.c $(IDENTIFY_TEST_FW)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^
+
+check-aecp-notice-clock: $(O)/test_aecp_notice_clock
+	$(O)/test_aecp_notice_clock
+
+check: check-aecp-notice-clock
+.PHONY: check-aecp-notice-clock
+
 # a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
 # gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
 # srp_mbx.c as built here; the test includes srp_mbx.c, so it and the headers that set the hold-off and the spread
@@ -1098,6 +1109,13 @@ $(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c 
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_map.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# A write's stores into the ring (#179) against one slot at a time, in their
+# order, for every start slot and length of a small ring, with a guard page
+# after the ring and after the records, and in S4 one before them
+$(O)/test_playout_stretch: tests/test_playout_stretch.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stretch.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # A frame's publication under ThreadSanitizer (#151), ordered by nothing else;
 # its positive control must be reported (exit 66)
 $(O)/test_playout_publish: tests/test_playout_publish.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -1111,7 +1129,7 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
+.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
@@ -1120,6 +1138,8 @@ check-playout-horizon: $(O)/test_playout_horizon
 	$(O)/test_playout_horizon
 check-playout-map: $(O)/test_playout_map
 	$(O)/test_playout_map
+check-playout-stretch: $(O)/test_playout_stretch
+	$(O)/test_playout_stretch
 check-playout-gate: $(O)/test_playout_gate
 	$(O)/test_playout_gate
 check-playout-stress: $(O)/test_playout_stress
@@ -1172,7 +1192,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
+check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
@@ -1203,7 +1223,7 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
 check: check-load3967
-check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring
+check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring check-trace-stop
 	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
 	$(O)/test_report_names
@@ -1230,6 +1250,15 @@ $(O)/test_report_names: tests/test_report_names.c src/milan_mediad.c src/media.c
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/media.c src/shmblk.c src/gptp_time.c src/audio_sim.c -lm -lpthread -lrt
 
 $(O)/test_trace_ring: tests/test_trace_ring.c src/media.c src/shmblk.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
+
+.PHONY: check-trace-stop
+check-trace-stop: $(O)/test_trace_stop
+	$(O)/test_trace_stop
+	$(O)/test_trace_stop asked
+
+$(O)/test_trace_stop: tests/test_trace_stop.c src/media.c src/shmblk.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
 check: check-maap-store
@@ -1274,3 +1303,15 @@ $(O)/test_adp_link_return: tests/test_adp_link_return.c $(O)/fw/adp.o
 	$(CC) $(OWN_CFLAGS) -o $@ $< $(O)/fw/adp.o
 check-adp-ready: $(O)/milan-ctrld
 	tests/run-netns-adp.sh $(O)/milan-ctrld config/entity.conf
+
+# with SRP an output sends only while it is licensed, stops when its licence goes and starts when it is back (talker.c
+# streams_of, run)
+$(O)/test_talker_licence: tests/test_talker_licence.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+
+.PHONY: check-talker-licence
+check-talker-licence: $(O)/test_talker_licence
+	$(O)/test_talker_licence
+
+check: check-talker-licence
