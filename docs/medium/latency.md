@@ -52,6 +52,10 @@ Without that queueing, the board picks 8: with `TDM8_NCM_SUBMIT_CPU=-1`, with EC
 
 6 and 8 requests are the other supported depths, 250 and 500 µs later at the PC, with 625 and 875 µs of margin.
 
+Choose 8 on a board where programs of your own write much memory while USB audio runs.
+
+That depth rides out short bursts of it. Long bursts, such as those of `dd bs=16M`, still leave gaps ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)).
+
 The other values in the table are set for every release. Change them only as a developer, with the comments in `/etc/avb/avb.env` in front of you.
 
 ## Compare 4 and 8 requests
