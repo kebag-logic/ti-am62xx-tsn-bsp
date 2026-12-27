@@ -1,20 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 // SPDX-License-Identifier: Apache-2.0
 //
-// media_tm_thread.h - a media thread's side of media_tm.h, in its second build
-// only. Two costs are kept apart:
+// media_tm_thread.h - what a media thread keeps of each of its passes for
+// media_tm.h, in its second build only: the raw values it has in hand, in a
+// record in a ring. It judges nothing and adds nothing up. The main thread
+// makes the sums, the windows, the faults and their causes of it, on CPU 0.
 //
-//   a pass     adds to sums and extremes, in memory it writes anyway: no clock
-//              reading, no lock, no system call, nothing shared
-//   a report   every 50 ms: gives them to the main thread as one record, and
-//              starts them anew. All else is worked out there, on CPU 0
+//   talker    a record a slot, 32 bytes
+//   listener  a record a pass: a line with the pass and its first four PDUs, and
+//             a line with the next eight, written only when they came
 //
-// The report ring has one writer, which never waits for the reader nor looks at
-// it: a report not taken in time is written over, and the reader finds out.
+// Every pass runs the same instructions, with a fault or without, so none of
+// them is new to the caches, and no pass costs more than its PDUs. The lines
+// that a record will need are fetched two passes before.
 //
-// A fault's own branch does what only a fault needs: it counts, and makes one
-// record a pass at most, into a ring of its own. That one is not written over,
-// as the first records tell most: with no place left a record is lost, counted.
+// A ring has one writer, which never waits for the reader nor looks at it. A
+// record not taken within MTM_RING passes is written over; the reader knows how
+// many were, as it counts them too.
 
 #ifndef MILAN_MEDIA_TM_THREAD_H
 #define MILAN_MEDIA_TM_THREAD_H
@@ -25,230 +27,234 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "gptp_time.h"
-#include "media_tm.h"
-
 #define MTM_LINE 64u
-#define MTM_REPORTS 128u                // 6.4 s: the main thread, here every 100 ms, may be held up that long
-#define MTM_RECORDS 64u                 // faults the main thread has not taken yet
-#define MTM_FAULTS_A_REPORT 4u          // records between two reports; the other faults are only counted
-#define MTM_REPORT_WORDS 24u            // three cache lines. A fourth costs its fetch: not without measuring it
+#define MTM_RING 65536u                 // records: 8 s, at one every 125 us
+#define MTM_AHEAD 2u                    // the record whose lines a pass fetches, after its own
+#define MTM_FIRST_PDUS 4u               // PDUs in a pass's first line
+#define MTM_PDUS 12u                    // with those in its second; the ones past them are only counted
 
-// ---- the pieces a pass adds ---------------------------------------------------------------------
+// ---- the records --------------------------------------------------------------------------------
 
-// What a report holds of one stream's slack. All of it from the same PDUs, so min <= mean <= max
-struct mtm_sums {
-	int64_t sum;
-	uint64_t n;                     // as wide as the sum: the two are loaded, and stored, as a pair
-	int32_t min, max;
+// A PDU as one input took it: a stream bound to two inputs makes two
+struct mtm_pdu {
+	int32_t margin;                 // its presentation time less its receive stamp; without tv it says nothing
+	uint8_t seq;
+	uint8_t gap;                    // sequence numbers from the one before to it, less 1: 0 in order, 255 the same again
+	int8_t written;                 // of its frames, those the playout took; -1: it was idle; MTM_NOT_PLAYED
+	uint8_t flags;                  // MTM_PDU_*
 };
-#define MTM_NO_SUMS ((struct mtm_sums){.min = INT32_MAX, .max = INT32_MIN})
+#define MTM_NOT_PLAYED INT8_MIN         // too early, another format, or the first ones without a stamp to place them by
 
-// A PDU's slack is the difference of its 32-bit stamp, so it fits
-static inline void mtm_pdu(struct mtm_sums *s, int32_t slack)
-{
-	s->sum += slack;
-	s->n++;
-	s->min = slack < s->min ? slack : s->min;
-	s->max = slack > s->max ? slack : s->max;
-}
+#define MTM_PDU_INPUT 0x03u
+#define MTM_PDU_TV 0x04u
+#define MTM_PDU_TU 0x08u
+#define MTM_PDU_MR 0x10u
+#define MTM_PDU_HELD 0x20u              // off the media clock, played where the last one left off
+#define MTM_PDU_HELD_LATE 0x40u         // and late by its own stamp there
+#define MTM_PDU_LATE 0x80u              // counted as LATE_TIMESTAMP
 
-// The listener's passes over its ring
-struct mtm_drains {
-	int64_t delay_sum, delay_max;
-	uint32_t passes, pdus, least, most;
-};
-#define MTM_NO_DRAINS ((struct mtm_drains){.delay_max = INT64_MIN, .least = UINT32_MAX})
-
-static inline void mtm_delay(struct mtm_drains *d, int64_t delay)
-{
-	d->delay_sum += delay;
-	d->delay_max = delay > d->delay_max ? delay : d->delay_max;
-}
-
-static inline void mtm_drain(struct mtm_drains *d, uint32_t pdus)
-{
-	d->passes++;
-	d->pdus += pdus;
-	d->least = pdus < d->least ? pdus : d->least;
-	d->most = pdus > d->most ? pdus : d->most;
-}
-
-// The talker's slots that sent a PDU
-struct mtm_slots {
-	int64_t late_sum;                       // the hand-over after the slot's time: the slack's negative
-	uint64_t n;                             // loaded and stored with it
-	int64_t late_min, late_max;
-	int64_t wake_max;
-};
-#define MTM_NO_SLOTS ((struct mtm_slots){.late_min = INT64_MAX, .late_max = INT64_MIN, .wake_max = INT64_MIN})
-
-static inline void mtm_slot(struct mtm_slots *s, int64_t late, int64_t woke)
-{
-	s->late_sum += late;
-	s->n++;
-	s->late_min = late < s->late_min ? late : s->late_min;
-	s->late_max = late > s->late_max ? late : s->late_max;
-	s->wake_max = woke > s->wake_max ? woke : s->wake_max;
-}
-
-// ---- the report ---------------------------------------------------------------------------------
-
-// What a report's figures cannot be used for
-#define MTM_CUT_INPUT(i) (1u << (i))    // the input's stream, or its clock, is not the same in all of it
-#define MTM_CUT_SLOTS (1u << 8)         // an output started or stopped, or the slots started anew on a new time
-#define MTM_CUT_FIFO (1u << 9)          // the USB host did not play in all of it
-#define MTM_CUT_ALL (1u << 10)          // the loop took its core, or left it
-#define MTM_BEGINS (1u << 11)           // nothing is measured yet: it only gives the next one its start
-
-struct mtm_stamp {
-	uint64_t serial;                // counts the thread's reports, from 0
-	int64_t end_ns;                 // CLOCK_MONOTONIC; the next one's start
-	int64_t gptp, raw;              // gPTP time and CLOCK_MONOTONIC_RAW at one time, and the steps counted by then:
-	uint32_t jumps;                 // two reports in a row tell whether gPTP time stepped between them
-	uint32_t cuts;                  // MTM_CUT_*, MTM_BEGINS
+struct mtm_pass {
+	int64_t now;                    // gPTP time of the first read of the ring, the receive stamp of the PDUs it found
+	int64_t mono;                   // CLOCK_MONOTONIC at the wake
+	int32_t wake_late;              // after the tick
+	int32_t drained;                // from the first gPTP reading after the wake to `now`
+	uint32_t serial;                // the pass's number, its low half
+	uint16_t pdus;                  // that the inputs took, those with no entry too
+	uint8_t jumps;                  // gPTP time's steps so far, the low byte
+	uint8_t flags;                  // MTM_PASS_*
+	struct mtm_pdu pdu[MTM_FIRST_PDUS];
 };
 
-struct mtm_listener_report {
-	struct mtm_stamp at;
-	struct mtm_drains drains;       // none on the packet socket, which has no tick
-	int64_t sum[MTM_INPUTS];
-	int32_t min[MTM_INPUTS], max[MTM_INPUTS];
-	uint32_t n[MTM_INPUTS];
-	uint32_t late[MTM_INPUTS];      // since the thread's start, modulo 2^32; what follows, in this report
-	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
-};
+#define MTM_PASS_TICK 0x01u             // it waited for a tick. Else (the packet socket) mono, wake_late and drained are 0
+#define MTM_PASS_LOOPS 0x02u            // the loop owns its core
+#define MTM_PASS_BEFORE 0x04u           // its first PDUs came before `now`: from the packet socket, or as an input was bound
 
-struct mtm_talker_report {
-	struct mtm_stamp at;
-	struct mtm_slots slots;
-	int64_t level_sum;              // frames
-	int32_t level_min, level_max;
-	uint32_t level_n;               // 0: the host did not play
+struct mtm_slot {
+	int64_t t;                      // the slot's gPTP time
+	int32_t woke;                   // the first wake after the time it was due, by how much
+	int32_t work;                   // from the wake to the end of the send's accounting; 0 where the loop sleeps
+	uint16_t level;                 // frames in the FIFO, as the wake saw it
+	uint16_t skipped;               // slots skipped so far, the low half: the one before tells how many came between
+	uint8_t pdus, sent;             // made, and taken by the interface
+	uint8_t jumps;                  // gPTP time's steps so far, the low byte
+	uint8_t flags;                  // MTM_SLOT_*
+	uint32_t serial;                // the record's number, its low half
 	uint32_t pad;
 };
 
-_Static_assert(sizeof(struct mtm_listener_report) <= MTM_REPORT_WORDS * sizeof(uint64_t), "a report's lines");
-_Static_assert(sizeof(struct mtm_talker_report) <= MTM_REPORT_WORDS * sizeof(uint64_t), "a report's lines");
-_Static_assert(sizeof(struct mtm_listener_report) % sizeof(uint64_t) == 0u &&
-	       sizeof(struct mtm_talker_report) % sizeof(uint64_t) == 0u, "whole words");
+#define MTM_SLOT_LOOPS 0x01u            // the loop owns its core
+#define MTM_SLOT_OUTPUT 0x02u           // an output streams: a skipped slot lost something
+#define MTM_SLOT_TU 0x04u
+#define MTM_SLOT_PLAYS 0x08u            // the USB host plays: the level is one
 
-struct mtm_reports {
-	_Alignas(MTM_LINE) _Atomic uint64_t head;       // reports given so far
-	_Alignas(MTM_LINE) _Atomic uint64_t word[MTM_REPORTS][MTM_REPORT_WORDS];
+_Static_assert(sizeof(struct mtm_pdu) == sizeof(uint64_t), "one store");
+_Static_assert(sizeof(struct mtm_pass) == MTM_LINE && sizeof(struct mtm_slot) == MTM_LINE / 2u, "a record's lines");
+
+// ---- the rings ----------------------------------------------------------------------------------
+
+#define MTM_WORDS (MTM_LINE / sizeof(uint64_t))
+#define MTM_PASS_HEAD (offsetof(struct mtm_pass, pdu) / sizeof(uint64_t))
+#define MTM_SLOT_WORDS (sizeof(struct mtm_slot) / sizeof(uint64_t))
+
+struct mtm_passes {
+	_Alignas(MTM_LINE) _Atomic uint64_t head;               // records given
+	_Alignas(MTM_LINE) _Atomic uint64_t first[MTM_RING][MTM_WORDS];
+	_Atomic uint64_t more[MTM_RING][MTM_WORDS];             // of the same record
 };
 
-// The writer's own: the serial of the report it is making
-static inline uint32_t mtm_serial(const struct mtm_reports *r)
+struct mtm_slots {
+	_Alignas(MTM_LINE) _Atomic uint64_t head;
+	_Alignas(MTM_LINE) _Atomic uint64_t slot[MTM_RING][MTM_SLOT_WORDS];
+};
+
+_Static_assert(MTM_PASS_HEAD + MTM_FIRST_PDUS == MTM_WORDS && MTM_FIRST_PDUS + MTM_WORDS == MTM_PDUS, "no word unused");
+
+// Mapped by media_tm_start, before the threads start
+extern struct mtm_passes *mtm_passes;
+extern struct mtm_slots *mtm_slots;
+
+// ---- a thread's side ----------------------------------------------------------------------------
+
+static inline int32_t mtm_ns(int64_t ns)
 {
-	return (uint32_t)atomic_load_explicit(&r->head, memory_order_relaxed);
+	return ns > INT32_MAX ? INT32_MAX : ns < INT32_MIN ? INT32_MIN : (int32_t)ns;
 }
 
-// The memory of the thread's next report, for its prefetch
-static inline const void *mtm_next(const struct mtm_reports *r)
-{
-	return &r->word[atomic_load_explicit(&r->head, memory_order_relaxed) % MTM_REPORTS];
-}
+// A record's word. The head orders them; atomic only for a reader that comes a ring's length late, which may meet the
+// writer there. A test that keeps it from that takes them as plain ones, for ThreadSanitizer to judge the head's order
+#ifndef MTM_STORE_WORD
+#define MTM_STORE_WORD(to, word) atomic_store_explicit(to, word, memory_order_relaxed)
+#define MTM_LOAD_WORD(from) atomic_load_explicit(from, memory_order_relaxed)
+#endif
 
-static inline void mtm_give(struct mtm_reports *r, const void *report, size_t size)
+static inline void mtm_store(_Atomic uint64_t *to, const void *from, size_t words)
 {
-	uint64_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
-	_Atomic uint64_t *to = r->word[head % MTM_REPORTS];
-	// a reader that finds a word of this one in its copy of the one before in this place also sees this head
-	atomic_thread_fence(memory_order_release);
-	for (size_t k = 0; k < size / sizeof(uint64_t); ++k) {
+	for (size_t k = 0; k < words; ++k) {
 		uint64_t word;
-		memcpy(&word, (const char *)report + k * sizeof word, sizeof word);
-		atomic_store_explicit(&to[k], word, memory_order_relaxed);
+		memcpy(&word, (const char *)from + k * sizeof word, sizeof word);
+		MTM_STORE_WORD(&to[k], word);
 	}
-	atomic_store_explicit(&r->head, head + 1u, memory_order_release);
 }
 
-// The main thread's: report `serial`, one given already. False when the writer has come round to its place: the copy may
-// be of two reports. The serial in it proves nothing, the writer puts that first
-static inline bool mtm_take(const struct mtm_reports *r, uint64_t serial, void *report, size_t size)
+// The record is the reader's. The next one is written after the head has moved on, for a reader that comes a ring's
+// length late: finding a word of the new record in the old one's place, it then finds the head there too (mtm_kept)
+static inline void mtm_give(_Atomic uint64_t *head, uint64_t serial)
 {
-	const _Atomic uint64_t *from = r->word[serial % MTM_REPORTS];
-	for (size_t k = 0; k < size / sizeof(uint64_t); ++k) {
-		uint64_t word = atomic_load_explicit(&from[k], memory_order_relaxed);
-		memcpy((char *)report + k * sizeof word, &word, sizeof word);
+	atomic_store_explicit(head, serial + 1u, memory_order_release);
+#ifdef __aarch64__
+	__asm__ volatile("dmb ishst" : : : "memory");           // stores only: no load waits for a line on its way
+#else
+	atomic_thread_fence(memory_order_release);
+#endif
+}
+
+// The listener's record in hand
+struct mtm_pass_writer {
+	struct mtm_passes *ring;
+	uint64_t serial;
+	_Atomic uint64_t *at;           // the entry of the PDU in hand
+	struct mtm_pdu pdu;             // and what is in it
+	int64_t now;
+	uint32_t pdus;                  // in this pass so far
+	int32_t drained;
+	uint8_t jumps, flags;
+	_Atomic uint64_t spare;         // the entry of every PDU past the last place
+};
+_Static_assert(sizeof(struct mtm_pass_writer) <= MTM_LINE, "a line of the thread's own");
+
+static inline void mtm_passes_begin(struct mtm_pass_writer *w, struct mtm_passes *ring)
+{
+	*w = (struct mtm_pass_writer){.ring = ring, .serial = atomic_load_explicit(&ring->head, memory_order_relaxed)};
+}
+
+// Every PDU, as soon as its margin is known: its entry, as if it was not played
+static inline void mtm_pdu_in(struct mtm_pass_writer *w, struct mtm_pdu p)
+{
+	const uint64_t at = w->serial % MTM_RING;
+	const uint32_t n = w->pdus++;
+	_Atomic uint64_t *first = &w->ring->first[at][MTM_PASS_HEAD + n % MTM_FIRST_PDUS];
+	_Atomic uint64_t *more = &w->ring->more[at][(n - MTM_FIRST_PDUS) % MTM_WORDS];
+	_Atomic uint64_t *to = n < MTM_FIRST_PDUS ? first : more;
+	w->at = n < MTM_PDUS ? to : &w->spare;
+	p.written = MTM_NOT_PLAYED;
+	w->pdu = p;
+	mtm_store(w->at, &w->pdu, 1u);
+}
+
+// And after the playout took it, or did not
+static inline void mtm_pdu_played(struct mtm_pass_writer *w, long written, uint8_t flags)
+{
+	w->pdu.written = (int8_t)written;
+	w->pdu.flags |= flags;
+	mtm_store(w->at, &w->pdu, 1u);
+}
+
+// The pass's first read of the ring
+static inline void mtm_pass_read(struct mtm_pass_writer *w, int64_t now, int64_t drain, uint32_t jumps)
+{
+	w->now = now;
+	w->drained = mtm_ns(now - drain);
+	w->jumps = (uint8_t)jumps;
+	w->flags = w->pdus != 0u ? MTM_PASS_BEFORE : 0u;
+}
+
+static inline void mtm_pass_end(struct mtm_pass_writer *w, int64_t mono, int64_t wake_late, uint8_t flags)
+{
+	struct mtm_passes *ring = w->ring;
+	const uint64_t serial = w->serial;
+	const struct mtm_pass p = {.now = w->now, .mono = mono, .wake_late = mtm_ns(wake_late), .drained = w->drained,
+				   .serial = (uint32_t)serial, .pdus = (uint16_t)(w->pdus < UINT16_MAX ? w->pdus : UINT16_MAX),
+				   .jumps = w->jumps, .flags = w->flags | flags};
+	mtm_store(ring->first[serial % MTM_RING], &p, MTM_PASS_HEAD);
+	mtm_give(&ring->head, serial);
+	w->serial = serial + 1u;
+	w->pdus = 0;
+	__builtin_prefetch(ring->first[(serial + 1u + MTM_AHEAD) % MTM_RING], 1, 3);
+	__builtin_prefetch(ring->more[(serial + 1u + MTM_AHEAD) % MTM_RING], 1, 3);
+}
+
+// The talker's slot, all of it at once
+static inline void mtm_slot_end(struct mtm_slots *ring, struct mtm_slot s)
+{
+	const uint64_t serial = atomic_load_explicit(&ring->head, memory_order_relaxed);
+	s.serial = (uint32_t)serial;
+	mtm_store(ring->slot[serial % MTM_RING], &s, MTM_SLOT_WORDS);
+	mtm_give(&ring->head, serial);
+	__builtin_prefetch(ring->slot[(serial + 1u + MTM_AHEAD) % MTM_RING], 1, 3);
+}
+
+// ---- the main thread's side ---------------------------------------------------------------------
+
+static inline void mtm_copy(void *to, const _Atomic uint64_t *from, size_t words)
+{
+	for (size_t k = 0; k < words; ++k) {
+		uint64_t word = MTM_LOAD_WORD(&from[k]);
+		memcpy((char *)to + k * sizeof word, &word, sizeof word);
 	}
+}
+
+// Whether what was just copied of record `serial` is all of it: the writer has not come round to its place meanwhile
+static inline bool mtm_kept(const _Atomic uint64_t *head, uint64_t serial)
+{
 	atomic_thread_fence(memory_order_acquire);
-	return atomic_load_explicit(&r->head, memory_order_relaxed) - serial < MTM_REPORTS;
+	return atomic_load_explicit(head, memory_order_relaxed) - serial < MTM_RING;
 }
 
-// ---- the faults ---------------------------------------------------------------------------------
-
-// Of the block's counts of an input (enum mtm_input_count), those that the thread knows at once
-enum { MTM_T_MISSING, MTM_T_BACK, MTM_T_TEST, MTM_THREAD_COUNTS = MTM_T_TEST + MTM_LATE_TESTS };
-
-// The thread's counts since its start, each written by it alone, and its records
-struct mtm_faults {
-	_Alignas(MTM_LINE) _Atomic uint64_t by_kind[MTM_FAULT_KINDS];
-	_Atomic uint64_t not_delivered;
-	_Atomic uint64_t input[MTM_INPUTS][MTM_THREAD_COUNTS];  // the listener's
-	_Atomic uint64_t head;                          // records given
-	_Alignas(MTM_LINE) _Atomic uint64_t tail;       // records taken: the main thread's
-	_Alignas(MTM_LINE) struct mtm_fault record[MTM_RECORDS];
-};
-
-// The thread's own: how many records it may still make
-struct mtm_quota {
-	uint32_t made;                  // since the last report
-	bool pass_has_one;
-};
-
-static inline void mtm_count(_Atomic uint64_t *n, uint64_t more)
+// Record `serial`, one given already, with the entries of its first MTM_PDUS PDUs. False when it was written over
+static inline bool mtm_take_pass(const struct mtm_passes *ring, uint64_t serial, struct mtm_pass *p, struct mtm_pdu pdu[MTM_PDUS])
 {
-	atomic_store_explicit(n, atomic_load_explicit(n, memory_order_relaxed) + more, memory_order_relaxed);
-}
-
-// The place of the pass's one record, or NULL, counted: the pass has one already, the quota is used up, or no place is
-// left. It is the main thread's after mtm_fault_done
-static inline struct mtm_fault *mtm_fault_place(struct mtm_faults *f, struct mtm_quota *q)
-{
-	uint64_t head = atomic_load_explicit(&f->head, memory_order_relaxed);
-	if (q->pass_has_one || q->made == MTM_FAULTS_A_REPORT ||
-	    head - atomic_load_explicit(&f->tail, memory_order_acquire) == MTM_RECORDS) {
-		mtm_count(&f->not_delivered, 1);
-		return NULL;
+	mtm_copy(p, ring->first[serial % MTM_RING], MTM_WORDS);
+	memcpy(pdu, p->pdu, sizeof p->pdu);
+	if (p->pdus > MTM_FIRST_PDUS) {
+		mtm_copy(&pdu[MTM_FIRST_PDUS], ring->more[serial % MTM_RING], MTM_WORDS);
 	}
-	q->pass_has_one = true;
-	q->made++;
-	return &f->record[head % MTM_RECORDS];
+	return mtm_kept(&ring->head, serial);
 }
 
-static inline void mtm_fault_done(struct mtm_faults *f)
+static inline bool mtm_take_slot(const struct mtm_slots *ring, uint64_t serial, struct mtm_slot *s)
 {
-	atomic_store_explicit(&f->head, atomic_load_explicit(&f->head, memory_order_relaxed) + 1u, memory_order_release);
-}
-
-struct mtm_thread {
-	struct mtm_reports reports;
-	struct mtm_faults faults;
-};
-
-extern struct mtm_thread mtm_talker, mtm_listener;
-
-// The report's stamp: at `now`, a reading the loop has taken, and `mono`, the report's own CLOCK_MONOTONIC one
-static inline struct mtm_stamp mtm_stamp(const struct mtm_reports *r, const struct gptp_reading *now, int64_t mono, uint32_t cuts)
-{
-	return (struct mtm_stamp){.serial = atomic_load_explicit(&r->head, memory_order_relaxed), .end_ns = mono,
-				  .gptp = now->gptp, .raw = now->mono, .jumps = now->jumps, .cuts = cuts};
-}
-
-// Whether gPTP time stepped between two readings: a step that was counted, or
-// one that shows against the raw clock beyond what their rates differ
-static inline bool mtm_stepped(const struct gptp_reading *from, const struct gptp_reading *to)
-{
-	int64_t raw = to->mono - from->mono, limit = GPTP_BACK_NS + raw / 1000;
-	int64_t apart = (to->gptp - from->gptp) - raw;
-	return to->jumps != from->jumps || apart > limit || apart < -limit;
-}
-
-static inline struct gptp_reading mtm_reading(const struct mtm_stamp *s)
-{
-	return (struct gptp_reading){.gptp = s->gptp, .mono = s->raw, .jumps = s->jumps};
+	mtm_copy(s, ring->slot[serial % MTM_RING], MTM_SLOT_WORDS);
+	return mtm_kept(&ring->head, serial);
 }
 
 #endif // MILAN_MEDIA_TM_THREAD_H

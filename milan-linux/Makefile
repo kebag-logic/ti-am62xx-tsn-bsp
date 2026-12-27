@@ -428,18 +428,19 @@ check: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
 	$(O)/test_loop_prof
 
-# the media telemetry's windows and faults (media_tm.h), from the media thread's calls to the block
-MEDIA_TM_SRCS := src/media_tm.c src/media_clock.c src/shmblk.c src/media.c
-# the test includes src/media_tm.c
-$(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h src/media_tm_roll.h \
-		src/media_clock.h src/media.h src/shmblk.h src/loop_prof.h
+# the media telemetry's rings (media_tm_thread.h) between a media thread's side and the main thread's; and with
+# ThreadSanitizer, which does not know the fence that only a reader a ring's length late needs
+MEDIA_TM_SRCS := src/media_tm.c src/shmblk.c src/media.c
+$(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h \
+		src/media_tm_roll.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
-check: check-media-tm
-.PHONY: check-media-tm
-check-media-tm: $(O)/test_media_tm
-	$(O)/test_media_tm
-	python3 -I tests/test_tm_cost.py
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _tsan,$@),-fsanitize=thread -Wno-tsan) -o $@ tests/test_tm_ring.c \
+		$(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
+check: check-tm-ring
+.PHONY: check-tm-ring
+check-tm-ring: $(O)/test_tm_ring $(O)/test_tm_ring_tsan
+	$(O)/test_tm_ring
+	$(O)/test_tm_ring_tsan
 
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline
@@ -752,7 +753,7 @@ check: check-listener-same
 check-listener-same: $(LISTENER_SAME)
 	tests/run-listener-same.sh $(O)
 
-# what its thread measures with MEDIA_TM (listener_tm.c): the sequence, the slack, the late PDUs, the records
+# what its thread keeps of each PDU with MEDIA_TM (listener_tm.c), on every way out of it
 $(O)/test_listener_tm: tests/test_listener_tm.c src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_tm.c src/media_tm.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
@@ -845,7 +846,7 @@ check-talker-recovery: $(O)/test_talker_recovery
 # the talker across steps of gPTP time, on the time model and a simulated PHC: its thread, and its loop (_busy); and
 # both with the media telemetry (_tm)
 TALKER_STEP := $(addprefix $(O)/test_talker_step,_busy _tm _busy_tm) $(O)/test_talker_step
-$(TALKER_STEP): tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(wildcard src/media_tm*.h) $(addprefix src/,media_tm.c aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+$(TALKER_STEP): tests/test_talker_step.c tests/talker_step_records.h src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(wildcard src/media_tm*.h) $(addprefix src/,media_tm.c aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(if $(findstring _busy,$(notdir $@)),-DTALKER_BUSY) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 

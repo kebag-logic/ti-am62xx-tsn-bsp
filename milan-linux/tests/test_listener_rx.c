@@ -70,6 +70,9 @@
 //      channels to 2 and back: those its routes give for them (#179).
 
 #include "../src/listener.c"
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -136,6 +139,9 @@ static void setup(unsigned n, const unsigned *runs)
 	memset(&dpb, 0, sizeof dpb);
 	memset(&pob, 0, sizeof pob);
 	memset(refs, 0, sizeof refs);
+#if MEDIA_TM
+	mtm_passes_begin(&st.tm, mtm_passes);
+#endif
 	memset(usb, 0, sizeof usb);
 	for (unsigned u = 0; u < USB_CH; ++u) {
 		usb[u].tag = -1;
@@ -158,8 +164,6 @@ static void setup(unsigned n, const unsigned *runs)
 	ls.cfg.dp = &dpb;
 	ls.cfg.refs = &refs[1];
 	ls.cfg.mc = &mc;
-	static struct gptp_time clk = {.phc_fd = -1};
-	ls.cfg.clk = &clk;              // its thread's own readings, none of a PDU's times here
 	media_clock_init(&mc);
 	media_clock_init(&ls.clock);
 	clock_source = MEDIA_CLOCK_INTERNAL;
@@ -1579,6 +1583,16 @@ static void test_jack_rows(void)
 
 int main(void)
 {
+#if MEDIA_TM
+	const struct mtm_settings tm = {.inputs = MILAN_MEDIA_MAX_AAF};
+	char tm_name[64];
+	snprintf(tm_name, sizeof tm_name, "/milan-listener-rx-%d", (int)getpid());
+	if (!media_tm_start(tm_name, &tm, NULL)) {
+		perror("the ring");
+		return 1;
+	}
+	media_tm_remove(tm_name);
+#endif
 	test_routes();
 	test_route_maps();
 	test_jack_rows();

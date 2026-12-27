@@ -63,60 +63,15 @@ static const char *const LISTENER_DID[PROF_DID] = {"pdus", "other", "sock", "wri
 void *listener_main_stats(void *arg) __attribute__((weak));
 #endif
 
-// The media telemetry (media_tm.h): listener_tm.c compiles this file again with MEDIA_TM, for the thread that measures
-// its windows and records its faults. This unit's thread has none of that code.
+// The media telemetry (media_tm.h): listener_tm.c compiles this file again with MEDIA_TM, for the thread that keeps a record
+// of each pass. This unit's thread has none of that code. The two never run with the diagnostics, whose code that thread
+// does not have either.
 #ifndef MEDIA_TM
 #define MEDIA_TM 0
 #endif
-// What the diagnostics keep of every PDU: its record (media.h, media_trace_note), in memory no cache holds, and its
-// presentation error, with two divisions. Together they are more work than all the measuring and would take most of what a
-// pass may cost. So the thread that measures itself leaves both out, and its align_* figures stay as if nothing was sampled.
-#if MEDIA_TM
-#define KEEPS_PDUS false
-#else
-#define KEEPS_PDUS media_diagnostics
-#endif
 #if MEDIA_TM
 #include "media_tm_thread.h"
-
-#define TM_NO_DELAY INT64_MIN
-#define TM_COLD __attribute__((noinline, cold))         // a fault's, out of the pass's own lines
-
-// What a pass keeps of a fault, copied as it stands. All that needs no haste is made of it at the loop's next top, out of
-// the pass (tm_settle)
-struct tm_note {
-	struct input *in;
-	int64_t now;                    // the PDU's receive stamp
-	int64_t delay_ns;               // struct tm_pass's, at that time
-	uint32_t stamp;                 // the PDU's
-	uint32_t report;                // the serial of the one that its samples are in
-	int32_t written;                // of its `frames`, those the playout took; -1: idle
-	uint16_t frames;
-	uint8_t kind;                   // enum mtm_fault_kind
-	uint8_t seq, last_seq;
-	bool tv, tu;                    // the PDU's, tv false too for one in another subtype
-	bool held;                      // it was late by the test of a held one
-};
-#define TM_NOTES 16u                    // two faults of a PDU of each input, twice; more, after a stall, are only counted
-
-// The thread's figures since its last report, less each input's slack (struct input)
-struct tm_pass {
-	_Alignas(MTM_LINE) struct mtm_drains drains;
-	int64_t delay_ns;               // from the tick to the receive stamp of the PDU in hand, or TM_NO_DELAY
-	uint16_t cuts;                  // MTM_CUT_*
-	uint8_t notes;                  // in note[]
-	bool on;                        // the loop owns its core
-	bool held_late;                 // the last PDU held on the media clock (struct input) was late by that test
-	bool made;                      // `report` waits to be handed over
-	uint32_t serial;                // of the report these figures will make
-	// only a pass with a fault, and the report
-	_Alignas(MTM_LINE) struct tm_note note[TM_NOTES];
-	struct mtm_quota quota;
-	uint32_t late[MTM_INPUTS];      // since the thread's start, modulo 2^32
-	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
-	_Alignas(MTM_LINE) struct mtm_listener_report report;
-};
-_Static_assert(offsetof(struct tm_pass, note) == MTM_LINE, "one line in a pass without a fault");
+#define media_diagnostics false
 #endif
 
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
@@ -158,9 +113,6 @@ struct input {
 	bool jumping;                   // the last timed PDU was jumped: one interruption, however many
 	struct media_track track;       // the media clock its stamps carry (media_clock.h)
 	struct media_ref *ref;          // published there for the board's timeline; NULL for none
-#if MEDIA_TM
-	_Alignas(MTM_LINE) struct mtm_sums slack;       // beside what each PDU writes
-#endif
 	int64_t last_rx;
 	int64_t next_f;                 // the media clock frame its next PDU lands on
 	unsigned on_clock;              // PDUs in a row that landed where expected
@@ -173,11 +125,6 @@ struct input {
 	struct milan_obs obs;
 	struct milan_media_listener rep;
 };
-
-#if MEDIA_TM
-_Static_assert(offsetof(struct input, held) / MTM_LINE == offsetof(struct input, slack) / MTM_LINE,
-	       "a PDU's slack is added in the line of its last_rx, next_f and held");
-#endif
 
 // Who feeds a channel of the loopback's line: a channel of an input, through
 // one time it is locked (its count of MEDIA_LOCKED), or nobody
@@ -193,7 +140,7 @@ struct state {
 	struct input in[MILAN_MEDIA_MAX_AAF];
 	struct loop_source loop[LOOPBACK_CLUSTERS];
 #if MEDIA_TM
-	struct tm_pass tm;
+	_Alignas(MTM_LINE) struct mtm_pass_writer tm;
 #endif
 };
 
@@ -357,257 +304,6 @@ void listener_report(const struct listener *ls, struct milan_media_listener *out
 	}
 }
 
-#if MEDIA_TM
-static unsigned tm_index(const struct input *in)
-{
-	return (unsigned)(in - in->owner->in);
-}
-
-// A fault's record, counted; to be completed and given (mtm_fault_done), if the pass may still make one
-static struct mtm_fault *tm_record(struct state *st, const struct tm_note *n, enum mtm_fault_kind kind)
-{
-	struct mtm_faults *faults = &mtm_listener.faults;
-	mtm_count(&faults->by_kind[kind], 1);
-	struct mtm_fault *f = mtm_fault_place(faults, &st->tm.quota);
-	if (f == NULL) {
-		return NULL;
-	}
-	*f = (struct mtm_fault){.stream_id = n->in->stream_id, .index = (uint8_t)tm_index(n->in), .kinds = (uint8_t)(1u << kind),
-				.have = MTM_HAVE_STREAM, .gptp_ns = n->now, .report = n->report};
-	if (kind != MTM_STOPPED) {
-		f->have |= MTM_HAVE_PDU;
-		f->seq = n->seq;
-		if (n->delay_ns != TM_NO_DELAY) {
-			f->have |= MTM_HAVE_DELAY;
-			f->delay_ns = n->delay_ns;
-		}
-	}
-	if (n->tv) {
-		f->have |= (uint16_t)(MTM_HAVE_STAMP | MTM_HAVE_SLACK | (n->tu ? 0u : MTM_TIME_SURE));
-		f->stamp = n->stamp;
-		f->slack_ns = (int32_t)(n->stamp - (uint32_t)n->now);
-		f->presentation_ns = n->now + f->slack_ns;
-	}
-	return f;
-}
-
-// A step in the sequence that was not 1, counted: the numbers missing before the PDU, or 0 for a step back
-static uint32_t tm_missed(const struct input *in, uint8_t seq, uint8_t last_seq)
-{
-	const uint8_t step = (uint8_t)(seq - last_seq);
-	const uint32_t missed = step >= 2u && step < 128u ? step - 1u : 0u;
-	mtm_count(&mtm_listener.faults.input[tm_index(in)][missed > 0u ? MTM_T_MISSING : MTM_T_BACK], missed > 0u ? missed : 1u);
-	return missed;
-}
-
-static void tm_sequence(struct state *st, const struct tm_note *n)
-{
-	const uint32_t missed = tm_missed(n->in, n->seq, n->last_seq);
-	struct mtm_fault *f = tm_record(st, n, missed > 0u ? MTM_MISSING : MTM_BACK);
-	if (f != NULL) {
-		f->have |= MTM_HAVE_LAST_SEQ;
-		f->last_seq = n->last_seq;
-		f->missed = missed;
-		mtm_fault_done(&mtm_listener.faults);
-	}
-}
-
-// Whether the pass's delay is as long as what the late PDU was short of. The delay can be measured a little short, so
-// between the two answers there is none
-static void tm_cause(struct tm_pass *tm, const struct tm_note *n, int64_t deficit)
-{
-	const unsigned i = tm_index(n->in);
-	tm->late[i]++;
-	if (n->delay_ns == TM_NO_DELAY) {
-		return;
-	}
-	if (n->delay_ns >= deficit) {
-		tm->covers[i]++;
-	} else if (n->delay_ns + MTM_DELAY_UNSURE_NS < deficit) {
-		tm->shorter[i]++;
-	}
-}
-
-// A late PDU: the tests of pdu_in that found it, by how much it missed each
-static void tm_late(const struct listener_cfg *c, struct state *st, const struct tm_note *n)
-{
-	const int64_t margin = (int32_t)(n->stamp - (uint32_t)n->now);
-	const bool idle = n->written < 0;
-	const int64_t missed_by[MTM_LATE_TESTS] = {
-		[MTM_TEST_HELD] = n->held ? -margin : 0,
-		[MTM_TEST_IDLE] = idle && n->tv && !n->tu ? -PLAYOUT_HOLD_MAX_NS - margin : 0,
-		[MTM_TEST_SHORT] = !idle && n->written < n->frames && n->tv ? playout_lead_ns(&c->out->cfg) - margin : 0,
-	};
-	uint8_t tests = 0;
-	int64_t deficit = 0;
-	for (unsigned k = 0; k < MTM_LATE_TESTS; ++k) {
-		if (missed_by[k] > 0) {
-			tests |= (uint8_t)(1u << k);
-			deficit = missed_by[k] > deficit ? missed_by[k] : deficit;
-			mtm_count(&mtm_listener.faults.input[tm_index(n->in)][MTM_T_TEST + k], 1);
-		}
-	}
-	tm_cause(&st->tm, n, deficit);
-	struct mtm_fault *f = tm_record(st, n, MTM_LATE);
-	if (f != NULL) {
-		f->have |= MTM_HAVE_LATE;
-		f->tests = tests;
-		f->deficit_ns = deficit;
-		f->written = n->written;
-		mtm_fault_done(&mtm_listener.faults);
-	}
-}
-
-// The report made at the last top, to the main thread. A pass of its own does it: making and handing over are both work,
-// and no pass gets the two together
-static void tm_hand_over(struct state *st)
-{
-	if (st->tm.made) {
-		mtm_give(&mtm_listener.reports, &st->tm.report, sizeof st->tm.report);
-		st->tm.made = false;
-	}
-}
-
-// The last pass's faults: counted, and the first one's record made
-static TM_COLD void tm_settle(const struct listener_cfg *c, struct state *st)
-{
-	for (unsigned k = 0; k < st->tm.notes; ++k) {
-		const struct tm_note *n = &st->tm.note[k];
-		if (n->kind == MTM_MISSING) {
-			tm_sequence(st, n);
-		} else if (n->kind == MTM_LATE) {
-			tm_late(c, st, n);
-		} else if (tm_record(st, n, (enum mtm_fault_kind)n->kind) != NULL) {
-			mtm_fault_done(&mtm_listener.faults);
-		}
-	}
-	st->tm.notes = 0;
-	st->tm.quota.pass_has_one = false;
-}
-
-// A fault that finds no place in the notes. After a stall a pass has many, and settling one here would hold up the PDUs
-// behind it, of which the newest can still be in time. Of a late one it stays unknown which test found it, and why
-static TM_COLD void tm_count_only(struct input *in, enum mtm_fault_kind kind, uint8_t seq)
-{
-	if (kind == MTM_MISSING && tm_missed(in, seq, in->last_seq) == 0u) {
-		kind = MTM_BACK;
-	} else if (kind == MTM_LATE) {
-		in->owner->tm.late[tm_index(in)]++;
-	}
-	mtm_count(&mtm_listener.faults.by_kind[kind], 1);
-	mtm_count(&mtm_listener.faults.not_delivered, 1);
-}
-
-// The note itself. The count alone, when there is no place for one, is a call at the end: its callers save no register
-static inline __attribute__((always_inline)) void tm_note(struct input *in, enum mtm_fault_kind kind, const struct aaf_pdu *pdu,
-							  uint8_t seq, int64_t now, long w, size_t frames)
-{
-	struct tm_pass *tm = &in->owner->tm;
-	if (tm->notes == TM_NOTES) {
-		tm_count_only(in, kind, seq);
-		return;
-	}
-	struct tm_note *n = &tm->note[tm->notes++];
-	n->in = in;
-	n->now = now;
-	n->delay_ns = tm->delay_ns;
-	n->stamp = pdu != NULL ? pdu->avtp_timestamp : 0u;
-	n->report = tm->serial;
-	n->tv = pdu != NULL && pdu->tv;
-	n->tu = pdu != NULL && pdu->tu;
-	n->written = (int32_t)w;
-	n->frames = (uint16_t)frames;
-	n->held = in->held && tm->held_late;
-	n->kind = (uint8_t)kind;
-	n->seq = seq;
-	n->last_seq = in->last_seq;
-}
-
-// MTM_MISSING, for any step that was not 1; MTM_EARLY
-static TM_COLD void tm_note_pdu(struct input *in, enum mtm_fault_kind kind, const struct aaf_pdu *pdu, int64_t now)
-{
-	tm_note(in, kind, pdu, pdu->seq, now, 0, 0);
-}
-
-// MTM_MISSING, of a PDU in another subtype, whose stamp is not read
-static TM_COLD void tm_note_other(struct input *in, uint8_t seq, int64_t now)
-{
-	tm_note(in, MTM_MISSING, NULL, seq, now, 0, 0);
-}
-
-// `w`: what the write of its `frames` took. The receive stamp is the input's own: handed over, it would be kept through
-// every PDU's calls
-static TM_COLD void tm_note_late(struct input *in, const struct aaf_pdu *pdu, long w, size_t frames)
-{
-	tm_note(in, MTM_LATE, pdu, pdu->seq, in->last_rx, w, frames);
-}
-
-static TM_COLD void tm_note_stopped(struct input *in, int64_t now)
-{
-	tm_note(in, MTM_STOPPED, NULL, 0u, now, 0, 0);
-}
-
-// At the loop's top. The report that may still wait goes first: the next one is made in its place. Until the ring's first
-// receive stamp no delay is known: not for what came on the packet socket, nor for the PDUs that waited over a change of
-// the bindings
-static inline void tm_pass_begin(const struct listener_cfg *c, struct state *st)
-{
-	tm_hand_over(st);
-	if (st->tm.notes != 0u) {
-		tm_settle(c, st);
-	}
-	st->tm.delay_ns = TM_NO_DELAY;
-}
-
-// Nothing is measured yet
-static void tm_begin(struct state *st)
-{
-	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
-		st->in[i].slack = MTM_NO_SUMS;
-	}
-	st->tm.drains = MTM_NO_DRAINS;
-	st->tm.quota.made = 0;
-	st->tm.cuts = 0;
-}
-
-// The thread's figures since its last report, made a report, and anew. `now`: a reading the loop has taken
-static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t cuts)
-{
-	struct tm_pass *tm = &st->tm;
-	struct mtm_listener_report *r = &tm->report;
-	r->at = mtm_stamp(&mtm_listener.reports, now, milan_mono_ns(), tm->cuts | cuts);
-	r->drains = tm->drains;
-	for (unsigned i = 0; i < MTM_INPUTS; ++i) {
-		const struct mtm_sums *s = &st->in[i].slack;
-		r->sum[i] = s->sum;
-		r->min[i] = s->min;
-		r->max[i] = s->max;
-		r->n[i] = (uint32_t)s->n;
-		r->late[i] = tm->late[i];
-		r->covers[i] = tm->covers[i];
-		r->shorter[i] = tm->shorter[i];
-		tm->covers[i] = tm->shorter[i] = 0;
-	}
-	tm->made = true;
-	tm->serial = (uint32_t)r->at.serial + 1u;
-	tm_begin(st);
-}
-
-// The lines the telemetry adds to the tick's pass and the top after it, where `report`: a report may be made, or the one
-// that waits is handed over
-static void tm_lines(const struct state *st, bool report, struct pf_set *ps)
-{
-	pf_add(ps, &st->tm, offsetof(struct tm_pass, note) + MTM_LINE, true);   // a first fault's too
-	if (report) {
-		pf_add(ps, &st->tm.quota, sizeof st->tm - offsetof(struct tm_pass, quota), true);
-	}
-	if (st->tm.made) {
-		pf_add(ps, &mtm_listener.reports.head, sizeof mtm_listener.reports.head, true);
-		pf_add(ps, mtm_next(&mtm_listener.reports), sizeof(struct mtm_listener_report), true);
-	}
-}
-#endif
-
 // nothing played for interrupt_ns: the playback stops, and is placed again
 // from the next PDU it can play
 static void stop_playback(const struct listener *ls, struct input *in)
@@ -621,17 +317,6 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->skipped = 0;
 	in->held = false;
 	media_track_end(&in->track, in->ref);
-}
-
-// stop_playback, found at gPTP time `now`: the caller's reading, as the telemetry takes none of its own for it
-static inline __attribute__((always_inline)) void stop_at(const struct listener *ls, struct input *in, int64_t now)
-{
-	stop_playback(ls, in);
-#if MEDIA_TM
-	tm_note_stopped(in, now);
-#else
-	(void)now;
-#endif
 }
 
 // The Stream Data AVTPDUs of the destinations in macs[0..n-1] (a subtype under
@@ -1002,9 +687,6 @@ static unsigned follow(struct listener *ls, struct state *st)
 			in->rep.milan.binds = k->binds;
 		}
 		playout_diag_bind(c->out, i);
-#if MEDIA_TM
-		st->tm.cuts |= MTM_CUT_INPUT(i);
-#endif
 		in->state = L_NONE;
 		in->stream_id = 0;
 		in->dest_mac = 0;
@@ -1048,7 +730,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 {
 	const struct listener_cfg *c = &ls->cfg;
 	struct media_trace_record trace;
-	if (KEEPS_PDUS)
+	if (media_diagnostics)
 		trace = (struct media_trace_record){.word = {pdu->stream_id, pdu->seq, pdu->avtp_timestamp,
 		(uint64_t)now, (uint64_t)in->next_f, (uint64_t)atomic_load_explicit(&c->out->next, memory_order_relaxed),
 		MEDIA_TRACE_WAIT, pdu->tv | (pdu->tu << 1) | (pdu->mr << 2), 0, in->rep.milan.binds}};
@@ -1068,9 +750,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		media_diag_note(in->diag_path, MEDIA_RX_SEQ_GAP, 1);
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_SEQ_NUM_MISMATCH, at);
 		gap = (uint8_t)(pdu->seq - in->last_seq - 1u);
-#if MEDIA_TM
-		tm_note_pdu(in, MTM_MISSING, pdu, now);
-#endif
 	}
 	in->last_seq = pdu->seq;
 	in->have_seq = true;
@@ -1087,9 +766,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// take the toggle with it. The board's timeline hears of the restart
 		// with the first stamp it can follow (restart_owed)
 		in->restart_owed = true;
-#if MEDIA_TM
-		in->owner->tm.cuts |= MTM_CUT_INPUT(tm_index(in));
-#endif
 		if (in->state == L_RUNNING) {
 			unlock(ls, in);
 			in->state = L_WAITING;
@@ -1104,13 +780,16 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// a stamp a little past here is not LATE_TIMESTAMP by itself, its frames
 	// may still be played in time (below)
 	int64_t margin = t_pres - now;
+#if MEDIA_TM
+	const unsigned index = (unsigned)(in - in->owner->in);
+	mtm_pdu_in(&in->owner->tm, (struct mtm_pdu){
+		.margin = (int32_t)margin, .seq = pdu->seq, .gap = (uint8_t)gap,
+		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u) | (pdu->mr ? MTM_PDU_MR : 0u))});
+#endif
 	bool early = pdu->tv && margin > (c->early_ns > 0 ? c->early_ns : 4 * (int64_t)c->pto_ns);
 	if (early) {
 		rep->early_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_EARLY_TIMESTAMP, at);
-#if MEDIA_TM
-		tm_note_pdu(in, MTM_EARLY, pdu, now);
-#endif
 	}
 	// the input's current format (Milan v1.2 Table 5.6, UNSUPPORTED_FORMAT: a
 	// PDU in any other is counted, not played): PCM INT32 at 48 kHz, its
@@ -1127,9 +806,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// interrupt_ns, though PDUs of another format arrive, interrupts it
 		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-			stop_at(ls, in, now);
+			stop_playback(ls, in);
 		}
-		if (KEEPS_PDUS) {
+		if (media_diagnostics) {
 			trace.word[6] = MEDIA_TRACE_FORMAT;
 			media_trace_note(in->diag_path, &trace);
 		}
@@ -1141,9 +820,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// playback as a gap would
 		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-			stop_at(ls, in, now);
+			stop_playback(ls, in);
 		}
-		if (KEEPS_PDUS) {
+		if (media_diagnostics) {
 			trace.word[6] = MEDIA_TRACE_EARLY;
 			media_trace_note(in->diag_path, &trace);
 		}
@@ -1157,11 +836,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// a stamp to place and steer by: valid (tv), and not marked uncertain (tu,
 	// it may not be gPTP time); otherwise the PDU follows the last one
 	bool timed = pdu->tv && !pdu->tu;
-#if MEDIA_TM
-	if (timed) {
-		mtm_pdu(&in->slack, (int32_t)margin);
-	}
-#endif
 	// the media clock the stream carries, for the board's timeline: each
 	// timed stamp the stream is placed by (below); one it cannot steer by
 	// ends the run
@@ -1169,7 +843,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		media_track_end(&in->track, in->ref);
 	}
 	if (!timed && in->state == L_WAITING) {
-		if (KEEPS_PDUS)
+		if (media_diagnostics)
 			media_trace_note(in->diag_path, &trace);
 		return;                 // nothing to place the stream's first frame by
 	}
@@ -1217,9 +891,6 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		       atomic_load_explicit(&c->out->running, memory_order_acquire) &&
 		       f < atomic_load_explicit(&c->out->next, memory_order_acquire) +
 				   (int64_t)playout_guard(&c->out->cfg);
-#if MEDIA_TM
-		in->owner->tm.held_late = late;
-#endif
 		f = in->next_f + missed * (int64_t)frames;
 		held = true;
 	} else {
@@ -1235,6 +906,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->jumping = true;
 		in->on_clock = 0;
 	}
+#if MEDIA_TM
+	const uint8_t tm_held = (uint8_t)((held ? MTM_PDU_HELD : 0u) | (late ? MTM_PDU_HELD_LATE : 0u));
+#endif
 	in->held = held;
 	in->next_f = f + (int64_t)frames;
 	if (timed && !held) {
@@ -1242,7 +916,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->restart_owed = false;
 		// the input's share of the presentation error: where its first frame
 		// lands against its own stamp, plus the playout's
-		if (KEEPS_PDUS) {
+		if (media_diagnostics) {
 			int64_t err = media_clock_time_of(&ls->clock, f) - t_pres + atomic_load(&c->out->err_ns);
 			in->err_sum += (double)err;
 			in->err_n++;
@@ -1252,7 +926,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	}
 	int32_t samples[MAX_FRAMES * MAX_CHANNELS];
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
-	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, KEEPS_PDUS ? &trace : NULL);
+	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
 #if LOOP_STATS
 	prof_to(loop_st, (unsigned)(in - in->owner->in));        // DID_WRITES, for this input
 	prof_did(loop_st, DID_SHORT, w < (long)frames ? 1u : 0u);
@@ -1291,13 +965,13 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// after a jump, an interruption) are the listener's, not the stamp's
 		late |= pdu->tv && margin < playout_lead_ns(&c->out->cfg);
 	}
+#if MEDIA_TM
+	mtm_pdu_played(&in->owner->tm, w, (uint8_t)(tm_held | (late ? MTM_PDU_LATE : 0u)));
+#endif
 	if (late) {
 		// once for the PDU, however it was found late
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
-#if MEDIA_TM
-		tm_note_late(in, pdu, w, frames);
-#endif
 #if LOOP_STATS
 		prof_key(loop_st, (unsigned)(in - in->owner->in));
 		pdu_late = true;
@@ -1346,9 +1020,6 @@ static void pdu_other(struct listener *ls, struct input *in, uint8_t seq, int64_
 		rep->seq_mismatch++;
 		media_diag_note(in->diag_path, MEDIA_RX_SEQ_GAP, 1);
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_SEQ_NUM_MISMATCH, now);
-#if MEDIA_TM
-		tm_note_other(in, seq, now);
-#endif
 	}
 	in->last_seq = seq;
 	in->have_seq = true;
@@ -1358,7 +1029,7 @@ static void pdu_other(struct listener *ls, struct input *in, uint8_t seq, int64_
 	// interrupt_ns, though PDUs of another format arrive, interrupts it
 	in->skipped++;
 	if (in->state == L_RUNNING && now - in->last_rx > ls->cfg.interrupt_ns) {
-		stop_at(ls, in, now);
+		stop_playback(ls, in);
 	}
 }
 
@@ -1459,7 +1130,7 @@ static void interruptions(struct listener *ls, struct state *st, int64_t now)
 	for (unsigned i = 0; i < ls->cfg.n_streams; ++i) {
 		struct input *in = &st->in[i];
 		if (in->state == L_RUNNING && now - in->last_rx > ls->cfg.interrupt_ns) {
-			stop_at(ls, in, now);
+			stop_playback(ls, in);
 		}
 	}
 }
@@ -1534,11 +1205,6 @@ static void *listener_main(void *arg)
 		}
 		off += c->channels[i];
 		st.in[i].rep.pitch = 1000000;
-#if MEDIA_TM
-		// this build samples no presentation error: none from the first report on
-		st.in[i].rep.align_min_ns = INT32_MAX;
-		st.in[i].rep.align_max_ns = INT32_MIN;
-#endif
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 	}
 	prepare_maps(c, &st, c->n_streams < MILAN_MEDIA_MAX_AAF ? c->n_streams : MILAN_MEDIA_MAX_AAF);
@@ -1599,19 +1265,11 @@ static void *listener_main(void *arg)
 	struct iovec iov[BATCH];
 	int64_t next_check = 0, next_report = 0;
 #if MEDIA_TM
-	struct gptp_reading top = gptp_read(c->clk);
-	tm_begin(&st);
-	tm_report(&st, &top, MTM_BEGINS);
+	mtm_passes_begin(&st.tm, mtm_passes);
 #endif
 
 	while (!atomic_load(&ls->stop)) {
-#if MEDIA_TM
-		top = gptp_read(c->clk);
-		int64_t now = top.gptp;
-		tm_pass_begin(c, &st);
-#else
 		int64_t now = gptp_now(c->clk);
-#endif
 		// what the last iteration unlocked, stopped or routed away from the
 		// loopback no longer feeds it
 		loop_sources(ls, &st);
@@ -1649,9 +1307,6 @@ static void *listener_main(void *arg)
 				milan_obs_close(&st.in[i].obs, &st.in[i].rep.milan, -1);
 			}
 			report_interval(ls, &st);
-#if MEDIA_TM
-			tm_report(&st, &top, 0);
-#endif
 		}
 
 		if (c->mc != NULL) {
@@ -1666,12 +1321,6 @@ static void *listener_main(void *arg)
 			}
 			// milan-mediad -Z: the thread owns its core and spins to the tick instead (loop.h)
 			bool on = loop_follow(c->loop, xs);
-#if MEDIA_TM
-			if (on != st.tm.on) {
-				st.tm.on = on;          // it spins now, or sleeps: another delay
-				st.tm.cuts |= MTM_CUT_ALL;
-			}
-#endif
 			if (on) {
 				int64_t due = ts_ns(&tick);
 				struct loop_prof *pq = &c->loop->prof;
@@ -1682,9 +1331,6 @@ static void *listener_main(void *arg)
 					struct pf_set ps;
 					pf_reset(&ps);
 					prefetch_tick(ls, &st, xs, &ps);
-#if MEDIA_TM
-					tm_lines(&st, next_report - now <= 2 * TICK_NS, &ps);
-#endif
 					pf_touch(&ps);
 					prof_pf_end(pq, &pm, ps.lines);
 #if LOOP_STATS
@@ -1732,33 +1378,33 @@ static void *listener_main(void *arg)
 			size_t l[64];
 			unsigned n;
 #if MEDIA_TM
-			unsigned found = 0;
+			bool first = true;
 #endif
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
-				now = gptp_now(c->clk);
 #if MEDIA_TM
-				if (found == 0u) {
-					st.tm.delay_ns = late + (now - drain);
-					mtm_delay(&st.tm.drains, st.tm.delay_ns);
-				} else {
-					st.tm.delay_ns = TM_NO_DELAY;   // these may have come since the tick
+				const struct gptp_reading read = gptp_read(c->clk);
+				now = read.gptp;
+				if (first) {
+					mtm_pass_read(&st.tm, now, drain, read.jumps);
 				}
-				found += n;
+				first = false;
+#else
+				now = gptp_now(c->clk);
 #endif
 				for (unsigned j = 0; j < n; ++j) {
 					dispatch(ls, &st, f[j], l[j], now, true);
 				}
 				xsk_rx_release(xs, n);
 			} while (n == 64);
-#if MEDIA_TM
-			mtm_drain(&st.tm.drains, found);
-#endif
 			prof_mark(pf);  // "ring": the AF_XDP ring's PDUs
 			crf_inline_step(c);
 			prof_mark(pf);  // "crf"
 			drained(c, drain);
 			interruptions(ls, &st, now);
+#if MEDIA_TM
+			mtm_pass_end(&st.tm, work0, late, (uint8_t)(MTM_PASS_TICK | (on ? MTM_PASS_LOOPS : 0u)));
+#endif
 			if (on) {
 				loop_work(c->loop, milan_mono_ns() - work0);
 			}
@@ -1781,7 +1427,12 @@ static void *listener_main(void *arg)
 			msgs[j].msg_hdr.msg_iovlen = 1;
 		}
 		int got = recvmmsg(fd, msgs, BATCH, MSG_WAITFORONE, NULL);
+#if MEDIA_TM
+		const struct gptp_reading read = gptp_read(c->clk);
+		now = read.gptp;
+#else
 		now = gptp_now(c->clk);
+#endif
 		if (got <= 0) {
 			// a timeout can race PDUs that came while this thread waited to run;
 			// with any waiting, no stream was interrupted
@@ -1790,13 +1441,16 @@ static void *listener_main(void *arg)
 			for (unsigned i = 0; i < c->n_streams && !pending; ++i) {
 				struct input *in = &st.in[i];
 				if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-					stop_at(ls, in, now);
+					stop_playback(ls, in);
 				}
 			}
 			continue;
 		}
 #if LOOP_STATS
 		prof_did_clear(loop_st);
+#endif
+#if MEDIA_TM
+		mtm_pass_read(&st.tm, now, now, read.jumps);
 #endif
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
@@ -1809,6 +1463,9 @@ static void *listener_main(void *arg)
 		crf_inline_step(c);
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
+#if MEDIA_TM
+		mtm_pass_end(&st.tm, 0, 0, 0);
+#endif
 	}
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		if (st.in[i].state != L_NONE) {
@@ -1816,12 +1473,6 @@ static void *listener_main(void *arg)
 		}
 	}
 	drained(c, 0);
-#if MEDIA_TM
-	tm_pass_begin(c, &st);
-	top = gptp_read(c->clk);
-	tm_report(&st, &top, 0);
-	tm_hand_over(&st);
-#endif
 #if LOOP_STATS
 	// the report as the thread ends, not the last REPORT_NS one: its late PDUs are those of every record (rtc_poll_end)
 	live_update(ls, &st);

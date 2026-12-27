@@ -1056,7 +1056,8 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 		set.guard_ns = playout_lead_ns(p);
 		set.stop_ns = l->interrupt_ns;
 	}
-	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
+	const char *off = !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
+			  : media_diagnostics ? "the diagnostics are on, and their code is not in those threads"
 			  : t == NULL && l == NULL ? "no media thread" : NULL;
 	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
 		say(LOG_INFO, "media telemetry on: the media threads are the builds that measure themselves, their figures in %s"
@@ -1064,7 +1065,7 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 		return true;
 	}
 	if (off == NULL) {
-		say(LOG_WARNING, "media telemetry off: its block: %s", strerror(errno));
+		say(LOG_WARNING, "media telemetry off: its memory: %s", strerror(errno));
 	} else {
 		say(LOG_INFO, "media telemetry off (%s): the plain media threads", off);
 	}
@@ -1679,7 +1680,6 @@ static int run(int argc, char **argv)
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
 		if (telemetry) {
 			int64_t mono = milan_mono_ns();
-			media_tm_clock(&mclock, mono);
 			media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
 		}
 		m.clock.source = mclock.source;
@@ -1787,7 +1787,6 @@ static int run(int argc, char **argv)
 	if (telemetry) {
 		// both threads have stopped: their last reports
 		int64_t mono = milan_mono_ns();
-		media_tm_clock(&mclock, mono);
 		media_tm_roll(loops ? &lp[0] : NULL, loops ? &lp[1] : NULL, mono, gptp_now(&clk));
 	}
 	if (opt.rtc_cpu >= 0 || loops) {

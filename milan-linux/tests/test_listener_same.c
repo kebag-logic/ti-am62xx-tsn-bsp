@@ -405,24 +405,35 @@ static void tm_start(char name[64])
 #endif
 
 #if MEDIA_TM
-// What only the loop itself can get wrong
-static void check_reports(void)
+// What only the loop itself can get wrong: the values of the pass
+static void check_passes(void)
 {
-	int64_t measured = 0;
-	unsigned cut = 0, known = 0;
-	struct mtm_listener_report r;
-	for (uint64_t k = 0; k < mtm_serial(&mtm_listener.reports); ++k) {
-		assert(mtm_take(&mtm_listener.reports, k, &r, sizeof r));
-		measured += r.drains.delay_sum;
-		cut += (r.at.cuts & MTM_CUT_ALL) != 0u;
-		known += (unsigned)r.covers[1] + r.shorter[1];
+	int64_t measured = 0, last_now = 0;
+	unsigned cut = 0, before = 0, jumps = 0, late = 0;
+	bool loops = false, in_order = true;
+	struct mtm_pass p, last = {0};
+	struct mtm_pdu pdu[MTM_PDUS];
+	const uint64_t n = atomic_load(&mtm_passes->head);
+	for (uint64_t k = 0; k < n; ++k) {
+		assert(mtm_take_pass(mtm_passes, k, &p, pdu) && p.serial == k);
+		assert(((p.flags & MTM_PASS_TICK) != 0u) == !packet);
+		assert(packet ? p.mono == 0 && p.wake_late == 0 && p.drained == 0 : p.mono % TICK_NS == p.wake_late && p.wake_late >= 0);
+		measured += p.wake_late + p.drained;
+		cut += ((p.flags & MTM_PASS_LOOPS) != 0u) != loops;
+		loops = (p.flags & MTM_PASS_LOOPS) != 0u;
+		before += (p.flags & MTM_PASS_BEFORE) != 0u;
+		jumps += k != 0u && p.jumps != last.jumps;
+		in_order = in_order && (p.now > last_now || p.jumps != last.jumps) && (packet || k == 0u || p.mono > last.mono);
+		for (unsigned j = 0; j < p.pdus && j < MTM_PDUS; ++j) {
+			late += (pdu[j].flags & MTM_PDU_LATE) != 0u;
+		}
+		last_now = p.now;
+		last = p;
 	}
-	assert(measured == (packet ? 0 : delays));
-	assert(cut == (packet ? 0u : 2u));      // the loop took its core, and left it
-	// input 1 has three late PDUs. Slot 131's is late by the delay and the time of its own stamp, so its cause is not
-	// told. Of the burst's two the first comes with the pass's first read of the ring, and the delay to it is known. The
-	// other comes with the second read, and may have reached the ring since the tick
-	assert(packet || (r.late[1] == 3u && known == 1u));
+	assert(measured == (packet ? 0 : delays));      // from the tick to the ring's first read, as this test's clocks made it
+	assert(cut == (packet ? 0u : 2u));              // the loop took its core, and left it
+	assert(jumps == 2u);
+	assert(in_order && before > 0u && late > 0u);
 }
 #endif
 
@@ -430,7 +441,6 @@ int main(int argc, char **argv)
 {
 	assert(argc == 2);
 	packet = strcmp(argv[1], "packet") == 0;
-	media_diagnostics = true;
 	dp.magic = MILAN_DP_MAGIC;
 	dp.version = MILAN_DP_VERSION;
 	dp.n_sinks = INPUTS;
@@ -450,9 +460,8 @@ int main(int argc, char **argv)
 #endif
 	listener_main(&ls);
 #if MEDIA_TM
-	check_reports();
+	check_passes();
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
-	assert(mtm_listener.faults.by_kind[MTM_EARLY] > 0u && mtm_listener.faults.by_kind[MTM_LATE] > 0u);
 	media_tm_remove(name);
 #endif
 	print_counters();

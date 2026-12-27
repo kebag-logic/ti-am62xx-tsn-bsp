@@ -47,13 +47,15 @@ void *talker_main_stats(void *arg);
 void *talker_main_stats(void *arg) __attribute__((weak));
 #endif
 
-// The media telemetry (media_tm.h): talker_tm.c compiles this file again with MEDIA_TM, for the thread that measures
-// its windows and records its faults. This unit's thread has none of that code.
+// The media telemetry (media_tm.h): talker_tm.c compiles this file again with MEDIA_TM, for the thread that keeps a record
+// of each slot. This unit's thread has none of that code. The two never run with the diagnostics, whose code that thread
+// does not have either.
 #ifndef MEDIA_TM
 #define MEDIA_TM 0
 #endif
 #if MEDIA_TM
 #include "media_tm_thread.h"
+#define media_diagnostics false
 #endif
 
 #define SLOT_NS 125000                  // one PDU every 125 us: 6 frames at 48 kHz
@@ -530,109 +532,6 @@ static void ring_on(struct talker *tk)
 	prof_syscalls(loop_prof_on(tk->cfg.loop), 2u);  // the fill: the PCM's avail and read
 }
 
-#if MEDIA_TM
-// The thread's figures since its last report, less the FIFO's level, which the loop keeps itself
-struct tm_run {
-	_Alignas(MTM_LINE) struct mtm_slots slots;
-	uint64_t from;                  // the first slot of the next report
-	struct mtm_quota quota;
-	uint32_t cuts;                  // MTM_CUT_*
-	bool on;                        // the loop owns its core
-	uint8_t kinds;                  // what went wrong in the slot in hand, a bit an enum mtm_fault_kind
-	bool made;                      // `report` waits to be handed over
-	// only a slot with a fault, and the report
-	uint32_t skipped;               // slots skipped before it
-	_Alignas(MTM_LINE) struct mtm_talker_report report;
-};
-_Static_assert(offsetof(struct tm_run, skipped) <= MTM_LINE, "one line in a slot without a fault");
-
-// A slot with a fault, for its one record
-struct tm_slot {
-	int64_t woke;                   // the first wake after the time it was due, by how much
-	int64_t t, t_pres;              // the slot's time; its presentation time, without an output's PTO
-	bool tu;
-};
-
-// The slot's faults counted, and its record: of the PDU not taken, else of its first. `now`: the reading after its send
-static __attribute__((noinline, cold)) void tm_fault(struct tm_run *run, const struct tm_slot *w, int64_t now,
-						     struct out *const *sent, unsigned np, unsigned ok, const struct out *outs,
-						     const struct out *crf, unsigned n)
-{
-	struct mtm_faults *faults = &mtm_talker.faults;
-	for (unsigned k = 0; k < MTM_TALKER_KINDS; ++k) {
-		if ((run->kinds & 1u << k) != 0u) {
-			mtm_count(&faults->by_kind[k], 1);
-		}
-	}
-	const uint8_t kinds = run->kinds;
-	const uint32_t skipped = run->skipped;
-	run->kinds = 0;
-	run->skipped = 0;
-	run->quota.pass_has_one = false;        // a slot comes here once
-	struct mtm_fault *f = mtm_fault_place(faults, &run->quota);
-	if (f == NULL) {
-		return;
-	}
-	*f = (struct mtm_fault){
-		.kinds = kinds,
-		.have = (uint16_t)(MTM_HAVE_WAKE | (ok == 0u ? 0u : MTM_HAVE_SLACK) | (w->tu ? 0u : MTM_TIME_SURE)),
-		.gptp_ns = now,
-		.slack_ns = w->t - now,
-		.wake_late_ns = w->woke,
-		.missed = skipped,
-		.report = mtm_serial(&mtm_talker.reports),
-	};
-	if (np > 0u) {
-		const struct out *o = sent[ok < np ? ok : 0u];
-		f->have |= (uint16_t)(MTM_HAVE_STREAM | MTM_HAVE_PDU | MTM_HAVE_STAMP | (ok < np ? 0u : MTM_SENT));
-		f->stream_id = o->s.stream_id;
-		f->presentation_ns = w->t_pres + o->s.pto_ns;
-		f->stamp = (uint32_t)f->presentation_ns;
-		f->index = (uint8_t)(o == crf ? n : (unsigned)(o - outs));
-		f->seq = (uint8_t)(o->seq - 1u);
-	}
-	mtm_fault_done(faults);
-}
-
-// The report made at the end of a slot before, to the main thread. A later slot does it: making and handing over are both
-// work, and no slot gets the two together. A function of its own, out of the other slots' lines
-static __attribute__((noinline)) void tm_hand_over(struct tm_run *run)
-{
-	if (run->made) {
-		mtm_give(&mtm_talker.reports, &run->report, sizeof run->report);
-		run->made = false;
-	}
-}
-
-// The thread's figures since its last report, made a report, and anew. `now`: a reading the loop has taken; `k`: the
-// slot it was in; `sum` and `n`: the FIFO's levels of the slots in which the USB host played
-static void tm_report(struct tm_run *run, const struct gptp_reading *now, uint32_t cuts, uint64_t k,
-		      const struct milan_media_talker *t, double sum, unsigned n)
-{
-	const bool played = n != 0u && n == k + 1u - run->from;
-	run->report = (struct mtm_talker_report){
-		.at = mtm_stamp(&mtm_talker.reports, now, milan_mono_ns(), run->cuts | cuts | (played ? 0u : MTM_CUT_FIFO)),
-		.slots = run->slots,
-		.level_sum = (int64_t)sum, .level_min = t->level_min, .level_max = t->level_max, .level_n = n,
-	};
-	run->made = true;
-	run->slots = MTM_NO_SLOTS;
-	run->quota.made = 0;
-	run->cuts = 0;
-	run->from = k + 1u;
-}
-
-// The lines the telemetry adds to the slot's pass, and `report`: to the report made at its end, or handed over
-static void tm_lines(const struct tm_run *run, bool report, struct pf_set *ps)
-{
-	pf_add(ps, run, report ? sizeof *run : MTM_LINE, true);
-	if (run->made) {
-		pf_add(ps, &mtm_talker.reports.head, sizeof mtm_talker.reports.head, true);
-		pf_add(ps, mtm_next(&mtm_talker.reports), sizeof(struct mtm_talker_report), true);
-	}
-}
-#endif
-
 // The outputs, from the first that streams to the last: until the talker is
 // told to stop, or no output is left with a destination.
 static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
@@ -746,12 +645,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	                                // either still leaves the pace after the PDUs before
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
 	unsigned np_last = 0;           // the last slot's PDUs, in frames[] and iov[]: the next prefetch's guide
-#if MEDIA_TM
-	struct tm_run tm = {.slots = MTM_NO_SLOTS};
-	struct gptp_reading done = wake;                // the last slot's, after its send and accounting
-	uint64_t slot = 0;                              // the last one
-	tm_report(&tm, &done, MTM_BEGINS, UINT64_MAX, &rep->t[0], 0, 0);
-#endif
 
 	for (uint64_t k = 0; !atomic_load(&tk->stop); ++k, f += MEDIA_CLOCK_SLOT_FRAMES) {
 		// the slot's time on the media clock; a new epoch of it is a media clock
@@ -760,9 +653,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		if (mc->epoch != epoch) {
 			epoch = mc->epoch;
 			mark_restarts(outs, n, &crf);
-#if MEDIA_TM
-			tm.cuts |= MTM_CUT_SLOTS;
-#endif
 		}
 		int64_t t = media_clock_time_of(mc, f);
 
@@ -771,13 +661,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 		// the licensed streams and counters.
 		// milan-mediad -Z: the thread owns its core and spins instead (loop.h)
 		bool on = loop_follow(c->loop, xs);
-#if MEDIA_TM
-		slot = k;
-		if (on != tm.on) {
-			tm.on = on;             // it spins now, or sleeps: another wake
-			tm.cuts |= MTM_CUT_ALL;
-		}
-#endif
 		// the pass's phases and counters in busy mode (loop_prof.h), TALKER_PHASES: NULL otherwise, a no-op
 		struct loop_prof *pf = on ? &c->loop->prof : NULL;
 		if (pf != NULL && prof_pf_due(pf, t - c->lead_ns - gptp_now(c->clk))) {
@@ -804,9 +687,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			if (crf.active) {
 				pf_add(&ps, &crf, sizeof crf, true);
 			}
-#if MEDIA_TM
-			tm_lines(&tm, (k + 1) % SERVO_SLOTS == 0u, &ps);
-#endif
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);
 #if LOOP_STATS
@@ -850,9 +730,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			mark_restarts(outs, n, &crf);
 			tu = true;
 			tk->uncertainty.until_ns = milan_mono_ns() + UNCERTAIN_HOLD_NS;
-#if MEDIA_TM
-			tm.cuts |= MTM_CUT_SLOTS;
-#endif
 			f = media_clock_frame_at(mc, gptp_now(c->clk) + c->lead_ns + 2 * SLOT_NS);
 			f += (MEDIA_CLOCK_SLOT_FRAMES - (f - mc->origin) % MEDIA_CLOCK_SLOT_FRAMES) % MEDIA_CLOCK_SLOT_FRAMES;
 			f -= MEDIA_CLOCK_SLOT_FRAMES; // the loop advances to the rebased slot
@@ -909,10 +786,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 			f += (int64_t)k_skip * MEDIA_CLOCK_SLOT_FRAMES;
 			skipped += k_skip;
-#if MEDIA_TM
-			tm.kinds = any ? 1u << MTM_SKIPPED : 0u;        // no output, and nothing was lost
-			tm.skipped = (uint32_t)k_skip;
-#endif
 			t = media_clock_time_of(mc, f);
 			woke = gptp_now(c->clk) - (t - c->lead_ns);
 		}
@@ -1083,9 +956,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			struct out *o = sent[j];
 			bool is_crf = o == &crf;
 			if ((int)j >= ok) {
-#if MEDIA_TM
-				tm.kinds |= 1u << MTM_SEND_ERROR;
-#endif
 				if (is_crf) {
 					rep->x.send_errors++;
 				} else {
@@ -1112,9 +982,21 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 		}
 
+#if MEDIA_TM
+		const int64_t work = on ? milan_mono_ns() - work0 : 0;
+		mtm_slot_end(mtm_slots, (struct mtm_slot){
+			.t = t, .woke = mtm_ns(first_woke), .work = mtm_ns(work), .level = (uint16_t)seen, .skipped = (uint16_t)skipped,
+			.pdus = (uint8_t)np, .sent = (uint8_t)ok, .jumps = (uint8_t)wake.jumps,
+			.flags = (uint8_t)((on ? MTM_SLOT_LOOPS : 0u) | (any ? MTM_SLOT_OUTPUT : 0u) | (tu ? MTM_SLOT_TU : 0u) |
+					   (fifo.state == TFIFO_RUNNING ? MTM_SLOT_PLAYS : 0u))});
+		if (on) {
+			loop_work(c->loop, work);
+		}
+#else
 		if (on) {
 			loop_work(c->loop, milan_mono_ns() - work0);
 		}
+#endif
 #if LOOP_STATS
 		prof_end_stats(pf, cnt); // "count"
 #else
@@ -1122,27 +1004,8 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 #endif
 
 		// how long after the slot's time its PDUs went to the interface
-#if MEDIA_TM
-		done = gptp_read(c->clk);
-		const int64_t handed = done.gptp - t;
-		tm_hand_over(&tm);      // before this slot's fault, whose record names the report it falls in
-		if (ok > 0) {
-			mtm_slot(&tm.slots, handed, first_woke);
-			if (handed > c->late_ns && !mtm_stepped(&wake, &done)) {
-				tm.kinds |= 1u << MTM_LATE_SEND;
-			}
-		}
-		if (tm.kinds != 0u) {
-			const struct tm_slot w = {.woke = first_woke, .t = t, .t_pres = t_pres, .tu = tu};
-			tm_fault(&tm, &w, done.gptp, sent, np, (unsigned)ok, outs, &crf, n);
-		}
-#endif
 		if (media_diagnostics) {
-#if MEDIA_TM
-			int64_t sent = handed;
-#else
 			int64_t sent = gptp_now(c->clk) - t;
-#endif
 			if (sent > c->late_ns) {
 				late++;
 				late_last = (uint64_t)milan_mono_ns();
@@ -1200,9 +1063,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				milan_obs_close(&crf.obs, &rep->x.milan, t);
 			}
 			live_update(tk, rep);
-#if MEDIA_TM
-			tm_report(&tm, &done, 0, k, &rep->t[0], level_sum, level_n);
-#endif
 			level_sum = 0;
 			level_n = 0;
 			late_max = 0;
@@ -1248,15 +1108,9 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 				uint64_t *stops = is_crf ? &rep->x.stream_stops : &rep->t[i].stream_stops;
 				if (o->active && !same(&o->s, &now[i])) {
 					out_stop(o, ctr, stops);
-#if MEDIA_TM
-					tm.cuts |= MTM_CUT_SLOTS;
-#endif
 				}
 				if (!o->active && now[i].valid) {
 					out_start(o, &now[i], ctr, starts);
-#if MEDIA_TM
-					tm.cuts |= MTM_CUT_SLOTS;
-#endif
 				}
 				if (is_crf) {
 					rep->x.active = o->active;
@@ -1284,12 +1138,6 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	rep->x.active = 0;
 	src->set_pitch(src, 1000000);
 	live_update(tk, rep);
-#if MEDIA_TM
-	tm_hand_over(&tm);
-	done = gptp_read(c->clk);
-	tm_report(&tm, &done, 0, slot, &rep->t[0], level_sum, level_n);
-	tm_hand_over(&tm);
-#endif
 }
 
 static bool any_stream(const struct talker *tk)
