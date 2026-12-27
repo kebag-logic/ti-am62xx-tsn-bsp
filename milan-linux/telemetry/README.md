@@ -211,7 +211,7 @@ The page says that a packet was late. A file shows what the threads did around i
 
 ```text
  a count of faults moved --> 1 s more --> /run/avb-traces --> /data/log/avb-traces --> record.sh, on a computer
-                                          2 MB/s, in RAM      1 MB/s, on the card
+                                          1.5 MB/s, in RAM    0.85 MB/s, on the card
 ```
 
 It runs with the [audio tracing](../../docs/audio-tracing.md) on. What it keeps is a [setting](#on-the-board), read at boot:
@@ -380,7 +380,7 @@ A failed step undoes the earlier ones and starts nothing. The exporter never wri
 
 Last, with `AVB_MEDIA_TELEMETRY_SAVE` set, `start` mounts `/run/avb-traces` and starts `avb-tm-save` in the group `system`. The exporter runs on when that fails.
 
-`S98telemetry stop` ends `avb-tm-save` first, and waits up to 18 s for a file on its way. Then it ends the supervisor: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
+`S98telemetry stop` ends `avb-tm-save` first, and waits up to 22 s for a file on its way. Then it ends the supervisor: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
 
 Then `stop` sends SIGTERM to what is left in the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
 

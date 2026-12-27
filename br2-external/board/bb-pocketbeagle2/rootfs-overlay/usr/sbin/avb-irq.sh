@@ -747,14 +747,11 @@ napi() {
 thread_state() { # <pid>
 	dir=$PROC/$1
 	{ IFS= read -r st < "$dir/stat"; } 2>/dev/null || return 1
+	cpus=$(allowed_of "$1")
 	# Split only fields after the final ')' of comm, as in avb-cgroup.sh.
 	# shellcheck disable=SC2086
 	set -- ${st##*) }
 	[ "$#" -ge 39 ] || return 1
-	cpus=
-	while read -r key value; do
-		[ "$key" != Cpus_allowed_list: ] || { cpus=$value; break; }
-	done 2>/dev/null < "$dir/status"
 	cg=
 	if [ -r "$dir/cgroup" ]; then
 		while IFS= read -r line; do
@@ -1103,7 +1100,9 @@ sched_of() { # <pid>
 	echo "$2 $1"
 }
 
-# thread $1's allowed CPUs (status Cpus_allowed_list)
+# thread $1's allowed CPUs (status Cpus_allowed_list). Not by the shell's read: bash goes back in the file after each
+# line, the kernel then writes the text anew, and when the thread's state has changed meanwhile, S (sleeping) to
+# R (running), the lines after it are shifted and one is lost (#317). sed reads on without going back.
 allowed_of() { # <pid>
 	sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "$PROC/$1/status" 2>/dev/null
 }
