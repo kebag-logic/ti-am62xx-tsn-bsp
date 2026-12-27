@@ -84,6 +84,25 @@ Patch 0012 changes the same driver. The controller fetches the data of all IN en
 - It is no cure for the lost packet of [#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301): on a board, one came with the audio's bit set.
 - The patch itself has not run on a board yet.
 
+Patch 0013 prepares the controller for the host's next control request sooner ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)). Before, the driver handled the end of a request only after two threads had woken, and only then prepared for the next one. A host's next request can come 13 to 17 µs later.
+
+Now the thread that starts a request's last step, the status stage, stays for its end, up to 50 µs. An end that comes later is looked for after each event in hand. A reset, or another event of the control endpoint that came first, is still handled first.
+
+```mermaid
+flowchart LR
+    S[Status stage started] --> W{Ends within 50 µs?}
+    W -->|yes| A[Prepare for the next request at once]
+    W -->|no| L{Seen after an event in hand?}
+    L -->|yes| A
+    L -->|no| T[In its turn, as before] --> A
+```
+
+Limits:
+
+- The time is `DWC3_EP0_STATUS_WAIT_US` in the patch. A longer wait serves slower hosts; the driver's lock is held longer.
+- A host that ends its requests later than 50 µs gains little, and each request costs the full 50 µs.
+- Tried with one computer. Not shown: a hub, a bus reset, suspend, SuperSpeed.
+
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
 The PocketBeagle build's `shim` step applies both.
@@ -145,6 +164,14 @@ The Python parser checks the resulting bytes independently and rejects eight mut
 The model has no lock, no second CPU and no real timing.
 
 `test-tx-priority.py` compiles the driver's functions that enable and disable an endpoint, and takes them through a host's connect, recording, playback and reconnect. After each single step it compares the registers with what was asked for: exactly the periodic IN endpoints have their priority bit, each by the number of its own FIFO, and other cores' register is left alone. It cannot show what the controller does with the bits.
+
+`test-ep0-status.py` compiles the driver's event loop and control endpoint functions against a model of the controller. It ends the status stage at different times and places of the event buffer, and checks:
+
+- the next SETUP is prepared at once if the stage ends within the wait;
+- a reset, or another event of the control endpoint that came first, is handled first;
+- each event is handled exactly once and in its order, also after the buffer is set up again.
+
+It says nothing of how soon a real host ends a status stage.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 
