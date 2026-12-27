@@ -82,6 +82,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
 - At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
 - It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- With diagnostics on, a stop no longer prints the receive trace, which took longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
 - `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
 - The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
 - Before, the next one took the settings the old one had changed as the original ones.

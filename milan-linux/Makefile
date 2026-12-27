@@ -1203,7 +1203,7 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
 check: check-load3967
-check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring
+check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring check-trace-stop
 	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
 	$(O)/test_report_names
@@ -1230,6 +1230,15 @@ $(O)/test_report_names: tests/test_report_names.c src/milan_mediad.c src/media.c
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/media.c src/shmblk.c src/gptp_time.c src/audio_sim.c -lm -lpthread -lrt
 
 $(O)/test_trace_ring: tests/test_trace_ring.c src/media.c src/shmblk.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
+
+.PHONY: check-trace-stop
+check-trace-stop: $(O)/test_trace_stop
+	$(O)/test_trace_stop
+	$(O)/test_trace_stop asked
+
+$(O)/test_trace_stop: tests/test_trace_stop.c src/media.c src/shmblk.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
 check: check-maap-store
