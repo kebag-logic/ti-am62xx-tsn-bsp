@@ -2,49 +2,67 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
 
-# Fetch what a board's media threads recorded and make a trace file of it (README.md). It changes nothing on the board.
+# Fetch what a board's media threads recorded and make trace files of it (README.md).
 #
-# usage: record.sh BOARD OUT.json [COPIES, 1 to 9]   2 copies, as without it, make 13 s: they are 5 s apart
+# usage: record.sh BOARD OUT.json          what they did in the last 8 s. Nothing of it stays on the board
+#        record.sh --faults BOARD FOLDER   what the board saved at its faults: each file not in FOLDER yet, and its trace
 #
-# BOARD is as ssh knows it. The rings hold the last 8 s, and the network takes longer than that for one: so the board copies
-# both at one moment into its RAM first, at its lowest priority, 10 MB for each copy, and they go when they are fetched.
+# BOARD is as ssh knows it.
 
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
-	echo "usage: record.sh BOARD OUT.json [COPIES]" >&2
+	echo "usage: record.sh BOARD OUT.json    or    record.sh --faults BOARD FOLDER" >&2
 	exit 2
 }
 
 on_board() { ssh "$BOARD" "$@"; }
 
-COPY='set -eu
-d=$(mktemp -d /run/media-trace.XXXXXX)
-trap "rm -r $d" EXIT
-n=1
-while [ "$n" -le "$COPIES" ]; do
-	[ "$n" = 1 ] || sleep 5
-	for t in talker listener; do nice -n 19 cp "/dev/shm/milan-media-tm-$t" "$d/$t.$n"; done
-	n=$((n + 1))
-done
-cp /dev/shm/milan-media-tm "$d/block"
-trap - EXIT
-echo "$d"'
+convert() { python3 -I "$HERE/media-trace.py" --now "$BOOT" "$UPTIME" "$@"; }
 
-now() {
-	on_board '[ -e /dev/shm/milan-media-tm ]' ||
-		{ echo "record.sh: no recording on this board: is AVB_MEDIA_TELEMETRY=1 and the diagnostics off?" >&2; exit 1; }
-	mine=$(mktemp -d)
-	there=
-	trap 'rm -rf "$mine"; [ -z "$there" ] || on_board "rm -r $there"' EXIT
-	there=$(on_board "COPIES=$COPIES; $COPY")
-	case $there in */media-trace.??????) ;; *) there=; echo "record.sh: the board made no copy" >&2; exit 1 ;; esac
-	on_board "nice -n 19 tar -C $there -cf - ." | tar -C "$mine" -xf -
-	python3 -I "$HERE/media-trace.py" "$OUT" "$mine/block" "$mine"/talker.* "$mine"/listener.*
+# The board's, for the date of a recording
+clock() {
+	BOOT=$(on_board 'cat /proc/sys/kernel/random/boot_id')
+	UPTIME=$(on_board 'cut -d" " -f1 /proc/uptime')
 }
 
-[ $# = 2 ] || [ $# = 3 ] || usage
-BOARD=$1 OUT=$2 COPIES=${3:-2}
-case $COPIES in [1-9]) ;; *) usage ;; esac       # each takes 10 MB of the board's RAM
-now
+now() {
+	mine=$(mktemp)
+	trap 'rm "$mine"' EXIT
+	on_board 'avb-tm-save -1' > "$mine"
+	convert "$mine" "$OUT"
+}
+
+# A file that is not whole stays a .part, and is fetched again the next time
+fetch() { # <file on the board>
+	name=${1##*/}
+	case $name in *[!a-z0-9.-]*) return 0 ;; esac
+	[ ! -e "$OUT/$name" ] || return 0
+	if on_board "nice -n 19 cat $1" < /dev/null > "$OUT/$name.part" && convert "$OUT/$name.part" "$OUT/${name%.mtf}.json"; then
+		mv "$OUT/$name.part" "$OUT/$name"
+	else
+		echo "record.sh: $name: not fetched" >&2
+		return 1
+	fi
+}
+
+faults() {
+	mkdir -p "$OUT"
+	on_board 'pidof avb-tm-save > /dev/null' ||
+		echo "record.sh: avb-tm-save does not run on this board: its next fault leaves no file" >&2
+	files=$(on_board 'ls /data/log/avb-traces/fault-*.mtf /run/avb-traces/fault-*.mtf 2> /dev/null || :')
+	rc=0
+	for file in $files; do
+		fetch "$file" || rc=1
+	done
+	return "$rc"
+}
+
+[ $# -gt 0 ] || usage
+WHAT=now
+[ "$1" != --faults ] || { WHAT=faults; shift; }
+[ $# = 2 ] || usage
+BOARD=$1 OUT=$2
+clock
+"$WHAT"

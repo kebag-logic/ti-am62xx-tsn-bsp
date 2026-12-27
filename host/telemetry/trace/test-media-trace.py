@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""test-media-trace.py - media-trace.py on rings made here: every block, curve and mark at its time, each fault once, a
-ring that was written over while it was copied, and two copies joined. The C compiler (HOSTCC, or cc) says where the fields
-of the records lie: a change of milan-linux/src/media_tm_thread.h that media-trace.py does not know fails here. record.sh
-gets a board that is this computer."""
+"""test-media-trace.py - media-trace.py on recordings made here: every block, curve and mark at its time, both lanes on one
+clock also where gPTP time steps, and no file that is cut or changed. The C compiler (HOSTCC, or cc) says where the fields
+of the records lie: a change of them in milan-linux/src that media-trace.py does not know fails here. record.sh gets a
+board that is this computer."""
 import importlib.util
 import json
 import os
@@ -12,6 +12,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,48 +21,46 @@ spec = importlib.util.spec_from_file_location("media_trace", HERE / "media-trace
 mt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mt)
 
-RECORDS = 16
-SLOT_NS = 125_000
+SLOT_NS = mt.SLOT_NS
 LEAD, LATE, EARLY = 125_000, 50_000, 5_000_000
 T0 = 1_700_000_000_000_000_000                  # so late a time that a JSON number of us would lose the ns
-BLOCK = mt.BLOCK_HEAD.pack(b"MTM1", 1, 0, 1, 0, 1, 1, 1, 0, 0, LEAD, 125_000, LATE, 83_333, EARLY)
+RAW0 = 5_000_000_000_000                        # the raw clock then
+BOOT = b"01234567-89ab-cdef-0123-456789abcdef"
+FINE = (1_900_000, 7, 0, 6, mt.PDU_TV)
 
 
 def slot(number: int, t: int, **is_) -> bytes:
-    f = dict(woke=1000, work=20_000, level=144, skipped=0, pdus=2, sent=2, jumps=0, flags=mt.SLOT_OUTPUT) | is_
+    f = dict(woke=1000, work=20_000, level=144, pad=0, pdus=2, sent=2, jumps=0, flags=mt.SLOT_LOOPS | mt.SLOT_OUTPUT, skipped=0) | is_
     skipped = f.pop("skipped")
-    f = dict(woke=f.pop("woke"), work=f.pop("work"), level=f.pop("level"), pad=0) | f
-    return mt.SLOT.pack(t, *f.values(), number, skipped)
+    return mt.SLOT.pack(t, *f.values(), number % 2**32, skipped)
 
 
-def talker_ring(slots: list, head: int) -> bytes:
-    blob = bytearray(RECORDS * mt.SLOT.size)
-    for number, record in slots:
-        at = number % RECORDS * mt.SLOT.size
-        blob[at:at + mt.SLOT.size] = record
-    return mt.RING_HEAD.pack(head, mt.SLOTS_MAGIC, RECORDS) + bytes(blob)
+def a_pass(number: int, now: int, mono: int, pdus: list = (FINE,), drained: int = 3000, jumps: int = 0) -> bytes:
+    words = [mt.PDU.pack(*p) for p in pdus][:mt.PDUS]
+    places = mt.PDUS if len(pdus) > mt.FIRST_PDUS else mt.FIRST_PDUS
+    head = mt.PASS.pack(now, mono, 2000, drained, number % 2**32, len(pdus), jumps, mt.PASS_TICK)
+    return head + b"".join(words + [bytes(mt.PDU.size)] * (places - len(words)))
 
 
-def listener_ring(passes: list) -> bytes:
-    first, more = bytearray(RECORDS * mt.LINE), bytearray(RECORDS * mt.LINE)
-    for number, (now, drained, pdus, *flags) in enumerate(passes):
-        at = number * mt.LINE
-        words = [mt.PDU.pack(*p) for p in pdus]
-        head = mt.PASS.pack(now, 0, 2000, drained, number, len(pdus), 0, *(flags or [mt.PASS_TICK]))
-        line = head + b"".join(words[:mt.FIRST_PDUS])
-        first[at:at + len(line)] = line
-        line = b"".join(words[mt.FIRST_PDUS:mt.PDUS])
-        more[at:at + len(line)] = line
-    return mt.RING_HEAD.pack(len(passes), mt.PASSES_MAGIC, RECORDS) + bytes(first) + bytes(more)
+def recording(slots: list = (), passes: list = (), **is_) -> bytes:
+    f = dict(number=42, gptp_is=1, pad=0, uptime=500 * 10**9, gptp=T0, wall=0, causes=(0, 3, 0, 0, 0), not_saved=7, gone=0) | is_
+    parts = b""
+    for ring, records in enumerate((slots, passes)):
+        if records:
+            blob = b"".join(records)
+            crc = zlib.crc32(mt.PART.pack(ring, len(blob), 0, 0) + blob)
+            parts += mt.PART.pack(ring, len(blob), crc, 0) + blob
+    causes, not_saved, gone = f.pop("causes"), f.pop("not_saved"), f.pop("gone")
+    head = [b"MTF1", 1, 0, mt.HEAD.size, mt.HEAD.size + len(parts), mt.SLOT.size, mt.LINE, mt.PDU.size, mt.FIRST_PDUS, *f.values(),
+            LEAD, 125_000, LATE, 83_333, EARLY, *causes, not_saved, 0, len(slots), gone, 0, len(passes), 0, BOOT, b"4.1.0"]
+    head[2] = zlib.crc32(mt.HEAD.pack(*head))
+    return mt.HEAD.pack(*head) + parts
 
 
-def trace_of(*rings: bytes) -> list:
+def trace_of(slots: list = (), passes: list = ()) -> list:
     with tempfile.TemporaryDirectory() as d:
-        paths = []
-        for k, blob in enumerate((BLOCK, *rings)):
-            paths.append(Path(d) / str(k))
-            paths[-1].write_bytes(blob)
-        sys.argv = ["media-trace.py", f"{d}/out.json", *map(str, paths)]
+        Path(d, "in.mtf").write_bytes(recording(slots, passes))
+        sys.argv = ["media-trace.py", f"{d}/in.mtf", f"{d}/out.json"]
         mt.main()
         return json.loads(Path(d, "out.json").read_text())["traceEvents"]
 
@@ -69,70 +69,100 @@ def marks(events: list) -> list:
     return [(e["tid"], e["name"]) for e in events if e["ph"] == "i"]
 
 
+def blocks(events: list, tid: int) -> list:
+    return [e for e in events if e["ph"] == "X" and e["tid"] == tid]
+
+
 def test_talker() -> None:
     at = [T0 + k * SLOT_NS for k in range(9)]
-    events = trace_of(talker_ring([(0, slot(0, at[0])), (1, slot(1, at[1])),
-                                   (2, slot(2, at[5], skipped=3, woke=25_000)),        # slots 2 to 4 are not sent
-                                   (3, slot(3, at[6], woke=160_001)),       # 55 us after its time
-                                   (4, slot(4, at[7], sent=1)),
-                                   (5, slot(5, at[8], skipped=3, flags=0))], 6))        # no output: nothing lost
-    blocks = [e for e in events if e["ph"] == "X"]
-    assert [b["ts"] for b in blocks[:4]] == [0, 125, 125 * 5 + 24, 125 * 6 + 159.001], blocks
-    assert {b["dur"] for b in blocks} == {20}
+    events = trace_of([slot(0, at[0]), slot(1, at[1]),
+                       slot(2, at[5], skipped=3, woke=25_000),          # slots 2 to 4 are not sent
+                       slot(3, at[6], woke=160_001),                    # 55 us after its time
+                       slot(4, at[7], sent=1),
+                       slot(5, at[8], skipped=3, flags=mt.SLOT_LOOPS)])  # no output: nothing lost
+    made = blocks(events, mt.TALKER)
+    assert [b["ts"] for b in made[:4]] == [0, 125, 125 * 5 + 24, 125 * 6 + 159.001], made
+    assert {b["dur"] for b in made} == {20}
     left = [e["args"]["us"] for e in events if e["ph"] == "C"]
     assert left[:4] == [104, 104, 80, -55.001], left
     assert marks(events) == [(1, "3 slots skipped"), (1, "sent late"), (1, "1 not taken by the interface")], marks(events)
+    told = [(b["args"].get("slots skipped"), b["args"].get("woke late us")) for b in made]
+    assert told[1:3] == [(None, 1), (3, None)], told
 
 
-def test_talker_skips() -> None:
-    stopped = T0 + 70_000 * SLOT_NS
-    events = trace_of(talker_ring([(0, slot(0, T0, skipped=2)),
-                                   (1, slot(1, stopped, skipped=69_999)),
-                                   (2, slot(2, stopped - 10 * SLOT_NS, jumps=1)),
-                                   (3, slot(3, stopped, skipped=5, jumps=1)),
-                                   (4, slot(4, stopped + SLOT_NS, jumps=1, work=mt.OVER)),
-                                   (5, slot(5, stopped + 2 * SLOT_NS, jumps=1, woke=200_000,
-                                            flags=mt.SLOT_OUTPUT | mt.SLOT_TU))], 6))
-    assert marks(events) == [(1, "2 slots skipped"), (1, "69999 slots skipped"), (1, "gPTP time stepped"),
-                             (1, "5 slots skipped"), (1, "sent late")], marks(events)
-    told = [(e["args"].get("slots skipped"), e["args"].get("woke late us")) for e in events if e["ph"] == "X"]
-    assert told[:3] == [(2, None), (69_999, None), (None, 1)], told
-    assert len([e for e in events if e["ph"] == "C"]) == 5, "a time that was cut has no curve"
+def test_not_measured() -> None:
+    """A send whose end nobody measured has no time left, and is not told late."""
+    for is_ in (dict(flags=mt.SLOT_OUTPUT, work=0, woke=200_000), dict(sent=0, pdus=0), dict(work=mt.OVER)):
+        events = trace_of([slot(0, T0, **is_)])
+        assert not [e for e in events if e["ph"] == "C"] and not marks(events), is_
+    refused_sends = [(e["name"], e["args"]) for e in trace_of([slot(0, T0, sent=0, work=0)]) if e["ph"] == "i"]
+    assert refused_sends == [("2 not taken by the interface", {})], refused_sends
 
 
 def test_listener() -> None:
-    fine = (1_900_000, 7, 0, 6, mt.PDU_TV)
-    passes = [(T0, 3000, [fine, (1_800_000, 7, 0, 6, mt.PDU_TV | 1)]),
-              (T0 + 125_000, 3000, []),
-              (T0 + 250_000, 3000, [fine] * 5 + [(-10_000, 9, 1, 0, mt.PDU_TV | mt.PDU_LATE)]),       # in the second line
-              (T0 + 375_000, 3000, [(1_900_000, 9, 255, 6, mt.PDU_TV | 1), (EARLY + 1, 10, 0, mt.NOT_PLAYED, mt.PDU_TV)])]
-    events = trace_of(listener_ring(passes))
-    blocks = [(e["ts"], e["dur"], e["args"]["packets"]) for e in events if e["ph"] == "X"]
-    assert blocks == [(0, 3, 2), (250, 3, 6), (375, 3, 2)], blocks
-    assert marks(events) == [(2, "1 missing before it"), (2, "late"), (2, "sequence went back"), (2, "too early")], marks(events)
-    late = next(e for e in events if e.get("name") == "late")
-    assert late["args"] == {"input": 0, "sequence": 9, "time left us": -10, "samples taken": 0}, late
+    seen = [[FINE, (1_800_000, 7, 0, 6, mt.PDU_TV | 1)], [],
+            [FINE] * 5 + [(-10_000, 9, 1, 0, mt.PDU_TV | mt.PDU_LATE)],         # in the second line
+            [(1_900_000, 9, 255, 6, mt.PDU_TV | 1), (EARLY + 1, 10, 0, mt.NOT_PLAYED, mt.PDU_TV)],
+            [FINE] * 13]
+    events = trace_of(passes=[a_pass(k, T0 + k * SLOT_NS, RAW0 + k * SLOT_NS, pdus) for k, pdus in enumerate(seen)])
+    made = [(e["ts"], e["dur"], e["args"]["packets"]) for e in blocks(events, mt.LISTENER)]
+    assert made == [(0, 3, 2), (250, 3, 6), (375, 3, 2), (500, 3, 13)], made
+    assert marks(events) == [(2, "1 missing before it"), (2, "late"), (2, "sequence went back"), (2, "too early"),
+                             (2, "1 packets more, not recorded")], marks(events)
+    late = next(e for e in events if e["name"] == "late")
+    assert late["args"] == {"input": 0, "sequence": 9, "time left us": -10, "samples played": 0}, late
     left = [(e["name"][-1], e["args"]["us"]) for e in events if e["ph"] == "C"]
-    assert left == [("0", 1900), ("1", 1800), ("0", -10), ("1", 1900), ("0", 5000.001)], left
+    assert left == [("0", 1900), ("1", 1800), ("0", -10), ("1", 1900), ("0", 1900)], left
 
 
-def test_listener_plays() -> None:
-    passes = [(T0, 3000, [(-40_000, 7, 0, 3, mt.PDU_TV | mt.PDU_HELD_LATE | mt.PDU_SHORT)], mt.PASS_TICK | mt.PASS_READS)]
-    events = trace_of(listener_ring(passes))
-    assert marks(events) == [(2, "late by its stamp, played"), (2, "played in part")], marks(events)
-    assert [e["args"]["all of one read"] for e in events if e["ph"] == "X"] == [False]
+def test_listener_says() -> None:
+    def said(flags: int, written: int, gap: int = 0) -> list:
+        events = trace_of(passes=[a_pass(0, T0, RAW0, [(-40_000, 7, gap, written, flags)])])
+        return [(e["name"], e["args"]) for e in events if e["ph"] == "i"]
+
+    of = {"input": 0, "sequence": 7}
+    assert said(mt.PDU_TV | mt.PDU_SHORT, 0) == [("not all of it played", of | {"time left us": -40, "samples played": 0})]
+    assert said(mt.PDU_TV | mt.PDU_LATE, -1) == [("late", of | {"time left us": -40, "samples played": "none: the playout was idle"})]
+    assert said(0, 6, gap=1) == [("1 missing before it", of | {"samples played": 6})], "without a stamp there is no time left"
+    unsure = trace_of(passes=[a_pass(0, T0, RAW0, [(-40_000, 7, 0, 6, mt.PDU_TV | mt.PDU_TU)])])
+    assert not [e for e in unsure if e["ph"] == "C"], "an uncertain stamp makes no curve"
 
 
-def test_copies() -> None:
-    def of(number: int) -> tuple:
-        return number, slot(number, T0 + number * SLOT_NS)
-    # copied at 20 records: 4 to 19 are there, 4 and 5 may be torn, and 20 and 21 came after the head was read
-    first = talker_ring([of(k) for k in range(6, 22)], 20)
-    second = talker_ring([of(k) for k in range(12, 28)], 28)
-    _, records = mt.records_of(first)
-    assert list(records) == list(range(8, 20)), list(records)
-    events = trace_of(first, second)
-    assert len([e for e in events if e["ph"] == "X"]) == 20 and not marks(events), marks(events)
+def both(steps: dict, jumps: bool) -> list:
+    """20 slots, and passes 10 us after their wakes. steps: what gPTP time moves by before pass k; jumps: it was counted."""
+    slots, passes, moved, changed = [], [], 0, 0
+    for k in range(20):
+        moved, changed = moved + steps.get(k, 0), changed + (jumps and k in steps)
+        now = T0 + k * SLOT_NS + moved
+        slots.append(slot(k, now + LEAD, woke=0, jumps=changed))
+        passes.append(a_pass(k, now + 10_000, RAW0 + k * SLOT_NS + 10_000, drained=0, jumps=changed))
+    return trace_of(slots, passes)
+
+
+def test_one_clock() -> None:
+    """Both lanes keep their real order and distance, whatever gPTP time does."""
+    for steps in ({}, {7: -2_000_000}, {7: 3_000_000}, {7: -2_000_000, 12: 1_000_000}):
+        for jumps in (False, True):
+            events = both(steps, jumps)
+            talker, listener = ([b["ts"] for b in blocks(events, tid)] for tid in (mt.TALKER, mt.LISTENER))
+            assert talker == [k * 125 for k in range(20)], (steps, talker)
+            assert listener == [k * 125 + 10 for k in range(20)], (steps, listener)
+            assert marks(events) == [(tid, "clock changed") for tid in (1, 2) for _ in steps], (steps, marks(events))
+            curves = {e["name"] for e in events if e["ph"] == "C"}
+            assert len(curves) == 2 * (len(steps) + 1), curves
+
+
+def test_talker_alone() -> None:
+    events = trace_of([slot(0, T0), slot(1, T0 + SLOT_NS), slot(2, T0 - 10 * SLOT_NS, jumps=1), slot(3, T0 - 9 * SLOT_NS, jumps=1)])
+    at = [b["ts"] for b in blocks(events, mt.TALKER)]
+    assert at == sorted(at) and marks(events) == [(1, "clock changed")], (at, marks(events))
+
+
+def test_wrap() -> None:
+    first = 2**32 - 2
+    r = mt.Recording(recording([slot(first + k, T0 + k * SLOT_NS) for k in range(4)],
+                               [a_pass(first + k, T0 + k * SLOT_NS, RAW0 + k * SLOT_NS) for k in range(4)]))
+    assert list(r.slots) == list(r.passes) == [first + k for k in range(4)], (list(r.slots), list(r.passes))
 
 
 def places(record: str, layout: struct.Struct, fields: tuple) -> dict:
@@ -147,63 +177,130 @@ def places(record: str, layout: struct.Struct, fields: tuple) -> dict:
 def test_layout() -> None:
     here = (places("struct mtm_slot", mt.SLOT, mt.Slot._fields) | places("struct mtm_pass", mt.PASS, mt.Pass._fields[:-1])
             | places("struct mtm_pdu", mt.PDU, mt.Pdu._fields)
-            | {"struct mtm_pass, pdu": mt.PASS.size, "struct mtm_slots, slot": mt.RING_HEAD.size,
-               "struct mtm_slots, is.magic": 8, "struct mtm_slots, is.records": 12, "struct mtm_passes, first": mt.RING_HEAD.size,
-               "struct mtm_passes, more": mt.RING_HEAD.size + 65536 * mt.LINE,
-               "struct media_tm, lead_ns": struct.calcsize("<4s7I2q"), "struct media_tm, early_ns": mt.BLOCK_HEAD.size - 8})
-    flags = {name: getattr(mt, name[4:]) for name in ("MTM_SLOT_OUTPUT", "MTM_SLOT_TU", "MTM_PASS_TICK", "MTM_PASS_READS",
-                                                      "MTM_PDU_INPUT", "MTM_PDU_TV", "MTM_PDU_SHORT", "MTM_PDU_HELD_LATE",
-                                                      "MTM_PDU_LATE", "MTM_FIRST_PDUS", "MTM_PDUS", "MTM_PASSES_MAGIC",
-                                                      "MTM_SLOTS_MAGIC")}
-    asks = [f"offsetof({place})" for place in here] + list(flags)
-    source = '#include <stdio.h>\n#include "media_tm.h"\n#include "media_tm_thread.h"\nint main(void)\n{\n' + "".join(
+            | {"struct mtm_pass, pdu": mt.PASS.size, "struct save_head, size": 16, "struct save_head, number": 40,
+               "struct save_head, gptp_is": 48, "struct save_head, uptime_ns": 56, "struct save_head, wall_ns": 72,
+               "struct save_head, lead_ns": 80, "struct save_head, early_ns": 112, "struct save_head, cause": 120,
+               "struct save_head, not_saved": 160, "struct save_head, ring": 168, "struct save_head, boot_id": 216,
+               "struct save_ring, last": 8, "struct save_ring, gone": 16, "struct save_part, crc": 8})
+    values = {name: getattr(mt, name[4:]) for name in ("MTM_SLOT_LOOPS", "MTM_SLOT_OUTPUT", "MTM_PASS_TICK", "MTM_PASS_READS",
+                                                       "MTM_PDU_INPUT", "MTM_PDU_TV", "MTM_PDU_TU", "MTM_PDU_SHORT", "MTM_PDU_LATE",
+                                                       "MTM_FIRST_PDUS", "MTM_PDUS")}
+    values |= {"sizeof(struct save_head)": mt.HEAD.size, "sizeof(struct save_part)": mt.PART.size, "SAVE_FORMAT": 1,
+               "SAVE_CAUSES": len(mt.CAUSES), "SAVE_GPTP_UNLOCKED": 0, "SAVE_GPTP_LOCKED": 1, "SAVE_GPTP_GRANDMASTER": 2}
+    asks = [f"offsetof({place})" for place in here] + list(values)
+    source = '#include <stdio.h>\n#include "tm_save.h"\nint main(void)\n{\n' + "".join(
         f'\tprintf("%zu\\n", (size_t)({ask}));\n' for ask in asks) + "}\n"
     with tempfile.TemporaryDirectory() as d:
         Path(d, "layout.c").write_text(source)
         subprocess.run([os.environ.get("HOSTCC", "cc"), "-std=gnu11", "-I", HERE.parents[2] / "milan-linux/src", "-o",
                         f"{d}/layout", f"{d}/layout.c"], check=True)
         said = subprocess.run([f"{d}/layout"], check=True, capture_output=True, text=True).stdout.split()
-    wrong = [f"{ask}: {c} in C, {py} here" for ask, c, py in zip(asks, said, [*here.values(), *flags.values()], strict=True)
+    wrong = [f"{ask}: {c} in C, {py} here" for ask, c, py in zip(asks, said, [*here.values(), *values.values()], strict=True)
              if int(c) != py]
     assert not wrong, wrong
 
 
-# In place of ssh: the board's two folders are the test's, and it does not wait
+def test_note() -> None:
+    r = mt.Recording(recording([slot(0, T0)], [a_pass(0, T0, RAW0)]))
+    assert r.note(None) == "fault 42: date unknown; a packet missing, out of order, late or early, 3; gPTP locked; " \
+                           "7 faults before it have no trace", r.note(None)
+    alone = mt.Recording(recording([slot(0, T0)], number=0, causes=(0,) * 5, not_saved=0, gone=5, gptp_is=2)).note(None)
+    assert alone == "by hand: date unknown; gPTP from this board; no recording of the listener; 5 records written over", alone
+    assert [mt.Recording(recording(gptp_is=n)).gptp_is for n in range(4)] == ["not locked", "locked", "from this board", "not known"]
+    assert r.date([BOOT.decode(), "560"]) in [time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() - 60 - k)) for k in (0, 1)]
+    assert r.date(["another", "560"]) == "date unknown"
+    assert mt.Recording(recording(wall=1_800_000_000 * 10**9)).date(["another", "560"]) == "2027-01-15 08:00:00 UTC"
+
+
+def refused(blob: bytes) -> str:
+    try:
+        mt.Recording(blob)
+    except SystemExit as why:
+        return str(why)
+    return ""
+
+
+def test_damaged() -> None:
+    whole = recording([slot(0, T0), slot(1, T0 + SLOT_NS)], [a_pass(0, T0, RAW0, [FINE] * 5)])
+    assert not refused(whole)
+    for at in range(len(whole)):
+        assert refused(whole[:at]) and refused(whole[:at] + bytes([whole[at] ^ 1]) + whole[at + 1:]), f"taken, wrong at byte {at}"
+    other = bytearray(whole)
+    other[4] = 2
+    assert "another format" in refused(bytes(other)) and "not a recording" in refused(bytes(1000))
+
+
+# In place of ssh: the board's folders are the test's
 SSH = """#!/bin/sh
 shift
-exec sh -c "$(printf '%s' "$*" | sed "s|/dev/shm/|$BOARD_SHM/|g; s|/run/media-trace.X|$BOARD_RUN/media-trace.X|; s|sleep 5|:|")"
+printf '%s\\n' "$*" >> "$BOARD_ROOT/asked"
+case "$*" in *avb-tm-save\\ -1) [ ! -e "$BOARD_ROOT/cut" ] || { avb-tm-save -1; exit 255; } ;; esac
+exec sh -c "$(printf '%s' "$*" | sed "s|/run/|$BOARD_ROOT/memory/|g; s|/data/log/|$BOARD_ROOT/data/|g")"
 """
+
+
+class Board:
+    """This computer in a board's place, for record.sh"""
+
+    def __init__(self, folder: str):
+        self.root = Path(folder, "board")
+        for name in ("memory/avb-traces", "data/avb-traces", "bin", "tmp"):
+            (self.root / name).mkdir(parents=True)
+        self.program("ssh", SSH)
+        self.program("pidof", "#!/bin/sh\nexit 1\n")
+
+    def program(self, name: str, text: str) -> None:
+        (self.root / "bin" / name).write_text(text)
+        (self.root / "bin" / name).chmod(0o755)
+
+    def record(self, *args) -> subprocess.CompletedProcess:
+        env = os.environ | {"PATH": f"{self.root}/bin:{os.environ['PATH']}", "BOARD_ROOT": str(self.root),
+                            "TMPDIR": str(self.root / "tmp")}
+        done = subprocess.run(["sh", HERE / "record.sh", *args], env=env, capture_output=True, text=True)
+        assert not list((self.root / "tmp").iterdir()), "something is left on the computer"
+        return done
 
 
 def test_record() -> None:
     with tempfile.TemporaryDirectory() as d:
-        shm, run, tools, out = (Path(d, name) for name in ("shm", "run", "bin", "out.json"))
-        for folder in (shm, run, tools):
-            folder.mkdir()
-        (tools / "ssh").write_text(SSH)
-        (tools / "ssh").chmod(0o755)
-        env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "BOARD_SHM": str(shm), "BOARD_RUN": str(run)}
+        board, out = Board(d), Path(d, "out.json")
+        assert board.record("board", out).returncode != 0 and not out.exists(), "a board without the program"
+        (board.root / "a.mtf").write_bytes(recording([slot(0, T0)], [a_pass(0, T0, RAW0)], number=0))
+        board.program("avb-tm-save", '#!/bin/sh\n[ "$*" = -1 ] && cat "$BOARD_ROOT/a.mtf"\n')
+        done = board.record("board", out)
+        assert done.returncode == 0 and "by hand" in done.stdout and json.loads(out.read_text()), done
+        out.unlink()
+        (board.root / "cut").touch()
+        assert board.record("board", out).returncode != 0 and not out.exists(), "ssh failed, though the file looks whole"
+        assert board.record("board").returncode == board.record("board", out, "3").returncode == 2, "how it is called"
 
-        def record(*args) -> int:
-            done = subprocess.run(["sh", HERE / "record.sh", "board", out, *args], env=env, capture_output=True, text=True)
-            assert not list(run.iterdir()), f"left on the board: {list(run.iterdir())}"
-            return done.returncode
 
-        assert record() == 1, "a board that records nothing"
-        (shm / "milan-media-tm").write_bytes(BLOCK)
-        (shm / "milan-media-tm-talker").write_bytes(talker_ring([(k, slot(k, T0 + k * SLOT_NS)) for k in range(9)], 9))
-        assert record() == 1 and not out.exists(), "a ring that is not there"
-        (shm / "milan-media-tm-listener").write_bytes(listener_ring([(T0, 3000, [(1_900_000, 7, 0, 6, mt.PDU_TV)])]))
-        for copies in ((), ("1",), ("9",)):
-            assert record(*copies) == 0
-            blocks = [e["tid"] for e in json.loads(out.read_text())["traceEvents"] if e["ph"] == "X"]
-            assert sorted(blocks) == [mt.TALKER] * 9 + [mt.LISTENER], blocks
-        assert record("0") == record("10") == record("x") == 2, "the copies"
+def test_faults() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        board, out = Board(d), Path(d, "mine")
+        on_card, in_ram = board.root / "data/avb-traces", board.root / "memory/avb-traces"
+        (on_card / "fault-000042-0123abcd.mtf").write_bytes(recording([slot(0, T0)]))
+        (on_card / "fault-000043-0123abcd.mtf").write_bytes(recording([slot(0, T0)], number=43)[:-1])
+        (in_ram / "fault-000044-0123abcd.mtf").write_bytes(recording([slot(0, T0)], number=44))
+        done = board.record("--faults", "board", out)
+        assert done.returncode == 1 and "fault 42: " in done.stdout and "fault 44: " in done.stdout, done
+        assert "damaged" in done.stderr and "avb-tm-save does not run" in done.stderr, done
+        assert sorted(p.name for p in out.iterdir()) == ["fault-000042-0123abcd.json", "fault-000042-0123abcd.mtf",
+                                                         "fault-000043-0123abcd.mtf.part",
+                                                         "fault-000044-0123abcd.json", "fault-000044-0123abcd.mtf"]
+        (on_card / "fault-000043-0123abcd.mtf").unlink()
+        (on_card / "fault-000042-89efcdab.mtf").write_bytes(recording([slot(0, T0)]))
+        (board.root / "asked").unlink()
+        board.program("pidof", "#!/bin/sh\necho 7\n")
+        done = board.record("--faults", "board", out)
+        assert done.returncode == 0 and "does not run" not in done.stderr, done
+        assert (out / "fault-000042-89efcdab.json").exists(), "the same number, of another start or board"
+        assert "fault-000042-0123abcd" not in (board.root / "asked").read_text(), "a file is fetched once"
 
 
 def test_no_identity() -> None:
-    events = trace_of(talker_ring([(0, slot(0, T0))], 1))
-    assert str(T0)[:6] not in json.dumps(events)
+    said = json.dumps(trace_of([slot(123_456, T0)], [a_pass(654_321, T0, RAW0)]))
+    assert not [what for what in (str(T0)[:6], str(RAW0)[:6], "123456", "654321", BOOT.decode()[:8]) if what in said], said
 
 
 for name, test in list(globals().items()):

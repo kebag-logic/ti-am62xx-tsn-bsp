@@ -1,57 +1,67 @@
-# See each pass of the media threads
+# See the passes of the media threads
 
 **Level: Developer**
 
-A board can record every pass of its talker and its listener. These two programs turn the recording into a file that a trace viewer shows.
+A board can record the passes of its talker and its listener. These two programs make a file of the recording that a trace viewer shows.
 
-You see when each pass ran, how much time it had left, and every late, lost or skipped packet.
+You see when each pass ran, how much time was left, and the packets that were late, lost or skipped.
 
-## The data path
+## What the threads do now
 
-```text
- board: media threads --> /dev/shm/milan-media-tm-talker, -tm-listener     the last 8 s, always written over
-                                      |
-                                      | record.sh: read over ssh, at the lowest priority
-                                      v
- computer:                     media-trace.py --> trace.json --> drag it into ui.perfetto.dev
-```
-
-## Make one
-
-You need Python 3, `ssh` to the board, and a board that records: `AVB_MEDIA_TELEMETRY=1` with the diagnostics off ([the switch](../../../docs/developer/media.md#the-threads-that-measure-themselves)).
+You need Python 3, `ssh` to the board as root, and a board that records ([the switch](../../../docs/developer/media.md#how-to-change-it), then a reboot).
 
 ```sh
 host/telemetry/trace/record.sh root@board trace.json
 ```
 
-That gives about 13 s. A third number, 1 to 9, asks for more or fewer copies, 5 s each.
+Open <https://ui.perfetto.dev> and drop the file on the page. It holds the last 8 s. Nothing of it stays on the board.
 
-Open <https://ui.perfetto.dev> and drop the file on the page. It also takes the file packed with `gzip`.
+## What the board kept at its faults
+
+A board that records also saves a file when a fault comes ([which, when and how many](../../../milan-linux/telemetry/README.md#a-file-at-a-fault)).
+
+```sh
+host/telemetry/trace/record.sh --faults root@board traces
+```
+
+This fetches each file that `traces` does not have yet, and makes its trace beside it. The files stay on the board.
+
+The title of a trace says the fault's number, its date and what was counted.
+
+A board whose clock is not set has no date. This computer's clock gives one, as long as the board has not started again since.
 
 ## Where the file goes
 
-The file stays on your computer: the page reads it in the browser. Only the page's own "Share" would send it away.
+It stays on your computer: the page reads it in the browser. Only the page's own "Share" would send it away.
 
-After a first visit the page also opens without the internet.
-
-The file names no stream, address or board. It has times since its own start only.
+The file names no stream, address or board, and its times count from its start.
 
 ## What it shows
 
 | In the viewer | Is |
 |---|---|
-| lane `talker` | a block from each slot's wake to the end of its send |
-| lane `listener` | a block from each wake to the read that found packets; the pass itself goes on after it. A pass that found none has no block |
+| lane `talker` | a block from a slot's wake to the end of its send |
+| lane `listener` | a block from a wake to its first read; the pass goes on after it. A pass that found no packet has none |
 | curve `talker: time left` | from the end of the send to the slot's time; below 0 is after it |
 | curve `listener: time left, input N` | from the read to the packet's presentation time, the least of a pass |
-| a mark | a fault: click it for the input, the sequence number and the time left |
+| a mark | what a record says of one slot or packet. One fault can make several: click it for more |
 
-Where a thread sleeps instead of owning its core, the board has no length for a pass. Its blocks are then 0 long.
+Both lanes are on the board's raw clock, which nothing sets. gPTP time is among a block's details, from the lane's start.
+
+Where gPTP time stepped there is a mark `clock changed`. The curves end there and others begin.
+
+The time left is missing where nobody measured it, and where a packet's own time is not certain.
+
+A pass has places for twelve packets. Of those after them only the number is known.
 
 ## How to modify
 
-The records are laid out in [`media_tm_thread.h`](../../../milan-linux/src/media_tm_thread.h), the settings in `media_tm.h`. A change there needs the same change in `media-trace.py`: the test compares the two.
+`avb-tm-save` on the board writes the recording: [`tm_save.h`](../../../milan-linux/src/tm_save.h) has the file, [`media_tm_thread.h`](../../../milan-linux/src/media_tm_thread.h) the records in it.
 
-Then run `python3 host/telemetry/trace/test-media-trace.py`. It makes rings with each kind of fault and checks every block, curve and mark. It needs a C compiler.
+A change there needs the same change in `media-trace.py`: its test compares the two, with a C compiler.
 
-**Impact.** Nothing on the board changes: these programs only read. A copy takes 10 MB over the board's link and a moment of CPU 0.
+```sh
+python3 host/telemetry/trace/test-media-trace.py
+```
+
+**Impact.** A recording by hand takes up to 12 MB of the board's RAM for some seconds, and a moment of CPU 0.
