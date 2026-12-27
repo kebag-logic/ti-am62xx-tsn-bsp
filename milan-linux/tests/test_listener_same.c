@@ -95,11 +95,13 @@ static void advance(int64_t ns)
 
 static int64_t due;                     // the slot's tick
 static bool peeked, first_peek;         // the ring was looked at since the last reading; for the first time in this slot
+static uint64_t clock_reads;            // the two threads read the clocks as often
 static int64_t delays;                  // the sum of what the telemetry is to measure from the tick to the stamp
 
 static struct gptp_reading test_gptp_read(const struct gptp_time *g)
 {
 	(void)g;
+	clock_reads++;
 	struct gptp_reading now = clock_now;
 	if (peeked) {
 		delays += first_peek ? mono_now - due : 0;
@@ -270,6 +272,7 @@ static struct timespec ts_of(int64_t ns)
 
 static int test_clock_gettime(clockid_t id, struct timespec *ts)
 {
+	clock_reads++;
 	*ts = ts_of(id == CLOCK_MONOTONIC ? mono_now : clock_now.mono);
 	return 0;
 }
@@ -465,5 +468,6 @@ int main(int argc, char **argv)
 	media_tm_remove(name);
 #endif
 	print_counters();
+	printf("clocks read %llu times\n", (unsigned long long)clock_reads);
 	return 0;
 }

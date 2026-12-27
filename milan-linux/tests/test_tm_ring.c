@@ -10,7 +10,8 @@
 //   3. A reader that stays away: up to the ring's length less one nothing is lost; past it the records written over are
 //      counted, and no other.
 //   4. A writer that comes round while a record is copied: the record is not taken.
-//   5. Both at once. The reader asks for the oldest record there may still be, where the writer comes round: every one it
+//   5. A record with another number than its place's: counted.
+//   6. Both at once. The reader asks for the oldest record there may still be, where the writer comes round: every one it
 //      takes is whole. Built with ThreadSanitizer (test_tm_ring_tsan) it keeps up, and a record's words are plain memory:
 //      a word that the head does not order is reported.
 
@@ -66,7 +67,7 @@ static struct mtm_slot slot_of(uint64_t v)
 {
 	return (struct mtm_slot){.t = (int64_t)v, .woke = (int32_t)v, .work = (int32_t)~v, .level = (uint16_t)v, .skipped = (uint16_t)~v,
 				 .pdus = (uint8_t)v, .sent = (uint8_t)(v >> 1), .jumps = (uint8_t)(v >> 2), .flags = (uint8_t)(v >> 3),
-				 .serial = (uint32_t)v, .pad = (uint32_t)~v};
+				 .pad = (uint32_t)~v};      // its number is the ring's to give
 }
 
 static void give_slots(uint64_t n)
@@ -78,7 +79,8 @@ static void give_slots(uint64_t n)
 
 static bool slot_whole(const struct mtm_slot *s, uint64_t serial)
 {
-	const struct mtm_slot is = slot_of(serial);
+	struct mtm_slot is = slot_of(serial);
+	is.serial = (uint32_t)serial;
 	return memcmp(s, &is, sizeof is) == 0;
 }
 
@@ -238,7 +240,20 @@ static void writer_comes_round(void)
 	}
 }
 
-// ---- 5. both at once -------------------------------------------------------------------------------
+// ---- 5. a wrong number ----------------------------------------------------------------------------
+
+// A record that carries another number than its place's: told, and the ones after it are taken
+static void wrong_number(void)
+{
+	begin_at(0);
+	give_slots(9);
+	((_Atomic uint32_t *)&mtm_slots->slot[4])[offsetof(struct mtm_slot, serial) / sizeof(uint32_t)] = 77;
+	roll();
+	CHECK(talker_feed.taken == 9u && talker_feed.wrong == 1u && talker_feed.lost == 0u && report.stat[MTM_TALKER_SLACK].left_out == 1u,
+	      "a record with a wrong number: %llu told of 9", (unsigned long long)talker_feed.wrong);
+}
+
+// ---- 6. both at once -------------------------------------------------------------------------------
 
 #ifdef __SANITIZE_THREAD__
 #define LIVE_RECORDS 200000u
@@ -264,6 +279,23 @@ static void *writer(void *arg)
 	return arg;
 }
 
+// The record to ask for next, `next` or the oldest there may still be, once this ring's own head says it is there. False
+// when the writer is done, for a reader that only follows it
+static bool wait_for(const _Atomic uint64_t *head, uint64_t *next)
+{
+	for (;;) {
+		const uint64_t given = atomic_load_explicit(head, memory_order_acquire);
+		if (KEEPS_UP && given > *next) {
+			return true;
+		}
+		if (!KEEPS_UP && given >= MTM_RING) {
+			*next = given - MTM_RING + 1u;  // where the writer comes round
+			return given != LIVE_RECORDS;
+		}
+		sched_yield();
+	}
+}
+
 static void live(void)
 {
 	begin_at(0);
@@ -271,21 +303,9 @@ static void live(void)
 	atomic_store(&reader_at, 0);
 	pthread_create(&th, NULL, writer, NULL);
 	uint64_t slots = 0, passes = 0, asked = 0, mixed = 0;
-	for (uint64_t next = 0; next < LIVE_RECORDS;) {
-		const uint64_t head = atomic_load_explicit(&mtm_passes->head, memory_order_acquire);    // the slot's is on by then
-		if (head == next) {
-			sched_yield();
-			continue;
-		}
-		if (!KEEPS_UP) {
-			if (head < MTM_RING) {
-				continue;
-			}
-			next = head - MTM_RING + 1u;    // where the writer comes round
-			if (head == LIVE_RECORDS) {
-				break;
-			}
-		}
+	// each ring by its own head: the other's would order its records too
+	uint64_t next = 0;
+	while (next < LIVE_RECORDS && wait_for(&mtm_slots->head, &next)) {
 		asked++;
 		struct mtm_slot s;
 		struct mtm_pass p;
@@ -293,6 +313,9 @@ static void live(void)
 		if (mtm_take_slot(mtm_slots, next, &s)) {
 			slots++;
 			mixed += !slot_whole(&s, next);
+		}
+		if (!wait_for(&mtm_passes->head, &next)) {
+			break;
 		}
 		if (mtm_take_pass(mtm_passes, next, &p, pdu)) {
 			passes++;
@@ -314,6 +337,7 @@ int main(void)
 	pdus_of_a_pass();
 	reader_away();
 	writer_comes_round();
+	wrong_number();
 	live();
 	media_tm_remove(media_name);
 	printf("test_tm_ring: %s\n", failures ? "FAIL" : "OK");
