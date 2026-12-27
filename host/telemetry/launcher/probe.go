@@ -151,8 +151,11 @@ func readPage(page io.Reader) probeResult {
 	return r
 }
 
-// metricsURL is the exporter's URL at addr; a zone is escaped as %25.
-func metricsURL(addr netip.AddrPort) string {
+// metricsURL is the exporter's URL at addr.
+func metricsURL(addr netip.AddrPort) string { return boardURL(addr, "/metrics") }
+
+// boardURL is the URL of path at addr; a zone is escaped as %25.
+func boardURL(addr netip.AddrPort, path string) string {
 	host := addr.Addr().WithZone("").String()
 	if addr.Addr().Is6() {
 		host = "[" + host
@@ -161,5 +164,5 @@ func metricsURL(addr netip.AddrPort) string {
 		}
 		host += "]"
 	}
-	return "http://" + host + ":" + strconv.Itoa(int(addr.Port())) + "/metrics"
+	return "http://" + host + ":" + strconv.Itoa(int(addr.Port())) + path
 }

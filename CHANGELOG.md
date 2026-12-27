@@ -151,6 +151,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 ### The board's date
 
 - The computer at the USB cable can set the board's date, which is 1970 after each start: one `curl` line, no setting ([Linux and macOS](docs/linux-hosts.md#give-the-board-its-date), [Windows](docs/windows-hosts.md#give-the-board-its-date)).
+- The telemetry launcher sends it by itself, at the first contact and every ten minutes, also to a board with its telemetry off.
 - Only the USB network can, never the audio network, and a telemetry token is asked for here too. With `NTP_SERVERS` set, NTP has the date ([how it works](milan-linux/board-clock/README.md)).
 - A step of the date no longer holds up `milan-ctrld` as it stops, and `avb-trace` keeps its newest recordings whatever the date.
 - Not run on a board yet.

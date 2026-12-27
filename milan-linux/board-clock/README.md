@@ -4,7 +4,7 @@
 
 The board has no battery clock: after each start its date is 1970. `board-clockd` takes the date from the computer at the USB cable, so the log and saved traces carry a date that says something.
 
-It needs no setting and no internet. The computer sends one request, by hand ([Linux and macOS](../../docs/linux-hosts.md#give-the-board-its-date), [Windows](../../docs/windows-hosts.md#give-the-board-its-date)) or from a program.
+It needs no setting and no internet. The [telemetry launcher](../../host/telemetry/README.md#the-boards-date) sends it by itself. Without it, one request by hand does: [Linux and macOS](../../docs/linux-hosts.md#give-the-board-its-date), [Windows](../../docs/windows-hosts.md#give-the-board-its-date).
 
 ```text
  computer                          board, CPU 0, below every other task

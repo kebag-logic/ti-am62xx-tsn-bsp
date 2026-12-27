@@ -131,6 +131,13 @@ def test_rate(computer, folder):
     check(answers == ["200", "429"] and service.text().count("date set") == 1,
           "a second request at once: sent away, as its time is old after the pause")
     check(computer.date(NOW_S + 100) == "200" and service.text().count("date set") == 2, "asked again: taken")
+    time.sleep(1.1)
+    halves = computer.run("import socket,sys,time\n"
+                          "s=socket.socket(socket.AF_INET6); s.settimeout(5)\n"
+                          "s.connect(('fe80::2',9102,0,socket.if_nametoindex('usbh')))\n"
+                          "for part in (sys.argv[1][:14],sys.argv[1][14:]): s.sendall(part.encode()); time.sleep(0.4)\n"
+                          "print(s.recv(200).decode().split(' ')[1])", request(NOW_S + 200))
+    check(halves == "200" and service.text().count("date set") == 3, "a request in two pieces, cut within the time: taken whole")
     # a computer that connects and says nothing holds the service for two seconds, no longer
     time.sleep(1.1)
     silent = subprocess.Popen(["nsenter", f"--net=/proc/{computer.pid}/ns/net", sys.executable, "-c",

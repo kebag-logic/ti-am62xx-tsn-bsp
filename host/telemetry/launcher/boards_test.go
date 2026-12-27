@@ -63,6 +63,7 @@ func fakeTracker(t *testing.T, w *world) *tracker {
 	tr := newTracker(defaultSettings(), aliases{}, filepath.Join(dir, "aliases.json"), filepath.Join(dir, "targets.json"))
 	tr.list = func(context.Context) ([]adapter, error) { return w.plugged, nil }
 	tr.probe = w.probe
+	tr.dates.send = func(context.Context, boardAt) (int, error) { return 0, errors.New("no date service") }
 	tr.relay = func(_ int, b boardAt) (*relay, error) { return startRelay(0, b) }
 	tr.logf = func(f string, a ...any) { w.logs = append(w.logs, fmt.Sprintf(f, a...)) }
 	t.Cleanup(tr.closeAll)
