@@ -113,7 +113,7 @@ examine() {
 
 # Sets chosen: how the boot script chose the device tree, and cap: the PHY ID it
 # read from the Ethernet Cap, both from the kernel command line
-# (res/ab/pb2-boot.cmd.in). Empty with a script from before 4.1.0. A word
+# (res/ab/pb2-boot.cmd.in). Empty with a script from before 4.1.1. A word
 # without a value, or no cap_id: the script had no room to store it.
 read_choice() {
 	read_value "$CMDLINE"

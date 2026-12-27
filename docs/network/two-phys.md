@@ -42,9 +42,9 @@ A Clause 22 string after it changes nothing for the kernel. The DP83867's trees 
 
 | Your card and cap | What to do |
 |---|---|
-| A new 4.1.0 card, cap rev B or rev D | nothing: the boot script finds the cap |
-| A card updated from an older release, cap rev B | nothing |
-| A card updated from an older release, cap rev D | write a new card, or [name the tree](#name-a-tree-by-hand) once both slots hold it |
+| A new card, written with 4.1.1 or later, cap rev B or rev D | nothing: the boot script finds the cap |
+| A card written with 4.1.0 or older, also when updated, cap rev B | nothing |
+| A card written with 4.1.0 or older, also when updated, cap rev D | write a new card, or [name the tree](#name-a-tree-by-hand) once both slots hold it |
 | Any card, cap rev C | [name the tree](#name-a-tree-by-hand) once both slots hold it |
 
 An update replaces a slot, not the boot script. So an updated card keeps its old script, which cannot look for the cap.
@@ -65,7 +65,7 @@ mount -o ro /dev/mmcblk1p$other /mnt && { ls /mnt/boot/*.dtb; umount /mnt; }
 
 > **To be verified on hardware:** the look into the other slot.
 
-**If the file is missing from one list, or you are unsure, write a new 4.1.0 card.** Do not set the name.
+**If the file is missing from one list, or you are unsure, write a new card with 4.1.1 or later.** Do not set the name.
 
 If both have it, name it and reboot. USB works with any cap's tree, so another cap's costs Ethernet only.
 
@@ -91,14 +91,14 @@ reboot
 
 | Card written with | What its boot script does |
 |---|---|
-| a release before 4.1.0, also when updated since | restarts, at every attempt: that slot never starts, and USB never comes up |
-| 4.1.0 or later | takes the slot's default tree if the file does not load or its header is wrong. Without a default too, it restarts, and the attempt counts |
+| 4.1.0 or older, also when updated since | restarts, at every attempt: that slot never starts, and USB never comes up |
+| 4.1.1 or later | takes the slot's default tree if the file does not load or its header is wrong. Without a default too, it restarts, and the attempt counts |
 
 **A limit:** the script checks the header only. Damage behind it, or a file cut short, can stay unseen: that slot may then not start.
 
 ### What Linux sees
 
-The 4.1.0 script adds these words to `/proc/cmdline`, and `avb-phy.sh` shows them. Without them, the card has an older script.
+The script of 4.1.1 and later adds these words to `/proc/cmdline`, and `avb-phy.sh` shows them. Without them, the card has an older script.
 
 | Word | Values |
 |---|---|

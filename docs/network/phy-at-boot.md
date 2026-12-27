@@ -36,7 +36,7 @@ For `no PHY attached`, look for `not read at probe` in `dmesg`. With it, the PHY
 
 Check the cap's seat, with the power off. Then compare the cap's revision with the table below: the setting must name that cap's file.
 
-With a 4.1.0 boot script the line also says how the device tree was chosen: named in U-Boot, the fitted cap's, or the default ([which tree](two-phys.md#which-tree-a-card-boots)).
+With the boot script of 4.1.1 or later the line also says how the tree was chosen: by name, by the cap, or as the default ([which tree](two-phys.md#which-tree-a-card-boots)).
 
 On a PocketBeagle 2 it also gives the PHY ID the script read from the cap, such as `2000:a231`.
 
@@ -50,9 +50,11 @@ If the slot could not load the tree you named, the board runs with the default o
 | PocketBeagle 2 with the RTL8211F cap (rev D), untested on hardware | `pb2_dtb` | `k3-am62-pocketbeagle2-ethcap-revd.dtb` |
 | SK, its own Ethernet port | `sk_dtb` | `k3-am625-sk-usb.dtb` |
 
-**4. Set it, only if both slots hold the file.** If one does not, or you are unsure, write a new 4.1.0 card instead.
+**4. Set it, only if both slots hold the file.** If one does not, or you are unsure, write a new card with 4.1.1 or later instead.
 
-A card written before 4.1.0 cannot start a slot without the file, even after an update. One written with 4.1.0 or later takes the default tree.
+A card written with 4.1.0 or older cannot start a slot without the file, even after an update.
+
+One written with 4.1.1 or later takes the default tree.
 
 For the PocketBeagle 2 with rev B:
 

@@ -57,12 +57,12 @@ Both caps read and drive the same way on every pin. So the wrong cap's tree make
 
 | Card with rev D | What to do |
 |---|---|
-| New 4.1.0 card | nothing: the boot script reads the PHY's ID and takes this tree |
-| Card updated from an older release | write a new card, or one setting by hand once both slots hold this tree |
+| New card, written with 4.1.1 or later | nothing: the boot script reads the PHY's ID and takes this tree |
+| Card written with 4.1.0 or older, also when updated | write a new card, or one setting by hand once both slots hold this tree |
 
-**Before the setting, look into both slots** ([how](../network/two-phys.md#name-a-tree-by-hand)). If one lacks the tree, or you are unsure, write a new card.
+**Before the setting, look into both slots** ([how](../network/two-phys.md#name-a-tree-by-hand)). If one lacks the tree, or you are unsure, write a new card with 4.1.1 or later.
 
-A card written before 4.1.0 cannot start a slot without the named tree. One written with 4.1.0 or later takes rev B's instead.
+A card written with 4.1.0 or older cannot start a slot without the named tree. One written with 4.1.1 or later takes rev B's instead.
 
 How the script finds the cap: [two PHYs](../network/two-phys.md#how-the-boot-script-finds-the-cap).
 
