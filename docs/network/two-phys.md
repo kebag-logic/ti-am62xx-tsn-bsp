@@ -6,7 +6,9 @@ One kernel image has the drivers for two Ethernet PHYs: TI's DP83867 and Realtek
 
 The device tree names the PHY on the board. The PocketBeagle 2's Ethernet Cap rev B and the SK-AM62B-P1 both have the DP83867.
 
-The Ethernet Cap rev D has the RTL8211F. It is untested on hardware ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
+The Ethernet Cap rev D has the RTL8211F ([rev D's tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
+
+**In 4.1.0 only the DP83867 is supported.** The RTL8211F's driver and rev D's tree are in the image, untested on hardware. Support comes with 4.1.1.
 
 ```mermaid
 flowchart TD
@@ -37,7 +39,7 @@ A Clause 22 string after it changes nothing for the kernel. The DP83867's trees 
 
 It names a file in the slot's `/boot` ([boot script](../../res/ab/pb2-boot.cmd.in)). Both slots must hold that file: a slot without it cannot boot.
 
-For the Ethernet Cap rev D, name its tree by hand:
+To try the Ethernet Cap rev D, untested on hardware, name its tree by hand:
 
 ```sh
 fw_setenv pb2_dtb k3-am62-pocketbeagle2-ethcap-revd.dtb
