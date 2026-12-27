@@ -177,6 +177,11 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A step of the date no longer holds up `milan-ctrld` as it stops, and `avb-trace` keeps its newest recordings whatever the date.
 - Not run on a board yet.
 
+### Boot
+
+- With traffic on the USB network, the check of the NAPI threads' places could fail falsely, with `CPU ?`. The start then took eth0 down, and nothing tried again.
+- It now reads a working thread's CPU every time. A CPU that cannot be read still fails the check ([#317](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/317)). 4.0.4 has the fault.
+
 ### Building and developing
 
 - `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
