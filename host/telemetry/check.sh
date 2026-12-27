@@ -10,6 +10,7 @@
 # own tests), against the families a page of the merged exporter declares:
 # exporter_page.py builds it from milan-linux/telemetry with a C compiler.
 # The archives of pack.sh: what is in them, and what must not be.
+# The trace files: trace/media-trace.py on rings made for it.
 #
 # usage: host/telemetry/check.sh [WORKDIR]      (tools/local-ci.sh runs it)
 # Exit 0 = pass, 1 = fail.
@@ -77,3 +78,4 @@ echo "telemetry kits: a launcher and the kit's files, neither Prometheus nor Gra
 python3 -I ../dashboards/test_check_dashboards.py
 python3 -I ../dashboards/exporter_page.py "$W/exporter-page.prom"
 python3 -I ../dashboards/check_dashboards.py --page "$W/exporter-page.prom"
+python3 -I ../trace/test-media-trace.py

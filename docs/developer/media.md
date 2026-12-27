@@ -147,6 +147,8 @@ What a record says of itself, a refused PDU too, is counted even when the one be
 
 The rings are shared memory, for root only. Another program can copy them while the threads run, as `mtm_take_slot` and `mtm_take_pass` do.
 
+On a computer, [`record.sh`](../../host/telemetry/trace/README.md) makes a file of them that shows every pass in a trace viewer.
+
 | File in `milan-linux/src` | What it holds |
 |---|---|
 | `media_tm.h` | the block's layout, which the exporter reads |
