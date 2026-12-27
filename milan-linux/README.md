@@ -429,7 +429,7 @@ A PDU stamped too far ahead is not played, so a run of them interrupts the playb
 
 Its counters are valid only once its receive socket is set up; a setup that fails is logged with its step, and the input reports none valid.
 
-It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive.
+It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive. Where nothing sampled the error, its three keys are absent.
 
 ## The CRF input (STREAM_INPUT 4)
 
@@ -567,8 +567,11 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 - `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
+- `test_audio_sim_pitch`: the simulated host while one thread sets its pitch and another asks for its frames, also under ThreadSanitizer.
 
-Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
+Network tests then use a veth pair in namespaces of their own (`tests/in-netns.sh`), needing neither root nor a physical interface.
+
+- Each has its own `/dev/shm` too. The daemons' shared memory has fixed names, so two runs on one computer would read each other's.
 
 Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
 
@@ -877,7 +880,7 @@ Each binding must count; both inputs must immediately read zero. GET_COUNTERS im
 
 B's 32-channel recording is checked bit for bit. Samples encode channel indices, exposing a wrong stream or channel offset.
 
-`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
+`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. With `restart` as its third argument it first ends milan-mediad and starts it again beside the same milan-ctrld. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
 
 `tests/run-netns-roundtrip.sh` sends A's 32-channel ramp through a peer, B, whose simulated host plays back what it records (`milan-mediad -K`), and checks A's recording bit for bit.
 

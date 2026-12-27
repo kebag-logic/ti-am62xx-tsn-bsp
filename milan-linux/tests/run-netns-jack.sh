@@ -17,7 +17,7 @@
 #      -j sim:JPPM+JLAT:WAV); jack.py maps two stream channels to the jack,
 #      grades the codec's recording, and unmaps them
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (KEEP=DIR keeps the logs and the codec's recording there)
@@ -38,7 +38,7 @@ if [ "${1:-}" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" jack || exit $?
-	exec timeout --kill-after=10s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
@@ -100,8 +100,12 @@ check "1 the SK model's 71 cluster names, the jack's after their port's 32 and t
 "$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
+# -q: 8 ms of queue, 6.6 ms of them in the codec's buffer, for a wake-up the host makes late: host_ready.py
+# allows 5 ms. The default 4 ms leave 2.6 there. With the player stopped for 5 ms the buffer ran dry in 4 of
+# 4 runs at 4 ms (the rate read -181 to -202 ppm for +150) and in none of 4 at 8 ms (+150.1 to +151.1).
+# The price: a program that waits 3 to 6 ms by itself stays green here
 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 -e 200000000 -Q 20000000 \
-	-T 100000000 -j "sim:$JPPM+$JLAT:$TMP/jack.wav" -d "$DPB" -m "$MDB" > "$TMP/mediad-b.log" 2>&1 &
+	-T 100000000 -q 8000000 -j "sim:$JPPM+$JLAT:$TMP/jack.wav" -d "$DPB" -m "$MDB" > "$TMP/mediad-b.log" 2>&1 &
 MEDIAD_B=$!
 PIDS="$PIDS $MEDIAD_B"
 

@@ -6,7 +6,9 @@ This kit shows a board's telemetry on the computer at the other end of its USB c
 
 The kit finds each board by itself: nobody types an address.
 
-The board's side is `milan-telemetryd`, which runs only with the diagnostics switch on. This kit only reads it.
+The board's side is `milan-telemetryd`. It runs with the diagnostics switch on, or with the [audio tracing](../../docs/audio-tracing.md) on.
+
+This kit only reads it, and [sends the board the date](#the-boards-date).
 
 ## The data path
 
@@ -68,7 +70,7 @@ You need:
 - Linux 5.7 or later, for a socket bound to an adapter without root.
 - Go 1.22 or later, to build the launcher. Its checks take the pinned release in `go.pin`: see [The Go toolchain](#the-go-toolchain).
 - The Linux host kit, see [Linux PC](../../docs/linux-hosts.md). Without it, NetworkManager removes the USB link's link-local address after a few minutes.
-- A board firmware with the telemetry service, BSP 4.1.0 or later, and its diagnostics switch on: see [the diagnostics switch](../../docs/developer/diag-switch.md).
+- A board firmware with the telemetry service, BSP 4.1.0 or later, and its [diagnostics switch](../../docs/developer/diag-switch.md) on, or the [audio tracing](../../docs/audio-tracing.md) for the [timing windows](../../milan-linux/telemetry/README.md#the-timing-windows).
 
 The host kit's `sudo host/linux/install.sh` is the one step that needs root. It enrols the boards plugged in; restart each board after it.
 
@@ -287,6 +289,9 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `no adapter with the board's USB IDs 1d6b:0104 yet` | plug the board in and wait for it to boot |
 | `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch on (`/data/etc/avb/diag.env`), or check the cable |
 | `the board wants a token, or another one` | add that adapter's token to `tokens`, as the message shows |
+| `the board has this computer's date` | told at each first contact: nothing to do |
+| `the board wants a token for its date, or another one` | add that adapter's token to `tokens` |
+| `the board refused this computer's date: is it right?` | the date is before the board's image was made: set the computer's clock |
 | `something answers on port 9101, but not a board's exporter` | another gadget with the board's USB IDs: nothing to do |
 | `the adapter changed during the probe; trying again` | a board's reboot remade its adapter: nothing to do |
 | `its adapter came back as adapter ...` | a replug: the board keeps its alias and gets a new relay |
@@ -300,6 +305,20 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | `no ... in DIR: download it from ...` | `setup -from DIR` lacks that archive |
 | `... listens beyond loopback` | everything stopped: check `grafana.ini` and the user's environment |
 | `... holds tokens and is mode ...: chmod 600 it` | as it says |
+
+## The board's date
+
+The board has no battery clock and starts in 1970. The launcher sends it this computer's date, at the first contact and every 10 minutes after.
+
+It asks each adapter with the board's USB IDs, at port 9102, whether or not the telemetry answers there. A board with its diagnostics switch off gets its date too.
+
+The board decides what to do with it ([the rules](../../milan-linux/board-clock/README.md#the-rules)).
+
+The launcher does not report a missing answer: the board still starts, takes its date from NTP, or runs an older release.
+
+It asks again at the next look, 5 s later.
+
+A board that `boards` names by an IPv4 address gets no date from here: its date service listens on the IPv6 link-local address alone.
 
 ## Several boards
 

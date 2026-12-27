@@ -14,9 +14,9 @@ The table names the enforcing file and the check.
 
 | Rule | Enforced by | Checked by |
 |---|---|---|
-| Strict order: class A, gPTP, MRP, ATDECC and MAAP, best effort | [`avb-shaper.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L78) queue layout, [`avb-prio.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-prio.sh) classifiers, [`ti,tx-dma-strict-priority`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L244) with ethcap patches `0024` to `0034` | [`check-prio.sh`](../../validation/pb2-tsn/check-prio.sh), [Traffic priority](../traffic-priority.md) |
+| Strict order: class A, gPTP, MRP, ATDECC and MAAP, best effort | [`avb-shaper.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L78) queue layout, [`avb-prio.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-prio.sh) classifiers, [`ti,tx-dma-strict-priority`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L249) with ethcap patches `0024` to `0034` | [`check-prio.sh`](../../validation/pb2-tsn/check-prio.sh), [Traffic priority](../traffic-priority.md) |
 | CBS on class A only | [`AVB_SHAPER=cbs`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L40), [`AVB_CLASS_B_MBIT=0`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L60), [CBS offload patch](../../res/tdm8-pb2/ethcap-patches/0011-am65-cpsw-cbs-offload.patch) | [`avb-shaper.sh verify`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-shaper.sh#L565), [`check-shaper.sh`](../../validation/pb2-tsn/check-shaper.sh) |
-| PAUSE and EEE off | [`eee-broken-*`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L307) in the device tree, [`avb-link.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-link.sh), [`avb-pause`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/if-pre-up.d/avb-pause) | [`check-ethcap-dtb.sh`](../../res/tdm8-pb2/check-ethcap-dtb.sh), `avb-link.sh check`, [Link policy](../link-policy.md) |
+| PAUSE and EEE off | [`eee-broken-*`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts#L312) in the device tree, [`avb-link.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-link.sh), [`avb-pause`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/network/if-pre-up.d/avb-pause) | [`check-ethcap-dtb.sh`](../../res/tdm8-pb2/check-ethcap-dtb.sh), `avb-link.sh check`, [Link policy](../link-policy.md) |
 | USB entity visible without an Ethernet link | [`usb_control.c`](../../milan-linux/src/usb_control.c) gives the entity a usb0 socket | [USB entity visibility](../usb-entity-visibility.md) tests |
 | usb0 at most 50 Mbit/s each way | [NCM patch `0004`](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) caps `bulk_mbps` at 50, [`0005`](../../res/tdm8-pb2/ncm-patches/0005-usb-gadget-f_rndis-pace-bulk-requests.patch) for RNDIS; [`TDM8_NCM_BULK_MBPS=50`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/uac2-milan.env#L17) | read back by [`tdm8-uac2.sh`](../../br2-external/board/common/rootfs-overlay/usr/sbin/tdm8-uac2.sh#L586) |
 | Entity visible in under 20 s | early start by [`S07avb-early`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S07avb-early); ADP at link-up after the 0 to 4 s LINK_UP draw, then every 5 to 9 s (Milan v1.2 5.6.3.5.3, Table 5.50); at a start with the link up, a service restart too, after the 0 to 2 s startup draw (5.6.3.5.2) | measured, see the [release page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest); the ADP timing by `make -C milan-linux check-adp-link-return` |
@@ -77,6 +77,27 @@ If a loop's start-up check fails, `milan-mediad` runs with threads instead, on t
 The kernel command line isolates CPUs 1 to 3. They poll while they are idle; CPU 0 waits in WFI ([the two loops](../traffic-priority.md#the-two-loops)).
 
 See [`PB2_ETHCAP_APPEND`](../../build-tdm8-uac2-pb2.sh#L144).
+
+## Out of memory
+
+When the whole board runs out of memory, the kernel ends the process with the most memory, corrected by its `oom_score_adj`.
+
+| Process | Score | Set by |
+|---|---|---|
+| the telemetry exporter, normally among the first to go | 1000 | [`telemetry-supervise`](../../milan-linux/telemetry/init/telemetry-supervise) |
+| `avb-tm-save`, which saves a [file at a fault](../../milan-linux/telemetry/README.md#a-file-at-a-fault) | 1000 | [itself](../../milan-linux/src/avb_tm_save.c) |
+| logins, `udevd`, bulk work, the other services | 0 | nobody |
+| `milan-mediad`, `milan-ctrld`, spared | -1000 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh) |
+| `flexptpd`, spared | -1000 | [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
+| `sshd` that waits for logins, spared | -1000 | itself |
+
+The start scripts ask for the score at every start. If the kernel refuses it, they warn and start the daemon without it.
+
+A script that a daemon runs sets its own score back to 0.
+
+If a spared daemon itself takes all the memory, the kernel ends everything else first, logins and the watchdog's feeder too.
+
+With nothing left to end it panics, and the board restarts. The log in `/var/log` is then lost.
 
 ## Impact of a change
 

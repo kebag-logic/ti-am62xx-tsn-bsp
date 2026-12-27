@@ -21,6 +21,8 @@
 // With LOOP_STATS (test_loop_stats_1 and _2), the same threads as milan-mediad has them with AVB_LOOP_STATS=1: also
 // the line their first prefetch leaves out, counted once, in one prefetch; and every pass in the loop's bank, the
 // listener's by its ring and its ring's PDUs.
+// With MEDIA_TM (test_loop_tm_*, test_loop_tm_stats_*), the threads as talker_tm.c and listener_tm.c build them: the same
+// checks, so the records they keep (media_tm_thread.h) make no system call, and a record is there for each pass.
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -168,10 +170,78 @@ static bool passes(unsigned n)
 	return atomic_load(&polls) - was >= n;
 }
 
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+
+// ---- the media telemetry's records of a run
+static uint64_t first_record;
+
+static const _Atomic uint64_t *records_head(void)
+{
+	return LOOP == 1 ? &mtm_slots->head : &mtm_passes->head;
+}
+
+// The rings are mapped once, and the runs' records follow each other
+static void records_begin(void)
+{
+	if (LOOP == 1 ? mtm_slots == NULL : mtm_passes == NULL) {
+		const struct mtm_settings set = {.talks = LOOP == 1, .inputs = LOOP == 2 ? MILAN_MEDIA_MAX_AAF : 0u};
+		char name[64];
+		snprintf(name, sizeof name, "/milan-loop-tm-%d", (int)getpid());
+		assert(media_tm_start(name, &set, NULL));
+		media_tm_remove(name);
+	}
+	first_record = atomic_load(records_head());
+}
+
+// Record `serial`: whether its loop owned its core, and the PDUs in it
+static bool record_of(uint64_t serial, unsigned *pdus)
+{
+	uint32_t number;
+	bool loops;
+#if LOOP == 1
+	struct mtm_slot s;
+	assert(mtm_take_slot(mtm_slots, serial, &s));
+	number = s.serial;
+	loops = (s.flags & MTM_SLOT_LOOPS) != 0u;
+	*pdus += s.sent;
+#else
+	struct mtm_pass p;
+	struct mtm_pdu pdu[MTM_PDUS];
+	assert(mtm_take_pass(mtm_passes, serial, &p, pdu));
+	number = p.serial;
+	loops = (p.flags & MTM_PASS_LOOPS) != 0u;
+	*pdus += p.pdus;
+#endif
+	assert(number == (uint32_t)serial);
+	return loops;
+}
+
+// After the thread stopped: a record for each pass whose work the loop itself counted (loop.h loop_work)
+static void records_check(void)
+{
+	uint64_t worked = 0, looped = 0;
+	const uint64_t head = atomic_load(records_head());
+	unsigned pdus = 0;
+	for (unsigned k = 0; k < LOOP_BINS; ++k) {
+		worked += atomic_load(&lp.bins[k]);
+	}
+	for (uint64_t k = first_record; k != head; ++k) {
+		looped += record_of(k, &pdus);
+	}
+	CHECK(head != first_record && looped == worked && pdus > 0u, "the records: %llu, %llu of the %llu passes the loop "
+	      "counted, %u PDUs", (unsigned long long)(head - first_record), (unsigned long long)looped,
+	      (unsigned long long)worked, pdus);
+}
+#endif
+
 static void reset(const char *name)
 {
 	memset(&lp, 0, sizeof lp);
 	lp.name = name;
+#if MEDIA_TM
+	records_begin();
+#endif
 	atomic_store(&trapped, false);
 	atomic_store(&polls, 0);
 	atomic_store(&kernel_calls, 0);
@@ -410,6 +480,9 @@ static void run_talker(unsigned pitch_poll_ms)
 stop:
 	talker_stop(&tk);
 	stats_check();
+#if MEDIA_TM
+	records_check();
+#endif
 	atomic_store(&fill_stop, true);
 	pthread_join(fill, NULL);
 	ring->close(ring);
@@ -417,8 +490,10 @@ stop:
 
 int main(void)
 {
+#if !MEDIA_TM                                   // whose threads have no diagnostics in them
 	// the stats as they are measured: without the diagnostics
 	media_diagnostics = !LOOP_STATS;
+#endif
 	run_talker(LOOP_PITCH_POLL_MS);
 	run_talker(0);
 	printf("test_loop_syscalls talker: %s\n", failures ? "FAIL" : "OK");
@@ -767,6 +842,9 @@ static void run_listener(bool woken, unsigned n_inputs)
 		}
 	}
 	listener_stop(&ls);
+#if MEDIA_TM
+	records_check();
+#endif
 	if (fan != 0u) {
 		fan_check();
 	}
@@ -947,8 +1025,10 @@ static void late_check(struct listener *ls)
 
 int main(void)
 {
+#if !MEDIA_TM                                   // whose threads have no diagnostics in them
 	// the stats as they are measured: without the diagnostics
 	media_diagnostics = !LOOP_STATS;
+#endif
 	run_listener(false, 1);
 	run_listener(true, 1);
 #if LOOP_STATS

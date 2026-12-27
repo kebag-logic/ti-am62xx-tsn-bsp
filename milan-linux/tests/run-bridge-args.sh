@@ -12,7 +12,8 @@
 # AF_XDP, and is told why when they were refused; what one killed with its
 # loops on left is put back at undo and stop. One that outlives SIGTERM by 3 s is
 # killed, logged as an error, and gone before its record is put back. status says
-# the mode it runs in.
+# the mode it runs in. restart-media starts milan-mediad alone again, with the
+# profile as it is then, and starts none that was stopped.
 # start-stop-daemon and chrt are stubs that record each daemon's command line;
 # private user and mount namespaces give the script a /run of its own.
 #
@@ -25,6 +26,7 @@ if [ "${1:-}" != --inside ]; then
 	exec unshare -rm sh "$0" --inside "${1:-sh}"
 fi
 RUNSH=$2
+unset AVB_MEDIA_TELEMETRY      # here only avb.env gives it
 mount -t tmpfs none /run
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -32,9 +34,10 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin"
 cat > "$TMP/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
-# -S ... -p PIDFILE -x EXE -- ARGS: the command line and the loops' refusal in
-# the environment to $STUB_LOG, a stand-in's PID to PIDFILE; -K ... -p PIDFILE:
-# the stand-in ends
+# -S ... -p PIDFILE -x EXE -- ARGS: the command line, and the loops' refusal and
+# the telemetry's setting in the environment, to $STUB_LOG, a stand-in's PID to
+# PIDFILE; -K ... -p PIDFILE: the stand-in ends. With a file "dies" beside the
+# log milan-mediad ends at once
 mode=$1; pidfile=; exe=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -52,9 +55,13 @@ fi
 	printf '%s' "${exe##*/}"
 	for a in "$@"; do printf ' [%s]' "$a"; done
 	[ -z "${MILAN_MEDIAD_LOOPS_REFUSED+set}" ] || printf ' {MILAN_MEDIAD_LOOPS_REFUSED=%s}' "$MILAN_MEDIAD_LOOPS_REFUSED"
+	[ -z "${AVB_MEDIA_TELEMETRY+set}" ] || printf ' {AVB_MEDIA_TELEMETRY=%s}' "$AVB_MEDIA_TELEMETRY"
 	echo
 } >> "$STUB_LOG"
-sleep 30 &
+case "$exe" in
+*milan-mediad) [ ! -e "${STUB_LOG%/*}/dies" ] || { true & echo $! > "$pidfile"; wait; exit 0; } ;;
+esac
+sleep 120 &     # longer than this test, also on a busy host
 echo $! > "$pidfile"
 EOF
 printf '#!/bin/sh\n' > "$TMP/bin/chrt"
@@ -78,7 +85,7 @@ check() { # <what> <expected> <milan-ctrld's command line>
 	esac
 }
 
-bridge() { # <start|stop>
+bridge() { # <start|stop|restart-media>
 	PATH=$TMP/bin:$PATH AVB_ENV=$TMP/avb.env STUB_LOG=$TMP/log "$RUNSH" "$HERE/../scripts/milan-bridge.sh" "$1" > /dev/null
 }
 
@@ -191,6 +198,75 @@ told "AVB_LOOPS=1 after loops-refused" earlier
 loops "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" no AVB_LOOPS=1 AVB_RTC_POLL_CPU=1
 told "AVB_LOOPS=1 with AVB_RTC_POLL_CPU after loops-refused" earlier
 rm /run/avb/loops-refused
+
+# the media telemetry's setting reaches milan-mediad, which decides (src/media_tm.c); empty is not set
+loops "AVB_MEDIA_TELEMETRY=1" no AVB_MEDIA_TELEMETRY=1
+check "AVB_MEDIA_TELEMETRY=1: told to milan-mediad" " {AVB_MEDIA_TELEMETRY=1}" "$(grep '^milan-mediad ' "$TMP/log")"
+loops "AVB_MEDIA_TELEMETRY empty" no AVB_MEDIA_TELEMETRY=
+case "$(cat "$TMP/log")" in
+*AVB_MEDIA_TELEMETRY*) echo "FAIL AVB_MEDIA_TELEMETRY empty: told"; fail=1 ;;
+*) echo "PASS AVB_MEDIA_TELEMETRY empty: not told" ;;
+esac
+
+# restart-media: milan-mediad again with the changed profile, milan-ctrld the same one
+pid_of() { cat "/run/avb/$1.pid" 2>/dev/null; }
+says() { # <what> <expected> <got>
+	if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: '$3', not '$2'"; fail=1; fi
+}
+: > "$TMP/log"
+bridge start
+ctrld=$(pid_of milan-ctrld) mediad=$(pid_of milan-mediad)
+cp "$TMP/avb.env" "$TMP/avb.env.was"
+echo AVB_TALKER_LEVEL=77 >> "$TMP/avb.env"
+# the old one killed with its loops on: its record is put back before the new one starts
+printf '#!/bin/sh\necho "$* after $(wc -l < "%s") starts" >> "%s"\nrm /run/avb/loops-undo\n' "$TMP/log" "$TMP/undone" \
+	> "$TMP/bin/milan-mediad"
+chmod +x "$TMP/bin/milan-mediad"
+: > /run/avb/loops-undo
+bridge restart-media
+says "restart-media: a killed milan-mediad's record put back first" "-z after 2 starts" "$(cat "$TMP/undone" 2>&1)"
+rm -f "$TMP/bin/milan-mediad" "$TMP/undone" /run/avb/loops-undo
+says "restart-media: no mark left" "" "$(ls /run/avb/media-down 2>/dev/null)"
+says "restart-media: milan-ctrld goes on" "$ctrld" "$(pid_of milan-ctrld)"
+says "restart-media: started once each, milan-mediad twice" "milan-ctrld milan-mediad milan-mediad " \
+	"$(sed 's/ .*//' "$TMP/log" | tr '\n' ' ')"
+if [ "$(pid_of milan-mediad)" != "$mediad" ] && ! kill -0 "$mediad" 2>/dev/null; then
+	echo "PASS restart-media: the old milan-mediad is gone"
+else
+	echo "FAIL restart-media: milan-mediad $mediad is still there"; fail=1
+fi
+check "restart-media: with the profile as it is now" " [-L] [77] " "$(tail -n 1 "$TMP/log")"
+# one that does not come back leaves a mark, and the next restart-media tries again
+rc_of() { bridge "$1" 2>/dev/null && echo 0 || echo $?; }
+: > "$TMP/dies"
+says "restart-media, milan-mediad ends at once: told" 1 "$(rc_of restart-media)"
+: > "$TMP/log"
+says "restart-media again, it still ends at once: told" 1 "$(rc_of restart-media)"
+says "restart-media again: it was tried" "milan-mediad " "$(sed 's/ .*//' "$TMP/log" | tr '\n' ' ')"
+rm "$TMP/dies"
+says "restart-media once more, it stays" 0 "$(rc_of restart-media)"
+says "restart-media once more: no mark left" "" "$(ls /run/avb/media-down 2>/dev/null)"
+# without milan-ctrld: refused, and the milan-mediad that runs goes on
+mediad=$(pid_of milan-mediad)
+mv /run/avb/milan-ctrld.pid "$TMP/ctrld.pid"
+: > "$TMP/log"
+says "restart-media without milan-ctrld: refused" 1 "$(rc_of restart-media)"
+says "restart-media without milan-ctrld: nothing starts, milan-mediad goes on" " $mediad" "$(cat "$TMP/log") $(pid_of milan-mediad)"
+mv "$TMP/ctrld.pid" /run/avb/milan-ctrld.pid
+# ended by itself, or by hand: not started, and told apart
+kill "$(pid_of milan-mediad)"
+: > "$TMP/log"
+says "restart-media, milan-mediad gone before: exit code" 3 "$(rc_of restart-media)"
+says "restart-media, milan-mediad gone before: nothing starts" "" "$(cat "$TMP/log")"
+: > "$TMP/dies"
+rc_of start > /dev/null
+rm "$TMP/dies"
+: > /run/avb/media-down
+bridge stop
+: > "$TMP/log"
+says "restart-media with the bridge stopped: exit code" 3 "$(rc_of restart-media)"
+says "restart-media with the bridge stopped: nothing starts" "" "$(cat "$TMP/log")"
+mv "$TMP/avb.env.was" "$TMP/avb.env"
 
 # status: the mode line, from milan-dp's keys, only for the milan-mediad that runs and wrote them. The stand-in
 # ignores status's SIGUSR1.

@@ -11,7 +11,7 @@
 # and B's counters show the stream locked, with no sequence error, no late PDU
 # and no jump once locked.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-listener.sh <build dir> [seconds], 3 at least
 
@@ -28,7 +28,7 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" listener || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
@@ -113,7 +113,7 @@ check "no SEQ_NUM_MISMATCH, LATE_TIMESTAMP or STREAM_INTERRUPTED" \
 check "no jump and no underrun" "$([ "$x0" = "$x1" ] && [ "$u0" = "$u1" ]; echo $?)" \
 	"jumps $x0 -> $x1, underruns $u0 -> $u1"
 check "presentation error within 125 us" "$(awk -v lo="$(fb listener_align_min_ns)" -v hi="$(fb listener_align_max_ns)" \
-	'BEGIN { exit !(lo > -125000 && hi < 125000) }'; echo $?)" \
+	'BEGIN { exit !(lo != "" && hi != "" && lo + 0 > -125000 && hi + 0 < 125000) }'; echo $?)" \
 	"$(fb listener_align_min_ns)..$(fb listener_align_max_ns) ns, average $(fb listener_align_avg_ns) ns"
 p=$(fb listener_pitch)
 check "playback pitch cancels the host's -50 ppm" "$([ "${p:-0}" -ge 1000000 ] && [ "${p:-0}" -le 1000100 ]; echo $?)" \

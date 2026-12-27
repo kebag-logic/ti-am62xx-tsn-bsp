@@ -6,7 +6,7 @@
 # Run tests/talker-return.py (a talker that departs or restarts, on its old
 # address or a new one, is heard again; without SRP and with it) against
 # milan-ctrld and milan-mediad across a veth pair, in a private user and
-# network namespace (unshare -rn), so it needs no root and touches no real
+# network namespace (in-netns.sh), so it needs no root and touches no real
 # interface. veth0 is the DUT, veth1 the peer.
 #
 # usage: run-netns-talker-return.sh <build dir> [entity.conf]
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-return.sh <build dir> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec timeout --kill-after=10s 300s unshare -rn sh "$0" --inside "$B" "$ENTITY"
+	exec timeout --kill-after=10s 300s sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "$ENTITY"
 fi
 B=$2; ENTITY=$3
 TMP=$(mktemp -d)

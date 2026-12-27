@@ -15,7 +15,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
-	exec unshare -rn sh "$0" --inside
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside
 fi
 . "$HERE/record_bracket.sh"
 TMP=$(mktemp -d)

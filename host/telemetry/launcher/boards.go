@@ -62,6 +62,7 @@ type tracker struct {
 	targetsStale bool
 	searchError  string       // the last search's error: told once, not at every scan
 	report       *trialReport // a trial's; else nil
+	dates        *dates       // this computer's date for each board (clock.go)
 	// usbAdapters, probe, startRelay and log.Printf; tests replace them
 	list  func(context.Context) ([]adapter, error)
 	probe func(context.Context, boardAt) (probeResult, error)
@@ -72,7 +73,7 @@ type tracker struct {
 func newTracker(s settings, a aliases, aliasPath, targetsPath string) *tracker {
 	return &tracker{settings: s, aliases: a, aliasPath: aliasPath, targetsPath: targetsPath,
 		boards: map[string]*tracked{}, told: map[string]failure{}, returning: map[string]bool{}, probedBack: map[string]string{},
-		list: usbAdapters, probe: probe, relay: startRelay, logf: log.Printf}
+		dates: newDates(), list: usbAdapters, probe: probe, relay: startRelay, logf: log.Printf}
 }
 
 // boardAdapters returns every network adapter whose USB device has the
@@ -141,6 +142,7 @@ func (t *tracker) scan(ctx context.Context) bool {
 	t.tellNone(len(found) == 0)
 	for _, c := range found {
 		seen[c.key] = true
+		t.dates.give(ctx, c, t.logf)
 		if b, ok := t.boards[c.key]; ok {
 			if b.ident == c.ident {
 				continue
@@ -159,7 +161,8 @@ func (t *tracker) scan(ctx context.Context) bool {
 			changed = true
 		}
 	}
-	// an adapter gone: what was told of it, and its grace, start again
+	// an adapter gone: its date, what was told of it, and its grace, start again
+	t.dates.forget(seen)
 	for key := range t.told {
 		if !seen[key] {
 			delete(t.told, key)

@@ -12,7 +12,7 @@
 # maps with every stream running, grades the recording, then sets one of A's
 # outputs to another presentation time offset and reads it on the wire.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-maps.sh <build dir>
 
@@ -28,7 +28,7 @@ if [ "${1:-}" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" maps || exit $?
-	exec unshare -rn sh "$0" --inside "$B"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

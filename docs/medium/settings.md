@@ -11,7 +11,7 @@ A slot is one of the card's two copies of the system ([glossary](../glossary.md#
 ```mermaid
 flowchart LR
     subgraph Stack["AVB stack: /etc/avb/avb.env"]
-        A1[slot defaults] --> A2["/run/avb/identity.env"] --> A3["/data/etc/avb/local.env"] --> A4[SK keys, on an SK]
+        A1[slot defaults] --> A2["/run/avb/identity.env"] --> A3["/data/etc/avb/local.env"] --> A4["/data/etc/avb/tracing.env"] --> A5[SK keys, on an SK]
     end
     subgraph Gadget["USB gadget: /etc/avb/uac2-milan.env"]
         B1[slot defaults] --> B2["/run/avb/identity.env"] --> B3["/data/etc/avb/local.env"] --> B4["/data/etc/avb/usb-net.env"] --> B5[SK keys, on an SK]
@@ -25,6 +25,8 @@ Each slot has two default files. `/etc/avb/avb.env` sets the AVB stack, the prog
 At its end, each default file reads two more files. First `/run/avb/identity.env`, which [provisioning](../owner-provisioning.md) writes at every boot. Then `/data/etc/avb/local.env`, the owner's file.
 
 A value set in a later file replaces the earlier one. So a line in `local.env` beats the slot's default, in both slots.
+
+The stack file then reads `/data/etc/avb/tracing.env`, which only holds the switch of the [audio tracing](../audio-tracing.md).
 
 The gadget file then reads `/data/etc/avb/usb-net.env`, which only selects the USB network function ([USB network](usb-network.md)).
 
@@ -57,6 +59,7 @@ The SK's files are in `/usr/share/board/sk-am62b`. `board-detect.sh --dry-run` p
 | time servers | `local.env`, `NTP_SERVERS` | below |
 | the CPU speed | `local.env`, `PB2_CPU_KHZ` | below |
 | diagnostics on or off | `diag.env`, with `avb-diag` | [Runtime diagnostics](../runtime-diagnostics.md) |
+| audio tracing on or off | `tracing.env`, with `avb-tracing` | [Audio tracing](../audio-tracing.md) |
 
 The slot's default files hold a comment above each value. Read it before you set the value, for example on the board: `grep -n -B 10 '^TDM8_REQ_NUMBER=' /etc/avb/uac2-milan.env`.
 

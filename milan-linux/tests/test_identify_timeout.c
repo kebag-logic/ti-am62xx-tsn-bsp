@@ -44,10 +44,11 @@ int main(void)
     ms = 53000; pump(); assert(core.identify == 0);
     assert(notices[0] == n0 && notices[1] == n1);
     struct identify_button b = {.code = KEY_PROG1};
-    event(&b, 1, 53000); assert(tick(&b, 53050));
+    event(&b, 1, 53000); assert(!tick(&b, 53050));
+    event(&b, 0, 53100); assert(tick(&b, 53150));
     n0 = notices[0]; n1 = notices[1];
-    event(&b, 0, 53100); assert(!tick(&b, 53150));
-    event(&b, 1, 53200); assert(tick(&b, 53250));
+    event(&b, 1, 53200); assert(!tick(&b, 53250));
+    event(&b, 0, 53300); assert(tick(&b, 53350));
     assert(core.identify == 0 && last_value == 0);
     assert(notices[0] == n0 + 1 && notices[1] == n1 + 1);
     ms = 56000; pump(); assert(core.identify == 0);

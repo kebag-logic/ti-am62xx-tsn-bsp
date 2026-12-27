@@ -13,9 +13,13 @@
 # recording must be the ramp bit for bit, every input at 8000 PDUs/s and the
 # CRF input at 500/s, with no sequence error, late PDU, interruption or jump.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
-# usage: run-netns-loop.sh <build dir> [seconds], 3 at least
+# With "restart", milan-mediad ends once its streams run and starts again beside
+# the same milan-ctrld, as milan-bridge.sh restart-media does; then the same
+# checks: the streams and the sound must have come back by themselves.
+#
+# usage: run-netns-loop.sh <build dir> [seconds [restart]], 3 s at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -28,14 +32,14 @@ SPARE=170       # s a run may take besides the seconds it measures; a good one n
 
 if [ "$1" != --inside ]; then
 	[ "${2:-10}" -ge 3 ] || { echo "run-netns-loop.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
-	B=$(realpath "${1:?usage: run-netns-loop.sh <build dir> [seconds]}")
+	B=$(realpath "${1:?usage: run-netns-loop.sh <build dir> [seconds [restart]]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" loop || exit $?
 	# a run that hangs is a FAIL too, and does not hold make check up
-	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}" "${3:-}"
 fi
-B=$2; SECS=$3; LIMIT=$((SECS + SPARE))
+B=$2; SECS=$3; RESTART=${4:-}; LIMIT=$((SECS + SPARE))
 TMP=$(mktemp -d)
 DPB=/milan-dp-loop-$$; MDB=/milan-media-loop-$$
 cleanup() {
@@ -69,10 +73,14 @@ PIDS="$!"
 # -e 4 x PTO: the test's 50 ms PTO is far above Milan's 2 ms maximum, beyond the default window (2.126 ms)
 # -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
 # seconds, and any short wait then costs PDUs (run-netns-talker.sh)
-"$B/milan-mediad" -i veth0 -X -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 80 -W "$TMP/b.wav" -P 0 -M 2400 -B 1000 -o 50000000 \
-	-e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" > "$TMP/mediad.log" 2>&1 &
-MEDIAD_B=$!
-PIDS="$PIDS $MEDIAD_B"
+CTRLD_B=$!
+start_mediad() {
+	"$B/milan-mediad" -i veth0 -X -c 32 -t 8,8,8,8 -l 8,8,8,8 -S 80 -W "$TMP/b.wav" -P 0 -M 2400 -B 1000 -o 50000000 \
+		-e 200000000 -Q 20000000 -T 100000000 -d "$DPB" -m "$MDB" >> "$TMP/mediad.log" 2>&1 &
+	MEDIAD_B=$!
+	PIDS="$CTRLD_B $MEDIAD_B"
+}
+start_mediad
 
 fail=0
 # The status is compared as text: under set -e a "$(test; echo $?)" whose test
@@ -81,10 +89,27 @@ check() { if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3";
 fb() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null | sed -n "s/^$1=//p"; }
 key() { if [ "$2" -eq 0 ]; then echo "$1_$3"; else echo "$1$2_$3"; fi; }
 
-i=0
-while [ "$i" -lt 30 ] && [ "$(fb listener_locked)$(fb listener1_locked)$(fb listener2_locked)$(fb listener3_locked)$(fb playout_locked)" != 11111 ]; do
-	sleep 1; i=$((i + 1))
-done
+# until every input and the playback servo have locked, 30 s at most; the seconds it took in i
+wait_locked() {
+	i=0
+	while [ "$i" -lt 30 ] && [ "$(fb listener_locked)$(fb listener1_locked)$(fb listener2_locked)$(fb listener3_locked)$(fb playout_locked)" != 11111 ]; do
+		sleep 1; i=$((i + 1))
+	done
+}
+wait_locked
+if [ "$RESTART" = restart ]; then
+	check "locked before the restart" "$([ "$i" -lt 30 ]; echo $?)" "after ${i} s"
+	kill "$MEDIAD_B"
+	wait "$MEDIAD_B" 2>/dev/null || true
+	was=$(fb media_writer_pid)
+	start_mediad
+	# the block of the one that ended still says locked
+	j=0
+	while [ "$j" -lt 50 ] && [ "$(fb media_writer_pid)" != "$MEDIAD_B" ]; do sleep 0.1; j=$((j + 1)); done
+	check "milan-mediad started again beside the same milan-ctrld" \
+		"$([ "$(fb media_writer_pid)" = "$MEDIAD_B" ] && kill -0 "$CTRLD_B"; echo $?)" "pid $was, then $(fb media_writer_pid)"
+	wait_locked
+fi
 echo "[INFO] inputs locked: $(fb listener_locked)$(fb listener1_locked)$(fb listener2_locked)$(fb listener3_locked) after ${i} s, capture pitch $(fb talker_pitch), playback pitch $(fb playout_pitch)"
 # Stream lock describes CRF recovery; the USB feedback servo settles separately.
 check "playback servo settled before measuring feedback" "$([ "$(fb playout_locked)" = 1 ]; echo $?)" "after ${i} s"

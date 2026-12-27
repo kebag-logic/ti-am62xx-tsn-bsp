@@ -32,7 +32,7 @@
 #   11. lost-after: then its frames reach the talker again (the count, kept
 #       across captures, grows after the loss)
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack-retry.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (RETRY_AFTER=S, 3 by default; KEEP=DIR keeps the logs there)
@@ -46,7 +46,7 @@ RETRY_AFTER=${RETRY_AFTER:-3}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-retry.sh <build dir>}")
-	exec timeout --kill-after=10s 150s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 150s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

@@ -1,0 +1,176 @@
+#!/bin/sh
+
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+
+# The audio tracing's switch (docs/audio-tracing.md).
+# Usage: avb-tracing {enabled|on|off}.
+#
+# The switch is one line in one file under /data, so it holds after a restart
+# and an update. avb.env reads that file, and with it every program that asks
+# for AVB_MEDIA_TELEMETRY at its start. The PocketBeagle 2's USER button runs
+# this command too (milan-linux/IDENTIFY.md): nothing else writes the file.
+#
+# enabled   exit 0 when the switch is on
+# on, off   write the switch, then restart the media service and the exporter,
+#           which take it over: the audio stops for a moment. Already so, with
+#           the media service up: nothing, or the exporter alone if it has not
+#           taken the switch over yet. Exit 1
+#           - with nothing changed: an update is being installed; this start's
+#             slot is not found healthy; or DIAG is on, or still in the running
+#             daemons, whose audio threads cannot trace
+#           - with the switch set: a service did not come back
+
+file=${AVB_TRACING_FILE:-/data/etc/avb/tracing.env}
+diag=${AVB_DIAG_BIN:-/usr/sbin/avb-diag}
+service=${AVB_SERVICE:-/etc/init.d/S95avb}
+exporter=${AVB_TELEMETRY_SERVICE:-/etc/init.d/S98telemetry}
+run=${AVB_RUN_DIR:-/run/avb}
+proc=${AVB_PROC:-/proc}
+bootgood=${AVB_BOOTGOOD:-/run/bootgood}
+exporter_due=$run/exporter-due  # there until the exporter has taken the switch over
+
+# The button starts this from milan-ctrld, which the kernel never ends when
+# memory runs out: that is not for this script, nor for the exporter it starts
+{ echo 0 > /proc/self/oom_score_adj; } 2>/dev/null
+
+line_for() { # on|off
+	case "$1" in
+	on) echo AVB_MEDIA_TELEMETRY=1 ;;
+	off) echo AVB_MEDIA_TELEMETRY=0 ;;
+	esac
+}
+
+# The file's text; without a file the switch is off
+current() {
+	cat "$file" 2>/dev/null || line_for off
+}
+
+enabled() {
+	[ "$(current)" = "$(line_for on)" ]
+}
+
+# to the log too: the button has no terminal to read it on
+complain() { # <what>
+	echo "avb-tracing: $1" >&2
+	logger -t avb-tracing -p daemon.err "$1" 2>/dev/null
+}
+
+fail() { # <why>
+	complain "$1"
+	exit 1
+}
+
+# "rauc install" is there for as long as the update writes the other slot: this
+# image has no RAUC service that would go on without it. "rauc status" is no
+# update.
+updating() {
+	for pid in $(pidof rauc 2>/dev/null); do
+		case "$(tr '\0' ' ' 2>/dev/null < "$proc/$pid/cmdline")" in
+		*rauc\ *install\ *) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# On an A/B card, not before S99bootgood has found the start healthy: a media
+# service that did not come back would spoil that, and S04watchdog would restart
+# the board. "uncommitted", healthy but not to be marked, is enough for
+# S04watchdog and so for this. A verdict stays until the next start.
+refuse_unproven_slot() {
+	grep -qs 'rauc\.slot=' "$proc/cmdline" || return 0
+	case "$(cat "$bootgood" 2>/dev/null)" in
+	good | uncommitted) ;;
+	'') fail "this start is not marked good yet, that takes up to 2 minutes: nothing changed" ;;
+	*) fail "this start was found unhealthy, the log says why (bootgood): nothing changed" ;;
+	esac
+}
+
+# The daemons take DIAG at their start: after "avb-diag off" they keep it
+# until the next one
+diag_still_runs() {
+	pid=$(cat "$run/milan-ctrld.pid" 2>/dev/null) || return 1
+	tr '\0' '\n' 2>/dev/null < "$proc/$pid/environ" | grep -qx AVB_DIAGNOSTICS=1
+}
+
+media_runs() {
+	pid=$(cat "$run/milan-mediad.pid" 2>/dev/null) && kill -0 "$pid" 2>/dev/null
+}
+
+# Whole or not at all, also through a power cut: on the card before it takes
+# the old file's place. A file left by a power cut in between is written over
+# the next time.
+write_switch() { # on|off
+	mkdir -p "${file%/*}" || return 1
+	if line_for "$1" | dd of="$file.new" conv=fsync 2>/dev/null && mv -f "$file.new" "$file"; then
+		save_name || complain "set to $1, but the card did not confirm it: a power cut may undo it"
+		return 0
+	fi
+	rm -f "$file.new"
+	return 1
+}
+
+# The file's new name on the card too, before anything restarts: what LED4
+# shows afterwards is saved. dd writes nothing here, it is this image's only
+# fsync of one file; "sync" would wait for all that is unwritten, an update's
+# bundle too. On ext4, which /data is, it saves the file's last rename as well.
+save_name() {
+	dd if=/dev/null of="$file" conv=notrunc,fsync 2>/dev/null
+}
+
+# The media service with the switch as it is now
+restart_media() { # on|off
+	"$service" restart-media
+	case $? in
+	0) ;;
+	3) fail "set to $1, but the media service was not running and is not started: run $service restart, or reboot the board" ;;
+	*) fail "set to $1, but the media service did not restart: reboot the board" ;;
+	esac
+}
+
+restart_exporter() { # on|off
+	[ ! -x "$exporter" ] || "$exporter" restart ||
+		fail "set to $1, but the telemetry exporter did not restart: give the command again, or reboot the board"
+	rm -f "$exporter_due"
+}
+
+change() { # on|off
+	if "$diag" enabled; then
+		fail "diagnostics are on (avb-diag), which excludes the audio tracing: nothing changed"
+	fi
+	if diag_still_runs; then
+		fail "the services still run with the diagnostics: reboot the board first, nothing changed"
+	fi
+	if updating; then
+		fail "an update is being installed: nothing changed"
+	fi
+	refuse_unproven_slot
+	if [ "$(current)" != "$(line_for "$1")" ]; then
+		write_switch "$1" || fail "cannot write $file: nothing changed"
+	elif media_runs; then
+		[ ! -e "$exporter_due" ] || restart_exporter "$1"
+		echo "avb-tracing: already $1"
+		return 0
+	fi
+	echo "avb-tracing: $1; the media service restarts, the audio stops for a moment"
+	touch "$exporter_due"
+	restart_media "$1"
+	restart_exporter "$1"
+}
+
+case "${1:-enabled}" in
+enabled) enabled ;;
+on | off)
+	# one change at a time; -o: what it starts does not keep the lock
+	if [ -z "${AVB_TRACING_LOCKED:-}" ]; then
+		mkdir -p "$run" || exit 1
+		AVB_TRACING_LOCKED=1 exec flock -o "$run/tracing.lock" sh "$0" "$1"
+	fi
+	unset AVB_TRACING_LOCKED
+	change "$1"
+	;;
+*)
+	echo "usage: avb-tracing {enabled|on|off}" >&2
+	exit 2
+	;;
+esac

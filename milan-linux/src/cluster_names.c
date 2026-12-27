@@ -29,7 +29,7 @@ static struct {
 	uint8_t names[CLUSTER_NAMES_MAX][CLUSTER_NAME_BYTES];
 	unsigned count;
 	bool posted, writing, stop, started;
-} cn = {.cond = PTHREAD_COND_INITIALIZER};
+} cn;
 
 unsigned cluster_names_format(char *out, const uint8_t (*names)[CLUSTER_NAME_BYTES], unsigned count)
 {
@@ -99,6 +99,13 @@ int cluster_names_start(const char *path, void (*log)(int, const char *, ...))
 	int rc = pthread_mutex_init(&cn.lock, &attr);
 	pthread_mutexattr_destroy(&attr);
 	if (rc != 0) return -rc;
+	// the close waits with a time limit: on the clock that no computer sets
+	pthread_condattr_t clock;
+	pthread_condattr_init(&clock);
+	pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+	rc = pthread_cond_init(&cn.cond, &clock);
+	pthread_condattr_destroy(&clock);
+	if (rc != 0) return -rc;
 	rc = pthread_create(&cn.thread, NULL, writer, NULL);
 	if (rc != 0) return -rc;
 	cn.started = true;
@@ -121,7 +128,7 @@ int cluster_names_close_within(unsigned ms)
 {
 	if (!cn.started) return 0;
 	struct timespec until;
-	clock_gettime(CLOCK_REALTIME, &until);
+	clock_gettime(CLOCK_MONOTONIC, &until);
 	until.tv_sec += ms / 1000u;
 	until.tv_nsec += (long)(ms % 1000u) * 1000000L;
 	if (until.tv_nsec >= 1000000000L) {
