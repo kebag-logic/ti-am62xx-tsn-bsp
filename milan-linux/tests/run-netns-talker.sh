@@ -19,8 +19,8 @@
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
-# the checks read (src/diagnostics.h)
-export AVB_DIAGNOSTICS=1
+# the checks read (src/diagnostics.h); 0 for the runs with the media telemetry, which has the diagnostics off
+export AVB_DIAGNOSTICS="${AVB_DIAGNOSTICS:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
@@ -41,6 +41,7 @@ cleanup() {
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
+	rm -f "/dev/shm$MED-tm" "/dev/shm$MED-tm-"* "/dev/shm$MED-p-tm" "/dev/shm$MED-p-tm-"*
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"

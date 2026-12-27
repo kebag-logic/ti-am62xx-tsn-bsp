@@ -4,7 +4,7 @@
 
 Audio tracing records what the board's audio programs do, packet by packet. You switch it on to find out why the sound had a fault.
 
-**This version has the switch only.** Nothing is recorded yet: the recording, and the page on how to read it, come with [#298](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/298).
+You read it on the computer at the board's USB cable: [Prometheus and Grafana](../host/telemetry/README.md) show it. What the figures mean: [the timing windows](../milan-linux/telemetry/README.md#the-timing-windows).
 
 It is off in every release. The board remembers your choice after a restart and after an update.
 

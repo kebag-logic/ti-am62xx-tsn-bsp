@@ -63,6 +63,17 @@ static const char *const LISTENER_DID[PROF_DID] = {"pdus", "other", "sock", "wri
 void *listener_main_stats(void *arg) __attribute__((weak));
 #endif
 
+// The media telemetry (media_tm.h): listener_tm.c compiles this file again with MEDIA_TM, for the thread that keeps a record
+// of each pass. This unit's thread has none of that code. The two never run with the diagnostics, whose code that thread
+// does not have either.
+#ifndef MEDIA_TM
+#define MEDIA_TM 0
+#endif
+#if MEDIA_TM
+#include "media_tm_thread.h"
+#define media_diagnostics false
+#endif
+
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
 #define REPORT_NS 50000000              // the report, every 50 ms
 #define DROPS_POLLS 5u                  // -Z: the filter worker reads the socket's drops every so many polls, 50 ms
@@ -128,6 +139,9 @@ struct state {
 	unsigned clock_source;          // selection observed with the bindings
 	struct input in[MILAN_MEDIA_MAX_AAF];
 	struct loop_source loop[LOOPBACK_CLUSTERS];
+#if MEDIA_TM
+	_Alignas(MTM_LINE) struct mtm_pass_writer tm;
+#endif
 };
 
 // MEDIA_LOCKED and MEDIA_UNLOCKED, one each for each transition, so that
@@ -766,6 +780,12 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// a stamp a little past here is not LATE_TIMESTAMP by itself, its frames
 	// may still be played in time (below)
 	int64_t margin = t_pres - now;
+#if MEDIA_TM
+	const unsigned index = (unsigned)(in - in->owner->in);
+	mtm_pdu_in(&in->owner->tm, (struct mtm_pdu){
+		.margin = (int32_t)margin, .seq = pdu->seq, .gap = (uint8_t)gap,
+		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u))});
+#endif
 	bool early = pdu->tv && margin > (c->early_ns > 0 ? c->early_ns : 4 * (int64_t)c->pto_ns);
 	if (early) {
 		rep->early_timestamp++;
@@ -886,6 +906,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->jumping = true;
 		in->on_clock = 0;
 	}
+#if MEDIA_TM
+	const uint8_t tm_held = late ? MTM_PDU_HELD_LATE : 0u;
+#endif
 	in->held = held;
 	in->next_f = f + (int64_t)frames;
 	if (timed && !held) {
@@ -942,6 +965,10 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// after a jump, an interruption) are the listener's, not the stamp's
 		late |= pdu->tv && margin < playout_lead_ns(&c->out->cfg);
 	}
+#if MEDIA_TM
+	const bool part = w >= 0 && (size_t)w < frames;
+	mtm_pdu_played(&in->owner->tm, w, (uint8_t)(tm_held | (part ? MTM_PDU_SHORT : 0u) | (late ? MTM_PDU_LATE : 0u)));
+#endif
 	if (late) {
 		// once for the PDU, however it was found late
 		rep->late_timestamp++;
@@ -1238,6 +1265,9 @@ static void *listener_main(void *arg)
 	struct mmsghdr msgs[BATCH];
 	struct iovec iov[BATCH];
 	int64_t next_check = 0, next_report = 0;
+#if MEDIA_TM
+	mtm_passes_begin(&st.tm, mtm_passes);
+#endif
 
 	while (!atomic_load(&ls->stop)) {
 		int64_t now = gptp_now(c->clk);
@@ -1348,9 +1378,23 @@ static void *listener_main(void *arg)
 			const uint8_t *f[64];
 			size_t l[64];
 			unsigned n;
+#if MEDIA_TM
+			bool first = true;
+#endif
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
+#if MEDIA_TM
+				const struct gptp_reading read = gptp_read(c->clk);
+				now = read.gptp;
+				if (first) {
+					mtm_pass_read(&st.tm, now, read.mono, drain, read.jumps);
+				} else {
+					mtm_pass_read_again(&st.tm);
+				}
+				first = false;
+#else
 				now = gptp_now(c->clk);
+#endif
 				for (unsigned j = 0; j < n; ++j) {
 					dispatch(ls, &st, f[j], l[j], now, true);
 				}
@@ -1361,6 +1405,9 @@ static void *listener_main(void *arg)
 			prof_mark(pf);  // "crf"
 			drained(c, drain);
 			interruptions(ls, &st, now);
+#if MEDIA_TM
+			mtm_pass_end(&st.tm, late, (uint8_t)(MTM_PASS_TICK | (on ? MTM_PASS_LOOPS : 0u)));
+#endif
 			if (on) {
 				loop_work(c->loop, milan_mono_ns() - work0);
 			}
@@ -1383,7 +1430,12 @@ static void *listener_main(void *arg)
 			msgs[j].msg_hdr.msg_iovlen = 1;
 		}
 		int got = recvmmsg(fd, msgs, BATCH, MSG_WAITFORONE, NULL);
+#if MEDIA_TM
+		const struct gptp_reading read = gptp_read(c->clk);
+		now = read.gptp;
+#else
 		now = gptp_now(c->clk);
+#endif
 		if (got <= 0) {
 			// a timeout can race PDUs that came while this thread waited to run;
 			// with any waiting, no stream was interrupted
@@ -1400,6 +1452,9 @@ static void *listener_main(void *arg)
 #if LOOP_STATS
 		prof_did_clear(loop_st);
 #endif
+#if MEDIA_TM
+		mtm_pass_read(&st.tm, now, read.mono, now, read.jumps);
+#endif
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
 		}
@@ -1411,6 +1466,9 @@ static void *listener_main(void *arg)
 		crf_inline_step(c);
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
+#if MEDIA_TM
+		mtm_pass_end(&st.tm, 0, 0);
+#endif
 	}
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		if (st.in[i].state != L_NONE) {

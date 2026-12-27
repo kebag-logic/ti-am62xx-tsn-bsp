@@ -5,9 +5,10 @@
 
 # Usage: S98telemetry {start|stop|restart|status}.
 # The board's telemetry exporter, milan-telemetryd (its README.md), with the
-# diagnostics switch on only. AVB_TELEMETRY=no in /data/etc/avb/local.env
-# keeps it off with DIAG on too. Like every DIAG consumer it reads the switch
-# at start: a change needs a reboot, or S98telemetry restart.
+# diagnostics switch on, or with the media threads' own timing
+# (AVB_MEDIA_TELEMETRY=1), which needs DIAG off. AVB_TELEMETRY=no in
+# /data/etc/avb/local.env keeps it off with either. It reads them at start: a
+# change needs a reboot, or S98telemetry restart.
 #
 # start fails closed, in this order: both programs installed, what an earlier
 # run left removed, the telemetry cgroup (avb-cgroup.sh telemetry make), the
@@ -157,7 +158,7 @@ abort() { # <why>
 }
 
 start() {
-	if ! "$DIAG" enabled; then
+	if [ "${AVB_MEDIA_TELEMETRY:-}" != 1 ] && ! "$DIAG" enabled; then
 		echo "telemetry: diagnostics off"
 		return 0
 	fi
