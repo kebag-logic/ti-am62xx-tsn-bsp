@@ -203,7 +203,8 @@ running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null
 
 # daemon <name> <args...>: started in the background, unless it runs already
 # (launched then says which); alive <name> afterwards tells whether it
-# outlived its first second
+# outlived its first second. The kernel's out-of-memory kill is asked to spare
+# it: it inherits the subshell's score
 daemon() {
 	n=$1; shift
 	launched=
@@ -211,7 +212,11 @@ daemon() {
 		echo "milan-bridge: $n already running (pid $(cat "$(pidf "$n")"))"
 		return 0
 	fi
-	start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	(
+		{ echo -1000 > /proc/self/oom_score_adj; } 2>/dev/null ||
+			echo "milan-bridge: $n starts without protection from an out-of-memory kill" >&2
+		start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	)
 	launched=$n
 }
 
