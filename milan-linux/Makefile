@@ -1303,3 +1303,15 @@ $(O)/test_adp_link_return: tests/test_adp_link_return.c $(O)/fw/adp.o
 	$(CC) $(OWN_CFLAGS) -o $@ $< $(O)/fw/adp.o
 check-adp-ready: $(O)/milan-ctrld
 	tests/run-netns-adp.sh $(O)/milan-ctrld config/entity.conf
+
+# with SRP an output sends only while it is licensed, stops when its licence goes and starts when it is back (talker.c
+# streams_of, run)
+$(O)/test_talker_licence: tests/test_talker_licence.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+
+.PHONY: check-talker-licence
+check-talker-licence: $(O)/test_talker_licence
+	$(O)/test_talker_licence
+
+check: check-talker-licence

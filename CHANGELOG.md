@@ -73,6 +73,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A Pdelay_Req the network stack does not send goes again with its sequenceId, not too early either. Each whole interval without one counts as one unanswered request.
 - flexptpd counts a message it could not send as a transmit drop, no longer as a lost timestamp. Only its log shows them yet ([#281](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/281)).
 - The exporter's `milan_gptp_tx_timestamps_lost_total` no longer rises for them.
+- The gPTP grandmaster change counter that controllers read could stay one too low from boot on ([#97](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/97)).
+- That took a board that was grandmaster for less than 100 ms before a better clock took over, as when two devices start together.
+- flexptpd now tells which clock was the first grandmaster, and `milan-ctrld` counts that change.
 - flexptpd takes a waiting tick, link change or reset on every pass, so steady traffic no longer holds them up.
 - So they can come before a message that arrived at the same time.
 
