@@ -120,6 +120,8 @@ before 'avb-shaper.sh admit' 'avb-gptp.sh start'
 before 'avb-gptp.sh start' 'milan-bridge.sh start'
 before 'milan-bridge.sh start' 'S40network start'
 before 'S40network start' 'S50sshd start'
+# sshd's listening socket takes the send buffer that /etc/sysctl.d sets (#305)
+before 'S02sysctl start' 'S50sshd start'
 before 'S50sshd start' 'S99bootgood start'
 [ "$(grep -cFx 'tdm8-uac2.sh gadget-up' "$TRACE")" = 1 ]
 [ "$(grep -cFx 'milan-bridge.sh start' "$TRACE")" = 1 ]
