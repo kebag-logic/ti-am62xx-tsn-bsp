@@ -86,10 +86,10 @@ When the whole board runs out of memory, the kernel ends the process with the mo
 |---|---|---|
 | the telemetry exporter, normally among the first to go | 1000 | [`telemetry-supervise`](../../milan-linux/telemetry/init/telemetry-supervise) |
 | `avb-tm-save`, which saves a [file at a fault](../../milan-linux/telemetry/README.md#a-file-at-a-fault) | 1000 | [itself](../../milan-linux/src/avb_tm_save.c) |
-| logins, bulk work, the other services | 0 | nobody |
+| logins, `udevd`, bulk work, the other services | 0 | nobody |
 | `milan-mediad`, `milan-ctrld`, spared | -1000 | [`milan-bridge.sh`](../../milan-linux/scripts/milan-bridge.sh) |
 | `flexptpd`, spared | -1000 | [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
-| `udevd`, and `sshd` that waits for logins, spared | -1000 | themselves |
+| `sshd` that waits for logins, spared | -1000 | itself |
 
 The start scripts ask for the score at every start. If the kernel refuses it, they warn and start the daemon without it.
 
