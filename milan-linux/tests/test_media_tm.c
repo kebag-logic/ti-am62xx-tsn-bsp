@@ -794,6 +794,22 @@ static void steps_not_counted(void)
 	}
 }
 
+// A slot after skipped ones can carry a counted step as well: its count stands, its time does not
+static void step_with_skipped(void)
+{
+	start();
+	send(sent_well, 0);
+	now += TICK;
+	tick();
+	jumps++;
+	send(sent_well, 40);
+	now += TICK;
+	tick();
+	const struct mtm_fault *f = &got.talker.first[0];
+	CHECK(got.talker.found == 1u && f->missed == 40u && (f->have & (MTM_AFTER_STEP | MTM_TIME_SURE)) == MTM_AFTER_STEP &&
+	      got.stat[MTM_TALKER_SLACK].left_out == 1u, "40 slots skipped and a step counted: both told");
+}
+
 static void step_among_lost(void)
 {
 	start();
@@ -1131,6 +1147,7 @@ int main(void)
 	listener_figures();
 	steps();
 	steps_not_counted();
+	step_with_skipped();
 	step_among_lost();
 	kept();
 	work();

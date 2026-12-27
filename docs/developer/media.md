@@ -147,12 +147,17 @@ What a record says of itself, a refused PDU too, is counted even when the one be
 
 The rings are shared memory, for root only. Another program can copy them while the threads run, as `mtm_take_slot` and `mtm_take_pass` do.
 
+On a computer, [`record.sh`](../../host/telemetry/trace/README.md) makes a file of them for a trace viewer.
+
+The board can also keep them itself [when a fault comes](../../milan-linux/telemetry/README.md#a-file-at-a-fault).
+
 | File in `milan-linux/src` | What it holds |
 |---|---|
 | `media_tm.h` | the block's layout, which the exporter reads |
 | `media_tm_thread.h` | the records, the rings, the writer, and how to read one record |
 | `media_tm_roll.h` | what the main thread calls every 100 ms |
 | `media_tm.c` | the main thread's side: windows, faults, the block, the log |
+| `tm_save.h`, `tm_save_*.c`, `avb_tm_save.c` | the program that keeps the records at a fault |
 | `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
 | `listener_tm.c`, `listener_tm_stats.c` | the listener's |
 
