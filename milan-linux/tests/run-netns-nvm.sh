@@ -67,9 +67,13 @@ sleep 0.2
 
 "$B/milan-ctrld" -i veth0 -e "$E" -g none -n -d "$DPA" -N "$TMP/a.bin" > "$TMP/a.log" 2>&1 &
 A=$!
-# start B, and wait for its own datapath block: until then the block is the
-# killed process's, and must not be read for the new one's state
+# start B, and wait until it serves its saved state: until its own datapath block is there the
+# block is the killed process's, and that block starts empty ("bound:0"), before the state is
+# read. B says "AECP open" once the state and the binding log are restored and in the block
+: > "$TMP/b.log"
+opened() { grep -c ': AECP open$' "$TMP/b.log" || true; }
 start_b() {
+	opens=$(opened)
 	env ${SLOW:+LD_PRELOAD="$SLOW"} ${SLOW:+SLOWSYNC_US=$SLOW_US} \
 		"$B/milan-ctrld" -i veth1 -e "$E" -g none -n -d "$DPB" -m "$MDB" -N "${JB:-$TMP/b.bin}" >> "$TMP/b.log" 2>&1 &
 	CB=$!
@@ -77,6 +81,9 @@ start_b() {
 	while [ "$i" -lt 50 ] && [ "$("$B/milan-dp" "$DPB" 2>/dev/null | sed -n 's/^writer_pid=//p')" != "$CB" ]; do
 		sleep 0.05; i=$((i + 1))
 	done
+	i=0
+	while [ "$i" -lt 200 ] && [ "$(opened)" -le "$opens" ]; do sleep 0.05; i=$((i + 1)); done
+	[ "$(opened)" -gt "$opens" ] || { echo "[FAIL] B did not serve its saved state within 10 s of its start"; fail=1; }
 }
 fail=0
 # The status is compared as text: under set -e a "$(test; echo $?)" whose test
