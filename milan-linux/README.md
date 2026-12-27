@@ -567,6 +567,7 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 - `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
+- `test_audio_sim_pitch`: the simulated host while one thread sets its pitch and another asks for its frames, also under ThreadSanitizer.
 
 Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
 

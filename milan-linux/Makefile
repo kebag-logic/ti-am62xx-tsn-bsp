@@ -586,6 +586,22 @@ $(O)/test_audio_sim: tests/test_audio_sim.c src/audio_sim.c src/audio_src.h src/
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_sim.c src/audio_sim.c -lm -lpthread
 
+# The simulated host's pitch set by one thread while another takes its frames: the count itself, and ThreadSanitizer's word
+SIM_PITCH := tests/test_audio_sim_pitch.c src/audio_sim.c
+$(O)/test_audio_sim_pitch: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(SIM_PITCH) -lm -lpthread
+
+$(O)/test_audio_sim_pitch_tsan: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ $(SIM_PITCH) -lm -lpthread
+
+.PHONY: check-audio-sim-pitch
+check-audio-sim-pitch: $(O)/test_audio_sim_pitch $(O)/test_audio_sim_pitch_tsan
+	$(O)/test_audio_sim_pitch
+	$(O)/test_audio_sim_pitch_tsan
+check: check-audio-sim-pitch
+
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
 $(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
