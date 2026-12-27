@@ -236,6 +236,7 @@ CONFIG_CMDLINE_EXTEND=y
 #                        input hook exists only while that table is loaded,
 #                        and sees only what reaches the board's own IP stack,
 #                        never AF_XDP or the bridge's media frames
+#   S98board-clock       the same with board-clock.nft, always on
 # validation/pb2-tsn/test-nft-kernel.py holds every .nft file to these.
 CONFIG_NET_SCHED=y
 CONFIG_NET_SCH_PRIO=y
