@@ -159,14 +159,16 @@ static const char *const cgroups[] = {"sessions", "system", "bulk", "telemetry"}
 // How often a group was slowed at its memory.high, and how many OOM victims it
 // had, whichever limit was met. A new group starts from 0: the telemetry group
 // is made again for each run of the exporter, so what ended the last run shows
-// in milan_exporter_restarts_total, not here.
-static void collect_cgroup_events(struct tm_body *b)
+// in milan_exporter_restarts_total, not here. up[k] becomes false for a group
+// whose file cannot be read.
+static void collect_cgroup_events(struct tm_body *b, bool up[CGROUPS])
 {
 	static const char *const events[] = {"high", "oom_kill"};
 	tm_family(b, "board_cgroup_memory_events_total", "counter");
 	for (unsigned k = 0; k < CGROUPS; ++k) {
 		char text[256];
 		if (tm_readf(text, sizeof text, "/sys/fs/cgroup/%s/memory.events", cgroups[k]) < 0) {
+			up[k] = false;
 			continue;
 		}
 		for (unsigned e = 0; e < sizeof events / sizeof events[0]; ++e) {
@@ -178,16 +180,25 @@ static void collect_cgroup_events(struct tm_body *b)
 	}
 }
 
+// Each group has its row in board_cgroup_memory_up, always: 0 when it is
+// missing or closed to the exporter's user, which the other two families only
+// show by a row that is not there.
 static void collect_cgroups(struct tm_body *b)
 {
+	bool up[CGROUPS];
 	tm_family(b, "board_cgroup_memory_bytes", "gauge");
 	for (unsigned k = 0; k < CGROUPS; ++k) {
 		uint64_t bytes;
-		if (tm_read_u64f(&bytes, "/sys/fs/cgroup/%s/memory.current", cgroups[k])) {
+		up[k] = tm_read_u64f(&bytes, "/sys/fs/cgroup/%s/memory.current", cgroups[k]);
+		if (up[k]) {
 			tm_u64(b, bytes, "group=\"%s\"", cgroups[k]);
 		}
 	}
-	collect_cgroup_events(b);
+	collect_cgroup_events(b, up);
+	tm_family(b, "board_cgroup_memory_up", "gauge");
+	for (unsigned k = 0; k < CGROUPS; ++k) {
+		tm_u64(b, up[k], "group=\"%s\"", cgroups[k]);
+	}
 }
 
 // ---- temperature, clock, throttle ------------------------------------------------

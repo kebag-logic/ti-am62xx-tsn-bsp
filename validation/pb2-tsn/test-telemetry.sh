@@ -12,7 +12,8 @@
 #     group then; remove sends SIGTERM to each task, then cgroup.kill, even
 #     when the procs file reads with no size, removes the group, fails when
 #     it stays, and passes with no group; running is root's supervisor in the
-#     system group; exec runs in the group on CPU 0 or not at all;
+#     system group; exec runs in the group on CPU 0 or not at all; a group
+#     is made readable to the exporter's user under any umask;
 #   - S98telemetry starts nothing with DIAG off or AVB_TELEMETRY=no; fails
 #     closed, in order, without a valid port, an installed exporter, the
 #     cgroup, the nft table, a usable token of at most 255 bytes or a
@@ -286,6 +287,19 @@ exec_case "$T/avb.env" /telemetry 0 0 "placed on CPU 0"
 exec_case "$T/avb-no.env" /telemetry 0 1 "with AVB_CGROUPS=no since make"
 exec_case "$T/avb.env" / 0 1 "with a move that did not hold"
 exec_case "$T/avb.env" /telemetry 0-3 1 "on CPUs 0-3"
+
+# A12: S98telemetry's umask, which the supervisor inherits, closes no group to
+# the exporter's user, who shows the group's memory on the page
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+(umask 027; run_cg "$T/avb.env" telemetry make)
+rc=$?
+mode=$(stat -c %a "$T/cg/telemetry" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ "$mode" = 755 ]; then
+	ok "A12: make under umask 027 leaves the group open to read: mode $mode"
+else
+	bad "A12: make under umask 027: exit $rc, the group's mode '$mode', not 755: $(say)"
+fi
 
 # --- Part B: S98telemetry with stubbed helpers ---
 # The cgroup stub keeps the exporter's group as a list of PIDs (group.procs):

@@ -267,9 +267,11 @@ sshd_pid() {
 	[ -n "$p" ] && [ -d "$PROC/$p" ] && echo "$p"
 }
 
+# Open to read whatever the caller's umask is: S98telemetry's is 027, and the
+# exporter, which is not root, shows the memory of every group, its own too.
 mkgroup() { # <group> <cpus>
 	d=$(dir_of "$1")
-	mkdir -p "$d" || return 1
+	mkdir -p -m 0755 "$d" || return 1
 	echo "$2" > "$d/cpuset.cpus" || { echo "avb-cgroup: $1 refuses CPUs $2" >&2; return 1; }
 }
 

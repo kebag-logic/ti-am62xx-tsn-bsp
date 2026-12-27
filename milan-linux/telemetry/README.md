@@ -45,6 +45,14 @@ A media report with no time (DIAG off in milan-mediad), or one dated after the b
 
 `milan_gptp_phc_steps_total` is half the block's step counter. flexptpd can take a refused step back, so it may fall by one: Prometheus reads that as a counter reset.
 
+## The memory groups
+
+`board_cgroup_memory_bytes` and `board_cgroup_memory_events_total` show what each group of `avb-cgroup.sh` holds, and how often it met a limit: `sessions`, `system`, `bulk` and the exporter's own, `telemetry`.
+
+`board_cgroup_memory_up{group}` has a row for each of the four, always. 0 says that a file of the group could not be read: the group is missing, or closed to user `telemetry`. The rows that file would give are then absent.
+
+`avb-cgroup.sh` therefore makes each group with mode 0755, whatever the umask it is called with. `S98telemetry` keeps its umask of 027, for the PID file and the token's copy.
+
 ## Readings to leave out
 
 A figure nothing measured is left out, never shown as 0. Each has its own evidence:
