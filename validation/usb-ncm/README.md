@@ -144,7 +144,7 @@ The Python parser checks the resulting bytes independently and rejects eight mut
 
 The model has no lock, no second CPU and no real timing.
 
-`test-tx-priority.py` compiles the driver's functions that enable and disable an endpoint. Through a host's connect, recording, playback and reconnect, it checks that exactly the periodic IN endpoints have their priority bit, by the number of their FIFO, and that other cores' register is left alone. It cannot show what the controller does with the bits.
+`test-tx-priority.py` compiles the driver's functions that enable and disable an endpoint, and takes them through a host's connect, recording, playback and reconnect. After each single step it compares the registers with what was asked for: exactly the periodic IN endpoints have their priority bit, each by the number of its own FIFO, and other cores' register is left alone. It cannot show what the controller does with the bits.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 

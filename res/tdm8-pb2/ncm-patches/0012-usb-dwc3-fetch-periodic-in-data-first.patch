@@ -19,9 +19,9 @@ when an isochronous or interrupt IN endpoint is enabled, and clear it
 when the endpoint is disabled. Both run under dwc->lock. The FIFO's
 number now has a macro, used here and where the endpoint is configured.
 
-By the same manual DCTL.CSftRst clears the register. Every connect and
-every resume issues that reset, and the endpoints are enabled again after
-it, so nothing has to be saved.
+By the same manual DCTL.CSftRst clears the register. The driver issues
+that reset at every connect and at every resume from suspend that resets,
+and enables the endpoints again after it, so nothing has to be saved.
 
 Only DWC_usb3 cores are touched: the manual at hand says nothing of
 DWC_usb31 and DWC_usb32.

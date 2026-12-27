@@ -6,11 +6,13 @@ Usage: test-tx-priority.py PATCHED_KERNEL OUTPUT_DIRECTORY
 
 Compiles the driver's own functions that enable and disable an endpoint against a model of its registers. TI's manual of
 the AM62x wants the bit of a TX FIFO set in GTXFIFOPRIDEV when its isochronous or interrupt IN endpoint is configured.
-Wanted, after each step of a host's visit:
-  - the bits of the enabled isochronous and interrupt IN endpoints, and no other;
-  - by the number of the FIFO the endpoint is configured with;
-  - the same bits again after a soft reset, which clears the register;
-  - the register untouched on cores other than DWC_usb3.
+Each single enable and disable of a host's visit is judged by what was asked for, never by the driver's own flags:
+  - the call succeeds, and exactly the endpoints asked for are enabled in DALEPENA;
+  - each IN endpoint is configured with a FIFO of its own, by the table below;
+  - the bits of the enabled isochronous and interrupt IN endpoints are set, and no other;
+  - such a bit is set before its endpoint is enabled in DALEPENA;
+  - the same bits come back after a soft reset, which clears the register;
+  - the register stays untouched on cores other than DWC_usb3.
 The model has no lock and no traffic: it says nothing of what the controller then does. Needs a C compiler. Exits nonzero
 on failure.
 """
@@ -33,7 +35,7 @@ typedef uint64_t dma_addr_t;
 #define upper_32_bits(n) ((u32)((n) >> 32))
 #define trace_dwc3_gadget_ep_enable(...) do { } while (0)
 #define trace_dwc3_gadget_ep_disable(...) do { } while (0)
-enum { CONTROL, ISOC, BULK, INT };              /* bmAttributes, USB 2.0 table 9-13 */
+enum { OFF = -1, CONTROL, ISOC, BULK, INT };    /* bmAttributes, USB 2.0 table 9-13 */
 struct usb_endpoint_descriptor { int type; };
 #define usb_endpoint_type(d) ((d)->type)
 #define usb_endpoint_xfer_control(d) ((d)->type == CONTROL)
@@ -50,7 +52,12 @@ struct dwc3_ep {
 struct dwc3_gadget_ep_cmd_params { u32 param2, param1, param0; };
 @DEFINES@
 static u32 dalepena, pridev;
-static int pridev_accesses, fifo_of[32];
+static int pridev_accesses, late;
+static int asked[32];                           /* the type asked for, or OFF */
+static int fifo_of[32];                         /* as the driver configures it */
+/* the FIFO each IN endpoint must get: endpoint address 0x8n, physical endpoint 2n + 1, FIFO n */
+static const int fifo_wanted[32] = { [1] = 0, [3] = 1, [5] = 2, [7] = 3, [9] = 4, [31] = 15 };
+static bool periodic_in(int n) { return (n & 1) && (asked[n] == ISOC || asked[n] == INT); }
 static u32 dwc3_readl(struct dwc3 *dwc, u32 reg)
 {
 	(void)dwc;
@@ -59,12 +66,15 @@ static u32 dwc3_readl(struct dwc3 *dwc, u32 reg)
 }
 static void dwc3_writel(struct dwc3 *dwc, u32 reg, u32 value)
 {
-	(void)dwc;
 	pridev_accesses += reg == 0xc610;
-	if (reg == DWC3_DALEPENA)
-		dalepena = value;
-	else if (reg == 0xc610)
+	if (reg == 0xc610)
 		pridev = value;
+	if (reg != DWC3_DALEPENA)
+		return;
+	for (int n = 0; n < 32; n++)
+		late += dwc->ip == DWC3_IP && (value & ~dalepena & BIT(n)) && periodic_in(n) &&
+			!(pridev & BIT(fifo_wanted[n]));
+	dalepena = value;
 }
 static int dwc3_gadget_resize_tx_fifos(struct dwc3_ep *dep) { (void)dep; return 0; }
 static int dwc3_gadget_set_xfer_resource(struct dwc3_ep *dep) { (void)dep; return 0; }
@@ -91,7 +101,8 @@ static int __dwc3_gadget_ep_set_halt(struct dwc3_ep *dep, int value, int protoco
 static int dwc3_gadget_set_ep_config(struct dwc3_ep *dep, unsigned int action)
 {
 	(void)action;
-	fifo_of[dep->number] = @FIFO@;
+	if (dep->direction)
+		fifo_of[dep->number] = @FIFO@;
 	return 0;
 }
 @CODE@
@@ -102,51 +113,67 @@ static struct dwc3_ep eps[32];
 static const struct usb_endpoint_descriptor types[] = { { CONTROL }, { ISOC }, { BULK }, { INT } };
 static int cases, failed;
 
-static void enable(int number, int type)
+/* one call for one endpoint, TYPE or OFF, and all that must hold after it */
+static void step(const char *what, int number, int type)
 {
 	struct dwc3_ep *dep = &eps[number];
+	u32 enabled = 0, first = 0;
+	bool fifos = true, right;
+	int ret;
 
-	*dep = (struct dwc3_ep){ .endpoint.desc = &types[type], .dwc = &dwc, .trb_pool = pool[number], .number = number,
-				 .direction = number & 1, .flags = dep->flags };
-	__dwc3_gadget_ep_enable(dep, DWC3_DEPCFG_ACTION_INIT);
-}
-
-static void disable(int number) { __dwc3_gadget_ep_disable(&eps[number]); }
-
-static void check(const char *what)
-{
-	u32 wanted = 0;
-	bool right;
-
-	for (int n = 0; n < 32; n++)
-		if ((n & 1) && (eps[n].flags & DWC3_EP_ENABLED) && (eps[n].type == ISOC || eps[n].type == INT))
-			wanted |= BIT(fifo_of[n]);
-	right = dwc.ip == DWC3_IP ? pridev == wanted : !pridev_accesses;
+	asked[number] = type;
+	late = 0;
+	if (type == OFF) {
+		ret = __dwc3_gadget_ep_disable(dep);
+	} else {
+		*dep = (struct dwc3_ep){ .endpoint.desc = &types[type], .dwc = &dwc, .trb_pool = pool[number],
+					 .number = number, .direction = number & 1, .flags = dep->flags };
+		fifo_of[number] = -1;
+		ret = __dwc3_gadget_ep_enable(dep, DWC3_DEPCFG_ACTION_INIT);
+	}
+	for (int n = 0; n < 32; n++) {
+		if (asked[n] == OFF)
+			continue;
+		enabled |= BIT(n);
+		if (n & 1)
+			fifos &= fifo_of[n] == fifo_wanted[n];
+		if (periodic_in(n))
+			first |= BIT(fifo_wanted[n]);
+	}
+	if (dwc.ip != DWC3_IP)
+		first = 0;
+	right = !ret && dalepena == enabled && fifos && !late && pridev == first && (dwc.ip == DWC3_IP || !pridev_accesses);
 	cases++;
 	failed += !right;
-	printf("%s: %s: 0x%x, wanted 0x%x\n", right ? "PASS" : "FAIL", what, pridev, dwc.ip == DWC3_IP ? wanted : 0);
+	printf("%s: %s, endpoint %d: priority 0x%x, wanted 0x%x; enabled 0x%x, wanted 0x%x%s%s%s\n", right ? "PASS" : "FAIL",
+	       what, number, pridev, first, dalepena, enabled, ret ? "; the call failed" : "",
+	       fifos ? "" : "; another FIFO than wanted", late ? "; enabled before its priority" : "");
 }
 
 /* physical endpoints: OUT 2n, IN 2n + 1. This gadget: feedback 3, audio IN 5, audio OUT 2, network 7, 4 and notify 9 */
 static void visit(void)
 {
-	enable(0, CONTROL), enable(1, CONTROL);
-	check("connected");
-	enable(9, INT), enable(7, BULK), enable(4, BULK);
-	check("the network's interface");
-	enable(5, ISOC);
-	check("a recording");
-	enable(2, ISOC), enable(3, ISOC);
-	check("a playback beside it");
-	disable(2), disable(3);
-	check("the playback closed");
-	disable(5), disable(7), disable(4), disable(9);
-	check("the interfaces left");
-	enable(5, BULK);
-	check("the audio's endpoint used for bulk");
-	disable(5);
-	enable(31, ISOC);
-	check("the last endpoint");
+	step("connected", 0, CONTROL);
+	step("connected", 1, CONTROL);
+	step("the network's notifications", 9, INT);
+	step("the network to the host", 7, BULK);
+	step("the network from the host", 4, BULK);
+	step("a recording", 5, ISOC);
+	step("the network from the host stops beside it", 4, OFF);
+	step("and starts again", 4, BULK);
+	step("a playback beside it", 2, ISOC);
+	step("its feedback", 3, ISOC);
+	step("the playback closed", 2, OFF);
+	step("its feedback too", 3, OFF);
+	step("the network to the host stops", 7, OFF);
+	step("the recording closed", 5, OFF);
+	step("the notifications stop", 9, OFF);
+	step("the network from the host stops", 4, OFF);
+	step("the audio's endpoint used for bulk", 5, BULK);
+	step("and left", 5, OFF);
+	step("the last endpoint", 31, ISOC);
+	step("and left", 31, OFF);
+	step("a recording at the end", 5, ISOC);
 }
 
 int main(void)
@@ -157,12 +184,15 @@ int main(void)
 		dwc.ip = ips[i];
 		printf("core 0x%x\n", dwc.ip);
 		memset(eps, 0, sizeof(eps));
-		pridev = 0, pridev_accesses = 0;
-		visit();
 		for (int n = 0; n < 32; n++)
-			if (eps[n].flags & DWC3_EP_ENABLED)
-				disable(n);
-		pridev = 0;                             /* the soft reset of the next connect */
+			asked[n] = OFF;
+		dalepena = 0, pridev = 0, pridev_accesses = 0;
+		visit();
+		/* the next connect: the endpoints stop, the soft reset clears the register */
+		step("disconnected", 5, OFF);
+		step("disconnected", 0, OFF);
+		step("disconnected", 1, OFF);
+		pridev = 0;
 		visit();
 	}
 	printf("%d of %d as wanted\n", cases - failed, cases);
