@@ -15,7 +15,7 @@ flowchart LR
   ov --> b1
   b1 -- avb-diag on, poweroff --> b2[boot 2: the same overlay, DIAG on]
   b1 --> r1[c0-c3, a0-a5, d1, bite-off, bite-listen]
-  b2 --> r2[c0-c3, b1-b6, bite-on, bite-rule]
+  b2 --> r2[c0-c3, b1-b6, bite-on, bite-rule, bite-owner, bite-group]
   r2 --> c4[c4: card.img unchanged]
 ```
 
@@ -89,7 +89,7 @@ It moves `eth0`'s peer `eth3` into a namespace `lan`. BusyBox `wget` then reache
 
 ## The checks
 
-Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 26 lines` or a `FAIL` summary and exit 1.
+Each check prints one line, `qemu-smoke: PASS <id> ...` or `qemu-smoke: FAIL <id> ...`. The job ends with `qemu-smoke: PASS 2 boots, 28 lines` or a `FAIL` summary and exit 1.
 
 A probe that cannot look, such as a failing `nft`, `ss` or `grep`, prints `QS ERROR` and fails its check. An absence, and a fault, are only reported when they were seen.
 
@@ -106,11 +106,11 @@ A probe that cannot look, such as a failing `nft`, `ss` or `grep`, prints `QS ER
 | `a4` | 1 | `S98telemetry start` exits 0, says `telemetry: diagnostics off`, prints nothing on stderr |
 | `a5` | 1 | after `a4`, `a1` to `a3` hold still |
 | `d1` | 1 | `avb-diag on` takes |
-| `b1` | 2 | one `telemetry-supervise` and its one exporter run as `telemetry`, every UID of both |
+| `b1` | 2 | one `telemetry-supervise` runs as root and its one exporter as `telemetry`, every UID of both |
 | `b2` | 2 | the table is exactly [`telemetry-expected.nft`](../../tools/qemu-smoke/telemetry-expected.nft), loaded in a namespace of its own: never the image's own file |
 | `b3` | 2 | `GET /metrics` over `usb0` answers 200 with `milan_exporter_build_info` |
 | `b4` | 2 | over `eth0` nothing answers in 3 s, and the drop counter rises |
-| `b5` | 2 | both PIDs are in the `telemetry` cgroup, on CPU 0, and `avb-cgroup.sh check` exits 0 |
+| `b5` | 2 | the exporter is alone in the `telemetry` cgroup, on CPU 0, the supervisor is in `system`, and `avb-cgroup.sh check` exits 0 |
 | `b6` | 2 | every listener on the port is the exporter's, on `usb0`'s address, never a wildcard |
 | `c4` | end | the card's sha256 is the one it had before the boots |
 
@@ -144,6 +144,8 @@ The middle line must show that fault. A probe that could not look, or another fa
 | `bite-listen` | 1 | BusyBox `inetd` listening on the port | `a2` |
 | `bite-on` | 2 | the table deleted | `b2` |
 | `bite-rule` | 2 | an IPv4 accept rule ahead of the drop | `b2` |
+| `bite-owner` | 2 | a stand-in supervisor and its exporter, both as `telemetry` | `b1` |
+| `bite-group` | 2 | the supervisor moved into the exporter's group | `b5` |
 
 The bites run in every job, so each run shows that its checks still fail when they should.
 
