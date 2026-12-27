@@ -187,9 +187,9 @@ A talker's record names its slot by the time alone: the presentation time withou
 
 That count tells how long the talker did not run, 125 us a slot. Such a record has no wake.
 
-A stall with a step of gPTP time in it has no count: look at the reports left out.
+With a step of gPTP time in a stall the count can be missing: look at the reports left out.
 
-A step forward that flexptpd did not count, up to 50 ms, shows as skipped slots.
+A step forward that flexptpd did not count can look like skipped slots.
 
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
@@ -202,6 +202,60 @@ The listener can read twice in one pass: after a stall, for a packet from the pa
 Two boards' records can be of the same packet when the times match with the offset added, and both are sure of their time.
 
 **Turning it on.** The switch is `AVB_MEDIA_TELEMETRY=1` in the board's [settings](#on-the-board), with DIAG off, read at boot. Without it the media threads are a release's own, and the page has none of these figures.
+
+## A file at a fault
+
+The page says that a packet was late. A file shows what the threads did around it, pass by pass: about 6.5 s before the fault, and a second after.
+
+`avb-tm-save` makes it: a program of its own on CPU 0, at the lowest priority. No media thread waits for it.
+
+```text
+ a count of faults moved --> 1 s more --> /run/avb-traces --> /data/log/avb-traces --> record.sh, on a computer
+                                          2 MB/s, in RAM      1 MB/s, on the card
+```
+
+It runs with `AVB_MEDIA_TELEMETRY=1` and DIAG off. What it keeps is a [setting](#on-the-board), read at boot:
+
+| `AVB_MEDIA_TELEMETRY_SAVE` | Keeps |
+|---|---|
+| `card` | the last 5 files, over a restart too |
+| `ram` | the last 2, until the board stops. The card is not written |
+| empty | nothing: the program is not started |
+
+To see a file, use [`record.sh --faults`](../../host/telemetry/trace/README.md#what-the-board-kept-at-its-faults). Wait half a minute after a fault before you reboot: the file is on its way to the card.
+
+**What counts as a fault**
+
+- A slot sent late, skipped or refused by the kernel.
+- A packet that was missing, out of order, late or too early.
+- Too few frames from the USB host.
+- An input that lost its media lock, or its stream.
+- A USB audio packet that the board missed.
+
+Nothing counts in the first 10 s after `milan-mediad` starts. When `milan-mediad` itself ends and starts again, its last seconds are lost.
+
+**Many faults.** After a file the next one waits a minute, then 2, 4 and up to 60. An hour without a fault brings the minute back.
+
+Faults in the wait make no file and no line in the log. The next file says how many they were.
+
+**Its limits**
+
+- `/run/avb-traces` is a file system of its own of 40 MB, in RAM.
+- With less than 64 MB of memory available, no file is made.
+- A tenth of `/data` stays free, and 50 MB at least. Without that room the file stays in RAM.
+- Out of memory, the kernel ends this program among the first.
+
+The log says where each file is, and why there is none. `S98telemetry status` says whether the program runs. It is not started again when it dies.
+
+It starts after the exporter: when that does not start, there are no files either.
+
+**How to modify.** In `milan-linux/src`: a cause goes into `tm_save_watch.c`, the paces and the waits are in `avb_tm_save.c`. A changed file needs a new `SAVE_FORMAT` in `tm_save.h`, and the same in `media-trace.py`.
+
+Then run `make -C milan-linux check-tm-save`, the [trace's test](../../host/telemetry/trace/README.md#how-to-modify) and `validation/pb2-tsn/test-telemetry.sh`.
+
+**Impact.** The copy reads memory that the audio threads write. A faster one can cost them time, or USB packets.
+
+Before you raise a pace, measure it on a board with audio on USB. `avb-tm-save -T 600 -R 8000000` copies to RAM for ten minutes, and says which pace it reached. `-D -C` does the same for the card.
 
 ## Where a packet was late or lost
 
@@ -322,7 +376,9 @@ At most four connections are taken per turn, all listeners together, and the fir
 
 A failed step undoes the earlier ones and starts nothing. The exporter never writes to `/run/telemetry`, and root trusts no file the exporter's user can write.
 
-`S98telemetry stop` ends the supervisor first: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
+Last, with `AVB_MEDIA_TELEMETRY_SAVE` set, `start` mounts `/run/avb-traces` and starts `avb-tm-save` in the group `system`. The exporter runs on when that fails.
+
+`S98telemetry stop` ends `avb-tm-save` first, and waits up to 12 s for a file on its way. Then it ends the supervisor: it would make the group again. The supervisor kills its own child, which may not be in the group yet.
 
 Then `stop` sends SIGTERM to what is left in the group, writes `cgroup.kill` after 2 s, and removes the group and the table.
 
@@ -340,6 +396,7 @@ The settings live in `/etc/avb/avb.env`. A board changes them in `/data/etc/avb/
 |---|---|---|
 | `AVB_TELEMETRY` | `yes` | `no` keeps the exporter off in any case |
 | `AVB_MEDIA_TELEMETRY` | empty | `1` with DIAG off: the exporter runs, and the page has [the timing windows](#the-timing-windows) |
+| `AVB_MEDIA_TELEMETRY_SAVE` | `card` | with the one above, `card` or `ram`; empty for none: [a file at a fault](#a-file-at-a-fault) |
 | `AVB_TELEMETRY_PORT` | `9101` | the port, in the socket and the nft table |
 | `AVB_TELEMETRY_IDENTITY` | `0` | `1` exports full IDs instead of tokens (`-I`) |
 | `TDM8_USB0_IP` | empty | when set, the exporter also listens on this IPv4 address of usb0 |

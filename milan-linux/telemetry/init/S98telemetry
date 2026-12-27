@@ -23,6 +23,11 @@
 # unless nft then lists the tables without it, so a restart with DIAG off
 # says "off" only once nothing of the guard is left.
 #
+# With the media threads' own timing, AVB_MEDIA_TELEMETRY_SAVE=ram or card also
+# starts avb-tm-save, which keeps their records when a fault comes. Nothing here
+# waits for it or fails with it: without it a fault leaves no file, and the log
+# says so.
+#
 # Nothing the exporter's user can write is trusted: the PID file is root's,
 # and so are the run folder and the token, which the group telemetry reads.
 
@@ -35,6 +40,13 @@ NFT=${TELEMETRY_NFT:-nft}
 RULES=${TELEMETRY_RULES:-/etc/avb/telemetry.nft}
 SUPERVISE=${TELEMETRY_SUPERVISE:-/usr/sbin/telemetry-supervise}
 EXPORTER=${TELEMETRY_EXPORTER:-/usr/sbin/milan-telemetryd}
+SAVER=${TELEMETRY_SAVER:-/usr/sbin/avb-tm-save}
+SAVER_PIDF=${TELEMETRY_SAVER_PIDFILE:-/run/avb-tm-save.pid}
+SAVE_RAM=${TELEMETRY_SAVE_RAM:-/run/avb-traces}
+SAVE_CARD=${TELEMETRY_SAVE_CARD:-/data/log/avb-traces}
+MOUNT=${TELEMETRY_MOUNT:-mount}
+MOUNTS=${TELEMETRY_MOUNTS:-/proc/mounts}
+SAVER_ENDS=${TELEMETRY_SAVER_ENDS:-120}           # tenths of a second: a file on its way to the card takes 10 s
 SSD=${TELEMETRY_SSD:-start-stop-daemon}
 CHRT=${TELEMETRY_CHRT:-chrt}
 CHOWN=${TELEMETRY_CHOWN:-chown}
@@ -150,6 +162,68 @@ end_supervisor() {
 	done
 }
 
+saver_wanted() {
+	[ "${AVB_MEDIA_TELEMETRY:-}" = 1 ] && [ -n "${AVB_MEDIA_TELEMETRY_SAVE:-}" ] && ! "$DIAG" enabled
+}
+
+# the PID file's process, if it is avb-tm-save: a stale file names no other
+saver_pid() {
+	p=$(cat "$SAVER_PIDF" 2> /dev/null)
+	[ -n "$p" ] && [ "$(readlink "/proc/$p/exe")" = "$SAVER" ] && echo "$p"
+}
+
+# A file system of its own, once and never taken away: it holds the files to 40 MB of RAM, whatever writes them
+save_folder() {
+	mkdir -p "$SAVE_RAM" "$SAVE_CARD" 2> /dev/null
+	grep -q " $SAVE_RAM tmpfs " "$MOUNTS" ||
+		"$MOUNT" -t tmpfs -o size=40m,mode=0750,nosuid,nodev,noexec tmpfs "$SAVE_RAM"
+}
+
+no_saver() { echo "telemetry: $1: a fault leaves no file" >&2; }
+
+# In the system group: the exporter's group goes with each run of the exporter.
+# Whatever goes wrong here, the exporter's start does not fail for it.
+start_saver() {
+	saver_wanted || return 0
+	case "$AVB_MEDIA_TELEMETRY_SAVE" in
+	ram) set -- ;;
+	card) set -- -D ;;
+	*)
+		no_saver "AVB_MEDIA_TELEMETRY_SAVE '$AVB_MEDIA_TELEMETRY_SAVE' is not ram or card"
+		return 0
+		;;
+	esac
+	save_folder || { no_saver "no file system at $SAVE_RAM"; return 0; }
+	"$CGROUP" exec-required system "$CHRT" -o 0 \
+		"$SSD" -S -b -m -p "$SAVER_PIDF" -N 19 -x "$SAVER" -- "$@" ||
+		no_saver "avb-tm-save not started"
+}
+
+# SIGTERM: it ends once the file in hand has its place. SIGKILL when that takes too long; an unfinished file goes, and one
+# that is left in RAM is moved at the next start
+end_saver() {
+	if [ -n "$(saver_pid)" ]; then
+		kill "$(saver_pid)"
+		n=0
+		while [ -n "$(saver_pid)" ] && [ "$n" -lt "$SAVER_ENDS" ]; do
+			n=$((n + 1))
+			sleep 0.1
+		done
+		p=$(saver_pid) && kill -KILL "$p"
+	fi
+	rm -f "$SAVER_PIDF" "$SAVE_RAM"/*.part "$SAVE_CARD"/*.part
+}
+
+# It is not started again when it dies: the page and the audio go on, and here it is said
+saver_status() {
+	saver_wanted || return 0
+	if [ -n "$(saver_pid)" ]; then
+		echo "telemetry: avb-tm-save running"
+	else
+		echo "telemetry: avb-tm-save not running: a fault leaves no file"
+	fi
+}
+
 # a failed start: why, then all of this attempt undone
 abort() { # <why>
 	echo "telemetry: $1, not started" >&2
@@ -183,10 +257,12 @@ start() {
 	stage_token || { abort "no usable token"; return 1; }
 	launch || { abort "the supervisor was not launched"; return 1; }
 	supervisor_seen || { abort "the supervisor did not run"; return 1; }
+	start_saver
 	echo "telemetry: started on usb0, port $PORT"
 }
 
 stop() {
+	end_saver
 	if ! end_supervisor; then
 		echo "telemetry: the supervisor does not stop: the exporter's group and nft table stay" >&2
 		return 1
@@ -202,6 +278,7 @@ stop() {
 }
 
 status() {
+	saver_status
 	if ! running; then
 		echo "telemetry: not running"
 		return 3

@@ -89,7 +89,8 @@ MEDIAD_SRCS := src/milan_mediad.c src/talker.c src/listener.c src/playout.c src/
 MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_OBJS := $(addprefix $(O)/,milan_dp.o datapath.o media.o media_mode.o shmblk.o gptp_shm.o usb_missed.o)
 
-all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
+all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg \
+	$(O)/avb-tm-save
 
 $(CTRL)/mbx/mbx.c:
 	@echo "no milan-fpga tree at MILAN_FPGA=$(MILAN_FPGA): run tools/fetch-milan-fpga.sh" >&2; exit 1
@@ -459,6 +460,20 @@ check: check-tm-writer
 check-tm-writer: $(O)/test_tm_writer
 	$(O)/test_tm_writer
 
+# avb-tm-save: the rings to a file when a fault comes. Its test includes the program, for a clock and a card of its own
+TM_SAVE_SRCS := src/avb_tm_save.c src/tm_save_copy.c src/tm_save_watch.c src/tm_save_file.c src/crc32.c src/shmblk.c \
+	src/media.c src/gptp_shm.c src/usb_missed.c
+$(O)/avb-tm-save: $(TM_SAVE_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(TM_SAVE_SRCS) -lrt
+$(O)/test_tm_save: tests/test_tm_save.c $(TM_SAVE_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $< $(filter-out src/avb_tm_save.c src/tm_save_copy.c src/tm_save_file.c,$(TM_SAVE_SRCS)) -lrt
+check: check-tm-save
+.PHONY: check-tm-save
+check-tm-save: $(O)/test_tm_save $(O)/avb-tm-save
+	$(O)/test_tm_save
+
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline
 LOOP_SYSCALLS_SRCS := $(addprefix src/,aaf.c crf.c pace.c servo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c \
@@ -768,6 +783,7 @@ install: all
 	install -D -m 0755 $(O)/milan-ctrld $(DESTDIR)$(PREFIX)/sbin/milan-ctrld
 	install -D -m 0755 $(O)/milan-mediad $(DESTDIR)$(PREFIX)/sbin/milan-mediad
 	install -D -m 0755 $(O)/milan-dp $(DESTDIR)$(PREFIX)/sbin/milan-dp
+	install -D -m 0755 $(O)/avb-tm-save $(DESTDIR)$(PREFIX)/sbin/avb-tm-save
 	install -D -m 0755 $(O)/milan-gptp-watch $(DESTDIR)$(PREFIX)/bin/milan-gptp-watch
 	install -D -m 0755 $(O)/milan-napi $(DESTDIR)$(PREFIX)/sbin/milan-napi
 	install -D -m 0755 $(O)/milan-phyreg $(DESTDIR)$(PREFIX)/sbin/milan-phyreg

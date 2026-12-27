@@ -93,6 +93,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
 - It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
 - With `AVB_MEDIA_TELEMETRY=1` and the diagnostics off, the exporter shows how close each pass of the media threads came to its deadline ([timing windows](milan-linux/telemetry/README.md#the-timing-windows), [#208](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/208)). It is off by default.
+- It then also saves what the media threads did around a fault, [a file for a trace viewer](milan-linux/telemetry/README.md#a-file-at-a-fault), the last five on the card.
 - With diagnostics on, a stop no longer prints the receive trace, which took longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
 - `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
 - The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
