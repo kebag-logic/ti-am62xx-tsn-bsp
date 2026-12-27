@@ -4,13 +4,15 @@
 
 `milan-telemetryd` serves the board's state as one Prometheus page, `GET /metrics`, on usb0 only. The USB host's Prometheus scrapes it; Grafana shows it there, never on the board.
 
-It runs only with DIAG on. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in the PocketBeagle 2 image, the only one that selects it.
+It runs with DIAG on, or with `AVB_MEDIA_TELEMETRY=1` alone, and is off by default. This directory holds the daemon and its board integration, `init/`. The `milan-telemetry` package installs both in the PocketBeagle 2 image, the only one that selects it.
 
 On the board: `/usr/sbin/milan-telemetryd`, `/usr/sbin/telemetry-supervise`, `/etc/init.d/S98telemetry` and the nft table `/etc/avb/telemetry.nft`.
 
 It is read-only. It never signals, waits for or reconfigures a Milan daemon, and it adds nothing to their threads.
 
-The media threads' timing windows are measured by `milan-mediad` itself, with DIAG on only: [The timing windows](#the-timing-windows).
+The media threads' timing windows come from `milan-mediad` itself, with `AVB_MEDIA_TELEMETRY=1` and DIAG off: [The timing windows](#the-timing-windows).
+
+With DIAG on the page has the diagnostics' figures and no windows; with the telemetry alone it is the other way round.
 
 ## The data path
 
@@ -83,24 +85,26 @@ A report interval is 50 or 100 ms and a scrape comes every 5 s. A minimum or max
 
 ## The timing windows
 
-`milan-mediad` measures its talker, slot by slot, and its listener, packet by packet. Each thread reports every 50 ms. The newest reports that reach back 1 s and 5 s are its windows.
+`milan-mediad`'s talker and listener store one raw record of every pass. Its main thread takes them every 100 ms and makes all of this section's figures: [Media path](../../docs/developer/media.md#the-threads-that-measure-themselves).
+
+What it takes at one tick is a report. The newest reports that reach back 1 s and 5 s are the windows.
 
 ```text
- slot 125 us     report 50 ms            window 1 s and 5 s           page
- slack, wake --> min, max, sum --ring--> min, max, avg, covered --> {window="1s",stat="min"}
- media thread, its own memory            main thread, CPU 0          this exporter
+ pass 125 us         report 100 ms          window 1 s and 5 s           page
+ raw record --ring--> min, max, sum -------> min, max, avg, covered --> {window="1s",stat="min"}
+ media thread         main thread, CPU 0     main thread                this exporter
 ```
 
-Windows do not join: a scrape comes every 5 s, and one that comes late misses what lies between. The totals and the fault records are the full history.
+Windows do not join: a scrape comes every 5 s, and one that comes late misses what lies between. The totals run on.
 
 | Family | Says |
 |---|---|
-| `milan_talker_slack_seconds` | from the hand-over of a slot's packets to the slot's time; negative is after it |
+| `milan_talker_slack_seconds` | from the end of a slot's send to the slot's time; negative is after it (loops only) |
 | `milan_talker_wake_late_seconds` | how late the thread woke for a slot, the latest |
-| `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays, less those that came in after a late wake was due |
+| `milan_talker_fifo_window_frames` | the host's frames waiting, while it plays |
 | `milan_listener_slack_seconds` | an input's packets: presentation time less the time they were read; negative: that time was past |
 | `milan_listener_tick_to_drain_seconds` | from the slot's tick to the listener's first receive reading after it; none on the packet socket, which has no tick |
-| `milan_listener_drain_frames` | the packets that one pass found, of all its streams |
+| `milan_listener_drain_pdus` | the packets the inputs took in one pass |
 | `milan_media_clock_error_seconds` | how far each 100 ms step moved the clock while it follows a stream |
 | `milan_loop_work_seconds`, `milan_loop_passes_over_total` | a pass from its wake to its accounting; passes over a threshold of lateness and work together (loops only) |
 
@@ -108,26 +112,22 @@ Beside each window stands what it is made of:
 
 | Family | Says |
 |---|---|
-| `milan_timing_window_covered_seconds` | how much time its reports cover; 0 when there is no window |
+| `milan_timing_window_covered_seconds` | how much time its records are of; 0 when there is no window |
 | `milan_timing_window_reports_left_out` | the reports of that time that are not in it |
 | `milan_timing_window_samples` | its slots, packets, passes or steps |
 | `milan_timing_age_seconds` | the age of the source's newest report |
-| `milan_timing_reports_left_out_total`, `milan_timing_reports_lost_total` | the same since the start, and those lost because the main thread came over 6 s late |
+| `milan_timing_reports_left_out_total` | the reports left out since the start |
+| `milan_timing_records_lost_total` | the records written over because the main thread came over 8 s late |
 
-A window is absent when its reports cover under half of it, when it held no sample, or when its source stood still for 2 s.
+A window is absent when its records cover under half of it, when it held no sample, or when its source stood still for 2 s.
 
-A report is left out when its samples are not one series:
+A report is left out of the slack, the wake and the delay when gPTP time stepped in it. The talker's are left out for 1 s more, while its slots catch up.
 
-- gPTP time stepped in it, or in the talker's second after that;
-- a stream started, stopped, moved or restarted its media clock;
-- the USB host did not play in all of it: of the FIFO only;
-- the loop took or left its core.
-
-A step of gPTP time is seen when flexptpd counts one, or when gPTP and the raw clock differ by more than 1.5 ms plus 0.1 % over a report. A smaller one shifts the slack by its own size.
+A step of gPTP time is seen when flexptpd counts one, or when gPTP and the raw clock differ by more than 1.5 ms plus 0.1 % between two passes. A smaller one shifts the slack by its own size.
 
 **Reading them.** The slack ends after the send call. It is not the time on the wire. Only a slot that sent a packet has one.
 
-A send is `late` once it is more than `milan_talker_late_limit_seconds` after the slot's time, 50 us by default. A slack just below zero is not yet a late send.
+A send is `late_send` once it is more than `milan_talker_late_limit_seconds` after the slot's time, 50 us by default. A slack just below zero is not yet a late send.
 
 A packet can be late at the listener with some slack left. If the playout could not take all its samples, a slack under `milan_listener_guard_seconds` makes it late.
 
@@ -141,12 +141,14 @@ After a late wake the talker spaces its packets out. Its `milan_loop_work_second
 |---|---|
 | `milan_listener_missing_sequence_numbers_total` | sequence numbers skipped, by steps of 2 to 127 forward, modulo 256 |
 | `milan_listener_sequence_back_total` | any other step: a repeated or older number, or 127 to 255 skipped |
-| `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay; `unknown` also past the first 16 faults of one pass |
-| `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several, and one past those 16 is in none |
+| `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
+| `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
+
+A record has places for twelve packets. The others of a pass, which come after a stall, are in `milan_listener_unseen_pdus_total` and in none of the counts above.
 
 A skipped number is not always a lost packet: one that changed places with the next adds two numbers and a step back.
 
-Nor is every loss in it. The numbers start again after 256, and an input that stopped, after `milan_listener_stop_seconds` without a packet, begins a new sequence.
+Nor is every loss in it. The numbers start again after 256, and an input that stopped begins a new sequence.
 
 These counts run on over a new binding. The Milan counters start again there.
 
@@ -154,37 +156,29 @@ These counts run on over a new binding. The Milan counters start again there.
 
 `short` means it was shorter by over 1 us, so the listener's delay alone does not explain it. It does not say where else the time went.
 
-`unknown` is between the two, or has no sure delay: a second read in one pass, a clock step in that report, a lost report, the packet socket.
+`unknown` is between the two, or has no sure delay: a clock step in that pass, or the packet socket.
 
-**The first and last faults.** A slot sent late, slots skipped and a refused packet each make a fault. Every slot with one is counted by kind in `milan_talker_fault_slots_total`.
+**The first and last faults.** A slot sent late, slots skipped and a refused packet each make a fault: `milan_talker_fault_slots_total` counts the slots by kind.
 
-At the listener these are a gap, a step back, a late or early packet, and a stopped input: `milan_listener_faults_total`. The label `side` tells whose record it is.
+At the listener these are a gap, a step back, and a late or early packet: `milan_listener_faults_total`. The label `side` tells whose record it is.
 
-A slot, or a pass of the listener, leaves one record at most, and a thread four between two reports. The other faults are only counted.
+The page keeps each side's first four faults since the start, and its last four: `rank` `first_1` to `last_4`. `milan_fault_records_total` says how many are `kept`, or `left_out` between them.
 
-The page keeps each side's first four records that reached the main thread since the start, and its last four: `rank` `first_1` to `last_4`.
+The board's log names the first eight faults in any 10 s, and counts the others.
 
-`milan_fault_records_total` says how many are `kept`, `left_out` between them, or `not_delivered`: one more than the above, or the main thread was too late to take them.
+A listener's record names its packet: `milan_fault_input`, `milan_fault_sequence` and the presentation time in seconds and nanoseconds.
 
-A record names one packet: stream token, sequence number, and presentation time in seconds and nanoseconds. The talker's is the slot's first packet, for a skip the first after the gap.
+A talker's record names its slot by the time alone: the presentation time without any output's offset. Add the output's presentation time offset, and it is the time in the packet.
 
 A listener's record of a late packet adds how much it was short of, the tests that found it, and the listener's own delay.
 
-`milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle. A stop has no packet: its record names the stream alone.
+`milan_fault_frames_taken` is how many of its samples a channel the playout still took, -1 when it was idle.
 
-If the interface refused a packet of that slot, the record names the first one refused, and `sent` is 0. A skip in a slot with no packet names none.
+`milan_fault_after_time_step` is 1 when gPTP time stepped just before, or the talker still catches up. `milan_fault_time_sure` is 0 then.
 
-Only a talker's record has `sent`: the listener cannot know it.
+Two boards' records can be of the same packet when the times match with the offset added, and both are sure of their time.
 
-`milan_fault_after_time_step` is 1 when gPTP time stepped in the 50 ms report of the fault, or shortly before and the talker still catches up. `time_sure` is 0 then.
-
-A slot that sent nothing has a wake and no slack, in its record too.
-
-Two boards' records show the same packet only if all of these match, the talker's `sent` is 1, and `time_sure` is 1 on both. The match must be the only one.
-
-The stream token has 16 bits, so two streams can share one. For certainty compare the full stream ID, which `-I` puts on the page.
-
-The measuring runs only with DIAG on and `AVB_MEDIA_TELEMETRY=1` in `local.env`. Without it the media threads are a release's own, and the page has none of these figures: [Media path](../../docs/developer/media.md#the-threads-that-measure-themselves).
+**Turning it on.** Set `AVB_MEDIA_TELEMETRY=1` in `local.env`, with DIAG off, and reboot. Without it the media threads are a release's own, and the page has none of these figures.
 
 ## Where a packet was late or lost
 
@@ -280,7 +274,7 @@ At most four connections are taken per turn, all listeners together, and the fir
 
 ## On the board
 
-`S98telemetry start` leaves at once unless `avb-diag enabled` is true and `AVB_TELEMETRY` is yes. Then it fails closed, one step after the other:
+`S98telemetry start` leaves at once unless `AVB_TELEMETRY` is yes, and DIAG is on or `AVB_MEDIA_TELEMETRY` is 1. Then it fails closed, one step after the other:
 
 ```text
  S98telemetry start
@@ -311,7 +305,7 @@ Then `stop` sends SIGTERM to what is left in the group, writes `cgroup.kill` aft
 
 When the supervisor or a task is left, stop fails and keeps the table, so the port stays closed off usb0. `restart` is `stop`, then `start`.
 
-**After a DIAG change.** DIAG is read at boot, by the exporter and by every source it reads. Reboot after turning it on or off.
+**After a change of either switch.** DIAG and `AVB_MEDIA_TELEMETRY` are read at boot, by the exporter and by every source it reads. Reboot after a change.
 
 `S98telemetry stop` ends the exporter at once. A `start` with DIAG on but no reboot serves without the media and datapath blocks: the bridge makes them only when it starts.
 
@@ -319,7 +313,8 @@ The settings live in `/etc/avb/avb.env`, overridden by `/data/etc/avb/local.env`
 
 | Setting | Default | Effect |
 |---|---|---|
-| `AVB_TELEMETRY` | `yes` | `no` keeps the exporter off with DIAG on |
+| `AVB_TELEMETRY` | `yes` | `no` keeps the exporter off in any case |
+| `AVB_MEDIA_TELEMETRY` | empty | `1` with DIAG off: the exporter runs, and the page has [the timing windows](#the-timing-windows) |
 | `AVB_TELEMETRY_PORT` | `9101` | the port, in the socket and the nft table |
 | `AVB_TELEMETRY_IDENTITY` | `0` | `1` exports full IDs instead of tokens (`-I`) |
 | `TDM8_USB0_IP` | empty | when set, the exporter also listens on this IPv4 address of usb0 |

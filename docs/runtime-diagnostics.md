@@ -56,7 +56,6 @@ It always ends by turning DIAG off and checking it, even when DIAG was on before
 | `avb-trace.sh` | scheduling probes, scheduler delay and blocked-thread samples, a saved trace record | nice 19 and idle I/O; the record moves to a second file once it passes 4096 KiB, replacing the older one |
 | `milan-obs` | the outside observer on the PRU and M4F cores; a per-core task publisher | those cores; a publisher on CPU 0 |
 | `milan-mediad` | AAF and CRF receive histories, timestamp jumps, `MEDIA_DIAG` rows | 32 KiB of ring tags |
-| `milan-mediad`'s talker and listener | [builds that measure their timing](developer/media.md#the-threads-that-measure-themselves) for the telemetry exporter, only with `AVB_MEDIA_TELEMETRY=1` | on the media threads' CPUs, sums for each slot and packet; every 50 ms one report of 192 bytes; a fault can make a record |
 | USB audio gadget | completion-error tables in debugfs | about 192 KiB |
 | `milan-ctrld` | saved-state and binding timings, shutdown phases | log lines |
 | Time sync | the diagnostic log settings | log lines |

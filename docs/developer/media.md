@@ -82,102 +82,98 @@ The real-time threads see no change: they already use the vector registers to co
 
 ## The threads that measure themselves
 
-With DIAG on and `AVB_MEDIA_TELEMETRY=1`, the talker and the listener run second builds of their threads. These keep timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
+With `AVB_MEDIA_TELEMETRY=1` and DIAG off, the talker and the listener run second builds of their threads. These store one raw record of every pass.
+
+The main thread makes all figures of them, on CPU 0: the timing windows and the first and last faults for the [telemetry exporter](../../milan-linux/telemetry/README.md#the-timing-windows).
 
 ```text
- talker.c, listener.c --+--> .o      the release's threads: none of the measuring code
+ talker.c, listener.c --+--> .o      the release's threads: none of the recording code
                         +--> _tm.o   the same sources with MEDIA_TM 1, started when asked for
                                |
-                               |  each slot, each packet: a sum, a least, a greatest, a count
-                               v                           in memory the pass writes anyway
-                every 50 ms one report --> ring of 128 --> main thread, CPU 0, every 100 ms
-                a fault: one record    --> ring of 64  -->     |
-                                                               v
-                                     /dev/shm/milan-media-tm: windows, counts, faults
+                               |  every pass: one record of raw values, nothing judged, nothing added up
+                               v
+                a ring of 65536 records, 8 s, for each thread   /dev/shm/milan-media-tm-talker, -tm-listener
+                               |
+                               v  every 100 ms, on CPU 0
+                main thread: windows, counts, faults, the log --> /dev/shm/milan-media-tm --> exporter
 ```
 
-Each thread has its own sums and its own rings, also when one loop runs both.
+It is off by default. A release then runs `talker.o` and `listener.o`: the recording code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
 
-A release has DIAG off, so it runs `talker.o` and `listener.o`. The measuring code is inside `#if MEDIA_TM`, and the compiler gives the same objects as without it.
+Not asked for, the main thread logs that in one line and removes what an earlier run left.
 
-Not asked for, the main thread logs that in one line and removes an earlier run's block. Every 100 ms it tests one flag for this, and does nothing more.
+Every 100 ms it tests one flag for this, and does nothing more.
 
-**Where the work is done.** Three places, by what they cost the audio:
+DIAG goes first: with DIAG on the plain threads run, and one line in the log says why. The second builds leave out the code of the diagnostics.
 
-| Place | What it does |
-|---|---|
-| the pass or slot | adds to sums and extremes; a listener's fault is only noted |
-| after it, in the time until the next tick | the listener counts its noted faults and makes the record; the talker does both after its send; each thread's report, made in one pass and handed over in the next |
-| the main thread | windows, causes of late packets, clock steps, the block and the log |
+**Why every pass does the same work.** A fault comes rarely, so code only for faults is not in the caches when it is needed.
 
-**What it leaves out.** For the diagnostics the plain listener records every packet (`RX_TRACE`) and works out each input's presentation error. The one that measures itself does neither.
+It would run slowest in the pass that is already late.
 
-The records go to memory that no cache holds, and each error takes two divisions. Together they are more work than the measuring.
+So the record is the same store of the same values each time, and a fault costs its thread nothing more.
 
-So `milan-dp` has no `listener_align_*` then, the log says `not measured`, and the exporter's page has no such figure. To see both, take two runs.
+The lines of a record are fetched two passes before.
 
-No sample takes a clock reading, a lock or a system call of its own. A report reads `CLOCK_MONOTONIC` once.
+| Record | Size | Holds |
+|---|---|---|
+| a talker's slot | 32 bytes | the slot's time, the wake after it, the work, the FIFO's level, slots skipped, PDUs made and sent |
+| a listener's pass | 64 bytes, and 64 more past four PDUs | the time of the read, the wake, the drain, and of each PDU its margin, sequence number and what the playout took |
 
-A report never waits for the main thread, nor looks at it. One not taken in 6.3 s is written over.
+A pass records twelve PDUs one by one. Any more come after a stall: they are only counted, as `unseen`.
 
-The next one's number shows the gap. The totals of the faults do not suffer.
+A thread never waits for the main thread, nor looks at it. A record not taken in 8 s is written over, and the reader counts it as lost.
 
-A fault's record is not written over, as the first ones tell most. With no place left it is dropped and counted.
+**Recording decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
 
-A listener's pass notes up to sixteen faults (`TM_NOTES`) and only counts the others, which come after a stall. Looking into more would delay the packets behind them.
+`check-listener-same` runs the listener's loop in both builds on the same packets, and compares every write and counter.
 
-**Measuring decides nothing.** No reading that only `MEDIA_TM` takes may replace one that the audio path uses.
+**What the main thread leaves out.** What it takes at one 100 ms tick is a report.
 
-`check-listener-same` runs the listener's loop in both builds on the same packets and compares every write and counter.
-
-**What a report says of itself.** A report whose samples are not one series carries a mark, and the main thread leaves it out of the windows:
+A report whose records are not one series is left out of the windows:
 
 | Seen | Left out |
 |---|---|
-| an output that starts, stops or moves, a new media clock epoch, a step that rebased the slots | the talker's slack and wake |
-| the USB host did not play in every slot | the FIFO |
-| another binding, or a toggled `mr` | that input's slack |
-| the loop took or left its core | all of the thread's |
-| gPTP time stepped between two reports: the main thread finds it | slack, wake and delay; the talker's for 1 s more |
+| gPTP time stepped between two records | slack, wake and delay; the talker's for 1 s more |
+| records were lost | the time that they would have covered |
 
-With no output left the talker is held: its slots run on with `-U`, but give no sample and no fault.
+The rings are shared memory, for root only. Another program can copy them while the threads run, as `mtm_take_slot` and `mtm_take_pass` do.
 
 | File in `milan-linux/src` | What it holds |
 |---|---|
 | `media_tm.h` | the block's layout, which the exporter reads |
-| `media_tm_thread.h` | the media thread's side: the sums, the report, the rings |
+| `media_tm_thread.h` | the records, the rings, the writer, and how to read one record |
 | `media_tm_roll.h` | what the main thread calls every 100 ms |
-| `media_tm.c` | the main thread's side: windows, faults, the block |
+| `media_tm.c` | the main thread's side: windows, faults, the block, the log |
 | `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
 | `listener_tm.c`, `listener_tm_stats.c` | the listener's |
 
-**How to modify.** Add a source to `enum mtm_source`, and its sum to the thread's report. Add to it in `talker.c` or `listener.c` inside `#if MEDIA_TM`, and give it a name in `tm_timing.c`.
+**How to modify.** First see whether the main thread can work the figure out from what a record holds. Then only `media_tm.c` changes, and no media thread.
 
-A report has three cache lines and is full. A fourth costs its fetch: measure it first.
+A new raw value goes into the record in `media_tm_thread.h`, and is given in `talker.c` or `listener.c` inside `#if MEDIA_TM`. Never add a branch that only a fault takes.
 
-A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
+A new source goes into `enum mtm_source`, with a name in `tm_timing.c`. A changed offset, unit or meaning needs a new `MEDIA_TM_VERSION`: an exporter that expects another one shows the source as down.
 
-Then run the tests below. `check-loop-syscalls` runs the loops' threads under a filter that catches every system call:
+Then run the tests:
 
 ```sh
-make -C milan-linux check-media-tm check-talker-step check-listener-tm check-listener-same check-listener-rx \
-	check-loop-syscalls
+make -C milan-linux check-media-tm check-tm-ring check-tm-writer check-talker-step check-listener-tm \
+	check-listener-same check-listener-rx check-loop-syscalls
 milan-linux/tests/run-netns-media-tm.sh milan-linux/build
 milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```
 
-**Impact.** With DIAG on, the sums are added in each of the 8000 slots a second on the media threads' cores, in the listener once for each packet.
-
-On arm64 this is about 80 instructions more in a talker's slot, against the release's own build under DIAG.
-
-A listener's pass of four packets has about 50 fewer, because the measuring build keeps no trace of each packet.
-
-Both figures are of the whole pass, from one wait to the next.
-
-`make -C milan-linux tm-cost` counts them again, with an arm64 compiler and `qemu-aarch64` ([`run-tm-cost.sh`](../../milan-linux/tests/run-tm-cost.sh)).
+`check-tm-writer` counts the instructions of the writer and fails when it grows. `check-loop-syscalls` runs the threads under a filter that catches every system call.
 
 A change also needs `talker.o` and `listener.o` compared with the ones before it: they must be equal.
+
+**Impact.** The limit is on the longest pass, from its wake to its end.
+
+With the records on, it may be at most 20 % longer than the longest pass without them, in windows of the same load and length.
+
+Only a board can show this: an instruction count says nothing of the caches. Measure it again after a change of the writer.
+
+While it is on, the listener's ring takes 8 MB of memory and the talker's 2 MB.
 
 ## How to change it
 
@@ -186,7 +182,7 @@ A change also needs `talker.o` and `listener.o` compared with the ones before it
 | `AVB_TALKER_LEVEL` (`-L`) | 144 frames in the board profile, 3 ms | the level the servo holds: the bridge's own delay from USB to the packet |
 | `AVB_PTO_NS` (`-o`) | 2 000 000 | the outputs' default presentation time offset; a controller can set one output's |
 | `AVB_RT_CPU` (`-a`) | CPU 3 | the talker thread's CPU ([CPU layout](../integrator/invariants.md)) |
-| `AVB_MEDIA_TELEMETRY` | off | `1` runs the media threads that measure themselves, with DIAG on |
+| `AVB_MEDIA_TELEMETRY` | off | `1` runs the media threads that measure themselves; only with DIAG off |
 
 These are set in [`avb.env`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env) and changed for a board in `local.env` ([Settings files](../medium/settings.md)). They take effect at the next boot.
 

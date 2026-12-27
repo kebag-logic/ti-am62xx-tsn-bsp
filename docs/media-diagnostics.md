@@ -48,9 +48,7 @@ Read `milan-dp` for `MEDIA_DIAG v=1` rows and `DIAG_CLOCK`.
 
 SIGUSR1 also asks mediad to log its counters from the housekeeping thread.
 
-It also prints the receive trace to standard error, a line `RX_TRACE` each: the last 32768 packets of each input. With `AVB_MEDIA_TELEMETRY=1` no audio packets are in it.
-
-The listener that [measures itself](developer/media.md#the-threads-that-measure-themselves) keeps no such record: writing it is more work than all the measuring.
+It also prints the receive trace to standard error: the last 32768 packets of each input.
 
 A stop prints no trace, and ends one that still runs. Ask for the trace before the stop.
 
