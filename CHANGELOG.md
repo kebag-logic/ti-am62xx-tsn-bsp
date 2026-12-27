@@ -54,7 +54,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - With a slower computer the wait can cost an audio packet, if the playout is late too: 386 µs at worst by calculation, where 375 µs are allowed.
 - That is 276 µs without the wait, and 308 µs with the computer tried.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
-- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
+- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F. It is in the image and untested on hardware; support comes with 4.1.1 ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
