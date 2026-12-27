@@ -13,7 +13,9 @@
 //      its own input only.
 //   5. The records: which PDU, one a pass and four a report, one of a stop without a PDU.
 //   6. The PDUs that waited over a change of the bindings, and those on the packet socket: no delay is known of them.
-//   7. A pass with everything at once, its memory never fetched: it reads no clock but for the report.
+//   7. A pass with everything at once, its memory never fetched: it reads no clock but for the report. Past its notes a fault
+//      is still counted, and the totals are the listener's own.
+//   8. Reports due in passes that follow each other: none is lost, and they keep their order.
 
 #define _GNU_SOURCE
 #include "../src/gptp_time.h"
@@ -90,7 +92,7 @@ static void look(void)
 {
 	char name[96];
 	before = got;
-	tm_pass_settle(&ls.cfg, &st);
+	tm_settle(&ls.cfg, &st);
 	tm_report(&st, &clock_now, 0);
 	tm_hand_over(&st);
 	assert(mtm_take(&mtm_listener.reports, mtm_serial(&mtm_listener.reports) - 1u, &last_report, sizeof last_report));
@@ -193,7 +195,7 @@ static void pass_end(void)
 	mtm_delay(&st.tm.drains, delay);
 	mtm_drain(&st.tm.drains, found);
 	interruptions(&ls, &st, stamp);
-	tm_pass_settle(&ls.cfg, &st);
+	tm_settle(&ls.cfg, &st);
 }
 
 struct pdu {
@@ -688,7 +690,7 @@ static void worst_pass(void)
 	ordinary(20);
 	look();
 	write_takes = 0;
-	pass_begin(10 * US);
+	pass_begin(20 * US);            // longer than what the PDUs are short of
 	mono_reads = 0;
 	for (unsigned k = 0; k < 300u; ++k) {
 		struct pdu p = next(10 * US);
@@ -704,6 +706,77 @@ static void worst_pass(void)
 	      got.listener.delivered == 1u && got.listener.not_delivered == 2399u && left_out(MTM_LISTENER_SLACK, 1),
 	      "300 PDUs of 4 inputs in a pass, each with a gap, an mr toggle and late: no clock read, one record, %llu counted",
 	      (unsigned long long)got.listener.not_delivered);
+	bool own = true;
+	uint64_t looked_into = 0;
+	for (unsigned i = 0; i < 4u; ++i) {
+		uint64_t why = added(i, MTM_N_LATE_COVERS) + added(i, MTM_N_LATE_SHORT);
+		own = own && why + added(i, MTM_N_LATE_UNKNOWN) == st.in[i].rep.late_timestamp && added(i, MTM_N_MISSING) == 300u &&
+		      st.in[i].rep.seq_mismatch == 300u;
+		looked_into += why;
+	}
+	CHECK(own && looked_into == TM_NOTES / 2u && st.tm.notes == 0u,
+	      "every input's totals are the listener's own; of its 1200 late PDUs the cause of the first %llu is known",
+	      (unsigned long long)looked_into);
+}
+
+// Past the notes: each kind of fault by itself, and the totals still the listener's own
+static void full_notes(void)
+{
+	setup(1, 0);
+	ordinary(20);
+	look();
+	const uint64_t mismatch = st.in[0].rep.seq_mismatch, late_is = st.in[0].rep.late_timestamp;
+	write_takes = 0;
+	pass_begin(10 * US);
+	for (unsigned k = 0; k < 40u; ++k) {
+		struct pdu p = next(k % 4u == 3u ? 9 * MS : 10 * US);
+		p.seq = (uint8_t)(p.seq + (k % 4u == 1u ? 3u : k % 4u == 2u ? 200u : 0u));
+		receive(&p);
+	}
+	pass_end();
+	look();
+	write_takes = FRAMES;
+	const uint64_t *kind = got.listener.by_kind;
+	CHECK(kind[MTM_LATE] == 30u && kind[MTM_LATE] == st.in[0].rep.late_timestamp - late_is && kind[MTM_EARLY] == 10u &&
+	      kind[MTM_MISSING] == 10u && kind[MTM_BACK] == 10u && kind[MTM_MISSING] + kind[MTM_BACK] == st.in[0].rep.seq_mismatch - mismatch &&
+	      added(0, MTM_N_MISSING) == 30u && added(0, MTM_N_BACK) == 10u && got.listener.delivered == 1u &&
+	      got.listener.not_delivered == 59u,
+	      "60 faults of every kind in a pass, over its %u notes: all counted, %llu without a record", TM_NOTES,
+	      (unsigned long long)got.listener.not_delivered);
+}
+
+// ---- 8. reports in passes that follow each other ------------------------------------------------------------------------
+
+// As the loop's top does it: what waits is handed over, then the next is made. A clock step makes one due at any time
+static void reports_in_a_row(void)
+{
+	setup(1, 0);
+	ordinary(20);
+	look();
+	const uint32_t from = mtm_serial(&mtm_listener.reports);
+	for (unsigned k = 0; k < 5u; ++k) {
+		pass_begin(10 * US);
+		for (unsigned j = 0; j <= k; ++j) {
+			struct pdu p = next(AHEAD + (int64_t)k);
+			receive(&p);
+		}
+		mtm_delay(&st.tm.drains, delay);
+		mtm_drain(&st.tm.drains, found);
+		clock_now.jumps++;
+		tm_pass_begin(&ls.cfg, &st);
+		tm_report(&st, &clock_now, 0);
+	}
+	bool one_waits = st.tm.made && mtm_serial(&mtm_listener.reports) == from + 4u;
+	tm_pass_begin(&ls.cfg, &st);
+	bool own = mtm_serial(&mtm_listener.reports) == from + 5u && !st.tm.made;
+	for (unsigned k = 0; k < 5u; ++k) {
+		struct mtm_listener_report r;
+		own = own && mtm_take(&mtm_listener.reports, from + k, &r, sizeof r) && r.at.serial == from + k && r.n[0] == k + 1u &&
+		      r.min[0] == AHEAD + (int64_t)k && r.max[0] == r.min[0] && r.at.jumps == clock_now.jumps - 4u + k;
+	}
+	CHECK(one_waits && own, "5 reports made in 5 passes that follow each other: none lost, each with its own pass, in order");
+	look();
+	CHECK(got.stat[MTM_LISTENER_SLACK].lost == 0u, "and the main thread misses none");
 }
 
 int main(void)
@@ -718,6 +791,8 @@ int main(void)
 	records();
 	no_delay();
 	worst_pass();
+	full_notes();
+	reports_in_a_row();
 	media_tm_remove(media_name);
 	printf("test_listener_tm: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

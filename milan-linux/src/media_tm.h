@@ -89,8 +89,8 @@ enum mtm_input_count {
 	MTM_N_LATE_COVERS,
 	MTM_N_LATE_SHORT,       // shorter by over MTM_DELAY_UNSURE_NS, as the delay can be measured a little short
 	MTM_N_LATE_UNKNOWN,     // between the two, or no delay known: not from the pass's first drain of the ring, a gPTP
-	                        // step in its report, the report lost
-	// and by the test that found them (enum mtm_late_test); one PDU may be in more than one
+	                        // step in its report, the report lost; or over the 16 faults that a pass looks into
+	// and by the test that found them (enum mtm_late_test); one PDU may be in more than one, and one over those 16 is in none
 	MTM_N_TEST,
 	MTM_INPUT_COUNTS = MTM_N_TEST + 3u
 };

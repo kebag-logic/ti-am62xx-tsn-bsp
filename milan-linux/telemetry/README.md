@@ -133,8 +133,8 @@ After a late wake the talker spaces its packets out. Its `milan_loop_work_second
 |---|---|
 | `milan_listener_missing_sequence_numbers_total` | sequence numbers skipped, by steps of 2 to 127 forward, modulo 256 |
 | `milan_listener_sequence_back_total` | any other step: a repeated or older number, or 127 to 255 skipped |
-| `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay |
-| `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several |
+| `milan_listener_late_by_delay_total{delay}` | late packets, by the listener's own delay; `unknown` also past the first 16 faults of one pass |
+| `milan_listener_late_by_test_total{test}` | late packets, by how each was found; one can be in several, and one past those 16 is in none |
 
 A skipped number is not always a lost packet: one that changed places with the next adds two numbers and a step back.
 
