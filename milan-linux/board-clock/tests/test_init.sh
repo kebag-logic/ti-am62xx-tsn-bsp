@@ -27,7 +27,10 @@ END
 cat > "$T/ssd" <<END
 #!/bin/sh
 case "\$*" in
-*-t*-q*) [ -e "$T/runs" ]; exit ;;
+*-t*-q*-p*) [ -e "$T/runs" ]; exit ;;
+*-t*-q*) # asked for both processes: the reader is seen once more after the setter
+	[ ! -e "$T/reader" ] || { rm "$T/reader"; exit 0; }
+	[ -e "$T/runs" ]; exit ;;
 -S*) echo "start \$*" >> "$T/calls"; [ -e "$T/dies" ] || touch "$T/runs" ;;
 -K*) echo "stop" >> "$T/calls"; [ -e "$T/hangs" ] || rm -f "$T/runs" ;;
 esac
@@ -67,6 +70,12 @@ init start && said "running already" && [ "$(grep -c '^start' "$T/calls")" = 1 ]
 result $? "a second start starts nothing"
 init stop && [ ! -e "$T/runs" ] && [ ! -e "$T/table" ] && [ "$(line '^stop')" -lt "$(line 'nft delete')" ]
 result $? "stop: the service first, then the table"
+
+fresh
+init start
+touch "$T/reader"
+init stop && [ ! -e "$T/reader" ] && [ ! -e "$T/table" ]
+result $? "stop waits for the second process too"
 
 fresh 'NTP_SERVERS="192.0.2.1"'
 init start && said "NTP_SERVERS" && ! called .

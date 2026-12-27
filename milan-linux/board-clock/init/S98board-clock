@@ -27,6 +27,11 @@ running() {
 	"$SSD" -K -t -q -p "$PIDF" -x "$DAEMON" 2> /dev/null
 }
 
+# either of its two processes: the reader ends with the setter, but in the idle class that can take a moment
+any_left() {
+	"$SSD" -K -t -q -x "$DAEMON" 2> /dev/null
+}
+
 # In the group "system", on CPU 0, below every other task: SCHED_IDLE and nice 19, as the NTP client.
 launch() {
 	"$CGROUP" exec-required system "$CHRT" -i 0 \
@@ -65,7 +70,7 @@ start() {
 stop() {
 	"$SSD" -K -q -o -p "$PIDF" -x "$DAEMON"
 	n=0
-	while running; do
+	while any_left; do
 		n=$((n + 1))
 		[ "$n" -lt 30 ] || { echo "board-clock: it does not stop: its nft table stays" >&2; return 1; }
 		sleep 0.1
