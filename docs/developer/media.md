@@ -173,7 +173,7 @@ With the records on, it may be at most 20 % longer than the longest pass without
 
 Only a board can show this: an instruction count says nothing of the caches. Measure it again after a change of the writer.
 
-While it is on, the listener's ring takes 8 MB of memory and the talker's 2 MB.
+While it is on, the listener's ring takes 8 MB of locked memory and the talker's 2 MB. Off, there is no ring.
 
 ## How to change it
 

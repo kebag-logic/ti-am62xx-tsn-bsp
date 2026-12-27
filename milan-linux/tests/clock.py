@@ -417,7 +417,7 @@ def main() -> int:
         ptp.close()
         if telemetry:
             grade_telemetry(g, a)
-        for name in (a.shm, a.media, a.media + "-tm"):
+        for name in (a.shm, a.media, *(a.media + tail for tail in ("-tm", "-tm-talker", "-tm-listener"))):
             try:
                 os.unlink("/dev/shm" + name)
             except OSError:
