@@ -135,6 +135,10 @@ mounted() {
 
 # These read /proc with the shell's own read: setup looks at every process,
 # about 350 at boot, and a sed or cat for each costs about 5 ms on CPU 0.
+# Only files of one line: bash goes back in the file after each line it reads,
+# and the kernel then writes the text anew. status, with the state in it,
+# changes its length while a process runs, so that a line is lost (#317).
+# cgroup has one line where, as here, only cgroup2 is mounted.
 group_of() { # <pid>: its cgroup, "/" for the root
 	{ while IFS= read -r l || [ -n "$l" ]; do
 		case "$l" in 0::*) echo "${l#0::}" ;; esac
@@ -142,9 +146,11 @@ group_of() { # <pid>: its cgroup, "/" for the root
 }
 
 ppid_of() { # <pid>
-	{ while read -r k v; do
-		[ "$k" = PPid: ] && { echo "$v"; return 0; }
-	done < "$PROC/$1/status"; } 2>/dev/null
+	st=
+	{ IFS= read -r st < "$PROC/$1/stat"; } 2>/dev/null
+	# shellcheck disable=SC2086 # the fields after the comm are meant to split
+	set -- ${st##*) }
+	echo "${2:-}"
 }
 
 uid_of() { # <pid>: its real user ID
