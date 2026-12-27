@@ -187,8 +187,8 @@ static struct part part_of(struct feed *f, const struct mtm_stamp *at, bool *ste
 	const struct gptp_reading from = mtm_reading(&f->last), to = mtm_reading(at);
 	*stepped = lost != 0u || mtm_stepped(&from, &to);
 	// those lost too: which of them the time stepped in is not known
-	for (uint64_t s = lost < MTM_REPORTS ? f->next : at->serial - MTM_REPORTS + 1u; s <= at->serial; ++s) {
-		f->unsure[s % MTM_REPORTS] = *stepped ? STEPPED : 0u;
+	for (uint64_t n = lost < MTM_REPORTS ? lost + 1u : MTM_REPORTS; n != 0u; --n) {
+		f->unsure[(at->serial - n + 1u) % MTM_REPORTS] = *stepped ? STEPPED : 0u;
 	}
 	return p;
 }

@@ -475,6 +475,23 @@ static void step_in_a_refused_report(void)
 	      "a fault in a report written over while it was copied, with a step in it: not taken for sure");
 }
 
+// The last serial there is: the marking ends, and marks its own report alone
+static void last_serial(void)
+{
+	struct feed f = {.next = UINT64_MAX};
+	const struct mtm_stamp at = {.serial = UINT64_MAX, .jumps = 1};
+	bool stepped;
+	alarm(10);                      // it would go round for ever
+	(void)part_of(&f, &at, &stepped);
+	alarm(0);
+	unsigned marked = 0;
+	for (unsigned k = 0; k < MTM_REPORTS; ++k) {
+		marked += f.unsure[k] != 0u;
+	}
+	CHECK(stepped && marked == 1u && f.unsure[UINT64_MAX % MTM_REPORTS] == STEPPED, "the last serial there is, with a step: %u report marked",
+	      marked);
+}
+
 static void late_for_days(void)
 {
 	start();
@@ -793,6 +810,7 @@ int main(void)
 	faults();
 	step_in_a_lost_report();
 	step_in_a_refused_report();
+	last_serial();
 	late_for_days();
 	step_limit();
 	clock_error();
