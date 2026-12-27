@@ -10,7 +10,7 @@
 # datapath block before it withdraws them from SRP, so the bound is the
 # talker's: it re-reads the block within a slot of an update.
 #
-# Runs in a private user and network namespace (unshare -rn): no root, no real
+# Runs in a private user and network namespace (in-netns.sh): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
 # usage: run-netns-talker-stop.sh <build dir> [rounds [limit_ms]]
@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-stop.sh <build dir> [rounds [limit_ms]]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-8}" "${3:-3}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-8}" "${3:-3}"
 fi
 B=$2; ROUNDS=$3; LIMIT_MS=$4
 TMP=$(mktemp -d)

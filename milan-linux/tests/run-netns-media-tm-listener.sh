@@ -12,7 +12,7 @@
 # What B recorded is then checked against its own counters and a record of the
 # wire (tests/media_tm.py), as run-netns-media-tm.sh does for a talker: a packet
 # is known by its sequence number and time stamp.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-tm-listener.sh <build dir>
 
@@ -20,7 +20,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm-listener.sh <build dir>}")
-	exec timeout --kill-after=5s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 # with the diagnostics on, as make check sets them, there would be none

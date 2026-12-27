@@ -12,7 +12,7 @@
 # binds, the listener's cannot (no XDP program without root): the listener's
 # fault alone. Without -x neither fault is set: the packet sockets as
 # configured.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-xsk-fault.sh <build dir>
 
@@ -23,7 +23,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-xsk-fault.sh <build dir>}")
-	exec timeout --kill-after=5s 60s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 60s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

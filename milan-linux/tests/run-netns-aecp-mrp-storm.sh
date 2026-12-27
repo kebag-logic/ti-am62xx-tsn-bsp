@@ -5,7 +5,7 @@
 
 # Run tests/aecp-mrp-storm.py (three controllers' AECP storm and a bridge's MRP flood at once: MRP keeps its
 # bounds, and ATDECC its own) against milan-ctrld across a veth pair, in a private user and network namespace
-# (unshare -rn), so it needs no root and touches no real interface. veth0 is the DUT (02:00:00:00:00:01), veth1
+# (in-netns.sh), so it needs no root and touches no real interface. veth0 is the DUT (02:00:00:00:00:01), veth1
 # the peer. Arguments after the third go to the test (--seconds, --mrp-rate, --json).
 #
 # usage: run-netns-aecp-mrp-storm.sh <milan-ctrld> [milan-dp] [entity.conf] [test arguments]
@@ -21,7 +21,7 @@ if [ "$1" != --inside ]; then
 	DP=$(realpath "${2:-$(dirname "$CTRLD")/milan-dp}")
 	ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
 	shift; [ $# -gt 0 ] && shift; [ $# -gt 0 ] && shift
-	exec unshare -rn sh "$0" --inside "$CTRLD" "$DP" "$ENTITY" "$@"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$DP" "$ENTITY" "$@"
 fi
 CTRLD=$2; DP=$3; ENTITY=$4
 shift 4

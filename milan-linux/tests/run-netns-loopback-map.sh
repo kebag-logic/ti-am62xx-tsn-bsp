@@ -43,7 +43,7 @@
 #
 # The host's recording has 32 channels: the loopback is no USB channel.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-loopback-map.sh <build dir> [pb2|pb2-mic|sk|sk-mic] [seconds] [race]
 #   pb2 (default), pb2-mic: a build of config/; sk, sk-mic: a build of config/sk-am62b
@@ -59,7 +59,7 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" loopback-map || exit $?
-	exec timeout --kill-after=10s 300s unshare -rn sh "$0" --inside "$B" "${2:-pb2}" "${3:-2}" "${4:-}"
+	exec timeout --kill-after=10s 300s sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-pb2}" "${3:-2}" "${4:-}"
 fi
 B=$2; MODEL=$3; SECS=$4; MODE=$5
 case "$MODEL" in

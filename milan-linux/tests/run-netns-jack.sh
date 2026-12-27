@@ -17,7 +17,7 @@
 #      -j sim:JPPM+JLAT:WAV); jack.py maps two stream channels to the jack,
 #      grades the codec's recording, and unmaps them
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (KEEP=DIR keeps the logs and the codec's recording there)
@@ -38,7 +38,7 @@ if [ "${1:-}" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" jack || exit $?
-	exec timeout --kill-after=10s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

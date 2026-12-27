@@ -7,7 +7,7 @@
 # the unsolicited GET_COUNTERS a registered controller is sent, on a USB host
 # the gadget cannot follow. milan-ctrld and milan-mediad on veth0, the talker
 # and the controllers on veth1, in a private user and network namespace
-# (unshare -rn), so it needs no root and touches no real interface.
+# (in-netns.sh), so it needs no root and touches no real interface.
 #
 # usage: run-netns-medialock.sh <build dir> [entity.conf]
 
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-medialock.sh <build dir> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$B" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "$ENTITY"
 fi
 B=$2; ENTITY=$3
 TMP=$(mktemp -d)
