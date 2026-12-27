@@ -111,6 +111,16 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A controller is told of a changed counter however long ago the last such message was ([#282](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/282)).
 - Before, once that message was 25 days old, the next one could stay away for up to 25 days more. Counters read by command were right.
 
+### The USER button and the audio tracing's switch
+
+- On the PocketBeagle 2, holding the USER button for 5 s and letting go switches the audio tracing on or off ([#314](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/314)).
+- The command `avb-tracing on` or `off` does the same, on every board ([audio tracing](docs/audio-tracing.md)).
+- The setting is kept in `/data`, after a restart and an update. The sound stops for a moment at each change.
+- LED4 lights while the button is held, blinks from 5 s on, and flashes every 3 s while tracing is on.
+- Identify now starts when the button is let go, and only after a press under 1 s. It started at the press before, however long that was.
+- A press of 1 to 5 s does nothing. A button held for 30 s or more counts as stuck and does nothing.
+- `S95avb restart-media` starts the media service alone again. The Ethernet port, time sync and the controllers' view of the board go on.
+
 ### Audio and streams
 
 - The USB gadget queues 4 IN requests again, down from 8: a sample reaches the PC 1 ms after its presentation time, 500 µs sooner ([latency](docs/medium/latency.md)).

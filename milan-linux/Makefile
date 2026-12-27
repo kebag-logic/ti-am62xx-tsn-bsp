@@ -77,7 +77,7 @@ PTP_CLOCKID := $(shell printf '\043include <linux/ptp_clock.h>\nstruct ptp_sys_o
 	$(CC) $(CFLAGS) -x c -fsyntax-only - 2>/dev/null || echo -DPTP_CLOCKID_IN_RSV)
 OWN_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc $(FW_INC) $(SHAPE) $(PTP_CLOCKID) $(CFLAGS)
 
-CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_control.c src/softfab.c src/gptp_shm.c src/datapath.c src/shmblk.c src/entity_conf.c \
+CTRLD_SRCS := src/identify.c src/identify_button.c src/led.c src/tracing_switch.c src/milan_ctrld.c src/usb_control.c src/softfab.c src/gptp_shm.c src/datapath.c src/shmblk.c src/entity_conf.c \
 	src/nvm_file.c src/aecp_far.c src/media.c src/cbs_qdisc.c src/binding_log.c src/crc32.c src/model_update.c src/maap_store.c \
 	src/cluster_names.c
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
@@ -254,6 +254,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-roundtrip.sh $(O)
 	tests/run-netns-maps.sh $(O)
 	tests/run-netns-loop.sh $(O)
+	tests/run-netns-loop.sh $(O) 10 restart
 	tests/run-netns-listener.sh $(O)
 	tests/run-netns-loopback-map.sh $(O) pb2
 	tests/run-netns-loopback-map.sh $(O) pb2-mic
@@ -699,8 +700,18 @@ IDENTIFY_TEST_FW = $(addprefix $(O)/fw/,aecp.o aecp_commands.o aecp_maps.o aecp_
 $(O)/test_identify: tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
 
-check-identify: $(O)/test_identify
+$(O)/test_identify_button: tests/test_identify_button.c src/identify_button.c src/identify.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+$(O)/test_tracing_switch: tests/test_tracing_switch.c src/tracing_switch.c src/tracing_switch.h src/identify.h src/led.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+check-identify: $(O)/test_identify $(O)/test_identify_button $(O)/test_tracing_switch
 	$(O)/test_identify
+	$(O)/test_identify_button
+	d=$$(mktemp -d) && $(O)/test_tracing_switch "$$d" && rm -rf "$$d"
 
 $(O)/identify_evdev.so: tests/identify_evdev.c
 	@mkdir -p $(O)
@@ -723,8 +734,8 @@ check-identify-integration: $(O)/milan-ctrld $(O)/identify_evdev.so
 $(O)/test_identify_timeout: tests/test_identify_timeout.c tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_timeout.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
 
-$(O)/test_identify_led: tests/test_identify_led.c src/identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
-	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_led.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
+$(O)/test_identify_led: tests/test_identify_led.c src/identify.c src/led.c src/identify_button.c src/tracing_switch.c $(IDENTIFY_TEST_FW)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_led.c src/identify_button.c src/tracing_switch.c $(IDENTIFY_TEST_FW) -lpthread
 
 check-identify2: $(O)/test_identify_timeout $(O)/test_identify_led $(O)/test_identify_config
 	$(O)/test_identify_config config/entity.conf

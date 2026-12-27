@@ -56,6 +56,7 @@ You change a setting on a working board and can undo it. Start at [Change one se
 | [Live numbers](manager/live-numbers.md) | read the board's health numbers |
 | [Milan counters](manager/milan-counters.md) | read the network counters |
 | [Runtime diagnostics](runtime-diagnostics.md) | turn the diagnostics mode on and off |
+| [Audio tracing](audio-tracing.md) | turn the audio tracing on and off, with the USER button or a command |
 
 ## Developer: modify and rebuild
 

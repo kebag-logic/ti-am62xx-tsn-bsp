@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Include the real LED implementation; redirect only sysfs discovery to a fixture.
+// Include the real LED and worker implementations; redirect only sysfs discovery to a fixture.
 #define _GNU_SOURCE
 #include <assert.h>
 #include <glob.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,8 +13,13 @@ static unsigned led_errors, waiting, input_scans;
 static void fixture_syslog(int priority, const char *format, ...)
 {
     (void)priority;
-    if (strstr(format, "LED3 unavailable") || strstr(format, "LED update failed")) ++led_errors;
-    if (strstr(format, "waiting for")) ++waiting;
+    char line[PATH_MAX + 256];
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(line, sizeof line, format, ap);
+    va_end(ap);
+    if (strstr(line, "LED3 unavailable") || strstr(line, "LED3 update failed")) ++led_errors;
+    if (strstr(line, "waiting for")) ++waiting;
 }
 static const char *root;
 static int fixture_glob(const char *pattern, int flags,
@@ -34,6 +40,7 @@ static char *fixture_realpath(const char *name, char *resolved)
 #define syslog fixture_syslog
 #define glob fixture_glob
 #define realpath fixture_realpath
+#include "../src/led.c"
 #include "../src/identify.c"
 #undef syslog
 #undef glob
@@ -42,8 +49,8 @@ int main(int argc, char **argv)
 {
     assert(argc == 4);
     root = argv[1]; led_path = "auto";
-    struct led_state l = {0};
-    int rc = led_find(&l);
+    struct led l = {.place = &identify_led_place};
+    int rc = led_find(&l, led_path);
     if (strcmp(argv[2], "missing") == 0) {
         assert(rc == -1);
         if (strcmp(argv[3], "none") == 0) {
@@ -64,12 +71,16 @@ int main(int argc, char **argv)
     }
     assert(rc == 0 && "FAIL: LED3 could not be resolved");
     assert(strcmp(strrchr(l.path, '/') + 1, argv[2]) == 0);
-    assert(led_on(&l) == 0);
+    led_open(&l, led_path, &identify_led_place);
+    assert(l.present);
+    led_follow(&l, &identify_look, 0);
+    assert(l.shown == &identify_look);
     char value[128];
     assert(attribute(l.path, "trigger", value, sizeof value, false) == 0 && strcmp(value, "timer") == 0);
     assert(attribute(l.path, "delay_on", value, sizeof value, false) == 0 && strcmp(value, "126") == 0);
     assert(attribute(l.path, "delay_off", value, sizeof value, false) == 0 && strcmp(value, "126") == 0);
-    assert(led_restore(&l) == 0);
+    led_follow(&l, NULL, 0);
+    assert(l.shown == NULL && !l.saved);
     assert(attribute(l.path, "trigger", value, sizeof value, false) == 0 && strcmp(value, argv[3]) == 0);
     const char *key = strcmp(argv[3], "none") == 0 ? "brightness" : strcmp(argv[3], "timer") == 0 ? "delay_on" : "invert";
     const char *expected = strcmp(argv[3], "timer") == 0 ? "333" : "1";

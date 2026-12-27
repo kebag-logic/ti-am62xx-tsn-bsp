@@ -64,7 +64,11 @@
 # "status" logs both daemons' state to syslog (SIGUSR1) and prints the
 # datapath and media blocks (milan-dp).
 #
-# usage: milan-bridge.sh {start|stop|restart|status|undo|journal-path|cluster-names-path}
+# "restart-media" starts milan-mediad alone again, with avb.env as it is now:
+# milan-ctrld goes on, so the entity stays and its bindings too. One that does
+# not run is not started: whoever stopped it wants it so.
+#
+# usage: milan-bridge.sh {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -481,13 +485,24 @@ status() {
 	fi
 }
 
+restart_media() {
+	if ! running milan-mediad; then
+		echo "milan-bridge: milan-mediad is not running: not started"
+		return 0
+	fi
+	halt milan-mediad
+	undo
+	start
+}
+
 case "${1:-status}" in
 start)   start ;;
 stop)    stop ;;
 restart) stop; start ;;
+restart-media) restart_media ;;
 status)  status ;;
 undo)    undo ;;
 journal-path) printf '%s\n' "$JOURNAL" ;;
 cluster-names-path) printf '%s\n' "$CLUSTER_NAMES" ;;
-*) echo "usage: $0 {start|stop|restart|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
 esac

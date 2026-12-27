@@ -877,7 +877,7 @@ Each binding must count; both inputs must immediately read zero. GET_COUNTERS im
 
 B's 32-channel recording is checked bit for bit. Samples encode channel indices, exposing a wrong stream or channel offset.
 
-`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
+`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. With `restart` as its third argument it first ends milan-mediad and starts it again beside the same milan-ctrld. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
 
 `tests/run-netns-roundtrip.sh` sends A's 32-channel ramp through a peer, B, whose simulated host plays back what it records (`milan-mediad -K`), and checks A's recording bit for bit.
 

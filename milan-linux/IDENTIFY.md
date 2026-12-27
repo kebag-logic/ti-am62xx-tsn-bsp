@@ -10,11 +10,30 @@ Raising the control thread to FIFO later in `milan-bridge.sh` does not raise thi
 
 No audio thread reads inputs or writes LED sysfs.
 
-A stable press toggles the entity's CONTROL_IDENTIFY between 0 and 255.
+A short press toggles the entity's CONTROL_IDENTIFY between 0 and 255, when the button is let go.
+
+## The button
+
+| Held for | Does, when let go |
+|---|---|
+| under 1 s | Identify |
+| 1 s to 5 s | nothing |
+| 5 s to 30 s | switches the audio tracing ([Audio tracing](../docs/audio-tracing.md)) |
+| 30 s or more | nothing: stuck, one line in the log |
+
+Everything acts at the release. So a long press is never also a short one, and a stuck button does nothing.
+
+The gap from 1 s to 5 s is there for a long press let go too early: it must not start Identify.
+
+LED4 shows a press from its start and, from 5 s on, what letting go will do. LED3 is Identify's alone.
+
+The worker runs `avb-tracing on` or `off` for a long press, as a process of its own, and does not wait for it.
+
+## Identify
 
 Every activation expires after `identify_timeout_s` in `/etc/milan/entity.conf`
 (default **30 seconds**, accepted range **1..4294**, loaded at daemon startup).
-A press while on or a controller SET_CONTROL to 0 stops it immediately.
+A short press while on or a controller SET_CONTROL to 0 stops it immediately.
 A controller SET_CONTROL to 255 starts or refreshes the same interval.
 A repeated 255 refreshes the deadline without a redundant state-change notification.
 
@@ -28,15 +47,13 @@ Busy face/transport work is retained until it can complete; there is no fabricat
 controller command. Timeout also works when the button worker is disabled.
 The deadline participates in controller SET rollback together with its value.
 
-Release and key-repeat do not toggle.
-
-Holding for more than three seconds has no additional action: the initial press still toggles once.
+Key-repeat does nothing.
 
 gpio-keys uses a 50 ms debounce; the reader also requires a stable 50 ms transition.
 
 It requests monotonic evdev timestamps so scheduler-delayed batches retain their press/release ordering.
 
-A key held at startup or after SYN_DROPPED is resynchronized without inventing a press.
+A key held at startup or after SYN_DROPPED is no press, however long it is held on. A press under way when records are dropped comes to nothing.
 
 Missing/disconnected input is retried every second and logged; controller Identify and the LED still work.
 
@@ -84,7 +101,9 @@ The input is active HIGH, despite SW1 itself grounding USER_BTN.
 
 The separate power button SW2/PMIC is untouched.
 
-The boot-strap power-up function remains unchanged; do not hold USER during boot for this test.
+The boot-strap power-up function remains unchanged: do not hold USER when the board gets its power.
+
+BOOTMODE11 is the middle bit of the backup boot mode (SPRUIV7, Tables 5-2 and 5-5). The chip uses that mode only when the primary one failed. This is read in the manual, not tried on a board.
 
 The LED is schematic **LED3, GPIO0_4, active high**, corresponding to `/leds/led-3` in the BSP kernel's `arch/arm64/boot/dts/ti/k3-am62-pocketbeagle2.dts`.
 
@@ -99,7 +118,10 @@ or restoration failure is retried every second, with one diagnostic per failure
 streak. Trigger resolution is done before activation; trigger/settings are saved
 on each activation, not at worker startup.
 
-LED1/GPIO0_6 keeps heartbeat, LED2/GPIO0_5 keeps mmc1, and LED4/GPIO0_3 keeps its existing behavior.
+LED1/GPIO0_6 keeps heartbeat and LED2/GPIO0_5 keeps mmc1.
+
+LED4, GPIO0_3, active high, `/leds/led-4`, is the audio tracing's, with the label `kl:tracing`. The kernel's tree sets it off with no trigger, and nothing else in this BSP uses it.
+It is found, saved and restored as LED3 is: dark, or as something else had set it, while the tracing is off and the button is not held.
 
 No link/USB/stream/clock LED status scheme is added.
 
@@ -117,7 +139,7 @@ On activation, save the selected trigger.
 
 On OFF or orderly SIGTERM/SIGINT shutdown, restore it, including static brightness for `none`, delay_on/off for `timer`, and invert for `heartbeat`.
 
-Other LEDs are never written.
+No other LED is ever written.
 
 Restoration errors are logged and retried while running.
 
@@ -160,6 +182,9 @@ The pin itself is unchanged.
 make MILAN_FPGA=/path/to/patched-firmware all check-identify check-identify2 check-identify-integration
 ```
 
+`test_identify_button.c` has one case for each length of a press, for chatter, a stuck button, one held at the start and lost records, each also read late in one batch.
+`test_tracing_switch.c` checks what a long press runs and what LED4 shows.
+
 `test_identify.c` exercises actual AECP receive/fan-out with two registered controllers, simulated Linux input events, debounce/hold/repeat, GET and controller SET, no-op SET, local lock behavior, face acknowledgement and transmit backpressure.
 It checks each IDENTIFY_NOTIFICATION's every field, that it follows the SET_CONTROL fan-out, and that only a press that starts identification sends one; `test_identify_timeout.c` checks its one-second repeat, its end at a press, the expiry and a controller's SET_CONTROL 0, and its backpressure.
 
@@ -175,6 +200,8 @@ It checks wire responses and exactly one notice per recipient, actual thread aff
 It checks the IDENTIFY_NOTIFICATIONs on the wire: the first within 0.5 s of the press, none 1.2 s apart while it lasts, none after the press that ends it, none for a controller's identification.
 
 It also exercises the standalone wire GET tool.
+
+`identify_long_press.py` then holds the button for 5 s against the running daemon, with the board's own `avb-tracing` and stand-ins for the services it restarts.
 
 It removes its directory and datapath block when it passes and keeps them, named, when it fails.
 
@@ -213,7 +240,7 @@ Its transport and addresses belong to the private test setup.
 
 Local packet transmission on the entity interface is not a substitute for a received wire command.
 
-The check records LED triggers and verifies worker placement. Operator prompts cover a short press and a hold exceeding three seconds.
+The check records LED triggers and verifies worker placement. Operator prompts cover two short presses and a hold of two to four seconds, which must do nothing.
 
 It checks GET_CONTROL, timer settings, restoration, and controller-driven ON/OFF transitions.
 
