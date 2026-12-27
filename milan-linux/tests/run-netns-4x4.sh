@@ -20,7 +20,7 @@
 # GET_COUNTERS serves count each AVTPDU at those rates too: FRAMES_RX on B's
 # inputs, FRAMES_TX on A's outputs.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-4x4.sh <build dir> [seconds], 3 at least
 
@@ -37,7 +37,7 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" 4x4 || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)

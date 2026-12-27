@@ -15,7 +15,7 @@ export AVB_DIAGNOSTICS=1
 CTRLD=$1
 CONF=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
-exec unshare -rn sh -s "$CTRLD" "$CONF" "$HERE" <<'INNER'
+exec sh "$HERE/in-netns.sh" sh -s "$CTRLD" "$CONF" "$HERE" <<'INNER'
 CTRLD=$1; CONF=$2; HERE=$3
 ip link add veth0 type veth peer name veth1 && ip link set veth0 up && ip link set veth1 up || exit 2
 LOG=$(mktemp)

@@ -13,7 +13,7 @@
 # recording must be the ramp bit for bit, every input at 8000 PDUs/s and the
 # CRF input at 500/s, with no sequence error, late PDU, interruption or jump.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # With "restart", milan-mediad ends once its streams run and starts again beside
 # the same milan-ctrld, as milan-bridge.sh restart-media does; then the same
@@ -37,7 +37,7 @@ if [ "$1" != --inside ]; then
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" loop || exit $?
 	# a run that hangs is a FAIL too, and does not hold make check up
-	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" unshare -rn sh "$0" --inside "$B" "${2:-10}" "${3:-}"
+	exec timeout --kill-after=10s "$((${2:-10} + SPARE))s" sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}" "${3:-}"
 fi
 B=$2; SECS=$3; RESTART=${4:-}; LIMIT=$((SECS + SPARE))
 TMP=$(mktemp -d)

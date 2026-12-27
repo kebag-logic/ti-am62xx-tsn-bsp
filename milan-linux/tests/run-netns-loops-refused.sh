@@ -11,7 +11,7 @@
 # options, isolation; src/media_mode.h), tells the board once (AVB_LOOPS_HELPER), and ends
 # on SIGTERM. Without milan-ctrld it waits for the datapath block, short of the
 # threads that need SCHED_FIFO.
-# Runs in private user, network and mount namespaces (unshare -rnm): the kernel's
+# Runs in private user, network and mount namespaces (in-netns.sh): the kernel's
 # lists of isolated and nohz_full CPUs are files of this test.
 #
 # usage: run-netns-loops-refused.sh <build dir>
@@ -22,7 +22,7 @@ set -e
 export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loops-refused.sh <build dir>}")
-	exec timeout --kill-after=5s 120s unshare -rnm sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 120s sh "$(dirname "$0")/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

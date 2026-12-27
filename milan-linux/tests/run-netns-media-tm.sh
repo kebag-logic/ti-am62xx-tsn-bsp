@@ -10,7 +10,7 @@
 #   - what that one measured, against milan-mediad's own counters and a record
 #     of the wire, with milan-mediad stopped a few ms at a time in between
 #     (tests/media_tm.py).
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-tm.sh <build dir>
 
@@ -19,7 +19,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm.sh <build dir>}")
-	exec timeout --kill-after=5s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

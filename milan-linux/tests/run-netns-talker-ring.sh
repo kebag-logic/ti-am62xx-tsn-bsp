@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The talker on AF_XDP across its outputs stopping and starting again (tests/talker-ring.py
-# says what is graded), in a private user and network namespace (unshare -rn)
+# says what is graded), in a private user and network namespace (in-netns.sh)
 # on a veth pair with eight queues each way: ring<pid> is the bridge, veth1 the
 # observer. The bridge's end is named for the run: milan-mediad follows
 # flexptpd's block by flexptpd's own name for it, flexptpd.<interface>, and
@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-ring.sh <build dir>}")
-	exec unshare -rn sh "$0" --inside "$B"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

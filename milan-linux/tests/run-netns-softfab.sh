@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Run test_softfab_order (the soft fabric reads MRP before ATDECC) on a veth
-# pair in a private user and network namespace (unshare -rn), so it needs no
+# pair in a private user and network namespace (in-netns.sh), so it needs no
 # root and touches no real interface.
 #
 # usage: run-netns-softfab.sh <test_softfab_order>
@@ -16,7 +16,7 @@ export AVB_DIAGNOSTICS=1
 
 if [ "$1" != --inside ]; then
 	T=$(realpath "${1:?usage: run-netns-softfab.sh <test_softfab_order>}")
-	exec unshare -rn sh "$0" --inside "$T"
+	exec sh "$(dirname "$0")/in-netns.sh" sh "$0" --inside "$T"
 fi
 T=$2
 

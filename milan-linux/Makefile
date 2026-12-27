@@ -340,7 +340,7 @@ $(O)/test_milan_dp: tests/test_milan_dp.c src/datapath.c src/datapath.h src/medi
 check: check-milan-dp
 .PHONY: check-milan-dp
 check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
-	unshare -rm sh -c 'mount -t tmpfs none /dev/shm && exec "$$@"' _ $(O)/test_milan_dp $(O)/milan-dp
+	sh tests/in-netns.sh $(O)/test_milan_dp $(O)/milan-dp
 
 # how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
 $(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
@@ -1121,7 +1121,7 @@ $(O)/test_clock_snapshot: tests/test_clock_snapshot.c src/milan_mediad.c src/lis
 .PHONY: check-crf-bind-setup
 check: check-crf-bind-setup
 check-crf-bind-setup: $(O)/test_crf_bind_setup
-	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(abspath $(O))/test_crf_bind_setup
+	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(abspath $(O))/test_crf_bind_setup
 $(O)/test_crf_bind_setup: tests/test_crf_bind_setup.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_bind_setup.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c -lm -lpthread -lrt
@@ -1346,7 +1346,7 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 .PHONY: check-load3967
 check: check-load3967
 check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring check-trace-stop
-	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
+	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
 	$(O)/test_report_names
 	$(O)/test_trace_ring
