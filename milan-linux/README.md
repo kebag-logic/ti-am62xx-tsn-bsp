@@ -429,7 +429,7 @@ A PDU stamped too far ahead is not played, so a run of them interrupts the playb
 
 Its counters are valid only once its receive socket is set up; a setup that fails is logged with its step, and the input reports none valid.
 
-It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive.
+It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive. Where nothing sampled the error, its three keys are absent.
 
 ## The CRF input (STREAM_INPUT 4)
 

@@ -92,6 +92,7 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
 - At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)).
 - It gave them back while the loops still polled. On one boot loader the stop then hung until it was killed.
+- With the [audio tracing](docs/audio-tracing.md) on, the exporter shows how close each pass of the media threads came to its deadline ([timing windows](milan-linux/telemetry/README.md#the-timing-windows), [#208](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/208)). It is off by default.
 - With diagnostics on, a stop no longer prints the receive trace, which took longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
 - `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
 - The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
@@ -115,9 +116,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 
 - On the PocketBeagle 2, holding the USER button for 5 s and letting go switches the audio tracing on or off ([#314](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/314)).
 - The command `avb-tracing on` or `off` does the same, on every board ([audio tracing](docs/audio-tracing.md)).
-- This is the switch only. The recording comes with [#298](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/298).
+- What it records shows on the telemetry page as [timing windows](milan-linux/telemetry/README.md#the-timing-windows).
 - The setting is kept in `/data`, after a restart and an update. The sound stops for a moment at each change.
-- A line `AVB_MEDIA_TELEMETRY=1` in a board's own `local.env` has no effect any more. Run `avb-tracing on` once instead.
+- A line `AVB_MEDIA_TELEMETRY=1` in a board's own `local.env` has no effect. Run `avb-tracing on` once instead.
 - LED4 lights while the button is held, blinks from 5 s on, and flashes every 3 s while tracing is on.
 - LED4 slowly on and off, 1.5 s each, means that the media service did not come back.
 - Identify now starts when the button is let go, and only after a press under 1 s. It started at the press before, however long that was.

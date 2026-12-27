@@ -229,6 +229,8 @@ struct talker {
 
 // Start the talker thread. 0, or an errno.
 int talker_start(struct talker *tk, const struct talker_cfg *cfg);
+// The same with the telemetry's second build of the thread (media_tm.h, talker_tm.c), after media_tm_start
+int talker_start_tm(struct talker *tk, const struct talker_cfg *cfg);
 void talker_stop(struct talker *tk);
 // A consistent copy of what the talker reports, into the media block: its
 // n_streams outputs, the CRF output and its PTO, and the map_seq it sends by.

@@ -22,6 +22,9 @@ static void sources(struct tm_body *b, const struct tm_snap *s, const struct tm_
 {
 	tm_family(b, "milan_exporter_source_up", "gauge");
 	for (unsigned k = 0; k < TM_SOURCES; ++k) {
+		if (s->off[k]) {
+			continue;
+		}
 		tm_u64(b, s->up[k], "source=\"%s\"", tm_source_names[k]);
 	}
 	tm_family(b, "milan_exporter_source_age_seconds", "gauge");

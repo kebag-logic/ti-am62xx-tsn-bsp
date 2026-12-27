@@ -44,6 +44,9 @@
 # second "prof:" line a loop every 10 s, a bank of every pass's times in the
 # slow file, and each playout's copy time (src/loop_prof.h prof_stats,
 # prof_copy).
+# AVB_MEDIA_TELEMETRY=1 (avb-tracing sets it; else off): with DIAG off, the media threads are the
+# builds that keep a record of each pass (src/media_tm.h). With DIAG on they
+# are always the plain ones, whose code DIAG needs.
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
 # that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
 # kernel with CONFIG_IO_URING, which the boards' kernels leave out.
@@ -285,6 +288,9 @@ start() {
 	AVB_DIAGNOSTICS=0
 	"${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled && AVB_DIAGNOSTICS=1
 	export AVB_DIAGNOSTICS
+	if [ -n "${AVB_MEDIA_TELEMETRY:-}" ]; then
+		export AVB_MEDIA_TELEMETRY
+	fi
 	if [ -n "$CGROUP_HELPER" ]; then
 		"$CGROUP_HELPER" daemons $$ || return 1
 	fi
