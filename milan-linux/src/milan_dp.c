@@ -242,7 +242,7 @@ int main(int argc, char **argv)
 		       (unsigned long long)l->media_restarts, p, (unsigned long long)(l->underruns + m.playout.underruns),
 		       p, l->margin_min_ns, p, (long long)l->in_flight_ns, p, l->transport, p, l->huge, p,
 		       (unsigned long long)l->xsk_drops);
-		if (l->align_min_ns != INT32_MAX) {     // else nothing was sampled: no figure, not a zero
+		if (milan_listener_aligned(l)) {        // else no figure, not a zero
 			printf("%s_align_min_ns=%d\n%s_align_max_ns=%d\n%s_align_avg_ns=%d\n", p, l->align_min_ns, p,
 			       l->align_max_ns, p, l->align_avg_ns);
 		}

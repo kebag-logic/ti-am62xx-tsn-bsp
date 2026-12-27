@@ -13,9 +13,12 @@
 //      its own input only.
 //   5. The records: which PDU, one a pass and four a report, one of a stop without a PDU.
 //   6. The PDUs that waited over a change of the bindings, and those on the packet socket: no delay is known of them.
-//   7. A pass with everything at once, its memory never fetched: it reads no clock but for the report. Past its notes a fault
-//      is still counted, and the totals are the listener's own.
-//   8. Reports due in passes that follow each other: none is lost, and they keep their order.
+//   7. A pass with everything at once, its memory never fetched: it reads no clock but for the report, nor does an input that
+//      stops, and no fault is looked into between two PDUs. Past its notes a fault is still counted, and the totals are the
+//      listener's own.
+//   8. Reports due in passes that follow each other: none is lost, and they keep their order. A fault is of the report that its
+//      PDU's samples are in, also when that one closes in the same pass.
+//   9. Without a socket the presentation error is absent.
 
 #define _GNU_SOURCE
 #include "../src/gptp_time.h"
@@ -24,12 +27,13 @@
 
 static struct gptp_reading clock_now;   // what the listener's clock reads
 static int64_t mono_now;                // and CLOCK_MONOTONIC
-static unsigned mono_reads;
+static unsigned clock_reads;            // of either
 static long write_takes;                // what the playout takes of a PDU's frames, -1: it is idle
 
 static struct gptp_reading test_gptp_read(const struct gptp_time *g)
 {
 	(void)g;
+	clock_reads++;
 	return clock_now;
 }
 
@@ -42,7 +46,7 @@ static long test_write_map(struct playout *p, unsigned path, int64_t f, const st
 
 #define gptp_read test_gptp_read
 #define gptp_now(g) (test_gptp_read(g).gptp)
-#define milan_mono_ns() (mono_reads++, mono_now)
+#define milan_mono_ns() (clock_reads++, mono_now)
 #define playout_write_map test_write_map
 #define MEDIA_TM 1
 #include "../src/listener.c"
@@ -92,7 +96,7 @@ static void look(void)
 {
 	char name[96];
 	before = got;
-	tm_settle(&ls.cfg, &st);
+	tm_pass_begin(&ls.cfg, &st);
 	tm_report(&st, &clock_now, 0);
 	tm_hand_over(&st);
 	assert(mtm_take(&mtm_listener.reports, mtm_serial(&mtm_listener.reports) - 1u, &last_report, sizeof last_report));
@@ -430,7 +434,8 @@ static void late_pdu(const struct late_case *c)
 	setup(1, c->guard);
 	ordinary(20);                   // on the media clock, so that one off it is held
 	if (c->held) {
-		atomic_store(&out.running, true);
+		// past the PDU's frames, or idle: then the test of a held one does not ask
+		atomic_store(&out.running, (c->tests & HELD) != 0u);
 		atomic_store(&out.next, INT64_MAX / 2);
 	}
 	look();
@@ -474,6 +479,8 @@ static void late(void)
 		{"the playout idle, past by 250 us", false, false, -250 * US, 9 * US, -1, 0, 0, 0, 0},
 		{"held and idle: the time past is more", true, false, -300 * US, 300 * US, -1, 0, HELD | IDLE, 300 * US,
 		 MTM_N_LATE_COVERS},
+		{"held on an idle playout: late by the idle's test alone", true, false, -260 * US, 8 * US, -1, 0, IDLE, 10 * US,
+		 MTM_N_LATE_SHORT},
 	};
 	for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
 		late_pdu(&cases[k]);
@@ -691,21 +698,24 @@ static void worst_pass(void)
 	look();
 	write_takes = 0;
 	pass_begin(20 * US);            // longer than what the PDUs are short of
-	mono_reads = 0;
+	clock_reads = 0;
+	const uint64_t records = atomic_load(&mtm_listener.faults.head);
 	for (unsigned k = 0; k < 300u; ++k) {
 		struct pdu p = next(10 * US);
 		p.mr = !p.mr;
 		p.seq = (uint8_t)(p.seq + 1u);
 		receive(&p);
 	}
+	const bool settled = atomic_load(&mtm_listener.faults.head) != records || st.tm.notes != TM_NOTES;
 	pass_end();
-	unsigned pass_reads = mono_reads;
+	unsigned pass_reads = clock_reads;
 	look();
 	write_takes = FRAMES;
 	CHECK(pass_reads == 0u && got.listener.by_kind[MTM_LATE] == 1200u && got.listener.by_kind[MTM_MISSING] == 1200u &&
 	      got.listener.delivered == 1u && got.listener.not_delivered == 2399u && left_out(MTM_LISTENER_SLACK, 1),
 	      "300 PDUs of 4 inputs in a pass, each with a gap, an mr toggle and late: no clock read, one record, %llu counted",
 	      (unsigned long long)got.listener.not_delivered);
+	CHECK(!settled, "and none of them was looked into before the last PDU");
 	bool own = true;
 	uint64_t looked_into = 0;
 	for (unsigned i = 0; i < 4u; ++i) {
@@ -717,6 +727,37 @@ static void worst_pass(void)
 	CHECK(own && looked_into == TM_NOTES / 2u && st.tm.notes == 0u,
 	      "every input's totals are the listener's own; of its 1200 late PDUs the cause of the first %llu is known",
 	      (unsigned long long)looked_into);
+}
+
+// Inputs that stop, by each way to it: the record has the reading that the pass took anyway
+static void stops(void)
+{
+	setup(4, 0);
+	ordinary(20);
+	look();
+	pass_begin(12 * MS);
+	clock_reads = 0;
+	pass_end();
+	unsigned reads = clock_reads;
+	look();
+	CHECK(reads == 0u && got.listener.by_kind[MTM_STOPPED] == 4u && newest()->gptp_ns == stamp,
+	      "4 inputs stop in a pass: %u clock readings", reads);
+
+	for (unsigned way = 0; way < 2u; ++way) {
+		setup(1, 0);
+		ordinary(20);
+		look();
+		pass_begin(12 * MS);
+		clock_reads = 0;
+		struct pdu p = next(way == 0u ? AHEAD : 9 * MS);
+		p.channels = way == 0u ? 4 : 8;
+		receive(&p);
+		reads = clock_reads;
+		pass_end();
+		look();
+		CHECK(reads == 0u && got.listener.by_kind[MTM_STOPPED] == 1u,
+		      "an input stops at a PDU %s: %u clock readings", way == 0u ? "of another format" : "too early", reads);
+	}
 }
 
 // Past the notes: each kind of fault by itself, and the totals still the listener's own
@@ -779,6 +820,52 @@ static void reports_in_a_row(void)
 	CHECK(got.stat[MTM_LISTENER_SLACK].lost == 0u, "and the main thread misses none");
 }
 
+// A pass in which a report closes, after gPTP time stepped: a PDU that waited over a change of the bindings comes before
+// the report is made, any other one after it
+static void at_a_report(bool before_it)
+{
+	setup(2, 0);
+	ordinary(20);
+	look();
+	advance(TICK - mono_now % TICK);
+	tm_pass_begin(&ls.cfg, &st);
+	clock_now.jumps++;
+	if (!before_it) {
+		tm_report(&st, &clock_now, 0);
+	}
+	stamp = clock_now.gptp;
+	struct pdu p = next(AHEAD);
+	p.seq = (uint8_t)(p.seq + 2u);
+	receive(&p);
+	if (before_it) {
+		tm_report(&st, &clock_now, 0);
+	}
+	pass_end();
+	ordinary(2);
+	look();
+	const unsigned times = MTM_HAVE_SLACK | MTM_TIME_SURE | MTM_AFTER_STEP;
+	CHECK(newest()->seq == p.seq && (newest()->have & times) == (before_it ? MTM_AFTER_STEP : MTM_HAVE_SLACK | MTM_TIME_SURE),
+	      "a fault %s the report with the step is made: its times are %s", before_it ? "before" : "after",
+	      before_it ? "gone" : "sure");
+}
+
+// ---- 9. no socket ---------------------------------------------------------------------------------------------------------
+
+static void no_socket(void)
+{
+	setup(4, 0);
+	ls.cfg.ifname = "none such";
+	struct milan_media_listener l[MILAN_MEDIA_MAX_AAF];
+	memset(l, 0, sizeof l);
+	(void)listener_main(&ls);
+	listener_report(&ls, l);
+	bool absent = true;
+	for (unsigned i = 0; i < 4u; ++i) {
+		absent = absent && l[i].align_min_ns == INT32_MAX && l[i].align_max_ns == INT32_MIN;
+	}
+	CHECK(absent, "without a socket no input has a presentation error, not one of 0");
+}
+
 int main(void)
 {
 	media_diagnostics = true;
@@ -791,8 +878,12 @@ int main(void)
 	records();
 	no_delay();
 	worst_pass();
+	stops();
 	full_notes();
 	reports_in_a_row();
+	at_a_report(true);
+	at_a_report(false);
+	no_socket();
 	media_tm_remove(media_name);
 	printf("test_listener_tm: %s\n", failures ? "FAIL" : "OK");
 	return failures != 0;

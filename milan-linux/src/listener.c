@@ -89,6 +89,7 @@ struct tm_note {
 	int64_t now;                    // the PDU's receive stamp
 	int64_t delay_ns;               // struct tm_pass's, at that time
 	uint32_t stamp;                 // the PDU's
+	uint32_t report;                // the serial of the one that its samples are in
 	int32_t written;                // of its `frames`, those the playout took; -1: idle
 	uint16_t frames;
 	uint8_t kind;                   // enum mtm_fault_kind
@@ -107,10 +108,11 @@ struct tm_pass {
 	bool on;                        // the loop owns its core
 	bool held_late;                 // the last PDU held on the media clock (struct input) was late by that test
 	bool made;                      // `report` waits to be handed over
+	uint32_t serial;                // of the report these figures will make
 	// only a pass with a fault, and the report
 	_Alignas(MTM_LINE) struct tm_note note[TM_NOTES];
 	struct mtm_quota quota;
-	uint32_t late[MTM_INPUTS];      // since the thread's start
+	uint32_t late[MTM_INPUTS];      // since the thread's start, modulo 2^32
 	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
 	_Alignas(MTM_LINE) struct mtm_listener_report report;
 };
@@ -371,7 +373,7 @@ static struct mtm_fault *tm_record(struct state *st, const struct tm_note *n, en
 		return NULL;
 	}
 	*f = (struct mtm_fault){.stream_id = n->in->stream_id, .index = (uint8_t)tm_index(n->in), .kinds = (uint8_t)(1u << kind),
-				.have = MTM_HAVE_STREAM, .gptp_ns = n->now, .report = mtm_serial(&mtm_listener.reports)};
+				.have = MTM_HAVE_STREAM, .gptp_ns = n->now, .report = n->report};
 	if (kind != MTM_STOPPED) {
 		f->have |= MTM_HAVE_PDU;
 		f->seq = n->seq;
@@ -466,11 +468,9 @@ static void tm_hand_over(struct state *st)
 	}
 }
 
-// The last pass's faults: counted, and the first one's record made. They came after the report that may still wait, so
-// that one goes first: a record names the report it falls in
+// The last pass's faults: counted, and the first one's record made
 static TM_COLD void tm_settle(const struct listener_cfg *c, struct state *st)
 {
-	tm_hand_over(st);
 	for (unsigned k = 0; k < st->tm.notes; ++k) {
 		const struct tm_note *n = &st->tm.note[k];
 		if (n->kind == MTM_MISSING) {
@@ -512,6 +512,7 @@ static inline __attribute__((always_inline)) void tm_note(struct input *in, enum
 	n->now = now;
 	n->delay_ns = tm->delay_ns;
 	n->stamp = pdu != NULL ? pdu->avtp_timestamp : 0u;
+	n->report = tm->serial;
 	n->tv = pdu != NULL && pdu->tv;
 	n->tu = pdu != NULL && pdu->tu;
 	n->written = (int32_t)w;
@@ -541,14 +542,14 @@ static TM_COLD void tm_note_late(struct input *in, const struct aaf_pdu *pdu, lo
 	tm_note(in, MTM_LATE, pdu, pdu->seq, in->last_rx, w, frames);
 }
 
-static TM_COLD void tm_note_stopped(const struct listener *ls, struct input *in)
+static TM_COLD void tm_note_stopped(struct input *in, int64_t now)
 {
-	// its caller's own reading is a few ns old
-	tm_note(in, MTM_STOPPED, NULL, 0u, gptp_now(ls->cfg.clk), 0, 0);
+	tm_note(in, MTM_STOPPED, NULL, 0u, now, 0, 0);
 }
 
-// At the loop's top. Until the ring's first receive stamp no delay is known: not for what came on the packet socket, nor
-// for the PDUs that waited over a change of the bindings
+// At the loop's top. The report that may still wait goes first: the next one is made in its place. Until the ring's first
+// receive stamp no delay is known: not for what came on the packet socket, nor for the PDUs that waited over a change of
+// the bindings
 static inline void tm_pass_begin(const struct listener_cfg *c, struct state *st)
 {
 	tm_hand_over(st);
@@ -588,6 +589,7 @@ static void tm_report(struct state *st, const struct gptp_reading *now, uint32_t
 		tm->covers[i] = tm->shorter[i] = 0;
 	}
 	tm->made = true;
+	tm->serial = (uint32_t)r->at.serial + 1u;
 	tm_begin(st);
 }
 
@@ -619,8 +621,16 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->skipped = 0;
 	in->held = false;
 	media_track_end(&in->track, in->ref);
+}
+
+// stop_playback, found at gPTP time `now`: the caller's reading, as the telemetry takes none of its own for it
+static inline __attribute__((always_inline)) void stop_at(const struct listener *ls, struct input *in, int64_t now)
+{
+	stop_playback(ls, in);
 #if MEDIA_TM
-	tm_note_stopped(ls, in);
+	tm_note_stopped(in, now);
+#else
+	(void)now;
 #endif
 }
 
@@ -1117,7 +1127,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// interrupt_ns, though PDUs of another format arrive, interrupts it
 		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-			stop_playback(ls, in);
+			stop_at(ls, in, now);
 		}
 		if (KEEPS_PDUS) {
 			trace.word[6] = MEDIA_TRACE_FORMAT;
@@ -1131,7 +1141,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// playback as a gap would
 		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-			stop_playback(ls, in);
+			stop_at(ls, in, now);
 		}
 		if (KEEPS_PDUS) {
 			trace.word[6] = MEDIA_TRACE_EARLY;
@@ -1348,7 +1358,7 @@ static void pdu_other(struct listener *ls, struct input *in, uint8_t seq, int64_
 	// interrupt_ns, though PDUs of another format arrive, interrupts it
 	in->skipped++;
 	if (in->state == L_RUNNING && now - in->last_rx > ls->cfg.interrupt_ns) {
-		stop_playback(ls, in);
+		stop_at(ls, in, now);
 	}
 }
 
@@ -1449,7 +1459,7 @@ static void interruptions(struct listener *ls, struct state *st, int64_t now)
 	for (unsigned i = 0; i < ls->cfg.n_streams; ++i) {
 		struct input *in = &st->in[i];
 		if (in->state == L_RUNNING && now - in->last_rx > ls->cfg.interrupt_ns) {
-			stop_playback(ls, in);
+			stop_at(ls, in, now);
 		}
 	}
 }
@@ -1524,6 +1534,11 @@ static void *listener_main(void *arg)
 		}
 		off += c->channels[i];
 		st.in[i].rep.pitch = 1000000;
+#if MEDIA_TM
+		// this build samples no presentation error: none from the first report on
+		st.in[i].rep.align_min_ns = INT32_MAX;
+		st.in[i].rep.align_max_ns = INT32_MIN;
+#endif
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 	}
 	prepare_maps(c, &st, c->n_streams < MILAN_MEDIA_MAX_AAF ? c->n_streams : MILAN_MEDIA_MAX_AAF);
@@ -1775,7 +1790,7 @@ static void *listener_main(void *arg)
 			for (unsigned i = 0; i < c->n_streams && !pending; ++i) {
 				struct input *in = &st.in[i];
 				if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
-					stop_playback(ls, in);
+					stop_at(ls, in, now);
 				}
 			}
 			continue;
@@ -1802,7 +1817,7 @@ static void *listener_main(void *arg)
 	}
 	drained(c, 0);
 #if MEDIA_TM
-	tm_settle(c, &st);
+	tm_pass_begin(c, &st);
 	top = gptp_read(c->clk);
 	tm_report(&st, &top, 0);
 	tm_hand_over(&st);

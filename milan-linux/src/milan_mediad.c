@@ -564,7 +564,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 	for (unsigned i = 0; i < m->n_listeners; ++i) {
 		const struct milan_media_listener *l = &m->listener[i];
 		char error[64] = "not measured";
-		if (l->align_min_ns != INT32_MAX) {
+		if (milan_listener_aligned(l)) {
 			snprintf(error, sizeof error, "%d..%d avg %d ns", l->align_min_ns, l->align_max_ns, l->align_avg_ns);
 		}
 		say(LOG_INFO,

@@ -18,6 +18,13 @@
 #include <unistd.h>
 
 #include "../src/media.h"
+#include "../src/media_tm_thread.h"
+
+static bool take_and_give(const struct mtm_reports *r, uint64_t serial, void *report, size_t size);
+#define mtm_take take_and_give
+#include "../src/media_tm.c"
+#undef mtm_take
+
 #include "../src/media_tm_roll.h"
 #include "../src/shmblk.h"
 
@@ -41,7 +48,7 @@ static uint32_t jumps;                  // gPTP's
 static unsigned lines;                  // what the log got
 static char said[256];                  // the last of it
 
-static void say(int level, const char *fmt, ...)
+static void to_log(int level, const char *fmt, ...)
 {
 	(void)level;
 	va_list ap;
@@ -114,7 +121,7 @@ static void tick(void)
 
 static void start(void)
 {
-	if (!media_tm_start(media_name, &settings, say) ||
+	if (!media_tm_start(media_name, &settings, to_log) ||
 	    (shm = shmblk_open(tm_name, sizeof *shm, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) == NULL) {
 		perror("the block");
 		exit(1);
@@ -408,6 +415,86 @@ static void faults(void)
 	CHECK(lines > 0u && lines <= 9u, "the log has %u lines of these, the last: %s", lines, said);
 }
 
+// The main thread away for about as long as the ring lasts, and gPTP time stepped in the first report of that time, which
+// has a fault: written over or not, the step is known
+static void step_in_a_lost_report(void)
+{
+	unsigned wrong = 0;
+	for (unsigned unread = MTM_REPORTS - 4u; unread < MTM_REPORTS + 5u; ++unread) {
+		start();
+		for (unsigned k = 0; k < 2u * MTM_REPORTS; ++k) {
+			next_report();
+			tick();
+		}
+		pass_fault(11);
+		jumps++;
+		for (unsigned k = 0; k < unread; ++k) {
+			next_report();
+		}
+		tick();
+		const struct mtm_fault *f = &got.listener.first[0];
+		const unsigned times = MTM_HAVE_SLACK | MTM_HAVE_DELAY | MTM_TIME_SURE | MTM_AFTER_STEP;
+		wrong += got.listener.delivered != 1u || f->seq != 11u || (f->have & times) != MTM_AFTER_STEP;
+	}
+	CHECK(wrong == 0u, "a fault in the first of %u to %u reports not taken, with a step in it: %u times taken for sure",
+	      MTM_REPORTS - 4u, MTM_REPORTS + 4u, wrong);
+}
+
+// More late PDUs than the thread's own count holds: at 32000 a second it comes round after 37 hours
+// A thread that comes round while the main thread copies its reports
+static unsigned give_meanwhile;         // so many more, before the next copy is made
+
+static bool take_and_give(const struct mtm_reports *r, uint64_t serial, void *report_, size_t size)
+{
+	for (; give_meanwhile != 0u; --give_meanwhile) {
+		next_report();
+	}
+	return mtm_take(r, serial, report_, size);
+}
+
+// As above, the step in a report that is refused while it is copied: it is not the ring's length behind, but nothing of
+// it is known either
+static void step_in_a_refused_report(void)
+{
+	start();
+	for (unsigned k = 0; k < 2u * MTM_REPORTS; ++k) {
+		next_report();
+		tick();
+	}
+	pass_fault(12);
+	jumps++;
+	for (unsigned k = 0; k < MTM_REPORTS - 1u; ++k) {
+		next_report();
+	}
+	give_meanwhile = 1;
+	tick();
+	const struct mtm_fault *f = &got.listener.first[0];
+	const unsigned times = MTM_HAVE_SLACK | MTM_HAVE_DELAY | MTM_TIME_SURE | MTM_AFTER_STEP;
+	CHECK(got.listener.delivered == 1u && f->seq == 12u && (f->have & times) == MTM_AFTER_STEP &&
+	      got.stat[MTM_LISTENER_DELAY].lost == 1u,
+	      "a fault in a report written over while it was copied, with a step in it: not taken for sure");
+}
+
+static void late_for_days(void)
+{
+	start();
+	uint64_t is = 0;
+	bool whole = true;
+	for (unsigned k = 0; k < 5u; ++k) {
+		const uint32_t more = k % 2u == 0u ? UINT32_MAX : 1u;
+		is += more;
+		heard.late[0] += more;
+		heard.covers[0] = 1;
+		heard.shorter[0] = k == 3u;
+		next_report();
+		tick();
+		const uint64_t *n = got.input[0];
+		whole = whole && n[MTM_N_LATE_COVERS] == k + 1u && n[MTM_N_LATE_SHORT] == (k >= 3u) &&
+			n[MTM_N_LATE_COVERS] + n[MTM_N_LATE_SHORT] + n[MTM_N_LATE_UNKNOWN] == is;
+	}
+	CHECK(whole, "%llu late PDUs: every one is in the totals", (unsigned long long)is);
+}
+
 // ---- the loops' work ----------------------------------------------------------------------------------------------------
 
 static void work(void)
@@ -685,7 +772,7 @@ static void name_too_long(void)
 	const int *kept = shmblk_open(name, 4096, 1, 1);
 	CHECK(kept != NULL, "a name too long for the suffix: removing its telemetry leaves the media block");
 	errno = 0;
-	bool started = media_tm_start(name, &settings, say);
+	bool started = media_tm_start(name, &settings, to_log);
 	CHECK(!started && errno == ENAMETOOLONG && kept != NULL && kept[1000] == 208,
 	      "and there is no telemetry with it, the media block untouched");
 	shm_unlink(name);
@@ -704,6 +791,9 @@ int main(void)
 	stalled(140, 13);
 	left_out();
 	faults();
+	step_in_a_lost_report();
+	step_in_a_refused_report();
+	late_for_days();
 	step_limit();
 	clock_error();
 	clock_followed(false);

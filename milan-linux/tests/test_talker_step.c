@@ -326,6 +326,7 @@ static struct offered {
 	bool first;                     // of its slot
 } offered[3u * 40000u];
 static unsigned n_offered;
+static unsigned in_one_slot;            // reports made and handed over in the same slot
 static void tm_tick(void)
 {
 	tm_roll();
@@ -494,9 +495,28 @@ static void check_pdu(const uint8_t *frame)
 }
 
 #if MEDIA_TM
+// Before a slot's send, of an AAF PDU with this time stamp. A slot hands a report over after its send, one made before that
+// send. So right after the slot before, whose time stamp is one slot less, the newest report is older than that one's send
+static void check_hand_over(uint32_t stamp)
+{
+	static int64_t last;
+	static uint32_t last_stamp;
+	struct mtm_talker_report r;
+	const uint32_t given = mtm_serial(&mtm_talker.reports);
+	if (stamp - last_stamp == 125000u && given != 0u && mtm_take(&mtm_talker.reports, given - 1u, &r, sizeof r)) {
+		in_one_slot += r.at.end_ns > last;
+	}
+	last = mono_now();
+	last_stamp = stamp;
+}
+
 // A slot of a tm_case: its PDUs noted, those over what the case accepts not taken
 static int case_send(const struct mmsghdr *msgs, unsigned n)
 {
+	const uint8_t *first = n != 0u ? (const uint8_t *)msgs[0].msg_hdr.msg_iov[0].iov_base + 18 : NULL;
+	if (first != NULL && first[0] != 4) {
+		check_hand_over((uint32_t)be(first + 12, 4));
+	}
 	if (sim.s->slow_send && sim.next_tick - sim.mono <= 125000) {
 		advance(sim.next_tick);
 	}
@@ -933,6 +953,20 @@ static bool check_hold(void)
 	return case_ok;
 }
 
+// More than the talker catches up with: it skips slots, and with no output no PDU was lost in them
+static void at_held_stop(unsigned tick)
+{
+	at_held(tick);
+	sim.stall_ns = tick == 17u ? 60 * MS : 0;
+}
+
+static bool check_held_stop(void)
+{
+	const struct mtm_side *f = &shot[0].talker;
+	expect(f->by_kind[MTM_SKIPPED] == 0u && f->delivered == 0u, "slots skipped while held are no fault", (long long)f->by_kind[MTM_SKIPPED]);
+	return case_ok;
+}
+
 // A step too small for the talker to start its slots anew: it catches up, and the figures leave that out, whether the
 // step came in a wait or in a send
 static bool check_step_caught_up(void)
@@ -1237,6 +1271,7 @@ static const struct tm_case tm_cases[] = {
 	{.name = "no destination for 0.3 s, the thread stopped 2 ms in it", .at = at_hold, .check = check_hold},
 	{.name = "held for 0.3 s, the slots running on", .at = at_held, .check = check_hold},
 	{.name = "held for 0.3 s, a new run after it", .ends = true, .at = at_held, .check = check_hold},
+	{.name = "held for 0.3 s, the thread stopped 60 ms in it", .at = at_held_stop, .check = check_held_stop},
 	{.name = "a step +12 ms not counted, first seen after a send",
 	 .s = {.step_ns = 12 * MS, .uncounted = true, .slow_send = true}, .check = check_step_caught_up},
 	{.name = "a step +12 ms not counted, first seen at a wake", .s = {.step_ns = 12 * MS, .uncounted = true},
@@ -1266,7 +1301,7 @@ static const struct tm_case tm_cases[] = {
 static bool run_case(const struct tm_case *c, unsigned phase)
 {
 	struct report rep;
-	n_offered = 0;
+	n_offered = in_one_slot = 0;
 	memset(shot, 0, sizeof shot);
 	case_ok = true;
 	run_sim(&c->s, phase, c, &rep);
@@ -1276,6 +1311,7 @@ static bool run_case(const struct tm_case *c, unsigned phase)
 	const struct mtm_stat *slack = &shot[0].stat[MTM_TALKER_SLACK];
 	expect(tm.slots == slots_sent(false) && slack->samples <= tm.slots, "each slot that sent is in a report", (long long)tm.slots);
 	expect(slack->lost == 0u, "no report lost", (long long)slack->lost);
+	expect(in_one_slot == 0u, "no slot both makes a report and hands it over", in_one_slot);
 	for (unsigned tick = 5; tick <= 16u; ++tick) {
 		int64_t behind = shot[tick].published_ns - stat_at(tick, MTM_TALKER_WAKE)->end_ns;
 		expect(behind < 52 * MS, "the newest figure is the last report's, ns", behind);

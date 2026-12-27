@@ -186,7 +186,10 @@ static struct part part_of(struct feed *f, const struct mtm_stamp *at, bool *ste
 	struct part p = {.start_ns = f->last.end_ns, .end_ns = at->end_ns, .reports = (uint32_t)lost + (lost != 0u)};
 	const struct gptp_reading from = mtm_reading(&f->last), to = mtm_reading(at);
 	*stepped = lost != 0u || mtm_stepped(&from, &to);
-	f->unsure[at->serial % MTM_REPORTS] = *stepped ? STEPPED : 0u;
+	// those lost too: which of them the time stepped in is not known
+	for (uint64_t s = lost < MTM_REPORTS ? f->next : at->serial - MTM_REPORTS + 1u; s <= at->serial; ++s) {
+		f->unsure[s % MTM_REPORTS] = *stepped ? STEPPED : 0u;
+	}
 	return p;
 }
 
@@ -224,15 +227,18 @@ static void take_talker(const void *given)
 	add_part(MTM_TALKER_FIFO, p, (r->at.cuts & MTM_CUT_FIFO) != 0u, r->level_min, r->level_max, r->level_sum, r->level_n);
 }
 
-// The late PDUs of input i: those the listener's own delay explains, those it does not, and the rest
+// The late PDUs of input i: those the listener's own delay explains, those it does not, and the rest. The thread's count
+// of them all comes round, this one goes on
 static void take_causes(const struct mtm_listener_report *r, unsigned i, bool stepped)
 {
 	uint64_t *n = report.input[i];
+	uint64_t late = n[MTM_N_LATE_COVERS] + n[MTM_N_LATE_SHORT] + n[MTM_N_LATE_UNKNOWN];
+	late += (uint32_t)(r->late[i] - (uint32_t)late);
 	if (!stepped) {
 		n[MTM_N_LATE_COVERS] += r->covers[i];
 		n[MTM_N_LATE_SHORT] += r->shorter[i];
 	}
-	n[MTM_N_LATE_UNKNOWN] = r->late[i] - n[MTM_N_LATE_COVERS] - n[MTM_N_LATE_SHORT];
+	n[MTM_N_LATE_UNKNOWN] = late - n[MTM_N_LATE_COVERS] - n[MTM_N_LATE_SHORT];
 }
 
 static void take_listener(const void *given)
@@ -375,7 +381,8 @@ static void take_records(struct mtm_faults *from, const struct feed *f, struct m
 		if ((int32_t)behind <= 0) {
 			break;
 		}
-		uint16_t unsure = behind > MTM_REPORTS ? STEPPED : f->unsure[r.report % MTM_REPORTS];
+		// the ring's length behind, its report was written over: the entry is the newest one's
+		uint16_t unsure = behind >= MTM_REPORTS ? STEPPED : f->unsure[r.report % MTM_REPORTS];
 		if (unsure != 0u) {
 			r.have = (uint16_t)((r.have & ~unsure) | MTM_AFTER_STEP);
 		}

@@ -169,7 +169,11 @@ make -C milan-linux/telemetry check
 
 **Impact.** With DIAG on, the sums are added in each of the 8000 slots a second on the media threads' cores, in the listener once for each packet.
 
-On arm64 that is about 70 instructions in a listener's pass of four packets, and 47 in a talker's slot, 10 of them before its packets go out.
+On arm64 this is about 80 instructions more in a talker's slot, against the release's own build under DIAG.
+
+A listener's pass of four packets has about 50 fewer, because the measuring build keeps no trace of each packet.
+
+Both figures are of the whole pass, from one wait to the next.
 
 `make -C milan-linux tm-cost` counts them again, with an arm64 compiler and `qemu-aarch64` ([`run-tm-cost.sh`](../../milan-linux/tests/run-tm-cost.sh)).
 

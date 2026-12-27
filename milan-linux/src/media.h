@@ -206,6 +206,13 @@ struct milan_media_listener {
 	struct milan_counters milan;    // its STREAM_INPUT
 };
 
+// Whether the last report interval has a presentation error: the input's thread
+// receives (its counters are valid), and it sampled one
+static inline bool milan_listener_aligned(const struct milan_media_listener *l)
+{
+	return l->milan.valid != 0u && l->align_min_ns != INT32_MAX;
+}
+
 // The CRF input's receive path (crf_rx.h): it counts the CRF stream bound to
 // the CRF STREAM_INPUT (the one after the AAF inputs) and tracks its media
 // clock, which the media clock follows when the clock domain's source is CRF.

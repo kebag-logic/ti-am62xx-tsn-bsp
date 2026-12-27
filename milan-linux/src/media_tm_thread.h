@@ -115,7 +115,7 @@ struct mtm_listener_report {
 	int64_t sum[MTM_INPUTS];
 	int32_t min[MTM_INPUTS], max[MTM_INPUTS];
 	uint32_t n[MTM_INPUTS];
-	uint32_t late[MTM_INPUTS];      // since the thread's start; what follows, in this report
+	uint32_t late[MTM_INPUTS];      // since the thread's start, modulo 2^32; what follows, in this report
 	uint16_t covers[MTM_INPUTS], shorter[MTM_INPUTS];
 };
 

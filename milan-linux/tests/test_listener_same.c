@@ -6,6 +6,8 @@
 // listener.c is and once with MEDIA_TM, as listener_tm.c is, the two must print the same (Makefile,
 // check-listener-same).
 //
+// For a part of the run the loop owns its core, and spins to the tick.
+//
 // Time passes only in calls that both builds make: the wait, the change of the bindings, each step of a read of the ring
 // or of the socket, the receive stamp after the ring's. So a decision that one build makes at another reading than the
 // other shows.
@@ -21,6 +23,7 @@
 #include <time.h>
 
 #include "../src/gptp_time.h"
+#include "../src/loop.h"
 #include "../src/media.h"
 #include "../src/playout.h"
 #include "../src/rxsock.h"
@@ -35,6 +38,8 @@ static int64_t mono_now = 7000 * MS;
 static struct gptp_reading test_gptp_read(const struct gptp_time *g);
 static int test_clock_gettime(clockid_t id, struct timespec *ts);
 static int test_clock_nanosleep(clockid_t id, int flags, const struct timespec *until, struct timespec *left);
+static int64_t test_mono_ns(void);
+static bool test_loop_follow(struct loop *l, struct xsk *xs);
 static void test_tick_align(struct timespec *tick, long phase);
 static int test_eventfd_write(int fd, eventfd_t value);
 static ssize_t test_recv(int fd, void *buf, size_t len, int flags);
@@ -44,7 +49,8 @@ static long test_write_map(struct playout *p, unsigned path, int64_t f, const st
 
 #define gptp_read test_gptp_read
 #define gptp_now(g) (test_gptp_read(g).gptp)
-#define milan_mono_ns() (mono_now)
+#define milan_mono_ns test_mono_ns
+#define loop_follow test_loop_follow
 #define clock_gettime test_clock_gettime
 #define clock_nanosleep test_clock_nanosleep
 #define media_tick_align test_tick_align
@@ -76,6 +82,7 @@ static struct listener ls;
 static struct milan_dp dp;
 static struct playout out;
 static struct media_clock mc;
+static struct loop core;
 static bool packet;                     // the packet socket alone, no ring
 static unsigned slot;                   // the waits so far
 
@@ -119,6 +126,8 @@ struct arrival {
 #define BURST_AT 1050u                  // more PDUs than one read of the ring takes
 #define IDLE_FROM 700u                  // the playout is idle from here to IDLE_TO
 #define IDLE_TO 900u
+#define CORE_FROM 200u                  // the loop owns its core from here to CORE_TO, in another report
+#define CORE_TO 600u
 // In place of the slot's ordinary PDU
 static const struct arrival in_slot[] = {
 	{.at = STEP_AT, .ahead = ORDINARY, .by_socket = true}, {.at = STEP_AT, .ahead = ORDINARY},
@@ -232,6 +241,7 @@ static void next_slot(int64_t until)
 		atomic_store(&ls.stop, true);
 	}
 	atomic_store(&out.running, slot < IDLE_FROM || slot >= IDLE_TO);
+	atomic_store(&core.busy, slot >= CORE_FROM && slot < CORE_TO ? LOOP_BUSY_YES : LOOP_BUSY_NO);
 	atomic_store(&out.next, media_clock_frame_at(&mc, clock_now.gptp) + 1);      // the frame of now is gone
 	empty();
 	unsigned given = put_all(in_slot, sizeof in_slot / sizeof in_slot[0], slot, clock_now.gptp);
@@ -241,7 +251,7 @@ static void next_slot(int64_t until)
 		}
 	}
 	for (unsigned k = 0; slot == BURST_AT && k < 80u; ++k) {
-		put(&(struct arrival){.stream = k / 40u, .ahead = k == 70u ? EARLY + 17 * US : ORDINARY, .mr = k == 0u || k == 79u}, clock_now.gptp);
+		put(&(struct arrival){.stream = k / 40u, .ahead = k == 70u ? EARLY + 17 * US : k == 50u || k == 75u ? -40 * US : ORDINARY, .mr = k == 0u || k == 79u}, clock_now.gptp);
 	}
 	if (slot % REBIND_SLOTS == 0u) {
 		bind_input(1, 1);
@@ -274,6 +284,24 @@ static int test_clock_nanosleep(clockid_t id, int flags, const struct timespec *
 	(void)id, (void)flags, (void)left;
 	next_slot(ns_of(until));
 	return 0;
+}
+
+static bool spins;                      // to the next tick
+
+static bool test_loop_follow(struct loop *l, struct xsk *xs)
+{
+	(void)xs;
+	spins = atomic_load(&l->busy) == LOOP_BUSY_YES;
+	return spins;
+}
+
+static int64_t test_mono_ns(void)
+{
+	if (spins) {
+		spins = false;
+		next_slot(mono_now - mono_now % TICK_NS + TICK_NS);
+	}
+	return mono_now;
 }
 
 // The listener wakes its worker: it has applied a change of the bindings, and PDUs came in the meantime
@@ -376,6 +404,28 @@ static void tm_start(char name[64])
 }
 #endif
 
+#if MEDIA_TM
+// What only the loop itself can get wrong
+static void check_reports(void)
+{
+	int64_t measured = 0;
+	unsigned cut = 0, known = 0;
+	struct mtm_listener_report r;
+	for (uint64_t k = 0; k < mtm_serial(&mtm_listener.reports); ++k) {
+		assert(mtm_take(&mtm_listener.reports, k, &r, sizeof r));
+		measured += r.drains.delay_sum;
+		cut += (r.at.cuts & MTM_CUT_ALL) != 0u;
+		known += (unsigned)r.covers[1] + r.shorter[1];
+	}
+	assert(measured == (packet ? 0 : delays));
+	assert(cut == (packet ? 0u : 2u));      // the loop took its core, and left it
+	// input 1 has three late PDUs. Slot 131's is late by the delay and the time of its own stamp, so its cause is not
+	// told. Of the burst's two the first comes with the pass's first read of the ring, and the delay to it is known. The
+	// other comes with the second read, and may have reached the ring since the tick
+	assert(packet || (r.late[1] == 3u && known == 1u));
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -393,20 +443,14 @@ int main(int argc, char **argv)
 	static struct listener_filter filter;
 	ls.filter = &filter;
 	ls.cfg = (struct listener_cfg){.n_streams = INPUTS, .channels = {8, 8, 8, 8}, .pto_ns = 2000000, .early_ns = EARLY,
-				       .interrupt_ns = 10 * MS, .cpu = -1, .xsk_queue = 0, .out = &out, .dp = &dp, .mc = &mc};
+				       .interrupt_ns = 10 * MS, .cpu = -1, .xsk_queue = 0, .out = &out, .dp = &dp, .mc = &mc, .loop = &core};
 #if MEDIA_TM
 	char name[64];
 	tm_start(name);
 #endif
 	listener_main(&ls);
 #if MEDIA_TM
-	int64_t measured = 0;
-	struct mtm_listener_report r;
-	for (uint64_t k = 0; k < mtm_serial(&mtm_listener.reports); ++k) {
-		assert(mtm_take(&mtm_listener.reports, k, &r, sizeof r));
-		measured += r.drains.delay_sum;
-	}
-	assert(measured == (packet ? 0 : delays));
+	check_reports();
 	media_tm_roll(NULL, NULL, mono_now, clock_now.gptp);
 	assert(mtm_listener.faults.by_kind[MTM_EARLY] > 0u && mtm_listener.faults.by_kind[MTM_LATE] > 0u);
 	media_tm_remove(name);
