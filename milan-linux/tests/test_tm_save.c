@@ -561,7 +561,9 @@ static void test_card_again(void)
 	CHECK(in_log(name) && in_log(": lost") && access(name, F_OK) != 0 && read_number(ram, last).whole,
 	      "a third needs the place of the first, and the log names the one that goes");
 	is.card = card;
+	stop = 1;
 	last_try(&s);
+	stop = 0;
 	CHECK(save_files_in(ram).n == 0u && read_number(card, kept).whole && read_number(card, last).whole, "a stop moves them");
 }
 
@@ -582,17 +584,24 @@ static void test_waits_no_longer(void)
 	run(10 * SECOND);
 	CHECK(save_files_in(ram).newest == newest && s.not_saved == 2u, "a look that comes late: the same");
 	tb->talker.found++;
+	now_ns += 10 * SECOND;
+	shmblk_begin(tb);
+	look(&s);
+	shmblk_end(tb);
+	run(10 * SECOND);
+	CHECK(save_files_in(ram).newest == newest && s.not_saved == 3u, "and that sees nothing, as milan-mediad is writing the counts: the same");
+	tb->talker.found++;
 	now_ns += 3 * SECOND;
 	look(&s);
 	const int longer = try_lock(&is);
 	run(3 * SECOND);
 	close(longer);
 	run(SECOND);
-	CHECK(save_files_in(ram).newest == newest && s.not_saved == 3u, "a bit of both: the same");
+	CHECK(save_files_in(ram).newest == newest && s.not_saved == 4u, "a bit of both: the same");
 	const int again = try_lock(&is);
 	fault_and_wait(2 * SECOND);
 	last_try(&s);
-	CHECK(s.not_saved == 4u && in_log("was stopped"), "stopped while a fault waits: the log says so");
+	CHECK(s.not_saved == 5u && in_log("was stopped"), "stopped while a fault waits: the log says so");
 	close(again);
 }
 

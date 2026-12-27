@@ -188,7 +188,7 @@ class Clock:
         """A slot's time, which has gPTP alone, and whether it is known: in the first stretch of its count that holds it after
         the slot before. Where no pass has its count, only the order is known."""
         if not self.stretches:
-            return (gptp if after is None else max(gptp, after)), True
+            return (gptp if after is None else max(gptp, after)), False
         may = [k for k in range(self.at, len(self.stretches)) if self.jumps[k] == jumps]
         for k in may:
             at = self.raw(k, gptp)

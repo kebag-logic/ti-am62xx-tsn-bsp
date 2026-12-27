@@ -189,6 +189,7 @@ def test_talker_alone() -> None:
     events = trace_of([slot(0, T0), slot(1, T0 + SLOT_NS), slot(2, T0 - 10 * SLOT_NS, jumps=1), slot(3, T0 - 9 * SLOT_NS, jumps=1)])
     at = [b["ts"] for b in blocks(events, mt.TALKER)]
     assert at == sorted(at) and marks(events) == [(1, "clock changed")], (at, marks(events))
+    assert all(b["args"].get("its time is uncertain") for b in blocks(events, mt.TALKER)), "gPTP time alone does not tell"
 
 
 def test_wrap() -> None:

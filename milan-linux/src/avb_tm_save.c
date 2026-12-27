@@ -64,7 +64,7 @@ struct saver {
 	int64_t due_ns;                 // when it is made, 0: no fault waits
 	int64_t gap_ns, next_ns;        // from the last file to the next, at least
 	int64_t fault_ns;               // the last one
-	int64_t looked_ns;              // the last look, 0: none yet
+	int64_t looked_ns;              // the last look that saw the counts, 0: none yet
 	int64_t after_ns;               // the fault to come into a file came after this look
 	uint64_t not_saved;
 	struct tally in_ram, on_card;
@@ -404,15 +404,12 @@ static bool move_to_card(struct saver *s, const struct save_id *id)
 	return copy_to_card(s, id) && save_name(name, s->is->ram, id, false) && unlink(name) == 0;
 }
 
-// All that RAM holds, the oldest first; once it has to stop, one more at most. Whether none is left
+// All that RAM holds, the oldest first. Whether none is left
 static bool move_left(struct saver *s)
 {
 	struct save_files left = save_files_in(s->is->ram);
 	while (left.n != 0u && move_to_card(s, &left.oldest)) {
 		left = save_files_in(s->is->ram);
-		if (stop) {
-			break;
-		}
 	}
 	return left.n == 0u;
 }
@@ -521,8 +518,10 @@ static void look(struct saver *s)
 	const int64_t now = time_of(CLOCK_MONOTONIC);
 	const struct save_run run = s->watch.run;
 	const int64_t looked_ns = s->looked_ns != 0 ? s->looked_ns : now;
-	s->looked_ns = now;
 	const bool seen = save_watch_look(&s->watch, now, &c);
+	if (seen) {
+		s->looked_ns = now;
+	}
 	if (s->due_ns != 0 && !save_same_run(&s->watch.run, &run)) {
 		none_kept(s, "milan-mediad started again");
 		done_with(s);
