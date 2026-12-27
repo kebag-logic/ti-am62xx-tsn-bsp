@@ -100,8 +100,13 @@ flowchart LR
 Limits:
 
 - The time is `DWC3_EP0_STATUS_WAIT_US` in the patch. A longer wait serves slower hosts; the driver's lock is held longer.
-- A host that ends its requests later than 50 µs gains little, and each request costs the full 50 µs.
-- Tried with one computer. Not shown: a hub, a bus reset, suspend, SuperSpeed.
+- **A slow host can cost an audio packet.** If it ends its requests after 50 µs or later, each request costs the full 50 µs. If one turn of the audio playout is late as well, the audio's next packet can miss its time.
+- By calculation, the driver then comes to it after 386 µs at worst, and it has 375 µs. Without the patch it is 276 µs; with a host whose ends come within 32 µs, as on the computer tried, 308 µs.
+- The wait makes an unprepared controller rare, not impossible: the playout can cut in. In the runs, 0.3 % of the requests still found it unprepared for 100 µs or more; without the patch it was 43 %.
+- Tried with one computer, at high speed. Not shown: a second host, a hub, a bus reset, suspend, full speed, SuperSpeed.
+- The wait runs at every speed. At full speed the ends probably come too late for it.
+- On a kernel without PREEMPT_RT the wait runs with interrupts off on that CPU. This project ships PREEMPT_RT only.
+- Tracing changes what it shows: with dwc3's trace events on, each look of the wait writes a line. An end handled early appears in the trace only at its turn.
 
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
@@ -168,10 +173,11 @@ The model has no lock, no second CPU and no real timing.
 `test-ep0-status.py` compiles the driver's event loop and control endpoint functions against a model of the controller. It ends the status stage at different times and places of the event buffer, and checks:
 
 - the next SETUP is prepared at once if the stage ends within the wait;
-- a reset, or another event of the control endpoint that came first, is handled first;
-- each event is handled exactly once and in its order, also after the buffer is set up again.
+- a reset, or another event of the control endpoint that came first, ends the wait and is handled first;
+- the end of a status stage is handled once, ahead of its turn if it came in time; every other event once and in its order;
+- the controller's interrupt stays masked for the whole batch, and a broken event count is not used.
 
-It says nothing of how soon a real host ends a status stage.
+It says nothing of how soon a real host ends a status stage, nor of what the driver does after a reset.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 

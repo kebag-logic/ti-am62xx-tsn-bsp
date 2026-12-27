@@ -15,11 +15,19 @@ that started the stage stays for its end, for 50us at most, and arms the
 SETUP TRB there and then. If the end comes later, the thread finds it
 after the event it has in hand, for as long as its batch lasts.
 
-Why 50us: a high-speed host's ends fit a stage of up to some 32us.
-With 20us the thread left too early for one request in four, with 50us
-for about one in 500. dwc->lock is held while the thread stays, for as
-long as the stage lasts. A host that never ends it in time costs the
-full 50us once per control request, and gains nothing.
+Why 50us: the ends of the one host tried, at high speed, fit a stage of
+up to some 32us. With 20us the thread left too early for one request in
+four, with 50us for about one in 900.
+
+dwc->lock is held while the thread stays, for as long as the stage
+lasts. A host that never ends it in time costs the full 50us once per
+control request, and gains nothing. With such a host an isochronous
+refill can also come too late: 386us after its event, by calculation, if
+a higher-priority thread takes 60us of every 125us and is late once.
+That is 276us without this change and 308us with ends within 32us. Three
+queued packets last 375us.
+
+Without PREEMPT_RT the thread stays with interrupts off on its CPU.
 
 A device event or another event of ep0 that came before the end is
 handled first, in its turn: it may change what is to be done. Events of

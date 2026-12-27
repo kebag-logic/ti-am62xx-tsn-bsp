@@ -9,9 +9,12 @@ writes events into the ring, and ends a status stage a given time after its TRB 
   - a status stage that ends within 50 us: the SETUP TRB armed before any other event is served;
   - one that ends later in the batch: armed after the event that was in hand;
   - one that ends after the batch: armed once, when its event has its turn;
-  - a device event, or another event of ep0, that came first: handled first;
-  - each end of a status stage handled once, and every other event once and in its order.
-The model has no lock, no other CPU and no real time. It says nothing of how soon a real host ends a status stage.
+  - a device event, or another event of ep0, that came first: ends the wait and is handled first;
+  - each end of a status stage handled once, and every other event once and in its order;
+  - the end of a data stage left to its turn, and no old transfer of ep0-in marked as started afterwards;
+  - the interrupt masked for the whole batch, and a broken event count not used.
+The model has no lock, no other CPU and no real time. It says nothing of how soon a real host ends a status stage,
+and nothing of what the driver does after a reset: the model's restart of ep0 is simpler than the driver's.
 Needs a C compiler. Exits nonzero on failure.
 """
 from pathlib import Path
@@ -95,6 +98,7 @@ static u32 ring[RING / 4], cache[RING / 4];
 static unsigned int put, count, masked;
 static struct { int64_t at; u32 raw; } due[16];
 static int dues;
+static u32 broken_count;                /* read once, in the wait: more than the ring holds */
 static u32 ep_event(int ep, int what, int status) { return ep << 1 | what << 6 | status << 12; }
 static u32 dev_event(int what) { return 1 | what << 8; }
 static void later(int64_t at, u32 raw) { due[dues].at = at; due[dues++].raw = raw; }
@@ -120,7 +124,15 @@ static u32 dwc3_readl(struct dwc3 *dwc, u32 reg)
 	(void)dwc;
 	now += 200;
 	controller();
-	return reg == DWC3_GEVNTCOUNT(0) ? count : 0;
+	if (reg != DWC3_GEVNTCOUNT(0))
+		return 0;
+	if (broken_count && started_at) {
+		u32 value = broken_count;
+
+		broken_count = 0;
+		return value;
+	}
+	return count | DWC3_GEVNTCOUNT_EHB;     /* a bit beside the count */
 }
 static void dwc3_writel(struct dwc3 *dwc, u32 reg, u32 value)
 {
@@ -138,7 +150,7 @@ static void dwc3_writel(struct dwc3 *dwc, u32 reg, u32 value)
 static bool start_fails;
 static int dwc3_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd, struct dwc3_gadget_ep_cmd_params *params)
 {
-	u32 type = dep->dwc->ep0_trb->ctrl & DWC3_TRBCTL_TYPE(0x3f);
+	u32 type = DWC3_TRBCTL_TYPE(dep->dwc->ep0_trb->ctrl);
 
 	(void)params;
 	(void)cmd;
@@ -173,10 +185,15 @@ static void dwc3_remove_requests(struct dwc3 *dwc, struct dwc3_ep *dep, int stat
 { (void)dwc; (void)dep; (void)status; }
 static void dwc3_ep0_out_start(struct dwc3 *dwc);
 void dwc3_ep0_serve_status(struct dwc3 *dwc, unsigned int wait_us);
+/*
+ * Arms a SETUP at once. The driver's own starts no new transfer while the status stage's is still marked as started:
+ * the reset cases show what is handled first, not what the driver does after a reset.
+ */
 static void dwc3_ep0_stall_and_restart(struct dwc3 *dwc)
 {
 	say('!');
 	dwc->eps[0]->flags &= ~DWC3_EP_TRANSFER_STARTED;
+	dwc->eps[1]->flags &= ~DWC3_EP_TRANSFER_STARTED;
 	dwc->ep0state = EP0_SETUP_PHASE;
 	dwc3_ep0_out_start(dwc);
 }
@@ -194,7 +211,13 @@ static void dwc3_gadget_interrupt(struct dwc3 *dwc, const struct dwc3_event_devt
 		dwc3_ep0_stall_and_restart(dwc);
 }
 /* every other endpoint: what the audio's and the network's completions cost */
-static void other_endpoint(int ep) { say('0' + ep); now += 13000; }
+static void other_endpoint(int ep)
+{
+	say('0' + ep);
+	if (!masked)
+		say('M');
+	now += 13000;
+}
 @CODE@
 
 static struct dwc3 dwc;
@@ -222,6 +245,7 @@ static void begin(unsigned int at, int64_t ends_after_us)
 	count = masked = dues = 0;
 	status_ends_after = ends_after_us < 0 ? -1 : ends_after_us * 1000;
 	armed_at = started_at = stolen = steal_in = 0;
+	broken_count = 0;
 	start_fails = false;
 	said[0] = 0;
 }
@@ -248,12 +272,13 @@ static void run(void)
 
 /*
  * said: s status started, + its end taken in the wait, w waited in vain, l its end taken by a look between events,
- * A SETUP armed, S SETUP seen, R reset, ! stall, 2..9 another endpoint's event
+ * A SETUP armed, S SETUP seen, R reset, ! stall, 2..9 another endpoint's event, M the interrupt open during a batch
  */
 static void want(const char *name, const char *order, int64_t armed_us)
 {
 	int64_t took = (armed_at - started_at) / 1000;
-	const char *why = NULL;
+	const char *armed = strrchr(said, 'A'), *seen = strrchr(said, 'S'), *why = NULL;
+	bool waiting = armed && (!seen || armed > seen);        /* a SETUP TRB armed, its SETUP not yet come */
 
 	if (strcmp(said, order))
 		why = "not this order";
@@ -263,6 +288,8 @@ static void want(const char *name, const char *order, int64_t armed_us)
 		why = "an event is still to be skipped";
 	else if (evt.lpos != put || count || masked)
 		why = "the ring is not empty and open";
+	else if (eps[1].flags & DWC3_EP_TRANSFER_STARTED || (waiting && !(eps[0].flags & DWC3_EP_TRANSFER_STARTED)))
+		why = "the wrong transfer is marked as started";
 	cases++;
 	failed += why != NULL;
 	printf("%s: %s: %s, wanted %s, armed %lld us after the start%s%s\n",
@@ -314,21 +341,35 @@ int main(void)
 	run();
 	want("a two-stage request, status on ep0in", "s+A3", 10);
 
+	begin(8, 4);
+	dwc.three_stage_setup = false;
+	later(now, NRDY_STATUS(1)); later(now, OTHER(3)); later(now + 100000, ep_event(0, DWC3_DEPEVT_XFERCOMPLETE, 0));
+	later(now + 200000, NRDY_STATUS(1)); later(now + 200000, OTHER(4));
+	run();
+	want("a second request after a two-stage one", "s+A3Ss+A4", 10);
+
+	begin(0, 5);
+	dwc.ep0_next_event = DWC3_EP0_COMPLETE;
+	eps[1].flags |= DWC3_EP_TRANSFER_STARTED;
+	later(now, OTHER(2)); later(now, OTHER(3)); later(now, ep_event(1, DWC3_DEPEVT_XFERCOMPLETE, 0));
+	run();
+	want("the end of a data stage: in its turn", "23D", 0);
+
 	/* an end that comes after a reset belongs to the new SETUP TRB, as without the patch */
 	begin(0, 5);
 	later(now, NRDY_STATUS(0)); later(now, OTHER(3)); later(now, RESET);
 	run();
-	want("a reset left in the batch", "sw3R!AS", 0);
+	want("a reset left in the batch", "sw3R!AS", 20);
 
 	begin(0, 8);
 	later(now, NRDY_STATUS(0)); later(now + 3500, RESET);
 	run();
-	want("a reset written before the end", "swR!AS", 0);
+	want("a reset written before the end", "swR!AS", 12);
 
 	begin(0, 30);
 	later(now, NRDY_STATUS(0)); later(now, OTHER(2)); later(now, OTHER(3)); later(now + 25000, RESET);
 	run();
-	want("a reset written before a later end", "sw23R!AS", 0);
+	want("a reset written before a later end", "sw23R!AS", 60);
 
 	begin(0, 3);
 	later(now, NRDY_STATUS(0)); later(now + 40000, RESET);
@@ -338,13 +379,21 @@ int main(void)
 	begin(0, 5);
 	later(now, NRDY_STATUS(0)); later(now + 2000, ep_event(0, DWC3_DEPEVT_EPCMDCMPLT, 0));
 	run();
-	want("another event of ep0 first", "swlA", 0);
+	want("another event of ep0 first", "swlA", 12);
 
 	begin(0, 30);
 	stolen = 200000;
 	later(now, NRDY_STATUS(0)); later(now, OTHER(3));
 	run();
 	want("preempted for 200 us in the wait", "s+A3", 215);
+
+	/* a broken count must not lead to an old event: the look stops, the end has its turn */
+	begin(0, 90);
+	ring[2] = ep_event(0, DWC3_DEPEVT_XFERCOMPLETE, 0);
+	broken_count = RING + 4;
+	later(now, NRDY_STATUS(0)); later(now, OTHER(3));
+	run();
+	want("the count is broken", "sw3A", 0);
 
 	begin(0, 5);
 	dwc.delayed_status = true;
