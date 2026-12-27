@@ -134,14 +134,17 @@ It defines one command and runs nothing yet:
 
 ```sh
 install_bundle() {  # install_bundle BUILD: check the bundle of that build, then install the same file
-  local v b want info
+  local v b want m info
   v=${1%%+*}; b=/data/update-$v/bosphorus-$v.raucb
   want=$(cut -d ' ' -f 1 "$b.sha256") || { echo "STOP: no $b.sha256"; return 1; }
   echo "$want" | grep -qx '[0-9a-f]\{64\}' || { echo "STOP: no checksum in $b.sha256"; return 1; }
   [ "$(sha256sum "$b" | cut -d ' ' -f 1)" = "$want" ] || { echo "STOP: checksum does not match"; return 1; }
-  info=$(rauc info --output-format=shell "$b") && eval "$info" || { echo "STOP: RAUC refuses $b"; return 1; }
-  [ "$RAUC_MF_COMPATIBLE" = pocketbeagle2-am62x ] || { echo "STOP: not a bundle for this board"; return 1; }
-  [ "$RAUC_MF_VERSION" = "$1" ] || { echo "STOP: the bundle is $RAUC_MF_VERSION, not $1"; return 1; }
+  m=$(mktemp -d) || return 1
+  mount -t squashfs -o ro,loop "$b" "$m" || { rmdir "$m"; echo "STOP: $b is not a bundle"; return 1; }
+  info=$(cat "$m/manifest.raucm"); umount "$m" && rmdir "$m"
+  echo "$info" | grep -qx compatible=pocketbeagle2-am62x || { echo "STOP: not a bundle for this board"; return 1; }
+  v=$(echo "$info" | sed -n 's/^version=//p')
+  [ "$v" = "$1" ] || { echo "STOP: the bundle is $v, not $1"; return 1; }
   echo "READY: $1"
   rauc install "$b" && echo "INSTALLED: rebooting" && reboot
 }
@@ -153,7 +156,11 @@ Then run it with the build ID you noted:
 install_bundle BUILD
 ```
 
-Each run checks the file against its checksum, RAUC's signature check, this board and the exact build, then installs that same file. The board reboots only when the install succeeded.
+Each run checks the file against its checksum, this board and the exact build, then installs that same file.
+
+RAUC checks the signature and the board before it writes to the slot. The board reboots only when the install succeeded.
+
+The block reads the bundle's manifest itself. `rauc info` cannot on a PB2: it asks for more memory than the board has.
 
 On an error the board stays on the running slot, which the install never touches. The spare slot may then be half written: do not switch to it by hand.
 

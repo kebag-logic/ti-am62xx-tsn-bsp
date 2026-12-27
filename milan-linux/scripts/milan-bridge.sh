@@ -473,8 +473,15 @@ status() {
 			echo "$n: not running"
 		fi
 	done
-	dp=$(milan-dp 2>/dev/null) || true
-	[ -z "$dp" ] || printf '%s\n' "$dp"
+	# a page, or why there is none; with both stopped there may be no block to read
+	if dp=$(milan-dp 2>&1); then
+		printf '%s\n' "$dp"
+	else
+		if running milan-ctrld || running milan-mediad; then
+			printf '%s\n' "$dp"
+		fi
+		dp=
+	fi
 	if running milan-mediad; then
 		mode_line "$dp" "$(cat "$(pidf milan-mediad)")"
 	fi

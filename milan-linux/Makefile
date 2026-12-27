@@ -332,6 +332,15 @@ check: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
 
+# milan-dp prints a whole page or none: a block it cannot read is named, exit status 1
+$(O)/test_milan_dp: tests/test_milan_dp.c src/datapath.c src/datapath.h src/media.c src/media.h src/shmblk.c src/shmblk.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_milan_dp.c src/datapath.c src/media.c src/shmblk.c -lpthread
+check: check-milan-dp
+.PHONY: check-milan-dp
+check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
+	unshare -rm sh -c 'mount -t tmpfs none /dev/shm && exec "$$@"' _ $(O)/test_milan_dp $(O)/milan-dp
+
 # how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
 $(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
 	@mkdir -p $(O)
