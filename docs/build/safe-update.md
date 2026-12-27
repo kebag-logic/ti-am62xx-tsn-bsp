@@ -100,6 +100,8 @@ The copy holds the board's keys, password hashes and settings. Keep it private, 
 
 ## 3. Copy the bundle to the board
 
+Stop the audio first, or expect drop-outs until the reboot: copying, checking and installing the bundle load the board's CPU and memory.
+
 Download `bosphorus-X.Y.Z.raucb` and its `.sha256` file from the [Releases page](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases). One bundle serves both boards.
 
 Note the release's full build ID from its **Build ID** line, such as `4.1.0+0123456789ab`.
