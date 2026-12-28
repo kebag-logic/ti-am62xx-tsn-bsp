@@ -48,7 +48,7 @@ It includes rev B's tree and replaces the PHY node only. Both caps use the same 
 | MDIO address | 1 | 0 | RXD3 pulled up, RXC and RXCTL down |
 | Reset, P1.08 | 20 ms low, then 100 ms | 100 µs, then 1 ms | net to PHYRSTB, with a pull-up |
 | Interrupt, P1.06 | an input, not used | an input, read before each poll | net to INTB, with a pull-up |
-| Receive clock delay | on, one fixed step | 1.75 ns, in steps | RXD0 pulled up |
+| Receive clock delay | on, one fixed step | 2.25 ns, in steps | RXD0 pulled up |
 | Transmit clock delay | by the SoC | by the SoC | RXD1 pulled down |
 | Cable pairs | straight | swapped in the PHY | nets to the jack |
 | Clock output | off | off, by a strap | not connected |

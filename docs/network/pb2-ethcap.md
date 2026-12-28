@@ -41,6 +41,33 @@ Every other P1/P2 pin passes straight through to the cap's stacking headers (J2/
 
 See the [Ethernet Cap DTS](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dts) for PHY timing, reset and pin configuration. Check [link policy](../link-policy.md) after startup.
 
+## Receive delay
+
+The PHY delays the receive clock against the data (`ti,rx-internal-delay`). The delay is 2.25 ns; up to 4.0.4 it was 1.75 ns.
+
+Measured on two boards joined by one cable, at 1000 Mb/s, about 250 Mbit/s in both directions, the PHYs at 80 to 83 °C.
+
+A step ran for 10 minutes or to its first damaged frame.
+
+| Delay | First board | Second board |
+|---|---|---|
+| 1.50 ns | CRC errors at once | CRC errors at once |
+| 1.75 to 2.25 ns | none | none |
+| 2.50 ns | one, after 61 s | none |
+| 2.75 ns | none | one, after 476 s |
+| 3.00 ns | one, after 109 s | CRC errors at once |
+| 3.25 ns | CRC errors at once | not run |
+
+1.75 ns was one step of 0.25 ns from failing.
+
+2.25 ns is three steps above 1.50 ns, and two above 1.75 ns, the lowest clean one.
+
+The first single error came one step higher, at 2.50 ns. So the clean range is 1.75 to 2.25 ns.
+
+The three single errors are too few to prove that the delay caused them.
+
+A frame damaged before it reaches the sender's PHY counts as a CRC error at the receiver too. This delay does not change that.
+
 ## Bring-up and fault isolation
 
 Check `cat /proc/device-tree/model` for the cap and `dmesg | grep -iE 'cpsw|mdio|dp83867|eth0'` for the DP83867 at address 0. Check `ethtool eth0` for 1000 Mb/s full duplex.
@@ -55,7 +82,7 @@ On the peer, substitute the board address for `HOST`. Run `iperf3 -c HOST -t 30`
 | No PHY attachment or MDIO response | Check P2.01 and P2.03 seating, reset on P1.08 and address straps. A declared PHY ID can precede a successful bus read. |
 | `mdio_check_*` counters rising under load | `devmem 0x000f4160 32` must read 0x00090000, the MDC pad at slow drive ([MDC drive strength](../link-policy.md#the-mdc-pads-drive-strength)). |
 | `int_poll_state` 2 in `ethtool --phy-statistics eth0` | The INT pin failed its test at set-up and the PHY is polled every second. The kernel log names the fault ([the INT pin](../link-policy.md#faults)). |
-| Link but no traffic, or CRC errors rising at gigabit | Check RGMII timing and wiring. The rev B DTS sets `ti,rx-internal-delay` to 1.75 ns. Compare adjacent 0.25 ns steps only on a bench build. |
+| Link but no traffic, or CRC errors rising at gigabit | Check RGMII timing and wiring. The rev B DTS sets `ti,rx-internal-delay` to 2.25 ns ([receive delay](#receive-delay)). Compare adjacent 0.25 ns steps only on a bench build. |
 | Only 100 Mb/s | Check all four cable pairs and peer advertisements. Check [link policy](../link-policy.md) before expecting AVB startup. |
 | `Use random MAC address` | Check the eFuse read and the address supplied to `cpsw_port2` by the loader and DT. Confirm stable identity across boots. |
 | `ethtool -T eth0` lacks a PTP hardware clock | Check `CONFIG_TI_K3_AM65_CPTS` in the running kernel and CPTS probe messages. |
