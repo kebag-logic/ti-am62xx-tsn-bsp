@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Mon, 28 Dec 2026 02:54:11 +0100
+Subject: [PATCH] usb: dwc3: gadget: Disconnect and connect again after erratic
+ errors
+
+A host that resets the port can be lost for good: in place of the reset
+the controller reports an erratic error, and one more each 4.4ms, with no
+reset and no packet any more. The driver ignores the event, and the
+gadget stays in the default state until somebody disconnects and
+connects it by hand. Seen on an AM62x with a host that resets the port
+twice in a row, once in 4 to 171 such pairs.
+
+A soft disconnect is the documented way out for a sister core of the
+same maker (STM32F4 reference manual, OTG_HS_DSTS.EERR).
+
+Do that when 64 of them have come in a row. That is some 280ms:
+ - a reset is reported within 4ms of its start, and any other event ends
+   the row, so at most one error can count before it;
+ - from the reset to the end of the speed detection there is room for 15
+   errors, or for 46 if the host holds the reset for 200ms. A traced
+   healthy reset has none;
+ - a transfer that lives gives an event of its endpoint, which ends the
+   row as well;
+ - the host waits for longer than that before it gives up: Linux retries
+   a new device's address for 720ms.
+
+The work looks again whether the row still goes on, since a reset may
+have come meanwhile. It runs in process context and on any CPU. At most
+three restarts are made in any 60s, each with one line in the log: they
+may not help, and what else could cause the errors is not known.
+
+The driver's own error recovery is left as it is. It gives up for good
+when the controller does not halt in time, or after three tries without
+a reset, and then refuses a later connect by hand too.
+---
+ drivers/usb/dwc3/core.h   |  15 ++++++
+ drivers/usb/dwc3/gadget.c | 103 ++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 114 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index 800e1a0..2a81913 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -50,6 +50,9 @@
+ #define DWC3_XHCI_RESOURCES_NUM	2
+ #define DWC3_ISOC_MAX_RETRIES	5
+ #define DWC3_ERR_RECOVERY_MAX	3
++#define DWC3_ERRATIC_ERRORS_MAX	64	/* some 280 ms */
++#define DWC3_ERRATIC_RESTARTS	3	/* in DWC3_ERRATIC_PERIOD_MS */
++#define DWC3_ERRATIC_PERIOD_MS	60000
+ 
+ #define DWC3_SCRATCHBUF_SIZE	4096	/* each buffer is assumed to be 4KiB */
+ #define DWC3_EVENT_BUFFERS_SIZE	4096
+@@ -1023,6 +1026,7 @@ struct dwc3_glue_ops {
+  * struct dwc3 - representation of our controller
+  * @drd_work: workqueue used for role swapping
+  * @err_recovery_work: workqueue used for controller error recovery
++ * @erratic_work: disconnects and connects again after erratic errors in a row
+  * @ep0_trb: trb which is used for the ctrl_req
+  * @bounce: address of bounce buffer
+  * @setup_buf: used while precessing STD USB requests
+@@ -1102,6 +1106,11 @@ struct dwc3_glue_ops {
+  * @err_state: current error recovery state.
+  * @err_recovery_count: number of consecutive error recovery attempts until
+  *		confirmed healthy and reset to 0 on reset event.
++ * @erratic_errors: erratic errors since the last other event
++ * @erratic_restarts: restarts asked for after erratic errors since probe
++ * @erratic_slots: for each of the latest restarts, when it stops counting
++ *		against the limit
++ * @erratic_restarting: @erratic_work is due or at work
+  * @speed: device speed (super, high, full, low)
+  * @hwparams: copy of hwparams registers
+  * @regset: debugfs pointer to regdump file
+@@ -1213,6 +1222,7 @@ struct dwc3_glue_ops {
+ struct dwc3 {
+ 	struct work_struct	drd_work;
+ 	struct work_struct	err_recovery_work;
++	struct work_struct	erratic_work;
+ 	struct dwc3_trb		*ep0_trb;
+ 	void			*bounce;
+ 	u8			*setup_buf;
+@@ -1363,6 +1373,11 @@ struct dwc3 {
+ 
+ 	u32			err_recovery_count;
+ 
++	u32			erratic_errors;
++	u32			erratic_restarts;
++	ktime_t			erratic_slots[DWC3_ERRATIC_RESTARTS];
++	bool			erratic_restarting;
++
+ 	u16			u2sel;
+ 	u16			u2pel;
+ 	u8			u1sel;
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index 7b2e242..99afe1a 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -4621,9 +4621,43 @@ static void dwc3_gadget_suspend_interrupt(struct dwc3 *dwc,
+ 	dwc->link_state = next;
+ }
+ 
++/*
++ * The controller reports erratic errors when it can make nothing of what the PHY
++ * gives it. One may pass. Many in a row, with no reset and no packet between
++ * them, mean that it no longer sees the host, and only a soft disconnect gets it
++ * out of there. That is done from process context, and only so often: it may not
++ * help.
++ */
++static void dwc3_gadget_erratic_error_interrupt(struct dwc3 *dwc)
++{
++	ktime_t now = ktime_get();
++	ktime_t *slot;
++
++	if (++dwc->erratic_errors < DWC3_ERRATIC_ERRORS_MAX)
++		return;
++
++	if (dwc->erratic_restarting || dwc->err_state != DWC3_ERR_NONE)
++		return;
++
++	/* the slot of the oldest restart that may still count */
++	slot = &dwc->erratic_slots[dwc->erratic_restarts % DWC3_ERRATIC_RESTARTS];
++	if (ktime_before(now, *slot))
++		return;
++
++	*slot = ktime_add_ms(now, DWC3_ERRATIC_PERIOD_MS);
++	dwc->erratic_restarts++;
++	dwc->erratic_restarting = true;
++	/* on any CPU: threads that never sleep may own the one this runs on */
++	queue_work(system_dfl_wq, &dwc->erratic_work);
++}
++
+ static void dwc3_gadget_interrupt(struct dwc3 *dwc,
+ 		const struct dwc3_event_devt *event)
+ {
++	/* any other event of the bus or an endpoint ends the row */
++	if (event->type != DWC3_DEVICE_EVENT_ERRATIC_ERROR)
++		dwc->erratic_errors = 0;
++
+ 	switch (event->type) {
+ 	case DWC3_DEVICE_EVENT_DISCONNECT:
+ 		dwc3_gadget_disconnect_interrupt(dwc);
+@@ -4648,8 +4682,10 @@ static void dwc3_gadget_interrupt(struct dwc3 *dwc,
+ 		if (!DWC3_VER_IS_PRIOR(DWC3, 230A))
+ 			dwc3_gadget_suspend_interrupt(dwc, event->event_info);
+ 		break;
+-	case DWC3_DEVICE_EVENT_SOF:
+ 	case DWC3_DEVICE_EVENT_ERRATIC_ERROR:
++		dwc3_gadget_erratic_error_interrupt(dwc);
++		break;
++	case DWC3_DEVICE_EVENT_SOF:
+ 	case DWC3_DEVICE_EVENT_CMD_CMPL:
+ 	case DWC3_DEVICE_EVENT_OVERFLOW:
+ 		break;
+@@ -4663,12 +4699,14 @@ static void dwc3_process_event_entry(struct dwc3 *dwc,
+ {
+ 	trace_dwc3_event(event->raw, dwc);
+ 
+-	if (!event->type.is_devspec)
++	if (!event->type.is_devspec) {
++		dwc->erratic_errors = 0;
+ 		dwc3_endpoint_interrupt(dwc, &event->depevt);
+-	else if (event->type.type == DWC3_EVENT_TYPE_DEV)
++	} else if (event->type.type == DWC3_EVENT_TYPE_DEV) {
+ 		dwc3_gadget_interrupt(dwc, &event->devt);
+-	else
++	} else {
+ 		dev_err(dwc->dev, "UNKNOWN IRQ type %d\n", event->raw);
++	}
+ }
+ 
+ /* A device event, or any event of ep0: what follows it may depend on it. */
+@@ -4981,6 +5019,61 @@ err_unrecoverable:
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ }
+ 
++/* The row has not ended since the work was asked for: still no host. */
++static bool dwc3_erratic_errors_go_on(struct dwc3 *dwc)
++{
++	unsigned long flags;
++	bool go_on;
++
++	spin_lock_irqsave(&dwc->lock, flags);
++	go_on = dwc->erratic_errors >= DWC3_ERRATIC_ERRORS_MAX;
++	spin_unlock_irqrestore(&dwc->lock, flags);
++
++	return go_on;
++}
++
++static void dwc3_erratic_restart(struct dwc3 *dwc)
++{
++	int stopped, started = 0;
++
++	/* a controller that does not halt in time is reset by the connect */
++	stopped = dwc3_gadget_soft_disconnect(dwc);
++	dwc3_disconnect_gadget_sleepable(dwc);
++	/* as in dwc3_err_recovery_work(): no event may be in hand */
++	synchronize_irq(dwc->irq_gadget);
++
++	if (dwc->softconnect)
++		started = dwc3_gadget_soft_connect(dwc);
++
++	/*
++	 * dwc3_gadget_pullup() leaves at once when it finds the controller
++	 * stopped: a gadget switched off meanwhile must not stay connected.
++	 */
++	if (!dwc->softconnect)
++		dwc3_gadget_soft_disconnect(dwc);
++
++	dev_warn(dwc->dev,
++		 "no bus reset but erratic errors: disconnected (%d) and connected (%d), time %u\n",
++		 stopped, started, dwc->erratic_restarts);
++}
++
++static void dwc3_erratic_work(struct work_struct *work)
++{
++	struct dwc3 *dwc = container_of(work, struct dwc3, erratic_work);
++	unsigned long flags;
++
++	/* serializes against dwc3_gadget_pullup() */
++	mutex_lock(&dwc->connect_mutex);
++	if (dwc->softconnect && dwc3_erratic_errors_go_on(dwc))
++		dwc3_erratic_restart(dwc);
++	mutex_unlock(&dwc->connect_mutex);
++
++	spin_lock_irqsave(&dwc->lock, flags);
++	dwc->erratic_errors = 0;
++	dwc->erratic_restarting = false;
++	spin_unlock_irqrestore(&dwc->lock, flags);
++}
++
+ /**
+  * dwc3_gadget_init - initializes gadget related registers
+  * @dwc: pointer to our controller context structure
+@@ -5025,6 +5118,7 @@ int dwc3_gadget_init(struct dwc3 *dwc)
+ 
+ 	init_completion(&dwc->ep0_in_setup);
+ 	INIT_WORK(&dwc->err_recovery_work, dwc3_err_recovery_work);
++	INIT_WORK(&dwc->erratic_work, dwc3_erratic_work);
+ 	mutex_init(&dwc->connect_mutex);
+ 	dwc->gadget = kzalloc_obj(struct usb_gadget);
+ 	if (!dwc->gadget) {
+@@ -5123,6 +5217,7 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
+ 		return;
+ 
+ 	cancel_work_sync(&dwc->err_recovery_work);
++	cancel_work_sync(&dwc->erratic_work);
+ 	mutex_destroy(&dwc->connect_mutex);
+ 	dwc3_enable_susphy(dwc, true);
+ 	usb_del_gadget(dwc->gadget);

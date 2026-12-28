@@ -53,6 +53,9 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - For this the driver waits up to 50 µs at the end of each control request, with its lock held. Tried with one computer only.
 - With a slower computer the wait can cost an audio packet, if the playout is late too: 386 µs at worst by calculation, where 375 µs are allowed.
 - That is 276 µs without the wait, and 308 µs with the computer tried.
+- When a computer resets the USB port, the board can lose it for good. The board now notices within 0.3 s, disconnects and connects again ([#341](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/341)).
+- It does so at most 3 times a minute, with one line in the kernel log each time ([how to see it](docs/linux-hosts.md#8-the-board-vanished-from-usb-after-a-reset-of-the-port)).
+- A sound that was playing stops, and the computer finds the board anew. Not run on a board yet.
 - Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F. It is in the image and untested on hardware; support comes with 4.1.1 ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
