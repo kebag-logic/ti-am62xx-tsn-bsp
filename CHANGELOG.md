@@ -60,6 +60,8 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F. It is in the image and untested on hardware; support comes with 4.1.1 ([two PHYs](docs/network/two-phys.md)).
 - A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
+- The Ethernet Cap's PHY delays the receive clock by 2.25 ns, not 1.75 ns ([receive delay](docs/network/pb2-ethcap.md#receive-delay)).
+- On two boards 1.50 ns gave CRC errors at once, so 1.75 ns had little margin. The change is not shown to cure a rare single CRC error.
 - The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
 - One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
 - The RTL8211F's driver writes nothing until it reads the right ID. It turns the chip's own EEE and ALDPS off and reads them back. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
