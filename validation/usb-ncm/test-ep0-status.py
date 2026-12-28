@@ -72,7 +72,7 @@ struct dwc3 {
 	struct dwc3_ep *eps[32]; struct dwc3_event_buffer *ev_buf; int ep0state, ep0_next_event;
 	bool setup_packet_pending, three_stage_setup, ep0_expect_in, delayed_status, test_mode;
 	bool softconnect, connected;
-	int test_mode_nr; u32 imod_interval;
+	int test_mode_nr; u32 imod_interval, erratic_errors;
 };
 
 /* the clock, in ns: a register access takes 200 ns */

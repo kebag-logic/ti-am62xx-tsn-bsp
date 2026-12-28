@@ -298,6 +298,24 @@ grep control-relay /var/log/messages
 
 After the board's `usb0` dropped or was made again, expect a line `usb0 back (...): the relay attached to it again`. Without such a drop there is none.
 
+### 8. The board vanished from USB after a reset of the port
+
+A computer resets the port when a program asks for it, or when a device does not answer.
+
+The board can then lose the computer: sound, network and controls are all gone ([#341](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/341)).
+
+After some 0.3 s, the board disconnects and connects again. The computer then finds it anew. Look for it on the board:
+
+```sh
+dmesg | grep 'erratic errors'
+```
+
+If USB stays away, do the same by hand, over Ethernet:
+
+```sh
+for step in disconnect connect; do echo $step > /sys/class/udc/*/soft_connect; done
+```
+
 ## Board telemetry
 
 With the board's diagnostics switch on, its telemetry shows in Grafana on this PC. See [Board telemetry on the USB host](../host/telemetry/README.md).
