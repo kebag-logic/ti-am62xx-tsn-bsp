@@ -76,6 +76,7 @@ static struct dwc3 dwc;
 static ktime_t ktime_get(void) { return now; }
 static char switched_in;                /* the step in which the user switches the gadget off */
 static bool and_on;                     /* and on again */
+static bool switch_failed;              /* the UDC core takes any value but 0 as a failure */
 static bool irq_freed, look_at_the_end; /* what the lock last guarded: a full row, or the flag still set */
 static __thread bool is_user;
 static _Atomic bool user_waits;         /* for the mutex, or is through */
@@ -178,11 +179,11 @@ static void *user_switches(void *unused)
 {
 	(void)unused;
 	is_user = true;
-	dwc3_gadget_pullup(NULL, 0);
+	switch_failed = dwc3_gadget_pullup(NULL, 0) != 0;
 	irq_freed = true;
 	if (and_on) {
 		irq_freed = false;
-		dwc3_gadget_pullup(NULL, 1);
+		switch_failed |= dwc3_gadget_pullup(NULL, 1) != 0;
 	}
 	user_waits = true;
 	return NULL;
@@ -198,7 +199,7 @@ static void begin(void)
 	set_up_work(&dwc);
 	now = 7 * MS;                   /* soon after the boot */
 	lines = asked = halt_fails = connect_fails = switched_in = 0;
-	reset_waits = and_on = irq_freed = user_waits = user_there = false;
+	reset_waits = and_on = switch_failed = irq_freed = user_waits = user_there = false;
 	line[0] = said[0] = 0;
 }
 static void event(u32 raw)
@@ -272,6 +273,8 @@ static void want(const char *name, const char *order, int asks)
 		why = "a lock is left held";
 	else if (lines != (order[0] != 0))
 		why = "not one line for each restart";
+	else if (switch_failed)
+		why = "the user's switch says it failed";
 	else if (dwc.pullups_connected != dwc.softconnect)
 		why = "not connected as the user wants it";
 	cases++;
@@ -559,7 +562,10 @@ def main():
                  .replace("@CODE@", "\n".join(bodies)))
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", "-O1",
                     "-pthread", "-fsanitize=address,undefined", str(c), "-o", str(program)], check=True)
-    sys.exit(subprocess.run([str(program)]).returncode)
+    try:
+        sys.exit(subprocess.run([str(program)], timeout=60).returncode)
+    except subprocess.TimeoutExpired:
+        sys.exit("FAIL: the model hangs: a mutex left held?")
 
 
 if __name__ == "__main__":

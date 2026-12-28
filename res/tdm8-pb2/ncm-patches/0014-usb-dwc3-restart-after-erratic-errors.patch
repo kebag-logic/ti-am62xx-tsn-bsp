@@ -5,12 +5,12 @@ Subject: [PATCH] usb: dwc3: gadget: Disconnect and connect again after erratic
  errors
 
 A host that resets the port can be lost for good: in place of the reset
-the controller reports an erratic error, and one more each 4.4ms, with no
-reset and no packet any more. The driver ignores the event, and the
+the controller reports an erratic error, and one more each 4.4ms, with
+no reset and no packet any more. The driver ignores the event, and the
 gadget stays in the state it had, configured or default, until somebody
 disconnects and connects it by hand. Seen on an AM62x with a host that
-resets the port twice in a row, at either of the two resets. Four losses
-came after 4, 14, 33 and 171 such pairs.
+resets the port again and again. Keeping the PHY from its suspend does
+not prevent it.
 
 A soft disconnect is the documented way out for a sister core of the
 same maker (STM32F4 reference manual, OTG_HS_DSTS.EERR).
@@ -20,7 +20,7 @@ before. In the losses seen that takes some 280ms:
  - a reset is reported within 4ms of its start, and any other event ends
    the row, so at most one error can count before it;
  - the errors come 4.1ms apart or more. From the reset to the end of the
-   speed detection there is room for 15 of them, or for 48 if the host
+   speed detection there is room for 15 of them, or for 49 if the host
    holds the reset for 200ms. The traced healthy resets have none;
  - a transfer that lives gives an event of its endpoint, which ends the
    row as well;
@@ -29,9 +29,9 @@ before. In the losses seen that takes some 280ms:
  - the host waits for longer than that before it gives up: Linux waits up
    to 720ms for the port's reset to end.
 
-All losses came with no isochronous stream open. Whether an open one
-still gives events in that state is not known. If it does, the row does
-not grow, and the host stays lost as it does now.
+The losses this was written for came with no isochronous stream open. An
+open one that still gave events in that state would keep the row from
+growing, and the host would stay lost as it does now.
 
 The work looks again whether the row still stands, since a reset may
 have come meanwhile, or the driver's own recovery may have taken over.
@@ -53,12 +53,12 @@ The driver's own error recovery is not used here. It gives up for good
 when the controller does not halt in time, or after three tries without
 a reset, and then refuses a later connect by hand too.
 ---
- drivers/usb/dwc3/core.h   |  18 ++++++
+ drivers/usb/dwc3/core.h   |  20 +++++-
  drivers/usb/dwc3/gadget.c | 130 +++++++++++++++++++++++++++++++++-----
- 2 files changed, 133 insertions(+), 15 deletions(-)
+ 2 files changed, 134 insertions(+), 16 deletions(-)
 
 diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
-index 800e1a0..177f77a 100644
+index 800e1a0..46bae26 100644
 --- a/drivers/usb/dwc3/core.h
 +++ b/drivers/usb/dwc3/core.h
 @@ -50,6 +50,10 @@
@@ -80,6 +80,15 @@ index 800e1a0..177f77a 100644
   * @ep0_trb: trb which is used for the ctrl_req
   * @bounce: address of bounce buffer
   * @setup_buf: used while precessing STD USB requests
+@@ -1032,7 +1037,7 @@ struct dwc3_glue_ops {
+  * @ep0_in_setup: one control transfer is completed and enter setup phase
+  * @lock: for synchronizing
+  * @mutex: for mode switching
+- * @connect_mutex: for the pull-up and err_recovery_work
++ * @connect_mutex: for the pull-up, err_recovery_work and erratic_work
+  * @dev: pointer to our struct device
+  * @sysdev: pointer to the DMA-capable device
+  * @xhci: pointer to our xHCI child
 @@ -1102,6 +1107,12 @@ struct dwc3_glue_ops {
   * @err_state: current error recovery state.
   * @err_recovery_count: number of consecutive error recovery attempts until

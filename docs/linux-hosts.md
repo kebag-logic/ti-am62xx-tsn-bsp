@@ -304,7 +304,7 @@ A computer resets the port when a program asks for it, or when a device does not
 
 The board can then lose the computer: sound, network and controls are all gone ([#341](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/341)).
 
-The board notices this within 0.3 s, disconnects and connects again. The computer then finds it anew. Look for it on the board:
+After some 0.3 s, the board disconnects and connects again. The computer then finds it anew. Look for it on the board:
 
 ```sh
 dmesg | grep 'erratic errors'
