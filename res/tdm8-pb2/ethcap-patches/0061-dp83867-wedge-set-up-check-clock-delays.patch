@@ -1,0 +1,71 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: check which clocks are delayed after a wedge reset
+
+After a reset through its reset line the PHY is set up again, and the
+set-up is read back, as a bit-banged write reports no error
+(dp83867_wedge_setup). The register read back is RGMIIDCTL, the two
+delays. Its reset value is 2.00 ns for both. A board with these delays
+cannot tell a set-up whose writes were lost from one that took: the link
+comes up on a PHY with its reset values.
+
+The PHY then delays the transmit clock too, which the MAC already does
+on a board with "rgmii-id" on an am65-cpsw ("rgmii-rxid" for the PHY).
+
+Read RGMIICTL back as well. Its bits 1:0 say which clocks are delayed:
+both after a reset, and what the interface mode asks for once set up.
+With "rgmii-id" for the PHY that is both again, and only the delays can
+tell, as before.
+
+One more read of an MMD register, after a wedge reset only.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -982,13 +982,30 @@
+ #define DP83867_WEDGE_HOLDOFF_MIN_S	30
+ #define DP83867_WEDGE_HOLDOFF_MAX_S	480
+ 
++/* RGMIICTL, bits 1:0, as config_init sets them for the interface mode */
++static int dp83867_rgmii_delays_on(struct phy_device *phydev)
++{
++	switch (phydev->interface) {
++	case PHY_INTERFACE_MODE_RGMII_ID:
++		return DP83867_RGMII_TX_CLK_DELAY_EN |
++		       DP83867_RGMII_RX_CLK_DELAY_EN;
++	case PHY_INTERFACE_MODE_RGMII_TXID:
++		return DP83867_RGMII_TX_CLK_DELAY_EN;
++	case PHY_INTERFACE_MODE_RGMII_RXID:
++		return DP83867_RGMII_RX_CLK_DELAY_EN;
++	default:
++		return 0;
++	}
++}
++
+ /* Set the PHY up again after a reset through its reset line, as phylib does
+  * when it attaches it (phy_init_hw: soft reset, fixups, config_init with the
+  * strap quirks, RGMII delays, FIFO depth, lane swap, clock output and
+  * interrupt output), then its advertisement, and restart autonegotiation.
+  * A bit-banged write reports no error and an unanswered read returns 0xffff,
+  * so the set-up is checked: on RGMII, the delays config_init wrote
+- * (RGMIIDCTL, bits 7:0), then PHYIDR2 at the end. One that did not take is
++ * (RGMIIDCTL, bits 7:0) and which clocks it delays (RGMIICTL, bits 1:0),
++ * then PHYIDR2 at the end. One that did not take is
+  * made again at the next polls, then no more often than
+  * DP83867_WEDGE_HOLDOFF_MIN_S.
+  */
+@@ -1008,6 +1025,16 @@
+ 		    dp83867->tx_id_delay << DP83867_RGMII_TX_CLK_DELAY_SHIFT))
+ 			ret = -EIO;
+ 	}
++	/* Delays of 2.00 ns are RGMIIDCTL's reset value too. After a reset both
++	 * clocks are delayed: only "rgmii-id" sets up the same.
++	 */
++	if (!ret && phy_interface_is_rgmii(phydev)) {
++		val = phy_read_mmd(phydev, DP83867_DEVADDR, DP83867_RGMIICTL);
++		if (val < 0 || (val & (DP83867_RGMII_TX_CLK_DELAY_EN |
++				       DP83867_RGMII_RX_CLK_DELAY_EN)) !=
++		    dp83867_rgmii_delays_on(phydev))
++			ret = -EIO;
++	}
+ 	if (!ret && !dp83867_id_answers(phydev, phy_read(phydev, MII_PHYSID2)))
+ 		ret = -EIO;
+ 

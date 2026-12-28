@@ -381,7 +381,11 @@ The reset path has not run on hardware yet: the bench test below is the plan. If
 - Once PHYIDR2 answers, the driver sets the PHY up again as phylib does at attach: soft reset, RGMII delays, FIFO depth, lane swap, then the advertisement, and autonegotiation restarts.
 - Nothing is written to the PHY before it answers.
 
-A write on this bus reports no error, so the driver reads the set-up back: the RGMII delays, then PHYIDR2.
+A write on this bus reports no error, so the driver reads the set-up back: the RGMII delays, which clocks are delayed, then PHYIDR2.
+
+Delays of 2.00 ns are also the PHY's reset values, so they cannot show a lost set-up.
+
+The delayed clocks can: both after a reset, only the receive clock once set up.
 
 Until the set-up reads back, the link is held down, even if the PHY links on its reset values.
 

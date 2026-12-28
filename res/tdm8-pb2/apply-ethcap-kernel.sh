@@ -109,6 +109,8 @@
 #         neither: attached as before
 #   0060  RTL8211F: the ID read the same way; nothing is written, and the port stays closed, until it is right; at
 #         each set-up the chip's autonomous EEE and ALDPS off and read back; untested on hardware
+#   0061  DP83867: the set-up after a wedge reset (0053) reads back which clocks are delayed too: delays of 2.00 ns
+#         are the reset values, and a set-up whose writes were lost passed for one that took
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

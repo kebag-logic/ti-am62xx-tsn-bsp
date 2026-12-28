@@ -48,6 +48,8 @@ read again, checked against that PHYSTS. Checks:
   line, at most once per 30 s, doubling while it stays silent; never without a reset line; it holds the link down
   until the set-up reads back. The set-up (phy_init_hw, phy_config_aneg, the restart) is a stub: the test shows
   when it is called and what it reads back, not what it writes. A silent PHY logs a bounded number of lines.
+- 0061: that set-up reads back RGMIICTL's two delay bits too. Delays of 2.00 ns are the PHY's reset value: they do
+  not tell a set-up whose writes were lost from one that took, and the driver without 0061 brings that link up.
 - 0055, with kebag-logic,int-poll-gpios (the cap) and dp83867.int_poll 1 at boot: the PHY's INT/PWDN pin, armed
   and tested in config_init. With the link up, polls are 250 ms apart and read the pin first; a poll reads the PHY
   only with the pin asserted, or when the next full poll is due: 10 s after one that confirmed the link at the
@@ -100,9 +102,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058 and 0059 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059 and 0061 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -147,7 +149,7 @@ for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
 # 0059, the ID check before all this, has its own test: test-dp83867-id-check.py
-_, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
 GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
 assert GATE_AUTONEG not in body(drv, 'static bool dp83867_int_poll_gated(') and \
     GATE_AUTONEG in body(drv_0057, 'static bool dp83867_int_poll_gated('), 'the tree has no 0058'
@@ -255,6 +257,7 @@ own_heads = ('static bool dp83867_int_output_polled(', 'static int dp83867_int_o
              'static int dp83867_bmsr_confirm(', 'static int dp83867_update_link(',
              'static int dp83867_genphy_read_status(', 'static bool dp83867_id_answers(', 'static bool dp83867_bit_slip(',
              'static void dp83867_mdio_check(', 'static int dp83867_mdio_check(',
+             'static int dp83867_rgmii_delays_on(',
              'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(',
              'static bool dp83867_physts_linked(', 'static int dp83867_physts_agree(',
              'static int dp83867_link_up_mode(',
@@ -720,6 +723,16 @@ assert polls_of(fixed, name)[-1][1]['configured'] == 1 and at(name, 'ups') == [8
 assert 'MDIO: PHY set up after its reset: error -5, again at a later poll' in fixed_log
 print('PASS dp83867: a set-up made while the PHY fell silent again does not read back, is logged, and is made again '
       'at the first poll it answers')
+lost = "wedge, the set-up's writes lost once, the PHY answering, "
+for delays in ('delays 2.25 and 2.00 ns', 'both delays 2.00 ns'):
+    name = lost + delays
+    assert at(name, 'setups') == [3, 4] and at(name, 'ups') == [7], (name, at(name, 'setups'), at(name, 'ups'))
+neg, _ = run('wedge-without-0061', drv_0059, False)
+for delays, missed in (('delays 2.25 and 2.00 ns', False), ('both delays 2.00 ns', True)):
+    last = polls_of(neg, lost + delays)[-1][1]
+    assert last['link'] == 1 and (last['configured'] == 0) == missed, (delays, last)
+print('PASS dp83867: a set-up whose writes were lost while the PHY answers is made again at the next poll, also with '
+      'delays that are the reset values (2.00 ns); without 0061 that link comes up on a PHY not set up')
 assert at('wedge, the set-up after the reset fails once', 'pulses') == [3]
 assert at('wedge, the set-up after the reset fails once', 'inits') == [4]
 name = 'wedge, the set-up after the reset never takes'
@@ -854,8 +867,9 @@ print('PASS dp83867: int_poll is 0644 (0057), read at probe and where the pin is
       f'({len(writes)} write lines)')
 
 # M1: no pin (the SK, or the cap without the property): every line of every scenario as with 4.0.4's driver, but
-# those of the link-up scenarios, 0056's, checked against the wire above
-LINK_UP = {sc for (m, sc), (tag, _) in fixed.items() if tag == 'link-up'}
+# those of the link-up scenarios, 0056's, checked against the wire above, and of the lost set-up with the reset
+# values as its delays, 0061's
+LINK_UP = {sc for (m, sc), (tag, _) in fixed.items() if tag == 'link-up'} | {lost + 'both delays 2.00 ns'}
 
 
 def m1_lines(name):
@@ -867,7 +881,7 @@ assert m1_lines('without-0055') == m1_lines('patched')
 n, n_up = len(m1_lines('patched')), len(trace('patched', {'faults', 'clean'})) - len(m1_lines('patched'))
 print(f'PASS dp83867: M1 without the pin, all {n} polls of modes faults and clean are those of the driver without '
       f'0055 and 0056, reads, writes, statistics and the time of each poll included, but the {n_up} of the '
-      f'{len(LINK_UP)} link-up scenarios (0056)')
+      f'{len(LINK_UP) - 1} link-up scenarios (0056) and of the lost set-up (0061)')
 
 STATES = re.findall(r'^\s*(PHY_\w+)', block(phy_h, 'enum phy_state {'), re.M)
 RUNNING = STATES.index('PHY_RUNNING')

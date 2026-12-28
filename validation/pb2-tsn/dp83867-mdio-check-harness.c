@@ -97,6 +97,9 @@ typedef unsigned long long u64;
 #define AUTONEG_DISABLE 0
 #define AUTONEG_ENABLE 1
 #define PHY_POLL -1
+#define PHY_INTERFACE_MODE_RGMII_ID 8
+#define PHY_INTERFACE_MODE_RGMII_RXID 9
+#define PHY_INTERFACE_MODE_RGMII_TXID 10
 #define SPEED_UNKNOWN -1
 #define SPEED_10 10
 #define SPEED_100 100
@@ -152,6 +155,7 @@ struct phy_device {
 	void *priv;
 	int irq;
 	int interrupts;
+	int interface;
 	struct mdio_device mdio;
 	struct net_device *attached_dev;
 	const struct phy_driver *drv;
@@ -185,6 +189,7 @@ static int wedge_clears;                // a reset pulse ends the wedge after th
 static int wedge_left;                  // polls left until the wedge ends, after a pulse
 static int relink_at;                   // the poll the link is back at, after a reset or an autonegotiation restart
 static int pulses, inits, anegs, restarts, init_fails, setup_calls;
+static int lost_setups;                 // set-ups whose writes the PHY misses, though it answers every read
 static bool configured;                 // set up as at attach; a reset pulse puts the PHY back on its reset values
 static int phy_id2;                     // the silicon's PHYIDR2
 static int relapse_polls;               // after a pulse, the PHY answers one read, then is silent this many polls
@@ -245,6 +250,8 @@ static u64 skip_bad;                    // with the pin in use, of the polls phy
 static unsigned status_calls;           // calls of the driver's .read_status
 static char last_log[200];              // the driver's last log line, '|', '=' and the newline made spaces
 static int start_duplex = DUPLEX_FULL;  // the link's duplex from the next start() on
+static u32 start_rx_delay = 8;          // the device tree's receive delay from the next start() on (8: 2.25 ns)
+static u32 rx_delay;
 static u64 all_reads, gpio_reads, micr_set, force_writes, i1_checked;      // in the scenario: MDIO reads, GPIO reads, MICR
                                                               // writes other than 0, polls the link was checked at
 static unsigned long next_interval;     // the time phylib queued the next poll after
@@ -890,12 +897,19 @@ static int genphy_resume(struct phy_device *p)
 	return 0;
 }
 static int genphy_suspend(struct phy_device *p) { (void)p; return 0; }
-// RGMIIDCTL: the cap's delays (RX 2.25 ns, TX 2.00 ns) once set up, the reset value (2.00 ns both) before
+// RGMIIDCTL: the device tree's delays (2.00 ns to transmit) once set up, the reset value (2.00 ns both) before.
+// RGMIICTL: the receive clock delayed only ("rgmii-rxid") once set up, both clocks before.
 static int phy_read_mmd(struct phy_device *p, int devad, u32 r)
 {
 	(void)p;
-	assert(devad == 0x1f && r == 0x0086);
-	return wedged ? 0xffff : configured ? 0x0078 : 0x0077;
+	assert(devad == 0x1f && (r == 0x0086 || r == 0x0032));
+	if (wedged) {
+		return 0xffff;
+	}
+	if (r == 0x0032) {
+		return configured ? 0x00d1 : 0x00d3;
+	}
+	return configured ? 0x0070 | rx_delay : 0x0077;
 }
 
 #include "dp83867-mdio-extracted.inc"
@@ -946,7 +960,9 @@ static int phy_init_hw(struct phy_device *p)
 	if (in_use) {
 		init_bmcr += reads[MII_BMCR] - bmcr_before;
 	}
-	if (!wedged) {
+	if (lost_setups > 0) {
+		lost_setups--;
+	} else if (!wedged) {
 		configured = true;
 		if (rewedge_after) {
 			rewedge_at = cur_poll + rewedge_after;
@@ -1002,11 +1018,14 @@ static void start(int irq, bool force, int speed)
 	n_drops = 0;
 	read_polls = 0;
 	memset(&priv, 0, sizeof priv);
-	priv.rx_id_delay = 8;
+	rx_delay = start_rx_delay;
+	start_rx_delay = 8;
+	priv.rx_id_delay = rx_delay;
 	priv.tx_id_delay = 7;
 	memset(&phy, 0, sizeof phy);
 	phy.priv = &priv;
 	phy.phy_id = 0x2000a231;
+	phy.interface = PHY_INTERFACE_MODE_RGMII_RXID;
 	phy.irq = irq;
 	mac.ethtool_ops = mac_kind == MAC_NO_COUNT ? &mac_ops_no_count : &mac_ops;
 	phy.attached_dev = mac_kind == MAC_DETACHED ? NULL : &mac;
@@ -1027,6 +1046,7 @@ static void start(int irq, bool force, int speed)
 	wedge_clears = 0;
 	wedge_left = 0;
 	relink_at = 0;
+	lost_setups = 0;
 	pulses = inits = anegs = restarts = init_fails = setup_calls = 0;
 	configured = true;
 	phy_id2 = 0xa231;
@@ -1565,6 +1585,10 @@ static void scenarios(void)
 	up(); wedged = true; wedge_clears = 2; for (int n = 0; n < 10; ++n) { step("poll"); }
 	RESET("wedge, the set-up after the reset fails once");
 	up(); wedged = true; init_fails = 1; for (int n = 0; n < 9; ++n) { step("poll"); }
+	RESET("wedge, the set-up's writes lost once, the PHY answering, delays 2.25 and 2.00 ns");
+	up(); wedged = true; lost_setups = 1; for (int n = 0; n < 9; ++n) { step("poll"); }
+	RESET("wedge, the set-up's writes lost once, the PHY answering, both delays 2.00 ns");
+	start_rx_delay = 7; up(); wedged = true; lost_setups = 1; for (int n = 0; n < 9; ++n) { step("poll"); }
 	RESET("wedge that a reset does not end");
 	up(); wedged = true; wedge_clears = -1; for (int n = 0; n < 1000; ++n) { step("poll"); }
 	RESET("wedge, over at the reset, again 10 polls later");
