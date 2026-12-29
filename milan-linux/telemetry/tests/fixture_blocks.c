@@ -55,7 +55,8 @@
 //                      the loops' slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
 //   timing-loop-starts the loops have set no thresholds yet
 //   timing-no-tick     as timing-no-talker, on the packet socket: no delay after a tick, no packets counted by it
-//   timing-listener-stands  the listener gave its last report 4 s ago, the talker goes on
+//   timing-listener-stands, timing-talker-stands
+//                      that side gave its last report 4 s ago, the other goes on
 //   timing-busy        the timing block left in the middle of an update (odd seq)
 //   timing-unpublished made, and nothing written yet
 //   timing-other-size  its size field says 16 bytes
@@ -129,6 +130,7 @@ enum fixture_mode {
 	MODE_TIMING_LOOP_STARTS,
 	MODE_TIMING_NO_TICK,
 	MODE_TIMING_LISTENER_STANDS,
+	MODE_TIMING_TALKER_STANDS,
 	MODE_TIMING_BUSY,
 	MODE_TIMING_UNPUBLISHED,
 	MODE_TIMING_OTHER_SIZE,
@@ -144,6 +146,7 @@ static const char *const mode_names[MODES] = {
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
 	"timing-recent", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
 	"timing-no-talker", "timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-listener-stands",
+	"timing-talker-stands",
 	"timing-busy", "timing-unpublished", "timing-other-size", "timing-bad-publication", "timing-bad-figures",
 };
 
@@ -605,10 +608,10 @@ static void timing_no_tick(struct media_tm *m)
 	one[MTM_5S].left_out = 12;
 }
 
-// Every source of the listener's thread, its totals as they were
-static void timing_listener_stands(struct media_tm *m, int64_t now)
+// Every source of one thread, from FIRST up to END, its totals as they were
+static void timing_side_stands(struct media_tm *m, int64_t now, unsigned first, unsigned end)
 {
-	for (unsigned k = MTM_LISTENER_SLACK; k < MTM_CLOCK_ERROR; ++k) {
+	for (unsigned k = first; k < end; ++k) {
 		m->stat[k].end_ns = now - 4000000000LL;
 	}
 }
@@ -715,7 +718,9 @@ static int write_timing(const char *name, enum fixture_mode mode, uint32_t write
 	} else if (mode == MODE_TIMING_NO_TICK) {
 		timing_no_tick(m);
 	} else if (mode == MODE_TIMING_LISTENER_STANDS) {
-		timing_listener_stands(m, now);
+		timing_side_stands(m, now, MTM_LISTENER_SLACK, MTM_CLOCK_ERROR);
+	} else if (mode == MODE_TIMING_TALKER_STANDS) {
+		timing_side_stands(m, now, MTM_TALKER_SLACK, MTM_LISTENER_SLACK);
 	}
 	timing_bad(m, mode);
 	if (mode != MODE_TIMING_BUSY) {

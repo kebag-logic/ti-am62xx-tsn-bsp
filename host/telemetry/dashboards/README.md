@@ -93,11 +93,13 @@ The `up` of those two queries is the one exception: its window keeps a gone boar
 
 The Timing dashboard has a test of its own there: each panel's unit, stats, window and limit against its caption, and each column of its fault table against its family.
 
-That test demands the form above in every query of the dashboard.
+Its table `DRAWN` holds what each graph reads and the name it is drawn by. The test makes the whole query of it, in the form above, and wants just that.
 
 With `--prometheus URL` it also runs every query on that Prometheus, with the datasource's `lookback_delta`. A refused query fails; an empty answer is listed, since some panels are empty on a healthy board.
 
 `test_port_change.py PROMETHEUS` runs the Timing dashboard's queries on a real Prometheus while the relay port changes. No figure of the old port may show.
+
+Then the listener's thread stands still: none of its rates may show, and the panel of the threads must say so.
 
 It takes a minute and needs the kit's Prometheus, so no CI runs it. Run it by hand after a change of a query there.
 

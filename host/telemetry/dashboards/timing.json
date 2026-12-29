@@ -436,7 +436,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Media clock error",
-      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s: the least, the mean and the greatest. On the internal clock no steps are added and the old ones run out. A change of the source or of the lock leaves a report out. No limit: a trend.",
+      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s: the least, the mean and the greatest. On the internal clock no steps are added and the old ones run out. A change of tracking, source or input run, or a media clock restart, leaves a report out. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -1091,7 +1091,7 @@
       "id": 15,
       "type": "stat",
       "title": "Records lost and reports left out in the last hour",
-      "description": "An estimate from the scrapes, the most of any one source. Records lost: written over before the main thread read them, so no figure and no count here holds them. Reports left out: gPTP time stepped in them or up to 1 s before, or the media clock changed its source or lock.",
+      "description": "An estimate from the scrapes, the most of any one source. Records lost: written over before the main thread read them, so no figure and no count here holds them. Reports left out: gPTP time stepped in them or up to 1 s before, or the media clock changed its tracking, its source or the input's run, or restarted.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
