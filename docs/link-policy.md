@@ -262,7 +262,9 @@ A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
 Bit 15 of STAT1000 says that the two PHYs could not agree on master and slave. phylib then stops the PHY until eth0 is closed and opened.
 
-A missed read (`0xffff`) has that bit set too. It can hit any poll that does not find the link up before and after:
+On a full status check the driver reads STAT1000 for the role. Only completed autonegotiation adds the partner read covered here. A valid fault on that read stops polling.
+
+A full check is any poll that does not find the link up before and after. A missed read (`0xffff`) has bit 15 set too:
 
 | The missed read falls | Without the guard |
 |---|---|
@@ -279,7 +281,7 @@ A held poll reports no speed, duplex or role. The next one, a second later, read
 
 `link_up_fault_unread` counts the held polls, and `dmesg` says `STAT1000 not read, then` with the second value. On a steady link the counter stays still.
 
-A read that ends with an error, not with a value, stops the PHY as before.
+Normal successful polls are unchanged. A valid fault skips the kernel's second, diagnostic CTRL1000 read. A read that ends with an error stops the PHY as before.
 
 ## MDIO timing at the pins
 

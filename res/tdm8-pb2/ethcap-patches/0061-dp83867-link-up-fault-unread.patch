@@ -11,8 +11,10 @@ On the AM62x the MDIO bus is driven by software, and a read the PHY does
 not answer returns 0xffff, without an error. That value has bit 15 set
 too. So one missed read there stops Ethernet.
 
-It is read at every poll that does not find the link up before and after,
-if BMSR shows autonegotiation complete:
+On a full status check the driver reads STAT1000 for the role. Only
+completed autonegotiation adds the partner read covered here. A valid
+fault on that read stops polling. A full check is every poll that does
+not find the link up before and after. A missed read there falls:
 
 - mostly as a link comes up: then there is no link;
 - if the link dropped and came back between two polls: phylib had already
@@ -36,8 +38,10 @@ genphy_read_lpa. The first readable value decides, as a read clears bit 15
 With an interrupt there is no next poll, so genphy_read_lpa stays. No
 board of this repository uses one.
 
-A poll with every read answered makes the same reads as before. A held one
-reads STAT1000 once more, and LPA not.
+Normal successful polls are unchanged. A valid fault skips the diagnostic
+CTRL1000 read, with which phylib suggests conflicting manual settings. An
+unreadable word adds one retry. A fault or error on retry propagates,
+otherwise the driver holds the link down, without reading LPA.
 
 What stays: genphy_read_master_slave reads STAT1000 just before. A fault
 bit that this read clears shows in the role only, as before.

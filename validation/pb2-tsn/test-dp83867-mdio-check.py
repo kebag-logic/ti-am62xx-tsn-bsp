@@ -84,7 +84,9 @@ read again, checked against that PHYSTS. Checks:
 - 0061: where genphy_read_lpa reads STAT1000 of a polled PHY, the first readable value decides (scenarios tagged
   "fault"). With the master/slave fault bit it stops the PHY, as phylib does, also if the next read is clear. An unread
   value is read once more, and the link is held down for the poll, with no speed, duplex or role shown; the next poll
-  reads everything again. Nothing else changes, and no other poll makes a read more.
+  reads everything again. Normal successful polls are unchanged. A valid fault skips the diagnostic CTRL1000 read. An
+  unreadable word adds one retry. A fault or error on retry propagates, otherwise the driver holds the link down.
+  stat1000_table.py gives the driver's function every value at both reads, and compares it with genphy_read_lpa.
 
 Fixtures are retained in WORKDIR.
 """
@@ -95,6 +97,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+import stat1000_table
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -571,6 +575,37 @@ for number, (what, old, new, fails) in enumerate((
     neg, _ = run(f'0061-{number}', drv.replace(old, new), False)
     assert any(fails in b for b in fault_checks(neg)), (what, fault_checks(neg))
     print(f'PASS dp83867: 0061, {what}, fails "{fails}"')
+
+
+# ---- every STAT1000 value at both reads (0061), and the partner's modes as genphy_read_lpa takes them
+def table(name, text):
+    """The first value for which the driver's dp83867_read_lpa is not right, or ''."""
+    parts = ['struct dp83867_private { u64 link_up_fault_unread; };',
+             re.search(r'^#define DP83867_STAT1000_RESERVED.*$', text, re.M)[0],
+             'static ' + body(phy_device, 'int genphy_read_lpa(struct phy_device *phydev)\n{'),
+             body(text, 'static bool dp83867_stat1000_unread('), body(text, 'static int dp83867_read_lpa(')]
+    return stat1000_table.check(work, name, '\n'.join(parts), 'dp83867_read_lpa', 'struct dp83867_private',
+                                'link_up_fault_unread')
+
+
+assert not table('driver', drv), table('driver', drv)
+print('PASS dp83867: 0061, each of the 65536 values at the first and at the second read, with each kind of value at the '
+      'other: the verdict, the reads, the hold and the modes are right; where phylib is to decide, as genphy_read_lpa')
+SECOND = '\t\theld = true;\n\t\tstat = phy_read(phydev, MII_STAT1000);\n'
+CONVERTED = 'mod_linkmode_lpa_t(phydev->lp_advertising, '
+for number, (what, old, new) in enumerate((
+        ('only reserved bit 8 looked at', 'GENMASK(9, 8)', 'GENMASK(8, 8)'),
+        ('only reserved bit 9 looked at', 'GENMASK(9, 8)', 'GENMASK(9, 9)'),
+        ('a fault with idle errors on the second read missed', SECOND,
+         SECOND + '\t\tif (stat >= 0 && stat & 0xff)\n\t\t\tstat = 0xffff;\n'),
+        ("the partner's LPA lost", f'mii_lpa_{CONVERTED}lpa)', f'mii_lpa_{CONVERTED}0)'),
+        ("the partner's STAT1000 lost", f'mii_stat1000_{CONVERTED}stat)', f'mii_stat1000_{CONVERTED}0)'),
+        ("the partner's old modes kept in a hold", '\t\tgenphy_read_lpa(phydev);\t/*', '\t\t/*'),
+        ('STAT1000 read of a PHY without gigabit', ' ||\n\t    !phydev->is_gigabit_capable', ''))):
+    assert drv.count(old) == 1, what
+    wrong = table(f'wrong-{number}', drv.replace(old, new))
+    assert wrong, what
+    print(f'PASS dp83867: 0061, {what}, fails the table: {wrong.splitlines()[0]}')
 
 
 def waits(runs, keep=lambda mode, scenario: True):
