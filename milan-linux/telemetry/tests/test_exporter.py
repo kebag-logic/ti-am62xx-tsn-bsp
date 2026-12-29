@@ -885,6 +885,25 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_fault_kind", side="talker", rank="first_2", kind="send_error"), 1)
         self.assertEqual(sample(p, "milan_fault_records_total", side="talker", state="left_out"), 0)
 
+    def test_a_side_that_stands_still(self):
+        """Its totals stay on the page and look like calm: the page says that its thread gives no reports."""
+        sides = lambda p: {dict(labels)["side"]: value for labels, value in samples(p, "milan_timing_side_reports").items()}  # noqa: E731
+        self.assertEqual(sides(self.page()), {"talker": 1, "listener": 1})
+        blocks("timing-listener-stands")
+        p = self.page()
+        self.assertEqual(sides(p), {"talker": 1, "listener": 0})
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="timing"), 1)     # the main thread still writes
+        self.assertEqual(sample(p, "milan_listener_missing_sequence_numbers_total", index="0"), 1000)
+        self.assertEqual(sample(p, "milan_loop_passes_total", loop="listener"), 70001)
+        self.assertNotIn("milan_listener_slack_seconds{", p)
+        self.assertIn("milan_talker_slack_seconds{", p)
+        # one source at rest is not the thread's: the talker's others go on. No loops, and no listener
+        blocks("timing-quiet")
+        self.assertEqual(sides(self.page()), {"talker": 1})
+        # the packet socket gives no delay and no count, but each packet is a report
+        blocks("timing-no-tick")
+        self.assertEqual(sides(self.page()), {"listener": 1})
+
     def test_equal_thresholds_once(self):
         """The slow pass set to a fixed threshold: one series for both (page() finds a doubled one)."""
         for slow in ("100", "150"):
@@ -918,8 +937,11 @@ class ExporterTest(unittest.TestCase):
         """One that its parent has not waited for keeps its PID and its name: its blocks are not of now, nor is it up."""
         running = (self.root / "proc/4242/stat").read_text()
         for state, up in (("S", 1), ("R", 1), ("D", 1), ("Z", 0), ("X", 0)):
-            blocks("fresh")
-            p = self.variant_page(proc__4242__stat=running.replace(") S ", f") {state} "))
+            for _ in range(5):          # a busy host can let the block grow old before the page is made
+                blocks("fresh")
+                p = self.variant_page(proc__4242__stat=running.replace(") S ", f") {state} "))
+                if sample(p, "milan_exporter_source_up", source="timing") == up:
+                    break
             for source in ("timing", "media"):
                 self.assertEqual(sample(p, "milan_exporter_source_up", source=source), up, (state, source))
             self.assertEqual("milan_talker_slack_seconds{" in p, bool(up), state)

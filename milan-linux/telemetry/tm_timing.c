@@ -246,6 +246,28 @@ static void fault_counts(struct tm_body *b, const struct media_tm *m)
 	}
 }
 
+// Whether the side's thread still gives records, whatever is in them. If not, its counts stand still too, and that is no
+// sign of health
+static bool side_reports(const struct tm_snap *s, unsigned side)
+{
+	unsigned k = side == TALKER ? MTM_TALKER_SLACK : MTM_LISTENER_SLACK;
+	const unsigned end = side == TALKER ? MTM_LISTENER_SLACK : MTM_CLOCK_ERROR;
+	while (k < end && !media_tm_moving(&s->timing, k, s->now_ns)) {
+		k++;
+	}
+	return k < end;
+}
+
+static void sides(struct tm_body *b, const struct tm_snap *s)
+{
+	tm_family(b, "milan_timing_side_reports", "gauge");
+	for (unsigned at = 0; at < SIDES; ++at) {
+		if (side_of(&s->timing, at) != NULL) {
+			tm_u64(b, side_reports(s, at), "side=\"%s\"", side_names[at]);
+		}
+	}
+}
+
 #define RECORDS (SIDES * 2u * MTM_KEPT)
 
 // Kept record r of both sides: of each the first ones, then the last ones,
@@ -380,6 +402,7 @@ void tm_collect_timing(struct tm_body *b, const struct tm_snap *s)
 	const struct media_tm *m = &s->timing;
 	windows(b, s);
 	window_grounds(b, s);
+	sides(b, s);
 	source_counter(b, m, "milan_timing_samples_total", stat_samples);
 	source_counter(b, m, "milan_timing_reports_left_out_total", stat_left_out);
 	source_counter(b, m, "milan_timing_records_lost_total", stat_lost);
