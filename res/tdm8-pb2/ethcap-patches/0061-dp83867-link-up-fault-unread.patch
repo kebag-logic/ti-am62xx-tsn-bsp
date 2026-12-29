@@ -1,0 +1,96 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: an unanswered read as the link comes up does not stop the PHY
+
+Read in the code and shown on a model, not seen on a board.
+
+As a link comes up, genphy_read_lpa reads STAT1000 and takes bit 15 for a
+failed choice of master and slave. It returns -ENOLINK, and phylib's state
+machine goes to PHY_ERROR: no more polls, and no link until the port is
+closed and opened again.
+
+On the AM62x the MDIO bus is driven by software, and a read the PHY does
+not answer returns 0xffff, without an error. That value has bit 15 set
+too. So one missed read, at the poll that finds the link up, stops
+Ethernet.
+
+Now a polled PHY's STAT1000 is read again after that error:
+
+- A valid value with bit 15 set is a real fault: -ENOLINK, as before.
+- Anything else: the link stays down for this poll. The next one, a second
+  later, reads everything again. Counted in link_up_fault_unread.
+- A read error is returned, as before.
+
+With an interrupt there is no next poll, so nothing changes there. No board
+of this repository uses one.
+
+No other poll makes a read more: STAT1000 is read only as a link comes up,
+and the second time only after the error.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -236,6 +236,7 @@
+ 	u64 link_up_held;
+ 	u64 link_up_unresolved;
+ 	unsigned int link_up_holds;	/* held link-up polls running */
++	u64 link_up_fault_unread;	/* dp83867_link_fault: no fault, held down */
+ 	/* dp83867_mdio_wedge, a PHY that stops answering MDIO */
+ 	u64 mdio_wedge_resets;		/* resets through the reset line */
+ 	unsigned int wedge_polls;	/* silent polls running */
+@@ -1179,6 +1180,32 @@
+ 	return values[0];
+ }
+ 
++/* As a link comes up, genphy_read_lpa takes bit 15 of STAT1000 for a failed
++ * choice of master and slave. Its -ENOLINK stops the PHY until the port is
++ * opened again. 0xffff, a read the PHY did not answer, has that bit too.
++ *
++ * So a polled link's STAT1000 is read again, and only a valid value shows a
++ * fault. Otherwise the link stays down for this poll: the next one reads
++ * everything again.
++ */
++static int dp83867_link_fault(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	int stat = phy_read(phydev, MII_STAT1000);
++
++	if (stat < 0)
++		return stat;
++	if (stat != 0xffff && stat & LPA_1000MSFAIL)
++		return -ENOLINK;
++
++	dp83867->link_up_fault_unread++;
++	phydev->link = 0;
++	dev_warn_ratelimited(&phydev->mdio.dev,
++			     "master/slave fault not confirmed, STAT1000 read again 0x%04x: link held down for a poll\n",
++			     stat);
++	return 0;
++}
++
+ static int dp83867_read_status(struct phy_device *phydev)
+ {
+ 	struct dp83867_private *dp83867 = phydev->priv;
+@@ -1189,6 +1216,8 @@
+ 	ret = phy_polling_mode(phydev) ?
+ 	      dp83867_genphy_read_status(phydev, status) :
+ 	      genphy_read_status(phydev);
++	if (ret == -ENOLINK && phy_polling_mode(phydev))
++		ret = dp83867_link_fault(phydev);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1746,6 +1775,7 @@
+ 	"int_link_down_flagged",
+ 	"int_link_down_unflagged",
+ 	"int_link_down_unsampled",
++	"link_up_fault_unread",
+ };
+ 
+ static int dp83867_get_sset_count(struct phy_device *phydev)
+@@ -1794,6 +1824,7 @@
+ 	data[25] = dp83867->int_link_down_flagged;
+ 	data[26] = dp83867->int_link_down_unflagged;
+ 	data[27] = dp83867->int_link_down_unsampled;
++	data[28] = dp83867->link_up_fault_unread;
+ }
+ 
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)

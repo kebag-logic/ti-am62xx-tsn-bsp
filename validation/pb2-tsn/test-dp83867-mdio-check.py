@@ -81,6 +81,9 @@ read again, checked against that PHYSTS. Checks:
   PHY_UP (ethtool -s) the line is read before the set-up: a loss it signalled is flagged at the set-up's poll, one
   the set-up causes is unsampled, as is one whose line read failed (M42). The driver without 0058 fails M41 and
   M42, as do X31, X32, X42 to X48 and X64 to X66.
+- 0061: as a polled link comes up, a STAT1000 value with the master/slave fault bit is read again. Only a valid second
+  value with that bit stops the PHY, as phylib does; else the link is held down for the poll and comes up at the next
+  (scenarios tagged "fault"). Nothing else changes, and no other poll makes a read more.
 
 Fixtures are retained in WORKDIR.
 """
@@ -100,9 +103,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058 and 0059 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059 and 0061 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -147,8 +150,9 @@ for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
 # 0059, the ID check before all this, has its own test: test-dp83867-id-check.py
-_, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
 GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
+assert 'dp83867_link_fault' in drv and 'dp83867_link_fault' not in drv_0059, 'the tree has no 0061'
 assert GATE_AUTONEG not in body(drv, 'static bool dp83867_int_poll_gated(') and \
     GATE_AUTONEG in body(drv_0057, 'static bool dp83867_int_poll_gated('), 'the tree has no 0058'
 assert 'dp83867_int_poll_setup' in drv_0057 and 'dp83867_int_poll_setup' not in drv_0056, 'the tree has no 0057'
@@ -222,6 +226,12 @@ assert body(drv_0056, 'static bool dp83867_physts_up(') == body(drv_0055, 'stati
 print('PASS dp83867: 0056 adds to read_status only the check of a polled link coming up (dp83867_link_up_mode); '
       '0048\'s and 0050\'s PHYSTS checks use 0055\'s decoder, moved before them unchanged')
 
+# 0061: read_status takes its -ENOLINK back unless a second value shows the fault, polled only
+removed, added, _ = changes(body(drv_0059, head), body(drv, head))
+assert not removed and added == ['\tif (ret == -ENOLINK && phy_polling_mode(phydev))',
+                                 '\t\tret = dp83867_link_fault(phydev);'], (removed, added)
+print('PASS dp83867: 0061 adds to read_status only the second look at a master/slave fault of a polled link')
+
 i = drv.index('static struct phy_driver dp83867_driver[] = {')
 table = drv[i:drv.index('\n};\n', i)]
 for op, fn in (('read_status', 'int_poll_read_status'), ('get_next_update_time', 'get_next_update_time'),
@@ -234,7 +244,8 @@ stats = ['mdio_invalid_bmcr_seen', 'mdio_invalid_bmcr_repaired', 'link_down_debo
          'int_polls_event', 'int_polls_safety', 'int_polls_unconfirmed', 'int_missed_changes', 'int_full_runs',
          'int_arm_failures', 'int_isr_invalid', 'int_mode_mismatch', 'link_up_physts_again', 'link_up_held',
          'link_up_unresolved',
-         'int_link_down_flagged', 'int_link_down_unflagged', 'int_link_down_unsampled']
+         'int_link_down_flagged', 'int_link_down_unflagged', 'int_link_down_unsampled',
+         'link_up_fault_unread']
 assert re.findall(r'"(\w+)"', names) == stats, names
 print(f'PASS dp83867: {", ".join(stats)} in the PHY statistics')
 
@@ -258,7 +269,7 @@ own_heads = ('static bool dp83867_int_output_polled(', 'static int dp83867_int_o
              'static void dp83867_wedge_setup(', 'static void dp83867_mdio_wedge(',
              'static bool dp83867_physts_linked(', 'static int dp83867_physts_agree(',
              'static int dp83867_link_up_mode(',
-             'static int dp83867_config_aneg(',
+             'static int dp83867_config_aneg(', 'static int dp83867_link_fault(',
              'static int dp83867_read_status(struct phy_device *phydev)\n{',
              'static bool dp83867_int_poll_gated(', 'static u64 dp83867_int_poll_state(',
              'static const char *dp83867_int_poll_release(', 'static int dp83867_int_poll_probe(',
@@ -382,7 +393,7 @@ def compare(before, fixed):
     """The scenarios where the patched driver is not as required; and one summary line per scenario."""
     bad, rows = [], []
     for (mode, scenario), (tag, polls) in fixed.items():
-        if mode != 'faults' or tag == 'reset':
+        if mode != 'faults' or tag in ('reset', 'fault'):       # each has its own check below
             continue
         ref = before[('clean' if tag in FIXED else 'faults', scenario)][1]
         rc2 = before[('faults', scenario)][1]
@@ -446,7 +457,7 @@ for row in rows:
     print(row)
 if bad:
     sys.exit('\n'.join(bad) + '\nFAIL dp83867: the patched driver, as above')
-n = sum(len(p) for (m, _), (t, p) in fixed.items() if m == 'faults' and t != 'reset')
+n = sum(len(p) for (m, _), (t, p) in fixed.items() if m == 'faults' and t not in ('reset', 'fault'))
 print(f'PASS dp83867: {len(rows)} scenarios, {n} polls: as without the patches at every poll, except the '
       + ', '.join(f'{sum(r.startswith(t) for r in rows)} {t}' for t in FIXED)
       + ' ones, which are as without the missed BMCR read or the link-down BMSR reading, and the '
@@ -456,6 +467,67 @@ assert sorted(sc for (m, sc), (tag, _) in fixed.items() if m == 'faults' and tag
     'back at 100, PHYSTS 0xffff', 'link down, first of the two BMSR reads missed',
     'link down, second of the two BMSR reads missed', 'link down, second of the two BMSR reads missed, PHYSTS 0xa802',
     'link trains at the BMCR read, BMCR valid']
+
+
+# ---- STAT1000 with the fault bit as the link comes up (0061)
+NOT_ANSWERED = {                                 # polls that the link is held down
+    'link back, STAT1000 #2 0xffff': 1, 'link back at 1000, STAT1000 #2 0xffff': 1,
+    'link back, STAT1000 #2 and #3 0xffff': 1, 'link back, STAT1000 #2 and #3 0xffff at 3 polls': 3}
+STOPPED = {                                      # the error that stops the PHY
+    'link back, STAT1000 #2 0xffff, #3 -EIO': -5, 'link back, a real master/slave fault': -67,
+    'link back, STAT1000 #2 0xffff, #3 a real fault': -67,
+    'link back, STAT1000 #2 0xffff, with an interrupt': -67}
+
+
+def fault_checks(runs):
+    """0061's scenarios that are not as required."""
+    bad = []
+    for mode in ('faults', 'pin'):
+        for name, held in NOT_ANSWERED.items():
+            polls = [p for step, p in runs[(mode, name)][1] if step != 'link fails']
+            for n, p in enumerate(polls):
+                up = n >= held
+                want = {'carrier': str(int(up)), 'polling': '1', 'err': '0', 'fault_unread': str(min(n + 1, held))}
+                if {k: p[k] for k in want} != want or up and not at_wire(p):
+                    bad.append(f'{mode}: {name}, poll {n + 1}')
+        for name, err in STOPPED.items():
+            if (mode, name) not in runs:
+                continue                         # no pin with an interrupt
+            polls = [p for step, p in runs[(mode, name)][1] if step != 'link fails']
+            if any(p['carrier'] != '0' or p['fault_unread'] != '0' for p in polls) or polls[0]['err'] != str(err):
+                bad.append(f'{mode}: {name}')
+    return bad
+
+
+assert {sc for (_, sc), (tag, _) in fixed.items() if tag == 'fault'} == {*NOT_ANSWERED, *STOPPED}
+assert not fault_checks(fixed), fault_checks(fixed)
+# without the patches each of them stops the PHY: no poll, no link, until the port is opened again
+for name in (*NOT_ANSWERED, *STOPPED):
+    last = polls_of(before, name)[-1][1]
+    assert (last['carrier'], last['wire']) == (0, 1), (name, last)
+for name in NOT_ANSWERED:
+    assert polls_of(before, name)[-1][1]['polling'] == 0, name
+want = 'master/slave fault not confirmed, STAT1000 read again 0xffff: link held down for a poll'
+assert want in fixed_log, want
+print(f'PASS dp83867: STAT1000 not answered as the link comes up: held down for that poll, up at the next one, counted '
+      f'(link_up_fault_unread), {len(NOT_ANSWERED)} cases, with and without the pin; without 0061 the PHY stops. '
+      'A real fault, a read error and an interrupt-driven PHY: as without it')
+SECOND_LOOK = '\tif (stat != 0xffff && stat & LPA_1000MSFAIL)\n\t\treturn -ENOLINK;\n'
+for number, (what, old, new, fails) in enumerate((
+        ('no second look', '\t\tret = dp83867_link_fault(phydev);\n', '\t\t;\n', 'STAT1000 #2 0xffff'),
+        ('0xffff taken for a fault', SECOND_LOOK, SECOND_LOOK.replace('stat != 0xffff && ', ''), 'STAT1000 #2 and #3 0xffff'),
+        ('a real fault not seen', SECOND_LOOK, '', 'a real master/slave fault'),
+        ('a read error ignored', '\tint stat = phy_read(phydev, MII_STAT1000);\n\n\tif (stat < 0)\n\t\treturn stat;\n',
+         '\tint stat = phy_read(phydev, MII_STAT1000) & 0x7fff;\n\n', '#3 -EIO'),
+        ('the link not held down', '\tdp83867->link_up_fault_unread++;\n\tphydev->link = 0;\n',
+         '\tdp83867->link_up_fault_unread++;\n', 'STAT1000 #2 0xffff'),
+        ('not counted', 'link_up_fault_unread++;', 'link_up_fault_unread += 0;', 'STAT1000 #2 0xffff'),
+        ('with an interrupt too', 'ret == -ENOLINK && phy_polling_mode(phydev)', 'ret == -ENOLINK', 'with an interrupt'))):
+    assert drv.count(old) == 1, what
+    neg, _ = run(f'0061-{number}', drv.replace(old, new), False)
+    assert any(fails in b for b in fault_checks(neg)), (what, fault_checks(neg))
+    print(f'PASS dp83867: 0061, {what}, fails "{fails}"')
+
 
 def waits(runs, keep=lambda mode, scenario: True):
     return {int(p['wait']) for (m, sc), (_, ps) in runs.items() if keep(m, sc) for _, p in ps}
@@ -854,8 +926,8 @@ print('PASS dp83867: int_poll is 0644 (0057), read at probe and where the pin is
       f'({len(writes)} write lines)')
 
 # M1: no pin (the SK, or the cap without the property): every line of every scenario as with 4.0.4's driver, but
-# those of the link-up scenarios, 0056's, checked against the wire above
-LINK_UP = {sc for (m, sc), (tag, _) in fixed.items() if tag == 'link-up'}
+# those of the link-up scenarios, 0056's, checked against the wire above, and of the fault scenarios, 0061's
+LINK_UP = {sc for (m, sc), (tag, _) in fixed.items() if tag in ('link-up', 'fault')}
 
 
 def m1_lines(name):
@@ -866,8 +938,8 @@ run('without-0055', drv_0053, False)
 assert m1_lines('without-0055') == m1_lines('patched')
 n, n_up = len(m1_lines('patched')), len(trace('patched', {'faults', 'clean'})) - len(m1_lines('patched'))
 print(f'PASS dp83867: M1 without the pin, all {n} polls of modes faults and clean are those of the driver without '
-      f'0055 and 0056, reads, writes, statistics and the time of each poll included, but the {n_up} of the '
-      f'{len(LINK_UP)} link-up scenarios (0056)')
+      f'0055, 0056 and 0061, reads, writes, statistics and the time of each poll included, but the {n_up} of the '
+      f'{len(LINK_UP)} link-up and fault scenarios (0056, 0061)')
 
 STATES = re.findall(r'^\s*(PHY_\w+)', block(phy_h, 'enum phy_state {'), re.M)
 RUNNING = STATES.index('PHY_RUNNING')

@@ -258,6 +258,19 @@ More held polls follow while no two values agree. A poll that reads the link dow
 
 A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
+### A missed read that looks like a fault
+
+At the poll that finds the link up, the kernel also reads STAT1000. Its bit 15 says that the two PHYs could not agree on master and slave.
+
+phylib then stops the PHY: no more polls, and no link until eth0 is closed and opened. A missed read (`0xffff`) has that bit set too.
+
+So the driver reads STAT1000 again after such a value (ethcap patch 0061):
+
+- A valid value with bit 15 set is a real fault, and the PHY stops as before.
+- Any other value holds the link down for this poll. The next one, a second later, reads everything again.
+
+`link_up_fault_unread` counts those held polls, and `dmesg` says `master/slave fault not confirmed`. On a steady link it stays still.
+
 ## MDIO timing at the pins
 
 On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.
