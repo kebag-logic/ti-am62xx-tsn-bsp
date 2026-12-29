@@ -18,8 +18,8 @@ include pb2-ethcap.table;
 	reset-deassert-us = <1000>;
 	// INT/PWDN_N on GPIO1_13, active low: the driver reads the line before each poll.
 	kebag-logic,int-poll-gpios = <&/bus@f0000/gpio@601000 13 1>;
-	// 1.75 ns
-	ti,rx-internal-delay = <6>;
+	// 2.25 ns: rev B's value, as rev C's tree includes rev B's. Not measured on rev C.
+	ti,rx-internal-delay = <8>;
 	// 4 bytes or nibbles; the driver refuses more than 3
 	ti,fifo-depth = <1>;
 	// Rev C routes the cable pairs straight. Written, as a marginal strap could turn the swap on.
