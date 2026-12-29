@@ -32,7 +32,7 @@ static const char *const daemons[DAEMONS] = {"flexptpd", "milan-ctrld", "milan-m
 static const char *const loop_threads[][2] = {{"milan-talker", "talker"}, {"milan-listener", "listener"}};
 #define LOOPS (sizeof loop_threads / sizeof loop_threads[0])
 
-// A PID found by name stays valid while its comm still says that name, so the
+// A PID found by name stays valid while that process runs under it, so the
 // whole of /proc is scanned only when a daemon (re)starts.
 static uint32_t daemon_pid[DAEMONS];
 
@@ -56,7 +56,7 @@ static void match_pid(uint32_t pid, void *arg)
 		return;
 	}
 	for (unsigned d = 0; d < DAEMONS; ++d) {
-		if (daemon_pid[d] == 0u && strcmp(comm, daemons[d]) == 0) {
+		if (daemon_pid[d] == 0u && strcmp(comm, daemons[d]) == 0 && tm_pid_is(pid, comm)) {
 			daemon_pid[d] = pid;
 		}
 	}

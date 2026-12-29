@@ -219,6 +219,9 @@ func TestAFailedTrialSaysWhatFailed(t *testing.T) {
 		if err == nil || !strings.HasSuffix(err.Error(), "the one file to send: "+reportFile(t, data)) {
 			t.Errorf("run = %v: the report's name is not the last thing said", err)
 		}
+		if c.full && (err == nil || !strings.Contains(err.Error(), "the disk of "+data+" has 36 GB free")) {
+			t.Errorf("run = %v: the refusal does not name the folder", err)
+		}
 	}
 }
 

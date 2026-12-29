@@ -11,8 +11,9 @@ Each observability tool in the image, with its command.
 | `S95avb status` | interrupts, shaper, traffic order, link, gPTP, stack and a [log request](#request-a-daemon-log-snapshot) | `/etc/init.d/S95avb status` | no | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L247) |
 | Boot state | where the AVB start is | `cat /run/avb.boot` | no | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L10) |
 | udev events | each port reopen to admit | `udevadm monitor --kernel --property --subsystem-match=net` | no | [`81-avb-resume.rules`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/udev/rules.d/81-avb-resume.rules) |
-| `milan-dp` | control-to-media handover, stream state, counters | `milan-dp` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L230) |
-| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L59) |
+| `milan-dp` | control-to-media handover, stream state, counters | `milan-dp` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L311) |
+| `milan-dp -t` | what the media threads measured of themselves | `milan-dp -t` | no, [audio tracing](../audio-tracing.md) | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L157) |
+| `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L68) |
 | `flexptpd-status` | the same block, flexPTP's names | `flexptpd-status flexptpd.eth0` | no | [flexptpd README](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
 | flexptpd log | with diagnostics on: lock changes, grandmaster changes. With them off the file exists, but its optional channels, `locked` and `bmca` among them, are silenced: read `milan-dp -g` first | `tail -f /var/log/flexptpd.log` | for lock and grandmaster events | [`AVB_GPTP_LOG`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L24), [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
 | `milan-gptp-watch` | PHC offset judged from the wire | `milan-gptp-watch -i eth0` | no | [`gptp_watch.c`](../../milan-linux/src/gptp_watch.c#L246) |
@@ -73,12 +74,54 @@ Before the first start of `milan-mediad` the page holds the control plane's line
 
 | Field | Meaning | Source |
 |---|---|---|
-| `link_up`, `gm_id` | what `milan-ctrld` told the media plane | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L133) |
-| `source<k>=`, `sink<k>=` | each stream's ID, address, VLAN, state | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L133) |
-| `clock_source`, `clock_locked` | the media clock and its lock | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L230) |
-| `talker_*`, `listener_*`, `crf_*` | stream health counters | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L230) |
-| `talker_late_worst_ns`, `_late_worst_wake_ns`, `_late_last_ns` | with diagnostics on: the worst send delay since start, that slot's late wake, the time of the last late slot | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L242) |
+| `link_up`, `gm_id` | what `milan-ctrld` told the media plane | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L214) |
+| `source<k>=`, `sink<k>=` | each stream's ID, address, VLAN, state | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L214) |
+| `clock_source`, `clock_locked` | the media clock and its lock | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L311) |
+| `talker_*`, `listener_*`, `crf_*` | stream health counters | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L311) |
+| `talker_late_worst_ns`, `_late_worst_wake_ns`, `_late_last_ns` | with diagnostics on: the worst send delay since start, that slot's late wake, the time of the last late slot | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L323) |
 | `milan_stream_input<k>=` | counters as GET_COUNTERS serves them | [Milan counters](../manager/milan-counters.md) |
+
+## `milan-dp -t`: the media threads' timing
+
+It prints the windows, counts and fault records of the telemetry page, on the board itself.
+
+It needs [audio tracing](../audio-tracing.md) on. `milan-mediad` keeps this block only then.
+
+Times are nanoseconds. `covered_us` is in microseconds, `talker_fifo` counts frames, and `listener_drain` counts packets.
+
+| Line | Meaning |
+|---|---|
+| `talker_slack_5s`, `listener_slack_<k>_5s` | the time left over the last 5 s: `min`, `avg`, `max`; negative: that time was past |
+| `talker_wake_5s` | how late the talker woke at most over the last 5 s |
+| `talker_work_5s`, `listener_work_5s` | a loop's work in a pass, in steps of 1 us; a `max` of 256000 is 255 us or more, and how much more is not known |
+| `input<k>` | an input's missing, out of order and late packets, and which tests found the late ones |
+| `talker_faults`, `listener_faults` | how many of each kind, and how many records |
+| `talker_fault_first_1` to `listener_fault_last_4` | the first four and the last four faults of each side |
+| `timing_age_ns` | how long ago `milan-mediad` wrote the block |
+| `age_ns` | how long ago a source closed its newest report, or a fault was taken |
+| `covered_us`, `reports_left_out` | how much time a window's records are of, and the reports of it that are not in it |
+
+What counts as late is said by `late_ns` and `guard_ns` in the `_settings` lines.
+
+A send may be a little past its slot, and a packet can be late with time left.
+
+What this run does not have, or did not measure, is not there: a loop, an input, a packet count without a tick.
+
+The talker's slack and both `_work` lines need `AVB_LOOPS=1`, the default. Without it the slack says `samples:0`, and the others are not there.
+
+A source that stood still for 2 s keeps its totals and has no windows.
+
+A window whose records cover under half of it has no figures. Its line then says `samples:0 covered_us:0`.
+
+What each figure says, and does not say: [the timing windows](../../milan-linux/telemetry/README.md#the-timing-windows).
+
+Without a block of now it prints a reason on stderr, nothing on stdout, and ends with status 1.
+
+The block outlives its writer: after a stop or a crash the reason is that `milan-mediad` has ended.
+
+If it died in the middle of a write, the block cannot be read, and the reason names that too.
+
+The figures of a run that has ended are in Prometheus, if it scraped the board.
 
 ## `milan-dp -g` and `flexptpd-status`
 
@@ -94,7 +137,7 @@ Before the first start of `milan-mediad` the page holds the control plane's line
 | `sync_timeouts` | `syncTimeouts` | Syncs not received in time |
 | (none) | `steps` | clock steps since start |
 
-Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L59), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
+Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L68), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
 
 ## `avb-trace.sh`: the persistent record
 
@@ -128,7 +171,7 @@ Sources: [the journal setting](../../br2-external/board/bb-pocketbeagle2/rootfs-
 |---|
 | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L247) |
 | [`avb-trace.sh` header](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-trace.sh#L6) |
-| [milan-dp source](../../milan-linux/src/milan_dp.c#L230) |
+| [milan-dp source](../../milan-linux/src/milan_dp.c#L311) |
 | [flexptpd README: the status block](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
 | [kernel patch 0037: open IDs and events](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L312) |
 | [Runtime diagnostics](../runtime-diagnostics.md) |

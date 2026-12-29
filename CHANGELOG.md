@@ -10,6 +10,15 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
 
+### Telemetry
+
+- New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).
+- Without a reading of now it prints the reason and ends with status 1.
+- New: the dashboard "5. Timing" draws a choice of these figures ([dashboards](host/telemetry/dashboards/README.md)).
+- New on the page: whether the talker's and the listener's threads still report. The dashboard draws no rate of one that stands still.
+- All of it needs the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
+- The telemetry page shows an ended media service as down from its next reading on, also while its parent has not cleared it yet.
+
 ### Build
 
 - Two builds of one commit could differ in `bash`, which took over the pipe size of a busy build host. The recipe now gives the number ([what makes the bytes repeat](docs/build/reproducible-build.md#what-makes-the-bytes-repeat)).
