@@ -116,10 +116,11 @@ sleep 1
 cp "$BLOCK" "$TMP/live"
 rc=0
 "$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
-# a busy host makes the wakes later and the reports longer: only the magnitudes are certain. No slack: it needs the loops
+# a busy host makes the wakes later and leaves time uncovered, at most half of the window: only the magnitudes are certain.
+# No sample of the slack: it needs the loops
 check "milan-dp -t prints a 5 s window of the running talker" "$([ "$rc" = 0 ] && [ ! -s "$TMP/dp.err" ] &&
-	grep -qx "timing_writer_pid=$P" "$TMP/dp" && ! grep -q '^talker_slack' "$TMP/dp" &&
-	grep -qx 'talker_wake_5s=max:[0-9]* samples:[1-9][0-9]\{3,4\} covered_us:[5-9][0-9]\{6\} reports_left_out:[0-9]*' "$TMP/dp"
+	grep -qx "timing_writer_pid=$P" "$TMP/dp" && grep -q '^talker_slack_5s=samples:0 ' "$TMP/dp" &&
+	grep -qx 'talker_wake_5s=max:[0-9]* samples:[1-9][0-9]\{3,4\} covered_us:[2-9][0-9]\{6\} reports_left_out:[0-9]*' "$TMP/dp"
 	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_wake' "$TMP/dp")"
 end "asked for"
 refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"

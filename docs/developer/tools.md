@@ -102,7 +102,7 @@ Times are nanoseconds. `covered_us` is in microseconds, `talker_fifo` counts fra
 
 What this run does not have, or did not measure, is not there: a loop, an input, a packet count without a tick.
 
-The talker's slack and both `_work` lines need `AVB_LOOPS=1`, the default.
+The talker's slack and both `_work` lines need `AVB_LOOPS=1`, the default. Without it the slack says `samples:0`, and the others are not there.
 
 A source that stood still for 2 s keeps its totals and has no windows.
 
