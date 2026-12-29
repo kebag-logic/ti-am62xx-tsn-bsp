@@ -215,9 +215,9 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - **A late stream packet silences its frames.** Where such a packet is delayed is not known ([#191](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/191)).
 - In 37 minutes of tests with load and without, an earlier 4.1.0 build silenced 2 single frames that way, and 4.0.4 one.
 - When the load began, runs of up to 55 frames were silent, and of 13 with 4.0.4.
-- Before the tag, one board (commit ba3ae66b) lost no frame in 12 hours of sound without other load, its diagnostics off.
+- Before the release build, one board (commit ba3ae66b) lost no frame in 12 hours of sound without other load, its diagnostics off.
 - It received 2,073 million frames on each of 4 inputs, and its partner as many.
-- Before the tag, 10 minutes of sound beside heavy Ethernet traffic lost nothing either. The load of the 37 minutes was not repeated.
+- Before the release build, 10 minutes of sound beside heavy Ethernet traffic lost nothing either. The load of the 37 minutes was not repeated.
 - **Heat in a closed box.** With a build before 4.0.4, a board in a closed plastic box reached 95 °C after 18 minutes of streams and load.
 - The kernel then began to slow its CPUs ([#276](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/276)). Without a box it was 75 to 81 °C.
 - This was not measured again with 4.1.0. Give the board air.
@@ -232,7 +232,7 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - Heat in a closed box with this release ([known issues](#known-issues)).
 - An Ethernet switch between the boards. The board runs of this release used a direct link.
 - A USB hub, and a second computer: all USB results are from one computer with Linux ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)).
-- Sound with the diagnostics on: 30 minutes was the longest run before the tag.
+- Sound with the diagnostics on: 30 minutes was the longest run before the release build.
 - This release on an SK-AM62B-P1 board: its card is checked on the build host only.
 
 ## 4.0.4
