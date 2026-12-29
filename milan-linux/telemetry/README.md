@@ -136,11 +136,13 @@ A window is absent when its records cover under half of it, when it held no samp
 
 Read a rate beside `milan_timing_side_reports` of the same side. The dashboard "5. Timing" draws no rate where it is 0.
 
+That dashboard shows a series only if the newest scrape has it. Its rates and hour increases can still count earlier runs.
+
 On the packet socket a listener reports only when a packet comes, so without packets it is 0 as well.
 
 **Reports left out.** A report is left out of the slack, the wake and the delay when gPTP time stepped in it. The talker's are left out for 1 s more, while its slots catch up.
 
-The media clock's report is left out when its source, its lock or its run changed in it. On the internal clock it adds no samples, and the old ones run out of the window.
+A change of tracking, source or input run, or a media clock restart, leaves the media clock's report out. On the internal clock it adds no samples, and the old ones run out of the window.
 
 A step of gPTP time is seen when flexptpd counts one. Each side also looks for one that nobody counted:
 

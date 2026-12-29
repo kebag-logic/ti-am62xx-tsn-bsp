@@ -624,12 +624,13 @@ FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "input": "milan_fault_input",
                  "time sure": "milan_fault_time_sure", "after a time step": "milan_fault_after_time_step"}
 NEWEST = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
 ONE_SCRAPE = f' * on (board) group_left (scrape) count_values by (board) ("scrape", {NEWEST})'
-# a selector, or a rate or an increase of it, only where its sample of now is of the board's newest scrape
-OF_NOW = re.compile(r'(?:(?P<rate>rate|increase)\((?P<over>milan_\w+\{[^{}]*\})\[[^\]]*\]\)|(?P<alone>milan_\w+\{[^{}]*\}))'
-                    r' and \(timestamp\((?P<dated>milan_\w+\{[^{}]*\})\) == on \(board\) group_left \(\) '
-                    + re.escape(NEWEST) + r"\)")
-# the graphs: what each query reads, its fixed matchers with it, and the name it is drawn by. The loops' two queries differ
-# in the thread that they wait for
+# the colours of a panel of single values, where they are not "above 0 is orange", and the words of its values
+COUNTED = [("green", None), ("orange", 1)]
+COLOURS = {"Threads that report now": [("orange", None), ("green", 1)]}
+WORDS = {"Threads that report now": [
+    {"type": "value", "options": {"0": {"text": "no", "index": 0}, "1": {"text": "yes", "index": 1}}}]}
+# the graphs: what each query reads, its fixed matchers with it, and the name it is drawn by. written() makes the whole
+# query of it. The loops' two queries differ in the thread that they wait for
 DRAWN = {
     "Talker slack": [('milan_talker_slack_seconds{window="5s", stat=~"min|avg"}', "{{stat}}")],
     "Listener slack": [('milan_listener_slack_seconds{window="5s", stat=~"min|avg"}', "in {{index}} {{stat}}"),
@@ -657,8 +658,11 @@ DRAWN = {
 # what a caption says of a name in the legend
 SAID = {"Late packets per second, by the listener's own delay": (
             "covers: the listener looked at least as late", "short: its delay alone does not explain it",
-            "unknown: no delay to compare"),
-        "Missing and out of order, per second": ("missing: sequence numbers skipped", "back: a repeated or older number")}
+            "unknown: no delay to compare, or one short by 1 us at most"),
+        "Missing and out of order, per second": ("missing: sequence numbers skipped", "back: a repeated or older number"),
+        "Loop work": ("estimates from steps of 1 us",
+                      "At 256 us the pass took 255 us or more, how much more is not known"),
+        "Threads that report now": ("yes: the side's thread gave a report within the last 2 s", "no: it stands still")}
 
 
 def unit_of(expr):
@@ -669,38 +673,44 @@ def unit_of(expr):
     return "s" if family.endswith("_seconds") else "none"
 
 
-def old_readings(expr):
-    """What a query can still show of an earlier scrape. A series that only a board's earlier relay port had stays in
-    reach for the datasource's lookback, beside the new port's."""
-    rest = OF_NOW.sub(lambda m: "" if (m["over"] or m["alone"]) == m["dated"] else m[0], expr)
-    return re.findall(r"\bmilan_\w+", rest.replace(ONE_SCRAPE, ""))
+def of_now(selector, reading):
+    """READING, a selector or a count over it, only where the selector's sample of now is of the board's newest scrape. A
+    series that only a board's earlier relay port had stays in reach for the datasource's lookback, beside the new port's."""
+    return f"{reading} and (timestamp({selector}) == on (board) group_left () {NEWEST})"
 
 
-def drawn(target):
-    """What a query reads, without the board, and its name, as DRAWN has them."""
-    family, matchers = re.search(r"\b(milan_\w+)\{([^{}]*)\}", target["expr"]).groups()
-    matchers = re.sub(r'(, )?board=~"\$board"', "", matchers)
-    return f"{family}{{{matchers}}}", target["legendFormat"].removeprefix("{{board}} ")
+def written(selector, kind):
+    """The whole query of a panel of KIND that reads SELECTOR, one of DRAWN: nothing stands before it or after it."""
+    family, matchers = re.fullmatch(r"(milan_\w+)\{(.*)\}", selector).groups()
+    read = f'{family}{{{matchers}{", " if matchers else ""}board=~"$board"}}'
+    if kind == "timeseries":
+        if not family.endswith("_total"):
+            return of_now(read, read)
+        # a thread that stands still counts nothing, which is no 0 of now: a rate waits for its own side's reports
+        side = re.search(r'milan_(talker|listener)_|loop="(talker|listener)"', selector)
+        reports = f'milan_timing_side_reports{{side="{side[1] or side[2]}", board=~"$board"}}'
+        return f"({of_now(read, f'rate({read}[$__rate_interval])')}) and on (board) ({of_now(reports, reports)}) == 1"
+    if not family.endswith("_total"):
+        return f"({of_now(read, read)})"
+    hour = f"({of_now(read, f'increase({read}[1h])')})"
+    # several sources show the same loss: the most of any one
+    return f"max by (board) ({hour})" if family.startswith("milan_timing_") else hour
 
 
-def side_of(expr):
-    """The media thread whose count a query reads."""
-    return re.search(r'milan_(talker|listener)_|loop="(talker|listener)"', expr).group(1, 2)
-
-
-def gate_of(expr):
-    """The side whose reports a rate waits for: a thread that stands still counts nothing, which is no 0 of now."""
-    side = "|".join(filter(None, side_of(expr)))
-    reports = f'milan_timing_side_reports{{side="{side}", board=~"$board"}}'
-    return (f" and on (board) ({reports} and (timestamp({reports}) == on (board) group_left () {NEWEST})) == 1")
+def written_in_the_table(family):
+    """The whole query of a column of the fault table."""
+    read = f'{family}{{board=~"$board"}}'
+    row = "board, side, rank" + (", kind" if family == "milan_fault_kind" else "")
+    return f"max by ({row}) ({of_now(read, read)}){ONE_SCRAPE}"
 
 
 def graph_findings(panel):
-    """Where a graph's unit, stats, window or limit is not what its queries read and its caption says."""
+    """Where a graph's queries, unit, stats, window, limit or words are not what they must be and its caption says."""
     defaults, caption = panel["fieldConfig"]["defaults"], panel["description"]
     found = []
-    if [drawn(target) for target in panel["targets"]] != DRAWN.get(panel["title"]):
-        found.append(f"draws {[drawn(target) for target in panel['targets']]}")
+    shown = [(target["expr"], target["legendFormat"]) for target in panel["targets"]]
+    if shown != [(written(selector, panel["type"]), f"{{{{board}}}} {name}") for selector, name in DRAWN.get(panel["title"], ())]:
+        found.append(f"draws {shown}")
     for target in panel["targets"]:
         expr = target["expr"]
         if unit_of(expr) != defaults["unit"]:
@@ -710,11 +720,8 @@ def graph_findings(panel):
         said = {stat for stat, words in STATS.items() if words in caption}
         if read is not None and read != said:
             found.append(f"stats {sorted(read)}, the caption says {sorted(said)}")
-        if "rate(" in expr and not (expr.endswith(gate_of(expr)) and "whose thread gives no reports" in caption):
-            found.append(f"a rate of a thread that may stand still: {expr}")
-        over = {"rate": "$__rate_interval", "increase": "1h"}
-        if any(length != over[f] for f, length in re.findall(r"(rate|increase)\(milan_\w+\{[^{}]*\}\[([^\]]*)\]", expr)):
-            found.append(f"a count over another time: {expr}")
+        if "rate(" in expr and "whose thread gives no reports" not in caption:
+            found.append("the caption does not say when a rate is missing")
         windows = re.findall(r'window="(\d+)s"', expr)
         if any(f"over the last {w} s" not in caption for w in windows):
             found.append(f"window {windows}")
@@ -723,8 +730,11 @@ def graph_findings(panel):
     if not all(words in caption for words in SAID.get(panel["title"], ())):
         found.append("the caption says something else of a label")
     steps = [(s["color"], s["value"]) for s in defaults.get("thresholds", {}).get("steps", [])]
-    if panel["type"] == "timeseries" and steps != next((v for k, v in LIMITS.items() if k in caption), []):
+    if steps != (next((v for k, v in LIMITS.items() if k in caption), []) if panel["type"] == "timeseries" else
+                 COLOURS.get(panel["title"], COUNTED)):
         found.append(f"thresholds {steps}")
+    if defaults.get("mappings", []) != WORDS.get(panel["title"], []) or panel["fieldConfig"]["overrides"]:
+        found.append("a value has another word or colour")
     return found
 
 
@@ -735,11 +745,12 @@ def table_findings(table):
     shown = {}
     for target in table["targets"]:
         expr = target["expr"]
-        if not expr.endswith(ONE_SCRAPE):
-            found.append(f"{target['refId']} names no scrape")
+        family = re.search(r"\bmilan_fault_\w+", expr)[0]
+        if expr != written_in_the_table(family):
+            found.append(f"{target['refId']} is not the query of {family}")
         if (target.get("instant"), target.get("range")) != (True, False):
             found.append(f"{target['refId']} is not of one instant")
-        shown[names.get(f"Value #{target['refId']}")] = re.search(r"\bmilan_fault_\w+", expr)[0]
+        shown[names.get(f"Value #{target['refId']}")] = family
     shown.pop(None, None)
     if shown != FAULT_COLUMNS:
         found.append(f"columns {shown}")
@@ -758,7 +769,6 @@ def timing_findings(dashboard):
     found = [] if len(panels) == 16 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
     for panel in panels:
         found += table_findings(panel) if panel["type"] == "table" else graph_findings(panel)
-        found += [f"{panel['title']}: {name} of any scrape" for t in panel["targets"] for name in old_readings(t["expr"])]
     return found
 
 
@@ -782,12 +792,25 @@ class TimingTest(unittest.TestCase):
                 panel["targets"][ref]["expr"] = panel["targets"][ref]["expr"].replace(old, new)
             return change
 
+        def around(before, after="", ref=0):
+            return lambda panel, _: panel["targets"][ref].update(expr=before + panel["targets"][ref]["expr"] + after)
+
+        def caption(*pairs):
+            def change(panel, _):
+                for old, new in pairs:
+                    self.assertIn(old, panel["description"])
+                    panel["description"] = panel["description"].replace(old, new)
+            return change
+
         def steps(new):
             return lambda panel, _: panel["fieldConfig"]["defaults"]["thresholds"].update(steps=new)
 
+        def words(new):
+            return lambda panel, _: panel["fieldConfig"]["defaults"].update(mappings=new)
+
         def column(ref, name):
             return lambda panel, _: panel["transformations"][1]["options"]["renameByName"].update({f"Value #{ref}": name})
-        table = "The first and the last faults"
+        table, status = "The first and the last faults", "Threads that report now"
         for name, title, change in (
                 ("ns for s", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(unit="ns")),
                 ("the greatest for the least", "Listener slack", expr("min|avg", "max|avg")),
@@ -843,6 +866,28 @@ class TimingTest(unittest.TestCase):
                 ("covers and short changed over", "Late packets per second, by the listener's own delay",
                  lambda p, _: p.update(description=p["description"].replace("covers:", "x:").replace(
                      "short:", "covers:").replace("x:", "short:"))),
+                ("yes for a thread that stands", status, around("1 - ")),
+                ("yes for a thread that stands, inside", status, expr("(milan_", "(1 - milan_")),
+                ("yes and no changed over", status, words([{"type": "value", "options": {
+                    "0": {"text": "yes", "index": 0}, "1": {"text": "no", "index": 1}}}])),
+                ("no words", status, words([])),
+                ("the colours of yes and no changed over", status,
+                 steps([{"color": "green", "value": None}, {"color": "orange", "value": 1}])),
+                ("the captions of yes and no changed over", status, caption(("yes:", "x:"), ("no:", "yes:"), ("x:", "no:"))),
+                ("20 s for 2 s", status, caption(("the last 2 s", "the last 20 s"))),
+                ("no side in the name", status, lambda p, _: p["targets"][0].update(legendFormat="{{board}}")),
+                ("the slack in ms", "Talker slack", around("1000 * (", ")")),
+                ("the slack in ms, at its end", "Talker slack", around("", " * 1000")),
+                ("the slack's sign turned", "Talker slack", around("-")),
+                ("a thousand times the packets", "Missing and out of order, per second", around("1000 * ")),
+                ("a thousand times the packets, inside", "Missing and out of order, per second",
+                 expr("[$__rate_interval])", "[$__rate_interval]) * 1000")),
+                ("a fault's age in ms", table, expr("(milan_fault_age_seconds", "(1000 * milan_fault_age_seconds", 2)),
+                ("no word of the overflow", "Loop work",
+                 caption(("At 256 us the pass took 255 us or more, how much more is not known. ", ""))),
+                ("the overflow in ms", "Loop work", caption(("At 256 us", "At 256 ms"))),
+                ("short by 1 ms", "Late packets per second, by the listener's own delay",
+                 caption(("short by 1 us", "short by 1 ms"))),
                 ("a table's query over a range", table, lambda p, _: p["targets"][3].update(instant=False, range=True)),
                 ("no table", table, lambda p, panels: panels.remove(p))):
             with self.subTest(name):

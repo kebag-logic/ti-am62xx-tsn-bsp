@@ -919,6 +919,13 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_loop_passes_total", loop="listener"), 70001)
         self.assertNotIn("milan_listener_slack_seconds{", p)
         self.assertIn("milan_talker_slack_seconds{", p)
+        # the other side the same: a listener that runs is no report of the talker's
+        blocks("timing-talker-stands")
+        p = self.page()
+        self.assertEqual(sides(p), {"talker": 0, "listener": 1})
+        self.assertEqual(sample(p, "milan_loop_passes_total", loop="talker"), 70000)
+        self.assertNotIn("milan_talker_slack_seconds{", p)
+        self.assertIn("milan_listener_slack_seconds{", p)
         # one source at rest is not the thread's: the talker's others go on. No loops, and no listener
         blocks("timing-quiet")
         self.assertEqual(sides(self.page()), {"talker": 1})

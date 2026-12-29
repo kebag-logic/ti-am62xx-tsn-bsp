@@ -258,6 +258,32 @@ More held polls follow while no two values agree. A poll that reads the link dow
 
 A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
+### A missed read that looks like a fault
+
+Bit 15 of STAT1000 says that the two PHYs could not agree on master and slave. phylib then stops the PHY until eth0 is closed and opened.
+
+On a full status check the driver reads STAT1000 for the role. Only completed autonegotiation adds the partner read covered here. A valid fault on that read stops polling.
+
+A full check is any poll that does not find the link up before and after. A missed read (`0xffff`) has bit 15 set too:
+
+| The missed read falls | Without the guard |
+|---|---|
+| as the link comes up | no link |
+| at the poll after a drop and return within a second | the PHY is off, but eth0 still shows a carrier |
+| with the cable out, a BMSR read missed too | no link when the cable comes back |
+
+So a polled DP83867 reads STAT1000 in its own driver (ethcap patch 0061). A read clears bit 15, so the first readable value decides:
+
+- With bit 15 set it is a real fault, and the PHY stops as before. `dmesg` says `Master/Slave resolution failed`, then a warning with `returned: -67`.
+- A word read one bit late can look like a real fault too, if the board is master (`0x7c00` reads as `0xf801`). It stops the PHY as in 4.1.0.
+- `0xffff`, or a reserved bit set beside bit 15, is no answer. The driver reads once more. Unless that shows a real fault, the link is held down for this poll.
+
+A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.
+
+`link_up_fault_unread` counts the held polls, and `dmesg` says `STAT1000 not read, then` with the second value. On a steady link the counter stays still.
+
+Normal successful polls are unchanged. A valid fault skips the kernel's second, diagnostic CTRL1000 read. A read that ends with an error stops the PHY as before.
+
 ## MDIO timing at the pins
 
 On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.

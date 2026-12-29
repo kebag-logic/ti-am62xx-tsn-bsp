@@ -6,6 +6,10 @@
 
 Hosts see USB device revision 41.01 (`0x4101`).
 
+### Ethernet link and PHY
+
+- One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
+
 ### Telemetry
 
 - New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).

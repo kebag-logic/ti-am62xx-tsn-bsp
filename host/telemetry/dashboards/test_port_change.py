@@ -12,7 +12,8 @@ The first port serves every family of the dashboard, each value 1. The second se
 its fault is of another kind.
 
 Then the second port serves every family again, and says that the listener's thread gives no reports. Its counts stand
-still on the page: no rate of the listener may be drawn, as 0/s would read as health. The talker's rates go on.
+still on the page: no rate of the listener may be drawn, as 0/s would read as health. The talker's rates go on, and the
+panel "Threads that report now" says which one stands.
 
 usage: test_port_change.py PROMETHEUS [TIMING_JSON]
 """
@@ -38,6 +39,7 @@ SELECTOR = re.compile(r"(milan_\w+)\{([^{}]*)\}")
 STAYS = ("milan_exporter_build_info", "milan_fault_kind", "milan_fault_age_seconds", "milan_fault_sequence",
          "milan_fault_time_sure", "milan_listener_missing_sequence_numbers_total", "milan_timing_side_reports")
 KIND = {1: "skipped", 2: "late_send"}
+REPORTING = "Threads that report now A"
 START_S, WATCH_S = 60, 15               # the longest wait for all queries' first answer; past the lookback
 LISTENER = re.compile(r'rate\(milan_(listener_|\w+\{loop="listener")')
 
@@ -167,7 +169,7 @@ def watch(prometheus, asked):
 
 
 def stands_still(prometheus, asked):
-    """Whether the listener's rates go while the talker's stay: (the listener's drawn, the talker's not drawn)"""
+    """While the listener stands: (its rates drawn, the talker's not drawn, what the panel of the threads shows)"""
     rates = {name: expr for name, (_, expr) in asked.items() if "rate(" in expr}
     listener = {name: expr for name, expr in rates.items() if LISTENER.search(expr)}
     talker = {name: ("", expr) for name, expr in rates.items() if name not in listener}
@@ -175,7 +177,8 @@ def stands_still(prometheus, asked):
     at = time.time()
     counted = prometheus.ask('rate(milan_listener_sequence_back_total{board="alpha"}[20s])', at)
     drawn = [name for name, expr in listener.items() if prometheus.ask(expr, at)]
-    return drawn if listener and counted else ["nothing: no count of the listener's to hide"], silent
+    shown = {labels["side"]: value for labels, value in prometheus.ask(asked[REPORTING][1], at)}
+    return drawn if listener and counted else ["nothing: no count of the listener's to hide"], silent, shown
 
 
 def main():
@@ -193,13 +196,15 @@ def main():
         prometheus.target(new)
         shown, in_reach = watch(prometheus, asked)
         new.text = page(2, families, only={family for family, _ in families}, listens=0)
-        drawn, silent = stands_still(prometheus, asked)
+        drawn, silent, reporting = stands_still(prometheus, asked)
     print(f"[{'PASS' if in_reach else 'FAIL'}] {in_reach} readings with the old port's samples still in reach")
     print(f"[{'FAIL' if shown else 'PASS'}] {len(asked)} queries, {len(shown)} show a figure that the new port never served")
     for name, figure in shown.items():
         print(f"    {name}: {figure}")
     print(f"[{'FAIL' if drawn or silent else 'PASS'}] the listener's thread stands still: its rates drawn: {drawn}, the talker's not drawn: {silent}")
-    return 1 if shown or not in_reach or drawn or silent else 0
+    right = reporting == {"talker": 1, "listener": 0}
+    print(f"[{'PASS' if right else 'FAIL'}] and the panel of the threads shows {reporting}, 1 for a thread that reports")
+    return 1 if shown or not in_reach or drawn or silent or not right else 0
 
 
 if __name__ == "__main__":
