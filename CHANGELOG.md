@@ -10,6 +10,10 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
 
+### Build
+
+- Two builds of one commit could differ in `bash`, which took over the pipe size of a busy build host. The recipe now gives the number ([what makes the bytes repeat](docs/build/reproducible-build.md#what-makes-the-bytes-repeat)).
+
 ### Tests
 
 - The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
