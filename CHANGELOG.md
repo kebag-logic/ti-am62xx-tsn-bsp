@@ -22,8 +22,8 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - This also holds after `ethtool` settings applied with the link up, and with the pin not armed.
 - A pin that fails its test at set-up is masked and released, each register read back. A register that does not read back is named in the log.
 - The PHY is then polled every second until it is set up again. The same holds after 8 full polls running, until a poll is skipped.
-- `dp83867.int_poll=0` at boot leaves the pin unused, and a later 1 has no effect until the next boot ([switching it off](docs/link-policy.md#switching-it-off)).
-- At run time, 0 masks and releases the pin, and 1 arms it again at the next poll, also after a failed arm.
+- `dp83867.int_poll=0` at boot leaves the pin unused until the driver's next probe, normally at a reboot ([switching it off](docs/link-policy.md#switching-it-off)).
+- With the pin in use, 0 at run time masks and releases it, and 1 tries to arm it again at the next poll, also after a failed arm.
 - The driver never makes the pin an input, not even when it is switched off: held low, an input would power the PHY down.
 - `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it ([the counters](docs/link-policy.md#reading-the-counters)).
 - The cap's PHY refuses Wake-on-LAN: its interrupt register is the pin's.
@@ -36,7 +36,8 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - The Ethernet Cap's PHY delays the receive clock by 2.25 ns, not 1.75 ns ([receive delay](docs/network/pb2-ethcap.md#receive-delay)).
 - On two boards 1.50 ns gave CRC errors at once, so 1.75 ns had little margin. The change is not shown to cure a rare single CRC error.
 - The DP83867 driver reads the chip's ID before it writes to it ([the PHY ID check](docs/network/phy-id-check.md)).
-- It refuses a chip that gives the same other ID twice and never the right one: it writes nothing to it, and the port stays closed.
+- A chip that gives the same other ID twice, and never the right one, is left alone: the driver writes nothing to it, and the port stays closed.
+- Reads that look like the DP83867's own ID shifted by one bit do not count as another ID.
 - One right read is enough, at any time. A DP83867 starts as before.
 - The limit: another chip that answers fewer than two of six reads is still set up as a DP83867, and written to.
 - At each boot the board names its Ethernet PHY in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
@@ -108,9 +109,9 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - A stop and a start of the stream between two playout ticks now places the playout again.
 - The live report's underrun count now includes an xrun that the PCM's stop itself finds.
 - The jack's playout follows the same rules, on its own.
-- The listener converts four samples at a time and publishes each write in one step. What is played does not change ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)).
-- On a board, one pass takes 0.21 µs less on average than in the same build without this, in six paired trials.
-- For this, an arm64 build of `milan-mediad` needs GCC 12 or later, and stops if the compiler does not convert four samples at a time.
+- The listener converts four samples at a time and publishes each write in one step ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played changes only when a write is held, as above.
+- On a board, writing in one step saves 0.21 µs a pass on average, in six paired trials. Both builds converted four samples at a time.
+- For the conversion, an arm64 build of `milan-mediad` needs GCC 12 or later, and stops if the compiler does not convert four samples at a time.
 - With `AVB_SRP_DOMAIN=none`, an input follows a talker that restarts on a new stream address ([#269](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/269)). It stayed silent until it was unbound and bound again.
 - An input whose address did not change plays on through the talker's restart ([a direct link without SRP](docs/integrator/direct-link.md)). With SRP nothing changes.
 - `milan-ctrld` logs the link rate SRP uses when it changes, with the class A idle slope ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
@@ -151,6 +152,7 @@ What this release cannot do yet stands under [known issues](#known-issues), and 
 - New: the [audio tracing](docs/audio-tracing.md), off by default. It shows on the telemetry page, in windows of time, how close the media threads came to their deadlines ([timing windows](milan-linux/telemetry/README.md#the-timing-windows)).
 - At a fault it saves what the media threads did around it, [a file for a trace viewer](milan-linux/telemetry/README.md#a-file-at-a-fault). The card keeps the last five by default.
 - A fault in the first 10 s after the audio service starts is not saved.
+- After a saved file, the next one waits a minute, and up to an hour if faults go on.
 - On the PocketBeagle 2, holding the USER button for 5 s and letting go switches it on or off ([#314](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/314)). The command `avb-tracing on` or `off` does the same, on every board.
 - With the diagnostics on, it is refused: turn them off and reboot first.
 - The setting is kept in `/data`, after a restart and an update. The sound stops for about 7 s at each change.
