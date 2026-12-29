@@ -1278,7 +1278,7 @@ static void step(const char *label)
 	       "|full_runs=%llu|arm_failures=%llu|isr_invalid=%llu|mismatch=%llu|next_ms=%lu|unfired=%llu|unread=%llu"
 	       "|micr=%d|cfg3=%d|pin_low=%d|wedge_polls=%d|setup_pending=%d|pdown=%d|run=%u|n_reads=%d|pending=%u"
 	       "|odd_writes=%llu|bmcr_writes=%llu|reset_ok=%llu|reset_bad=%llu|init_bmcr=%llu|i1_bad=%llu|aneg=%d"
-	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|up_unres=%llu|wire_speed=%d|wire_duplex=%d|flagged=%llu|unflagged=%llu|unsampled=%llu|fault_unread=%llu|count_bad=%llu|log=%s\n",
+	       "|reset_lost=%llu|errors=%llu|pin_was_low=%d|skip_bad=%llu|up_again=%llu|up_held=%llu|up_unres=%llu|wire_speed=%d|wire_duplex=%d|flagged=%llu|unflagged=%llu|unsampled=%llu|fault_unread=%llu|role=%d|count_bad=%llu|log=%s\n",
 	       VARIANT, mode, scenario, tag,
 	       label,
 	       phy.link, downs, ups, carrier,
@@ -1291,7 +1291,7 @@ static void step(const char *label)
 	       next_interval * 1000 / HZ, unfired, unread,
 	       reg_micr, reg_cfg3 & CFG3_WRITABLE, pin_low(), wedge_polls(), setup_pending(), pdown, full_run(), n_reads,
 	       pending, odd_writes, bmcr_writes, reset_ok, reset_bad, init_bmcr, i1_bad, phy.autoneg,
-	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], st[24], wire_speed, wire_duplex, st[25], st[26], st[27], st[28], count_bad, last_log);
+	       reset_lost, errors, pin_was_low, skip_bad, st[22], st[23], st[24], wire_speed, wire_duplex, st[25], st[26], st[27], st[28], phy.master_slave_state, count_bad, last_log);
 }
 
 #define SAME(name) scenario = name, tag = "same"
@@ -1300,7 +1300,7 @@ static void step(const char *label)
 // 4.0.4 gives the MAC a link the wire does not have, or another mode, at a link-up poll (0056)
 #define LINK_UP(name) scenario = name, tag = "link-up"
 #define DEBOUNCED(name) scenario = name, tag = "debounced"
-// a STAT1000 value as the link comes up that stops the PHY without 0061
+// a STAT1000 value with the fault bit, which stops the PHY without 0061
 #define FAULT(name) scenario = name, tag = "fault"
 #define VETOED(name) scenario = name, tag = "vetoed"
 #define RESET(name) scenario = name, tag = "reset"
@@ -1472,39 +1472,52 @@ static void scenarios(void)
 	static const struct { int reg, nth, value; const char *name; } relink[] = {
 		{MII_CTRL1000, 1, -EIO, "link back, CTRL1000 -EIO"}, {MII_STAT1000, 1, -EIO, "link back, STAT1000 -EIO"},
 		{MII_LPA, 1, -EIO, "link back, LPA -EIO"},
-		{MII_CTRL1000, 2, -EIO, "link back, STAT1000 #2 0xffff, CTRL1000 #2 -EIO"},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(relink); ++k) {
 		SAME(relink[k].name);
 		down_poll(); wire(true, SPEED_100);
-		if (k == 3) {
-			inject(MII_STAT1000, 2, 0xffff);
-		}
 		inject(relink[k].reg, relink[k].nth, relink[k].value); step("poll");
 	}
-	// ---- STAT1000 with the fault bit as the link comes up: read 1 is genphy_read_master_slave's, 2 genphy_read_lpa's,
-	// 3 the one that 0061 adds
-	static const struct { int speed, polls, second, third; const char *name; } fault[] = {
-		{SPEED_100, 1, 0xffff, 0, "link back, STAT1000 #2 0xffff"},
-		{SPEED_1000, 1, 0xffff, 0, "link back at 1000, STAT1000 #2 0xffff"},
-		{SPEED_1000, 1, 0xffff, 0xffff, "link back, STAT1000 #2 and #3 0xffff"},
-		{SPEED_1000, 3, 0xffff, 0xffff, "link back, STAT1000 #2 and #3 0xffff at 3 polls"},
-		{SPEED_1000, 1, 0xffff, -EIO, "link back, STAT1000 #2 0xffff, #3 -EIO"},
-		{SPEED_1000, 1, 0x8000, 0x8000, "link back, a real master/slave fault"},
-		{SPEED_1000, 1, 0xffff, 0x8000, "link back, STAT1000 #2 0xffff, #3 a real fault"},
+	// ---- STAT1000 with the fault bit, where phylib takes it for a failed choice of master and slave (0061): read 1
+	// is genphy_read_master_slave's, 2 genphy_read_lpa's, 3 the one that 0061 adds. A value that comes once is the
+	// PHY's own fault bit: the read clears it.
+	static const struct { int speed, polls, read[3]; const char *name; } fault[] = {
+		{SPEED_100, 1, {0, 0xffff}, "link back, STAT1000 #2 0xffff"},
+		{SPEED_1000, 1, {0, 0xffff}, "link back at 1000, STAT1000 #2 0xffff"},
+		{SPEED_1000, 1, {0, 0xffff, 0xffff}, "link back, STAT1000 #2 and #3 0xffff"},
+		{SPEED_1000, 3, {0, 0xffff, 0xffff}, "link back, STAT1000 #2 and #3 0xffff at 3 polls"},
+		{SPEED_1000, 1, {0xffff, 0xffff, 0xffff}, "link back, all three STAT1000 0xffff"},
+		{SPEED_1000, 1, {0, 0xfffe}, "link back, STAT1000 #2 misread as 0xfffe"},
+		{SPEED_1000, 1, {0, 0xffff, 0xfffe}, "link back, STAT1000 #2 0xffff, #3 0xfffe"},
+		{SPEED_1000, 1, {0, -EIO}, "link back, STAT1000 #2 -EIO"},
+		{SPEED_1000, 1, {0, 0xffff, -EIO}, "link back, STAT1000 #2 0xffff, #3 -EIO"},
+		{SPEED_1000, 1, {0, 0xbc00}, "link back, a real master/slave fault, cleared by its read"},
+		{SPEED_1000, 1, {0xffff, 0xbc00}, "link back, STAT1000 #1 0xffff, #2 a real fault"},
+		{SPEED_1000, 1, {0, 0x8001}, "link back, a real fault with one idle error"},
+		{SPEED_1000, 1, {0, 0xffff, 0xbc00}, "link back, STAT1000 #2 0xffff, #3 a real fault"},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(fault); ++k) {
 		FAULT(fault[k].name);
 		down_poll(); wire(true, fault[k].speed);
 		for (int n = 0; n < fault[k].polls; ++n) {
-			inject(MII_STAT1000, 2, fault[k].second);
-			if (fault[k].third) {
-				inject(MII_STAT1000, 3, fault[k].third);
+			for (int nth = 0; nth < 3; ++nth) {
+				if (fault[k].read[nth]) {
+					inject(MII_STAT1000, nth + 1, fault[k].read[nth]);
+				}
 			}
 			step("poll");
 		}
 		step("next poll"); step("steady");
 	}
+	// phylib had the link up and reads it down: without 0061 the PHY stops and the MAC keeps its carrier
+	FAULT("drop over by the poll, back at 100, STAT1000 #2 0xffff");
+	up(); wire(false, SPEED_1000); wire(true, SPEED_100); inject(MII_STAT1000, 2, 0xffff);
+	step("poll"); step("next poll"); step("steady");
+	FAULT("cable out, BMSR #2 and STAT1000 #2 0xffff");
+	down_poll(); inject(MII_BMSR, 2, 0xffff); inject(MII_STAT1000, 2, 0xffff);
+	step("poll"); step("next poll"); step("steady");
+	SAME("link back, a real fault that the first STAT1000 read clears");
+	down_poll(); wire(true, SPEED_1000); inject(MII_STAT1000, 1, 0xbc00); step("poll"); step("next poll");
 	FAULT("link back, STAT1000 #2 0xffff, with an interrupt");
 	start(42, false, SPEED_1000); wire(false, SPEED_1000); step("link fails"); wire(true, SPEED_1000);
 	inject(MII_STAT1000, 2, 0xffff); step("poll"); step("next poll"); step("steady");

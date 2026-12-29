@@ -260,16 +260,26 @@ A missed BMSR read with the link down adds 1 to the first two, with no link-up.
 
 ### A missed read that looks like a fault
 
-At the poll that finds the link up, the kernel also reads STAT1000. Its bit 15 says that the two PHYs could not agree on master and slave.
+Bit 15 of STAT1000 says that the two PHYs could not agree on master and slave. phylib then stops the PHY until eth0 is closed and opened.
 
-phylib then stops the PHY: no more polls, and no link until eth0 is closed and opened. A missed read (`0xffff`) has that bit set too.
+A missed read (`0xffff`) has that bit set too. It can hit any poll that does not find the link up before and after:
 
-So the driver reads STAT1000 again after such a value (ethcap patch 0061):
+| The missed read falls | Without the guard |
+|---|---|
+| as the link comes up | no link |
+| at the poll after a drop and return within a second | the PHY is off, but eth0 still shows a carrier |
+| with the cable out, a BMSR read missed too | no link when the cable comes back |
 
-- A valid value with bit 15 set is a real fault, and the PHY stops as before.
-- Any other value holds the link down for this poll. The next one, a second later, reads everything again.
+So a polled DP83867 reads STAT1000 in its own driver (ethcap patch 0061). A read clears bit 15, so the first readable value decides:
 
-`link_up_fault_unread` counts those held polls, and `dmesg` says `master/slave fault not confirmed`. On a steady link it stays still.
+- With bit 15 set it is a real fault, and the PHY stops as before. `dmesg` says `Master/Slave resolution failed`, then a warning with `returned: -67`.
+- `0xffff`, or a reserved bit set beside bit 15, is no answer. The driver reads once more. Unless that shows a real fault, the link is held down for this poll.
+
+A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.
+
+`link_up_fault_unread` counts the held polls, and `dmesg` says `STAT1000 not read, then` with the second value. On a steady link the counter stays still.
+
+A read that ends with an error, not with a value, stops the PHY as before.
 
 ## MDIO timing at the pins
 
