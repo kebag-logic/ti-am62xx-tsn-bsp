@@ -11,7 +11,7 @@ The build host is a Linux PC. The release is built there, in a container that pi
 Clone the branch you work on. Keep its Git history: the version check and several tests read it.
 
 ```sh
-git clone --branch release-4.1.0 https://github.com/kebag-logic/ti-am62xx-tsn-bsp.git bsp
+git clone https://github.com/kebag-logic/ti-am62xx-tsn-bsp.git bsp
 cd bsp
 ```
 
