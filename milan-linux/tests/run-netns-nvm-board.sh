@@ -88,7 +88,7 @@ sleep 0.2
 
 # start B on journal $TMP/b$J.bin, on the board's medium with "slow" and the
 # further slowsync variables given after it, its log $TMP/b$J.<n>.log, and wait
-# for its own datapath block
+# for its own datapath block, then until the saved state is restored into it
 start_b() {
 	if [ "$1" = slow ]; then
 		shift
@@ -105,6 +105,9 @@ start_b() {
 	while [ "$i" -lt 50 ] && [ "$("$B/milan-dp" "$DPB" 2>/dev/null | sed -n 's/^writer_pid=//p')" != "$CB" ]; do
 		sleep 0.05; i=$((i + 1))
 	done
+	i=0
+	while [ "$i" -lt 200 ] && ! grep -q ': AECP open$' "$LOG"; do sleep 0.05; i=$((i + 1)); done
+	grep -q ': AECP open$' "$LOG" || { echo "[FAIL] B did not serve its saved state within 10 s of its start"; fail=1; }
 }
 stop_b() { kill -9 "$CB" 2>/dev/null || true; wait "$CB" 2>/dev/null || true; CB=; }
 N=0
@@ -112,6 +115,10 @@ fail=0
 check() { if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3"; fail=1; fi; }
 settings() { python3 -I "$HERE/nvm_settings.py" "$@" --clusters "$CLUSTERS" --iface veth0 --mac 02:00:00:00:00:02 \
 	--media "$MDB" --dp-bin "$B/milan-dp" --dp "$DPB"; }
+# the changes, made; a change refused is said with the whole of its log
+change() { settings set --name "$1" > "$TMP/set.log" 2>&1 || sed 's/^/  set: /' "$TMP/set.log"; }
+# the changes, read back; the log of a check that failed is kept, for the end
+served() { settings check --name "$1" > "$TMP/check.log" 2>&1 || { cp "$TMP/check.log" "$TMP/failed-$J.log"; return 1; }; }
 # a child that exited stays a zombie until waited for, and kill -0 still finds it
 alive() { s=$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "/proc/$1/status" 2>/dev/null); [ -n "$s" ] && [ "$s" != Z ]; }
 store_now() { grep '^saved state now' "$LOG" | tail -1 | sed 's/.*| phase/phase/'; }
@@ -148,7 +155,7 @@ J=cut
 start_b slow
 sleep 2
 name="board medium, SIGKILL"
-settings set --name "$name" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "$name"
 sleep "$WAIT_S"
 kill -USR1 "$CB"; sleep 0.3
 at_cut="$(grep '^saved state media' "$LOG" | tail -1); $(store_now)"
@@ -156,7 +163,7 @@ stop_b
 start_b
 sleep 1
 check "es-5.1's changes ($CLUSTERS AUDIO_CLUSTER names among them) survive a SIGKILL ${WAIT_S} s after the responses, on a medium whose writes take ${WRITE_US} us and syncs ${SYNC_US} us (Milan v1.2 5.3.7.6, 5.3.9.1, 5.3.10.1, 5.3.13)" \
-	"$(settings check --name "$name" > "$TMP/check.log" 2>&1; echo $?)" "the store at the cut: $at_cut; $(tail -1 "$TMP/check.log")"
+	"$(served "$name"; echo $?)" "the store at the cut: $at_cut; $(tail -1 "$TMP/check.log")"
 stop_b
 
 # 2. es-5.1's power-off: a SIGTERM WAIT_S after the changes
@@ -164,7 +171,7 @@ J=term
 start_b slow
 sleep 2
 name="board medium, SIGTERM"
-settings set --name "$name" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "$name"
 sleep "$WAIT_S"
 term_b
 exit_log=$LOG
@@ -178,7 +185,7 @@ check "its departure summary is the three lines before \"departed\", and nothing
 start_b
 sleep 1
 check "the changes answered before that SIGTERM are served after it, from the slot the summary named" \
-	"$(settings check --name "$name" > "$TMP/check.log" 2>&1 &&
+	"$(served "$name" &&
 	   [ -n "$(slot_seq now "$exit_log")" ] && [ "$(slot_seq now "$exit_log")" = "$(slot_seq 'at boot' "$LOG")" ]; echo $?)" \
 	"exit $(slot_seq now "$exit_log"), boot $(slot_seq 'at boot' "$LOG"); $(tail -1 "$TMP/check.log")"
 stop_b
@@ -188,7 +195,7 @@ J=owed
 start_b slow
 sleep 2
 name="board medium, SIGTERM at once"
-settings set --name "$name" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "$name"
 sleep 0.5
 term_b
 check "SIGTERM 0.5 s after the changes, a save owed, on the board's medium: milan-ctrld exits within ${TERM_MS} ms" \
@@ -196,7 +203,7 @@ check "SIGTERM 0.5 s after the changes, a save owed, on the board's medium: mila
 start_b
 sleep 1
 check "the changes answered before that SIGTERM are served after it" \
-	"$(settings check --name "$name" > "$TMP/check.log" 2>&1; echo $?)" "$(tail -1 "$TMP/check.log")"
+	"$(served "$name"; echo $?)" "$(tail -1 "$TMP/check.log")"
 stop_b
 
 # 4. a SIGTERM inside the debounce, the USB link worker not run from just before it
@@ -204,7 +211,7 @@ J=stall
 start_b slow
 sleep 2
 name="board medium, a worker stalled"
-settings set --name "$name" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "$name"
 # the worker sleeps 250 ms a round: from its next round on it is not run for STALL_MS
 : > "$TMP/stall"; sleep 0.5
 term_b "$BOUND_MS"
@@ -219,17 +226,17 @@ check "the USB link worker left running at that exit holds no pointer into the m
 start_b
 sleep 1
 check "the changes answered before that SIGTERM are served after it" \
-	"$(settings check --name "$name" > "$TMP/check.log" 2>&1; echo $?)" "$(tail -1 "$TMP/check.log")"
+	"$(served "$name"; echo $?)" "$(tail -1 "$TMP/check.log")"
 stop_b
 
 # 5. a card that stops taking syncs once the changes are on it, then one more change
 J=dead
 start_b slow
 sleep 2
-settings set --name "board medium, before the card failed" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "board medium, before the card failed"
 sleep 3
 : > "$TMP/dead"
-settings set --name "board medium, the card failing" > "$TMP/set.log" 2>&1 || echo "  set: $(tail -2 "$TMP/set.log")"
+change "board medium, the card failing"
 sleep 3
 kill -USR1 "$CB"; sleep 0.3
 told=$(grep -c '^saved state media: fdatasync failed' "$LOG" || true)
@@ -264,8 +271,7 @@ stop_b
 J=drain
 start_b slow END_STALL_THREAD=milan-nvm-file END_STALL_US=$((STALL_MS * 1000)) END_STALL_MARK="$TMP/drained"
 sleep 2
-settings set --name "board medium, the journal writer stalled at its end" > "$TMP/set.log" 2>&1 ||
-	echo "  set: $(tail -2 "$TMP/set.log")"
+change "board medium, the journal writer stalled at its end"
 sleep 0.5
 term_b "$BOUND_MS"
 exit_log=$LOG
@@ -277,6 +283,7 @@ check "SIGTERM, the journal writer not run for ${STALL_MS} ms right after its fi
 stop_b
 
 if [ "$fail" -ne 0 ]; then
+	for f in "$TMP"/failed-*.log; do [ ! -e "$f" ] || { echo "--- $(basename "$f") ---"; cat "$f"; }; done
 	for f in "$TMP"/b*.log; do echo "--- $(basename "$f") ---"; tail -14 "$f"; done
 	echo "nvm-board: FAIL"
 	exit 1
