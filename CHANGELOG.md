@@ -13,6 +13,10 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - New: the dashboard "5. Timing" draws the same figures ([dashboards](host/telemetry/dashboards/README.md)).
 - Both need the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
 - The telemetry page shows the media service as down as soon as it has ended, also while its parent has not cleared it yet.
+- With the audio tracing on, the page now has the media counters. In 4.1.0 it showed them as down while the audio ran.
+- The timing windows no longer depend on how the tracing was switched on. A one-line `ssh BOARD avb-tracing on` hid them before.
+- A block that the page's program may not read counts as down, not as absent.
+- Late slots and media events are on the page only with the diagnostics on, as only they count them. Before, the page showed 0 ([figures](milan-linux/telemetry/README.md)).
 
 ### Build
 

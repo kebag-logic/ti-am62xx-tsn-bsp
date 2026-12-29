@@ -240,6 +240,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-fallback.sh $(O)
 	tests/run-netns-loops-stop.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
+	$(MAKE) -C telemetry O=$(abspath $(O))/telemetry $(abspath $(O))/telemetry/milan-telemetryd-test
 	tests/run-netns-media-tm.sh $(O)
 	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)

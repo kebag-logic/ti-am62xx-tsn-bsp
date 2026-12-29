@@ -36,6 +36,14 @@ static unsigned n_listeners(const struct milan_media *m)
 	return m->n_listeners < MILAN_MEDIA_MAX_AAF ? m->n_listeners : MILAN_MEDIA_MAX_AAF;
 }
 
+// Whether the diagnostics are on. Without them nothing counts the late slots,
+// the lifetime events and the least and greatest of an interval: their fields
+// hold a 0 or a sentinel that nobody measured.
+static bool diagnosed(const struct milan_media *m)
+{
+	return m->diag_start_ns != 0u;
+}
+
 // ---- talkers -----------------------------------------------------------------------------
 
 static void talker_counter(struct tm_body *b, const struct milan_media *m, const char *name,
@@ -110,6 +118,7 @@ static void talker_fifo(struct tm_body *b, const struct tm_snap *s)
 // wake or slow work. With no slot late yet there is no such wake.
 static void talker_lateness(struct tm_body *b, const struct tm_snap *s)
 {
+	talker_counter(b, &s->media, "milan_talker_late_total", t_late);
 	tm_family(b, "milan_talker_late_seconds", "gauge");
 	for (unsigned k = 0; k < n_talkers(&s->media); ++k) {
 		const struct milan_media_talker *t = &s->media.talker[k];
@@ -130,11 +139,12 @@ static void talkers(struct tm_body *b, const struct tm_snap *s)
 	const struct milan_media *m = &s->media;
 	talker_counter(b, m, "milan_talker_underruns_total", t_underruns);
 	talker_counter(b, m, "milan_talker_overruns_total", t_overruns);
-	talker_counter(b, m, "milan_talker_late_total", t_late);
 	talker_counter(b, m, "milan_talker_skipped_total", t_skipped);
 	send_errors(b, m);
 	talker_fifo(b, s);
-	talker_lateness(b, s);
+	if (diagnosed(m)) {
+		talker_lateness(b, s);
+	}
 }
 
 // ---- listeners ---------------------------------------------------------------------------
@@ -351,7 +361,9 @@ void tm_collect_media(struct tm_body *b, const struct tm_snap *s)
 	listeners(b, m);
 	rate_ratios(b, m);
 	playout(b, &m->playout);
-	events(b, m);
+	if (diagnosed(m)) {
+		events(b, m);
+	}
 	locks(b, m);
 	clocks(b, m);
 	media_mode(b, m);

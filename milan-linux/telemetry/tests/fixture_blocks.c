@@ -14,7 +14,8 @@
 //   clean          remove all four
 //   future-media       the media report 10 s ahead: a clock it does not share
 //   far-future-media   the media report at 2^63 ns: no age may be computed from it
-//   diag-off           no media report (milan-mediad with DIAG off)
+//   media-no-time      no media report yet (milan-mediad has only begun)
+//   diag-off           a milan-mediad with DIAG off: what only the diagnostics measure holds its zeros and sentinels
 //   media-wrong-writer the media block's writer PID is flexptpd's (4244)
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
 //   media-old-version  the media block of the version before this one
@@ -94,6 +95,7 @@ enum fixture_mode {
 	MODE_CLEAN,
 	MODE_FUTURE_MEDIA,
 	MODE_FAR_FUTURE_MEDIA,
+	MODE_MEDIA_NO_TIME,
 	MODE_DIAG_OFF,
 	MODE_MEDIA_WRONG_WRITER,
 	MODE_DP_WRONG_WRITER,
@@ -136,7 +138,7 @@ enum fixture_mode {
 };
 
 static const char *const mode_names[MODES] = {
-	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
+	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "media-no-time", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
@@ -214,6 +216,30 @@ static void idle(struct milan_media *m)
 	m->playout = (struct milan_media_playout){0};
 }
 
+// The streams run, and the diagnostics' code in the media threads does not
+static void diag_off(struct milan_media *m)
+{
+	m->diag_start_ns = 0;
+	memset(m->diag, 0, sizeof m->diag);
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		t->late = 0;
+		t->late_max_ns = t->late_worst_ns = t->late_worst_wake_ns = 0;
+		t->level_min = INT32_MAX;
+		t->level_max = INT32_MIN;
+		t->milan.sample_ns = 0;
+		struct milan_media_listener *l = &m->listener[k];
+		l->align_min_ns = l->margin_min_ns = INT32_MAX;
+		l->align_max_ns = INT32_MIN;
+		l->align_avg_ns = 0;
+	}
+	m->crf.margin_min_ns = INT32_MAX;
+	m->crf.step_err_max_ns = 0;
+	m->crf.milan.sample_ns = 0;
+	m->playout.err_min_ns = INT32_MAX;
+	m->playout.err_max_ns = INT32_MIN;
+}
+
 static void stopped(struct milan_media *m, uint64_t now)
 {
 	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
@@ -281,6 +307,9 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 	switch (mode) {
 	case MODE_NO_SAMPLES:
 		no_samples(m);
+		break;
+	case MODE_DIAG_OFF:
+		diag_off(m);
 		break;
 	case MODE_IDLE:
 		idle(m);
@@ -376,7 +405,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 	case MODE_FAR_FUTURE_MEDIA:
 		m->diag_snapshot_ns = UINT64_C(1) << 63;
 		break;
-	case MODE_DIAG_OFF:
+	case MODE_MEDIA_NO_TIME:
 		m->diag_snapshot_ns = 0;
 		break;
 	case MODE_MEDIA_WRONG_WRITER:

@@ -12,7 +12,15 @@ It is read-only. It never signals, waits for or reconfigures a Milan daemon, and
 
 The media threads' timing windows come from `milan-mediad` itself, with `AVB_MEDIA_TELEMETRY=1` and DIAG off: [The timing windows](#the-timing-windows).
 
-With DIAG on the page has the diagnostics' figures and no windows; with the telemetry alone it is the other way round.
+The media counters are on the page in both. The rest depends on what `milan-mediad` measures:
+
+| Figures | DIAG on | the telemetry alone |
+|---|---|---|
+| `milan_talker_late_total`, `milan_talker_late_seconds`, `milan_media_events_total` | yes | absent |
+| a report's least, mean and greatest: `milan_talker_fifo_frames`, `milan_listener_align_seconds` and the like | yes | absent, but for the FIFO's target |
+| the timing windows and the kept faults | absent | yes |
+
+Absent, because nobody measured them: a 0 would say that no slot was ever late.
 
 ## The data path
 
@@ -47,9 +55,11 @@ A writer never waits for the exporter. A copy that meets an update is tried agai
 
 A stale source's families are absent, never zero. Prometheus then marks them stale at once, so a dashboard shows a gap instead of a flat line.
 
-A media report with no time (DIAG off in milan-mediad), or one dated after the build, is stale too.
+A media report with no time, as before a new `milan-mediad`'s first one, or one dated after the build, is stale too.
 
 A run without the timing block is not one with a source down: `milan_exporter_source_up` then has no `timing` line, so no dashboard reports it missing.
+
+A block that is there and cannot be opened is a source that is down. `milan-mediad` and `milan-ctrld` make theirs readable by every user, whatever the umask they are started with. flexptpd's block still follows the umask.
 
 `milan_gptp_phc_steps_total` is half the block's step counter. flexptpd can take a refused step back, so it may fall by one: Prometheus reads that as a counter reset.
 

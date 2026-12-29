@@ -9,7 +9,9 @@
 #     run that left one; with it and DIAG off, the second builds;
 #   - what that one measured, against milan-mediad's own counters and a record
 #     of the wire, with milan-mediad stopped a few ms at a time in between
-#     (tests/media_tm.py).
+#     (tests/media_tm.py);
+#   - what the telemetry page makes of each run: the exporter's test build reads
+#     these blocks, whatever umask the daemon was started with.
 # Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-tm.sh <build dir>
@@ -23,7 +25,9 @@ if [ "$1" != --inside ]; then
 fi
 B=$2
 TMP=$(mktemp -d)
-DP=/milan-dp-tm-$$; MED=/milan-media-tm-$$
+# as the exporter names them, after its option -s
+PREFIX=/tm-$$-
+DP=${PREFIX}milan-datapath; MED=${PREFIX}milan-media
 BLOCK=/dev/shm$MED-tm
 RINGS="$BLOCK-talker $BLOCK-listener"
 CTRLD= P= CAPTURE= WATCH=
@@ -75,6 +79,13 @@ refuses() {
 	check "$1: milan-dp -t refuses" "$([ "$rc" = 1 ] && [ ! -s "$TMP/dp" ] &&
 		[ "$(cat "$TMP/dp.err")" = "milan-dp: $2" ]; echo $?)" "status $rc, $(cat "$TMP/dp.err")"
 }
+# <case> <the sources that are up> <a family there> <one that is not>: the telemetry page while the daemon runs
+page() {
+	"$B/telemetry/milan-telemetryd-test" -P -r / -s "$PREFIX" > "$TMP/page" 2> "$TMP/page.err" || true
+	up=$(sed -n 's/^milan_exporter_source_up{source="\(media\|timing\)"} /\1=/p' "$TMP/page" | tr '\n' ' ')
+	check "$1: the page" "$([ "$up" = "$2 " ] && grep -q "^$3{" "$TMP/page" && ! grep -q "^$4{" "$TMP/page" &&
+		! grep -q '2147483\|2\.14748' "$TMP/page"; echo $?)" "$up$(cat "$TMP/page.err")"
+}
 # <case> <the reason said> <environment> <milan-mediad's options...>
 none() {
 	what=$1 why=$2
@@ -86,6 +97,7 @@ none() {
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
+	page "$what" "media=1" milan_talker_underruns_total milan_talker_wake_late_seconds
 	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"
 	end "$what"
 }
@@ -98,7 +110,13 @@ CAPTURE=$!
 sleep 1.5
 # A presentation offset of 0.3 ms (media_tm.py's PTO_NS): after a skip only two slots are left to be sent late, so the
 # skip is still among the last faults the block keeps.
+# Started as by a command given to ssh, whose umask lets only root read what it makes
+rm -f "/dev/shm$MED"
+umask 077
 begin "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1" -B 1000 -o 300000
+umask 022
+modes=$(stat -c %a "/dev/shm$MED" "$BLOCK" $RINGS | tr '\n' ' ')
+check "asked for: every user may read the blocks, only root the rings" "$([ "$modes" = "644 644 600 600 " ]; echo $?)" "$modes"
 check "asked for: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 	grep -q '^media telemetry on: ' "$TMP/log"; echo $?)" "$(grep '^media telemetry' "$TMP/log")"
 sleep 4
@@ -122,6 +140,7 @@ check "milan-dp -t prints a 5 s window of the running talker" "$([ "$rc" = 0 ] &
 	grep -qx "timing_writer_pid=$P" "$TMP/dp" && grep -q '^talker_slack_5s=samples:0 ' "$TMP/dp" &&
 	grep -qx 'talker_wake_5s=max:[0-9]* samples:[1-9][0-9]\{3,4\} covered_us:[2-9][0-9]\{6\} reports_left_out:[0-9]*' "$TMP/dp"
 	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_wake' "$TMP/dp")"
+page "asked for" "media=1 timing=1" milan_talker_wake_late_seconds milan_talker_late_total
 end "asked for"
 refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"
 sleep 0.2                       # the watch reads the last block too
