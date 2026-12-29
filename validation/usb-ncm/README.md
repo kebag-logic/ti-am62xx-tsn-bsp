@@ -110,6 +110,35 @@ Limits:
 - On a kernel without PREEMPT_RT the wait runs with interrupts off on that CPU. This project ships PREEMPT_RT only.
 - Tracing changes what it shows: with dwc3's trace events on, each look of the wait writes a line. The event of an end handled early appears in the trace only at its turn; what is done for it appears before that.
 
+Patch 0014 brings the USB link back when the controller has lost the host at a reset of the port ([#341](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/341)). In place of the reset, the controller then reports an erratic error every 4.4 ms, and nothing else. The driver ignored that, and USB was gone until somebody intervened.
+
+After 64 such errors in a row, the driver now disconnects from the host and connects again. In the losses seen, that takes some 280 ms.
+
+```mermaid
+flowchart LR
+    E[Erratic error] --> N{64 in a row, no other event?}
+    N -->|no| W[Wait]
+    N -->|yes| M{Fewer than 3 restarts in the last 60 s?}
+    M -->|no| W
+    M -->|yes| R[Disconnect, connect, one line in the log]
+```
+
+- **A link that works is not touched.** A reset, a request or a packet of any stream between two errors starts the count again. So does a pause of more than 50 ms: a stray error now and then never adds up.
+- A healthy reset leaves room for 49 errors at most, if the host holds it for 200 ms. The traced ones had none.
+- Switching USB off or on by hand waits for a restart that is under way.
+- The interrupt thread only asks for the restart and goes on. The restart runs at normal priority. While it stops the transfers it holds the driver's lock, as at any disconnect.
+- The kernel log has one line for each: `no bus reset but erratic errors: disconnected (0) and connected (0), time 1`. The numbers in brackets are error codes. The last one counts the restarts asked for since the boot; one that a reset made needless has a number but no line.
+- To change it: `DWC3_ERRATIC_ERRORS_MAX`, `DWC3_ERRATIC_GAP_MS`, `DWC3_ERRATIC_RESTARTS` and `DWC3_ERRATIC_PERIOD_MS` in the patch. Below 50 errors, a long healthy reset full of errors could set it off.
+
+Limits:
+
+- What it did on a board stands in [#343](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/pull/343). By hand, the same disconnect and connect brought the host back in every loss it was tried in.
+- **A loss while sound plays or is recorded.** The patch was written for losses with no sound open. An open sound stream that still gave events then would start the count again each time, and the board would stay lost as before.
+- It does not prevent the loss: the host sees the board leave and come back, and a sound that was playing stops.
+- Why the controller sees erratic errors is not known. Keeping the USB PHY from its sleep (`snps,dis_u2_susphy_quirk`) did not prevent them.
+- It is not known whether a pulled plug, a charger or a sleeping computer causes them. If one does, the board restarts USB 3 times a minute for as long as that lasts.
+- Mainline, linux-next and TI's 6.12 kernel ignore the event.
+
 `res/tdm8-pb2/apply-uac2-kernel.sh` then applies `uac2-patches/`. Its 0001 adds f_uac2's `c_req_number`: the requests queued on the host-to-board endpoint alone. The profile sets 16 from `TDM8_OUT_REQ_NUMBER`; the board-to-host endpoint keeps `TDM8_REQ_NUMBER`.
 
 The PocketBeagle build's `shim` step applies both.
@@ -180,6 +209,20 @@ The model has no lock, no second CPU and no real timing.
 - the controller's interrupt stays masked for the whole batch, and a broken event count is not used.
 
 It says nothing of how soon a real host ends a status stage, nor of what the driver does after a reset.
+
+`test-erratic-errors.py` compiles the driver's event dispatch and its restart against made-up streams of events, with the times of a traced loss. It checks:
+
+- one disconnect and one connect after 64 erratic errors in a row, and none after 63;
+- none in healthy resets, at a suspend and a disconnect, or with one packet of a stream after each 63 errors;
+- none for errors that come one now and then, 51 ms apart or a minute;
+- at most 3 restarts in any 60 s;
+- none if a reset came, or the driver's own recovery took over, before the restart began;
+- the state the user wants, when USB is switched off, or off and on, during a restart;
+- a loss without any reset before it, while the board is configured;
+- the errors of both steps in the log line;
+- no restart left over when the driver goes, and a new count when it comes back.
+
+It cannot say whether a disconnect brings a real host back.
 
 `fixtures/pre-ncm.json` came from the unmodified builder: the checker rejects it.
 

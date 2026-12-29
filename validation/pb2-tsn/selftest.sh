@@ -212,6 +212,7 @@ expect 0 "avb-irq.sh's usbprio step, on a procfs tree of its own" sh "$HERE/test
 expect 0 "the USB IN pipeline: 4, 6 or 8 IN requests, AVB_USB_IN_FLIGHT_NS and the fallbacks the same time, the SK copy unchanged" sh "$HERE/test-usb-in-budget.sh"
 expect 0 "avb-irq.sh's mmcprio step, on a procfs tree of its own" sh "$HERE/test-irq-mmcprio.sh"
 expect 0 "avb-irq.sh's napi, napi-verify and check steps, on procfs and sysfs trees of their own" sh "$HERE/test-irq-napi.sh"
+expect 0 "avb-irq.sh and avb-cgroup.sh read a thread that works half of the time: its CPUs and its parent every time (#317)" sh "$HERE/test-proc-status.sh"
 expect 0 "S95avb failing closed on an A/B card: not marked good, the deadline's reboot (the evidence saved to /data first), the chooser's other slot" sh "$HERE/test-boot-chain.sh"
 expect 0 "the same on the SK-AM62B-P1's card: its chooser, pb2-boot.cmd.in through res/ab/sk-boot.sed" env BOOT_BOARD=sk sh "$HERE/test-boot-chain.sh"
 expect 0 "the SK's boot script differs from the PocketBeagle 2's only in its LEDs, device tree and boot tag" sh "$HERE/../../res/ab/test-sk-boot-cmd.sh"

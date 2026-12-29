@@ -210,16 +210,16 @@ print(f'PASS refused: {changed} changes, up to four to each property of each nod
 # A change on purpose: refused with the row to change, accepted with the row changed.
 delay = edited('changed-on-purpose', put(PHY, 'ti,rx-internal-delay', 'u', '7'))
 code, said = gate(delay)
-line = 1 + cap_table.read_text().splitlines().index('\tti,rx-internal-delay = <6>;')
-assert code == 1 and f'ti,rx-internal-delay is <7>, wanted <6> ({cap_table.name}:{line})' in said, said
+line = 1 + cap_table.read_text().splitlines().index('\tti,rx-internal-delay = <8>;')
+assert code == 1 and f'ti,rx-internal-delay is <7>, wanted <8> ({cap_table.name}:{line})' in said, said
 tables = work / 'tables'
 shutil.copytree(cap_table.parent, tables)
 own = tables / cap_table.name
-own.write_text(own.read_text().replace('ti,rx-internal-delay = <6>;', 'ti,rx-internal-delay = <7>;'))
+own.write_text(own.read_text().replace('ti,rx-internal-delay = <8>;', 'ti,rx-internal-delay = <7>;'))
 code, said = gate(delay, own)
 assert code == 0, said
 code, said = gate(cap_blob, own)
-assert code == 1 and 'ti,rx-internal-delay is <6>, wanted <7>' in said, said
+assert code == 1 and 'ti,rx-internal-delay is <8>, wanted <7>' in said, said
 print('PASS a change on purpose: the refusal names the row; with the row changed it passes, and the old tree does not')
 
 # A new tree needs a table of its own.

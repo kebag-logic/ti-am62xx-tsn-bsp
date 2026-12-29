@@ -10,7 +10,7 @@ At a fault the board also saves a file with every pass around it. [Fetch it and 
 
 It is off in every release. The board remembers your choice after a restart and after an update.
 
-> **The sound stops for a moment at each change.** The media service has to start again to take the new setting. How long that takes is not measured yet.
+> **The sound stops for about 7 s at each change.** The media service has to start again to take the new setting. Measured on one board with 4 streams.
 
 ## How it works
 
@@ -39,7 +39,7 @@ The PocketBeagle 2 has a USER button. Its fourth LED, LED4, shows what the butto
 
 The blinking goes on until the media service is back. That takes a few seconds, longer if another start is under way. After 60 s LED4 stops waiting for it.
 
-If the board is just saving a file of a fault, the blinking lasts up to 18 s longer. The sound is back before that.
+If the board is just saving a file of a fault, the blinking lasts up to 22 s longer. The sound is back before that.
 
 When LED4 then shows the new state, it is saved, also if the power fails right after. If LED4 had to stop waiting, the saving may still be under way.
 
@@ -99,7 +99,7 @@ The button is refused in the same cases. The reason is in the log: `grep -E 'avb
 
 ## What can break
 
-The sound stops for a moment at each change, on every stream. Do not switch during a recording or a show.
+The sound stops for about 7 s at each change, on every stream. Do not switch during a recording or a show.
 
 The setting outlives updates. A board left with tracing on runs the next release with tracing on too.
 

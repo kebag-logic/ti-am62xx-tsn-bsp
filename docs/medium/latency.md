@@ -52,6 +52,10 @@ Without that queueing, the board picks 8: with `TDM8_NCM_SUBMIT_CPU=-1`, with EC
 
 6 and 8 requests are the other supported depths, 250 and 500 µs later at the PC, with 625 and 875 µs of margin.
 
+Choose 8 on a board where programs of your own write much memory while USB audio runs.
+
+That depth rides out short bursts of it. Long bursts, such as those of `dd bs=16M`, still leave gaps ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)).
+
 The other values in the table are set for every release. Change them only as a developer, with the comments in `/etc/avb/avb.env` in front of you.
 
 ## Compare 4 and 8 requests
@@ -70,6 +74,8 @@ First save a baseline with 4, as in [Change one setting](README.md#save-a-baseli
 milan-dp | grep -e '^usb_in_missed=' -e 'underruns='
 tdm8-uac2.sh status | grep 'req_number'
 ```
+
+Take both readings while the PC records, and compare the two. Closing a recording adds some 40 to `usb_in_missed`, though [no audio is lost](../media-diagnostics.md#missed-usb-packets-in-every-image).
 
 The `usb_in_missed` line must be there: without it, the kernel does not count, and only the recording can judge. `uac2.req_number = 4` is the depth in use.
 
