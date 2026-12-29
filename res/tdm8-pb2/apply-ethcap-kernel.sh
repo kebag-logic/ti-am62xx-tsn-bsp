@@ -109,6 +109,8 @@
 #         neither: attached as before
 #   0060  RTL8211F: the ID read the same way; nothing is written, and the port stays closed, until it is right; at
 #         each set-up the chip's autonomous EEE and ALDPS off and read back; untested on hardware
+#   0061  DP83867, polled: an unanswered read of STAT1000 is no master/slave fault: the link is held down for the
+#         poll and the PHY no longer stops; the first readable value decides; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

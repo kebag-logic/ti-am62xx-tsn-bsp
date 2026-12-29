@@ -1,0 +1,185 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: an unanswered read of STAT1000 does not stop the PHY
+
+Read in the code and shown on a model, not seen on a board.
+
+genphy_read_lpa reads STAT1000 and takes bit 15 for a failed choice of
+master and slave. It returns -ENOLINK, and phylib's state machine goes to
+PHY_ERROR: no more polls until the port is closed and opened again.
+
+On the AM62x the MDIO bus is driven by software, and a read the PHY does
+not answer returns 0xffff, without an error. That value has bit 15 set
+too. So one missed read there stops Ethernet.
+
+On a full status check the driver reads STAT1000 for the role. Only
+completed autonegotiation adds the partner read covered here. A valid
+fault on that read stops polling. A full check is every poll that does
+not find the link up before and after. A missed read there falls:
+
+- mostly as a link comes up: then there is no link;
+- if the link dropped and came back between two polls: phylib had already
+  noted it down, so the MAC is not told and keeps its carrier, with the PHY
+  powered down;
+- with the cable out, if BMSR was missed too.
+
+Now a polled PHY's STAT1000 is read by dp83867_read_lpa, in the place of
+genphy_read_lpa. The first readable value decides, as a read clears bit 15
+(SNLS484J, table 8-11):
+
+- With bit 15 set it is taken as a real fault: -ENOLINK and an error line,
+  as before. A word read one bit late can look like that too, if this PHY
+  is master (0x7c00 reads as 0xf801).
+- 0xffff, or bit 15 with a reserved bit set, is not readable. STAT1000 is
+  read once more, for a fault the PHY still holds. If there is none, the
+  link is held down for this poll, with no speed, duplex or role reported.
+  The next poll, a second later, reads everything again. Counted in
+  link_up_fault_unread.
+- A read error is returned, as before.
+
+With an interrupt there is no next poll, so genphy_read_lpa stays. No
+board of this repository uses one.
+
+Normal successful polls are unchanged. A valid fault skips the diagnostic
+CTRL1000 read, with which phylib suggests conflicting manual settings. An
+unreadable word adds one retry. A fault or error on retry propagates,
+otherwise the driver holds the link down, without reading LPA.
+
+What stays: genphy_read_master_slave reads STAT1000 just before. A fault
+bit that this read clears shows in the role only, as before.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -236,6 +236,7 @@
+ 	u64 link_up_held;
+ 	u64 link_up_unresolved;
+ 	unsigned int link_up_holds;	/* held link-up polls running */
++	u64 link_up_fault_unread;	/* dp83867_read_lpa: STAT1000 unread, held down */
+ 	/* dp83867_mdio_wedge, a PHY that stops answering MDIO */
+ 	u64 mdio_wedge_resets;		/* resets through the reset line */
+ 	unsigned int wedge_polls;	/* silent polls running */
+@@ -856,7 +857,75 @@
+ 	return 0;
+ }
+ 
+-/* genphy_read_status, with the link from dp83867_update_link */
++/* reserved by IEEE 802.3, read as 0 (SNLS484J table 8-11) */
++#define DP83867_STAT1000_RESERVED	GENMASK(9, 8)
++
++/* Whether a STAT1000 value with the master/slave fault bit is no answer
++ * (0xffff) or misread: no such value has the reserved bits set
++ */
++static bool dp83867_stat1000_unread(int stat)
++{
++	return stat >= 0 && stat & LPA_1000MSFAIL &&
++	       stat & DP83867_STAT1000_RESERVED;
++}
++
++/* genphy_read_lpa of a polled PHY, which does not take an unanswered read of
++ * STAT1000 for a failed choice of master and slave. The error -ENOLINK stops
++ * the PHY until the port is opened again.
++ *
++ * A read clears the fault bit (SNLS484J table 8-11). So the first readable
++ * value decides: with the bit it is a fault, whatever a later read shows. A word
++ * read one bit late can look like that too, if this PHY is master: 0x7c00 reads
++ * as 0xf801. It stops the PHY, as in phylib. After an unread value the link is
++ * held down for this poll, and the next one reads everything again.
++ *
++ * Returns 1 for a held link.
++ */
++static int dp83867_read_lpa(struct phy_device *phydev)
++{
++	struct dp83867_private *dp83867 = phydev->priv;
++	bool held = false;
++	int stat, lpa;
++
++	if (phydev->autoneg != AUTONEG_ENABLE || !phydev->autoneg_complete ||
++	    !phydev->is_gigabit_capable)
++		return genphy_read_lpa(phydev);
++
++	stat = phy_read(phydev, MII_STAT1000);
++	if (dp83867_stat1000_unread(stat)) {
++		held = true;
++		stat = phy_read(phydev, MII_STAT1000);
++	}
++	if (stat < 0)
++		return stat;
++	if (stat & LPA_1000MSFAIL && !dp83867_stat1000_unread(stat)) {
++		phydev_err(phydev, "Master/Slave resolution failed, STAT1000 0x%04x\n",
++			   stat);
++		return -ENOLINK;
++	}
++	if (held) {
++		dp83867->link_up_fault_unread++;
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "STAT1000 not read, then 0x%04x: link held down for a poll\n",
++				     stat);
++		phydev->link = 0;
++		phydev->autoneg_complete = 0;
++		phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
++		genphy_read_lpa(phydev);	/* not complete: clears the partner's modes */
++		return 1;
++	}
++
++	mii_stat1000_mod_linkmode_lpa_t(phydev->lp_advertising, stat);
++	lpa = phy_read(phydev, MII_LPA);
++	if (lpa < 0)
++		return lpa;
++	mii_lpa_mod_linkmode_lpa_t(phydev->lp_advertising, lpa);
++	return 0;
++}
++
++/* genphy_read_status, with the link from dp83867_update_link and the partner's
++ * modes from dp83867_read_lpa, whose 1 for a held link it returns
++ */
+ static int dp83867_genphy_read_status(struct phy_device *phydev, int physts)
+ {
+ 	int err, old_link = phydev->link;
+@@ -883,8 +952,8 @@
+ 			return err;
+ 	}
+ 
+-	err = genphy_read_lpa(phydev);
+-	if (err < 0)
++	err = dp83867_read_lpa(phydev);
++	if (err)
+ 		return err;
+ 
+ 	if (phydev->autoneg == AUTONEG_ENABLE && phydev->autoneg_complete) {
+@@ -1189,7 +1258,7 @@
+ 	ret = phy_polling_mode(phydev) ?
+ 	      dp83867_genphy_read_status(phydev, status) :
+ 	      genphy_read_status(phydev);
+-	if (ret)
++	if (ret < 0)
+ 		return ret;
+ 
+ 	/* phylib also gives the MAC the mode at PHY_UP with the link kept up
+@@ -1217,6 +1286,12 @@
+ 		phydev->speed = SPEED_100;
+ 	else
+ 		phydev->speed = SPEED_10;
++
++	/* held by dp83867_read_lpa: PHYSTS may show the link before this one */
++	if (ret) {
++		phydev->speed = SPEED_UNKNOWN;
++		phydev->duplex = DUPLEX_UNKNOWN;
++	}
+ 
+ 	/* phy_check_link_status gives the MAC this mode with the link up */
+ 	if (phydev->link && phydev->state != PHY_RUNNING) {
+@@ -1746,6 +1821,7 @@
+ 	"int_link_down_flagged",
+ 	"int_link_down_unflagged",
+ 	"int_link_down_unsampled",
++	"link_up_fault_unread",
+ };
+ 
+ static int dp83867_get_sset_count(struct phy_device *phydev)
+@@ -1794,6 +1870,7 @@
+ 	data[25] = dp83867->int_link_down_flagged;
+ 	data[26] = dp83867->int_link_down_unflagged;
+ 	data[27] = dp83867->int_link_down_unsampled;
++	data[28] = dp83867->link_up_fault_unread;
+ }
+ 
+ static int dp83867_get_downshift(struct phy_device *phydev, u8 *data)
