@@ -1694,8 +1694,8 @@ static int run(int argc, char **argv)
 		m.clock.rate_ppb = media_clock_rate_ppb(&mclock);
 		m.clock.restarts = mclock.restarts;
 		// Start of the read interval: consumers can prove an after-event bracket.
+		m.diag_snapshot_ns = (uint64_t)milan_mono_ns();
 		if (media_diagnostics) {
-			m.diag_snapshot_ns = (uint64_t)milan_mono_ns();
 			for (unsigned p = 0; p < MILAN_MEDIA_DIAG_PATHS; ++p)
 				for (unsigned k = 0; k < MEDIA_DIAG_KINDS; ++k)
 					m.diag[p][k] = media_diag_read(p, k);

@@ -779,7 +779,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Listener alignment and margin",
-      "description": "align: when a frame reaches USB minus its presentation time; above 0 it is late. margin min: presentation time minus arrival, the least of the report interval; under 0 the frame came late. The line is 0: align above it, or margin under it, is a late frame.",
+      "description": "align: when a frame reaches USB minus its presentation time; above 0 it is late. margin min: presentation time minus arrival, the least of the report interval; under 0 the frame came late. The line is 0: align above it, or margin under it, is a late frame. Empty with the audio tracing on instead of the diagnostics: see Listener slack on 5. Timing.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -848,7 +848,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Talker FIFO level",
-      "description": "Frames waiting in each talker's FIFO: its target, and the least, most and mean over the last report interval. No limit: its target is drawn as a series of its own.",
+      "description": "Frames waiting in each talker's FIFO: its target, and the least, most and mean over the last report interval. With the audio tracing on instead of the diagnostics only the target is here: see Talker FIFO, 5 s window on 5. Timing. No limit: its target is drawn as a series of its own.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -891,7 +891,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Talker lateness",
-      "description": "The largest send delay after a slot. interval max: over the last report interval. worst: since the talker started. worst wake: how late the thread woke for that worst slot; near the worst, the wake was late, far under it, the work was slow. No limit: a trend; late slots themselves count on Late, skipped and lost.",
+      "description": "The largest send delay after a slot. interval max: over the last report interval. worst: since the talker started. worst wake: how late the thread woke for that worst slot; near the worst, the wake was late, far under it, the work was slow. No limit: a trend; late slots themselves count on Late, skipped and lost. Empty with the audio tracing on instead of the diagnostics: see Talker wake lateness and Faults per second on 5. Timing.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -934,7 +934,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Late, skipped and lost per second",
-      "description": "Talkers: late and skipped slots, underruns, overruns, send errors. Listeners: the gadget running dry, jumps to put a stream back on time, and frames the kernel could not put on the socket's ring. Any rate above 0 is orange: each is a gap in the audio or a stream put back on time.",
+      "description": "Talkers: late and skipped slots, underruns, overruns, send errors. Listeners: the gadget running dry, jumps to put a stream back on time, and frames the kernel could not put on the socket's ring. Any rate above 0 is orange: each is a gap in the audio or a stream put back on time. With the audio tracing on instead of the diagnostics the talkers' late line is missing: late slots are late_send in Faults per second, by kind, on 5. Timing.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -1119,7 +1119,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "A late or lost packet: talker beside listener",
-      "description": "For two boards, one talking to the other. Late packets at the listener with the talker late, skipping or failing to send in the same moment: look at the talker. With a quiet talker: look at the switch ports (Network) and the listener. A mismatch interval is one of 125 us in which the sequence jumped: several lost packets in a row can count once. Any rate above 0 is orange.",
+      "description": "For two boards, one talking to the other. Late packets at the listener with the talker late, skipping or failing to send in the same moment: look at the talker. With a quiet talker: look at the switch ports (Network) and the listener. With the audio tracing on instead of the diagnostics the talker's late line is missing, so first look at late_send in Faults per second, by kind, on 5. Timing. A mismatch interval is one of 125 us in which the sequence jumped: several lost packets in a row can count once. Any rate above 0 is orange.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"

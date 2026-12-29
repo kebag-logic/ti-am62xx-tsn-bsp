@@ -36,6 +36,14 @@ static unsigned n_listeners(const struct milan_media *m)
 	return m->n_listeners < MILAN_MEDIA_MAX_AAF ? m->n_listeners : MILAN_MEDIA_MAX_AAF;
 }
 
+// Whether the diagnostics are on. Without them nothing counts the late slots,
+// the lifetime events and the least and greatest of an interval: their fields
+// hold a 0 or a sentinel that nobody measured.
+static bool diagnosed(const struct milan_media *m)
+{
+	return m->diag_start_ns != 0u;
+}
+
 // ---- talkers -----------------------------------------------------------------------------
 
 static void talker_counter(struct tm_body *b, const struct milan_media *m, const char *name,
@@ -110,6 +118,7 @@ static void talker_fifo(struct tm_body *b, const struct tm_snap *s)
 // wake or slow work. With no slot late yet there is no such wake.
 static void talker_lateness(struct tm_body *b, const struct tm_snap *s)
 {
+	talker_counter(b, &s->media, "milan_talker_late_total", t_late);
 	tm_family(b, "milan_talker_late_seconds", "gauge");
 	for (unsigned k = 0; k < n_talkers(&s->media); ++k) {
 		const struct milan_media_talker *t = &s->media.talker[k];
@@ -130,11 +139,12 @@ static void talkers(struct tm_body *b, const struct tm_snap *s)
 	const struct milan_media *m = &s->media;
 	talker_counter(b, m, "milan_talker_underruns_total", t_underruns);
 	talker_counter(b, m, "milan_talker_overruns_total", t_overruns);
-	talker_counter(b, m, "milan_talker_late_total", t_late);
 	talker_counter(b, m, "milan_talker_skipped_total", t_skipped);
 	send_errors(b, m);
 	talker_fifo(b, s);
-	talker_lateness(b, s);
+	if (diagnosed(m)) {
+		talker_lateness(b, s);
+	}
 }
 
 // ---- listeners ---------------------------------------------------------------------------
@@ -206,17 +216,25 @@ static void listeners(struct tm_body *b, const struct milan_media *m)
 
 // ---- rate adaptation, playout ------------------------------------------------------------
 
-// The pitch each path last wrote, 1000000 = nominal, as a ratio.
+// The pitch a path last wrote, 1000000 = nominal, as a ratio. Each path writes
+// the nominal one as it starts: a 0 is a path that never ran.
+static void rate_ratio(struct tm_body *b, uint32_t pitch, const char *path, unsigned index)
+{
+	if (pitch != 0u) {
+		tm_fixed(b, pitch, 6, "path=\"%s\",index=\"%u\"", path, index);
+	}
+}
+
 static void rate_ratios(struct tm_body *b, const struct milan_media *m)
 {
 	tm_family(b, "milan_usb_rate_ratio", "gauge");
 	for (unsigned k = 0; k < n_talkers(m); ++k) {
-		tm_fixed(b, m->talker[k].pitch, 6, "path=\"capture\",index=\"%u\"", k);
+		rate_ratio(b, m->talker[k].pitch, "capture", k);
 	}
 	for (unsigned k = 0; k < n_listeners(m); ++k) {
-		tm_fixed(b, m->listener[k].pitch, 6, "path=\"playback\",index=\"%u\"", k);
+		rate_ratio(b, m->listener[k].pitch, "playback", k);
 	}
-	tm_fixed(b, m->playout.pitch, 6, "path=\"playout\",index=\"0\"");
+	rate_ratio(b, m->playout.pitch, "playout", 0);
 }
 
 // A playout that stopped keeps its last figures in the block, and one that
@@ -313,7 +331,10 @@ static void clocks(struct tm_body *b, const struct milan_media *m)
 	tm_scalar_u64(b, "milan_media_clock_locked", "gauge", m->clock.locked);
 	tm_scalar_i64(b, "milan_media_clock_rate_ppb", m->clock.rate_ppb);
 	tm_scalar_u64(b, "milan_media_clock_restarts_total", "counter", m->clock.restarts);
-	tm_scalar_i64(b, "milan_crf_rate_ppb", m->crf.rate_ppb);
+	// measured over a locked run (media.h): without one a 0 would read as a perfect match
+	if (m->crf.locked) {
+		tm_scalar_i64(b, "milan_crf_rate_ppb", m->crf.rate_ppb);
+	}
 	tm_scalar_u64(b, "milan_crf_grid_breaks_total", "counter", m->crf.grid_breaks);
 	crf_timing(b, &m->crf);
 }
@@ -351,7 +372,9 @@ void tm_collect_media(struct tm_body *b, const struct tm_snap *s)
 	listeners(b, m);
 	rate_ratios(b, m);
 	playout(b, &m->playout);
-	events(b, m);
+	if (diagnosed(m)) {
+		events(b, m);
+	}
 	locks(b, m);
 	clocks(b, m);
 	media_mode(b, m);

@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include "shmblk.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -24,7 +25,8 @@ void *shmblk_create(const char *name, size_t size, uint32_t magic, uint32_t vers
 	if (fd < 0) {
 		return NULL;
 	}
-	if (ftruncate(fd, (off_t)size) != 0) {
+	// the umask narrows the mode given to shm_open, and the readers run as other users
+	if (fchmod(fd, 0644) != 0 || ftruncate(fd, (off_t)size) != 0) {
 		close(fd);
 		return NULL;
 	}
@@ -110,6 +112,16 @@ bool shmblk_read(const char *name, void *out, size_t size, uint32_t magic, uint3
  done:
 	close(fd);
 	return ok;
+}
+
+bool shmblk_absent(const char *name)
+{
+	int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0) {
+		return errno == ENOENT;
+	}
+	close(fd);
+	return false;
 }
 
 void shmblk_begin(void *blk)

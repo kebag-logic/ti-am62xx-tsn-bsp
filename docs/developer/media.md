@@ -174,8 +174,7 @@ Then run the tests:
 
 ```sh
 make -C milan-linux check-media-tm check-tm-ring check-tm-writer check-talker-step check-listener-tm \
-	check-listener-same check-listener-rx check-loop-syscalls
-milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+	check-listener-same check-listener-rx check-loop-syscalls check-media-tm-live
 milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```

@@ -657,6 +657,44 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(p, "milan_talker_fifo_frames", index="2", stat="min"), 92)
         self.assertNotIn('milan_talker_fifo_frames{index="2",stat="avg"}', p)
 
+    def test_without_the_diagnostics(self):
+        """With the audio tracing alone the media source is up. What only the diagnostics measure is left out: its zeros
+        and sentinels would read as a talker that is never late, and as no event at all."""
+        blocks("diag-off")
+        p = self.page()
+        for source in ("media", "timing"):
+            self.assertEqual(sample(p, "milan_exporter_source_up", source=source), 1, source)
+        self.assertTrue(0 <= sample(p, "milan_exporter_source_age_seconds", source="media") < 2)
+        for family, index, value in (("milan_talker_underruns_total", "1", 101), ("milan_talker_skipped_total", "3", 503),
+                                     ("milan_talker_send_errors_total", "4", 13), ("milan_listener_late_pdus_total", "2", 902),
+                                     ("milan_listener_jumps_total", "0", 600)):
+            self.assertEqual(sample(p, family, index=index), value, family)
+        self.assertEqual(sample(p, "milan_playout_underruns_total"), 11)
+        self.assertEqual(sample(p, "milan_media_clock_locked"), 1)
+        self.assertEqual(sample(p, "milan_gptp_phc_rate_ppb"), -1234)
+        self.assertEqual(self.stats_shown(p, "milan_talker_fifo_frames"), {"target"})
+        self.assertNotRegex(p, r"2\.14748|2147483")
+        for gone in ("milan_talker_late_total", "milan_talker_late_seconds", "milan_media_events_total",
+                     "milan_listener_align_seconds", "milan_listener_margin_min_seconds", "milan_playout_error_seconds",
+                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds"):
+            self.assertNotIn(gone, p)
+
+    def test_a_talker_alone_shows_no_figure_of_what_does_not_run(self):
+        """milan-mediad -r talker leaves the playout and the CRF input all zeros: a pitch of 0 and a rate of exactly
+        gPTP's would both read as measured."""
+        blocks("talker-only")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
+        self.assertEqual({dict(labels)["path"] for labels in samples(p, "milan_usb_rate_ratio")}, {"capture"})
+        self.assertNotIn("milan_crf_rate_ppb", p)
+
+    def test_a_crf_input_has_a_rate_once_it_is_locked(self):
+        """Its first few steps give one too, too short a run to mean anything."""
+        blocks("fresh")
+        self.assertIn("milan_crf_rate_ppb", self.page())
+        blocks("crf-unlocked")
+        self.assertNotIn("milan_crf_rate_ppb", self.page())
+
     def stats_shown(self, page, family):
         return {dict(labels)["stat"] for labels in samples(page, family)}
 
@@ -667,7 +705,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(self.stats_shown(p, "milan_talker_fifo_frames"), {"target"})
         for gone in ("milan_talker_late_seconds", "milan_listener_align_seconds", "milan_listener_margin_min_seconds",
                      "milan_playout_error_seconds", "milan_playout_post_seconds", "milan_playout_queue_frames",
-                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds"):
+                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds", "milan_crf_rate_ppb"):
             self.assertNotIn(gone, p)
         # the receive paths are open and count: their 0 is a count
         self.assertEqual(list(samples(p, "milan_listener_late_pdus_total").values()), [0] * 5)
@@ -724,6 +762,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(self.faults(p), {"napi": 0, "talker_xsk": 0, "listener_xsk": 0})
         self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
+        self.assertEqual(sample(p, "milan_crf_rate_ppb"), 0)
 
     def test_uncertain_crf_stamps_give_no_step_error(self):
         """Uncertain PDUs give a margin and no step: a 0 is left out, a step error measured beside them is shown.
@@ -928,6 +967,30 @@ class ExporterTest(unittest.TestCase):
         self.assertNotRegex(p, r'milan_exporter_source_\w+\{source="timing"')
         self.assertNotRegex(p, r"\nmilan_(timing|fault|talker_slack)_")
         self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every block")
+    def test_a_block_that_may_not_be_read_is_down(self):
+        """It is there, so it is no run without it."""
+        for source, name in (("timing", "milan-media-tm"), ("media", "milan-media"), ("datapath", "milan-datapath")):
+            blocks("fresh")
+            block = Path("/dev/shm" + PREFIX + name)
+            self.assertEqual(block.stat().st_mode & 0o777, 0o644, name)
+            block.chmod(0o200)                  # of the test's own user, whom the others' bits do not concern
+            try:
+                p = self.page()
+            finally:
+                block.chmod(0o644)
+            self.assertEqual(sample(p, "milan_exporter_source_up", source=source), 0)
+            self.assertEqual(sample(p, "milan_exporter_read_retries_total", source=source), 0)
+            self.assertNotIn(f'milan_exporter_source_age_seconds{{source="{source}"}}', p)
+
+    def test_a_block_under_any_umask(self):
+        """Its readers are other users than its writer: the mode is not left to the umask of whoever starts that one."""
+        for umask in (0o077, 0o777, 0):
+            blocks("clean")
+            subprocess.run([str(BLOCKS), PREFIX, "fresh"], check=True, umask=umask)
+            for name in ("milan-media-tm", "milan-media", "milan-datapath"):
+                self.assertEqual(Path("/dev/shm" + PREFIX + name).stat().st_mode & 0o777, 0o644, (oct(umask), name))
 
     def test_dead_timing_left_out(self):
         for mode in ("stale-timing", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short",
@@ -1170,9 +1233,9 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(sample(body, "milan_exporter_rejected_total", reason="reset"), 1)
 
     def test_wrong_writers_and_dead_reports(self):
-        """A block whose writer is not its daemon, or whose report is off, late or ahead, is down."""
+        """A block whose writer is not its daemon, or whose report is not there yet, late or ahead, is down."""
         for mode, source in (("media-wrong-writer", "media"), ("dp-wrong-writer", "datapath"),
-                             ("diag-off", "media"), ("future-media", "media"), ("far-future-media", "media"),
+                             ("media-no-time", "media"), ("future-media", "media"), ("far-future-media", "media"),
                              ("media-old-version", "media"), ("media-short", "media")):
             blocks(mode)
             p = self.page()
@@ -1186,7 +1249,7 @@ class ExporterTest(unittest.TestCase):
                     self.assertNotIn('source_age_seconds{source="media"}', p, mode)     # no age from it at all
             else:
                 self.assertNotIn("milan_stream_input_bound", p, mode)
-        blocks("diag-off")
+        blocks("media-no-time")
         self.assertNotIn('source_age_seconds{source="media"}', self.page())
 
     def test_counters_shown_only_when_valid(self):

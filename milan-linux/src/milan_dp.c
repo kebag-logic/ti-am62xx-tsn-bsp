@@ -15,13 +15,10 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
@@ -123,20 +120,10 @@ static bool pid_is(uint32_t pid, const char *comm)
 	return ok && proc_stat_runs(stat, comm);
 }
 
-static bool shm_exists(const char *name)
-{
-	int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
-	if (fd < 0) {
-		return false;
-	}
-	close(fd);
-	return true;
-}
-
 // A copy of the timing block. One that is being written is tried again: that takes milan-mediad a few us.
 static bool read_timing(const char *name, struct media_tm *m)
 {
-	for (unsigned tries = 0; tries < 20u && shm_exists(name); ++tries) {
+	for (unsigned tries = 0; tries < 20u && !shmblk_absent(name); ++tries) {
 		if (shmblk_read(name, m, sizeof *m, MEDIA_TM_MAGIC, MEDIA_TM_VERSION)) {
 			return true;
 		}
@@ -159,13 +146,13 @@ static int print_timing(const char *media)
 	char name[96];
 	struct media_tm m;
 	int n = snprintf(name, sizeof name, "%s" MEDIA_TM_SUFFIX, media);
-	if (n < 0 || (size_t)n >= sizeof name || !shm_exists(name)) {
+	if (n < 0 || (size_t)n >= sizeof name || shmblk_absent(name)) {
 		fprintf(stderr, "milan-dp: no timing block of %s: milan-mediad writes one only with its media telemetry on\n", media);
 		return 1;
 	}
 	if (!read_timing(name, &m)) {
-		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or in the "
-				"middle of a write, which a milan-mediad that died in it never ends\n", media);
+		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: this user may not, or it is of another "
+				"version or length, or in the middle of a write, which a milan-mediad that died in it never ends\n", media);
 		return 1;
 	}
 	int64_t now_ns = milan_mono_ns();       // after the copy, or a block written just now would be ahead of it

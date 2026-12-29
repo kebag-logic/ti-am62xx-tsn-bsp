@@ -43,7 +43,8 @@ static void pause_1ms(void)
 	nanosleep(&ts, NULL);
 }
 
-static bool shm_exists(const char *name)
+// Whether the block can be opened: it is there, and its mode lets us read it
+static bool shm_opens(const char *name)
 {
 	int fd = shm_open(name, O_RDONLY | O_CLOEXEC, 0);
 	if (fd < 0) {
@@ -53,7 +54,7 @@ static bool shm_exists(const char *name)
 	return true;
 }
 
-// A block copy with retries. An absent block is not retried: it is down.
+// A block copy with retries. One that cannot be opened is not retried: it is down.
 static bool read_block(const char *base, void *out, size_t size, uint32_t magic, uint32_t version,
 		       uint64_t *retries)
 {
@@ -63,7 +64,7 @@ static bool read_block(const char *base, void *out, size_t size, uint32_t magic,
 	}
 	for (int t = 0; t < TM_READ_TRIES; ++t) {
 		if (t > 0) {
-			if (!shm_exists(name)) {
+			if (!shm_opens(name)) {
 				return false;
 			}
 			++*retries;
@@ -109,9 +110,8 @@ bool tm_pid_is(uint32_t pid, const char *comm)
 	return pid != 0u && tm_read_linef(stat, sizeof stat, "/proc/%u/stat", pid) && proc_stat_runs(stat, comm);
 }
 
-// The media block is current while its writer lives and its diagnostic
-// snapshot is under 2 s old; milan-mediad sets that time only with DIAG on,
-// which is when the exporter runs at all.
+// The media block is current while its writer lives and its report is under
+// 2 s old. A report without a time is none: the writer has only begun.
 static void judge_media(struct tm_snap *s, bool read)
 {
 	const struct milan_media *m = &s->media;
@@ -129,13 +129,14 @@ static void judge_media(struct tm_snap *s, bool read)
 }
 
 // The timing block is there only while milan-mediad runs the threads that
-// measure themselves (AVB_MEDIA_TELEMETRY); without it that is no fault.
+// measure themselves (AVB_MEDIA_TELEMETRY); without it that is no fault. One
+// that is there and cannot be read is.
 static void judge_timing(struct tm_snap *s, bool read)
 {
 	const struct media_tm *m = &s->timing;
 	char name[96];
 	if (!read) {
-		s->off[TM_SRC_TIMING] = tm_shm_name(name, sizeof name, "milan-media" MEDIA_TM_SUFFIX) && !shm_exists(name);
+		s->off[TM_SRC_TIMING] = tm_shm_name(name, sizeof name, "milan-media" MEDIA_TM_SUFFIX) && shmblk_absent(name);
 		return;
 	}
 	enum media_tm_state state = media_tm_state(m, tm_pid_is(m->writer_pid, "milan-mediad"), s->now_ns);
