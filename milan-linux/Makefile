@@ -240,8 +240,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-loops-fallback.sh $(O)
 	tests/run-netns-loops-stop.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
-	$(MAKE) -C telemetry O=$(abspath $(O))/telemetry $(abspath $(O))/telemetry/milan-telemetryd-test
-	tests/run-netns-media-tm.sh $(O)
+	$(MAKE) check-media-tm-live
 	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
@@ -453,6 +452,12 @@ check: check-media-tm
 check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp-plain $(O)/milan-dp-sanitized
 	$(O)/test_media_tm
 	python3 -I tests/test_milan_dp_timing.py $(O)/fixture-blocks $(O)/milan-dp-plain $(O)/milan-dp-sanitized
+# and the daemons themselves, on a veth pair: what a run leaves in the block, in milan-dp -t and on the telemetry page.
+# CI runs it too (part_media of tools/local-ci.sh)
+.PHONY: check-media-tm-live
+check-media-tm-live: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp
+	$(MAKE) -C telemetry O=$(abspath $(O))/telemetry $(abspath $(O))/telemetry/milan-telemetryd-test
+	tests/run-netns-media-tm.sh $(O)
 $(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h \
 		src/media_tm_roll.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)

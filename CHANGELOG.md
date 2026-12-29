@@ -21,7 +21,8 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - With the audio tracing on, the page now has the media counters. In 4.1.0 it showed them as down while the audio ran.
 - The timing windows no longer depend on how the tracing was switched on. A one-line `ssh BOARD avb-tracing on` hid them before.
 - A block that the page's program may not read counts as down, not as absent.
-- Late slots and media events are on the page only with the diagnostics on, as only they count them. Before, the page showed 0 ([figures](milan-linux/telemetry/README.md)).
+- With the audio tracing on, late slots are among the timing figures, as `late_send`. `milan_talker_late_total` and the media events need the diagnostics ([figures](milan-linux/telemetry/README.md)).
+- The page no longer shows a rate of 0 for a USB or CRF path that does not run.
 
 ### Build
 

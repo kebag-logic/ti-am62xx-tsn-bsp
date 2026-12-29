@@ -216,17 +216,25 @@ static void listeners(struct tm_body *b, const struct milan_media *m)
 
 // ---- rate adaptation, playout ------------------------------------------------------------
 
-// The pitch each path last wrote, 1000000 = nominal, as a ratio.
+// The pitch a path last wrote, 1000000 = nominal, as a ratio. Each path writes
+// the nominal one as it starts: a 0 is a path that never ran.
+static void rate_ratio(struct tm_body *b, uint32_t pitch, const char *path, unsigned index)
+{
+	if (pitch != 0u) {
+		tm_fixed(b, pitch, 6, "path=\"%s\",index=\"%u\"", path, index);
+	}
+}
+
 static void rate_ratios(struct tm_body *b, const struct milan_media *m)
 {
 	tm_family(b, "milan_usb_rate_ratio", "gauge");
 	for (unsigned k = 0; k < n_talkers(m); ++k) {
-		tm_fixed(b, m->talker[k].pitch, 6, "path=\"capture\",index=\"%u\"", k);
+		rate_ratio(b, m->talker[k].pitch, "capture", k);
 	}
 	for (unsigned k = 0; k < n_listeners(m); ++k) {
-		tm_fixed(b, m->listener[k].pitch, 6, "path=\"playback\",index=\"%u\"", k);
+		rate_ratio(b, m->listener[k].pitch, "playback", k);
 	}
-	tm_fixed(b, m->playout.pitch, 6, "path=\"playout\",index=\"0\"");
+	rate_ratio(b, m->playout.pitch, "playout", 0);
 }
 
 // A playout that stopped keeps its last figures in the block, and one that
@@ -323,7 +331,10 @@ static void clocks(struct tm_body *b, const struct milan_media *m)
 	tm_scalar_u64(b, "milan_media_clock_locked", "gauge", m->clock.locked);
 	tm_scalar_i64(b, "milan_media_clock_rate_ppb", m->clock.rate_ppb);
 	tm_scalar_u64(b, "milan_media_clock_restarts_total", "counter", m->clock.restarts);
-	tm_scalar_i64(b, "milan_crf_rate_ppb", m->crf.rate_ppb);
+	// measured over a locked run (media.h): without one a 0 would read as a perfect match
+	if (m->crf.locked) {
+		tm_scalar_i64(b, "milan_crf_rate_ppb", m->crf.rate_ppb);
+	}
 	tm_scalar_u64(b, "milan_crf_grid_breaks_total", "counter", m->crf.grid_breaks);
 	crf_timing(b, &m->crf);
 }

@@ -129,7 +129,7 @@ def program_checks(program, writer, ended, unreaped, other):
     read_while_written(program, name, writer)
 
     the = f"the timing block of {MEDIA} "
-    unread = (the + "cannot be read: of another version or length, or in the middle of a write, "
+    unread = (the + "cannot be read: this user may not, or it is of another version or length, or in the middle of a write, "
               "which a milan-mediad that died in it never ends")
     left = the + "was left by a milan-mediad that has ended"
     empty = the + "has nothing in it yet"

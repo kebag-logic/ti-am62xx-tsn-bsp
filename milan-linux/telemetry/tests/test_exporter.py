@@ -679,6 +679,15 @@ class ExporterTest(unittest.TestCase):
                      "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds"):
             self.assertNotIn(gone, p)
 
+    def test_a_talker_alone_shows_no_figure_of_what_does_not_run(self):
+        """milan-mediad -r talker leaves the playout and the CRF input all zeros: a pitch of 0 and a rate of exactly
+        gPTP's would both read as measured."""
+        blocks("talker-only")
+        p = self.page()
+        self.assertEqual(sample(p, "milan_exporter_source_up", source="media"), 1)
+        self.assertEqual({dict(labels)["path"] for labels in samples(p, "milan_usb_rate_ratio")}, {"capture"})
+        self.assertNotIn("milan_crf_rate_ppb", p)
+
     def stats_shown(self, page, family):
         return {dict(labels)["stat"] for labels in samples(page, family)}
 
@@ -689,7 +698,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(self.stats_shown(p, "milan_talker_fifo_frames"), {"target"})
         for gone in ("milan_talker_late_seconds", "milan_listener_align_seconds", "milan_listener_margin_min_seconds",
                      "milan_playout_error_seconds", "milan_playout_post_seconds", "milan_playout_queue_frames",
-                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds"):
+                     "milan_crf_step_error_max_seconds", "milan_crf_margin_min_seconds", "milan_crf_rate_ppb"):
             self.assertNotIn(gone, p)
         # the receive paths are open and count: their 0 is a count
         self.assertEqual(list(samples(p, "milan_listener_late_pdus_total").values()), [0] * 5)
@@ -746,6 +755,7 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(self.faults(p), {"napi": 0, "talker_xsk": 0, "listener_xsk": 0})
         self.assertEqual(sample(p, "milan_crf_step_error_max_seconds"), 0)
         self.assertEqual(sample(p, "milan_crf_margin_min_seconds"), 0)
+        self.assertEqual(sample(p, "milan_crf_rate_ppb"), 0)
 
     def test_uncertain_crf_stamps_give_no_step_error(self):
         """Uncertain PDUs give a margin and no step: a 0 is left out, a step error measured beside them is shown.

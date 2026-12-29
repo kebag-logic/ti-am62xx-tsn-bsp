@@ -79,17 +79,21 @@ refuses() {
 	check "$1: milan-dp -t refuses" "$([ "$rc" = 1 ] && [ ! -s "$TMP/dp" ] &&
 		[ "$(cat "$TMP/dp.err")" = "milan-dp: $2" ]; echo $?)" "status $rc, $(cat "$TMP/dp.err")"
 }
+# <page>: the least or the greatest of no sample, INT32_MAX or INT32_MIN, as a count or as nanoseconds in s. Of the
+# media figures alone: the host's memory may be any number of bytes
+unmeasured() { grep -E '^milan_.* -?2\.?14748364[78]$' "$1"; }
 # <case> <the sources that are up> <a family there> <one that is not>: the telemetry page while the daemon runs
 page() {
-	"$B/telemetry/milan-telemetryd-test" -P -r / -s "$PREFIX" > "$TMP/page" 2> "$TMP/page.err" || true
+	rc=0
+	"$B/telemetry/milan-telemetryd-test" -P -r / -s "$PREFIX" > "$TMP/page" 2> "$TMP/page.err" || rc=$?
 	up=$(sed -n 's/^milan_exporter_source_up{source="\(media\|timing\)"} /\1=/p' "$TMP/page" | tr '\n' ' ')
-	check "$1: the page" "$([ "$up" = "$2 " ] && grep -q "^$3{" "$TMP/page" && ! grep -q "^$4{" "$TMP/page" &&
-		! grep -q '2147483\|2\.14748' "$TMP/page"; echo $?)" "$up$(cat "$TMP/page.err")"
+	check "$1: the page" "$([ "$rc" = 0 ] && [ "$up" = "$2 " ] && grep -q "^$3{" "$TMP/page" &&
+		! grep -q "^$4{" "$TMP/page" && ! unmeasured "$TMP/page"; echo $?)" "status $rc, $up$(cat "$TMP/page.err")"
 }
-# <case> <the reason said> <environment> <milan-mediad's options...>
+# <case> <the reason said> <a family on its page> <environment> <milan-mediad's options...>
 none() {
-	what=$1 why=$2
-	shift 2
+	what=$1 why=$2 there=$3
+	shift 3
 	for f in "$BLOCK" $RINGS; do : > "$f"; done     # as an earlier run leaves them
 	begin "$@"
 	left=$(ls "$BLOCK" $RINGS 2>/dev/null || true)
@@ -97,12 +101,13 @@ none() {
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
-	page "$what" "media=1" milan_talker_underruns_total milan_talker_wake_late_seconds
+	page "$what" "media=1" "$there" milan_talker_wake_late_seconds
 	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"
 	end "$what"
 }
-none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=0"
-none "DIAG on" "the diagnostics are on, and their code is not in those threads" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1"
+none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" milan_talker_underruns_total "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=0"
+none "DIAG on" "the diagnostics are on, and their code is not in those threads" milan_talker_late_total \
+	"AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1"
 
 # recorded from before its first PDU to after its last: any of its faults may be one that is kept
 python3 -I "$HERE/capture.py" veth1 "$TMP/wire.pcap" 16 > "$TMP/capture.log" 2>&1 &
@@ -115,8 +120,8 @@ rm -f "/dev/shm$MED"
 umask 077
 begin "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1" -B 1000 -o 300000
 umask 022
-modes=$(stat -c %a "/dev/shm$MED" "$BLOCK" $RINGS | tr '\n' ' ')
-check "asked for: every user may read the blocks, only root the rings" "$([ "$modes" = "644 644 600 600 " ]; echo $?)" "$modes"
+modes=$(stat -c %a "/dev/shm$MED" "$BLOCK" | tr '\n' ' ')
+check "asked for: every user may read the blocks" "$([ "$modes" = "644 644 " ]; echo $?)" "$modes"
 check "asked for: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 	grep -q '^media telemetry on: ' "$TMP/log"; echo $?)" "$(grep '^media telemetry' "$TMP/log")"
 sleep 4

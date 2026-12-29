@@ -151,8 +151,8 @@ static int print_timing(const char *media)
 		return 1;
 	}
 	if (!read_timing(name, &m)) {
-		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: of another version or length, or in the "
-				"middle of a write, which a milan-mediad that died in it never ends\n", media);
+		fprintf(stderr, "milan-dp: the timing block of %s cannot be read: this user may not, or it is of another "
+				"version or length, or in the middle of a write, which a milan-mediad that died in it never ends\n", media);
 		return 1;
 	}
 	int64_t now_ns = milan_mono_ns();       // after the copy, or a block written just now would be ahead of it

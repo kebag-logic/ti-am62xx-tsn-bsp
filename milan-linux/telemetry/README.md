@@ -16,11 +16,15 @@ The media counters are on the page in both. The rest depends on what `milan-medi
 
 | Figures | DIAG on | the telemetry alone |
 |---|---|---|
-| `milan_talker_late_total`, `milan_talker_late_seconds`, `milan_media_events_total` | yes | absent |
-| a report's least, mean and greatest: `milan_talker_fifo_frames`, `milan_listener_align_seconds` and the like | yes | absent, but for the FIFO's target |
+| late slots: `milan_talker_late_total`, `milan_talker_late_seconds` | yes | `milan_talker_fault_slots_total{kind="late_send"}`, `milan_talker_wake_late_seconds` |
+| `milan_media_events_total` | yes | absent |
+| a report's figures of the talker's FIFO: `milan_talker_fifo_frames` | yes | its target; the rest in `milan_talker_fifo_window_frames` |
+| a report's other figures: `milan_listener_align_seconds` and the like | yes | absent |
 | the timing windows and the kept faults | absent | yes |
 
-Absent, because nobody measured them: a 0 would say that no slot was ever late.
+A report's least and greatest are measured with DIAG on only. Without them the page leaves out their mean too. A 0 there would read as a measured value.
+
+A path that does not run has no rate: `milan_usb_rate_ratio` comes with its start, `milan_crf_rate_ppb` with the CRF input's lock.
 
 ## The data path
 
@@ -37,6 +41,8 @@ Absent, because nobody measured them: a 0 would say that no slot was ever late.
 ```
 
 Each block is opened, copied under its sequence counter and closed again. No mapping is kept, so a restarted daemon is seen at the next build.
+
+One exception: a `milan-mediad` that restarts itself keeps its process number. Until its first new report the page can show the old one, for 2 s at most.
 
 A writer never waits for the exporter. A copy that meets an update is tried again after 1 ms, four outer tries at most.
 
@@ -296,7 +302,7 @@ Read the counters along its path, on both boards, over the same time:
 
 | Family | Says |
 |---|---|
-| `milan_talker_late_total`, `_skipped_total`, `_send_errors_total` | the talker sent late, left a slot out, or was refused by the kernel |
+| `milan_talker_late_total`, `_skipped_total`, `_send_errors_total` | the talker sent late, left a slot out, or was refused by the kernel. With the audio tracing on, late slots are in `milan_talker_fault_slots_total{kind="late_send"}` |
 | `board_eth_port_priority_frames_total`, `_drops_total` | what each port of eth0's switch sent, or dropped, by priority |
 | `board_eth_port_losses_total` | frames a port lost to damage or for want of room, by the driver's name for it |
 | `milan_listener_late_pdus_total` | every packet the listener judged late: its time was past, or too near for the playout |

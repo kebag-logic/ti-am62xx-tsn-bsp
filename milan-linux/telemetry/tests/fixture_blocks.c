@@ -16,6 +16,7 @@
 //   far-future-media   the media report at 2^63 ns: no age may be computed from it
 //   media-no-time      no media report yet (milan-mediad has only begun)
 //   diag-off           a milan-mediad with DIAG off: what only the diagnostics measure holds its zeros and sentinels
+//   talker-only        the same without a listener and a CRF input (-r talker): their parts are all zeros
 //   media-wrong-writer the media block's writer PID is flexptpd's (4244)
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
 //   media-old-version  the media block of the version before this one
@@ -37,7 +38,7 @@
 //   fifo-empty-crf     the same with only the CRF output
 //   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
 //   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
-//                      steps exact, average errors and the gadget's queue of 0, a FIFO
+//                      steps and rate exact, average errors and the gadget's queue of 0, a FIFO
 //                      that ran low, no fault
 //   loops              the streams run in the loops mode
 //   listener-fault     the listener's AF_XDP socket alone did not open
@@ -106,6 +107,7 @@ enum fixture_mode {
 	MODE_NO_SAMPLES,
 	MODE_IDLE,
 	MODE_STOPPED,
+	MODE_TALKER_ONLY,
 	MODE_NO_RECEIVE,
 	MODE_FIFO_DRAINED,
 	MODE_FIFO_RESUMED,
@@ -144,7 +146,7 @@ enum fixture_mode {
 static const char *const mode_names[MODES] = {
 	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "media-no-time", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
-	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
+	"stopped", "talker-only", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
 	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
 	"timing-recent", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
 	"timing-no-talker", "timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-listener-stands",
@@ -245,6 +247,16 @@ static void diag_off(struct milan_media *m)
 	m->playout.err_max_ns = INT32_MIN;
 }
 
+// Nothing listens and nothing plays: milan-mediad never writes those parts
+static void talker_only(struct milan_media *m)
+{
+	diag_off(m);
+	m->n_listeners = 0;
+	memset(m->listener, 0, sizeof m->listener);
+	memset(&m->crf, 0, sizeof m->crf);
+	memset(&m->playout, 0, sizeof m->playout);
+}
+
 static void stopped(struct milan_media *m, uint64_t now)
 {
 	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
@@ -301,6 +313,7 @@ static void true_zeros(struct milan_media *m)
 	m->crf.step_err_max_ns = 0;
 	m->crf.margin_min_ns = 0;
 	m->crf.timestamp_uncertain = 0;
+	m->crf.rate_ppb = 0;
 	m->playout.err_avg_ns = 0;
 	m->playout.queue_frames = 0;
 	m->faults = 0;
@@ -321,6 +334,9 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 		break;
 	case MODE_STOPPED:
 		stopped(m, now);
+		break;
+	case MODE_TALKER_ONLY:
+		talker_only(m);
 		break;
 	case MODE_NO_RECEIVE:
 		no_receive(m);
