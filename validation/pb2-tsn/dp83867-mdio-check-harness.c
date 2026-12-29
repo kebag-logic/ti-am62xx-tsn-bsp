@@ -1479,8 +1479,8 @@ static void scenarios(void)
 		inject(relink[k].reg, relink[k].nth, relink[k].value); step("poll");
 	}
 	// ---- STAT1000 with the fault bit, where phylib takes it for a failed choice of master and slave (0061): read 1
-	// is genphy_read_master_slave's, 2 genphy_read_lpa's, 3 the one that 0061 adds. A value that comes once is the
-	// PHY's own fault bit: the read clears it.
+	// is genphy_read_master_slave's, 2 dp83867_read_lpa's (without 0061 genphy_read_lpa's), 3 the one that 0061
+	// adds. A value that comes once is the PHY's own fault bit: the read clears it.
 	static const struct { int speed, polls, read[3]; const char *name; } fault[] = {
 		{SPEED_100, 1, {0, 0xffff}, "link back, STAT1000 #2 0xffff"},
 		{SPEED_1000, 1, {0, 0xffff}, "link back at 1000, STAT1000 #2 0xffff"},

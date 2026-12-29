@@ -275,6 +275,7 @@ A full check is any poll that does not find the link up before and after. A miss
 So a polled DP83867 reads STAT1000 in its own driver (ethcap patch 0061). A read clears bit 15, so the first readable value decides:
 
 - With bit 15 set it is a real fault, and the PHY stops as before. `dmesg` says `Master/Slave resolution failed`, then a warning with `returned: -67`.
+- A word read one bit late can look like a real fault too, if the board is master (`0x7c00` reads as `0xf801`). It stops the PHY as in 4.1.0.
 - `0xffff`, or a reserved bit set beside bit 15, is no answer. The driver reads once more. Unless that shows a real fault, the link is held down for this poll.
 
 A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.

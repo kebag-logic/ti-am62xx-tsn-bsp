@@ -26,8 +26,9 @@ Now a polled PHY's STAT1000 is read by dp83867_read_lpa, in the place of
 genphy_read_lpa. The first readable value decides, as a read clears bit 15
 (SNLS484J, table 8-11):
 
-- With bit 15 set it is a real fault: -ENOLINK and an error line, as
-  before.
+- With bit 15 set it is taken as a real fault: -ENOLINK and an error line,
+  as before. A word read one bit late can look like that too, if this PHY
+  is master (0x7c00 reads as 0xf801).
 - 0xffff, or bit 15 with a reserved bit set, is not readable. STAT1000 is
   read once more, for a fault the PHY still holds. If there is none, the
   link is held down for this poll, with no speed, duplex or role reported.
@@ -56,7 +57,7 @@ bit that this read clears shows in the role only, as before.
  	/* dp83867_mdio_wedge, a PHY that stops answering MDIO */
  	u64 mdio_wedge_resets;		/* resets through the reset line */
  	unsigned int wedge_polls;	/* silent polls running */
-@@ -856,7 +857,74 @@
+@@ -856,7 +857,75 @@
  	return 0;
  }
  
@@ -78,9 +79,10 @@ bit that this read clears shows in the role only, as before.
 + * the PHY until the port is opened again.
 + *
 + * A read clears the fault bit (SNLS484J table 8-11). So the first readable
-+ * value decides: with the bit it is a fault, whatever a later read shows. After
-+ * an unread value the link is held down for this poll, and the next one reads
-+ * everything again.
++ * value decides: with the bit it is a fault, whatever a later read shows. A word
++ * read one bit late can look like that too, if this PHY is master: 0x7c00 reads
++ * as 0xf801. It stops the PHY, as in phylib. After an unread value the link is
++ * held down for this poll, and the next one reads everything again.
 + *
 + * Returns 1 for a held link.
 + */
@@ -132,7 +134,7 @@ bit that this read clears shows in the role only, as before.
  static int dp83867_genphy_read_status(struct phy_device *phydev, int physts)
  {
  	int err, old_link = phydev->link;
-@@ -883,8 +951,8 @@
+@@ -883,8 +952,8 @@
  			return err;
  	}
  
@@ -143,7 +145,7 @@ bit that this read clears shows in the role only, as before.
  		return err;
  
  	if (phydev->autoneg == AUTONEG_ENABLE && phydev->autoneg_complete) {
-@@ -1189,7 +1257,7 @@
+@@ -1189,7 +1258,7 @@
  	ret = phy_polling_mode(phydev) ?
  	      dp83867_genphy_read_status(phydev, status) :
  	      genphy_read_status(phydev);
@@ -152,20 +154,20 @@ bit that this read clears shows in the role only, as before.
  		return ret;
  
  	/* phylib also gives the MAC the mode at PHY_UP with the link kept up
-@@ -1218,6 +1286,12 @@
+@@ -1217,6 +1286,12 @@
+ 		phydev->speed = SPEED_100;
  	else
  		phydev->speed = SPEED_10;
- 
++
 +	/* held by dp83867_read_lpa: PHYSTS may show the link before this one */
 +	if (ret) {
 +		phydev->speed = SPEED_UNKNOWN;
 +		phydev->duplex = DUPLEX_UNKNOWN;
 +	}
-+
+ 
  	/* phy_check_link_status gives the MAC this mode with the link up */
  	if (phydev->link && phydev->state != PHY_RUNNING) {
- 		dp83867->link_up_speed = phydev->speed;
-@@ -1746,6 +1820,7 @@
+@@ -1746,6 +1821,7 @@
  	"int_link_down_flagged",
  	"int_link_down_unflagged",
  	"int_link_down_unsampled",
@@ -173,7 +175,7 @@ bit that this read clears shows in the role only, as before.
  };
  
  static int dp83867_get_sset_count(struct phy_device *phydev)
-@@ -1794,6 +1869,7 @@
+@@ -1794,6 +1870,7 @@
  	data[25] = dp83867->int_link_down_flagged;
  	data[26] = dp83867->int_link_down_unflagged;
  	data[27] = dp83867->int_link_down_unsampled;
