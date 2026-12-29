@@ -2,7 +2,15 @@
 
 **Level: Entry**
 
-## 4.1.0 (2026-12-30)
+## 4.1.1 (unreleased)
+
+Hosts see USB device revision 41.01 (`0x4101`).
+
+### Tests
+
+- The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
+
+## 4.1.0 (2026-12-29)
 
 Hosts see USB device revision 41.00 (`0x4100`).
 

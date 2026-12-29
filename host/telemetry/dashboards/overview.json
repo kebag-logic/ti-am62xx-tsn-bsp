@@ -29,7 +29,7 @@
     {
       "type": "link",
       "title": "How to read this",
-      "url": "https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/release-4.1.0/docs/manager/live-numbers.md#in-grafana-the-overview",
+      "url": "https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/main/docs/manager/live-numbers.md#in-grafana-the-overview",
       "targetBlank": true,
       "icon": "info"
     }
