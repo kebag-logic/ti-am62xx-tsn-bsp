@@ -35,6 +35,7 @@ LITERALS = {
     "NAME", "SIZE", "MODEL", "TRAN",                       # lsblk columns
     "MCASP1_FET_EN", "MCASP1_BUF_BT_EN", "MCASP1_FET_SEL",  # the SK's GPIO line names
     "VERSION", "HEAD",                                     # the file, the git ref
+    "PUT",                                                 # curl -X
 }
 BARE = re.compile(r"(?<![\w${./-])([A-Z][A-Z0-9_]{2,})(?![\w=}])")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")

@@ -35,7 +35,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-acmp-stall.sh <build dir> [kills] [stall_us]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}" "${3:-1000000}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}" "${3:-1000000}"
 fi
 B=$2; KILLS=$3; STALL_US=$4
 # a preload the loader cannot find is skipped with a warning: the stall would not happen

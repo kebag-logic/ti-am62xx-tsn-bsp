@@ -2,11 +2,13 @@
 
 **Level: Developer**
 
-This page is for a board that carries Realtek's RTL8211F Ethernet PHY instead of TI's DP83867. The same image runs on both.
+This page is for a board that carries Realtek's RTL8211F Ethernet PHY instead of TI's DP83867. The same image has the drivers of both.
 
-**Untested on hardware.** No such board has run this image. A register model checks the driver, and the first board must pass every step below.
+**Not supported in 4.1.0.** The driver is in the image, untested on hardware. Support comes with 4.1.1.
 
-Only the RTL8211F with PHY ID `001c.c916` is supported. The RTL8211F-VD has another ID, `001c.c878`, and the build refuses it.
+No such board has run this image. A register model checks the driver, and the first board must pass every step below.
+
+The driver takes only the RTL8211F with PHY ID `001c.c916`. The RTL8211F-VD has another ID, `001c.c878`, and the build refuses it.
 
 ```mermaid
 flowchart LR
@@ -34,7 +36,7 @@ Do not copy these answers from the Ethernet Cap. Its address, reset pin and cabl
 
 ## The Ethernet Cap rev D
 
-Rev D of the Ethernet Cap is the first board with this chip. Its tree is written: [`k3-am62-pocketbeagle2-ethcap-revd.dts`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dts).
+Rev D of the Ethernet Cap is the first board with this chip. Its tree is written, and untested on hardware: [`k3-am62-pocketbeagle2-ethcap-revd.dts`](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dts).
 
 It is read from the cap's [public board file](https://github.com/kebag-logic/pocketbeagle2_tsn_eth_cape/tree/revd-rtl8211f), before the first board exists.
 
@@ -46,7 +48,7 @@ It includes rev B's tree and replaces the PHY node only. Both caps use the same 
 | MDIO address | 1 | 0 | RXD3 pulled up, RXC and RXCTL down |
 | Reset, P1.08 | 20 ms low, then 100 ms | 100 µs, then 1 ms | net to PHYRSTB, with a pull-up |
 | Interrupt, P1.06 | an input, not used | an input, read before each poll | net to INTB, with a pull-up |
-| Receive clock delay | on, one fixed step | 1.75 ns, in steps | RXD0 pulled up |
+| Receive clock delay | on, one fixed step | 2.25 ns, in steps | RXD0 pulled up |
 | Transmit clock delay | by the SoC | by the SoC | RXD1 pulled down |
 | Cable pairs | straight | swapped in the PHY | nets to the jack |
 | Clock output | off | off, by a strap | not connected |

@@ -12,8 +12,10 @@
 #     group then; remove sends SIGTERM to each task, then cgroup.kill, even
 #     when the procs file reads with no size, removes the group, fails when
 #     it stays, and passes with no group; running is root's supervisor in the
-#     system group; exec runs in the group on CPU 0 or not at all;
-#   - S98telemetry starts nothing with DIAG off or AVB_TELEMETRY=no; fails
+#     system group; exec runs in the group on CPU 0 or not at all; a group
+#     is made readable to the exporter's user under any umask;
+#   - S98telemetry starts nothing with neither DIAG nor AVB_MEDIA_TELEMETRY
+#     on, or with AVB_TELEMETRY=no; fails
 #     closed, in order, without a valid port, an installed exporter, the
 #     cgroup, the nft table, a usable token of at most 255 bytes or a
 #     supervisor seen running, and undoes what it made; starts the
@@ -23,6 +25,9 @@
 #     process that a stale PID file names, then removes the table, and fails
 #     keeping the table when the supervisor or the group stays; start ends an
 #     orphaned exporter first; status fails without the table;
+#   - with AVB_MEDIA_TELEMETRY_SAVE=ram or card it starts avb-tm-save too, in
+#     the system group at nice 19, and stop ends it; never with DIAG on, nor
+#     without AVB_MEDIA_TELEMETRY=1; the exporter runs without it all the same;
 #   - telemetry-supervise runs the exporter in its group as user telemetry at
 #     nice 19, waits 2, 4, 8 ... s between runs, back to 2 after a run of 10
 #     minutes, numbers the runs with -n, makes the group again for each run,
@@ -287,6 +292,19 @@ exec_case "$T/avb-no.env" /telemetry 0 1 "with AVB_CGROUPS=no since make"
 exec_case "$T/avb.env" / 0 1 "with a move that did not hold"
 exec_case "$T/avb.env" /telemetry 0-3 1 "on CPUs 0-3"
 
+# A12: S98telemetry's umask, which the supervisor inherits, closes no group to
+# the exporter's user, who shows the group's memory on the page
+reset_cg
+echo "+cpuset +cpu +memory +pids" > "$T/cg/cgroup.subtree_control"
+(umask 027; run_cg "$T/avb.env" telemetry make)
+rc=$?
+mode=$(stat -c %a "$T/cg/telemetry" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ "$mode" = 755 ]; then
+	ok "A12: make under umask 027 leaves the group open to read: mode $mode"
+else
+	bad "A12: make under umask 027: exit $rc, the group's mode '$mode', not 755: $(say)"
+fi
+
 # --- Part B: S98telemetry with stubbed helpers ---
 # The cgroup stub keeps the exporter's group as a list of PIDs (group.procs):
 # remove kills them, and records a supervisor that still lives; running asks
@@ -368,15 +386,27 @@ EOF
 cat > "$T/bin/ssd" <<EOF
 #!/bin/sh
 echo "ssd \$*" >> "$T/ops.log"
-pidfile=
+pidfile= program=
 while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do
-	if [ "\$1" = -p ]; then
-		pidfile="\$2"
-		shift 2
-	else
-		shift
-	fi
+	case "\$1" in
+	-p) pidfile="\$2"; shift ;;
+	-x) program="\$2"; shift ;;
+	esac
+	shift
 done
+if [ "\$program" = "$T/bin/avb-tm-save" ]; then
+	[ ! -e "$T/saver-fails" ] || exit 1
+	[ ! -e "$T/busy-saver" ] || seconds=\$(cat "$T/busy-saver")
+	[ -z "\${seconds:-}" ] || trap '' TERM
+	{
+		"\$program" "\${seconds:-30}" &
+		echo "\$!" > "\$pidfile"
+		echo "\$!" >> "$T/savers"
+		wait "\$!" && echo "\$!" >> "$T/savers-ended"
+	} </dev/null >/dev/null 2>&1 &
+	until [ -s "\$pidfile" ]; do sleep 0.05; done
+	exit 0
+fi
 [ ! -e "$T/ssd-no-supervisor" ] || exit 0
 sleep 30 </dev/null >/dev/null 2>&1 &
 echo "\$!" >> "$T/group.procs"
@@ -403,10 +433,20 @@ for a in "\$@"; do
 done
 exit 1
 EOF
+# avb-tm-save is a program, which its own path in /proc tells: sleep's, under its name
+cp "$(command -v sleep)" "$T/bin/avb-tm-save"
+# mount: the table it changes is a file too
+cat > "$T/bin/mount" <<EOF
+#!/bin/sh
+echo "mount \$*" >> "$T/ops.log"
+[ ! -e "$T/mount-fails" ] || exit 1
+for a in "\$@"; do last=\$a; done
+echo "tmpfs \$last tmpfs rw 0 0" >> "$T/mounts"
+EOF
 # the two programs S98 checks are installed; never run here
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/telemetry-supervise"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/milan-telemetryd"
-for stub in avb-diag cgroup nft chrt ssd chown dd-full telemetry-supervise milan-telemetryd; do
+for stub in avb-diag cgroup nft chrt ssd chown mount dd-full telemetry-supervise milan-telemetryd; do
 	chmod +x "$T/bin/$stub"
 done
 
@@ -442,12 +482,13 @@ wait_gone() {
 
 # cleanup_s98: end every stand-in a case started
 cleanup_s98() {
-	for p in $(cat "$T/group.procs" "$T/group-supervisor" 2>/dev/null) ${UNRELATED:-}; do
+	for p in $(cat "$T/group.procs" "$T/group-supervisor" "$T/savers" 2>/dev/null) ${UNRELATED:-}; do
 		kill "$p" 2>/dev/null
 		wait_gone "$p" || kill -KILL "$p" 2>/dev/null
 	done
 	UNRELATED=
 	: > "$T/group.procs"
+	: > "$T/savers"
 }
 
 # cleanup_all: leave no stubbed supervisor or exporter behind
@@ -467,9 +508,11 @@ reset_s98() {
 	rm -rf "$T/run" "$T/token"
 	rm -f "$T/diag-on" "$T/cgroup-fails" "$T/nft-fails" "$T/nft-no-table" "$T/remove-fails" \
 		"$T/ssd-no-supervisor" "$T/deaf-supervisor" "$T/group-supervisor" "$T/supervise.pid" "$T/nft-table" \
-		"$T/nft-delete-fails" "$T/nft-list-fails"
+		"$T/nft-delete-fails" "$T/nft-list-fails" "$T/saver-fails" "$T/busy-saver" "$T/savers-ended" \
+		"$T/mount-fails" "$T/saver.pid"
 	: > "$T/s98.env"
 	: > "$T/ops.log"
+	: > "$T/mounts"
 	S98_EXPORTER=$T/bin/milan-telemetryd
 	S98_DD=dd
 }
@@ -482,6 +525,9 @@ run_s98() {
 	TELEMETRY_EXPORTER="$S98_EXPORTER" TELEMETRY_DD="$S98_DD" \
 	TELEMETRY_SSD="$T/bin/ssd" TELEMETRY_CHRT="$T/bin/chrt" \
 	TELEMETRY_CHOWN="$T/bin/chown" TELEMETRY_RUN="$T/run" TELEMETRY_PIDFILE="$T/supervise.pid" \
+	TELEMETRY_SAVER_ENDS=20 TELEMETRY_SAVER="$T/bin/avb-tm-save" TELEMETRY_SAVER_PIDFILE="$T/saver.pid" \
+	TELEMETRY_MOUNT="$T/bin/mount" TELEMETRY_MOUNTS="$T/mounts" \
+	TELEMETRY_SAVE_RAM="$T/save-ram" TELEMETRY_SAVE_CARD="$T/save-card" \
 	TELEMETRY_TOKEN="$T/token" sh "$INIT" "$@" > "$T/out" 2>&1
 }
 
@@ -511,16 +557,45 @@ else
 	bad "B1: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
 fi
 
+for value in 0 '' 2; do
+	reset_s98
+	echo "AVB_MEDIA_TELEMETRY=$value" > "$T/s98.env"
+	run_s98 start
+	rc=$?
+	if [ "$rc" -eq 0 ] && no_service_lines && grep -q 'diagnostics off' "$T/out"; then
+		ok "B1: AVB_MEDIA_TELEMETRY='$value' starts nothing"
+	else
+		bad "B1: AVB_MEDIA_TELEMETRY='$value': exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
+	fi
+done
+
 reset_s98
-: > "$T/diag-on"
-echo AVB_TELEMETRY=no > "$T/s98.env"
+echo AVB_MEDIA_TELEMETRY=1 > "$T/s98.env"
 run_s98 start
 rc=$?
-if [ "$rc" -eq 0 ] && no_service_lines; then
-	ok "B2: AVB_TELEMETRY=no starts nothing with diagnostics on"
+p=$(cat "$T/supervise.pid" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ -n "$p" ] && pid_is_sleep "$p" && grep -q 'started on usb0' "$T/out"; then
+	ok "B1: AVB_MEDIA_TELEMETRY=1 starts it with diagnostics off"
 else
-	bad "B2: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
+	bad "B1: AVB_MEDIA_TELEMETRY=1: exit $rc, output $(say), ops $(tr '\n' ';' < "$T/ops.log")"
 fi
+
+for on in diag-on media; do
+	reset_s98
+	echo AVB_TELEMETRY=no > "$T/s98.env"
+	if [ "$on" = media ]; then
+		echo AVB_MEDIA_TELEMETRY=1 >> "$T/s98.env"
+	else
+		: > "$T/diag-on"
+	fi
+	run_s98 start
+	rc=$?
+	if [ "$rc" -eq 0 ] && no_service_lines; then
+		ok "B2: AVB_TELEMETRY=no starts nothing, $on"
+	else
+		bad "B2: $on: exit $rc, ops $(tr '\n' ';' < "$T/ops.log")"
+	fi
+done
 
 reset_s98
 : > "$T/diag-on"
@@ -865,11 +940,132 @@ else
 fi
 cleanup_s98
 
+# B21 to B24: the program that keeps the media threads' records at a fault
+saver_want="ssd -S -b -m -p $T/saver.pid -N 19 -x $T/bin/avb-tm-save --"
+mount_want="mount -t tmpfs -o size=40m,mode=0750,nosuid,nodev,noexec tmpfs $T/save-ram"
+started() { [ "$rc" -eq 0 ] && grep -q 'started on usb0' "$T/out"; }
+saver_env() { printf 'AVB_MEDIA_TELEMETRY=1\nAVB_MEDIA_TELEMETRY_SAVE=%s\n' "$1" > "$T/s98.env"; }
+card_is() { if [ "$1" = card ]; then [ -d "$T/save-card" ]; else [ ! -e "$T/save-card" ]; fi; }      # files in RAM touch nothing on it
+is_saver() { pid_alive "$1" && [ "$(readlink "/proc/$1/exe")" = "$T/bin/avb-tm-save" ]; }
+for to in ram card; do
+	reset_s98
+	saver_env "$to"
+	run_s98 start
+	rc=$?
+	want=$saver_want
+	[ "$to" = ram ] || want="$saver_want -D"
+	p=$(cat "$T/saver.pid" 2>/dev/null)
+	if started && grep -qxF "$want" "$T/ops.log" && grep -qxF "$mount_want" "$T/ops.log" && card_is "$to" &&
+	   grep -qxF "cgroup exec-required system $T/bin/chrt -o 0 $T/bin/$want" "$T/ops.log" && is_saver "$p"; then
+		ok "B21: AVB_MEDIA_TELEMETRY_SAVE=$to starts avb-tm-save, in the system group, best effort, at nice 19"
+	else
+		bad "B21: $to: exit $rc, ops $(tr '\n' ';' < "$T/ops.log"): $(say)"
+	fi
+	run_s98 status
+	if grep -qx 'telemetry: avb-tm-save running' "$T/out"; then ok "B21: $to: status says so"; else bad "B21: $to: status: $(say)"; fi
+	left=1                  # on the card, when that is not this one's place
+	[ "$to" = ram ] || left=0
+	: > "$T/save-ram/fault-000001.mtf.part"
+	mkdir -p "$T/save-card" && : > "$T/save-card/fault-000001.mtf" && : > "$T/save-card/fault-000002.mtf.part"
+	run_s98 stop
+	rc=$?
+	if [ "$rc" -eq 0 ] && wait_gone "$p" && [ ! -e "$T/saver.pid" ] && [ ! -e "$T/save-ram/fault-000001.mtf.part" ] &&
+	   [ -e "$T/save-card/fault-000001.mtf" ] && [ "$(ls "$T/save-card" | grep -c part)" = "$left" ]; then
+		ok "B21: $to: stop ends it, and its unfinished file goes"
+	else
+		bad "B21: $to: stop: exit $rc, PID $p: $(say)"
+	fi
+	run_s98 start
+	if [ "$(grep -c '^mount ' "$T/ops.log")" = 1 ]; then
+		ok "B21: $to: its file system is mounted once"
+	else
+		bad "B21: $to: mounts: $(tr '\n' ';' < "$T/ops.log")"
+	fi
+done
+
+# no_saver <name> <env lines>: the exporter runs, avb-tm-save does not
+no_saver() {
+	printf '%b' "$2" > "$T/s98.env"
+	run_s98 start
+	rc=$?
+	if started && ! grep -q 'avb-tm-save' "$T/ops.log"; then
+		ok "B22: $1: no avb-tm-save, the exporter runs"
+	else
+		bad "B22: $1: exit $rc, ops $(tr '\n' ';' < "$T/ops.log"): $(say)"
+	fi
+}
+reset_s98
+no_saver "AVB_MEDIA_TELEMETRY_SAVE empty" 'AVB_MEDIA_TELEMETRY=1\n'
+reset_s98
+: > "$T/diag-on"
+no_saver "with DIAG on" 'AVB_MEDIA_TELEMETRY=1\nAVB_MEDIA_TELEMETRY_SAVE=ram\n'
+reset_s98
+: > "$T/diag-on"
+no_saver "without the media threads' timing" 'AVB_MEDIA_TELEMETRY_SAVE=card\n'
+reset_s98
+no_saver "a value it does not know" 'AVB_MEDIA_TELEMETRY=1\nAVB_MEDIA_TELEMETRY_SAVE=yes\n'
+grep -q "'yes' is not ram or card" "$T/out" && ok "B22: and says so" || bad "B22: not said: $(say)"
+
+# the exporter's start and stop do not fail for it
+for fault in saver-fails mount-fails; do
+	reset_s98
+	: > "$T/$fault"
+	saver_env ram
+	run_s98 start
+	rc=$?
+	if started && grep -q 'a fault leaves no file' "$T/out" && [ ! -e "$T/saver.pid" ]; then
+		ok "B23: $fault: said, and the exporter runs"
+	else
+		bad "B23: $fault: exit $rc: $(say)"
+	fi
+done
+run_s98 status
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qx 'telemetry: avb-tm-save not running: a fault leaves no file' "$T/out"; then
+	ok "B23: status says that it does not run"
+else
+	bad "B23: status: exit $rc: $(say)"
+fi
+# busy_saver <seconds>: one that has a file in hand for so long, whatever it is told
+busy_saver() {
+	reset_s98
+	echo "$1" > "$T/busy-saver"
+	saver_env card
+	run_s98 start
+	p=$(cat "$T/saver.pid" 2>/dev/null)
+	is_saver "$p" || bad "B24: it does not run: $(say)"
+}
+busy_saver 1
+run_s98 restart
+rc=$?
+new=$(cat "$T/saver.pid" 2>/dev/null)
+if [ "$rc" -eq 0 ] && grep -qx "$p" "$T/savers-ended" && [ "$new" != "$p" ] && is_saver "$new"; then
+	ok "B24: restarted while a file goes to the card: it ends by itself, and the next one runs"
+else
+	bad "B24: restart: exit $rc, PID $p then $new: $(say)"
+fi
+busy_saver 30
+run_s98 stop
+rc=$?
+if [ "$rc" -eq 0 ] && wait_gone "$p" && [ ! -e "$T/savers-ended" ]; then
+	ok "B24: one that does not end is killed, and stop does not fail"
+else
+	bad "B24: exit $rc, PID $p: $(say)"
+fi
+reset_s98
+sleep 30 </dev/null >/dev/null 2>&1 &
+UNRELATED=$!
+echo "$UNRELATED" > "$T/saver.pid"
+run_s98 stop
+if pid_alive "$UNRELATED"; then ok "B24: a stale PID file: that process is left alone"; else bad "B24: another process was ended"; fi
+cleanup_s98
+
 # --- Part C: telemetry-supervise ---
 # The loop reads its exporter's beats with read -t and -n, which a POSIX sh
-# such as dash lacks. The board's sh is bash.
-SUP_SH=${BUSYBOX:+$BUSYBOX ash}
-SUP_SH=${SUP_SH:-bash}
+# such as dash lacks. The board's sh is bash (BR2_SYSTEM_BIN_SH_BASH), so bash
+# runs it here too, never BusyBox's ash: ash leaves without the SIGTERM trap
+# when the signal ends its open of the pipe, and the child stays behind (C14).
+SUP_SH=bash
 
 # The group is a file of PIDs: exec adds the exporter, remove kills what is
 # in it and takes the file away, make needs it gone.
@@ -955,7 +1151,7 @@ start_sup() {
 	: > "$T/sup.group"
 	echo 0 > "$T/runs"
 	rm -f "$T"/exporter-*.pid
-	# shellcheck disable=SC2086 # two words with BUSYBOX
+	# shellcheck disable=SC2086 # C14 puts taskset and nice before it
 	TELEMETRY_BIN="$T/fake-exporter" AVB_CGROUP_HELPER="$T/bin/sup-cgroup" TELEMETRY_CHRT="$T/bin/chrt" \
 		TELEMETRY_SSD="$T/bin/sup-ssd" TELEMETRY_BEATS="$T/beats" TELEMETRY_SILENCE_S="$1" \
 		TELEMETRY_LAST_LOOK_S="${LOOK_S:-1}" \

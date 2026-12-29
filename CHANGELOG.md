@@ -2,69 +2,95 @@
 
 **Level: Entry**
 
-## 4.1.0 (unreleased)
+## 4.1.1 (unreleased)
+
+Hosts see USB device revision 41.01 (`0x4101`).
+
+### Tests
+
+- The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
+
+## 4.1.0 (2026-12-29)
 
 Hosts see USB device revision 41.00 (`0x4100`).
 
 4.1.0 is an owner decision (2026-12-22): the Ethernet Cap's INT pin is a new function.
 
-### Kernel
+What this release cannot do yet stands under [known issues](#known-issues), and what nobody has tried under [not tested](#not-tested).
 
-- With the link up, the kernel reads the Ethernet Cap PHY's INT pin every 250 ms ([the INT pin](docs/link-policy.md#the-int-pin)).
-- This holds with autonegotiation on or off ([a forced link](docs/link-policy.md#a-forced-link)).
+### Ethernet link and PHY
+
+- With the link up, the kernel reads the Ethernet Cap PHY's INT pin every 250 ms, with autonegotiation on or off ([the INT pin](docs/link-policy.md#the-int-pin)).
 - It reads the PHY over MDIO only when the pin asks, or every 10 s.
-- A poll that does not confirm the link at the MAC's mode is followed by another. With the link down the PHY is read every second, as before.
-- An idle link takes an eighth of the MDIO reads, and a loss the pin signals is reported up to 750 ms sooner.
-- Both figures are from the host model, not the board.
+- A poll that does not confirm the link at the MAC's mode is followed by another.
+- With the link down, the PHY is read every second, as before.
+- On a board, an hour then took 1757 MDIO reads, not 14065. A lost link was reported after 1.4 s, not 1.8 s, on average of seven ([results](docs/developer/phy-measurements.md#int-pin-results-on-the-board)).
 - A PHY that stops answering with the link up is found at the next 10 s poll, not within a second.
 - With the pin in use, a link at a mode the MAC was not given goes down, then up at the PHY's, when PHYSTS shows that mode twice.
 - This also holds after `ethtool` settings applied with the link up, and with the pin not armed.
-- After 8 full polls running, a pin stuck asserted or a partner flapping, the PHY is polled every second until a poll is skipped.
 - A pin that fails its test at set-up is masked and released, each register read back. A register that does not read back is named in the log.
-- Either way the PHY is polled every second until it is set up again.
-- The driver never clears the pin's output enable: held low, an input would power the PHY down.
-- `dp83867.int_poll=0` at boot leaves the pin unused ([switching it off](docs/link-policy.md#switching-it-off)).
+- The PHY is then polled every second until it is set up again. The same holds after 8 full polls running, until a poll is skipped.
+- `dp83867.int_poll=0` at boot leaves the pin unused until the driver's next probe, normally at a reboot ([switching it off](docs/link-policy.md#switching-it-off)).
+- With the pin in use, 0 at run time masks and releases it, and 1 tries to arm it again at the next poll, also after a failed arm.
+- The driver never makes the pin an input, not even when it is switched off: held low, an input would power the PHY down.
+- `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it ([the counters](docs/link-policy.md#reading-the-counters)).
 - The cap's PHY refuses Wake-on-LAN: its interrupt register is the pin's.
-- `gpioget` can no longer read the cap's INT pin (P1.06): the PHY driver holds the line.
-- A polled link that came up between a poll's PHYSTS and BMCR reads got the wrong mode at the MAC: 10 Mb/s half duplex, or the link's before.
+- `gpioget` can no longer read the cap's INT pin (P1.06) once the PHY driver uses it: the driver keeps the line, switched off at run time too.
+- A link that came up in the middle of a poll could give the MAC the wrong mode, such as 10 Mb/s half duplex.
 - It now gets the PHY's mode, with autonegotiation on or off ([a link coming up](docs/link-policy.md#a-link-coming-up)).
-- One misread PHYSTS value at that poll no longer sets a mode phylib does not agree with.
+- One bad PHY read no longer sets a wrong mode, nor brings up a link that is down.
 - This holds on the cap and the SK, with the pin or without.
-- A missed BMSR read no longer brings a link that is down up, however many polls running miss it.
 - A PHYSTS whose resolved bit stays clear still gets a link, two seconds late, at the mode two values agree on.
-- `dp83867.int_poll` can be written at run time: 0 masks and releases the pin at the next poll, 1 arms it again ([switching it off](docs/link-policy.md#switching-it-off)).
-- A write of the same value sets the pin up again, so a failed arm can be retried.
-- Switching the pin off never makes it an input, so a line held low cannot power the PHY down then.
-- `int_link_down_flagged`, `int_link_down_unflagged` and `int_link_down_unsampled` count each loss once, by the line read at the poll that found it. 0050's wait stays with the pin.
-- A failed read of the pin's line is never taken for a level: that poll reads the PHY, and a loss it finds counts as unsampled.
-- At an `ethtool -s` set-up the line is read before the set-up's writes, so a loss the pin signalled is counted as flagged.
-- usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
-- The USB controller's lock is then meant to be taken for the network on CPU 1 only. The audio's IN refill should wait for no network holder on CPU 0.
-- usb0's request completions take no lock that CPU 0 holds. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
-- Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
-- The kernel also has the driver of a second Ethernet PHY, Realtek's RTL8211F: untested on hardware ([two PHYs](docs/network/two-phys.md)).
-- A device tree for the Ethernet Cap rev D, which carries that PHY: written from its board file, chosen with `pb2_dtb`, untested on hardware ([rev D](docs/integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)).
+- The Ethernet Cap's PHY delays the receive clock by 2.25 ns, not 1.75 ns ([receive delay](docs/network/pb2-ethcap.md#receive-delay)).
+- On two boards 1.50 ns gave CRC errors at once, so 1.75 ns had little margin. The change is not shown to cure a rare single CRC error.
+- The DP83867 driver reads the chip's ID before it writes to it ([the PHY ID check](docs/network/phy-id-check.md)).
+- A chip that gives the same other ID twice, and never the right one, is left alone: the driver writes nothing to it, and the port stays closed.
+- Reads that look like the DP83867's own ID shifted by one bit do not count as another ID.
+- One right read is enough, at any time. A DP83867 starts as before.
+- The limit: another chip that answers fewer than two of six reads is still set up as a DP83867, and written to.
+- At each boot the board names its Ethernet PHY in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
+- A PHY the image has no settings for, or a device tree for the other PHY, keeps eth0 closed. The boot is not marked good; its verdict names the PHY.
+- If no chip answers at the tree's address, the verdict cannot name it. Look for `not read at probe` in `dmesg`, and compare the cap with the setting.
+- The image holds a driver for a second PHY, Realtek's RTL8211F, and a device tree for the Ethernet Cap rev D, chosen with `pb2_dtb`. Neither is supported yet ([known issues](#known-issues)).
+- That driver writes nothing until it reads the right ID. It turns the chip's own EEE and ALDPS off and reads them back ([port a board](docs/integrator/porting-rtl8211f.md)).
 - The build's device tree check has rules for either PHY and refuses an unknown one. The DP83867's rules are unchanged.
-- The DP83867 driver reads the chip's ID before it writes to it. Another chip is left alone, and its port stays closed ([the PHY ID check](docs/network/phy-id-check.md)).
-- One right read is enough, at any time. The same other ID read twice, and no right one, refuses the chip. A DP83867 starts as before.
-- The RTL8211F's driver writes nothing until it reads the right ID. It turns the chip's own EEE and ALDPS off and reads them back. Untested on hardware ([port a board](docs/integrator/porting-rtl8211f.md)).
 
-### Ethernet PHY and gPTP
+### gPTP
 
-- At each boot the board names its Ethernet PHY, DP83867 or RTL8211F, in the log and in `S95avb status` ([the Ethernet PHY at boot](docs/network/phy-at-boot.md)).
-- A PHY the image has no settings for keeps eth0 closed, and the boot is not marked good. The failed boot's verdict names the PHY.
-- With a device tree for the other PHY, eth0 stays closed too. If the chip answers steadily at the tree's address, `avb-phy.sh` and the kernel log name both PHYs.
-- If no chip answers there, no second ID is known: look for `not read at probe` in `dmesg`, and compare the cap with the setting.
 - gPTP takes its latency from one file per PHY, `/etc/avb/phy/<PHY ID>.conf`. The DP83867's commands are unchanged. An owner's `AVB_GPTP_CONF` file keeps its own latency, with a warning.
-- The RTL8211F's latency is not measured: gPTP starts with a warning. This PHY is untested on hardware.
+- gPTP sends a Pdelay_Req no sooner than one whole request interval after the last one left (IEEE 802.1AS-2020 11.2.19.2.1) ([#275](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/275)).
+- On a board, none of 3595 intervals was under 1 s in an hour, half of it under load. Before, 55 of 107 were short, by up to 67 µs.
+- In a model of the old code, a request that left 850 ms late had the next one 150 ms after it.
+- A port reset, a link change and a change of the interval keep the spacing too.
+- The limit: a request the network stack holds for more than 687.5 ms after its timestamp was reported lost is not seen, and the next can follow it early.
+- Nothing on the PocketBeagle 2 holds one that long: gPTP has [a transmit queue of its own](docs/traffic-priority.md#gptps-frames-must-leave-within-6875-ms), and PAUSE is off.
+- After a request whose timestamp is lost, the next now comes 0.7 s later than usual, and up to 1.4 s later if its message expired unreported.
+- So with every timestamp lost, a neighbour is given up after 8.5 s, not 5 s. With no answers it stays 5 s.
+- A Pdelay_Req the network stack does not send goes again with its sequenceId, not too early either. Each whole interval without one counts as one unanswered request.
+- flexptpd counts a message it could not send as a transmit drop, no longer as a lost timestamp. Only its log shows them yet ([#281](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/281)).
+- The grandmaster change counter that controllers read now also counts a change from a first grandmaster that lasted less than 100 ms ([#97](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/97)).
+- Before, it could stay one too low from boot on, when two devices started together.
+- flexptpd takes a waiting tick, link change or reset on every pass, so steady traffic no longer holds them up.
+- So they can come before a message that arrived at the same time.
 
-### Media plane
+### USB
 
-- `milan-mediad` logs the mode its streams run in once per start, loops or threads, and why, in a `media-mode:` line ([media mode](docs/integrator/media-mode.md)).
-- A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
-- `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
-- With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
-- The media block keeps its size and version 11. The loops' threads, CPUs and priorities are unchanged.
+- usb0's bulk requests are queued by a kernel thread on CPU 1, `u_ether/1`, at SCHED_FIFO 1, with NCM and with RNDIS ([#124](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/124)).
+- So the audio's refill on CPU 1 is meant to wait for no network work on CPU 0. `TDM8_NCM_SUBMIT_CPU=-1` in `local.env` queues the requests on CPU 0 again, after a reboot.
+- Real-time work between priorities 2 and 66 on CPU 1 now holds usb0 back while it runs, ssh and relayed ATDECC included ([traffic priority](docs/traffic-priority.md)).
+- Switching a USB network endpoint off no longer holds the USB controller's lock for a fixed 1 ms, for which the audio had to wait ([#273](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/273)).
+- This needs a DWC_usb3 controller of revision 3.10a or later. The AM62x has 3.30a or 3.30b by its manual.
+- The computer leaving the network interface while sound plays was not tried on a board.
+- At a stop of playback or recording, the driver now holds that lock until the controller has ended the transfer, or for 5000 register reads.
+- On a board, some 200 such stops in 120 s broke no audio, playback and recording alike, with this change and without it.
+- The wait for a network endpoint can still last 1 ms. The driver then takes its buffers back, even if the controller is not done.
+- The kernel log can name such an endpoint: `End Transfer still active after 1ms` ([#280](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/280)).
+- The USB controller now fetches the data of isochronous and interrupt IN endpoints before bulk and control ones, as TI's manual demands ([#302](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/302)). Its own effect is not measured.
+- Control requests in quick succession found the USB controller unprepared, and that could cost the USB audio a packet in either direction ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)).
+- It is now ready for the next one as soon as the last one ends, as a rule. Tried with one computer only.
+- For this the driver waits up to 50 µs at the end of each control request, with its lock held.
+- With a slower computer that wait can cost an audio packet, if the playout is late too: 386 µs at worst by calculation, where 375 µs are allowed ([the limits](validation/usb-ncm/README.md)).
+- A board that loses the computer at a reset of the USB port now tries to come back by itself ([known issues](#known-issues)). Before, it stayed away until a restart.
 
 ### Audio and streams
 
@@ -72,45 +98,150 @@ Hosts see USB device revision 41.00 (`0x4100`).
 - That is with usb0's submit thread on the USB controller's interrupt CPU (`AVB_USB_IRQ_CPU`, 1).
 - Without the thread there, the gadget keeps 8, as in 4.0.4: with `TDM8_NCM_SUBMIT_CPU=-1`, with ECM, or with the thread on another CPU.
 - 6 and 8 IN requests stay supported (`TDM8_REQ_NUMBER`), 250 and 500 µs later. A depth set in `local.env` is kept.
-- The listener now converts received samples four at a time, not one by one ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). The samples are the same.
-- An arm64 build of `milan-mediad` now stops if the compiler did not do so. It needs GCC 12 or later.
-- A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
-- A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
-- The wait ends when the last input stops listening.
-- A stall that has ended when it is detected is now silent for about the stall plus the stream's presentation time offset. It was the stall plus 100 ms.
-- A host or controller that stops taking frames gets one immediate retry, then a placement every 100 ms as before.
-- No write lands half before and half after a placement. A write call that started before the failure holds the placement off to the first tick after it ends.
-- A write call that starts while the playout waits to be placed is refused. A PDU received before a failure but written after the next placement lands whole in it.
-- A stop and a start of the stream between two playout ticks now places the playout again.
-- The live report's underrun count now includes an xrun that the PCM's stop itself finds.
-- `milan-mediad` logs `placement deferred N ticks` when a placement waits for a write in progress, at most every 10 s.
-- A write near the end of the playout's ring no longer clears another frame's samples.
-- The jack's playout follows the same rules, on its own.
+- Copying a file with `ssh` or `scp` no longer breaks the USB audio ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)). A fetch by `ssh` lost over 100 audio packets within seconds.
+- For this, a TCP connection starts with a send buffer of 4 MB, not 16 KB (`net.ipv4.tcp_wmem`).
+- On one board, `ssh` and `scp` from it and `scp` to it ran for 58 s each without a lost packet, some 165 MB each.
 - A frame is now played whole or silent. A write held between two samples could leave half a frame in the playout ([#151](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/151)).
 - The first write of a frame wins. A PDU's frames already written on the same outputs, by any input, are not written and count as late.
 - A PDU partly over frames already written still writes the rest.
 - A stream placed back within frames it wrote ahead is silent per output until past the last one written, at most a ring past the playout. It overwrote them before.
 - A write a whole ring ahead of what the playout has copied counts as past the ring. It no longer replaces a frame being played.
-- On the jack's playout, each input also commits on its own row.
-- An input that keeps writing the same outputs now checks one position a write, not one per output ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played does not change.
+- A write near the end of the playout's ring no longer clears another frame's samples.
+- A write publishes its frames together. Frames the playout reaches while a write is held are silent and count as late; those already stored were played before.
+- A USB playout failure 1 s or more after the last placement is now placed again at the next 125 us tick ([#125](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/125)).
+- A failure is a presentation error past 1 ms, or an underrun. One sooner than that still waits 100 ms, as before, now on the monotonic clock.
+- A stall that has ended when it is detected is now silent for about the stall plus the stream's presentation time offset. It was the stall plus 100 ms.
+- A host or controller that stops taking frames gets one immediate retry, then a placement every 100 ms as before. The wait ends when the last input stops listening.
+- No write lands half before and half after a placement. A placement waits for a write in progress, and `milan-mediad` logs `placement deferred N ticks`, at most every 10 s.
+- A write call that starts while the playout waits to be placed is refused. A PDU received before a failure but written after the next placement lands whole in it.
+- A stop and a start of the stream between two playout ticks now places the playout again.
+- The live report's underrun count now includes an xrun that the PCM's stop itself finds.
+- The jack's playout follows the same rules, on its own.
+- The listener converts four samples at a time and publishes each write in one step ([#179](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/179)). What is played changes only when a write is held, as above.
+- On a board, writing in one step saves 0.21 µs a pass on average, in six paired trials. Both builds converted four samples at a time.
+- For the conversion, an arm64 build of `milan-mediad` needs GCC 12 or later, and stops if the compiler does not convert four samples at a time.
+- With `AVB_SRP_DOMAIN=none`, an input follows a talker that restarts on a new stream address ([#269](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/269)). It stayed silent until it was unbound and bound again.
+- An input whose address did not change plays on through the talker's restart ([a direct link without SRP](docs/integrator/direct-link.md)). With SRP nothing changes.
+- `milan-ctrld` logs the link rate SRP uses when it changes, with the class A idle slope ([#265](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/265)).
+- SRP looks at refused outputs again when the reported link rate rises, and admits those that fit ([#272](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/272)). Before, they could stay refused.
+- After a quick link loss, `milan-ctrld` reads the link rate and weighs its outputs again. All could stay admitted on a slower link.
+- `milan-ctrld` keeps reading a 10 Mb/s link's rate past 49.7 days of uptime. The wrap of its millisecond clock could end that.
+- A controller is told of a changed counter however long ago the last such message was ([#282](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/282)).
+- After 25 days without one, the next could stay away for up to 25 days more. Counters read by command were right.
+
+### Media services
+
+- `milan-mediad` logs the mode its streams run in once per start, loops or threads, and why, in a `media-mode:` line ([media mode](docs/integrator/media-mode.md)).
+- `milan-dp` prints `media_mode`, `media_mode_why` and `media_pto_short`, and `S95avb status` prints the mode in one line.
+- A fallback from the loops to the threads is logged at warning level with its reason. A start after an earlier fallback says so too.
+- Under a boot loader that does not isolate the loops' CPUs, the loops never start: they could stall the kernel there. The log and `S95avb status` name the [cure](docs/integrator/media-mode.md#what-the-loops-need-from-the-boot-loader).
+- With threads, a presentation time offset under 2 ms is warned of, in the log and in `S95avb status`. It is not refused.
+- With the loops, the talker's streams are held while class A's fallback NAPI thread is not in its place. The log and `S95avb status` say so ([faults](docs/integrator/media-mode.md#faults)).
+- An AF_XDP socket that does not open is an error in the log and in `S95avb status`, for the talker and the listener.
+- At a stop, `milan-mediad` gives the interface's interrupts back only once both loops have ended ([#266](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/266)). On one boot loader the stop hung until it was killed.
+- `milan-bridge.sh` logs an error when it has to kill a daemon that did not stop in 3 s, and one when the daemon is still there 1 s later.
+- Both times are nominal: on a busy board they can last longer.
+- The next `milan-mediad` puts back what such a daemon changed once it has ended. While it is still there, the next one runs without the loops.
+- A full log queue holds up neither the kill nor what `milan-bridge.sh stop` puts back.
+- With diagnostics on, a stop no longer prints the receive trace, which could take longer than the 3 s before a kill ([#283](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/283)).
+- `milan-dp` prints a whole page or none ([#288](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/288)). When it cannot copy the media block within 100 ms, it names the block on stderr and exits with status 1.
+- The shared media block keeps its size and its version 11.
+- When the board runs out of memory, the kernel is asked to spare `milan-mediad`, `milan-ctrld` and `flexptpd` ([#326](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/326)).
+- It normally takes the telemetry exporter first, then the process that holds the most memory ([out of memory](docs/integrator/invariants.md#out-of-memory)).
+
+### Telemetry
+
+- New on the PocketBeagle 2: a Prometheus page with the state of the network, gPTP, the streams and the system, on usb0 only, port 9101 ([the exporter](milan-linux/telemetry/README.md)).
+- It is off by default. It runs with the diagnostics or with the audio tracing on.
+- A kit for the computer at the USB cable finds the boards by itself and shows them in Grafana ([the kit](host/telemetry/README.md)). On Windows and macOS it is [on trial](host/telemetry/TRIAL.md).
+
+### Audio tracing and the USER button
+
+- New: the [audio tracing](docs/audio-tracing.md), off by default. It shows on the telemetry page, in windows of time, how close the media threads came to their deadlines ([timing windows](milan-linux/telemetry/README.md#the-timing-windows)).
+- At a fault it saves what the media threads did around it, [a file for a trace viewer](milan-linux/telemetry/README.md#a-file-at-a-fault). The card keeps the last five by default.
+- A fault in the first 10 s after the audio service starts is not saved.
+- After a saved file, the next one waits a minute, and up to an hour if faults go on.
+- On the PocketBeagle 2, holding the USER button for 5 s and letting go switches it on or off ([#314](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/314)). The command `avb-tracing on` or `off` does the same, on every board.
+- With the diagnostics on, it is refused: turn them off and reboot first.
+- The setting is kept in `/data`, after a restart and an update. The sound stops for about 7 s at each change.
+- A line `AVB_MEDIA_TELEMETRY=1` in a board's own `local.env` has no effect. Run `avb-tracing on` once instead.
+- LED4 lights while the button is held, blinks from 5 s on, and flashes every 3 s while tracing is on.
+- LED4 slowly on and off, 1.5 s each, means that the media service did not come back.
+- Identify now starts when the button is let go, and only after a press under 1 s. It started at the press before, however long that was.
+- A press of 1 to 5 s does nothing. A button held for 30 s or more counts as stuck and does nothing.
+- `S95avb restart-media` starts the media service alone again, and fails when the services do not run. The Ethernet port, time sync and the controllers' view of the board go on.
+
+### The board's date
+
+- The computer at the USB cable can set the board's date, which is 1970 after each start: one `curl` line, no setting ([Linux and macOS](docs/linux-hosts.md#give-the-board-its-date), [Windows](docs/windows-hosts.md#give-the-board-its-date)).
+- The telemetry launcher sends it by itself, at the first contact and every ten minutes, also to a board with its telemetry off.
+- Only the USB network can, never the audio network. A telemetry token is asked for here too, if one is set. With `NTP_SERVERS` set, NTP has the date ([how it works](milan-linux/board-clock/README.md)).
+- On a board, a date set from 1970 while sound ran left the recording whole.
+- A step of the date no longer holds up `milan-ctrld` as it stops, and `avb-trace` keeps its newest recordings whatever the date.
+
+### Boot
+
+- With traffic on the USB network, the check of the NAPI threads' places could fail falsely, with `CPU ?`. The start then took eth0 down, and nothing tried again.
+- It now reads a working thread's CPU every time. A CPU that cannot be read still fails the check ([#317](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/317)). 4.0.4 has the fault.
 
 ### Building and developing
 
+- The update guide's `install_bundle` works on a PocketBeagle 2 ([safe update](docs/build/safe-update.md#4-check-and-install), [#290](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/290)). It stopped there before the install: `rauc info` asks for more memory than the board has.
+- The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
+- `make release` needs the loaders of both boards, `LOADERS` and `SK_LOADERS`, and checks them before it builds ([what it guarantees](docs/build/reproducible-build.md#what-make-release-guarantees)).
+- The build fails if Grafana, Prometheus or nginx is in an image.
+- milan-linux builds with Linux headers from 6.8 on, not only from 6.12.
 - `avb-trace.sh` stopped while it wrote its record could lose the lines of up to the last 5 s. It now writes them first ([the persistent record](docs/developer/tools.md#avb-tracesh-the-persistent-record)).
 - A stop of `avb-trace.sh` no longer leaves it or its `cyclictest` probes running in rare cases, and a restart copies no log line twice ([#240](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/240)).
 - `avb-trace.sh stop` says so and exits 1 when the trace is still there after its wait. A `restart` then starts no second one.
-- The Linux host kit asks for a restart of the board, not a replug: a PocketBeagle 2's USB cable is its power ([restart, do not unplug](docs/linux-hosts.md#restart-do-not-unplug)).
+- The audio checkers and the other checks of `validation/pb2-tsn` fail when there is nothing to grade: too little audio, no samples, a missing counter ([#253](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/253), [#255](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/255)).
+- The audio checkers need 1 s of audio, unless you ask for less. The `ramp-*.py` checkers also fail on more than 1 s of silence around it; `--max-silence-seconds` allows more.
+- A WAV or a capture seen to be cut short fails, and so does a stream you asked for that is not in the capture.
+- `usb-ramp.py` fails unless the ramp comes back from its first 10 ms to its last frame.
 - `make check` is in three parts of about equal time, each a CI job: `make check-scripts`, `check-kernel` and `check-media` ([the parts](docs/developer/ci.md#the-parts-of-make-check)). It still runs them all.
-- The host tests' simulated USB host records on a thread of its own, so a slow disk no longer makes the playout late (#216).
+- It now also runs milan-linux's tests of the input lock, stream isolation, receive trace, journals and Identify button.
+- In CI, a check that the board scripts' self-test cannot run is a failure, no longer a skip. Other tests can still skip ([#259](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/259)).
+- `make -C milan-linux check` runs the tests that need a quiet host last, and refuses them on one that wakes threads late ([#216](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/216)).
+- Its default self-loop test ends after 180 s if it hangs.
 
 ### Known issues
 
-- On one board under one load, neither 4 IN requests nor 4.0.4's 8 gave an empty packet, an underrun or a USB slip.
-- usb0 carried about 25 Mbit/s to the board and 18 Mbit/s from it then, not its 50 Mbit/s cap.
-- Both versions silenced frames, each time when the board took a stream packet after its presentation time:
-  - in the graded steps, 37 minutes: 2 single frames with 4 IN requests, 1 with 4.0.4;
-  - when the load started, which no step graded: runs of 55, 1 and 7 frames with 4 IN requests, and 13 with 4.0.4.
-- The load start was the worst moment seen. Where the late packet was delayed is not yet known ([#191](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/191)).
+- **Slow stop with diagnostics on.** `milan-bridge.sh stop` took 4.5 to 9.7 s in five tries, instead of about 2 ([#349](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/349)).
+- The inputs lock again after the next start. Diagnostics are off by default.
+- **A short loss after a restart of the audio service.** A few tenths of a millisecond of sound are lost within about half a second of the first sound ([#289](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/289)).
+- It was seen in 38 of 40 restarts, and was at most 0.6 ms.
+- It is not new in the last changes of 4.1.0. It was not compared with 4.0.4.
+- **The live page with the audio tracing on.** It shows the media counters as down although the audio runs ([#348](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/348)). The files saved at a fault are not affected.
+- In the four ways tried, the timing windows were missing only after a one-line `ssh BOARD avb-tracing on`. Log in first, or use the button.
+- **USB lost at a bus reset.** The USB host can lose the board at such a reset, and the sound is interrupted ([#341](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/341)).
+- The board then connects itself again, at most 3 times a minute, with [a line in its kernel log](docs/linux-hosts.md#8-the-board-vanished-from-usb-after-a-reset-of-the-port).
+- An earlier test build lost it 4 times in 519 resets, once with sound running. It came back each time, in about 2 s.
+- That was one board with one computer. It takes many controller errors in a row, so other USB events can prevent it. Other boards are not tried ([#342](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/342)).
+- **Ethernet Cap rev D**, with the RTL8211F, is not supported yet, and untested on hardware. Support comes with 4.1.1 ([two PHYs](docs/network/two-phys.md), [#209](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/209)).
+- The latency of that PHY is not measured, and gPTP starts with a warning.
+- **A program on the bridge that writes much memory** still breaks the USB audio, for milliseconds at a time ([#305](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/305)). Stop the audio before an update.
+- **A late stream packet silences its frames.** Where such a packet is delayed is not known ([#191](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/191)).
+- In 37 minutes of tests with load and without, an earlier 4.1.0 build silenced 2 single frames that way, and 4.0.4 one.
+- When the load began, runs of up to 55 frames were silent, and of 13 with 4.0.4.
+- Before the release build, one board (commit ba3ae66b) lost no frame in 12 hours of sound without other load, its diagnostics off.
+- It received 2,073 million frames on each of 4 inputs, and its partner as many.
+- Before the release build, 10 minutes of sound beside heavy Ethernet traffic lost nothing either. The load of the 37 minutes was not repeated.
+- **Heat in a closed box.** With a build before 4.0.4, a board in a closed plastic box reached 95 °C after 18 minutes of streams and load.
+- The kernel then began to slow its CPUs ([#276](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/276)). Without a box it was 75 to 81 °C.
+- This was not measured again with 4.1.0. Give the board air.
+- **gPTP at 100 Mb/s.** The PHY latency used there may be some 47 ns too high, as the tap that measured it is in doubt ([#277](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/277)).
+- 1000 Mb/s has its own value and is not concerned.
+- **The timing windows** are on the telemetry page only: `milan-dp` and the dashboards do not show them yet ([#208](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/208)).
+
+### Not tested
+
+- The board's date set within 10 s of plugging in.
+- Windows and macOS computers with this release.
+- Heat in a closed box with this release ([known issues](#known-issues)).
+- An Ethernet switch between the boards. The board runs of this release used a direct link.
+- A USB hub, and a second computer: all USB results are from one computer with Linux ([#301](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/301)).
+- Sound with the diagnostics on: 30 minutes was the longest run before the release build.
+- This release on an SK-AM62B-P1 board: its card is checked on the build host only.
 
 ## 4.0.4
 

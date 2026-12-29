@@ -70,6 +70,9 @@
 //      channels to 2 and back: those its routes give for them (#179).
 
 #include "../src/listener.c"
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -136,6 +139,9 @@ static void setup(unsigned n, const unsigned *runs)
 	memset(&dpb, 0, sizeof dpb);
 	memset(&pob, 0, sizeof pob);
 	memset(refs, 0, sizeof refs);
+#if MEDIA_TM
+	mtm_passes_begin(&st.tm, mtm_passes);
+#endif
 	memset(usb, 0, sizeof usb);
 	for (unsigned u = 0; u < USB_CH; ++u) {
 		usb[u].tag = -1;
@@ -501,6 +507,26 @@ static void test_fanout(void)
 		 (unsigned long long)(st.in[1].rep.unsupported_format - u1));
 	check("a PDU of the stream in another subtype: counted by both inputs bound to it",
 	      st.in[0].rep.unsupported_format == u0 + 1u && st.in[1].rep.unsupported_format == u1 + 1u, d);
+
+	// UNSUPPORTED_FORMAT adds one for each interval with such a PDU, placed by its time of receipt: a busy host
+	// may take several at once, so only this test, on a clock of its own, can ask for the exact number
+	int64_t start = (now_ns / MILAN_OBS_CLASS_A_NS + 80) * MILAN_OBS_CLASS_A_NS;
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t counted = q(0, MILAN_SI_UNSUPPORTED_FORMAT);
+	for (int i = 0; i < 3; ++i) {
+		dispatch(&ls, &st, other, sizeof other, start + i * 500000, true);
+	}
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t apart = q(0, MILAN_SI_UNSUPPORTED_FORMAT) - counted;
+	start += 80 * MILAN_OBS_CLASS_A_NS;
+	for (int i = 0; i < 3; ++i) {
+		dispatch(&ls, &st, other, sizeof other, start + i * 1000, true);
+	}
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t together = q(0, MILAN_SI_UNSUPPORTED_FORMAT) - counted - apart;
+	snprintf(d, sizeof d, "500 us apart +%u, 1 us apart +%u", apart, together);
+	check("three PDUs in another subtype: UNSUPPORTED_FORMAT counts the intervals they come in",
+	      apart == 3u && together == 1u, d);
 
 	// the CRF input bound to the same AAF stream: it receives its PDUs too (crf_rx.h,
 	// crf_rx_others), in another format than its own
@@ -1557,6 +1583,16 @@ static void test_jack_rows(void)
 
 int main(void)
 {
+#if MEDIA_TM
+	const struct mtm_settings tm = {.inputs = MILAN_MEDIA_MAX_AAF};
+	char tm_name[64];
+	snprintf(tm_name, sizeof tm_name, "/milan-listener-rx-%d", (int)getpid());
+	if (!media_tm_start(tm_name, &tm, NULL)) {
+		perror("the ring");
+		return 1;
+	}
+	media_tm_remove(tm_name);
+#endif
 	test_routes();
 	test_route_maps();
 	test_jack_rows();

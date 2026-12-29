@@ -16,7 +16,7 @@
 
 #include "media_tm.h"
 
-// A source's newest bucket is 50 or 100 ms long, and the block is written about as often: over this, it stands still
+// A source reports every 100 ms, and the block is written as often: over this, it stands still
 #define MEDIA_TM_STALE_NS 2000000000LL
 
 enum media_tm_state {
@@ -53,7 +53,7 @@ static inline enum media_tm_state media_tm_state(const struct media_tm *m, bool 
 }
 
 // Whether the listener reads its ring on a tick. On the packet socket it has
-// none: no delay after it, and no count of a tick's packets.
+// none: no delay after it, and no count of what a pass found.
 static inline bool media_tm_ticks(const struct media_tm *m)
 {
 	return m->inputs != 0u && m->stat[MTM_LISTENER_DELAY].samples != 0u;
@@ -63,7 +63,7 @@ static inline bool media_tm_ticks(const struct media_tm *m)
 // loops, a slack for each of its inputs, a delay only with a tick
 static inline bool media_tm_measured(const struct media_tm *m, unsigned source)
 {
-	if (m->stat[source].generation == 0u || ((source == MTM_TALKER_WORK || source == MTM_LISTENER_WORK) && m->loops == 0u)) {
+	if (m->stat[source].end_ns == 0 || ((source == MTM_TALKER_WORK || source == MTM_LISTENER_WORK) && m->loops == 0u)) {
 		return false;
 	}
 	if (source < MTM_LISTENER_SLACK) {
@@ -72,22 +72,43 @@ static inline bool media_tm_measured(const struct media_tm *m, unsigned source)
 	if (source < MTM_LISTENER_SLACK + MTM_INPUTS) {
 		return source - MTM_LISTENER_SLACK < m->inputs;
 	}
-	if (source == MTM_LISTENER_DELAY) {
+	if (source == MTM_LISTENER_DELAY || source == MTM_LISTENER_DRAIN) {
 		return media_tm_ticks(m);
 	}
 	return source == MTM_CLOCK_ERROR || m->inputs != 0u;
 }
 
-// Window `at` of a source, NULL when it has none now: a discontinuity cut it, it holds no sample, or the
-// source's newest bucket is old or ended at a time not known
-static inline const struct mtm_window *media_tm_window(const struct media_tm *m, unsigned source, unsigned at, int64_t now_ns)
+// Whether a source still reports. If not, its windows are old
+static inline bool media_tm_moving(const struct media_tm *m, unsigned source, int64_t now_ns)
 {
-	const struct mtm_stat *s = &m->stat[source];
-	if (!media_tm_measured(m, source) || !media_tm_past(s->end_ns, now_ns) || now_ns - s->end_ns > MEDIA_TM_STALE_NS) {
-		return NULL;
+	int64_t end = m->stat[source].end_ns;
+	return media_tm_measured(m, source) && media_tm_past(end, now_ns) && now_ns - end <= MEDIA_TM_STALE_NS;
+}
+
+// Whether a window has figures: with under half of its time covered it has none, whatever samples are in it
+static inline bool media_tm_filled(const struct mtm_window *w)
+{
+	return w->covered_us != 0u && w->samples != 0u;
+}
+
+// Which of a window's figures a source measures (media_tm.h enum mtm_source)
+enum { MEDIA_TM_MIN = 1, MEDIA_TM_MAX = 2, MEDIA_TM_AVG = 4 };
+
+static inline bool media_tm_measures(unsigned source, unsigned figure)
+{
+	unsigned figures = MEDIA_TM_MIN | MEDIA_TM_MAX | MEDIA_TM_AVG;
+	if (source == MTM_TALKER_WAKE) {
+		figures = MEDIA_TM_MAX;
+	} else if (source == MTM_LISTENER_DELAY) {
+		figures = MEDIA_TM_MAX | MEDIA_TM_AVG;
 	}
-	const struct mtm_window *w = &s->window[at];
-	return w->length_us != 0u && w->samples != 0u ? w : NULL;
+	return (figures & figure) != 0u;
+}
+
+// Whether a source counts things, whose mean needs decimals of its own; the others are ns
+static inline bool media_tm_is_count(unsigned source)
+{
+	return source == MTM_TALKER_FIFO || source == MTM_LISTENER_DRAIN;
 }
 
 // A window's mean in 1/scale of the samples' unit, cut to a whole number as C does.
@@ -114,18 +135,6 @@ static inline bool media_tm_threshold_repeats(const struct mtm_loop *l, unsigned
 		}
 	}
 	return false;
-}
-
-// Whether a talker's record counts skipped slots: only one of that kind does
-static inline bool media_tm_skipped(const struct mtm_fault *f)
-{
-	return (f->kinds & 1u << MTM_SKIPPED) != 0u;
-}
-
-// Whether input count k is one this run makes
-static inline bool media_tm_counted(const struct media_tm *m, unsigned k)
-{
-	return k < MTM_N_PASS || media_tm_ticks(m);
 }
 
 #endif // MILAN_MEDIA_TM_READ_H

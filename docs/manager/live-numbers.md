@@ -117,7 +117,7 @@ usb_out_missed=0
 | `listener_seq_mismatch` | packets missing or out of order | does not grow |
 | `listener_stream_interrupted` | the incoming stream paused | does not grow |
 | `listener_underruns`, `talker_underruns` | audio arrived too late to play | does not grow |
-| `usb_in_missed` | USB audio requests to the computer that missed their time slot: late on the board, or skipped by the computer | does not grow |
+| `usb_in_missed` | USB audio requests to the computer that missed their time slot: late on the board, or skipped by the computer | does not grow while the computer records; some 40 more each time it closes a recording |
 | `usb_out_missed` | USB audio requests from the computer that missed their time slot | does not grow |
 | `talker_late`, `talker_late_worst_ns` | with diagnostics on: slots sent over 50 us late, and the worst delay since start, in ns | does not grow; worst under 50 000 |
 
@@ -154,8 +154,8 @@ Both are far below the 50 Mbit/s cap: normal.
 
 | Source |
 |---|
-| [milan-dp source: gPTP fields](../../milan-linux/src/milan_dp.c#L63) |
-| [milan-dp source: stream fields](../../milan-linux/src/milan_dp.c#L262) |
+| [milan-dp source: gPTP fields](../../milan-linux/src/milan_dp.c#L68) |
+| [milan-dp source: stream fields](../../milan-linux/src/milan_dp.c#L311) |
 | [flexPTP lock limit, 100 ns](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144) |
 | [Lock rule after a grandmaster change, flexPTP](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |
 | [NCM bandwidth cap, patch 0004](../../res/tdm8-pb2/ncm-patches/0004-usb-gadget-ncm-pace-bulk-requests.patch) |

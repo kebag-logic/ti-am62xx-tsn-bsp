@@ -23,10 +23,10 @@ PDUs by input), no bin or count twice; each bank's passes are all binned, by the
 table by PDUs, and are the passes since the bank before ("to pass P"); the subset holds every pass above the total's
 30.00 us bin and of that bin's at most all, each of its bins within the ring's, and each set's longest pass lies in its
 top bin; the last bank is the teardown's, once ("<loop> 10 s teardown #N: ...", checked as every bank and pooled in
-no leg): the passes after the bank the stop request closed, while socket mode was put back; and the run's end line is
+no leg): the passes after the bank the stop request closed, until the loop ended; and the run's end line is
 there once, after it, naming both: "<loop> 10 s end: #N to pass P; teardown #T to pass Q; records slow S, kept K; late
 by input <the report's late PDUs, one count an input>; run <the run's id>; crc32 <...>", signed as a bank is.
-Housekeeping takes the last graded bank at the stop request, before any of socket mode is put back, and writes the end
+Housekeeping takes the last graded bank at the stop request, before it tells the loops to stop, and writes the end
 line once both loops have stopped: the teardown's bank, every record, then the report as the listener's thread ended;
 and only if every line of the run before it was written, so a lost line, a copy cut short or taken before the stop has
 none. Each record (a slow pass; a kept one, not slow with a late PDU; a rebind's drain, "rebind #R of inputs I,J after
@@ -292,7 +292,7 @@ def window(path, loop):
                   f'short or taken before the stop)')
     after, end_at, end_line = ends[0]
     end = end_of(path, loop, run, end_line)
-    # the teardown's bank last, once: the passes after the stop's bank, while socket mode was put back, graded in none
+    # the teardown's bank last, once: the passes after the stop's bank, until the loop ended, graded in none
     teardowns = [i for i, b in enumerate(banks) if b['teardown']]
     if teardowns != [len(banks) - 1] or len(banks) < 2:
         raise Bad(f'{path}: {len(teardowns)} teardown banks, {len(banks) - len(teardowns)} graded'

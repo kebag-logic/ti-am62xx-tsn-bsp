@@ -15,7 +15,7 @@
 # On threads a presentation time offset under 2 ms (-o), 0 included, and the
 # CRF output's alone (-r crfout), is warned of once, and media_pto_short is 1;
 # at 2 ms there is no warning.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-mode.sh <build dir>
 
@@ -26,7 +26,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-mode.sh <build dir>}")
-	exec timeout --kill-after=5s 120s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
@@ -42,7 +42,9 @@ trap cleanup EXIT
 
 fail=0
 check() { if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3"; fail=1; fi; }
-key() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null | sed -n "s/^$1=//p"; }
+# one page of milan-dp, kept in $page: a check compares and prints the same reading
+page() { page=$("$B/milan-dp" "$DPB" "$MDB" 2>&1) || page="milan-dp exit $?: $page"; }
+key() { printf '%s\n' "$page" | sed -n "s/^$1=//p"; }
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -60,12 +62,15 @@ run() {
 	env $env "$B/milan-mediad" -i veth0 -S 0 -P 0 -d "$DPB" -m "$MDB" "$@" 2> "$TMP/log" &
 	P=$!
 	i=0
+	page
 	while [ "$(key media_mode)" != threads ] && [ "$i" -lt 100 ]; do
-		sleep 0.1; i=$((i + 1))
+		sleep 0.1; i=$((i + 1)); page
 	done
 	sleep 1  # ten reports more: a warning said once stays said once
-	check "$what: media block" "$([ "$(key media_mode)/$(key media_mode_why)/$(key media_pto_short)" = \
-		"threads/$why/$short" ]; echo $?)" "$(key media_mode)/$(key media_mode_why)/$(key media_pto_short)"
+	page
+	got=$(key media_mode)/$(key media_mode_why)/$(key media_pto_short)
+	[ "$got" != // ] || got=$page
+	check "$what: media block" "$([ "$got" = "threads/$why/$short" ]; echo $?)" "$got"
 	n=$(grep -c "media-mode: mode=threads why=$why: " "$TMP/log" || true)
 	check "$what: the mode said once" "$([ "$n" = 1 ]; echo $?)" "$n line(s) 'media-mode: mode=threads why=$why'"
 	n=$(grep -c "media-mode: mode=threads pto_ns=" "$TMP/log" || true)

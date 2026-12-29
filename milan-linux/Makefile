@@ -77,7 +77,7 @@ PTP_CLOCKID := $(shell printf '\043include <linux/ptp_clock.h>\nstruct ptp_sys_o
 	$(CC) $(CFLAGS) -x c -fsyntax-only - 2>/dev/null || echo -DPTP_CLOCKID_IN_RSV)
 OWN_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc $(FW_INC) $(SHAPE) $(PTP_CLOCKID) $(CFLAGS)
 
-CTRLD_SRCS := src/identify.c src/identify_button.c src/milan_ctrld.c src/usb_control.c src/softfab.c src/gptp_shm.c src/datapath.c src/shmblk.c src/entity_conf.c \
+CTRLD_SRCS := src/identify.c src/identify_button.c src/led.c src/tracing_switch.c src/milan_ctrld.c src/usb_control.c src/softfab.c src/gptp_shm.c src/datapath.c src/shmblk.c src/entity_conf.c \
 	src/nvm_file.c src/aecp_far.c src/media.c src/cbs_qdisc.c src/binding_log.c src/crc32.c src/model_update.c src/maap_store.c \
 	src/cluster_names.c
 CTRLD_OBJS := $(addprefix $(O)/,$(notdir $(CTRLD_SRCS:.c=.o)))
@@ -90,7 +90,8 @@ MEDIAD_OBJS := $(addprefix $(O)/,$(notdir $(MEDIAD_SRCS:.c=.o)))
 DP_SRCS := $(addprefix src/,milan_dp.c media_tm_print.c datapath.c media.c media_mode.c shmblk.c gptp_shm.c usb_missed.c)
 DP_OBJS := $(addprefix $(O)/,$(notdir $(DP_SRCS:.c=.o)))
 
-all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg
+all: $(O)/milan-ctrld $(O)/milan-mediad $(O)/milan-dp $(O)/milan-gptp-watch $(O)/milan-napi $(O)/milan-phyreg \
+	$(O)/avb-tm-save
 
 $(CTRL)/mbx/mbx.c:
 	@echo "no milan-fpga tree at MILAN_FPGA=$(MILAN_FPGA): run tools/fetch-milan-fpga.sh" >&2; exit 1
@@ -151,7 +152,7 @@ check-phyreg: $(O)/test_phy_reg
 # the cluster names milan-ctrld leaves for the USB gadget (docs/usb-names.md)
 $(O)/test_cluster_names: tests/test_cluster_names.c src/cluster_names.c src/cluster_names.h
 	@mkdir -p $(O)
-	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -o $@ tests/test_cluster_names.c src/cluster_names.c -lpthread
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -Wl,--wrap=clock_gettime -o $@ tests/test_cluster_names.c src/cluster_names.c -lpthread
 
 check-cluster-names: $(O)/test_cluster_names
 	$(O)/test_cluster_names
@@ -188,12 +189,12 @@ check-milan-roundtrip: all
 
 # Scope diagnostic evidence to the lifetime of the qualification processes.
 check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
-# The plain media threads, a release's own, though the diagnostics are on; the runs below with AVB_MEDIA_TELEMETRY=1
-# have the builds that measure themselves (src/media_tm.h).
+# The plain media threads, a release's own, whatever the caller has set; the runs below with AVB_MEDIA_TELEMETRY=1 have the
+# builds that measure themselves (src/media_tm.h).
 check: export AVB_MEDIA_TELEMETRY = 0
 
 check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
-		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/test_listener_lock $(O)/rxfail.so $(O)/slowsync.so \
+		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
 	@if $(O)/test_loop_order_plant; then echo "test_loop_order: the plant passed: the test does not see THE TIERS' order" >&2; \
@@ -201,7 +202,6 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_media
 	$(O)/test_gptp
 	$(O)/test_clock
-	$(O)/test_listener_lock
 	$(O)/test_xsk
 	$(O)/test_pace
 	$(O)/test_usb_missed
@@ -230,35 +230,32 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-maap-reprobe.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-srp-leaveall.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
+	tests/run-netns-talker-return.sh $(O) config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
+	tests/run-netns-rate-readmit.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-medialock.sh $(O) config/entity.conf
 	tests/run-netns-rxfail.sh $(O) config/entity.conf
 	tests/run-netns-loops-refused.sh $(O)
 	tests/run-netns-loops-fallback.sh $(O)
+	tests/run-netns-loops-stop.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	tests/run-netns-media-tm.sh $(O)
 	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
 	tests/run-netns-talker-stop.sh $(O)
-	AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
 	tests/run-netns-talker-ring.sh $(O)
-	tests/run-netns-listener.sh $(O)
 	tests/run-netns-nvm.sh $(O)
 	tests/run-netns-nvm-slow.sh $(O)
 	tests/run-netns-nvm-board.sh $(O)
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-maps.sh $(O)
 	tests/run-netns-tu.sh $(O)
 	tests/run-netns-clock.sh $(O)
-	AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
-	tests/run-netns-loop.sh $(O)
-	tests/run-netns-loopback-map.sh $(O) pb2
-	tests/run-netns-loopback-map.sh $(O) pb2-mic
-	tests/run-netns-loopback-map.sh $(O) pb2 2 race
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-inventory.sh $(O)
@@ -267,10 +264,17 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 # a refusal stops make, so it hides no script that needs no host check
 # (tests/test_check_order.py)
 	tests/run-netns-talker.sh $(O)
-	AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker.sh $(O)
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker.sh $(O)
 	tests/run-netns-4x4.sh $(O)
 	tests/run-netns-roundtrip.sh $(O)
-	tests/run-netns-jack.sh $(O)/sk
+	tests/run-netns-maps.sh $(O)
+	tests/run-netns-loop.sh $(O)
+	tests/run-netns-loop.sh $(O) 10 restart
+	tests/run-netns-listener.sh $(O)
+	tests/run-netns-loopback-map.sh $(O) pb2
+	tests/run-netns-loopback-map.sh $(O) pb2-mic
+	tests/run-netns-loopback-map.sh $(O) pb2 2 race
+	$(MAKE) check-sk-host
 
 $(O)/test_gptp: tests/test_gptp.c src/gptp_time.c src/gptp_shm.c src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
@@ -331,6 +335,15 @@ check: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
 
+# milan-dp prints a whole page or none: a block it cannot read is named, exit status 1
+$(O)/test_milan_dp: tests/test_milan_dp.c src/datapath.c src/datapath.h src/media.c src/media.h src/shmblk.c src/shmblk.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_milan_dp.c src/datapath.c src/media.c src/shmblk.c -lpthread
+check: check-milan-dp
+.PHONY: check-milan-dp
+check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
+	sh tests/in-netns.sh $(O)/test_milan_dp $(O)/milan-dp
+
 # how milan-mediad says the mode it runs in, the loops or their fallback (media_mode.h)
 $(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
 	@mkdir -p $(O)
@@ -355,7 +368,9 @@ check-loops-undo: $(O)/test_loops_undo
 $(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests/rtc_poll_fake_start.c \
 		tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h | $(O)/aaf.checked
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.o,$^) tests/rtc_poll_fake_start.c \
-		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched -lasound -lpthread -lm -lrt
+		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=listener_start \
+		-Wl,--wrap=pthread_create,--wrap=pthread_join \
+		-lasound -lpthread -lm -lrt
 check: $(O)/milan-mediad-fake-start
 
 # milan-mediad -Z: the check of the talker's fallback NAPI thread, on a fake netdev family (rtc_poll.c fallback_check)
@@ -416,12 +431,13 @@ check: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
 	$(O)/test_loop_prof
 
-# the media telemetry's windows and faults (media_tm.h), from the media thread's calls to the block
+# the media telemetry's rings (media_tm_thread.h) between a media thread's side and the main thread's; and with
+# ThreadSanitizer, which does not know the fence that only a reader a ring's length late needs
 MEDIA_TM_SRCS := src/media_tm.c src/media_clock.c src/shmblk.c src/media.c
-$(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h src/media_tm_roll.h \
-		src/media_clock.h src/media.h src/shmblk.h src/loop_prof.h
+# both tests include src/media_tm.c
+$(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/*.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(MEDIA_TM_SRCS) -lpthread -lm -lrt
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
 # milan-dp -t on that block, as the program and under the sanitizers
 $(O)/fixture-blocks: telemetry/tests/fixture_blocks.c src/shmblk.c src/*.h $(GEN)
 	@mkdir -p $(O)
@@ -434,6 +450,39 @@ check: check-media-tm
 check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
 	$(O)/test_media_tm
 	python3 -I tests/test_milan_dp_timing.py $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
+$(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h \
+		src/media_tm_roll.h src/media.h src/shmblk.h src/loop_prof.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _tsan,$@),-fsanitize=thread -Wno-tsan) -o $@ tests/test_tm_ring.c \
+		$(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
+check: check-tm-ring
+.PHONY: check-tm-ring
+check-tm-ring: $(O)/test_tm_ring $(O)/test_tm_ring_tsan
+	$(O)/test_tm_ring
+	$(O)/test_tm_ring_tsan
+
+# and what a record costs its thread, in instructions
+$(O)/test_tm_writer: tests/test_tm_writer.c src/media_tm_thread.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $<
+check: check-tm-writer
+.PHONY: check-tm-writer
+check-tm-writer: $(O)/test_tm_writer
+	$(O)/test_tm_writer
+
+# avb-tm-save: the rings to a file when a fault comes. Its test includes the program, for a clock and a card of its own
+TM_SAVE_SRCS := src/avb_tm_save.c src/tm_save_copy.c src/tm_save_watch.c src/tm_save_file.c src/crc32.c src/shmblk.c \
+	src/media.c src/gptp_shm.c src/usb_missed.c
+$(O)/avb-tm-save: $(TM_SAVE_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(TM_SAVE_SRCS) -lrt
+$(O)/test_tm_save: tests/test_tm_save.c $(TM_SAVE_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $< $(filter-out src/avb_tm_save.c src/tm_save_copy.c src/tm_save_file.c,$(TM_SAVE_SRCS)) -lrt
+check: check-tm-save
+.PHONY: check-tm-save
+check-tm-save: $(O)/test_tm_save $(O)/avb-tm-save
+	$(O)/test_tm_save
 
 # milan-mediad -Z's loops make no system call but their socket's (loop.h): the real threads under a seccomp filter,
 # 1 the talker, 2 the listener with the CRF input inline
@@ -514,11 +563,12 @@ $(O)/test_cushion: tests/test_cushion.c src/cushion.c src/cushion.h src/servo.c 
 # long a withdrawn Talker waits before a changed destination; 0026 adds the
 # builder's one-port layout, which PREVIOUS_REV's configurations do not select;
 # 0027 only tests; 0028 only when the AECP core's IDENTIFY deadline reads the
-# clock.
+# clock; 0029 only when its waits count as over.
 PREVIOUS_REV ?= bd78b147d9394ca48b24c1a6343acc250d7cb473
 PREVIOUS_DROPPED :=
 PREVIOUS_ADDED := 0025-srp-redeclare-hold-off-margin.patch 0026-builder-single-stream-port.patch \
-	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch
+	0027-aecp-tests-one-stream-port.patch 0028-aecp-identify-clock.patch \
+	0029-aecp-waits-end-for-good.patch
 PREVIOUS := $(O)/previous-$(PREVIOUS_REV)
 $(PREVIOUS)/config/entity.conf:
 	@git cat-file -e $(PREVIOUS_REV)^{commit} || \
@@ -544,22 +594,25 @@ $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 check: $(PREVIOUS)/build/milan-ctrld
 
 # the SK-AM62B-P1's build and its scripts that need no host check; check-sk-jack
-# adds the one the host may refuse, last
-.PHONY: check-sk check-sk-jack
+# adds those the host may refuse, last
+.PHONY: check-sk check-sk-host check-sk-jack
 check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
+	tests/run-netns-jack-retry.sh $(O)/sk
+	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
+		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
+# the SK model's scripts the host may refuse, together as in check: they need the build of check-sk
+check-sk-host:
+	tests/run-netns-loopback-map.sh $(O)/sk sk
+	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
 	JPPM=-150 tests/run-netns-jack-in.sh $(O)/sk
 	JPPM=150 JAPPEAR=5000 tests/run-netns-jack-in.sh $(O)/sk
-	tests/run-netns-jack-retry.sh $(O)/sk
-	tests/run-netns-loopback-map.sh $(O)/sk sk
-	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
-	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
-		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
-check-sk-jack: check-sk
 	tests/run-netns-jack.sh $(O)/sk
+check-sk-jack: check-sk
+	$(MAKE) check-sk-host
 
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it
@@ -616,6 +669,21 @@ $(O)/test_audio_sim: tests/test_audio_sim.c src/audio_sim.c src/audio_src.h src/
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_sim.c src/audio_sim.c -lm -lpthread
 
+# The simulated host's pitch set by one thread while another takes its frames: the count itself, and ThreadSanitizer's word
+SIM_PITCH := tests/test_audio_sim_pitch.c src/audio_sim.c
+$(O)/test_audio_sim_pitch: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(SIM_PITCH) -lm -lpthread
+
+$(O)/test_audio_sim_pitch_tsan: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ $(SIM_PITCH) -lm -lpthread
+
+.PHONY: check-audio-sim-pitch check-audio-sim-pitch-race
+check-audio-sim-pitch: $(O)/test_audio_sim_pitch
+	$(O)/test_audio_sim_pitch
+check: check-audio-sim-pitch check-audio-sim-pitch-race
+
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
 $(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
@@ -631,6 +699,10 @@ LISTENER_LOCK_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/
 $(O)/test_listener_lock: tests/test_listener_lock.c src/listener.c $(LISTENER_LOCK_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_lock.c $(LISTENER_LOCK_SRCS) -lm -lpthread -lrt
+check: check-listener-lock
+.PHONY: check-listener-lock
+check-listener-lock: $(O)/test_listener_lock
+	$(O)/test_listener_lock
 
 # a medium slow to sync, for the saved state's step 5 (tests/run-netns-nvm.sh), ACMP's answers and MAAP's PROBEs
 # while it stalls (tests/run-netns-acmp-stall.sh, tests/run-netns-maap-stall.sh)
@@ -723,7 +795,7 @@ check: check-listener-same
 check-listener-same: $(LISTENER_SAME)
 	tests/run-listener-same.sh $(O)
 
-# what its thread measures with MEDIA_TM (listener_tm.c): the sequence, the slack, the late PDUs, the records
+# what its thread keeps of each PDU with MEDIA_TM (listener_tm.c), on every way out of it
 $(O)/test_listener_tm: tests/test_listener_tm.c src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_tm.c src/media_tm.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
@@ -736,6 +808,7 @@ install: all
 	install -D -m 0755 $(O)/milan-ctrld $(DESTDIR)$(PREFIX)/sbin/milan-ctrld
 	install -D -m 0755 $(O)/milan-mediad $(DESTDIR)$(PREFIX)/sbin/milan-mediad
 	install -D -m 0755 $(O)/milan-dp $(DESTDIR)$(PREFIX)/sbin/milan-dp
+	install -D -m 0755 $(O)/avb-tm-save $(DESTDIR)$(PREFIX)/sbin/avb-tm-save
 	install -D -m 0755 $(O)/milan-gptp-watch $(DESTDIR)$(PREFIX)/bin/milan-gptp-watch
 	install -D -m 0755 $(O)/milan-napi $(DESTDIR)$(PREFIX)/sbin/milan-napi
 	install -D -m 0755 $(O)/milan-phyreg $(DESTDIR)$(PREFIX)/sbin/milan-phyreg
@@ -749,8 +822,18 @@ IDENTIFY_TEST_FW = $(addprefix $(O)/fw/,aecp.o aecp_commands.o aecp_maps.o aecp_
 $(O)/test_identify: tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
 
-check-identify: $(O)/test_identify
+$(O)/test_identify_button: tests/test_identify_button.c src/identify_button.c src/identify.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+$(O)/test_tracing_switch: tests/test_tracing_switch.c src/tracing_switch.c src/tracing_switch.h src/identify.h src/led.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+check-identify: $(O)/test_identify $(O)/test_identify_button $(O)/test_tracing_switch
 	$(O)/test_identify
+	$(O)/test_identify_button
+	d=$$(mktemp -d) && $(O)/test_tracing_switch "$$d" && rm -rf "$$d"
 
 $(O)/identify_evdev.so: tests/identify_evdev.c
 	@mkdir -p $(O)
@@ -773,8 +856,8 @@ check-identify-integration: $(O)/milan-ctrld $(O)/identify_evdev.so
 $(O)/test_identify_timeout: tests/test_identify_timeout.c tests/test_identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_timeout.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
 
-$(O)/test_identify_led: tests/test_identify_led.c src/identify.c src/identify_button.c $(IDENTIFY_TEST_FW)
-	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_led.c src/identify_button.c $(IDENTIFY_TEST_FW) -lpthread
+$(O)/test_identify_led: tests/test_identify_led.c src/identify.c src/led.c src/identify_button.c src/tracing_switch.c $(IDENTIFY_TEST_FW)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ tests/test_identify_led.c src/identify_button.c src/tracing_switch.c $(IDENTIFY_TEST_FW) -lpthread
 
 check-identify2: $(O)/test_identify_timeout $(O)/test_identify_led $(O)/test_identify_config
 	$(O)/test_identify_config config/entity.conf
@@ -816,7 +899,7 @@ check-talker-recovery: $(O)/test_talker_recovery
 # the talker across steps of gPTP time, on the time model and a simulated PHC: its thread, and its loop (_busy); and
 # both with the media telemetry (_tm)
 TALKER_STEP := $(addprefix $(O)/test_talker_step,_busy _tm _busy_tm) $(O)/test_talker_step
-$(TALKER_STEP): tests/test_talker_step.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(wildcard src/media_tm*.h) $(addprefix src/,media_tm.c aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+$(TALKER_STEP): tests/test_talker_step.c tests/talker_step_records.h src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(wildcard src/media_tm*.h) $(addprefix src/,media_tm.c aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(if $(findstring _busy,$(notdir $@)),-DTALKER_BUSY) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1) -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=clock_gettime,--wrap=clock_nanosleep -o $@ $(filter-out src/talker.c %.h,$^) -lpthread -lm -lrt
 
@@ -971,8 +1054,9 @@ check-process-exit:
 # the daemons' command lines milan-bridge.sh builds
 .PHONY: check-bridge-args
 check: check-bridge-args
-check-bridge-args:
+check-bridge-args: $(O)/milan-mediad
 	tests/run-bridge-args.sh
+	tests/run-bridge-log-full.sh $(O)
 
 # Exercise the real media seqlock, face poller and mailbox event publisher.
 $(O)/test_aecp_snapshot: tests/test_aecp_snapshot.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
@@ -983,6 +1067,16 @@ check-aecp-snapshot: $(O)/test_aecp_snapshot
 
 check: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
+
+# the AECP core's waits against a last time weeks ago (patches/milan-fpga/0029): the core alone, on the test's clock
+$(O)/test_aecp_notice_clock: tests/test_aecp_notice_clock.c $(IDENTIFY_TEST_FW)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $^
+
+check-aecp-notice-clock: $(O)/test_aecp_notice_clock
+	$(O)/test_aecp_notice_clock
+
+check: check-aecp-notice-clock
+.PHONY: check-aecp-notice-clock
 
 # a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
 # gap on the wire it gives at this build's spread, and its count on lwSRP and the mailbox model, in the firmware's
@@ -1011,6 +1105,26 @@ check-gm-changed: $(O)/test_gm_changed
 check: check-gm-changed
 .PHONY: check-gm-changed
 
+# without SRP: an ENTITY_AVAILABLE at the edge of valid_time, and a binding changed in the same pass
+$(O)/test_talker_watch: tests/test_talker_watch.c src/milan_ctrld.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter-out src/milan_ctrld.c,$^) -lpthread -lrt
+
+check-talker-watch: $(O)/test_talker_watch
+	$(O)/test_talker_watch
+
+check: check-talker-watch
+.PHONY: check-talker-watch
+
+# the link rate read again: at the mailbox clock's wrap, and after a loss that was over before a look
+$(O)/test_link_rate: tests/test_link_rate.c src/milan_ctrld.c $(filter-out $(O)/milan_ctrld.o,$(CTRLD_OBJS)) $(FW_OBJS) $(LWSRP_OBJS)
+	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter-out src/milan_ctrld.c,$^) -lpthread -lrt
+
+check-link-rate: $(O)/test_link_rate
+	$(O)/test_link_rate
+
+check: check-link-rate
+.PHONY: check-link-rate
+
 # Expiry must revalidate a binding changed during the receive wait.
 check: check-crf-unbind
 .PHONY: check-crf-unbind
@@ -1031,7 +1145,7 @@ $(O)/test_clock_snapshot: tests/test_clock_snapshot.c src/milan_mediad.c src/lis
 .PHONY: check-crf-bind-setup
 check: check-crf-bind-setup
 check-crf-bind-setup: $(O)/test_crf_bind_setup
-	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(abspath $(O))/test_crf_bind_setup
+	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(abspath $(O))/test_crf_bind_setup
 $(O)/test_crf_bind_setup: tests/test_crf_bind_setup.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_bind_setup.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c -lm -lpthread -lrt
@@ -1087,6 +1201,8 @@ $(O)/test_loop_prof_race: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
 ifeq ($(TSAN_OK),1)
+check-audio-sim-pitch-race: $(O)/test_audio_sim_pitch_tsan
+	$(O)/test_audio_sim_pitch_tsan
 check-playout-attach-race: $(O)/test_playout_attach_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_playout_attach_race
 check-jack-in-loss-race: $(O)/test_jack_in_loss_race
@@ -1095,6 +1211,9 @@ check-loop-prof-race: $(O)/test_loop_prof_race
 	TSAN_OPTIONS=halt_on_error=1 $(O)/test_loop_prof_race
 else
 # REQUIRE_TSAN=1 (tools/local-ci.sh): no ThreadSanitizer is a failure, not a skip
+check-audio-sim-pitch-race:
+	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-audio-sim-pitch-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
+	@echo "check-audio-sim-pitch-race: SKIP, $(CC) has no ThreadSanitizer"
 check-playout-attach-race:
 	@if [ -n "$(REQUIRE_TSAN)" ]; then echo "check-playout-attach-race: FAIL, $(CC) has no ThreadSanitizer" >&2; exit 1; fi
 	@echo "check-playout-attach-race: SKIP, $(CC) has no ThreadSanitizer"
@@ -1141,6 +1260,13 @@ $(O)/test_playout_map: tests/test_playout_map.c src/playout.c src/media_clock.c 
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_map.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
+# A write's stores into the ring (#179) against one slot at a time, in their
+# order, for every start slot and length of a small ring, with a guard page
+# after the ring and after the records, and in S4 one before them
+$(O)/test_playout_stretch: tests/test_playout_stretch.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_stretch.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+
 # A frame's publication under ThreadSanitizer (#151), ordered by nothing else;
 # its positive control must be reported (exit 66)
 $(O)/test_playout_publish: tests/test_playout_publish.c src/playout.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
@@ -1154,7 +1280,7 @@ $(O)/test_playout_gate_race: tests/test_playout_gate_race.c src/playout.c src/me
 	$(CC) $(OWN_CFLAGS) $(TSAN_FLAGS) -o $@ tests/test_playout_gate_race.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 .PHONY: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-mutants
-.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
+.PHONY: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 check-playout-retry: $(O)/test_playout_retry
 	$(O)/test_playout_retry
 check-playout-torn: $(O)/test_playout_torn
@@ -1163,6 +1289,8 @@ check-playout-horizon: $(O)/test_playout_horizon
 	$(O)/test_playout_horizon
 check-playout-map: $(O)/test_playout_map
 	$(O)/test_playout_map
+check-playout-stretch: $(O)/test_playout_stretch
+	$(O)/test_playout_stretch
 check-playout-gate: $(O)/test_playout_gate
 	$(O)/test_playout_gate
 check-playout-stress: $(O)/test_playout_stress
@@ -1215,7 +1343,7 @@ check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
 check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map
+check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
@@ -1246,12 +1374,15 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
 check: check-load3967
-check-load3967: $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_receive_trace $(O)/test_report_names $(O)/test_trace_ring
-	unshare -rn sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
+check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring check-trace-stop
+	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
-	$(O)/test_receive_trace
 	$(O)/test_report_names
 	$(O)/test_trace_ring
+
+.PHONY: check-receive-trace
+check-receive-trace: $(O)/test_receive_trace
+	$(O)/test_receive_trace
 
 $(O)/test_crf_stop_start: tests/test_crf_stop_start.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c src/*.h
 	@mkdir -p $(O)
@@ -1270,6 +1401,15 @@ $(O)/test_report_names: tests/test_report_names.c src/milan_mediad.c src/media.c
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/media.c src/shmblk.c src/gptp_time.c src/audio_sim.c -lm -lpthread -lrt
 
 $(O)/test_trace_ring: tests/test_trace_ring.c src/media.c src/shmblk.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
+
+.PHONY: check-trace-stop
+check-trace-stop: $(O)/test_trace_stop
+	$(O)/test_trace_stop
+	$(O)/test_trace_stop asked
+
+$(O)/test_trace_stop: tests/test_trace_stop.c src/media.c src/shmblk.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
 check: check-maap-store
@@ -1314,3 +1454,15 @@ $(O)/test_adp_link_return: tests/test_adp_link_return.c $(O)/fw/adp.o
 	$(CC) $(OWN_CFLAGS) -o $@ $< $(O)/fw/adp.o
 check-adp-ready: $(O)/milan-ctrld
 	tests/run-netns-adp.sh $(O)/milan-ctrld config/entity.conf
+
+# with SRP an output sends only while it is licensed, stops when its licence goes and starts when it is back (talker.c
+# streams_of, run)
+$(O)/test_talker_licence: tests/test_talker_licence.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter-out src/talker.c src/talker.h,$^) -lpthread -lm -lrt
+
+.PHONY: check-talker-licence
+check-talker-licence: $(O)/test_talker_licence
+	$(O)/test_talker_licence
+
+check: check-talker-licence

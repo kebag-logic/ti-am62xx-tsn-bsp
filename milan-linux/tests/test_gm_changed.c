@@ -38,6 +38,7 @@ static struct milan_dp dp;
 static struct aecp_far far_side;
 static char shm_name[80];
 static struct gptp_shm_block *blk;
+static bool tells_first = true; // flexptpd says which clock was the first grandmaster; an earlier one does not
 static int failures;
 
 static uint64_t mono_ms(void)
@@ -72,6 +73,11 @@ static void write_status(bool up, bool as_capable, uint8_t state, uint64_t gm, u
     s->gm_identity = gm == 0u ? OWN : gm;
     s->gm_present = 1;              // priority1 248 < 255: TRUE even as its own GM (802.1AS 10.3.12.1.4 g)
     s->gm_priority1 = gm == 0u || gm == OWN ? 248 : 246;
+    if (tells_first && s->first_gm == GPTP_FIRST_GM_UNKNOWN) {
+        s->first_gm = state == GPTP_PORT_MASTER  ? GPTP_FIRST_GM_OWN
+                      : state == GPTP_PORT_SLAVE ? GPTP_FIRST_GM_OTHER
+                                                 : GPTP_FIRST_GM_UNKNOWN;
+    }
     s->announce_rx += announces;
     s->updates++;
     blk->seq++;
@@ -387,6 +393,15 @@ static void far_slave(void)
     write_status(true, true, GPTP_PORT_SLAVE, FAR_GM, 1);
 }
 
+// milan-ctrld and flexptpd just started, the port listening
+static void listening_at_boot(void)
+{
+    publisher_start();
+    ctrld_start();
+    settle();
+    publish(true, true, GPTP_PORT_LISTENING, 0, 0);
+}
+
 // The first read of a block, before it is seen to move: what it shows is kept
 // and counted from at the next read that shows it live
 static void test_first_reads(void)
@@ -457,18 +472,40 @@ static void test_first_reads(void)
     ctrl_poll();
     ctrl_poll();
     expect(3, "then two changes between two polls, from 0");
+}
 
-    // the stated limit: this board MASTER for less than a poll at boot, then a
-    // better grandmaster, reads as an ordinary boot beside that one
-    publisher_start();
-    ctrld_start();
-    settle();
-    publish(true, true, GPTP_PORT_LISTENING, 0, 0);
+// This board the first grandmaster since boot, for less than a poll
+static void test_first_for_less_than_a_poll(void)
+{
+    listening_at_boot();
     own_master();
     far_slave();
     ctrl_poll();
     ctrl_poll();
-    expect(0, "limit: MASTER then taken over inside one poll at boot, not seen");
+    expect(1, "boot: MASTER, then taken over inside one poll");
+    own_master();
+    far_slave();
+    ctrl_poll();
+    ctrl_poll();
+    expect(3, "... the far grandmaster lost and back inside one poll");
+
+    listening_at_boot();
+    own_master();
+    publish(true, true, GPTP_PORT_LISTENING, 0, 0);
+    expect(0, "boot: MASTER, then its link lost and back inside one poll");
+    publish(true, true, GPTP_PORT_SLAVE, FAR_GM, 1);
+    expect(1, "... then a better grandmaster");
+
+    // an earlier flexptpd does not say which clock was first: that reads as an
+    // ordinary boot beside the far one
+    tells_first = false;
+    listening_at_boot();
+    own_master();
+    far_slave();
+    ctrl_poll();
+    ctrl_poll();
+    expect(0, "limit: the same from an earlier flexptpd, not seen");
+    tells_first = true;
 }
 
 int main(void)
@@ -478,6 +515,7 @@ int main(void)
     test_own_first();
     test_between_polls();
     test_first_reads();
+    test_first_for_less_than_a_poll();
     munmap(blk, sizeof *blk);
     shm_unlink(shm_name);
     if (failures != 0) {

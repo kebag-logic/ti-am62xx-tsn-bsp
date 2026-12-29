@@ -25,9 +25,9 @@
 # delay; the queue alone keeps about 0.5 ms, so a delay of 0 fails. The peer's
 # playout, which feeds the loop, must have no underrun or jump in the window.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
-# usage: [LOOP_MS=N] run-netns-roundtrip.sh <build dir> [seconds] [milan]
+# usage: [LOOP_MS=N] run-netns-roundtrip.sh <build dir> [seconds] [milan], 3 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
@@ -37,11 +37,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 3 ] || { echo "run-netns-roundtrip.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-roundtrip.sh <build dir> [seconds] [milan]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" roundtrip || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}" "${3:-}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}" "${3:-}"
 fi
 B=$2; SECS=$3; MODE=$4
 # both bridges' talker PTO and playout queue (ns), and the peer's loop delay (ms)

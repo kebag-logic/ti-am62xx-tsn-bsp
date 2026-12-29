@@ -14,7 +14,8 @@ GET_COUNTERS:
   input               the listener (STREAM_INPUT 0) or the CRF path
                       (STREAM_INPUT 1): that input none valid, the other 0xf3f,
                       milan-mediad still running, the failure logged with its
-                      step, and the descriptor it opened closed
+                      step, and the descriptor it opened closed. The listener's
+                      has no presentation error, in milan-dp or in the log
   no interface        milan-mediad on an interface that does not exist: both
                       inputs none valid, both failures logged
 
@@ -77,11 +78,11 @@ def main() -> int:
     ctrld = subprocess.Popen([os.path.join(a.build, "milan-ctrld"), "-i", a.dut, "-e", a.entity, "-g", gptp_name,
                               "-d", shm, "-m", media_name, "-N", "none", "-n"], stdout=ctrld_log, stderr=ctrld_log)
     shim = os.path.join(a.build, "rxfail.so")
-    last = ""
+    last = shown = ""
 
     def run(name: str, ifname: str, env: dict) -> tuple[bool, dict, str]:
         """milan-mediad for one case: alive after 1 s, each input's counters_valid, its log."""
-        nonlocal last
+        nonlocal last, shown
         path = os.path.join(a.tmp, f"mediad-rxf-{name}.log")
         with open(path, "w") as log:
             p = subprocess.Popen([os.path.join(a.build, "milan-mediad"), "-i", ifname, "-r", "talker,listener,crf",
@@ -90,6 +91,7 @@ def main() -> int:
             time.sleep(1.0)
             alive = p.poll() is None
             valid = {k: aecp.counters(c, aecp.D_STREAM_INPUT, k)[0] for k in (0, 1)}
+            shown = subprocess.run([os.path.join(a.build, "milan-dp"), shm, media_name], capture_output=True, text=True).stdout
             p.send_signal(signal.SIGTERM)
             try:
                 wait_exit(p, 5)
@@ -120,6 +122,10 @@ def main() -> int:
                 g.check(f"{name}: logged with its step", f"{says} {a.dut}: {logged}:" in log
                         and f"STREAM_INPUT {index} is not received, none of its counters valid" in log,
                         next((x for x in log.splitlines() if "not received" in x), "no line"))
+                if index == 0:
+                    line = next((x for x in reversed(log.splitlines()) if "FRAMES_RX" in x), "")
+                    g.check(f"{name}: its presentation error is absent, not 0", "listener_pitch=" in shown
+                            and "listener_align_" not in shown and "presentation error not measured" in line, line)
                 opened = re.search(rf"rxfail: {thread} opened fd (\d+)", log)
                 if step in ("interface", "socket"):
                     g.check(f"{name}: no descriptor opened", opened is None)

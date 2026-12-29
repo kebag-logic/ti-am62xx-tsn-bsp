@@ -27,7 +27,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-cluster-names.sh <build dir>}")
-	exec timeout --kill-after=10s 120s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=10s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

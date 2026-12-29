@@ -45,17 +45,21 @@ done
 [ "$found" = yes ] || { echo "identify worker missing"; exit 1; }
 echo "Baseline: LED3=$LED trigger=$old. Other LED triggers recorded."
 echo "Start the controller and tools/identify-control.py ... watch on the controller."
-echo "Press and release USER once; then press Enter here."
+echo "Press USER shortly, under 1 s; it acts when you let go. Then press Enter here."
 read -r answer
 [ "$("$GET")" = 255 ] || { echo "FAIL: GET_CONTROL is not 255"; exit 1; }
 [ "$(trigger "$LED")" = timer ]
 [ "$(cat "$LED/delay_on")" = 126 ] && [ "$(cat "$LED/delay_off")" = 126 ]
 [ "$(others)" = "$baseline" ] || { echo "FAIL: another LED trigger changed"; exit 1; }
+echo "Hold USER for 2 to 4 seconds, not longer (5 s switch the audio tracing); release, then Enter."
+read -r answer
+[ "$("$GET")" = 255 ] || { echo "FAIL: a press of 2 to 4 s toggled Identify"; exit 1; }
+[ "$(others)" = "$baseline" ] || { echo "FAIL: another LED did not go back after the press"; exit 1; }
 echo "Observe only LED3 flashing ~4 Hz; heartbeat keeps its original pattern."
 echo "Confirm the controller highlights Identify and watcher reports one value=255 notice."
-echo "Hold USER for >3 seconds: it toggles OFF once on press; release, then Enter."
+echo "Press USER shortly again: Identify goes OFF; then Enter."
 read -r answer
-[ "$("$GET")" = 0 ] || { echo "FAIL: long press did more than one toggle"; exit 1; }
+[ "$("$GET")" = 0 ] || { echo "FAIL: the second short press did not end Identify"; exit 1; }
 [ "$(trigger "$LED")" = "$old" ]
 if [ "$old" = none ]; then [ "$(cat "$LED/brightness")" = "$old_brightness" ]; fi
 [ "$(others)" = "$baseline" ]

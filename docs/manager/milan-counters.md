@@ -8,6 +8,8 @@ A controller app reads them with the GET_COUNTERS command. They only count up, s
 
 Read them before and after a change. An input's counters restart at each new connection, and some output counters at each start. Compare within one connection or one run.
 
+Switching the [audio tracing](../audio-tracing.md) starts the counters of streams again too, while the connection goes on. Do not compare across such a change.
+
 [Live numbers](live-numbers.md#how-the-clocks-fit) shows how the clocks fit.
 
 ## Where to read them
@@ -18,7 +20,7 @@ Read them before and after a change. An input's counters restart at each new con
 | Clock domain: lock counts | yes | no: `milan-dp` field `clock_locked` is only the state now, `1` or `0` |
 | Stream inputs and outputs | yes | `milan-dp`, `milan_stream_input<k>` and `milan_stream_output<k>` lines |
 
-Sources: [AECP status](../../milan-linux/AECP-STATUS.md), [milan-dp source](../../milan-linux/src/milan_dp.c#L353).
+Sources: [AECP status](../../milan-linux/AECP-STATUS.md), [milan-dp source](../../milan-linux/src/milan_dp.c#L382).
 
 ## Network interface and clock
 
@@ -108,4 +110,4 @@ Input counters restart at each new connection.
 | Milan v1.2 5.4.2.25, IEEE 1722.1-2021 Table 7-154: lock counters, cited in [the flexPTP lock reset](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |
 | Milan v1.2 5.3.8.10 and Table 5.4: counter reset at binding, cited in [USB entity visibility](../usb-entity-visibility.md#protocol-references) |
 | [AECP status](../../milan-linux/AECP-STATUS.md) |
-| [milan-dp source](../../milan-linux/src/milan_dp.c#L353) |
+| [milan-dp source](../../milan-linux/src/milan_dp.c#L382) |

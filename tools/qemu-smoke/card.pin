@@ -4,10 +4,11 @@
 # CARD_URL; a sha256 that differs fails the job. Moving the pin is a
 # reviewed change.
 #
-# Until 4.1.0 is published this is a candidate: make sd at the release
-# branch with the telemetry, kept in the local runner's cache. It has no URL.
-# At the release the pin moves to the published card and its URL.
-CARD_VERSION=4.1.0-candidate
+# This is the published 4.1.0 card. The pin moves once per release candidate,
+# not per merge (#199): to a card built with make sd, put by hand into the
+# local runner's cache, without a URL. At the release it moves to the
+# published card and its URL.
+CARD_VERSION=4.1.0
 CARD_NAME=sdcard-4.1.0.img.xz
-CARD_SHA256=0cf581cdd8cba97461c3ee0eb89ec91ddf0e458359c351a1afb8a1fbd7ae137b
-CARD_URL=
+CARD_SHA256=f33b52368f86111298abf0cc7ec5e828978ebe90c77c21fab54c035ab78ee5eb
+CARD_URL=https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/download/v4.1.0/sdcard-4.1.0.img.xz

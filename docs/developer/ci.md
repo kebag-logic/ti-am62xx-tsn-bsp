@@ -44,6 +44,8 @@ It is started with `--env ACT=true`, which the [QEMU smoke test](qemu-smoke.md) 
 
 Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
 
+So a package added to `checks.yml` must be put on the maintainers' host too. Until it is there, [a check that needs it](#a-skipped-check-fails) fails in the signed run.
+
 The manifest holds the head, the base, each workflow file's sha256 and each job's result. The pull request records the head, the manifest's sha256 and the result.
 
 A new push needs a new signed run: a run of an earlier head is not evidence for the current one. GitHub Actions runs are informational and never replace it.
@@ -81,9 +83,9 @@ For a machine without internet, copy the cache entry from one with the same Pyth
 
 Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go or the checker and without internet fails `make check`, saying why.
 
-`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. Until a release publishes the card, `card.pin` has no URL.
+`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. A published card is fetched there once, from the URL in `card.pin`.
 
-A candidate card is placed in the cache by hand. Without it the job fails.
+A release candidate's card has no URL. It is placed in the cache by hand, once per candidate. Without it the job fails.
 
 The workflow installs nothing for `qemu-smoke`. The runner's host provides QEMU at its pin and the other tools the [QEMU smoke test](qemu-smoke.md#impact) lists.
 
@@ -123,7 +125,7 @@ A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on eve
 
 | Job | When | What |
 |---|---|---|
-| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
+| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. The `media` part also fetches the milan-fpga tree at its pin. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
 | `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
@@ -168,6 +170,16 @@ It fails if a check is in no part or in two, or is not started by one of those p
 Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
 
 **Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
+
+### A skipped check fails
+
+**Level: developer.** On your machine, the board scripts' self-test names a check it cannot run and goes on. In CI (`CI=true`) that is a FAIL: a skip looks like a pass.
+
+**How to modify.** In [`selftest.sh`](../../validation/pb2-tsn/selftest.sh), report a check that this machine cannot run with `skip`. Say what is missing.
+
+A tool that a new check needs goes into the "Host packages" step of `checks.yml`.
+
+**Impact.** The other tests do not have this rule yet ([#259](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/259)).
 
 ### Change a workflow
 

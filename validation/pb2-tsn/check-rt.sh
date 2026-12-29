@@ -47,9 +47,10 @@ to_seconds() {
 
 # judge a cyclictest -q -h output: per-CPU min/avg/max, histogram overflows.
 # The sample count is the "# Total:" line, or, from versions that print none
-# (2.80), the sum of the histogram rows.
-judge() { # <file> <max_us>
-	awk -v lim="$2" '
+# (2.80), the sum of the histogram rows. A CPU with fewer samples than asked for
+# was not measured: its maximum says nothing.
+judge() { # <file> <max_us> <least samples of a CPU>
+	awk -v lim="$2" -v least="$3" '
 		/^[0-9]+[ \t]/ {
 			for (i = 2; i <= NF; i++) {
 				sum[i - 2] += $i
@@ -69,7 +70,8 @@ judge() { # <file> <max_us>
 				}
 
 				v = (mx[c] > lim) ? "FAIL" : "ok"
-				if (mx[c] > lim) bad++
+				if (tot[c] < least) v = "FAIL, " least " samples wanted"
+				if (v != "ok") bad++
 				if (mx[c] > worst) worst = mx[c]
 				printf "cpu%d samples %d min %d avg %d max %d us (limit %d) overflows %d %s\n", \
 					c, tot[c], mn[c], av[c], mx[c], lim, ov[c], v
@@ -83,16 +85,16 @@ judge() { # <file> <max_us>
 
 self_test() {
 	rc=0
-	judge "$HERE/samples/cyclictest-pass.txt" 100 >/dev/null; r=$?
+	judge "$HERE/samples/cyclictest-pass.txt" 100 1 >/dev/null; r=$?
 	if [ "$r" -eq 0 ]; then echo "check-rt self-test: pass sample -> PASS ok"; else echo "check-rt self-test: pass sample -> exit $r WRONG"; rc=1; fi
-	judge "$HERE/samples/cyclictest-fail.txt" 100 >/dev/null; r=$?
+	judge "$HERE/samples/cyclictest-fail.txt" 100 1 >/dev/null; r=$?
 	if [ "$r" -eq 1 ]; then echo "check-rt self-test: fail sample -> FAIL ok"; else echo "check-rt self-test: fail sample -> exit $r WRONG"; rc=1; fi
-	judge "$HERE/samples/cyclictest-truncated.txt" 100 >/dev/null; r=$?
+	judge "$HERE/samples/cyclictest-truncated.txt" 100 1 >/dev/null; r=$?
 	if [ "$r" -eq 1 ]; then echo "check-rt self-test: truncated sample -> FAIL ok"; else echo "check-rt self-test: truncated sample -> exit $r WRONG"; rc=1; fi
 
 	# cyclictest 2.80 on the PB2: no "# Total:" line, so the histogram gives
 	# the count (10 min at 200 us, 3 CPUs: about 3 million samples each)
-	out=$(judge "$HERE/samples/cyclictest-nototal.txt" 100)
+	out=$(judge "$HERE/samples/cyclictest-nototal.txt" 100 1)
 	r=$?
 	if [ "$r" -eq 1 ] && ! echo "$out" | grep -q 'samples 0 '; then
 		echo "check-rt self-test: sample without a total -> FAIL, counted ok"
@@ -100,6 +102,11 @@ self_test() {
 		echo "check-rt self-test: sample without a total -> exit $r WRONG"
 		rc=1
 	fi
+
+	printf '# Min Latencies: 0\n# Max Latencies: 0\n' | judge - 100 1 >/dev/null; r=$?
+	if [ "$r" -eq 1 ]; then echo "check-rt self-test: no samples -> FAIL ok"; else echo "check-rt self-test: no samples -> exit $r WRONG"; rc=1; fi
+	judge "$HERE/samples/cyclictest-pass.txt" 100 18000001 >/dev/null; r=$?
+	if [ "$r" -eq 1 ]; then echo "check-rt self-test: one sample too few -> FAIL ok"; else echo "check-rt self-test: one sample too few -> exit $r WRONG"; rc=1; fi
 	exit "$rc"
 }
 
@@ -128,7 +135,7 @@ done
 
 if [ -n "$PARSE" ]; then
 	[ -r "$PARSE" ] || { echo "check-rt: cannot read $PARSE" >&2; exit 2; }
-	judge "$PARSE" "$MAX_US"
+	judge "$PARSE" "$MAX_US" 1
 	exit $?
 fi
 
@@ -192,4 +199,5 @@ $WIDEN cyclictest \
 	-D "$DURATION" \
 	> "$OUT" 2>&1
 stop_load
-judge "$OUT" "$MAX_US"
+# nine in ten of the wake-ups the time holds: cyclictest may start late, or skip some after a long one
+judge "$OUT" "$MAX_US" $((SECS * 1000000 / INTERVAL * 9 / 10))

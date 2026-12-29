@@ -130,6 +130,10 @@ Each start logs the mode in a `media-mode:` line, and `S95avb status` prints it.
 
 - `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
 - The loops stay off until the next `S95avb restart` or boot, which tries them again.
+- At a stop, both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
+- A `milan-mediad` still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`still present after 3 s: SIGKILL sent`).
+- One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`).
+- The next start puts its changes back once it has ended. While it is still there, that start runs without the loops, and the settings first found stay recorded.
 - `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
 - What cannot be put back then, because the port is down or a call fails, stays recorded for the start after it.
 
@@ -353,6 +357,21 @@ The register checker expects P2 addresses by default. Use `awk -v port=1` for ot
 An older dump containing only P1 cannot establish the active map or CBS rate.
 FIFO packet counters belong to the queried netdev's port.
 
+## gPTP's frames must leave within 687.5 ms
+
+flexptpd counts the interval to the next Pdelay_Req from the moment the last one left. It learns that from the frame's timestamp.
+
+A timestamp that is not back within 20 ms is reported lost. flexptpd then allows 687.5 ms more for the frame to leave.
+
+It cannot see a frame that is held longer. The next request may then follow it too early for IEEE 802.1AS.
+
+Two settings keep a frame from waiting that long:
+
+- gPTP has TX channel 2 to itself. Only class A goes before it, and the shaper leaves the link free between the audio frames.
+- PAUSE is off ([link policy](link-policy.md)), so no neighbour can stop the port.
+
+Keep both if you change the queues.
+
 ## Impact of a change
 
 **What can break.** A wrong queue or priority puts a kind of traffic behind another: late audio packets, a lost gPTP lock, or control replies that stall under load.
@@ -425,9 +444,11 @@ python3 validation/pb2-tsn/prio_bpf.py --list '4,32 0 0 4294963220,69 1 0 107374
 
 ## Fresh-card clock and recovery checks
 
+Without NTP, [the computer at the USB cable sets the date](../milan-linux/board-clock/README.md). With `NTP_SERVERS` set, only NTP does.
+
 The optional BusyBox NTP client disciplines CLOCK_REALTIME only; flexptpd continues to discipline the PHC only.
 
-Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S49ntp restart`.
+Set `NTP_SERVERS` to your time server in `etc/avb/local.env` on the persistent partition, then run `/etc/init.d/S98board-clock restart` and `/etc/init.d/S49ntp restart`.
 
 No peers means a clean disabled service.
 

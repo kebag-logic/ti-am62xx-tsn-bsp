@@ -6,7 +6,8 @@
 controls   whole runs, CLEAN by grade.py; their commands are a fixed list.
 latch      26 anomalies at 7 moments: nothing starts once one is written; TERM to the reader, two saves, the stops.
 answers    each command fails, hangs, answers empty or garbled; each fact of a board wrong or missing. In READY nothing
-           is started; later it is a stop as above. A failed save is "unavailable", and the other is made.
+           is started; later it is a stop as above. A failed save is "unavailable", and the other is made. A grade without
+           a verdict is INCOMPLETE.
 signals    TERM in each state, KILL, a used label, a closed terminal. mutants: one rule removed, the row named fails.
 """
 import contextlib
@@ -69,6 +70,11 @@ def not_ended(d, rc, name):
     last = text(d, "run.log").splitlines()[-1]
     return failed({f"exit {rc}": rc == 1, "SAVED": '"SAVED"' in text(d, "journal.jsonl"),
                    f"named: {last}": "CLEAN" in last and last.endswith(f"MAY STILL RUN: {name}")})
+
+
+def no_verdict(d, rc):
+    last = text(d, "run.log").splitlines()[-1]
+    return failed({f"exit {rc}": rc == 5, f"said: {last}": " RUN INCOMPLETE: " in last})
 
 
 def save_failed(d, rc, who, why):
@@ -175,6 +181,11 @@ def answer_rows():
         ("bridge", "no counters", change("saved", "usb_in_missed", None), "usb_in_missed"),
         ("partner", "another boot", fault("partner save", "boot 1\nsaved whole"), "boot was"),
         ("partner", "no relay", change("arrived", None, "Accepted connection\n"), "nothing of the relay"))]
+    rows += [(f"the grade {name}", change("graded", None, how), no_verdict) for name, how in (
+        ("not done in time", lambda: (None, "")), ("empty", lambda: (0, "")), ("cut short", lambda: (0, "control\n")),
+        ("INCOMPLETE, exit 0", lambda: (0, "RUN INCOMPLETE: x\n")), ("DEFECT, exit 0", lambda: (0, "RUN DEFECT: x\n")),
+        ("CLEAN, then a crash", lambda: (1, "RUN CLEAN: x\n")), ("not started", lambda: os.stat("/none")))]
+    rows += [("the grade not written", lambda d: d.at(T0, (d.o / "grade.txt").mkdir), no_verdict)]
     return [(f"answers: {name}", *row) for name, *row in rows]
 
 
@@ -198,6 +209,7 @@ MUTANTS = {                                               # the rule gone: its t
     "a counter not watched": ("grade.COUNTERS if s", "grade.COUNTERS[:-2] if s", "late_timestamp risen in the hold"),
     "the reader's events ignored": ('e.get("ev") not in NOTES', "False", "a silent_start event in the hold"),
     "an empty answer accepted": ("rc == 0 and want(out)", "rc == 0 and (not out or want(out))", "lock empty"),
+    "exit 0 without a verdict": ("if not verdict.startswith", "if rc and not verdict.startswith", "the grade empty"),
     "SAVED after a stop": ("not self.stopped and saved ==", "saved ==", "a slip event in the hold"),
     "a dead unit ignored": ('state != "active"', 'state == "?"', "a dead unit in the hold"),
     "READY without the MAC": ('":".join(eid[i:i + 2] for i in (0, 2, 4, 10, 12, 14))', '".*"', "the bridge's id wrong"),

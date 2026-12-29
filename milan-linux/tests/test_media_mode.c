@@ -21,7 +21,7 @@ int main(void)
 	assert(MEDIA_MODE_UNSET == 0 && MEDIA_MODE_LOOPS == 1 && MEDIA_MODE_THREADS == 2);
 	assert(MEDIA_WHY_NONE == 0 && MEDIA_WHY_ONE_ROLE == 1 && MEDIA_WHY_OPTIONS == 2 && MEDIA_WHY_SHARED_POLL == 3 &&
 	       MEDIA_WHY_BIND == 4 && MEDIA_WHY_SOCKET_CHECKS == 5 && MEDIA_WHY_BUSY_MODE == 6 && MEDIA_WHY_EARLIER == 7 &&
-	       MEDIA_WHY_UNKNOWN == 8);
+	       MEDIA_WHY_UNKNOWN == 8 && MEDIA_WHY_ISOLATION == 9);
 
 	static const char *const why_names[MEDIA_WHY_COUNT] = {
 		"none",
@@ -33,14 +33,15 @@ int main(void)
 		"busy-mode",
 		"earlier",
 		"unknown",
+		"isolation",
 	};
-	for (unsigned w = MEDIA_WHY_NONE; w <= MEDIA_WHY_UNKNOWN; ++w) {
+	for (unsigned w = MEDIA_WHY_NONE; w < MEDIA_WHY_COUNT; ++w) {
 		assert(strcmp(media_mode_why_name((enum media_mode_why)w), why_names[w]) == 0);
 	}
 	assert(strcmp(media_mode_why_name(MEDIA_WHY_COUNT), "unknown") == 0);
 
 	assert(media_mode_why_parse(NULL) == MEDIA_WHY_NONE);
-	for (unsigned w = MEDIA_WHY_ONE_ROLE; w <= MEDIA_WHY_UNKNOWN; ++w) {
+	for (unsigned w = MEDIA_WHY_ONE_ROLE; w < MEDIA_WHY_COUNT; ++w) {
 		assert(media_mode_why_parse(media_mode_why_name((enum media_mode_why)w)) ==
 		       (enum media_mode_why)w);
 	}
@@ -91,7 +92,7 @@ int main(void)
 	assert(level == LOG_NOTICE);
 	assert(strstr(buf, "why=one-role") != NULL);
 
-	for (unsigned w = MEDIA_WHY_OPTIONS; w <= MEDIA_WHY_UNKNOWN; ++w) {
+	for (unsigned w = MEDIA_WHY_OPTIONS; w < MEDIA_WHY_COUNT; ++w) {
 		char want[80];
 		int n = snprintf(want, sizeof want, "mode=threads why=%s",
 				 media_mode_why_name((enum media_mode_why)w));
@@ -103,6 +104,10 @@ int main(void)
 		assert(strstr(buf, "fallback") != NULL);
 		assert(strlen(buf) < sizeof buf - 1u);  // not cut
 	}
+
+	// the one reason with a cure of its own
+	media_mode_line(buf, sizeof buf, MEDIA_MODE_THREADS, MEDIA_WHY_ISOLATION, &level);
+	assert(strstr(buf, "does not isolate the loops' CPUs: install the released boot loader") != NULL);
 
 	media_mode_line(buf, sizeof buf, MEDIA_MODE_THREADS, (enum media_mode_why)200, &level);
 	assert(strncmp(buf, MEDIA_MODE_TAG, strlen(MEDIA_MODE_TAG)) == 0);

@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -228,6 +229,32 @@ static void owned_by(pid_t owner)
 	}
 }
 
+// run(quiet) with every file descriptor of this process taken
+static void without_fds(void (*run)(void (*log)(int level, const char *fmt, ...)))
+{
+	int fds[64], n = 0;
+	struct rlimit was, few;
+	CHECK(getrlimit(RLIMIT_NOFILE, &was) == 0);
+	few = was;
+	few.rlim_cur = 32;
+	CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+	while (n < 64 && (fds[n] = dup(0)) >= 0) {
+		++n;
+	}
+	CHECK(errno == EMFILE);
+	run(quiet);
+	while (n > 0) {
+		close(fds[--n]);
+	}
+	CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+}
+
+static int prepared;
+static void prepare(void (*log)(int level, const char *fmt, ...))
+{
+	prepared = rtc_poll_socket_prepare("eth9", 3, log);
+}
+
 int main(void)
 {
 	char dir[] = "/tmp/test-loops-undo.XXXXXX", map[64], ifname[IFNAMSIZ];
@@ -252,12 +279,20 @@ int main(void)
 	S.map_was[0] = '\0';
 	S.flag_set = false;
 
-	// the owner still runs: nothing changes
+	// the owner still runs: nothing changes, and no loops start on what it changed
 	pid_t owner = child("milan-mediad");
 	owned_by(owner);
 	rtc_poll_undo(quiet);
 	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 	CHECK(S.n_napi == 0u && S.n_hk == 0u && !S.flag_set);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == -EBUSY);
+	rtc_poll_stop();
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
+	// the same when the start's look had no file descriptor for the record
+	without_fds(rtc_poll_undo);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == -EBUSY);
+	rtc_poll_stop();
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 
 	// it was killed: the flag, the map and the thread are back, the other flags stay, the record is gone
 	end(owner);
@@ -267,6 +302,38 @@ int main(void)
 	CHECK(sched_getscheduler(thread) == SCHED_BATCH);
 	CHECK(kernel_napi.id == 8202u && kernel_napi.defer == 1u && kernel_napi.gro == 12345678901ull);
 	CHECK(access(undo_file, F_OK) != 0);
+
+	// it still runs when the next one starts, and ends before that one's loops do: its changes go back first, so the
+	// loops record what was found before it, and the stop leaves that
+	struct sched_param zero = {.sched_priority = 0};
+	CHECK(sched_setscheduler(thread, SCHED_OTHER, &zero) == 0);
+	killed_run(thread);
+	owner = child("milan-mediad");
+	owned_by(owner);
+	memset(&kernel_napi, 0, sizeof kernel_napi);
+	rtc_poll_undo(quiet);
+	CHECK(driver_flags == (1u | 1u << FLAG) && kernel_napi.id == 0u);
+	end(owner);
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	CHECK(strcmp(S.map_was, "-1,-1,-1,2,-1,-1,-1,-1") == 0 && sched_getscheduler(thread) == SCHED_BATCH);
+	CHECK(kernel_napi.id == 8202u && kernel_napi.defer == 1u && kernel_napi.gro == 12345678901ull);
+	rtc_poll_stop();
+	CHECK(file_read(map_file, map, sizeof map) == 0 && strcmp(map, "-1,-1,-1,2,-1,-1,-1,-1") == 0);
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
+
+	// no file descriptor for the record at either look: not taken for none, no loops start, and it stays
+	CHECK(sched_setscheduler(thread, SCHED_OTHER, &zero) == 0);
+	killed_run(thread);
+	owned_by(owner);
+	without_fds(rtc_poll_undo);
+	without_fds(prepare);
+	CHECK(prepared == -EMFILE);
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
+	// one at the second look: put back, and what was found is recorded
+	CHECK(rtc_poll_socket_prepare("eth9", 3, quiet) == 0);
+	CHECK(strcmp(S.map_was, "-1,-1,-1,2,-1,-1,-1,-1") == 0 && sched_getscheduler(thread) == SCHED_BATCH);
+	rtc_poll_stop();
+	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
 
 	// killed, then the port went down: the record keeps the NAPI alone until a start finds the port up
 	killed_run(thread);
@@ -292,7 +359,6 @@ int main(void)
 	CHECK(driver_flags == 1u && kernel_napi.id == 8202u && kernel_napi.defer == 1u && access(undo_file, F_OK) != 0);
 
 	// its pid is another program's by now, and the thread's too: the flag goes, the other program keeps its policy
-	struct sched_param zero = {.sched_priority = 0};
 	CHECK(sched_setscheduler(thread, SCHED_OTHER, &zero) == 0);
 	killed_run(getpid());
 	owned_by(thread);
@@ -350,6 +416,9 @@ int main(void)
 	names_fail = 1;
 	CHECK(rtc_poll_start(&cfg) != 0);       // no loop threads here
 	names_fail = 0;
+	// the loops' sockets are bound by then: nothing goes back until the loops have stopped
+	CHECK(driver_flags == (1u | 1u << FLAG) && access(undo_file, F_OK) == 0);
+	rtc_poll_stop();
 	CHECK(driver_flags == 1u && access(undo_file, F_OK) != 0);
 
 	// one call that fails while a killed run's changes go back leaves its part on the record, for the next start

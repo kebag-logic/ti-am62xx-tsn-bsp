@@ -87,6 +87,7 @@ Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AU
 | `0026`, tests and documentation | its own tests, and the builder's one-port-per-stream rule amended for the host profile |
 | `0027-aecp-tests-one-stream-port` | tests only: the AECP core at one dynamic stream port per direction (`endstation_host_one_port.yaml`): whole and idempotent edits both ways, 32 rows in one command and their pages |
 | `0027`, refusals and saved maps | one source per output channel and per input cluster channel, the refusals past the port, saved maps restored in order, a narrower format refused while mapped |
+| `0029-aecp-waits-end-for-good` | a counters notification keeps a second to the last one of its descriptor (Milan v1.2 5.4.5.2, Table 5.22). The core read a last one 24.8 to 49.7 days old as one still to come, and held the next back until then. `tests/test_aecp_notice_clock.c` checks it |
 
 `tools/gen-config.sh` generates every file milan-ctrld reads about the entity from it, through milan-fpga's own generators: `entity.conf` (the ADP fields, `adp_entity.py`), `aecp_entity_gen.h` (the AEM image, `aecp_entity.py`), `srp_entity_gen.h` (the shape header, `srp_entity.py`) and `nvm_shape_gen.h` (the store's shape).
 
@@ -428,7 +429,7 @@ A PDU stamped too far ahead is not played, so a run of them interrupts the playb
 
 Its counters are valid only once its receive socket is set up; a setup that fails is logged with its step, and the input reports none valid.
 
-It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive.
+It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive. Where nothing sampled the error, its three keys are absent.
 
 ## The CRF input (STREAM_INPUT 4)
 
@@ -457,6 +458,10 @@ An AVB switch forwards a stream only for a registered talker and listener, so th
 `-n` (`AVB_SRP_DOMAIN=none`) supports a direct peer without SRP. A settled listener treats its talker as registered; every source with a destination streams.
 
 The main loop calls `acmp_tk_registered()`. Ports never call back into a core (milan-fpga #678).
+
+There, a talker that ADP shows departed or restarted counts as unregistered: `watch_talkers()` calls `acmp_tk_unregistered()`, and the sink probes again ([a direct link without SRP](../docs/integrator/direct-link.md)).
+
+The media plane keeps the old stream until the answer, so an unchanged address costs no gap.
 
 ## Saved state (#13)
 
@@ -562,8 +567,11 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
 - `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
+- `test_audio_sim_pitch`: the simulated host while one thread sets its pitch and another asks for its frames, also under ThreadSanitizer.
 
-Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
+Network tests then use a veth pair in namespaces of their own (`tests/in-netns.sh`), needing neither root nor a physical interface.
+
+- Each has its own `/dev/shm` too. The daemons' shared memory has fixed names, so two runs on one computer would read each other's.
 
 Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
 
@@ -575,14 +583,14 @@ A script that records what the simulated host was given prints what the disk did
 - `the disk refused a write` fails the script. The recording ends there, and the line says why and how many samples are missing.
 - A full disk fails the script too: it cuts the logs and counts as well.
 
-The scripts that stream at the board's rates check the host first: `run-netns-talker.sh`, `run-netns-4x4.sh`, `run-netns-roundtrip.sh` and `run-netns-jack.sh`.
+Ten scripts that stream at the board's rates check the host first: `run-netns-` followed by `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in` or `jack`.
 
 - Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
 - If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
 - The script then watches the host through its streams, a wake-up every 1 ms.
 - A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
-- `make check` runs these four last, together. A refusal stops make, so it hides no script that needs no host check.
+- `make check` runs these ten last, together. A refusal stops make, so it hides no script that needs no host check.
 
 `run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
 
@@ -769,6 +777,20 @@ MAAP must send four PROBEs for the range it held and ANNOUNCE it again, and ever
 
 A second loss follows, and the peer DEFENDs the range against the first PROBE. MAAP must take a new range, and its Talkers wait out the hold-off: 20 to 31 s after the loss (patch `0009`).
 
+The log must name the link rate SRP uses once for the loss and once for the return.
+
+`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds five inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
+
+Without SRP each input must probe again and follow. An input whose address stayed must show no unlock, interruption or missing PDU.
+
+Two ADP frames taken in one pass must not hide a departure or a restart. A frame that ACMP ignores must probe nothing, and the next good one must.
+
+A binding made anew, or to another output, must end the old stream at once.
+
+With SRP, a restart in ADP alone must probe nothing.
+
+`tests/test_talker_watch.c` runs the same code on a clock of its own: an ENTITY_AVAILABLE 1 ms before the end of `valid_time`, at it, and 1 ms after.
+
 `tests/run-netns-shaper.sh` (with `tests/shaper.py`) checks `milan-ctrld -Q`.
 
 veth0 gets two TX queues, a software mqprio and a `cbs` qdisc on class A's queue, `100:2` (the board's is `100:4`: `avb-shaper.sh`).
@@ -781,9 +803,25 @@ Finally, the Listener leaves and probe responses expire after 15 s, withdrawing 
 
 The qdisc slope must fall 0.8-2.5 s after the publication, never immediately.
 
+The link's rate line must name the slope that `tc` shows, and the bandwidth SRP admits where the two differ.
+
 Its plant runs milan-ctrld without `-Q`, which must fail it.
 
-It needs the kernel's `sch_mqprio` and `sch_cbs`.
+`tests/run-netns-rate-readmit.sh` (with `tests/rate-readmit.py`) declares outputs while the link reads 10 Mb/s, so SRP refuses the audio ones. Then the link reads 1000 Mb/s.
+
+Within 3 s each must be a Talker Advertise under the full slope, with no link loss. One run has a single output and a waiting Listener, so nothing else makes SRP look again.
+
+Then the daemon is stopped for a moment. The link is lost and comes back at 10 Mb/s before it runs again, so it never sees the link down.
+
+The audio outputs must be refused again, under the slopes of a 10 Mb/s port.
+
+`tests/test_link_rate.c` sets the clock and the link itself. A rate of 10 Mb/s must still be read again where the 32-bit millisecond clock wraps, after 49.7 days.
+
+SRP must weigh its outputs at every return of the link, and the qdisc must get no slope above the port's rate.
+
+The speed is a file of the test's own, mounted in its namespace.
+
+Both need the kernel's `sch_mqprio` and `sch_cbs`.
 
 `tests/run-netns-aecp-storm.sh` (with `tests/aecp-storm.py`) loads the entity as three controllers enumerating it the way la_avdecc does: 10 commands in flight each, one sent per ms, a 250 ms timeout and one retry.
 
@@ -832,6 +870,8 @@ Into those it puts a lost PDU, tu, an mr toggle, another format, a late backlog,
 
 It reads each counter's change back over GET_COUNTERS, and checks the zeroing at a new binding and the talker's STREAM_OUTPUT counters.
 
+`make check-aecp-notice-clock` covers what no live test can wait for: a counters notification when the last one is up to 51 days old, and the core's 32-bit clock as it wraps.
+
 With both daemons held, the test queues two UNBIND_RX/BIND_RX pairs on input 0 and one on input 1.
 
 Each binding must count; both inputs must immediately read zero. GET_COUNTERS immediately after BIND_RX must read zero in five repetitions.
@@ -840,7 +880,7 @@ Each binding must count; both inputs must immediately read zero. GET_COUNTERS im
 
 B's 32-channel recording is checked bit for bit. Samples encode channel indices, exposing a wrong stream or channel offset.
 
-`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it.
+`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. With `restart` as its third argument it first ends milan-mediad and starts it again beside the same milan-ctrld. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
 
 `tests/run-netns-roundtrip.sh` sends A's 32-channel ramp through a peer, B, whose simulated host plays back what it records (`milan-mediad -K`), and checks A's recording bit for bit.
 

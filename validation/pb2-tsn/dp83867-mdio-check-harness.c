@@ -890,12 +890,12 @@ static int genphy_resume(struct phy_device *p)
 	return 0;
 }
 static int genphy_suspend(struct phy_device *p) { (void)p; return 0; }
-// RGMIIDCTL: the cap's delays (RX 1.75 ns, TX 2.00 ns) once set up, the reset value (2.00 ns both) before
+// RGMIIDCTL: the cap's delays (RX 2.25 ns, TX 2.00 ns) once set up, the reset value (2.00 ns both) before
 static int phy_read_mmd(struct phy_device *p, int devad, u32 r)
 {
 	(void)p;
 	assert(devad == 0x1f && r == 0x0086);
-	return wedged ? 0xffff : configured ? 0x0076 : 0x0077;
+	return wedged ? 0xffff : configured ? 0x0078 : 0x0077;
 }
 
 #include "dp83867-mdio-extracted.inc"
@@ -1002,7 +1002,7 @@ static void start(int irq, bool force, int speed)
 	n_drops = 0;
 	read_polls = 0;
 	memset(&priv, 0, sizeof priv);
-	priv.rx_id_delay = 6;
+	priv.rx_id_delay = 8;
 	priv.tx_id_delay = 7;
 	memset(&phy, 0, sizeof phy);
 	phy.priv = &priv;

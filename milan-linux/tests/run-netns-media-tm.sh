@@ -4,33 +4,33 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # milan-mediad's media telemetry (src/media_tm.h) on the host:
-#   - which threads run, and whether there is a block: with the diagnostics off,
-#     with AVB_MEDIA_TELEMETRY=0, the plain ones and none, also after a run that
-#     left one; with DIAG on, the second builds;
+#   - which threads run, and whether there is a block: without
+#     AVB_MEDIA_TELEMETRY=1, or with DIAG on, the plain ones and none, also after a
+#     run that left one; with it and DIAG off, the second builds;
 #   - what that one measured, against milan-mediad's own counters and a record
 #     of the wire, with milan-mediad stopped a few ms at a time in between
 #     (tests/media_tm.py).
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-tm.sh <build dir>
 
 set -e
-# make check runs it with both set: each daemon here is given its own
-unset AVB_DIAGNOSTICS AVB_MEDIA_TELEMETRY
+# make check sets both: each daemon here is given its own
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm.sh <build dir>}")
-	exec timeout --kill-after=5s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
 DP=/milan-dp-tm-$$; MED=/milan-media-tm-$$
 BLOCK=/dev/shm$MED-tm
+RINGS="$BLOCK-talker $BLOCK-listener"
 CTRLD= P= CAPTURE= WATCH=
 cleanup() {
 	kill $CAPTURE $WATCH $P $CTRLD 2>/dev/null || true
 	wait 2>/dev/null || true
-	rm -f "/dev/shm$DP" "/dev/shm$MED" "$BLOCK"
+	rm -f "/dev/shm$DP" "/dev/shm$MED" "$BLOCK" $RINGS
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -44,7 +44,7 @@ ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
 ip link set veth0 up
 ip link set veth1 up
-AVB_DIAGNOSTICS=1 "$B/milan-ctrld" -i veth0 -e "$HERE/../config/entity.conf" -g none -n -d "$DP" \
+"$B/milan-ctrld" -i veth0 -e "$HERE/../config/entity.conf" -g none -n -d "$DP" \
 	-N "$TMP/journal.bin" > "$TMP/ctrld.log" 2>&1 &
 CTRLD=$!
 i=0
@@ -79,33 +79,36 @@ refuses() {
 none() {
 	what=$1 why=$2
 	shift 2
-	: > "$BLOCK"            # as an earlier run leaves it
+	for f in "$BLOCK" $RINGS; do : > "$f"; done     # as an earlier run leaves them
 	begin "$@"
-	check "$what: no block" "$([ ! -e "$BLOCK" ]; echo $?)" "$(ls "$BLOCK" 2>/dev/null || echo none)"
+	left=$(ls "$BLOCK" $RINGS 2>/dev/null || true)
+	check "$what: no block and no ring" "$([ -z "$left" ]; echo $?)" "${left:-none}"
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
 	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"
 	end "$what"
 }
-none "diagnostics off" "diagnostics are off" AVB_DIAGNOSTICS=0
-none "asked not to" "AVB_MEDIA_TELEMETRY=0" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=0"
+none "not asked for" "AVB_MEDIA_TELEMETRY is not 1" "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=0"
+none "DIAG on" "the diagnostics are on, and their code is not in those threads" "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1"
 
 # recorded from before its first PDU to after its last: any of its faults may be one that is kept
 python3 -I "$HERE/capture.py" veth1 "$TMP/wire.pcap" 16 > "$TMP/capture.log" 2>&1 &
 CAPTURE=$!
 sleep 1.5
-begin "AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1" -B 1000
-check "DIAG on: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
+# A presentation offset of 0.3 ms (media_tm.py's PTO_NS): after a skip only two slots are left to be sent late, so the
+# skip is still among the last faults the block keeps.
+begin "AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1" -B 1000 -o 300000
+check "asked for: the thread that measures, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
 	grep -q '^media telemetry on: ' "$TMP/log"; echo $?)" "$(grep '^media telemetry' "$TMP/log")"
 sleep 4
-python3 -I "$HERE/media_tm.py" watch "$BLOCK" "$TMP/faults" &
+python3 -I "$HERE/media_tm.py" watch talker "$BLOCK" "$TMP/faults" &
 WATCH=$!
-# three stops short of a skip, then six past the presentation offset, whose slots are skipped; paced as on the
-# board's 1 Gb/s link (-B), so that it catches up in between
-for ms in 1.5 1.5 1.5 12 12 12 12 12 12; do
+# stops past the presentation offset, whose slots are skipped; paced as on the board's 1 Gb/s link (-B), so that it
+# catches up in between
+for _ in 1 2 3 4 5 6 7 8 9; do
 	kill -STOP "$P"
-	sleep "$(awk -v m="$ms" 'BEGIN { print m / 1000 }')"
+	sleep 0.012
 	kill -CONT "$P"
 	sleep 0.3
 done
@@ -113,16 +116,17 @@ sleep 1
 cp "$BLOCK" "$TMP/live"
 rc=0
 "$B/milan-dp" -t "$MED" > "$TMP/dp" 2> "$TMP/dp.err" || rc=$?
-# a busy host makes the buckets longer and the slack worse: only the least slack's sign and the magnitudes are certain
+# a busy host makes the wakes later and the reports longer: only the magnitudes are certain. No slack: it needs the loops
 check "milan-dp -t prints a 5 s window of the running talker" "$([ "$rc" = 0 ] && [ ! -s "$TMP/dp.err" ] &&
-	grep -qx "timing_writer_pid=$P" "$TMP/dp" &&
-	grep -qx 'talker_slack_5s=min:-[0-9]* avg:-\{0,1\}[0-9]* max:-\{0,1\}[0-9]* samples:[1-9][0-9]\{3,4\} length_us:[5-9][0-9]\{6\}' "$TMP/dp"
-	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_slack' "$TMP/dp")"
+	grep -qx "timing_writer_pid=$P" "$TMP/dp" && ! grep -q '^talker_slack' "$TMP/dp" &&
+	grep -qx 'talker_wake_5s=max:[0-9]* samples:[1-9][0-9]\{3,4\} covered_us:[5-9][0-9]\{6\} reports_left_out:[0-9]*' "$TMP/dp"
+	echo $?)" "status $rc, $(cat "$TMP/dp.err") $(grep '^talker_wake' "$TMP/dp")"
+end "asked for"
+refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"
+sleep 0.2                       # the watch reads the last block too
 kill "$WATCH"
 wait "$WATCH" || true
 WATCH=
-end "DIAG on"
-refuses "after its end" "the timing block of $MED was left by a milan-mediad that has ended"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
 keys > "$TMP/keys"

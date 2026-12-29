@@ -162,6 +162,11 @@ class TemplateTest(unittest.TestCase):
     def test_the_template_passes(self):
         self.assertEqual(findings(TEMPLATE), "")
 
+    def test_a_dashboard_without_a_panel_fails(self):
+        bare = copy.deepcopy(TEMPLATE)
+        bare["panels"] = []
+        self.assertIn("no panel with a query", findings(bare))
+
     def test_an_empty_folder_fails(self):
         self.assertIn("no dashboard", findings())
 
@@ -612,11 +617,11 @@ LIMITS = {"The line is 0": [("red", None), ("green", 0)],
           "The line is a slot, 125 us": [("green", None), ("red", 0.000125)],
           "Any rate above 0 is orange": [("green", None), ("orange", 1e-06)]}
 # the fault table's columns: the family each shows, but for the labels
-FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "sequence": "milan_fault_sequence", "slack": "milan_fault_slack_seconds",
-                 "slots skipped": "milan_fault_skipped_slots", "packets missing": "milan_fault_missing_sequence_numbers",
+FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "input": "milan_fault_input", "sequence": "milan_fault_sequence",
+                 "slack": "milan_fault_slack_seconds", "slots skipped": "milan_fault_skipped_slots", "packets missing": "milan_fault_missing_sequence_numbers",
                  "presentation s": "milan_fault_presentation_seconds",
                  "presentation ns": "milan_fault_presentation_nanoseconds",
-                 "after a time step": "milan_fault_after_time_step"}
+                 "time sure": "milan_fault_time_sure", "after a time step": "milan_fault_after_time_step"}
 NEWEST = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
 ONE_SCRAPE = f' * on (board) group_left (scrape) count_values by (board) ("scrape", {NEWEST})'
 # a selector, or a rate or an increase of it, only where its sample of now is of the board's newest scrape
@@ -651,7 +656,7 @@ def graph_findings(panel):
         expr = target["expr"]
         if unit_of(expr) != defaults["unit"]:
             found.append(f"unit {defaults['unit']} of {expr}")
-        stats = re.search(r'stat=~"([^"]*)"', expr)
+        stats = re.search(r'stat=~?"([^"]*)"', expr)
         read = set(stats[1].split("|")) if stats else set(STATS) if "window=" in expr else None
         said = {stat for stat, words in STATS.items() if words in caption}
         if read is not None and read != said:
@@ -692,9 +697,6 @@ def table_findings(table):
         found.append(f"columns {shown}")
     if not options["excludeByName"].get("scrape"):
         found.append("the scrape is shown")
-    labels = re.search(r"max by \(([^)]*)\) \(milan_fault_pdu_info\{", " ".join(t["expr"] for t in table["targets"]))
-    if labels is None or set(labels[1].split(", ")) != {"board", "side", "rank", "index", "stream", "sent", "time_sure"}:
-        found.append("a label of the packet is missing")
     seconds = {o["matcher"]["options"] for o in table["fieldConfig"]["overrides"]
                if {"id": "unit", "value": "s"} in o["properties"]}
     if seconds != {"age", "slack"}:
@@ -741,6 +743,7 @@ class TimingTest(unittest.TestCase):
         for name, title, change in (
                 ("ns for s", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(unit="ns")),
                 ("the greatest for the least", "Listener slack", expr("min|avg", "max|avg")),
+                ("a mean that is not measured", "Talker wake lateness", expr('stat="max"', 'stat=~"max|avg"')),
                 ("the 1 s window", "Talker wake lateness", expr('window="5s"', 'window="1s"')),
                 ("a line at 1.25 ms", "Loop work",
                  steps([{"color": "green", "value": None}, {"color": "red", "value": 0.00125}])),
@@ -752,15 +755,15 @@ class TimingTest(unittest.TestCase):
                 ("the sequence named otherwise", table, column("D", "packet")),
                 ("the last sequence for the sequence", table, expr("milan_fault_sequence", "milan_fault_last_sequence", 3)),
                 ("a query of any scrape", table, expr(ONE_SCRAPE, "", 3)),
-                ("no sent", table, expr("sent, ", "", 1)),
+                ("the time sure of a time step", table, column("K", "after a time step")),
                 ("any sample in reach", "Talker slack", lambda p, _: p["targets"][0].update(
                     expr=p["targets"][0]["expr"].split(" and (")[0])),
-                ("any sample in reach, of a count", "Packets a pass reads", lambda p, _: p["targets"][0].update(
+                ("any sample in reach, of a count", "Loop passes over a threshold, per second", lambda p, _: p["targets"][0].update(
                     expr=p["targets"][0]["expr"].split(" and (")[0])),
                 ("any sample in reach, in the table", table, lambda p, _: p["targets"][4].update(
                     expr=re.sub(r" and \(timestamp\(.*?\{.*?\}\)\)\)(?=\) \*)", "", p["targets"][4]["expr"]))),
                 ("another family's time", "Listener delay after its tick",
-                 expr("(timestamp(milan_listener_stamp_delay_seconds", "(timestamp(milan_listener_slack_seconds")),
+                 expr("(timestamp(milan_listener_tick_to_drain_seconds", "(timestamp(milan_listener_slack_seconds")),
                 ("ten minutes for the hour", "Fault records left out in the last hour", expr("[1h]", "[10m]")),
                 ("an axis from 0", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(min=0)),
                 ("the guard named lead", "Listener slack",

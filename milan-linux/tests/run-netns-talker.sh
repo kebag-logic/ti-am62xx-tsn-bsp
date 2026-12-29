@@ -12,24 +12,25 @@
 # paced at what veth's own rate gives is stopped a few ms at a time, and the
 # slots each late wake owes go out no closer than the pace (tests/pace.py).
 #
-# Runs in a private user and network namespace (unshare -rn): no root, no real
+# Runs in a private user and network namespace (in-netns.sh): no root, no real
 # interface, no real-time priority (the host's scheduler, not the board's).
 #
-# usage: run-netns-talker.sh <build dir> [seconds]
+# usage: run-netns-talker.sh <build dir> [seconds], 2 at least
 
 set -e
 # as make check runs it (Makefile): the daemons log and count their diagnostics, which
-# the checks read (src/diagnostics.h)
-export AVB_DIAGNOSTICS=1
+# the checks read (src/diagnostics.h); 0 for the runs with the media telemetry, which has the diagnostics off
+export AVB_DIAGNOSTICS="${AVB_DIAGNOSTICS:-1}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 2 ] || { echo "run-netns-talker.sh: 2 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-talker.sh <build dir> [seconds]}")
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" talker || exit $?
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
@@ -39,7 +40,8 @@ cleanup() {
 	stop_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
-	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p" "/dev/shm$MED-tm" "/dev/shm$MED-p-tm"
+	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
+	rm -f "/dev/shm$MED-tm" "/dev/shm$MED-tm-"* "/dev/shm$MED-p-tm" "/dev/shm$MED-p-tm-"*
 	rm -rf "$TMP"
 }
 . "$HERE/host_watch.sh"
@@ -114,7 +116,7 @@ python3 -I "$KIT/aaf-analyze.py" "$TMP/talker.pcap" --stream 0200000000010000 --
 	--expect-step-ns 125000 --step-tol-ns 1 --expect-format INT_32BIT --expect-channels 8 \
 	--expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 --wav "$TMP/talker.wav" || fail=1
 echo "--- ramp-check ---"
-python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" || fail=1
+python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" --min-seconds "$((SECS - 1))" || fail=1
 # milan-mediad's -F default: each PDU's presentation time is the time it is sent for plus this plus the PTO
 FIXED=125000
 echo "--- sent-for time to wire (latency-peer; the spread is the host's: no SCHED_FIFO here) ---"

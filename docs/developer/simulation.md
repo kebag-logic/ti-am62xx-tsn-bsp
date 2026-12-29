@@ -34,6 +34,10 @@ The control daemon runs without a gPTP daemon here. Media falls back to the host
 
 Read the first `[FAIL]` line before the final verdict. A clean run ends with `RESULT: PASS` from the ramp checker and `loop: PASS`. Inspect the command exit status too.
 
+`loop: REFUSED` and exit 3 mean that nothing was tested: this machine wakes threads too late for the stream checks. Try again when it is less busy.
+
+`NETNS_HOST_CHECK=off make sim` runs it anyway. A failure can then be the machine's.
+
 Expect four AAF inputs near 8000 packets per second each, CRF near 500 and stable lock. Sequence errors, jumps or corrupted samples need investigation.
 
 A namespace permission error means setup failed. Missing qdiscs or filters can stop tc. On a busy host check scheduling stalls before interpreting an underrun. Save stdout and stderr together.
@@ -60,8 +64,8 @@ The [Makefile](../../milan-linux/Makefile) supplies each runner's arguments, mod
 |---|---|
 | Can a controller see and configure the entity? | `run-netns.sh` exercises the peer. `adp`, `aecp`, `identify`, `inventory`, `entity-strings`, `cluster-names` cover discovery, descriptors, controls and names. |
 | Does state survive changes? | `nvm`, `nvm-board`, `nvm-slow`, `model-change` exercise journals, recovery and model transitions. `wallclock` tests unavailable time status. |
-| Are bindings and reservations correct? | `acmp-bind-probe`, `acmp-stall`, `maap-reprobe`, `maap-stall`, `srp`, `srp-unbound`, `srp-leaveall`, `srp-redeclare` exercise replacement, stalls and declarations. |
-| What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration. |
+| Are bindings and reservations correct? | `acmp-bind-probe`, `acmp-stall`, `maap-reprobe`, `maap-stall`, `srp`, `srp-unbound`, `srp-leaveall`, `srp-redeclare`, `talker-return` exercise replacement, stalls, declarations and a talker that comes back. |
+| What happens under load? | `aecp-storm`, `aecp-mrp-storm`, `softfab`, `backpressure` stress control ordering and queues. `shaper` checks software CBS configuration, `rate-readmit` that outputs follow the link rate. |
 | Is the media path healthy? | `talker`, `talker-stop`, `talker-ring`, `listener`, `rxfail`, `counters`, `medialock`, `clock`, `tu` cover transport, failures, timestamps and lock. |
 | Did the samples arrive in order? | `loop`, `4x4`, `roundtrip`, `maps`, `loopback-map` check returns and routing; `make -C milan-linux check-loopback` tests the stream-port loopback alone. `jack` and `jack-in` simulate the SK codec clocks. |
 

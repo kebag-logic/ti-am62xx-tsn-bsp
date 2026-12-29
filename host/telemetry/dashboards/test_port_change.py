@@ -31,8 +31,8 @@ sys.path.insert(0, str(HERE))
 import check_dashboards as cd  # noqa: E402
 
 SELECTOR = re.compile(r"(milan_\w+)\{([^{}]*)\}")
-STAYS = ("milan_exporter_build_info", "milan_fault_kind", "milan_fault_pdu_info", "milan_fault_age_seconds",
-         "milan_fault_sequence", "milan_listener_missing_sequence_numbers_total")
+STAYS = ("milan_exporter_build_info", "milan_fault_kind", "milan_fault_age_seconds", "milan_fault_sequence",
+         "milan_fault_time_sure", "milan_listener_missing_sequence_numbers_total")
 KIND = {1: "skipped", 2: "late_send"}
 START_S, WATCH_S = 60, 15               # the longest wait for all queries' first answer; past the lookback
 

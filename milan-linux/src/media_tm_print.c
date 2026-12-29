@@ -14,8 +14,7 @@
 static const char *const input_count_names[MTM_INPUT_COUNTS] = {
 	[MTM_N_MISSING] = "missing", [MTM_N_BACK] = "back", [MTM_N_LATE_COVERS] = "late_covers",
 	[MTM_N_LATE_SHORT] = "late_short", [MTM_N_LATE_UNKNOWN] = "late_unknown", [MTM_N_TEST + MTM_TEST_HELD] = "held",
-	[MTM_N_TEST + MTM_TEST_IDLE] = "idle", [MTM_N_TEST + MTM_TEST_SHORT] = "short_write", [MTM_N_PASS] = "passes_0",
-	[MTM_N_PASS + 1] = "passes_1", [MTM_N_PASS + 2] = "passes_2", [MTM_N_PASS + 3] = "passes_3_or_more",
+	[MTM_N_TEST + MTM_TEST_IDLE] = "idle", [MTM_N_TEST + MTM_TEST_SHORT] = "short_write",
 };
 
 // How long ago `at` was. No field when it is no time that was
@@ -26,33 +25,45 @@ static void print_age(FILE *out, int64_t at, int64_t now_ns)
 	}
 }
 
-// The mean of whole frames has three decimals of its own, that of times is a whole ns
-static void print_window(FILE *out, const struct mtm_window *w, unsigned source, unsigned at)
+// A count's mean has three decimals of its own, that of times is a whole ns
+static void print_mean(FILE *out, const struct mtm_window *w, unsigned source)
 {
-	fprintf(out, "%s_%s=min:%" PRId64, mtm_source_names[source], mtm_window_names[at], w->min);
-	if (source == MTM_TALKER_FIFO) {
+	if (media_tm_is_count(source)) {
 		int64_t mean = media_tm_mean(w, 1000);
 		uint64_t size = mean < 0 ? (uint64_t)0 - (uint64_t)mean : (uint64_t)mean;
-		fprintf(out, " avg:%s%" PRIu64 ".%03u", mean < 0 ? "-" : "", size / 1000u, (unsigned)(size % 1000u));
+		fprintf(out, "avg:%s%" PRIu64 ".%03u ", mean < 0 ? "-" : "", size / 1000u, (unsigned)(size % 1000u));
 	} else {
-		fprintf(out, " avg:%" PRId64, media_tm_mean(w, 1));
+		fprintf(out, "avg:%" PRId64 " ", media_tm_mean(w, 1));
 	}
-	fprintf(out, " max:%" PRId64 " samples:%u length_us:%u\n", w->max, w->samples, w->length_us);
 }
 
-// A source's totals, then a line for each window it has now
+// The figures the source measures, when there are any, and what they stand on: without figures that says why
+static void print_window(FILE *out, const struct mtm_window *w, unsigned source, unsigned at)
+{
+	fprintf(out, "%s_%s=", mtm_source_names[source], mtm_window_names[at]);
+	bool filled = media_tm_filled(w);
+	if (filled && media_tm_measures(source, MEDIA_TM_MIN)) {
+		fprintf(out, "min:%" PRId64 " ", w->min);
+	}
+	if (filled && media_tm_measures(source, MEDIA_TM_AVG)) {
+		print_mean(out, w, source);
+	}
+	if (filled && media_tm_measures(source, MEDIA_TM_MAX)) {
+		fprintf(out, "max:%" PRId64 " ", w->max);
+	}
+	fprintf(out, "samples:%u covered_us:%u reports_left_out:%u\n", filled ? w->samples : 0u, w->covered_us, w->left_out);
+}
+
+// A source's totals, then a line for each window while it still reports
 static void print_source(FILE *out, const struct media_tm *m, unsigned source, int64_t now_ns)
 {
 	const struct mtm_stat *s = &m->stat[source];
-	fprintf(out, "%s=samples:%" PRIu64 " left_out:%" PRIu64 " buckets_missed:%" PRIu64, mtm_source_names[source], s->samples,
-		s->left_out, s->missed);
+	fprintf(out, "%s=samples:%" PRIu64 " reports_left_out:%" PRIu64 " records_lost:%" PRIu64, mtm_source_names[source],
+		s->samples, s->left_out, s->lost);
 	print_age(out, s->end_ns, now_ns);
 	fprintf(out, "\n");
-	for (unsigned at = 0; at < MTM_WINDOWS; ++at) {
-		const struct mtm_window *w = media_tm_window(m, source, at, now_ns);
-		if (w != NULL) {
-			print_window(out, w, source, at);
-		}
+	for (unsigned at = 0; media_tm_moving(m, source, now_ns) && at < MTM_WINDOWS; ++at) {
+		print_window(out, &s->window[at], source, at);
 	}
 }
 
@@ -75,9 +86,7 @@ static void print_input(FILE *out, const struct media_tm *m, unsigned input)
 {
 	fprintf(out, "input%u=", input);
 	for (unsigned k = 0; k < MTM_INPUT_COUNTS; ++k) {
-		if (media_tm_counted(m, k)) {
-			fprintf(out, "%s%s:%" PRIu64, k == 0u ? "" : " ", input_count_names[k], m->input[input][k]);
-		}
+		fprintf(out, "%s%s:%" PRIu64, k == 0u ? "" : " ", input_count_names[k], m->input[input][k]);
 	}
 	fprintf(out, "\n");
 }
@@ -95,19 +104,13 @@ static void print_bits(FILE *out, const char *key, unsigned bits, const char *co
 	}
 }
 
-// Which packet it was. Only the talker knows whether it was sent
-static void print_pdu(FILE *out, const struct mtm_fault *f, bool talker)
+// Which packet it was. A talker's record is of a slot, so it names no input and no sequence number
+static void print_pdu(FILE *out, const struct mtm_fault *f)
 {
-	if ((f->have & MTM_HAVE_STREAM) != 0u) {
-		fprintf(out, " index:%u stream_id:%016" PRIx64, f->index, f->stream_id);
-	}
 	if ((f->have & MTM_HAVE_PDU) != 0u) {
-		fprintf(out, " seq:%u", f->seq);
-		if (talker) {
-			fprintf(out, " sent:%u", (f->have & MTM_SENT) != 0u);
-		}
-		fprintf(out, " time_sure:%u", (f->have & MTM_TIME_SURE) != 0u);
+		fprintf(out, " input:%u seq:%u", f->index, f->seq);
 	}
+	fprintf(out, " time_sure:%u", (f->have & MTM_TIME_SURE) != 0u);
 	if ((f->have & MTM_HAVE_STAMP) != 0u) {
 		fprintf(out, " presentation_ns:%" PRId64, f->presentation_ns);
 	}
@@ -119,18 +122,18 @@ static void print_fault(FILE *out, const struct mtm_fault *f, bool talker, int64
 	print_bits(out, "kinds", f->kinds, mtm_fault_names, MTM_FAULT_KINDS);
 	print_age(out, f->taken_ns, now_ns);
 	fprintf(out, " after_time_step:%u", (f->have & MTM_AFTER_STEP) != 0u);
-	print_pdu(out, f, talker);
+	print_pdu(out, f);
 	if ((f->have & MTM_HAVE_SLACK) != 0u) {
 		fprintf(out, " slack_ns:%" PRId64, f->slack_ns);
 	}
 	if ((f->have & MTM_HAVE_WAKE) != 0u) {
 		fprintf(out, " wake_late_ns:%" PRId64, f->wake_late_ns);
 	}
-	if (media_tm_skipped(f)) {
+	if (talker) {
 		fprintf(out, " skipped_slots:%u", f->missed);
 	}
 	if ((f->have & MTM_HAVE_DELAY) != 0u) {
-		fprintf(out, " delay_ns:%" PRId64, f->delay_ns);
+		fprintf(out, " tick_to_drain_ns:%" PRId64, f->delay_ns);
 	}
 	if ((f->have & MTM_HAVE_LAST_SEQ) != 0u) {
 		fprintf(out, " last_seq:%u missing:%u", f->last_seq, f->missed);
@@ -149,8 +152,8 @@ static void print_side(FILE *out, const struct mtm_side *s, const char *name, un
 	for (unsigned k = first; k < end; ++k) {
 		fprintf(out, "%s:%" PRIu64 " ", mtm_fault_names[k], s->by_kind[k]);
 	}
-	fprintf(out, "records:%" PRIu64 " not_delivered:%" PRIu64 "\n", s->delivered, s->not_delivered);
-	for (unsigned k = 0; k < 2u * MTM_KEPT && k < s->delivered; ++k) {
+	fprintf(out, "records:%" PRIu64 "\n", s->found);
+	for (unsigned k = 0; k < 2u * MTM_KEPT && k < s->found; ++k) {
 		bool last = k >= MTM_KEPT;
 		fprintf(out, "%s_fault_%s_%u=", name, last ? "last" : "first", k % MTM_KEPT + 1u);
 		print_fault(out, last ? &s->last[k - MTM_KEPT] : &s->first[k], first == 0u, now_ns);
@@ -173,11 +176,12 @@ void media_tm_print(FILE *out, const struct media_tm *m, int64_t now_ns)
 		print_side(out, &m->talker, "talker", 0, MTM_TALKER_KINDS, now_ns);
 	}
 	if (m->inputs != 0u) {
-		fprintf(out, "listener_settings=guard_ns:%" PRId64 " stop_ns:%" PRId64 "\n", m->guard_ns, m->stop_ns);
+		fprintf(out, "listener_settings=guard_ns:%" PRId64 " early_ns:%" PRId64 "\n", m->guard_ns, m->early_ns);
 		print_loop(out, m, MTM_LOOP_LISTENER);
 		for (unsigned i = 0; i < m->inputs && i < MTM_INPUTS; ++i) {
 			print_input(out, m, i);
 		}
 		print_side(out, &m->listener, "listener", MTM_TALKER_KINDS, MTM_FAULT_KINDS, now_ns);
+		fprintf(out, "listener_unseen_pdus=%" PRIu64 "\n", m->listener.unseen);
 	}
 }

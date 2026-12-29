@@ -38,6 +38,7 @@ flowchart LR
 | [Live numbers](../manager/live-numbers.md) | nothing: read the health numbers before and after |
 | [Milan counters](../manager/milan-counters.md) | nothing: read the network counters before and after |
 | [Runtime diagnostics](../runtime-diagnostics.md) | the diagnostics mode, on and off |
+| [Audio tracing](../audio-tracing.md) | the audio tracing, on and off, with the USER button or a command |
 
 ## Save a baseline
 
@@ -66,6 +67,7 @@ Settings live in two places: in a slot, which an update replaces, and on `/data`
 | A line in `local.env` | `/data/etc/avb/local.env` | at the next boot, in both slots | `env_undo`, then reboot |
 | The USB network function | `/data/etc/avb/usb-net.env` | at the next boot | put back the earlier file, or remove it, then reboot |
 | The diagnostics mode | `/data/etc/avb/diag.env` | at the next boot | `avb-diag off`, then reboot |
+| The audio tracing | `/data/etc/avb/tracing.env` | at once: the sound stops for a moment | `avb-tracing off` |
 | SSH keys, network setup, hostname | `/data/etc/ssh`, `/data/etc/network`, `/data/etc/hostname` | keys at the next login; the others at the next boot | [Owner provisioning](../owner-provisioning.md) |
 
 A file on `/data` outlives every update. A wrong value there follows the board into the next release too.

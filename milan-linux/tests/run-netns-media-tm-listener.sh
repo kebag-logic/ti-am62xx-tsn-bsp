@@ -8,12 +8,11 @@
 #   - B is stopped for a little more than the presentation offset: the PDUs that
 #     waited for it are late;
 #   - A is stopped as long: it skips slots, and B sees their sequence numbers
-#     missing;
-#   - A ends: B's stream stops.
+#     missing.
 # What B recorded is then checked against its own counters and a record of the
-# wire (tests/media_tm.py), as run-netns-media-tm.sh does for a talker: the two
-# ends name a packet by the same stream, sequence number and time stamp.
-# Runs in a private user and network namespace (unshare -rn), no SCHED_FIFO.
+# wire (tests/media_tm.py), as run-netns-media-tm.sh does for a talker: a packet
+# is known by its sequence number and time stamp.
+# Runs in a private user and network namespace (in-netns.sh), no SCHED_FIFO.
 #
 # usage: run-netns-media-tm-listener.sh <build dir>
 
@@ -21,18 +20,19 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm-listener.sh <build dir>}")
-	exec timeout --kill-after=5s 180s unshare -rn sh "$0" --inside "$B"
+	exec timeout --kill-after=5s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
-export AVB_DIAGNOSTICS=1 AVB_MEDIA_TELEMETRY=1
+# with the diagnostics on, as make check sets them, there would be none
+export AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1
 TMP=$(mktemp -d)
 DPA=/milan-dp-tma-$$; MDA=/milan-media-tma-$$
 DPB=/milan-dp-tmb-$$; MDB=/milan-media-tmb-$$
-CTRLDS= MEDIAD_A= MEDIAD_B= CAPTURE=
+CTRLDS= MEDIAD_A= MEDIAD_B= CAPTURE= WATCH=
 cleanup() {
-	kill $CAPTURE $MEDIAD_A $MEDIAD_B $CTRLDS 2>/dev/null || true
+	kill $CAPTURE $WATCH $MEDIAD_A $MEDIAD_B $CTRLDS 2>/dev/null || true
 	wait 2>/dev/null || true
-	for name in "$DPA" "$MDA" "$MDA-tm" "$DPB" "$MDB" "$MDB-tm"; do rm -f "/dev/shm$name"; done
+	for name in "$DPA" "$MDA" "$MDA-tm" "$MDA-tm-talker" "$DPB" "$MDB" "$MDB-tm" "$MDB-tm-listener"; do rm -f "/dev/shm$name"; done
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -59,9 +59,10 @@ OFFSET=50000000
 STOP=0.056
 "$B/milan-mediad" -i veth0 -r talker -S 0 -P 0 -M 2400 -G 0 -o "$OFFSET" -d "$DPA" -m "$MDA" 2> "$TMP/mediad-a.log" &
 MEDIAD_A=$!
-# with a guard and a stop time other than its own defaults: the block must hold this run's
-STOPS_AFTER=100000000
-"$B/milan-mediad" -i veth1 -r listener -S 0 -P 0 -o "$OFFSET" -e 200000000 -T "$STOPS_AFTER" -J 80000 -d "$DPB" -m "$MDB" 2> "$TMP/mediad-b.log" &
+# with a guard and an early limit other than its own defaults: the block must hold this run's. A pause of 100 ms ends
+# the stream (-T), not one of A's stops: the first PDU of a new stream has none missing before it
+EARLY=200000000
+"$B/milan-mediad" -i veth1 -r listener -S 0 -P 0 -o "$OFFSET" -e "$EARLY" -T 100000000 -J 80000 -d "$DPB" -m "$MDB" 2> "$TMP/mediad-b.log" &
 MEDIAD_B=$!
 
 i=0
@@ -78,7 +79,8 @@ check "B receives the stream" "$([ "$(fb listener_frames_rx)" -ge 8000 ]; echo $
 check "a listener alone turns the telemetry on" "$(grep -q '^media telemetry on: ' "$TMP/mediad-b.log"; echo $?)" \
 	"$(grep '^media telemetry' "$TMP/mediad-b.log")"
 
-# B keeps its first four records and its last four: with the stop at A's end, these are all of them
+python3 -I "$HERE/media_tm.py" watch listener "/dev/shm$MDB-tm" "$TMP/faults" &
+WATCH=$!
 for pid in "$MEDIAD_B" "$MEDIAD_B" "$MEDIAD_A" "$MEDIAD_A" "$MEDIAD_A" "$MEDIAD_A"; do
 	kill -STOP "$pid"
 	sleep "$STOP"
@@ -97,10 +99,14 @@ MEDIAD_A=
 sleep 1
 end B "$MEDIAD_B"
 MEDIAD_B=
+sleep 0.2                       # the watch reads the last block too
+kill "$WATCH"
+wait "$WATCH" || true
+WATCH=
 keys_b > "$TMP/keys"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
-python3 -I "$HERE/media_tm.py" listener "/dev/shm$MDB-tm" "$TMP/keys" "$TMP/wire.pcap" "$TMP/mediad-b.log" "$STOPS_AFTER" || fail=1
+python3 -I "$HERE/media_tm.py" listener "/dev/shm$MDB-tm" "$TMP/keys" "$TMP/wire.pcap" "$TMP/mediad-b.log" "$EARLY" "$TMP/faults" || fail=1
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 30 "$f"; done

@@ -324,11 +324,10 @@ def grade_back(g, d: Dut, mr_before: set) -> None:
 
 def grade_telemetry(g, a) -> None:
     """The media clock's steps while it followed an input (src/media_tm.h), after milan-mediad has ended: this
-    test's talker keeps its rate, so they are far under a microsecond; each new clock is a generation."""
+    test's talker keeps its rate, so they are far under a microsecond. The tick that finds a new clock is left out."""
     s = media_tm.block("/dev/shm" + a.media + "-tm")["stats"]["clock"]
-    g.check("the telemetry: the followed clock's steps, under 1 us on average, and a generation for each new clock",
-            s["samples"] > 100 and abs(s["sum"]) < 1000 * s["samples"] and s["generation"] > 5,
-            f"{s['samples']} steps, {s['sum']} ns together, {s['generation']} generations")
+    g.check("the telemetry: the followed clock's steps, and a tick left out for each new clock",
+            s["samples"] > 100 and s["left_out"] > 5 and s["lost"] == 0, f"{s['samples']} steps, {s['left_out']} ticks left out")
 
 
 def clock_figures(a) -> dict:
@@ -348,10 +347,10 @@ def grade_planted_step(g, d: Dut, followed) -> None:
     quiet, step = before["windows"][0], after["windows"][0]
     g.check(f"the telemetry: a step of {PLANTED_NS} ns of the CRF input's stamps is the followed clock's error, "
             "none before it, and no new clock",
-            quiet[3] > 0 and max(-quiet[0], quiet[1]) < 100 and abs(step[1] - PLANTED_NS) < 50 and step[0] > -100
-            and before["generation"] == after["generation"],
-            f"{quiet[0]} to {quiet[1]} ns, then {step[0]} to {step[1]} ns, "
-            f"generations {before['generation']}, {after['generation']}")
+            quiet.samples > 0 and max(-quiet.min, quiet.max) < 100 and abs(step.max - PLANTED_NS) < 50 and step.min > -100
+            and before["left_out"] == after["left_out"],
+            f"{quiet.min} to {quiet.max} ns, then {step.min} to {step.max} ns, "
+            f"ticks left out {before['left_out']}, {after['left_out']}")
 
 
 def start(a, dut_mac: bytes):
@@ -418,7 +417,7 @@ def main() -> int:
         ptp.close()
         if telemetry:
             grade_telemetry(g, a)
-        for name in (a.shm, a.media, a.media + "-tm"):
+        for name in (a.shm, a.media, *(a.media + tail for tail in ("-tm", "-tm-talker", "-tm-listener"))):
             try:
                 os.unlink("/dev/shm" + name)
             except OSError:

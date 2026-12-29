@@ -563,10 +563,14 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 	}
 	for (unsigned i = 0; i < m->n_listeners; ++i) {
 		const struct milan_media_listener *l = &m->listener[i];
+		char error[64] = "not measured";
+		if (milan_listener_aligned(l)) {
+			snprintf(error, sizeof error, "%d..%d avg %d ns", l->align_min_ns, l->align_max_ns, l->align_avg_ns);
+		}
 		say(LOG_INFO,
 		    "listener %u %s%s stream %016llx | FRAMES_RX %llu SEQ_NUM_MISMATCH %llu LATE %llu EARLY %llu "
 		    "UNSUPPORTED %llu MEDIA_LOCKED %llu MEDIA_UNLOCKED %llu jumps %llu STREAM_INTERRUPTED %llu tu %llu "
-		    "mr toggles %llu | write_rejected %llu | presentation error %d..%d avg %d ns, least margin %d ns",
+		    "mr toggles %llu | write_rejected %llu | presentation error %s, least margin %d ns",
 		    i, l->active ? "active" : "idle", l->locked ? ", locked" : "", (unsigned long long)l->stream_id,
 		    (unsigned long long)l->frames_rx, (unsigned long long)l->seq_mismatch,
 		    (unsigned long long)l->late_timestamp, (unsigned long long)l->early_timestamp,
@@ -574,8 +578,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 		    (unsigned long long)l->media_unlocked, (unsigned long long)l->jumps,
 		    (unsigned long long)l->stream_interrupted, (unsigned long long)l->timestamp_uncertain,
 		    (unsigned long long)l->media_restarts, (unsigned long long)l->underruns,
-		    l->align_min_ns == INT32_MAX ? 0 : l->align_min_ns, l->align_max_ns == INT32_MIN ? 0 : l->align_max_ns,
-		    l->align_avg_ns, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
+		    error, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
 	}
 	if (opt.listener) {
 		const struct milan_media_playout *p = &m->playout;
@@ -933,6 +936,9 @@ static bool loop_answered(struct loop *l)
 // (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
 static bool loops_refused(enum media_mode_why code, const char *why)
 {
+	if (stop_requested) {
+		return false; // a stop during the start: no check failed, and nothing starts again
+	}
 	media_mode_refused_set(code);
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
@@ -1048,9 +1054,10 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 	if (l != NULL) {
 		set.inputs = l->n_streams;
 		set.guard_ns = playout_lead_ns(p);
-		set.stop_ns = l->interrupt_ns;
+		set.early_ns = l->early_ns;
 	}
-	const char *off = !media_diagnostics ? "diagnostics are off" : !media_tm_requested() ? "AVB_MEDIA_TELEMETRY=0"
+	const char *off = !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
+			  : media_diagnostics ? "the diagnostics are on, and their code is not in those threads"
 			  : t == NULL && l == NULL ? "no media thread" : NULL;
 	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
 		say(LOG_INFO, "media telemetry on: the media threads are the builds that measure themselves, their figures in %s"
@@ -1058,7 +1065,7 @@ static bool media_telemetry_start(const struct talker_cfg *t, const struct liste
 		return true;
 	}
 	if (off == NULL) {
-		say(LOG_WARNING, "media telemetry off: its block: %s", strerror(errno));
+		say(LOG_WARNING, "media telemetry off: its memory: %s", strerror(errno));
 	} else {
 		say(LOG_INFO, "media telemetry off (%s): the plain media threads", off);
 	}
@@ -1259,6 +1266,11 @@ static int run(int argc, char **argv)
 	// -Z: the talker loop and the listener loop, or none (loop.h)
 	static struct loop lp[2] = {{.name = "talker"}, {.name = "listener"}};
 	bool loops = opt.loops;
+	if (loops && !rtc_poll_isolated(opt.cpu, opt.rx_cpu, say)) {
+		(void)loops_refused(MEDIA_WHY_ISOLATION, "their CPUs are not isolated (above)");
+		then = START_WITHOUT_LOOPS;
+		return 1;
+	}
 	if (loops) {
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);
@@ -1544,6 +1556,9 @@ static int run(int argc, char **argv)
 		rc = (telemetry ? talker_start_tm : talker_start)(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
+			if (opt.listener) {
+				listener_stop(&ls); // before the exit gives its interrupts back (rtc_poll_stop)
+			}
 			return 1;
 		}
 		say(LOG_INFO, "talker on %s: %u AAF outputs of %s channels%s, PTO %u ns, fixed delay %u ns, sent %lld ns ahead, "
@@ -1664,9 +1679,8 @@ static int run(int argc, char **argv)
 		m.gptp_calibrated = clk.calibrated;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
 		if (telemetry) {
-			int64_t mono = milan_mono_ns();
-			media_tm_clock(&mclock, mono);
-			media_tm_roll(loops ? &lp[0].prof : NULL, loops ? &lp[1].prof : NULL, mono, gptp_now(&clk));
+			media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+							 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
 		}
 		m.clock.source = mclock.source;
 		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
@@ -1738,8 +1752,18 @@ static int run(int argc, char **argv)
 		}
 	}
 	loop_report();
-	if (opt.rtc_cpu >= 0 || loops) {
-		rtc_poll_stop();
+	if (loops) {
+		rtc_poll_stopping();
+	} else if (opt.rtc_cpu >= 0) {
+		rtc_poll_stop(); // -Y: it polls on a thread of its own, which this stops first
+	}
+	// both asked before either is joined: the close of the talker's AF_XDP socket waits for an RCU grace period, and no
+	// listener is to spin on through it
+	if (need_src) {
+		atomic_store(&tk.stop, true);
+	}
+	if (opt.listener) {
+		atomic_store(&ls.stop, true);
 	}
 	if (need_src && opt.pace_ns < 0 && !opt.link_mbps) {
 		atomic_store(&link_stop, true);
@@ -1751,13 +1775,19 @@ static int run(int argc, char **argv)
 	}
 	if (opt.listener) {
 		listener_stop(&ls);
+	}
+	if (loops) {
+		rtc_poll_stop(); // both loops have stopped, their sockets are closed
+	}
+	if (opt.listener) {
 		listener_report(&ls, m.listener);
 		playout_stop(&po);
 		playout_report(&po, &m.playout);
 	}
 	if (telemetry) {
-		// both threads have stopped: their last buckets
-		media_tm_end(loops ? &lp[0].prof : NULL, loops ? &lp[1].prof : NULL, milan_mono_ns(), gptp_now(&clk));
+		// both threads have stopped: their last records
+		media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+						 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
 	}
 	if (opt.rtc_cpu >= 0 || loops) {
 		// both loops have stopped: with their stats, each one's last bank, records and end line

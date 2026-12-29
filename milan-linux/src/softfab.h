@@ -88,6 +88,7 @@ struct softfab {
 	uint32_t tx_mark;
 	bool link_up;
 	uint32_t link_up_ms;            // carrier rise on the mailbox clock
+	uint32_t link_changes;          // its losses and returns, also those link_up no longer shows
 	bool gm_known;
 	uint64_t gm_id;
 	uint8_t gm_domain;
