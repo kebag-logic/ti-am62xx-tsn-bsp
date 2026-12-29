@@ -398,6 +398,15 @@ class FreshTest(unittest.TestCase):
                       "and rate(" + x + "[$__rate_interval])", "and (" + x + " > 0)", "and sum(" + x + ")"):
             with self.subTest(guard=guard):
                 self.assertTrue(self.guard_finding(f"increase({x}[1h]) {guard}"))
+        newest = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
+        self.assertFalse(self.guard_finding(f"rate({x}[1h]) and (timestamp({x}) == on (board) group_left () {newest})"))
+        for guard in (f"(timestamp({Y}) == on (board) group_left () {newest})", f"(timestamp({x}) == on (board) {newest})",
+                      f"(timestamp({x}) != on (board) group_left () {newest})", f"timestamp({x})",
+                      f"(timestamp({x}) == on (board) group_left () max by (board) (timestamp({Y})))",
+                      f"(timestamp(rate({x}[1h])) == on (board) group_left () {newest})",
+                      f"(timestamp({x} offset 1h) == on (board) group_left () {newest})"):
+            with self.subTest(guard=guard):
+                self.assertTrue(self.guard_finding(f"increase({x}[1h]) and {guard}"))
         # guarded after an aggregation or a match: its series are no longer the window's
         self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and {x}"))
         self.assertTrue(self.guard_finding(f"sum by (board) (increase({x}[1h])) and on (board) {x}"))
@@ -538,7 +547,7 @@ class AnyRateTest(unittest.TestCase):
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], one_a_day)[1],
                                      "orange")
                     self.assertEqual(cell([{"id": "thresholds", "value": {"steps": steps}}], 0)[1], "green")
-        self.assertEqual(said, 7)
+        self.assertEqual(said, 10)
 
 
 class PanelResultTest(unittest.TestCase):
@@ -600,6 +609,289 @@ class PanelResultTest(unittest.TestCase):
                  for k, rate in enumerate(per_output)}
         self.assertEqual(self.drawn("streams.json", 17, rates),
                          {"talker late": 5, "talker skipped": 2, "talker send errors": 17})
+
+
+# what a caption of timing.json calls each stat, and the thresholds of what it says of a line or a colour
+STATS = {"min": "the least", "avg": "the mean", "max": "the greatest"}
+LIMITS = {"The line is 0": [("red", None), ("green", 0)],
+          "The line is a slot, 125 us": [("green", None), ("red", 0.000125)],
+          "Any rate above 0 is orange": [("green", None), ("orange", 1e-06)]}
+# the fault table's columns: the family each shows, but for the labels
+FAULT_COLUMNS = {"age": "milan_fault_age_seconds", "input": "milan_fault_input", "sequence": "milan_fault_sequence",
+                 "slack": "milan_fault_slack_seconds", "slots skipped": "milan_fault_skipped_slots", "packets missing": "milan_fault_missing_sequence_numbers",
+                 "presentation s": "milan_fault_presentation_seconds",
+                 "presentation ns": "milan_fault_presentation_nanoseconds",
+                 "time sure": "milan_fault_time_sure", "after a time step": "milan_fault_after_time_step"}
+NEWEST = 'max by (board) (timestamp(milan_exporter_build_info{board=~"$board"}))'
+ONE_SCRAPE = f' * on (board) group_left (scrape) count_values by (board) ("scrape", {NEWEST})'
+# the colours of a panel of single values, where they are not "above 0 is orange", and the words of its values
+COUNTED = [("green", None), ("orange", 1)]
+COLOURS = {"Threads that report now": [("orange", None), ("green", 1)]}
+WORDS = {"Threads that report now": [
+    {"type": "value", "options": {"0": {"text": "no", "index": 0}, "1": {"text": "yes", "index": 1}}}]}
+# the graphs: what each query reads, its fixed matchers with it, and the name it is drawn by. written() makes the whole
+# query of it. The loops' two queries differ in the thread that they wait for
+DRAWN = {
+    "Talker slack": [('milan_talker_slack_seconds{window="5s", stat=~"min|avg"}', "{{stat}}")],
+    "Listener slack": [('milan_listener_slack_seconds{window="5s", stat=~"min|avg"}', "in {{index}} {{stat}}"),
+                       ("milan_listener_guard_seconds{}", "guard")],
+    "Talker wake lateness": [('milan_talker_wake_late_seconds{window="5s", stat="max"}', "{{stat}}"),
+                             ("milan_talker_lead_seconds{}", "lead")],
+    "Listener delay after its tick": [('milan_listener_tick_to_drain_seconds{window="5s", stat=~"max|avg"}', "{{stat}}")],
+    "Loop work": [('milan_loop_work_seconds{window="5s", stat=~"max|avg"}', "{{loop}} {{stat}}")],
+    "Loop passes over a threshold, per second": [
+        (f'milan_loop_passes_over_total{{loop="{loop}"}}', "{{loop}} over {{threshold_us}} us") for loop in ("talker", "listener")],
+    "Talker FIFO, 5 s window": [('milan_talker_fifo_window_frames{window="5s"}', "{{stat}}")],
+    "Media clock error": [('milan_media_clock_error_seconds{window="5s"}', "{{stat}}")],
+    "Late packets per second, by the listener's own delay": [
+        ("milan_listener_late_by_delay_total{}", "in {{index}} {{delay}}")],
+    "Missing and out of order, per second": [
+        ("milan_listener_missing_sequence_numbers_total{}", "in {{index}} missing"),
+        ("milan_listener_sequence_back_total{}", "in {{index}} back")],
+    "Faults per second, by kind": [("milan_talker_fault_slots_total{}", "talker {{kind}}"),
+                                   ("milan_listener_faults_total{}", "listener {{kind}}")],
+    "Packets the inputs take in a pass": [('milan_listener_drain_pdus{window="5s"}', "{{stat}}")],
+    "Threads that report now": [("milan_timing_side_reports{}", "{{side}}")],
+    "Fault records left out in the last hour": [('milan_fault_records_total{state="left_out"}', "{{side}}")],
+    "Records lost and reports left out in the last hour": [
+        ("milan_timing_records_lost_total{}", "records lost"), ("milan_timing_reports_left_out_total{}", "reports left out")]}
+# what a caption says of a name in the legend
+SAID = {"Late packets per second, by the listener's own delay": (
+            "covers: the listener looked at least as late", "short: its delay alone does not explain it",
+            "unknown: no delay to compare, or one short by 1 us at most"),
+        "Missing and out of order, per second": ("missing: sequence numbers skipped", "back: a repeated or older number"),
+        "Loop work": ("estimates from steps of 1 us",
+                      "At 256 us the pass took 255 us or more, how much more is not known"),
+        "Threads that report now": ("yes: the side's thread gave a report within the last 2 s", "no: it stands still")}
+
+
+def unit_of(expr):
+    """The unit of what a query of timing.json shows, by its family's suffix."""
+    family = re.search(r"\bmilan_\w+", expr)[0]
+    if "rate(" in expr:
+        return "suffix:/s"
+    return "s" if family.endswith("_seconds") else "none"
+
+
+def of_now(selector, reading):
+    """READING, a selector or a count over it, only where the selector's sample of now is of the board's newest scrape. A
+    series that only a board's earlier relay port had stays in reach for the datasource's lookback, beside the new port's."""
+    return f"{reading} and (timestamp({selector}) == on (board) group_left () {NEWEST})"
+
+
+def written(selector, kind):
+    """The whole query of a panel of KIND that reads SELECTOR, one of DRAWN: nothing stands before it or after it."""
+    family, matchers = re.fullmatch(r"(milan_\w+)\{(.*)\}", selector).groups()
+    read = f'{family}{{{matchers}{", " if matchers else ""}board=~"$board"}}'
+    if kind == "timeseries":
+        if not family.endswith("_total"):
+            return of_now(read, read)
+        # a thread that stands still counts nothing, which is no 0 of now: a rate waits for its own side's reports
+        side = re.search(r'milan_(talker|listener)_|loop="(talker|listener)"', selector)
+        reports = f'milan_timing_side_reports{{side="{side[1] or side[2]}", board=~"$board"}}'
+        return f"({of_now(read, f'rate({read}[$__rate_interval])')}) and on (board) ({of_now(reports, reports)}) == 1"
+    if not family.endswith("_total"):
+        return f"({of_now(read, read)})"
+    hour = f"({of_now(read, f'increase({read}[1h])')})"
+    # several sources show the same loss: the most of any one
+    return f"max by (board) ({hour})" if family.startswith("milan_timing_") else hour
+
+
+def written_in_the_table(family):
+    """The whole query of a column of the fault table."""
+    read = f'{family}{{board=~"$board"}}'
+    row = "board, side, rank" + (", kind" if family == "milan_fault_kind" else "")
+    return f"max by ({row}) ({of_now(read, read)}){ONE_SCRAPE}"
+
+
+def graph_findings(panel):
+    """Where a graph's queries, unit, stats, window, limit or words are not what they must be and its caption says."""
+    defaults, caption = panel["fieldConfig"]["defaults"], panel["description"]
+    found = []
+    shown = [(target["expr"], target["legendFormat"]) for target in panel["targets"]]
+    if shown != [(written(selector, panel["type"]), f"{{{{board}}}} {name}") for selector, name in DRAWN.get(panel["title"], ())]:
+        found.append(f"draws {shown}")
+    for target in panel["targets"]:
+        expr = target["expr"]
+        if unit_of(expr) != defaults["unit"]:
+            found.append(f"unit {defaults['unit']} of {expr}")
+        stats = re.search(r'stat=~?"([^"]*)"', expr)
+        read = set(stats[1].split("|")) if stats else set(STATS) if "window=" in expr else None
+        said = {stat for stat, words in STATS.items() if words in caption}
+        if read is not None and read != said:
+            found.append(f"stats {sorted(read)}, the caption says {sorted(said)}")
+        if "rate(" in expr and "whose thread gives no reports" not in caption:
+            found.append("the caption does not say when a rate is missing")
+        windows = re.findall(r'window="(\d+)s"', expr)
+        if any(f"over the last {w} s" not in caption for w in windows):
+            found.append(f"window {windows}")
+    if "min" in defaults and ("The line is 0" in caption or "clock_error" in panel["targets"][0]["expr"]):
+        found.append("an axis from 0 hides what is below it")
+    if not all(words in caption for words in SAID.get(panel["title"], ())):
+        found.append("the caption says something else of a label")
+    steps = [(s["color"], s["value"]) for s in defaults.get("thresholds", {}).get("steps", [])]
+    if steps != (next((v for k, v in LIMITS.items() if k in caption), []) if panel["type"] == "timeseries" else
+                 COLOURS.get(panel["title"], COUNTED)):
+        found.append(f"thresholds {steps}")
+    if defaults.get("mappings", []) != WORDS.get(panel["title"], []) or panel["fieldConfig"]["overrides"]:
+        found.append("a value has another word or colour")
+    return found
+
+
+def table_findings(table):
+    """Where a column of the fault table is not its family, or not of one scrape with the others."""
+    options = next(t["options"] for t in table["transformations"] if t["id"] == "organize")
+    names, found = options["renameByName"], []
+    shown = {}
+    for target in table["targets"]:
+        expr = target["expr"]
+        family = re.search(r"\bmilan_fault_\w+", expr)[0]
+        if expr != written_in_the_table(family):
+            found.append(f"{target['refId']} is not the query of {family}")
+        if (target.get("instant"), target.get("range")) != (True, False):
+            found.append(f"{target['refId']} is not of one instant")
+        shown[names.get(f"Value #{target['refId']}")] = family
+    shown.pop(None, None)
+    if shown != FAULT_COLUMNS:
+        found.append(f"columns {shown}")
+    if not options["excludeByName"].get("scrape"):
+        found.append("the scrape is shown")
+    seconds = {o["matcher"]["options"] for o in table["fieldConfig"]["overrides"]
+               if {"id": "unit", "value": "s"} in o["properties"]}
+    if seconds != {"age", "slack"}:
+        found.append(f"in seconds: {seconds}")
+    return found
+
+
+def timing_findings(dashboard):
+    panels = dashboard["panels"]
+    tables = [p for p in panels if p["type"] == "table"]
+    found = [] if len(panels) == 16 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
+    for panel in panels:
+        found += table_findings(panel) if panel["type"] == "table" else graph_findings(panel)
+    return found
+
+
+class TimingTest(unittest.TestCase):
+    """timing.json: what a panel shows is what its caption says."""
+
+    TIMING = json.loads((HERE / "timing.json").read_text())
+
+    def broken(self, title, change):
+        dashboard = copy.deepcopy(self.TIMING)
+        change(next(p for p in dashboard["panels"] if p["title"] == title), dashboard["panels"])
+        return timing_findings(dashboard)
+
+    def test_the_file_as_it_is(self):
+        self.assertEqual(timing_findings(self.TIMING), [])
+
+    def test_a_wrong_figure_under_a_right_caption(self):
+        def expr(old, new, ref=0):
+            def change(panel, _):
+                self.assertIn(old, panel["targets"][ref]["expr"])
+                panel["targets"][ref]["expr"] = panel["targets"][ref]["expr"].replace(old, new)
+            return change
+
+        def around(before, after="", ref=0):
+            return lambda panel, _: panel["targets"][ref].update(expr=before + panel["targets"][ref]["expr"] + after)
+
+        def caption(*pairs):
+            def change(panel, _):
+                for old, new in pairs:
+                    self.assertIn(old, panel["description"])
+                    panel["description"] = panel["description"].replace(old, new)
+            return change
+
+        def steps(new):
+            return lambda panel, _: panel["fieldConfig"]["defaults"]["thresholds"].update(steps=new)
+
+        def words(new):
+            return lambda panel, _: panel["fieldConfig"]["defaults"].update(mappings=new)
+
+        def column(ref, name):
+            return lambda panel, _: panel["transformations"][1]["options"]["renameByName"].update({f"Value #{ref}": name})
+        table, status = "The first and the last faults", "Threads that report now"
+        for name, title, change in (
+                ("ns for s", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(unit="ns")),
+                ("the greatest for the least", "Listener slack", expr("min|avg", "max|avg")),
+                ("a mean that is not measured", "Talker wake lateness", expr('stat="max"', 'stat=~"max|avg"')),
+                ("the 1 s window", "Talker wake lateness", expr('window="5s"', 'window="1s"')),
+                ("a line at 1.25 ms", "Loop work",
+                 steps([{"color": "green", "value": None}, {"color": "red", "value": 0.00125}])),
+                ("the colours upside down", "Talker slack",
+                 steps([{"color": "green", "value": None}, {"color": "red", "value": 0}])),
+                ("the caption's window", "Media clock error",
+                 lambda p, _: p.update(description=p["description"].replace("5 s", "1 s"))),
+                ("the age named sequence", table, column("C", "sequence")),
+                ("the sequence named otherwise", table, column("D", "packet")),
+                ("the last sequence for the sequence", table, expr("milan_fault_sequence", "milan_fault_last_sequence", 3)),
+                ("a query of any scrape", table, expr(ONE_SCRAPE, "", 3)),
+                ("the time sure of a time step", table, column("K", "after a time step")),
+                ("any sample in reach", "Talker slack", lambda p, _: p["targets"][0].update(
+                    expr=p["targets"][0]["expr"].split(" and (")[0])),
+                ("any sample in reach, of a count", "Loop passes over a threshold, per second", lambda p, _: p["targets"][0].update(
+                    expr=p["targets"][0]["expr"].split(" and (")[0])),
+                ("any sample in reach, in the table", table, lambda p, _: p["targets"][4].update(
+                    expr=re.sub(r" and \(timestamp\(.*?\{.*?\}\)\)\)(?=\) \*)", "", p["targets"][4]["expr"]))),
+                ("another family's time", "Listener delay after its tick",
+                 expr("(timestamp(milan_listener_tick_to_drain_seconds", "(timestamp(milan_listener_slack_seconds")),
+                ("ten minutes for the hour", "Fault records left out in the last hour", expr("[1h]", "[10m]")),
+                ("an axis from 0", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(min=0)),
+                ("the guard named lead", "Listener slack",
+                 lambda p, _: p["targets"][1].update(legendFormat="{{board}} lead")),
+                ("missing and back changed over", "Missing and out of order, per second", lambda p, _: [
+                    t.update(legendFormat="{{board}} in {{index}} " + name) for t, name in zip(p["targets"], ("back", "missing"))]),
+                ("the talker's kinds named the listener's", "Faults per second, by kind",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} listener {{kind}}")),
+                ("a rate that waits for no thread", "Missing and out of order, per second", lambda p, _: p["targets"][1].update(
+                    expr=p["targets"][1]["expr"].split(" and on (board) (milan_timing_side")[0])),
+                ("a rate that waits for the other thread", "Loop passes over a threshold, per second",
+                 expr('side="listener"', 'side="talker"', 1)),
+                ("records lost and reports left out changed over", "Records lost and reports left out in the last hour",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} reports left out")),
+                ("another family", "Talker slack", expr("milan_talker_slack_seconds", "milan_loop_work_seconds")),
+                ("another family that has no unit", "Talker FIFO, 5 s window",
+                 expr("milan_talker_fifo_window_frames", "milan_listener_drain_pdus")),
+                ("two titles changed over", "Talker FIFO, 5 s window",
+                 lambda p, _: p.update(title="Packets the inputs take in a pass")),
+                ("the records kept", "Fault records left out in the last hour", expr("left_out", "kept")),
+                ("a threshold in ms", "Loop passes over a threshold, per second",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} {{loop}} over {{threshold_us}} ms")),
+                ("no stat in the name", "Talker slack", lambda p, _: p["targets"][0].update(legendFormat="{{board}}")),
+                ("no delay in the name", "Late packets per second, by the listener's own delay",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} in {{index}}")),
+                ("the captions of missing and back changed over", "Missing and out of order, per second",
+                 lambda p, _: p.update(description=p["description"].replace("missing:", "x:").replace(
+                     "back:", "missing:").replace("x:", "back:"))),
+                ("covers and short changed over", "Late packets per second, by the listener's own delay",
+                 lambda p, _: p.update(description=p["description"].replace("covers:", "x:").replace(
+                     "short:", "covers:").replace("x:", "short:"))),
+                ("yes for a thread that stands", status, around("1 - ")),
+                ("yes for a thread that stands, inside", status, expr("(milan_", "(1 - milan_")),
+                ("yes and no changed over", status, words([{"type": "value", "options": {
+                    "0": {"text": "yes", "index": 0}, "1": {"text": "no", "index": 1}}}])),
+                ("no words", status, words([])),
+                ("the colours of yes and no changed over", status,
+                 steps([{"color": "green", "value": None}, {"color": "orange", "value": 1}])),
+                ("the captions of yes and no changed over", status, caption(("yes:", "x:"), ("no:", "yes:"), ("x:", "no:"))),
+                ("20 s for 2 s", status, caption(("the last 2 s", "the last 20 s"))),
+                ("no side in the name", status, lambda p, _: p["targets"][0].update(legendFormat="{{board}}")),
+                ("the slack in ms", "Talker slack", around("1000 * (", ")")),
+                ("the slack in ms, at its end", "Talker slack", around("", " * 1000")),
+                ("the slack's sign turned", "Talker slack", around("-")),
+                ("a thousand times the packets", "Missing and out of order, per second", around("1000 * ")),
+                ("a thousand times the packets, inside", "Missing and out of order, per second",
+                 expr("[$__rate_interval])", "[$__rate_interval]) * 1000")),
+                ("a fault's age in ms", table, expr("(milan_fault_age_seconds", "(1000 * milan_fault_age_seconds", 2)),
+                ("no word of the overflow", "Loop work",
+                 caption(("At 256 us the pass took 255 us or more, how much more is not known. ", ""))),
+                ("the overflow in ms", "Loop work", caption(("At 256 us", "At 256 ms"))),
+                ("short by 1 ms", "Late packets per second, by the listener's own delay",
+                 caption(("short by 1 us", "short by 1 ms"))),
+                ("a table's query over a range", table, lambda p, _: p["targets"][3].update(instant=False, range=True)),
+                ("no table", table, lambda p, panels: panels.remove(p))):
+            with self.subTest(name):
+                self.assertNotEqual(self.broken(title, change), [])
 
 
 class CurrentValueTest(unittest.TestCase):

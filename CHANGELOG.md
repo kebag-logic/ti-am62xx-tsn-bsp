@@ -14,6 +14,28 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
 - A device tree for the Ethernet Cap rev C, which was never built: named by hand.
 
+### Ethernet link and PHY
+
+- One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
+
+### Telemetry
+
+- New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).
+- Without a reading of now it prints the reason and ends with status 1.
+- New: the dashboard "5. Timing" draws a choice of these figures ([dashboards](host/telemetry/dashboards/README.md)).
+- New on the page: whether the talker's and the listener's threads still report. The dashboard draws no rate of one that stands still.
+- All of it needs the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
+- The telemetry page shows an ended media service as down from its next reading on, also while its parent has not cleared it yet.
+- With the audio tracing on, the page now has the media counters. In 4.1.0 it showed them as down while the audio ran.
+- The timing windows no longer depend on how the tracing was switched on. A one-line `ssh BOARD avb-tracing on` hid them before.
+- A block that the page's program may not read counts as down, not as absent.
+- With the audio tracing on, late slots are among the timing figures, as `late_send`. `milan_talker_late_total` and the media events need the diagnostics ([figures](milan-linux/telemetry/README.md)).
+- The page no longer shows a rate of 0 for a USB path that never started, or for a CRF input without a lock.
+
+### Build
+
+- Two builds of one commit could differ in `bash`, which took over the pipe size of a busy build host. The recipe now gives the number ([what makes the bytes repeat](docs/build/reproducible-build.md#what-makes-the-bytes-repeat)).
+
 ### Tests
 
 - The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).

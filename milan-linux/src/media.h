@@ -287,7 +287,9 @@ struct milan_media {
 	uint32_t version;
 	uint32_t seq;
 	uint32_t writer_pid;
-	uint64_t diag_start_ns, diag_snapshot_ns;
+	uint64_t diag_start_ns;         // CLOCK_MONOTONIC of a start with the diagnostics; 0: they are off, and what only they
+					// measure (diag, a talker's late and late_*, every min and max) says nothing
+	uint64_t diag_snapshot_ns;      // CLOCK_MONOTONIC of this report, with the diagnostics or without; 0: none yet
 	struct media_diag_value diag[MILAN_MEDIA_DIAG_PATHS][MEDIA_DIAG_KINDS];
 	int64_t gptp_rate_ppb;          // the PHC's rate against CLOCK_MONOTONIC_RAW, less 1, in ppb
 	int64_t gptp_residual_ns;       // the model's miss at the last measurement

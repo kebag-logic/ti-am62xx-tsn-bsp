@@ -160,6 +160,9 @@ The board can also keep them itself [when a fault comes](../../milan-linux/telem
 | `tm_save.h`, `tm_save_*.c`, `avb_tm_save.c` | the program that keeps the records at a fault |
 | `talker_tm.c`, `talker_tm_stats.c` | the talker's second builds, without and with `AVB_LOOP_STATS=1` |
 | `listener_tm.c`, `listener_tm_stats.c` | the listener's |
+| `media_tm_names.h` | the names of the sources, kinds and tests, for both readers |
+| `media_tm_read.h` | which of the block's figures are readings of now, one rule for both readers |
+| `media_tm_print.c` | the block as text, for `milan-dp -t` |
 
 **How to modify.** First see whether the main thread can work the figure out from what a record holds. Then only `media_tm.c` changes, and no media thread.
 
@@ -171,8 +174,7 @@ Then run the tests:
 
 ```sh
 make -C milan-linux check-media-tm check-tm-ring check-tm-writer check-talker-step check-listener-tm \
-	check-listener-same check-listener-rx check-loop-syscalls
-milan-linux/tests/run-netns-media-tm.sh milan-linux/build
+	check-listener-same check-listener-rx check-loop-syscalls check-media-tm-live
 milan-linux/tests/run-netns-media-tm-listener.sh milan-linux/build
 make -C milan-linux/telemetry check
 ```

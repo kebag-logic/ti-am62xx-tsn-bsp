@@ -145,6 +145,8 @@ part_media() {
     # milan-fpga tree at its pin, which is fetched into milan-linux/.milan-fpga unless it is there already
     sh milan-linux/tools/fetch-milan-fpga.sh
     JOURNAL_TEST_DIR="$CI_OUTPUT_DIR" make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-journal check-identify
+    # with that tree, milan-mediad itself on a veth pair: its media telemetry and the telemetry page, in each mode
+    make -C milan-linux O="$CI_OUTPUT_DIR/milan-linux" check-media-tm-live
     python3 validation/pb2-tsn/test-eight-channel-routes.py
     python3 validation/pb2-tsn/test-uac-completion-hooks.py "$PATCHED_KERNEL/drivers/usb/gadget/function/u_audio.c" "$CI_OUTPUT_DIR/uac-hooks"
     python3 validation/host-linux/test_host_kit.py

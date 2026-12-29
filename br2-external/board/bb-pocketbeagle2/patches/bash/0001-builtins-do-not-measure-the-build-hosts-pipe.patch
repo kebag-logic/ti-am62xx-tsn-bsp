@@ -1,0 +1,24 @@
+builtins: do not measure the build host's pipe
+
+psize.sh fills a pipe while bash is built, and compiles what went in into
+bash. The number is the build host's, not the board's. It also changes with
+the host's load: a user who holds more pipe pages than
+fs.pipe-user-pages-soft gets new pipes of 8192 bytes, not 65536. Two builds
+of one commit then differ.
+
+bash passes a here-document of up to this size through a pipe, and a longer
+one through a temporary file. A board's new pipe holds 65536 bytes.
+
+--- a/builtins/psize.sh
++++ b/builtins/psize.sh
+@@ -34,7 +34,9 @@
+ #
+ $used_mktemp || rm -f "$TMPFILE"
+ 
+-./psize.aux 2>"$TMPFILE" | sleep 3
++# The size of a new pipe on Linux, pipe(7). Not measured with ./psize.aux: that
++# is a pipe of the build host, which holds 8192 bytes once its user has many.
++echo 65536 > "$TMPFILE"
+ 
+ if [ -s "$TMPFILE" ]; then
+ 	echo "#define PIPESIZE `cat "$TMPFILE"`"

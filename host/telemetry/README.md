@@ -84,7 +84,7 @@ host/telemetry/milan-telemetry setup
 host/telemetry/milan-telemetry
 ```
 
-Then open `http://127.0.0.1:3000/`. Ctrl-C stops the launcher, Prometheus and Grafana together. Turn the board's diagnostics switch on first, or nothing answers.
+Then open `http://127.0.0.1:3000/`. Ctrl-C stops the launcher, Prometheus and Grafana together. Turn the board's diagnostics switch or its audio tracing on first, or nothing answers.
 
 `setup` downloads the archives `versions.txt` names, from the projects' own servers. Each must match its sha256.
 
@@ -103,7 +103,7 @@ Both are on trial: the kit builds for them and its parsers are tested, but nobod
 The launcher refuses to start on them and says why. `-trial` starts it all the same: [the trial sheet](TRIAL.md) takes a user through it in 10 minutes.
 
 ```text
- per system: usbAdapters  dialAdapter  listeners  tieToParent  lockData  diskUsedPercent
+ per system: usbAdapters  dialAdapter  listeners  tieToParent  lockData  diskSpace
                   |            |           |           |          |            |
  common:     boards.go     relay.go      run.go     stack.go    main.go      run.go
 ```
@@ -207,7 +207,7 @@ The launcher gives Grafana these folders through `GF_PATHS_PROVISIONING` and `MI
 
 The plugin and alerting files provision nothing. They exist so that Grafana logs no error at each start, which would hide a real one.
 
-The folder "Milan board" holds the six dashboards of [dashboards/README.md](dashboards/README.md), which also gives their rules and their check.
+The folder "Milan board" holds the seven dashboards of [dashboards/README.md](dashboards/README.md), which also gives their rules and their check.
 
 ## Prometheus's password
 
@@ -287,7 +287,7 @@ Why an adapter holds no board is logged once, and again only when the reason cha
 | Message | What to do |
 |---|---|
 | `no adapter with the board's USB IDs 1d6b:0104 yet` | plug the board in and wait for it to boot |
-| `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch on (`/data/etc/avb/diag.env`), or check the cable |
+| `nothing answers on port 9101; is the board's diagnostics switch on?` | turn the switch (`/data/etc/avb/diag.env`) or the audio tracing on, or check the cable |
 | `the board wants a token, or another one` | add that adapter's token to `tokens`, as the message shows |
 | `the board has this computer's date` | told at each first contact: nothing to do |
 | `the board wants a token for its date, or another one` | add that adapter's token to `tokens` |

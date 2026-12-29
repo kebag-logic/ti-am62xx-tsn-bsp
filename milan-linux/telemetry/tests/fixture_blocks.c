@@ -4,8 +4,9 @@
 // fixture_blocks.c - the four shared-memory blocks of the exporter's host
 // test, with fixed values (test_exporter.py predicts every sample from them).
 //
-// usage: fixture-blocks PREFIX MODE
+// usage: fixture-blocks PREFIX MODE [PID]
 //   PREFIX     prepended to the names: "/t1-" gives /t1-milan-media and so on
+//   PID        the timing block's writer, for a reader that looks at the real /proc
 //   fresh      the media, timing, datapath and gPTP blocks, all current
 //   stale-media    the media report 5 s old: the media source must go down
 //   busy-media     the media block left in the middle of an update (odd seq)
@@ -13,7 +14,9 @@
 //   clean          remove all four
 //   future-media       the media report 10 s ahead: a clock it does not share
 //   far-future-media   the media report at 2^63 ns: no age may be computed from it
-//   diag-off           no media report (milan-mediad with DIAG off)
+//   media-no-time      no media report yet (milan-mediad has only begun)
+//   diag-off           a milan-mediad with DIAG off: what only the diagnostics measure holds its zeros and sentinels
+//   talker-only        the same without a listener and a CRF input (-r talker): their parts are all zeros
 //   media-wrong-writer the media block's writer PID is flexptpd's (4244)
 //   dp-wrong-writer    the datapath block's writer PID is milan-mediad's (4242)
 //   media-old-version  the media block of the version before this one
@@ -34,8 +37,9 @@
 //   fifo-empty-aaf     levels of 0 and no slot late: only that output 1 streams tells a run
 //   fifo-empty-crf     the same with only the CRF output
 //   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
+//   crf-unlocked       the CRF input runs and is not locked yet: a rate from its first few steps
 //   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
-//                      steps exact, average errors and the gadget's queue of 0, a FIFO
+//                      steps and rate exact, average errors and the gadget's queue of 0, a FIFO
 //                      that ran low, no fault
 //   loops              the streams run in the loops mode
 //   listener-fault     the listener's AF_XDP socket alone did not open
@@ -45,6 +49,7 @@
 //   no-timing          no timing block (no AVB_MEDIA_TELEMETRY=1): the source is off, not down
 //   stale-timing, timing-future, timing-wrong-writer, timing-old-version, timing-short
 //                      as the media block's
+//   timing-recent      published 1.5 s ago: still a reading of now
 //   timing-quiet       no loops; the talker's slack stands still, its wake has no
 //                      whole window, its FIFO an empty one; two faults, one of no PDU;
 //                      no listener
@@ -53,6 +58,13 @@
 //                      the loops' slow pass set (AVB_LOOP_SLOW_US) to what a fixed threshold is
 //   timing-loop-starts the loops have set no thresholds yet
 //   timing-no-tick     as timing-no-talker, on the packet socket: no delay after a tick, no packets counted by it
+//   timing-listener-stands, timing-talker-stands
+//                      that side gave its last report 4 s ago, the other goes on
+//   timing-busy        the timing block left in the middle of an update (odd seq)
+//   timing-unpublished made, and nothing written yet
+//   timing-other-size  its size field says 16 bytes
+//   timing-bad-publication  published at -2^63 ns: no age may be computed from it
+//   timing-bad-figures      the same time for a source's newest report and for a fault, and nine inputs
 // The writer PIDs (4242 milan-mediad, 4243 milan-ctrld) are the processes
 // of make-fixture-root.sh, so the exporter finds the writers alive. STREAM_INPUT
 // 2's counters belong to its previous binding (media binds 3, datapath 4) and
@@ -65,6 +77,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -86,6 +99,7 @@ enum fixture_mode {
 	MODE_CLEAN,
 	MODE_FUTURE_MEDIA,
 	MODE_FAR_FUTURE_MEDIA,
+	MODE_MEDIA_NO_TIME,
 	MODE_DIAG_OFF,
 	MODE_MEDIA_WRONG_WRITER,
 	MODE_DP_WRONG_WRITER,
@@ -94,12 +108,14 @@ enum fixture_mode {
 	MODE_NO_SAMPLES,
 	MODE_IDLE,
 	MODE_STOPPED,
+	MODE_TALKER_ONLY,
 	MODE_NO_RECEIVE,
 	MODE_FIFO_DRAINED,
 	MODE_FIFO_RESUMED,
 	MODE_FIFO_EMPTY_AAF,
 	MODE_FIFO_EMPTY_CRF,
 	MODE_CRF_UNCERTAIN,
+	MODE_CRF_UNLOCKED,
 	MODE_TRUE_ZEROS,
 	MODE_LOOPS,
 	MODE_LISTENER_FAULT,
@@ -108,6 +124,7 @@ enum fixture_mode {
 	MODE_MEDIA_SHORT,
 	MODE_NO_TIMING,
 	MODE_STALE_TIMING,
+	MODE_TIMING_RECENT,
 	MODE_TIMING_FUTURE,
 	MODE_TIMING_WRONG_WRITER,
 	MODE_TIMING_OLD_VERSION,
@@ -118,21 +135,30 @@ enum fixture_mode {
 	MODE_TIMING_SLOW_150,
 	MODE_TIMING_LOOP_STARTS,
 	MODE_TIMING_NO_TICK,
+	MODE_TIMING_LISTENER_STANDS,
+	MODE_TIMING_TALKER_STANDS,
+	MODE_TIMING_BUSY,
+	MODE_TIMING_UNPUBLISHED,
+	MODE_TIMING_OTHER_SIZE,
+	MODE_TIMING_BAD_PUBLICATION,
+	MODE_TIMING_BAD_FIGURES,
 	MODES
 };
 
 static const char *const mode_names[MODES] = {
-	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "diag-off",
+	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "media-no-time", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
-	"stopped", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
-	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
-	"timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet", "timing-no-talker",
-	"timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick",
+	"stopped", "talker-only", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
+	"crf-unlocked", "true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
+	"timing-recent", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
+	"timing-no-talker", "timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-listener-stands",
+	"timing-talker-stands",
+	"timing-busy", "timing-unpublished", "timing-other-size", "timing-bad-publication", "timing-bad-figures",
 };
 
 static void usage(void)
 {
-	fprintf(stderr, "Usage: fixture-blocks PREFIX MODE\n");
+	fprintf(stderr, "Usage: fixture-blocks PREFIX MODE [PID]\n");
 }
 
 static int make_name(char *out, size_t size, const char *prefix, const char *suffix)
@@ -199,6 +225,40 @@ static void idle(struct milan_media *m)
 	m->playout = (struct milan_media_playout){0};
 }
 
+// The streams run, and the diagnostics' code in the media threads does not
+static void diag_off(struct milan_media *m)
+{
+	m->diag_start_ns = 0;
+	memset(m->diag, 0, sizeof m->diag);
+	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
+		struct milan_media_talker *t = &m->talker[k];
+		t->late = 0;
+		t->late_max_ns = t->late_worst_ns = t->late_worst_wake_ns = 0;
+		t->level_min = INT32_MAX;
+		t->level_max = INT32_MIN;
+		t->milan.sample_ns = 0;
+		struct milan_media_listener *l = &m->listener[k];
+		l->align_min_ns = l->margin_min_ns = INT32_MAX;
+		l->align_max_ns = INT32_MIN;
+		l->align_avg_ns = 0;
+	}
+	m->crf.margin_min_ns = INT32_MAX;
+	m->crf.step_err_max_ns = 0;
+	m->crf.milan.sample_ns = 0;
+	m->playout.err_min_ns = INT32_MAX;
+	m->playout.err_max_ns = INT32_MIN;
+}
+
+// Nothing listens and nothing plays: milan-mediad never writes those parts
+static void talker_only(struct milan_media *m)
+{
+	diag_off(m);
+	m->n_listeners = 0;
+	memset(m->listener, 0, sizeof m->listener);
+	memset(&m->crf, 0, sizeof m->crf);
+	memset(&m->playout, 0, sizeof m->playout);
+}
+
 static void stopped(struct milan_media *m, uint64_t now)
 {
 	for (unsigned k = 0; k < MILAN_MEDIA_MAX_AAF; ++k) {
@@ -255,6 +315,7 @@ static void true_zeros(struct milan_media *m)
 	m->crf.step_err_max_ns = 0;
 	m->crf.margin_min_ns = 0;
 	m->crf.timestamp_uncertain = 0;
+	m->crf.rate_ppb = 0;
 	m->playout.err_avg_ns = 0;
 	m->playout.queue_frames = 0;
 	m->faults = 0;
@@ -267,11 +328,17 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 	case MODE_NO_SAMPLES:
 		no_samples(m);
 		break;
+	case MODE_DIAG_OFF:
+		diag_off(m);
+		break;
 	case MODE_IDLE:
 		idle(m);
 		break;
 	case MODE_STOPPED:
 		stopped(m, now);
+		break;
+	case MODE_TALKER_ONLY:
+		talker_only(m);
 		break;
 	case MODE_NO_RECEIVE:
 		no_receive(m);
@@ -290,6 +357,9 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 	case MODE_FIFO_EMPTY_CRF:
 		fifo_at_zero(m, 0, 0);
 		one_output(m, MILAN_MEDIA_MAX_AAF, true);
+		break;
+	case MODE_CRF_UNLOCKED:
+		m->crf.locked = 0;
 		break;
 	case MODE_CRF_UNCERTAIN:
 		m->crf.step_err_max_ns = 0;
@@ -361,7 +431,7 @@ static int write_media(const char *name, enum fixture_mode mode)
 	case MODE_FAR_FUTURE_MEDIA:
 		m->diag_snapshot_ns = UINT64_C(1) << 63;
 		break;
-	case MODE_DIAG_OFF:
+	case MODE_MEDIA_NO_TIME:
 		m->diag_snapshot_ns = 0;
 		break;
 	case MODE_MEDIA_WRONG_WRITER:
@@ -506,8 +576,8 @@ static void timing_quiet(struct media_tm *m, int64_t now)
 {
 	m->loops = 0;
 	m->stat[MTM_TALKER_SLACK].end_ns = now - 3000000000LL;
-	memset(m->stat[MTM_TALKER_WAKE].window, 0, sizeof m->stat[MTM_TALKER_WAKE].window);
 	for (unsigned w = 0; w < MTM_WINDOWS; ++w) {
+		m->stat[MTM_TALKER_WAKE].window[w].covered_us = 0;      // whatever the rest of it says
 		m->stat[MTM_TALKER_FIFO].window[w].samples = 0;
 		m->stat[MTM_TALKER_FIFO].window[w].min = INT64_MAX;
 		m->stat[MTM_TALKER_FIFO].window[w].max = INT64_MIN;
@@ -588,7 +658,44 @@ static void timing_no_tick(struct media_tm *m)
 	one[MTM_5S].left_out = 12;
 }
 
-static int write_timing(const char *name, enum fixture_mode mode)
+// Every source of one thread, from FIRST up to END, its totals as they were
+static void timing_side_stands(struct media_tm *m, int64_t now, unsigned first, unsigned end)
+{
+	for (unsigned k = first; k < end; ++k) {
+		m->stat[k].end_ns = now - 4000000000LL;
+	}
+}
+
+// How far from now the block is dated
+static int64_t timing_shift(enum fixture_mode mode)
+{
+	switch (mode) {
+	case MODE_STALE_TIMING:
+		return -5000000000LL;
+	case MODE_TIMING_RECENT:
+		return -1500000000LL;
+	case MODE_TIMING_FUTURE:
+		return 10000000000LL;
+	default:
+		return 0;
+	}
+}
+
+// What no milan-mediad writes, and no reader may compute with
+static void timing_bad(struct media_tm *m, enum fixture_mode mode)
+{
+	if (mode == MODE_TIMING_OTHER_SIZE) {
+		m->size = 16;
+	} else if (mode == MODE_TIMING_BAD_PUBLICATION) {
+		m->published_ns = INT64_MIN;
+	} else if (mode == MODE_TIMING_BAD_FIGURES) {
+		m->stat[MTM_TALKER_WAKE].end_ns = INT64_MIN;
+		m->talker.first[1].taken_ns = INT64_MIN;
+		m->inputs = 9;
+	}
+}
+
+static int write_timing(const char *name, enum fixture_mode mode, uint32_t writer)
 {
 	const bool alone = mode == MODE_TIMING_NO_TALKER || mode == MODE_TIMING_NO_TICK;        // the listener
 	uint64_t clock;
@@ -608,13 +715,17 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		fprintf(stderr, "fixture-blocks: shmblk_create(%s) failed\n", name);
 		return -1;
 	}
+	if (mode == MODE_TIMING_UNPUBLISHED) {
+		m->writer_pid = writer;
+		return 0;
+	}
 	shmblk_begin(m);
-	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : 4242;
+	m->writer_pid = mode == MODE_TIMING_WRONG_WRITER ? 4244 : writer;
 	m->size = (uint32_t)size;
 	m->talks = !alone;
 	m->loops = !alone;
 	m->inputs = mode == MODE_TIMING_QUIET ? 0 : alone ? 4 : 3;
-	m->published_ns = mode == MODE_STALE_TIMING ? now - 5000000000LL : mode == MODE_TIMING_FUTURE ? now + 10000000000LL : now;
+	m->published_ns = now + timing_shift(mode);
 	m->lead_ns = 3000000;
 	m->fixed_delay_ns = 125000;
 	m->late_ns = 50000;
@@ -641,6 +752,8 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		}
 	}
 	m->stat[MTM_TALKER_SLACK].window[MTM_1S].sum = -7 * 8000;
+	m->stat[MTM_TALKER_FIFO].window[MTM_1S].sum += 7;       // a mean of 3000.500875
+	m->stat[MTM_TALKER_FIFO].window[MTM_5S].sum += 39;      // and 3000.500975
 	for (unsigned k = 0; k < MTM_TALKER_KINDS; ++k) {
 		m->talker.by_kind[k] = 500 + k;
 	}
@@ -654,8 +767,15 @@ static int write_timing(const char *name, enum fixture_mode mode)
 		timing_quiet(m, now);
 	} else if (mode == MODE_TIMING_NO_TICK) {
 		timing_no_tick(m);
+	} else if (mode == MODE_TIMING_LISTENER_STANDS) {
+		timing_side_stands(m, now, MTM_LISTENER_SLACK, MTM_CLOCK_ERROR);
+	} else if (mode == MODE_TIMING_TALKER_STANDS) {
+		timing_side_stands(m, now, MTM_TALKER_SLACK, MTM_LISTENER_SLACK);
 	}
-	shmblk_end(m);
+	timing_bad(m, mode);
+	if (mode != MODE_TIMING_BUSY) {
+		shmblk_end(m);
+	}
 	return 0;
 }
 
@@ -806,7 +926,7 @@ static int clean(const char *media_name, const char *timing_name, const char *da
 
 int main(int argc, char **argv)
 {
-	if (argc != 3) {
+	if (argc != 3 && argc != 4) {
 		usage();
 		return 2;
 	}
@@ -822,6 +942,7 @@ int main(int argc, char **argv)
 		usage();
 		return 2;
 	}
+	uint32_t timing_writer = argc == 4 ? (uint32_t)strtoul(argv[3], NULL, 10) : 4242u;
 	char media_name[256];
 	char timing_name[256];
 	char datapath_name[256];
@@ -848,7 +969,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (mode == MODE_NO_TIMING ? unlink_name(timing_name) != 0 : write_timing(timing_name, mode) != 0) {
+	if (mode == MODE_NO_TIMING ? unlink_name(timing_name) != 0 : write_timing(timing_name, mode, timing_writer) != 0) {
 		return 1;
 	}
 	if (write_datapath(datapath_name, mode) != 0) {
