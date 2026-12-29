@@ -628,9 +628,37 @@ ONE_SCRAPE = f' * on (board) group_left (scrape) count_values by (board) ("scrap
 OF_NOW = re.compile(r'(?:(?P<rate>rate|increase)\((?P<over>milan_\w+\{[^{}]*\})\[[^\]]*\]\)|(?P<alone>milan_\w+\{[^{}]*\}))'
                     r' and \(timestamp\((?P<dated>milan_\w+\{[^{}]*\})\) == on \(board\) group_left \(\) '
                     + re.escape(NEWEST) + r"\)")
-# what a caption says of a label's value, and the name a setting is drawn by
-SAID = {"covers": "covers: the listener looked at least as late", "short": "short: its delay alone does not explain it"}
-SETTINGS = {"milan_listener_guard_seconds": "guard", "milan_talker_lead_seconds": "lead"}
+# the graphs: what each query reads, its fixed matchers with it, and the name it is drawn by. The loops' two queries differ
+# in the thread that they wait for
+DRAWN = {
+    "Talker slack": [('milan_talker_slack_seconds{window="5s", stat=~"min|avg"}', "{{stat}}")],
+    "Listener slack": [('milan_listener_slack_seconds{window="5s", stat=~"min|avg"}', "in {{index}} {{stat}}"),
+                       ("milan_listener_guard_seconds{}", "guard")],
+    "Talker wake lateness": [('milan_talker_wake_late_seconds{window="5s", stat="max"}', "{{stat}}"),
+                             ("milan_talker_lead_seconds{}", "lead")],
+    "Listener delay after its tick": [('milan_listener_tick_to_drain_seconds{window="5s", stat=~"max|avg"}', "{{stat}}")],
+    "Loop work": [('milan_loop_work_seconds{window="5s", stat=~"max|avg"}', "{{loop}} {{stat}}")],
+    "Loop passes over a threshold, per second": [
+        (f'milan_loop_passes_over_total{{loop="{loop}"}}', "{{loop}} over {{threshold_us}} us") for loop in ("talker", "listener")],
+    "Talker FIFO, 5 s window": [('milan_talker_fifo_window_frames{window="5s"}', "{{stat}}")],
+    "Media clock error": [('milan_media_clock_error_seconds{window="5s"}', "{{stat}}")],
+    "Late packets per second, by the listener's own delay": [
+        ("milan_listener_late_by_delay_total{}", "in {{index}} {{delay}}")],
+    "Missing and out of order, per second": [
+        ("milan_listener_missing_sequence_numbers_total{}", "in {{index}} missing"),
+        ("milan_listener_sequence_back_total{}", "in {{index}} back")],
+    "Faults per second, by kind": [("milan_talker_fault_slots_total{}", "talker {{kind}}"),
+                                   ("milan_listener_faults_total{}", "listener {{kind}}")],
+    "Packets the inputs take in a pass": [('milan_listener_drain_pdus{window="5s"}', "{{stat}}")],
+    "Threads that report now": [("milan_timing_side_reports{}", "{{side}}")],
+    "Fault records left out in the last hour": [('milan_fault_records_total{state="left_out"}', "{{side}}")],
+    "Records lost and reports left out in the last hour": [
+        ("milan_timing_records_lost_total{}", "records lost"), ("milan_timing_reports_left_out_total{}", "reports left out")]}
+# what a caption says of a name in the legend
+SAID = {"Late packets per second, by the listener's own delay": (
+            "covers: the listener looked at least as late", "short: its delay alone does not explain it",
+            "unknown: no delay to compare"),
+        "Missing and out of order, per second": ("missing: sequence numbers skipped", "back: a repeated or older number")}
 
 
 def unit_of(expr):
@@ -648,10 +676,31 @@ def old_readings(expr):
     return re.findall(r"\bmilan_\w+", rest.replace(ONE_SCRAPE, ""))
 
 
+def drawn(target):
+    """What a query reads, without the board, and its name, as DRAWN has them."""
+    family, matchers = re.search(r"\b(milan_\w+)\{([^{}]*)\}", target["expr"]).groups()
+    matchers = re.sub(r'(, )?board=~"\$board"', "", matchers)
+    return f"{family}{{{matchers}}}", target["legendFormat"].removeprefix("{{board}} ")
+
+
+def side_of(expr):
+    """The media thread whose count a query reads."""
+    return re.search(r'milan_(talker|listener)_|loop="(talker|listener)"', expr).group(1, 2)
+
+
+def gate_of(expr):
+    """The side whose reports a rate waits for: a thread that stands still counts nothing, which is no 0 of now."""
+    side = "|".join(filter(None, side_of(expr)))
+    reports = f'milan_timing_side_reports{{side="{side}", board=~"$board"}}'
+    return (f" and on (board) ({reports} and (timestamp({reports}) == on (board) group_left () {NEWEST})) == 1")
+
+
 def graph_findings(panel):
     """Where a graph's unit, stats, window or limit is not what its queries read and its caption says."""
     defaults, caption = panel["fieldConfig"]["defaults"], panel["description"]
     found = []
+    if [drawn(target) for target in panel["targets"]] != DRAWN.get(panel["title"]):
+        found.append(f"draws {[drawn(target) for target in panel['targets']]}")
     for target in panel["targets"]:
         expr = target["expr"]
         if unit_of(expr) != defaults["unit"]:
@@ -661,9 +710,8 @@ def graph_findings(panel):
         said = {stat for stat, words in STATS.items() if words in caption}
         if read is not None and read != said:
             found.append(f"stats {sorted(read)}, the caption says {sorted(said)}")
-        for family, name in SETTINGS.items():
-            if family in expr and not target["legendFormat"].endswith(name):
-                found.append(f"{family} is named {target['legendFormat']}")
+        if "rate(" in expr and not (expr.endswith(gate_of(expr)) and "whose thread gives no reports" in caption):
+            found.append(f"a rate of a thread that may stand still: {expr}")
         over = {"rate": "$__rate_interval", "increase": "1h"}
         if any(length != over[f] for f, length in re.findall(r"(rate|increase)\(milan_\w+\{[^{}]*\}\[([^\]]*)\]", expr)):
             found.append(f"a count over another time: {expr}")
@@ -672,7 +720,7 @@ def graph_findings(panel):
             found.append(f"window {windows}")
     if "min" in defaults and ("The line is 0" in caption or "clock_error" in panel["targets"][0]["expr"]):
         found.append("an axis from 0 hides what is below it")
-    if "by_delay" in panel["targets"][0]["expr"] and not all(words in caption for words in SAID.values()):
+    if not all(words in caption for words in SAID.get(panel["title"], ())):
         found.append("the caption says something else of a label")
     steps = [(s["color"], s["value"]) for s in defaults.get("thresholds", {}).get("steps", [])]
     if panel["type"] == "timeseries" and steps != next((v for k, v in LIMITS.items() if k in caption), []):
@@ -707,7 +755,7 @@ def table_findings(table):
 def timing_findings(dashboard):
     panels = dashboard["panels"]
     tables = [p for p in panels if p["type"] == "table"]
-    found = [] if len(panels) == 15 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
+    found = [] if len(panels) == 16 and len(tables) == 1 else [f"{len(panels)} panels, {len(tables)} tables"]
     for panel in panels:
         found += table_findings(panel) if panel["type"] == "table" else graph_findings(panel)
         found += [f"{panel['title']}: {name} of any scrape" for t in panel["targets"] for name in old_readings(t["expr"])]
@@ -768,6 +816,30 @@ class TimingTest(unittest.TestCase):
                 ("an axis from 0", "Talker slack", lambda p, _: p["fieldConfig"]["defaults"].update(min=0)),
                 ("the guard named lead", "Listener slack",
                  lambda p, _: p["targets"][1].update(legendFormat="{{board}} lead")),
+                ("missing and back changed over", "Missing and out of order, per second", lambda p, _: [
+                    t.update(legendFormat="{{board}} in {{index}} " + name) for t, name in zip(p["targets"], ("back", "missing"))]),
+                ("the talker's kinds named the listener's", "Faults per second, by kind",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} listener {{kind}}")),
+                ("a rate that waits for no thread", "Missing and out of order, per second", lambda p, _: p["targets"][1].update(
+                    expr=p["targets"][1]["expr"].split(" and on (board) (milan_timing_side")[0])),
+                ("a rate that waits for the other thread", "Loop passes over a threshold, per second",
+                 expr('side="listener"', 'side="talker"', 1)),
+                ("records lost and reports left out changed over", "Records lost and reports left out in the last hour",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} reports left out")),
+                ("another family", "Talker slack", expr("milan_talker_slack_seconds", "milan_loop_work_seconds")),
+                ("another family that has no unit", "Talker FIFO, 5 s window",
+                 expr("milan_talker_fifo_window_frames", "milan_listener_drain_pdus")),
+                ("two titles changed over", "Talker FIFO, 5 s window",
+                 lambda p, _: p.update(title="Packets the inputs take in a pass")),
+                ("the records kept", "Fault records left out in the last hour", expr("left_out", "kept")),
+                ("a threshold in ms", "Loop passes over a threshold, per second",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} {{loop}} over {{threshold_us}} ms")),
+                ("no stat in the name", "Talker slack", lambda p, _: p["targets"][0].update(legendFormat="{{board}}")),
+                ("no delay in the name", "Late packets per second, by the listener's own delay",
+                 lambda p, _: p["targets"][0].update(legendFormat="{{board}} in {{index}}")),
+                ("the captions of missing and back changed over", "Missing and out of order, per second",
+                 lambda p, _: p.update(description=p["description"].replace("missing:", "x:").replace(
+                     "back:", "missing:").replace("x:", "back:"))),
                 ("covers and short changed over", "Late packets per second, by the listener's own delay",
                  lambda p, _: p.update(description=p["description"].replace("covers:", "x:").replace(
                      "short:", "covers:").replace("x:", "short:"))),

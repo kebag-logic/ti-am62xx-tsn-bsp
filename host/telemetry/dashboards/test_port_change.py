@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: Apache-2.0
-"""test_port_change.py - timing.json's queries on a real Prometheus, while a board's relay port changes.
+"""test_port_change.py - timing.json's queries on a real Prometheus, while a board's relay port changes, and while one of
+its media threads stands still.
 
 A board keeps its labels when its relay port changes (launcher/targets.go), so for the datasource's lookback a series
 that only the old port had is in reach beside the new port's. No query may show it: a fault's row would join two faults,
@@ -9,6 +10,9 @@ and a graph would go on for a listener that has no tick any more.
 
 The first port serves every family of the dashboard, each value 1. The second serves a few of them, each value 2, and
 its fault is of another kind.
+
+Then the second port serves every family again, and says that the listener's thread gives no reports. Its counts stand
+still on the page: no rate of the listener may be drawn, as 0/s would read as health. The talker's rates go on.
 
 usage: test_port_change.py PROMETHEUS [TIMING_JSON]
 """
@@ -32,9 +36,10 @@ import check_dashboards as cd  # noqa: E402
 
 SELECTOR = re.compile(r"(milan_\w+)\{([^{}]*)\}")
 STAYS = ("milan_exporter_build_info", "milan_fault_kind", "milan_fault_age_seconds", "milan_fault_sequence",
-         "milan_fault_time_sure", "milan_listener_missing_sequence_numbers_total")
+         "milan_fault_time_sure", "milan_listener_missing_sequence_numbers_total", "milan_timing_side_reports")
 KIND = {1: "skipped", 2: "late_send"}
 START_S, WATCH_S = 60, 15               # the longest wait for all queries' first answer; past the lookback
+LISTENER = re.compile(r'rate\(milan_(listener_|\w+\{loop="listener")')
 
 
 def queries(timing):
@@ -47,11 +52,12 @@ def queries(timing):
     return found
 
 
-def page(number, families):
-    """The text of a port's page: one series for each value that a query names."""
-    lines = set()
+def page(number, families, only=STAYS, listens=1):
+    """The text of a port's page: one series for each value that a query names; of the second port, `only` these families.
+    `listens`: whether the listener's thread gives reports."""
+    lines = {'milan_timing_side_reports{side="talker"} 1', f'milan_timing_side_reports{{side="listener"}} {listens}'}
     for family, matchers in families:
-        if number == 2 and family not in STAYS:
+        if family == "milan_timing_side_reports" or (number == 2 and family not in only):
             continue
         labels = [{}]
         for label, op, value in re.findall(r'(\w+)(=~|!=|=)"([^"]*)"', matchers):
@@ -74,11 +80,12 @@ def serve(text):
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.end_headers()
-            self.wfile.write(text.encode())
+            self.wfile.write(self.server.text.encode())
 
         def log_message(self, *_):
             pass
     server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    server.text = text
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -136,7 +143,7 @@ def from_the_old_port(family, expr, answer):
     counted = "rate(" in expr or "increase(" in expr
     return [f"{labels} {value:g}" for labels, value in answer
             if family not in STAYS or labels.get("kind") == KIND[1] or
-            (not counted and family != "milan_fault_kind" and value != 2)]
+            (not counted and family not in ("milan_fault_kind", "milan_timing_side_reports") and value != 2)]
 
 
 def watch(prometheus, asked):
@@ -159,6 +166,18 @@ def watch(prometheus, asked):
     return shown, in_reach
 
 
+def stands_still(prometheus, asked):
+    """Whether the listener's rates go while the talker's stay: (the listener's drawn, the talker's not drawn)"""
+    rates = {name: expr for name, (_, expr) in asked.items() if "rate(" in expr}
+    listener = {name: expr for name, expr in rates.items() if LISTENER.search(expr)}
+    talker = {name: ("", expr) for name, expr in rates.items() if name not in listener}
+    silent = all_answer(prometheus, talker)
+    at = time.time()
+    counted = prometheus.ask('rate(milan_listener_sequence_back_total{board="alpha"}[20s])', at)
+    drawn = [name for name, expr in listener.items() if prometheus.ask(expr, at)]
+    return drawn if listener and counted else ["nothing: no count of the listener's to hide"], silent
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
@@ -173,11 +192,14 @@ def main():
             return 1
         prometheus.target(new)
         shown, in_reach = watch(prometheus, asked)
+        new.text = page(2, families, only={family for family, _ in families}, listens=0)
+        drawn, silent = stands_still(prometheus, asked)
     print(f"[{'PASS' if in_reach else 'FAIL'}] {in_reach} readings with the old port's samples still in reach")
     print(f"[{'FAIL' if shown else 'PASS'}] {len(asked)} queries, {len(shown)} show a figure that the new port never served")
     for name, figure in shown.items():
         print(f"    {name}: {figure}")
-    return 1 if shown or not in_reach else 0
+    print(f"[{'FAIL' if drawn or silent else 'PASS'}] the listener's thread stands still: its rates drawn: {drawn}, the talker's not drawn: {silent}")
+    return 1 if shown or not in_reach or drawn or silent else 0
 
 
 if __name__ == "__main__":
