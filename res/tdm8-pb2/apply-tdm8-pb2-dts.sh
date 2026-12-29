@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: MIT
 
 # Drop the PocketBeagle 2 device trees - the two TDM8 trees and the Kebag-Logic
-# Ethernet Cap tree - into a kernel source tree and register them in
+# Ethernet Cap trees - into a kernel source tree and register them in
 # arch/arm64/boot/dts/ti/Makefile.  Idempotent: safe to re-run
 # after `build-tdm8-uac2-pb2.sh fetch` re-clones ./linux, and after a kernel bump.
 #
@@ -18,6 +18,7 @@ KSRC=${1:-$(cd "$HERE/../.." && pwd)/linux}
 TI="$KSRC/arch/arm64/boot/dts/ti"
 
 DTS_LIST="k3-am62-pocketbeagle2-tdm8 k3-am62-pocketbeagle2-tdm8-async k3-am62-pocketbeagle2-ethcap"
+DTS_LIST="$DTS_LIST k3-am62-pocketbeagle2-ethcap-revd"
 
 [ -f "$KSRC/Makefile" ] || { echo "not a kernel tree: $KSRC" >&2; exit 1; }
 [ -f "$TI/k3-am62-pocketbeagle2.dts" ] || {

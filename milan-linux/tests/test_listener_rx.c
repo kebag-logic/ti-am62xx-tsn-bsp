@@ -64,8 +64,15 @@
 //      report) and before any other PDU, has nothing of the old source, and
 //      Loopback In 02 plays on. A new source on the other input is written
 //      from its first PDU.
+//  11. Two inputs on one stream, each into its own channel of the jack: both
+//      write the same frames there, each committed on its input's own row.
+//  12. Each input's maps after every change of its routes or its format, 8
+//      channels to 2 and back: those its routes give for them (#179).
 
 #include "../src/listener.c"
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -126,19 +133,23 @@ static int64_t wresume;                 // idle until then
 // inputs with these runs of USB channels, as listener_main sets them up
 static void setup(unsigned n, const unsigned *runs)
 {
-	free(pob.ring);
+	playout_free(&pob);
 	memset(&ls, 0, sizeof ls);
 	memset(&st, 0, sizeof st);
 	memset(&dpb, 0, sizeof dpb);
 	memset(&pob, 0, sizeof pob);
 	memset(refs, 0, sizeof refs);
+#if MEDIA_TM
+	mtm_passes_begin(&st.tm, mtm_passes);
+#endif
 	memset(usb, 0, sizeof usb);
 	for (unsigned u = 0; u < USB_CH; ++u) {
 		usb[u].tag = -1;
 	}
 	pob.cfg.channels = USB_CH;
 	pob.ring_frames = RING_FRAMES;
-	pob.ring = calloc((size_t)RING_FRAMES * USB_CH, sizeof(int32_t));
+	if (playout_alloc(&pob) != 0)
+		abort();
 	// the USB host settled: the playout's servo holds
 	shmblk_begin(&pob.live);
 	pob.live.p.active = 1;
@@ -159,6 +170,7 @@ static void setup(unsigned n, const unsigned *runs)
 	for (unsigned i = 0, off = 0; i < n; ++i) {
 		ls.cfg.channels[i] = runs[i];
 		st.in[i].offset = off;
+		st.in[i].owner = &st;
 		st.in[i].ch_now = runs[i];
 		st.in[i].ref = &refs[1 + i];
 		for (unsigned j = 0; j < runs[i]; ++j) {
@@ -169,6 +181,7 @@ static void setup(unsigned n, const unsigned *runs)
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 		st.in[i].rep.milan.valid = MILAN_SI_VALID;
 	}
+	prepare_maps(&ls.cfg, &st, n);
 	dpb.n_sinks = n + 1;            // the CRF input after the AAF inputs
 	now_ns = T0;
 	wrun = false;
@@ -333,6 +346,7 @@ static void take_cell(const int32_t *cell)
 static void writer_stop(int64_t now)
 {
 	atomic_store(&pob.running, false);
+	atomic_store(&pob.gate, atomic_load(&pob.gate) + 1); // closed: writes refused
 	wrun = false;
 	wresume = now + BACKOFF_NS;
 }
@@ -347,6 +361,8 @@ static void writer(int64_t now)
 		memset(pob.ring, 0, sizeof(int32_t) * RING_FRAMES * USB_CH);
 		wpos = media_clock_frame_at(&ls.clock, now) + 1;
 		atomic_store(&pob.next, wpos);
+		atomic_store(&pob.done, wpos);
+		atomic_store(&pob.gate, atomic_load(&pob.gate) + 1); // open, the next generation
 		atomic_store(&pob.running, true);
 		wrun = true;
 		return;
@@ -361,6 +377,7 @@ static void writer(int64_t now)
 		take_cell(cell);
 		memset(cell, 0, sizeof(int32_t) * USB_CH);
 		atomic_store(&pob.next, wpos + 1);
+		atomic_store(&pob.done, wpos + 1);
 	}
 }
 
@@ -490,6 +507,26 @@ static void test_fanout(void)
 		 (unsigned long long)(st.in[1].rep.unsupported_format - u1));
 	check("a PDU of the stream in another subtype: counted by both inputs bound to it",
 	      st.in[0].rep.unsupported_format == u0 + 1u && st.in[1].rep.unsupported_format == u1 + 1u, d);
+
+	// UNSUPPORTED_FORMAT adds one for each interval with such a PDU, placed by its time of receipt: a busy host
+	// may take several at once, so only this test, on a clock of its own, can ask for the exact number
+	int64_t start = (now_ns / MILAN_OBS_CLASS_A_NS + 80) * MILAN_OBS_CLASS_A_NS;
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t counted = q(0, MILAN_SI_UNSUPPORTED_FORMAT);
+	for (int i = 0; i < 3; ++i) {
+		dispatch(&ls, &st, other, sizeof other, start + i * 500000, true);
+	}
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t apart = q(0, MILAN_SI_UNSUPPORTED_FORMAT) - counted;
+	start += 80 * MILAN_OBS_CLASS_A_NS;
+	for (int i = 0; i < 3; ++i) {
+		dispatch(&ls, &st, other, sizeof other, start + i * 1000, true);
+	}
+	milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+	uint32_t together = q(0, MILAN_SI_UNSUPPORTED_FORMAT) - counted - apart;
+	snprintf(d, sizeof d, "500 us apart +%u, 1 us apart +%u", apart, together);
+	check("three PDUs in another subtype: UNSUPPORTED_FORMAT counts the intervals they come in",
+	      apart == 3u && together == 1u, d);
 
 	// the CRF input bound to the same AAF stream: it receives its PDUs too (crf_rx.h,
 	// crf_rx_others), in another format than its own
@@ -741,6 +778,7 @@ static void test_late(void)
 	pres = pres_of(&tk[0], tk[0].s);
 	f = media_clock_frame_at(&ls.clock, pres);
 	atomic_store(&pob.next, f + 6);
+	atomic_store(&pob.done, f + 6);
 	talker_pdu(&tk[0], pres + 30000);
 	milan_obs_close(&in->obs, &in->rep.milan, -1);
 	snprintf(d, sizeof d, "LATE_TIMESTAMP %u -> %u (raw %llu -> %llu), underruns %llu -> %llu", late0,
@@ -976,7 +1014,6 @@ static void test_loop_moved(void)
 	}
 	ls.cfg.loopback = &line;
 	loopback_inputs(&line, 1);      // as milan-mediad sets it
-	st.in[0].owner = &st;           // as listener_main sets it
 	// STREAM_PORT_INPUT 0 with 34 clusters: 32 USB channels, then Loopback In 01 and 02
 	dpb.n_ports = 1;
 	struct milan_dp_map *m = &dpb.input_maps[0];
@@ -1050,7 +1087,6 @@ static bool loop_rig(bool first)
 	}
 	ls.cfg.loopback = &rig_line;
 	loopback_inputs(&rig_line, 2);          // as milan-mediad sets it
-	st.in[0].owner = st.in[1].owner = &st;  // as listener_main sets them
 	dpb.n_ports = 1;
 	struct milan_dp_map *m = &dpb.input_maps[0];
 	m->clusters = 34;
@@ -1370,13 +1406,13 @@ static void test_routes(void)
 	m->rows[1] = (struct milan_dp_mapping){0, 1, 32, 0};
 	m->rows[2] = (struct milan_dp_mapping){0, 2, 33, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].n_routes,
-		 st.in[0].n_routes ? st.in[0].routes[0].channel : 99u, st.in[0].n_routes ? st.in[0].routes[0].out : 99u,
-		 st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes (first %u>%u), %u jack routes", st.in[0].out_map.n_routes,
+		 st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].channel : 99u, st.in[0].out_map.n_routes ? st.in[0].out_map.routes[0].out : 99u,
+		 st.in[0].jack_map.n_routes);
 	check("routes: one 8-channel input, row {0,0,31,0}: into USB channel 32 of the gadget's 32; the PocketBeagle 2 "
 	      "model's clusters 32, 33 (the loopback's, no loopback running) into nothing, the jack not either",
-	      st.in[0].n_routes == 1u && st.in[0].routes[0].channel == 0u && st.in[0].routes[0].out == 31u &&
-		      st.in[0].n_jack == 0u,
+	      st.in[0].out_map.n_routes == 1u && st.in[0].out_map.routes[0].channel == 0u && st.in[0].out_map.routes[0].out == 31u &&
+		      st.in[0].jack_map.n_routes == 0u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 5};
@@ -1384,29 +1420,182 @@ static void test_routes(void)
 		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)(32u + k), 0};
 	}
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].n_routes, st.in[0].n_jack,
-		 st.in[0].jack_routes[0].channel, st.in[0].jack_routes[0].out, st.in[0].jack_routes[1].channel,
-		 st.in[0].jack_routes[1].out);
+	snprintf(d, sizeof d, "%u routes, %u jack routes: %u>%u %u>%u", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes,
+		 st.in[0].jack_map.routes[0].channel, st.in[0].jack_map.routes[0].out, st.in[0].jack_map.routes[1].channel,
+		 st.in[0].jack_map.routes[1].out);
 	check("routes: the SK model, rows onto clusters 32 to 36: 32, 33 into the jack's two channels; 34, 35 (the "
 	      "loopback's) and 36 (past the port) into nothing",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 2u && st.in[0].jack_routes[0].channel == 0u &&
-		      st.in[0].jack_routes[0].out == 0u && st.in[0].jack_routes[1].channel == 1u &&
-		      st.in[0].jack_routes[1].out == 1u,
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 2u && st.in[0].jack_map.routes[0].channel == 0u &&
+		      st.in[0].jack_map.routes[0].out == 0u && st.in[0].jack_map.routes[1].channel == 1u &&
+		      st.in[0].jack_map.routes[1].out == 1u,
 	      d);
 
 	*m = (struct milan_dp_map){.clusters = 0, .usb_first = 0, .usb_run = 0, .count = 1};
 	m->rows[0] = (struct milan_dp_mapping){0, 0, 0, 0};
 	routes(&ls, &st, &dpb);
-	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].n_routes, st.in[0].n_jack);
+	snprintf(d, sizeof d, "%u routes, %u jack routes", st.in[0].out_map.n_routes, st.in[0].jack_map.n_routes);
 	check("routes: a port of no clusters (its map not published): a row plays nowhere, not into the jack",
-	      st.in[0].n_routes == 0u && st.in[0].n_jack == 0u, d);
+	      st.in[0].out_map.n_routes == 0u && st.in[0].jack_map.n_routes == 0u, d);
 	ls.cfg.jack = NULL;
 	dpb.n_ports = 0;
 }
 
+// By what a write takes from a map, not by its bytes, which hold padding
+static bool same_map(const struct playout_map *a, const struct playout_map *b)
+{
+	return a->n_routes == b->n_routes && memcmp(a->routes, b->routes, a->n_routes * sizeof a->routes[0]) == 0 &&
+	       a->n == b->n && a->ch == b->ch && a->mask == b->mask && a->adjacent == b->adjacent;
+}
+
+// Whether input i's maps are those its routes give for its current format and the playouts' channels, as a
+// write takes them (playout_map_prepare): each map once again prepared from its own routes
+static bool maps_prepared(unsigned i, char *d, size_t len)
+{
+	const struct input *in = &st.in[i];
+	struct playout_map out = in->out_map, jack = in->jack_map;
+	playout_map_prepare(&out, in->ch_now, ls.cfg.out->cfg.channels);
+	playout_map_prepare(&jack, in->ch_now, ls.cfg.jack != NULL ? ls.cfg.jack->cfg.channels : 0u);
+	snprintf(d, len, "input %u at %u channels: USB map %u routes for %u into %u, mask %#llx%s; jack map %u routes for %u, "
+		 "mask %#llx", i, in->ch_now, in->out_map.n_routes, in->out_map.n, in->out_map.ch,
+		 (unsigned long long)in->out_map.mask, in->out_map.adjacent ? ", adjacent" : "", in->jack_map.n_routes,
+		 in->jack_map.n, (unsigned long long)in->jack_map.mask);
+	return same_map(&out, &in->out_map) && same_map(&jack, &in->jack_map);
+}
+
+// The inputs' maps prepared at each change (#179): input 0's 8 channels into USB 1-8, one copy of 8 adjacent
+// outputs a frame, narrowed to 2 channels and widened again; input 1's routes reordered, one channel into two
+// outputs, one into the jack. After every routes(), each map is the one its routes, the input's format and the
+// playouts' channels give, as a write by it needs: prepared after the format and the routes, not before
+static void test_route_maps(void)
+{
+	const unsigned runs[2] = {8, 8};
+	static struct playout jackp;
+	char d[512];
+	setup(2, runs);
+	check("the maps at the start: prepared for the inputs' runs", maps_prepared(0, d, sizeof d) && st.in[0].out_map.adjacent,
+	      d);
+	memset(&jackp, 0, sizeof jackp);
+	jackp.cfg.channels = 2;
+	jackp.ring_frames = RING_FRAMES;
+	if (playout_alloc(&jackp) != 0)
+		abort();
+	ls.cfg.jack = &jackp;
+	ls.cfg.jack_port = MILAN_DP_LAST_PORT;
+	ls.cfg.jack_channels = 2;
+	ls.cfg.end_reserved = LOOPBACK_CLUSTERS;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	*m = (struct milan_dp_map){.clusters = 36, .usb_first = 0, .usb_run = 32, .count = 0};
+	for (unsigned k = 0; k < 8; ++k) {
+		m->rows[m->count++] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)k, 0};
+	}
+	const uint16_t ch1[4] = {3, 0, 1, 1}, cl1[4] = {8, 9, 10, 11};
+	for (unsigned k = 0; k < 4; ++k) {
+		m->rows[m->count++] = (struct milan_dp_mapping){1, ch1[k], cl1[k], 0};
+	}
+	m->rows[m->count++] = (struct milan_dp_mapping){1, 1, 33, 0}; // input 1's channel 1 into the jack's 1
+	const uint64_t FMT_2CH = 0x0205022000806000ull;
+	const uint64_t fmts[3] = {FMT_8CH, FMT_2CH, FMT_8CH};
+	const unsigned want[3] = {8, 2, 8};
+	// input 1 first, so that each change below is input 0's alone: one routes() each
+	sink_set(1, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
+	for (unsigned s = 0; s < 3; ++s) {
+		sink_set(0, REFERENCE_SID, REFERENCE_DMAC, fmts[s]);
+		char d1[256];
+		bool ok0 = maps_prepared(0, d, sizeof d), ok1 = maps_prepared(1, d1, sizeof d1);
+		snprintf(d + strlen(d), sizeof d - strlen(d), "; %s", d1);
+		check(s == 0 ? "the maps after a change: input 0 at 8 channels, one copy into USB 1-8; input 1's 4 routes"
+		      : s == 1 ? "the maps after input 0 narrowed to 2 channels: prepared for 2, no longer one copy"
+			       : "the maps after input 0 widened to 8 again: one copy again",
+		      ok0 && ok1 && st.in[0].ch_now == want[s] && st.in[0].out_map.n_routes == 8u &&
+			      st.in[0].out_map.adjacent == (want[s] == 8u) && st.in[1].out_map.n_routes == 4u &&
+			      st.in[1].out_map.mask == 0x0F00u && st.in[1].jack_map.n_routes == 1u &&
+			      st.in[1].jack_map.mask == 0x2u,
+		      d);
+	}
+	ls.cfg.jack = NULL;
+	dpb.n_ports = 0;
+	routes(&ls, &st, &dpb);
+	playout_free(&jackp);
+}
+
+// Two inputs on one stream, each into its own jack channel: both play the
+// same frames there, each on its own row (#151), while the USB host plays on
+static void test_jack_rows(void)
+{
+	const unsigned runs[2] = {4, 4};
+	static struct playout jackp;
+	char d[256];
+	setup(2, runs);
+	reset_talkers();
+	memset(&jackp, 0, sizeof jackp);
+	jackp.cfg.channels = 2;
+	jackp.ring_frames = RING_FRAMES;
+	if (playout_alloc(&jackp) != 0)
+		abort();
+	atomic_store(&jackp.gate, 1);
+	atomic_store(&jackp.running, true);
+	ls.cfg.jack = &jackp;
+	ls.cfg.jack_port = MILAN_DP_LAST_PORT;
+	ls.cfg.jack_channels = 2;
+	dpb.n_ports = 1;
+	struct milan_dp_map *m = &dpb.input_maps[0];
+	*m = (struct milan_dp_map){.clusters = 34, .usb_first = 0, .usb_run = 32, .count = 6};
+	for (unsigned k = 0; k < 2; ++k) {
+		m->rows[k] = (struct milan_dp_mapping){0, (uint16_t)k, (uint16_t)k, 0};
+		m->rows[2 + k] = (struct milan_dp_mapping){1, (uint16_t)k, (uint16_t)(4u + k), 0};
+	}
+	m->rows[4] = (struct milan_dp_mapping){0, 0, 32, 0}; // input 0's channel 0 into the jack's 0
+	m->rows[5] = (struct milan_dp_mapping){1, 1, 33, 0}; // input 1's channel 1 into the jack's 1
+	for (unsigned k = 0; k < 2; ++k) {
+		sink_set(k, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
+		expect_usb(st.in[k].offset, 2, 1);
+	}
+	talker_start(&tk[0], 1, REFERENCE_SID, REFERENCE_DMAC, 4, 0.0);
+	// the jack's playout taken as the USB host's is
+	for (unsigned ms = 0; ms < 1000; ++ms) {
+		run_ms(1);
+		atomic_store(&jackp.next, wpos);
+		atomic_store(&jackp.done, wpos);
+	}
+	unsigned both = 0, frames = 0;
+	for (int64_t g = wpos + 1; g < wpos + 25; ++g, ++frames) {
+		const size_t i = (size_t)((uint64_t)g & (RING_FRAMES - 1u));
+		const int32_t *cell = &jackp.ring[i * 2];
+		const struct playout_commit *r0 = &jackp.commits[i], *r1 = &jackp.commits[RING_FRAMES + i];
+		const uint32_t a = (uint32_t)cell[0], b = (uint32_t)cell[1];
+		both += atomic_load(&r0->tag) == g && r0->mask == 0x1u && atomic_load(&r1->tag) == g && r1->mask == 0x2u &&
+			a != 0u && (a & 0xFFu) == 0x10u && (b & 0xFFu) == 0x11u && a >> 8 == b >> 8;
+	}
+	snprintf(d, sizeof d, "%u of %u frames ahead committed on rows 0 and 1, each its own channel, the same sample; "
+		 "USB 0 and 4: %llu and %llu frames, %llu slips, %llu holes, %llu wrong", both, frames,
+		 (unsigned long long)usb[0].frames, (unsigned long long)usb[4].frames,
+		 (unsigned long long)(usb[0].slips + usb[4].slips), (unsigned long long)(usb[0].holes + usb[4].holes),
+		 (unsigned long long)(usb[0].wrong + usb[4].wrong));
+	check("two inputs on the jack's two channels, the same frames: each written on its own row",
+	      both == frames && usb[0].frames > 47000u && usb[4].frames > 47000u && usb[0].slips + usb[4].slips == 0u &&
+		      usb[0].holes + usb[4].holes == 0u && usb[0].wrong + usb[4].wrong == 0u,
+	      d);
+	ls.cfg.jack = NULL;
+	dpb.n_ports = 0;
+	playout_free(&jackp);
+}
+
 int main(void)
 {
+#if MEDIA_TM
+	const struct mtm_settings tm = {.inputs = MILAN_MEDIA_MAX_AAF};
+	char tm_name[64];
+	snprintf(tm_name, sizeof tm_name, "/milan-listener-rx-%d", (int)getpid());
+	if (!media_tm_start(tm_name, &tm, NULL)) {
+		perror("the ring");
+		return 1;
+	}
+	media_tm_remove(tm_name);
+#endif
 	test_routes();
+	test_route_maps();
+	test_jack_rows();
 	test_fanout();
 	reference_run(1, MEDIA_CLOCK_INTERNAL, 60,
 		  "the REFERENCE's stream on CLOCK_SOURCE INTERNAL: it slips, one STREAM_INTERRUPTED each, 13 to 22 a minute",
@@ -1426,7 +1615,7 @@ int main(void)
 	test_loop_moved();
 	test_loop_cut();
 	test_loop_agree();
-	free(pob.ring);
+	playout_free(&pob);
 	printf("test_listener_rx: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;
 }

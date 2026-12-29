@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Usage: S95avb {start|stop|restart|status|nostack [why]}.
+# Usage: S95avb {start|stop|restart|restart-media|status|nostack [why]}.
 # Requires root, the Ethernet device and /etc/avb/avb.env.
 # Starts the configured AVB stack; status prints service diagnostics.
 
@@ -16,7 +16,7 @@ ADMIT_LOCK=${BOOT_STATE%/*}/avb.admit
 VERIFIER=${AVB_RUN_DIR:-/run/avb}/link-verify
 # the loops did not start since the last stop (avb-irq.sh, milan-bridge.sh)
 REFUSED=${AVB_RUN_DIR:-/run/avb}/loops-refused
-
+[ "${1:-}" != loops-refused ] || { echo 0 > /proc/self/oom_score_adj; } 2>/dev/null    # milan-mediad runs this: not at its score
 ENV_FILE=/etc/avb/avb.env
 AVB_INTERFACE=eth0
 AVB_STACK=native
@@ -163,8 +163,9 @@ reopen_closed() {
 	attach_port
 }
 
+# An open that fails is asked for its PHY too: that may say why it failed.
 attach_port() {
-	/usr/sbin/avb-shaper.sh attach || return 1
+	/usr/sbin/avb-shaper.sh attach || { /usr/sbin/avb-phy.sh check; return 1; }
 	if [ "$AVB_ALLMULTI" = yes ]; then
 		ip link set "$AVB_INTERFACE" allmulticast on || return 1
 	fi
@@ -173,6 +174,7 @@ attach_port() {
 admit_port() {
 	IFS= read -r open_id < "/sys/class/net/$AVB_INTERFACE/avb_open_id" || return 1
 	[ -z "${AVB_OPEN_ID:-}" ] || [ "$AVB_OPEN_ID" = "$open_id" ] || return 1
+	/usr/sbin/avb-phy.sh check || return 1
 	# ndo_open has published the final queue IDs but the MAC is disabled.
 	# napi places and reads back each CPU and scheduler. The driver
 	# rechecks ALE allocation and applies CBS at the speed phylink finds.
@@ -255,6 +257,18 @@ stop() {
 	/usr/sbin/avb-shaper.sh stop
 }
 
+# milan-mediad alone started again, which reads its settings at its start
+# (avb-tracing). The port, gPTP and the control plane go on.
+restart_media() {
+	if ! have_if || [ "$AVB_STACK" != native ] || [ ! -x "$BRIDGE" ]; then
+		echo "S95avb: no media service on this board's stack"
+		return 0
+	fi
+	# out of a login's cgroup first, as start does
+	/usr/sbin/avb-cgroup.sh daemons $$ || return 1
+	stack restart-media
+}
+
 # Fail closed after the start: the Milan bridge and gPTP stopped, the rest
 # (the shaper, the traffic order, the interrupts) left as they are. avb-irq.sh
 # usbnet calls it when usb0's control relay is refused, also late, once the
@@ -279,6 +293,8 @@ status() {
 	/usr/sbin/avb-shaper.sh status
 	echo "--- traffic order ---"
 	/usr/sbin/avb-prio.sh status
+	echo "--- PHY ---"
+	/usr/sbin/avb-phy.sh status
 	echo "--- link policy ---"
 	/usr/sbin/avb-link.sh status
 	echo "--- multicast ---"
@@ -387,7 +403,7 @@ open_current() {
 # re-admission request waits for an ifup or start in flight. The lock is
 # held by flock itself (-o), never by the daemons start leaves running.
 case "$1" in
-prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|loops-refused|start|stop|restart)
+prepare-ifup|complete-ifup|abort-ifup|resume-port|link-refused|loops-refused|start|stop|restart|restart-media)
 	if [ -z "${AVB_ADMIT_LOCKED:-}" ]; then
 		export AVB_ADMIT_LOCKED=1
 		exec /usr/bin/flock -o "$ADMIT_LOCK" sh "$0" "$@"
@@ -432,10 +448,11 @@ start)
 	rm -f "$BOOT_STATE" ;;
 stop)    rm -f "$BOOT_STATE"; stop ;;
 restart) rm -f "$BOOT_STATE"; stop; start normal ;;
+restart-media) restart_media ;;
 status)  status ;;
 nostack) nostack "${2:-}" ;;
 *)
-	echo "Usage: $0 {start|stop|restart|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID}"
+	echo "Usage: $0 {start|stop|restart|restart-media|status|nostack [why]|prepare-boot|prepare-ifup|early|link-refused [open ID]|loops-refused PID}"
 	exit 1
 	;;
 esac

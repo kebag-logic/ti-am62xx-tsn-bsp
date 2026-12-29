@@ -86,6 +86,29 @@
 #   0053  DP83867 polled, with a reset line: no answer to PHYSTS and PHYIDR2 for 3 polls running -> the reset line
 #         pulsed, the PHY set up again as at attach, autonegotiation restarted; 30 s apart, doubling to 8 min
 #         while it stays silent (mdio_wedge_resets)
+#   0054  device tree binding: kebag-logic,int-poll-gpios (DP83867)
+#   0055  DP83867 polled, with kebag-logic,int-poll-gpios: the INT/PWDN pin armed for the link events and tested
+#         at each set-up (config_init); with the link up, its GPIO line read every 250 ms and the PHY over MDIO
+#         only with the pin asserted, after a poll that did not confirm the link, and every 10 s; with the link
+#         down, or a pin that failed its test, polled every second as before (dp83867.int_poll=0 at boot: the pin
+#         not used; int_poll_state, int_*; docs/link-policy.md)
+#   0056  DP83867 polled, autonegotiated or forced, at the poll that brings the link up: a PHYSTS value counts
+#         if up and resolved at phylib's mode or at the value's before; up to two more reads; none: held down for
+#         the poll, up after two held polls at a mode two values show (a link up between the PHYSTS and BMCR
+#         reads was given to the MAC at 10 half or the link's mode before; link_up_physts_again, link_up_held,
+#         link_up_unresolved)
+#   0057  dp83867.int_poll writable at run time, each write counted, value and count one word: the first poll
+#         after a write sets the pin up as it is, 0 masked and released (INT_OE kept, never the power-down input),
+#         1 armed, the same value a retry; each loss counted once by the line read first (int_link_down_flagged,
+#         _unflagged, _unsampled); a failed line read is no level
+#   0058  the INT/PWDN pin with a forced link too: the gate, and the mode check while the link stays up, no
+#         longer need autonegotiation (a forced link was read in full every second); the line read before an
+#         ethtool -s set-up, a loss the pin signalled then counted as flagged
+#   0059  DP83867: the chip's ID read before the driver's first write, up to three times at probe and, until it is
+#         right, at each attach; another ID read twice in all: no write, the port refused, its ID in phy_id (sysfs);
+#         neither: attached as before
+#   0060  RTL8211F: the ID read the same way; nothing is written, and the port stays closed, until it is right; at
+#         each set-up the chip's autonomous EEE and ALDPS off and read back; untested on hardware
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

@@ -1,0 +1,16 @@
+config BR2_PACKAGE_MILAN_TELEMETRY
+	bool "milan-telemetry (the board's telemetry exporter, DIAG only)"
+	depends on BR2_PACKAGE_NFTABLES # its guard table
+	depends on BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS # chrt
+	help
+	  milan-telemetryd, from milan-linux/telemetry/ in this BSP: a
+	  read-only Prometheus exporter of the board's state, answering
+	  GET /metrics on usb0 only, for the USB host's Prometheus.
+
+	  Installed off: S98telemetry starts it only when the
+	  diagnostics switch is on (avb-diag enabled) and AVB_TELEMETRY
+	  is yes. It runs as user telemetry, in its own cgroup on CPU 0,
+	  at nice 19, behind the nft table telemetry.
+
+comment "milan-telemetry needs nftables and util-linux's scheduling tools"
+	depends on !BR2_PACKAGE_NFTABLES || !BR2_PACKAGE_UTIL_LINUX_SCHEDUTILS

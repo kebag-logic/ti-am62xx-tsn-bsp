@@ -75,7 +75,7 @@ echo "avb-irq.sh \$*" >> "$T/log"
 [ "\$1" != napi ] || exit 0
 exec sh "$T/avb-irq.real" "\$@"
 EOF
-for s in avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh; do
+for s in avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-phy.sh; do
 	printf '#!/bin/sh\necho "%s $*" >> "%s/log"\n' "$s" "$T" > "$T/sbin/$s"
 done
 # <name> <daemons...>: start adds them to what runs, stop takes them out

@@ -1,5 +1,7 @@
 # Finding 8: the grandmaster frequency-change field
 
+**Level: Developer**
+
 > Informational. Requirement and accuracy are separate questions.
 
 ## Context

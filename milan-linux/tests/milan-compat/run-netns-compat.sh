@@ -7,7 +7,7 @@
 # milan-mediad (talker, AAF listener and CRF input, on a simulated USB host)
 # on veth0, flexptpd's status block played by gptp.py, and milan-compat
 # (milan_compat.cpp, on la_avdecc 4.3.x over pcap) on veth1, in a private user
-# and network namespace (unshare -rn). milan-compat enumerates the entity with
+# and network namespace (in-netns.sh). milan-compat enumerates the entity with
 # the library's compatibility checks, prints every compatibility event and
 # every warning or error it logs, and exits 0 only for a Milan-compatible
 # entity with none.
@@ -25,13 +25,16 @@
 # usage: run-netns-compat.sh <build dir> <milan-compat> [entity.conf] [settle seconds] [streams]
 
 set -e
+# as make check runs the network scripts (Makefile): the daemons log and count
+# their diagnostics (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-compat.sh <build dir> <milan-compat> [entity.conf] [settle]}")
 	COMPAT=$(realpath "${2:?}")
 	ENTITY=$(realpath "${3:-$HERE/../../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$B" "$COMPAT" "$ENTITY" "${4:-15}" "${5:-}"
+	exec sh "$HERE/../in-netns.sh" sh "$0" --inside "$B" "$COMPAT" "$ENTITY" "${4:-15}" "${5:-}"
 fi
 B=$2; COMPAT=$3; ENTITY=$4; SETTLE=$5; MODE=$6
 TMP=$(mktemp -d)

@@ -21,11 +21,14 @@
 # usage: run-netns-nvm-slow.sh <build dir> [rounds] [stall_us]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-nvm-slow.sh <build dir> [rounds] [stall_us]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-2}" "${3:-60000}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-2}" "${3:-60000}"
 fi
 B=$2; ROUNDS=$3; STALL_US=$4; WAIT_S=10; TERM_MS=3000
 # a preload the loader cannot find is skipped with a warning: the stall would not happen

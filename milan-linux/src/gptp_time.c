@@ -12,6 +12,7 @@
 #include <linux/ptp_clock.h>
 #include <linux/sockios.h>
 #include <net/if.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -298,6 +299,22 @@ void gptp_time_feed(struct gptp_time *g, int64_t mono, int64_t phc, uint32_t phc
 	}
 }
 
+// The clock the kernel reads around the PHC. Linux headers before 6.12 have no name for it: it is the first of the
+// words they call reserved, at the same place (the Makefile looks which headers these are). A kernel that old wants 0
+// there and refuses the request, so no other clock is ever read in this one's place
+static void ask_for_clock(struct ptp_sys_offset_extended *ext, clockid_t clock)
+{
+#ifdef PTP_CLOCKID_IN_RSV
+	_Static_assert(offsetof(struct ptp_sys_offset_extended, rsv) == sizeof ext->n_samples &&
+		       sizeof ext->rsv == 3 * sizeof clock && sizeof ext->rsv[0] == sizeof clock &&
+		       offsetof(struct ptp_sys_offset_extended, ts) == sizeof ext->n_samples + sizeof ext->rsv,
+		       "the reserved words are not where the clock goes");
+	ext->rsv[0] = (unsigned int)clock;
+#else
+	ext->clockid = clock;
+#endif
+}
+
 int gptp_time_calibrate(struct gptp_time *g)
 {
 	if (g->phc_fd < 0) {
@@ -314,7 +331,7 @@ int gptp_time_calibrate(struct gptp_time *g)
 	do {
 		memset(&ext, 0, sizeof ext);
 		ext.n_samples = CAL_SAMPLES;
-		ext.clockid = CLOCK_MONOTONIC_RAW;
+		ask_for_clock(&ext, CLOCK_MONOTONIC_RAW);
 
 		phc_steps = gptp_phc_steps(g);
 		atomic_thread_fence(memory_order_seq_cst);

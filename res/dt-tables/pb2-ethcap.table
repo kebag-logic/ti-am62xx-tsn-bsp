@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// PocketBeagle 2 with any Ethernet Cap: the pins and the nodes around the PHY. Each cap's table includes this one.
+// How to read and change a table: docs/network/two-phys.md.
+include am62-cpsw.table;
+
+/bus@f0000/ethernet@8000000 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-default-pins
+		     &/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins>;
+}
+
+/bus@f0000/ethernet@8000000/mdio@f00 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins>;
+}
+
+/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-default-pins {
+	pinctrl-single,pins = <0x184 0x54000 0x188 0x54000 0x18c 0x54000 0x190 0x54000 0x180 0x54000 0x17c 0x54000>,
+			      <0x16c 0x10000 0x170 0x10000 0x174 0x10000 0x178 0x10000 0x168 0x10000 0x164 0x10000>;
+}
+
+// The second SoC ball on shared header pins: inputs without a pull. The last, 0x1ac, is E19, the PHY's INT pin.
+/bus@f0000/pinctrl@f4000/main-rgmii2-ethcap-partner-park-pins {
+	pinctrl-single,pins = <0x1a0 0x54007 0x1a8 0x54007 0x1b4 0x54007 0x1a4 0x54007 0x19c 0x54007 0x140 0x54007>,
+			      <0x1ac 0x54007>;
+}
+
+// MDC (0x160) at slow drive, given once: nominal drive gave wrong reads (docs/link-policy.md, "The MDC pad's drive
+// strength"), and the last entry for a pad wins. Then MDIO's data and the reset line, an output.
+/bus@f0000/pinctrl@f4000/main-mdio0-ethcap-default-pins {
+	pinctrl-single,pins = <0x160 0x90000 0x15c 0x54000 0x1b0 0x10007>;
+}
+
+// It drives the reset and reads the INT pin.
+/bus@f0000/gpio@601000 {
+	no status;
+	...;
+}
+
+// main_uart1 is the other user of E19 and of the reset pin.
+/bus@f0000/serial@2810000 {
+	status = "disabled";
+	...;
+}

@@ -16,6 +16,18 @@
 //     recovered from;
 //   - the prefetch's part (loop_prefetch.h): made only with pf_min_us of the spin left, a skip counted and
 //     recorded, its cost in the next pass's record and line, and gone from the one after;
+//   - the loops' stats (AVB_LOOP_STATS, prof_stats): the switch, which AVB_DIAGNOSTICS does not change; a stats
+//     for each of two loops; the lines sets filled by pf_add left out, each prefetch's count in one store, so that
+//     no reading between two stores has part of it; the readings' differences, across both parts' wraps; the line;
+//   - with stats, every pass in a bank (#179 R3): binned at 0.25 us by its total and its ring, those over 30 us in
+//     total by their ring, the last bin for 255.75 us and more, the maxima exact, the table by PDUs; the handoff
+//     after the pass that sees the request, a spike just before it and just after it each in its own bank; the bank
+//     taken cleared and handed back; housekeeping late, the request missed, the bank kept and marked, its line
+//     invalid; requests with no pass between them in one bank; the line exactly, and the longest whole; a loop
+//     thread and a main thread at once, every pass in exactly one bank, each bank whole (and under ThreadSanitizer,
+//     test_loop_prof_race);
+//   - with stats, the slow passes in the stats' ring with what each did, the record's ring left empty, PROF_STATS_RING
+//     held and the rest counted dropped; a line written whole past PROF_LINE; the playouts' copy counts and line;
 //   - prof_open on this host: AVB_LOOP_SLOW_US, AVB_LOOP_PREFETCH, AVB_LOOP_PREFETCH_MIN_US and AVB_LOOP_PROF, and
 //     no counters, with the reason: the Cortex-A53's events and the user-space read need an arm64 kernel.
 
@@ -29,6 +41,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../src/loop_prefetch.h"
 #include "../src/loop_prof.h"
 
 static int failures;
@@ -559,6 +572,947 @@ static void open_here(void)
 	prof_end(NULL);
 }
 
+// Every store of a count (loop_prof.c PROF_PUBLISH, as this test builds it). While `watch` is set, each store to its
+// word is followed by a reading, as a main thread running just then would take it: one prefetch more, with all of
+// its cut, `want`.
+// While `bank_watch` is set, each store is followed by a take of its bank, as housekeeping running just then would
+// make it: `bank_early` counts those that got one.
+static struct prof_stats *watch, *bank_watch;
+static uint64_t watch_was, want;
+static unsigned stores, partial, bank_early;
+void publish_seen(_Atomic uint64_t *v, uint64_t x);
+void publish_seen(_Atomic uint64_t *v, uint64_t x)
+{
+	atomic_store_explicit(v, x, memory_order_relaxed);
+	static struct prof_bank early;
+	if (bank_watch != NULL && prof_bank_take(bank_watch, &early)) {
+		bank_early++;
+	}
+	if (watch != NULL && v == &watch->pf_cut) {
+		uint64_t lines, made;
+		prof_cut_take(watch, &watch_was, &lines, &made);
+		stores++;
+		partial += lines != want || made != 1u;
+	}
+}
+
+static void cut(struct prof_stats *st, const struct pf_set *s, unsigned lines)
+{
+	CHECK(s->cut == lines, "the set left out %u lines, not %u", s->cut, lines);
+	want = s->cut;
+	prof_pf_cut(st, s);
+}
+
+static void stats(void)
+{
+	// the switch: "1", and only it, whatever AVB_DIAGNOSTICS is
+	const struct {
+		const char *stats, *diag;
+		bool on;
+	} env[] = {{"1", NULL, true}, {"1", "0", true}, {NULL, "1", false}, {"0", "1", false}, {"", NULL, false},
+		   {"yes", NULL, false}, {"11", NULL, false}};
+	for (unsigned i = 0; i < sizeof env / sizeof env[0]; ++i) {
+		if (env[i].stats != NULL) {
+			setenv("AVB_LOOP_STATS", env[i].stats, 1);
+		} else {
+			unsetenv("AVB_LOOP_STATS");
+		}
+		if (env[i].diag != NULL) {
+			setenv("AVB_DIAGNOSTICS", env[i].diag, 1);
+		} else {
+			unsetenv("AVB_DIAGNOSTICS");
+		}
+		CHECK(prof_stats_requested() == env[i].on, "AVB_LOOP_STATS %s, AVB_DIAGNOSTICS %s: %s",
+		      env[i].stats ? env[i].stats : "unset", env[i].diag ? env[i].diag : "unset", env[i].on ? "on" : "off");
+	}
+	unsetenv("AVB_LOOP_STATS");
+	unsetenv("AVB_DIAGNOSTICS");
+
+	// a stats for each of two loops, none for a third; the same loop's again, zeroed
+	static struct loop_prof a, b, c;
+	struct prof_stats *sa = prof_stats_attach(&a), *sb = prof_stats_attach(&b);
+	CHECK(sa != NULL && sb != NULL && sa != sb && prof_stats_attach(&c) == NULL, "two loops' stats, not a third's");
+	CHECK(prof_stats_of(&a) == sa && prof_stats_of(&b) == sb && prof_stats_of(&c) == NULL && prof_stats_of(NULL) == NULL,
+	      "each loop's found");
+	atomic_store(&sa->pf_cut, 99u);
+	CHECK(prof_stats_attach(&a) == sa && atomic_load(&sa->pf_cut) == 0u, "attached again: the same, zeroed");
+
+	// sets filled as the loops fill theirs: past PF_MAX_LINES, past PF_SPANS (spans a line apart), by exactly one
+	// line, and within both; each prefetch's count published in one store
+	static _Alignas(64) char buf[PF_LINE * 300u];
+	struct pf_set s;
+	watch = sa;
+	watch_was = 0;
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * 300u, false);
+	cut(sa, &s, 300u - PF_MAX_LINES);
+	pf_reset(&s);
+	for (unsigned k = 0; k < PF_SPANS + 3u; ++k) {
+		pf_add(&s, buf + 2u * k * PF_LINE, PF_LINE, true);
+	}
+	cut(sa, &s, 3u);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 1u), false);
+	cut(sa, &s, 1u);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * 10u, false);
+	cut(sa, &s, 0u);
+	watch = NULL;
+	CHECK(stores == 3u && partial == 0u, "3 prefetches that left lines out, each in one store: %u stores, %u readings "
+	      "with part of one", stores, partial);
+
+	// the readings: what moved since the one before
+	uint64_t was = 0, lines, made;
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 48u && made == 3u, "48 lines in 3 prefetches: %" PRIu64 " in %" PRIu64, lines, made);
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 1u), false);
+	prof_pf_cut(sa, &s);
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 1u && made == 1u, "then 1 line in 1: %" PRIu64 " in %" PRIu64, lines, made);
+	prof_cut_take(sa, &was, &lines, &made);
+	CHECK(lines == 0u && made == 0u, "then none: %" PRIu64 " in %" PRIu64, lines, made);
+	// the prefetches' part past 2^32 (into the lines'), and the whole word past 2^64, between two readings
+	pf_reset(&s);
+	pf_add(&s, buf, PF_LINE * (PF_MAX_LINES + 2u), false);
+	const uint64_t from[] = {UINT32_MAX, UINT64_MAX, (UINT64_C(7) << 32) + UINT32_MAX};
+	for (unsigned i = 0; i < 3u; ++i) {
+		atomic_store(&sb->pf_cut, from[i]);
+		was = from[i];
+		prof_pf_cut(sb, &s);
+		prof_cut_take(sb, &was, &lines, &made);
+		CHECK(lines == 2u && made == 1u, "from %#" PRIx64 ": 2 lines in 1, %" PRIu64 " in %" PRIu64, from[i], lines,
+		      made);
+	}
+
+	// the line, the longest whole under PROF_SAY
+	char line[PROF_SAY];
+	size_t n = prof_cut("listener", 48, 3, line, sizeof line);
+	CHECK(n == strlen(line) && strcmp(line, "listener prof: prefetch cut 48 lines in 3 prefetches") == 0, "%s", line);
+	n = prof_cut("listener", UINT32_MAX, UINT32_MAX, line, sizeof line);
+	CHECK(n == strlen(line) && n < sizeof line - 1u, "%zu: %s", n, line);
+	CHECK(prof_cut("listener", 1, 1, line, 0) == 0u, "no room: nothing");
+
+	// the settings line says it, for a loop with stats, and the diagnostics' setting with it (#179 R1)
+	setup(&a);
+	setup(&c);
+	char b2[PROF_SAY];
+	const char *diag = getenv("AVB_DIAGNOSTICS");
+	char *diag_was = diag != NULL ? strdup(diag) : NULL;
+	unsetenv("AVB_DIAGNOSTICS");
+	prof_settings(&a, "talker", b2, sizeof b2);
+	CHECK(strstr(b2, "; stats on (AVB_LOOP_STATS=1), diagnostics off (AVB_DIAGNOSTICS not 1)") != NULL, "%s", b2);
+	setenv("AVB_DIAGNOSTICS", "1", 1);
+	prof_settings(&a, "talker", b2, sizeof b2);
+	CHECK(strstr(b2, "; stats on (AVB_LOOP_STATS=1), diagnostics on (AVB_DIAGNOSTICS=1)") != NULL, "%s", b2);
+	prof_settings(&c, "talker", b2, sizeof b2);
+	CHECK(strstr(b2, "stats") == NULL && strstr(b2, "diagnostics") == NULL, "%s", b2);
+	if (diag_was != NULL) {
+		setenv("AVB_DIAGNOSTICS", diag_was, 1);
+		free(diag_was);
+	} else {
+		unsetenv("AVB_DIAGNOSTICS");
+	}
+
+	// detached: none, and room for another
+	prof_stats_detach(&a);
+	CHECK(prof_stats_of(&a) == NULL && prof_stats_attach(&c) != NULL, "detached: none, room for another");
+	prof_stats_detach(&b);
+	prof_stats_detach(&c);
+}
+
+// With stats (prof_account_stats): one pass as pass() makes it, which did `pdus` of what sorts the passes (did[0]);
+// no counters
+static void pass_st(struct loop_prof *p, struct prof_stats *st, uint64_t t0, int64_t late, const uint32_t *ph,
+		    uint32_t pdus)
+{
+	p->t0 = t0;
+	p->c0_ok = false;
+	p->late_ns = late;
+	uint64_t t = t0;
+	p->np = 0;
+	for (unsigned i = 0; i < 5u; ++i) {
+		t += ph[i];
+		p->stamp[p->np++] = t;
+	}
+	prof_did_clear(st);
+	prof_did(st, 0, pdus);
+	prof_did(st, 1, 1u);
+	prof_account_stats(p, st, t + ph[5], NULL, false);
+}
+
+static uint64_t binned(const struct prof_bank *b, unsigned set)
+{
+	uint64_t n = 0;
+	for (unsigned k = 0; k < PROF_BINS; ++k) {
+		n += b->bins[set][k];
+	}
+	return n;
+}
+
+static const char *const DID[PROF_DID] = {"pdus", "other", NULL};
+
+// a loop's stats as the listener sets them: its "ring" binned (PHASES[1]), the passes sorted by did[0]
+static struct prof_stats *stats_for(struct loop_prof *p)
+{
+	setup(p);
+	struct prof_stats *st = prof_stats_attach(p);
+	if (st != NULL) {
+		st->ring_phase = 1;
+		st->did_names = DID;
+		st->pdu_key = 0;
+	}
+	return st;
+}
+
+// 5 ns ticks: a pass of 1 us, `ring` ticks in the ring, 0.5 us after it, `late` late
+static void quick(struct loop_prof *p, struct prof_stats *st, uint64_t *t, uint32_t ring, int64_t late, uint32_t pdus)
+{
+	const uint32_t ph[PROF_PHASES] = {200, ring, 0, 0, 0, 100};
+	pass_st(p, st, *t, late, ph, pdus);
+	*t += 100000u;
+}
+
+static void banks(void)
+{
+	static struct loop_prof p;
+	struct prof_stats *st = stats_for(&p);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	uint64_t t = 1000000u;
+	// the bins, the maxima and the table: 14.25 us in the ring and 15.75 in all, 3 PDUs; 35 us of 46 us, 12 PDUs (9
+	// or more); a ring of 300 us, 300 us late, none
+	quick(&p, st, &t, 2850, 0, 3);
+	const uint32_t slow[PROF_PHASES] = {200, 7000, 0, 0, 0, 2000};
+	pass_st(&p, st, t, 0, slow, 12);
+	t += 100000u;
+	quick(&p, st, &t, 60000, 300000, 0);
+	const struct prof_bank *b = &st->bank[st->cur];
+	CHECK(b->passes == 3u && binned(b, PROF_BIN_TOTAL) == 3u && binned(b, PROF_BIN_PHASE) == 3u &&
+	      binned(b, PROF_BIN_SUBSET) == 2u, "3 passes, 3 binned in all and by the ring, 2 over 30 us: %" PRIu64 " %" PRIu64
+	      " %" PRIu64 " %" PRIu64, b->passes, binned(b, PROF_BIN_TOTAL), binned(b, PROF_BIN_PHASE),
+	      binned(b, PROF_BIN_SUBSET));
+	CHECK(b->bins[PROF_BIN_TOTAL][63] == 1u && b->bins[PROF_BIN_PHASE][57] == 1u && b->bins[PROF_BIN_TOTAL][184] == 1u &&
+	      b->bins[PROF_BIN_PHASE][140] == 1u && b->bins[PROF_BIN_SUBSET][140] == 1u &&
+	      b->bins[PROF_BIN_TOTAL][PROF_BINS - 1u] == 1u && b->bins[PROF_BIN_PHASE][PROF_BINS - 1u] == 1u &&
+	      b->bins[PROF_BIN_SUBSET][PROF_BINS - 1u] == 1u, "each in its 0.25 us bin, the last for 255.75 us and more");
+	CHECK(b->max_ns[PROF_BIN_TOTAL] == 601500u && b->max_ns[PROF_BIN_PHASE] == 300000u &&
+	      b->max_ns[PROF_BIN_SUBSET] == 300000u, "the maxima, exact: %" PRIu64 " %" PRIu64 " %" PRIu64,
+	      b->max_ns[PROF_BIN_TOTAL], b->max_ns[PROF_BIN_PHASE], b->max_ns[PROF_BIN_SUBSET]);
+	CHECK(b->n[3] == 1u && b->ticks[3] == 2850u && b->sq[3] == 2850u * 2850u && b->n[PROF_PDUS - 1u] == 1u &&
+	      b->ticks[PROF_PDUS - 1u] == 7000u && b->sq[PROF_PDUS - 1u] == 49000000u && b->n[0] == 1u &&
+	      b->ticks[0] == 60000u && b->sq[0] == 3600000000u, "the table: passes, ring ticks and their squares by PDUs");
+	CHECK(b->over[0] == 1u && b->over[1] == 1u && b->over[2] == 1u && b->seq == 0u && b->missed == 0u,
+	      "over 60, 100, 150 us: one each, of 15.75, 46 and 601.5 us");
+
+	// the passes over 30 us in total are binned by their ring, whatever the ring took: 40 us with 5 us of ring
+	const uint32_t long_short[PROF_PHASES] = {200, 1000, 0, 0, 0, 6800};
+	static struct loop_prof r;
+	struct prof_stats *sr = stats_for(&r);
+	CHECK(sr != NULL, "a second loop's stats");
+	if (sr != NULL) {
+		pass_st(&r, sr, 1000000u, 0, long_short, 1);
+		CHECK(sr->bank[sr->cur].bins[PROF_BIN_SUBSET][20] == 1u && binned(&sr->bank[sr->cur], PROF_BIN_SUBSET) == 1u,
+		      "40 us in all, 5 us of ring: in the bins of those over 30 us, at 5.00");
+		// a bin holds from its lower end to the next one's: 14.255 us of ring in 14.25's
+		const uint32_t inside[PROF_PHASES] = {200, 2851, 0, 0, 0, 100};
+		pass_st(&r, sr, 2000000u, 0, inside, 1);
+		CHECK(sr->bank[sr->cur].bins[PROF_BIN_PHASE][57] == 1u && sr->bank[sr->cur].bins[PROF_BIN_PHASE][58] == 0u,
+		      "14.255 us in the bin of 14.25");
+		prof_stats_detach(&r);
+	}
+
+	// the handoff: the pass that sees the request is the last of its bank, the spike in it; the next is in the next
+	struct prof_bank out;
+	CHECK(!prof_bank_take(st, &out), "none completed before a request");
+	prof_bank_request(st);
+	CHECK(!prof_bank_take(st, &out), "none completed before the next pass");
+	quick(&p, st, &t, 40000, 0, 1);
+	quick(&p, st, &t, 100, 0, 1);
+	CHECK(prof_bank_take(st, &out) && out.seq == 1u && out.passes == 4u && out.max_ns[PROF_BIN_PHASE] == 300000u &&
+	      out.n[1] == 1u, "the bank of request 1: the 3 passes and the one that saw it, %" PRIu64 " passes",
+	      out.passes);
+	CHECK(st->bank[st->cur].passes == 1u && st->bank[st->cur].max_ns[PROF_BIN_PHASE] == 500u,
+	      "the pass after it in the next bank, alone");
+	CHECK(!prof_bank_take(st, &out), "taken once");
+	const struct prof_bank *spare = &st->bank[st->cur ^ 1u];
+	CHECK(spare->passes == 0u && binned(spare, PROF_BIN_TOTAL) == 0u && atomic_load(&st->spare_back),
+	      "the bank taken: cleared and handed back");
+	// a spike just after the boundary: in the next bank, not in the one requested
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);
+	quick(&p, st, &t, 50000, 0, 1);
+	CHECK(prof_bank_take(st, &out) && out.seq == 2u && out.passes == 2u && out.max_ns[PROF_BIN_PHASE] == 500u,
+	      "request 2's bank: no spike, %" PRIu64 " ns", out.max_ns[PROF_BIN_PHASE]);
+	CHECK(st->bank[st->cur].max_ns[PROF_BIN_PHASE] == 250000u, "the spike after it in the next");
+
+	// housekeeping late: a request while the spare is not back is missed, and the loop keeps its bank; that bank
+	// spans two windows, and its line says so
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // hands over request 3's
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // request 4: the spare not taken yet
+	quick(&p, st, &t, 100, 0, 1);
+	CHECK(st->bank[st->cur].missed == 1u && st->bank[st->cur].passes == 2u, "request 4 missed, the bank kept: %" PRIu64
+	      " missed, %" PRIu64 " passes", st->bank[st->cur].missed, st->bank[st->cur].passes);
+	CHECK(prof_bank_take(st, &out) && out.seq == 3u && out.missed == 0u && out.passes == 2u && out.requests == 1u,
+	      "request 3's bank, late: whole, %" PRIu64 " passes", out.passes);
+	// the spare back, no request since: the first pass that finds it hands request 4's over, marked
+	CHECK(!prof_bank_take(st, &out), "request 4's not before a pass");
+	quick(&p, st, &t, 100, 0, 1);
+	CHECK(prof_bank_take(st, &out) && out.seq == 4u && out.missed == 1u && out.passes == 3u && out.requests == 1u &&
+	      out.pass_end == atomic_load(&p.passes), "request 4's bank, at the pass after the spare is back: the "
+	      "passes until then, marked, to pass %" PRIu64 " of %" PRIu64, out.pass_end, atomic_load(&p.passes));
+	static char line[PROF_STATS_LINE + 1u];
+	prof_bank_line(&p, st, "listener", &out, line, PROF_STATS_LINE);
+	CHECK(strstr(line, "listener 10 s #4: 3 passes, 3 binned; ") == line &&
+	      strstr(line, "handoffs missed 1 (the window is invalid); requests 1; to pass ") != NULL, "%s", line);
+	// handed over once: the next pass counts into the next bank
+	quick(&p, st, &t, 100, 0, 1);
+	CHECK(!prof_bank_take(st, &out) && st->bank[st->cur].passes == 1u && st->bank[st->cur].missed == 0u,
+	      "request 4's handed over once");
+
+	// requests with no pass between them (the loop idle): one bank, numbered by the last, counting them
+	prof_bank_request(st);
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);
+	CHECK(prof_bank_take(st, &out) && out.seq == 6u && out.missed == 0u && out.passes == 2u && out.requests == 2u,
+	      "requests 5 and 6 idle: one bank, #%" PRIu64 ", %" PRIu64 " requests", out.seq, out.requests);
+	prof_bank_line(&p, st, "listener", &out, line, PROF_STATS_LINE);
+	CHECK(strstr(line, "; requests 2 (no pass between them: the window is longer); to pass ") != NULL, "%s", line);
+	// the loop stopped: its own bank closed by housekeeping, the teardown's, its line marked so
+	quick(&p, st, &t, 100, 0, 1);
+	prof_bank_final(&p, st, &out);
+	prof_bank_line(&p, st, "listener", &out, line, PROF_STATS_LINE);
+	CHECK(out.teardown && out.seq == 7u && out.passes == 1u &&
+	      strstr(line, "listener 10 s teardown #7: 1 passes, ") == line && !st->bank[st->cur].teardown,
+	      "the last bank, closed after the loop: the teardown's, %s", line);
+	// the loop stopped with a request it saw while the spare was out: the last bank closes that one, not one more
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // hands over request 8's
+	prof_bank_request(st);
+	quick(&p, st, &t, 100, 0, 1);   // request 9: the spare not taken yet
+	CHECK(prof_bank_take(st, &out) && out.seq == 8u, "request 8's bank");
+	prof_bank_final(&p, st, &out);
+	CHECK(out.teardown && out.seq == 9u && out.requests == 1u && out.missed == 1u && out.passes == 1u,
+	      "the last bank, closing request 9 seen with the spare out: #%" PRIu64 ", %" PRIu64 " requests", out.seq,
+	      out.requests);
+
+	// the line: every bin that holds any, by its lower end, the table in ticks at the counter's rate; the records by
+	// kind, and the late PDUs by input (keep_key "late")
+	static struct loop_prof q;
+	struct prof_stats *sq = stats_for(&q);
+	CHECK(sq != NULL && sq != st, "a second loop's stats");
+	if (sq == NULL) {
+		return;
+	}
+	static const char *const did_late[PROF_DID] = {"pdus", "other", "late", NULL};
+	sq->did_names = did_late;
+	sq->keep_key = 2;
+	t = 1000000u;
+	quick(&q, sq, &t, 2850, 0, 3);
+	pass_st(&q, sq, t, 0, slow, 12);
+	t += 100000u;
+	quick(&q, sq, &t, 60000, 300000, 0);
+	prof_bank_request(sq);
+	quick(&q, sq, &t, 2850, 0, 3);
+	CHECK(prof_bank_take(sq, &out), "taken");
+	size_t n = prof_bank_line(&q, sq, "listener", &out, line, PROF_STATS_LINE);
+	const char *want_line = "listener 10 s #1: 4 passes, 4 binned; over 60 us 1, 100 us 1, 150 us 1; handoffs missed 0; "
+				"requests 1; to pass 4; max total 601500 ns, ring 300000 ns, ring over 30 us 300000 ns; total us 15.75:2 46.00:1 "
+				"255.75+:1; ring us 14.25:2 35.00:1 255.75+:1; ring over 30 us, us 35.00:1 255.75+:1; ring by pdus, "
+				"ticks at 200000000 Hz: 0 n 1 sum 60000 sq 3600000000 3 n 2 sum 5700 sq 16245000 9+ n 1 sum 7000 sq "
+				"49000000; records slow 1, kept 0, rebind 0, untimed 0; dropped slow 0, kept 0, rebind 0, untimed 0; "
+				"late by input counted 0,0,0,0,0,0,0,0, recorded 0,0,0,0,0,0,0,0, dropped 0,0,0,0,0,0,0,0";
+	CHECK(n == strlen(line) && strcmp(line, want_line) == 0, "the line:\n%s\n%s", line, want_line);
+
+	// the longest line: every bin and count at its widest, with keep_key by input, whole in PROF_STATS_LINE
+	memset(&out, 0xff, sizeof out);
+	n = prof_bank_line(&q, sq, "listener", &out, line, PROF_STATS_LINE);
+	const char *table = " 9+ n 18446744073709551615 sum 18446744073709551615 sq 18446744073709551615; records slow ";
+	const char *end = ", dropped 18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615,"
+			  "18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615";
+	CHECK(n == strlen(line) && n < PROF_STATS_LINE - 1u && strstr(line, table) != NULL &&
+	      strstr(line, "; late by input counted 18446744073709551615,") != NULL &&
+	      strcmp(line + n - strlen(end), end) == 0, "the longest line whole: %zu bytes of %u", n, PROF_STATS_LINE);
+	prof_stats_detach(&p);
+}
+
+// the bank's counts over each threshold are the loop's own (prof_account's, strictly over), each apart: totals on both
+// sides of 30, 100 and 150 us, one over 100 us by its lateness alone. With AVB_LOOP_SLOW_US=30 the passes binned by
+// their ring over PROF_SUBSET_NS are the loop's over 30 us (#179 R2, R3)
+static void edges(void)
+{
+	static struct loop_prof p;
+	struct prof_stats *st = stats_for(&p);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	p.slow_us = 30;
+	p.over_ns[0] = 30000;
+	// the work in 5 ns ticks, ring and the rest, and the lateness in ns: 30.000, 30.001, 100.000 us; 99.000 us and
+	// 1.001 late; 100.001, 150.000, 150.001 us
+	static const struct {
+		uint32_t ring, rest;
+		int64_t late;
+	} pass[] = {
+		{1000, 5000, 0}, {1000, 5000, 1}, {1000, 19000, 0}, {1000, 18800, 1001},
+		{1000, 19000, 1}, {1000, 29000, 0}, {1000, 29000, 1},
+	};
+	uint64_t t = 1000000u;
+	for (unsigned i = 0; i < sizeof pass / sizeof pass[0]; ++i) {
+		const uint32_t ph[PROF_PHASES] = {0, pass[i].ring, 0, 0, 0, pass[i].rest};
+		pass_st(&p, st, t, pass[i].late, ph, 1);
+		t += 100000u;
+	}
+	const struct prof_bank *b = &st->bank[st->cur];
+	CHECK(b->over[0] == 6u && b->over[1] == 4u && b->over[2] == 1u, "over 30, 100 and 150 us: %" PRIu64 " %" PRIu64
+	      " %" PRIu64 ", want 6 4 1", b->over[0], b->over[1], b->over[2]);
+	uint64_t own[PROF_OVER];
+	for (unsigned k = 0; k < PROF_OVER; ++k) {
+		own[k] = atomic_load(&p.over[k]);
+	}
+	CHECK(b->over[0] == own[0] && b->over[1] == own[1] && b->over[2] == own[2], "the loop's own: %" PRIu64 " %" PRIu64
+	      " %" PRIu64, own[0], own[1], own[2]);
+	CHECK(binned(b, PROF_BIN_SUBSET) == b->over[0] && binned(b, PROF_BIN_TOTAL) == 7u,
+	      "the ring of those over 30 us: %" PRIu64 " passes, as over 30 us", binned(b, PROF_BIN_SUBSET));
+	prof_stats_detach(&p);
+}
+
+// a loop thread with stats and a main thread at once: every pass in exactly one bank, each bank whole; every 97th
+// pass slow (75 us of ring), each in the slow ring whole, as it did it, or counted dropped
+#define BANK_PASSES 300000u
+#define BANK_SLOW_RING 15000u
+static struct loop_prof bank_loop;
+static struct prof_stats *bank_st;
+static void *bank_producer(void *arg)
+{
+	(void)arg;
+	uint64_t t = 1000000u;
+	for (unsigned i = 0; i < BANK_PASSES; ++i) {
+		quick(&bank_loop, bank_st, &t, i % 97u == 0u ? BANK_SLOW_RING : 100u + i % 7000u, 0, i % 11u);
+	}
+	return NULL;
+}
+
+// the slow passes taken so far, and those not as their pass made them
+static uint64_t slow_taken, slow_bad;
+static void slow_drain(void)
+{
+	struct prof_did_rec d;
+	uint32_t n;
+	while (prof_take_did(bank_st, PROF_RING_SLOW, &d, &n)) {
+		slow_taken++;
+		slow_bad += d.r.phase[1] != BANK_SLOW_RING || (d.r.pass - 1u) % 97u != 0u || d.did[0] != (d.r.pass - 1u) % 11u;
+	}
+}
+
+static bool whole(const struct prof_bank *b)
+{
+	uint64_t n = 0;
+	for (unsigned k = 0; k < PROF_PDUS; ++k) {
+		n += b->n[k];
+	}
+	return b->passes == binned(b, PROF_BIN_TOTAL) && b->passes == binned(b, PROF_BIN_PHASE) && b->passes == n;
+}
+
+static void bank_threads(void)
+{
+	bank_st = stats_for(&bank_loop);
+	CHECK(bank_st != NULL, "stats");
+	if (bank_st == NULL) {
+		return;
+	}
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, bank_producer, NULL) == 0, "thread");
+	// as housekeeping does, without its 10 s between: a request, then its bank once the loop hands it over
+	static struct prof_bank out;
+	uint64_t sum = 0, banks_taken = 0, last = 0, missed = 0;
+	unsigned bad = 0;
+	while (atomic_load(&bank_loop.passes) < BANK_PASSES) {
+		prof_bank_request(bank_st);
+		bool got = false;
+		while (!(got = prof_bank_take(bank_st, &out)) && atomic_load(&bank_loop.passes) < BANK_PASSES) {
+			slow_drain();
+		}
+		if (got) {
+			bad += !whole(&out) || out.seq <= last;
+			missed += out.missed;
+			last = out.seq;
+			sum += out.passes;
+			banks_taken++;
+		}
+	}
+	pthread_join(th, NULL);
+	if (prof_bank_take(bank_st, &out)) {
+		bad += !whole(&out);
+		missed += out.missed;
+		sum += out.passes;
+		banks_taken++;
+	}
+	// the last window: the loop's bank, now that its thread is done
+	const struct prof_bank *b = &bank_st->bank[bank_st->cur];
+	bad += !whole(b);
+	sum += b->passes;
+	CHECK(sum == BANK_PASSES && bad == 0u && missed == 0u && banks_taken > 1u, "%" PRIu64 " banks: %" PRIu64 " passes "
+	      "of %u, %u not whole, %" PRIu64 " handoffs missed", banks_taken, sum, BANK_PASSES, bad, missed);
+	slow_drain();
+	uint64_t slow = (BANK_PASSES + 96u) / 97u, dropped = atomic_load(&bank_loop.drops);
+	CHECK(slow_taken > 0u && slow_taken + dropped == slow && slow_bad == 0u, "the slow passes: %" PRIu64 " taken and %"
+	      PRIu64 " dropped of %" PRIu64 ", %" PRIu64 " not as their pass made them", slow_taken, dropped, slow, slow_bad);
+	prof_stats_detach(&bank_loop);
+}
+
+// the listener's did names and a fast pass (3 us), for passes with late PDUs (the rings shared, late_kept)
+static const char *const LATE_DID[PROF_DID] = {"pdus", "other", "late", NULL};
+static const char *const LATE_WRITES[PROF_DID] = {"pdus", "other", "late", "writes", NULL};
+static const uint32_t FAST[PROF_PHASES] = {200, 300, 0, 0, 0, 100};      // 3 us
+// a pass from *t, its phases ph and its lateness late_ns, its counters moving 10 * (i + 1) from 1000 * (i + 1), its
+// prefetch made (12 lines, 40 ticks, 777 cycles), at gPTP 123456789 ns + *t; late PDUs by input in `by` (NULL: none),
+// `late_pdus` of them the PDUs late (the pass-wide count)
+static void late_full(struct loop_prof *p, struct prof_stats *st, uint64_t *t, const uint32_t *ph, int64_t late_ns,
+		      const uint32_t *by, uint32_t late_pdus)
+{
+	p->t0 = *t;
+	p->c0_ok = true;
+	uint64_t c[PROF_EV];
+	for (unsigned i = 0; i < PROF_EV; ++i) {
+		p->c0[i] = 1000u * (i + 1u) + *t;
+		c[i] = p->c0[i] + 10u * (i + 1u);
+	}
+	p->gptp_ns = 123456789 + (int64_t)*t;
+	p->late_ns = late_ns;
+	p->pf = PROF_PF_DONE;
+	p->pf_lines = 12;
+	p->pf_ticks = 40;
+	p->pf_cycles = 777;
+	p->pf_cycles_ok = true;
+	uint64_t at = *t;
+	p->np = 0;
+	for (unsigned i = 0; i < 5u; ++i) {
+		at += ph[i];
+		p->stamp[p->np++] = at;
+	}
+	prof_did_clear(st);
+	prof_did(st, 0, 3u);
+	for (unsigned i = 0; by != NULL && i < PROF_IN; ++i) {
+		for (uint32_t k = 0; k < by[i]; ++k) {
+			prof_key(st, i);
+		}
+	}
+	prof_did(st, 2, late_pdus);
+	prof_account_stats(p, st, at + ph[5], c, true);
+	*t += 100000u;
+}
+static void late_pass(struct loop_prof *p, struct prof_stats *st, uint64_t *t, const uint32_t *ph, uint32_t late_pdus)
+{
+	const uint32_t by[PROF_IN] = {late_pdus};
+	late_full(p, st, t, ph, 0, by, late_pdus);
+}
+
+// the rings shared: a loop thread and a main thread slower than it, so that a ring fills and the loop writes each
+// slot as soon as it is taken: every record taken whole, as its pass made it, numbered one more each in its ring, or
+// counted dropped (ThreadSanitizer, test_loop_prof_race: the slot's copy before the tail's release). `kept` 0: slow
+// passes only; 1: every other pass a fast one with a late PDU (late_kept), into the second ring; 2: every pass that,
+// so that each slot is published by the kept path's own release
+#define RING_PASSES (3u * PROF_STATS_RING)
+static struct loop_prof ring_loop;
+static struct prof_stats *ring_st;
+static atomic_bool ring_done;
+static atomic_uint ring_kept;
+static bool ring_is_kept(unsigned kept, uint64_t i)
+{
+	return kept == 2u || (kept == 1u && i % 2u == 1u);
+}
+static void *ring_producer(void *arg)
+{
+	(void)arg;
+	uint64_t t = 1000000u;
+	for (unsigned i = 0; i < RING_PASSES; ++i) {
+		if (ring_is_kept(atomic_load(&ring_kept), i)) {
+			late_pass(&ring_loop, ring_st, &t, FAST, 1);
+		} else {
+			quick(&ring_loop, ring_st, &t, BANK_SLOW_RING + i % 64u, 0, i % 11u);
+		}
+	}
+	atomic_store(&ring_done, true);
+	return NULL;
+}
+
+static void slow_ring_threads(unsigned kept)
+{
+	ring_st = stats_for(&ring_loop);
+	CHECK(ring_st != NULL, "stats");
+	if (ring_st == NULL) {
+		return;
+	}
+	if (kept != 0u) {
+		ring_st->did_names = LATE_DID;
+		ring_st->keep_key = 2;
+	}
+	atomic_store(&ring_kept, kept);
+	atomic_store(&ring_done, false);
+	pthread_t th;
+	CHECK(pthread_create(&th, NULL, ring_producer, NULL) == 0, "thread");
+	uint64_t taken[2] = {0, 0}, bad = 0, out_of_order = 0;
+	struct prof_did_rec d;
+	uint32_t n;
+	for (;;) {
+		bool done = atomic_load(&ring_done), any = false;
+		for (unsigned ring = PROF_RING_SLOW; ring <= PROF_RING_KEPT; ++ring) {
+			if (!prof_take_did(ring_st, ring, &d, &n)) {
+				continue;
+			}
+			any = true;
+			out_of_order += n != taken[ring];
+			taken[ring]++;
+			bad += ring == PROF_RING_KEPT
+				       ? !ring_is_kept(kept, d.r.pass - 1u) || d.kind != PROF_REC_KEPT ||
+						 !(d.r.have & PROF_HAVE_KEPT) || d.r.phase[1] != FAST[1] || d.did[0] != 3u ||
+						 d.did[2] != 1u || d.key_in[0] != 1u
+				       : ring_is_kept(kept, d.r.pass - 1u) || d.kind != PROF_REC_SLOW ||
+						 (d.r.have & PROF_HAVE_KEPT) || d.r.phase[1] != BANK_SLOW_RING + (d.r.pass - 1u) % 64u ||
+						 d.did[0] != (d.r.pass - 1u) % 11u || d.key_in[0] != 0u;
+			nanosleep(&(struct timespec){.tv_nsec = 2000}, NULL);
+		}
+		if (!any && done) {
+			break;
+		}
+	}
+	pthread_join(th, NULL);
+	const struct prof_bank *b = &ring_st->bank[ring_st->cur];
+	uint64_t n_kept = kept == 2u ? RING_PASSES : kept == 1u ? RING_PASSES / 2u : 0u, n_slow = RING_PASSES - n_kept;
+	uint64_t slow_dropped = atomic_load(&ring_loop.drops), kept_dropped = b->dropped[PROF_REC_KEPT];
+	CHECK(taken[PROF_RING_SLOW] + slow_dropped == n_slow && taken[PROF_RING_KEPT] + kept_dropped == n_kept &&
+	      b->recs[PROF_REC_SLOW] == taken[PROF_RING_SLOW] && b->dropped[PROF_REC_SLOW] == slow_dropped &&
+	      b->recs[PROF_REC_KEPT] == taken[PROF_RING_KEPT] && slow_dropped + kept_dropped > 0u && bad == 0u &&
+	      out_of_order == 0u,
+	      "the rings shared%s: slow %" PRIu64 " taken, %" PRIu64 " dropped of %" PRIu64 "; kept %" PRIu64 " taken, %"
+	      PRIu64 " dropped of %" PRIu64 "; %" PRIu64 " not as their pass made them, %" PRIu64 " out of their order",
+	      kept == 2u ? ", every pass kept" : kept == 1u ? ", every other pass kept" : "", taken[PROF_RING_SLOW],
+	      slow_dropped, n_slow, taken[PROF_RING_KEPT], kept_dropped, n_kept, bad, out_of_order);
+	CHECK(b->key_said[0] == n_kept && b->key_recorded[0] == taken[PROF_RING_KEPT] && b->key_dropped[0] == kept_dropped,
+	      "the late PDUs: %" PRIu64 " counted, %" PRIu64 " recorded, %" PRIu64 " dropped", b->key_said[0],
+	      b->key_recorded[0], b->key_dropped[0]);
+	prof_stats_detach(&ring_loop);
+}
+
+// with stats a slow pass goes into the stats' ring with what it did, the record's ring left empty; that ring holds
+// PROF_STATS_RING, the drops counted; without stats, as prof_account
+static void did_ring(void)
+{
+	static struct loop_prof p;
+	struct prof_stats *st = stats_for(&p);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	uint64_t t = 1000000u;
+	const uint32_t slow[PROF_PHASES] = {200, 7000, 0, 0, 0, 10000};
+	for (uint32_t i = 0; i < 3u; ++i) {
+		quick(&p, st, &t, 100, 0, 9);
+		pass_st(&p, st, t, 0, slow, i);
+		t += 100000u;
+	}
+	struct prof_rec r;
+	CHECK(!prof_take(&p, &r) && atomic_load(&p.head) == atomic_load(&p.tail), "the record's ring left empty");
+	struct prof_did_rec d;
+	uint32_t n;
+	for (uint32_t i = 0; i < 3u; ++i) {
+		CHECK(prof_take_did(st, PROF_RING_SLOW, &d, &n) && n == i && d.r.pass == 2u * i + 2u && d.did[0] == i &&
+		      d.did[1] == 1u && d.r.phase[1] == 7000u && d.kind == PROF_REC_SLOW,
+		      "slow pass %u: number %" PRIu32 ", pass %" PRIu64 ", did %u", i, n, d.r.pass, d.did[0]);
+	}
+	CHECK(!prof_take_did(st, PROF_RING_SLOW, &d, &n) && !prof_take_did(st, PROF_RING_KEPT, &d, &n), "no more");
+	char line[PROF_DID_LINE + 1u];
+	size_t len = prof_format(&p, "listener", &d.r, line, PROF_DID_LINE);
+	len = prof_did_format(st, &d, line, len, PROF_DID_LINE);
+	CHECK(len == strlen(line) && strstr(line, "; did pdus 2, other 1") != NULL && strstr(line, "other 1,") == NULL,
+	      "what it did, its names up to the first NULL: %s", line);
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(len == strlen(line) && strncmp(line, "listener slow pass 6 at gPTP ", 29) == 0 &&
+	      strstr(line, "by input") == NULL, "no keep_key: nothing by input: %s", line);
+	for (unsigned i = 0; i < PROF_STATS_RING + 5u; ++i) {
+		pass_st(&p, st, t, 0, slow, 1);
+		t += 100000u;
+	}
+	unsigned got = 0;
+	while (prof_take_did(st, PROF_RING_SLOW, &d, &n)) {
+		got++;
+	}
+	const struct prof_bank *b = &st->bank[st->cur];
+	CHECK(got == PROF_STATS_RING && atomic_load(&p.drops) == 5u && b->dropped[PROF_REC_SLOW] == 5u &&
+	      b->recs[PROF_REC_SLOW] == PROF_STATS_RING + 3u && n == PROF_STATS_RING + 2u,
+	      "%u held, %" PRIu64 " dropped (the bank: %" PRIu64 " records, %" PRIu64 " dropped), the last number %" PRIu32,
+	      got, (uint64_t)atomic_load(&p.drops), b->recs[PROF_REC_SLOW], b->dropped[PROF_REC_SLOW], n);
+	// a slow pass that ends its bank: the bank handed over after the pass is in the ring, not before (housekeeping
+	// takes the bank, then drains the ring: rtc_poll.c prof_log)
+	prof_bank_request(st);
+	bank_watch = st;
+	bank_early = 0;
+	pass_st(&p, st, t, 0, slow, 4);
+	t += 100000u;
+	bank_watch = NULL;
+	struct prof_bank out;
+	CHECK(bank_early == 0u && prof_bank_take(st, &out) && prof_take_did(st, PROF_RING_SLOW, &d, &n) && d.did[0] == 4u,
+	      "the bank after its slow pass: %u taken during the pass", bank_early);
+	prof_stats_detach(&p);
+	// no stats: prof_account's
+	setup(&p);
+	pass_st(&p, NULL, t, 0, slow, 1);
+	CHECK(prof_take(&p, &r) && r.phase[1] == 7000u && atomic_load(&p.passes) == 1u, "without stats: the record's ring");
+}
+
+// the bank's keep_key by input: counted, recorded and dropped, input 0 to 2
+static bool by_is(const struct prof_bank *b, const uint64_t said[3], const uint64_t rec[3], const uint64_t drop[3])
+{
+	for (unsigned i = 0; i < PROF_IN; ++i) {
+		uint64_t s = i < 3u ? said[i] : 0u, r = i < 3u ? rec[i] : 0u, d = i < 3u ? drop[i] : 0u;
+		if (b->key_said[i] != s || b->key_recorded[i] != r || b->key_dropped[i] != d) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// With stats, a pass that counted keep_key (the listener's late PDUs) goes into the second ring whatever its time, its
+// line a kept pass, its record as a slow one's, made before the accounting moves the loop's state on; a slow pass with
+// it, into the slow ring, once; none by default; each ring's drops apart; work outside a pass, a record of its own
+// (prof_key_close); the bank's counts by input, exact. Without stats, only the slow passes, as prof_account.
+static void late_kept(void)
+{
+	static struct loop_prof p;
+	struct prof_stats *st = stats_for(&p);
+	CHECK(st != NULL, "stats");
+	if (st == NULL) {
+		return;
+	}
+	st->did_names = LATE_DID;
+	const uint32_t *fast = FAST;
+	const uint32_t slow[PROF_PHASES] = {200, 7000, 0, 0, 0, 10000};   // 86 us
+	const uint32_t two[PROF_IN] = {2}, one[PROF_IN] = {1}, fan[PROF_IN] = {1, 1, 1};
+	uint64_t t = 1000000u;
+	struct prof_did_rec d;
+	uint32_t n;
+	CHECK(st->keep_key == PROF_DID, "attached: no key keeps a pass (%u)", st->keep_key);
+	late_pass(&p, st, &t, fast, 1);
+	CHECK(!prof_take_did(st, PROF_RING_KEPT, &d, &n) && st->bank[st->cur].key_said[0] == 0u,
+	      "no key: a fast pass with a late PDU neither kept nor counted");
+	st->keep_key = 2;
+	late_pass(&p, st, &t, fast, 0);                                  // pass 2
+	late_full(&p, st, &t, fast, 1500, two, 2);                       // 3: kept
+	late_pass(&p, st, &t, slow, 1);                                  // 4: slow, with one
+	late_pass(&p, st, &t, slow, 0);                                  // 5: slow
+	late_full(&p, st, &t, fast, 0, fan, 1);                          // 6: kept, one PDU late for three inputs
+	// the kept pass, every field as a slow one's: its number, time and lateness, phases, counts over it and over the
+	// spin before it (from pass 2's end), the prefetch in that spin
+	uint64_t t3 = 1000000u + 2u * 100000u;
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 0u && d.kind == PROF_REC_KEPT && d.r.pass == 3u &&
+	      d.r.gptp_ns == 123456789 + (int64_t)t3 && d.r.late_ns == 1500 && d.r.phase[1] == 300u &&
+	      d.r.phase[5] == 100u && d.did[2] == 2u && d.key_in[0] == 2u && d.key_in[1] == 0u,
+	      "the fast pass with 2 late PDUs kept: number %" PRIu32 ", pass %" PRIu64 ", late %u, gPTP %" PRId64, n,
+	      d.r.pass, d.did[2], d.r.gptp_ns);
+	CHECK(d.r.have == (PROF_HAVE_WORK | PROF_HAVE_SPIN | PROF_HAVE_PF | PROF_HAVE_KEPT) && d.r.work[0] == 10u &&
+	      d.r.work[3] == 40u && d.r.spin[0] == 1000u + t3 - (1000u + t3 - 100000u + 10u) &&
+	      d.r.spin_ticks == (uint32_t)(t3 - (t3 - 100000u + 600u)) && d.r.pf == PROF_PF_DONE && d.r.pf_lines == 12u &&
+	      d.r.pf_ticks == 40u && d.r.pf_cycles == 777u,
+	      "its counts, spin and prefetch, as before the accounting: have %#x, work %" PRIu64 ", spin %" PRIu64 " in %"
+	      PRIu32 " ticks, prefetch %u lines %" PRIu64 " cycles", (unsigned)d.r.have, d.r.work[0], d.r.spin[0],
+	      d.r.spin_ticks, (unsigned)d.r.pf_lines, d.r.pf_cycles);
+	char line[PROF_DID_LINE + 1u];
+	size_t len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(len == strlen(line) && strncmp(line, "listener kept pass 3 at gPTP 0.124656789: ", 42) == 0 &&
+	      strstr(line, "= late 1.5 +") != NULL &&
+	      strstr(line, "; prefetch in it 0.20 us, 12 lines, 777 cycles") != NULL &&
+	      strstr(line, "; did pdus 3, other 0, late 2; late by input 2,0,0,0,0,0,0,0") != NULL,
+	      "its line, a kept pass: %s", line);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 1u && d.r.pass == 6u && d.did[2] == 1u &&
+	      d.key_in[0] == 1u && d.key_in[1] == 1u && d.key_in[2] == 1u && d.key_in[3] == 0u &&
+	      !prof_take_did(st, PROF_RING_KEPT, &d, &n), "one PDU late for three inputs: late 1, by input 1,1,1");
+	CHECK(prof_take_did(st, PROF_RING_SLOW, &d, &n) && n == 0u && d.r.pass == 4u && d.did[2] == 1u &&
+	      d.key_in[0] == 1u && d.kind == PROF_REC_SLOW, "the slow pass with a late PDU, once: pass %" PRIu64, d.r.pass);
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(strncmp(line, "listener slow pass 4 at gPTP ", 29) == 0 && strstr(line, "; late by input 1,0,0") != NULL,
+	      "its line, a slow pass: %s", line);
+	CHECK(prof_take_did(st, PROF_RING_SLOW, &d, &n) && n == 1u && d.r.pass == 5u && d.did[2] == 0u,
+	      "the slow pass without");
+	CHECK(!prof_take_did(st, PROF_RING_SLOW, &d, &n) && atomic_load(&p.drops) == 0u, "no more, none dropped");
+	// at slow_us exactly, kept; 1 ns over, slow (30 us of work, and late)
+	const uint32_t at30[PROF_PHASES] = {200, 5000, 0, 0, 0, 800};
+	const int64_t lates[] = {29999, 30000, 30001};
+	for (unsigned i = 0; i < 3u; ++i) {
+		late_full(&p, st, &t, at30, lates[i], one, 1);
+	}
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && d.r.pass == 7u && prof_take_did(st, PROF_RING_KEPT, &d, &n) &&
+	      d.r.pass == 8u && !prof_take_did(st, PROF_RING_KEPT, &d, &n) && prof_take_did(st, PROF_RING_SLOW, &d, &n) &&
+	      d.r.pass == 9u && d.key_in[0] == 1u, "59999, 60000 and 60001 ns: kept, kept, slow");
+	// work outside a pass: a rebind's backlog, a record of its own whatever it counted, numbered from 1, with the
+	// inputs it bound again; an untimed pass only with a late PDU; each after the passes so far. The deliveries by
+	// input (to_key "writes", prof_to): its writes, and each input's
+	st->did_names = LATE_WRITES;
+	st->to_key = 3;
+	prof_did_clear(st);
+	prof_did(st, 0, 1u);
+	prof_to(st, 1);
+	prof_key(st, 1);
+	prof_did(st, 2, 1u);
+	prof_key_close(&p, st, PROF_REC_REBIND, 5000000001, 1u << 2);
+	prof_did_clear(st);
+	prof_key_close(&p, st, PROF_REC_REBIND, 5000000002, 1u << 0 | 1u << 3);
+	prof_did_clear(st);
+	prof_key_close(&p, st, PROF_REC_UNTIMED, 5000000003, 1u << 1);
+	prof_did_clear(st);
+	prof_to(st, 0);
+	prof_to(st, 0);
+	prof_to(st, 4);
+	prof_key(st, 0);
+	prof_key(st, 0);
+	prof_did(st, 2, 2u);
+	prof_key_close(&p, st, PROF_REC_UNTIMED, -3, 1u << 1);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 4u && d.kind == PROF_REC_REBIND && d.r.pass == 9u &&
+	      d.r.gptp_ns == 5000000001 && d.key_in[1] == 1u && d.key_in[0] == 0u && d.did[0] == 1u && d.did[3] == 1u &&
+	      d.to_in[1] == 1u && d.to_in[0] == 0u && d.event == 1u && d.inputs == 1u << 2,
+	      "the rebind's backlog: number %" PRIu32 ", after pass %" PRIu64 ", rebind %" PRIu64 " of %#x", n, d.r.pass,
+	      d.event, d.inputs);
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(len == strlen(line) && strcmp(line, "listener rebind #1 of inputs 2 after pass 9 at gPTP 5.000000001; did "
+	      "pdus 1, other 0, late 1, writes 1; late by input 0,1,0,0,0,0,0,0; writes by input 0,1,0,0,0,0,0,0") == 0,
+	      "its line: %s", line);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 5u && d.kind == PROF_REC_REBIND && d.event == 2u &&
+	      d.inputs == (1u << 0 | 1u << 3) && d.did[2] == 0u, "a rebind with no late PDU: recorded, number 2");
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(strcmp(line, "listener rebind #2 of inputs 0,3 after pass 9 at gPTP 5.000000002; did pdus 0, other 0, "
+	      "late 0, writes 0; late by input 0,0,0,0,0,0,0,0; writes by input 0,0,0,0,0,0,0,0") == 0, "its line: %s",
+	      line);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && n == 6u && d.kind == PROF_REC_UNTIMED && d.key_in[0] == 2u &&
+	      d.event == 0u && d.inputs == 0u && d.to_in[0] == 2u && d.to_in[4] == 1u && d.did[3] == 3u &&
+	      !prof_take_did(st, PROF_RING_KEPT, &d, &n), "the untimed pass with 2, its writes by input, no rebind's "
+	      "number or inputs; none for the one without");
+	len = prof_rec_format(&p, st, "listener", &d, line, PROF_DID_LINE);
+	CHECK(strncmp(line, "listener untimed after pass 9 at gPTP 0.000000003; did pdus 0", 61) == 0 &&
+	      strstr(line, "; writes by input 2,0,0,0,1,0,0,0") != NULL, "its line: %s", line);
+	st->did_names = LATE_DID;
+	st->to_key = PROF_DID;
+	// counted, and no record closes it: the next pass's start clears it, and that pass is not kept for it
+	prof_key(st, 2);
+	late_pass(&p, st, &t, fast, 0);
+	CHECK(!prof_take_did(st, PROF_RING_KEPT, &d, &n), "an unclosed count: not the next pass's");
+	prof_key(st, PROF_IN);
+	// the bank: by kind, and by input exact, the unclosed count counted only
+	struct prof_bank out;
+	prof_bank_request(st);
+	late_pass(&p, st, &t, fast, 0);
+	const uint64_t said[3] = {2 + 1 + 1 + 3 + 2, 1 + 1, 1 + 1}, rec[3] = {2 + 1 + 1 + 3 + 2, 1 + 1, 1}, none[3] = {0};
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) == false && prof_bank_take(st, &out) && out.passes == 11u &&
+	      out.over[0] == 3u && out.recs[PROF_REC_SLOW] == 3u && out.recs[PROF_REC_KEPT] == 4u &&
+	      out.recs[PROF_REC_REBIND] == 2u && out.recs[PROF_REC_UNTIMED] == 1u && out.dropped[PROF_REC_KEPT] == 0u &&
+	      by_is(&out, said, rec, none),
+	      "the bank: %" PRIu64 " passes, %" PRIu64 " over; records %" PRIu64 " slow, %" PRIu64 " kept, %" PRIu64
+	      " rebind, %" PRIu64 " untimed; late by input %" PRIu64 ",%" PRIu64 ",%" PRIu64 " counted, %" PRIu64 ",%"
+	      PRIu64 ",%" PRIu64 " recorded", out.passes, out.over[0], out.recs[PROF_REC_SLOW], out.recs[PROF_REC_KEPT],
+	      out.recs[PROF_REC_REBIND], out.recs[PROF_REC_UNTIMED], out.key_said[0], out.key_said[1], out.key_said[2],
+	      out.key_recorded[0], out.key_recorded[1], out.key_recorded[2]);
+	static char bl[PROF_STATS_LINE];
+	prof_bank_line(&p, st, "listener", &out, bl, sizeof bl);
+	CHECK(strstr(bl, "; records slow 3, kept 4, rebind 2, untimed 1; dropped slow 0, kept 0, rebind 0, untimed 0; late "
+		     "by input counted 9,2,2,0,0,0,0,0, recorded 9,2,1,0,0,0,0,0, dropped 0,0,0,0,0,0,0,0") != NULL &&
+	      strlen(bl) == strcspn(bl, "\n"), "the bank's line: %s",
+	      strstr(bl, "; records") ? strstr(bl, "; records") : bl);
+	// a late storm: the second ring full, its drops its own; a slow pass after it still recorded
+	for (unsigned i = 0; i < PROF_KEPT_RING + 3u; ++i) {
+		late_pass(&p, st, &t, fast, 1);
+	}
+	late_pass(&p, st, &t, slow, 1);
+	prof_did_clear(st);
+	prof_key(st, 1);
+	prof_key_close(&p, st, PROF_REC_REBIND, 0, 1u);
+	unsigned got = 0;
+	while (prof_take_did(st, PROF_RING_KEPT, &d, &n)) {
+		got++;
+	}
+	const struct prof_bank *b = &st->bank[st->cur];
+	const uint64_t s2[3] = {PROF_KEPT_RING + 3u + 1u, 1}, r2[3] = {PROF_KEPT_RING + 1u}, d2[3] = {3, 1};
+	CHECK(got == PROF_KEPT_RING && b->dropped[PROF_REC_KEPT] == 3u && b->dropped[PROF_REC_REBIND] == 1u &&
+	      atomic_load(&p.drops) == 0u && prof_take_did(st, PROF_RING_SLOW, &d, &n) && d.key_in[0] == 1u &&
+	      b->recs[PROF_REC_SLOW] == 1u && by_is(b, s2, r2, d2),
+	      "a storm: %u kept held, %" PRIu64 " kept and %" PRIu64 " rebind dropped, %" PRIu64 " slow; the slow pass "
+	      "after it recorded", got, b->dropped[PROF_REC_KEPT], b->dropped[PROF_REC_REBIND],
+	      (uint64_t)atomic_load(&p.drops));
+	// the rebind dropped keeps its number: the next is number 4, so the one dropped shows
+	prof_did_clear(st);
+	prof_key_close(&p, st, PROF_REC_REBIND, 0, 1u);
+	CHECK(prof_take_did(st, PROF_RING_KEPT, &d, &n) && d.kind == PROF_REC_REBIND && d.event == 4u,
+	      "the rebind after the one dropped: number %" PRIu64, d.event);
+	prof_stats_detach(&p);
+	// no stats: prof_account's, the slow passes only
+	setup(&p);
+	late_pass(&p, NULL, &t, fast, 1);
+	struct prof_rec r;
+	CHECK(!prof_take(&p, &r) && atomic_load(&p.passes) == 1u, "without stats: a fast pass not recorded");
+}
+
+// a line longer than PROF_LINE, written whole
+static void file_text(void)
+{
+	char path[] = "/tmp/test_loop_prof_text.XXXXXX";
+	const char *tmp = getenv("TMPDIR");
+	char where[256];
+	snprintf(where, sizeof where, "%s/test_loop_prof_text.XXXXXX", tmp != NULL ? tmp : "/tmp");
+	int fd = mkstemp(tmp != NULL ? where : path);
+	CHECK(fd >= 0, "mkstemp");
+	if (fd < 0) {
+		return;
+	}
+	close(fd);
+	struct prof_file f = {.path = tmp != NULL ? where : path, .max = 1u << 20, .fd = -1};
+	static char big[60001];
+	memset(big, 'x', 60000);
+	CHECK(prof_file_text(&f, big, 60000), "written");
+	prof_file_close(&f);
+	struct stat sb;
+	CHECK(stat(f.path, &sb) == 0 && sb.st_size == 60001, "60000 bytes and the newline: %lld", (long long)sb.st_size);
+	unlink(f.path);
+}
+
+// a playout's copy: the calls, their bins, the line
+static void copies(void)
+{
+	static int po, jack, third;
+	struct prof_copy *c = prof_copy_attach(&po);
+	CHECK(c != NULL && prof_copy_attach(&jack) != NULL && prof_copy_attach(&third) == NULL && prof_copy_of(&po) == c,
+	      "two playouts' counts, not a third's");
+	if (c == NULL) {
+		return;
+	}
+	c->ns_q32 = 1ull << 32;         // 1 ns a tick
+	for (unsigned i = 0; i < 98u; ++i) {
+		prof_copy_note(c, 1000, 64);
+	}
+	prof_copy_note(c, 5000, 64);
+	prof_copy_note(c, 100000, 64);
+	char line[PROF_SAY];
+	size_t n = prof_copy_say(c, "playout", line, sizeof line);
+	const char *want_line = "playout copy 10 s: 100 calls, 6400 frames, 31 ns a frame; a call's copy p50 1250 ns, p99 5250, "
+				"p99.9 63750+, max since start 100000";
+	CHECK(n == strlen(line) && strcmp(line, want_line) == 0, "%s", line);
+	// the next line: what moved since
+	prof_copy_note(c, 5100, 10);
+	prof_copy_say(c, "jack", line, sizeof line);
+	CHECK(strcmp(line, "jack copy 10 s: 1 calls, 10 frames, 510 ns a frame; a call's copy p50 5250 ns, p99 5250, "
+		      "p99.9 5250, max since start 100000") == 0, "%s", line);
+	prof_copy_say(c, "jack", line, sizeof line);
+	CHECK(strstr(line, "0 calls, 0 frames, 0 ns a frame; a call's copy p50 - ns, p99 -, p99.9 -") != NULL, "%s", line);
+	CHECK(prof_copy_say(c, "jack", line, 0) == 0u, "no room: nothing");
+	CHECK(prof_copy_attach(&po) == c && atomic_load(&c->calls) == 0u, "attached again: the same, zeroed");
+	prof_copy_detach(&po);
+	prof_copy_detach(&jack);
+	CHECK(prof_copy_of(&po) == NULL && prof_copy_attach(&third) != NULL, "detached: none, room for another");
+	prof_copy_detach(&third);
+}
+
 int main(void)
 {
 	pmc();
@@ -571,6 +1525,17 @@ int main(void)
 	calls();
 	describe();
 	file();
+	stats();
+	banks();
+	edges();
+	bank_threads();
+	slow_ring_threads(0);
+	slow_ring_threads(1);
+	slow_ring_threads(2);
+	did_ring();
+	late_kept();
+	file_text();
+	copies();
 	open_here();
 	if (failures != 0) {
 		printf("test_loop_prof: %d FAILED\n", failures);

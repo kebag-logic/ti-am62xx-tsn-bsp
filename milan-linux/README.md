@@ -87,6 +87,7 @@ Every stream port's map is dynamic, the outputs' too (Milan v1.2 5.3.3.9): no AU
 | `0026`, tests and documentation | its own tests, and the builder's one-port-per-stream rule amended for the host profile |
 | `0027-aecp-tests-one-stream-port` | tests only: the AECP core at one dynamic stream port per direction (`endstation_host_one_port.yaml`): whole and idempotent edits both ways, 32 rows in one command and their pages |
 | `0027`, refusals and saved maps | one source per output channel and per input cluster channel, the refusals past the port, saved maps restored in order, a narrower format refused while mapped |
+| `0029-aecp-waits-end-for-good` | a counters notification keeps a second to the last one of its descriptor (Milan v1.2 5.4.5.2, Table 5.22). The core read a last one 24.8 to 49.7 days old as one still to come, and held the next back until then. `tests/test_aecp_notice_clock.c` checks it |
 
 `tools/gen-config.sh` generates every file milan-ctrld reads about the entity from it, through milan-fpga's own generators: `entity.conf` (the ADP fields, `adp_entity.py`), `aecp_entity_gen.h` (the AEM image, `aecp_entity.py`), `srp_entity_gen.h` (the shape header, `srp_entity.py`) and `nvm_shape_gen.h` (the store's shape).
 
@@ -309,6 +310,8 @@ Increases apply before the corresponding licence opens. Decreases wait one secon
   no audio; and
   `milan_stream_output0`, STREAM_OUTPUT 0's Milan counters (Milan v1.2 Table
   5.4), which GET_COUNTERS serves ([AECP-STATUS.md](AECP-STATUS.md)).
+* **The media mode** is in the same block: `media_mode` (loops or threads),
+  `media_mode_why` and `media_pto_short` ([media mode](../docs/integrator/media-mode.md)).
 
 **Latency excludes PTO.** USB-packet-to-slot delay is `talker_level_avg` / 48 000, approximately 500 us.
 
@@ -344,6 +347,10 @@ A displacement exceeding one frame causes fresh placement, counted as STREAM_INT
 
 PDUs lost on the way leave their frames silent and the stream on the clock.
 
+Each frame is played whole or silent. An input commits each frame it writes after its samples, and the playout thread copies only the outputs a committed write stored. A write held between two samples leaves its frame silent, never half played.
+
+The first write of a frame wins. A later PDU's frames already written on the same outputs, by its own input or another, are not written and count as late; its frames past them are written. A stream placed back within frames it wrote ahead, after a media clock restart for example, is silent on each output until it passes the last frame written there, at most a ring past what the playout has copied. How the listener keeps this check cheap is in [the playout's horizons](../docs/developer/playout-horizons.md).
+
 One playout thread writes the ring to the gadget's playback PCM, and its servo steers the gadget's IN rate.
 
 The rest of this section describes that servo, which the single-stream listener used to run.
@@ -357,9 +364,9 @@ gadget's hands.
 
 The gadget holds it for a fixed time before the host sees it: the IN
 requests already filled (`-R`, `TDM8_REQ_NUMBER` × 125 us, normally
-1 ms with 8 requests, 750 us with 6) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
+500 us with 4 requests, 750 us with 6, 1 ms with 8) and the frames queued beyond them (`-Q`, `AVB_PLAYOUT_QUEUE_NS`,
 normally 500 us). So a frame with presentation time *T* reaches the
-host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
+host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1 ms.
 
 ### The fixed USB latency (for integrators)
 
@@ -367,20 +374,27 @@ host's USB IN packet at *T* + `-R` + `-Q`, normally *T* + 1.5 ms.
   IEEE 1722-2016 4.3.3 puts the media interface's conversion outside the
   listener's buffer; the USB leg is that conversion.
 * While the playout runs, a frame is due in the host's USB IN packet a
-  configured time after its presentation time: `-R` + `-Q`, 1500 us
+  configured time after its presentation time: `-R` + `-Q`, 1000 us
   with the defaults. `milan-dp` shows it as `playout_usb_latency_ns`.
 * It is a steady-state target at the USB, without the host's own
-  buffering. 8 IN requests add 500 us over the earlier four, 6 add 250 us.
+  buffering. 6 IN requests add 250 us over the four shipped, 8 add 500 us.
 * Each start, relock and media clock restart places the playout at the
   same target. The host model measured it constant within half a USB
   microframe (±62.5 us), the phase of the 125 us IN packets.
 * Frames lost in a stall or before a placement are silence, not played
-  later. The playout is placed again 100 ms after a failure.
+  later. A failure (a presentation error past 1 ms, or an underrun) at
+  least 1 s after the last placement is placed again at the next tick;
+  a sooner one waits 100 ms on the monotonic clock. The last input to
+  stop listening ends the wait. The placement clears the frames already
+  received, and comes at the first due tick with no write call in
+  progress; a call that starts while it waits is refused. So the
+  silence of a stall that has ended when it is detected is about the
+  stall plus the stream's presentation time offset.
 * The USB port is therefore not sample-aligned with other listeners of
-  the same stream: it is 1.5 ms later. A host that needs alignment
+  the same stream: it is 1 ms later. A host that needs alignment
   subtracts `playout_usb_latency_ns`.
 * This is why the presentation time offset can go down to the protocol's
-  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1.5 ms of the gadget is
+  floor of 0 (Milan v1.2 5.3.7.6, 5.4.2.9): the 1 ms of the gadget is
   no longer taken from it.
 * The talker side and the CRF input are unchanged.
 
@@ -415,7 +429,7 @@ A PDU stamped too far ahead is not played, so a run of them interrupts the playb
 
 Its counters are valid only once its receive socket is set up; a setup that fails is logged with its step, and the input reports none valid.
 
-It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive.
+It also reports `_align_min/max/avg_ns`, the presentation error, and `_margin_min_ns`, how early the PDUs arrive. Where nothing sampled the error, its three keys are absent.
 
 ## The CRF input (STREAM_INPUT 4)
 
@@ -444,6 +458,10 @@ An AVB switch forwards a stream only for a registered talker and listener, so th
 `-n` (`AVB_SRP_DOMAIN=none`) supports a direct peer without SRP. A settled listener treats its talker as registered; every source with a destination streams.
 
 The main loop calls `acmp_tk_registered()`. Ports never call back into a core (milan-fpga #678).
+
+There, a talker that ADP shows departed or restarted counts as unregistered: `watch_talkers()` calls `acmp_tk_unregistered()`, and the sink probes again ([a direct link without SRP](../docs/integrator/direct-link.md)).
+
+The media plane keeps the old stream until the answer, so an unchanged address costs no gap.
 
 ## Saved state (#13)
 
@@ -548,8 +566,41 @@ The pin must move to the upstream merge commit after #986 lands.
 - `test_talker_step`: the talker, as its thread and as its loop, on a simulated PHC, stepped by 0.01 to 60 ms each way, at 16 phases of the model's tick. Every output toggles mr once and loses no sequence number; a slew toggles nothing.
 - `test_media`: byte-exact AAF/CRF PDUs, observation-interval counters, and closed-loop servo at 0, +/-100 and +300 ppm.
 - `test_xsk`: AF_XDP TX kicks, including a full ring.
+- `test_audio_sim`: the simulated USB host's loop, and its recording on a disk that stalls or refuses a write.
+- `test_audio_sim_pitch`: the simulated host while one thread sets its pitch and another asks for its frames, also under ThreadSanitizer.
 
-Network tests then use a veth pair inside `unshare -rn`, needing neither root nor a physical interface.
+Network tests then use a veth pair in namespaces of their own (`tests/in-netns.sh`), needing neither root nor a physical interface.
+
+- Each has its own `/dev/shm` too. The daemons' shared memory has fixed names, so two runs on one computer would read each other's.
+
+Each network script sets `AVB_DIAGNOSTICS=1` itself, as `make check` does. Run on its own, it reads the same diagnostic lines and counters.
+
+A script that records what the simulated host was given prints what the disk did to the recording, beside its result.
+
+- The recording has a thread of its own and 1 s of memory (`src/audio_sim.c`). A disk that stalls for less costs the streams nothing.
+- `waited 0 times`: the disk did not hold the playout up. Any other count can make it late, whatever the code under test does.
+- `the file was N ms behind at most`: some tests read the file's size to know how much is recorded by now. They are wrong by up to that time.
+- `the disk refused a write` fails the script. The recording ends there, and the line says why and how many samples are missing.
+- A full disk fails the script too: it cuts the logs and counts as well.
+
+Ten scripts that stream at the board's rates check the host first: `run-netns-` followed by `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in` or `jack`.
+
+- Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
+- If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
+- The script then watches the host through its streams, a wake-up every 1 ms.
+- A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
+- A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
+- `make check` runs these ten last, together. A refusal stops make, so it hides no script that needs no host check.
+
+`run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
+
+Its 20 ms licence bound (T_svc) runs from the kernel's time of the Listener Ready sent to `milan-ctrld`'s time of the licence that answers it.
+
+A slow reader of the datapath block does not count. The answer is the first licence granted after the Ready.
+
+A licence granted before the Ready, or withdrawn while the Listener is Ready, fails.
+
+`tests/run-loaded.sh CPUS HOGS COMMAND` reproduces a loaded host: busy loops beside COMMAND on its CPUs, and an 8 MiB lock limit.
 
 `tests/run-netns-talker.sh` streams a simulated USB host running 80 ppm fast and records the far end.
 
@@ -726,6 +777,20 @@ MAAP must send four PROBEs for the range it held and ANNOUNCE it again, and ever
 
 A second loss follows, and the peer DEFENDs the range against the first PROBE. MAAP must take a new range, and its Talkers wait out the hold-off: 20 to 31 s after the loss (patch `0009`).
 
+The log must name the link rate SRP uses once for the loss and once for the return.
+
+`tests/run-netns-talker-return.sh` (with `tests/talker-return.py`) binds five inputs to one talker. The talker restarts, departs, falls silent, and comes back on old and new addresses.
+
+Without SRP each input must probe again and follow. An input whose address stayed must show no unlock, interruption or missing PDU.
+
+Two ADP frames taken in one pass must not hide a departure or a restart. A frame that ACMP ignores must probe nothing, and the next good one must.
+
+A binding made anew, or to another output, must end the old stream at once.
+
+With SRP, a restart in ADP alone must probe nothing.
+
+`tests/test_talker_watch.c` runs the same code on a clock of its own: an ENTITY_AVAILABLE 1 ms before the end of `valid_time`, at it, and 1 ms after.
+
 `tests/run-netns-shaper.sh` (with `tests/shaper.py`) checks `milan-ctrld -Q`.
 
 veth0 gets two TX queues, a software mqprio and a `cbs` qdisc on class A's queue, `100:2` (the board's is `100:4`: `avb-shaper.sh`).
@@ -738,9 +803,25 @@ Finally, the Listener leaves and probe responses expire after 15 s, withdrawing 
 
 The qdisc slope must fall 0.8-2.5 s after the publication, never immediately.
 
+The link's rate line must name the slope that `tc` shows, and the bandwidth SRP admits where the two differ.
+
 Its plant runs milan-ctrld without `-Q`, which must fail it.
 
-It needs the kernel's `sch_mqprio` and `sch_cbs`.
+`tests/run-netns-rate-readmit.sh` (with `tests/rate-readmit.py`) declares outputs while the link reads 10 Mb/s, so SRP refuses the audio ones. Then the link reads 1000 Mb/s.
+
+Within 3 s each must be a Talker Advertise under the full slope, with no link loss. One run has a single output and a waiting Listener, so nothing else makes SRP look again.
+
+Then the daemon is stopped for a moment. The link is lost and comes back at 10 Mb/s before it runs again, so it never sees the link down.
+
+The audio outputs must be refused again, under the slopes of a 10 Mb/s port.
+
+`tests/test_link_rate.c` sets the clock and the link itself. A rate of 10 Mb/s must still be read again where the 32-bit millisecond clock wraps, after 49.7 days.
+
+SRP must weigh its outputs at every return of the link, and the qdisc must get no slope above the port's rate.
+
+The speed is a file of the test's own, mounted in its namespace.
+
+Both need the kernel's `sch_mqprio` and `sch_cbs`.
 
 `tests/run-netns-aecp-storm.sh` (with `tests/aecp-storm.py`) loads the entity as three controllers enumerating it the way la_avdecc does: 10 commands in flight each, one sent per ms, a 250 ms timeout and one retry.
 
@@ -789,6 +870,8 @@ Into those it puts a lost PDU, tu, an mr toggle, another format, a late backlog,
 
 It reads each counter's change back over GET_COUNTERS, and checks the zeroing at a new binding and the talker's STREAM_OUTPUT counters.
 
+`make check-aecp-notice-clock` covers what no live test can wait for: a counters notification when the last one is up to 51 days old, and the core's 32-bit clock as it wraps.
+
 With both daemons held, the test queues two UNBIND_RX/BIND_RX pairs on input 0 and one on input 1.
 
 Each binding must count; both inputs must immediately read zero. GET_COUNTERS immediately after BIND_RX must read zero in five repetitions.
@@ -797,7 +880,7 @@ Each binding must count; both inputs must immediately read zero. GET_COUNTERS im
 
 B's 32-channel recording is checked bit for bit. Samples encode channel indices, exposing a wrong stream or channel offset.
 
-`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it.
+`tests/run-netns-loop.sh` is the self-loop test (below) on the host: one bridge, its stream frames mirrored back to it. A good run takes about half a minute. With `restart` as its third argument it first ends milan-mediad and starts it again beside the same milan-ctrld. It is stopped and fails 170 s after the seconds it measures, so after 180 s by default.
 
 `tests/run-netns-roundtrip.sh` sends A's 32-channel ramp through a peer, B, whose simulated host plays back what it records (`milan-mediad -K`), and checks A's recording bit for bit.
 

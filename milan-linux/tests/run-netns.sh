@@ -4,19 +4,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Run tests/peer.py against milan-ctrld across a veth pair, in a private user
-# and network namespace (unshare -rn), so it needs no root and touches no real
+# and network namespace (in-netns.sh), so it needs no root and touches no real
 # interface. veth0 is the DUT (02:00:00:00:00:01), veth1 the peer.
 #
 # usage: run-netns.sh <milan-ctrld> [milan-dp] [entity.conf]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	CTRLD=$(realpath "${1:?usage: run-netns.sh <milan-ctrld> [milan-dp] [entity.conf]}")
 	DP=$(realpath "${2:-$(dirname "$CTRLD")/milan-dp}")
 	ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
 fi
 CTRLD=$2; DP=$3; ENTITY=$4
 TMP=$(mktemp -d)

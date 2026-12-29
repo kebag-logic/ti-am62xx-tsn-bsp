@@ -51,11 +51,14 @@
 # usage: run-netns-nvm-board.sh <build dir> [write_us] [sync_us] [clusters]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-nvm-board.sh <build dir> [write_us] [sync_us] [clusters]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-60000}" "${3:-60000}" "${4:-48}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-60000}" "${3:-60000}" "${4:-48}"
 fi
 B=$2; WRITE_US=$3; SYNC_US=$4; CLUSTERS=$5; WAIT_S=10; TERM_MS=3000
 # the exit's bound (src/milan_ctrld.c EXIT_DEADLINE_MS, 2300 ms, and the summary

@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// SK-AM62B-P1, USB-to-Milan bridge: a DP83867 at MDIO address 1; the one at address 0 is off.
+// How to read and change a table: docs/network/two-phys.md.
+include am62-cpsw.table;
+
+/bus@f0000/ethernet@8000000 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-rgmii2-default-pins>;
+	bootph-all;
+}
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@1 {
+	phy-mode = "rgmii-id";
+	phy-handle = <&/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0>;
+	bootph-all;
+}
+
+/bus@f0000/ethernet@8000000/ethernet-ports/port@2 {
+	phy-handle = <&/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@1>;
+}
+
+/bus@f0000/ethernet@8000000/mdio@f00 {
+	pinctrl-0 = <&/bus@f0000/pinctrl@f4000/main-mdio1-default-pins>;
+	bootph-all;
+}
+
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@0 {
+	reg = <0>;
+	ti,rx-internal-delay = <7>;
+	ti,fifo-depth = <1>;
+	ti,min-output-impedance;
+	status = "disabled";
+	bootph-all;
+}
+
+// No interrupt: the line is shared with the PMIC, and the PHY stays polled. No reset line: Linux does not drive it.
+/bus@f0000/ethernet@8000000/mdio@f00/ethernet-phy@1 {
+	// With the ID the kernel creates the PHY without a read.
+	compatible = "ethernet-phy-id2000.a231", "ethernet-phy-ieee802.3-c22";
+	reg = <1>;
+	// 2.00 ns, as in Linux's tree for this board
+	ti,rx-internal-delay = <7>;
+	// 4 bytes or nibbles; the driver refuses more than 3
+	ti,fifo-depth = <1>;
+	ti,min-output-impedance;
+	kebag-logic,boot-training;
+	// INT/PWDN_N shares EXTINTn with the PMIC: an output after every reset, never a power-down input.
+	ti,int-pwdn-output;
+	// Energy Efficient Ethernet off: a wake-up delays class A and gPTP frames (docs/link-policy.md).
+	eee-broken-100tx;
+	eee-broken-1000t;
+}
+
+/bus@f0000/pinctrl@f4000/main-rgmii2-default-pins {
+	pinctrl-single,pins = <0x184 0x54000 0x188 0x54000 0x18c 0x54000 0x190 0x54000 0x180 0x54000 0x17c 0x54000>,
+			      <0x16c 0x10000 0x170 0x10000 0x174 0x10000 0x178 0x10000 0x168 0x10000 0x164 0x10000>;
+	bootph-all;
+}
+
+/bus@f0000/pinctrl@f4000/main-mdio1-default-pins {
+	pinctrl-single,pins = <0x160 0x10000 0x15c 0x54000>;
+}
+
+// SW5's interrupts on that shared line need their consumer, which acknowledges them.
+/bus@f0000/i2c@20000000/pmic@30 {
+	ti,power-button;
+	...;
+}

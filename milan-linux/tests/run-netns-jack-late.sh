@@ -22,12 +22,15 @@
 #      first frames when the stream came first; each input probes after a
 #      random delay of its own, 0 to 1 s), with its drift absorbed
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack-late.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (JAPPEAR=MS, 20000 by default; KEEP=DIR keeps the logs and the codec's recording there)
 
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 JPPM=${JPPM:-150}
 JLAT=${JLAT:-1100}
@@ -37,7 +40,10 @@ JAPPEAR=${JAPPEAR:-20000}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-late.sh <build dir>}")
-	exec timeout --kill-after=10s 240s unshare -rn sh "$0" --inside "$B"
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack-late || exit $?
+	exec timeout --kill-after=10s 240s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
@@ -45,13 +51,20 @@ DPA=/milan-dp-jla-$$; MDA=/milan-media-jla-$$
 DPB=/milan-dp-jlb-$$; MDB=/milan-media-jlb-$$
 PIDS=""
 cleanup() {
+	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch jack-late
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -77,11 +90,11 @@ start_ctrld_b() {
 		sleep 0.05; i=$((i + 1))
 	done
 }
-# AVB_DIAGNOSTICS=1 (as make check runs it): each input's PDU count with the
+# with AVB_DIAGNOSTICS=1, exported above: each input's PDU count with the
 # time it was counted at, which places its stream on the codec's timeline
 # (tests/jack_late.py grade)
 start_mediad_b() { # <-j PCM> <log>
-	AVB_DIAGNOSTICS=1 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
+	"$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
 		-e 200000000 -Q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
@@ -92,7 +105,9 @@ start_mediad_b() { # <-j PCM> <log>
 PIDS="$!"
 start_ctrld_b
 # as run-netns-maps.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 start_mediad_b "sim:$JPPM+$JLAT:$TMP/before.wav" "$TMP/mediad-b0.log"
@@ -164,8 +179,11 @@ if [ "$JAPPEAR" -gt 0 ]; then
 		"$(grep -q "jack on sim:.*: the codec's playback attached, [0-9.]* s after the start" "$TMP/mediad-b.log"; echo $?)" \
 		"$(grep "the codec's playback attached" "$TMP/mediad-b.log" | head -1)"
 fi
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
+	report_watch "jack-late JAPPEAR=$JAPPEAR"
+	exit 1
 fi
-echo "jack-late JAPPEAR=$JAPPEAR: $([ "$fail" = 0 ] && echo PASS || echo FAIL)"
-exit $fail
+echo "jack-late JAPPEAR=$JAPPEAR: PASS"

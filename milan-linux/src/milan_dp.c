@@ -4,18 +4,25 @@
 // milan_dp.c - print the datapath block (datapath.h) as key=value lines, so
 // a shell, a test or a person can see what the control plane told the media
 // plane; or, with -g, flexptpd's gPTP status block (gptp_shm.h).
+// A page is whole or not printed: a block that is there and cannot be read
+// is named on stderr, exit status 1. Before milan-mediad's first start, or
+// with the datapath block alone named, the page is the datapath block's alone.
 //
-// usage: milan-dp [datapath block] [media block]
+// usage: milan-dp [datapath block [media block]]
 //        milan-dp -g [gPTP status block, flexptpd.eth0]
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "datapath.h"
 #include "gptp_shm.h"
 #include "media.h"
+#include "media_mode.h"
+#include "shmblk.h"
 #include "usb_missed.h"
 
 static const char *const PORT_STATES[] = {
@@ -81,6 +88,18 @@ static int print_gptp(const char *name)
 	return 0;
 }
 
+// A copy of a block. A writer interrupted in a write is waited for, 100 ms at most.
+static bool copy_block(const void *blk, void *out, size_t size)
+{
+	for (unsigned tries = 0; tries < 100u; ++tries) {
+		if (shmblk_snapshot(blk, out, size)) {
+			return true;
+		}
+		nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+	}
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "-g") == 0) {
@@ -94,8 +113,21 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	struct milan_dp s;
-	if (!milan_dp_snapshot(dp, &s)) {
+	if (!copy_block(dp, &s, sizeof s)) {
 		fprintf(stderr, "milan-dp: %s is being written without end\n", name);
+		return 1;
+	}
+	// milan-mediad's block, when there is one
+	const char *media_name = argc > 2 ? argv[2] : argc > 1 ? NULL : MILAN_MEDIA_NAME;
+	errno = 0;
+	const struct milan_media *mb = media_name != NULL ? milan_media_open(media_name) : NULL;
+	struct milan_media m;
+	if (mb == NULL && media_name != NULL && errno != ENOENT) {
+		fprintf(stderr, "milan-dp: %s is not a media block of version %u\n", media_name, MILAN_MEDIA_VERSION);
+		return 1;
+	}
+	if (mb != NULL && !copy_block(mb, &m, sizeof m)) {
+		fprintf(stderr, "milan-dp: %s is being written without end\n", media_name);
 		return 1;
 	}
 	printf("writer_pid=%u\nentity_id=%016llx\nmac=%012llx\nlink_up=%u\ngm_id=%016llx\ngm_domain=%u\n",
@@ -105,9 +137,9 @@ int main(int argc, char **argv)
 	       s.maap_count);
 	for (unsigned i = 0; i < s.n_sources && i < MILAN_DP_MAX_SOURCES; ++i) {
 		const struct milan_dp_source *x = &s.sources[i];
-		printf("source%u=stream_id:%016llx dest_mac:%012llx vlan:%u dest_mac_valid:%u licensed:%u declared:%u", i,
+		printf("source%u=stream_id:%016llx dest_mac:%012llx vlan:%u dest_mac_valid:%u licensed:%u declared:%u reserved:%u", i,
 		       (unsigned long long)x->stream_id, (unsigned long long)x->dest_mac, x->vlan_id,
-		       x->dest_mac_valid, x->licensed, x->declared);
+		       x->dest_mac_valid, x->licensed, x->declared, x->reserved_octets * MILAN_DP_CLASS_A_BPS_PER_OCTET);
 		// the presentation time offset a controller set, or the talker's default
 		if (x->pto_set) {
 			printf(" pto:%u\n", x->pto_ns);
@@ -144,10 +176,7 @@ int main(int argc, char **argv)
 		printf("usb_in_missed=%lld\nusb_out_missed=%lld\n", usb_in, usb_out);
 	}
 
-	// milan-mediad's block, when it runs
-	const struct milan_media *mb = milan_media_open(argc > 2 ? argv[2] : MILAN_MEDIA_NAME);
-	struct milan_media m;
-	if (mb == NULL || !milan_media_snapshot(mb, &m)) {
+	if (mb == NULL) {
 		return 0;
 	}
 	if (m.diag_start_ns) {
@@ -187,6 +216,15 @@ int main(int argc, char **argv)
 	printf("maps_supported=%u\nmedia_map_seq=%u\n", m.maps_supported, m.map_seq);
 	printf("talker_maps_supported=%u\ntalker_map_seq=%u\ncrftx_pto_ns=%u\n", m.talker_maps_supported,
 	       m.talker_map_seq, m.crf_tx_pto_ns);
+	// how the streams run, and why (media_mode.h): "unset" from a milan-mediad that predates it; and which
+	// milan-mediad wrote the block, which stays after it stops
+	printf("media_writer_pid=%u\nmedia_mode=%s\nmedia_mode_why=%s\nmedia_pto_short=%u\n", m.writer_pid,
+	       media_mode_name((enum media_mode)m.mode),
+	       m.mode == MEDIA_MODE_UNSET ? "unset" : media_mode_why_name((enum media_mode_why)m.mode_why), m.pto_short);
+	// what keeps them from running as configured (media.h MEDIA_FAULT_*)
+	printf("media_fault_napi=%u\nmedia_fault_talker_xsk=%u\nmedia_fault_listener_xsk=%u\n",
+	       (m.faults & MEDIA_FAULT_NAPI) != 0u, (m.faults & MEDIA_FAULT_TALKER_XSK) != 0u,
+	       (m.faults & MEDIA_FAULT_LISTENER_XSK) != 0u);
 	printf("gptp_rate_ppb=%lld\ngptp_residual_ns=%lld\ngptp_calibrated=%u\n", (long long)m.gptp_rate_ppb,
 	       (long long)m.gptp_residual_ns, m.gptp_calibrated);
 	printf("n_talkers=%u\nn_listeners=%u\nclock_source=%u\nclock_locked=%u\nclock_rate_ppb=%lld\nclock_restarts=%llu\n",
@@ -221,8 +259,7 @@ int main(int argc, char **argv)
 		       "%s_early_timestamp=%llu\n%s_unsupported_format=%llu\n%s_media_locked=%llu\n"
 		       "%s_media_unlocked=%llu\n%s_jumps=%llu\n%s_stream_interrupted=%llu\n"
 		       "%s_timestamp_uncertain=%llu\n%s_media_restarts=%llu\n"
-		       "%s_underruns=%llu\n%s_align_min_ns=%d\n%s_align_max_ns=%d\n"
-		       "%s_align_avg_ns=%d\n%s_margin_min_ns=%d\n%s_in_flight_ns=%lld\n"
+		       "%s_underruns=%llu\n%s_margin_min_ns=%d\n%s_in_flight_ns=%lld\n"
 		       "%s_transport=%u\n%s_huge=%u\n%s_xsk_drops=%llu\n",
 		       p, l->active, p, l->locked, p, l->pitch, p, (unsigned long long)l->stream_id, p,
 		       (unsigned long long)l->frames_rx, p, (unsigned long long)l->seq_mismatch, p,
@@ -231,8 +268,12 @@ int main(int argc, char **argv)
 		       (unsigned long long)l->media_unlocked, p, (unsigned long long)l->jumps, p,
 		       (unsigned long long)l->stream_interrupted, p, (unsigned long long)l->timestamp_uncertain, p,
 		       (unsigned long long)l->media_restarts, p, (unsigned long long)(l->underruns + m.playout.underruns),
-		       p, l->align_min_ns, p, l->align_max_ns, p, l->align_avg_ns, p, l->margin_min_ns, p,
-		       (long long)l->in_flight_ns, p, l->transport, p, l->huge, p, (unsigned long long)l->xsk_drops);
+		       p, l->margin_min_ns, p, (long long)l->in_flight_ns, p, l->transport, p, l->huge, p,
+		       (unsigned long long)l->xsk_drops);
+		if (milan_listener_aligned(l)) {        // else no figure, not a zero
+			printf("%s_align_min_ns=%d\n%s_align_max_ns=%d\n%s_align_avg_ns=%d\n", p, l->align_min_ns, p,
+			       l->align_max_ns, p, l->align_avg_ns);
+		}
 	}
 	const struct milan_media_playout *po = &m.playout;
 	printf("playout_active=%u\nplayout_locked=%u\nplayout_pitch=%u\nplayout_frames=%llu\nplayout_underruns=%llu\n"

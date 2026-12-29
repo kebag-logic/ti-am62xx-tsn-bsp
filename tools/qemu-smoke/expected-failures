@@ -1,0 +1,13 @@
+# The rcS steps that fail under QEMU, and only these (docs/developer/qemu-smoke.md).
+# Each needs a piece of the board QEMU does not have. /run/rcS.failures must
+# name exactly these steps with these exit codes, or check c1 fails: an
+# unlisted failure, and a listed step that now passes, alike.
+# DIAG  EXIT  STEP, as rcS writes it  --  what it needs
+both  1  ordinary S02provision  --  the MAC address fuses of the AM62, read through /dev/mem
+both  1  ordinary S03cpufreq  --  a cpufreq policy: the AM62's OPP table
+both  1  ordinary S06usb_gadgets  --  a USB device controller (the DWC3)
+both  1  ordinary S95avb  --  the Ethernet Cap's CPSW port with the strict-priority patches
+both  1  ordinary S99usb_gadgets  --  a USB device controller (the DWC3)
+both  1  ordinary S99zz-control-relay  --  usb0, which the gadget makes
+on  1  modprobe ti_k3_m4_remoteproc  --  the AM62's M4F, which DIAG loads for milan-obs; the QEMU kernel has no modules
+on  1  ordinary S97milan-obs  --  the AM62's PRUs and the M4F's reserved memory

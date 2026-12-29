@@ -76,6 +76,10 @@ struct rtc_poll_cfg {
 	int tx_cpu, rx_cpu;     // the talker's and the listener's loop CPUs
 	int loop_prio;          // the loops' highest SCHED_FIFO priority
 	struct loop *loops[2];  // the talker's and the listener's, published (loop.h)
+	// once socket mode is on, each check of the talker's fallback NAPI thread, before its line is logged:
+	// placed or not (rtc_poll_fallback_placed). NULL: none
+	void (*placed)(void *ctx, bool placed);
+	void *ctx;
 };
 
 // The interface's queues as the kernel names them (NETDEV_CMD_QUEUE_GET), by
@@ -93,6 +97,15 @@ struct rtc_poll_queues {
 // channel's and flow's NAPIs only. Duplicates and 0 IDs are left out.
 unsigned rtc_poll_order(const struct rtc_poll_queues *q, const int *flow_of_tx, int xsk_tx, int xsk_rx,
 			bool class_a_only, uint32_t *ids, unsigned max);
+
+// Whether a sysfs CPU list ("1-3", "0,2-3", "" for none) names this CPU
+bool rtc_poll_cpu_listed(const char *list, int cpu);
+
+// Whether the boot loader's command line keeps other work off both loops' CPUs: isolcpus= and nohz_full= name them,
+// as the kernel took them (/sys/devices/system/cpu). rcu_nocbs= needs no look of its own: the kernel takes every
+// nohz_full CPU's RCU callbacks off it (rcu_init_nohz). A loop on a CPU without them starves the CPU's rcuc thread:
+// grace periods never end, and the talker's AF_XDP close waits for one for good. False: logged, with both lists.
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...));
 
 // The map combined_napi_flows of socket mode: TX channel xsk_tx served by RX flow xsk_tx's NAPI, the others by
 // their own, n entries ("-1,-1,-1,3,-1,-1,-1,-1" for queue 3 of 8), into buf; false if it does not fit.
@@ -125,16 +138,26 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 // its policy and priority and the listener socket's NAPI thread's. The listener's priority when that one is
 // real-time (avb-irq.sh napi gives RX flow AVB_NAPI_RX_FLOW AVB_NAPI_PRIO, 68); otherwise loop_prio - 2, where
 // avb.env puts AVB_NAPI_PRIO under the listener loop (at least 1). 0 when the thread already is real-time there
-// or above. Read back only, a warning when not 0: avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of
-// every NAPI thread's place.
+// or above. Read back only: avb-irq.sh napi places the thread (AVB_LOOPS), the one owner of every NAPI thread's
+// place.
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio);
+// Socket mode: the talker socket's NAPI thread found placed (above) by the last check that could read it, at the
+// start and every second after: both NAPIs threaded, both threads' priorities read. False before the first such
+// check (an error when none has come 5 s after the start), and outside socket mode. Not placed, class A's
+// queue waits for CPU 0's time-shared tasks, a scheduler slice (2.1 ms on the board): milan-mediad holds the
+// talker's streams (talker_hold) until a check finds it placed again (/etc/init.d/S95avb restart places it).
+bool rtc_poll_fallback_placed(void);
 
 // What socket mode changed, as it was: the map, the flag, the two NAPIs' settings, the housekeeping threads'
 // priorities. rtc_poll_stop puts them back and removes the file. A milan-mediad that was killed leaves it, and
-// rtc_poll_undo, at the next one's start in any mode, puts them back from it (nothing while its owner runs).
+// rtc_poll_undo, at the next one's start in any mode, puts them back from it. While its owner still runs, or the file
+// cannot be read, nothing is put back, and rtc_poll_socket_prepare looks again: it puts them back if it can by then, or
+// refuses the loops. Either way the settings first found are kept.
 #define RTC_POLL_UNDO_FILE "/run/avb/loops-undo"
 void rtc_poll_undo(void (*log)(int level, const char *fmt, ...));
 
+// 0, or a negative errno (logged): then nothing is polled, and without sockets everything is put back; with sockets the
+// caller stops the loops first, then calls rtc_poll_stop.
 int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // Every 100 ms. Socket mode: every 10 s, each loop's work per slot (p50, p99.9, max) and passes, its involuntary
 // switches (preemptions) and its NAPI thread's voluntary ones (the fallback's runs), its passes over
@@ -144,6 +167,17 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg);
 // whether it prefetches. False once a socket's NAPI id no longer is its queue's (a driver that renumbers them at a
 // port reopen): the sockets must bind again, or their calls poll nothing and wake nobody.
 bool rtc_poll_tick(void);
+// Socket mode, at the stop request, before the loops are told to stop: each loop's last lines of PROF_FILE, but those
+// of a loop with stats (AVB_LOOP_STATS=1), its last graded bank, which end at rtc_poll_end.
+void rtc_poll_stopping(void);
+// Put back what the mode changed. Socket mode: only once both loops' threads have stopped and their AF_XDP sockets are
+// closed. A loop that still busy-polls a NAPI given back enables its interrupt a second time (the kernel's "Unbalanced
+// enable").
 void rtc_poll_stop(void);
+// After rtc_poll_stop, once both loops' threads have stopped: each loop with stats, the banks it handed over and its
+// own last one, its records, then the run's end line, "<loop> 10 s end: #N to pass P; records slow S, kept K", for
+// the listener "; late by input" its report's late PDUs (late[n], NULL: no listener), the run's id and a CRC-32
+// (#179 R3). Not written if a line of the run was not. Then PROF_FILE is closed.
+void rtc_poll_end(const uint64_t *late, unsigned n);
 
 #endif // MILAN_RTC_POLL_H

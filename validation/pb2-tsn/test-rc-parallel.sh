@@ -120,6 +120,8 @@ before 'avb-shaper.sh admit' 'avb-gptp.sh start'
 before 'avb-gptp.sh start' 'milan-bridge.sh start'
 before 'milan-bridge.sh start' 'S40network start'
 before 'S40network start' 'S50sshd start'
+# sshd's listening socket takes the send buffer that /etc/sysctl.d sets (#305)
+before 'S02sysctl start' 'S50sshd start'
 before 'S50sshd start' 'S99bootgood start'
 [ "$(grep -cFx 'tdm8-uac2.sh gadget-up' "$TRACE")" = 1 ]
 [ "$(grep -cFx 'milan-bridge.sh start' "$TRACE")" = 1 ]
@@ -136,6 +138,11 @@ for call in 'S35nftables start' 'avb-link.sh train' 'avb-prio.sh start' 'avb-sha
 	! grep -Fxq 'S99zz-control-relay start' "$TRACE" || exit 1
 	grep -q '^[0-9.]* rcS: .* exited [1-9]' "$t/run/rcS.failures"
 done
+# a refused PHY closes the port alone: the USB gadget and the login still start
+reject boot 'avb-phy.sh check'
+no_stack
+grep -Fxq 'tdm8-uac2.sh gadget-up' "$TRACE"
+grep -Fxq 'S50sshd start' "$TRACE"
 for call in "$queue" "$settle"; do
 	reject boot "$call"
 	before 'milan-bridge.sh start' 'milan-bridge.sh stop'

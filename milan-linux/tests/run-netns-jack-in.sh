@@ -17,12 +17,15 @@
 # A's four outputs must stream while it is absent, and its capture is attached
 # once it appears, before the mapping.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
 # usage: run-netns-jack-in.sh <build dir of the SK model (make CFG=config/sk-am62b)>
 #        (JPPM=-150 for a slow crystal; JAPPEAR=MS a late codec; KEEP=DIR keeps the logs and B's recording there)
 
 set -eu
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 JPPM=${JPPM:-150}
 JAPPEAR=${JAPPEAR:-0}
@@ -31,7 +34,10 @@ JSPEC="sim:$JPPM"
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-in.sh <build dir>}")
-	exec timeout --kill-after=10s 180s unshare -rn sh "$0" --inside "$B"
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack-in || exit $?
+	exec timeout --kill-after=10s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
@@ -39,13 +45,20 @@ DPA=/milan-dp-jia-$$; MDA=/milan-media-jia-$$
 DPB=/milan-dp-jib-$$; MDB=/milan-media-jib-$$
 PIDS=""
 cleanup() {
+	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$TMP"/*.wav "$KEEP"/ 2>/dev/null || true
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch jack-in
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -63,7 +76,9 @@ PIDS="$!"
 PIDS="$PIDS $!"
 
 # as run-netns-jack.sh: a 50 ms PTO and loose bounds absorb the host's stalls
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-j "$JSPEC" -d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 "$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -W "$TMP/b.wav" -P 0 -o 50000000 -e 200000000 \
@@ -110,7 +125,10 @@ if ! python3 -I "$HERE/jack_in.py" --a-mac 02:00:00:00:00:01 --wav "$TMP/b.wav" 
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM"; then
 	fail=1
 fi
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" != 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -30 "$f"; done
+	report_watch jack-in
+	exit 1
 fi
-exit $fail

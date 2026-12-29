@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: build-tdm8-uac2-pb2.sh ACTION [ACTION_ARGUMENTS].
-# Actions: fetch, shim, dts, config, dtb, build, stage, deploy, probe,
+# Actions: fetch, shim, dts, config, parts, dtb, build, stage, deploy, probe,
 # bootloader, sdimage, abcard, bundle, bootbundle, bootdir, all (default), image.
 # Inputs: sources, cross-toolchain and environment settings documented below.
 # Outputs: kernel, modules, staged files or update images; deploy/all access a device.
@@ -33,8 +33,12 @@
 #
 #   k3-am62-pocketbeagle2-ethcap.dtb      DP83867IR on CPSW3G port 2 -> eth0
 #
+# One more is for its rev D, untested on hardware:
+#
+#   k3-am62-pocketbeagle2-ethcap-revd.dtb RTL8211F on the same port and pins
+#
 # The cap's RGMII2/MDIO lines sit on P1.02/P1.04/P2.01/P2.03, the TDM8 pins, so
-# a board runs either the cap or the TDM8 link, never both.  All four trees go
+# a board runs either the cap or the TDM8 link, never both.  All five trees go
 # on every card; PB2_DEFAULT_LABEL=ethcap makes the cap's the one that boots.
 # See docs/network/pb2-ethcap.md.
 #
@@ -59,6 +63,7 @@
 # Usage: build-tdm8-uac2-pb2.sh [fetch|shim|dts|config|dtb|build|stage|deploy|probe|bootloader|all|image]
 #        all        = ... build + deploy over ssh (live board)
 #        image      = ... build + stage into res/spare-sd-pb2/boot for build-spare-sd.sh
+#        parts      = the kernel configuration's parts, in merge order (KL_DEVELOPER too)
 #        probe      = ask a live board what it is (rev A1/AM6254 vs rev A0/AM6232)
 #        bootloader = verify u-boot-pb/out_bp2 is a complete HS-FS chain
 #        sdimage    = build the microSD image (wraps build-spare-sd.sh; needs sudo)
@@ -200,9 +205,17 @@ cmdline_slot() {
 	echo "config: command line forced for slot $PB2_CMDLINE_SLOT: $cl"
 }
 
+# The kernel configuration's parts, in merge order, one per line: the one
+# list config merges and validation/pb2-tsn/test-nft-kernel.py resolves.
+config_parts() {
+	echo "$HERE/res/kernel/bosphorus_am62x_defconfig"
+	echo "$HERE/res/kernel/board-pb2-sk.config"
+	[ "$KL_DEVELOPER" = 0 ] || echo "$HERE/res/kernel/developer.config"
+}
+
 config() {
-	local parts=("$HERE/res/kernel/bosphorus_am62x_defconfig" "$HERE/res/kernel/board-pb2-sk.config")
-	[ "$KL_DEVELOPER" = 0 ] || parts+=("$HERE/res/kernel/developer.config")
+	local parts
+	mapfile -t parts < <(config_parts)
 	: > "$KSRC/.config"
 	config_merge "${parts[@]}"
 	M olddefconfig
@@ -218,10 +231,11 @@ config() {
 	# the USB-to-Milan bridge needs a real-time kernel and an isolatable core
 	config_require y 'must be =y (real-time bridge)' CONFIG_PREEMPT_RT CONFIG_NO_HZ_FULL \
 		CONFIG_RCU_NOCB_CPU CONFIG_HZ_1000 CONFIG_XDP_SOCKETS CONFIG_HUGETLBFS
-	# the Ethernet Cap: eth0, its PHY, and the PTP clock / TSN offloads
+	# the Ethernet Cap: eth0 and the PTP clock / TSN offloads
 	config_require y 'must be =y (Ethernet Cap)' CONFIG_TI_K3_AM65_CPSW_NUSS \
-		CONFIG_TI_DAVINCI_MDIO CONFIG_PHY_TI_GMII_SEL CONFIG_DP83867_PHY CONFIG_TI_K3_AM65_CPTS \
-		CONFIG_TI_AM65_CPSW_QOS
+		CONFIG_TI_DAVINCI_MDIO CONFIG_PHY_TI_GMII_SEL CONFIG_TI_K3_AM65_CPTS CONFIG_TI_AM65_CPSW_QOS
+	# one image for either PHY, both drivers built in: S05 opens eth0 early in the boot
+	config_require y 'must be =y (Ethernet PHY drivers)' CONFIG_DP83867_PHY CONFIG_REALTEK_PHY
 	# the system controller, without which no clock, power domain or DMA exists
 	config_require y 'must be =y (system controller)' CONFIG_TI_MESSAGE_MANAGER CONFIG_TI_SCI_PROTOCOL \
 		CONFIG_TI_SCI_CLK CONFIG_TI_SCI_PM_DOMAINS CONFIG_TI_K3_UDMA CONFIG_TI_K3_UDMA_GLUE_LAYER
@@ -229,19 +243,25 @@ config() {
 		CONFIG_ARM_TI_CPUFREQ CONFIG_CPU_FREQ_GOV_PERFORMANCE CONFIG_CPU_THERMAL CONFIG_K3_THERMAL
 	config_require y 'must be =y (RAUC, watchdog, MAC fuses)' CONFIG_BLK_DEV_LOOP CONFIG_SQUASHFS_ZLIB \
 		CONFIG_K3_RTI_WATCHDOG CONFIG_DEVMEM
+	# the nft tables the image loads (validation/pb2-tsn/test-nft-kernel.py)
+	config_require y 'must be =y (the control relay, the telemetry guard)' CONFIG_NETFILTER CONFIG_NF_TABLES \
+		CONFIG_NF_TABLES_INET CONFIG_NF_TABLES_BRIDGE CONFIG_NFT_LIMIT
 	# another preemption model, power steering, or a path beside the relay's own
 	config_refuse CONFIG_PREEMPT_LAZY CONFIG_CPU_IDLE CONFIG_SUSPEND CONFIG_CPU_FREQ_GOV_ONDEMAND \
 		CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_CPU_FREQ_GOV_CONSERVATIVE CONFIG_CPU_FREQ_GOV_POWERSAVE \
 		CONFIG_CPU_FREQ_GOV_USERSPACE CONFIG_BRIDGE_NETFILTER CONFIG_NF_CONNTRACK CONFIG_LOCALVERSION_AUTO
+	# usb0's submit thread runs with BH off beside the USB controller's interrupt
+	# threads (ncm-patches 0008): one BH lock would make each wait for the other
+	config_refuse CONFIG_PREEMPT_RT_NEEDS_BH_LOCK
 	[ "$KL_DEVELOPER" = 1 ] ||
 		config_refuse CONFIG_DEBUG_FS CONFIG_FTRACE CONFIG_MAGIC_SYSRQ CONFIG_PERF_EVENTS CONFIG_PSTORE_RAM
 }
 
-# Build both TDM8 trees, the Ethernet Cap tree, and the stock tree used by the
+# Build both TDM8 trees, the Ethernet Cap trees, and the stock tree used by the
 # fallback entry.
 dtb() {
 	[ -f "$KSRC/.config" ] || { echo "run '$0 config' first" >&2; exit 1; }
-	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME"; do
+	for d in "$DTB_NAME" "$DTB_ETHCAP_NAME" "$DTB_ETHCAP_REVD_NAME"; do
 		[ -f "$KSRC/arch/arm64/boot/dts/ti/$d.dts" ] || { echo "run '$0 dts' first" >&2; exit 1; }
 	done
 	M $(for d in $KERNEL_DTBS; do echo "ti/$d.dtb"; done)
@@ -251,15 +271,15 @@ dtb() {
 		# in the copy only: the kernel tree's own stays the release's
 		[ "$KL_DEVELOPER" = 0 ] || sh "$HERE/res/tdm8-pb2/apply-panic-log.sh" "$OUTDIR/$d.dtb"
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$OUTDIR"
 	ls -l "$OUTDIR"/*.dtb
-	# the SK-AM62B-P1's, for the same slots; its bridge PHY is at MDIO address 1
+	# the SK-AM62B-P1's, for the same slots
 	M $(for d in $SK_DTBS; do echo "ti/$d.dtb"; done)
 	mkdir -p "$SK_OUTDIR"
 	for d in $SK_DTBS; do
 		cp "$KSRC/arch/arm64/boot/dts/ti/$d.dtb" "$SK_OUTDIR/$d.dtb"
 	done
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb" 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$SK_OUTDIR/$SK_DTB_USB_NAME.dtb"
 	ls -l "$SK_OUTDIR"/*.dtb
 }
 
@@ -271,7 +291,7 @@ stage() {
 	local rel append existing
 	rel=$(M -s kernelrelease)
 	stage_boot_files "$rel"
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$BOOTDIR/ti"
 
 	# Inherit the cmdline ONLY from extlinux.conf.orig - a file that came off a
 	# real card and is worth preserving.  Deliberately NOT from our own
@@ -367,7 +387,7 @@ bootloader() {
 # dropped.  So don't pass them by hand.
 sdimage() {
 	local rel out roottar r5
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$BOOTDIR/ti/$DTB_ETHCAP_NAME.dtb"
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$BOOTDIR/ti"
 	rel=$(M -s kernelrelease)
 	# named after the label the staged extlinux.conf boots: pocketbeagle2-tdm8.img,
 	# pocketbeagle2-ethcap.img, ...  so a cap card and a TDM8 card never overwrite
@@ -639,7 +659,7 @@ ab_boot_vfat() {
 # Check what a slot is made of, and print the kernel release.
 ab_inputs() {
 	local rel roottar="$1" miss=0
-	sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$OUTDIR/$DTB_ETHCAP_NAME.dtb" || return 1
+	sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$OUTDIR" || return 1
 	rel=$(M -s kernelrelease)
 
 	for f in "$KSRC/arch/arm64/boot/Image.gz" "$roottar"; do
@@ -713,18 +733,13 @@ abcard() {
 	# p2, p3: the same slot twice; p4: an empty data file system
 	mkdir "$w/slot"
 	export -f ab_slot_tree
-	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS DTB_ETHCAP_NAME SK_OUTDIR SK_DTBS
+	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS SK_OUTDIR SK_DTBS
 	# ROOT_OVERLAY, as for a bundle: a board's own identity over both slots
 	fakeroot -- bash -c '
 		set -e
 		ab_slot_tree "$1/slot" "$2" "$3"
-		if [ -n "$5" ]; then
-			cp -a "$5"/. "$1/slot"/
-			(cd "$5" && find . -mindepth 1) | while read -r f; do
-				chown -h 0:0 "$1/slot/$f"
-			done
-		fi
-		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
+		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$5"
+		sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$1/slot/boot"
 		mke2fs -q -t ext4 -L rootfs.A -d "$1/slot" "$1/rootfs.A.ext4" "${4}M"
 		mke2fs -q -t ext4 -L rootfs.B -d "$1/slot" "$1/rootfs.B.ext4" "${4}M"
 	' _ "$w" "$rel" "$roottar" "$AB_SLOT_MB" "${ROOT_OVERLAY:-}"
@@ -753,6 +768,8 @@ SF
 
 	rm -rf "$w"
 	trap - EXIT
+	# the card as written: no dashboard stack; a card that fails is removed
+	BR_HOST="${BR_HOST:-}" sh "$HERE/tools/final-check.sh" "$out"
 
 	echo "built $out ($(du -h --apparent-size "$out" | cut -f1), $(du -h "$out" | cut -f1) on disk)"
 	sfdisk -l "$out" | sed -n '/^Device/,$p'
@@ -803,6 +820,8 @@ MF
 	rauc bundle --cert="$RAUC_CERT" --key="$RAUC_KEY" "$w/content" "$out"
 	# a bundle rauc cannot verify with the key ring is not kept
 	bundle_info "$out" "$w" rauc >"$w/info.txt" || { rm -f "$out"; exit 1; }
+	# the bundle as signed: no dashboard stack; one that fails is removed
+	BR_HOST="$BR_HOST" sh "$HERE/tools/final-check.sh" "$out"
 	sed -n '1,12p' "$w/info.txt"
 
 	rm -rf "$w"
@@ -841,18 +860,12 @@ bundle() {
 	# stays out of this tree.
 	mkdir "$w/slot" "$w/content"
 	export -f ab_slot_tree
-	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS DTB_ETHCAP_NAME SK_OUTDIR SK_DTBS
+	export HERE KSRC OUTDIR STAGE CROSS KERNEL_DTBS SK_OUTDIR SK_DTBS
 	fakeroot -- bash -c '
 		set -e -o pipefail
 		ab_slot_tree "$1/slot" "$2" "$3"
-		if [ -n "$4" ]; then
-			cp -a "$4"/. "$1/slot"/
-			# the overlay'"'"'s files belong to root, whoever built them
-			(cd "$4" && find . -mindepth 1) | while read -r f; do
-				chown -h 0:0 "$1/slot/$f"
-			done
-		fi
-		sh "$HERE/res/tdm8-pb2/check-ethcap-dtb.sh" "$1/slot/boot/$DTB_ETHCAP_NAME.dtb"
+		sh "$HERE/tools/slot-finish.sh" "$1/slot" "$4"
+		sh "$HERE/res/tdm8-pb2/check-ethcap-trees.sh" "$1/slot/boot"
 		python3 "$HERE/tools/version.py" stamp --target "$1/slot"
 		# reproducible archive: name order, one date (SOURCE_DATE_EPOCH), and
 		# no name or date in the gzip header
@@ -904,6 +917,8 @@ HOOK
 	rauc bundle --cert="$RAUC_CERT" --key="$RAUC_KEY" "$w/content" "$out"
 	# a bundle rauc cannot verify with the key ring is not kept
 	bundle_info "$out" "$w" rauc >"$w/info.txt" || { rm -f "$out"; exit 1; }
+	# the bundle as signed: no dashboard stack; one that fails is removed
+	BR_HOST="$BR_HOST" sh "$HERE/tools/final-check.sh" "$out"
 	sed -n '1,12p' "$w/info.txt"
 
 	rm -rf "$w"
@@ -918,6 +933,7 @@ fetch)  kernel_fetch ;;
 shim)   kernel_fetch; shim ;;
 dts)    kernel_fetch; dts ;;
 config) kernel_fetch; shim; dts; config ;;
+parts)  config_parts ;;
 dtb)    dtb ;;
 build)  kernel_fetch; shim; kernel_build ;;
 stage)  stage ;;
@@ -931,5 +947,5 @@ bootbundle) shift 2>/dev/null; bootbundle "$@" ;;
 bootdir) shift 2>/dev/null; bootdir "$@" ;;
 all)    kernel_fetch; shim; dts; config; dtb; kernel_build; deploy ;;
 image)  kernel_fetch; shim; dts; config; dtb; kernel_build; stage ;;
-*) echo "Usage: $0 {fetch|shim|dts|config|dtb|build|stage|deploy|probe|bootloader|sdimage|abcard|bundle|bootbundle|bootdir|all|image}"; exit 1 ;;
+*) echo "Usage: $0 {fetch|shim|dts|config|parts|dtb|build|stage|deploy|probe|bootloader|sdimage|abcard|bundle|bootbundle|bootdir|all|image}"; exit 1 ;;
 esac

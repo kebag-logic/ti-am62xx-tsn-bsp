@@ -114,9 +114,23 @@ bool avtp_stream_peek(const uint8_t *frame, size_t len, struct avtp_stream_hdr *
 	return true;
 }
 
+// Every received sample goes through here, once for each input it plays on. So
+// four at a time, the rest one by one: at -O2 GCC turns a block of a fixed size
+// into one vector load, swap and store, but not a loop of any length. Each arm64
+// build checks that it did (scripts/check-decode-vector.sh)
 void aaf_samples_to_host(int32_t *dst, const uint8_t *src, size_t count)
 {
-	for (size_t i = 0; i < count; ++i) {
+	enum { BLOCK = 4 };
+	size_t i = 0;
+	for (; count - i >= BLOCK; i += BLOCK) {
+		uint32_t wire[BLOCK];
+		memcpy(wire, src + 4u * i, sizeof wire);
+		for (unsigned k = 0; k < BLOCK; ++k) {
+			wire[k] = ntohl(wire[k]);
+		}
+		memcpy(dst + i, wire, sizeof wire);
+	}
+	for (; i < count; ++i) {
 		uint32_t wire;
 		memcpy(&wire, src + 4u * i, sizeof wire);
 		dst[i] = (int32_t)ntohl(wire);

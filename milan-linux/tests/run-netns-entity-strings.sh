@@ -10,12 +10,15 @@
 # usage: run-netns-entity-strings.sh <milan-ctrld> [entity.conf]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	CTRLD=$(realpath "${1:?usage: run-netns-entity-strings.sh <milan-ctrld> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec timeout --kill-after=10s 120s unshare -rn sh "$0" --inside "$CTRLD" "$ENTITY"
+	exec timeout --kill-after=10s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$ENTITY"
 fi
 CTRLD=$2; ENTITY=$3
 TMP=$(mktemp -d)

@@ -1,0 +1,962 @@
+{
+  "uid": "milan-overview",
+  "title": "1. Overview",
+  "description": "Every board at a glance: is it reporting, is it in time, does its audio run, is a reading missing. How to read it: docs/manager/live-numbers.md, \"In Grafana: the Overview\". Dashboards 5 and 6, USB audio and the control plane, come with the daemons' publications they need.",
+  "tags": [
+    "milan-board"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Dashboards",
+      "tags": [
+        "milan-board"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "type": "link",
+      "title": "How to read this",
+      "url": "https://github.com/kebag-logic/ti-am62xx-tsn-bsp/blob/release-4.1.0/docs/manager/live-numbers.md#in-grafana-the-overview",
+      "targetBlank": true,
+      "icon": "info"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "milan-prometheus"
+        },
+        "query": {
+          "query": "label_values(milan_exporter_build_info, board)",
+          "refId": "board"
+        },
+        "definition": "label_values(milan_exporter_build_info, board)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Boards",
+      "description": "One row per board seen in the time range. reporting: the computer still reads the board; down or gone means it does not, or the board was unplugged. in time: yes, a follower locked to its grandmaster; provides time, the grandmaster, serving a gPTP neighbour; otherwise no, and why: link down, no gPTP neighbour, no grandmaster, or not in sync. time error: a follower's offset from its grandmaster, unknown on a grandmaster or with no reference. audio inputs: those bound to a talker, and those of them whose clock holds; the clock stream is not counted. audio interruptions: sound lost or late in the last hour. missing readings: parts of the board the computer cannot read now, listed below. A cell shows only a reading of the board's last two scrapes: with none, it says unknown, in no colour. Each coloured cell is green when normal.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "reporting"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "down or gone",
+                        "color": "red"
+                      },
+                      "1": {
+                        "text": "reporting",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "in time"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "no: link down",
+                        "color": "red"
+                      },
+                      "1": {
+                        "text": "no: no gPTP neighbour",
+                        "color": "red"
+                      },
+                      "2": {
+                        "text": "no: no grandmaster",
+                        "color": "red"
+                      },
+                      "3": {
+                        "text": "no: not in sync",
+                        "color": "red"
+                      },
+                      "4": {
+                        "text": "yes",
+                        "color": "green"
+                      },
+                      "5": {
+                        "text": "provides time",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time error"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": -1e-07,
+                      "to": 1e-07,
+                      "result": {
+                        "color": "green"
+                      }
+                    }
+                  },
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": -1000000000.0,
+                      "to": -1e-07,
+                      "result": {
+                        "color": "orange"
+                      }
+                    }
+                  },
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": 1e-07,
+                      "to": 1000000000.0,
+                      "result": {
+                        "color": "orange"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "audio interruptions 1 h"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hottest zone"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 95
+                    },
+                    {
+                      "color": "red",
+                      "value": 105
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU 0 busy"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.7
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU 1 busy"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.7
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "USB link of its cap"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 0.8
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "missing readings"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (up{job=\"milan-board\", board=~\"$board\"}) or max by (board) (0 * max_over_time(up{job=\"milan-board\", board=~\"$board\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, version) (board_build_info{board=~\"$board\"}) or label_replace(max by (board) (0 * max_over_time(up{job=\"milan-board\", board=~\"$board\"}[$__range])) unless on (board) board_build_info{board=~\"$board\"}, \"version\", \"unknown\", \"\", \"\")",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_link_up{board=~\"$board\"} * (1 + milan_gptp_as_capable{board=~\"$board\"} * (1 + milan_gptp_gm_present{board=~\"$board\"} * (1 + 2 * milan_gptp_gm_is_self{board=~\"$board\"} * (milan_gptp_port_state{board=~\"$board\"} == bool 3) + (1 - milan_gptp_gm_is_self{board=~\"$board\"}) * milan_gptp_locked{board=~\"$board\"} * (milan_gptp_port_state{board=~\"$board\"} == bool 4)))))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_offset_seconds{board=~\"$board\"} and on (board) (milan_gptp_link_up{board=~\"$board\"} == 1) and on (board) (milan_gptp_gm_present{board=~\"$board\"} == 1) and on (board) (milan_gptp_gm_is_self{board=~\"$board\"} == 0))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) (milan_stream_input_bound{board=~\"$board\"} and on (board, index) milan_listener_underruns_total{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) (milan_media_locked{descriptor=\"STREAM_INPUT\", board=~\"$board\"} * on (board, index) milan_stream_input_bound{board=~\"$board\"} and on (board, index) milan_listener_underruns_total{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "H",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) (label_replace(sum by (board) (increase(milan_talker_underruns_total{board=~\"$board\"}[1h]) and milan_talker_underruns_total{board=~\"$board\"}), \"kind\", \"talker\", \"\", \"\") or label_replace(sum by (board) (increase(milan_listener_underruns_total{board=~\"$board\"}[1h]) and milan_listener_underruns_total{board=~\"$board\"}), \"kind\", \"listener\", \"\", \"\") or label_replace(sum by (board) (increase(milan_playout_underruns_total{board=~\"$board\"}[1h]) and milan_playout_underruns_total{board=~\"$board\"}), \"kind\", \"playout\", \"\", \"\"))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "I",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (board_temperature_celsius{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "J",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"0\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"0\", mode=~\"idle|iowait\", board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "K",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "1 - sum by (board) (rate(board_cpu_seconds_total{cpu=\"1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=\"1\", mode=~\"idle|iowait\", board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "L",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) ((rate(board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}[$__rate_interval]) and board_net_bytes_total{dev=\"usb0\", board=~\"$board\"}) * 8 / on (board) group_left () board_usb_net_cap_bits_per_second{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "M",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "sum by (board) (1 - milan_exporter_source_up{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #C": true
+            },
+            "renameByName": {
+              "Value #A": "reporting",
+              "Value #D": "in time",
+              "Value #E": "time error",
+              "Value #F": "audio inputs connected",
+              "Value #G": "audio inputs locked",
+              "Value #H": "audio interruptions 1 h",
+              "Value #M": "missing readings",
+              "Value #J": "CPU 0 busy",
+              "Value #K": "CPU 1 busy",
+              "Value #L": "USB link of its cap",
+              "Value #I": "hottest zone",
+              "version": "firmware"
+            },
+            "indexByName": {
+              "board": 0,
+              "Value #A": 1,
+              "Value #D": 2,
+              "Value #E": 3,
+              "Value #F": 4,
+              "Value #G": 5,
+              "Value #H": 6,
+              "Value #M": 7,
+              "Value #J": 8,
+              "Value #K": 9,
+              "Value #L": 10,
+              "Value #I": 11,
+              "version": 12
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Missing readings",
+      "description": "Each part of the board the computer cannot read now. Its panels show a gap, never a made-up value. Empty when every reading is there.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_exporter_source_up{board=~\"$board\"} == 0",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "job": true,
+              "instance": true
+            },
+            "renameByName": {},
+            "indexByName": {
+              "board": 0,
+              "source": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Time error",
+      "description": "How far each board is from the network clock. Normal is between the two lines, -100 and 100 ns; hundreds, steadily, is for a developer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": -1e-07
+              },
+              {
+                "color": "orange",
+                "value": 1e-07
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_offset_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "CPU 0 and CPU 1 busy",
+      "description": "How busy the two system cores are. Normal stays under the orange line, 70 %. The other two cores carry the audio and are busy by design: see the System dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.7
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "1 - sum by (board, cpu) (rate(board_cpu_seconds_total{cpu=~\"0|1\", mode=~\"idle|iowait\", board=~\"$board\"}[$__rate_interval]) and board_cpu_seconds_total{cpu=~\"0|1\", mode=~\"idle|iowait\", board=~\"$board\"})",
+          "legendFormat": "{{board}} CPU {{cpu}}"
+        }
+      ]
+    }
+  ]
+}

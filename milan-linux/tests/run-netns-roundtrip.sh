@@ -25,17 +25,24 @@
 # delay; the queue alone keeps about 0.5 ms, so a delay of 0 fails. The peer's
 # playout, which feeds the loop, must have no underrun or jump in the window.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
-# usage: [LOOP_MS=N] run-netns-roundtrip.sh <build dir> [seconds] [milan]
+# usage: [LOOP_MS=N] run-netns-roundtrip.sh <build dir> [seconds] [milan], 3 at least
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 3 ] || { echo "run-netns-roundtrip.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-roundtrip.sh <build dir> [seconds] [milan]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}" "${3:-}"
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" roundtrip || exit $?
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}" "${3:-}"
 fi
 B=$2; SECS=$3; MODE=$4
 # both bridges' talker PTO and playout queue (ns), and the peer's loop delay (ms)
@@ -49,12 +56,19 @@ TMP=$(mktemp -d)
 DPA=/milan-dp-4a-$$; MDA=/milan-media-4a-$$
 DPB=/milan-dp-4b-$$; MDB=/milan-media-4b-$$
 cleanup() {
+	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/host_watch.sh"
+. "$HERE/recording.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch roundtrip
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -116,18 +130,17 @@ snap() { "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1"; date +%s.%N; }
 g() { sed -n "s/^$2=//p" "$1"; }
 rows() { for k in 0 1 2 3; do for f in frames_rx seq_mismatch late_timestamp jumps stream_interrupted underruns; do
 	printf '%s ' "$(g "$1" "$(key listener "$k" "$f")")"; done; done; }
-# the peer's loop at both ends of the window: SIGUSR1 logs its "loop:" line, as
-# every 10 s does, each line's minimum level being since the line before it; the
-# window's lines are those after the first count, up to the second
-loop_mark() { kill -USR1 "$MEDIAD_B"; sleep 0.3; grep -c "loop: " "$TMP/mediad-b.log" || true; }
-loop_lines() { grep "loop: " "$TMP/mediad-b.log" | sed -n "$1,$2p"; }
+# the peer's loop at both ends of the window: each mark is its SIGUSR1
+# report's own "loop:" line, 0 if it never came (tests/loop_mark.sh); the
+# window's lines are those after the first mark, up to the second
+. "$HERE/loop_mark.sh"
 # B's playout, which records into the loop
 snap_b() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; }
-loop_n0=$(loop_mark)
+loop_n0=$(loop_mark "$TMP/mediad-b.log" "$MEDIAD_B")
 snap_b "$TMP/dpb0"; t0=$(snap "$TMP/dp0"); sleep "$SECS"; t1=$(snap "$TMP/dp1"); snap_b "$TMP/dpb1"
-loop_n1=$(loop_mark)
-loop0=$(loop_lines "$loop_n0" "$loop_n0")
-loop_window=$(loop_lines "$((loop_n0 + 1))" "$loop_n1")
+loop_n1=$(loop_mark "$TMP/mediad-b.log" "$MEDIAD_B")
+loop0=$(loop_lines "$TMP/mediad-b.log" "$loop_n0" "$loop_n0")
+loop_window=$(loop_lines "$TMP/mediad-b.log" "$((loop_n0 + 1))" "$loop_n1")
 loop1=$(echo "$loop_window" | tail -1)
 s0=$(rows "$TMP/dp0"); c0=$(g "$TMP/dp0" crf_pdus)
 s1=$(rows "$TMP/dp1"); c1=$(g "$TMP/dp1" crf_pdus)
@@ -143,6 +156,8 @@ for k in 0 1 2 3; do
 done
 check "CRF input at 500 PDUs/s" "$(awk -v a="$c0" -v b="$c1" -v s="$SECS_MEASURED" 'BEGIN { r = (b - a) / s; exit !(r > 490 && r < 510) }'; echo $?)" \
 	"$((c1 - c0)) PDUs in $SECS_MEASURED s, locked $(fa crf_locked), grid breaks $(fa crf_grid_breaks)"
+check "the peer's loop reported at the window's start, on SIGUSR1" "$([ "$loop_n0" -ge 1 ]; echo $?)" "its line: $loop_n0"
+check "the peer's loop reported at the window's end, on SIGUSR1" "$([ "$loop_n1" -gt "$loop_n0" ]; echo $?)" "its line: $loop_n1"
 if [ "$MODE" = milan ]; then
 	silence() { echo "$1" | sed -n 's/.*| \([0-9]*\) frames of silence.*/\1/p'; }
 	least=$(echo "$loop_window" | sed -n 's/.*at least \([0-9]*\) since.*/\1/p' | sort -n | head -1)
@@ -159,6 +174,8 @@ if [ "$MODE" = milan ]; then
 fi
 check "CRF input locked on the 2 ms grid" "$([ "$(fa crf_locked)" = 1 ]; echo $?)" "step error max $(fa crf_step_err_max_ns) ns"
 
+# the streams end here: the grading below is offline, the host's stalls do not matter to it
+stop_watch
 kill "$MEDIAD_A"
 wait "$MEDIAD_A" 2>/dev/null || true
 python3 -I - "$TMP/a.wav" "$TMP/tail.wav" "$((SECS - 1))" <<'PY'
@@ -176,9 +193,11 @@ PY
 echo "--- ramp-check of the last $((SECS - 1)) s of A's 32-channel recording, after the loop ---"
 python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" || fail=1
 
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "roundtrip: FAIL"
+	report_watch roundtrip
 	exit 1
 fi
 echo "roundtrip: PASS"

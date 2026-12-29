@@ -18,6 +18,7 @@
 #include <sys/eventfd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,6 +32,47 @@
 // a pass's phases in milan-mediad -Z (loop_prof.h): the counter read, the RX flow's NAPI poll, the packet socket,
 // the AF_XDP ring's PDUs, the CRF input, the drain and interruption checks
 static const char *const LISTENER_PHASES[PROF_PHASES] = {"pmu", "poll", "recv", "ring", "crf", "drain"};
+
+// milan-mediad -Z with AVB_LOOP_STATS=1 (loop_prof.h prof_stats): listener_stats.c compiles this file again with
+// LOOP_STATS, as a unit of its own, for the thread that counts them, listener_main_stats. This unit's thread then has
+// none of their code, and is built as it is without them. Weak: a test that includes this file alone has no such
+// thread.
+#ifndef LOOP_STATS
+#define LOOP_STATS 0
+#endif
+#if LOOP_STATS
+void *listener_main_stats(void *arg);
+// the thread's stats, NULL for none; and what a pass did (loop_prof.h prof_did), in each slow pass's record: from the
+// AF_XDP ring, the AAF PDUs of an input's stream, each once whatever the inputs it went to, and its other frames; the
+// packet socket's frames; the USB playout's writes, those that wrote fewer frames than their PDU had (refused ones
+// too), the frames they wrote, and those whose routes are not 8 adjacent outputs (playout.c's copy by route); the
+// jack playout's writes; and the PDUs counted LATE_TIMESTAMP, each once whatever the inputs it was late for. The
+// passes are binned by the ring's time, and sorted by its PDUs. Each input's late PDUs are counted where its report
+// counts them (prof_key), at a write to that input (prof_to: the writes by input too), and every pass or work outside
+// a pass that has any is recorded, or counted dropped: so that the late PDUs' passes show, and the report's count is
+// the records'. A rebind's backlog is recorded whatever it did, numbered, with the inputs bound again, which it writes
+// nothing to (loop_prof.h prof_stats)
+static struct prof_stats *loop_st;
+static bool pdu_late;                   // the PDU being dispatched was late for an input
+_Static_assert(MILAN_MEDIA_MAX_AAF <= PROF_IN, "an input's late PDUs counted apart");
+enum { DID_PDUS, DID_OTHER, DID_SOCK, DID_WRITES, DID_SHORT, DID_FRAMES, DID_SCATTERED, DID_JACK, DID_LATE };
+static const char *const LISTENER_DID[PROF_DID] = {"pdus", "other", "sock", "writes", "short", "frames", "scattered",
+						   "jack", "late"};
+#define LISTENER_RING_PHASE 3u          // LISTENER_PHASES' "ring"
+#else
+void *listener_main_stats(void *arg) __attribute__((weak));
+#endif
+
+// The media telemetry (media_tm.h): listener_tm.c compiles this file again with MEDIA_TM, for the thread that keeps a record
+// of each pass. This unit's thread has none of that code. The two never run with the diagnostics, whose code that thread
+// does not have either.
+#ifndef MEDIA_TM
+#define MEDIA_TM 0
+#endif
+#if MEDIA_TM
+#include "media_tm_thread.h"
+#define media_diagnostics false
+#endif
 
 #define CHECK_NS 10000000               // the datapath block is read every 10 ms
 #define REPORT_NS 50000000              // the report, every 50 ms
@@ -48,6 +90,8 @@ enum lstate { L_NONE, L_WAITING, L_RUNNING };
 
 struct state;
 
+_Static_assert(MILAN_DP_MAP_ROWS <= PLAYOUT_MAX_CHANNELS, "an input's jack_map holds a whole port's rows");
+
 // One input.
 struct input {
 	enum lstate state;
@@ -56,10 +100,8 @@ struct input {
 	unsigned offset;                // its first USB channel, its STREAM_PORT_INPUT's first cluster
 	unsigned diag_path;
 	unsigned ch_now;                // channels of its current format (datapath.h sinks[].format)
-	struct playout_route routes[PLAYOUT_MAX_CHANNELS]; // where its channels play (the input maps' rows)
-	unsigned n_routes;
-	struct playout_route jack_routes[MILAN_DP_MAP_ROWS]; // and into the jack (listener_cfg jack)
-	unsigned n_jack;
+	struct playout_map out_map;     // where its channels play (the input maps' rows)
+	struct playout_map jack_map;    // and into the jack (listener_cfg jack): at most MILAN_DP_MAP_ROWS
 	// and into the loopback's line (listener_cfg loopback): `out` the line's channel
 	struct playout_route loop_routes[LOOPBACK_CLUSTERS];
 	unsigned n_loop;
@@ -97,6 +139,9 @@ struct state {
 	unsigned clock_source;          // selection observed with the bindings
 	struct input in[MILAN_MEDIA_MAX_AAF];
 	struct loop_source loop[LOOPBACK_CLUSTERS];
+#if MEDIA_TM
+	_Alignas(MTM_LINE) struct mtm_pass_writer tm;
+#endif
 };
 
 // MEDIA_LOCKED and MEDIA_UNLOCKED, one each for each transition, so that
@@ -489,8 +534,20 @@ static void drained(const struct listener_cfg *c, int64_t t)
 // One more route of input i: its channel `channel` plays into USB channel `out`
 static void add_route(struct input *in, unsigned channel, unsigned out)
 {
-	if (in->n_routes < PLAYOUT_MAX_CHANNELS) {
-		in->routes[in->n_routes++] = (struct playout_route){(uint8_t)channel, (uint8_t)out};
+	struct playout_map *m = &in->out_map;
+	if (m->n_routes < PLAYOUT_MAX_CHANNELS) {
+		m->routes[m->n_routes++] = (struct playout_route){(uint8_t)channel, (uint8_t)out};
+	}
+}
+
+// Prepare each of the n inputs' maps for its current format and the playouts'
+// channels (playout_map_prepare), once its routes are all in
+static void prepare_maps(const struct listener_cfg *c, struct state *st, unsigned n)
+{
+	for (unsigned i = 0; i < n; ++i) {
+		struct input *in = &st->in[i];
+		playout_map_prepare(&in->out_map, in->ch_now, c->out != NULL ? c->out->cfg.channels : 0u);
+		playout_map_prepare(&in->jack_map, in->ch_now, c->jack != NULL ? c->jack->cfg.channels : 0u);
 	}
 }
 
@@ -539,8 +596,8 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 		uint64_t fmt = i < dp->n_sinks && i < MILAN_DP_MAX_SINKS ? dp->sinks[i].format : 0u;
 		unsigned ch = (unsigned)(fmt >> 22) & 0x3FFu;
 		in->ch_now = (fmt >> 56) == 0x02u && ch >= 1u && ch <= 8u ? ch : c->channels[i];
-		in->n_routes = 0;
-		in->n_jack = 0;
+		in->out_map.n_routes = 0;
+		in->jack_map.n_routes = 0;
 		in->n_loop = 0;
 		for (unsigned j = 0; dp->n_ports == 0u && j < in->ch_now && j < c->channels[i]; ++j) {
 			add_route(in, j, in->offset + j);
@@ -563,15 +620,16 @@ static void routes(struct listener *ls, struct state *st, const struct milan_dp 
 					add_route(&st->in[x->stream], x->channel, (unsigned)m->usb_first + x->cluster);
 				}
 			} else if (jack_here && x->cluster < front_end && (unsigned)(x->cluster - m->usb_run) < c->jack_channels) {
-				struct input *to = &st->in[x->stream];
-				if (to->n_jack < MILAN_DP_MAP_ROWS) {
-					to->jack_routes[to->n_jack++] = (struct playout_route){
+				struct playout_map *to = &st->in[x->stream].jack_map;
+				if (to->n_routes < MILAN_DP_MAP_ROWS) {
+					to->routes[to->n_routes++] = (struct playout_route){
 						(uint8_t)x->channel, (uint8_t)(x->cluster - m->usb_run)};
 				}
 			}
 			// the reserved end: the loopback's, below (loopback_select)
 		}
 	}
+	prepare_maps(c, st, n);
 	unsigned sel[LOOPBACK_CLUSTERS] = {LOOPBACK_NONE, LOOPBACK_NONE};
 	if (c->loopback != NULL) {
 		loopback_select(dp, n, sel);
@@ -651,6 +709,22 @@ static unsigned follow(struct listener *ls, struct state *st)
 	return changed;
 }
 
+#if LOOP_STATS
+// whether a write of n channels by map m into a playout of ch is one copy of 8 adjacent outputs, as playout.c's
+// routes_mask() tells it: the map's when it was prepared for them
+static bool adjacent8(const struct playout_map *m, unsigned n, unsigned ch)
+{
+	if (m->n == n && m->ch == ch) {
+		return m->adjacent;
+	}
+	bool adjacent = n == 8 && m->n_routes == 8 && ch >= 8 && m->routes[0].out <= ch - 8;
+	for (unsigned r = 0; adjacent && r < 8; ++r) {
+		adjacent = m->routes[r].channel == r && m->routes[r].out == m->routes[0].out + r;
+	}
+	return adjacent;
+}
+#endif
+
 // One PDU of input `in`'s stream, received at gPTP time `now`.
 static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *pdu, int64_t now)
 {
@@ -706,6 +780,12 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// a stamp a little past here is not LATE_TIMESTAMP by itself, its frames
 	// may still be played in time (below)
 	int64_t margin = t_pres - now;
+#if MEDIA_TM
+	const unsigned index = (unsigned)(in - in->owner->in);
+	mtm_pdu_in(&in->owner->tm, (struct mtm_pdu){
+		.margin = (int32_t)margin, .seq = pdu->seq, .gap = (uint8_t)gap,
+		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u))});
+#endif
 	bool early = pdu->tv && margin > (c->early_ns > 0 ? c->early_ns : 4 * (int64_t)c->pto_ns);
 	if (early) {
 		rep->early_timestamp++;
@@ -826,6 +906,9 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		in->jumping = true;
 		in->on_clock = 0;
 	}
+#if MEDIA_TM
+	const uint8_t tm_held = late ? MTM_PDU_HELD_LATE : 0u;
+#endif
 	in->held = held;
 	in->next_f = f + (int64_t)frames;
 	if (timed && !held) {
@@ -843,10 +926,20 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	}
 	int32_t samples[MAX_FRAMES * MAX_CHANNELS];
 	aaf_samples_to_host(samples, pdu->data, frames * ch);
-	long w = playout_write_record(c->out, in->diag_path, f, in->routes, in->n_routes, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
-	if (c->jack != NULL && in->n_jack > 0) {
-		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's
-		(void)playout_write_routed(c->jack, f, in->jack_routes, in->n_jack, ch, samples, (unsigned)frames);
+	long w = playout_write_map(c->out, in->diag_path, f, &in->out_map, ch, samples, (unsigned)frames, media_diagnostics ? &trace : NULL);
+#if LOOP_STATS
+	prof_to(loop_st, (unsigned)(in - in->owner->in));        // DID_WRITES, for this input
+	prof_did(loop_st, DID_SHORT, w < (long)frames ? 1u : 0u);
+	prof_did(loop_st, DID_FRAMES, w > 0 ? (uint32_t)w : 0u);
+	prof_did(loop_st, DID_SCATTERED, adjacent8(&in->out_map, ch, c->out->cfg.channels) ? 0u : 1u);
+#endif
+	if (c->jack != NULL && in->jack_map.n_routes > 0) {
+		// the jack keeps its own counts (milan-mediad logs them): the input's are the USB host's.
+		// Each input commits on its own row there too
+		(void)playout_write_map_row(c->jack, in->diag_path, f, &in->jack_map, ch, samples, (unsigned)frames);
+#if LOOP_STATS
+		prof_did(loop_st, DID_JACK, 1u);
+#endif
 	}
 	if (c->loopback != NULL && in->n_loop > 0 && rep->locked) {
 		loop_write(ls, in->owner, in, f, samples, ch, (unsigned)frames);
@@ -872,10 +965,18 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// after a jump, an interruption) are the listener's, not the stamp's
 		late |= pdu->tv && margin < playout_lead_ns(&c->out->cfg);
 	}
+#if MEDIA_TM
+	const bool part = w >= 0 && (size_t)w < frames;
+	mtm_pdu_played(&in->owner->tm, w, (uint8_t)(tm_held | (part ? MTM_PDU_SHORT : 0u) | (late ? MTM_PDU_LATE : 0u)));
+#endif
 	if (late) {
 		// once for the PDU, however it was found late
 		rep->late_timestamp++;
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_LATE_TIMESTAMP, at);
+#if LOOP_STATS
+		prof_key(loop_st, (unsigned)(in - in->owner->in));
+		pdu_late = true;
+#endif
 	}
 }
 
@@ -959,15 +1060,29 @@ static void dispatch_kept(struct listener *ls, struct state *st, const uint8_t *
 	struct aaf_pdu pdu;
 	if (aaf_parse(frame, len, &pdu)) {
 		uint64_t dest = frame_dest(frame);
+#if LOOP_STATS
+		bool matched = false;
+		pdu_late = false;
+#endif
 		for (unsigned i = 0; i < ls->cfg.n_streams; ++i) {
 			struct input *in = &st->in[i];
 			if (!(excluded & (1u << i)) && in->state != L_NONE && pdu.stream_id == in->stream_id && dest == in->dest_mac) {
 				pdu_in(ls, in, &pdu, now);
+#if LOOP_STATS
+				matched = true;
+#endif
 			}
 		}
+#if LOOP_STATS
+		prof_did(loop_st, !from_xsk ? DID_SOCK : matched ? DID_PDUS : DID_OTHER, 1u);
+		prof_did(loop_st, DID_LATE, pdu_late ? 1u : 0u);
+#endif
 
 		return;
 	}
+#if LOOP_STATS
+	prof_did(loop_st, from_xsk ? DID_OTHER : DID_SOCK, 1u);
+#endif
 	struct avtp_stream_hdr h;
 	if (!avtp_stream_peek(frame, len, &h)) {
 		return;
@@ -1037,6 +1152,7 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 {
 	const struct listener_cfg *c = &ls->cfg;
 	xsk_rx_lines(xs, c->n_streams + 1u, PF_RX_HEAD, ps);
+	bool out = false, jack = false;
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		const struct input *in = &st->in[i];
 		if (in->state == L_NONE) {
@@ -1044,11 +1160,20 @@ static void prefetch_tick(const struct listener *ls, const struct state *st, con
 		}
 		pf_add(ps, in, sizeof *in, true);
 		if (in->state == L_RUNNING) {
-			playout_lines(c->out, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
-			if (c->jack != NULL && in->n_jack > 0u) {
-				playout_lines(c->jack, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			playout_lines(c->out, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+			out = true;
+			if (c->jack != NULL && in->jack_map.n_routes > 0u) {
+				playout_lines(c->jack, in->diag_path, in->next_f, MEDIA_CLOCK_SLOT_FRAMES, ps);
+				jack = true;
 			}
 		}
+	}
+	// next and done, once for each playout the inputs write
+	if (out) {
+		playout_position_lines(c->out, ps);
+	}
+	if (jack) {
+		playout_position_lines(c->jack, ps);
 	}
 	if (c->crf != NULL) {
 		crf_rx_lines(c->crf, ps);
@@ -1059,6 +1184,16 @@ static void *listener_main(void *arg)
 {
 	struct listener *ls = arg;
 	const struct listener_cfg *c = &ls->cfg;
+#if LOOP_STATS
+	loop_st = c->loop != NULL ? prof_stats_of(&c->loop->prof) : NULL;
+	if (loop_st != NULL) {
+		loop_st->ring_phase = LISTENER_RING_PHASE;
+		loop_st->did_names = LISTENER_DID;
+		loop_st->pdu_key = DID_PDUS;
+		loop_st->keep_key = DID_LATE;
+		loop_st->to_key = DID_WRITES;
+	}
+#endif
 	static struct state st;
 	memset(&st, 0, sizeof st);
 	for (unsigned i = 0, off = 0; i < c->n_streams; ++i) {
@@ -1073,6 +1208,7 @@ static void *listener_main(void *arg)
 		st.in[i].rep.pitch = 1000000;
 		milan_counters_zero(&st.in[i].rep.milan, &st.in[i].obs, 0, MILAN_OBS_CLASS_A_NS);
 	}
+	prepare_maps(c, &st, c->n_streams < MILAN_MEDIA_MAX_AAF ? c->n_streams : MILAN_MEDIA_MAX_AAF);
 	(void)pthread_setname_np(pthread_self(), "milan-listener");
 
 	// none valid until it receives: a failed setup leaves them so (rxsock.h)
@@ -1101,6 +1237,14 @@ static void *listener_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_rx_open(c->ifname, (unsigned)c->xsk_queue, &step);
+		if (xs == NULL) {
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "listener: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "receives alone (media_fault_listener_xsk)", c->ifname, c->xsk_queue, step,
+				       strerror(errno));
+			}
+			atomic_store(&ls->xsk_failed, true);
+		}
 		for (unsigned i = 0; i < c->n_streams; ++i) {
 			st.in[i].rep.transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 					       : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;
@@ -1121,6 +1265,9 @@ static void *listener_main(void *arg)
 	struct mmsghdr msgs[BATCH];
 	struct iovec iov[BATCH];
 	int64_t next_check = 0, next_report = 0;
+#if MEDIA_TM
+	mtm_passes_begin(&st.tm, mtm_passes);
+#endif
 
 	while (!atomic_load(&ls->stop)) {
 		int64_t now = gptp_now(c->clk);
@@ -1134,7 +1281,15 @@ static void *listener_main(void *arg)
 			unsigned changed = follow(ls, &st);
 			if (changed) {
 				filter_post(ls, &st);
+#if LOOP_STATS
+				prof_did_clear(loop_st);
+#endif
 				binding_backlog(ls, &st, fd, xs, now, changed);
+#if LOOP_STATS
+				if (loop_st != NULL) {
+					prof_key_close(&c->loop->prof, loop_st, PROF_REC_REBIND, now, changed);
+				}
+#endif
 				live_update(ls, &st);
 			}
 		}
@@ -1179,6 +1334,11 @@ static void *listener_main(void *arg)
 					prefetch_tick(ls, &st, xs, &ps);
 					pf_touch(&ps);
 					prof_pf_end(pq, &pm, ps.lines);
+#if LOOP_STATS
+					if (loop_st != NULL) {
+						prof_pf_cut(loop_st, &ps);
+					}
+#endif
 				}
 				while (milan_mono_ns() < due) {
 				}
@@ -1191,6 +1351,9 @@ static void *listener_main(void *arg)
 			// the pass's phases and counters in busy mode (loop_prof.h), LISTENER_PHASES: NULL otherwise, a no-op
 			struct loop_prof *pf = on ? &c->loop->prof : NULL;
 			prof_begin(pf);
+#if LOOP_STATS
+			prof_did_clear(loop_st);
+#endif
 			int64_t late = work0 - ts_ns(&tick);    // after the tick
 			if (late > 10 * (int64_t)TICK_NS) {
 				media_tick_align(&tick, 0);
@@ -1215,9 +1378,23 @@ static void *listener_main(void *arg)
 			const uint8_t *f[64];
 			size_t l[64];
 			unsigned n;
+#if MEDIA_TM
+			bool first = true;
+#endif
 			do {
 				n = xsk_rx_peek(xs, f, l, 64);
+#if MEDIA_TM
+				const struct gptp_reading read = gptp_read(c->clk);
+				now = read.gptp;
+				if (first) {
+					mtm_pass_read(&st.tm, now, read.mono, drain, read.jumps);
+				} else {
+					mtm_pass_read_again(&st.tm);
+				}
+				first = false;
+#else
 				now = gptp_now(c->clk);
+#endif
 				for (unsigned j = 0; j < n; ++j) {
 					dispatch(ls, &st, f[j], l[j], now, true);
 				}
@@ -1228,10 +1405,21 @@ static void *listener_main(void *arg)
 			prof_mark(pf);  // "crf"
 			drained(c, drain);
 			interruptions(ls, &st, now);
+#if MEDIA_TM
+			mtm_pass_end(&st.tm, late, (uint8_t)(MTM_PASS_TICK | (on ? MTM_PASS_LOOPS : 0u)));
+#endif
 			if (on) {
 				loop_work(c->loop, milan_mono_ns() - work0);
 			}
+#if LOOP_STATS
+			prof_end_stats(pf, loop_st); // "drain"
+			if (pf == NULL && loop_st != NULL) {
+				// a pass not timed: its late PDUs, if any, in a record of their own
+				prof_key_close(&c->loop->prof, loop_st, PROF_REC_UNTIMED, drain, 0u);
+			}
+#else
 			prof_end(pf);   // "drain"
+#endif
 			continue;
 		}
 
@@ -1242,7 +1430,12 @@ static void *listener_main(void *arg)
 			msgs[j].msg_hdr.msg_iovlen = 1;
 		}
 		int got = recvmmsg(fd, msgs, BATCH, MSG_WAITFORONE, NULL);
+#if MEDIA_TM
+		const struct gptp_reading read = gptp_read(c->clk);
+		now = read.gptp;
+#else
 		now = gptp_now(c->clk);
+#endif
 		if (got <= 0) {
 			// a timeout can race PDUs that came while this thread waited to run;
 			// with any waiting, no stream was interrupted
@@ -1256,12 +1449,26 @@ static void *listener_main(void *arg)
 			}
 			continue;
 		}
+#if LOOP_STATS
+		prof_did_clear(loop_st);
+#endif
+#if MEDIA_TM
+		mtm_pass_read(&st.tm, now, read.mono, now, read.jumps);
+#endif
 		for (int j = 0; j < got; ++j) {
 			dispatch(ls, &st, frame[j], msgs[j].msg_len, now, false);
 		}
+#if LOOP_STATS
+		if (loop_st != NULL) {
+			prof_key_close(&c->loop->prof, loop_st, PROF_REC_UNTIMED, now, 0u);
+		}
+#endif
 		crf_inline_step(c);
 		// a stream that stopped while others run is interrupted as on a timeout
 		interruptions(ls, &st, now);
+#if MEDIA_TM
+		mtm_pass_end(&st.tm, 0, 0);
+#endif
 	}
 	for (unsigned i = 0; i < c->n_streams; ++i) {
 		if (st.in[i].state != L_NONE) {
@@ -1269,8 +1476,19 @@ static void *listener_main(void *arg)
 		}
 	}
 	drained(c, 0);
+#if LOOP_STATS
+	// the report as the thread ends, not the last REPORT_NS one: its late PDUs are those of every record (rtc_poll_end)
+	live_update(ls, &st);
+#endif
 	return NULL;
 }
+
+#if LOOP_STATS
+void *listener_main_stats(void *arg)
+{
+	return listener_main(arg);
+}
+#endif
 
 int listener_start(struct listener *ls, const struct listener_cfg *cfg)
 {
@@ -1307,7 +1525,15 @@ int listener_start(struct listener *ls, const struct listener_cfg *cfg)
 		CPU_SET(cfg->cpu, &set);
 		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
 	}
-	rc = pthread_create(&ls->thread, &attr, listener_main, ls);
+	void *(*thread)(void *) = listener_main;
+#if !LOOP_STATS
+	// the loop's stats (AVB_LOOP_STATS=1): the copy of the thread that counts them, if this binary has it. With
+	// LOOP_STATS this unit's own counts them
+	if (listener_main_stats != NULL && cfg->loop != NULL && prof_stats_of(&cfg->loop->prof) != NULL) {
+		thread = listener_main_stats;
+	}
+#endif
+	rc = pthread_create(&ls->thread, &attr, thread, ls);
 	pthread_attr_destroy(&attr);
 	if (rc != 0) filter_stop(ls);
 	return rc;

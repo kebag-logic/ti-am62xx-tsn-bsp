@@ -1,5 +1,7 @@
 # Finding 4: overlapping reopen events stopped the AVB services
 
+**Level: Developer**
+
 > Fixed in 3.96.39. Product defect in the init script.
 
 ## Symptom
@@ -27,10 +29,10 @@ The failure was stale. A newer event was already queued to admit.
 
 | Change | Where |
 |---|---|
-| One lock serialises admission, start, stop and `ifup` | [S95avb, the lock](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L363) |
-| A run whose open ID is stale leaves quietly | [S95avb, open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L353) |
+| One lock serialises admission, start, stop and `ifup` | [S95avb, the lock](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L379) |
+| A run whose open ID is stale leaves quietly | [S95avb, open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L369) |
 | A deliberate stop is remembered and respected | [S95avb, stop marker](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L13) |
-| A real refusal takes the port down; the stack stays | [S95avb, refusal](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L380) |
+| A real refusal takes the port down; the stack stays | [S95avb, refusal](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L396) |
 
 ## Regression test
 
@@ -49,7 +51,7 @@ None. This is init script behaviour.
 | Source |
 |---|
 | [The burst test](../../validation/pb2-tsn/test-avb-resume-burst.sh) |
-| [Self-test: the burst line](../../validation/pb2-tsn/selftest.sh#L80) |
+| [Self-test: the burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Changelog, 3.96.39](../../CHANGELOG.md#39639) |
 | [Reproducing the classic issues](../developer/classic-issues.md#rapid-reopen) |
 | [Findings index](README.md) |

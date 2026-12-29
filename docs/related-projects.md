@@ -1,5 +1,7 @@
 # Related projects
 
+**Level: Developer**
+
 This BSP builds on four public projects. This page links them; it copies nothing.
 
 ## The projects
@@ -27,7 +29,7 @@ Moving a pin is a reviewed change. Each pin file names its own checks.
 | Reader | This BSP | milan-fpga |
 |---|---|---|
 | Integrator | [Integrator guide](integrator/README.md) | [System integrator](https://github.com/kebag-logic/milan-fpga/blob/dev/docs/guides/SYSTEM_INTEGRATOR.md) |
-| Manager | [Manager guide](manager/README.md) | [Project manager](https://github.com/kebag-logic/milan-fpga/blob/dev/docs/guides/PROJECT_MANAGER.md) |
+| Manager | [Live numbers](manager/live-numbers.md) | [Project manager](https://github.com/kebag-logic/milan-fpga/blob/dev/docs/guides/PROJECT_MANAGER.md) |
 | Developer | [Developer guide](developer/README.md) | [Implementation developer](https://github.com/kebag-logic/milan-fpga/blob/dev/docs/guides/IMPLEMENTATION_DEVELOPER.md) |
 | Findings | [Findings](findings/README.md) | [Findings](https://github.com/kebag-logic/milan-fpga/blob/dev/docs/findings/README.md) |
 

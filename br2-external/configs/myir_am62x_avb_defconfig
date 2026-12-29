@@ -12,7 +12,7 @@ BR2_PACKAGE_BASH=y
 BR2_TARGET_GENERIC_GETTY_PORT="ttyS2"
 # two overlays: the board-independent TDM8/gadget scripts, then this board's own
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_KL_AM62X_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_KL_AM62X_PATH)/board/myir-am62x/rootfs-overlay"
-BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_KL_AM62X_PATH)/board/myir-am62x/post-build.sh"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_KL_AM62X_PATH)/board/myir-am62x/post-build.sh $(BR2_EXTERNAL_KL_AM62X_PATH)/board/common/check-image-files.sh"
 BR2_PACKAGE_PIPEWIRE_UPSTREAM=y
 BR2_PACKAGE_RAUC=y
 BR2_PACKAGE_LINUXPTP=y
@@ -39,3 +39,10 @@ BR2_TARGET_ROOTFS_EXT2=y
 BR2_TARGET_ROOTFS_EXT2_4=y
 BR2_TARGET_ROOTFS_EXT2_SIZE="2G"
 BR2_TARGET_ROOTFS_TAR_GZIP=y
+# Host only: Buildroot's host Python runs the post-build hooks, and
+# check-image-files.sh reads bzip2 and xz streams (tools/check_image_files.py
+# imports bz2 and lzma). host-python3 has their C modules only with these;
+# make rootfs and local CI check them in the resolved .config.
+BR2_PACKAGE_HOST_PYTHON3=y
+BR2_PACKAGE_HOST_PYTHON3_BZIP2=y
+BR2_PACKAGE_HOST_PYTHON3_XZ=y

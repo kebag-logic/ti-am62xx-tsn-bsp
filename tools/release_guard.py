@@ -8,6 +8,9 @@
                           included, and hide nothing from git status: no sparse checkout, no index entry marked
                           skip-worktree or assume-unchanged; ROOT, where the output folder is made, lies outside
                           them. Prints the state of each checkout as JSON, for the receipt.
+  loaders PB2_DIR SK_DIR  before anything is built: each board's loader folder holds every file its list pins
+                          (res/sdcard/pb2-loaders.sha256, sk-loaders.sha256), with that sha256. Prints each
+                          board's folder and files as JSON, for the receipt, which reads them by name again.
   kernel                  after the kernel step: linux/ is at linux.pin.
   tools BR_OUT            before the bundle: each Buildroot tool packaging runs is the one found first, in
                           BR_OUT/host/bin, and is a file of BR_OUT's once its links are followed.
@@ -16,6 +19,7 @@ Any failure stops the release.
 """
 # SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
 # SPDX-License-Identifier: MIT
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,6 +40,8 @@ SHELL = ('PWD', 'OLDPWD', 'SHLVL', '_')
 ALLOWED = {'bsp': ('__pycache__',), 'buildroot': ('__pycache__', 'dl')}
 # The Buildroot tools the bundle, the boot folder and the cards run.
 PACKAGING_TOOLS = ('rauc', 'mksquashfs', 'unsquashfs', 'mkimage', 'dtc', 'genimage')
+# Each board's loaders, by the input that names their folder: the cards take only the files these lists pin.
+LOADER_VARIABLES = {'pb2': 'LOADERS', 'sk': 'SK_LOADERS'}
 
 
 class Refused(Exception):
@@ -135,6 +141,57 @@ def pristine(br_src, release_root):
     return state
 
 
+def pinned(listing):
+    """{file name: sha256} of a pin list, as sha256sum writes it."""
+    lines = (ROOT / listing).read_text().splitlines()
+    return {name: digest for digest, name in (line.split(None, 1) for line in lines if line.strip())}
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        while data := stream.read(1 << 20):
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def loader_problems(board, folder):
+    """({name: sha256} of each file the board's list pins, as read by that name; what is wrong with them)."""
+    variable = LOADER_VARIABLES[board]
+    listing = f'res/sdcard/{board}-loaders.sha256'
+    found, problems = {}, []
+    for name, digest in pinned(listing).items():
+        path = Path(folder) / name
+        if not path.is_file():
+            problems.append(f'{variable}: no file {name} in {folder}')
+            continue
+        found[name] = file_sha256(path)
+        if found[name] != digest:
+            problems.append(f'{variable}: {name} is not the one {listing} pins')
+    return found, problems
+
+
+def board_loaders(board, folder):
+    """{name: sha256} of one board's pinned loaders; Refused unless each is there, with its pinned sha256."""
+    found, problems = loader_problems(board, folder)
+    if problems:
+        raise Refused('the loaders are not the pinned ones: ' + '; '.join(problems))
+    return found
+
+
+def loaders(pb2, sk):
+    """The card steps check the loaders too, but an hour into the build: a release with any other stops here.
+    Returns each board's folder and files, for the receipt."""
+    found, problems = {}, []
+    for board, folder in zip(LOADER_VARIABLES, (pb2, sk)):
+        files, wrong = loader_problems(board, folder)
+        found[board] = {'folder': str(Path(folder).resolve()), 'files': files}
+        problems += wrong
+    if problems:
+        raise Refused('the loaders are not the pinned ones: ' + '; '.join(problems))
+    return found
+
+
 def kernel(linux=None):
     linux = linux or ROOT / 'linux'
     head, want = git(linux, 'rev-parse', 'HEAD').strip(), pin('linux.pin', 'KERNEL_REV')
@@ -157,7 +214,8 @@ def tools(br_out):
 
 
 def main(argv):
-    commands = {'env': (env, 0), 'pristine': (pristine, 2), 'kernel': (kernel, 0), 'tools': (tools, 1)}
+    commands = {'env': (env, 0), 'pristine': (pristine, 2), 'loaders': (loaders, 2), 'kernel': (kernel, 0),
+                'tools': (tools, 1)}
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2

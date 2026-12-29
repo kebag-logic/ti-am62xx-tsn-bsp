@@ -1,15 +1,46 @@
 # Developer kernel
 
+**Level: Developer**
+
 A developer build of the kernel with tracers, perf, debugfs and a panic log, for finding what holds a CPU of the media plane.
 
-It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1`.
+It is never a release: the release kernel has none of them, and `make release` refuses `KL_DEVELOPER=1` on its command line and drops an exported one.
+
+```mermaid
+flowchart LR
+    Events[Kernel events] --> Trace[Trace buffer] --> Read[Read in /sys/kernel/tracing]
+    Panic[Panic or oops] --> RAM[Reserved RAM] --> Reset[Warm reset] --> Pstore[Read in /sys/fs/pstore]
+```
+
+*Two ways to see what the kernel did: a live trace, and the panic log kept over a warm reset.*
 
 ## Build it
 
-| Step | Command |
-|---|---|
-| Kernel | `KL_DEVELOPER=1 make kernel` |
-| In the build container | `KL_DEVELOPER=1 tools/in-container.sh make kernel rootfs bundle` |
+The developer kernel goes on a [bench card](build-image.md) of its own, never on the card of a working board.
+
+Build the kernel and the root file system with `KL_DEVELOPER=1`, in a fresh output folder:
+
+```sh
+export KL_DEVELOPER=1 BR_OUT="$PWD/../buildroot-trace"
+make kernel
+make rootfs
+```
+
+Then make the bundle and the card in the same shell, as in [Build your own card, step 4](build-image.md#4-build), signed with your bench pair on the host.
+
+Both slots of that card hold the developer build.
+
+`tools/in-container.sh` passes `KL_DEVELOPER` on, so `make kernel` and `make rootfs` can run in the container too.
+
+The two exports stay in that shell. Before an ordinary build, run `unset KL_DEVELOPER BR_OUT` or open a new shell.
+
+### A later kernel on that card
+
+Its spare slot already has the `-dev` modules, so the module check of [Try a kernel](deploy-kernel.md) passes there.
+
+Selecting that slot is still to be verified on hardware, as that page notes.
+
+Build with the same flag: `KL_DEVELOPER=1 make dev-config BOARD=pb2`, then `KL_DEVELOPER=1 make dev-kernel BOARD=pb2`.
 
 `KL_DEVELOPER=1` merges [`developer.config`](../../res/kernel/developer.config) over the boards' configuration.
 
@@ -83,6 +114,16 @@ cp /sys/fs/pstore/* /data/
 
 - Read it in the first boot after the reset, in a slot that has this kernel: another image uses that RAM as ordinary memory.
 - Copy the files first. Deleting a `dmesg` file frees its record; with all records in use, the next panic overwrites one.
+
+## Back to a release kernel
+
+A release card's spare slot refuses a developer kernel: its module release ends in `-dev`, and [Try a kernel](deploy-kernel.md) needs a matching module folder on the spare.
+
+To return from a bench card, flash a release card ([Flash the card](../FLASH.md)). Remove `../buildroot-trace` when you no longer need it.
+
+**Impact.** The tracers cost little while off, as above, but a running trace adds load to the CPU it watches. Compare skip and gap rates with tracing off first.
+
+**Retest after the return.** `uname -r` names the release kernel again, without `-dev`, and `/sys/kernel/tracing/available_tracers` is absent.
 
 ## References
 

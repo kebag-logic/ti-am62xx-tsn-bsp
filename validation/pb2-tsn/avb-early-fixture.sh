@@ -32,14 +32,14 @@ sed -E "s@/(etc/init.d/|proc/)@$t/\1@g" "$overlay/etc/network/if-method" > "$t/m
 method() { ADDRFAM=inet sh "$t/method" "$1"; }
 export PATH="$t/bin:$PATH" TRACE="$t/trace" IFACE=eth0 NETFLAGS="$t/sys/class/net/eth0/flags"
 for s in usr/sbin/avb-shaper.sh usr/sbin/avb-prio.sh usr/sbin/avb-link.sh usr/sbin/avb-gptp.sh \
-	usr/sbin/avb-irq.sh usr/sbin/avb-cgroup.sh usr/sbin/milan-bridge.sh etc/init.d/S41ptp0prio \
+	usr/sbin/avb-irq.sh usr/sbin/avb-phy.sh usr/sbin/avb-cgroup.sh usr/sbin/milan-bridge.sh etc/init.d/S41ptp0prio \
 	etc/init.d/S51cgroups bin/ip bin/logger; do
 	cat > "$t/$s" <<'STUB'
 #!/bin/sh
 call="${0##*/} $*"
 if [ "$call" = "avb-shaper.sh admit 1" ]; then call="avb-shaper.sh admit"; fi
 echo "$call" >> "$TRACE"
-[ "$call" != "${FAIL_CALL:-}" ] || exit 1
+[ "$call" != "${FAIL_CALL:-}" ] || exit "${FAIL_RC:-1}"
 # a check that cannot read the PHY: PENDING, kept as avb-link.sh keeps it
 if [ "$call" = "${PENDING_CALL:-}" ]; then
 	echo "avb-link: RESULT: PENDING" > "$AVB_RUN_DIR/link-check"
@@ -57,6 +57,12 @@ case "$call" in
 esac
 STUB
 done
+# avb-phy.sh: the stub above, then the real one on a DP83867's sysfs
+CHIP="$t/sys/class/net/eth0/phydev/phy_id"
+mkdir -p "${CHIP%/*}/of_node"
+printf 'ethernet-phy-id2000.a231\0' > "${CHIP%/*}/of_node/compatible"
+echo "AVB_ENV=/dev/null AVB_SYSFS=$t/sys AVB_KMSG=/dev/null exec sh $(cd "$overlay" && pwd)/usr/sbin/avb-phy.sh \"\$@\"" \
+	>> "$t/usr/sbin/avb-phy.sh"
 cat > "$t/bin/ethtool" <<'STUB'
 #!/bin/sh
 case "$1" in
@@ -74,6 +80,7 @@ reset_boot() {
 	verifier_pid=$(cut -d' ' -f1 "$t/run/avb/link-verify" 2>/dev/null || :)
 	[ -z "$verifier_pid" ] || kill "$verifier_pid" 2>/dev/null || :
 	rm -f "$t/run/avb.boot" "$t/run/ifstate" "$t/run/avb/link-check" "$t/run/avb/link-verify" "$t/run/avb.stopped"
+	echo 0x2000a231 > "$CHIP"
 	: > "$TRACE"; echo held > "$TRACE.gate"
 	echo 0x1002 > "$NETFLAGS"; unset FAIL_CALL PENDING_CALL VERIFIER_RUNS
 }

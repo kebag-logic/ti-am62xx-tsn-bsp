@@ -1,8 +1,12 @@
 # Reproducing the classic issues
 
+**Level: Developer**
+
 Four sequences broke the stack before 3.96.39. Each recipe replays one on a bench board.
 
-Run them from the serial console or USB network. Both stay up while `eth0` restarts.
+Run them over the USB network, or on the SK's J15 console. Both stay up while `eth0` restarts.
+
+On a PB2, the step below reboots the board: disconnect TX and any pulled-up RX before it, and keep ground on until power is off ([why](../entry/first-boot.md#the-serial-adapter-optional)).
 
 ## Before you start
 
@@ -10,9 +14,9 @@ Run them from the serial console or USB network. Both stay up while `eth0` resta
 |---|---|---|
 | Turn diagnostics on | `avb-diag on && reboot` | the trace keeps every change across reboots |
 | Follow the trace | `tail -f /var/lib/avb-trace/trace.log` | one line per gPTP or daemon change |
-| Note the start state | `milan-dp -g` | `locked=1` and `gm_changes` before the test |
+| Note the start state | `milan-dp -g` | `locked=1` when the board follows another grandmaster (`port_state=SLAVE`), and `gm_changes`, before the test |
 
-See [The DIAG switch](diag-switch.md) and [Tools and logs](tools.md).
+See [Runtime diagnostics](../runtime-diagnostics.md) and [Tools and logs](tools.md).
 
 ## The four sequences
 
@@ -85,12 +89,12 @@ The offline burst test replays this sequence with faked tools.
 
 | Source |
 |---|
-| [S95avb: resume-port and the open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L331) |
-| [S95avb: the refusal message](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L382) |
+| [S95avb: resume-port and the open check](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L373) |
+| [S95avb: the refusal message](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L424) |
 | [The udev rule](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/udev/rules.d/81-avb-resume.rules) |
 | [Kernel patch 0037: the open ID event](../../res/tdm8-pb2/ethcap-patches/0037-am65-cpsw-hold-strict-port-until-policy-admission.patch#L312) |
 | [flexPTP: the lock ends with the grandmaster](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/stats.c#L62) |
 | [The burst test](../../validation/pb2-tsn/test-avb-resume-burst.sh) |
 | [Changelog, 3.96.39](../../CHANGELOG.md#39639) |
-| [Latest release: measured recovery times](https://github.com/kebag-logic/ti-sitara-am65x-bsp/releases/latest) |
+| [Latest release: measured recovery times](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/releases/latest) |
 | [Findings index](../findings/README.md) |

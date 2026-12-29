@@ -25,12 +25,14 @@ for f in media.h shmblk.h shmblk.c; do
 		exit 2
 	}
 done
-for f in trace-skip.sh trace-skip-trigger.c trace-skip-fake-media.c; do
+for f in trace-skip.sh trace-skip-trigger.c trace-skip-fake-media.c await-event.sh; do
 	[ -f "$HERE/$f" ] || {
 		echo "test-trace-skip: $f is missing next to the test" >&2
 		exit 2
 	}
 done
+
+. "$HERE/await-event.sh"
 
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
@@ -144,23 +146,23 @@ check "set_event first event" "sched:sched_switch" \
 end
 
 begin skip
-# The fake tracefs has no kernel to record into the buffer, and the skips
-# action truncates the trace file before arming. Simulate one recorded
-# line: once tracing_on goes to 1 (which happens after the truncation),
-# append the fake-1 record so the frozen buffer can be captured.
-(
-	i=0
-	while [ "$(cat "$T/tracing_on" 2>/dev/null)" != 1 ] && [ $i -lt 100 ]; do
-		sleep 0.02
-		i=$((i + 1))
-	done
-	if [ "$(cat "$T/tracing_on" 2>/dev/null)" = 1 ]; then
-		printf '%s\n' " fake-1 [001] ..... 1.000000: x: y" >> "$T/trace"
-	fi
-) &
-"$W/trace-skip-fake-media" "$MEDIA" 2 300 5 &
+# The skip must come after the trigger has read the block once: what it reads
+# first is its base. So the writer is told to skip when the trigger says ARMED.
+# The fake tracefs has no kernel to record into the buffer: one recorded line
+# is put there just before, for the frozen buffer to hold.
+mkfifo "$W/writer"
+"$W/trace-skip-fake-media" "$MEDIA" 2 5 < "$W/writer" &
 fwpid=$!
-sh "$HERE/trace-skip.sh" skips 1 20 "$W/out" || fail "skips action failed"
+exec 3> "$W/writer"
+(
+	await grep -qs '^ARMED ' "$W/out/skip-0.info" || exit 1
+	printf '%s\n' " fake-1 [001] ..... 1.000000: x: y" >> "$T/trace"
+	echo skip >&3
+) &
+armpid=$!
+sh "$HERE/trace-skip.sh" skips 1 "$EVENT_LIMIT_S" "$W/out" || fail "skips action failed"
+wait "$armpid" || fail "the trigger never said ARMED"
+exec 3>&-
 wait "$fwpid" || fail "fake writer exited non-zero"
 check "tracing_on when the buffer is saved (the trigger's)" 0 "$(cat "$W/on-at-save")"
 if [ -f "$W/out/skip-0.trace.gz" ]; then
@@ -182,8 +184,9 @@ done
 end
 
 begin timeout
-"$W/trace-skip-fake-media" "$MEDIA" 1 60000 3 &
-gwpid=$!
+"$W/trace-skip-fake-media" "$MEDIA" 1 3 < "$W/writer" &
+fwpid=$!
+exec 3> "$W/writer"
 rc=0
 out=$(sh "$HERE/trace-skip.sh" skips 1 2 "$W/out2" 2>&1) || rc=$?
 check "skips exit code" 0 "$rc"
@@ -192,11 +195,8 @@ case "$out" in
 *) fail "output lacks 'no skip in': $out" ;;
 esac
 [ ! -e "$W/out2/skip-0.trace.gz" ] || fail "skip-0.trace.gz exists after timeout"
-kill "$gwpid" 2>/dev/null || fail "could not kill the fake writer"
-wait "$gwpid" 2>/dev/null || true
-if [ -e "/dev/shm/tsk-test-$$" ]; then
-	rm -f "/dev/shm/tsk-test-$$"
-fi
+exec 3>&-
+wait "$fwpid" || fail "fake writer exited non-zero"
 end
 
 begin teardown

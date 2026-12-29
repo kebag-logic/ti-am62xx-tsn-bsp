@@ -1,0 +1,875 @@
+{
+  "uid": "milan-gptp",
+  "title": "3. gPTP",
+  "description": "flexptpd's view of time on eth0: port state, offset, delay, rates, the grandmaster and the messages lost.",
+  "tags": [
+    "milan-board"
+  ],
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Dashboards",
+      "tags": [
+        "milan-board"
+      ],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "board",
+        "label": "Board",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "milan-prometheus"
+        },
+        "query": {
+          "query": "label_values(milan_exporter_build_info, board)",
+          "refId": "board"
+        },
+        "definition": "label_values(milan_exporter_build_info, board)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "state-timeline",
+      "title": "Port state",
+      "description": "The gPTP port's state over time. slave: following a grandmaster. master: this board is the grandmaster on the link.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "initializing",
+                  "color": "yellow"
+                },
+                "1": {
+                  "text": "listening",
+                  "color": "yellow"
+                },
+                "2": {
+                  "text": "pre-master",
+                  "color": "yellow"
+                },
+                "3": {
+                  "text": "master",
+                  "color": "blue"
+                },
+                "4": {
+                  "text": "slave",
+                  "color": "green"
+                },
+                "5": {
+                  "text": "passive",
+                  "color": "yellow"
+                },
+                "6": {
+                  "text": "uncalibrated",
+                  "color": "yellow"
+                },
+                "7": {
+                  "text": "faulty",
+                  "color": "red"
+                },
+                "8": {
+                  "text": "disabled",
+                  "color": "grey"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_port_state{board=~\"$board\"}",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Offset from the grandmaster",
+      "description": "flexptpd's time error: this board's clock against the grandmaster's. The lines are -100 and 100 ns: between them is normal; hundreds of ns, steadily, is one for a developer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": -1e-07
+              },
+              {
+                "color": "orange",
+                "value": 1e-07
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_offset_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Path delay",
+      "description": "The mean link delay to the neighbour, from the Pdelay exchanges. No limit: it depends on the cable and the neighbour; a jump means the link changed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_path_delay_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Rate ratios",
+      "description": "neighbour: the neighbour's clock rate against this board's. grandmaster: the grandmaster's against this board's. No limit: a trend, close to 1.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 9
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_neighbor_rate_ratio{board=~\"$board\"}",
+          "legendFormat": "{{board}} neighbour"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_rate_ratio{board=~\"$board\"}",
+          "legendFormat": "{{board}} grandmaster"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Tuning and PHC rate",
+      "description": "tuning: flexptpd's correction to the clock. PHC rate: the media clock model's view of the PHC's rate. No limit: a trend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 13,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: ppb"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_tuning_ppb{board=~\"$board\"}",
+          "legendFormat": "{{board}} tuning"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_phc_rate_ppb{board=~\"$board\"}",
+          "legendFormat": "{{board}} PHC rate"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "PHC residual",
+      "description": "What the media clock model of the PHC leaves unexplained. No limit: a trend.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 13,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_phc_residual_seconds{board=~\"$board\"}",
+          "legendFormat": "{{board}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Grandmaster",
+      "description": "The grandmaster as a 4-hex token, not its identity. is self: this board is the grandmaster. changes: since flexptpd started. steps removed and path length: hops to the grandmaster.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "unknown",
+                  "color": "transparent",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "is self"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "unknown",
+                        "color": "transparent",
+                        "index": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "no",
+                        "color": "green"
+                      },
+                      "1": {
+                        "text": "yes",
+                        "color": "blue"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board, gm) (milan_gptp_gm_info{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_gm_is_self{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_gm_changes_total{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_steps_removed{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "max by (board) (milan_gptp_path_trace_length{board=~\"$board\"})",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #A": true
+            },
+            "renameByName": {
+              "gm": "grandmaster",
+              "Value #B": "is self",
+              "Value #C": "changes",
+              "Value #D": "steps removed",
+              "Value #E": "path length"
+            },
+            "indexByName": {
+              "board": 0,
+              "gm": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "Value #E": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "state-timeline",
+      "title": "Link, asCapable, grandmaster, locked",
+      "description": "link: eth0's carrier. asCapable: the neighbour answers Pdelay in time. grandmaster: one is present. locked: flexptpd follows it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "yes",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_link_up{board=~\"$board\"}",
+          "legendFormat": "{{board}} link"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_as_capable{board=~\"$board\"}",
+          "legendFormat": "{{board}} asCapable"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_gm_present{board=~\"$board\"}",
+          "legendFormat": "{{board}} grandmaster"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "milan_gptp_locked{board=~\"$board\"}",
+          "legendFormat": "{{board}} locked"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Messages lost per second",
+      "description": "Sync and Announce timeouts, Pdelay exchanges lost or answered more than once, and transmit timestamps the driver never gave. Any rate above 0 is orange: on a sound link none is lost.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1e-06
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_sync_timeouts_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_sync_timeouts_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Sync timeouts"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_announce_timeouts_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_announce_timeouts_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Announce timeouts"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_pdelay_lost_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_pdelay_lost_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Pdelay lost"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_pdelay_multiple_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_pdelay_multiple_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Pdelay multiple answers"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_tx_timestamps_lost_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_tx_timestamps_lost_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} TX timestamps lost"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "In the last hour",
+      "description": "PHC steps: the clock was set, not slewed. Only a step that took counts: one the driver refused is never counted. grandmaster changes: a new grandmaster was chosen.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(increase(milan_gptp_phc_steps_total{board=~\"$board\"}[1h]) and milan_gptp_phc_steps_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} PHC steps",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(increase(milan_gptp_gm_changes_total{board=~\"$board\"}[1h]) and milan_gptp_gm_changes_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} grandmaster changes",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Liveness, per second",
+      "description": "updates: flexptpd's status block was written. Sync and Announce: messages received. A gap means flexptpd stopped writing: after 15 s the exporter leaves gPTP out. No limit: a gap, not a level, is the fault.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 27,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_updates_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_updates_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} updates"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_sync_rx_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_sync_rx_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Sync"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_gptp_announce_rx_total{board=~\"$board\"}[$__rate_interval]) and milan_gptp_announce_rx_total{board=~\"$board\"})",
+          "legendFormat": "{{board}} Announce"
+        }
+      ]
+    }
+  ]
+}

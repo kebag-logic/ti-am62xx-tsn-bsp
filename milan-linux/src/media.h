@@ -206,6 +206,13 @@ struct milan_media_listener {
 	struct milan_counters milan;    // its STREAM_INPUT
 };
 
+// Whether the last report interval has a presentation error: the input plays,
+// and sampled one. Before it first plays the figures are 0, which is no error
+static inline bool milan_listener_aligned(const struct milan_media_listener *l)
+{
+	return l->active != 0u && l->align_min_ns != INT32_MAX;
+}
+
 // The CRF input's receive path (crf_rx.h): it counts the CRF stream bound to
 // the CRF STREAM_INPUT (the one after the AAF inputs) and tracks its media
 // clock, which the media clock follows when the clock domain's source is CRF.
@@ -312,8 +319,21 @@ struct milan_media {
 	// The CRF output's presentation time offset in use (talker[k].pto_ns for
 	// the AAF outputs; Milan v1.2 5.3.7.6)
 	uint32_t crf_tx_pto_ns;
-	uint32_t pad_end;
+	// How the streams run (media_mode.h): enum media_mode, 0 from a writer that predates it; enum media_mode_why;
+	// 1 while the threads run with an output's presentation time offset under MEDIA_MODE_PTO_MIN_NS; and what
+	// keeps them from running as configured, MEDIA_FAULT_* (0 from a writer that predates them). They take the
+	// bytes that were the end's padding: the block keeps its size and version.
+	uint8_t mode;
+	uint8_t mode_why;
+	uint8_t pto_short;
+	uint8_t faults;
 };
+// The talker's streams are held: class A's fallback NAPI thread is not found placed (rtc_poll_fallback_placed)
+#define MEDIA_FAULT_NAPI 0x01u
+// AF_XDP asked for (-x) and not opened: the talker sends on its packet socket, through the qdisc
+#define MEDIA_FAULT_TALKER_XSK 0x02u
+// the same for the listener, which receives on its packet socket alone
+#define MEDIA_FAULT_LISTENER_XSK 0x04u
 
 struct milan_media *milan_media_create(const char *name);
 const struct milan_media *milan_media_open(const char *name);

@@ -5,11 +5,11 @@
 # the repository root, as yourself.
 #
 # Usage: tools/in-container.sh COMMAND...
-#   e.g. RAUC_KEY=/abs/key.pem CONTAINER_MOUNTS=/abs/loaders \
-#        tools/in-container.sh make release LOADERS=/abs/loaders
+#   e.g. RAUC_KEY=/abs/key.pem CONTAINER_MOUNTS="/abs/pb2-loaders /abs/sk-loaders" \
+#        tools/in-container.sh make release LOADERS=/abs/pb2-loaders SK_LOADERS=/abs/sk-loaders
 # Env:   CONTAINER         podman (default) or docker
 #        CONTAINER_MOUNTS  more folders the command reads or writes, such as
-#                          the LOADERS folder, separated by spaces
+#                          the LOADERS and SK_LOADERS folders, separated by spaces
 #        BR_SRC, BR_OUT    the Buildroot tree and output folder, by default
 #                          ../buildroot and ../buildroot-pb2 as in the Makefile
 #        KL_RELEASE_ROOT   where make release makes its own output folder, by

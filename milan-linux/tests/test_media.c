@@ -239,9 +239,23 @@ static void test_servo(double host_ppm)
 	CHECK(peak < 96.0);                             // never reaches the drop level
 }
 
+// An input's presentation error: none before it first plays, though its thread already receives, and none of an interval
+// without a sample
+static void test_aligned(void)
+{
+	struct milan_media_listener l = {.milan = {.valid = MILAN_SI_VALID}};
+	CHECK(!milan_listener_aligned(&l));
+	l.active = 1;
+	l.align_min_ns = INT32_MAX;
+	CHECK(!milan_listener_aligned(&l));
+	l.align_min_ns = -40;
+	CHECK(milan_listener_aligned(&l));
+}
+
 int main(void)
 {
 	test_aaf();
+	test_aligned();
 	test_crf();
 	test_obs();
 	test_count_pdu();

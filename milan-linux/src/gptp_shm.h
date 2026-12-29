@@ -50,6 +50,14 @@ enum gptp_port_state {
 	GPTP_PORT_DISABLED = 8,
 };
 
+// PtpGptpFirstGm, as first_gm carries it: which clock was the first grandmaster
+// since flexptpd started. An earlier flexptpd leaves it 0.
+enum gptp_first_gm {
+	GPTP_FIRST_GM_UNKNOWN = 0,     // none yet, or not told
+	GPTP_FIRST_GM_OWN = 1,         // this clock: its port was MASTER first
+	GPTP_FIRST_GM_OTHER = 2,       // another: the port was SLAVE first
+};
+
 // PtpGptpStatus. Identities in host order: the 64-bit value whose big-endian
 // bytes are the ClockIdentity on the wire.
 struct gptp_status {
@@ -63,7 +71,7 @@ struct gptp_status {
 	uint8_t domain;
 	uint8_t gm_present;
 	uint8_t locked;
-	uint8_t r0;
+	uint8_t first_gm;              // enum gptp_first_gm
 
 	uint64_t own_identity;
 
@@ -118,6 +126,7 @@ _Static_assert(offsetof(struct gptp_status, path_trace_n) == GPTP_SHM_LAYOUT_1_B
 _Static_assert(offsetof(struct gptp_status, path_trace) == 144, "gptp_status: pathTrace at 144");
 _Static_assert(sizeof(struct gptp_status) == 648, "gptp_status: PtpGptpStatus layout 3 is 648 bytes");
 _Static_assert(GPTP_SHM_LAYOUT_2_BYTES == 144 + 17 * 8, "gptp_status: layout 2 held 17 entries");
+_Static_assert(offsetof(struct gptp_status, first_gm) == 15, "gptp_status: firstGm at 15");
 _Static_assert(offsetof(struct gptp_status, gm_identity) == 24, "gptp_status: gmIdentity at 24");
 _Static_assert(offsetof(struct gptp_status, mean_link_delay_ns) == 48, "gptp_status: meanLinkDelay_ns at 48");
 _Static_assert(offsetof(struct gptp_status, sync_rx) == 92, "gptp_status: syncRx at 92");

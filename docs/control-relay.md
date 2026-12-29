@@ -1,5 +1,7 @@
 # USB control bridge
 
+**Level: Developer**
+
 The USB CDC-NCM interface carries AVDECC control. It links a host controller and Ethernet.
 
 The relay copies frames at layer 2, within a budget. It never routes: IP forwarding stays off. Each direction allows 1000 frames/s and 2 Mbit/s.
@@ -13,6 +15,18 @@ The relay copies frames at layer 2, within a budget. It never routes: IP forward
 | Routed IP | no; IP forwarding is off, nothing is routed |
 | USB audio | no; it uses the separate UAC2 function |
 | Frames to the board's usb0 or eth0 MAC | no; the board's own stack takes them |
+
+```mermaid
+flowchart LR
+    Host[USB host] <--> USB[usb0]
+    USB <--> Local[Local entity socket]
+    USB <-->|ATDECC first, then IP| Budget[Budget per direction]
+    Budget <--> Eth[eth0]
+    Eth <--> Peer[Ethernet network]
+    Eth <--> Local
+```
+
+*The relay copies allowed frames between usb0 and eth0. The board's own entity answers on both directly.*
 
 `control-relay.nft` admits the same EtherTypes and applies the per-direction budget again. The start script fills its `board` set. See [finding 3](findings/03-relay-board-frames.md).
 
@@ -89,6 +103,15 @@ Setting the gadget up again makes another usb0: the old filters are gone, and no
 
 When usb0 is back, up with a carrier, after it dropped or as another device, the watcher attaches the relay's usb0 half again. It logs `usb0 back (ifindex N): the relay attached to it again`.
 
+```mermaid
+flowchart LR
+    Return[usb0 returns] --> Whole{eth0 half whole?}
+    Whole -->|yes| Attach[Attach the usb0 half again]
+    Whole -->|no| Restart[Stop and start the whole relay]
+```
+
+*What the watcher does when usb0 comes back.*
+
 | Half | Made again when usb0 returns |
 |---|---|
 | usb0: `cr-usb`, `cr-u`, `cr-u.0`, usb0's filters, usb0's promiscuous mode, usb0's MAC in the `board` set | yes |
@@ -107,3 +130,26 @@ The watcher only reads usb0: it never changes the gadget or usb0's link. The USB
 During both, it watches `tc monitor` and `ip monitor link`. No event may name eth0; eth0's filters, counters and promiscuous mode must stay as they were.
 
 See [Local entity visibility on USB](usb-entity-visibility.md).
+
+## Impact of a change
+
+**What can break.** A filter that lets too much cross passes frames the relay keeps out today, such as gPTP or stream packets.
+
+One that lets too little cross hides remote entities from the controller.
+
+A start script change can leave usb0 without its half after a replug.
+
+**What to retest.** On the build host, from the repository root:
+
+```sh
+python3 validation/pb2-tsn/test-prio-bpf.py
+sudo unshare -nm python3 validation/control-relay/test_netns.py --output NEWDIR
+```
+
+The first checks that each shipped filter is the `prio_bpf.py` program it names. The second runs the relay on veth pairs, with the replug cases; its `result.json` must list no failures.
+
+On a board: discovery of a remote entity over USB, a USB replug, and an Ethernet cable pull ([Local entity on USB](usb-entity-visibility.md)).
+
+**How to undo.** The filters ship in the image: revert and rebuild ([Build your own card](developer/build-image.md)).
+
+The start script can be tried with a [one-piece deploy](developer/build-one-piece.md) first, undone by a reboot.

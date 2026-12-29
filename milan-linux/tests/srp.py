@@ -35,10 +35,14 @@ entity declares against IEEE 802.1Q-2018 clause 35 and Milan v1.2 4.3.3:
            Talker Failed's failure code and bridge ID; a STREAM_OUTPUT whose
            Talker SRP declares Failed (a 10 Mb/s link, milan-ctrld -L 10)
            reports MSRP_FAILURE_VALID and the code and bridge ID it declares
+  reserved each source's share of the idle slope in the datapath block: 0 for
+           a Talker Failed, and moved with the reservation when a link that
+           holds one of two outputs gives it to the other
   maps     a STREAM_PORT_OUTPUT's map edit is taken while its stream is
            licensed, so streaming (Milan v1.2 5.3.9.1, Table 5.20)
 """
 import argparse
+import contextlib
 import errno
 import os
 import socket
@@ -342,44 +346,82 @@ def check_output_map_while_streaming(g, ctl, media) -> None:
     media.sends_by_maps(False)
 
 
-def check_talker_failed(g, a, wire, mrp: Mrp, gptp_name: str, eid: int, mac: int) -> None:
-    """milan-ctrld on a 10 Mb/s link (-L 10): its 7.5 Mb/s for class A cannot hold STREAM_OUTPUT 0's 16.6 Mb/s, so
-    a probe declares that Talker Failed, with this entity's MAC as bridge ID and code 1 (IEEE 802.1Q-2018
-    35.2.2.8.7, Table 35-6), and its GET_STREAM_INFO reports both (Milan v1.2 5.4.2.10.2, Table 5.11)."""
+@contextlib.contextmanager
+def slow_ctrld(a, gptp_name: str, mbps: int):
+    """milan-ctrld on a link of mbps (-L), with its own datapath block; yields the block's name once MAAP has addresses."""
     shm = f"/milan-dp-srp-slow-{os.getpid()}"
-    log = open(os.path.join(a.tmp, "ctrld-srp-slow.log"), "w")
-    ctl = aecp.Controller(wire, mac.to_bytes(6, "big"), eid, (peer.CONTROLLER,))
-    proc = subprocess.Popen([a.ctrld, "-i", a.dut, "-e", a.entity, "-g", gptp_name, "-d", shm, "-L", "10",
-                             "-N", os.path.join(a.tmp, "journal-srp-slow.bin"), "-v"], stdout=log, stderr=log)
+    log = open(os.path.join(a.tmp, f"ctrld-srp-{mbps}.log"), "w")
+    proc = subprocess.Popen([a.ctrld, "-i", a.dut, "-e", a.entity, "-g", gptp_name, "-d", shm, "-L", str(mbps),
+                             "-N", os.path.join(a.tmp, f"journal-srp-{mbps}.bin"), "-v"], stdout=log, stderr=log)
     try:
         for _ in range(200):
             if peer.milan_dp(a.dp, shm).get("maap_valid") == "1":
                 break
             time.sleep(0.05)
-        t = time.monotonic()
-        wire.send(peer.ADP_ACMP_MC, peer.acmpdu(peer.PROBE_TX_CMD, controller=peer.CONTROLLER, talker=eid,
-                                                listener=peer.LISTENER_PEER, tuid=0, luid=0, seq=0x7400))
-        v = mrp.wait(MSRP, lambda x: x["attr"] == TALKER_FAILED and declared(x) and x["stream_id"] == mac << 16,
-                     5.0, t)
-        g.check("MSRP at 10 Mb/s: a probe of STREAM_OUTPUT 0 declares its Talker Failed (Milan v1.2 4.3.3.2, "
-                "802.1Q-2018 35.2.2.8)", v is not None, str(v))
-        w = wait_words(ctl, aecp.D_STREAM_OUTPUT, 0, lambda x: x["flags"] & MSRP_FAILURE_VALID != 0)
-        g.check("GET_STREAM_INFO STREAM_OUTPUT 0 declaring a Talker Failed: MSRP_FAILURE_VALID, code 1, this entity's "
-                "MAC as bridge ID (Milan v1.2 5.4.2.10.2, Table 5.11)", w is not None
-                and w["flags"] & MSRP_FAILURE_VALID != 0 and (w["code"], w["bridge"]) == (INSUFFICIENT_BANDWIDTH, mac),
-                str(w))
+        yield shm
     finally:
         proc.terminate()
         try:
             wait_exit(proc, 5)
         except subprocess.TimeoutExpired:
             proc.kill()
-        ctl.stop = True
         log.close()
         try:
             os.unlink("/dev/shm" + shm)
         except OSError:
             pass
+
+
+def send_probe(wire, eid: int, output: int) -> None:
+    """A PROBE_TX_COMMAND to a STREAM_OUTPUT, which declares its Talker (Milan v1.2 4.3.3.1)."""
+    wire.send(peer.ADP_ACMP_MC, peer.acmpdu(peer.PROBE_TX_CMD, controller=peer.CONTROLLER, talker=eid,
+                                            listener=peer.LISTENER_PEER, tuid=output, luid=0, seq=0x7400 + output))
+
+
+def check_talker_failed(g, a, wire, mrp: Mrp, gptp_name: str, eid: int, mac: int) -> None:
+    """milan-ctrld on a 10 Mb/s link (-L 10): its 7.5 Mb/s for class A cannot hold STREAM_OUTPUT 0's 16.6 Mb/s, so
+    a probe declares that Talker Failed, with this entity's MAC as bridge ID and code 1 (IEEE 802.1Q-2018
+    35.2.2.8.7, Table 35-6), and its GET_STREAM_INFO reports both (Milan v1.2 5.4.2.10.2, Table 5.11)."""
+    ctl = aecp.Controller(wire, mac.to_bytes(6, "big"), eid, (peer.CONTROLLER,))
+    try:
+        with slow_ctrld(a, gptp_name, 10) as shm:
+            t = time.monotonic()
+            send_probe(wire, eid, 0)
+            v = mrp.wait(MSRP, lambda x: x["attr"] == TALKER_FAILED and declared(x) and x["stream_id"] == mac << 16,
+                         5.0, t)
+            g.check("MSRP at 10 Mb/s: a probe of STREAM_OUTPUT 0 declares its Talker Failed (Milan v1.2 4.3.3.2, "
+                    "802.1Q-2018 35.2.2.8)", v is not None, str(v))
+            source = peer.milan_dp(a.dp, shm).get("source0", "")
+            g.check("datapath: a source declared Talker Failed holds nothing of the link",
+                    "declared:1 " in source and " reserved:0 " in source, source)
+            w = wait_words(ctl, aecp.D_STREAM_OUTPUT, 0, lambda x: x["flags"] & MSRP_FAILURE_VALID != 0)
+            g.check("GET_STREAM_INFO STREAM_OUTPUT 0 declaring a Talker Failed: MSRP_FAILURE_VALID, code 1, this "
+                    "entity's MAC as bridge ID (Milan v1.2 5.4.2.10.2, Table 5.11)", w is not None
+                    and w["flags"] & MSRP_FAILURE_VALID != 0
+                    and (w["code"], w["bridge"]) == (INSUFFICIENT_BANDWIDTH, mac), str(w))
+    finally:
+        ctl.stop = True
+
+
+def check_reservation_moves(g, a, wire, gptp_name: str, eid: int) -> None:
+    """milan-ctrld on a 28 Mb/s link: its 21 Mb/s for class A hold one AAF output. Output 1, asked for first, holds
+    it until output 0, which SRP admits before it, is asked for too. The idle slope stays as it was, so only each
+    source's own word tells which of the two holds the link. In the end both are declared, output 1 as a Talker Failed:
+    one that was withdrawn would hold nothing either."""
+    with slow_ctrld(a, gptp_name, 28) as shm:
+        for output, held, up in ((1, ("0", "16576000"), ("0", "1")), (0, ("16576000", "0"), ("1", "1"))):
+            send_probe(wire, eid, output)
+            end = time.monotonic() + 5.0
+            got = decl = ()
+            while time.monotonic() < end and (got, decl) != (held, up):
+                time.sleep(0.05)
+                dp = peer.milan_dp(a.dp, shm)
+                got, decl = (tuple(dp.get(f"source{n}", "").partition(f" {word}:")[2].split(" ")[0] for n in (0, 1))
+                             for word in ("reserved", "declared"))
+            g.check(f"datapath at 28 Mb/s: STREAM_OUTPUT {output} asked for, sources 0 and 1 hold {held} b/s, "
+                    f"declared {up}, the idle slope 16576 kb/s",
+                    (got, decl) == (held, up) and dp.get("idle_slope_bps") == "16576000",
+                    f"{got}, declared {decl}, {dp.get('idle_slope_bps')}")
 
 
 def output_notice(f: bytes, index: int) -> tuple[int, int] | None:
@@ -703,6 +745,7 @@ def main() -> int:
         proc.terminate()
         wait_exit(proc, 5)
         check_talker_failed(g, a, wire, mrp, gptp_name, eid, mac)
+        check_reservation_moves(g, a, wire, gptp_name, eid)
     finally:
         if proc.poll() is None:
             proc.kill()

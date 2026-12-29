@@ -1,95 +1,101 @@
 # Documentation checks
 
-Run these checks from the repository root with Python 3.10 or later. They need no build, hardware, or network access once the parser is installed.
+**Level: Developer**
+
+Three checks guard the guides: links, style and placeholders. Run them on every documentation change, before you push.
+
+## Run the checks
+
+From the repository root, with Python 3.10 or later and its `venv` module.
+
+The first three lines make a virtual environment and install the pinned Markdown parser into it, once; after them, no network is needed.
 
 ```sh
+python3 -m venv ../bsp-venv
+. ../bsp-venv/bin/activate
 python3 -m pip install --require-hashes -r tools/requirements.txt
 python3 tools/check_doc_links.py
 python3 tools/check_doc_style.py
 python3 tools/check_doc_placeholders.py
-python3 -m unittest discover -s tools -p 'test_doc_checks.py'
+python3 tools/test_doc_checks.py
 ```
 
-## Parser
+In a new shell, run only `. ../bsp-venv/bin/activate` before the checks. [Prepare once](../developer/offline-tests.md#prepare-once) uses the same environment for all offline tests.
 
-- The checks parse Markdown with [markdown-it-py](https://github.com/executablebooks/markdown-it-py), a CommonMark parser, plus GitHub's table extension.
-- `tools/requirements.txt` pins its version and that of its one dependency, with hashes. Each check prints the parser version in its summary line.
-- The shared code is `tools/doc_common.py`. Both checks read the parser's token stream; neither scans Markdown text itself.
+Each check prints one line per finding, then a summary with `OK` or `FAIL` and the number of documents read. It exits 1 on a finding, 0 otherwise.
 
-## Contract
+The last line tests the checkers themselves, on fixtures. It does not read the guides, so it never replaces the three checks.
 
-Both checks read root Markdown documents and every Markdown file under `docs/`. They measure what CommonMark renders.
+Without the parser, each check prints the install command and exits 1.
 
-- A link is a rendered link or image, a reference definition, or an `href` or `src` attribute in raw HTML.
-- A paragraph is the text CommonMark renders as one paragraph.
-- Code blocks, code spans, HTML comments, headings, and tables are what CommonMark makes of them.
-- Anything CommonMark does not render as a link or a paragraph is out of scope.
+## What each one catches
 
-Out of scope, therefore:
+| Check | Reads | Fails on |
+|---|---|---|
+| Links | every Markdown file Git tracks | a link to a file or a heading anchor that does not exist; a `docs/` path named in any tracked file that does not exist |
+| Style | the root `*.md` files and every `*.md` under `docs/` and `host/` | a paragraph over 30 words |
+| Placeholders | the same files | an uppercase word in a shell code block that the [placeholders table](../README.md#placeholders) does not list |
 
-- Text inside indented or fenced code blocks, code spans, and HTML comments, even when it looks like a link.
-- Markdown inside a raw HTML block, which CommonMark does not parse. Attributes of its tags are still checked.
-- A shortcut reference such as `[label]` with no definition, which renders as plain text.
-- Words in HTML blocks, headings, and table cells, which are not paragraphs.
+All three read what the Markdown renders, through [markdown-it-py](https://github.com/executablebooks/markdown-it-py), a CommonMark parser with GitHub's tables. `tools/requirements.txt` pins it, with hashes.
 
-## Links
+External URLs are not checked. Code spans and code blocks are never links and never count as words.
 
-- Check every rendered inline link, image, and reference link, wherever CommonMark finds it: in lists, quotes, tables, and headings.
-- Every CommonMark link form counts: quoted or parenthesised titles, `<angle>` destinations, nested label brackets, and an image inside a link label, whose two targets are both checked.
-- Reference labels match case-insensitively, with internal whitespace collapsed.
-- Check every reference definition CommonMark keeps, used or not, including definitions inside lists and quotes; a repeated label keeps only its first.
-- Check `href` and `src` attributes in raw HTML, read with Python's HTML parser.
-- Resolve relative links from the containing document; resolve leading slashes from the repository root.
-- Check fragments on Markdown targets against heading anchors and HTML `id` or `name` attributes.
-- A heading's anchor is GitHub's slug of its rendered text. Repeated slugs get `-1`, `-2`, and so on.
-- Report rendered bracketed text followed at once by `(` or `[`. CommonMark shows such text literally, so an intended link was lost.
-- Report a setext heading written over several lines; its anchor is not computed. Write such a heading on one line.
-- Report a Markdown document that is not valid UTF-8.
-- Ignore external URLs. External availability needs separate verification.
-- Plain source paths and generated artifact names in code spans are documentation, not navigable links.
+## Examples
 
-## Style
+A link to a moved page:
 
-- Keep paragraphs within 30 words: prose, list item, and block quote paragraphs alike.
-- Split long explanations into short paragraphs or related bullets.
-- A word is a run of letters or digits, in any script; an underscore or a combining accent ends a run.
-- A hyphenated compound or a single contraction counts once, also when part of it is a link label. A lone `+`, `|`, `_` or `===` is no word.
-- Count link labels and literal text. Do not count code spans, images, raw HTML tags, link destinations, or bare URLs.
-- Prose next to an image counts; the image adds no words.
+```text
+docs/developer/README.md:12: missing target: simulation.md
+```
 
-Paragraph boundaries are CommonMark's. For example:
+Point the link at the new page, or keep a one-line pointer page at the old path.
 
-- Wrapped continuation lines of a paragraph or list item count together.
-- A quote line holding only `>` separates two quote paragraphs.
-- Only a bullet or an ordered marker numbered 1 interrupts a paragraph, so a wrapped line starting `2026.` continues it. Inside a list, any marker starts a new item.
-- A reference definition after a blank line is not counted. Inside a paragraph, a definition-shaped line is prose and counts.
-- Use one level-one title per document and subordinate section headings.
-- Preserve historical results and limitations. Flag uncertain or stale claims instead of treating them as current evidence.
+A paragraph that is too long:
 
-## Placeholders
+```text
+docs/build/buildroot.md:97: 31 words (maximum 30): What can break. A missing dependency ...
+```
 
-[`check_doc_placeholders.py`](../../tools/check_doc_placeholders.py) checks shell commands against the [placeholders table](../README.md#placeholders).
+Split it into two short paragraphs, or move a list of things into a table.
 
-- Each bare uppercase word in an `sh`, `bash` or `shell` code block is a listed placeholder, part of one (`USER1` of `USER1@HOST1`), or a literal the script lists.
-- It reads a block as the shell does: a quote may span lines, and `#` starts a comment only at the start of a word.
-- Not checked: quoted text, comments, here-document bodies, URLs, a word inside a path, `$NAME`, `${NAME}`, `NAME=` and `{{NAME}}`.
-- Not checked either: code spans, and blocks of any other language or none. Write commands with a placeholder in a shell block.
-- Each listed placeholder appears, as a whole word, in some other document's code, so no row goes stale.
+A placeholder that is not in the table: the check names the word and its line.
 
-## Where guides live
+Add the word to the [placeholders table](../README.md#placeholders) with its meaning, or quote it in the command if it is a literal.
 
-Every guide lives under `docs/`. Comments in scripts, device trees and configuration name the `docs/` page.
+Each listed placeholder must appear in some other page's code, so a stale row fails too.
 
-The link check reports a `docs/` path named in any file git tracks that does not exist, so a moved page shows up there too.
+## Rules worth knowing
 
-## Tests
+A heading's anchor is GitHub's: the heading's text in lower case, spaces as `-`, most punctuation dropped. A repeated heading gets `-1`, `-2` and so on.
 
-`tools/test_doc_checks.py` has a regression test for each behaviour above.
+A word is a run of letters or digits. A hyphenated compound counts once. Link labels count; link targets, code and images do not.
 
-It also covers each Markdown form that a review found hiding a link or words; five of them also run through both checks' exit status.
+Text in table cells and headings is not a paragraph, so the word limit does not apply there.
 
-## CI
+Every guide lives under `docs/`. Scripts and configuration name the `docs/` page in their comments; the link check catches those when a page moves.
 
-CI must install `tools/requirements.txt` with `--require-hashes`, then run the four check commands above. Each check exits 1 when it prints a finding and 0 otherwise.
+## Figures
 
-Without markdown-it-py, each check prints the install command and exits 1.
+Mermaid figures sit in the page, in a `mermaid` code block, and GitHub draws them. Check that each one parses before you push, with the Mermaid parser of your choice.
+
+The SVG figures under `docs/diagrams/` come from a source file beside each: `NAME.gen.py` writes a draw.io file, `NAME.wavedrom.json` a timing diagram.
+
+[`docs/diagrams/render.sh`](../diagrams/render.sh) regenerates them. It needs the draw.io desktop program under `xvfb-run`, and `wavedrom-cli`. Commit the source and the SVG together.
+
+## Change a checker
+
+The shared code is [`tools/doc_common.py`](../../tools/doc_common.py), with one script per check beside it. [`tools/test_doc_checks.py`](../../tools/test_doc_checks.py) has a test for each behaviour, including Markdown forms that once hid a link or words.
+
+**Impact.** A checker change changes what every later pull request must pass. A looser rule lets broken links through, and a stricter one fails pages that passed before.
+
+**Retest.** Add a fixture that fails without your change, then run all four commands above on the whole tree.
+
+**Undo.** Revert the checker and its test together.
+
+## Impact on a page
+
+A broken link sends a reader to a 404 or the top of a page.
+
+A wrong placeholder can make a reader run a command with a literal they should have replaced.
+
+`make check` runs all four commands, so the [signed CI](../developer/ci.md) of a pull request fails on any finding.

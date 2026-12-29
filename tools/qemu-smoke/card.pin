@@ -1,0 +1,14 @@
+# The card the QEMU smoke test boots (docs/developer/qemu-smoke.md).
+# KEY=VALUE, read as data. run.sh takes it from the runner's tool cache,
+# RUNNER_TOOL_CACHE/kl-bsp-card/<CARD_SHA256>.img.xz, or fetches it once from
+# CARD_URL; a sha256 that differs fails the job. Moving the pin is a
+# reviewed change.
+#
+# Until 4.1.0 is published this is a candidate: make sd at facd61c0, the
+# release branch 1c4493ec with readable memory groups (#293), kept in the
+# local runner's cache. It has no URL.
+# At the release the pin moves to the published card and its URL.
+CARD_VERSION=4.1.0-candidate
+CARD_NAME=sdcard-4.1.0.img.xz
+CARD_SHA256=81af1d86c4d69e79d37c32552e8399a18e66afe6b6f4e021a62a51eebc6a95f1
+CARD_URL=

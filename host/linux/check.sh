@@ -82,7 +82,11 @@ for path in "$SYS"/class/net/*; do
     echo "  computer's MAC:   $host_mac"
     case "$ifname" in
     bosphorus*) ;;
-    *) echo "  note: not named bosphorus*: install the kit (install.sh), then replug the board" ;;
+    *)
+        # never "replug": on a PocketBeagle 2 that cuts the power of a running board
+        echo "  note: not named bosphorus*: install the kit (install.sh), then restart the board:"
+        echo "        stop playback and run reboot on it. Do not unplug it for that:"
+        echo "        a PocketBeagle 2 gets its power from this USB cable" ;;
     esac
     # By default the board's MAC is the computer's with the last octet 00
     # (bridge-provision.sh). An owner can set both MACs apart, so this is an

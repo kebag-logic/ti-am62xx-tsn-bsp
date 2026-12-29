@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import counters  # noqa: E402
+import media_tm  # noqa: E402
 
 aecp, peer = counters.aecp, counters.peer
 
@@ -56,6 +57,7 @@ SLOT_NS, CRF_NS = 125_000, 2_000_000
 SLOW_SLOT_NS = SLOT_NS * (1_000_000 + SLOW_PPM) / 1_000_000      # 125 012.5
 SLOW_CRF_NS = CRF_NS * (1_000_000 + SLOW_PPM) / 1_000_000        # 2 000 200
 SLOW_RATE_PPB = -99_990         # the slow clock against gPTP: 1 / (1 + 100e-6) - 1
+PLANTED_NS = 600                # a step of an input's stamps, too small for a new run
 SETTLE_S = 1.5                  # a CLOCK_SOURCE taken: the main loop's 100 ms, a run of 200 ms, margin
 AAF_SUBTYPE, CRF_SUBTYPE = 0x02, 0x04
 MEDIA_RESET_QUADLET = 2         # STREAM_OUTPUT's (media.h MILAN_SO_MEDIA_RESET)
@@ -320,6 +322,37 @@ def grade_back(g, d: Dut, mr_before: set) -> None:
             f"{v.get('clock_source')} {v.get('clock_locked')}, mr {mr_before} -> {mr}")
 
 
+def grade_telemetry(g, a) -> None:
+    """The media clock's steps while it followed an input (src/media_tm.h), after milan-mediad has ended: this
+    test's talker keeps its rate, so they are far under a microsecond. The tick that finds a new clock is left out."""
+    s = media_tm.block("/dev/shm" + a.media + "-tm")["stats"]["clock"]
+    g.check("the telemetry: the followed clock's steps, and a tick left out for each new clock",
+            s["samples"] > 100 and s["left_out"] > 5 and s["lost"] == 0, f"{s['samples']} steps, {s['left_out']} ticks left out")
+
+
+def clock_figures(a) -> dict:
+    """The telemetry's figures of the followed clock, from a block that was not being written."""
+    path = "/dev/shm" + a.media + "-tm"
+    while (b := media_tm.block(path))["seq"] % 2 or media_tm.block(path)["seq"] != b["seq"]:
+        time.sleep(0.01)
+    return b["stats"]["clock"]
+
+
+def grade_planted_step(g, d: Dut, followed) -> None:
+    """The followed stream's stamps move once, by less than a new run takes: the clock follows, the step is its error."""
+    before = clock_figures(d.a)
+    d.talker.fault([(followed, "stepped", followed.stepped + PLANTED_NS)])
+    time.sleep(0.5)
+    after = clock_figures(d.a)
+    quiet, step = before["windows"][0], after["windows"][0]
+    g.check(f"the telemetry: a step of {PLANTED_NS} ns of the CRF input's stamps is the followed clock's error, "
+            "none before it, and no new clock",
+            quiet.samples > 0 and max(-quiet.min, quiet.max) < 100 and abs(step.max - PLANTED_NS) < 50 and step.min > -100
+            and before["left_out"] == after["left_out"],
+            f"{quiet.min} to {quiet.max} ns, then {step.min} to {step.max} ns, "
+            f"ticks left out {before['left_out']}, {after['left_out']}")
+
+
 def start(a, dut_mac: bytes):
     """milan-ctrld, a fake flexptpd, the controller and milan-mediad; the processes and the flexptpd."""
     eid = peer.mac_int(dut_mac[:3] + b"\xff\xfe" + dut_mac[3:])
@@ -346,6 +379,7 @@ def main() -> int:
     a = ap.parse_args()
     a.dp = os.path.join(a.build, "milan-dp")
     a.shm, a.media = f"/milan-dp-clk-{os.getpid()}", f"/milan-media-clk-{os.getpid()}"
+    telemetry = os.environ.get("AVB_MEDIA_TELEMETRY") == "1"
     g = peer.Grader()
     dut_mac = interface_mac(a.dut)
     eid, ptp, wire, c, procs, logs = start(a, dut_mac)
@@ -361,6 +395,8 @@ def main() -> int:
         d = Dut(a, c, dut_mac, talker)
         mr = grade_internal(g, d)
         mr = grade_crf(g, d, mr)
+        if telemetry:
+            grade_planted_step(g, d, crf)
         mr = grade_holdover(g, d, crf, mr)
         mr = grade_aaf(g, d)
         mr = grade_aaf_holdover(g, d, a, eid, wire)
@@ -379,7 +415,9 @@ def main() -> int:
         for x in (c, wire):
             x.stop = True
         ptp.close()
-        for name in (a.shm, a.media):
+        if telemetry:
+            grade_telemetry(g, a)
+        for name in (a.shm, a.media, *(a.media + tail for tail in ("-tm", "-tm-talker", "-tm-listener"))):
             try:
                 os.unlink("/dev/shm" + name)
             except OSError:

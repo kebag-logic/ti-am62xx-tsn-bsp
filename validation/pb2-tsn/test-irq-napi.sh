@@ -103,7 +103,7 @@ thread() {
 	[ -e "$d/comm" ] || echo "$2" > "$d/comm"
 	z="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
 	if [ "$pp" = "$1" ]; then
-		ln -s .. "$d/task/$1"
+		ln -sfn .. "$d/task/$1"
 		echo "0::/" > "$d/cgroup"
 	else
 		mkdir -p "$d/task/$1"
@@ -940,6 +940,27 @@ if grep -q '^usb irq/291-s-dwc3 pid 1396 policy 1 prio 67 cpu 1' "$T/out"; then
 else
 	bad "readback, the usb rows: output: $(out)"
 fi
+# usb0's submit thread: a "submit" row, unresolved off the controller's CPU or
+# off SCHED_FIFO 1; none at all is the -1 opt-out, judged above
+thread 1400 u_ether/1 1 1 1 9
+if run readback && grep -q '^submit u_ether/1 pid 1400 policy 1 prio 1 cpu 1 ' "$T/out" && ! grep -q unresolved "$T/out"; then
+	ok "readback: a submit row for u_ether/1 at SCHED_FIFO 1 on CPU 1, exit 0"
+else
+	bad "readback, the submit row: output: $(out)"
+fi
+sed -i 's/^Cpus_allowed_list:.*/Cpus_allowed_list:\t0/' "$T/proc/1400/status"
+if ! run readback && grep -q "^unresolved: submit: u_ether/1 (pid 1400) on CPUs '0' at policy/priority '1 1', not CPU 1 (AVB_USB_IRQ_CPU) at SCHED_FIFO 1" "$T/out"; then
+	ok "readback, u_ether/1 allowed on CPU 0: unresolved, exit 1"
+else
+	bad "readback, the submit thread off its CPU: output: $(out)"
+fi
+thread 1400 u_ether/1 1 0 0 9
+if ! run readback && grep -q "^unresolved: submit: u_ether/1 (pid 1400) on CPUs '1' at policy/priority '0 0'" "$T/out"; then
+	ok "readback, u_ether/1 at SCHED_OTHER: unresolved, exit 1"
+else
+	bad "readback, the submit thread off SCHED_FIFO 1: output: $(out)"
+fi
+rm -r "$T/proc/1400"
 "$T/chrt" -f -p 50 1396
 echo 0 > "$T/proc/irq/291/effective_affinity_list"
 if ! run readback && grep -q "^unresolved: usbprio: irq/291-s-dwc3 (pid 1396) reads back policy/priority '1 50', not SCHED_FIFO 67" "$T/out" &&
@@ -1107,10 +1128,11 @@ envwith
 # --- S95avb: no stack when napi fails ---
 mkdir -p "$T/sbin"
 echo 1 > "$T/sys/class/net/eth0/avb_open_id"
-for s in ip avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-gptp.sh; do
+for s in ip avb-cgroup.sh avb-shaper.sh avb-prio.sh avb-link.sh avb-phy.sh avb-gptp.sh; do
 	printf '#!/bin/sh\necho "%s $*" >> "%s/s95.log"\n' "$s" "$T" > "$T/sbin/$s"
 done
 printf '#!/bin/sh\necho "avb-irq.sh $*" >> "%s/s95.log"\n[ "$1" != napi ] || exit "$(cat %s/napi-rc)"\n[ "$1" != pin ] || exit "$(cat %s/pin-rc)"\n' "$T" "$T" "$T" > "$T/sbin/avb-irq.sh"
+echo 'cat /proc/self/oom_score_adj > "$0.score"' >> "$T/sbin/avb-shaper.sh"
 echo 0 > "$T/pin-rc"
 chmod +x "$T/sbin"/*
 printf '%s\n' AVB_INTERFACE=eth0 AVB_STACK=none AVB_ALLMULTI=no AVB_PRIO=yes > "$T/s95.env"
@@ -1150,6 +1172,22 @@ if s95 loops-refused "$asked" && [ -e "$S95RUN/loops-refused" ] && [ "$(grep '^a
 else
 	bad "S95avb loops-refused: log $(tr '\n' ';' < "$T/s95.log"), output: $(out)"
 fi
+# milan-mediad's out-of-memory score is not for the script it runs, nor for the flock that waits for a start in
+# flight: on a copy that sets 1000 for 0, as only root may lower a score
+sets=$(grep -c 'echo 0 > /proc/self/oom_score_adj' "$T/S95avb")
+sed 's|echo 0 > /proc/self/oom_score_adj|echo 1000 > /proc/self/oom_score_adj|' "$T/S95avb" > "$T/S95avb-score"
+mkfifo "$T/start-ends"
+flock "$T/avb.admit" sh -c ': > "$1"; read -r _ < "$2"' _ "$T/start-holds" "$T/start-ends" &
+while [ ! -e "$T/start-holds" ]; do sleep 0.1; done
+env -u AVB_ADMIT_LOCKED PATH="$T/sbin:$PATH" AVB_RUN_DIR="$S95RUN" sh "$T/S95avb-score" loops-refused "$asked" > "$T/out" 2>&1 &
+waiter=$!
+i=0
+while [ "$(cat "/proc/$waiter/comm")" != flock ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+scores="$(cat "/proc/$waiter/comm") $(cat "/proc/$waiter/oom_score_adj")"
+echo > "$T/start-ends"
+wait "$waiter"
+scores="$scores, then $(cat "$T/sbin/avb-shaper.sh.score")"
+if [ "$sets" = 1 ] && [ "$scores" = "flock 1000, then 1000" ]; then ok "S95avb loops-refused: its own out-of-memory score, while it waits for the lock too"; else bad "S95avb loops-refused: score set in $sets places, '$scores', output: $(out)"; fi
 kill "$asked"
 # a daemon the start leaves has no mark of the start's lock, so its request for loops-refused waits for it
 printf '#!/bin/sh\necho "bridge $* locked=${AVB_ADMIT_LOCKED:-}" >> "%s/s95.log"\n' "$T" > "$T/sbin/milan-bridge.sh"

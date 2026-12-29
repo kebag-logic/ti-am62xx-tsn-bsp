@@ -5,7 +5,7 @@
 
 # Run tests/aecp.py, a controller enumerating milan-ctrld's entity over AECP and
 # binding its two STREAM_INPUTs over ACMP, across a veth pair in a private user
-# and network namespace (unshare -rn), so it needs no root and touches no real
+# and network namespace (in-netns.sh), so it needs no root and touches no real
 # interface. veth0 is the DUT, veth1 the controller. The DUT's MAC,
 # 02:1a:2b:3c:4d:5e, is not the generated image's placeholder
 # (config/endstation_pb2_bridge.yaml), so the identity checks hold only if
@@ -14,13 +14,16 @@
 # usage: run-netns-aecp.sh <milan-ctrld> [milan-dp] [entity.conf]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	CTRLD=$(realpath "${1:?usage: run-netns-aecp.sh <milan-ctrld> [milan-dp] [entity.conf]}")
 	DP=$(realpath "${2:-$(dirname "$CTRLD")/milan-dp}")
 	ENTITY=$(realpath "${3:-$HERE/../config/entity.conf}")
-	exec timeout --kill-after=10s 300s unshare -rn sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
+	exec timeout --kill-after=10s 300s sh "$HERE/in-netns.sh" sh "$0" --inside "$CTRLD" "$DP" "$ENTITY"
 fi
 CTRLD=$2; DP=$3; ENTITY=$4
 TMP=$(mktemp -d)

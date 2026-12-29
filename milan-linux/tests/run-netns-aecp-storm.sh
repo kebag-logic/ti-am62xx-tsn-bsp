@@ -9,13 +9,21 @@
 #
 # usage: run-netns-aecp-storm.sh <milan-ctrld> <entity.conf>
 set -u
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 CTRLD=$1
 CONF=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
-exec unshare -rn sh -s "$CTRLD" "$CONF" "$HERE" <<'INNER'
+exec sh "$HERE/in-netns.sh" sh -s "$CTRLD" "$CONF" "$HERE" <<'INNER'
 CTRLD=$1; CONF=$2; HERE=$3
 ip link add veth0 type veth peer name veth1 && ip link set veth0 up && ip link set veth1 up || exit 2
 LOG=$(mktemp)
+pid=
+trap '[ -z "$pid" ] || { kill "$pid"; wait "$pid"; } 2>/dev/null; rm -f "$LOG"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 storm() { # <ctrld args> -> the storm's summary JSON; exit status: 0 every command answered first time
 	"$CTRLD" -i veth0 -e "$CONF" -g none -N none -n -d /aecp-storm-dp -m /aecp-storm-m $1 > "$LOG" 2>&1 &
 	pid=$!
@@ -25,6 +33,7 @@ storm() { # <ctrld args> -> the storm's summary JSON; exit status: 0 every comma
 	timeout 60 python3 -I "$HERE/aecp-storm.py" veth1 "$eid" "$mac" --window 10 --rounds 2 --controllers 3
 	rc=$?
 	kill "$pid"; wait "$pid" 2>/dev/null
+	pid=
 	return $rc
 }
 fail=0
@@ -34,7 +43,6 @@ else echo "[FAIL] commands retried or missing under the storm"; fail=1; fi
 echo "aecp-storm: the plant, -R 16,5 (the FPGA's bucket)"
 if storm "-R 16,5"; then echo "[FAIL] the plant lost nothing: the test does not see the fault"; fail=1
 else echo "[PASS] the plant loses commands, as the FPGA's bucket does"; fi
-rm -f "$LOG"
 [ $fail -eq 0 ] && echo "aecp-storm: PASS" || echo "aecp-storm: FAIL"
 exit $fail
 INNER

@@ -12,6 +12,7 @@
 //   - rtc_poll_fallback_prio: the priority the talker's NAPI thread is read back against (avb-irq.sh places it),
 //     the listener's or under the listener loop, 0 at or above it; RTC_POLL_SOCKET_HOLDOFF_NS past a send period
 //     and a tick's ktimers burst, many times over;
+//   - rtc_poll_cpu_listed: the CPUs a sysfs list names, none in an empty or a broken one;
 //   - loop_work / loop_stats: p50, p99.9 and max of the work per slot, per interval;
 //   - loop_follow: no loop, or a loop not on, leaves the thread as it is; on without a socket fails, with errno;
 //   - gptp_spin_until: returns at its time, and at once for a time past.
@@ -330,6 +331,18 @@ static void spin(void)
 	CHECK(gptp_spin_until(&g, t, &from).gptp < t, "a time further off than any wait: at once");
 }
 
+static void cpu_listed(void)
+{
+	static const struct { const char *list; int cpu; bool in; } t[] = {
+		{"1-3", 1, true}, {"1-3", 2, true}, {"1-3", 3, true}, {"1-3", 0, false}, {"1-3", 4, false},
+		{"3", 3, true}, {"3", 2, false}, {"0,2-3", 2, true}, {"0,2-3", 1, false}, {"1,12", 2, false},
+		{"8-15", 1, false}, {"8-15", 10, true}, {"", 0, false}, {"(null)", 0, false}, {",3", 3, false},
+	};
+	for (size_t i = 0; i < sizeof t / sizeof t[0]; ++i) {
+		CHECK(rtc_poll_cpu_listed(t[i].list, t[i].cpu) == t[i].in, "CPU %d in \"%s\"", t[i].cpu, t[i].list);
+	}
+}
+
 int main(void)
 {
 	ring_single();
@@ -337,6 +350,7 @@ int main(void)
 	ring_threads();
 	socket_map();
 	fallback();
+	cpu_listed();
 	stats();
 	follow();
 	spin();

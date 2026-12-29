@@ -1,5 +1,7 @@
 # Contributing
 
+**Level: Developer**
+
 Open a pull request against `main` from a branch of your own.
 
 Before you push, run the [offline tests](docs/developer/offline-tests.md), the [documentation checks](docs/testing/documentation.md) and the [privacy scan](docs/developer/ci.md#the-privacy-scan).

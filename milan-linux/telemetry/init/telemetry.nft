@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# The telemetry exporter's guard. S98telemetry loads it before the exporter
+# starts, with nft -D TELEMETRY_PORT=<port>, and deletes it at stop.
+# The exporter's sockets are bound to usb0 already (SO_BINDTODEVICE). This
+# table is the second layer: TCP to the port arriving on any other interface,
+# eth0 above all, is dropped, and the counter shows each try.
+table inet telemetry {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        tcp dport $TELEMETRY_PORT iifname != "usb0" counter drop
+    }
+}

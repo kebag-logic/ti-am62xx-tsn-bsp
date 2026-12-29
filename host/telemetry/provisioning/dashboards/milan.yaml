@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
+# SPDX-License-Identifier: Apache-2.0
+#
+# The kit's dashboards, from its dashboards/ folder (MILAN_DASHBOARDS, set by
+# the launcher). They cannot be changed from Grafana: edit the JSON files.
+apiVersion: 1
+providers:
+  - name: milan
+    folder: Milan board
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: $MILAN_DASHBOARDS

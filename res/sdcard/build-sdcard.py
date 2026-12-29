@@ -26,6 +26,16 @@ def run(*args):
     subprocess.run([str(x) for x in args], check=True)
 
 
+def final_check(image, tools):
+    """The card as written holds no dashboard stack (tools/check_image_files.py final, its partitions read with
+    the build's own tools); a card that fails is removed, never left to be flashed."""
+    done = subprocess.run([sys.executable, str(HERE.parents[1] / "tools/check_image_files.py"), "final",
+                           "--tools", str(tools), str(image)])
+    if done.returncode != 0:
+        image.unlink()
+        sys.exit(f"build-sdcard: {image} failed the dashboard check and was removed")
+
+
 def layout_config(layout, image_name):
     table = layout["partitiontable"]
     assert table["label"] == "dos" and table["sectorsize"] == 512
@@ -165,6 +175,7 @@ def main():
                "image": args.name, "bytes": (out / args.name).stat().st_size,
                "factory_changes": exclusions}
     (out / "build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    final_check(out / args.name, Path(args.genimage).resolve().parent)
     print(out / args.name)
 
 

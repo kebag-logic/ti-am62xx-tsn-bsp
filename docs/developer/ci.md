@@ -1,16 +1,95 @@
 # Continuous integration
 
+**Level: Developer**
+
+This page says which checks a change must pass, who runs each, and what they cannot catch.
+
+```mermaid
+flowchart LR
+    Change --> Local[Your checks: make check, privacy scan]
+    Local --> PR[Pull request]
+    PR --> Signed[Signed local CI at the head]
+    Signed --> Review[Review of that head]
+    Review --> Merge
+```
+
+*From a change to a merge. A new push starts again at the signed run.*
+
+## Before you push
+
+Run these on your [build host](host.md), from the repository root:
+
+```sh
+PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR make check
+python3 tools/check_privacy.py --commits origin/main..HEAD
+```
+
+`make check` runs `tools/local-ci.sh`: the version gate, the documentation checks and the suites that [Offline tests](offline-tests.md#the-suites) marks as in `make check`. Run the others by hand when your change touches them.
+
+It is made of three parts, and CI runs each as a job of its own: [the parts of `make check`](#the-parts-of-make-check).
+
+The second line is [the privacy scan](#the-privacy-scan), a CI job of its own. Put the branch your pull request targets in place of `main`.
+
+For a change to the documentation only, the [quick checks](offline-tests.md#quick-checks) cover most of it. Run `make check` before the pull request anyway: it is what the signed run runs.
+
+An outside contributor posts the result of both on the pull request. A maintainer then makes the signed run.
+
 ## Local CI (mandatory)
 
 No pull request is reviewed or merged without a signed local CI run at its current head.
 
-- The maintainers' runner executes every step of every job of both workflows on one of their own hosts, for the `push` and the `pull_request` event. It uses no container and no act.
-- Steps that only prepare a hosted runner, such as installing packages, are skipped; the run's log names each one.
-- The maintainers' signing tool writes a manifest of the head, the base, each workflow file's sha256 and each job's result, then signs it.
-- The pull request records the head, the manifest's sha256 and the result: every job `success`, or the jobs that failed.
-- A new push needs a new signed run. A run of an earlier head is not evidence for the current one.
-- Reviewers who hold the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
-- GitHub Actions may still run the same workflows. Those runs are informational: nobody waits for them, and they never replace the signed local run.
+The maintainers' runner executes every step of every job of the three workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
+
+It is started with `--env ACT=true`, which the [QEMU smoke test](qemu-smoke.md) needs, and its manifest records that value.
+
+Steps that only prepare a hosted runner, such as installing packages, are skipped and named in the log. The signing tool then writes a manifest and signs it.
+
+So a package added to `checks.yml` must be put on the maintainers' host too. Until it is there, [a check that needs it](#a-skipped-check-fails) fails in the signed run.
+
+The manifest holds the head, the base, each workflow file's sha256 and each job's result. The pull request records the head, the manifest's sha256 and the result.
+
+A new push needs a new signed run: a run of an earlier head is not evidence for the current one. GitHub Actions runs are informational and never replace it.
+
+Reviewers with the maintainers' public key check the signature, and that the manifest names the current head. The key is not in this repository.
+
+### The runner's tool cache
+
+`make check` needs the pinned Go of [`go.pin`](../../host/telemetry/go.pin). [`tools/go-toolchain.sh`](../../tools/go-toolchain.sh) takes it from a tool cache, else fetches it there from go.dev. It never takes a Go from `PATH`.
+
+```mermaid
+flowchart LR
+    Runner[Runner exports RUNNER_TOOL_CACHE=DIR] --> Job[Each job]
+    Job --> Tool[tools/go-toolchain.sh]
+    Tool --> Cached[DIR/kl-bsp-go/go1.22.12.linux-ARCH]
+    Tool -->|missing| Fetch[Fetched once, sha256 checked] --> Cached
+    Job --> Schema[tools/dt-schema.sh]
+    Schema --> Kept[DIR/kl-bsp-dtschema/dtschema-VERSION-KEY]
+    Schema -->|missing| Pypi[Fetched once, each sha256 checked] --> Kept
+    Job --> Smoke[tools/qemu-smoke/smoke.py]
+    Smoke --> Card[DIR/kl-bsp-card/SHA256.img.xz]
+```
+
+*Where a job finds Go, the device tree schema checker and the QEMU smoke test's card.*
+
+The runner gives each job a fresh `HOME`. It should export a persistent `RUNNER_TOOL_CACHE`, a folder that outlives its jobs, to each job.
+
+Then Go is fetched once per runner. Without it, each job fetches it into its own `HOME`, about 2 s and 70 MB.
+
+[`tools/dt-schema.sh`](../../tools/dt-schema.sh) keeps the kernel's schema checker the same way, about 7 MB from PyPI in 12 s.
+
+It needs Python 3.12 or later with pip and its C headers, and a C compiler.
+
+For a machine without internet, copy the cache entry from one with the same Python version and processor.
+
+Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go or the checker and without internet fails `make check`, saying why.
+
+`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. Until a release publishes the card, `card.pin` has no URL.
+
+A candidate card is placed in the cache by hand. Without it the job fails.
+
+The workflow installs nothing for `qemu-smoke`. The runner's host provides QEMU at its pin and the other tools the [QEMU smoke test](qemu-smoke.md#impact) lists.
+
+To move to another folder, change the exported value. Impact: the next job fetches Go again, and the card is placed again; the old folder can be removed.
 
 ### Replay a job with act
 
@@ -38,26 +117,83 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 `make-check` needs more than Docker's default permissions, on any host: [its options](#replaying-make-check-with-act) give the job the host's devices and processes. Replay only code you have read that way.
 
-An outside contributor can post the result of `privacy` and of `make check` run on their host. A maintainer then makes the signed run.
-
 ## The workflows
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
 
+A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on every pull request in the signed local CI only. It asks for a runner label no GitHub-hosted runner has, so GitHub never runs it.
+
 | Job | When | What |
 |---|---|---|
-| `make-check` | each pull request and each push to `main` | patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs `make check`: every [offline test](offline-tests.md), the version gate and the documentation checks |
+| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. The `media` part also fetches the milan-fpga tree at its pin. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
+| `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.
 
-Neither job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
+No job uses a secret, reaches a board or publishes anything. The workflow's token can only read the repository; the checkout does not keep it.
 
-No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it.
+No image is built: a release build takes Buildroot an hour, and [the container](../build/container.md) and its receipt cover it. `qemu-smoke` boots a pinned card instead.
+
+### The parts of `make check`
+
+**Level: developer.** A job has 30 minutes. In one job, `make check` had come to 26 minutes, and to more than 30 on a busy host. So it is cut in three.
+
+```mermaid
+flowchart LR
+    Check[make check] --> Scripts[check-scripts]
+    Check --> Kernel[check-kernel]
+    Check --> Media[check-media]
+    Scripts --> A[Version gate, build and documentation tools, the board scripts' self-test]
+    Kernel --> B[Kernel patches, PHY, packet filters]
+    Media --> C[flexPTP, USB, milan-linux, telemetry, control relay]
+```
+
+*`make check` runs the three one after the other. CI runs them side by side, each in a fresh clone.*
+
+| Part | Time in one signed run | Its longest checks |
+|---|---|---|
+| `make check-scripts` | 9 min | the board scripts' self-test, 7 min |
+| `make check-kernel` | 9 min | the patch prefixes, 4 min; the PHY's MDIO check, 3 min |
+| `make check-media` | 8 min | the telemetry block, 2 min; the control relay, 2 min |
+
+The parts are the functions `part_scripts`, `part_kernel` and `part_media` of [`tools/local-ci.sh`](../../tools/local-ci.sh). They take the same variables as `make check`.
+
+**How to modify.** Put a new check in the function it belongs to, one command a line. Start it with its program, such as `sh` or `python3`, not by its path.
+
+For a new part, add a function and list its name in three places: `PARTS`, the `Makefile`'s `CHECK_PARTS`, and `part:` in `checks.yml`.
+
+**What guards it.** [`tools/test_local_ci_parts.py`](../../tools/test_local_ci_parts.py) runs the script with stand-ins that only note each command.
+
+It fails if a check is in no part or in two, or is not started by one of those programs. It also fails if the three lists differ.
+
+Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
+
+**Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
+
+### A skipped check fails
+
+**Level: developer.** On your machine, the board scripts' self-test names a check it cannot run and goes on. In CI (`CI=true`) that is a FAIL: a skip looks like a pass.
+
+**How to modify.** In [`selftest.sh`](../../validation/pb2-tsn/selftest.sh), report a check that this machine cannot run with `skip`. Say what is missing.
+
+A tool that a new check needs goes into the "Host packages" step of `checks.yml`.
+
+**Impact.** The other tests do not have this rule yet ([#259](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/259)).
+
+### Change a workflow
+
+Each workflow file's sha256 is in the manifest, so an edit of `checks.yml` or `privacy.yml` changes what the signed run executes.
+
+Such a pull request needs a new signed run at its head, like any other.
+
+**What can break.** A job that no longer runs a check, or fails on every host.
+
+**What to retest.** `make check` locally, then the signed run. **How to undo.** Revert the workflow commit.
 
 ## Replaying `make-check` with act
 
-A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), `make check` needs three container options to see the same machine:
+A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), its three jobs need three container options to see the same machine:
 
 ```sh
 act pull_request -j make-check -P ubuntu-24.04=catthehacker/ubuntu:full-latest \
@@ -71,6 +207,8 @@ act pull_request -j make-check -P ubuntu-24.04=catthehacker/ubuntu:full-latest \
 | `--pid=host` | a PID 1 that reaps exited processes, which the start-up tests wait for, and the NAPI kernel threads the veth test reads |
 
 Without them, the job's setup steps pass and `make check` fails. With them, the job gets the host's devices and processes, so run it on a host that may run root tests.
+
+`--matrix part:kernel` replays one part only.
 
 ## The privacy scan
 
@@ -100,7 +238,7 @@ To add a word, run `python3 tools/check_privacy.py --hash WORD`, with `--kind pr
 
 The workflow runs the scanner and the list of the pull request's base, so a pull request cannot weaken them.
 
-Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`.
+Run the scan before you push: `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main`.
 
 What it cannot do:
 

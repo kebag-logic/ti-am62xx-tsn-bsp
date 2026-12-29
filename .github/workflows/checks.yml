@@ -11,20 +11,29 @@ on:
 permissions:
   contents: read
 jobs:
+  # make check in its parts, a job each, so that each stays well inside the time limit. The list is
+  # tools/local-ci.sh's: tools/test_local_ci_parts.py compares them
   make-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [scripts, kernel, media]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      # flex and bison build the kernel's Kconfig, which test-nft-kernel.py runs on the patched tree;
+      # python3-pip and python3-dev are for tools/dt-schema.sh
       - name: Host packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends make gcc libc6-dev python3 \
-            python3-markdown-it device-tree-compiler bc patch openssh-client fdisk udev \
-            e2fsprogs iproute2 nftables zlib1g-dev
+            python3-pip python3-dev python3-markdown-it device-tree-compiler bc patch openssh-client fdisk udev \
+            e2fsprogs iproute2 nftables zlib1g-dev curl flex bison \
+            python3-numpy mtools dosfstools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       - name: Unprivileged user namespaces, which the veth checks need
         # Ubuntu 24.04's AppArmor refuses them by default; the checks would skip.
         # The sysctl depends on the kernel: Ubuntu's has it, others (act on a non-Ubuntu
@@ -47,5 +56,15 @@ jobs:
           . br2-external/package/flexptp-gptp/flexptp.pin
           git clone -q "$FLEXPTP_REPO" "$RUNNER_TEMP/flexptp"
           git -C "$RUNNER_TEMP/flexptp" checkout -q "$FLEXPTP_REV"
-      - name: make check
-        run: make check FLEXPTP_TREE="$RUNNER_TEMP/flexptp"
+      # Only its Kconfig runs: make check resolves each defconfig, and checks the host Python options
+      - name: Buildroot at its pin, where make check reads it
+        run: |
+          . ./buildroot.pin
+          git init -q "$RUNNER_TEMP/buildroot"
+          git -C "$RUNNER_TEMP/buildroot" fetch -q --depth 1 "$BUILDROOT_REPO" "$BUILDROOT_REV"
+          git -C "$RUNNER_TEMP/buildroot" checkout -q FETCH_HEAD
+      # In every part's job: a part missing from the list above is then reported by those that are left
+      - name: Every check is in exactly one part, and every part is a job
+        run: python3 tools/test_local_ci_parts.py
+      - name: make check, one part of it
+        run: make check-${{ matrix.part }} FLEXPTP_TREE="$RUNNER_TEMP/flexptp" BR_SRC="$RUNNER_TEMP/buildroot"

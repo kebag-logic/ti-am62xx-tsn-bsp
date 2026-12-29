@@ -5,12 +5,14 @@
 
 #define _GNU_SOURCE
 #include "rtc_poll.h"
+#include "crc32.h"
 #include "loop.h"
 #include "xsk.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <linux/ethtool.h>
 #include <linux/genetlink.h>
 #include <linux/io_uring.h>
@@ -24,6 +26,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <syslog.h>
@@ -174,6 +177,9 @@ static struct {
 	int hk_prio;            // rcuc, ktimers, irq_work there go to this SCHED_FIFO priority
 	bool sockets;           // socket mode (rtc_poll.h)
 	bool renumbered;        // a socket's queue has another NAPI than the one it polls
+	bool fb_known, fb_placed;       // the talker's fallback found, and placed (fallback_check)
+	const char *fb_unread;          // the last check that could not read: the step, and its errno (0: none)
+	int fb_err;
 	struct {
 		uint32_t napi;          // the NAPI id the loop's socket polls
 		pid_t napi_pid;         // its thread, the fallback (0: not threaded)
@@ -183,16 +189,25 @@ static struct {
 		struct {                // the loop's per-pass record (loop_prof.h) at the last 10 s line
 			bool said;      // its PMU line logged
 			uint64_t passes, over[PROF_OVER], cycles, ticks, drops, pf_done, pf_skipped, syscalls;
+			int lost;       // with stats: the errno of the run's first line not written, 0: none
+			// with stats: the run's last graded bank, at the stop request, and the teardown's after it: each
+			// one's number and its last pass (bank_log); 0: none. And the number of the last bank taken or
+			// closed
+			uint64_t end[4], seq;
 		} pr;
 	} sl[2];
 	struct prof_file slow;  // the loops' slow passes
+	bool ending;            // a loop with stats: its last lines and PROF_FILE's close are rtc_poll_end's
 	int flag_bit;           // the combined-napi bit, -1 when the driver has none
 	bool flag_set;          // set by this, to clear at stop
 	char map_was[64];       // combined_napi_flows as found, "" when not changed
+	int undo_waits;         // why the record is not put back yet: -EBUSY, its owner still ran at the last look, or
+				// the error of its read; 0: none waits
 	const char *undo_file;
 	bool undo;              // undo_file is this process's
 	unsigned tick;
 	unsigned rebuilds, wakeups;
+	uint64_t cut_was[2];    // each loop's stats (prof_stats, AVB_LOOP_STATS=1) at the last 10 s line
 } S = {.nl = -1, .ring = -1, .flag_bit = -1, .undo_file = RTC_POLL_UNDO_FILE, .slow = {.path = PROF_FILE, .max = PROF_FILE_MAX, .fd = -1}};
 
 static void say(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -603,6 +618,40 @@ static bool hk_back(void)
 	return left != 0u;
 }
 
+bool rtc_poll_cpu_listed(const char *list, int cpu)
+{
+	for (const char *s = list; *s >= '0' && *s <= '9'; ++s) {
+		char *end;
+		long first = strtol(s, &end, 10), last = first;
+		if (*end == '-') {
+			last = strtol(end + 1, &end, 10);
+		}
+		if (cpu >= first && cpu <= last) {
+			return true;
+		}
+		if (*end != ',') {
+			break;
+		}
+		s = end;
+	}
+	return false;
+}
+
+bool rtc_poll_isolated(int tx_cpu, int rx_cpu, void (*log)(int level, const char *fmt, ...))
+{
+	char domain[128] = "", nohz[128] = "";
+	// a file that is not there (a kernel without the option) leaves its list empty
+	(void)file_read("/sys/devices/system/cpu/isolated", domain, sizeof domain);
+	(void)file_read("/sys/devices/system/cpu/nohz_full", nohz, sizeof nohz);
+	if (rtc_poll_cpu_listed(domain, tx_cpu) && rtc_poll_cpu_listed(domain, rx_cpu) &&
+	    rtc_poll_cpu_listed(nohz, tx_cpu) && rtc_poll_cpu_listed(nohz, rx_cpu)) {
+		return true;
+	}
+	log(LOG_ERR, "the loops' CPUs %d and %d need isolcpus= and nohz_full= on the boot loader's command line: "
+	    "isolated \"%s\", nohz_full \"%s\"", tx_cpu, rx_cpu, domain, nohz);
+	return false;
+}
+
 int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listener_prio, int loop_prio)
 {
 	bool listener_rt = (listener_policy == SCHED_FIFO || listener_policy == SCHED_RR) && listener_prio >= 1;
@@ -616,32 +665,85 @@ int rtc_poll_fallback_prio(int policy, int prio, int listener_policy, int listen
 	return want;
 }
 
+static uint64_t status_count(pid_t pid, const char *key);
+
 // socket mode: the talker's NAPI thread, which takes the queue when the hold-off expires, read back against the
 // listener's: SCHED_OTHER on hk_cpu it took 1-18 ms, at the listener's priority (FIFO) it takes it at once.
-// avb-irq.sh napi places it (AVB_LOOPS: the talker's RX flow at class A's priority), at the port's admission and
-// at every placement after; this process never changes it, so the two never undo each other
-static void fallback_check(const char *name)
+// avb-irq.sh napi places it; this process only reads it, at the start and every second. `has`: the NAPI the
+// talker's RX queue has now (0: none, the port closed). Placed only by what this check reads; a read that fails,
+// or no NAPI, changes nothing
+static void fallback_check(uint32_t has)
 {
-	pid_t pid = S.sl[0].napi_pid, lpid = S.sl[1].napi_pid;
-	struct sched_param sp, lsp = {.sched_priority = 0};
-	int pol = pid > 0 ? sched_getscheduler(pid) : -1;
-	if (pid <= 0 || pid == lpid || pol < 0 || sched_getparam(pid, &sp) != 0) {
+	if (has == 0u) {
+		S.fb_unread = "no NAPI on the talker's RX queue (the port closed)";
+		S.fb_err = 0;
 		return;
 	}
-	int lpol = lpid > 0 ? sched_getscheduler(lpid) : -1;
-	if (lpol < 0 || sched_getparam(lpid, &lsp) != 0) {
-		lpol = SCHED_OTHER;
-		lsp.sched_priority = 0;
-	}
-	char comm[20];
-	if (comm_of(pid, comm, sizeof comm) != 0) {
+	if (has != S.sl[0].napi) {
+		S.fb_placed = false; // the sockets bind again (tick_sockets says why)
+		if (S.on && S.cfg.placed != NULL) {
+			S.cfg.placed(S.cfg.ctx, false);
+		}
 		return;
 	}
-	int want = rtc_poll_fallback_prio(pol, sp.sched_priority, lpol, lsp.sched_priority, S.cfg.loop_prio);
-	say(want == 0 ? LOG_INFO : LOG_WARNING,
-	    "%s NAPI thread %d (%s): policy %d priority %d (the listener's thread %d: policy %d priority %d)%s", name,
-	    (int)pid, comm, pol, sp.sched_priority, (int)lpid, lpol, lsp.sched_priority,
-	    want == 0 ? "" : ": below it, the fallback waits its turn on CPU 0 (avb-irq.sh napi places it with AVB_LOOPS)");
+	struct napi_info inf[2];
+	struct sched_param sp[2] = {{0}, {0}};
+	int pol[2] = {SCHED_OTHER, SCHED_OTHER};
+	for (unsigned i = 0; i < 2u; ++i) {
+		const char *step = "NAPI get";
+		int rc = napi_get(S.sl[i].napi, &inf[i]);
+		pid_t pid = rc == 0 ? (pid_t)inf[i].pid : 0;
+		if (rc == 0 && pid > 0 &&
+		    ((pol[i] = sched_getscheduler(pid)) < 0 || sched_getparam(pid, &sp[i]) != 0)) {
+			step = "a NAPI thread's priority";
+			rc = -errno;
+		}
+		if (rc != 0) {
+			S.fb_unread = step;
+			S.fb_err = rc < 0 ? -rc : rc;
+			// the listener's not read: a talker's thread read time-shared, or none, is not placed anyway
+			if (i == 0u || (S.sl[0].napi_pid > 0 && (pol[0] == SCHED_FIFO || pol[0] == SCHED_RR))) {
+				return;
+			}
+			pol[1] = SCHED_OTHER;
+			sp[1].sched_priority = 0;
+			break;
+		}
+		// a NAPI threaded again has another thread
+		if (pid != S.sl[i].napi_pid) {
+			S.sl[i].napi_pid = pid;
+			S.sl[i].vol = status_count(pid, "voluntary_ctxt_switches");
+		}
+	}
+	pid_t pid = S.sl[0].napi_pid;
+	int want = rtc_poll_fallback_prio(pol[0], sp[0].sched_priority, pol[1], sp[1].sched_priority, S.cfg.loop_prio);
+	// both threads' priorities read: a listener's NAPI not threaded has none to place the talker's against
+	bool placed = pid > 0 && S.sl[1].napi_pid > 0 && want == 0;
+	bool known = S.fb_known, was = S.fb_placed;
+	S.fb_known = true;
+	S.fb_placed = placed;
+	if (S.on && S.cfg.placed != NULL) {
+		S.cfg.placed(S.cfg.ctx, placed); // the talker before any line: a line may wait for the log
+	}
+	if (known && placed == was) {
+		return;
+	}
+	char comm[20] = "not threaded";
+	if (pid > 0 && comm_of(pid, comm, sizeof comm) != 0) {
+		snprintf(comm, sizeof comm, "gone");
+	}
+	say(!placed ? LOG_ERR : known ? LOG_NOTICE : LOG_INFO,
+	    "%s NAPI thread %d (%s): policy %d priority %d (the listener's thread %d: policy %d priority %d)%s",
+	    S.cfg.loops[0]->name, (int)pid, comm, pol[0], sp[0].sched_priority, (int)S.sl[1].napi_pid, pol[1],
+	    sp[1].sched_priority,
+	    !placed ? ": not placed, class A's queue would wait for CPU 0; the talker's streams are held until it is "
+		      "(/etc/init.d/S95avb restart; media_fault_napi)"
+	    : known ? ": placed again, the talker's streams run" : "");
+}
+
+bool rtc_poll_fallback_placed(void)
+{
+	return S.on && S.sockets && S.fb_known && S.fb_placed;
 }
 
 // ---- the io_uring ----
@@ -884,11 +986,20 @@ static int undo_save(void)
 	return 0;
 }
 
-// The record of a milan-mediad that is gone, into S. False: none, or its owner still runs. A line that does not read
-// is left out.
+// another milan-mediad that still runs
+static bool owner_runs(int owner)
+{
+	char comm[20];
+	return owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
+	       strcmp(comm, "milan-mediad") == 0;
+}
+
+// The record of a milan-mediad that is gone, into S. False: none, or one that waits (S.undo_waits). A line that is not
+// understood is left out.
 static bool undo_load(char ifname[IFNAMSIZ])
 {
 	FILE *f = fopen(S.undo_file, "re");
+	S.undo_waits = f != NULL || errno == ENOENT ? 0 : -errno;
 	if (f == NULL) {
 		return false;
 	}
@@ -913,9 +1024,9 @@ static bool undo_load(char ifname[IFNAMSIZ])
 			memcpy(S.hk[S.n_hk++].comm, comm, sizeof comm);
 		}
 	}
+	S.undo_waits = ferror(f) ? -EIO : owner_runs(owner) ? -EBUSY : 0;
 	fclose(f);
-	if (owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
-	    strcmp(comm, "milan-mediad") == 0) {
+	if (S.undo_waits != 0) {
 		S.map_was[0] = '\0';
 		S.flag_set = false;
 		S.n_napi = S.n_hk = 0;
@@ -944,16 +1055,36 @@ void rtc_poll_undo(void (*log)(int level, const char *fmt, ...))
 	S.cfg.ifname = NULL;
 }
 
-static void prof_log(unsigned i);
+static void prof_log(unsigned i, bool stop, const uint64_t *late);
+enum { BANK_TICK, BANK_STOP, BANK_END };
+static bool bank_log(unsigned i, unsigned at);
+
+void rtc_poll_stopping(void)
+{
+	if (!S.on || !S.sockets) {
+		return;
+	}
+	// the slow passes since the last 10 s line. A loop with stats: its last graded bank now, at the stop request, while
+	// it still passes; the teardown's and its end once it has stopped (rtc_poll_end)
+	for (unsigned i = 0; i < 2u; ++i) {
+		struct loop *l = S.cfg.loops[i];
+		struct prof_stats *st = prof_stats_of(&l->prof);
+		if (st == NULL) {
+			prof_log(i, true, NULL);
+			continue;
+		}
+		if (atomic_load_explicit(&l->prof.ready, memory_order_acquire)) {
+			(void)bank_log(i, BANK_STOP);
+		}
+		S.ending = true;
+	}
+}
 
 void rtc_poll_stop(void)
 {
-	if (S.on && S.sockets) {
-		// the slow passes since the last 10 s line
-		prof_log(0);
-		prof_log(1);
+	if (!S.ending) {
+		prof_file_close(&S.slow);
 	}
-	prof_file_close(&S.slow);
 	xsk_set_polled(false);
 	ring_close();
 	S.n_ids = 0;
@@ -1002,10 +1133,31 @@ void rtc_poll_stop(void)
 	S.sockets = false;
 }
 
+void rtc_poll_end(const uint64_t *late, unsigned n)
+{
+	if (!S.ending) {
+		return;
+	}
+	uint64_t by[PROF_IN] = {0};
+	for (unsigned k = 0; late != NULL && k < n && k < PROF_IN; ++k) {
+		by[k] = late[k];
+	}
+	for (unsigned i = 0; i < 2u; ++i) {
+		const struct prof_stats *st = prof_stats_of(&S.cfg.loops[i]->prof);
+		if (st != NULL) {
+			prof_log(i, true, late != NULL && st->keep_key < PROF_DID ? by : NULL);
+		}
+	}
+	prof_file_close(&S.slow);
+	S.ending = false;
+}
+
 static int fail(const char *what, int rc)
 {
-	say(LOG_ERR, "%s: %s; not polling, the interrupt path as it was", what, strerror(rc < 0 ? -rc : rc));
-	rtc_poll_stop();
+	say(LOG_ERR, "%s: %s; not polling", what, strerror(rc < 0 ? -rc : rc));
+	if (!S.sockets) {
+		rtc_poll_stop();
+	} // else rtc_poll_start's, the loops' sockets bound: the caller's rtc_poll_stop, once they have stopped
 	return rc;
 }
 
@@ -1038,8 +1190,17 @@ enum rtc_poll_prep rtc_poll_prepare_step(const char *map_now, bool flag_on, cons
 
 int rtc_poll_socket_prepare(const char *ifname, int xsk_tx, void (*log)(int level, const char *fmt, ...))
 {
+	// one that outlived its kill still ran at the start's rtc_poll_undo. It may have ended while this one waited for the
+	// sound devices it held: put back now. Otherwise its changes would be taken, and recorded here, as the settings found
+	if (S.undo_waits != 0) {
+		rtc_poll_undo(log);
+	}
 	S.cfg.ifname = ifname;
 	S.cfg.log = log;
+	if (S.undo_waits != 0) {
+		return fail(S.undo_waits == -EBUSY ? "the loops of a milan-mediad that still runs"
+						   : "the record of the last loops' changes", S.undo_waits);
+	}
 	S.flag_bit = flag_bit();
 	if (S.flag_bit < 0) {
 		return fail("the driver's " FLAG_NAME " flag", -EOPNOTSUPP);
@@ -1144,6 +1305,31 @@ static int lone_check(void)
 	return rc;
 }
 
+// socket mode's start, its checks passed: the talker's fallback checked with this start's own reads, the counts'
+// baselines, and on (`map`: combined_napi_flows)
+static void sockets_on(const struct rtc_poll_cfg *cfg, const char *map)
+{
+	struct loop *const *L = cfg->loops;
+	fallback_check(S.sl[0].napi);
+	for (unsigned i = 0; i < 2u; ++i) {
+		S.sl[i].passes = atomic_load(&L[i]->passes);
+		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
+		S.sl[i].invol = status_count((pid_t)atomic_load(&L[i]->tid), "nonvoluntary_ctxt_switches");
+		S.sl[i].ever = S.sl[i].stalled = false;
+		memset(&S.sl[i].pr, 0, sizeof S.sl[i].pr);
+		struct loop_stats st;
+		memset(&S.sl[i].snap, 0, sizeof S.sl[i].snap);
+		loop_stats(L[i], &S.sl[i].snap, &st);
+	}
+	S.on = true;
+	say(LOG_INFO,
+	    "socket mode on: %s loop tid %d CPU %d NAPI %u (thread %d), %s loop tid %d CPU %d NAPI %u (thread %d); "
+	    "map %s; %u NAPI threads moved to CPU %d; %u housekeeping threads raised to FIFO %d",
+	    L[0]->name, atomic_load(&L[0]->tid), cfg->tx_cpu, S.sl[0].napi, (int)S.sl[0].napi_pid, L[1]->name,
+	    atomic_load(&L[1]->tid), cfg->rx_cpu, S.sl[1].napi, (int)S.sl[1].napi_pid, map, S.n_moved, cfg->hk_cpu,
+	    S.n_hk, S.hk_prio);
+}
+
 static int start_sockets(const struct rtc_poll_cfg *cfg)
 {
 	struct loop *const *L = cfg->loops;
@@ -1216,28 +1402,11 @@ static int start_sockets(const struct rtc_poll_cfg *cfg)
 		S.sl[i].napi_pid = (pid_t)inf.pid;
 		move_off((pid_t)inf.pid);
 	}
-	fallback_check(L[0]->name);
 	rc = hk_raise();
 	if (rc != 0) {
 		return fail("the record of what to put back", rc);
 	}
-	for (unsigned i = 0; i < 2u; ++i) {
-		S.sl[i].passes = atomic_load(&L[i]->passes);
-		S.sl[i].vol = status_count(S.sl[i].napi_pid, "voluntary_ctxt_switches");
-		S.sl[i].invol = status_count((pid_t)atomic_load(&L[i]->tid), "nonvoluntary_ctxt_switches");
-		S.sl[i].ever = S.sl[i].stalled = false;
-		memset(&S.sl[i].pr, 0, sizeof S.sl[i].pr);
-		struct loop_stats st;
-		memset(&S.sl[i].snap, 0, sizeof S.sl[i].snap);
-		loop_stats(L[i], &S.sl[i].snap, &st);
-	}
-	S.on = true;
-	say(LOG_INFO,
-	    "socket mode on: %s loop tid %d CPU %d NAPI %u (thread %d), %s loop tid %d CPU %d NAPI %u (thread %d); "
-	    "map %s; %u NAPI threads moved to CPU %d; %u housekeeping threads raised to FIFO %d",
-	    L[0]->name, atomic_load(&L[0]->tid), cfg->tx_cpu, S.sl[0].napi, (int)S.sl[0].napi_pid, L[1]->name,
-	    atomic_load(&L[1]->tid), cfg->rx_cpu, S.sl[1].napi, (int)S.sl[1].napi_pid, want, S.n_moved, cfg->hk_cpu,
-	    S.n_hk, S.hk_prio);
+	sockets_on(cfg, want);
 	return 0;
 }
 
@@ -1248,8 +1417,211 @@ static uint64_t delta(uint64_t now, uint64_t *was)
 	return d;
 }
 
-// every 10 s, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short line here
-static void prof_log(unsigned i)
+// with the loops' stats: this run's id, "<boot id>/<64 random bits>", on its settings line and each bank's line in
+// PROF_FILE, so that no bank or window of another run, or of another boot, passes for this one's (#179 R3); "" if
+// either cannot be read, said once, and the reader then refuses the run
+static const char *run_id(void)
+{
+	static char id[64];
+	static bool tried;
+	if (!tried) {
+		tried = true;
+		char boot[40] = "";
+		uint64_t r = 0;
+		FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+		bool ok = f != NULL && fgets(boot, sizeof boot, f) != NULL && strlen(boot) == 37u && boot[36] == '\n';
+		if (f != NULL) {
+			fclose(f);
+		}
+		ok = ok && getrandom(&r, sizeof r, 0) == (ssize_t)sizeof r;
+		if (ok) {
+			boot[36] = '\0';
+			snprintf(id, sizeof id, "%s/%016" PRIx64, boot, r);
+		} else {
+			say(LOG_WARNING, "%s: no run id (boot id or random bits not read): its windows cannot be measured",
+			    S.slow.path);
+		}
+	}
+	return id;
+}
+
+// a line of loop i's to PROF_FILE; not written, the errno kept for its end line (prof_log), if none is there yet
+static void file_line(unsigned i, const char *line)
+{
+	if (!prof_file_line(&S.slow, line) && S.sl[i].pr.lost == 0) {
+		S.sl[i].pr.lost = S.slow.err;
+	}
+}
+
+// loop i's settings line to syslog, and to PROF_FILE whole; with its stats, the run's id after it there
+static void settings_write(unsigned i)
+{
+	const struct loop *l = S.cfg.loops[i];
+	char b[PROF_SAY], f[PROF_SAY + 128u];
+	prof_settings(&l->prof, l->name, b, sizeof b);
+	say(LOG_INFO, "%s", b);
+	size_t n = prof_settings(&l->prof, l->name, f, sizeof f);
+	if (prof_stats_of(&l->prof) != NULL && n < sizeof f) {
+		snprintf(f + n, sizeof f - n, "; run %s", run_id());
+	}
+	file_line(i, f);
+}
+
+// a bank's line as prof_bank_line writes it, then the run's id, the count of its bins over all three sets (the
+// total's, the ring's, the ring's over 30 us), and the CRC-32 of the line up to there, into line[BANK_LINE]: a bank
+// edited, cut, or taken from another run does not check (#179 R3)
+#define BANK_LINE (PROF_STATS_LINE + 128u)      // with room for those after the longest line
+static size_t bank_signed(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	size_t n = prof_bank_line(&l->prof, st, l->name, b, line, PROF_STATS_LINE);
+	uint64_t bins = 0;
+	for (unsigned s = 0; s < PROF_BIN_SETS; ++s) {
+		for (unsigned k = 0; k < PROF_BINS; ++k) {
+			bins += b->bins[s][k];
+		}
+	}
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; run %s; bins %" PRIu64, run_id(), bins);
+	uint32_t c = crc32((const uint8_t *)line, n);
+	n += (size_t)snprintf(line + n, BANK_LINE - n, "; crc32 %08" PRIx32, c);
+	return n;
+}
+
+// a bank's line to PROF_FILE whole, true if it is; if it cannot be, said here with its number, since the window is
+// then lost and a later line clears the file's error
+static bool bank_write(const struct loop *l, const struct prof_stats *st, const struct prof_bank *b, char *line)
+{
+	if (prof_file_text(&S.slow, line, bank_signed(l, st, b, line))) {
+		return true;
+	}
+	say(LOG_WARNING, "%s 10 s %s#%" PRIu64 ": not written to %s (%s): that window is lost", l->name,
+	    b->teardown ? "teardown " : "", b->seq, S.slow.path, strerror(S.slow.err));
+	return false;
+}
+
+// at the stop request, the longest housekeeping waits for the loop's next pass to hand a bank over: 800 passes of a
+// loop in busy mode
+#define STOP_WAIT_MS 100
+
+static int64_t mono_ns(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+// With loop i's stats (loop_prof.h struct prof_stats), its banks to PROF_FILE whole; a bank not written: the errno in
+// its `lost`, if none is there yet.
+// - Every 10 s (BANK_TICK): the bank it completed since the last time, if any; then the next requested.
+// - At the stop request (BANK_STOP), the loop still running as socket mode set it up: the bank of the request before,
+//   if it is not out yet, then one more requested, each taken as the loop's next pass hands it over, so that each
+//   closes one request and the second ends at the stop: the run's last graded bank, its number and its last pass in
+//   its end[0], end[1]. A bank the loop does not hand over in STOP_WAIT_MS (no pass: held off its core, or stopped):
+//   said, end[0] 0, since a bank it hands over later holds passes of the teardown.
+// - Once the loop's thread has stopped (BANK_END): any bank it handed over since, then its own (prof_bank_final), all
+//   the teardown's, the passes since the stop's bank, in no graded window: the last's number and last pass in end[2],
+//   end[3].
+// Each bank taken or closed: its number in its `seq`.
+// True when the stop's bank (BANK_STOP) or the last (BANK_END) is in the file.
+static bool bank_log(unsigned i, unsigned at)
+{
+	static struct prof_bank b;
+	static char line[BANK_LINE];
+	const struct loop *l = S.cfg.loops[i];
+	struct prof_stats *st = prof_stats_of(&l->prof);
+	uint64_t *end = S.sl[i].pr.end, *seq = &S.sl[i].pr.seq;
+	int *lost = &S.sl[i].pr.lost;
+	if (at == BANK_STOP) {
+		int64_t until = mono_ns() + STOP_WAIT_MS * 1000000;
+		end[0] = end[1] = 0;
+		for (unsigned k = 0; k < 2u; ++k) {
+			uint64_t rq = k == 0u ? atomic_load_explicit(&st->req, memory_order_relaxed) : prof_bank_request(st);
+			while (*seq < rq) {
+				if (prof_bank_take(st, &b)) {
+					*seq = b.seq;
+					bool written = bank_write(l, st, &b, line);
+					if (!written && *lost == 0) {
+						*lost = S.slow.err;
+					}
+					end[0] = written && k == 1u ? b.seq : 0u;
+					end[1] = written && k == 1u ? b.pass_end : 0u;
+				} else if (mono_ns() >= until) {
+					say(LOG_WARNING, "%s 10 s: request %" PRIu64 " at the stop not handed over in %d ms (no pass): its "
+					    "passes are the teardown's, the run reads as cut short", l->name, rq, STOP_WAIT_MS);
+					return false;
+				} else {
+					clock_nanosleep(CLOCK_MONOTONIC, 0, &(struct timespec){0, 50000}, NULL);
+				}
+			}
+		}
+		return end[0] != 0u;
+	}
+	while (prof_bank_take(st, &b)) {
+		// at the end, one the loop handed over after the stop's wait: the teardown's too
+		*seq = b.seq;
+		b.teardown = at == BANK_END;
+		if (!bank_write(l, st, &b, line) && *lost == 0) {
+			*lost = S.slow.err;
+		}
+		if (at == BANK_TICK) {
+			break;
+		}
+	}
+	if (at == BANK_TICK) {
+		(void)prof_bank_request(st);
+		return false;
+	}
+	prof_bank_final(&l->prof, st, &b);
+	*seq = b.seq;
+	end[2] = b.seq;
+	end[3] = b.pass_end;
+	if (bank_write(l, st, &b, line)) {
+		return true;
+	}
+	if (*lost == 0) {
+		*lost = S.slow.err;
+	}
+	return false;
+}
+
+// a record of the stats' rings to PROF_FILE whole, as prof_rec_format writes it, then the run's id, its ring and its
+// number there (from 0, one more each: one lost, twice or out of its order shows), and the CRC-32 of the line up to
+// there (#179 R3)
+static bool rec_write(const struct loop *l, const struct prof_stats *st, const struct prof_did_rec *r, unsigned ring,
+		      uint32_t n)
+{
+	char b[PROF_DID_LINE + 128u];
+	size_t o = prof_rec_format(&l->prof, st, l->name, r, b, PROF_DID_LINE);
+	o += (size_t)snprintf(b + o, sizeof b - o, "; run %s; %s rec %" PRIu32, run_id(),
+			      ring == PROF_RING_SLOW ? "slow" : "kept", n);
+	uint32_t c = crc32((const uint8_t *)b, o);
+	o += (size_t)snprintf(b + o, sizeof b - o, "; crc32 %08" PRIx32, c);
+	return prof_file_text(&S.slow, b, o);
+}
+
+// the run's end line of a loop with stats, as the loop stopped: its last graded bank and the teardown's (bank_log),
+// each ring's records (numbered 0 to one less), for the listener its report's late PDUs by input (late, NULL: none),
+// the run's id, and the CRC-32 of the line up to there (#179 R3)
+static size_t end_signed(const struct loop *l, const struct prof_stats *st, const uint64_t end[4], const uint64_t *late,
+			 char *e, size_t len)
+{
+	size_t n = (size_t)snprintf(e, len, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 "; teardown #%" PRIu64 " to pass %"
+				    PRIu64 "; records slow %" PRIu32 ", kept %" PRIu32, l->name, end[0], end[1], end[2],
+				    end[3], atomic_load(&st->head), atomic_load(&st->khead));
+	for (unsigned k = 0; late != NULL && k < PROF_IN && n < len; ++k) {
+		n += (size_t)snprintf(e + n, len - n, "%s%" PRIu64, k == 0u ? "; late by input " : ",", late[k]);
+	}
+	n += (size_t)snprintf(e + n, len - n, "; run %s", run_id());
+	uint32_t c = crc32((const uint8_t *)e, n);
+	n += (size_t)snprintf(e + n, len - n, "; crc32 %08" PRIx32, c);
+	return n;
+}
+
+// every 10 s and at stop, a loop's record (loop_prof.h): each slow pass since the last time to PROF_FILE, and one short
+// line here, two with the loop's stats (AVB_LOOP_STATS=1) and the prefetch on; and with the stats, the passes in a
+// bank's line (bank_log), and at stop, the loop stopped, the teardown's bank, the last records, then the run's end line
+// (late: the listener's report's late PDUs by input, PROF_IN of them, NULL: none), only if every line of the run was
+// written and the stop request closed a bank
+static void prof_log(unsigned i, bool stop, const uint64_t *late)
 {
 	struct loop *l = S.cfg.loops[i];
 	struct loop_prof *p = &l->prof;
@@ -1263,14 +1635,21 @@ static void prof_log(unsigned i)
 		.pf_done = delta(atomic_load_explicit(&p->pf_done, memory_order_relaxed), &S.sl[i].pr.pf_done),
 		.pf_skipped = delta(atomic_load_explicit(&p->pf_skipped, memory_order_relaxed), &S.sl[i].pr.pf_skipped),
 		.syscalls = delta(atomic_load_explicit(&p->syscalls, memory_order_relaxed), &S.sl[i].pr.syscalls),
-		.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops),
 	};
 	for (unsigned k = 0; k < PROF_OVER; ++k) {
 		s.over[k] = delta(atomic_load_explicit(&p->over[k], memory_order_relaxed), &S.sl[i].pr.over[k]);
 	}
+	// with stats: the bank first, then the records in the stats' rings, with what each did: at stop, the loop stopped,
+	// those of every pass of the last bank
+	struct prof_stats *st = prof_stats_of(p);
+	uint64_t *end = S.sl[i].pr.end;
+	int *lost = &S.sl[i].pr.lost;
+	bool ended = st != NULL && bank_log(i, stop ? BANK_END : BANK_TICK);
+	// the drops since the last line
+	s.lost = delta(atomic_load_explicit(&p->drops, memory_order_relaxed), &S.sl[i].pr.drops);
 	struct prof_rec r;
 	char b[PROF_LINE];
-	while (prof_take(p, &r)) {
+	while (st == NULL && prof_take(p, &r)) {
 		prof_format(p, l->name, &r, b, sizeof b);
 		if (prof_file_line(&S.slow, b)) {
 			s.written++;
@@ -1279,9 +1658,44 @@ static void prof_log(unsigned i)
 			s.file_err = S.slow.err;
 		}
 	}
+	struct prof_did_rec dr;
+	uint32_t n;
+	for (unsigned ring = PROF_RING_SLOW; st != NULL && ring <= PROF_RING_KEPT; ++ring) {
+		while (prof_take_did(st, ring, &dr, &n)) {
+			if (rec_write(l, st, &dr, ring, n)) {
+				s.written++;
+			} else {
+				s.lost++;
+				s.file_err = S.slow.err;
+				*lost = *lost != 0 ? *lost : S.slow.err;
+			}
+		}
+	}
+	// at stop, the end line once the last bank and every record are in the file, and only if every line of the run
+	// was and the stop's bank is among them: the loop has stopped, so no record comes after it
+	if (stop && st != NULL && (!ended || *lost != 0)) {
+		say(LOG_WARNING, "%s 10 s end: not written to %s: a line of the run before it was not (%s): the run reads as "
+		    "cut short", l->name, S.slow.path, strerror(*lost != 0 ? *lost : S.slow.err));
+	} else if (stop && st != NULL && end[0] == 0u) {
+		say(LOG_WARNING, "%s 10 s end: not written to %s: no bank closed at the stop request: the run reads as cut "
+		    "short", l->name, S.slow.path);
+	} else if (stop && st != NULL) {
+		char e[PROF_SAY + 256u];
+		size_t n = end_signed(l, st, end, late, e, sizeof e);
+		if (!prof_file_text(&S.slow, e, n)) {
+			say(LOG_WARNING, "%s 10 s end: #%" PRIu64 " to pass %" PRIu64 ": not written to %s (%s): the run reads as "
+			    "cut short", l->name, end[0], end[1], S.slow.path, strerror(S.slow.err));
+		}
+	}
 	char line[PROF_SAY];
 	prof_summary(p, l->name, &s, line, sizeof line);
 	say(LOG_INFO, "%s", line);
+	if (st != NULL && p->pf_on) {
+		uint64_t lines, prefetches;
+		prof_cut_take(st, &S.cut_was[i], &lines, &prefetches);
+		prof_cut(l->name, lines, prefetches, line, sizeof line);
+		say(LOG_INFO, "%s", line);
+	}
 }
 
 static void tick_sockets(void)
@@ -1289,7 +1703,34 @@ static void tick_sockets(void)
 	if (++S.tick % 10u != 0u) {
 		return;
 	}
-	// every second: passes, and each socket's NAPI still its queue's
+	// every second: each socket's NAPI still its queue's, the talker's fallback (first: no line before it), passes
+	struct rtc_poll_queues q;
+	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
+	bool released = rtc_poll_fallback_placed(); // the talker, the second past (with this check below)
+	int rc = S.renumbered ? -ESTALE : list_queues(&q);
+	if (rc == 0) {
+		fallback_check(q.rx[S.cfg.xsk_tx]);
+		for (unsigned i = 0; i < 2u; ++i) {
+			// none while the port is closed
+			uint32_t has = (unsigned)queue[i] < q.n_rx ? q.rx[queue[i]] : 0u;
+			if (has != 0u && has != S.sl[i].napi) {
+				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the sockets bind again",
+				    S.cfg.loops[i]->name, S.sl[i].napi, queue[i], has);
+				S.renumbered = true;
+			}
+		}
+	} else if (!S.renumbered) {
+		S.fb_unread = "the interface's queues";
+		S.fb_err = rc < 0 ? -rc : rc;
+	}
+	if (S.tick == 50u && !S.fb_known) {
+		say(LOG_ERR,
+		    "%s NAPI thread: not read in the 5 s since the start (%s%s%s); the talker's streams are held "
+		    "(media_fault_napi)",
+		    S.cfg.loops[0]->name, S.fb_unread, S.fb_err != 0 ? ": " : "",
+		    S.fb_err != 0 ? strerror(S.fb_err) : "");
+	}
+	released = released && rtc_poll_fallback_placed();
 	for (unsigned i = 0; i < 2u; ++i) {
 		struct loop *l = S.cfg.loops[i];
 		uint64_t p = atomic_load_explicit(&l->passes, memory_order_relaxed);
@@ -1298,7 +1739,8 @@ static void tick_sockets(void)
 		if (moving && S.sl[i].stalled) {
 			say(LOG_INFO, "%s loop: passes again", l->name);
 			S.sl[i].stalled = false;
-		} else if (!moving && S.sl[i].ever && !S.sl[i].stalled) {
+		} else if (!moving && S.sl[i].ever && !S.sl[i].stalled && (i != 0u || released)) {
+			// not for a talker held in the second: its loop then has no stream, and the check says why
 			say(LOG_WARNING, "%s loop: no pass for 1 s (no stream, or held off its core)", l->name);
 			S.sl[i].stalled = true;
 		}
@@ -1309,24 +1751,9 @@ static void tick_sockets(void)
 			char b[PROF_SAY];
 			prof_describe(&l->prof, l->name, b, sizeof b);
 			say(LOG_INFO, "%s", b);
-			(void)prof_file_line(&S.slow, b);
-			prof_settings(&l->prof, l->name, b, sizeof b);
-			say(LOG_INFO, "%s", b);
-			(void)prof_file_line(&S.slow, b);
+			file_line(i, b);
+			settings_write(i);
 			S.sl[i].pr.said = true;
-		}
-	}
-	struct rtc_poll_queues q;
-	const int queue[2] = {S.cfg.xsk_tx, S.cfg.xsk_rx};
-	if (!S.renumbered && list_queues(&q) == 0) {
-		for (unsigned i = 0; i < 2u; ++i) {
-			// none while the port is closed
-			uint32_t has = (unsigned)queue[i] < q.n_rx ? q.rx[queue[i]] : 0u;
-			if (has != 0u && has != S.sl[i].napi) {
-				say(LOG_ERR, "%s socket polls NAPI %u, RX queue %d now has %u: the sockets bind again",
-				    S.cfg.loops[i]->name, S.sl[i].napi, queue[i], has);
-				S.renumbered = true;
-			}
 		}
 	}
 	if (S.tick % 100u != 0u) {
@@ -1344,7 +1771,7 @@ static void tick_sockets(void)
 		    "%llu preemptions; NAPI %u thread %d ran %llu times (fallback)",
 		    l->name, (unsigned long long)st.passes, st.p50_us, st.p999_us, (unsigned long long)st.max_ns,
 		    (unsigned long long)inv, S.sl[i].napi, (int)S.sl[i].napi_pid, (unsigned long long)vol);
-		prof_log(i);
+		prof_log(i, false, NULL);
 	}
 }
 
@@ -1375,7 +1802,9 @@ int rtc_poll_start(const struct rtc_poll_cfg *cfg)
 	S.cfg = *cfg;
 	S.tick = S.rebuilds = S.wakeups = 0;
 	S.sockets = cfg->sockets;
-	S.renumbered = false;
+	S.renumbered = S.fb_known = S.fb_placed = false;
+	S.fb_unread = "none yet";
+	S.fb_err = 0;
 	S.hk_prio = cfg->sockets ? cfg->loop_prio + 1 : HK_PRIO;
 	CPU_ZERO(&S.away);
 	if (cfg->sockets) {

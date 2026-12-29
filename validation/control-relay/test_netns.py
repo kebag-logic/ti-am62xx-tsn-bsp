@@ -14,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+import select
 import socket
 import struct
 import subprocess
@@ -112,8 +113,25 @@ def read_pcap(path):
             yield f.read(n)
 
 
+class PacketSocket(socket.socket):
+    """A non-blocking packet socket whose send waits while the socket's queue is full. A sent frame stays in the
+    queue until the receiving CPU has processed it, which a loaded host can delay."""
+    QUEUE_WAIT = 5  # seconds for one frame; then BlockingIOError, as without the wait
+
+    def send(self, frame):
+        end = time.monotonic() + self.QUEUE_WAIT
+        while True:
+            try:
+                return super().send(frame)
+            except BlockingIOError:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise
+                select.select([], [self], [], left)
+
+
 def sock(ifname):
-    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+    s = PacketSocket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
     s.bind((ifname, 0))
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
     s.setsockopt(263, 8, 1)  # PACKET_AUXDATA reconstructs stripped VLAN tags

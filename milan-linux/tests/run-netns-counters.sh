@@ -5,7 +5,7 @@
 
 # Run tests/counters.py: milan-ctrld and milan-mediad (AAF listener and CRF
 # receive path, on a simulated USB host) on veth0, the talker and controller on
-# veth1, in a private user and network namespace (unshare -rn), so it needs no
+# veth1, in a private user and network namespace (in-netns.sh), so it needs no
 # root and touches no real interface.
 #
 # usage: run-netns-counters.sh <build dir> [entity.conf]
@@ -16,12 +16,15 @@
 #   sudo COUNTERS_XSK=-1,0 unshare -n sh run-netns-counters.sh --inside <build dir> <entity.conf>
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-counters.sh <build dir> [entity.conf]}")
 	ENTITY=$(realpath "${2:-$HERE/../config/entity.conf}")
-	exec unshare -rn sh "$0" --inside "$B" "$ENTITY"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "$ENTITY"
 fi
 B=$2; ENTITY=$3
 TMP=$(mktemp -d)

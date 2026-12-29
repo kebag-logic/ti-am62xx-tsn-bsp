@@ -58,6 +58,8 @@
 #include "cushion.h"
 #include "media.h"
 #include "media_clock.h"
+#include "media_mode.h"
+#include "media_tm_roll.h"
 #include "listener.h"
 #include "loop.h"
 #include "loopback.h"
@@ -118,7 +120,7 @@ static struct {
 	.listener = true,
 	.crf = true,
 	.crf_out = true,
-	.in_flight_ns = 1000000,
+	.in_flight_ns = 500000,
 	.queue_ns = 500000,
 	.jack_port = -1,
 	.jack_queue_ns = 4000000,
@@ -149,8 +151,6 @@ static volatile sig_atomic_t stop_requested;
 
 // What main does once everything has stopped: nothing more, or the same command line again
 static enum { STAY_STOPPED, START_WITHOUT_LOOPS, START_AGAIN } then;
-// In the environment of a start without the loops: -Z is taken as not given
-#define LOOPS_REFUSED "MILAN_MEDIAD_LOOPS_REFUSED"
 static volatile sig_atomic_t dump_requested;
 
 static void say(int level, const char *fmt, ...)
@@ -281,7 +281,7 @@ static void usage(FILE *to)
 		"              (talker,listener,crf,crfout)\n"
 		"  -t LIST     channels of each AAF output, in order (-c: one output)\n"
 		"  -l LIST     channels of each AAF input, in order (-c: one input)\n"
-		"  -R NS       the USB IN requests already filled, for the playout (1000000: 8 x 125 us)\n"
+		"  -R NS       the USB IN requests already filled, for the playout (500000: 4 x 125 us)\n"
 		"  -Q NS       frames the playout keeps queued beyond them (500000)\n"
 		"  -J NS       no input writes a frame the playout takes within this (default one frame,\n"
 		"              20833: a frame that lands before its presentation time is played)\n"
@@ -516,6 +516,18 @@ static void loop_report(void)
 	}
 }
 
+// AVB_LOOP_STATS=1 with the loops, every 10 s: a playout's copy out of its ring (loop_prof.h prof_copy), if it has
+// the counts
+static void copy_report(const char *name, const struct playout *p)
+{
+	struct prof_copy *c = prof_copy_of(p);
+	if (c == NULL)
+		return;
+	char line[PROF_SAY];
+	prof_copy_say(c, name, line, sizeof line);
+	say(LOG_INFO, "%s", line);
+}
+
 // Emitted by the housekeeping thread on SIGUSR1 and at shutdown. A sampler
 // requests these alongside milan-dp and gadget completion stats.
 static void diagnostic_report(void)
@@ -551,10 +563,14 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 	}
 	for (unsigned i = 0; i < m->n_listeners; ++i) {
 		const struct milan_media_listener *l = &m->listener[i];
+		char error[64] = "not measured";
+		if (milan_listener_aligned(l)) {
+			snprintf(error, sizeof error, "%d..%d avg %d ns", l->align_min_ns, l->align_max_ns, l->align_avg_ns);
+		}
 		say(LOG_INFO,
 		    "listener %u %s%s stream %016llx | FRAMES_RX %llu SEQ_NUM_MISMATCH %llu LATE %llu EARLY %llu "
 		    "UNSUPPORTED %llu MEDIA_LOCKED %llu MEDIA_UNLOCKED %llu jumps %llu STREAM_INTERRUPTED %llu tu %llu "
-		    "mr toggles %llu | write_rejected %llu | presentation error %d..%d avg %d ns, least margin %d ns",
+		    "mr toggles %llu | write_rejected %llu | presentation error %s, least margin %d ns",
 		    i, l->active ? "active" : "idle", l->locked ? ", locked" : "", (unsigned long long)l->stream_id,
 		    (unsigned long long)l->frames_rx, (unsigned long long)l->seq_mismatch,
 		    (unsigned long long)l->late_timestamp, (unsigned long long)l->early_timestamp,
@@ -562,8 +578,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 		    (unsigned long long)l->media_unlocked, (unsigned long long)l->jumps,
 		    (unsigned long long)l->stream_interrupted, (unsigned long long)l->timestamp_uncertain,
 		    (unsigned long long)l->media_restarts, (unsigned long long)l->underruns,
-		    l->align_min_ns == INT32_MAX ? 0 : l->align_min_ns, l->align_max_ns == INT32_MIN ? 0 : l->align_max_ns,
-		    l->align_avg_ns, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
+		    error, l->margin_min_ns == INT32_MAX ? 0 : l->margin_min_ns);
 	}
 	if (opt.listener) {
 		const struct milan_media_playout *p = &m->playout;
@@ -842,6 +857,25 @@ static void jack_latency_report(struct playout *jack, unsigned tick)
 	last_tick = tick;
 }
 
+// The ticks a due placement of playout `p` waited for a write in progress
+// (playout.h), when they grew, at most every 10 s (100 ticks)
+struct deferred_report {
+	unsigned last, at;
+	bool said;
+};
+static void deferred_report(const char *what, const struct playout *p, struct deferred_report *r, unsigned tick)
+{
+	unsigned n = atomic_load_explicit(&p->deferred, memory_order_relaxed);
+	if (n == r->last || (r->said && tick - r->at < 100u)) {
+		return;
+	}
+	say(LOG_INFO, "%s placement deferred %u ticks (%u since the last line) for a write in progress", what, n,
+	    n - r->last);
+	r->last = n;
+	r->at = tick;
+	r->said = true;
+}
+
 // The stream-port loopback, every 10 s while a Loopback In takes frames, and
 // at once when one of its channels gains or loses its source or a frame came
 // late: the media block has no room for it
@@ -898,23 +932,37 @@ static bool loop_answered(struct loop *l)
 {
 	return atomic_load(&l->busy) != LOOP_BUSY_NO;
 }
-static bool loops_refused(const char *why)
+// Why the loops did not start: START_WITHOUT_LOOPS puts its name in the new start's environment
+// (MEDIA_MODE_REFUSED_ENV), which takes -Z as not given
+static bool loops_refused(enum media_mode_why code, const char *why)
 {
+	if (stop_requested) {
+		return false; // a stop during the start: no check failed, and nothing starts again
+	}
+	media_mode_refused_set(code);
 	say(LOG_ERR, "-Z: %s: starting again without the loops", why);
 	return false;
 }
 
-static bool loops_start(struct loop *lp, bool crf)
+// socket mode: each check of the talker's fallback NAPI thread (rtc_poll_cfg.placed)
+static void fallback_placed(void *tk, bool placed)
+{
+	talker_hold(tk, !placed);
+}
+
+// tk: the talker, NULL for none
+static bool loops_start(struct loop *lp, bool crf, struct talker *tk)
 {
 	loops_wait(lp, loop_published);
 	if (!loop_published(&lp[0]) || !loop_published(&lp[1])) {
-		return loops_refused("a loop thread did not bind its socket within 2 s");
+		return loops_refused(MEDIA_WHY_BIND, "a loop thread did not bind its socket within 2 s");
 	}
 	struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = -1, .hk_cpu = 0, .xsk_tx = opt.xsk_tx,
 				      .xsk_rx = opt.xsk_rx, .log = say, .sockets = true, .tx_cpu = opt.cpu,
-				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]}};
+				      .rx_cpu = opt.rx_cpu, .loop_prio = opt.rt_priority, .loops = {&lp[0], &lp[1]},
+				      .placed = tk != NULL ? fallback_placed : NULL, .ctx = tk};
 	if (rtc_poll_start(&rc_cfg) != 0) {
-		return loops_refused("the socket mode's checks (above)");
+		return loops_refused(MEDIA_WHY_SOCKET_CHECKS, "the socket mode's checks (above)");
 	}
 	atomic_store(&lp[0].mode, LOOP_ON);
 	atomic_store(&lp[1].mode, LOOP_ON);
@@ -925,8 +973,11 @@ static bool loops_start(struct loop *lp, bool crf)
 			char why[128];
 			snprintf(why, sizeof why, "the %s loop's busy mode: %s", lp[i].name,
 				 b == LOOP_BUSY_FAILED ? strerror(atomic_load(&lp[i].err)) : "no answer within 2 s");
-			return loops_refused(why);
+			return loops_refused(MEDIA_WHY_BUSY_MODE, why);
 		}
+	}
+	if (tk != NULL) {
+		talker_hold(tk, !rtc_poll_fallback_placed()); // the start's own check, before the first tick
 	}
 	say(LOG_INFO, "-Z: loops on: the talker on CPU %d, the listener on CPU %d%s, busy polling their sockets",
 	    opt.cpu, opt.rx_cpu, crf ? " with the CRF input inline" : "");
@@ -980,12 +1031,46 @@ static int start_again(char **argv)
 	// the PCMs and whatever else a library opened
 	(void)syscall(SYS_close_range, 3u, ~0u, CLOSE_RANGE_CLOEXEC);
 	if (then == START_WITHOUT_LOOPS) {
-		(void)setenv(LOOPS_REFUSED, "1", 1);
+		(void)setenv(MEDIA_MODE_REFUSED_ENV, media_mode_why_name(media_mode_refused()), 1);
 		tell_board();
 	}
 	execv(self, argv);
 	say(LOG_ERR, "%s: %s", self, strerror(errno));
 	return 1;
+}
+
+// The media telemetry (media_tm.h): with it, the talker's and the listener's threads are their second builds. Said once,
+// since those are not the same code. Either is NULL when this run has none. `p`: what the playout will start with.
+static bool media_telemetry_start(const struct talker_cfg *t, const struct listener_cfg *l, const struct playout_cfg *p,
+				  bool loops)
+{
+	struct mtm_settings set = {.loops = loops};
+	if (t != NULL) {
+		set.talks = true;
+		set.lead_ns = t->lead_ns;
+		set.fixed_delay_ns = t->fixed_delay_ns;
+		set.late_ns = t->late_ns;
+	}
+	if (l != NULL) {
+		set.inputs = l->n_streams;
+		set.guard_ns = playout_lead_ns(p);
+		set.early_ns = l->early_ns;
+	}
+	const char *off = !media_tm_requested() ? "AVB_MEDIA_TELEMETRY is not 1"
+			  : media_diagnostics ? "the diagnostics are on, and their code is not in those threads"
+			  : t == NULL && l == NULL ? "no media thread" : NULL;
+	if (off == NULL && media_tm_start(opt.media_name, &set, say)) {
+		say(LOG_INFO, "media telemetry on: the media threads are the builds that measure themselves, their figures in %s"
+		    MEDIA_TM_SUFFIX, opt.media_name);
+		return true;
+	}
+	if (off == NULL) {
+		say(LOG_WARNING, "media telemetry off: its memory: %s", strerror(errno));
+	} else {
+		say(LOG_INFO, "media telemetry off (%s): the plain media threads", off);
+	}
+	media_tm_remove(opt.media_name);
+	return false;
 }
 
 static int run(int argc, char **argv)
@@ -1002,12 +1087,15 @@ static int run(int argc, char **argv)
 	if (opt.undo) {
 		return 0;
 	}
-	if (opt.loops && getenv(LOOPS_REFUSED) != NULL) {
+	// why the streams run as they do (media_mode.h): a start after the loops failed has the reason
+	enum media_mode_why why = media_mode_why_parse(getenv(MEDIA_MODE_REFUSED_ENV));
+	if (why != MEDIA_WHY_NONE) {
 		opt.loops = false;
 	}
 	if (opt.loops && !(opt.listener && (opt.talker || opt.crf_out))) {
-		say(LOG_ERR, "-Z: needs the talker and the listener (-r): running without the loops");
+		say(LOG_NOTICE, "-Z: needs the talker and the listener (-r): running without the loops");
 		opt.loops = false;
+		why = MEDIA_WHY_ONE_ROLE;
 	}
 	if (opt.vlan_ifname == NULL) {
 		opt.vlan_ifname = opt.ifname;
@@ -1023,6 +1111,7 @@ static int run(int argc, char **argv)
 			  opt.rx_cpu == opt.playout_cpu || opt.rt_priority < 2)) {
 		say(LOG_ERR, "-Z: needs -x, three different CPUs in -a -b -A, a SCHED_FIFO -P of 2 or more, and no -Y: "
 		    "starting again without the loops");
+		media_mode_refused_set(MEDIA_WHY_OPTIONS);
 		then = START_WITHOUT_LOOPS;
 		return 0;
 	}
@@ -1177,13 +1266,23 @@ static int run(int argc, char **argv)
 	// -Z: the talker loop and the listener loop, or none (loop.h)
 	static struct loop lp[2] = {{.name = "talker"}, {.name = "listener"}};
 	bool loops = opt.loops;
+	if (loops && !rtc_poll_isolated(opt.cpu, opt.rx_cpu, say)) {
+		(void)loops_refused(MEDIA_WHY_ISOLATION, "their CPUs are not isolated (above)");
+		then = START_WITHOUT_LOOPS;
+		return 1;
+	}
 	if (loops) {
 		// the combined-napi map and flag before any socket binds (rtc_poll.h)
 		(void)atexit(rtc_poll_stop);
 		if (rtc_poll_socket_prepare(opt.ifname, opt.xsk_tx, say) != 0) {
-			(void)loops_refused("the shared poll (above)");
+			(void)loops_refused(MEDIA_WHY_SHARED_POLL, "the shared poll (above)");
 			then = START_WITHOUT_LOOPS;
 			return 1;
+		}
+		// AVB_LOOP_STATS=1: each loop's stats (loop_prof.h prof_stats), before its thread starts
+		if (prof_stats_requested()) {
+			(void)prof_stats_attach(&lp[0].prof);
+			(void)prof_stats_attach(&lp[1].prof);
 		}
 	}
 	// the USB capture through the ring the playout thread fills (audio_ring.h), the ring owning the PCM's handle
@@ -1343,6 +1442,7 @@ static int run(int argc, char **argv)
 		.mc = &mclock,
 		.crf_others = opt.crf ? &crf_others : NULL,
 		.loop = loops ? &lp[1] : NULL,
+		.say = say,
 	};
 	memcpy(lcfg.channels, lch, sizeof lch);
 	lcfg.end_reserved = LOOPBACK_CLUSTERS;
@@ -1368,6 +1468,10 @@ static int run(int argc, char **argv)
 		    LOOPBACK_DELAY_FRAMES);
 	}
 	if (opt.listener && (jack_snk != NULL || jc.snk.want)) {
+		// AVB_LOOP_STATS=1 with the loops: the playout's copy out of its ring (loop_prof.h prof_copy)
+		if (loops && prof_stats_requested()) {
+			(void)prof_copy_attach(&jack);
+		}
 		rc = playout_start(&jack, &jcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "the jack's playout: %s; running without the jack", strerror(rc));
@@ -1411,6 +1515,7 @@ static int run(int argc, char **argv)
 	if (loops && opt.crf) {
 		lcfg.crf = &crf;
 	}
+	bool telemetry = media_telemetry_start(need_src ? &tcfg : NULL, opt.listener ? &lcfg : NULL, &pcfg, loops);
 	if (opt.crf) {
 		rc = crf_rx_start(&crf, &ccfg);
 		if (rc != 0) {
@@ -1421,9 +1526,12 @@ static int run(int argc, char **argv)
 	}
 
 	if (opt.listener) {
+		if (loops && prof_stats_requested()) {
+			(void)prof_copy_attach(&po);
+		}
 		rc = playout_start(&po, &pcfg);
 		if (rc == 0) {
-			rc = listener_start(&ls, &lcfg);
+			rc = (telemetry ? listener_start_tm : listener_start)(&ls, &lcfg);
 		}
 		if (rc != 0) {
 			say(LOG_ERR, "listener threads: %s", strerror(rc));
@@ -1445,9 +1553,12 @@ static int run(int argc, char **argv)
 			// (rtc_poll_socket_prepare)
 			loops_wait_n(&lp[1], 1u, loop_published);
 		}
-		rc = talker_start(&tk, &tcfg);
+		rc = (telemetry ? talker_start_tm : talker_start)(&tk, &tcfg);
 		if (rc != 0) {
 			say(LOG_ERR, "talker thread: %s", strerror(rc));
+			if (opt.listener) {
+				listener_stop(&ls); // before the exit gives its interrupts back (rtc_poll_stop)
+			}
 			return 1;
 		}
 		say(LOG_INFO, "talker on %s: %u AAF outputs of %s channels%s, PTO %u ns, fixed delay %u ns, sent %lld ns ahead, "
@@ -1469,6 +1580,12 @@ static int run(int argc, char **argv)
 		m.diag_start_ns = (uint64_t)milan_mono_ns();
 	m.n_talkers = tcfg.n_streams;
 	m.n_listeners = opt.listener ? (unsigned)nl : 0u;
+	enum media_mode mode = loops ? MEDIA_MODE_LOOPS : MEDIA_MODE_THREADS;
+	m.mode = (uint8_t)mode;
+	m.mode_why = (uint8_t)why;
+	uint32_t pto_said = MEDIA_MODE_PTO_NONE;
+	char line[320];
+	int level;
 	if (opt.rtc_cpu >= 0) {
 		// the sockets are bound by now (a bind renumbers the NAPIs); a start that fails leaves the interrupts
 		struct rtc_poll_cfg rc_cfg = {.ifname = opt.ifname, .cpu = opt.rtc_cpu, .hk_cpu = 0,
@@ -1477,9 +1594,13 @@ static int run(int argc, char **argv)
 		(void)rtc_poll_start(&rc_cfg);
 	}
 	if (loops) {
-		if (!loops_start(lp, opt.crf)) {
+		if (!loops_start(lp, opt.crf, need_src ? &tk : NULL)) {
 			then = START_WITHOUT_LOOPS;
 		}
+	}
+	if (then == STAY_STOPPED) {
+		media_mode_line(line, sizeof line, mode, why, &level);
+		say(level, "%s", line);
 	}
 	for (unsigned tick = 0; !stop_requested && then == STAY_STOPPED; ++tick) {
 		struct timespec ts = {0, 100000000};
@@ -1492,6 +1613,12 @@ static int run(int argc, char **argv)
 		if ((opt.rtc_cpu >= 0 || loops) && !rtc_poll_tick()) {
 			then = START_AGAIN;
 		}
+		// what keeps the streams from running as configured: media.h MEDIA_FAULT_*. Socket mode: the talker's
+		// streams follow each check of its fallback NAPI thread (fallback_placed)
+		bool napi_held = need_src && loops && !rtc_poll_fallback_placed();
+		m.faults = (uint8_t)((napi_held ? MEDIA_FAULT_NAPI : 0u) |
+				     (need_src && atomic_load(&tk.xsk_failed) ? MEDIA_FAULT_TALKER_XSK : 0u) |
+				     (opt.listener && atomic_load(&ls.xsk_failed) ? MEDIA_FAULT_LISTENER_XSK : 0u));
 		bool second = tick % 10u == 9u;
 		if (second || gptp_time_step_due(&clk)) {
 			uint32_t jumps = gptp_time_jumps(&clk);
@@ -1507,6 +1634,12 @@ static int run(int argc, char **argv)
 		}
 		if (need_src) {
 			talker_report(&tk, &m);
+		}
+		// the outputs' offsets in use, the start-up's (-o) or a controller's (SET_STREAM_INFO)
+		uint32_t pto_min = media_mode_pto_min(&m, opt.crf_out);
+		m.pto_short = media_mode_pto_short(mode, pto_min) ? 1u : 0u;
+		if (media_mode_pto_line(line, sizeof line, mode, pto_min, &pto_said, &level)) {
+			say(level, "%s", line);
 		}
 		if (opt.listener) {
 			listener_report(&ls, m.listener);
@@ -1545,6 +1678,10 @@ static int run(int argc, char **argv)
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
 		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
+		if (telemetry) {
+			media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+							 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
+		}
 		m.clock.source = mclock.source;
 		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
 		// locked while the timeline holds over for it (MEDIA_CLOCK_HOLDOVER_NS),
@@ -1587,6 +1724,8 @@ static int run(int argc, char **argv)
 		}
 		if (tick % 100u == 99u) {
 			loop_report();
+			copy_report("playout", &po);
+			copy_report("jack", &jack);
 		}
 		// the codec, each direction tried again until it is attached (jack_retry.h)
 		if (jc.snk.want) {
@@ -1595,9 +1734,15 @@ static int run(int argc, char **argv)
 		if (mic != NULL) {
 			jack_try_mic(&jc, mic);
 		}
+		if (opt.listener) {
+			static struct deferred_report usb;
+			deferred_report("USB playout", &po, &usb, tick);
+		}
 		if (lcfg.jack != NULL && playout_has_sink(&jack)) {
+			static struct deferred_report jack_deferred;
 			jack_report(&jack, tick % 100u == 99u);
 			jack_latency_report(&jack, tick);
+			deferred_report("jack", &jack, &jack_deferred, tick);
 		}
 		if (mic != NULL && jack_in_attached(mic)) {
 			mic_report(mic, tick % 100u == 99u);
@@ -1607,8 +1752,18 @@ static int run(int argc, char **argv)
 		}
 	}
 	loop_report();
-	if (opt.rtc_cpu >= 0 || loops) {
-		rtc_poll_stop();
+	if (loops) {
+		rtc_poll_stopping();
+	} else if (opt.rtc_cpu >= 0) {
+		rtc_poll_stop(); // -Y: it polls on a thread of its own, which this stops first
+	}
+	// both asked before either is joined: the close of the talker's AF_XDP socket waits for an RCU grace period, and no
+	// listener is to spin on through it
+	if (need_src) {
+		atomic_store(&tk.stop, true);
+	}
+	if (opt.listener) {
+		atomic_store(&ls.stop, true);
 	}
 	if (need_src && opt.pace_ns < 0 && !opt.link_mbps) {
 		atomic_store(&link_stop, true);
@@ -1620,9 +1775,27 @@ static int run(int argc, char **argv)
 	}
 	if (opt.listener) {
 		listener_stop(&ls);
+	}
+	if (loops) {
+		rtc_poll_stop(); // both loops have stopped, their sockets are closed
+	}
+	if (opt.listener) {
 		listener_report(&ls, m.listener);
 		playout_stop(&po);
 		playout_report(&po, &m.playout);
+	}
+	if (telemetry) {
+		// both threads have stopped: their last records
+		media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
+						 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
+	}
+	if (opt.rtc_cpu >= 0 || loops) {
+		// both loops have stopped: with their stats, each one's last bank, records and end line
+		uint64_t late[MILAN_MEDIA_MAX_AAF];
+		for (unsigned i = 0; i < MILAN_MEDIA_MAX_AAF; ++i) {
+			late[i] = m.listener[i].late_timestamp;
+		}
+		rtc_poll_end(opt.listener ? late : NULL, MILAN_MEDIA_MAX_AAF);
 	}
 	if (looped) {
 		// both of its threads have stopped

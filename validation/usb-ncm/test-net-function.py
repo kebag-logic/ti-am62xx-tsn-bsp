@@ -140,11 +140,14 @@ def check_rndis(bsp_root, out, write):
     # the cap and the queue NCM has; TDM8_NCM_NAME is NCM's own string and stays out
     assert files[rndis + "ifname"] == "usb0"
     assert files[rndis + "bulk_mbps"] == "50" and files[rndis + "qmult"] == "1"
+    # NCM's submit thread, and so its 4 IN requests
+    assert files[rndis + "submit_cpu"] == "1", files.get(rndis + "submit_cpu")
+    assert files["functions/uac2.0/req_number"] == "4", files["functions/uac2.0/req_number"]
     assert rndis + "if_ctrl_name" not in files
     assert not (gadget_dir / "functions/ncm.usb0").exists()
     assert ops.index("priority usb0") < ops.index("ip link set usb0 up")
     print("PASS: TDM8_NET_FUNCTION=rndis: RNDIS linked first, compatible ID RNDIS 5162001, class EF/04/01,"
-          " usb0 capped at 50 Mbit/s with its priority bands before it comes up")
+          " usb0 capped at 50 Mbit/s with its priority bands before it comes up, submit_cpu 1, 4 IN requests")
     _, files, _, _ = build(bsp_root, out / "rndis-7", owner_files(out / "rndis-7", "rndis", "TDM8_NCM_BULK_MBPS=7\n"))
     assert files[rndis + "bulk_mbps"] == "7", files[rndis + "bulk_mbps"]
     print("PASS: TDM8_NCM_BULK_MBPS caps RNDIS too")

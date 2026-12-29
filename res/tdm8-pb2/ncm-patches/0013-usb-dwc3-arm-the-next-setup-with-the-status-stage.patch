@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hackerman-kl <hackerman-kl@kebag-logic.com>
+Date: Sun, 27 Dec 2026 05:49:06 +0100
+Subject: [PATCH] usb: dwc3: ep0: Arm the next SETUP where the status stage is
+ started
+
+A host may send the next control request some 15us after the status
+stage of the one before. The driver then has no SETUP TRB ready: it
+arms one only when it handles the end of that status stage. This event
+waits until the interrupt thread is through with its batch and has
+opened the interrupt, and until the next interrupt has woken it again.
+
+Serve the end of the status stage ahead of its event's turn. The thread
+that started the stage stays for its end, for 50us at most, and arms the
+SETUP TRB there and then. If the end comes later, the thread finds it
+after the event it has in hand, for as long as its batch lasts.
+
+Why 50us: the ends of the one host tried, at high speed, fit a stage of
+up to some 32us. With 20us the thread left too early for one request in
+four, with 50us for about one in 900.
+
+dwc->lock is held while the thread stays, for as long as the stage
+lasts. A host that never ends it in time costs the full 50us once per
+control request, and gains nothing. With such a host an isochronous
+refill can also come too late: 386us after its event, by calculation, if
+a higher-priority thread takes 60us of every 125us and is late once.
+That is 276us without this change and 308us with ends within 32us. Three
+queued packets last 375us.
+
+Without PREEMPT_RT the thread stays with interrupts off on its CPU.
+
+A device event or another event of ep0 that came before the end is
+handled first, in its turn: it may change what is to be done. Events of
+other endpoints say nothing of ep0 and are passed over.
+
+The event itself stays in the buffer. It is skipped by its place there,
+which is forgotten when the event buffer is set up again.
+
+Only the thread that handles a batch looks ahead, under dwc->lock: the
+buffer does not move meanwhile. A status stage that a function starts
+later, from another context, gets no wait of its own.
+---
+ drivers/usb/dwc3/core.c   |  1 +
+ drivers/usb/dwc3/core.h   |  4 ++
+ drivers/usb/dwc3/ep0.c    | 25 ++++++++++++-
+ drivers/usb/dwc3/gadget.c | 77 +++++++++++++++++++++++++++++++++++++++
+ drivers/usb/dwc3/gadget.h |  6 +++
+ 5 files changed, 112 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 163d1f7..9e73406 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -584,6 +584,7 @@ int dwc3_event_buffers_setup(struct dwc3 *dwc)
+ 
+ 	evt = dwc->ev_buf;
+ 	evt->lpos = 0;
++	evt->taken = evt->length;
+ 	dwc3_writel(dwc, DWC3_GEVNTADRLO(0),
+ 		    lower_32_bits(evt->dma));
+ 	dwc3_writel(dwc, DWC3_GEVNTADRHI(0),
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index f3dabb3..10a0c57 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -688,6 +688,8 @@ struct dwc3_trb;
+  * @cache: The buffer cache used in the threaded interrupt
+  * @length: size of this buffer
+  * @lpos: event offset
++ * @end: event offset behind the last event in @cache
++ * @taken: offset of the event handled ahead of its turn, @length if there is none
+  * @count: cache of last read event count register
+  * @flags: flags related to this event buffer
+  * @dma: dma_addr_t
+@@ -698,6 +700,8 @@ struct dwc3_event_buffer {
+ 	void			*cache;
+ 	unsigned int		length;
+ 	unsigned int		lpos;
++	unsigned int		end;
++	unsigned int		taken;
+ 	unsigned int		count;
+ 	unsigned int		flags;
+ 
+diff --git a/drivers/usb/dwc3/ep0.c b/drivers/usb/dwc3/ep0.c
+index 46a34c4..1134771 100644
+--- a/drivers/usb/dwc3/ep0.c
++++ b/drivers/usb/dwc3/ep0.c
+@@ -1147,6 +1147,24 @@ void dwc3_ep0_end_control_data(struct dwc3 *dwc, struct dwc3_ep *dep)
+ 	dep->resource_index = 0;
+ }
+ 
++/*
++ * Handles the end of ep0's status stage ahead of its event's turn, if it has
++ * come or comes within @wait_us, so that a SETUP TRB is ready for the host's
++ * next request.
++ */
++void dwc3_ep0_serve_status(struct dwc3 *dwc, unsigned int wait_us)
++{
++	union dwc3_event	end;
++
++	/* no end will come before the function answers, or if the start failed */
++	if (dwc->ep0state != EP0_STATUS_PHASE ||
++	    !((dwc->eps[0]->flags | dwc->eps[1]->flags) & DWC3_EP_TRANSFER_STARTED))
++		return;
++
++	if (dwc3_gadget_take_ep0_status(dwc, wait_us, &end))
++		dwc3_ep0_xfer_complete(dwc, &end.depevt);
++}
++
+ static void dwc3_ep0_xfernotready(struct dwc3 *dwc,
+ 		const struct dwc3_event_depevt *event)
+ {
+@@ -1205,18 +1223,23 @@ static void dwc3_ep0_xfernotready(struct dwc3 *dwc,
+ 		}
+ 
+ 		dwc3_ep0_do_control_status(dwc, event);
++		dwc3_ep0_serve_status(dwc, DWC3_EP0_STATUS_WAIT_US);
+ 	}
+ }
+ 
+ void dwc3_ep0_interrupt(struct dwc3 *dwc,
+ 		const struct dwc3_event_depevt *event)
+ {
++	struct dwc3_event_buffer *evt = dwc->ev_buf;
+ 	struct dwc3_ep	*dep = dwc->eps[event->endpoint_number];
+ 	u8		cmd;
+ 
+ 	switch (event->endpoint_event) {
+ 	case DWC3_DEPEVT_XFERCOMPLETE:
+-		dwc3_ep0_xfer_complete(dwc, event);
++		if (evt->taken == evt->lpos)
++			evt->taken = evt->length;
++		else
++			dwc3_ep0_xfer_complete(dwc, event);
+ 		break;
+ 
+ 	case DWC3_DEPEVT_XFERNOTREADY:
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index 20f59f7..9aafda8 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -4638,6 +4638,79 @@ static void dwc3_process_event_entry(struct dwc3 *dwc,
+ 		dev_err(dwc->dev, "UNKNOWN IRQ type %d\n", event->raw);
+ }
+ 
++/* A device event, or any event of ep0: what follows it may depend on it. */
++static bool dwc3_event_concerns_ep0(const union dwc3_event *event)
++{
++	return event->type.is_devspec || event->depevt.endpoint_number <= 1;
++}
++
++/* The end of the transfer that ep0 has under way, in either direction. */
++static bool dwc3_event_ends_ep0_transfer(struct dwc3 *dwc, const union dwc3_event *event)
++{
++	return !event->type.is_devspec && event->depevt.endpoint_number <= 1 &&
++		event->depevt.endpoint_event == DWC3_DEPEVT_XFERCOMPLETE &&
++		dwc->eps[event->depevt.endpoint_number]->flags & DWC3_EP_TRANSFER_STARTED;
++}
++
++/*
++ * Looks for the end of ep0's status stage behind the event in hand: in the rest
++ * of this batch, then in what the controller has written since. The first event
++ * that concerns ep0 decides. Returns its offset, with the event in @end, if it is
++ * the end; -EBUSY if it is another one, which has to be handled first; -EAGAIN
++ * if there is none yet.
++ */
++static int dwc3_gadget_find_ep0_status(struct dwc3 *dwc, union dwc3_event *end)
++{
++	struct dwc3_event_buffer *evt = dwc->ev_buf;
++	unsigned int next = (evt->lpos + 4) % evt->length;
++	unsigned int left = (evt->end + evt->length - next) % evt->length;
++	unsigned int count, i, pos;
++
++	count = dwc3_readl(dwc, DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK;
++	if (count > evt->length)
++		return -EBUSY;
++
++	for (i = 0; i < left + count; i += 4) {
++		pos = (next + i) % evt->length;
++		/* the controller may have used the batch's place in the buffer again */
++		end->raw = *(u32 *)((i < left ? evt->cache : evt->buf) + pos);
++		if (dwc3_event_concerns_ep0(end))
++			return dwc3_event_ends_ep0_transfer(dwc, end) ? pos : -EBUSY;
++	}
++
++	return -EAGAIN;
++}
++
++/*
++ * Takes the end of ep0's status stage ahead of its turn, if it has come or comes
++ * within @wait_us. In its turn, the event would first wait for the rest of this
++ * batch and for two threads to wake, but the host may send its next SETUP packet
++ * some 15 us after it. The event stays in the buffer and is skipped there. Only
++ * for the thread that handles a batch: the buffer does not move meanwhile.
++ */
++bool dwc3_gadget_take_ep0_status(struct dwc3 *dwc, unsigned int wait_us,
++		union dwc3_event *end)
++{
++	ktime_t deadline = ktime_add_us(ktime_get(), wait_us);
++	bool last;
++	int found;
++
++	do {
++		/* before the look, so that a thread preempted here still looks once */
++		last = !ktime_before(ktime_get(), deadline);
++		found = dwc3_gadget_find_ep0_status(dwc, end);
++		if (found != -EAGAIN)
++			break;
++		cpu_relax();
++	} while (!last);
++
++	if (found < 0)
++		return false;
++
++	dwc->ev_buf->taken = found;
++	return true;
++}
++
+ static irqreturn_t dwc3_process_event_buf(struct dwc3_event_buffer *evt)
+ {
+ 	struct dwc3 *dwc = evt->dwc;
+@@ -4656,6 +4729,9 @@ static irqreturn_t dwc3_process_event_buf(struct dwc3_event_buffer *evt)
+ 
+ 		dwc3_process_event_entry(dwc, &event);
+ 
++		/* ep0's status stage may have ended meanwhile */
++		dwc3_ep0_serve_status(dwc, 0);
++
+ 		/*
+ 		 * FIXME we wrap around correctly to the next entry as
+ 		 * almost all entries are 4 bytes in size. There is one
+@@ -4764,6 +4840,7 @@ static irqreturn_t dwc3_check_event_buf(struct dwc3_event_buffer *evt)
+ 	}
+ 
+ 	evt->count = count;
++	evt->end = (evt->lpos + count) % evt->length;
+ 	evt->flags |= DWC3_EVENT_PENDING;
+ 
+ 	/* Mask interrupt */
+diff --git a/drivers/usb/dwc3/gadget.h b/drivers/usb/dwc3/gadget.h
+index 45f113b..e39d215 100644
+--- a/drivers/usb/dwc3/gadget.h
++++ b/drivers/usb/dwc3/gadget.h
+@@ -107,6 +107,12 @@ static inline void dwc3_gadget_move_cancelled_request(struct dwc3_request *req,
+ void dwc3_gadget_giveback(struct dwc3_ep *dep, struct dwc3_request *req,
+ 		int status);
+ 
++/* how long a thread stays for the end of the status stage it started */
++#define DWC3_EP0_STATUS_WAIT_US	50
++
++bool dwc3_gadget_take_ep0_status(struct dwc3 *dwc, unsigned int wait_us,
++		union dwc3_event *end);
++void dwc3_ep0_serve_status(struct dwc3 *dwc, unsigned int wait_us);
+ void dwc3_ep0_interrupt(struct dwc3 *dwc,
+ 		const struct dwc3_event_depevt *event);
+ void dwc3_ep0_out_start(struct dwc3 *dwc);
+-- 
+2.56.1
+

@@ -38,11 +38,14 @@
 # usage: run-netns-nvm.sh <build dir> [rounds]
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-nvm.sh <build dir> [rounds]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-20}"
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-20}"
 fi
 B=$2; ROUNDS=$3
 TMP=$(mktemp -d)

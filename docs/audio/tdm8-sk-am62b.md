@@ -1,5 +1,7 @@
 # TDM8 on the SK-AM62B-P1
 
+**Level: Developer**
+
 Use the [USB tree](../../res/tdm8-sk/k3-am625-sk-usb.dts) for Milan with the analogue jack. The expansion options below repurpose audio pins.
 
 ## Which tree matches the connection?
@@ -29,6 +31,6 @@ Use `TDM8_CARD_ID_TX=TDM8TX` and `TDM8_CARD_ID_RX=TDM8RX` in `/etc/tdm8/tdm8.env
 
 The FPGA supplies [bit clock and frame sync](tdm8-uac2.md#the-clock-and-framing-contract-with-the-fpga). J3 lacks the transmit frame sync. Receive clocks alone support capture.
 
-See [kernel builds](../build/install-kernel.md), [board settings](../build/config-map.md) and [audio checks](../developer/audio-debug.md).
+See [kernel builds](../developer/build-image.md), [board settings](../build/config-map.md) and [audio checks](../developer/audio-debug.md).
 
 See [TDM8 bring-up and troubleshooting](tdm8-uac2.md#bring-up-and-troubleshooting) before opening a PCM.

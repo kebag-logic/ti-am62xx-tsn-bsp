@@ -739,6 +739,26 @@ def case_check_script():
         assert done.returncode == 1 and "No Bosphorus board" in done.stdout, done.stdout
 
 
+def case_restart_wording():
+    """The new name needs a restart of the board. Both scripts ask for a
+    reboot and warn against pulling the cable: it is a PocketBeagle 2's
+    power, so a replug cuts a running board off."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"PATH": "/usr/bin:/bin", "BOSPHORUS_SYSFS": str(Path(tmp) / "sys")}
+        _fake_usb_net(Path(tmp) / "sys", "usb7", KEBAG, SAMPLE_MAC)
+        (Path(tmp) / "root").mkdir()
+        said = {}
+        for script, *args in (("check.sh",), ("install.sh", "--root", str(Path(tmp) / "root"))):
+            done = subprocess.run(["sh", str(KIT / script), *args], capture_output=True, text=True, env=env)
+            assert done.returncode == 0, f"{script} exited {done.returncode}: {done.stderr}"
+            said[script] = done.stdout
+        for script, out in said.items():
+            for words in ("stop playback", "run reboot on", "do not unplug it", "pocketbeagle 2 gets its power"):
+                assert words in out.lower(), f"{script} does not say {words!r}: {out}"
+            assert not re.search(r"replug|plug it back", out, re.I), f"{script} asks for a replug: {out}"
+        assert "run poweroff before you unplug it" in said["install.sh"].lower(), said["install.sh"]
+
+
 # sha256 of internal tool and reviewer names that public material never
 # carries; kept as digests so this file does not name them either.
 INTERNAL_NAME_DIGESTS = {
@@ -791,6 +811,7 @@ CASES = [
     ("enroll-set-mac", case_enroll_set_mac),
     ("board-names-by-field", case_board_fields),
     ("check-script", case_check_script),
+    ("restart-wording", case_restart_wording),
 ]
 
 

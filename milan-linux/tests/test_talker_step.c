@@ -28,6 +28,13 @@
 //     toggle
 //
 // Each case runs at 16 phases of the 100 ms tick against the slots.
+//
+// With MEDIA_TM, as talker_tm.c builds it, each case compares the record of each
+// slot (media_tm_thread.h) with what the simulated send and USB host saw of it.
+// One case more, whose host plays, stalls the thread for longer than the slots
+// keep, and has the interface refuse a PDU now and then. In another the process
+// stops for longer than 16 bits count slots, before the first. In a third the
+// outputs leave while the talker runs on: its slots go on without one.
 
 #define _GNU_SOURCE
 #include "../src/talker.h"
@@ -52,14 +59,21 @@ static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const si
 #define xsk_tx_poll(x) ((void)(x))
 #define xsk_tx_lines(x, l, n, s) ((void)(x), (void)(l))
 #endif
+#include "../src/talker_fifo.h"
+// Between the run's clock reading and its first wait
+static void hold(void);
+#define tfifo_init(...) (tfifo_init(__VA_ARGS__), hold())
 #include "../src/talker.c"
+#if MEDIA_TM
+#include "../src/media_tm_roll.h"
+#endif
 
 #define MS 1000000ll
 #define PHC_BASE 1700000000000000000ll
 #define OUTPUTS 3u                      // AAF 0, AAF 1 and the CRF output: stream IDs 1 to 3
 #define CRF 2u
 #define PTO_NS 2000000
-#define EVENT_NS (1500 * MS + 40000)    // the event, inside a slot's wait
+#define EVENT_NS (1500 * MS + 40000)    // the event, inside a slot's wait: so long after a hold (held_ns)
 #define TICK_NS (100 * MS)
 #define PHASES 16u
 #define PHASE_NS (125000 - 10)          // over two CRF PDUs, and 10 ns nearer to the slots each time
@@ -85,6 +99,9 @@ struct scenario {
 	unsigned after;                 // first toggle of this output on
 	unsigned toggles[OUTPUTS];      // expected of each output
 	int64_t tu_ns;                  // how long the PDUs carry tu
+	int64_t stall_ns;               // one send takes this long, the host plays, and some PDUs are refused
+	int64_t held_ns;                // the process stopped so long, just before the run's first wait
+	bool leaves;                    // the event: the outputs leave, and the talker runs on (run_always)
 };
 
 static const struct scenario scenarios[] = {
@@ -127,6 +144,11 @@ static const struct scenario scenarios[] = {
 	{.name = "clean handover", .handover = true, .tu_ns = 250 * MS},
 	{.name = "slew at +460 ppm", .slew = 460e-6},
 	{.name = "slew at -460 ppm", .slew = -460e-6},
+#if MEDIA_TM
+	{.name = "a stall of 10 ms, a host that plays", .stall_ns = 10 * MS},
+	{.name = "held for 8.2 s before the first slot", .held_ns = 65553 * 125000ll},
+	{.name = "the outputs leave, the talker runs on", .leaves = true},
+#endif
 };
 
 static struct {
@@ -145,7 +167,12 @@ static struct {
 	unsigned restarts_left;
 	bool crf_first;                 // the CRF output had not marked the step's restart when another came
 	uint64_t failures;
-} sim;
+	unsigned sends;                 // slots with a PDU
+	int64_t read;                   // frames read from the host
+	bool asked;                     // in this slot, how many it has:
+	long level;                     // so many,
+	int64_t read_before;            // after so many read
+} sim = {.s = scenarios};                // the clock is read before the first run too
 
 // What one output sent.
 static struct seen {
@@ -167,11 +194,13 @@ static void fail(const char *what, unsigned output, long long value)
 	}
 }
 
+static int64_t event_ns(void) { return EVENT_NS + sim.s->held_ns; }
+
 static int64_t phc(void)
 {
 	int64_t t = PHC_BASE + sim.mono;
 	if (sim.happened) {
-		t += sim.s->step_ns + (int64_t)((double)(sim.mono - EVENT_NS) * sim.s->slew);
+		t += sim.s->step_ns + (int64_t)((double)(sim.mono - event_ns()) * sim.s->slew);
 	}
 	if (sim.again) {
 		t += sim.s->again_ns;
@@ -182,6 +211,9 @@ static int64_t phc(void)
 // milan-mediad's main loop: its 100 ms tick.
 static void tick(void)
 {
+	if (sim.s->leaves && sim.mono >= event_ns() + 300 * MS) {
+		atomic_store(&sim.tk->stop, true);      // no send is there to do it
+	}
 	if (++sim.ticks % 10u == 0 || gptp_time_step_due(&sim.clk)) {
 		gptp_time_feed(&sim.clk, sim.mono, phc(), gptp_phc_steps(&sim.clk));
 		sim.measured = sim.mono;
@@ -192,9 +224,9 @@ static void tick(void)
 static int64_t next_event(void)
 {
 	if (!sim.happened) {
-		return EVENT_NS;
+		return event_ns();
 	}
-	return sim.s->again_ns != 0 && !sim.again ? EVENT_NS + sim.s->again_after : INT64_MAX;
+	return sim.s->again_ns != 0 && !sim.again ? event_ns() + sim.s->again_after : INT64_MAX;
 }
 
 static void event(void)
@@ -207,6 +239,10 @@ static void event(void)
 	sim.happened = true;
 	if (sim.s->step_ns != 0 && !sim.s->uncounted) {
 		sim.flexptpd.steps += 2u;
+	}
+	if (sim.s->leaves) {
+		sim.dp.n_sources = 0;
+		sim.dp.seq += 2u;
 	}
 	if (sim.s->handover) {
 		sim.dp.gm_id = GM_B;
@@ -231,6 +267,11 @@ static void advance(int64_t to)
 			event();
 		}
 	}
+}
+
+static void hold(void)
+{
+	advance(sim.mono + sim.s->held_ns);
 }
 
 // Every clock is the simulated one. The time model never reads another than the monotonic ones here.
@@ -274,7 +315,7 @@ static void check_pdu(const uint8_t *frame)
 	bool tu = ((crf ? p[1] : p[3]) & 1u) != 0;
 	uint8_t seq = p[2];
 
-	if (o->pdus != 0 && seq != (uint8_t)(o->seq + 1u)) {
+	if (o->pdus != 0 && seq != (uint8_t)(o->seq + 1u) && sim.s->stall_ns == 0) {
 		fail("a gap in the sequence numbers", i, (int)seq - o->seq);
 	}
 	if (o->pdus != 0 && mr != o->mr) {
@@ -288,7 +329,7 @@ static void check_pdu(const uint8_t *frame)
 		o->gap_ns = sim.mono - o->last_ns;
 	}
 
-	int64_t since = sim.mono - EVENT_NS;
+	int64_t since = sim.mono - event_ns();
 	// the block is read within 10 ms of a change; a step is measured within a tick, and the hold starts over there
 	int64_t late = sim.s->handover ? 11 * MS : sim.s->uncounted ? 500 * MS : 0;
 	if (sim.s->tu_ns != 0) {
@@ -303,7 +344,8 @@ static void check_pdu(const uint8_t *frame)
 	// the presentation time: the fixed delay and the PTO after the PDU's send, on the PHC's 125 us grid, but for
 	// the PDUs between the step and its measurement, or in a slot that woke before it, which tu marks
 	bool woke_before = sim.mono - sim.measured < 40 * READ_NS;
-	if (sim.s->slew == 0 && !gptp_time_step_due(&sim.clk) && !woke_before && (!sim.happened || since >= late)) {
+	bool on_time = sim.s->slew == 0 && sim.s->stall_ns == 0 && sim.s->held_ns == 0;
+	if (on_time && !gptp_time_step_due(&sim.clk) && !woke_before && (!sim.happened || since >= late)) {
 		int64_t due = phc() + 125000 + PTO_NS;
 		int64_t stamp = crf ? (int64_t)be(p + 20, 8) : due + (int32_t)((uint32_t)be(p + 12, 4) - (uint32_t)due);
 		if (stamp % 125000 != 0) {
@@ -321,10 +363,52 @@ static void check_pdu(const uint8_t *frame)
 	o->pdus++;
 }
 
+// ---- the USB host: silent, or 48 frames a millisecond
+
+static long host_frames(struct audio_src *s)
+{
+	(void)s;
+	const long level = sim.s->stall_ns != 0 ? (long)(sim.mono * 48 / MS) - sim.read : 0;
+	if (!sim.asked) {
+		sim.asked = true;
+		sim.level = level;
+		sim.read_before = sim.read;
+	}
+	return level;
+}
+
+static long host_read(struct audio_src *s, int32_t *p, unsigned n)
+{
+	(void)s;
+	if (sim.s->stall_ns == 0) {
+		return 0;
+	}
+	if (p != NULL) {
+		memset(p, 0, sizeof *p * 2u * n);
+	}
+	sim.read += n;
+	return n;
+}
+
+#ifdef TALKER_BUSY
+static struct loop busy = {.mode = LOOP_ON, .busy = LOOP_BUSY_YES};
+#endif
+
+#if MEDIA_TM
+#include "talker_step_records.h"
+#endif
+
 static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 {
 	(void)fd;
 	(void)flags;
+	sim.sends++;
+	const bool refuses = sim.s->stall_ns != 0 && sim.sends % 100u == 0;
+#if MEDIA_TM
+	expect_slot(msgs, n, n - refuses);
+#endif
+	sim.asked = false;
+	n -= refuses;
 	for (unsigned i = 0; i < n; ++i) {
 		check_pdu(msgs[i].msg_hdr.msg_iov[0].iov_base);
 	}
@@ -338,15 +422,16 @@ static int sim_send(int fd, struct mmsghdr *msgs, unsigned n, int flags)
 	if (sim.s->slow_send && sim.next_tick - sim.mono <= 125000) {
 		advance(sim.next_tick);
 	}
-	if (sim.mono >= EVENT_NS + 2500 * MS) {
+	if (sim.s->stall_ns != 0 && sim.sends == 5000u) {
+		advance(sim.mono + sim.s->stall_ns);
+	}
+	if (sim.mono >= event_ns() + 2500 * MS) {
 		atomic_store(&sim.tk->stop, true);
 	}
 	return (int)n;
 }
 
 #ifdef TALKER_BUSY
-static struct loop busy = {.mode = LOOP_ON, .busy = LOOP_BUSY_YES};
-
 static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const size_t *lens, unsigned n)
 {
 	(void)x;
@@ -359,20 +444,6 @@ static unsigned sim_xsk_send(struct xsk *x, const uint8_t *const *ptrs, const si
 	return (unsigned)sim_send(-1, m, n, 0);
 }
 #endif
-
-static long no_frames(struct audio_src *s)
-{
-	(void)s;
-	return 0;
-}
-
-static long no_read(struct audio_src *s, int32_t *p, unsigned n)
-{
-	(void)s;
-	(void)p;
-	(void)n;
-	return 0;
-}
 
 static int no_pitch(struct audio_src *s, long pitch)
 {
@@ -421,22 +492,29 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 		sim.dp.sources[i].vlan_id = 2;
 	}
 
-	struct audio_src src = {.avail = no_frames, .read = no_read, .set_pitch = no_pitch, .channels = 2,
+	struct audio_src src = {.avail = host_frames, .read = host_read, .set_pitch = no_pitch, .channels = 2,
 				.pitch_min = 999000, .pitch_max = 1001000};
 	struct talker tk = {.cfg = {.src = &src, .dp = &sim.dp, .clk = &sim.clk, .mc = &sim.mc, .crf = true,
 				    .n_streams = 2, .channels = {1, 1}, .usb_channels = 2, .frames_per_pdu = 6,
 				    .lead_ns = 125000, .fixed_delay_ns = 125000, .pto_ns = PTO_NS,
-				    .level_max = 288}};
+				    .level_target = s->stall_ns != 0 ? 96 : 0, .level_max = 288,
+				    .run_always = s->leaves}};
 	struct report rep;
 	memset(&rep, 0, sizeof rep);
 	media_clock_init(&sim.mc);
 	media_clock_init(&tk.clock);
 	sim.tk = &tk;
+#if MEDIA_TM
+	records_begin();
+#endif
 #ifdef TALKER_BUSY
 	tk.cfg.loop = &busy;
 	run(&tk, -1, (struct xsk *)&rep, &rep);  // any socket: sim_xsk_send() takes the PDUs
 #else
 	run(&tk, -1, NULL, &rep);
+#endif
+#if MEDIA_TM
+	check_records(rep.t[0].skipped);
 #endif
 
 	for (unsigned i = 0; i < OUTPUTS; ++i) {
@@ -462,7 +540,7 @@ static bool run_phase(const struct scenario *s, unsigned phase, int64_t gaps[2])
 		// The CRF output sends in one slot of 16: its last was up to 2 ms before them, and its next, on the
 		// new time's grid, is up to 2 ms after. A second's slew is taken at once
 		int64_t slewed = (int64_t)(fabs(s->slew) * 1000 * MS);
-		if (o->gap_ns > (i != CRF ? 4 : 36) * 125000ll + slewed) {
+		if (s->stall_ns == 0 && o->gap_ns > (i != CRF ? 4 : 36) * 125000ll + slewed) {
 			fail("a pause", i, o->gap_ns);
 		}
 	}
@@ -492,12 +570,18 @@ static bool run_scenario(const struct scenario *s)
 int main(void)
 {
 	bool ok = test_start();
+#if MEDIA_TM
+	records_map();
+#endif
 	for (unsigned i = 0; i < sizeof scenarios / sizeof scenarios[0]; ++i) {
 		ok = run_scenario(&scenarios[i]) && ok;
 	}
 #ifdef TALKER_BUSY
 	ok = ok && busy.passes != 0;
 	printf("busy passes %llu\n", (unsigned long long)busy.passes);
+#endif
+#if MEDIA_TM
+	ok = records_seen() && ok;
 #endif
 	return ok ? 0 : 1;
 }

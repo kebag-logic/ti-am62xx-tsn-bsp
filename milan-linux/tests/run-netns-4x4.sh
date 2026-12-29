@@ -20,29 +20,43 @@
 # GET_COUNTERS serves count each AVTPDU at those rates too: FRAMES_RX on B's
 # inputs, FRAMES_TX on A's outputs.
 #
-# Runs in a private user and network namespace (unshare -rn); no SCHED_FIFO.
+# Runs in a private user and network namespace (in-netns.sh); no SCHED_FIFO.
 #
-# usage: run-netns-4x4.sh <build dir> [seconds]
+# usage: run-netns-4x4.sh <build dir> [seconds], 3 at least
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/../../validation/pb2-tsn" && pwd)
 
 if [ "$1" != --inside ]; then
+	[ "${2:-10}" -ge 3 ] || { echo "run-netns-4x4.sh: 3 seconds at least, for 1 s of audio to check" >&2; exit 2; }
 	B=$(realpath "${1:?usage: run-netns-4x4.sh <build dir> [seconds]}")
-	exec unshare -rn sh "$0" --inside "$B" "${2:-10}"
+	# a host that wakes threads late fails the stream checks late: refused here,
+	# with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" 4x4 || exit $?
+	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
 DPA=/milan-dp-4a-$$; MDA=/milan-media-4a-$$
 DPB=/milan-dp-4b-$$; MDB=/milan-media-4b-$$
 cleanup() {
+	status=$?
+	stop_watch
 	kill $PIDS 2>/dev/null || true
 	wait 2>/dev/null || true
+	report_early "$status"
 	rm -f "/dev/shm$DPA" "/dev/shm$MDA" "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
+. "$HERE/host_watch.sh"
+. "$HERE/recording.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure (tests/host_watch.sh)
+start_watch 4x4
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -59,7 +73,9 @@ PIDS="$!"
 PIDS="$PIDS $!"
 # the host's stalls are absorbed by a 50 ms PTO and drop level and a 100 ms
 # interruption threshold, as in run-netns-listener.sh
-"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -o 50000000 \
+# -B 1000: paced as on the board's 1 Gb/s link; at a veth's 10 Gb/s a talker the host stalled stays late for
+# seconds, and any short wait then costs PDUs (run-netns-talker.sh)
+"$B/milan-mediad" -i veth0 -r talker,crfout -c 32 -t 8,8,8,8 -S 80 -P 0 -M 2400 -B 1000 -o 50000000 \
 	-d "$DPA" -m "$MDA" > "$TMP/mediad-a.log" 2>&1 &
 PIDS="$PIDS $!"
 # -e 4 x PTO: the test's 50 ms PTO is far above Milan's 2 ms maximum, beyond the default window (2.126 ms)
@@ -141,6 +157,8 @@ check "CRF input locked on the 2 ms grid" "$([ "$(fb crf_locked)" = 1 ]; echo $?
 check "playback pitch cancels the host's -50 ppm" "$([ "${p:-0}" -ge 1000000 ] && [ "${p:-0}" -le 1000100 ]; echo $?)" \
 	"window mean pitch $p (1000050 +/- 50 expected)"
 
+# the streams end here: the grading below is offline, the host's stalls do not matter to it
+stop_watch
 kill "$MEDIAD_B"
 wait "$MEDIAD_B" 2>/dev/null || true
 python3 -I - "$TMP/b.wav" "$TMP/tail.wav" "$((SECS - 1))" <<'PY'
@@ -158,9 +176,11 @@ PY
 echo "--- ramp-check of the last $((SECS - 1)) s of B's 32-channel recording ---"
 python3 -I "$KIT/ramp-check.py" "$TMP/tail.wav" --min-seconds "$((SECS - 2))" || fail=1
 
+# what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
+report_recording || fail=1
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; cat "$f"; done
-	echo "4x4: FAIL"
+	report_watch 4x4
 	exit 1
 fi
 echo "4x4: PASS"

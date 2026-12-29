@@ -24,11 +24,14 @@
 #   The USB device controller's interrupt threads (AVB_USB_IRQ_PRIO_MATCH,
 #   dwc3) at SCHED_FIFO AVB_USB_IRQ_PRIO (68), its threaded half
 #   (irq/<n>-s-<name>) at AVB_USB_IRQ_PRIO_S (empty: one below, 67). The
-#   threaded half takes the controller's lock for every event, and the
-#   gadget's network transmit (usb0: ssh from the host) takes it too, from
-#   CPU 0. Priority inheritance lends a holder only the waiter's priority: at
-#   the kernel's 50 a holder on CPU 0 stayed behind eth0's NAPI threads (59)
-#   and flexptpd (60) while the isochronous audio requests ran out. 62 lifted
+#   threaded half takes the controller's lock for every event, and usb0's
+#   bulk requests take it too when they are queued. A kernel thread on this
+#   CPU queues them (u_ether/1, uac2-milan.env TDM8_NCM_SUBMIT_CPU); readback
+#   prints it as a "submit" row. With -1 they are queued on CPU 0, where
+#   they are filled. Priority inheritance lends a holder only the waiter's
+#   priority: before that thread, at the kernel's 50 a holder on CPU 0
+#   stayed behind eth0's NAPI threads (59) and flexptpd (60) while the
+#   isochronous audio requests ran out. 62 lifted
 #   it above them and still left the requests short on the board under load;
 #   68 and 67 lift it over gPTP's NAPI threads (64, 66) too, and stay below
 #   the playout (one below AVB_MEDIAD_PRIO: 69) beside the controller on
@@ -744,14 +747,11 @@ napi() {
 thread_state() { # <pid>
 	dir=$PROC/$1
 	{ IFS= read -r st < "$dir/stat"; } 2>/dev/null || return 1
+	cpus=$(allowed_of "$1")
 	# Split only fields after the final ')' of comm, as in avb-cgroup.sh.
 	# shellcheck disable=SC2086
 	set -- ${st##*) }
 	[ "$#" -ge 39 ] || return 1
-	cpus=
-	while read -r key value; do
-		[ "$key" != Cpus_allowed_list: ] || { cpus=$value; break; }
-	done 2>/dev/null < "$dir/status"
 	cg=
 	if [ -r "$dir/cgroup" ]; then
 		while IFS= read -r line; do
@@ -1100,7 +1100,9 @@ sched_of() { # <pid>
 	echo "$2 $1"
 }
 
-# thread $1's allowed CPUs (status Cpus_allowed_list)
+# thread $1's allowed CPUs (status Cpus_allowed_list). Not by the shell's read: bash goes back in the file after each
+# line, the kernel then writes the text anew, and when the thread's state has changed meanwhile, S (sleeping) to
+# R (running), the lines after it are shifted and one is lost (#317). sed reads on without going back.
 allowed_of() { # <pid>
 	sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "$PROC/$1/status" 2>/dev/null
 }
@@ -1504,9 +1506,20 @@ readback() {
 	npoll=0
 	nbacklog=0
 	gptpd=
+	submit=
 	for d in "$PROC"/[0-9]*; do
 		comm_of "$d/comm"
 		case "$name" in
+		u_ether/*)
+			# usb0's submit thread (uac2-milan.env TDM8_NCM_SUBMIT_CPU): it
+			# takes the controller's lock, so it belongs on the controller's
+			# CPU at SCHED_FIFO 1. None at all is the -1 opt-out.
+			r=$(thread_row submit "$name" "${d#"$PROC"/}") || continue
+			echo "$r"
+			set -- $r
+			[ "$6 $8 ${10}" = "1 1 $USB_CPU" ] || submit="$submit
+submit: $name (pid $4) on CPUs '${10}' at policy/priority '$6 $8', not CPU $USB_CPU (AVB_USB_IRQ_CPU) at SCHED_FIFO 1"
+			;;
 		napi/"$USB_NET"-*|backlog_napi/"$USB_NET_CPU")
 			r=$(thread_row relay "$name" "${d#"$PROC"/}") || continue
 			echo "$r"
@@ -1518,7 +1531,7 @@ readback() {
 		esac
 	done
 	# the rows printed against sysfs and the threads, as napi pairs them
-	problems=$(napi_map "" given | sed -n 's/^E //p')
+	problems=$(napi_map "" given | sed -n 's/^E //p')$submit
 	[ "$nfail" -eq 0 ] || problems="$problems
 milan-napi $IF failed (exit $nfail)"
 	# the layout, then the priorities of the rows printed (and flexptpd's) in

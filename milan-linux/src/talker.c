@@ -34,6 +34,30 @@
 // the pace, the send (to the sendto's return), the counting
 static const char *const TALKER_PHASES[PROF_PHASES] = {"pmu", "ring", "build", "pace", "send", "count"};
 
+// milan-mediad -Z with AVB_LOOP_STATS=1 (loop_prof.h prof_stats): talker_stats.c compiles this file again with
+// LOOP_STATS, as a unit of its own, for the thread that counts them, talker_main_stats. This unit's thread then has
+// none of their code, and is built as it is without them. Weak: a test that includes this file alone has no such
+// thread.
+#ifndef LOOP_STATS
+#define LOOP_STATS 0
+#endif
+#if LOOP_STATS
+void *talker_main_stats(void *arg);
+#else
+void *talker_main_stats(void *arg) __attribute__((weak));
+#endif
+
+// The media telemetry (media_tm.h): talker_tm.c compiles this file again with MEDIA_TM, for the thread that keeps a record
+// of each slot. This unit's thread has none of that code. The two never run with the diagnostics, whose code that thread
+// does not have either.
+#ifndef MEDIA_TM
+#define MEDIA_TM 0
+#endif
+#if MEDIA_TM
+#include "media_tm_thread.h"
+#define media_diagnostics false
+#endif
+
 #define SLOT_NS 125000                  // one PDU every 125 us: 6 frames at 48 kHz
 #define SERVO_SLOTS 400u                // a servo update every 50 ms
 #define DP_SLOTS 80u                    // the datapath block is read every 10 ms, and at its updates
@@ -127,9 +151,10 @@ static void mac_bytes(uint8_t out[6], uint64_t mac)
 	}
 }
 
-// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block.
+// What milan-ctrld publishes for sources 0..n-1, from a snapshot of the datapath block; none valid while held.
 static void streams_of(const struct talker *tk, const struct milan_dp *dp, struct stream *s, unsigned n)
 {
+	bool held = atomic_load_explicit(&tk->held, memory_order_relaxed);
 	for (unsigned i = 0; i < n; ++i) {
 		memset(&s[i], 0, sizeof s[i]);
 		s[i].pto_ns = tk->cfg.pto_ns;
@@ -146,7 +171,7 @@ static void streams_of(const struct talker *tk, const struct milan_dp *dp, struc
 		if (!src->dest_mac_valid || (dp->srp && !src->licensed)) {
 			continue;
 		}
-		s[i].valid = true;
+		s[i].valid = !held;
 		s[i].stream_id = src->stream_id;
 		s[i].dest_mac = src->dest_mac;
 		// tagged here, not by a VLAN device, so the frame leaves exactly as built
@@ -512,6 +537,9 @@ static void ring_on(struct talker *tk)
 static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 {
 	const struct talker_cfg *c = &tk->cfg;
+#if LOOP_STATS
+	struct prof_stats *cnt = c->loop != NULL ? prof_stats_of(&c->loop->prof) : NULL;
+#endif
 	struct audio_src *src = c->src;
 	const unsigned n = c->n_streams;
 	const unsigned fpp = c->frames_per_pdu;
@@ -616,6 +644,10 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 	struct pace pk = {0};           // the pace's schedule and window (pace.h). A skip or a rebase keeps it: a slot after
 	                                // either still leaves the pace after the PDUs before
 	uint64_t skipped = 0;           // slots not sent, owed after a wake too late for them
+#if MEDIA_TM
+	unsigned begun = MTM_SLOT_FIRST;
+	uint64_t skipped_was = 0;       // when the last record was made
+#endif
 	unsigned np_last = 0;           // the last slot's PDUs, in frames[] and iov[]: the next prefetch's guide
 
 	for (uint64_t k = 0; !atomic_load(&tk->stop); ++k, f += MEDIA_CLOCK_SLOT_FRAMES) {
@@ -661,6 +693,11 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 			pf_touch(&ps);
 			prof_pf_end(pf, &pm, ps.lines);
+#if LOOP_STATS
+			if (cnt != NULL) {
+				prof_pf_cut(cnt, &ps);
+			}
+#endif
 		}
 		struct gptp_reading last = wake;
 		wake = on ? gptp_spin_until(c->clk, t - c->lead_ns, &last)
@@ -700,7 +737,7 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			f = media_clock_frame_at(mc, gptp_now(c->clk) + c->lead_ns + 2 * SLOT_NS);
 			f += (MEDIA_CLOCK_SLOT_FRAMES - (f - mc->origin) % MEDIA_CLOCK_SLOT_FRAMES) % MEDIA_CLOCK_SLOT_FRAMES;
 			f -= MEDIA_CLOCK_SLOT_FRAMES; // the loop advances to the rebased slot
-			continue;
+			goto follow; // no PDU this slot; the block's read, when due, before the next
 		}
 		// A late wake (the process was stopped, or not scheduled) owes the
 		// slots since. The pace sends them back no faster than a shaper
@@ -946,10 +983,29 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 		}
 
+#if MEDIA_TM
+		const int64_t work = on ? milan_mono_ns() - work0 : 0;
+		mtm_slot_end(mtm_slots, (struct mtm_slot){
+			.t = t, .woke = mtm_ns(wake.gptp - (t - c->lead_ns)), .work = mtm_ns(work), .level = (uint16_t)seen,
+			.skipped = mtm_count(skipped - skipped_was),
+			.pdus = (uint8_t)np, .sent = (uint8_t)ok, .jumps = (uint8_t)wake.jumps,
+			.flags = (uint8_t)((on ? MTM_SLOT_LOOPS : 0u) | (any ? MTM_SLOT_OUTPUT : 0u) | (tu ? MTM_SLOT_TU : 0u) |
+					   (fifo.state == TFIFO_RUNNING ? MTM_SLOT_PLAYS : 0u) | begun)});
+		begun = 0u;
+		skipped_was = skipped;
+		if (on) {
+			loop_work(c->loop, work);
+		}
+#else
 		if (on) {
 			loop_work(c->loop, milan_mono_ns() - work0);
 		}
+#endif
+#if LOOP_STATS
+		prof_end_stats(pf, cnt); // "count"
+#else
 		prof_end(pf);   // "count"
+#endif
 
 		// how long after the slot's time its PDUs went to the interface
 		if (media_diagnostics) {
@@ -1020,19 +1076,30 @@ static void run(struct talker *tk, int fd, struct xsk *xs, struct report *rep)
 			}
 		}
 
+	follow:
 		// each output follows its source: a new or moved destination restarts it,
 		// one taken away stops it, and the others run on; the routes change at
 		// the next slot, the streams running on (Milan v1.2 5.3.9.1). An update
 		// of the block is read at the end of the slot it comes in, so no PDU goes
 		// to a destination milan-ctrld took away (a MAAP range lost, a licence
 		// closed) after the next slot; the block is read every DP_SLOTS slots
-		// all the same, for the time model's steps uncertain() follows
-		if ((milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u) && milan_dp_snapshot(c->dp, &dp)) {
+		// all the same, for the time model's steps uncertain() follows. Held (talker_hold), the outputs stop
+		// at that read even when milan-ctrld is writing the block
+		bool due = milan_dp_seq(c->dp) != dp.seq || (k + 1) % DP_SLOTS == 0u;
+		bool fresh = due && milan_dp_snapshot(c->dp, &dp);
+		bool hold = due && !fresh && atomic_load_explicit(&tk->held, memory_order_relaxed);
+		if (fresh) {
 			streams_of(tk, &dp, now, n + 1u);
 			routes_of(c, &dp, offset, route);
 			follow_taps(c, &dp);
 			report_settings(rep, now, n, dp.map_seq);
 			tu = uncertain(tk, &dp);
+		} else if (hold) {
+			for (unsigned i = 0; i <= n; ++i) {
+				now[i].valid = false;
+			}
+		}
+		if (fresh || hold) {
 			bool any = false;
 			for (unsigned i = 0; i <= n; ++i) {
 				bool is_crf = i == n;
@@ -1120,9 +1187,13 @@ static void *talker_main(void *arg)
 	if (c->xsk_queue >= 0) {
 		const char *step = "";
 		xs = xsk_tx_open(c->ifname, (unsigned)c->xsk_queue, &step);
-		if (xs == NULL && c->say != NULL) {
-			c->say(LOG_WARNING, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket sends",
-			       c->ifname, c->xsk_queue, step, strerror(errno));
+		if (xs == NULL) {
+			if (c->say != NULL) {
+				c->say(LOG_ERR, "talker: AF_XDP on %s queue %d failed at %s: %s; the packet socket "
+				       "sends, every frame through the qdisc (media_fault_talker_xsk)", c->ifname,
+				       c->xsk_queue, step, strerror(errno));
+			}
+			atomic_store(&tk->xsk_failed, true);
 		}
 		uint8_t transport = xs == NULL ? MILAN_TRANSPORT_PACKET
 				  : xsk_zero_copy(xs) ? MILAN_TRANSPORT_XDP_ZERO_COPY : MILAN_TRANSPORT_XDP_COPY;
@@ -1167,9 +1238,21 @@ static void *talker_main(void *arg)
 	return NULL;
 }
 
+#if LOOP_STATS
+void *talker_main_stats(void *arg)
+{
+	return talker_main(arg);
+}
+#endif
+
 int64_t talker_pace_ns(uint64_t link_bps)
 {
 	return link_bps != 0u ? (int64_t)(MAX_FRAME_OCTETS * 8u * 1000000000ull / link_bps) : 0;
+}
+
+void talker_hold(struct talker *tk, bool held)
+{
+	atomic_store_explicit(&tk->held, held, memory_order_relaxed);
 }
 
 void talker_set_pace(struct talker *tk, int64_t pace_ns)
@@ -1182,6 +1265,7 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 	memset(tk, 0, sizeof *tk);
 	tk->cfg = *cfg;
 	atomic_init(&tk->pace_ns, cfg->pace_ns);
+	atomic_init(&tk->held, cfg->loop != NULL);
 	media_clock_init(&tk->clock);
 	unsigned sum = 0;
 	for (unsigned i = 0; i < cfg->n_streams; ++i) {
@@ -1211,7 +1295,15 @@ int talker_start(struct talker *tk, const struct talker_cfg *cfg)
 		CPU_SET(cfg->cpu, &set);
 		pthread_attr_setaffinity_np(&attr, sizeof set, &set);
 	}
-	int rc = pthread_create(&tk->thread, &attr, talker_main, tk);
+	void *(*thread)(void *) = talker_main;
+#if !LOOP_STATS
+	// the loop's stats (AVB_LOOP_STATS=1): the copy of the thread that counts them, if this binary has it. With
+	// LOOP_STATS this unit's own counts them
+	if (talker_main_stats != NULL && cfg->loop != NULL && prof_stats_of(&cfg->loop->prof) != NULL) {
+		thread = talker_main_stats;
+	}
+#endif
+	int rc = pthread_create(&tk->thread, &attr, thread, tk);
 	pthread_attr_destroy(&attr);
 	return rc;
 }

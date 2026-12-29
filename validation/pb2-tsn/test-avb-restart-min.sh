@@ -3,6 +3,7 @@
 # S95avb restart: the RX steering is installed after the PHY attach (the boot
 # order), so the PHY trains during it; admission comes after the PHY readback
 # and the policy verify; every failure ends with the port closed and no stack.
+# S95avb restart-media: the media service alone, the port and gPTP untouched.
 set -eu
 . "$(dirname "$0")/avb-early-fixture.sh"
 restart() { "$t/etc/init.d/S95avb" restart; }
@@ -25,6 +26,7 @@ avb-shaper.sh queues
 avb-shaper.sh attach
 ip link set eth0 allmulticast on
 avb-prio.sh start
+avb-phy.sh check
 avb-irq.sh napi
 avb-shaper.sh verify
 avb-link.sh check
@@ -43,7 +45,7 @@ before 'avb-link.sh check' 'avb-shaper.sh admit'
 before 'avb-shaper.sh admit' 'milan-bridge.sh start'
 [ ! -e "$t/run/avb.stopped" ]
 echo "PASS restart order"
-for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-prio.sh start' 'avb-irq.sh napi' \
+for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-phy.sh check' 'avb-prio.sh start' 'avb-irq.sh napi' \
 	'avb-shaper.sh verify' 'avb-link.sh check' 'avb-shaper.sh admit'; do
 	reset_boot; echo armed > "$TRACE.gate"; export FAIL_CALL="$failure"
 	reject restart; no_stack
@@ -51,3 +53,32 @@ for failure in 'avb-shaper.sh queues' 'avb-shaper.sh attach' 'avb-prio.sh start'
 	[ "$(cat "$TRACE.gate")" = held ]
 done
 echo "PASS every start failure closes the port, no stack"
+
+restart_media() { "$t/etc/init.d/S95avb" restart-media; }
+trace_is() { sed 's/^avb-cgroup.sh daemons .*/avb-cgroup.sh daemons/' "$TRACE" | diff -u "$t/expected" -; }
+reset_boot; echo armed > "$TRACE.gate"
+printf '%s\n' 'avb-cgroup.sh daemons' 'milan-bridge.sh restart-media' > "$t/expected"
+state() { ls "$t/run"; cat "$t/run/avb.boot" "$t/run/avb.stopped" 2>&1 || :; }
+was=$(state)
+restart_media
+trace_is
+[ "$(state | grep -v avb.admit)" = "$(echo "$was" | grep -v avb.admit)" ] ||
+	{ echo "FAIL: restart-media changed the port's boot state" >&2; state >&2; exit 1; }
+# it waits for a start or an ifup under way, which holds the admission lock
+: > "$TRACE"
+flock "$t/run/avb.admit" sleep 1 &
+sleep 0.3
+restart_media &
+sleep 0.3
+[ ! -s "$TRACE" ] || { echo "FAIL: restart-media did not wait for the admission lock" >&2; exit 1; }
+wait
+trace_is
+export FAIL_CALL='milan-bridge.sh restart-media'
+reject restart_media
+# avb-tracing tells "was not running" by the bridge's own exit code
+export FAIL_RC=3
+got=0
+restart_media || got=$?
+[ "$got" = 3 ] || { echo "FAIL: restart-media: the bridge's exit 3 arrives as $got" >&2; exit 1; }
+unset FAIL_CALL FAIL_RC
+echo "PASS restart-media: the media service alone, after a start under way; its failure is told"

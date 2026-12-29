@@ -7,7 +7,7 @@ document once with a real CommonMark parser, so both gates read exactly the stru
 
 Setup: python3 -m pip install --require-hashes -r tools/requirements.txt   (markdown-it-py, pinned)
 
-Scope: root *.md files plus every *.md file under docs/ (documents()).
+Scope: root *.md files plus every *.md file under docs/ and host/ (documents()).
 
 Contract: the gates measure what CommonMark renders, plus GitHub's table extension.
 - A link is a rendered link or image (link_open href, image src), a reference definition, or an href/src
@@ -45,8 +45,9 @@ URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S*")
 
 
 def documents(root=ROOT):
-    """Return the Markdown files both gates cover: root *.md files and every *.md file under docs/."""
-    return sorted(set(root.glob("*.md")) | set((root / "docs").rglob("*.md")))
+    """Return the Markdown files both gates cover: root *.md files and every *.md file under docs/ and host/
+    (the host kits' own READMEs)."""
+    return sorted(set(root.glob("*.md")) | set((root / "docs").rglob("*.md")) | set((root / "host").rglob("*.md")))
 
 
 def read_markdown(path):

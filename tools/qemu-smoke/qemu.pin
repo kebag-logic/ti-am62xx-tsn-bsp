@@ -1,0 +1,9 @@
+# The QEMU the smoke test runs (docs/developer/qemu-smoke.md): the local
+# runner's host package, Arch Linux qemu-system-aarch64 11.2.0-1 and
+# qemu-img 11.2.0-1. KEY=VALUE, read as data. run.sh refuses a binary
+# whose sha256 differs. Moving the pin is a reviewed change.
+QEMU_VERSION=11.2.0
+QEMU_SYSTEM_PACKAGE_SHA256=ccd0da4c42013c6ddf88cf0217c70d4b2f2c05b62fc7428de097f20a9e201caf
+QEMU_SYSTEM_SHA256=3fda8a8880e69d4d01171412ef2c51b91cc0be2fcefa5c09f11addaac1e3fa1f
+QEMU_IMG_PACKAGE_SHA256=3342a07a4c61b622d1cd915a5277f3d1dec614dc68c7f5945ffb624a4cae4a65
+QEMU_IMG_SHA256=0c0244c6c52563f7c10803a24b01ef76c00de97f93c50cb4212a34dfee9f7ffb

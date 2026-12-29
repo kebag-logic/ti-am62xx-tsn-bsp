@@ -26,7 +26,11 @@
 # AF_XDP: an empty AVB_XSK turns them off. When a start-up check fails,
 # milan-mediad logs why, starts again without -Z, and runs "AVB_LOOPS_HELPER
 # loops-refused PID" (the board's script that places the NAPI threads), which leaves
-# /run/avb/loops-refused: until it is gone, a start leaves the loops out.
+# /run/avb/loops-refused: until it is gone, a start leaves the loops out, and
+# tells milan-mediad why (MILAN_MEDIAD_LOOPS_REFUSED=earlier; =options when
+# AVB_RTC_POLL_CPU excludes them). milan-mediad says the mode it runs in once
+# per start, in a "media-mode:" line of the log, and in its media block; status
+# prints it while that milan-mediad runs (src/media_mode.h).
 # "undo" puts back what a milan-mediad killed with its loops on left changed
 # (src/rtc_poll.h RTC_POLL_UNDO_FILE); stop does it too.
 # Each loop writes every pass longer than AVB_LOOP_SLOW_US (empty: 60) with its
@@ -36,6 +40,13 @@
 # While a loop spins for its slot it prefetches what the slot's pass will touch
 # (src/loop_prefetch.h), when AVB_LOOP_PREFETCH_MIN_US (empty: 20) or more of
 # the spin is left; AVB_LOOP_PREFETCH=0 turns that off (empty: on).
+# AVB_LOOP_STATS=1 (empty: off) adds the loops' counts for a measurement: a
+# second "prof:" line a loop every 10 s, a bank of every pass's times in the
+# slow file, and each playout's copy time (src/loop_prof.h prof_stats,
+# prof_copy).
+# AVB_MEDIA_TELEMETRY=1 (avb-tracing sets it; else off): with DIAG off, the media threads are the
+# builds that keep a record of each pass (src/media_tm.h). With DIAG on they
+# are always the plain ones, whose code DIAG needs.
 # AVB_RTC_POLL_CPU (empty: off) runs milan-mediad with -Y instead: one loop on
 # that CPU polls the whole interface (a prototype, src/rtc_poll.h). It needs a
 # kernel with CONFIG_IO_URING, which the boards' kernels leave out.
@@ -56,7 +67,14 @@
 # "status" logs both daemons' state to syslog (SIGUSR1) and prints the
 # datapath and media blocks (milan-dp).
 #
-# usage: milan-bridge.sh {start|stop|restart|status|undo|journal-path|cluster-names-path}
+# "restart-media" starts milan-mediad alone again, with avb.env as it is now:
+# milan-ctrld goes on, so the entity stays and its bindings too. One that does
+# not run is not started, and the exit code is 3: whoever stopped it wants it
+# so. One that the last "restart-media" did not bring back is tried again.
+# Exit 0 says that it outlived its first second, not that it runs its loops:
+# "status" tells.
+#
+# usage: milan-bridge.sh {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}
 
 ENV_FILE=${AVB_ENV:-/etc/avb/avb.env}
 if [ -r "$ENV_FILE" ]; then . "$ENV_FILE"; fi
@@ -102,8 +120,8 @@ done
 [ -n "$GADGET_IN_NS" ] || GADGET_IN_NS=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] &&
 	. "$AVB_GADGET_ENV" && in_ns "${TDM8_REQ_NUMBER:-}" "${TDM8_HS_BINT:-}"; } 2> /dev/null | tail -n 1)
 # milan-mediad -R: AVB_USB_IN_FLIGHT_NS, or the gadget's own when it is empty
-# (8 x 125 us without a profile, as uac2-milan.env ships)
-INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-1000000}}
+# (4 x 125 us without a profile, as uac2-milan.env ships)
+INFLIGHT=${AVB_USB_IN_FLIGHT_NS:-${GADGET_IN_NS:-500000}}
 SRP=${AVB_SRP_DOMAIN:-msrp}
 VERSION_FILE=${AVB_VERSION_FILE:-/etc/bsp-version}
 SERIAL=${TDM8_SERIAL:-}
@@ -179,11 +197,14 @@ RUN_ON=$( { [ -n "${AVB_GADGET_ENV:-}" ] && [ -r "$AVB_GADGET_ENV" ] && . "$AVB_
 DP_SHM=${AVB_DP_SHM:-/dev/shm/milan-datapath}
 
 pidf() { echo "$RUN/$1.pid"; }
+# there from restart-media's stop of milan-mediad until it runs again
+MEDIA_DOWN=$RUN/media-down
 running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null; }
 
 # daemon <name> <args...>: started in the background, unless it runs already
 # (launched then says which); alive <name> afterwards tells whether it
-# outlived its first second
+# outlived its first second. The kernel's out-of-memory kill is asked to spare
+# it: it inherits the subshell's score
 daemon() {
 	n=$1; shift
 	launched=
@@ -191,7 +212,11 @@ daemon() {
 		echo "milan-bridge: $n already running (pid $(cat "$(pidf "$n")"))"
 		return 0
 	fi
-	start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	(
+		{ echo -1000 > /proc/self/oom_score_adj; } 2>/dev/null ||
+			echo "milan-bridge: $n starts without protection from an out-of-memory kill" >&2
+		start-stop-daemon -S -b -m -p "$(pidf "$n")" -x "/usr/sbin/$n" -- "$@"
+	)
 	launched=$n
 }
 
@@ -223,6 +248,12 @@ wait_dp() {
 	return 0
 }
 
+# in the background: a logger that a full log queue blocks holds up neither the
+# kill nor the rest of the stop
+log_err() { # <message>
+	logger -t milan-bridge -p daemon.err "$1" </dev/null >/dev/null 2>&1 &
+}
+
 halt() { # <name>
 	running "$1" || return 0
 
@@ -235,10 +266,24 @@ halt() { # <name>
 	done
 
 	# one that outlives its grace would keep the gadget's PCMs from the next
-	if running "$1"; then
-		pid=$(cat "$(pidf "$1")")
-		echo "milan-bridge: $1 did not stop in 3 s, killed" >&2
-		kill -9 "$pid" 2>/dev/null
+	pid=$(cat "$(pidf "$1")")
+	if ! kill -0 "$pid" 2>/dev/null; then
+		: # it stopped
+	elif ! kill -9 "$pid" 2>/dev/null; then
+		log_err "$1 (pid $pid) still present after 3 s: the SIGKILL could not be sent"
+	else
+		echo "milan-bridge: $1 still present after 3 s, SIGKILL sent" >&2
+		log_err "$1 (pid $pid) still present after 3 s: SIGKILL sent"
+		# until it is gone, at most 1 s: undo leaves the record of one that still runs
+		i=0
+		while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+			sleep 0.1
+			i=$((i + 1))
+		done
+		if kill -0 "$pid" 2>/dev/null; then
+			echo "milan-bridge: $1 is still there 1 s after the SIGKILL" >&2
+			log_err "$1 (pid $pid) is still there 1 s after the SIGKILL"
+		fi
 	fi
 
 	rm -f "$(pidf "$1")"
@@ -248,6 +293,9 @@ start() {
 	AVB_DIAGNOSTICS=0
 	"${AVB_DIAG_BIN:-/usr/sbin/avb-diag}" enabled && AVB_DIAGNOSTICS=1
 	export AVB_DIAGNOSTICS
+	if [ -n "${AVB_MEDIA_TELEMETRY:-}" ]; then
+		export AVB_MEDIA_TELEMETRY
+	fi
 	if [ -n "$CGROUP_HELPER" ]; then
 		"$CGROUP_HELPER" daemons $$ || return 1
 	fi
@@ -297,6 +345,7 @@ start() {
 	if [ -n "$LOOPS" ] && [ -e "$REFUSED" ]; then
 		echo "milan-bridge: the loops did not start before ($REFUSED): left out" >&2
 		LOOPS=
+		export MILAN_MEDIAD_LOOPS_REFUSED=earlier
 	fi
 	if [ -n "$RTCPOLL" ]; then
 		rtc="-Y $RTCPOLL"
@@ -304,6 +353,7 @@ start() {
 	if [ -n "$LOOPS" ]; then
 		if [ -n "$RTCPOLL" ]; then
 			echo "milan-bridge: AVB_LOOPS and AVB_RTC_POLL_CPU exclude each other: the loops are off" >&2
+			export MILAN_MEDIAD_LOOPS_REFUSED=options
 		else
 			rtc="-Z"
 			export AVB_LOOPS_HELPER="${AVB_LOOPS_HELPER:-}"
@@ -319,6 +369,9 @@ start() {
 			fi
 			if [ -n "${AVB_LOOP_PREFETCH_MIN_US:-}" ]; then
 				export AVB_LOOP_PREFETCH_MIN_US
+			fi
+			if [ -n "${AVB_LOOP_STATS:-}" ]; then
+				export AVB_LOOP_STATS
 			fi
 		fi
 	fi
@@ -368,20 +421,63 @@ start() {
 		return 1
 	fi
 	alive milan-mediad || return 1
+	rm -f "$MEDIA_DOWN"
 	pid=$(cat "$(pidf milan-mediad)")
 	echo "milan-bridge: milan-mediad pid $pid on hw:CARD=$CARD ($USBCH channels each way): talkers" \
 	     "($TCH) SCHED_FIFO $MPRIO on CPU $CPU, listeners ($LCH) on CPU $RXCPU, playout on CPU $PLAYCPU"
 }
 
+# milan-mediad -z without -s: it says what it does on stderr, which goes to the
+# log from the background, as log_err's lines do. That job keeps none of this
+# script's own output open, or a reader of it would wait for the log too
 undo() {
-	[ ! -e "$RUN/loops-undo" ] || running milan-mediad || milan-mediad -z -s
+	[ -e "$RUN/loops-undo" ] && ! running milan-mediad || return 0
+	said=$(milan-mediad -z 2>&1)
+	if [ -n "$said" ]; then
+		{ printf '%s\n' "$said" | logger -t milan-mediad -p daemon.warning; } >/dev/null 2>&1 &
+	fi
 }
 
 stop() {
 	halt milan-mediad
 	undo
+	rm -f "$MEDIA_DOWN"
 	# SIGTERM: ADP sends ENTITY_DEPARTING before milan-ctrld exits
 	halt milan-ctrld
+}
+
+# <milan-dp's output> <milan-mediad's pid>: how that milan-mediad runs its streams, and what keeps them from running
+# as configured (its faults), from its media block. A block another one wrote (one that stopped, or a new one before
+# its first report) is not reported yet.
+mode_line() {
+	writer=$(printf '%s\n' "$1" | sed -n 's/^media_writer_pid=//p')
+	mode=$(printf '%s\n' "$1" | sed -n 's/^media_mode=//p')
+	why=$(printf '%s\n' "$1" | sed -n 's/^media_mode_why=//p')
+	[ -n "$mode" ] || return 0
+	[ "$writer" = "$2" ] || mode=unset
+	case "$mode:$why" in
+	unset:*) echo "milan-mediad: mode not reported yet"; return 0 ;;
+	unknown:*) echo "milan-mediad: mode unknown to this status (a newer milan-mediad)" ;;
+	loops:*) echo "milan-mediad: mode loops" ;;
+	threads:none) echo "milan-mediad: mode threads, as configured (no -Z)" ;;
+	threads:one-role) echo "milan-mediad: mode threads: -Z needs both the talker and the listener" ;;
+	threads:isolation) echo "milan-mediad: mode threads, FALLBACK (isolation): the boot loader's command line does not" \
+		"isolate the loops' CPUs: install the released boot loader" ;;
+	*) echo "milan-mediad: mode $mode, FALLBACK ($why): the loops did not start; the log's media-mode line says why" ;;
+	esac
+	if printf '%s\n' "$1" | grep -qx 'media_pto_short=1'; then
+		echo "milan-mediad: WARNING an output's presentation time offset is under 2 ms while the threads run"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_napi=1'; then
+		echo "milan-mediad: ERROR the talker's streams are held: class A's fallback NAPI thread's placement" \
+			"unconfirmed (/etc/init.d/S95avb restart places it)"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_talker_xsk=1'; then
+		echo "milan-mediad: ERROR the talker asked for AF_XDP and sends on its packet socket, through the qdisc"
+	fi
+	if printf '%s\n' "$1" | grep -qx 'media_fault_listener_xsk=1'; then
+		echo "milan-mediad: ERROR the listener asked for AF_XDP and receives on its packet socket"
+	fi
 }
 
 status() {
@@ -393,16 +489,44 @@ status() {
 			echo "$n: not running"
 		fi
 	done
-	milan-dp 2>/dev/null || true
+	# a page, or why there is none; with both stopped there may be no block to read
+	if dp=$(milan-dp 2>&1); then
+		printf '%s\n' "$dp"
+	else
+		if running milan-ctrld || running milan-mediad; then
+			printf '%s\n' "$dp"
+		fi
+		dp=
+	fi
+	if running milan-mediad; then
+		mode_line "$dp" "$(cat "$(pidf milan-mediad)")"
+	fi
+}
+
+restart_media() {
+	if ! running milan-mediad && [ ! -e "$MEDIA_DOWN" ]; then
+		echo "milan-bridge: milan-mediad is not running: not started" >&2
+		return 3
+	fi
+	# start would start it too, and controllers would see the board leave
+	if ! running milan-ctrld; then
+		echo "milan-bridge: milan-ctrld is not running: milan-mediad is left as it is" >&2
+		return 1
+	fi
+	: > "$MEDIA_DOWN"
+	halt milan-mediad
+	undo
+	start
 }
 
 case "${1:-status}" in
 start)   start ;;
 stop)    stop ;;
 restart) stop; start ;;
+restart-media) restart_media ;;
 status)  status ;;
 undo)    undo ;;
 journal-path) printf '%s\n' "$JOURNAL" ;;
 cluster-names-path) printf '%s\n' "$CLUSTER_NAMES" ;;
-*) echo "usage: $0 {start|stop|restart|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
+*) echo "usage: $0 {start|stop|restart|restart-media|status|undo|journal-path|cluster-names-path}" >&2; exit 1 ;;
 esac

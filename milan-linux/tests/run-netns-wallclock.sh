@@ -7,13 +7,16 @@
 # read with adjtimex (the board has no RTC: syslog stamps its lines in 1970
 # until NTP sets the clock): "synchronised" or "not synchronised" as the kernel
 # says, and "state unknown" when the read fails, which tests/adjtimex_fail.c
-# makes it do (EPERM). Private user and network namespace (unshare -rn).
+# makes it do (EPERM). Private user and network namespace (in-netns.sh).
 #
 # usage: run-netns-wallclock.sh <milan-ctrld> <adjtimex_fail.so> <entity.conf>
 
 set -e
+# as make check runs it (Makefile): the daemons log and count their diagnostics, which
+# the checks read (src/diagnostics.h)
+export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
-	exec unshare -rn sh "$0" --inside "$(realpath "$1")" "$(realpath "$2")" "$(realpath "$3")"
+	exec sh "$(dirname "$0")/in-netns.sh" sh "$0" --inside "$(realpath "$1")" "$(realpath "$2")" "$(realpath "$3")"
 fi
 CTRLD=$2; SHIM=$3; CONF=$4
 TMP=$(mktemp -d)

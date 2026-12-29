@@ -1,5 +1,7 @@
 # Finding 6: an inline tap can damage frames after renegotiation
 
+**Level: Developer**
+
 > Test method finding. No product change. Observed in in-house qualification.
 
 ## Symptom
