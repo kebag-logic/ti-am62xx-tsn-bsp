@@ -6,6 +6,14 @@
 
 Hosts see USB device revision 41.01 (`0x4101`).
 
+### Telemetry
+
+- New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).
+- Without a reading of now it prints the reason and ends with status 1.
+- New: the dashboard "5. Timing" draws the same figures ([dashboards](host/telemetry/dashboards/README.md)).
+- Both need the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
+- The telemetry page shows the media service as down as soon as it has ended, also while its parent has not cleared it yet.
+
 ### Tests
 
 - The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
