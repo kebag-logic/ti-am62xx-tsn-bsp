@@ -280,7 +280,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Loop work",
-      "description": "A loop's work in one pass, over the last 5 s: the greatest and the mean; with the loops only. The line is a slot, 125 us: work over it takes time from the next slot. After a late wake the talker's holds its spacing too.",
+      "description": "A loop's work in one pass, over the last 5 s: the greatest and the mean; with the loops only. Both are estimates from steps of 1 us: the greatest is its step's upper edge, the mean takes each step's middle. At 256 us the pass took 255 us or more, how much more is not known. The line is a slot, 125 us: work over it takes time from the next slot. After a late wake the talker's holds its spacing too.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -341,7 +341,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Loop passes over a threshold, per second",
-      "description": "Passes whose lateness and work together were over the threshold in the legend. No limit: a trend; what it cost shows as slack.",
+      "description": "Passes whose lateness and work together were over the threshold in the legend. No limit: a trend; what it cost shows as slack. No line of a side whose thread gives no reports.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -375,7 +375,16 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_loop_passes_over_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_loop_passes_over_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_loop_passes_over_total{loop=\"talker\", board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_loop_passes_over_total{loop=\"talker\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"talker\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"talker\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
+          "legendFormat": "{{board}} {{loop}} over {{threshold_us}} us"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(rate(milan_loop_passes_over_total{loop=\"listener\", board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_loop_passes_over_total{loop=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"listener\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} {{loop}} over {{threshold_us}} us"
         }
       ]
@@ -427,7 +436,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Media clock error",
-      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s: the least, the mean and the greatest. None on the internal clock. No limit: a trend.",
+      "description": "How far each 100 ms step moved the media clock while it follows a stream, over the last 5 s: the least, the mean and the greatest. On the internal clock no steps are added and the old ones run out. A change of the source or of the lock leaves a report out. No limit: a trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -469,7 +478,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Late packets per second, by the listener's own delay",
-      "description": "covers: the listener looked at least as late as the packet was short of time. It does not prove that the packet was there in time. short: its delay alone does not explain it. unknown: no delay to compare. Any rate above 0 is orange.",
+      "description": "covers: the listener looked at least as late as the packet was short of time. It does not prove that the packet was there in time. short: its delay alone does not explain it. unknown: no delay to compare, or one short by 1 us at most. Any rate above 0 is orange. No line of a side whose thread gives no reports.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -521,7 +530,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_late_by_delay_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_late_by_delay_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_listener_late_by_delay_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_late_by_delay_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"listener\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} in {{index}} {{delay}}"
         }
       ]
@@ -530,7 +539,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Missing and out of order, per second",
-      "description": "missing: sequence numbers skipped, also those of a packet that comes later. back: a repeated or older number, or 127 or more skipped. Any rate above 0 is orange.",
+      "description": "missing: sequence numbers skipped, also those of a packet that comes later. back: a repeated or older number, or 127 or more skipped. Any rate above 0 is orange. No line of a side whose thread gives no reports.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -582,7 +591,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_missing_sequence_numbers_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"listener\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} in {{index}} missing"
         },
         {
@@ -591,7 +600,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_sequence_back_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_sequence_back_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_listener_sequence_back_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_sequence_back_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"listener\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} in {{index}} back"
         }
       ]
@@ -600,7 +609,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Faults per second, by kind",
-      "description": "Talker slots sent late, skipped or refused; listener packets after a gap, back, late or early. A gap counts once, however long. Any rate above 0 is orange.",
+      "description": "Talker slots sent late, skipped or refused; listener packets after a gap, back, late or early. A gap counts once, however long. Any rate above 0 is orange. No line of a side whose thread gives no reports.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
@@ -652,7 +661,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_talker_fault_slots_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_talker_fault_slots_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_talker_fault_slots_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_talker_fault_slots_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"talker\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"talker\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} talker {{kind}}"
         },
         {
@@ -661,7 +670,7 @@
             "type": "prometheus",
             "uid": "milan-prometheus"
           },
-          "expr": "(rate(milan_listener_faults_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_faults_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "expr": "(rate(milan_listener_faults_total{board=~\"$board\"}[$__rate_interval]) and (timestamp(milan_listener_faults_total{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) and on (board) (milan_timing_side_reports{side=\"listener\", board=~\"$board\"} and (timestamp(milan_timing_side_reports{side=\"listener\", board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"})))) == 1",
           "legendFormat": "{{board}} listener {{kind}}"
         }
       ]
@@ -943,6 +952,81 @@
       ]
     },
     {
+      "id": 16,
+      "type": "stat",
+      "title": "Threads that report now",
+      "description": "yes: the side's thread gave a report within the last 2 s before the page was made. no: it stands still, its windows and rates are not drawn, and its counts say nothing of now. On the packet socket a listener without packets is a no too.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "milan-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "no",
+                  "index": 0
+                },
+                "1": {
+                  "text": "yes",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "milan-prometheus"
+          },
+          "expr": "(milan_timing_side_reports{board=~\"$board\"} and (timestamp(milan_timing_side_reports{board=~\"$board\"}) == on (board) group_left () max by (board) (timestamp(milan_exporter_build_info{board=~\"$board\"}))))",
+          "legendFormat": "{{board}} {{side}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
       "id": 14,
       "type": "stat",
       "title": "Fault records left out in the last hour",
@@ -952,9 +1036,9 @@
         "uid": "milan-prometheus"
       },
       "gridPos": {
-        "x": 0,
+        "x": 8,
         "y": 50,
-        "w": 12,
+        "w": 8,
         "h": 6
       },
       "fieldConfig": {
@@ -1007,15 +1091,15 @@
       "id": 15,
       "type": "stat",
       "title": "Records lost and reports left out in the last hour",
-      "description": "An estimate from the scrapes, the most of any one source. Records lost: written over before the main thread read them, so no figure and no count here holds them. Reports left out: gPTP time stepped in them.",
+      "description": "An estimate from the scrapes, the most of any one source. Records lost: written over before the main thread read them, so no figure and no count here holds them. Reports left out: gPTP time stepped in them or up to 1 s before, or the media clock changed its source or lock.",
       "datasource": {
         "type": "prometheus",
         "uid": "milan-prometheus"
       },
       "gridPos": {
-        "x": 12,
+        "x": 16,
         "y": 50,
-        "w": 12,
+        "w": 8,
         "h": 6
       },
       "fieldConfig": {

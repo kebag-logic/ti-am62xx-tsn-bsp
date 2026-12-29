@@ -439,18 +439,20 @@ MEDIA_TM_SRCS := src/media_tm.c src/media_clock.c src/shmblk.c src/media.c
 $(O)/test_media_tm: tests/test_media_tm.c $(MEDIA_TM_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_tm.c $(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
-# milan-dp -t on that block, as the program and under the sanitizers
+# milan-dp -t on that block, plain and under the sanitizers. Both are built from the sources alone: this check needs no
+# milan-fpga tree
 $(O)/fixture-blocks: telemetry/tests/fixture_blocks.c src/shmblk.c src/*.h $(GEN)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ telemetry/tests/fixture_blocks.c src/shmblk.c -lrt
-$(O)/milan-dp-sanitized: $(DP_SRCS) src/*.h $(GEN)
+$(O)/milan-dp-plain $(O)/milan-dp-sanitized: $(DP_SRCS) src/*.h $(GEN)
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ $(DP_SRCS) -lrt
+	$(CC) $(OWN_CFLAGS) $(DP_CHECK_CFLAGS) -o $@ $(DP_SRCS) -lrt
+$(O)/milan-dp-sanitized: DP_CHECK_CFLAGS := -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
 check: check-media-tm
 .PHONY: check-media-tm
-check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
+check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp-plain $(O)/milan-dp-sanitized
 	$(O)/test_media_tm
-	python3 -I tests/test_milan_dp_timing.py $(O)/fixture-blocks $(O)/milan-dp $(O)/milan-dp-sanitized
+	python3 -I tests/test_milan_dp_timing.py $(O)/fixture-blocks $(O)/milan-dp-plain $(O)/milan-dp-sanitized
 $(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) src/media_tm.h src/media_tm_thread.h \
 		src/media_tm_roll.h src/media.h src/shmblk.h src/loop_prof.h
 	@mkdir -p $(O)

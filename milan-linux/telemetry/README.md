@@ -126,12 +126,21 @@ Beside each window stands what it is made of:
 | `milan_timing_window_reports_left_out` | the reports of that time that are not in it |
 | `milan_timing_window_samples` | its slots, packets, passes or steps |
 | `milan_timing_age_seconds` | the age of the source's newest report; it grows while the thread gives no record |
+| `milan_timing_side_reports` | 1 while the talker's or the listener's thread gives reports, 0 when it stood still for 2 s |
 | `milan_timing_reports_left_out_total` | the reports left out since the start |
 | `milan_timing_records_lost_total` | the records written over because the main thread came too late: after 8 s at 8000 passes a second |
 
 A window is absent when its records cover under half of it, when it held no sample, or when its source stood still for 2 s.
 
-A report is left out of the slack, the wake and the delay when gPTP time stepped in it. The talker's are left out for 1 s more, while its slots catch up.
+**A thread that stands still.** Its totals stay on the page and stand still too, so their rates read 0. That is no sign of health.
+
+Read a rate beside `milan_timing_side_reports` of the same side. The dashboard "5. Timing" draws no rate where it is 0.
+
+On the packet socket a listener reports only when a packet comes, so without packets it is 0 as well.
+
+**Reports left out.** A report is left out of the slack, the wake and the delay when gPTP time stepped in it. The talker's are left out for 1 s more, while its slots catch up.
+
+The media clock's report is left out when its source, its lock or its run changed in it. On the internal clock it adds no samples, and the old ones run out of the window.
 
 A step of gPTP time is seen when flexptpd counts one. Each side also looks for one that nobody counted:
 
@@ -151,6 +160,10 @@ A send is `late_send` once it is more than `milan_talker_late_limit_seconds` aft
 A packet can be late at the listener with some slack left. If the playout could not take all its samples, a slack under `milan_listener_guard_seconds` makes it late.
 
 Late wakes with little slack point at the CPU. Wakes in time with little slack point at slow work, or at the send.
+
+The loops count their work in steps of 1 us. So the least and the greatest are a step's edges, and the mean takes each step's middle.
+
+The last step holds every pass of 255 us or more. A greatest of 256 us says so much and no more: how long the pass took is not known.
 
 After a late wake the talker spaces its packets out. Its `milan_loop_work_seconds` holds that wait too: beside late wakes a high value can be the spacing, slow work, or both.
 

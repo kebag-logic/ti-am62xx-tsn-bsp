@@ -91,14 +91,19 @@ Times are nanoseconds. `covered_us` is in microseconds, `talker_fifo` counts fra
 
 | Line | Meaning |
 |---|---|
-| `talker_slack_5s`, `listener_slack_<k>_5s` | the time left over the last 5 s: `min`, `avg`, `max`; negative is late |
+| `talker_slack_5s`, `listener_slack_<k>_5s` | the time left over the last 5 s: `min`, `avg`, `max`; negative: that time was past |
 | `talker_wake_5s` | how late the talker woke at most over the last 5 s |
+| `talker_work_5s`, `listener_work_5s` | a loop's work in a pass, in steps of 1 us; a `max` of 256000 is 255 us or more, and how much more is not known |
 | `input<k>` | an input's missing, out of order and late packets, and which tests found the late ones |
 | `talker_faults`, `listener_faults` | how many of each kind, and how many records |
 | `talker_fault_first_1` to `listener_fault_last_4` | the first four and the last four faults of each side |
 | `timing_age_ns` | how long ago `milan-mediad` wrote the block |
 | `age_ns` | how long ago a source closed its newest report, or a fault was taken |
 | `covered_us`, `reports_left_out` | how much time a window's records are of, and the reports of it that are not in it |
+
+What counts as late is said by `late_ns` and `guard_ns` in the `_settings` lines.
+
+A send may be a little past its slot, and a packet can be late with time left.
 
 What this run does not have, or did not measure, is not there: a loop, an input, a packet count without a tick.
 

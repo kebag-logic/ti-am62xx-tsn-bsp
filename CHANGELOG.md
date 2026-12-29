@@ -10,9 +10,10 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 - New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).
 - Without a reading of now it prints the reason and ends with status 1.
-- New: the dashboard "5. Timing" draws the same figures ([dashboards](host/telemetry/dashboards/README.md)).
-- Both need the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
-- The telemetry page shows the media service as down as soon as it has ended, also while its parent has not cleared it yet.
+- New: the dashboard "5. Timing" draws a choice of these figures ([dashboards](host/telemetry/dashboards/README.md)).
+- New on the page: whether the talker's and the listener's threads still report. The dashboard draws no rate of one that stands still.
+- All of it needs the [audio tracing](docs/audio-tracing.md) on. No media thread changed.
+- The telemetry page shows an ended media service as down from its next reading on, also while its parent has not cleared it yet.
 - With the audio tracing on, the page now has the media counters. In 4.1.0 it showed them as down while the audio ran.
 - The timing windows no longer depend on how the tracing was switched on. A one-line `ssh BOARD avb-tracing on` hid them before.
 - A block that the page's program may not read counts as down, not as absent.
