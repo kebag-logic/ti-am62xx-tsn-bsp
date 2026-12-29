@@ -10,7 +10,9 @@ See [configuration](../build/config-map.md), [kernel builds](../developer/build-
 
 Remove the [Ethernet Cap](../network/pb2-ethcap.md) first. Its Ethernet signals use the same pins.
 
-**Set the tree before you wire.** With no name in `pb2_dtb`, or the name of a missing file, the card boots the cap's tree.
+**Set the tree before you wire.** With no name in `pb2_dtb`, the card boots the cap's tree.
+
+So does a card written with 4.1.1 or later if the named file is missing.
 
 That tree drives P1.04 and P2.01, which your clocks drive too. Two outputs against each other can damage both boards.
 
