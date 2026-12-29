@@ -167,7 +167,11 @@ The bites run in every job, so each run shows that its checks still fail when th
 
 The network `wake` stays until a QEMU is shown to need it no more.
 
-**The card.** Until a release publishes it, the pin names a candidate card built with `make sd` and placed by hand in the tool cache, as `kl-bsp-card/SHA256.img.xz`.
+**The card.** The pin names the last published card until the next release has a candidate.
+
+It moves once per release candidate, in a small pull request, not with each merge.
+
+A candidate's card is built with `make sd` from the candidate's commit. It is placed by hand in the tool cache, as `kl-bsp-card/SHA256.img.xz`, and has no `CARD_URL`.
 
 Once the release is published, the pin moves to the published `sdcard-VERSION.img.xz`, with its sha256 and `CARD_URL`. The [release notes template](../release-notes-template.md) lists that step.
 

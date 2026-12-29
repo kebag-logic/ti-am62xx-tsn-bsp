@@ -83,9 +83,9 @@ For a machine without internet, copy the cache entry from one with the same Pyth
 
 Hosted runners set `RUNNER_TOOL_CACHE` themselves. A runner without Go or the checker and without internet fails `make check`, saying why.
 
-`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. Until a release publishes the card, `card.pin` has no URL.
+`qemu-smoke` takes its pinned card from the same cache, as `kl-bsp-card/SHA256.img.xz`. A published card is fetched there once, from the URL in `card.pin`.
 
-A candidate card is placed in the cache by hand. Without it the job fails.
+A release candidate's card has no URL. It is placed in the cache by hand, once per candidate. Without it the job fails.
 
 The workflow installs nothing for `qemu-smoke`. The runner's host provides QEMU at its pin and the other tools the [QEMU smoke test](qemu-smoke.md#impact) lists.
 
