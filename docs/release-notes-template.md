@@ -33,6 +33,7 @@ Before publishing:
 After publishing:
 
 - Move [`tools/qemu-smoke/card.pin`](../tools/qemu-smoke/card.pin) to the published PocketBeagle 2 card, its sha256 and its URL, in a pull request whose signed local run passes ([QEMU smoke test](developer/qemu-smoke.md#how-to-modify-it)).
+- Before the next release, it moves once per release candidate.
 
 ---
 

@@ -4,6 +4,8 @@
 
 ## 4.1.1 (unreleased)
 
+Hosts see USB device revision 41.01 (`0x4101`).
+
 ### The Ethernet Cap's device tree
 
 - A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). Untested on hardware.
@@ -12,7 +14,11 @@
 - A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
 - A device tree for the Ethernet Cap rev C, which was never built: named by hand.
 
-## 4.1.0 (2026-12-30)
+### Tests
+
+- The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
+
+## 4.1.0 (2026-12-29)
 
 Hosts see USB device revision 41.00 (`0x4100`).
 
