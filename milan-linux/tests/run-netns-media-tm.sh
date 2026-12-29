@@ -98,8 +98,9 @@ none() {
 	begin "$@"
 	left=$(ls "$BLOCK" $RINGS 2>/dev/null || true)
 	check "$what: no block and no ring" "$([ -z "$left" ]; echo $?)" "${left:-none}"
+	# another thread's warning may stand right behind it: on stderr its newline is a write of its own
 	check "$what: the plain threads, said once" "$([ "$(grep -c '^media telemetry' "$TMP/log")" = 1 ] &&
-		grep -qxF "media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
+		grep -q "^media telemetry off ($why): the plain media threads" "$TMP/log"; echo $?)" \
 		"$(grep '^media telemetry' "$TMP/log")"
 	page "$what" "media=1" "$there" milan_talker_wake_late_seconds
 	refuses "$what" "no timing block of $MED: milan-mediad writes one only with its media telemetry on"

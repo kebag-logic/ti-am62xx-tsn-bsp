@@ -688,6 +688,13 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual({dict(labels)["path"] for labels in samples(p, "milan_usb_rate_ratio")}, {"capture"})
         self.assertNotIn("milan_crf_rate_ppb", p)
 
+    def test_a_crf_input_has_a_rate_once_it_is_locked(self):
+        """Its first few steps give one too, too short a run to mean anything."""
+        blocks("fresh")
+        self.assertIn("milan_crf_rate_ppb", self.page())
+        blocks("crf-unlocked")
+        self.assertNotIn("milan_crf_rate_ppb", self.page())
+
     def stats_shown(self, page, family):
         return {dict(labels)["stat"] for labels in samples(page, family)}
 

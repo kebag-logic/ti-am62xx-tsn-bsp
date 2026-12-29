@@ -37,6 +37,7 @@
 //   fifo-empty-aaf     levels of 0 and no slot late: only that output 1 streams tells a run
 //   fifo-empty-crf     the same with only the CRF output
 //   crf-uncertain      the CRF input's last PDUs all marked uncertain: a margin, no step
+//   crf-unlocked       the CRF input runs and is not locked yet: a rate from its first few steps
 //   true-zeros         paths that work, with 0 for a reading: slots on time, the CRF input's
 //                      steps and rate exact, average errors and the gadget's queue of 0, a FIFO
 //                      that ran low, no fault
@@ -114,6 +115,7 @@ enum fixture_mode {
 	MODE_FIFO_EMPTY_AAF,
 	MODE_FIFO_EMPTY_CRF,
 	MODE_CRF_UNCERTAIN,
+	MODE_CRF_UNLOCKED,
 	MODE_TRUE_ZEROS,
 	MODE_LOOPS,
 	MODE_LISTENER_FAULT,
@@ -147,7 +149,7 @@ static const char *const mode_names[MODES] = {
 	"fresh", "stale-media", "busy-media", "no-media", "clean", "future-media", "far-future-media", "media-no-time", "diag-off",
 	"media-wrong-writer", "dp-wrong-writer", "media-old-version", "partial-valid", "no-samples", "idle",
 	"stopped", "talker-only", "no-receive", "fifo-drained", "fifo-resumed", "fifo-empty-aaf", "fifo-empty-crf", "crf-uncertain",
-	"true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
+	"crf-unlocked", "true-zeros", "loops", "listener-fault", "socket-faults", "gptp-moved", "media-short", "no-timing", "stale-timing",
 	"timing-recent", "timing-future", "timing-wrong-writer", "timing-old-version", "timing-short", "timing-quiet",
 	"timing-no-talker", "timing-slow-100", "timing-slow-150", "timing-loop-starts", "timing-no-tick", "timing-listener-stands",
 	"timing-talker-stands",
@@ -355,6 +357,9 @@ static void change_figures(struct milan_media *m, enum fixture_mode mode, uint64
 	case MODE_FIFO_EMPTY_CRF:
 		fifo_at_zero(m, 0, 0);
 		one_output(m, MILAN_MEDIA_MAX_AAF, true);
+		break;
+	case MODE_CRF_UNLOCKED:
+		m->crf.locked = 0;
 		break;
 	case MODE_CRF_UNCERTAIN:
 		m->crf.step_err_max_ns = 0;

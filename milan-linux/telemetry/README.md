@@ -24,7 +24,7 @@ The media counters are on the page in both. The rest depends on what `milan-medi
 
 A report's least and greatest are measured with DIAG on only. Without them the page leaves out their mean too. A 0 there would read as a measured value.
 
-A path that does not run has no rate: `milan_usb_rate_ratio` comes with its start, `milan_crf_rate_ppb` with the CRF input's lock.
+A path that never started has no `milan_usb_rate_ratio`; one that stopped shows 1. `milan_crf_rate_ppb` is there only while the CRF input is locked.
 
 ## The data path
 
@@ -42,7 +42,7 @@ A path that does not run has no rate: `milan_usb_rate_ratio` comes with its star
 
 Each block is opened, copied under its sequence counter and closed again. No mapping is kept, so a restarted daemon is seen at the next build.
 
-One exception: a `milan-mediad` that restarts itself keeps its process number. Until its first new report the page can show the old one, for 2 s at most.
+One exception: a `milan-mediad` that restarts itself keeps its process number. Until its first new report the page can show the old one, for 3 s at most: a report counts for 2 s, and a page is served again for 1 s.
 
 A writer never waits for the exporter. A copy that meets an update is tried again after 1 ms, four outer tries at most.
 
