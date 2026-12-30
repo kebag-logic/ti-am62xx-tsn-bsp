@@ -583,14 +583,19 @@ A script that records what the simulated host was given prints what the disk did
 - `the disk refused a write` fails the script. The recording ends there, and the line says why and how many samples are missing.
 - A full disk fails the script too: it cuts the logs and counts as well.
 
-Ten scripts that stream at the board's rates check the host first: `run-netns-` followed by `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in` or `jack`.
+Fifteen scripts check the host first. Their names are `run-netns-` and one of these:
+
+- They stream at the board's rates: `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in`, `jack`.
+- They look for an event in time: `counters`, `talker-stop`, `talker-ring`, `loops-fallback`, `tu`.
+
+What they do:
 
 - Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
 - If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
 - The script then watches the host through its streams, a wake-up every 1 ms.
 - A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
-- `make check` runs these ten last, together. A refusal stops make, so it hides no script that needs no host check.
+- `make check` runs these last, together, and only on 8 CPUs or more. A refusal stops make, so it hides no script that needs no host check.
 
 `run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
 

@@ -19,9 +19,10 @@ The locked-memory limit is reported, not refused: below what milan-mediad's
 mlockall needs, the daemon may run unlocked (its log says whether it did).
 
 usage: host_ready.py <script name> [seconds]   before the run: exit 0 ready, 3 refused
+       host_ready.py <name> --cpus N               before the first of them: refused on fewer than N CPUs (exit 3)
        host_ready.py <script name> --watch FILE    through it, until SIGTERM: FILE holds the measurement
        host_ready.py <script name> --report FILE   after a failed run: the measurement, as context (exit 0)
-  NETNS_HOST_CHECK=off  measure and report before the run, never refuse
+  NETNS_HOST_CHECK=off  measure, count and report before the run, never refuse
   NETNS_WAKEUP_P99_US   the limit on the 99th percentile (200)
   NETNS_WAKEUP_MAX_US   the limit on the latest wake-up (5000)
 """
@@ -79,6 +80,21 @@ def limits() -> str:
             f"{os.environ.get('NETNS_WAKEUP_MAX_US', '5000')}")
 
 
+def enough_cpus(name: str, want: int) -> int:
+    """Whether the scripts have CPUs enough for their own processes, which wait for each other otherwise."""
+    have = len(os.sched_getaffinity(0))
+    if have >= want:
+        print(f"[INFO] {name}: {have} CPUs, {want} needed")
+        return 0
+    what = (f"it needs {want} CPUs and has {have}: on fewer, its own processes wait for each other, "
+            "and packets due every 125 us are left out")
+    if os.environ.get("NETNS_HOST_CHECK") == "off":
+        print(f"[INFO] {name}: run anyway (NETNS_HOST_CHECK=off): {what}")
+        return 0
+    print(f"{name}: REFUSED, {what}. NETNS_HOST_CHECK=off runs it anyway")
+    return 3
+
+
 def watch(path: str) -> int:
     def stop(_sig, _frame):
         # once: a script past its time limit has two of them sent here, its own stop_watch and the limit's
@@ -107,9 +123,11 @@ def report(name: str, path: str) -> int:
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: host_ready.py <script name> [seconds | --watch FILE | --report FILE]", file=sys.stderr)
+        print("usage: host_ready.py <script name> [seconds | --cpus N | --watch FILE | --report FILE]", file=sys.stderr)
         return 2
     name = sys.argv[1]
+    if len(sys.argv) == 4 and sys.argv[2] == "--cpus":
+        return enough_cpus(name, int(sys.argv[3]))
     if len(sys.argv) == 4 and sys.argv[2] == "--watch":
         return watch(sys.argv[3])
     if len(sys.argv) == 4 and sys.argv[2] == "--report":

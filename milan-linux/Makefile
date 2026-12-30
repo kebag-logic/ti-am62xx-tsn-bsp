@@ -276,7 +276,9 @@ check-streams: $(DAEMON_TESTS)
 # a refusal stops make, so it hides no script that needs no host check
 # (tests/test_check_order.py)
 .PHONY: check-timing
+# The scripts of one test are a dozen threads and programs, and each daemon thread has work every 125 us
 check-timing: $(DAEMON_TESTS)
+	python3 -I tests/host_ready.py timing --cpus 8
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-talker-stop.sh $(O)

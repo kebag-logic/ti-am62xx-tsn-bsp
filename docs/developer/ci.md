@@ -205,11 +205,15 @@ They need CPUs that wake up within a fraction of a millisecond.
 
 They measure that first, and refuse a host that is too slow (exit 3). The last line then says REFUSED, with the measurement.
 
+The part also refuses fewer than 8 CPUs, as each test is a dozen threads and programs. On three CPUs they waited for each other, up to 2.8 ms.
+
+The talker sends a packet every 0.125 ms. A few such waits in a row can cost packets, with no fault in the code.
+
 A refused check has not run. It says nothing about the code, and the job is not green.
 
 All these checks are in the part `timing`. A hosted runner is too slow for them, so the part runs in the signed local CI only.
 
-The runner keeps CPUs for it, where nothing else runs. It names them in `TIMING_CPUS`, a list such as `0-7`. Without it, the part runs on any CPU.
+The runner keeps CPUs for it, where nothing else runs. It names them in `TIMING_CPUS`, a list of 8 or more such as `0-7`. Without it, the part runs on any CPU.
 
 **Try it.** `TIMING_CPUS=0-7 make check-timing`.
 
