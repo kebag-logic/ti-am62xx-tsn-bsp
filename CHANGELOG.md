@@ -10,6 +10,13 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
 
+### gPTP
+
+- When our clock steps in the middle of a link delay exchange, that exchange is dropped. Before, its link delay was wrong by half the step, the neighbour's or ours.
+- After a step, a neighbour that asks every 100 ms or less often loses at most one answer, and those under way.
+- Every step of the clock is now a line in `/var/log/flexptpd.log`, also with the diagnostics off ([how to read it](docs/developer/tools.md#flexptpds-log-a-step-of-the-clock)).
+- Every user can read the gPTP status block, also when flexptpd starts under a narrow umask.
+
 ### Telemetry
 
 - New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).
