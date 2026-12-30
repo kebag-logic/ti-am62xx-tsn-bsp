@@ -156,16 +156,16 @@ flowchart LR
 
 *`make check` runs the parts one after the other. CI runs them side by side, each in a fresh clone.*
 
-| Part | Time in one signed run | GitHub too |
+| Part | Time seen, on GitHub and on our own processors | On GitHub too |
 |---|---|---|
-| `make check-scripts` | @SCRIPTS@ | yes |
-| `make check-board` | @BOARD@ | yes |
-| `make check-kernel` | @KERNEL@ | yes |
-| `make check-media` | @MEDIA@ | yes |
-| `make check-programs` | @PROGRAMS@ | yes |
-| `make check-control` | @CONTROL@ | yes |
-| `make check-streams` | @STREAMS@ | yes |
-| `make check-timing` | @TIMING@ | no |
+| `make check-scripts` | 2 to 3 min | yes |
+| `make check-board` | 7 to 12 min | yes |
+| `make check-kernel` | 10 to 12 min | yes |
+| `make check-media` | 12 to 15 min | yes |
+| `make check-programs` | 6 to 12 min | yes |
+| `make check-control` | 15 to 17 min | yes |
+| `make check-streams` | 5 to 6 min | yes |
+| `make check-timing` | 14 min | no |
 
 The parts are the functions `part_scripts`, `part_board` and so on of [`tools/local-ci.sh`](../../tools/local-ci.sh). Each asks only for the variables of `make check` that it reads.
 
