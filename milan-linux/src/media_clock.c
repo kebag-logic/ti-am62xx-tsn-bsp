@@ -4,6 +4,7 @@
 // media_clock.c - see media_clock.h.
 
 #include "media_clock.h"
+#include "uncertain.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -144,6 +145,12 @@ static int64_t mod(int64_t a, int64_t m)
 bool media_clock_crf_event(const struct media_clock *v, int64_t f)
 {
 	return mod(f - v->origin, CRF_EVENT_FRAMES) == 0;
+}
+
+bool media_clock_domain_locked(const struct media_clock *mc)
+{
+	const bool held_over = mc->following && mc->lost && mc->ref_source == mc->source;
+	return mc->locked || (held_over && (mc->hold == HOLD_NONE ? mc->source >= MEDIA_CLOCK_AAF0 : mc->hold == HOLD_ON));
 }
 
 int64_t media_clock_rate_ppb(const struct media_clock *v)

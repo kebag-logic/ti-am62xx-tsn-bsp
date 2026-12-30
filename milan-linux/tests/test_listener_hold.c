@@ -16,6 +16,8 @@
 
 #include "listener_rig.h"
 
+#include <assert.h>
+
 #define SEC 8000u                       // ticks, and PDUs, a second
 #define MS(t) ((uint64_t)(t) * SEC / 1000u)
 #define NS_S 1000000000ll
@@ -32,6 +34,8 @@ enum oddity {
 	REPEATED_1, REPEATED_300,       // each sent twice
 	CLEAR_1, CLEAR_24, CLEAR_HALF,  // tu not set on the second, on 24 in a row, on every other one
 	MR_TOGGLED, MR_FIRST,           // later on, or at the talker's step, as this board's own talker does
+	MR_RENUMBERED,                  // toggled, and sequence_num starts at 0 again, after 126
+	STOPS, UNBOUND,                 // no PDU any more, or the input unbound, 1 s after the first
 };
 
 struct step {
@@ -45,6 +49,7 @@ struct change {
 	unsigned secs;
 	unsigned tu_ms[2];              // the talker's PDUs carry tu from .. to
 	struct step talker, board;      // of their gPTP times
+	bool uncounted;                 // flexptpd did not count the board's step: the time model found it by itself
 	double ppm;                     // the board's gPTP runs this much off the talker's meanwhile
 	unsigned ppm_ms[2];
 	enum oddity oddity;
@@ -54,10 +59,12 @@ struct change {
 	unsigned interrupted;           // exactly: each break is counted, once
 	unsigned unlocked, restarts;    // at most
 	bool lost;                      // the hold is longer than 15 s: it must show as unlocked, once
+	unsigned domain_ms;             // the clock domain unlocked, at most
+	bool gone;                      // the stream does not come back: no hold may outlive it
 };
 
 struct fate {
-	bool lost, twice, clear, mr;
+	bool lost, twice, clear, mr, renumbered;
 };
 
 static struct fate fate_of(enum oddity o, uint64_t k)
@@ -78,6 +85,9 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case CLEAR_HALF: f.clear = k % 2u == 1u; break;
 	case MR_TOGGLED: f.mr = k == 800u; break;
 	case MR_FIRST: f.mr = k == 0u; break;
+	case MR_RENUMBERED: f.mr = f.renumbered = k == 1599u; break;    // the PDU after sequence_num 126
+	case STOPS: f.lost = k >= 8000u; break;
+	case UNBOUND: break;            // the board's own doing (change_run)
 	}
 	return f;
 }
@@ -108,6 +118,10 @@ static void changed_pdu(const struct change *c, struct talker *t)
 	if (f.mr) {
 		t->mr = !t->mr;
 	}
+	if (f.renumbered) {
+		assert(t->seq == 127u);
+		t->seq = 0;
+	}
 	for (unsigned copy = 0; copy < (f.twice ? 2u : 1u); ++copy) {
 		if (copy != 0u) {
 			t->seq--;
@@ -127,6 +141,9 @@ struct heard {
 	uint32_t interrupted, unlocked;
 	uint64_t restarts, slips, wrong;
 	bool locked, playing;           // at the end
+	uint64_t domain_unlocked;       // ticks
+	bool domain;                    // at the end
+	bool held;                      // at the end a hold still shows: the input's, its reference's or the clock's
 };
 
 static struct heard change_run(const struct change *c)
@@ -159,7 +176,13 @@ static struct heard change_run(const struct change *c)
 			drift = 0;
 		}
 		now_ns = true_ns + drift + stepped(&c->board, n);
-		rig_jumps += stepped(&c->board, n) != stepped(&c->board, n - 1u) ? 1u : 0u;
+		if (stepped(&c->board, n) != stepped(&c->board, n - 1u)) {
+			*(c->uncounted ? &rig_clk.steps : &rig_jumps) += 1u;
+		}
+		if (c->oddity == UNBOUND && n == MS(c->tu_ms[0]) + SEC) {
+			dpb.sinks[0].bound = dpb.sinks[0].listening = 0;
+			follow(&ls, &st);
+		}
 		rig_pass(true_ns);
 		media_clock_read(&mc, &ls.clock);
 		crf_send(true_ns);
@@ -193,6 +216,7 @@ static struct heard change_run(const struct change *c)
 			h.silent++;
 			h.silent_locked += in->rep.locked ? 1u : 0u;
 		}
+		h.domain_unlocked += n >= from && !media_clock_domain_locked(&mc) ? 1u : 0u;
 		if (n % 80u == 0u) {
 			follow(&ls, &st);
 		}
@@ -211,12 +235,24 @@ static struct heard change_run(const struct change *c)
 	h.slips = usb[0].slips - h.slips;
 	h.wrong = usb[0].wrong;
 	h.locked = in->rep.locked;
+	h.domain = media_clock_domain_locked(&mc);
+	h.held = in->rep.hold != HOLD_NONE || in->rep.hold_reason != 0u || refs[1].hold != HOLD_NONE || mc.hold != HOLD_NONE;
 	return h;
 }
 
+#define SETTLED_S 7                     // after the last uncertain moment: the hold is over, and the clock follows again
+
 static bool as_ruled(const struct change *c, const struct heard *h)
 {
-	return h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms < LOCKED_MS ? c->silent_ms : LOCKED_MS) && h->interrupted == c->interrupted &&
+	if (c->gone) {
+		return !h->playing && !h->locked && !h->held && h->unlocked == 1u && h->restarts <= c->restarts &&
+		       h->domain == (c->source == MEDIA_CLOCK_INTERNAL);
+	}
+	const unsigned last_ms = c->board.at_ms + 2000u > c->tu_ms[1] ? c->board.at_ms + 2000u : c->tu_ms[1];
+	if (h->held && c->secs * 1000u >= last_ms + SETTLED_S * 1000u && c->tu_ms[0] != 0u) {
+		return false;
+	}
+	return h->domain && h->domain_unlocked <= MS(c->domain_ms) && h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms < LOCKED_MS ? c->silent_ms : LOCKED_MS) && h->interrupted == c->interrupted &&
 	       h->unlocked <= c->unlocked && (h->unlocked == 1u || !c->lost) && h->restarts <= c->restarts && h->wrong == 0u && h->locked && h->playing;
 }
 
@@ -255,6 +291,20 @@ static const struct change changes[] = {
 	{.what = "1 s ahead, tu on every other PDU", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = CLEAR_HALF},
 	{.what = "1 s ahead, a gap of 20 ms", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = GAP_20_MS, .silent_ms = 25, .interrupted = 1, .unlocked = 1},
 	{.what = "1 s ahead, mr toggled", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = MR_TOGGLED},
+	{.what = "1 s ahead, mr toggled and sequence_num from 0 again", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = MR_RENUMBERED},
+	{.what = "near stamps, mr toggled and sequence_num from 0 again", .secs = 12, UNCERTAIN, .oddity = MR_RENUMBERED},
+	// a step that flexptpd did not count, the time model alone found it
+	{.what = "+1 s, the talker first, the board's step not counted", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .uncounted = true, ONE_BREAK},
+	{.what = "-1 s, the talker first, the board's step not counted", .secs = 14, UNCERTAIN, BOTH(-NS_S, 5000, 5500), .uncounted = true, ONE_BREAK},
+	{.what = "+1 s, the board first, its step not counted", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5000), .uncounted = true, ONE_BREAK},
+	{.what = "-1 s, the board first, its step not counted", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000), .uncounted = true, ONE_BREAK},
+	// the stream ends in the hold, and the hold with it
+	{.what = "the talker stops in the hold", .secs = 25, UNCERTAIN, .oddity = STOPS, .gone = true},
+	{.what = "the talker stops in the hold, its stream the clock source", .secs = 25, UNCERTAIN, .oddity = STOPS, .source = AAF, .gone = true, .restarts = 1},
+	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .gone = true},
+	{.what = "the input unbound in the hold, the clock source", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .source = AAF, .gone = true, .restarts = 1},
+	// the clock source with tu alone: the domain stays locked, and its rate is measured again after it
+	{.what = "tu alone, the stream the clock source", .secs = 20, UNCERTAIN, .source = AAF, .restarts = 1},
 	// 3. PDUs lost and repeated
 	{.what = "near stamps, 1 PDU lost", .secs = 12, UNCERTAIN, .oddity = LOST_1, .silent_ms = 1},
 	{.what = "near stamps, 12 in a row lost", .secs = 12, UNCERTAIN, .oddity = LOST_12, .silent_ms = 2},
@@ -269,7 +319,7 @@ static const struct change changes[] = {
 	{.what = "tu from the first PDU for ever, near stamps", .secs = 12, .tu_ms = {0, 12000}},
 	{.what = "tu from the first PDU for ever, 40 ppm apart", .secs = 70, .tu_ms = {0, 70000}, .ppm = 40, .ppm_ms = {1, 70000}, .silent_ms = 2, .interrupted = 1},
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .lost = true},
-	{.what = "tu for 20 s, the stream the clock source", .secs = 35, .tu_ms = {5000, 25000}, .source = AAF, .unlocked = 1, .lost = true, .restarts = 1},
+	{.what = "tu for 20 s, the stream the clock source", .secs = 35, .tu_ms = {5000, 25000}, .source = AAF, .unlocked = 1, .lost = true, .restarts = 1, .domain_ms = 10500},
 	{.what = "tu for 5 s, the board 50 ppm off meanwhile", .secs = 20, .tu_ms = {5000, 10000}, .ppm = 50, .ppm_ms = {5000, 10000}, .silent_ms = 1},
 };
 
@@ -287,7 +337,8 @@ int main(int argc, char **argv)
 	media_tm_remove(tm_name);
 #endif
 	if (table) {
-		printf("%-58s %8s %8s  %4s %4s %4s %5s  end\n", "case", "silent s", "locked s", "INT", "UNL", "rst", "slips");
+		printf("%-58s %8s %8s  %4s %4s %4s %5s %8s  end\n", "case", "silent s", "locked s", "INT", "UNL", "rst", "slips",
+		       "domain s");
 	}
 	for (unsigned k = 0; k < sizeof changes / sizeof changes[0]; ++k) {
 		const struct change *c = &changes[k];
@@ -295,18 +346,21 @@ int main(int argc, char **argv)
 		const bool ok = as_ruled(c, &h);
 		char d[256];
 		if (table) {
-			printf("%-58s %8.3f %8.3f  %4u %4u %4llu %5llu  %s, %s%s\n", c->what, (double)h.silent / SEC,
+			printf("%-58s %8.3f %8.3f  %4u %4u %4llu %5llu %8.3f  %s, %s%s%s\n", c->what, (double)h.silent / SEC,
 			       (double)h.silent_locked / SEC, h.interrupted, h.unlocked, (unsigned long long)h.restarts,
-			       (unsigned long long)h.slips, h.playing ? "plays" : "SILENT", h.locked ? "locked" : "unlocked",
+			       (unsigned long long)h.slips, (double)h.domain_unlocked / SEC, h.playing ? "plays" : "SILENT",
+			       h.locked ? "locked" : "unlocked", h.held ? ", HELD" : "",
 			       ok ? "" : "  <- not as ruled");
 			failures += ok ? 0 : 1;
 			continue;
 		}
 		snprintf(d, sizeof d, "silent %.3f s (allowed %.3f), of it shown locked %.3f s; STREAM_INTERRUPTED %u (%u), "
-			 "MEDIA_UNLOCKED %u (%u), clock restarts %llu (%u), %llu slips; at the end %s, %s", (double)h.silent / SEC,
+			 "MEDIA_UNLOCKED %u (%u), clock restarts %llu (%u), %llu slips; the clock domain "
+			 "unlocked %.3f s (%.3f); at the end %s, %s, %s", (double)h.silent / SEC,
 			 c->silent_ms / 1e3, (double)h.silent_locked / SEC, h.interrupted, c->interrupted, h.unlocked, c->unlocked,
-			 (unsigned long long)h.restarts, c->restarts, (unsigned long long)h.slips, h.playing ? "playing" : "silent",
-			 h.locked ? "locked" : "unlocked");
+			 (unsigned long long)h.restarts, c->restarts, (unsigned long long)h.slips,
+			 (double)h.domain_unlocked / SEC, c->domain_ms / 1e3, h.playing ? "playing" : "silent",
+			 h.locked ? "locked" : "unlocked", h.held ? "in a hold" : "in no hold");
 		check(c->what, ok, d);
 	}
 	playout_free(&pob);

@@ -158,6 +158,13 @@ int64_t media_clock_time_of(const struct media_clock *v, int64_t f);
 int64_t media_clock_frame_at(const struct media_clock *v, int64_t t);
 // Whether frame f starts one of the media clock's 96-frame CRF events.
 bool media_clock_crf_event(const struct media_clock *v, int64_t f);
+// Whether the clock domain shows as locked: the reference is, or the timeline
+// holds over for it. An AAF clock source lost is still locked while it is held
+// over (MEDIA_CLOCK_HOLDOVER_NS), as Milan v1.2 5.3.11.2 leaves "locked" to the
+// manufacturer and Annex B.1 recommends that holdover; unlocked once it
+// expires. So is an input held through uncertain gPTP time, until its hold has
+// lasted too long (uncertain.h). `locked` itself stays the reference's.
+bool media_clock_domain_locked(const struct media_clock *mc);
 // The media clock against gPTP, in ppb (a faster clock is positive): 0 on INTERNAL.
 int64_t media_clock_rate_ppb(const struct media_clock *v);
 

@@ -7,8 +7,12 @@
 // tu for 2 s from its step. crf_rx.c's own code runs, stepped by the test on a
 // time of its own; its PDUs come through the listener's handoff.
 //
-// One line a case: how long the input showed itself unlocked, and its counters
-// from before the change on. `-t` prints the table alone.
+// The clock domain follows the input, as milan-mediad's main loop has it: every
+// 100 ms.
+//
+// One line a case: how long the input and the domain showed themselves
+// unlocked, and the counters from before the change on. `-t` prints the table
+// alone.
 
 #define _GNU_SOURCE
 #include <time.h>
@@ -57,6 +61,7 @@ static struct crf_rx_others box;
 static struct gptp_time clk;
 static struct milan_dp dp;
 static struct media_ref ref;
+static struct media_clock mc;
 static struct crf_rx x;
 
 // the board's gPTP time from now on: `ahead` past the true time; a step is a jump of the model (gptp_time.h)
@@ -75,6 +80,7 @@ static void start(void)
 	memset(&box, 0, sizeof box);
 	memset(&dp, 0, sizeof dp);
 	memset(&ref, 0, sizeof ref);
+	media_clock_init(&mc);
 	mono_ns = MONO0;
 	assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sock) == 0);
 	gptp_time_init(&clk);
@@ -110,7 +116,11 @@ struct change {
 	struct step talker, board;
 	unsigned lost_ms;               // the PDU of this time is lost
 	int64_t jitter_ns;              // every other stamp is this much late
+	unsigned stops_ms;              // the talker's last PDU, 0: it goes on
+	unsigned unbound_ms;            // the input unbound, 0: it stays
+	bool caught;                    // the board steps while a PDU waits in the handoff
 	unsigned unlocked;              // MEDIA_UNLOCKED, by the rule of #370
+	unsigned domain_ms;             // the clock domain unlocked, at most
 };
 
 static int64_t stepped(const struct step *s, unsigned ms)
@@ -118,8 +128,8 @@ static int64_t stepped(const struct step *s, unsigned ms)
 	return s->at_ms != 0u && ms >= s->at_ms && (s->until_ms == 0u || ms < s->until_ms) ? s->ns : 0;
 }
 
-// the talker's PDU of this moment, handed over 0.2 ms after it left
-static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq)
+// the talker's PDU of this moment, handed over 0.2 ms after it left; the board steps by `caught` before it is taken
+static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq, int64_t caught)
 {
 	static const uint8_t dst[6] = {0x91, 0xe0, 0xf0, 0, 0xfe, 1}, src[6] = {2, 0, 0, 0, 0, 1};
 	struct crf_pdu p = {.sv = true, .stream_id = SID, .seq = seq, .type = CRF_TYPE_AUDIO_SAMPLE, .base_frequency = 48000,
@@ -131,6 +141,9 @@ static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq)
 	assert(n != 0u);
 	mono_ns += 200000;
 	crf_rx_post_frame(&box, frame, n, gptp_now(&clk));
+	if (caught != 0) {
+		board_time(caught, true);
+	}
 	crf_rx_step(&x);
 	mono_ns -= 200000;
 }
@@ -140,36 +153,53 @@ struct seen {
 	uint32_t unlocked, interrupted;
 	int64_t rate_ppb;               // the largest rate shown while locked: the talker's clock runs true
 	bool locked;                    // at the end
+	unsigned domain_unlocked_ms;
+	uint64_t restarts;
+	bool domain;                    // at the end
+	bool held;                      // at the end a hold still shows: the input's, its reference's or the clock's
 };
 
 static struct seen change_run(const struct change *c)
 {
 	struct seen s = {0};
 	uint32_t unlocked0 = 0, interrupted0 = 0;
+	uint64_t restarts0 = 0;
 	const struct milan_media_crf *rep;
 	start();
 	rep = &x.run->rep;
 	for (unsigned ms = 1; ms < c->secs * 1000u; ++ms) {
 		mono_ns = MONO0 + ms * NS_MS;
-		board_time(stepped(&c->board, ms), stepped(&c->board, ms) != stepped(&c->board, ms - 1u));
-		if (ms % 2u == 0u && ms != c->lost_ms) {
-			crf_pdu_of(c, ms, (uint8_t)(ms / 2u));
+		const int64_t was = stepped(&c->board, ms - 1u), is = stepped(&c->board, ms);
+		board_time(c->caught ? was : is, !c->caught && is != was);
+		if (ms == c->unbound_ms) {
+			dp.sinks[4].bound = dp.sinks[4].listening = 0;
+		}
+		if (ms % 2u == 0u && ms != c->lost_ms && (c->stops_ms == 0u || ms <= c->stops_ms)) {
+			crf_pdu_of(c, ms, (uint8_t)(ms / 2u), c->caught && is != was ? is : 0);
 		} else {
 			crf_rx_step(&x);
+		}
+		if (ms % 100u == 0u) {
+			media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, gptp_now(&clk));
 		}
 		if (ms == 2000u) {
 			unlocked0 = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED];
 			interrupted0 = rep->milan.value[MILAN_SI_STREAM_INTERRUPTED];
+			restarts0 = mc.restarts;
 		}
 		if (ms >= 2000u && rep->locked) {
 			const int64_t rate = rep->rate_ppb < 0 ? -rep->rate_ppb : rep->rate_ppb;
 			s.rate_ppb = rate > s.rate_ppb ? rate : s.rate_ppb;
 		}
 		s.unlocked_ms += ms >= 2000u && !rep->locked ? 1u : 0u;
+		s.domain_unlocked_ms += ms >= 2000u && !media_clock_domain_locked(&mc) ? 1u : 0u;
 	}
 	s.unlocked = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED] - unlocked0;
 	s.interrupted = rep->milan.value[MILAN_SI_STREAM_INTERRUPTED] - interrupted0;
 	s.locked = rep->locked;
+	s.restarts = mc.restarts - restarts0;
+	s.domain = media_clock_domain_locked(&mc);
+	s.held = rep->hold != HOLD_NONE || rep->hold_reason != 0u || ref.hold != HOLD_NONE || mc.hold != HOLD_NONE;
 	stop();
 	return s;
 }
@@ -179,6 +209,7 @@ static struct seen change_run(const struct change *c)
 #define BOTH(ns_, talker_ms, board_ms) .talker = {.at_ms = (talker_ms), .ns = (ns_)}, .board = {.at_ms = (board_ms), .ns = (ns_)}
 static const struct change changes[] = {
 	{.what = "no change", .secs = 12},
+	{.what = "tu for 2 s", .secs = 14, UNCERTAIN},
 	{.what = "new time +1 s, the talker first, the board 0.5 s later", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500)},
 	{.what = "new time -1 s, the talker first, the board 0.5 s later", .secs = 14, UNCERTAIN, BOTH(-NS_S, 5000, 5500)},
 	{.what = "new time +1 s, the board first, the talker 0.5 s later", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5000)},
@@ -186,31 +217,50 @@ static const struct change changes[] = {
 	{.what = "new time +1 s, both at once", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5000)},
 	{.what = "+1 s, the board first, between two PDUs", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5001)},
 	{.what = "-1 s, the talker first, 200 ns of jitter", .secs = 14, UNCERTAIN, BOTH(-NS_S, 5000, 5500), .jitter_ns = 200},
+	{.what = "+1 s, the board first, a PDU in the handoff", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5000), .caught = true},
+	{.what = "-1 s, the board first, a PDU in the handoff", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000), .caught = true},
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, .talker = {5000, 7000, NS_S}},
 	{.what = "stamps 1 s behind", .secs = 12, UNCERTAIN, .talker = {5000, 7000, -NS_S}},
 	{.what = "near stamps, 1 PDU lost", .secs = 12, UNCERTAIN, .lost_ms = 6000},
-	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1},
+	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .domain_ms = 10500},
+	{.what = "the talker stops in the hold", .secs = 25, UNCERTAIN, .stops_ms = 6000},
+	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .unbound_ms = 6000},
 };
+
+static bool as_ruled(const struct change *c, const struct seen *s)
+{
+	if (c->stops_ms != 0u || c->unbound_ms != 0u) {
+		// a hold does not outlive its stream: the reference is lost, and the clock restarts once for it
+		return !s->locked && !s->domain && !s->held && s->unlocked == 1u && s->restarts == 1u &&
+		       s->interrupted == (c->stops_ms != 0u ? 1u : 0u);
+	}
+	return s->unlocked == c->unlocked && s->interrupted == 0u && s->locked && s->rate_ppb <= RATE_PPB && s->restarts <= 1u &&
+	       s->domain && s->domain_unlocked_ms <= c->domain_ms && (!s->held || c->secs < 14u);
+}
 
 int main(int argc, char **argv)
 {
 	const bool table = argc > 1 && strcmp(argv[1], "-t") == 0;
 	int failures = 0;
 	if (table) {
-		printf("%-58s %10s  %4s %4s %8s  end\n", "case (CRF input)", "unlocked s", "INT", "UNL", "ppb");
+		printf("%-58s %10s  %4s %4s %4s %8s %8s  end\n", "case (CRF input)", "unlocked s", "INT", "UNL", "rst", "domain s",
+		       "ppb");
 	}
 	for (unsigned k = 0; k < sizeof changes / sizeof changes[0]; ++k) {
 		const struct change *c = &changes[k];
 		const struct seen s = change_run(c);
-		const bool ok = s.unlocked == c->unlocked && s.interrupted == 0u && s.locked && s.rate_ppb <= RATE_PPB;
+		const bool ok = as_ruled(c, &s);
 		failures += ok ? 0 : 1;
 		if (table) {
-			printf("%-58s %10.3f  %4u %4u %8lld  %s%s\n", c->what, s.unlocked_ms / 1e3, s.interrupted, s.unlocked, (long long)s.rate_ppb,
-			       s.locked ? "locked" : "unlocked", ok ? "" : "  <- not as ruled");
+			printf("%-58s %10.3f  %4u %4u %4llu %8.3f %8lld  %s%s%s\n", c->what, s.unlocked_ms / 1e3, s.interrupted, s.unlocked,
+			       (unsigned long long)s.restarts, s.domain_unlocked_ms / 1e3, (long long)s.rate_ppb,
+			       s.locked ? "locked" : "unlocked", s.held ? ", HELD" : "", ok ? "" : "  <- not as ruled");
 		} else {
-			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u, rate shown at most %lld ppb off, at the end %s\n",
-			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted, (long long)s.rate_ppb,
-			       s.locked ? "locked" : "unlocked");
+			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u, clock restarts %llu, the domain "
+			       "unlocked for %.3f s, rate shown at most %lld ppb off, at the end %s, %s\n",
+			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted,
+			       (unsigned long long)s.restarts, s.domain_unlocked_ms / 1e3, (long long)s.rate_ppb,
+			       s.locked ? "locked" : "unlocked", s.held ? "in a hold" : "in no hold");
 		}
 	}
 	printf("test_crf_hold: %s (%d of %zu cases not as ruled)\n", failures == 0 ? "PASS" : "FAIL", failures,
