@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// PocketBeagle 2 with the Ethernet Cap rev C: a DP83867 at MDIO address 0. Never built.
+// PocketBeagle 2 with the Ethernet Cap rev C: a DP83867 at MDIO address 0. One cap has run.
 // How to read and change a table: docs/network/two-phys.md.
 include pb2-ethcap.table;
 

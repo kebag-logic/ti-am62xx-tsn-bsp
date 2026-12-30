@@ -8,11 +8,11 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 ### The Ethernet Cap's device tree
 
-- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). Untested on hardware.
+- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). The choice of rev D is untested on hardware.
 - A card written with 4.1.0 or older keeps its boot script when it is updated.
 - For rev D, write such a card anew, or set `pb2_dtb` by hand once both slots hold that tree ([how](docs/network/two-phys.md#name-a-tree-by-hand)).
 - A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
-- A device tree for the Ethernet Cap rev C, which was never built: named by hand.
+- A device tree for the Ethernet Cap rev C, named by hand. One cap has run: it links at 1000 Mb/s. Audio on it is not tested yet.
 
 ### Ethernet link and PHY
 

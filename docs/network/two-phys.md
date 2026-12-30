@@ -123,9 +123,13 @@ A wrong read among them gets a third try. No cap, no answer or another PHY give 
 
 So does a U-Boot environment with no room for the script's own names. It then touches no pin.
 
-Rev B and rev C have the same ID and address. Rev C was never built, so nothing looks for it yet.
+Rev B and rev C have the same ID and address, so the script cannot tell them apart. Rev C's tree is named by hand.
 
-**Untested on hardware**, like rev D itself. A model of the bus and U-Boot's own shell on a PC run the script.
+One rev C has run on this tree and links at 1000 Mb/s full duplex. Audio on it is not tested yet.
+
+The script has run on a rev C cap: it read the ID, took the default tree, then the tree named by hand.
+
+**Rev D's choice is untested on hardware**, like rev D itself. A model of the bus and U-Boot's own shell on a PC run the script.
 
 ## What the build checks
 
