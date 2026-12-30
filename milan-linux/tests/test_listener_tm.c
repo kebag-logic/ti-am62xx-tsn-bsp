@@ -211,6 +211,7 @@ static void ways_out(void)
 		{"with a toggled mr, placed anew", {.margin = AHEAD, .tv = true, .channels = 8}, 6, .toggles = true, .written = 6},
 		{"in another format", {.margin = AHEAD, .tv = true, .channels = 4}, 6, .written = MTM_NOT_PLAYED, .counts = FORMAT},
 		{"too early", {.margin = 9 * MS, .tv = true, .channels = 8}, 6, .written = MTM_NOT_PLAYED, .counts = EARLY},
+		{"too early, with tu, behind the last", {.margin = 9 * MS, .tv = true, .tu = true, .channels = 8}, 6, .written = 6, .counts = EARLY},
 		{"the first one, without tv", {.margin = AHEAD, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
 		{"the first one, with tu", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
 		{"without tv, behind the last", {.margin = AHEAD, .channels = 8}, 6, .written = 6},

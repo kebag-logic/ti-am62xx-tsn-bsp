@@ -814,10 +814,12 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		}
 		return;
 	}
-	if (early) {
+	if (early && !pdu->tu) {
 		// too far in the future to process (Milan v1.2 Table 5.6): not played,
 		// its frames silent as a lost PDU's, so a run of them interrupts the
-		// playback as a gap would
+		// playback as a gap would. With tu set the stamp may not be gPTP time
+		// (IEEE 1722-2016 4.4.4.7): it says nothing of when to play, and the
+		// PDU follows the last one (below)
 		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
 			stop_playback(ls, in);

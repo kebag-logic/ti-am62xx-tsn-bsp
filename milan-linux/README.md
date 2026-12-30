@@ -413,7 +413,7 @@ The difference from *T* + `-R` + `-Q` is the presentation error:
 
   While tu is set (4.4.4.7), or tv clear, PDUs are played as they come, with no jump and no servo step.
 
-  A PDU stamped more than 4 x PTO ahead is too far in the future to process, and is dropped.
+  A PDU stamped more than 4 x PTO ahead is too far in the future to process, and is dropped. With tu set it is played as it comes, and still counted.
 
 The media block holds each event's raw count: `listener_frames_rx` (PDUs), `_seq_mismatch`, `_late_timestamp`, `_early_timestamp`, `_unsupported_format`, `_media_locked`, `_media_unlocked`, `_jumps`, `_stream_interrupted`, `_timestamp_uncertain` and `_media_restarts`.
 
@@ -425,7 +425,7 @@ Most other counters count 125 us class A observation intervals containing their 
 
 All are zeroed each time the input goes from not bound to bound, or is re-patched to another talker while bound (`milan-dp`'s `binds`: each binding milan-ctrld publishes, however fast they come).
 
-A PDU stamped too far ahead is not played, so a run of them interrupts the playback as a gap does.
+A PDU stamped too far ahead without tu is not played, so a run of them interrupts the playback as a gap does.
 
 Its counters are valid only once its receive socket is set up; a setup that fails is logged with its step, and the input reports none valid.
 

@@ -24,7 +24,8 @@
 //   set (4.4.4.7), UNSUPPORTED_FORMAT a PDU in another format than the input's
 //   (INT32, 48 kHz, channels[k]; another subtype too), LATE_TIMESTAMP a PDU
 //   stamped in the past, or too late for its frames to be played,
-//   EARLY_TIMESTAMP one more than 4 x PTO ahead, which is not played.
+//   EARLY_TIMESTAMP one more than 4 x PTO ahead, which is not played unless
+//   tu is set: then it follows the last one.
 // * The stream is placed by its first timed PDU; after that each PDU lands 6
 //   frames after the last. A PDU that would land more than a frame away is
 //   placed afresh (`jumps`), and the playback is interrupted

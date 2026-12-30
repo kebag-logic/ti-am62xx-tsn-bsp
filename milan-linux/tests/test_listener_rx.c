@@ -68,6 +68,10 @@
 //      write the same frames there, each committed on its input's own row.
 //  12. Each input's maps after every change of its routes or its format, 8
 //      channels to 2 and back: those its routes give for them (#179).
+//  13. A talker whose stamps go 1 s ahead, as when it has a new grandmaster's
+//      time before the board: with tu set the stream plays on, bit-exact, and
+//      EARLY_TIMESTAMP counts; without tu, or once tu falls, its PDUs are not
+//      played until their stamps are back (#370).
 
 #include "../src/listener.c"
 #if MEDIA_TM
@@ -1581,6 +1585,66 @@ static void test_jack_rows(void)
 	playout_free(&jackp);
 }
 
+// ---- 13. stamps far ahead, with tu set and without
+
+#define FAR_AHEAD_NS 1000000000ll
+
+struct far_ahead {
+	const char *what;
+	unsigned tu_pdus;               // of the PDUs from the change on, the first so many carry tu
+	unsigned ahead_pdus;            // and the first so many are stamped FAR_AHEAD_NS ahead
+	unsigned dropped;               // those not played
+};
+
+static void far_ahead_run(const struct far_ahead *a)
+{
+	const unsigned runs[1] = {8};
+	setup(1, runs);
+	reset_talkers();
+	sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
+	expect_usb(0, 4, 1);
+	talker_start(&tk[0], 1, REFERENCE_SID, REFERENCE_DMAC, 4, 0.0);
+	run_ms(500);
+	const uint32_t unlocked0 = q(0, MILAN_SI_MEDIA_UNLOCKED), counted0 = q(0, MILAN_SI_EARLY_TIMESTAMP);
+	tk[0].tu_from = tk[0].sent;
+	tk[0].tu_to = tk[0].sent + a->tu_pdus;
+	tk[0].shift_ns = FAR_AHEAD_NS;
+	tk[0].shift_n = a->ahead_pdus;
+	run_ms(1000);                   // all of it over, and the stream on the clock again
+
+	const struct milan_media_listener *rep = &st.in[0].rep;
+	const uint32_t interruptions_due = a->dropped > 0u ? 1u : 0u;
+	const uint32_t unlocked = q(0, MILAN_SI_MEDIA_UNLOCKED) - unlocked0, counted = q(0, MILAN_SI_EARLY_TIMESTAMP) - counted0;
+	char d[320];
+	snprintf(d, sizeof d,
+		 "%u PDUs with tu, %u stamped 1 s ahead: %llu of %llu played, %llu holes, %llu slips; early_timestamp %llu, "
+		 "EARLY_TIMESTAMP %u, STREAM_INTERRUPTED %u, MEDIA_UNLOCKED %u, locked %u", a->tu_pdus, a->ahead_pdus,
+		 (unsigned long long)rep->frames_rx, (unsigned long long)tk[0].sent, (unsigned long long)usb[0].holes,
+		 (unsigned long long)usb[0].slips, (unsigned long long)rep->early_timestamp, counted,
+		 q(0, MILAN_SI_STREAM_INTERRUPTED), unlocked, rep->locked);
+	check(a->what,
+	      rep->frames_rx == tk[0].sent - a->dropped && usb[0].holes == 6u * a->dropped &&
+		      usb[0].slips == interruptions_due && usb[0].wrong == 0u && rep->early_timestamp == a->ahead_pdus &&
+		      counted > 0u && q(0, MILAN_SI_STREAM_INTERRUPTED) == interruptions_due && unlocked == interruptions_due &&
+		      rep->locked == 1u,
+	      d);
+}
+
+static void test_far_ahead(void)
+{
+	static const struct far_ahead cases[] = {
+		{"stamps 1 s ahead with tu set: the stream plays on, bit-exact, and EARLY_TIMESTAMP counts",
+		 .tu_pdus = 4000, .ahead_pdus = 3000, .dropped = 0},
+		{"stamps 1 s ahead without tu: not played, one interruption, back once the stamps are",
+		 .tu_pdus = 0, .ahead_pdus = 3000, .dropped = 3000},
+		{"tu falls while the stamps are still 1 s ahead: played up to there, then not until they are back",
+		 .tu_pdus = 2000, .ahead_pdus = 3000, .dropped = 1000},
+	};
+	for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+		far_ahead_run(&cases[k]);
+	}
+}
+
 int main(void)
 {
 #if MEDIA_TM
@@ -1615,6 +1679,7 @@ int main(void)
 	test_loop_moved();
 	test_loop_cut();
 	test_loop_agree();
+	test_far_ahead();
 	playout_free(&pob);
 	printf("test_listener_rx: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;
