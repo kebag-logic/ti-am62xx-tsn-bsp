@@ -13,7 +13,7 @@ Hosts see USB device revision 41.01 (`0x4101`).
 ### gPTP
 
 - The kernel waits after each PTP timestamp it takes from the Ethernet chip's queue, as the chip's manual asks. Before, one could be read twice or be lost.
-- This is mainline's own patch, from kernel 7.4. The fault was read from the code, not seen on our board.
+- This is mainline's own patch, merged after kernel 7.4. The fault was read from the code, not seen on our board.
 
 ### Telemetry
 
