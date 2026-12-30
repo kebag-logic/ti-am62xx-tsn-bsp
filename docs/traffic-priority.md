@@ -165,7 +165,8 @@ What no AVB stack leads to:
 - Both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
 - From then on the NAPI threads on CPU 0 take the streams that still come in, and CPU 0 is full.
 - So at its last exit the last thread of `milan-mediad` tries to move to the talker's CPU (`AVB_RT_CPU`), and gives the process's memory back there.
-- The talker's loop has left that CPU by then. It need not be empty: a NAPI thread or another program may run there. A thread that may not move ends where it is.
+- The talker's loop has left that CPU by then. It need not be empty: a NAPI thread or another program may run there.
+- A thread that may not move ends where it is.
 - A `milan-mediad` that starts again keeps all its CPUs.
 - A daemon still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`still present after 3 s: SIGKILL sent`).
 - One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`). Both times go by the clock.
