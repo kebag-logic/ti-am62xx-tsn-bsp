@@ -199,7 +199,22 @@ DP_SHM=${AVB_DP_SHM:-/dev/shm/milan-datapath}
 pidf() { echo "$RUN/$1.pid"; }
 # there from restart-media's stop of milan-mediad until it runs again
 MEDIA_DOWN=$RUN/media-down
-running() { [ -f "$(pidf "$1")" ] && kill -0 "$(cat "$(pidf "$1")")" 2>/dev/null; }
+# runs <pid>: 1 when that process has ended, also when its parent, init, has not
+# cleared it yet: kill -0 still finds it then. It is in state Z, but so is one
+# whose first thread alone has ended, and another may still hold the gadget's
+# PCMs: the number of its threads tells (proc_pid_stat(5), fields 3 and 20)
+runs() {
+	[ -n "$1" ] || return 1
+	stat=
+	{ read -r stat < "/proc/$1/stat"; } 2>/dev/null
+	# shellcheck disable=SC2086 # the fields after the name
+	set -- ${stat##*) }
+	case "${1:-X}" in
+	Z) [ "${18}" -gt 1 ] ;;
+	X) return 1 ;;
+	esac
+}
+running() { [ -f "$(pidf "$1")" ] && runs "$(cat "$(pidf "$1")")"; }
 
 # daemon <name> <args...>: started in the background, unless it runs already
 # (launched then says which); alive <name> afterwards tells whether it
@@ -241,7 +256,7 @@ dp_ready() {
 wait_dp() {
 	i=0
 	while ! dp_ready "$1" && [ "$i" -lt 60 ]; do
-		kill -0 "$1" 2>/dev/null || return 1
+		runs "$1" || return 1
 		sleep 0.05
 		i=$((i + 1))
 	done
