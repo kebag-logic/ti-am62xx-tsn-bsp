@@ -29,7 +29,7 @@ frame n carrying n * 32 + c, as four 8-channel streams bound to B's inputs.
    absorbed, none of it lost or repeated. The codec path's fixed latency is
    not a presentation error, not a jump: the jack's playout keeps its first
    placement, and milan-mediad logs the latency it measured after it and the
-   frames it skipped for it. latency_range() says what the measurement can be.
+   frames it skipped for it. latency_limits() says which measurements pass.
 4. REMOVE_AUDIO_MAPPINGS: the jack is silent again.
 """
 
@@ -58,7 +58,8 @@ RUN = 32                                # the port's clusters before the jack's:
 ROWS = [(0, 2, RUN + 0, 0), (1, 5, RUN + 1, 0)]
 L_USB, R_USB = 0 * 8 + 2, 1 * 8 + 5     # the USB channels of the rows' stream channels
 CONVERTER_FRAMES = 16                   # what the jack's rate converter holds (src/asrc.h, ASRC_TAPS / 2)
-LATENCY_LINE = r"jack latency (-?\d+) us measured after placement .*?(\d+) frames skipped"
+LATENCY = "jack latency "                # milan-mediad's line on a measurement (jack_latency_report)
+LATENCY_LINE = LATENCY + r"(-?\d+) us measured after placement \d+ \(\d+ since the last line\), (\d+) frames skipped$"
 QUEUE_US = 8000                         # the jack's queue: milan-mediad -q, as both scripts start it
 SETTLE_S = 25                           # the servo's lock (about 10 s) and the measured stretch
 MEASURE_S = 8                           # the last seconds the drift is measured over
@@ -174,28 +175,35 @@ def unchanged(lines: list, end: int) -> tuple[bool, bool, str]:
             f"{sorted(set(jumps))}, underruns {sorted(set(underruns))}" + ("" if whole else "; not one whole run"))
 
 
-def latency_range(path_us: int) -> tuple[int, int]:
-    """The least and the most the playout can measure after a placement, in us, on a codec path of path_us.
+def latency_limits(path_us: int) -> tuple[int, int]:
+    """The acceptance limits of a measurement after a placement, in us, for a codec path of path_us.
 
-    The least: the simulated codec counts the path in whole frames, and the converter adds the frames it holds.
-    One frame less, as the playout places on a whole frame, and another as the converter's delay is rounded.
-    The most: the time the placement took to start the codec is in the measurement, and is a real lateness. The
-    playout makes it up by skipping frames, at most half its queue (src/playout.c), and its frames are late past
-    that. How long a start takes is the host's: tests/test_playout_latency.c has the exact value, on a fake clock."""
+    The least: the simulated codec counts the path in whole frames, and the converter adds the frames it holds. The
+    playout places on the next whole frame, which takes one off. One more is allowed for rounding, to be safe.
+    The most: the compensation budget. The time the codec took to start is a real lateness, in the measurement, and
+    the playout makes up half its queue of it at most (src/playout.c). A measurement can be larger, but the frames
+    then stay late. How long a start takes is the host's, so this limit is wide: tests/test_playout_latency.c has
+    the exact value, on a fake clock."""
     frames = path_us * RATE // 1_000_000 + CONVERTER_FRAMES
     return (frames - 2) * 1_000_000 // RATE, QUEUE_US // 2
 
 
 def latency_faults(log: str, path_us: int) -> list[str]:
-    """The measurements in the log outside latency_range(), or with another number of frames skipped than theirs."""
-    least, most = latency_range(path_us)
+    """What is wrong with the measurements in the finished log: a line that is not whole, a measurement outside
+    latency_limits(), or a number of frames skipped that it cannot have."""
+    least, most = latency_limits(path_us)
     faults = []
-    for us, skipped in ((int(a), int(b)) for a, b in re.findall(LATENCY_LINE, log)):
-        # the log cuts the measurement to whole us: the frames of the next one are right as well
-        frames = range(us * RATE // 1_000_000, (us + 1) * RATE // 1_000_000 + 1)
+    for line in (x for x in log.splitlines() if LATENCY in x):
+        m = re.search(LATENCY_LINE, line)
+        if not m:
+            faults.append(f"not understood: {line}")
+            continue
+        us, skipped = int(m.group(1)), int(m.group(2))
+        # the log cuts the measurement to whole us: it was up to 999 ns more
+        fewest, highest = us * 1000 * RATE // 1_000_000_000, (us * 1000 + 999) * RATE // 1_000_000_000
         if not least <= us <= most:
             faults.append(f"{us} us")
-        elif skipped not in frames:
+        elif not fewest <= skipped <= highest:
             faults.append(f"{us} us with {skipped} frames skipped")
     return faults
 
@@ -238,13 +246,12 @@ def graded(g, left: array, right: array, lo: int, hi: int, ppm: float, early: st
     # a codec that ran dry for a few microframes leaves the rate within its limit, and the ramp has no step there
     g.check("3 the codec never ran dry: no underrun since the playout first reported active",
             never_dry, counts)
-    measured = [int(us) for us, _ in re.findall(LATENCY_LINE, log)]
-    least, most = latency_range(int(latency_us))
+    least, most = latency_limits(int(latency_us))
     faults = latency_faults(log, int(latency_us))
-    said = f"{measured} us" if measured else "no 'jack latency' line"
+    said = [x[x.index(LATENCY):] for x in log.splitlines() if LATENCY in x]
     g.check(f"3 the jack's playout logged the latency it measured after its placement, {least} to {most} us for a "
-            f"path of {latency_us} us, and skipped its frames", bool(re.search(LATENCY_LINE, early)) and not faults,
-            said + (f"; wrong: {', '.join(faults)}" if faults else ""))
+            f"path of {latency_us} us, and skipped its frames", LATENCY in early and not faults,
+            f"wrong: {', '.join(faults)}" if faults else ", ".join(said) or f"no '{LATENCY.strip()}' line")
 
 
 def main() -> int:

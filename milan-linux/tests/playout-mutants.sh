@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# The mutants of src/playout.c, and of the listener's use of it, that #125's, #151's and #179's
-# tests must kill. Each one replaces fragments of a scratch copy of one file. It is killed only if its test
+# The mutants of src/playout.c, of the listener's use of it and of the jack's rate converter before
+# it, that #125's, #151's, #179's and #400's tests must kill. Each one replaces fragments of a
+# scratch copy of one file. It is killed only if its test
 # builds, then fails with the evidence named with it: the [FAIL] line of the
 # case that must catch it (exit 1), or a ThreadSanitizer data race between the
 # two functions named (exit 66). A mutant that does not build, or whose test
@@ -27,7 +28,8 @@ count=0
 
 # The tests that kill them, unchanged first (the race test with its positive control)
 for target in check-playout-gate check-playout-retry check-playout-stress check-playout-gate-race check-playout-torn \
-	check-playout-publish check-playout-horizon check-playout-map check-listener-rx check-playout-stretch; do
+	check-playout-publish check-playout-horizon check-playout-map check-listener-rx check-playout-stretch \
+	check-playout-latency; do
 	if ! make -C "$scratch" O="$scratch/build" "$target" >"$scratch/base.log" 2>&1; then
 		tail -20 "$scratch/base.log"
 		echo "playout mutants: $target fails on the unchanged source" >&2
@@ -57,7 +59,7 @@ mutant() {
 	local bin="test_${target#check-}"
 	bin="${bin//-/_}"
 	local build="$scratch/build-$id" log="$scratch/$id.log"
-	cp src/playout.c src/listener.c "$scratch/src/"
+	cp src/playout.c src/listener.c src/asrc.c "$scratch/src/"
 	if ! python3 -c '
 import sys
 from pathlib import Path
@@ -829,6 +831,57 @@ mutant 67 check-playout-stretch 'line:^\[FAIL\] S2 ' <<'M'
 	if (adjacent && p->diag_tags == NULL) {
 ----
 	if (adjacent) {
+M
+
+# --- the mutants (#400): the sink's latency, measured after a placement and skipped ---
+# 75: measured one frame too late
+mutant 75 check-playout-latency 'line:^FAIL placement 1: measured 1416666 ns, want 1395833$' <<'M'
+			measure = false;
+			int64_t late =
+----
+			measure = false;
+			err_lo += 1000000000 / FS;
+			int64_t late =
+M
+# 76: the first placement's measurement published as 0, the next one right
+mutant 76 check-playout-latency 'line:^FAIL placement 1: measured 0 ns, want 1395833$' <<'M'
+			atomic_store_explicit(&p->latency_ns, err_lo, memory_order_relaxed);
+----
+			atomic_store_explicit(&p->latency_ns, rep.placements > 1 ? err_lo : 0, memory_order_relaxed);
+M
+# 77: one frame less skipped than published
+mutant 77 check-playout-latency 'line:^FAIL placement 1: skipped 65 frames, published 66, want 66$' <<'M'
+			if (late > 0) {
+				skip(p, w + late);
+----
+			if (late > 0) {
+				late--;
+				skip(p, w + late);
+M
+# 78: half the frames skipped, and published so
+mutant 78 check-playout-latency 'line:^FAIL placement 1: skipped 33 frames, published 33, want 66$' <<'M'
+			atomic_store_explicit(&p->latency_ns, err_lo, memory_order_relaxed);
+----
+			late /= 2;
+			atomic_store_explicit(&p->latency_ns, err_lo, memory_order_relaxed);
+M
+# 79: the converter's delay one frame too many
+mutant 79 check-playout-latency 'line:^FAIL placement 1: measured 1416666 ns, want 1395833$' src/asrc.c <<'M'
+	return lround(converter_held(&a->cv) + queued);
+----
+	return lround(converter_held(&a->cv) + queued) + 1;
+M
+# 80: the converter's delay without the frames it holds
+mutant 80 check-playout-latency 'line:^FAIL placement 1: measured 1062500 ns, want 1395833$' src/asrc.c <<'M'
+	return lround(converter_held(&a->cv) + queued);
+----
+	return lround(0 * converter_held(&a->cv) + queued);
+M
+# 81: the converter's frames counted twice
+mutant 81 check-playout-latency 'line:^FAIL placement 1: measured 1729166 ns, want 1395833$' src/asrc.c <<'M'
+	return lround(converter_held(&a->cv) + queued);
+----
+	return lround(2 * converter_held(&a->cv) + queued);
 M
 
 if $self_test; then
