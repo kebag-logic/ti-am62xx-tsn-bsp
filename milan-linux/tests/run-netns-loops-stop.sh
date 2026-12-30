@@ -14,6 +14,9 @@
 #   - the talker's NAPI under another id: it starts again with the loops;
 #   - SIGTERM during the start: it ends, and does not say it starts again;
 #   - no talker thread: it exits 1.
+# Once it ends for good its last thread, which gives the memory back, is on the
+# talker's CPU, where it may go there. One that starts again takes that to no new
+# start.
 # tests/rtc_poll_fake_start.c stands in for the driver, notes each thread's
 # create and join, and looks at them and at the sockets at each of these. On a
 # veth only the talker has an AF_XDP socket: that the listener's is closed in time
@@ -62,7 +65,7 @@ napi() { echo "$1 $T 1 68 0" > "$TMP/napi.new" && mv "$TMP/napi.new" "$TMP/napi"
 set -- $(awk '/^Cpus_allowed_list/ { n = split($2, r, ","); for (i = 1; i <= n; ++i) { m = split(r[i], e, "-");
 	for (c = e[1]; c <= e[m]; ++c) print c } }' /proc/self/status | tail -n 3)
 [ $# = 3 ] || { echo "loops-stop: needs three CPUs"; exit 1; }
-CPUS="-a $1 -b $2 -A $3"
+CPUS="-a $1 -b $2 -A $3" TALKER_CPU=$1
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 numtxqueues 4 numrxqueues 4 type veth peer name veth1 \
@@ -103,6 +106,12 @@ ended() {
 		"$after time(s) after, $early too early$(sed -n 's/^.* TOO EARLY: /; &/p' "$TMP/log" | tr -d '\n')"
 	[ "$fail" = 0 ] || sed 's/^/    /' "$TMP/log"
 }
+# <count>: so many starts, each free to run where the first was
+started_free() {
+	first=$(sed -n '/^first thread: /{p;q;}' "$TMP/log")
+	lines "$what: every start with the CPUs of the first" "^$first$" "$1"
+}
+last_on_talkers() { lines "$what: the last thread ends on the talker's CPU" "^last thread: 1 CPU(s), from CPU $TALKER_CPU$" 1; }
 on="loops on: the talker on CPU"
 again="starting again without the loops"
 
@@ -113,6 +122,13 @@ kill "$P"
 ended 0
 lines "$what: both asked, then joined" "^first join with both asked" 1
 lines "$what: the RCU housekeeping" "^housekeeping lowered after the loops" 1
+last_on_talkers
+
+start "the last thread may not change its CPU" confined
+wait_log 1 "$on"
+kill "$P"
+ended 0
+lines "$what: it ends where it is" "$(sed -n 's/^first thread/^last thread/p' "$TMP/log")$" 1
 
 for f in checks:"a check that fails" busy:"no busy mode"; do
 	start "${f#*:}" "${f%%:*}"
@@ -121,6 +137,8 @@ for f in checks:"a check that fails" busy:"no busy mode"; do
 	lines "$what: started again once" "$again" 1
 	kill "$P"
 	ended 0
+	started_free 2
+	last_on_talkers
 done
 
 start "another NAPI id" none
@@ -130,6 +148,8 @@ wait_log 2 "$on"
 lines "$what: started again with the loops" "$on" 2
 kill "$P"
 ended 0
+started_free 2
+last_on_talkers
 
 start "SIGTERM during the start" sigterm
 ended 0
