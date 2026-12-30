@@ -18,7 +18,7 @@ delay on, a wake-up event and an interrupt source enabled. Each opening of the p
   refused and the next one, after a reset, sets the chip up. Never an open port with a wrong set-up, and that includes
   the bits that the driver does not know: they are as the reset left them. The word is all ones, or shifted by a bit.
 - Such a bit that the chip changes by itself is named in the log, and refuses nothing.
-- The same after a page select that is lost, wherever it is.
+- The same after a page select that is lost, wherever it is. If the RGMII delays did not take, the port stays closed.
 - Two equal bad reads as the page is noted: this opening may be wrong, never the next one.
 - Each bit that the read-back compares, alone, in both directions; a bit without a public default refuses nothing.
 - realtek,aldps-enable keeps ALDPS on; the build's device tree check refuses it for our boards.
@@ -66,7 +66,7 @@ DRIVER = ('rtl821x_read_page', 'rtl821x_write_page', 'rtl821x_probe', 'rtl8211f_
           'rtl8211f_disable_autonomous_eee', 'rtl8211f_config_aldps', 'rtl8211f_config_rxc_ssc',
           'rtl8211f_config_sysclk_ssc', 'rtl8211f_config_clkout_ssc', 'rtl8211f_config_init', 'rtl821x_suspend',
           'rtl8211f_power_saving_off', 'rtl8211f_phycr2_written', 'rtl8211f_keep_others', 'rtl8211f_keep_other_bits',
-          'rtl8211f_check_set_up', 'rtl8211f_checked_config_init',
+          'rtl8211f_check_delays', 'rtl8211f_check_set_up', 'rtl8211f_confirm', 'rtl8211f_checked_config_init',
           'rtl8211f_checked_config_intr', 'rtl8211f_suspend')
 CALLBACKS = ('probe', 'config_init', 'config_intr', 'suspend', 'read_page', 'write_page', 'disable_autonomous_eee')
 
@@ -237,6 +237,36 @@ def lost_page_select(exe):
                 t.set_up(*board)
         assert codes[-1] == 0, (nth, codes)
     assert refused, 'no lost page select was noticed'
+    # with EEE mode stuck on as well: two other registers are never taken for PHYCR1 and PHYCR2
+    for nth in range(1, 16):
+        t = Run(exe, RTL8211F, '', 'pa', f'lost-home={nth}', f'phycr2-high={EEE:x}')
+        assert t.results()[1][0] == EIO, nth
+
+
+def lost_delay_page(exe):
+    """Each select of the delay page in turn is lost: a port that opens has its delays, and the next opening does."""
+    refused = set()
+    for nth, board in product(range(1, 16), BOARDS):
+        for openings in range(1, 8):
+            t = Run(exe, RTL8211F, '', 'p' + 'a' * openings, *board, f'lost-delay-page={nth}')
+            codes = [r[0] for r in t.results()]
+            assert codes.count(EIO) <= 1 and set(codes) <= {0, EIO}, (nth, codes)
+            if codes == [0, EIO]:
+                refused.add(nth)
+            if codes[-1] == 0:
+                t.set_up(*board)
+        assert codes[-1] == 0, (nth, codes)
+    # an opening selects the page for the two writes, then for the two reads: a lost read is asked again
+    assert refused == {1, 2}, refused
+
+
+def each_interface(exe):
+    """rgmii, rgmii-id, rgmii-rxid, rgmii-txid: the delays that the name says. Another interface: no refusal."""
+    for interface, tx, rx in ((0, 0, 0), (1, 0x100, 8), (2, 0, 8), (3, 0x100, 0)):
+        t = Run(exe, RTL8211F, '', 'pa', f'interface={interface}')
+        got = t.registers()
+        assert t.results()[1][0] == 0 and (got['txcr'] & 0x100, got['rxcr'] & 8) == (tx, rx), (interface, got)
+    assert Run(exe, RTL8211F, '', 'pa', 'interface=4').results()[1][0] == 0
 
 
 def bad_set_up_read(exe):
@@ -327,6 +357,8 @@ CASES = {
     equal_bad_page_reads: 'two equal bad reads of the page last until the next opening at most',
     page_not_readable: 'a page that cannot be read is named in the log, not taken for a missing or another ID',
     lost_page_select: 'a lost page select, wherever it is, leaves no open port on a wrong page',
+    lost_delay_page: 'RGMII delays that did not take keep the port closed; the next opening sets them',
+    each_interface: 'each RGMII interface has its delays and opens',
     bad_set_up_read: 'one bad read of PHYCR1 or PHYCR2, all ones or shifted, never leaves an open port with a wrong bit; '
                      'the next opening is right',
     changes_by_itself: 'a bit that the chip changes by itself is named in the log and refuses nothing',
@@ -360,7 +392,7 @@ MUTANTS = {
     'a bit without a public default compared': (f' {CAP};', ';', stuck_bits),
     'the tree\'s SYSCLK spread spectrum ignored': ('\t\twant |= RTL8211F_SYSCLK_SSC_EN;', '\t\twant |= 0;', stuck_bits),
     'the tree\'s CLKOUT spread spectrum ignored': ('\t\twant |= RTL8211F_CLKOUT_SSC_EN;', '\t\twant |= 0;', stuck_bits),
-    'no read-back at all': ('ret = rtl8211f_check_set_up(phydev);', 'ret = 0;', stuck_bits),
+    'no read-back at all': ('ret = rtl8211f_confirm(phydev, rtl8211f_check_set_up);', 'ret = 0;', stuck_bits),
     'ALDPS left on': ('RTL8211F_PHYCR1, RTL8211F_ALDPS, 0);', 'RTL8211F_PHYCR1, 0, 0);', own_chip),
     'ALDPS not read back': ('(ret & RTL8211F_ALDPS) != want', 'false', stuck_bits),
     'ALDPS off when asked for': (' || priv->enable_aldps)\n\t\treturn ret;', ')\n\t\treturn ret;', aldps_asked_for),
@@ -386,8 +418,18 @@ MUTANTS = {
         '\tret = rtl8211f_keep_others(', lost_page_select),
     'the page is not checked after the interrupts': (
         '\tret = rtl8211f_check_page(phydev);\n\tif (ret)\n\t\tphydev_err', '\tif (ret)\n\t\tphydev_err', lost_page_select),
-    'one bad read-back refuses': ('for (i = 0; i < RTL8211F_READS; i++) {\n\t\t\tret = rtl8211f_check', 'for (i = 0; i < 1; i++) {\n\t\t\tret = rtl8211f_check',
-                                  bad_set_up_read),
+    'the delays not read back': ('ret = rtl8211f_confirm(phydev, rtl8211f_check_delays);', 'ret = 0;', lost_delay_page),
+    'the transmit delay not compared': ('!!(txcr & RTL8211F_TX_DELAY) != tx', 'false', lost_delay_page),
+    'the receive delay not compared': ('!!(rxcr & RTL8211F_RX_DELAY) != rx', 'false', lost_delay_page),
+    'rgmii-id is taken for no transmit delay': (
+        'bool tx = phydev->interface == PHY_INTERFACE_MODE_RGMII_ID ||\n\t\t  phydev->interface',
+        'bool tx = phydev->interface', each_interface),
+    'rgmii-id is taken for no receive delay': (
+        'bool rx = phydev->interface == PHY_INTERFACE_MODE_RGMII_ID ||\n\t\t  phydev->interface',
+        'bool rx = phydev->interface', each_interface),
+    'another interface is compared too': ('\tif (!phy_interface_is_rgmii(phydev))\n\t\treturn 0;\n', '', each_interface),
+    'one bad read-back refuses': ('for (i = 0; i < RTL8211F_READS; i++) {\n\t\tret = check(phydev);',
+                                  'for (i = 0; i < 1; i++) {\n\t\tret = check(phydev);', bad_set_up_read),
     'the bits the driver does not know not kept': ('ret = rtl8211f_keep_other_bits(phydev);', 'ret = 0;', bad_set_up_read),
     'only PHYCR1\'s other bits kept': ('priv->phycr2,\n\t\t\t\t   rtl8211f_phycr2_written(priv));',
                                       'priv->phycr2,\n\t\t\t\t   0xffff);', bad_set_up_read),

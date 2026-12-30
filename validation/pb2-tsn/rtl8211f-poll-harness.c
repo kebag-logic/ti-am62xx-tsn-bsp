@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The polls of an RTL8211F (ethcap-patches/0066), compiled on the host against a model of the chip's link registers.
+// The polls of an RTL8211F (ethcap-patches/0066 and 0067), compiled on the host against a model of the chip's link registers.
 // test-rtl8211f-poll.py extracts the driver's functions and phylib's unchanged from the kernel tree into extracted.inc.
 //
 // The model has one link, with a speed and a duplex, and the registers a poll reads: BMCR, BMSR with its latched link
@@ -23,8 +23,23 @@ typedef uint64_t u64;
 #define GENMASK(h, l) (((~0UL) << (l)) & (~0UL >> (8 * sizeof(long) - 1 - (h))))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define fallthrough __attribute__((fallthrough))
+#define clamp(v, low, high) ((v) < (low) ? (low) : (v) > (high) ? (high) : (v))
+#define ERR_PTR(e) ((void *)(long)(e))
 #define dev_warn_ratelimited(dev, format, ...) printf("log " format, ##__VA_ARGS__)
 #define phydev_err(p, format, ...) printf("log " format, ##__VA_ARGS__)
+// the kernel's %pe prints an error's name
+#define phydev_warn(p, format, ...) printf("log " format, ##__VA_ARGS__)
+
+// one poll a second
+#define HZ 1000
+static unsigned long jiffies;
+#define time_before(a, b) ((long)((a) - (b)) < 0)
+
+#define MDIO_MMD_AN 7
+#define MDIO_AN_EEE_ADV 60
+#define MDIO_EEE_100TX 2
+#define MDIO_EEE_1000T 4
+#define EEE_REGISTER 31                  // where the model keeps MMD 7.60: a poll reads no register 31
 
 enum { PHY_NOLINK, PHY_RUNNING, PHY_ERROR };
 struct mdio_device { int dev; };
@@ -33,18 +48,24 @@ struct phy_device {
 	struct mdio_device mdio;
 	bool polled, is_gigabit_capable;
 	int state, link, autoneg, autoneg_complete, speed, duplex, pause, asym_pause;
-	int master_slave_get, master_slave_state, mdix;
-	u32 lp_advertising;
+	int master_slave_get, master_slave_set, master_slave_state, mdix;
+	u32 lp_advertising, advertising, advertising_eee;
+	struct { bool eee_enabled; } eee_cfg;
 };
 
 // ---- the chip
 static struct { bool up; int speed, duplex; } chip, partner;
 static bool silent, restarting, choice_failed, choice_failed_once, no_link_bit;
 static bool slave, partner_half;        // this end's role at 1000 Mb/s; the partner offers half duplex there too
-static u16 set_role;                    // CTRL1000's bits for a role that the user set
 static bool latched_down;               // BMSR shows a loss until it is read
 static bool link_bit_lost, training;    // one sign of a loss alone: BMSR's link bit, autonegotiation not complete
 static int reads[32];                   // of each register, in this poll
+static bool reset_line = true, in_reset;
+static int resets_needed = 1;           // a silent chip answers again after so many
+static int set_ups_lost;                // so many set-ups after a reset fail, though the chip answers
+// the chip's offer: registers 4 and 9, and MMD 7.60
+static u16 offer_4, offer_9, offer_eee;
+static int lost_writes[8], writes;      // these writes of the offer have no effect, the first one after a reset being 1
 static struct { int reg, nth, value; } faults[8];
 static int fault_count;
 
@@ -84,10 +105,14 @@ static u16 chip_read(u32 reg)
 	switch (reg) {
 	case MII_BMCR:     return BMCR_ANENABLE | BMCR_SPEED1000 | BMCR_FULLDPLX | (restarting ? BMCR_ANRESTART : 0);
 	case MII_BMSR:     return bmsr();
-	case MII_CTRL1000: return ADVERTISE_1000FULL | set_role;
+	case MII_ADVERTISE: return offer_4;
+	case MII_CTRL1000: return offer_9;
+	case EEE_REGISTER: return offer_eee;
 	case MII_STAT1000: return stat1000();
 	case MII_LPA:      return LPA_100FULL | LPA_LPACK;
 	case MII_RESV2:    return physr();
+	case MII_PHYSID1:  return 0x001c;
+	case MII_PHYSID2:  return 0xc916;
 	default:           abort();
 	}
 }
@@ -117,15 +142,117 @@ static void mii_lpa_mod_linkmode_lpa_t(u32 mode, u32 value) { (void)mode; (void)
 static int genphy_read_status_fixed(struct phy_device *p) { p->speed = 1000; p->duplex = 1; return 0; }
 // the best mode both ends offer, as the partner said it: not a mode after a downshift
 static void phy_resolve_aneg_linkmode(struct phy_device *p) { p->speed = partner.speed; p->duplex = partner.duplex; }
+static bool phy_device_has_reset(struct phy_device *p) { (void)p; return reset_line; }
+
+// after a reset the chip offers all it can: 10 Mb/s, half duplex, PAUSE, EEE
+static void reset_values(void)
+{
+	offer_4 = ADVERTISE_ALL | ADVERTISE_CSMA | ADVERTISE_PAUSE_CAP | ADVERTISE_PAUSE_ASYM;
+	offer_9 = ADVERTISE_1000FULL | ADVERTISE_1000HALF;
+	offer_eee = MDIO_EEE_100TX | MDIO_EEE_1000T;
+	writes = 0;
+}
+
+// the chip forgets its set-up; its link needs a poll or more to come back
+static void phy_device_reset(struct phy_device *p, int value)
+{
+	(void)p;
+	if (in_reset && !value) {
+		puts("reset");
+		silent = silent && --resets_needed > 0;
+		reset_values();
+	}
+	in_reset = value;
+}
+
+// phylib's offer: 100 and 1000 Mb/s full duplex, no PAUSE, no EEE, and the user's role
+static u32 linkmode_adv_to_mii_adv_t(u32 mode) { return mode & 0xffff; }
+static u32 linkmode_adv_to_mii_ctrl1000_t(u32 mode) { return mode >> 16; }
+static u32 linkmode_to_mii_eee_cap1_t(u32 mode) { return mode; }
+
+static void write_offer(u16 *reg, u16 mask, u16 value)
+{
+	writes++;
+	for (int i = 0; i < 8; i++)
+		if (lost_writes[i] == writes)
+			return;
+	if (!silent)
+		*reg = (*reg & ~mask) | value;
+}
+
+static u16 role_bits(int role)
+{
+	return role == MASTER_SLAVE_CFG_MASTER_FORCE ? CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER :
+	       role == MASTER_SLAVE_CFG_SLAVE_FORCE ? CTL1000_ENABLE_MASTER :
+	       role == MASTER_SLAVE_CFG_MASTER_PREFERRED ? CTL1000_PREFER_MASTER : 0;
+}
+
+// what phylib's genphy_config_aneg writes: 1 EEE, 2 the role if the user set one, then registers 4 and 9
+static int phy_config_aneg(struct phy_device *p)
+{
+	puts("offer");
+	if (p->autoneg != AUTONEG_ENABLE)
+		return 0;
+	write_offer(&offer_eee, 0xffff, p->eee_cfg.eee_enabled ? p->advertising_eee : 0);
+	write_offer(&offer_9, CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER | CTL1000_PREFER_MASTER, role_bits(p->master_slave_set));
+	write_offer(&offer_4, ADVERTISE_ALL | ADVERTISE_PAUSE_CAP | ADVERTISE_PAUSE_ASYM, p->advertising);
+	write_offer(&offer_9, ADVERTISE_1000FULL | ADVERTISE_1000HALF, p->advertising >> 16);
+	return 0;
+}
+
+static int genphy_restart_aneg(struct phy_device *p) { (void)p; puts("training"); return 0; }
+static int phy_read_mmd(struct phy_device *p, int dev, u32 reg)
+{
+	if (dev != MDIO_MMD_AN || reg != MDIO_AN_EEE_ADV)
+		abort();
+	return phy_read(p, EEE_REGISTER);
+}
+
+// The steps of the driver's config_init, which test-rtl8211f.py runs: here they fail as a whole, or not.
+static u32 rtl8211f_check_id(struct phy_device *p) { abort(); }
+static int rtl8211f_refuse(struct phy_device *p, u32 other) { abort(); }
+static int rtl8211f_note_reset_values(struct phy_device *p) { (void)p; return silent ? -EIO : 0; }
+static int rtl8211f_disable_pme(struct phy_device *p) { (void)p; return 0; }
+static int rtl8211f_config_init(struct phy_device *p) { (void)p; return 0; }
+static int rtl8211f_power_saving_off(struct phy_device *p) { (void)p; return 0; }
+static int rtl8211f_check_delays(struct phy_device *p) { (void)p; return 0; }
+static int rtl8211f_keep_other_bits(struct phy_device *p) { (void)p; return 0; }
+static int rtl8211f_check_set_up(struct phy_device *p) { (void)p; return set_ups_lost ? -EIO : 0; }
+static int phy_init_hw(struct phy_device *p);
 static void ethtool_puts(uint8_t **data, const char *name) { strcpy((char *)*data, name); *data += ETH_GSTRING_LEN; }
 
 #include "extracted.inc"
+
+static int phy_init_hw(struct phy_device *p)
+{
+	int ret = rtl8211f_checked_config_init(p);
+
+	set_ups_lost -= set_ups_lost && !silent;
+	puts(ret ? "set-up failed" : "set-up");
+	return ret;
+}
+
+// eth0 is closed and opened
+static void open_again(struct phy_device *phydev)
+{
+	phydev->link = 0;
+	phydev->state = PHY_NOLINK;
+	phy_device_reset(phydev, 1);
+	phy_device_reset(phydev, 0);
+	if (phy_init_hw(phydev)) {
+		phydev->state = PHY_ERROR;
+		return;
+	}
+	phy_config_aneg(phydev);
+	genphy_restart_aneg(phydev);
+}
 
 // ---- phylib's phy_check_link_status and the MAC
 static void poll(struct phy_device *phydev)
 {
 	int ret;
 
+	jiffies += HZ;
 	memset(reads, 0, sizeof(reads));
 	ret = phydev->state == PHY_ERROR ? 0 : READ_STATUS(phydev);
 	fault_count = 0;
@@ -141,6 +268,7 @@ static void poll(struct phy_device *phydev)
 		phydev->state = PHY_NOLINK;
 		puts("mac down");
 	}
+	printf("registers %x %x %x\n", offer_4, offer_9, offer_eee);
 	printf("poll link %d speed %d duplex %d role %d set %d reads", phydev->link, phydev->speed, phydev->duplex,
 	       phydev->master_slave_state, phydev->master_slave_get);
 	for (int i = 0; i < 32; i++)
@@ -185,6 +313,12 @@ static void step(struct phy_device *phydev, const char *s)
 		link_bit_lost = true;
 	else if (!strcmp(s, "training"))
 		training = true;
+	else if (!strcmp(s, "no-reset-line"))
+		reset_line = false;
+	else if (sscanf(s, "resets-needed=%d", &a) == 1)
+		resets_needed = a;
+	else if (sscanf(s, "set-ups-lost=%d", &a) == 1)
+		set_ups_lost = a;
 	else if (!strcmp(s, "restart"))
 		restarting = true;
 	else if (!strcmp(s, "choice-failed"))
@@ -195,15 +329,28 @@ static void step(struct phy_device *phydev, const char *s)
 		slave = true;
 	else if (!strcmp(s, "partner-half"))
 		partner_half = true;
-	else if (!strcmp(s, "set-slave"))
-		set_role = CTL1000_ENABLE_MASTER;
+	else if (sscanf(s, "set-role=%d", &a) == 1) {
+		phydev->master_slave_set = a;
+		offer_9 |= role_bits(a);
+	} else if (!strcmp(s, "eee")) {
+		phydev->eee_cfg.eee_enabled = true;
+		offer_eee = phydev->advertising_eee = MDIO_EEE_1000T;
+	} else if (sscanf(s, "lost-write=%d", &a) == 1) {
+		for (b = 0; lost_writes[b]; b++)
+			;
+		lost_writes[b] = a;
+	} else if (!strcmp(s, "writes-take"))
+		memset(lost_writes, 0, sizeof(lost_writes));
+	else if (!strcmp(s, "open-again"))
+		open_again(phydev);
 	else if (!strcmp(s, "no-link-bit"))
 		no_link_bit = true;
 	else if (!strcmp(s, "interrupts"))
 		phydev->polled = false;
-	else if (!strcmp(s, "forced"))
+	else if (!strcmp(s, "forced")) {                // as ethtool -s: phylib keeps the speed to write here
 		phydev->autoneg = AUTONEG_DISABLE;
-	else if (!strcmp(s, "poll"))
+		phydev->speed = 100;
+	} else if (!strcmp(s, "poll"))
 		poll(phydev);
 	else
 		abort();
@@ -228,10 +375,13 @@ static void print_statistics(struct phy_device *phydev)
 
 int main(int argc, char **argv)
 {
-	struct rtl821x_priv priv = {0};
+	struct rtl821x_priv priv = { .id_right = true };
 	struct phy_device phydev = { .priv = &priv, .polled = true, .is_gigabit_capable = true, .state = PHY_NOLINK,
-				     .autoneg = AUTONEG_ENABLE, .speed = -1, .duplex = -1 };
+				     .autoneg = AUTONEG_ENABLE, .speed = -1, .duplex = -1,
+				     .advertising = ADVERTISE_1000FULL << 16 | ADVERTISE_100FULL };
 
+	offer_4 = ADVERTISE_CSMA | ADVERTISE_100FULL;
+	offer_9 = ADVERTISE_1000FULL;
 	for (int i = 1; i < argc; i++)
 		step(&phydev, argv[i]);
 	print_statistics(&phydev);

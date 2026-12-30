@@ -20,6 +20,7 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - A late word that looks like a master/slave fault no longer stops it either, unless the partner also offers 1000 Mb/s half duplex. Shown on a model.
 - At start, a missed read of the DP83867's register 9 is no longer written back. It could select a test mode of the chip ([how](docs/link-policy.md#the-training-at-probe-and-register-9)). Shown on a model.
 - One bad read of a polled RTL8211F no longer drops its link or gives it a wrong speed ([how](docs/integrator/porting-rtl8211f.md#a-bad-read-does-not-change-the-link)). Untested on hardware.
+- A polled RTL8211F that stops answering is reset and set up again ([how](docs/integrator/porting-rtl8211f.md#a-phy-that-stops-answering-is-reset)). Untested on hardware.
 
 ### Stopping the audio service
 

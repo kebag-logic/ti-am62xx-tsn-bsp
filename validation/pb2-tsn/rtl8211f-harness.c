@@ -48,8 +48,11 @@ typedef uint64_t u64;
 #define phy_interface_zero(i) ((void)0)
 #define phy_scan_fixups(p) 0
 
-enum { PHY_INTERFACE_MODE_RGMII, PHY_INTERFACE_MODE_RGMII_ID, PHY_INTERFACE_MODE_RGMII_RXID, PHY_INTERFACE_MODE_RGMII_TXID };
+enum { PHY_INTERFACE_MODE_RGMII, PHY_INTERFACE_MODE_RGMII_ID, PHY_INTERFACE_MODE_RGMII_RXID, PHY_INTERFACE_MODE_RGMII_TXID,
+       PHY_INTERFACE_MODE_SGMII };
+#define phy_interface_is_rgmii(p) ((p)->interface <= PHY_INTERFACE_MODE_RGMII_TXID)
 
+static unsigned long jiffies;
 struct clk;
 struct ethtool_ops { bool wol_enabled; };
 struct net_device { struct ethtool_ops *ethtool; };
@@ -80,6 +83,7 @@ struct phy_device {
 // ---- the chip
 #define PAGE_SELECT 0x1f
 #define HOME_PAGE 0xa43                 // the page after a reset: here any but 0, the value of an empty field
+#define RGMII_PAGE 0xd08                // where the driver sets the delays
 #define INTERRUPT_PAGE 0xa42            // where the driver writes the interrupt sources
 static u32 chip_id;
 static bool silent;
@@ -92,6 +96,7 @@ static int bad_phycr1_read, bad_phycr2_read;    // that read of PHYCR1 or PHYCR2
 static char bad_how = 'x';                      // x no answer, u the bits one place up, d one place down
 static unsigned int changes_itself;             // bits of PHYCR2 that a soft reset sets, and that no write clears
 static int lost_home;                           // that write of the home page to the page register has no effect
+static int lost_delay_page;                     // the same for the page of the RGMII delays
 // bits of PHYCR1 and PHYCR2 that stay as they are, whatever is written; also at power on
 static unsigned int high1, low1, high2, low2;
 static bool reset_line = true, in_reset;
@@ -195,7 +200,8 @@ static int write_reg(u32 r, u16 v)
 		puts("access in reset");
 	if (r == PAGE_SELECT) {
 		printf("page %x\n", v);
-		if (!silent && !(v == HOME_PAGE && goes_wrong(&lost_home)))
+		if (!silent && !(v == HOME_PAGE && goes_wrong(&lost_home)) &&
+		    !(v == RGMII_PAGE && goes_wrong(&lost_delay_page)))
 			page = v;
 		return 0;
 	}
@@ -267,8 +273,12 @@ static int phy_modify_paged(struct phy_device *p, int at, u32 r, u16 mask, u16 s
 
 static int phy_read_paged(struct phy_device *p, int at, u32 r)
 {
-	(void)p;
-	return silent ? 0xffff : *cell(at, r);
+	int before = p->drv->read_page(p), ret;
+
+	p->drv->write_page(p, at);
+	ret = phy_read(p, r);
+	p->drv->write_page(p, before);
+	return ret;
 }
 
 static int phy_poll_reset(struct phy_device *p) { return phy_read(p, MII_BMCR) & BMCR_RESET ? -ETIMEDOUT : 0; }
@@ -386,6 +396,8 @@ int main(int argc, char **argv)
 		sscanf(argv[i], "bad-how=%c", &bad_how);
 		sscanf(argv[i], "changes-itself=%x", &changes_itself);
 		sscanf(argv[i], "lost-home=%d", &lost_home);
+		sscanf(argv[i], "lost-delay-page=%d", &lost_delay_page);
+		sscanf(argv[i], "interface=%d", &phydev.interface);
 		sscanf(argv[i], "phycr1-high=%x", &high1);
 		sscanf(argv[i], "phycr1-low=%x", &low1);
 		sscanf(argv[i], "phycr2-high=%x", &high2);

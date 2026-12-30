@@ -19,6 +19,9 @@ phylib's functions, both taken from the tree. Mainline's read_status, rtlgen_rea
   it with genphy_read_lpa.
 - The limit: a master whose partner offers 1000 Mb/s half duplex too, STAT1000 a bit late. It stops, as with mainline.
 - A chip whose PHYSR has no link bit comes up all the same, after three held polls, if BMSR shows the link twice alike.
+- A chip that answers no read any more is reset through its reset line after three polls, and set up again: config_init,
+  phylib's offer, then training. No link counts before each of the two is read back right, also after a write of the
+  offer that got lost. A reset that does not help is repeated ever more seldom.
 - ethtool shows the role, and the role that the user set, as they are, also after a bad read.
 - With an interrupt or a forced link the driver does what mainline does.
 - Each mutant fails its case.
@@ -47,7 +50,7 @@ OTHER_MODE = '0x1c'                              # PHYSR of a link at 100 Mb/s, 
 OTHER_ROLE = ('0x2c', '0x82c')                   # at 1000 Mb/s, this end slave, and master
 GIGABIT, FAST, HALF = 'up=1000,1', 'up=100,1', 'up=100,0'
 # each link with the MAC's event, and the role at 1000 Mb/s and the one the user set
-LINKS = (((), GIGABIT, 'up 1000 1'), (('slave',), GIGABIT, 'up 1000 1'), (('slave', 'set-slave'), GIGABIT, 'up 1000 1'),
+LINKS = (((), GIGABIT, 'up 1000 1'), (('slave',), GIGABIT, 'up 1000 1'), (('slave', 'set-role=5'), GIGABIT, 'up 1000 1'),
          ((), FAST, 'up 100 1'), ((), HALF, 'up 100 0'))
 HOLDS = 3
 
@@ -60,7 +63,7 @@ MAINLINE = ('rtlgen_decode_physr', 'rtlgen_read_status')
 
 def functions(text):
     """name: text, for each function defined at the left margin"""
-    found = re.finditer(r'^(?:static )?(?:int|void|bool)\s+(\w+)\([^;{]*\)\n\{\n.*?^\}\n', text, re.M | re.S)
+    found = re.finditer(r'^(?:static )?(?:int|void|bool|u32)\s+(\w+)\([^;{]*\)\n\{\n.*?^\}\n', text, re.M | re.S)
     return {m[1]: m[0] for m in found}
 
 
@@ -74,7 +77,8 @@ def extracted(text):
     defines = re.findall(r'^#define (?:RTL_PHYSR|RTL8211F_READS)\w*[ \t]+.*\n', text, re.M)
     struct = re.search(r'^struct rtl821x_priv \{\n.*?^\};\n', text, re.M | re.S)[0]
     return '\n'.join(['struct clk;', *defines, struct, *['static ' + phylib[n] for n in PHYLIB],
-                      *[f[n] for n in MAINLINE], f['rtl8211f_read_twice'], guard(text)])
+                      *[f[n] for n in MAINLINE], f['rtl8211f_read_twice'], f['rtl8211f_confirm'],
+                      f['rtl8211f_checked_config_init'], guard(text)])
 
 
 def callback(text):
@@ -142,7 +146,7 @@ def same_without_faults(exe, mainline):
     for steps in sequences:
         mine, theirs = Run(exe, *steps), Run(mainline, *steps)
         assert mine.mac() == theirs.mac(), (steps, mine.mac(), theirs.mac())
-        assert not any(mine.statistics().values()) or 'drop' in steps, (steps, mine.statistics())
+        assert not any(mine.statistics().values()) or 'drop' in steps or 'silent' in steps, (steps, mine.statistics())
 
 
 def link_stays_up(exe, mainline):
@@ -272,6 +276,96 @@ def silent_chip(exe, mainline):
     assert t.mac() == [(0, 'up 1000 1'), (1, 'down'), (4, 'up 1000 1')], t.mac()
 
 
+def resets(t):
+    """The polls that reset the chip, the first being 0."""
+    found, poll = [], 0
+    for line in t.lines:
+        if line == 'reset':
+            found.append(poll)
+        poll += line.startswith('poll ')
+    return found
+
+
+def reset_of_a_silent_chip(exe, mainline):
+    """Three polls without an answer: reset, set up, trained. Then the link is back."""
+    t = Run(exe, GIGABIT, 'poll', 'silent', *['poll'] * 6)
+    assert resets(t) == [3], t.lines
+    steps = ['reset', 'set-up', 'offer', 'training']
+    assert [line for line in t.lines if line in steps] == steps, t.lines
+    assert t.mac() == [(0, 'up 1000 1'), (1, 'down'), (4, 'up 1000 1')] and t.statistics()['silent_resets'] == 1, t.lines
+    # two silent polls are no silence; nor are bad reads of the ID, now and then, half of it at each poll, shifted, or
+    # with a link between them
+    no_id = ('bad=2,1,0xffff', 'bad=3,1,0xffff', 'poll')
+    for steps in (('silent', 'poll', 'poll', 'answers', 'poll', 'poll'), ('down', *[*no_id, *no_id, 'poll'] * 6),
+                  ('down', *['bad=2,1,0xffff', 'poll'] * 6), ('down', *['bad=2,1,0x8000', 'poll'] * 6),
+                  *(('down', *[*no_id, GIGABIT, 'poll', 'poll', 'down'] * 6),)):
+        t = Run(exe, GIGABIT, 'poll', *steps)
+        assert not resets(t), (steps, t.lines)
+    # nor is a cable that is out, for as long as it is
+    assert not resets(Run(exe, GIGABIT, 'poll', 'down', *['poll'] * 60))
+    assert not resets(Run(exe, 'no-reset-line', GIGABIT, 'poll', 'silent', *['poll'] * 60)), 'no reset line, no reset'
+
+
+def resets_ever_more_seldom(exe, mainline):
+    """A chip that stays silent: 30 s to the second reset, 60 s to the third, then 120, 240 and 480 s."""
+    t = Run(exe, GIGABIT, 'poll', 'silent', 'resets-needed=999', *['poll'] * 2000)
+    at = resets(t)
+    assert [b - a for a, b in zip(at, at[1:])] == [30, 60, 120, 240, 480, 480, 480], at
+    # one that answers after the third, then falls silent once more: the wait starts anew
+    t = Run(exe, GIGABIT, 'poll', 'silent', 'resets-needed=3', *['poll'] * 200, 'silent', 'resets-needed=2', *['poll'] * 60)
+    assert len(resets(t)) == 5 and resets(t)[4] - resets(t)[3] == 30, resets(t)
+    # silent again right after a reset that helped: not at once
+    t = Run(exe, GIGABIT, 'poll', 'silent', *['poll'] * 4, 'silent', 'resets-needed=1', *['poll'] * 60)
+    assert len(resets(t)) == 2 and resets(t)[1] - resets(t)[0] == 30, resets(t)
+
+
+def set_up_lost(exe, mainline):
+    """The chip answers after the reset, but its set-up is not confirmed: no link, whatever it says, until one is."""
+    t = Run(exe, GIGABIT, 'poll', 'silent', 'set-ups-lost=2', *['poll'] * 100)
+    assert len(resets(t)) == 3, resets(t)
+    assert t.mac() == [(0, 'up 1000 1'), (1, 'down'), (resets(t)[2] + 1, 'up 1000 1')], t.mac()
+    # ethtool -s forces 100 Mb/s meanwhile: no link before the set-up either, and no training after it
+    t = Run(exe, GIGABIT, 'poll', 'silent', 'set-ups-lost=1', *['poll'] * 4, FAST, 'forced', *['poll'] * 40)
+    assert len(resets(t)) == 2 and 'training' not in t.lines, t.lines
+    assert [poll for poll, event in t.mac() if event.startswith('up')] == [0, resets(t)[1] + 1], t.mac()
+    waiting = t.polls()[5:resets(t)[1]]
+    assert all(line.startswith('poll link 0 speed 100 ') for line in waiting), ('the forced speed is lost', set(waiting))
+
+
+def opened_again(exe, mainline):
+    """A reset whose set-up failed, then eth0 closed and opened: the link counts at once. Silent again: reset after three
+    polls, not after what was left of the wait, and 30 s to the next one."""
+    t = Run(exe, GIGABIT, 'poll', 'silent', 'resets-needed=4', *['poll'] * 100, 'answers', 'open-again', 'poll', 'poll',
+            'silent', 'resets-needed=9', *['poll'] * 40)
+    at, opened = resets(t), 101
+    assert len(at) > 5 and at[:3] == [3, 33, 93] and at[3] == opened, at           # the fourth one is the opening's own
+    assert (opened, 'up 1000 1') in t.mac(), t.mac()
+    assert at[4] == opened + 2 + 2 and at[5] - at[4] == 30, at
+
+
+def lost_offer(exe, mainline):
+    """Each write of the offer after the reset is lost, in turn: EEE, the role, registers 4 and 9. And one bad read."""
+    for options, right in (((), 'registers 101 200 0'), (('set-role=4',), 'registers 101 1a00 0'), (('set-role=5',), 'registers 101 1200 0'),
+                           (('set-role=2',), 'registers 101 600 0'), (('set-role=3',), 'registers 101 200 0'),
+                           (('eee',), 'registers 101 200 4')):
+        steps = (*options, GIGABIT, 'poll', 'silent')
+        for write in (None, 1, 2, 3, 4):
+            if write == 2 and options in ((), ('set-role=3',), ('eee',)):
+                continue                         # no role to write, or the one after a reset
+            t = Run(exe, *steps, *([f'lost-write={write}'] if write else []), *['poll'] * 20, 'writes-take', *['poll'] * 20)
+            assert len(resets(t)) == (2 if write else 1), (options, write, resets(t))
+            assert t.mac() == [(0, 'up 1000 1'), (1, 'down'), (resets(t)[-1] + 1, 'up 1000 1')], (options, write, t.mac())
+            assert [line for line in t.lines if line.startswith('registers')][-1] == right, (options, write, t.lines[-3:])
+        # the read-back is asked again after one bad read
+        for (register, nth), value in product(((4, 1), (CTRL1000, 2), (31, 1)), WRONG):      # CTRL1000: the poll's own is the first
+            t = Run(exe, *steps, 'poll', 'poll', f'bad={register},{nth},{value}', 'poll', 'poll')
+            assert t.hit() and len(resets(t)) == 1 and t.mac()[-1] == (4, 'up 1000 1'), (options, register, value, t.lines)
+    # a test mode that phylib wrote back from a bad read
+    for bit in (0x2000, 0x4000, 0x8000):
+        t = Run(exe, *(GIGABIT, 'poll', 'silent', 'poll', 'poll'), *(f'bad={CTRL1000},{n},{bit | 0x200}' for n in (2, 3, 4)), 'poll', 'poll')
+        assert t.hit() and t.mac()[-1] == (1, 'down'), (bit, t.mac())
+
+
 def failed_choice(exe, mainline):
     """A failed choice of master and slave stops the PHY at the first value that can be read, as mainline does. A read
     clears that bit, so it counts too if the read before it had no answer, or the next one is clean."""
@@ -364,6 +458,11 @@ CASES = {
     restart: 'a restart of autonegotiation: down at once',
     one_sign_of_a_loss: 'the link bit lost, or autonegotiation not complete, and nothing else: down at once',
     silent_chip: 'a silent chip: down at that poll, no error, up again once it answers',
+    reset_of_a_silent_chip: 'three silent polls: reset, set up, offered, trained; not for a cable that is out or bad ID reads',
+    resets_ever_more_seldom: 'a chip that stays silent: 30 s to the next reset, doubled up to 480 s; anew after one that helped',
+    set_up_lost: 'no link before the set-up after a reset is confirmed, nor with a speed forced meanwhile',
+    opened_again: 'eth0 closed and opened after a reset that failed: the link counts, and the watch starts anew',
+    lost_offer: "each write of phylib's offer lost after a reset: no link until the chip offers what it should",
     failed_choice: 'a failed choice of master and slave: stopped at the first readable value of the partner, as before',
     the_limit: 'a partner with 1000 half duplex too, a late word: stopped, as mainline. This limit stays',
     missed_choice: 'STAT1000 not read, or late: down for that poll, however often; mainline stops the PHY',
@@ -461,7 +560,33 @@ MUTANTS = {
                                                       '\tif (ret > 0 && ++priv->link_up_holds)\n\t\treturn rtl8211f_hold_link',
                                                       missed_choice),
     'an interrupt is polled': ('!phy_polling_mode(phydev) || ', '', other_modes),
-    'a forced link is asked again': (' || phydev->autoneg != AUTONEG_ENABLE)', ')', other_modes),
+    'a forced link is asked again': (' || phydev->autoneg != AUTONEG_ENABLE) {', ') {', other_modes),
+    'one silent poll is enough': ('RTL8211F_SILENT_POLLS\t\t3', 'RTL8211F_SILENT_POLLS\t\t1', reset_of_a_silent_chip),
+    'silent polls added up over good ones': ('\t\tpriv->silent_polls = 0;\n\t\tif (!priv->set_up_due)', '\t\tif (!priv->set_up_due)',
+                                            reset_of_a_silent_chip),
+    'silent polls added up over a link': ('\tif (phydev->link)\n\t\tpriv->silent_polls = 0;\n', '\tif (phydev->link)\n\t\t;\n', reset_of_a_silent_chip),
+    'half an ID is no answer': ('\tif (id < 0 || id == 0xffff)\n\t\tid = phy_read', '\tif (0)\n\t\tid = phy_read', reset_of_a_silent_chip),
+    'the reset line is not asked for': ('!phy_device_has_reset(phydev) ||', '0 ||', reset_of_a_silent_chip),
+    'reset at each poll': ('(priv->silent_resets && time_before(jiffies, priv->next_reset))', '0', resets_ever_more_seldom),
+    'the wait is not doubled': ('clamp(2 * priv->reset_wait_s,', 'clamp(0,', resets_ever_more_seldom),
+    'the wait stays long after a reset that helped': ('priv->reset_wait_s = ret ? wait_s : 0;', 'priv->reset_wait_s = wait_s;', resets_ever_more_seldom),
+    'a link without a set-up counts': ('\tif (priv->set_up_due) {\n\t\tphydev->link = 0;', '\tif (0) {\n\t\tphydev->link = 0;', set_up_lost),
+    'a forced link without a set-up counts': ('\tif (priv->set_up_due) {\n\t\tphydev->link = 0;',
+                                              '\tif (priv->set_up_due && phydev->autoneg) {\n\t\tphydev->link = 0;', set_up_lost),
+    'the forced speed cleared': ('\tif (priv->set_up_due) {\n\t\tphydev->link = 0;',
+                                 '\tif (priv->set_up_due) {\n\t\trtl8211f_set_link_down(phydev);', set_up_lost),
+    'a forced link is trained': ('\tif (ret || phydev->autoneg != AUTONEG_ENABLE)\n\t\treturn ret;', '\tif (ret)\n\t\treturn ret;', set_up_lost),
+    'no offer after a reset': ('\tret = phy_config_aneg(phydev);\n', '\tret = 0;\n', reset_of_a_silent_chip),
+    'the offer not read back': ('ret = rtl8211f_confirm(phydev, rtl8211f_check_offer);', 'ret = 0;', lost_offer),
+    'the offer read back once': ('ret = rtl8211f_confirm(phydev, rtl8211f_check_offer);', 'ret = rtl8211f_check_offer(phydev);', lost_offer),
+    'EEE in the offer not compared': ('(value & (MDIO_EEE_100TX | MDIO_EEE_1000T)) != eee', '0', lost_offer),
+    'register 4 of the offer not read': ('value = phy_read(phydev, MII_ADVERTISE);', 'value = adv;', lost_offer),
+    'the user\'s role not compared': ('\tif (role >= 0) {', '\tif (0) {', lost_offer),
+    'a test mode not seen': ('u32 known = GENMASK(15, 13) | ', 'u32 known = ', lost_offer),
+    'still due after eth0 was opened': ('\tpriv->set_up_due = false;\n', '', opened_again),
+    'the old wait after eth0 was opened': ('\tpriv->next_reset = jiffies;\n', '', opened_again),
+    'the old doubling after eth0 was opened': ('\tpriv->reset_wait_s = 0;\n', '', opened_again),
+    'a failed set-up is forgotten': ('\tpriv->set_up_due = ret;\n', '', set_up_lost),
     'nothing counted': ('\t\tpriv->link_down_ignored++;\n', '', counted),
 }
 for name, (text, instead, case) in MUTANTS.items():
