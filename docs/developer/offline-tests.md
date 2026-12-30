@@ -140,7 +140,6 @@ Pick the suite that owns the changed file. Then follow its row.
 | A kernel patch | a `test-*.py` reading the patched tree | one line in `part_kernel` of `tools/local-ci.sh` |
 | milan-linux | a `test_*.c`, or a `run-netns-*.sh` for whole daemons | `check-programs: check-NAME`, or a line of `check-control` or `check-streams`, in its Makefile |
 | The control relay | a `check_*` function | call it from `test_netns.py` |
-| `milan-linux` | a `tests/test_*.c` program | a build rule and a `check-*` target added to `check` |
 | flexPTP | a `tests/linux/test_*.c` program | add it to the `unit` target, in the same patch; `tools/test_flexptp.py` runs it on the patched source |
 
 Each test must fail on the old code. Run it once before the fix to prove that.

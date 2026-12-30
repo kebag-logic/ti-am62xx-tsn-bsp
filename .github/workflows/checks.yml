@@ -16,7 +16,7 @@ jobs:
   # runner's CPUs wake up too late for it, so it has a workflow for the signed local CI only (timing.yml)
   make-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45  # the longest part takes 19 min; the packages have taken 17 min more on a slow day
     strategy:
       fail-fast: false
       matrix:

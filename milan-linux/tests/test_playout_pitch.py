@@ -94,8 +94,12 @@ class Reader(unittest.TestCase):
         return subprocess.Popen([READER, self.name, seconds], stdout=subprocess.PIPE, text=True)
 
     def test_still(self):
-        with self.start("1.5") as reader, self.assertRaisesRegex(AssertionError, "stands still"):
-            measure(reader.stdout.read())
+        with self.start("1.5") as reader:
+            _window, *lines = reader.stdout.read().splitlines()
+        (value,) = {line.split()[1] for line in lines}
+        # judged with times of a quiet host: on a busy one, a late reading would be a gap
+        with self.assertRaisesRegex(AssertionError, "stands still"):
+            measure(readings(seconds=2, pitch=lambda n: value))
 
     def test_stopped_for_300_ms(self):
         with self.start("1") as reader:

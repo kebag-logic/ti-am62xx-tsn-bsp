@@ -140,7 +140,7 @@ No image is built: a release build takes Buildroot an hour, and [the container](
 
 ### The parts of `make check`
 
-**Level: developer.** A job has 30 minutes. In one job, `make check` had come to more than that on a busy host. So it is cut in parts.
+**Level: developer.** In one job, `make check` had come to more than 30 minutes on a busy host, its limit then. So it is cut in parts. A job has 45 minutes now: the package servers alone have once taken 17.
 
 ```mermaid
 flowchart LR
@@ -161,7 +161,7 @@ flowchart LR
 | `make check-scripts` | 2 to 3 min | yes |
 | `make check-board` | 7 to 12 min | yes |
 | `make check-kernel` | 10 to 12 min | yes |
-| `make check-media` | 12 to 15 min | yes |
+| `make check-media` | 12 to 19 min | yes |
 | `make check-programs` | 6 to 12 min | yes |
 | `make check-control` | 15 to 17 min | yes |
 | `make check-streams` | 5 to 6 min | yes |
@@ -183,7 +183,7 @@ It fails if a check is in no part or in two, or is not started by one of those p
 
 Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
 
-**Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
+**Impact.** A check moved between parts still runs once in every signed run. A part that nears 25 minutes needs a check moved out of it, not a longer limit.
 
 ### Every test runs, or is named
 
