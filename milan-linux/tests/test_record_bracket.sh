@@ -15,12 +15,19 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
+	# an overrun is placed 50 ms from the record's start or end, by the clock: a host that wakes threads late places
+	# it outside, so it is refused here, with its measurement (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" test_record_bracket || exit $?
 	exec sh "$HERE/in-netns.sh" sh "$0" --inside
 fi
 . "$HERE/record_bracket.sh"
+. "$HERE/host_watch.sh"
 TMP=$(mktemp -d)
-cleanup() { kill $SEND $PUB 2>/dev/null; wait 2>/dev/null; rm -rf "$TMP"; }
+SEND= PUB=
+cleanup() { stop_watch; kill $SEND $PUB 2>/dev/null; wait 2>/dev/null; rm -rf "$TMP"; }
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch test_record_bracket
 ip link set lo up
 ip link add veth0 type veth peer name veth1
 ip link set veth0 up
@@ -189,4 +196,5 @@ verdict "a capture whose file fails to close: no ended, exit 1, no bracket" \
 	"ended $([ -e "$hs/ended" ] && echo made || echo none), exit $crc, counts '$c0' -> '$c1': $(tr '\n' ' ' < "$TMP/full.log")"
 verdict "valid counts and both markers, the capture exiting 1: no bracket" "$(! bracket_ok "0 0" "0 0" 1; echo $?)" \
 	"bracket_ok '0 0' '0 0' 1"
-[ "$fails" -eq 0 ] && echo "test_record_bracket: PASS" || { echo "test_record_bracket: FAIL ($fails)"; exit 1; }
+[ "$fails" -eq 0 ] || { report_watch test_record_bracket; exit 1; }
+echo "test_record_bracket: PASS"

@@ -46,6 +46,9 @@ RETRY_AFTER=${RETRY_AFTER:-3}
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-jack-retry.sh <build dir>}")
+	# a talker that stays late does not publish the tap's frame count, and the rows that read it see 0. A host
+	# that wakes threads late is refused here, with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" jack-retry || exit $?
 	exec timeout --kill-after=10s 150s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
@@ -55,6 +58,7 @@ PIDS=""
 cleanup() {
 	status=$?
 	kill $PIDS 2>/dev/null || true
+	stop_watch
 	wait 2>/dev/null || true
 	report_early "$status"
 	[ -z "${KEEP:-}" ] || cp "$TMP"/*.log "$KEEP"/ 2>/dev/null || true
@@ -62,7 +66,10 @@ cleanup() {
 	rm -rf "$TMP"
 }
 . "$HERE/recording.sh"
+. "$HERE/host_watch.sh"
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch jack-retry
 
 ip link set lo up
 ip link add veth0 type veth peer name veth1
@@ -166,5 +173,5 @@ check "11 lost-after: then its frames reach the talker again" "$([ "$n" -gt 0 ];
 
 # what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)
 report_recording || fail=1
-[ "$fail" = 0 ] && echo "jack-retry: PASS" || echo "jack-retry: FAIL"
-exit "$fail"
+[ "$fail" = 0 ] || { report_watch jack-retry; exit 1; }
+echo "jack-retry: PASS"

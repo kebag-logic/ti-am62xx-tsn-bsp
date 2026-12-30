@@ -220,7 +220,6 @@ check-programs: all check-playout-sampling check-backpressure check-phyreg check
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
 	tests/test_loop_mark.sh
-	tests/test_record_bracket.sh
 	python3 -I tests/test_licence.py
 	python3 -I tests/test_jack_counts.py
 	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
@@ -252,7 +251,6 @@ check-control: $(DAEMON_TESTS)
 	tests/run-netns-rate-readmit.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-nvm.sh $(O)
 	tests/run-netns-nvm-slow.sh $(O)
-	tests/run-netns-nvm-board.sh $(O)
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
@@ -269,20 +267,29 @@ check-streams: $(DAEMON_TESTS)
 	tests/run-netns-loops-stop.sh $(O)
 	tests/run-netns-media-mode.sh $(O)
 	$(MAKE) check-media-tm-live
-	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-xsk-fault.sh $(O)
 	tests/run-netns-softfab.sh $(O)/test_softfab_order
-	tests/run-netns-clock.sh $(O)
-	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
 
 # last, the scripts the host may refuse (exit 3, tests/host_ready.py), together:
 # a refusal stops make, so it hides no script that needs no host check
 # (tests/test_check_order.py)
 .PHONY: check-timing
+# the listener's threads of check-loop-syscalls with LOOP_STATS: they read back a record of every slow pass, and on a
+# host that wakes threads late the slow passes outnumber the ring (PROF_STATS_RING)
+SLOW_RECORDS := $(O)/test_loop_stats_2 $(O)/test_loop_tm_stats_2
+check-timing daemon-tests: $(SLOW_RECORDS)
 # The scripts of one test are a dozen threads and programs, and each daemon thread has work every 125 us
 check-timing: $(DAEMON_TESTS)
 	python3 -I tests/host_ready.py timing --cpus 8
+	python3 -I tests/host_ready.py slow-records
+	$(O)/test_loop_stats_2
+	$(O)/test_loop_tm_stats_2
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
+	tests/test_record_bracket.sh
+	tests/run-netns-nvm-board.sh $(O)
+	tests/run-netns-clock.sh $(O)
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
+	tests/run-netns-media-tm-listener.sh $(O)
 	tests/run-netns-counters.sh $(O) config/entity.conf
 	tests/run-netns-talker-stop.sh $(O)
 	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
@@ -546,16 +553,14 @@ $(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1 $(O)/test_loop
 		-lpthread -lm -lrt
 check-programs: check-loop-syscalls
 .PHONY: check-loop-syscalls
-check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2 \
-		$(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1 $(O)/test_loop_tm_stats_2
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 \
+		$(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1
 	$(O)/test_loop_syscalls_1
 	$(O)/test_loop_syscalls_2
 	$(O)/test_loop_stats_1
-	$(O)/test_loop_stats_2
 	$(O)/test_loop_tm_1
 	$(O)/test_loop_tm_2
 	$(O)/test_loop_tm_stats_1
-	$(O)/test_loop_tm_stats_2
 
 # milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
 $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
@@ -631,13 +636,13 @@ check-control daemon-tests: $(PREVIOUS)/build/milan-ctrld
 .PHONY: check-sk check-sk-host check-sk-jack
 check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	tests/run-netns-jack-retry.sh $(O)/sk
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
 # the SK model's scripts the host may refuse, together as in check: they need the build of check-sk
 check-sk-host:
 	tests/run-netns-loopback-map.sh $(O)/sk sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
+	tests/run-netns-jack-retry.sh $(O)/sk
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk

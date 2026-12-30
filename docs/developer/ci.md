@@ -167,7 +167,7 @@ flowchart LR
 | `make check-programs` | 6 to 12 min | yes |
 | `make check-control` | 15 to 17 min | yes |
 | `make check-streams` | 5 to 6 min | yes |
-| `make check-timing` | 14 min | no |
+| `make check-timing` | about 18 min | no |
 
 The parts are the functions `part_scripts`, `part_board` and so on of [`tools/local-ci.sh`](../../tools/local-ci.sh). Each asks only for the variables of `make check` that it reads.
 
@@ -224,6 +224,8 @@ The runner keeps CPUs for it, where nothing else runs. It names them in `TIMING_
 **Try it.** `TIMING_CPUS=0-7 make check-timing`.
 
 **How to modify.** Does your check of a daemon fail on a busy host only? Let it ask the host first, and put it into `check-timing`: see [`run-netns-tu.sh`](../../milan-linux/tests/run-netns-tu.sh).
+
+A test program with a short limit has a second way: it takes off the time the kernel kept it from a CPU. [`test_nvm_file_order.c`](../../milan-linux/tests/test_nvm_file_order.c) does so, and runs anywhere.
 
 **What can break.** A host that is on time at first and late afterwards. The check then fails, and prints how late the host was during the run.
 
