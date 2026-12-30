@@ -87,7 +87,9 @@ def main():
     args = sys.argv[1:]
     refuse = refusing()
     failed = 0
-    expected = {"tests/run-netns-talker.sh", "tests/run-netns-4x4.sh", "tests/run-netns-roundtrip.sh",
+    expected = {"tests/run-netns-counters.sh", "tests/run-netns-talker-stop.sh", "tests/run-netns-talker-ring.sh",
+                "tests/run-netns-loops-fallback.sh", "tests/run-netns-tu.sh",
+                "tests/run-netns-talker.sh", "tests/run-netns-4x4.sh", "tests/run-netns-roundtrip.sh",
                 "tests/run-netns-maps.sh", "tests/run-netns-loop.sh", "tests/run-netns-jack-late.sh",
                 "tests/run-netns-jack-in.sh", "tests/run-netns-jack.sh", "tests/run-netns-listener.sh",
                 "tests/run-netns-loopback-map.sh"}

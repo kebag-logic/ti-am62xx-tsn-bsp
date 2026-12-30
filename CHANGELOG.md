@@ -47,6 +47,9 @@ Hosts see USB device revision 41.01 (`0x4101`).
 ### Tests
 
 - The QEMU smoke test boots the published 4.1.0 card, fetched from the release page ([QEMU smoke test](docs/developer/qemu-smoke.md#how-to-modify-it)).
+- CI and `make check` run all of milan-linux's tests and the board observer's. Before, more than a hundred of them ran only by hand ([the parts](docs/developer/ci.md#the-parts-of-make-check)).
+- A test that CI does not run is named with the reason, or CI fails ([every test runs, or is named](docs/developer/ci.md#every-test-runs-or-is-named)).
+- `make check` now needs CPUs that wake up in time for its last part, `make check-timing`. On others that part refuses to run.
 
 ## 4.1.0 (2026-12-29)
 

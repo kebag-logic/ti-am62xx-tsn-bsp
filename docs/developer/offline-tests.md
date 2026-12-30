@@ -75,10 +75,11 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 
 | Suite | Command | In `make check` | Covers | Source |
 |---|---|---|---|---|
+| Board observer | `make -C milan-obs test` | yes | the observer's block, its readers and its start script | [milan-obs](../../milan-obs/README.md) |
 | Whole branch | `PATCHED_KERNEL=KERNEL_DIR FLEXPTP_TREE=FLEXPTP_DIR BR_SRC=BUILDROOT_DIR tools/local-ci.sh` | it is `make check` | every row marked yes below, with the version gate and the board configuration checks | [`local-ci.sh`](../../tools/local-ci.sh) |
 | Board scripts | `sh validation/pb2-tsn/selftest.sh` | yes | init, admission, shaper, link, trace, IRQ placement | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh) |
 | Quick board scripts | `sh validation/pb2-tsn/selftest.sh --skip-v13` | no, a part of the above | the same, without the check of a generated 10-minute ramp | [`selftest.sh`](../../validation/pb2-tsn/selftest.sh#L16) |
-| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L91) |
+| Kernel policy | `python3 validation/pb2-tsn/test-cpsw-strict.py KERNEL_DIR` | yes | the strict CPSW patches in a patched tree | [`local-ci.sh`](../../tools/local-ci.sh#L112) |
 | PHY device trees | `python3 validation/pb2-tsn/test-phy-dt.py NEWDIR` | yes | each Ethernet Cap's tree against its table: known mistakes, a change to every property, a change on purpose | [two PHYs](../network/two-phys.md#what-the-build-checks) |
 | PHY schema | `python3 validation/pb2-tsn/test-dt-schema.py KERNEL_DIR NEWDIR` | yes | each Ethernet Cap's PHY node against the kernel's own bindings, then on copies with a mistake or without the node, which must be refused | [port a board](../integrator/porting-rtl8211f.md#check-the-tree-against-the-kernels-binding) |
 | PHY ID check | `python3 validation/pb2-tsn/test-dp83867-id-check.py KERNEL_DIR NEWDIR` | yes | the DP83867 driver writes nothing to another chip, and the same as before to its own | [the PHY ID check](../network/phy-id-check.md) |
@@ -90,16 +91,16 @@ A pass looks like this: each checker prints `OK` and its document count, `test_d
 | Documentation | `python3 tools/test_doc_checks.py` | yes | the link, style and placeholder checks | [`test_doc_checks.py`](../../tools/test_doc_checks.py) |
 | Privacy scan | `python3 tools/check_privacy.py --commits origin/main..HEAD`, with the branch your pull request targets in place of `main` | no: a CI job of its own | the shapes and listed words in each commit, as [CI](ci.md) runs it | [`check_privacy.py`](../../tools/check_privacy.py) |
 | Playout | `make -C milan-linux REQUIRE_TSAN=1 check-playout-attach-race` and the other `check-playout-*` targets | yes, with `REQUIRE_TSAN=1` | the USB playout on a virtual clock, its retry after a failure, its reset's gate at each step of a write, each frame whole or silent at each step of a write and of the take, [which frames a write stores](playout-horizons.md), a write by an input's prepared map against the routed write, the listener's receive path and its maps after each change (`check-listener-rx`), and its handover, gate and commits on real threads under ThreadSanitizer, which must be present | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Playout mutants | `make -C milan-linux check-playout-mutants` | no | each mutant of the playout's reset, of its commits and of its horizons fails its own case, or is reported by ThreadSanitizer between the two functions named (`tests/playout-mutants.sh`); the runner first checks it counts its own bad mutants as failed; not in `check` | by hand |
+| Playout mutants | `make -C milan-linux check-playout-mutants` | yes | each mutant of the playout's reset, of its commits and of its horizons fails its own case, or is reported by ThreadSanitizer between the two functions named (`tests/playout-mutants.sh`); the runner first checks it counts its own bad mutants as failed | [`playout-mutants.sh`](../../milan-linux/tests/playout-mutants.sh) |
 | Playout instructions | `make -C milan-linux check-playout-asm` | yes | on an ARMv8.3 core the gate's check and quiet loads are LDAR, a write's tags follow one release fence and the take acquires each tag, with no exclusive pair; in the product's `-O2 -mcpu=cortex-a53` build each writer stores its cells and outputs, then the fence, then its tags; skipped without `aarch64-linux-gnu-gcc` | [`local-ci.sh`](../../tools/local-ci.sh) |
-| Sample decode | `make -C milan-linux check-aaf-decode check-aaf-decode-arm64` | yes | received samples against the plain rule for every count, start and end, inside guard pages; the arm64 object is vectorized, and is run where `qemu-aarch64` is installed; its mutants by hand: `check-aaf-decode-mutants` | [the sample decode](media.md#the-sample-decode) |
+| Sample decode | `make -C milan-linux check-aaf-decode check-aaf-decode-arm64` | yes | received samples against the plain rule for every count, start and end, inside guard pages; the arm64 object is vectorized, and is run where `qemu-aarch64` is installed; a change to each rule must be found: `check-aaf-decode-mutants` | [the sample decode](media.md#the-sample-decode) |
 | Received streams | `make -C milan-linux check-listener-rx check-listener-lock check-listener-isolation check-receive-trace` | yes | the receive path bit for bit; when an input counts as locked; a change to one stream leaves the others' samples intact; the trace of late packets | [media tests](../testing/media.md) |
 | Saved state and Identify button | `make -C milan-linux check-journal check-identify`, after `milan-linux/tools/fetch-milan-fpga.sh` | yes | other models' journals named and left as they are; one press, held 50 ms, toggles Identify | [saved state](state.md), [Identify](../../milan-linux/IDENTIFY.md) |
 | Media telemetry, live | `make -C milan-linux check-media-tm-live`, after `milan-linux/tools/fetch-milan-fpga.sh` | yes | `milan-mediad` on a veth pair, stopped for some ms at a time: its timing block against the wire, `milan-dp -t`, and the telemetry page with the diagnostics, the audio tracing or neither | [the threads that measure themselves](media.md#the-threads-that-measure-themselves) |
 | Older Linux headers | `make -C milan-linux check-gptp-headers` | yes | the PHC's measurement builds with the headers before and since Linux 6.12, and each asks for the same clock in the same word | [`old-ptp-header.sh`](../../milan-linux/tests/old-ptp-header.sh) |
 | The board's date | `make -C milan-linux/board-clock check` | yes | which date is taken, the token, the start script, and the service between two network namespaces on a clock of its own | [the board's date](../../milan-linux/board-clock/README.md) |
 | USB audio A/B grader and runner | `bash validation/usb-audio-ab/test/run.sh NEWDIR` | yes | each fault of the grader's failure model gets its verdict; a CLEAN run with any line, key or byte damaged, or any capture damage, is never CLEAN; nor is any earlier counterexample; each slip's class; a run stops at its first anomaly, starts nothing after it and saves both boards' evidence first | [desk tests](../../validation/usb-audio-ab/README.md#desk-tests) |
-| Control and media | `make -C milan-linux check` | no | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
+| Control and media | `make -C milan-linux check` | yes, in four parts: [`programs`, `control`, `streams` and `timing`](ci.md#the-parts-of-make-check) | `milan-ctrld`, `milan-mediad`, ADP at link return | [milan-linux: build and test](../../milan-linux/README.md#build-and-test-on-the-host) |
 | gPTP | `make -C ../flexptp/tests/linux unit` | yes, inside flexptpd as built | timestamps, servo, lock across a grandmaster change | [flexPTP: tests](https://github.com/kebag-logic/flexPTP/blob/acdd45ff69c4454a930062cacaf52e5dbaa95186/linux/README.md#tests) |
 | gPTP conformance | `(cd ../flexptp && tests/conformance/run.sh --selftest-only)` | no | the conformance harness itself | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
 
@@ -137,6 +138,7 @@ Pick the suite that owns the changed file. Then follow its row.
 |---|---|---|
 | A board script | a `test-*.sh` beside `selftest.sh`, faking tools | one `expect 0 "what it proves" ...` line |
 | A kernel patch | a `test-*.py` reading the patched tree | one line in `part_kernel` of `tools/local-ci.sh` |
+| milan-linux | a `test_*.c`, or a `run-netns-*.sh` for whole daemons | `check-programs: check-NAME`, or a line of `check-control` or `check-streams`, in its Makefile |
 | The control relay | a `check_*` function | call it from `test_netns.py` |
 | `milan-linux` | a `tests/test_*.c` program | a build rule and a `check-*` target added to `check` |
 | flexPTP | a `tests/linux/test_*.c` program | add it to the `unit` target, in the same patch; `tools/test_flexptp.py` runs it on the patched source |
@@ -157,7 +159,7 @@ expect 0 "resume-port under a burst of reopens: superseded events leave quietly,
 | [Board script self-test: the expect helper](../../validation/pb2-tsn/selftest.sh#L36) |
 | [Board script self-test: the resume burst line](../../validation/pb2-tsn/selftest.sh#L180) |
 | [Relay test: the board-addressed check](../../validation/control-relay/test_netns.py#L308) |
-| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1302) |
+| [milan-linux Makefile: ADP link return](../../milan-linux/Makefile#L1476) |
 | [Image build: the admission test runs here](../../build-tdm8-uac2-pb2.sh#L175) |
 | [flexPTP: the unit target](https://github.com/kebag-logic/flexPTP/blob/acdd45ff69c4454a930062cacaf52e5dbaa95186/tests/linux/Makefile#L33) |
 | [flexPTP pin](../../br2-external/package/flexptp-gptp/flexptp.pin) |
