@@ -1830,11 +1830,28 @@ static int run(int argc, char **argv)
 	return 0;
 }
 
+// The last thread gives the process's memory back, 29 MB of it. At a stop CPU 0 is full while the streams still come in,
+// and there that took up to 9 s. The talker's CPU is free by then. One that may not go there ends where it is
+static void end_on_talker_cpu(void)
+{
+	cpu_set_t cpu;
+	if (opt.cpu < 0) {
+		return;
+	}
+	CPU_ZERO(&cpu);
+	CPU_SET(opt.cpu, &cpu);
+	(void)sched_setaffinity(0, sizeof cpu, &cpu);
+}
+
 int main(int argc, char **argv)
 {
 	sigemptyset(&stop_signals);
 	sigaddset(&stop_signals, SIGTERM);
 	sigaddset(&stop_signals, SIGINT);
 	int rc = run(argc, argv);
-	return then == STAY_STOPPED || stop_requested ? rc : start_again(argv);
+	if (then != STAY_STOPPED && !stop_requested) {
+		return start_again(argv);       // on every CPU it may use: the next start takes this one's over
+	}
+	end_on_talker_cpu();
+	return rc;
 }
