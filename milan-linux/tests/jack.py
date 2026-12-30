@@ -59,6 +59,7 @@ ROWS = [(0, 2, RUN + 0, 0), (1, 5, RUN + 1, 0)]
 L_USB, R_USB = 0 * 8 + 2, 1 * 8 + 5     # the USB channels of the rows' stream channels
 SETTLE_S = 25                           # the servo's lock (about 10 s) and the measured stretch
 MEASURE_S = 8                           # the last seconds the drift is measured over
+REPORT_S = 15                           # milan-mediad reports a jack that plays every 10 s
 TRANSIENT = 64                          # frames of the converter's start (ASRC_TAPS and more)
 
 
@@ -96,15 +97,61 @@ def port_map(ctl, port: int) -> list | None:
     return rows
 
 
+REPORT = re.compile(r"jack (?:active|idle)(?:, locked)? \| frames (\d+) placements \d+ jumps (\d+) underruns (\d+) ")
+
+
 def jack_lines(log: str) -> list:
-    return [x for x in Path(log).read_text(errors="replace").splitlines() if "jack active" in x]
+    """What milan-mediad reports of the jack's playout, from the first report of the running player on."""
+    lines = [x for x in Path(log).read_text(errors="replace").splitlines() if re.search(r"\bjack (active|idle)\b", x)]
+    return lines[next((i for i, x in enumerate(lines) if "jack active" in x), len(lines)):]
+
+
+def stopped(pid: int) -> bool:
+    """Whether the process has ended: gone, or not yet collected by its script."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+    except OSError:
+        return True
+
+
+def stop_and_read(g, pid: int, log: str) -> list:
+    """Stops milan-mediad and gives its reports of the jack. What is graded has ended before the call. The player's
+    counts are up to 50 ms old in a report, and it makes none as it stops: so it plays on here until one more comes."""
+    time.sleep(0.5)
+    before = len(jack_lines(log))
+    wait_for(lambda: len(jack_lines(log)) > before, REPORT_S)
+    came = len(jack_lines(log)) > before
+    os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: stopped(pid), 10)
+    g.check("3 a report of the jack after what is graded, then milan-mediad stopped", came and stopped(pid),
+            f"{'a' if came else 'no'} report in {REPORT_S} s, {'stopped' if stopped(pid) else 'still running'}")
+    return jack_lines(log)
+
+
+def wait_for(done, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+def unchanged(lines: list, graded_frames: int) -> tuple[bool, bool, str]:
+    """Whether the jumps, and the underruns, stayed as in the first report. Every report counts. Two of one run are
+    the least: the frames go up, and never back. The last report must have seen as many as are graded."""
+    found = [REPORT.search(x) for x in lines]
+    if len(found) < 2 or not all(found):
+        return False, False, f"{len(found)} reports, {sum(m is None for m in found)} not understood"
+    frames, jumps, underruns = zip(*([int(n) for n in m.groups()] for m in found))
+    whole = frames[0] < frames[-1] >= graded_frames and list(frames) == sorted(frames)
+    return (whole and len(set(jumps)) == 1, whole and len(set(underruns)) == 1,
+            f"in {len(lines)} reports: frames {frames[0]} to {frames[-1]}, {graded_frames} graded, jumps "
+            f"{sorted(set(jumps))}, underruns {sorted(set(underruns))}" + ("" if whole else "; not one whole run"))
 
 
 def graded(g, left: array, right: array, lo: int, hi: int, ppm: float, lines: list, log_path: str,
            latency_us: str) -> None:
     """Section 3's checks on the codec's recording, frames lo..hi-1 with the two rows mapped: the channels each
-    in its place, every frame, the crystal's drift absorbed, the servo locked, the placement kept and the latency
-    the playout measured after it."""
+    in its place, every frame, the crystal's drift absorbed, the servo locked, the placement kept, the codec
+    never dry and the latency the playout measured after the placement."""
     diff = [right[i] - left[i] for i in range(lo, hi)]
     bad_diff = [i for i, d in enumerate(diff) if abs(d - (R_USB - L_USB)) > 1]
     g.check(f"3 R - L = {R_USB - L_USB} on every frame (each its own stream's channel)",
@@ -131,10 +178,12 @@ def graded(g, left: array, right: array, lo: int, hi: int, ppm: float, lines: li
     g.check("3 the jack's servo locked, its pitch the crystal's offset", m is not None
             and abs(int(m.group(1)) - want) <= tolerance, f"{locked[-1] if locked else 'no locked report'}; "
             f"want {want:.0f} +- {tolerance:.0f}")
-    held = [re.search(r"placements (\d+) jumps (\d+)", x) for x in lines]
+    no_jump, never_dry, counts = unchanged(lines, hi - lo)
     g.check("3 the jack's playout kept its placement: no jump since it first reported active",
-            bool(held) and all(held) and held[-1].group(2) == held[0].group(2),
-            lines[-1] if lines else "no 'jack active' report")
+            no_jump, counts)
+    # a codec that ran dry for a few microframes leaves the rate within its limit, and the ramp has no step there
+    g.check("3 the codec never ran dry: no underrun since the playout first reported active",
+            never_dry, counts)
     log = Path(log_path).read_text(errors="replace")
     measured = [int(x) for x in re.findall(r"jack latency (-?\d+) us measured after placement", log)]
     g.check(f"3 the jack's playout logged the latency it measured after its placement, {latency_us} us simulated",
@@ -185,14 +234,7 @@ def main() -> int:
         ctl.stop = wire.stop = True
 
     # the codec's file is complete once milan-mediad has stopped
-    lines = jack_lines(a.log)
-    os.kill(int(a.mediad_b), signal.SIGTERM)
-    for _ in range(100):
-        try:
-            os.kill(int(a.mediad_b), 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
+    lines = stop_and_read(g, int(a.mediad_b), a.log)
     left, right = load(a.wav)
     n = len(left)
 

@@ -216,6 +216,7 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/test_loop_mark.sh
 	tests/test_record_bracket.sh
 	python3 -I tests/test_licence.py
+	python3 -I tests/test_jack_counts.py
 	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
 	tests/run-netns.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-aecp.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf

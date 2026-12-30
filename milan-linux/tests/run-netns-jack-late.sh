@@ -93,9 +93,11 @@ start_ctrld_b() {
 # with AVB_DIAGNOSTICS=1, exported above: each input's PDU count with the
 # time it was counted at, which places its stream on the codec's timeline
 # (tests/jack_late.py grade)
+# -q: 8 ms of queue, 6.6 ms of them in the codec's buffer, as in run-netns-jack.sh and for its reason: the host
+# check allows a wake-up 5 ms late, and the product's 4 ms leave 2.6 there (#389)
 start_mediad_b() { # <-j PCM> <log>
 	"$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
-		-e 200000000 -Q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
+		-e 200000000 -Q 20000000 -T 100000000 -q 8000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
 }
