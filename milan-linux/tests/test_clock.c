@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "media_clock.h"
+#include "uncertain.h"
 
 static int failures;
 
@@ -275,6 +276,31 @@ static void test_aaf_holdover(void)
 	check("a 6 s loss: two restarts (the holdover's end, the return), as before the holdover", e == 2u, d);
 }
 
+// Back from a hold, the reference has as long as any other to give a run to
+// follow: one that starts and never gets there is lost
+static void test_return_has_a_limit(void)
+{
+	struct media_clock mc;
+	struct media_ref r = {0};
+	media_clock_init(&mc);
+	const int64_t t0 = 1000000000;
+	media_ref_point(&r, true, false, t0, 0);
+	media_ref_point(&r, false, true, t0 + 1000000000, 48000);
+	int64_t now = t0 + 1000000000;
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now);
+	media_ref_hold(&r, HOLD_ON);
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now += 100000000);
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now += 10 * MEDIA_CLOCK_LOSS_NS);
+	check("a hold: the domain locked, without a limit", mc.hold == HOLD_ON && media_clock_domain_locked(&mc) && mc.epoch == 1, "");
+	media_ref_point(&r, true, false, now, 0);
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now + MEDIA_CLOCK_LOSS_NS - 1);
+	check("on the way back: the domain still locked", mc.hold == HOLD_ON && media_clock_domain_locked(&mc) && mc.epoch == 1, "");
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now + MEDIA_CLOCK_LOSS_NS);
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now + 2 * MEDIA_CLOCK_LOSS_NS);
+	check("not back after MEDIA_CLOCK_LOSS_NS: no hold, the domain unlocked, one restart",
+	      mc.hold == HOLD_NONE && !media_clock_domain_locked(&mc) && mc.epoch == 2, "");
+}
+
 // A reader that finds the writer mid-update keeps its last view, at once: not
 // a half-written timeline, not INTERNAL's; once the writer is done, the next
 // read takes the new one
@@ -310,6 +336,7 @@ int main(void)
 	test_internal();
 	test_follow();
 	test_aaf_holdover();
+	test_return_has_a_limit();
 	test_reader_keeps_its_view();
 	printf("test_clock: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;

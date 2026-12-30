@@ -321,13 +321,33 @@ void listener_report(const struct listener *ls, struct milan_media_listener *out
 }
 
 // The media clock the stream carries is not to follow from here: its run ends.
-// With a hold the board's timeline waits for it, without a limit (media_clock.h)
-static void stream_clock_end(struct input *in, uint8_t hold)
+// In a hold the board's timeline waits for the next one (media_clock.h)
+static void stream_clock_end(struct input *in)
 {
-	media_track_end(&in->track, in->ref);
-	if (in->ref != NULL) {
-		media_ref_hold(in->ref, hold);
+	if (in->hold.state == HOLD_NONE) {
+		media_track_end(&in->track, in->ref);
+		return;
 	}
+	in->track.have = false;
+	if (in->ref != NULL) {
+		media_ref_hold(in->ref, in->hold.state);
+	}
+}
+
+// The input's hold, as its report shows it
+static void hold_show(struct input *in)
+{
+	in->rep.hold = in->hold.state;
+	in->rep.hold_reason = in->hold.reason;
+}
+
+// The input has no stream to play any more: its clock's run ends, and a hold
+// with it, for the board's timeline and the report too
+static void stream_gone(struct input *in)
+{
+	in->hold = (struct hold){0};
+	hold_show(in);
+	stream_clock_end(in);
 }
 
 // nothing played for interrupt_ns: the playback stops, and is placed again
@@ -342,7 +362,7 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->on_clock = 0;
 	in->skipped = 0;
 	in->held = false;
-	stream_clock_end(in, HOLD_NONE);
+	stream_gone(in);
 }
 
 // The Stream Data AVTPDUs of the destinations in macs[0..n-1] (a subtype under
@@ -707,7 +727,7 @@ static unsigned follow(struct listener *ls, struct state *st)
 			unlock(ls, in);
 			in->rep.active = 0;
 			want(c, -1);
-			stream_clock_end(in, HOLD_NONE);
+			stream_gone(in);
 		}
 		if (rebound) {
 			milan_counters_zero(&in->rep.milan, &in->obs, 0, MILAN_OBS_CLASS_A_NS);
@@ -729,9 +749,6 @@ static unsigned follow(struct listener *ls, struct state *st)
 			in->skipped = 0;
 			in->held = false;
 			in->holding = false;
-			in->hold = (struct hold){0};
-			in->rep.hold = HOLD_NONE;
-			in->rep.hold_reason = 0;
 			want(c, +1);
 		}
 		changed |= 1u << i;
@@ -767,8 +784,7 @@ static int64_t window_ns(const struct listener_cfg *c)
 static bool goes_by_count(const struct state *st, struct input *in, bool tu)
 {
 	hold_update(&in->hold, in->rep.locked, tu, own_time_uncertain(&st->own, st->mono), st->mono);
-	in->rep.hold = in->hold.state;
-	in->rep.hold_reason = in->hold.reason;
+	hold_show(in);
 	return tu || in->hold.state != HOLD_NONE;
 }
 
@@ -798,11 +814,16 @@ static void too_late(struct input *in, int64_t now)
 	}
 }
 
+// The playout takes a jump of this system's gPTP time of this much or less in
+// its stride (playout.c RESET_NS), and is placed again after a larger one.
+#define PLACED_AGAIN_NS 1000000
+
 // The frame a PDU placed by count starts at. The stream goes on where it left
 // off, after the PDUs missed. Its first PDU goes by its timestamp, if there is
 // time to play it then. A stream the playout cannot take there, too late
-// (too_late) or further ahead than the window, goes to the middle of the
-// window: one slip, and room for the two times to drift either way.
+// (too_late) or too far ahead, goes to the middle of the window: one slip, and
+// room for the two times to drift either way. Too far is past the window by
+// more than a small jump back of this system's time leaves it (time_moved).
 static int64_t counted_frame(const struct listener *ls, const struct input *in, int64_t margin, int64_t now, int64_t missed)
 {
 	const struct media_clock *v = &ls->clock;
@@ -812,15 +833,14 @@ static int64_t counted_frame(const struct listener *ls, const struct input *in, 
 		const bool playable = margin >= playout_lead_ns(&ls->cfg.out->cfg) && margin <= window;
 		return media_clock_frame_at(v, now + (playable ? margin : window / 2));
 	}
-	return in->behind || f > media_clock_frame_at(v, now + window) ? media_clock_frame_at(v, now + window / 2) : f;
+	return in->behind || f > media_clock_frame_at(v, now + window + PLACED_AGAIN_NS) ? media_clock_frame_at(v, now + window / 2) : f;
 }
 
 // This system's gPTP time jumped by `by`, and the media clock's frame of now
 // with it. The playout is placed again there. The streams played go with it,
 // each as far ahead of it as it was: one interruption, and no search for the
-// frame when both times are certain again. The playout takes a jump of a
-// millisecond or less in its stride (playout.c RESET_NS), and so do they.
-#define PLACED_AGAIN_NS 1000000
+// frame when both times are certain again. Of a jump that the playout takes in
+// its stride they take no notice either.
 static void time_moved(struct listener *ls, struct state *st, int64_t by, int64_t now)
 {
 	const struct media_clock *v = &ls->clock;
@@ -979,7 +999,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		rep->margin_min_ns = margin < rep->margin_min_ns ? (int32_t)margin : rep->margin_min_ns;
 	}
 	if (!pdu->tv && in->state == L_WAITING) {
-		stream_clock_end(in, HOLD_NONE);
+		stream_clock_end(in);
 		if (media_diagnostics)
 			media_trace_note(in->diag_path, &trace);
 		return;                 // nothing to place the stream's first frame by
@@ -988,7 +1008,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// timed stamp the stream is placed by (below); one it cannot steer by
 	// ends the run
 	if (!timed) {
-		stream_clock_end(in, in->hold.state);
+		stream_clock_end(in);
 	}
 	in->skipped = 0;
 	in->placed_seq = pdu->seq;
@@ -1216,7 +1236,7 @@ static void dispatch_kept(struct listener *ls, struct state *st, const uint8_t *
                           int64_t now, bool from_xsk, unsigned excluded)
 {
 	if (from_xsk && ls->cfg.crf_others != NULL)
-		crf_rx_post_frame(ls->cfg.crf_others, frame, len, now);
+		crf_rx_post_frame(ls->cfg.crf_others, frame, len, now, st->mono);
 	struct aaf_pdu pdu;
 	if (aaf_parse(frame, len, &pdu)) {
 		uint64_t dest = frame_dest(frame);
@@ -1536,7 +1556,9 @@ static void *listener_main(void *arg)
 			// PDUs of that stream, and the sequence is judged in that order
 			ssize_t got;
 			while ((got = recv(fd, frame[0], FRAME_BYTES, MSG_DONTWAIT)) > 0) {
-				dispatch(ls, &st, frame[0], (size_t)got, gptp_now(c->clk), false);
+				read = gptp_read(c->clk);
+				pass_time(ls, &st, &read);
+				dispatch(ls, &st, frame[0], (size_t)got, read.gptp, false);
 			}
 			prof_mark(pf);  // "recv": the packet socket
 			const uint8_t *f[64];

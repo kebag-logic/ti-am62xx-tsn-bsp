@@ -88,16 +88,19 @@ struct media_ref {
 	int64_t last_ts;                // its latest point, gPTP ns
 	uint64_t samples;               // samples from the first point to the latest
 	uint32_t mr;                    // counts the runs a toggled mr started (media_track_pdu)
-	uint8_t hold;                   // the path holds through uncertain time: enum hold_state (uncertain.h)
+	uint8_t hold;                   // the path holds through uncertain time: enum hold_state (uncertain.h). It stays
+					// until the run after it is long enough to be followed, or the path loses the clock
+	bool returning;                 // that run has begun
 };
 
 // The receive path's side: a point of its clock `samples` after the run's
 // first point. new_run starts a run at this point (samples 0).
 void media_ref_point(struct media_ref *r, bool new_run, bool locked, int64_t ts, uint64_t samples);
-// The path lost the clock (an interruption, an unbinding): the run ends.
+// The path lost the clock (an interruption, an unbinding): the run ends, and a hold with it.
 void media_ref_unlock(struct media_ref *r);
-// The path's hold through uncertain time, enum hold_state (uncertain.h). While it lasts the run has ended, and
-// the timeline holds over without a limit: the reference is not lost.
+// The path holds through uncertain time, HOLD_ON or HOLD_LOST (uncertain.h): the run has ended, and the timeline
+// holds over without a limit, as the reference is not lost. The path's next point starts the return (media_ref hold),
+// for which MEDIA_CLOCK_LOSS_NS is the limit.
 void media_ref_hold(struct media_ref *r, uint8_t hold);
 bool media_ref_read(const struct media_ref *r, struct media_ref *copy);
 

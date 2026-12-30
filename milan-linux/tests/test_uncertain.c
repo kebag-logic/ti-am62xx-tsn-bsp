@@ -10,6 +10,7 @@
 #include "../src/uncertain.h"
 
 #define NS_MS 1000000ll
+#define NS_S 1000000000ll
 #define PDU_NS 125000ll
 
 struct span {
@@ -37,6 +38,7 @@ static const struct row rows[] = {
 	{"tu before the lock, and over before it", 20, 3000, {500, 2500}, {0, 0}, 0, {0, 0}, {0, 0}, 0},
 	{"tu always, from before the lock", 40, 100, {0, 40000}, {0, 0}, 0, {0, 0}, {0, 0}, 0},
 	{"tu from before the lock, until 20 s: its end counts", 40, 100, {0, 20000}, {0, 0}, 0, {20000, 25000}, {0, 0}, HOLD_BY_TALKER},
+	{"own time from before the lock, until 2 s: no change", 20, 100, {0, 0}, {0, 2000}, 0, {0, 0}, {0, 0}, 0},
 	{"tu always, and own time for 2 s: never lost", 60, 100, {0, 60000}, {15000, 17000}, 0, {15000, 22000}, {0, 0}, HOLD_BY_US},
 	{"tu for 0.25 s every 4 s: lost", 40, 100, {5000, 5250}, {0, 0}, 4000, {5000, 0}, {20000, 0}, HOLD_BY_TALKER},
 };
@@ -111,16 +113,54 @@ static bool own_time(void)
 	own_time_grandmaster(&o, 8, mono);
 	ok = ok && own_time_uncertain(&o, mono);
 	mono += UNCERTAIN_NS;
-	clk.steps++;                                    // the model found itself off, with no jump counted
-	ok = ok && own_time_pass(&o, &clk, &(struct gptp_reading){.gptp = 0, .mono = mono, .jumps = 4}) == 0;
-	ok = ok && own_time_uncertain(&o, mono);
-	printf("[%s] this system's own time: a jump, another grandmaster, a step the model found\n", ok ? "PASS" : "FAIL");
+	int64_t gptp = 0;
+	(void)own_time_pass(&o, &clk, &(struct gptp_reading){.gptp = gptp, .mono = mono, .jumps = 5});
+	// two seconds later the two clocks are 1000 ppm and a re-anchoring apart: the same time, going on
+	mono += UNCERTAIN_NS;
+	gptp += UNCERTAIN_NS + UNCERTAIN_NS / 1000 + GPTP_STEP_NS;
+	ok = ok && own_time_pass(&o, &clk, &(struct gptp_reading){.gptp = gptp, .mono = mono, .jumps = 5}) == 0;
+	ok = ok && !own_time_uncertain(&o, mono);
+	// steps with no jump counted, forward and back: seen whole
+	for (int64_t by = GPTP_STEP_NS + 1; by > -NS_S; by -= NS_S) {
+		gptp += by;
+		ok = ok && own_time_pass(&o, &clk, &(struct gptp_reading){.gptp = gptp, .mono = mono, .jumps = 5}) == by;
+		ok = ok && own_time_uncertain(&o, mono);
+		ok = ok && own_time_pass(&o, &clk, &(struct gptp_reading){.gptp = gptp, .mono = mono, .jumps = 5}) == 0;
+	}
+	printf("[%s] this system's own time: a jump, another grandmaster, a step that nobody counted\n", ok ? "PASS" : "FAIL");
+	return ok;
+}
+
+// The hold's own times, to the nanosecond
+static bool edges(void)
+{
+	struct hold h = {0};
+	const int64_t t0 = 1000 * NS_MS;
+	hold_update(&h, true, false, false, t0 - 1);
+	hold_update(&h, true, true, false, t0);
+	bool ok = h.state == HOLD_ON && h.since_ns == t0;
+	for (int64_t t = NS_S; t < HOLD_LOST_NS; t += NS_S) {
+		hold_update(&h, true, true, false, t0 + t);
+	}
+	hold_update(&h, true, true, false, t0 + HOLD_LOST_NS - 1);
+	ok = ok && h.state == HOLD_ON;
+	hold_update(&h, true, true, false, t0 + HOLD_LOST_NS);
+	ok = ok && h.state == HOLD_LOST;
+	hold_update(&h, false, false, false, t0 + HOLD_LOST_NS + HOLD_END_NS - 1);
+	ok = ok && h.state == HOLD_LOST;
+	hold_update(&h, false, false, false, t0 + HOLD_LOST_NS + HOLD_END_NS);
+	ok = ok && h.state == HOLD_NONE && h.reason == 0u;
+	// no PDU for longer than a hold goes on: the next uncertain moment is a new one's
+	hold_update(&h, true, true, false, t0);
+	hold_update(&h, true, true, false, t0 + HOLD_LOST_NS);
+	ok = ok && h.state == HOLD_ON && h.since_ns == t0 + HOLD_LOST_NS;
+	printf("[%s] the hold: lost at 15 s, over 5 s after the last uncertain moment, both exactly\n", ok ? "PASS" : "FAIL");
 	return ok;
 }
 
 int main(void)
 {
-	unsigned failures = own_time() ? 0u : 1u;
+	unsigned failures = (own_time() ? 0u : 1u) + (edges() ? 0u : 1u);
 	for (unsigned k = 0; k < sizeof rows / sizeof rows[0]; ++k) {
 		failures += run(&rows[k]) ? 0u : 1u;
 	}

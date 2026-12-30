@@ -444,7 +444,7 @@ It holds through a change of the grandmaster as the AAF inputs do: the lock stay
 
 MEDIA_LOCKED follows 25 consecutive timestamps on the format's 2 ms grid.
 
-Leaving that grid, toggling mr, or stopping the stream unlocks the media clock. A stopped stream counts STREAM_INTERRUPTED.
+Leaving that grid, toggling mr outside a hold, or stopping the stream unlocks the media clock. A stopped stream counts STREAM_INTERRUPTED.
 
 Its clock is the board's media clock while CLOCK_SOURCE is 1 (the talker's section, above).
 

@@ -10,6 +10,7 @@
 - They stay locked and play on, with one interruption of about 2 ms.
 - A talker that marks its time as uncertain from its first packet on is played. Before, it stayed silent.
 - The same holds for the clock stream (CRF): the media clock keeps its rate, and starts again once at most.
+- A stream that ends meanwhile unlocks as at any other time.
 - `milan-dp` and the telemetry page show such a hold and its reason: `listener_hold`, `crf_hold`, `clock_rate_held`.
 
 ## 4.1.1 (unreleased)

@@ -88,9 +88,11 @@ Time is uncertain while the talker sets `tu` in its packets, and for 2 s after a
 |---|---|
 | a packet comes | its frames follow the last one's, plus the ones of the packets lost between |
 | a packet comes twice | it is dropped |
+| the talker numbers its packets from 0 again | they can look like old ones: up to 11 ms silent, once |
 | a timestamp is late or early | it is not judged, and does not count |
 | the board's own time steps | the streams move with it: one interruption, about 2 ms |
-| the media clock follows this input | it keeps its rate, locked; at most one restart after the hold |
+| the media clock follows this input | it keeps its rate, locked, until it can follow again; at most one restart then |
+| the stream stops, or is unbound | the hold ends with it: the input unlocks, as at any other time |
 | the hold ends | the timestamps place the stream again, with one slip if they differ |
 
 Only a change starts a hold. A talker that sets `tu` in every packet from the first one on is played by count, with no hold.

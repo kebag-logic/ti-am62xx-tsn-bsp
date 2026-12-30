@@ -30,6 +30,9 @@ static void ref_point(struct media_ref *r, bool new_run, bool mr, bool locked, i
 	r->locked = locked && !new_run;
 	r->last_ts = ts;
 	r->samples = samples;
+	// back from a hold: over in the same update that makes the run one to follow
+	r->returning = r->hold != HOLD_NONE && samples < MIN_RUN_SAMPLES;
+	r->hold = r->returning ? r->hold : HOLD_NONE;
 	shmblk_end(r);
 }
 
@@ -42,19 +45,20 @@ void media_ref_unlock(struct media_ref *r)
 {
 	shmblk_begin(r);
 	r->locked = false;
+	r->hold = HOLD_NONE;
+	r->returning = false;
 	shmblk_end(r);
 }
 
 void media_ref_hold(struct media_ref *r, uint8_t hold)
 {
-	if (r->hold == hold) {
+	if (r->hold == hold && !r->returning) {
 		return;                 // the path is the only writer
 	}
 	shmblk_begin(r);
+	r->locked = false;
 	r->hold = hold;
-	if (hold != 0u) {
-		r->locked = false;
-	}
+	r->returning = false;
 	shmblk_end(r);
 }
 
@@ -236,9 +240,12 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 	next.source = (uint16_t)source;
 	struct media_ref v;
 	const bool read = source != MEDIA_CLOCK_INTERNAL && ref != NULL && media_ref_read(ref, &v);
-	// the input followed holds through uncertain time: its run ended, and it is not lost
-	const bool held = read && v.hold != 0u && mc->following && mc->ref_source == source;
-	next.hold = held ? v.hold : 0u;
+	// the input followed holds through uncertain time: its run ended, and it is not lost. On its way back it has as
+	// long as any reference to give a run to follow
+	const bool in_time = now - mc->lost_at < MEDIA_CLOCK_LOSS_NS;
+	const bool held = read && v.hold != HOLD_NONE && mc->following && mc->ref_source == source &&
+			  (!v.returning || in_time);
+	next.hold = held ? v.hold : HOLD_NONE;
 	bool usable = read && v.locked && v.run != 0u && v.samples >= MIN_RUN_SAMPLES && v.last_ts > v.first_ts;
 	bool restart = false;
 	if (source == MEDIA_CLOCK_INTERNAL) {
@@ -264,7 +271,7 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 		// holdover is a restart, once (media_clock.h); an AAF clock source is held
 		// over for MEDIA_CLOCK_HOLDOVER_NS first, for it to come back on the timeline
 		int64_t hold = MEDIA_CLOCK_LOSS_NS + (source >= MEDIA_CLOCK_AAF0 ? MEDIA_CLOCK_HOLDOVER_NS : 0);
-		if (mc->following && (mc->locked || (held && mc->lost))) {
+		if (mc->following && (mc->locked || (held && !v.returning && mc->lost))) {
 			next.lost = 1;
 			next.lost_at = now;
 		} else if (mc->following && mc->lost && now - mc->lost_at >= hold) {

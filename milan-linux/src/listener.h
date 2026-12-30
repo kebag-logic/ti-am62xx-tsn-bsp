@@ -33,19 +33,19 @@
 //   interrupts it too.
 // * Through uncertain gPTP time, the talker's (tu) or this system's own, a
 //   locked input holds (uncertain.h): a PDU lands where the last left off, plus
-//   the ones lost between them; the lock stays; a step of gPTP time here
-//   moves the stream with it, one interruption. After the hold the timestamps
-//   place it again.
+//   the ones lost between them; the lock stays, also over an mr toggle; a step
+//   of gPTP time here moves the stream with it, one interruption. After the
+//   hold the timestamps place it again. A hold ends with its stream.
 // * MEDIA_LOCKED once its stream is synchronized on the board's media clock,
 //   whatever the CLOCK_SOURCE (Milan v1.2 Table 5.6): its last 8 PDUs landed
 //   on the media clock, each where the last left off; and when the media clock
 //   comes from this input, the timeline is locked to the input's current run
 //   (media_clock.h). MEDIA_UNLOCKED once it is not: a jump, at that PDU; an
-//   interruption, an mr toggle or an unbind; the timeline holding over or not
-//   yet following this input's run. One each for each transition. The
-//   playout's servo to the USB host is the host's, not the stream's
-//   (playout.h, milan-dp's playout_locked): a host that has not settled leaves
-//   the inputs locked.
+//   interruption, an mr toggle outside a hold, or an unbind; the timeline
+//   holding over or not yet following this input's run; a hold of 15 s. One
+//   each for each transition. The playout's servo to the USB host is the
+//   host's, not the stream's (playout.h, milan-dp's playout_locked): a host
+//   that has not settled leaves the inputs locked.
 //
 // Every counter of an input is zeroed each time it goes from not bound to
 // bound (5.3.8.10: `binds` in the datapath block).

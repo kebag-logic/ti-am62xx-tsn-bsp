@@ -152,6 +152,8 @@ struct grid {
 	uint64_t run_events;            // the events since it, at the nominal step
 };
 
+static void stream_gone(struct crf_rx *x);
+
 // no Milan PDU of the stream processed for interrupt_ns (Milan v1.2 Table 5.6
 // STREAM_INTERRUPTED): unlocked, and waiting for the next to start the grid over
 static void interrupt(struct crf_rx *x, struct milan_media_crf *r, enum cstate *state, bool *have_seq,
@@ -166,8 +168,7 @@ static void interrupt(struct crf_rx *x, struct milan_media_crf *r, enum cstate *
 	}
 	r->stream_interrupted++;
 	r->milan.value[MILAN_SI_STREAM_INTERRUPTED]++;
-	set_locked(x, r, false);
-	r->active = 0;
+	stream_gone(x);
 	*state = C_WAITING;
 	*have_seq = false;
 	g->have = false;
@@ -178,9 +179,9 @@ static void interrupt(struct crf_rx *x, struct milan_media_crf *r, enum cstate *
 // gPTP time `at`: received (FRAMES_RX), its sequence_num read, which every
 // stream header has, and in a format other than the input's (Milan v1.2 Table
 // 5.6, UNSUPPORTED_FORMAT), so it goes no further. It has no CRF stamp: its
-// events are placed by its arrival. last_rx: the last Milan PDU processed.
+// events are placed by its arrival. since_rx: ns since the last Milan PDU processed.
 static void other_pdu(struct crf_rx *x, struct milan_media_crf *r, struct milan_obs *obs, enum cstate *state,
-		      bool *have_seq, uint8_t *last_seq, int64_t last_rx, struct grid *g, uint8_t seq, int64_t at)
+		      bool *have_seq, uint8_t *last_seq, int64_t since_rx, struct grid *g, uint8_t seq, int64_t at)
 {
 	r->pdus++;
 	milan_count_pdu(&r->milan, MILAN_SI_FRAMES_RX);
@@ -193,12 +194,12 @@ static void other_pdu(struct crf_rx *x, struct milan_media_crf *r, struct milan_
 	*have_seq = true;
 	r->unsupported_format++;
 	milan_obs_note(obs, &r->milan, MILAN_SI_UNSUPPORTED_FORMAT, at);
-	if (*state == C_RUNNING && at - last_rx > x->cfg.interrupt_ns) {
+	if (*state == C_RUNNING && since_rx > x->cfg.interrupt_ns) {
 		interrupt(x, r, state, have_seq, g);
 	}
 }
 
-void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t dest_mac, uint8_t seq, int64_t at)
+void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t dest_mac, uint8_t seq, int64_t at, int64_t mono)
 {
 	uint64_t bound = atomic_load_explicit(&o->stream_id, memory_order_acquire);
 	if (bound == 0u || stream_id != bound || dest_mac != atomic_load_explicit(&o->dest_mac, memory_order_relaxed)) {
@@ -211,6 +212,7 @@ void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t des
 	}
 	o->e[h % CRF_RX_OTHERS].stream_id = stream_id;
 	o->e[h % CRF_RX_OTHERS].at = at;
+	o->e[h % CRF_RX_OTHERS].mono = mono;
 	o->e[h % CRF_RX_OTHERS].seq = seq;
 	o->e[h % CRF_RX_OTHERS].len = 0;
 	o->e[h % CRF_RX_OTHERS].generation = atomic_load_explicit(&o->generation, memory_order_acquire);
@@ -221,7 +223,7 @@ void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t des
 // Copy before returning the XSK buffer to UMEM. Preserve the arrival time
 // and the whole PDU: the CRF parser, counters and clock servo remain shared
 // with the packet socket path. Never reduce a CRF PDU to "other format".
-void crf_rx_post_frame(struct crf_rx_others *o, const uint8_t *frame, size_t len, int64_t at)
+void crf_rx_post_frame(struct crf_rx_others *o, const uint8_t *frame, size_t len, int64_t at, int64_t mono)
 {
 	// Do not require sv or a valid CRF format here: the original CRF parser
 	// must see malformed PDUs too, for its Milan counters.
@@ -246,6 +248,7 @@ void crf_rx_post_frame(struct crf_rx_others *o, const uint8_t *frame, size_t len
 	o->e[i].stream_id = pdu.stream_id;
 	o->e[i].seq = pdu.seq;
 	o->e[i].at = at;
+	o->e[i].mono = mono;
 	o->e[i].len = (unsigned)len;
 	o->e[i].generation = generation;
 	memcpy(o->e[i].frame, frame, len);
@@ -284,20 +287,46 @@ struct crf_run {
 	struct grid g;
 	struct own_time own;            // whether this system's own gPTP time is certain, and
 	struct hold hold;               // the input's hold while it or the talker's is not (uncertain.h)
-	int64_t last_rx, next_check, next_report;
+	int64_t last_rx;                // when the last Milan PDU processed came, on CLOCK_MONOTONIC_RAW: no step of
+					// gPTP time, also between a PDU's arrival and its turn, looks like a gap
+	int64_t next_check, next_report;
 	uint8_t frame[2048];
 };
 
-// The input's hold as the board's timeline and the report have it. A hold that
-// lasts too long is a lost reference (uncertain.h): unlocked
-static void hold_show(struct crf_rx *x, struct crf_run *r)
+// The input's hold, as the report shows it
+static void hold_show(struct crf_run *r)
 {
 	r->rep.hold = r->hold.state;
 	r->rep.hold_reason = r->hold.reason;
-	if (r->hold.state == HOLD_LOST) {
+}
+
+// The input has no stream any more: unlocked, and a hold ends with it, for the
+// board's timeline (set_locked) and the report too
+static void stream_gone(struct crf_rx *x)
+{
+	struct crf_run *r = x->run;
+	r->hold = (struct hold){0};
+	hold_show(r);
+	set_locked(x, &r->rep, false);
+	r->rep.active = 0;
+}
+
+// A PDU whose timestamp is not laid on the grid, as it may not be gPTP time:
+// the grid starts over from the first certain one. In a hold the board's
+// timeline waits for that; one that lasts too long is a lost reference
+// (uncertain.h): unlocked
+static void stream_clock_end(struct crf_rx *x, struct crf_run *r)
+{
+	r->g.have = false;
+	if (r->hold.state == HOLD_LOST && r->rep.locked) {
 		set_locked(x, &r->rep, false);
 	}
-	if (x->cfg.ref != NULL) {
+	if (x->cfg.ref == NULL) {
+		return;
+	}
+	if (r->hold.state == HOLD_NONE) {
+		media_ref_unlock(x->cfg.ref);
+	} else {
 		media_ref_hold(x->cfg.ref, r->hold.state);
 	}
 }
@@ -339,9 +368,10 @@ static bool run_step(struct crf_rx *x, bool block)
 	struct crf_run *r = x->run;
 	const struct crf_rx_cfg *c = &x->cfg;
 	bool worked = false;
-	const struct gptp_reading read_at = gptp_read(c->clk);
+	struct gptp_reading read_at = gptp_read(c->clk);
 	int64_t now = read_at.gptp;
-	r->last_rx += own_time_pass(&r->own, c->clk, &read_at);
+	int64_t came = read_at.mono;    // the PDU, or none, on CLOCK_MONOTONIC_RAW
+	(void)own_time_pass(&r->own, c->clk, &read_at);
 	bool publish = false;
 	// a deadline more than a period ahead was set on a time base that has
 	// moved back since (a gPTP step): it is due now
@@ -357,8 +387,7 @@ static bool run_step(struct crf_rx *x, bool block)
 		bool rebound = read && k.binds != r->rep.milan.binds;
 		if (rebound || !listening || k.stream_id != r->cur_stream || k.dest_mac != r->cur_mac) {
 			if (r->state != C_NONE) {
-				set_locked(x, &r->rep, false);
-				r->rep.active = 0;
+				stream_gone(x);
 			}
 			if (rebound) {
 				milan_counters_zero(&r->rep.milan, &r->obs, 0, MILAN_OBS_CLASS_A_NS);
@@ -386,8 +415,6 @@ static bool run_step(struct crf_rx *x, bool block)
 				r->state = C_WAITING;
 				r->have_seq = r->have_mr = false;
 				r->g.have = false;
-				r->hold = (struct hold){0};
-				hold_show(x, r);
 			}
 			publish = true;
 		}
@@ -418,10 +445,11 @@ static bool run_step(struct crf_rx *x, bool block)
 			return worked;
 		}
 		now = o->e[i].at;
+		came = o->e[i].mono;
 		n = o->e[i].len;
 		if (n) memcpy(r->frame, o->e[i].frame, (size_t)n);
 		else if (r->state != C_NONE && o->e[i].stream_id == r->cur_stream)
-			other_pdu(x, &r->rep, &r->obs, &r->state, &r->have_seq, &r->last_seq, r->last_rx, &r->g,
+			other_pdu(x, &r->rep, &r->obs, &r->state, &r->have_seq, &r->last_seq, came - r->last_rx, &r->g,
 				  o->e[i].seq, now);
 		atomic_store_explicit(&o->tail, t + 1, memory_order_release);
 		if (!n) return worked;
@@ -441,7 +469,10 @@ static bool run_step(struct crf_rx *x, bool block)
 		}
 		// inline (crf_rx_step): what the socket holds now, no wait
 		n = recv(r->fd, r->frame, sizeof r->frame, MSG_DONTWAIT);
-		now = gptp_now(c->clk);
+		read_at = gptp_read(c->clk);
+		(void)own_time_pass(&r->own, c->clk, &read_at);
+		now = read_at.gptp;
+		came = read_at.mono;
 		worked = n > 0;
 	}
 	// The worker's filter may still name the previous destination. Check
@@ -456,7 +487,7 @@ static bool run_step(struct crf_rx *x, bool block)
 	struct avtp_stream_hdr other;
 	if (n > 0 && receiving && !parsed && avtp_stream_peek(r->frame, (size_t)n, &other) &&
 	    other.stream_id == r->cur_stream) {
-		other_pdu(x, &r->rep, &r->obs, &r->state, &r->have_seq, &r->last_seq, r->last_rx, &r->g, other.seq, now);
+		other_pdu(x, &r->rep, &r->obs, &r->state, &r->have_seq, &r->last_seq, came - r->last_rx, &r->g, other.seq, now);
 		return worked;
 	}
 	if (!ours || !crf_is_milan(&pdu)) {
@@ -467,7 +498,7 @@ static bool run_step(struct crf_rx *x, bool block)
 		bool pending = n <= 0 && (recv(r->fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) > 0 ||
 			(o && atomic_load_explicit(&o->head, memory_order_acquire) !=
 			      atomic_load_explicit(&o->tail, memory_order_relaxed)));
-		if (r->state == C_RUNNING && !pending && now - r->last_rx > c->interrupt_ns) {
+		if (r->state == C_RUNNING && !pending && came - r->last_rx > c->interrupt_ns) {
 			interrupt(x, &r->rep, &r->state, &r->have_seq, &r->g);
 		}
 		if (!ours) {
@@ -509,19 +540,18 @@ static bool run_step(struct crf_rx *x, bool block)
 		milan_obs_note(&r->obs, &r->rep.milan, MILAN_SI_UNSUPPORTED_FORMAT, at);
 		return worked;
 	}
-	// a timestamp with tu, or in a hold, may not be gPTP time: not judged, and
-	// not laid on the grid, which starts over from the first certain one. The
-	// stream arrives, and stays locked as long as the hold is good
+	// a timestamp with tu, or in a hold, is not judged. The stream arrives, and
+	// stays locked as long as the hold is good
 	hold_update(&r->hold, r->rep.locked, pdu.tu, own_time_uncertain(&r->own, read_at.mono), read_at.mono);
-	hold_show(x, r);
+	hold_show(r);
 	if (pdu.tu || r->hold.state != HOLD_NONE) {
 		if (restart && r->hold.state == HOLD_NONE) {
 			set_locked(x, &r->rep, false);
 		}
-		r->last_rx = now;
+		r->last_rx = came;
 		r->state = C_RUNNING;
 		r->rep.active = 1;
-		r->g.have = false;
+		stream_clock_end(x, r);
 		return worked;
 	}
 	// each timestamp, a presentation time (crf_rx.h)
@@ -535,7 +565,7 @@ static bool run_step(struct crf_rx *x, bool block)
 		// each one, not only when a receive times out
 		r->rep.early_timestamp++;
 		milan_obs_note(&r->obs, &r->rep.milan, MILAN_SI_EARLY_TIMESTAMP, at);
-		if (r->state == C_RUNNING && now - r->last_rx > c->interrupt_ns) {
+		if (r->state == C_RUNNING && came - r->last_rx > c->interrupt_ns) {
 			interrupt(x, &r->rep, &r->state, &r->have_seq, &r->g);
 		}
 		return worked;
@@ -544,7 +574,7 @@ static bool run_step(struct crf_rx *x, bool block)
 		int32_t m32 = margin < INT32_MIN ? INT32_MIN : margin > INT32_MAX ? INT32_MAX : (int32_t)margin;
 		r->rep.margin_min_ns = m32 < r->rep.margin_min_ns ? m32 : r->rep.margin_min_ns;
 	}
-	r->last_rx = now;
+	r->last_rx = came;
 	r->state = C_RUNNING;
 	r->rep.active = 1;
 

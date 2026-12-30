@@ -24,8 +24,9 @@
 //      +---------------------  uncertain moment -----------------+
 //
 // Only a change counts. What was already uncertain when the input locked is its
-// normal state, until it ends; that end counts once. So a talker that always
-// sets tu can be played, and does not end in HOLD_LOST.
+// normal state, until it ends. The end of the talker's tu counts once, as its
+// timestamps are others from then on; that of this system's 2 s is no change.
+// So a talker that always sets tu can be played, and does not end in HOLD_LOST.
 //
 // Each thread that receives a stream has its own of both, on CLOCK_MONOTONIC_RAW,
 // which no step of gPTP time moves.
@@ -48,11 +49,10 @@ struct own_time {
 	bool seen;                      // the counts below were read once
 	bool gm_seen;
 	uint32_t phc_steps;             // flexptpd's count of the PHC's steps (gptp_phc_steps)
-	uint32_t steps;                 // the time model's (struct gptp_time)
 	uint64_t gm_id;
 	bool discontinuity;             // one was seen, the last at:
 	int64_t at_ns;
-	struct gptp_reading last;       // the last pass's
+	struct gptp_reading last;
 };
 
 static inline void own_time_discontinuity(struct own_time *o, int64_t mono)
@@ -61,25 +61,28 @@ static inline void own_time_discontinuity(struct own_time *o, int64_t mono)
 	o->at_ns = mono;
 }
 
-// At every pass of the thread, with the time it read: a step of the PHC, which
-// flexptpd counts as it makes it, before the time model takes it; one the model
-// found; the model's jump. Returns how far gPTP time jumped since the last
-// pass, 0 for not at all: what it moved beyond the monotonic clock. The two
-// clocks' rates differ by too little to show between two passes.
+// At every reading of the thread. A discontinuity is a step of the PHC, which
+// flexptpd counts as it makes it, before the time model takes it, and the
+// model's own step: a jump it counted, or one that nobody counted, which shows
+// as gPTP time moving further than the monotonic clock by more than a
+// re-anchoring does (GPTP_STEP_NS) and more than the clocks' rates can differ
+// (GPTP_UNRATED_PPM). Returns how far gPTP time stepped since the last reading,
+// 0 for not at all. All of it comes from the one reading, so a step is seen
+// whole and once.
 static inline int64_t own_time_pass(struct own_time *o, const struct gptp_time *clk, const struct gptp_reading *now)
 {
 	const uint32_t phc_steps = gptp_phc_steps(clk);
-	const uint32_t steps = __atomic_load_n(&clk->steps, __ATOMIC_RELAXED);
-	const bool jumped = o->seen && now->jumps != o->last.jumps;
-	const int64_t by = jumped ? (now->gptp - o->last.gptp) - (now->mono - o->last.mono) : 0;
-	if (jumped || (o->seen && (phc_steps != o->phc_steps || steps != o->steps))) {
+	const int64_t passed = now->mono - o->last.mono;
+	const int64_t moved = now->gptp - o->last.gptp - passed;
+	const int64_t steady = GPTP_STEP_NS + passed / 1000000 * GPTP_UNRATED_PPM;
+	const bool stepped = o->seen && (now->jumps != o->last.jumps || moved > steady || moved < -steady);
+	if (stepped || (o->seen && phc_steps != o->phc_steps)) {
 		own_time_discontinuity(o, now->mono);
 	}
 	o->seen = true;
 	o->phc_steps = phc_steps;
-	o->steps = steps;
 	o->last = *now;
-	return by;
+	return stepped ? moved : 0;
 }
 
 // The grandmaster, each time the datapath block is read. The first only says which it is.
@@ -115,11 +118,15 @@ struct hold {
 static inline void hold_update(struct hold *h, bool locked, bool tu, bool own, int64_t mono)
 {
 	const uint8_t is = (uint8_t)((tu ? HOLD_BY_TALKER : 0u) | (own ? HOLD_BY_US : 0u));
+	if (h->state != HOLD_NONE && mono - h->last_ns >= HOLD_END_NS) {
+		h->state = HOLD_NONE;   // over, before this moment: that is another hold's
+		h->reason = 0;
+	}
 	if (h->state == HOLD_NONE && !locked) {
 		h->normal = is;
 		return;
 	}
-	const uint8_t ended = (uint8_t)(h->normal & ~is);
+	const uint8_t ended = (uint8_t)(h->normal & ~is & HOLD_BY_TALKER);
 	const uint8_t counted = (uint8_t)((is & ~h->normal) | ended);
 	h->normal &= is;
 	if (counted != 0u) {
@@ -132,10 +139,6 @@ static inline void hold_update(struct hold *h, bool locked, bool tu, bool own, i
 	}
 	if (h->state == HOLD_ON && mono - h->since_ns >= HOLD_LOST_NS) {
 		h->state = HOLD_LOST;
-	}
-	if (h->state != HOLD_NONE && mono - h->last_ns >= HOLD_END_NS) {
-		h->state = HOLD_NONE;
-		h->reason = 0;
 	}
 }
 
