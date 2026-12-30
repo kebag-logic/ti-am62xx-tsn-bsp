@@ -225,7 +225,13 @@ The runner keeps CPUs for it, where nothing else runs. It names them in `TIMING_
 
 **How to modify.** Does your check of a daemon fail on a busy host only? Let it ask the host first, and put it into `check-timing`: see [`run-netns-tu.sh`](../../milan-linux/tests/run-netns-tu.sh).
 
-A test program with a short limit has a second way: it takes off the time the kernel kept it from a CPU. [`test_nvm_file_order.c`](../../milan-linux/tests/test_nvm_file_order.c) does so, and runs anywhere.
+A program with a short limit has a second way: it takes off the time the kernel kept it from a CPU. [`kept_waiting.h`](../../milan-linux/tests/kept_waiting.h) counts it. Such a test runs anywhere.
+
+A check that must act at an exact moment has a third way: it repeats until enough of its tries were on time. See [`acmp-bind-probe.py`](../../milan-linux/tests/acmp-bind-probe.py).
+
+If too few were on time, it says REFUSED and ends with 3. It blames the daemon only for what the daemon did.
+
+Take the time of a frame from the kernel, not from your program: `receive()` in [`peer.py`](../../milan-linux/tests/peer.py) does it.
 
 **What can break.** A host that is on time at first and late afterwards. The check then fails, and prints how late the host was during the run.
 

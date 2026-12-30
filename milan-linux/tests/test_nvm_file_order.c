@@ -36,6 +36,7 @@
 // last synced, every failure is told when it happens (nvm_file_report), and
 // the file ends as the RAM image, every operation synced.
 #define _GNU_SOURCE
+#include "kept_waiting.h"
 #include "nvm_file.h"
 #include "nvm_shape.h"
 #include <errno.h>
@@ -131,21 +132,6 @@ static double ms(void)
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
-}
-
-// How long this thread has been ready to run with no CPU free for it, in all: the
-// host's share of a time taken here. A wait for the medium or a lock is not in it.
-// A wait for a CPU that another thread of this program holds is: with one CPU only,
-// the writer's own computing would be forgiven too. 0 on a kernel that does not count it
-static double kept_waiting_ms(void)
-{
-	unsigned long long ran, waited = 0;
-	FILE *f = fopen("/proc/thread-self/schedstat", "r");
-	if (f != NULL) {
-		if (fscanf(f, "%llu %llu", &ran, &waited) != 2) waited = 0;
-		fclose(f);
-	}
-	return waited / 1e6;
 }
 
 // a slot holds a whole save at a power cut when none of its pages was written

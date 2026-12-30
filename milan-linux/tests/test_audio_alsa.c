@@ -12,7 +12,8 @@
 // the thread that wrote it; the PCMs are alsa-lib's "null" device. For the
 // capture source and the playback sink alike:
 //
-//   - set_pitch returns at once, though the control's write takes 30 ms;
+//   - set_pitch returns at once, though the control's write takes 30 ms (taken
+//     off: what a busy host kept the thread from a CPU, kept_waiting.h);
 //   - the control is written, but not on the thread that set the pitch;
 //   - values set while a write is under way end in the latest one;
 //   - a value set while a write is under way, just before close, is written
@@ -31,6 +32,7 @@
 #include <unistd.h>
 
 #include "audio_src.h"
+#include "kept_waiting.h"
 #include "syscall_trap.h"
 
 #define WRITE_MS 30                     // how long the control's write takes
@@ -141,9 +143,9 @@ static void pitch_case(const char *name, void *obj, int (*set)(void *, long), vo
 	snprintf(d, sizeof d, "%ld..%ld", lo, hi);
 	check("the control's range read", lo == PITCH_MIN && hi == PITCH_MAX, d);
 
-	double t0 = now_ms();
+	double kept = kept_waiting_ms(), t0 = now_ms();
 	int rc = set(obj, 999990);
-	double took = now_ms() - t0;
+	double took = now_ms() - t0 - (kept_waiting_ms() - kept);
 	snprintf(d, sizeof d, "%s: set_pitch took %.3f ms (rc %d), the control's write %d ms", name, took, rc, WRITE_MS);
 	check("set_pitch returns before the control is written", rc == 0 && took < WRITE_MS / 3.0, d);
 
@@ -225,6 +227,7 @@ static void stop_case(struct audio_sink *snk)
 
 // the talker's loop sets the pitch, with every system call of its thread trapped
 #define POLL_MS 50u
+#define IDLE_POLL_MS 500u               // long, so that a busy host is not taken for a writer that waits it out
 static void *quiet_set(void *arg)
 {
 	struct audio_src *s = arg;
@@ -241,7 +244,7 @@ static void *quiet_set(void *arg)
 static void polled_case(void)
 {
 	char d[160];
-	struct audio_src *s = audio_alsa_open("null", "fake", 24, 48000, POLL_MS);
+	struct audio_src *s = audio_alsa_open("null", "fake", 24, 48000, IDLE_POLL_MS);
 	if (s == NULL) {
 		check("the source opens with pitch_poll_ms", 0, "");
 		return;
@@ -257,7 +260,7 @@ static void polled_case(void)
 	}
 	snprintf(d, sizeof d, "91 values set with %u system calls", *(unsigned *)calls);
 	check("pitch_poll_ms: set_pitch makes no system call", *(unsigned *)calls == 0, d);
-	sleep_ms(POLL_MS + 2 * WRITE_MS + 100);
+	sleep_ms(IDLE_POLL_MS + 2 * WRITE_MS + 100);
 	unsigned n, own;
 	long v;
 	counts(&n, &v, &own);
@@ -265,8 +268,9 @@ static void polled_case(void)
 	check("pitch_poll_ms: the writer finds the latest value by itself", v == 999990 && n >= 1, d);
 	double t0 = now_ms();
 	s->close(s);
-	snprintf(d, sizeof d, "%.1f ms", now_ms() - t0);
-	check("pitch_poll_ms: an idle writer ends at once", now_ms() - t0 < POLL_MS / 2.0, d);
+	double took = now_ms() - t0;
+	snprintf(d, sizeof d, "%.1f ms", took);
+	check("pitch_poll_ms: an idle writer ends at once", took < IDLE_POLL_MS / 2.0, d);
 }
 
 int main(void)

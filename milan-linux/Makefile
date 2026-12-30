@@ -723,7 +723,7 @@ check-audio-sim-pitch: $(O)/test_audio_sim_pitch
 check-programs: check-audio-sim-pitch check-audio-sim-pitch-race
 
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
-$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
+$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/kept_waiting.h tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c -Wl,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare -lasound -lpthread
 
@@ -1030,10 +1030,10 @@ check-nvm-file: $(O)/test_nvm_file $(O)/test_nvm_file_order $(O)/test_nvm_file_r
 	$(O)/test_nvm_file_order
 	$(O)/test_nvm_file_report
 	$(O)/test_nvm_file_reopen
-$(O)/test_nvm_file: tests/test_nvm_file.c $(O)/nvm_file.o
-	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
-$(O)/test_nvm_file_order: tests/test_nvm_file_order.c $(O)/nvm_file.o
-	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
+$(O)/test_nvm_file: tests/test_nvm_file.c $(O)/nvm_file.o tests/kept_waiting.h
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter-out %.h,$^) -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
+$(O)/test_nvm_file_order: tests/test_nvm_file_order.c $(O)/nvm_file.o tests/kept_waiting.h
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter-out %.h,$^) -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
 $(O)/test_nvm_file_report: tests/test_nvm_file_report.c $(O)/nvm_file.o
 	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
 $(O)/test_nvm_file_reopen: tests/test_nvm_file_reopen.c $(O)/nvm_file.o

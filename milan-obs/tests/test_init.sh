@@ -36,7 +36,9 @@ $S start | grep -q "no perf events" || bad "a kernel without perf not named"
 $S stop
 touch "$T/perf"
 $S start || bad "observer start"
-sleep 0.3
+# the task page starts in the background: a busy host may take its time
+n=0
+until grep -q "^cpustated" "$T/calls" || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
 p=$(cat "$T/run/cpustated.pid")
 kill -0 "$p" && grep -qx "cpustated -p 1000 -c 0" "$T/calls" || bad "task page"
 "$AVB_DIAG_BIN" off || exit 1

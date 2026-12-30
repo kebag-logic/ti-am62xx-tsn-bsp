@@ -117,6 +117,23 @@ def parse_maap(p: bytes) -> dict:
 
 # ---- the wire -------------------------------------------------------------------
 
+SO_TIMESTAMPNS = 35     # asm-generic/socket.h, also SCM_TIMESTAMPNS: the kernel's time of arrival, CLOCK_REALTIME
+
+
+def receive(sock: socket.socket) -> tuple[float, bytes, tuple]:
+    """The next frame of a socket with SO_TIMESTAMPNS on: when it arrived, by the kernel's stamp and on
+    time.monotonic()'s clock, the frame and its address. A busy host that wakes the reader late does not make the
+    frame late."""
+    data, control, _flags, addr = sock.recvmsg(2048, socket.CMSG_SPACE(16))
+    age_ns = 0
+    for level, kind, value in control:
+        if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS:
+            seconds, ns = struct.unpack("qq", value[:16])
+            # the wall clock first: a pause between the two readings never puts the frame before what caused it
+            age_ns = time.time_ns() - (seconds * 1_000_000_000 + ns)
+    return time.monotonic() - max(0, age_ns) / 1e9, data, addr
+
+
 class Wire:
     """Every AVTP frame the DUT sends, timestamped, and a way to send ours."""
 
@@ -124,6 +141,7 @@ class Wire:
 
     def __init__(self, ifname: str, dut_mac: bytes):
         self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_ALL))
+        self.sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
         self.sock.bind((ifname, ETH_P_ALL))
         self.src = self.sock.getsockname()[4]
         self.dut_mac = dut_mac
@@ -137,7 +155,7 @@ class Wire:
         self.sock.settimeout(0.1)
         while not self.stop:
             try:
-                data, addr = self.sock.recvfrom(2048)
+                t, data, addr = receive(self.sock)
             except socket.timeout:
                 continue
             except OSError as e:
@@ -150,7 +168,7 @@ class Wire:
             if data[6:12] != self.dut_mac or struct.unpack(">H", data[12:14])[0] != AVTP:
                 continue
             with self.lock:
-                self.frames.append((time.monotonic(), data))
+                self.frames.append((t, data))
 
     def control_only(self) -> None:
         """Have the kernel pass only untagged AVTP control frames (subtype 0xF0 and up: ADP, AECP, ACMP, MAAP),

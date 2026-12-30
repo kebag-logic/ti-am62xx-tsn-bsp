@@ -46,8 +46,11 @@ int main(void)
   p.seq=i;p.timestamps[0]=gptp_now(&clk)+50000000;
   size_t n=crf_build(frame,sizeof frame,dst,src,&p);assert(send(fd,frame,n,0)==(ssize_t)n);usleep(2000);
  }
- usleep(120000);
- struct milan_media_crf r={0};crf_rx_report(&x,&r);
+ // The report comes every 100 ms, on a busy host later. Then one more, to show
+ // a frame that must not be counted.
+ struct milan_media_crf r={0};
+ for(unsigned i=0;r.pdus<30&&i<5000;i++){usleep(1000);crf_rx_report(&x,&r);}
+ usleep(120000);crf_rx_report(&x,&r);
  printf("CRF setup: received %llu, late %llu, counter late %u\n",(unsigned long long)r.pdus,
    (unsigned long long)r.late_timestamp,r.milan.value[MILAN_SI_LATE_TIMESTAMP]);
  crf_rx_stop(&x);close(fd);
