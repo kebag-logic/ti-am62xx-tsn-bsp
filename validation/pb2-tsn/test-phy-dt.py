@@ -22,6 +22,7 @@ work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True, exist_ok=True)
 check = root / 'res/tdm8-pb2/check-ethcap-dtb.sh'
 cap_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap.dtb'
+revc_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revc.dtb'
 revd_blob = root / 'res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revd.dtb'
 # every cap's tree, by the list the build uses
 caps = [root / f'res/tdm8-pb2/{tree}.dtb' for tree in subprocess.run(
@@ -288,5 +289,16 @@ def lines(blob):
             if not any(own in line for own in ('model = "Beagle', 'ethcap_phy', 'phandle', 'phy-handle'))]
 
 
-assert lines(cap_blob) == lines(revd_blob), "rev D's tree differs from rev B's outside the PHY"
-print("PASS rev D's tree is rev B's but for the PHY")
+for cap, blob in ('C', revc_blob), ('D', revd_blob):
+    assert lines(cap_blob) == lines(blob), f"rev {cap}'s tree differs from rev B's outside the PHY"
+    print(f"PASS rev {cap}'s tree is rev B's but for the PHY")
+
+
+def has(blob, prop):
+    return subprocess.run(['fdtget', str(blob), PHY, prop], capture_output=True).returncode == 0
+
+
+# rev B's cable pairs are swapped, rev C's are straight: with the other's tree there is no link
+swaps = [(has(blob, 'enet-phy-lane-swap'), has(blob, 'enet-phy-lane-no-swap')) for blob in (cap_blob, revc_blob)]
+assert swaps == [(True, False), (False, True)], f'swap and no swap, in rev B and rev C: {swaps}'
+print("PASS rev B's tree swaps the cable pairs, rev C's does not")

@@ -10,6 +10,8 @@ This page is about rev B.
 
 Rev D uses the same pins with another PHY ([its tree](../integrator/porting-rtl8211f.md#the-ethernet-cap-rev-d)). It is untested on hardware; support comes with 4.1.1.
 
+Rev C was never built. Its cable pairs are straight, so it needs [its own tree](../../res/tdm8-pb2/k3-am62-pocketbeagle2-ethcap-revc.dts), [named by hand](two-phys.md#which-tree-a-card-boots).
+
 ## Header pins
 
 Read from the cap's PCB pad nets (`U1` pad *k* = P1.*k*, pad 36+*k* = P2.*k*)

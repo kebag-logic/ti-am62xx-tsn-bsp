@@ -10,9 +10,11 @@
 # check that rendering it changes exactly the board's lines, and nothing of
 # the slot choice, the retry, saveenv, the watchdog or booti.
 #
-#   S1  of the PocketBeagle 2's commands, only its four LED lines, its device
-#       tree default and load, and its pb2.boot= tag differ
-#   S2  in their place the SK has sk_dtb, k3-am625-sk-usb.dtb and sk.boot=,
+#   S0  the block that looks for an Ethernet Cap is gone, all of it: the
+#       script without it is what the rest is compared with
+#   S1  of the PocketBeagle 2's other commands, only its four LED lines, its
+#       device tree's setting and default, and its pb2. tags differ
+#   S2  in their place the SK has sk_dtb, k3-am625-sk-usb.dtb and its sk. tags,
 #       and no other command
 #   S3  the SK script keeps the PocketBeagle 2's @APPEND@ and @BOOTVER@, the
 #       environment copies (mmc 1, sectors 0x400/0x600, 0xf8 each), the
@@ -38,7 +40,8 @@ check() { # <id> <what> <ok: 0 = yes>
 
 sed -f "$SED" "$PB2" > "$T/sk.cmd" || { echo "FAIL render"; exit 1; }
 cmds() { sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$1"; }
-cmds "$PB2" > "$T/pb2.cmds"
+sed '/^# cap: begin/,/^# cap: end/d' "$PB2" > "$T/pb2.nocap"
+cmds "$T/pb2.nocap" > "$T/pb2.cmds"
 cmds "$T/sk.cmd" > "$T/sk.cmds"
 
 # what only one side has, in order
@@ -50,30 +53,43 @@ led led-1 on
 led led-2 on
 led led-3 on
 led led-4 on
-test -n "${pb2_dtb}" || setenv pb2_dtb k3-am62-pocketbeagle2-ethcap.dtb
 setenv cargs "@APPEND@ panic=5 pb2.boot=@BOOTVER@"
-ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/${pb2_dtb}
+setenv bc_dtb "${pb2_dtb}"
+	setenv bc_dtb k3-am62-pocketbeagle2-ethcap.dtb
+	if ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/k3-am62-pocketbeagle2-ethcap.dtb && fdt addr ${fdt_addr_r}; then
+		echo "BOOTCHOOSER: device tree k3-am62-pocketbeagle2-ethcap.dtb (fallback)"
+setenv bootargs "${bootargs} pb2.dtb_by=${bc_dtb_by} pb2.cap_id=${bc_cap_id}"
 EOF
 cat > "$T/sk.want" << 'EOF'
-test -n "${sk_dtb}" || setenv sk_dtb k3-am625-sk-usb.dtb
 setenv cargs "@APPEND@ panic=5 sk.boot=@BOOTVER@"
-ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/${sk_dtb}
+setenv bc_dtb "${sk_dtb}"
+	setenv bc_dtb k3-am625-sk-usb.dtb
+	if ext4load mmc 1:${rootpart} ${fdt_addr_r} /boot/k3-am625-sk-usb.dtb && fdt addr ${fdt_addr_r}; then
+		echo "BOOTCHOOSER: device tree k3-am625-sk-usb.dtb (fallback)"
+setenv bootargs "${bootargs} sk.dtb_by=${bc_dtb_by}"
 EOF
 
+grep -q mdio "$PB2" && ! grep -Eq 'mdio|mw\.l|# cap:' "$T/pb2.nocap" && ! grep -Eq 'mdio|cap_|mw\.l|# cap:' "$T/sk.cmd"
+check S0 "no command of the Ethernet Cap block left" $?
+# saved first: a $(...) in the same line can change $?
 cmp -s "$T/pb2.only" "$T/pb2.want"
-check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 7: four LEDs, device tree x2, pb2.boot=)" $?
+same=$?
+check S1 "PocketBeagle 2 lines the SK changes: $(wc -l < "$T/pb2.only") (want 10: four LEDs, device tree x4, pb2. tags x2)" "$same"
 cmp -s "$T/sk.only" "$T/sk.want"
-check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 3: sk_dtb x2, sk.boot=)" $?
+same=$?
+check S2 "SK lines in their place: $(wc -l < "$T/sk.only") (want 6: device tree x4, sk. tags x2)" "$same"
 
 ok=0
 for want in '@APPEND@' '@BOOTVER@' \
 	'if mmc dev 1 && mmc read ${bc_e1} 400 f8 && mmc read ${bc_e2} 600 f8; then' \
+	'setenv bootargs "${cargs} root=/dev/mmcblk1p${rootpart} ro rauc.slot=${bootslot}"' \
 	'ext4load mmc 1:${rootpart} ${kernel_addr_r} /boot/Image.gz' \
+	'if ext4load mmc 1:${rootpart} ${fdt_addr_r} "/boot/${bc_dtb}" && fdt addr ${fdt_addr_r}; then' \
 	'if wdt dev watchdog@e000000; then' 'wdt start 60000' \
 	'booti ${kernel_addr_r} - ${fdt_addr_r}'; do
 	grep -qF -- "$want" "$T/sk.cmds" || { echo "  missing: $want"; ok=1; }
 done
-check S3 "the SK keeps the placeholders, the environment copies, the watchdog and booti" "$ok"
+check S3 "the SK keeps the placeholders, the environment copies, root and slot, both loads, the watchdog and booti" "$ok"
 
 head -n 1 "$T/sk.cmd" | grep -q '^# RAUC A/B bootchooser for the TI SK-AM62B-P1'
 check S4 "the header names the SK-AM62B-P1" $?

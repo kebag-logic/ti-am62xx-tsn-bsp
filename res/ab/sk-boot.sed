@@ -20,6 +20,9 @@
 1i\
 # RAUC A/B bootchooser for the TI SK-AM62B-P1 (issue #27): res/ab/pb2-boot.cmd.in,\
 # the PocketBeagle 2's, through res/ab/sk-boot.sed. Its comments explain each step.
+# First the block that looks for an Ethernet Cap: the SK's PHY is on the board,
+# and these pins are its own.
+/^# cap: begin/,/^# cap: end/d
 /^[[:space:]]*#/d
 
 # The SK's U-Boot has no LED driver (am62x_evm_a53_defconfig) and the board no
@@ -31,7 +34,9 @@
 # label of build-tdm8-uac2-sk.sh, unless the environment's sk_dtb names another
 # of the slot's /boot/*.dtb.
 s/\${pb2_dtb}/${sk_dtb}/g
-s/setenv pb2_dtb k3-am62-pocketbeagle2-ethcap\.dtb$/setenv sk_dtb k3-am625-sk-usb.dtb/
+s/k3-am62-pocketbeagle2-ethcap\.dtb/k3-am625-sk-usb.dtb/g
 
 # The bootloader build on the kernel command line, under the SK's name.
 s/ pb2\.boot=@BOOTVER@"$/ sk.boot=@BOOTVER@"/
+s/ pb2\.dtb_by=/ sk.dtb_by=/
+s/ pb2\.cap_id=\${bc_cap_id}//
