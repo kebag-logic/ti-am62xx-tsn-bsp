@@ -10,6 +10,15 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
 
+### Stopping the audio service
+
+- With diagnostics on, `milan-mediad` took up to 9 s to end: its last thread gave the memory back on CPU 0, which is full at a stop.
+- It now does so on the talker's CPU ([a stop](docs/traffic-priority.md#a-stop)).
+- On a board, a helper that moved that thread cut five stops from 5.2 to 9.2 s down to 0.6 to 1.3 s.
+- This code itself was not run on a board.
+- A stop now waits 3 s by the clock before it kills a daemon. On a full CPU it could wait 30 s.
+- A daemon that has ended is not waited for or killed, also before `init` has cleared it.
+
 ### Telemetry
 
 - New: `milan-dp -t` prints the media threads' timing windows and the kept fault records in a shell on the board ([how to read it](docs/developer/tools.md#milan-dp--t-the-media-threads-timing)).

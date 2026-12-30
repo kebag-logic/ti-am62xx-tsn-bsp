@@ -14,7 +14,8 @@
 // how many of those threads are not joined yet and how many AF_XDP sockets are open; and at the first join whether both
 // loops had been asked to stop. AVB_FAKE_FAULT names what goes wrong at the start: "checks", rtc_poll_start fails;
 // "busy", no socket takes busy mode; "sigterm", a SIGTERM comes during rtc_poll_start; "talker", its thread is not
-// created.
+// created; "confined", no thread may change its CPUs once it runs (--wrap=sched_setaffinity).
+// It also says which CPUs the first thread may run on when it starts, and the last one when main has returned.
 
 #define _GNU_SOURCE
 #include "fake_netdev.h"
@@ -51,6 +52,8 @@ int __real_pthread_join(pthread_t t, void **ret);
 int __wrap_pthread_join(pthread_t t, void **ret);
 unsigned __wrap_xsk_set_busy(struct xsk *x, bool on);
 int __wrap_pthread_attr_setinheritsched(pthread_attr_t *a, int inherit);
+int __real_sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *cpus);
+int __wrap_sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *cpus);
 
 static bool fault(const char *name)
 {
@@ -232,4 +235,40 @@ int __wrap_pthread_attr_setinheritsched(pthread_attr_t *a, int inherit)
 	(void)a;
 	(void)inherit;
 	return 0;
+}
+
+// a thread that moves itself (pid 0) is the last one, at the end
+int __wrap_sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *cpus)
+{
+	if (pid == 0) {
+		look("moved");
+	}
+	if (fault("confined")) {
+		errno = EPERM;
+		return -1;
+	}
+	return __real_sched_setaffinity(pid, size, cpus);
+}
+
+static void say_cpus(const char *thread)
+{
+	cpu_set_t cpus;
+	int first = 0;
+	if (sched_getaffinity(0, sizeof cpus, &cpus) != 0) {
+		abort();
+	}
+	while (!CPU_ISSET(first, &cpus)) {
+		++first;
+	}
+	fprintf(stderr, "%s thread: %d CPU(s), from CPU %d\n", thread, CPU_COUNT(&cpus), first);
+}
+
+__attribute__((constructor)) static void started(void)
+{
+	say_cpus("first");
+}
+
+__attribute__((destructor)) static void ending(void)
+{
+	say_cpus("last");
 }

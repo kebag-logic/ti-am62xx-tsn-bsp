@@ -7,6 +7,7 @@
 #include "rtc_poll.h"
 #include "crc32.h"
 #include "loop.h"
+#include "proc_runs.h"
 #include "xsk.h"
 
 #include <dirent.h>
@@ -989,9 +990,10 @@ static int undo_save(void)
 // another milan-mediad that still runs
 static bool owner_runs(int owner)
 {
-	char comm[20];
-	return owner > 0 && owner != (int)getpid() && comm_of(owner, comm, sizeof comm) == 0 &&
-	       strcmp(comm, "milan-mediad") == 0;
+	char path[64], stat[512];
+	snprintf(path, sizeof path, "/proc/%d/stat", owner);
+	return owner > 0 && owner != (int)getpid() && file_read(path, stat, sizeof stat) == 0 &&
+	       proc_stat_runs(stat, "milan-mediad");
 }
 
 // The record of a milan-mediad that is gone, into S. False: none, or one that waits (S.undo_waits). A line that is not
