@@ -106,7 +106,7 @@ If your tree includes another board's, remove its PHY node first, as rev D's tre
 
 Both reset times are to be confirmed with the vendor's data sheet.
 
-**Connect the reset line if you can.** Without it, closing and opening eth0 does not reset the chip, and two things stay as the loader left them:
+**Connect the reset line if you can.** Without it, closing and opening eth0 gives the chip software resets only, and two things stay as the loader left them:
 
 - the register page: the driver takes it as the chip's own, right or wrong;
 - each bit of the four set-up registers that the driver does not know.
@@ -187,7 +187,7 @@ The first three lines are about the ID. They differ from [the DP83867's check](.
 
 After each of the last four, this opening failed and the next one starts again.
 
-Two more lines are no failure by themselves. If no line of the table follows, eth0 is open. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+Two more lines are no failure by themselves. `ip link show eth0` says `UP` if the port opened all the same. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 - `register 0x…: bits 0x… are not as after the reset`: a bit that the driver does not know changed, and did not change back.
 - `a soft reset changed register 0x19 from 0x… to 0x…`: what the chip did by itself at the last two software resets. An earlier one, after a change of the clock output, is not looked at.
@@ -251,7 +251,11 @@ One bad read can show the same for a second. So `dmesg` has a line only at the s
 
 If the link went down although the cable was in, `dmesg` says why: `two readings deny the link`, or `link not readable at three polls`.
 
-A count is a bad read, or a real loss shorter than a second. The counter cannot tell which.
+With neither line, both readings said the same: the link was gone.
+
+A count is a bad read, a real loss shorter than a second, or a change in the middle of a poll. The counter cannot tell which.
+
+A loss that both readings show is not counted.
 
 ## First boot
 
@@ -274,7 +278,7 @@ If the link comes up, drops and comes up again in step 6, please report it with 
 
 The chip may show its speed too early. A bad cable can do the same.
 
-If a software reset changes register `0x19`, `dmesg` has the line [above](#what-it-says). Please add it to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+If one of the last two software resets changes register `0x19`, `dmesg` has the line [above](#what-it-says). Please add it to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 ## What this PHY does not have yet
 

@@ -33,7 +33,8 @@ PHYSR, CTRL1000, STAT1000, LPA), and has one rule for it:
   duplex, and one bad read of BMSR would be enough for two equal sets.
 - While phylib has no link, the last one is forgotten: one set like it is
   no proof of a new one.
-- After a forced link the polls start from its mode, which the MAC has.
+- After a forced link the polls start from the mode it came up with. That
+  is what the MAC has: phylib tells it of no other while the link is up.
 
 A failed choice of master and slave is no error any more. The chip has no
 link then, and phylib keeps polling, so the link comes back once one end is
@@ -73,7 +74,9 @@ line.
 
 One counter in ethtool --phy-statistics, read without an MDIO access:
 link_change_not_confirmed, the polls whose first set was void or showed a
-change that was not confirmed.
+change that was not confirmed. That is a bad read, a loss shorter than a
+poll, or a change in the middle of one. A loss that both sets show is not
+counted, and only phylib's own line tells of it.
 ---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
@@ -107,7 +110,7 @@ change that was not confirmed.
  };
  
  struct rtl8261x_priv {
-@@ -2095,6 +2111,274 @@
+@@ -2095,6 +2111,279 @@
  	return 0;
  }
  
@@ -327,17 +330,20 @@ change that was not confirmed.
 +	return 0;
 +}
 +
-+/* The link as mainline's function read it: what the MAC has, should the polls
-+ * above take over from here
++/* What the MAC has after a read by mainline's function, should the polls above
++ * take over from here. phylib gives it a mode only as the link comes up. So a
++ * link that was up keeps the mode it came up with, whatever is read now. The
++ * polls forget one that went down.
 + */
-+static void rtl8211f_adopt_link(struct phy_device *phydev)
++static void rtl8211f_adopt_link(struct phy_device *phydev, bool was_up)
 +{
 +	struct rtl821x_priv *priv = phydev->priv;
 +
-+	rtl8211f_forget_link(priv);
 +	priv->unsure_polls = 0;
-+	if (!phydev->link)
++	if (was_up || !phydev->link)
 +		return;
++	priv->conflicts = 0;
++	rtl8211f_forget_link(priv);
 +	priv->accepted.up = 1;
 +	if (phydev->speed == SPEED_1000)
 +		priv->accepted.physr = 0x0020;
@@ -349,17 +355,19 @@ change that was not confirmed.
 +
 +static int rtl8211f_read_status(struct phy_device *phydev)
 +{
++	bool was_up = phydev->link;
 +	int ret;
 +
 +	if (phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE)
 +		return rtl8211f_poll(phydev);
 +	ret = rtlgen_read_status(phydev);
-+	rtl8211f_adopt_link(phydev);
++	rtl8211f_adopt_link(phydev, was_up);
 +	return ret;
 +}
 +
 +/* ethtool --phy-statistics: polls whose first set was void or showed a change,
-+ * which was not confirmed. A bad read, or a loss shorter than a poll.
++ * which was not confirmed. A bad read, a loss shorter than a poll, or a change
++ * in the middle of one. A change that both sets show is not counted.
 + */
 +static int rtl8211f_get_sset_count(struct phy_device *phydev)
 +{
@@ -382,7 +390,7 @@ change that was not confirmed.
  static int rtlgen_read_vend2(struct phy_device *phydev, int regnum)
  {
  	return __mdiobus_c45_read(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum);
-@@ -3525,7 +3809,10 @@
+@@ -3525,7 +3814,10 @@
  		.name		= "RTL8211F Gigabit Ethernet",
  		.probe		= rtl8211f_probe,
  		.config_init	= &rtl8211f_checked_config_init,

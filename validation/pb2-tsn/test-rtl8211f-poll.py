@@ -198,7 +198,7 @@ def change_and_bad_read(exe, mainline):
         for what, seen in zip(steps, runs(exe, steps)):
             count += 1
             assert set(seen.events()) <= real, (what, 'a mode that the link never had', seen.lines)
-            assert seen.shown[now + 3:] == new.shown[now + 3:], (what, seen.lines, new.lines)
+            assert seen.shown[now + 2:] == new.shown[now + 2:], (what, seen.lines, new.lines)
             assert not seen.mac or seen.mac[-1][0] <= now + 2, (what, 'later than two polls after it', seen.lines)
             assert seen.events()[-1:] == new.events()[-1:] or not new.mac, (what, seen.lines)
     return f'{count} runs'
@@ -312,6 +312,10 @@ def conflict(exe, mainline):
     assert [error in shown for shown in t.shown] == [False, True, False] and not t.logs, t.lines
     t = run(exe, 'down', 'poll', 'conflict-once', *['poll'] * 5, 'conflict-once', 'poll')
     assert t.logs == [line], ('logged at the second sight: the first can be a bad read', t.lines)
+    # a link in between, also a forced one, starts the count anew
+    for link in ((GIGABIT, 'poll'), ('forced', FAST, 'poll', 'negotiated')):
+        t = run(exe, 'down', 'conflict-once', 'poll', *link, 'down', 'conflict-once', 'poll', 'poll')
+        assert len(t.mac) == 2 and not t.logs, (link, t.lines)
     # with a link it is a bad read, or old: nothing happens. Mainline stops the PHY as the link comes up.
     for steps in ((GIGABIT, 'poll', f'bad={STAT1000_AT},{VALUE},0x8800', 'poll', 'poll'), ('poll', GIGABIT, 'conflict', 'poll', 'poll')):
         t = run(exe, *steps)
@@ -357,6 +361,14 @@ def other_modes(exe, mainline):
     for bad in ((), (f'bad=1,{VALUE},0xffff',)):
         t = run(exe, FAST, 'forced', 'poll', 'negotiated', *bad, 'poll', 'poll')
         assert t.mac == [(0, 'up 100 1')] and not t.logs, (bad, t.lines)
+    # the MAC keeps the mode with which the link came up. Another one read while it is up is not what the MAC has
+    t = run(exe, 'forced', FAST, 'poll', HALF, 'poll', 'negotiated', 'drop', 'partner=0x80', *['poll'] * 3)
+    assert t.mac == [(0, 'up 100 1'), (2, 'down'), (3, 'up 100 0')], t.lines
+    t = run(exe, 'forced', FAST, 'poll', HALF, 'poll', FAST, 'poll', 'negotiated', 'poll', 'poll')
+    assert t.mac == [(0, 'up 100 1')] and not t.logs, t.lines
+    # unsure polls from before it do not count after it
+    t = run(exe, GIGABIT, 'poll', 'silent', 'poll', 'poll', 'answers', 'forced', 'poll', 'negotiated', 'silent', 'poll', 'answers', 'poll')
+    assert t.mac == [(0, 'up 1000 1')], t.lines
     # nor is the link from before the speed was forced
     t = run(exe, GIGABIT, 'poll', 'forced', 'down', 'poll', FAST, 'poll', 'negotiated', GIGABIT, 'poll', 'poll')
     assert t.mac[2:] == [(2, 'up 100 1'), (3, 'down'), (4, 'up 1000 1')], t.mac
@@ -438,12 +450,15 @@ MUTANTS = {
     'a conflict is logged at once': ('++priv->conflicts == 2', '++priv->conflicts == 1', conflict),
     'a conflict is logged at each poll': ('++priv->conflicts == 2', '++priv->conflicts >= 2', conflict),
     'a conflict is logged once for ever': ('\t\tpriv->conflicts = 0;\n', '', conflict),
+    'a conflict from before a forced link counts after it': ('\tpriv->conflicts = 0;\n\trtl8211f_forget_link', '\trtl8211f_forget_link', conflict),
     'an error of the bus is no answer': ('\t\tif (val[i] < 0)\n\t\t\treturn val[i];\n', '\t\tif (val[i] < 0)\n\t\t\treturn 0;\n', bus_error),
     'an error of the bus at the first read is passed over': ('\t\tif (ret < 0)\n\t\t\treturn ret;\n\t}\n\n\tfirst_read', '\t}\n\n\tfirst_read', bus_error),
     # when it is used
     'an interrupt is polled': ('phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE', 'phydev->autoneg == AUTONEG_ENABLE', other_modes),
     'a forced link is polled so': ('phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE', 'phy_polling_mode(phydev)', other_modes),
-    'the link before a forced one is kept': ('\tret = rtlgen_read_status(phydev);\n\trtl8211f_adopt_link(phydev);\n', '\tret = rtlgen_read_status(phydev);\n', other_modes),
+    'the link before a forced one is kept': ('\trtl8211f_adopt_link(phydev, was_up);\n', '', other_modes),
+    'each forced reading is taken for what the MAC has': ('\tif (was_up || !phydev->link)\n', '\tif (!phydev->link)\n', other_modes),
+    'unsure polls stay over a forced link': ('\tpriv->unsure_polls = 0;\n\tif (was_up', '\tif (was_up', other_modes),
     'a forced link is not known after it': ('\tpriv->accepted.up = 1;\n', '', other_modes),
     'its duplex is not known': ('\tif (phydev->duplex == DUPLEX_FULL)\n\t\tpriv->accepted.physr |= RTL_PHYSR_DUPLEX;\n', '', other_modes),
     'its speed is not known': ('\telse if (phydev->speed == SPEED_100)\n\t\tpriv->accepted.physr = 0x0010;\n', '', other_modes),
