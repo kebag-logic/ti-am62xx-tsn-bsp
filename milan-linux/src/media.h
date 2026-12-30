@@ -17,7 +17,7 @@ extern bool media_diagnostics;
 
 #define MILAN_MEDIA_NAME "/milan-media"
 #define MILAN_MEDIA_MAGIC 0x3144454Du           // "MED1"
-#define MILAN_MEDIA_VERSION 11u
+#define MILAN_MEDIA_VERSION 12u
 // AAF streams each way the block reports: the 24 USB channels as 8 + 8 + 4 + 4
 #define MILAN_MEDIA_MAX_AAF 4u
 #define MILAN_MEDIA_DIAG_PATHS (MILAN_MEDIA_MAX_AAF + 1u) // includes the CRF input
@@ -203,6 +203,9 @@ struct milan_media_listener {
 	int32_t margin_min_ns;          // presentation time minus arrival, the least of the interval
 	int64_t in_flight_ns;           // the USB IN pipeline the alignment accounts for
 	uint64_t xsk_drops;             // AF_XDP: frames the kernel could not put on the socket's ring
+	uint8_t hold;                   // through uncertain gPTP time: enum hold_state (uncertain.h)
+	uint8_t hold_reason;            // whose time: HOLD_BY_*
+	uint8_t pad_hold[6];
 	struct milan_counters milan;    // its STREAM_INPUT
 };
 
@@ -219,7 +222,10 @@ static inline bool milan_listener_aligned(const struct milan_media_listener *l)
 struct milan_media_crf {
 	uint8_t active;                 // a CRF stream is bound and arriving
 	uint8_t locked;                 // its timestamps hold the nominal grid (MEDIA_LOCKED)
-	uint8_t pad[6];
+	uint8_t hold;                   // through uncertain gPTP time: enum hold_state (uncertain.h); rate_ppb is then
+					// the one before it, held
+	uint8_t hold_reason;            // whose time: HOLD_BY_*
+	uint8_t pad[4];
 	uint64_t stream_id;
 	uint64_t pdus;                  // PDUs of the stream received
 	uint64_t seq_mismatch;
@@ -258,8 +264,9 @@ struct milan_media_crf_tx {
 struct milan_media_clock {
 	uint8_t source;                 // the CLOCK_SOURCE set: 0 INTERNAL, 1 CRF, 2 + k AAF input k
 	uint8_t locked;                 // following it: always for INTERNAL, an input while its clock holds,
-					// and an AAF input lost while held over for it (milan_mediad.c)
-	uint8_t pad[6];
+					// and an input lost while held over for it (milan_mediad.c)
+	uint8_t hold;                   // of the input followed (uncertain.h): rate_ppb is then held, not measured
+	uint8_t pad[5];
 	int64_t rate_ppb;               // the media clock against gPTP, a faster one positive
 	uint64_t restarts;              // media clock restarts: a new CLOCK_SOURCE, a new run of an input
 };

@@ -529,7 +529,8 @@ int main(int argc, char **argv)
 	static struct listener_filter filter;
 	ls.filter = &filter;
 	ls.cfg = (struct listener_cfg){.n_streams = INPUTS, .channels = {8, 8, 8, 8}, .pto_ns = 2000000, .early_ns = EARLY,
-				       .interrupt_ns = 10 * MS, .cpu = -1, .xsk_queue = 0, .out = &out, .dp = &dp, .mc = &mc, .loop = &core};
+				       .interrupt_ns = 10 * MS, .cpu = -1, .xsk_queue = 0, .out = &out, .dp = &dp, .mc = &mc, .loop = &core,
+				       .clk = &(struct gptp_time){.phc_fd = -1}};  // read by the test's own gptp_read
 #if MEDIA_TM
 	char name[64];
 	tm_start(name);

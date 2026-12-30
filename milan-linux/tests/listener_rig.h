@@ -56,6 +56,8 @@ static struct milan_dp dpb;
 static struct playout pob;
 static struct media_ref refs[1 + MILAN_MEDIA_MAX_AAF]; // [0] the CRF input's, [1 + k] AAF input k's
 static struct media_clock mc;
+static struct gptp_time rig_clk;        // its count of the PHC's steps stays 0: a step is the reading's jump
+static uint32_t rig_jumps;
 static unsigned clock_source;
 static int64_t now_ns;
 
@@ -109,6 +111,8 @@ static void setup(unsigned n, const unsigned *runs)
 	ls.cfg.dp = &dpb;
 	ls.cfg.refs = &refs[1];
 	ls.cfg.mc = &mc;
+	ls.cfg.clk = &rig_clk;
+	rig_jumps = 0;
 	media_clock_init(&mc);
 	media_clock_init(&ls.clock);
 	clock_source = MEDIA_CLOCK_INTERNAL;
@@ -328,9 +332,16 @@ static void writer(int64_t now)
 
 // ---- the board's threads, tick by tick
 
+// the listener's pass at now_ns, `mono_ns` on the monotonic clock
+static void rig_pass(int64_t mono_ns)
+{
+	pass_time(&ls, &st, &(struct gptp_reading){.gptp = now_ns, .mono = mono_ns, .jumps = rig_jumps});
+}
+
 static void tick(void)
 {
 	now_ns += TICK;
+	rig_pass(now_ns);
 	media_clock_read(&mc, &ls.clock);
 	crf_send(now_ns);
 	for (unsigned i = 0; i < 2; ++i) {

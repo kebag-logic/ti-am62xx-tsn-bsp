@@ -20,6 +20,7 @@
 #define MS(t) ((uint64_t)(t) * SEC / 1000u)
 #define NS_S 1000000000ll
 #define STEADY MS(2000)                 // counted from here on, but for a stream uncertain from its start
+#define LOCKED_MS 10u                   // silent and shown locked no longer than an interruption takes to be one
 #define PLACED_AGO_NS NS_S              // playout.c: a miss this long after the last placement is placed again at once
 
 // what befalls single PDUs while tu is set, counted from its first
@@ -29,7 +30,7 @@ enum oddity {
 	GAP_20_MS,                      // no PDU, longer than an interruption
 	REPEATED_1, REPEATED_300,       // each sent twice
 	CLEAR_1, CLEAR_24, CLEAR_HALF,  // tu not set on the second, on 24 in a row, on every other one
-	MR_TOGGLED,
+	MR_TOGGLED, MR_FIRST,           // later on, or at the talker's step, as this board's own talker does
 };
 
 struct step {
@@ -73,6 +74,7 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case CLEAR_24: f.clear = k >= 1u && k < 25u; break;
 	case CLEAR_HALF: f.clear = k % 2u == 1u; break;
 	case MR_TOGGLED: f.mr = k == 800u; break;
+	case MR_FIRST: f.mr = k == 0u; break;
 	}
 	return f;
 }
@@ -154,6 +156,8 @@ static struct heard change_run(const struct change *c)
 			drift = 0;
 		}
 		now_ns = true_ns + drift + stepped(&c->board, n);
+		rig_jumps += stepped(&c->board, n) != stepped(&c->board, n - 1u) ? 1u : 0u;
+		rig_pass(true_ns);
 		media_clock_read(&mc, &ls.clock);
 		crf_send(true_ns);
 		for (;;) {
@@ -209,7 +213,7 @@ static struct heard change_run(const struct change *c)
 
 static bool as_ruled(const struct change *c, const struct heard *h)
 {
-	return h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms) && h->interrupted <= c->interrupted &&
+	return h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms < LOCKED_MS ? c->silent_ms : LOCKED_MS) && h->interrupted <= c->interrupted &&
 	       h->unlocked <= c->unlocked && (h->unlocked == 1u || !c->lost) && h->restarts <= c->restarts && h->wrong == 0u && h->locked && h->playing;
 }
 
@@ -232,6 +236,9 @@ static const struct change changes[] = {
 	{.what = "-1 s, the talker first, its stream the clock source", .secs = 14, UNCERTAIN, BOTH(-NS_S, 5000, 5500), .source = AAF, ONE_BREAK, .restarts = 1},
 	{.what = "+1 s, the board first, the stream the clock source", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5000), .source = AAF, ONE_BREAK, .restarts = 1},
 	{.what = "-1 s, the board first, the stream the clock source", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000), .source = AAF, ONE_BREAK, .restarts = 1},
+	{.what = "+1 s, the talker first, mr toggled at its step", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .oddity = MR_FIRST, ONE_BREAK},
+	{.what = "-1 s, the board first, mr toggled at the talker's step", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000), .oddity = MR_FIRST, ONE_BREAK},
+	{.what = "+1 s, the talker first, mr, the stream the clock source", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .oddity = MR_FIRST, .source = AAF, ONE_BREAK, .restarts = 1},
 	// 2. the talker away from the board's time for 2 s, and back
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, AWAY(NS_S)},
 	{.what = "stamps 1 s behind", .secs = 12, UNCERTAIN, AWAY(-NS_S)},
@@ -239,9 +246,9 @@ static const struct change changes[] = {
 	{.what = "stamps 2.1 s ahead", .secs = 12, UNCERTAIN, AWAY(2100000000ll)},
 	{.what = "1 s ahead, tu not set on the 2nd PDU", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = CLEAR_1, .silent_ms = 1},
 	{.what = "1 s ahead, tu not set on 24 PDUs", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = CLEAR_24, .silent_ms = 4},
-	{.what = "1 s ahead, tu on every other PDU", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = CLEAR_HALF, .silent_ms = 1010},
+	{.what = "1 s ahead, tu on every other PDU", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = CLEAR_HALF},
 	{.what = "1 s ahead, a gap of 20 ms", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = GAP_20_MS, .silent_ms = 25, .interrupted = 1, .unlocked = 1},
-	{.what = "1 s ahead, mr toggled", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = MR_TOGGLED, .silent_ms = 5, .interrupted = 1, .unlocked = 1},
+	{.what = "1 s ahead, mr toggled", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = MR_TOGGLED},
 	// 3. PDUs lost and repeated
 	{.what = "near stamps, 1 PDU lost", .secs = 12, UNCERTAIN, .oddity = LOST_1, .silent_ms = 1},
 	{.what = "near stamps, 12 in a row lost", .secs = 12, UNCERTAIN, .oddity = LOST_12, .silent_ms = 2},

@@ -74,7 +74,7 @@ static void exercise(bool xdp, unsigned changed, bool fanout)
 	media_clock_init(&ls.clock);
 	dp.n_sinks=4;
 	for(unsigned i=0, off=0;i<4;i++) {
-		ls.cfg.channels[i]=channels[i]; st.in[i].offset=off;
+		ls.cfg.channels[i]=channels[i]; st.in[i].offset=off; st.in[i].owner=&st;
 		dp.sinks[i]=(struct milan_dp_sink){.stream_id=1+i,.dest_mac=0x91e0f0000001ULL,
 			.listening=1,.started=1,.bound=1,.binds=1};
 		off+=channels[i];

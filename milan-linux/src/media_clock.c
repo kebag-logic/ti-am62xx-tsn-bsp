@@ -44,6 +44,19 @@ void media_ref_unlock(struct media_ref *r)
 	shmblk_end(r);
 }
 
+void media_ref_hold(struct media_ref *r, uint8_t hold)
+{
+	if (r->hold == hold) {
+		return;                 // the path is the only writer
+	}
+	shmblk_begin(r);
+	r->hold = hold;
+	if (hold != 0u) {
+		r->locked = false;
+	}
+	shmblk_end(r);
+}
+
 bool media_ref_read(const struct media_ref *r, struct media_ref *copy)
 {
 	return shmblk_snapshot(r, copy, sizeof *copy);
@@ -215,8 +228,11 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 	struct media_clock next = *mc;
 	next.source = (uint16_t)source;
 	struct media_ref v;
-	bool usable = source != MEDIA_CLOCK_INTERNAL && ref != NULL && media_ref_read(ref, &v) && v.locked &&
-		      v.run != 0u && v.samples >= MIN_RUN_SAMPLES && v.last_ts > v.first_ts;
+	const bool read = source != MEDIA_CLOCK_INTERNAL && ref != NULL && media_ref_read(ref, &v);
+	// the input followed holds through uncertain time: its run ended, and it is not lost
+	const bool held = read && v.hold != 0u && mc->following && mc->ref_source == source;
+	next.hold = held ? v.hold : 0u;
+	bool usable = read && v.locked && v.run != 0u && v.samples >= MIN_RUN_SAMPLES && v.last_ts > v.first_ts;
 	bool restart = false;
 	if (source == MEDIA_CLOCK_INTERNAL) {
 		restart = mc->following != 0;
@@ -241,7 +257,7 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 		// holdover is a restart, once (media_clock.h); an AAF clock source is held
 		// over for MEDIA_CLOCK_HOLDOVER_NS first, for it to come back on the timeline
 		int64_t hold = MEDIA_CLOCK_LOSS_NS + (source >= MEDIA_CLOCK_AAF0 ? MEDIA_CLOCK_HOLDOVER_NS : 0);
-		if (mc->following && mc->locked) {
+		if (mc->following && (mc->locked || (held && mc->lost))) {
 			next.lost = 1;
 			next.lost_at = now;
 		} else if (mc->following && mc->lost && now - mc->lost_at >= hold) {

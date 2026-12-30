@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include "thread_best_effort.h"
 #include "crf_rx.h"
+#include "uncertain.h"
 #include "loop_prefetch.h"
 
 #include <arpa/inet.h>
@@ -48,11 +49,15 @@ void crf_rx_report(const struct crf_rx *x, struct milan_media_crf *out)
 	}
 }
 
-static bool sink_of(const struct crf_rx *x, struct milan_dp_sink *k)
+// The input's binding, and the grandmaster the datapath block names with it (gm_id, NULL if not wanted)
+static bool sink_of(const struct crf_rx *x, struct milan_dp_sink *k, uint64_t *gm_id)
 {
 	struct milan_dp dp;
 	if (!milan_dp_snapshot(x->cfg.dp, &dp)) {
 		return false;
+	}
+	if (gm_id != NULL) {
+		*gm_id = dp.gm_id;
 	}
 	return milan_dp_sink_view(&dp, x->cfg.sink, x->cfg.self_loop, k);
 	return true;
@@ -106,7 +111,7 @@ static void *membership_main(void *arg)
 	while (!atomic_load(&x->stop)) {
 		int fd = atomic_load_explicit(&x->membership_fd, memory_order_acquire);
 		struct milan_dp_sink k;
-		if (fd >= 0 && sink_of(x, &k)) {
+		if (fd >= 0 && sink_of(x, &k, NULL)) {
 			uint64_t mac = k.bound ? k.dest_mac : 0;
 			if (mac != current) {
 				if (mac) membership(fd, x->membership_ifindex, mac, true);
@@ -155,7 +160,7 @@ static void interrupt(struct crf_rx *x, struct milan_media_crf *r, enum cstate *
 	// The binding poll precedes the receive wait. Revalidate at expiry:
 	// UNBIND_RX/STOP_STREAMING is not packet loss on a receiving stream.
 	struct milan_dp_sink k;
-	if (!sink_of(x, &k) || !milan_dp_sink_receives(&k) ||
+	if (!sink_of(x, &k, NULL) || !milan_dp_sink_receives(&k) ||
 	    k.stream_id != r->stream_id || k.binds != r->milan.binds) {
 		return;
 	}
@@ -277,9 +282,25 @@ struct crf_run {
 	bool have_seq, have_mr, last_mr;
 	uint8_t last_seq;
 	struct grid g;
+	struct own_time own;            // whether this system's own gPTP time is certain, and
+	struct hold hold;               // the input's hold while it or the talker's is not (uncertain.h)
 	int64_t last_rx, next_check, next_report;
 	uint8_t frame[2048];
 };
+
+// The input's hold as the board's timeline and the report have it. A hold that
+// lasts too long is a lost reference (uncertain.h): unlocked
+static void hold_show(struct crf_rx *x, struct crf_run *r)
+{
+	r->rep.hold = r->hold.state;
+	r->rep.hold_reason = r->hold.reason;
+	if (r->hold.state == HOLD_LOST) {
+		set_locked(x, &r->rep, false);
+	}
+	if (x->cfg.ref != NULL) {
+		media_ref_hold(x->cfg.ref, r->hold.state);
+	}
+}
 
 // The receive socket, and the counters it makes valid. False when there is no
 // receive path: nothing counts the input, so none of its counters is valid;
@@ -318,14 +339,20 @@ static bool run_step(struct crf_rx *x, bool block)
 	struct crf_run *r = x->run;
 	const struct crf_rx_cfg *c = &x->cfg;
 	bool worked = false;
-	int64_t now = gptp_now(c->clk);
+	const struct gptp_reading read_at = gptp_read(c->clk);
+	int64_t now = read_at.gptp;
+	r->last_rx += own_time_pass(&r->own, c->clk, &read_at);
 	bool publish = false;
 	// a deadline more than a period ahead was set on a time base that has
 	// moved back since (a gPTP step): it is due now
 	if (now >= r->next_check || r->next_check - now > CHECK_NS) {
 		r->next_check = now + CHECK_NS;
 		struct milan_dp_sink k;
-		bool read = sink_of(x, &k);
+		uint64_t gm_id;
+		bool read = sink_of(x, &k, &gm_id);
+		if (read) {
+			own_time_grandmaster(&r->own, gm_id, read_at.mono);
+		}
 		bool listening = read && milan_dp_sink_receives(&k);
 		bool rebound = read && k.binds != r->rep.milan.binds;
 		if (rebound || !listening || k.stream_id != r->cur_stream || k.dest_mac != r->cur_mac) {
@@ -359,6 +386,8 @@ static bool run_step(struct crf_rx *x, bool block)
 				r->state = C_WAITING;
 				r->have_seq = r->have_mr = false;
 				r->g.have = false;
+				r->hold = (struct hold){0};
+				hold_show(x, r);
 			}
 			publish = true;
 		}
@@ -480,6 +509,21 @@ static bool run_step(struct crf_rx *x, bool block)
 		milan_obs_note(&r->obs, &r->rep.milan, MILAN_SI_UNSUPPORTED_FORMAT, at);
 		return worked;
 	}
+	// a timestamp with tu, or in a hold, may not be gPTP time: not judged, and
+	// not laid on the grid, which starts over from the first certain one. The
+	// stream arrives, and stays locked as long as the hold is good
+	hold_update(&r->hold, r->rep.locked, pdu.tu, own_time_uncertain(&r->own, read_at.mono), read_at.mono);
+	hold_show(x, r);
+	if (pdu.tu || r->hold.state != HOLD_NONE) {
+		if (restart && r->hold.state == HOLD_NONE) {
+			set_locked(x, &r->rep, false);
+		}
+		r->last_rx = now;
+		r->state = C_RUNNING;
+		r->rep.active = 1;
+		r->g.have = false;
+		return worked;
+	}
 	// each timestamp, a presentation time (crf_rx.h)
 	int64_t margin = (int64_t)(pdu.timestamps[0] - (uint64_t)now);
 	if (margin < 0) {
@@ -504,17 +548,15 @@ static bool run_step(struct crf_rx *x, bool block)
 	r->state = C_RUNNING;
 	r->rep.active = 1;
 
-	// the grid: a restart or an uncertain stamp starts it over
+	// the grid: a restart starts it over
 	if (restart) {
 		set_locked(x, &r->rep, false);
 		r->g.have = false;
 	}
 	uint64_t ts = pdu.timestamps[0];
-	if (pdu.tu || !r->g.have) {
-		r->g = (struct grid){.have = !pdu.tu, .seq = pdu.seq, .ts = ts, .run_ts = ts};
-		if (r->g.have) {
-			ref_point(c, true, false, ts, 0);
-		}
+	if (!r->g.have) {
+		r->g = (struct grid){.have = true, .seq = pdu.seq, .ts = ts, .run_ts = ts};
+		ref_point(c, true, false, ts, 0);
 		return worked;
 	}
 	uint8_t dseq = (uint8_t)(pdu.seq - r->g.seq);
@@ -540,7 +582,9 @@ static bool run_step(struct crf_rx *x, bool block)
 		set_locked(x, &r->rep, true);
 	}
 	ref_point(c, false, r->rep.locked, ts, r->g.run_events);
-	if (r->g.run_events > 0u) {
+	if (r->g.steps >= CRF_RX_LOCK_STEPS) {
+		// after a hold the input is locked from the first step: the rate held goes on
+		// until the new run has one
 		double nominal = (double)r->g.run_events * (double)r->step_ns;
 		r->rep.rate_ppb = (int64_t)(((double)(ts - r->g.run_ts) / nominal - 1.0) * 1e9);
 	}

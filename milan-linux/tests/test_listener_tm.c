@@ -212,7 +212,7 @@ static void ways_out(void)
 		{"in another format", {.margin = AHEAD, .tv = true, .channels = 4}, 6, .written = MTM_NOT_PLAYED, .counts = FORMAT},
 		{"too early", {.margin = 9 * MS, .tv = true, .channels = 8}, 6, .written = MTM_NOT_PLAYED, .counts = EARLY},
 		{"the first one, without tv", {.margin = AHEAD, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
-		{"the first one, with tu", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 6, .waits = true, .written = MTM_NOT_PLAYED},
+		{"the first one, with tu", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 6, .waits = true, .written = 6},
 		{"without tv, behind the last", {.margin = AHEAD, .channels = 8}, 6, .written = 6},
 		{"with tu, behind the last", {.margin = AHEAD, .tv = true, .tu = true, .channels = 8}, 5, .written = 5, .flags = MTM_PDU_SHORT},
 		{"off the clock and in time", {.margin = AHEAD - 400 * US, .tv = true, .channels = 8}, 6, .written = 6},
@@ -239,7 +239,7 @@ static void ways_out(void)
 		const uint64_t before = counted(w->counts);
 		clock_reads = 0;
 		one_pass(&p);
-		const uint8_t flags = (uint8_t)(w->flags | (p.tv ? MTM_PDU_TV : 0u) | (p.tu ? MTM_PDU_TU : 0u));
+		const uint8_t flags = (uint8_t)(w->flags | (p.tv ? MTM_PDU_TV : 0u) | (p.tu ? MTM_PDU_TU | MTM_PDU_BY_COUNT : 0u));
 		const struct mtm_pdu *e = &got_pdu[0];
 		CHECK(got.pdus == 1u && e->margin == p.margin && e->seq == p.seq && e->gap == 0u && e->written == w->written && e->flags == flags &&
 		      counted(w->counts) == before + (w->counts != NONE) && clock_reads == 0u,

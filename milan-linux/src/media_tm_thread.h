@@ -49,6 +49,7 @@ struct mtm_pdu {
 #define MTM_PDU_TV 0x04u
 #define MTM_PDU_TU 0x08u
 #define MTM_PDU_SHORT 0x10u             // the playout took some of its frames, not all
+#define MTM_PDU_BY_COUNT 0x20u          // placed by count, not by its timestamp, which is not judged (uncertain.h)
 #define MTM_PDU_HELD_LATE 0x40u         // off the media clock, played where the last one left off, and late by its own stamp
 #define MTM_PDU_LATE 0x80u              // counted as LATE_TIMESTAMP
 

@@ -65,6 +65,7 @@
 #include "loopback.h"
 #include "playout.h"
 #include "talker.h"
+#include "uncertain.h"
 
 static struct {
 	const char *ifname;
@@ -1688,8 +1689,11 @@ static int run(int argc, char **argv)
 		// as Milan v1.2 5.3.11.2 leaves "locked" to the manufacturer and Annex
 		// B.1 recommends that holdover; unlocked once it expires. mclock.locked
 		// itself stays the reference's (the listener's synchronized() reads it)
+		// An input held through uncertain gPTP time is as well, until its
+		// hold has lasted too long (uncertain.h)
 		bool held = mclock.following && mclock.lost && mclock.ref_source == mclock.source &&
-			    mclock.source >= MEDIA_CLOCK_AAF0;
+			    (mclock.hold == HOLD_NONE ? mclock.source >= MEDIA_CLOCK_AAF0 : mclock.hold == HOLD_ON);
+		m.clock.hold = mclock.hold;
 		m.clock.locked = mclock.locked || held;
 		m.clock.rate_ppb = media_clock_rate_ppb(&mclock);
 		m.clock.restarts = mclock.restarts;

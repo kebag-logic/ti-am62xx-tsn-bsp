@@ -40,6 +40,12 @@
 // the frame numbering and puts the frame LEAD ahead within half a frame of
 // where it was, so the streams run on and the playout stays placed.
 //
+// A reference whose path holds through uncertain gPTP time (media_ref hold,
+// uncertain.h) is not lost, however long that takes. The timeline runs on at
+// the period it had, and MEDIA_CLOCK_LOSS_NS counts from the hold's end. The
+// new run is then followed once, on settled clocks: at most one restart for
+// a change of the grandmaster.
+//
 // An AAF input set as CLOCK_SOURCE is held over longer (PTO401 issue 2): an
 // unbind and a re-bind of that stream, or a short loss of it, would otherwise
 // restart the media clock twice, so every listener of the board's talker
@@ -82,6 +88,7 @@ struct media_ref {
 	int64_t last_ts;                // its latest point, gPTP ns
 	uint64_t samples;               // samples from the first point to the latest
 	uint32_t mr;                    // counts the runs a toggled mr started (media_track_pdu)
+	uint8_t hold;                   // the path holds through uncertain time: enum hold_state (uncertain.h)
 };
 
 // The receive path's side: a point of its clock `samples` after the run's
@@ -89,6 +96,9 @@ struct media_ref {
 void media_ref_point(struct media_ref *r, bool new_run, bool locked, int64_t ts, uint64_t samples);
 // The path lost the clock (an interruption, an unbinding): the run ends.
 void media_ref_unlock(struct media_ref *r);
+// The path's hold through uncertain time, enum hold_state (uncertain.h). While it lasts the run has ended, and
+// the timeline holds over without a limit: the reference is not lost.
+void media_ref_hold(struct media_ref *r, uint8_t hold);
 bool media_ref_read(const struct media_ref *r, struct media_ref *copy);
 
 // An AAF input's clock from its PDUs' stamps, each the presentation time of
@@ -128,7 +138,7 @@ struct media_clock {
 	uint32_t run;                   // following: the reference's run
 	uint16_t ref_source;            // following: the CLOCK_SOURCE of that reference
 	uint8_t lost;                   // following: the reference was lost at lost_at, and that is not a restart yet
-	uint8_t pad;
+	uint8_t hold;                   // following: the reference's hold through uncertain time (enum hold_state)
 	uint64_t restarts;              // epochs after the first
 	int64_t lost_at;                // gPTP ns
 	uint32_t ref_mr;                // following: the reference's mr count at the anchor

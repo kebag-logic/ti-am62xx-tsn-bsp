@@ -550,7 +550,7 @@ static void sequence(struct mtm_fault *f, const struct mtm_pdu *d)
 static struct mtm_fault pdu_fault(const struct mtm_pass *p, const struct mtm_pdu *d, bool stepped)
 {
 	const bool tv = (d->flags & MTM_PDU_TV) != 0u, here = (p->flags & MTM_PASS_READS) == 0u;
-	const bool sure = tv && here && (d->flags & MTM_PDU_TU) == 0u && !stepped;
+	const bool sure = tv && here && (d->flags & MTM_PDU_BY_COUNT) == 0u && !stepped;
 	const bool delay = here && !stepped && (p->flags & MTM_PASS_TICK) != 0u;
 	return (struct mtm_fault){
 		.gptp_ns = p->now, .presentation_ns = p->now + d->margin, .slack_ns = d->margin, .delay_ns = pass_delay(p),
@@ -562,7 +562,7 @@ static struct mtm_fault pdu_fault(const struct mtm_pass *p, const struct mtm_pdu
 static void judge_pdu(const struct mtm_pass *p, const struct mtm_pdu *d, bool stepped)
 {
 	struct mtm_fault f = pdu_fault(p, d, stepped);
-	if ((d->flags & (MTM_PDU_TV | MTM_PDU_TU)) == MTM_PDU_TV && d->written != MTM_NOT_PLAYED) {
+	if ((d->flags & (MTM_PDU_TV | MTM_PDU_BY_COUNT)) == MTM_PDU_TV && d->written != MTM_NOT_PLAYED) {
 		sum(&listener_tick.slack[f.index], d->margin);
 	}
 	if (d->gap != 0u) {
@@ -571,7 +571,7 @@ static void judge_pdu(const struct mtm_pass *p, const struct mtm_pdu *d, bool st
 	if ((d->flags & MTM_PDU_LATE) != 0u) {
 		late_pdu(&f, d);
 	}
-	if ((d->flags & MTM_PDU_TV) != 0u && d->margin > report.early_ns) {
+	if ((d->flags & (MTM_PDU_TV | MTM_PDU_BY_COUNT)) == MTM_PDU_TV && d->margin > report.early_ns) {
 		f.kinds |= 1u << MTM_EARLY;
 	}
 	if (f.kinds != 0u) {

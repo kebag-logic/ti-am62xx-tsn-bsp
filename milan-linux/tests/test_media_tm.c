@@ -709,7 +709,7 @@ static void listener_figures(void)
 	for (unsigned k = 0; k < 15u; ++k) {
 		p[k] = pdu_of(k % 2u, (int32_t)k);
 	}
-	p[1].flags |= MTM_PDU_TU;
+	p[1].flags |= MTM_PDU_TU | MTM_PDU_BY_COUNT;
 	p[2].flags &= (uint8_t)~MTM_PDU_TV;
 	pass_of(p, 15, 4000, MTM_PASS_TICK);
 	pass_of(p, 0, 0, MTM_PASS_TICK);
